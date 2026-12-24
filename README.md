@@ -10,7 +10,7 @@
 
 `new-lang test docs/tutorial/examples/stats_test.lang` запускает [три проверки статистики](docs/tutorial/README.md#9-автоматические-тесты). Добавьте [`--both`](docs/implementation.md#проверка-тестов-в-двух-режимах-adr-272) перед именем файла для сравнения интерпретатора с LLVM JIT. Для запуска каждого теста в отдельном нативном процессе выберите [`--aot`](docs/implementation.md#нативный-запуск-тестов-adr-275). [Правила запуска тестов](docs/implementation.md#тестовые-функции-и-проверка-выпуска-adr-271)
 
-Работающий исследовательский прототип. [Изменения в 0.3.0](CHANGELOG.md) · [Сборка и проверка архива SDK](docs/implementation.md#архивы-sdk-и-переход-на-030-adr-328) · [Оценка готовности и полный ROADMAP после ADR 245](ROADMAP.md) · [Исходные требования](docs/requirements.md)
+Работающий исследовательский прототип. [Изменения в 0.3.1](CHANGELOG.md) · [Сборка и проверка архива SDK](docs/implementation.md#архивы-sdk-и-переход-на-030-adr-328) · [Оценка готовности и полный ROADMAP после ADR 245](ROADMAP.md) · [Исходные требования](docs/requirements.md)
 
 [Сборка и тестирование на Linux](docs/implementation.md#нативная-проверка-linux-aarch64-adr-316) · [Установка и перенос SDK](docs/implementation.md#переносимый-sdk-adr-216) · [SDK для Linux без системной LLVM](docs/implementation.md#упаковка-sdk-для-linux-adr-326) · [Повторная упаковка SDK на macOS](docs/implementation.md#повторное-использование-библиотек-sdk-adr-273) · [Управляемое обновление и откат SDK](docs/implementation.md#управляемое-обновление-sdk-adr-274) · [Сборка примера обработки журналов](docs/implementation.md#запуск-пилота). На Linux с пакетами dpkg и на macOS с Homebrew упаковщик включает библиотеки LLVM. Для нативной линковки нужны инструменты разработчика Apple.
 
