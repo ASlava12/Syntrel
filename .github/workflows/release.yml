@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CTEST_PARALLEL_LEVEL: "4"
+  CTEST_OUTPUT_ON_FAILURE: "1"
+
+jobs:
+  meta:
+    name: Version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          set -eu
+          tag=${GITHUB_REF_NAME}
+          version=${tag#v}
+          base=${version%%-*}
+          case "$version" in
+            *-rc.*) prerelease=true ;;
+            *-*) echo "Only -rc.N suffixes are supported: $tag" >&2; exit 1 ;;
+            *) prerelease=false ;;
+          esac
+          project=$(sed -n 's/^project(new_lang VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ "$base" != "$project" ]; then
+            echo "Tag $tag does not match project version $project in CMakeLists.txt" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Building $version (prerelease=$prerelease)" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: ${{ matrix.target }}
+    needs: meta
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: macos-15
+            target: macos-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM 23 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates gnupg wget ninja-build python3 git openssl dpkg-dev \
+            libedit-dev zlib1g-dev libzstd-dev
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          codename=$(lsb_release -cs)
+          echo "deb http://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            llvm-23 llvm-23-dev clang-23 lld-23 libclang-rt-23-dev
+          echo "LLVM_CONFIG=$(command -v llvm-config-23)" >> "$GITHUB_ENV"
+          echo "CXX=$(command -v clang++-23)" >> "$GITHUB_ENV"
+
+      - name: Install LLVM 23 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -eu
+          brew install llvm ninja
+          prefix=$(brew --prefix llvm)
+          echo "LLVM_CONFIG=${prefix}/bin/llvm-config" >> "$GITHUB_ENV"
+          echo "CXX=${prefix}/bin/clang++" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          set -eu
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER="$CXX" \
+            -DLLVM_DIR="$("$LLVM_CONFIG" --cmakedir)"
+
+      - name: Build
+        run: cmake --build build --parallel 4
+
+      # Release candidates keep tests advisory; a stable release is gated by them.
+      - name: Test
+        id: tests
+        continue-on-error: ${{ needs.meta.outputs.prerelease == 'true' }}
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error \
+            --output-junit ctest-results.xml
+
+      - name: Stage and verify SDK
+        run: |
+          set -eu
+          python3 compiler/package-sdk.py --build build --config Release stage
+          python3 compiler/package-sdk.py --verify stage
+          stage/bin/new-lang --version --json > sdk-version.json
+          python3 compiler/package-sdk.py \
+            --archive "syntrel-sdk-${{ needs.meta.outputs.version }}-${{ matrix.target }}.tar.gz" stage
+
+      - name: Summarise
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.target }}"
+            echo ""
+            echo "Tests: ${{ steps.tests.outcome }}"
+            echo "Prerelease: ${{ needs.meta.outputs.prerelease }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            syntrel-sdk-*.tar.gz
+            sdk-version.json
+            ctest-results.xml
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  publish:
+    name: Publish
+    needs: [meta, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        run: |
+          set -eu
+          ls -l dist
+          args=""
+          if [ "$PRERELEASE" = "true" ]; then args="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" $args \
+            --title "Syntrel ${{ needs.meta.outputs.version }}" \
+            --generate-notes \
+            dist/syntrel-sdk-*.tar.gz dist/sdk-version.json

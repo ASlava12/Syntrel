@@ -2,6 +2,10 @@
 
 **Syntrel.** Simple by design. Safe by construction. Имя выбрано 24 декабря 2026 г. ([ADR 352](docs/adr.md)): *Syn* — syntax, *trel* — trust и reliability. Команды и каталоги установки пока используют техническое имя `new-lang`; перенос имени на инструменты решается отдельно.
 
+[![CI](https://github.com/ASlava12/Syntrel/actions/workflows/ci.yml/badge.svg)](https://github.com/ASlava12/Syntrel/actions/workflows/ci.yml)
+
+Сборка и тесты в CI ([ADR 353](docs/adr.md)): Release собирается на каждый push в `main` и на PR, тесты сообщают результат, но не блокируют сборку. Выпуск собирается по тегу `vX.Y.Z` или `vX.Y.Z-rc.N`; у стабильного тега тесты обязательны, у rc — рекомендательные.
+
 **[Учебник языка на русском](docs/tutorial/README.md)** · [Примеры учебника](docs/tutorial/examples/) · [Упражнения с решениями](docs/tutorial/exercises.md)
 
 `new-lang test docs/tutorial/examples/stats_test.lang` запускает [три проверки статистики](docs/tutorial/README.md#9-автоматические-тесты). Добавьте [`--both`](docs/implementation.md#проверка-тестов-в-двух-режимах-adr-272) перед именем файла для сравнения интерпретатора с LLVM JIT. Для запуска каждого теста в отдельном нативном процессе выберите [`--aot`](docs/implementation.md#нативный-запуск-тестов-adr-275). [Правила запуска тестов](docs/implementation.md#тестовые-функции-и-проверка-выпуска-adr-271)
