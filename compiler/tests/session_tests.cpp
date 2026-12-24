@@ -1,0 +1,1500 @@
+#include "lang/session.hpp"
+#include "lang/interpreter.hpp"
+#include "lang/frontend.hpp"
+#include "lang/numeric.hpp"
+
+#include <functional>
+#include <iostream>
+
+using namespace lang;
+using namespace lang::hir;
+namespace {
+const Type I=Type::integer(16);
+const Type B=Type::boolean();
+const Span s{"session.lang",0,1};
+std::size_t checks{};
+void check(bool ok,std::string_view message) {
+    ++checks;
+    if (!ok) throw std::runtime_error(std::string(message));
+}
+void rejects(std::string_view code,const std::function<void()>& action) {
+    ++checks;
+    try { action(); }
+    catch (const Diagnostic& d) {
+        if (d.code==code) return;
+        throw;
+    }
+    throw std::runtime_error("expected diagnostic "+std::string(code));
+}
+Value number(int n) { return Value::integer(I,llvm::APInt(I.bits,static_cast<std::uint64_t>(n),false,true)); }
+Expr lit(int n) { return {ExprKind::Literal,{},{},number(n),s}; }
+Expr truth(bool value) { return {ExprKind::Literal,{},{},Value::boolean(value),s}; }
+Expr call(std::string name, std::vector<Expr> args={}) { return {ExprKind::Call,std::move(args),std::move(name),{},s}; }
+Stmt ret(Expr e) { return {StmtKind::Return,{},{},{std::move(e)},{},{},s}; }
+Definition def(std::string name,Expr e,Type result=I,std::vector<Parameter> parameters={}) {
+    return {std::move(name),std::move(parameters),result,{ret(std::move(e))},s};
+}
+const QueryEvent& event(const QueryReport& report,std::string_view name) {
+    for (const auto& f : report.functions) if (f.function==name) return f;
+    throw std::runtime_error("missing query event");
+}
+void clean_equivalent(const Compilation& c,const std::vector<Definition>& defs,std::string_view entry) {
+    auto expected=hir::compile(defs);
+    check(c.module.get()==expected.get(),"incremental and clean MIR differ");
+    check(interpret(c.module,entry)==interpret(expected,entry),"incremental and clean execution differ");
+}
+void queries() {
+    CompilerSession session;
+    std::vector<Definition> defs{
+        def("main",call("a")),def("a",call("b")),def("b",lit(7)),def("unused",lit(8))
+    };
+    auto first=session.compile(defs);
+    check(first.report.misses==4 && first.report.hits==0 && first.report.retained_entries==4,"cold compile");
+    check(interpret(first.module,"main")==number(7),"cold evaluation");
+    for (const auto& e : first.report.functions) check(e.reason==QueryReason::Missing && e.retained,"cold query reason");
+    auto warm=session.compile(defs);
+    check(warm.report.hits==4 && warm.report.misses==0,"warm reuse");
+    clean_equivalent(warm,defs,"main");
+    defs[3]=def("unused",lit(99));
+    auto independent=session.compile(defs);
+    check(independent.report.hits==3 && independent.report.misses==1,"independent body invalidation");
+    check(event(independent.report,"unused").reason==QueryReason::DefinitionChanged,"definition reason");
+    check(interpret(independent.module,"unused")==number(99),"updated independent function");
+    defs[2]=def("b",lit(42));
+    auto body=session.compile(defs);
+    check(body.report.hits==3 && body.report.misses==1,"unchanged signature reuses callers");
+    check(event(body.report,"a").reason==QueryReason::Reused,"direct caller reuses body");
+    check(interpret(body.module,"main")==number(42),"reused caller executes new callee");
+    check(interpret(first.module,"main")==number(7),"old verified snapshot remains independent");
+    clean_equivalent(body,defs,"main");
+    // A changed arity invalidates an unchanged direct caller, which fails.
+    defs[2]=def("b",lit(42),I,{{"input",I,s}});
+    rejects("E_ARGUMENT",[&]{session.compile(defs);});
+    defs[1]=def("a",call("b",{lit(9)}));
+    auto repaired=session.compile(defs);
+    check(event(repaired.report,"main").reason==QueryReason::Reused,"transitive body-only edit");
+    clean_equivalent(repaired,defs,"main");
+    // Signature changes without making a caller invalid: a caller that
+    // discards the return value still needs to re-lower the call result.
+    Definition discarder{"discarder",{},I,{
+        {StmtKind::Ignore,{},{},{call("unused")},{},{},s},ret(lit(11))
+    },s};
+    defs.push_back(discarder);
+    session.compile(defs);
+    defs[3]=def("unused",truth(true),B);
+    auto typechange=session.compile(defs);
+    const auto& dependent=event(typechange.report,"discarder");
+    check(dependent.reason==QueryReason::DependencyChanged && dependent.dependency=="unused","dependency signature reason");
+    check(typechange.report.hits==3 && typechange.report.misses==2,"exact signature invalidation");
+    clean_equivalent(typechange,defs,"discarder");
+    defs[3]=def("unused",lit(7));
+    session.compile(defs);
+    auto wrapping=Type::integer(I.bits,OverflowPolicy::Wrapping);
+    auto wrapped=Expr{ExprKind::Literal,{},{},Value::integer(wrapping,llvm::APInt(wrapping.bits,7)),s};
+    defs[3]=def("unused",wrapped,wrapping);
+    auto policychange=session.compile(defs);
+    check(event(policychange.report,"discarder").reason==QueryReason::DependencyChanged,
+          "same bit width with changed overflow policy invalidates signature-dependent caller");
+    check(policychange.report.hits==3 && policychange.report.misses==2,"policy change only invalidates dependents");
+    clean_equivalent(policychange,defs,"discarder");
+    defs.erase(defs.begin()+3);
+    rejects("E_NAME",[&]{session.compile(defs);});
+    defs.pop_back();
+    auto removed=session.compile(defs);
+    check(removed.report.retained_entries==3,"removed functions dropped");
+    check(removed.report.hits==3,"unaffected remaining functions reused");
+    std::swap(defs[0],defs[2]);
+    auto reordered=session.compile(defs);
+    check(reordered.report.hits==3,"stable function IDs independent of declaration order");
+    clean_equivalent(reordered,defs,"main");
+    defs[0].span={"session.lang",8,9};
+    auto relocated=session.compile(defs);
+    check(relocated.report.hits==2 && event(relocated.report,defs[0].name).reason==QueryReason::DefinitionChanged,"source span changes invalidate diagnostics");
+    session.clear_cache();
+    check(!session.cache_bytes() && !session.cache_entries(),"explicit cache clear");
+    check(session.compile(defs).report.misses==3,"clear cache forces recompute");
+}
+void budgets() {
+    std::vector<Definition> defs{def("main",lit(1)),def("a",lit(2)),def("b",lit(3))};
+    CompilerSession disabled(SessionLimits{{},0,4096});
+    for (int run=0;run<2;++run) {
+        auto c=disabled.compile(defs);
+        check(c.report.hits==0 && c.report.misses==3 && c.report.charged_bytes==0 && c.report.retained_entries==0,"zero byte budget");
+        for (auto e : c.report.functions) check(e.reason==QueryReason::Disabled && !e.retained,"zero budget reason");
+        clean_equivalent(c,defs,"main");
+    }
+    CompilerSession zero_entries(SessionLimits{{},100000,0});
+    check(zero_entries.compile(defs).report.charged_bytes==0,"zero entry budget");
+    CompilerSession one(SessionLimits{{},100000,1});
+    auto c=one.compile(defs);
+    check(c.report.retained_entries==1 && c.report.evicted==2,"entry LRU cap");
+    check(!event(c.report,"main").retained && event(c.report,"b").retained,"final retention reflects evictions");
+    auto next=one.compile(defs);
+    check(next.report.hits==1 && event(next.report,"b").reason==QueryReason::Reused,"one retained entry reused");
+    clean_equivalent(next,defs,"main");
+    CompilerSession measure;
+    auto single=measure.compile({defs[0]});
+    auto cost=single.report.charged_bytes;
+    check(cost>0,"nonzero entry charge");
+    CompilerSession elastic;
+    auto full=elastic.compile(defs).report.charged_bytes;
+    elastic.set_cache_budget(full-1);
+    check(elastic.cache_bytes()<full && elastic.cache_entries()==2,"shrinking immediately releases the oldest query");
+    elastic.set_cache_budget(full);
+    auto grown=elastic.compile(defs);
+    check(grown.report.hits==2 && event(grown.report,"main").reason==QueryReason::Missing &&
+          grown.report.charged_bytes==full,"growing preserves survivors and readmits the evicted query");
+    clean_equivalent(grown,defs,"main");
+    elastic.set_cache_budget(0);
+    check(!elastic.cache_bytes() && !elastic.cache_entries() && elastic.compile(defs).report.hits==0,
+          "zeroing the budget disables retention immediately");
+    elastic.set_cache_budget(full);
+    check(elastic.compile(defs).report.misses==3 && elastic.compile(defs).report.hits==3,
+          "re-enabling the cache starts cold");
+    CompilerSession tiny(SessionLimits{{},cost-1,4096});
+    auto nofit=tiny.compile({defs[0]});
+    check(nofit.report.retained_entries==0 && !nofit.report.charged_bytes,"oversized cache entry bypass");
+    std::vector<Value> reserved;
+    reserved.reserve(20000);
+    reserved.push_back(number(4));
+    auto list_type=Type::list(I);
+    auto list=Value::list(list_type,std::move(reserved));
+    CompilerSession physical(SessionLimits{{},2*1024*1024,4096});
+    auto backed=physical.compile({def("main",Expr{ExprKind::Literal,{},{},list,s},list_type)});
+    check(!backed.report.retained_entries && !backed.report.charged_bytes &&
+          interpret(backed.module,"main").items().front()==number(4),"List backing capacity is charged against semantic cache budget");
+    CompilerSession bounded(SessionLimits{{},cost*3,4096});
+    for (int i=0;i<1000;++i) {
+        defs[0]=def("main",lit(i));
+        auto result=bounded.compile(defs);
+        check(result.report.charged_bytes<=cost*3 && bounded.cache_bytes()<=cost*3 && bounded.cache_entries()<=3,"bounded repeated edits");
+        check(interpret(result.module,"main")==number(i),"no stale results during repeated edits");
+    }
+    // An invalid bit width must be rejected rather than triggering an APInt
+    // assertion during cache-key equality against an earlier valid literal.
+    auto malformed=def("main",lit(1));
+    measure.compile({malformed});
+    malformed.body[0].expressions[0].literal->bits=llvm::APInt(7,1);
+    rejects("E_TYPE",[&]{measure.compile({malformed});});
+    check(interpret(measure.compile({def("main",lit(8))}).module,"main")==number(8),"failure recovery");
+}
+void compact_queries() {
+    const std::string source="function main() -> Int:\n    return 17 + 3 + 2\n";
+    auto ast=frontend::parse(source,"first.lang");
+    CompilerSession probe;
+    const auto exact=probe.compile(ast).report.charged_bytes;
+    check(exact>1,"measure nonempty compact cache");
+    CompilerSession tight(SessionLimits{{},exact,4096});
+    ast.functions[0].body.reserve(4000);
+    check(tight.compile(ast).report.charged_bytes==exact && tight.compile(ast).report.hits==1,
+          "only retained data counts against exact byte budget");
+    CompilerSession short_by_one(SessionLimits{{},exact-1,4096});
+    check(!short_by_one.compile(ast).report.retained_entries,"reject a compact entry one byte over budget");
+    auto moved=frontend::parse(source,"other.lang");
+    auto relocated=tight.compile(moved);
+    check(relocated.report.misses==1 && relocated.module.get()==hir::compile(moved).get(),
+          "identical relative sites in another file invalidate the old locations");
+
+    CompilerSession literals;
+    auto bytes=Type::bytes();
+    auto make_blob=[&](char tail) {
+        return def("binary",Expr{ExprKind::Literal,{},{},Value::blob(bytes,std::string{'a',0,tail}),s},bytes);
+    };
+    literals.compile({make_blob('x')});
+    auto changed=literals.compile({make_blob('y')});
+    check(changed.report.misses==1 && interpret(changed.module,"binary").data==std::string("a\0y",3),
+          "bytes beyond a zero byte participate in the key");
+    auto wide=Type::natural(193);
+    auto make_wide=[&](unsigned bit) {
+        auto n=Value::integer(wide,llvm::APInt::getOneBitSet(193,bit));
+        return def("wide",Expr{ExprKind::Literal,{},{},n,s},wide);
+    };
+    literals.compile({make_wide(191)});
+    auto high=literals.compile({make_wide(192)});
+    check(high.report.misses==1 && interpret(high.module,"wide").bits[192],
+          "high words participate in a wide literal key");
+    auto list=Type::list(I);
+    auto make_list=[&](int last) {
+        auto value=Value::list(list,{number(1),number(last)});
+        return def("items",Expr{ExprKind::Literal,{},{},value,s},list);
+    };
+    literals.compile({make_list(2)});
+    check(literals.compile({make_list(2)}).report.hits==1,"equal lists with independent backing compare equal");
+    auto edited=literals.compile({make_list(3)});
+    check(edited.report.misses==1 && interpret(edited.module,"items").items()[1]==number(3),
+          "a changed list item invalidates its cached body");
+}
+void tuple_queries() {
+    auto tuple=Value::tuple({number(7),Value::boolean(true)});
+    auto source=def("produce",Expr{ExprKind::Literal,{},{},tuple,s},tuple.type);
+    Definition use{"main",{},I,{{StmtKind::Ignore,{},{},{call("produce")},{},{},s},ret(lit(42))},s};
+    CompilerSession session;
+    auto first=session.compile({source,use});
+    check(interpret(first.module,"produce")==tuple,"tuple constant snapshot");
+    check(session.compile({source,use}).report.hits==2,"tuple warm reuse");
+    tuple=Value::tuple({number(7),number(8)});
+    source=def("produce",Expr{ExprKind::Literal,{},{},tuple,s},tuple.type);
+    auto changed=session.compile({source,use});
+    check(event(changed.report,"main").reason==QueryReason::DependencyChanged,"nested signature leaf invalidates caller");
+    check(interpret(changed.module,"produce")==tuple && interpret(first.module,"produce").elements[1]==Value::boolean(true),"tuple snapshots independent");
+    auto wide=Value::tuple(std::vector<Value>(512,number(0)));
+    auto big_def=def("produce",Expr{ExprKind::Literal,{},{},wide,s},wide.type);
+    CompilerSession small(SessionLimits{{},first.report.charged_bytes,4096});
+    auto large=small.compile({big_def});
+    check(!large.report.retained_entries && !large.report.charged_bytes,"recursive type/value payload charged against cache budget");
+    check(interpret(large.module,"produce")==wide,"uncached composite remains executable");
+}
+void named_product_queries() {
+    CompilerSession session;
+    auto parse=[](std::string_view source){return frontend::parse(source,"records.lang");};
+    auto source=parse(R"LANG(function main() -> Int:
+    return Pair(a = 3, b = 7).a
+function unrelated() -> Int:
+    return 42
+struct Pair:
+    a: Int
+    b: Int
+)LANG");
+    auto first=session.compile(source);
+    check(interpret(first.module,"main").str()=="3","constructor dependency baseline");
+    check(session.compile(source).report.hits==2,"nominal declarations reuse stable functions");
+    std::swap(source.structures[0].fields[0],source.structures[0].fields[1]);
+    auto reordered=session.compile(source);
+    check(event(reordered.report,"main").reason==QueryReason::DependencyChanged && event(reordered.report,"main").dependency=="Pair",
+          "constructor declaration order invalidates only consulted signature");
+    check(event(reordered.report,"unrelated").reason==QueryReason::Reused && interpret(reordered.module,"main").str()=="3","unrelated function reused; projection follows new order");
+    check(interpret(first.module,"main").str()=="3","old nominal snapshot remains valid");
+
+    auto calls=parse(R"LANG(function positional() -> Int:
+    return callee(7)
+function named() -> Int:
+    return callee(a = 7)
+function callee(a: Int) -> Int:
+    return a
+)LANG");
+    session.compile(calls);
+    calls.functions[2].parameters[0].name="b";
+    calls.functions[2].body[0].expressions[0].name="b";
+    auto old=std::move(calls.functions[1]);
+    calls.functions.erase(calls.functions.begin()+1);
+    auto rename=session.compile(calls);
+    check(event(rename.report,"positional").reason==QueryReason::Reused,"positional call need not recompile on parameter rename");
+    calls.functions.push_back(old);
+    rejects("E_ARGUMENT",[&]{session.compile(calls);});
+    calls.functions.back().body[0].expressions[0].labels[0]="b";
+    check(interpret(session.compile(calls).module,"named").str()=="7","named call follows corrected contract");
+}
+void enum_queries() {
+    CompilerSession session;
+    auto source=frontend::parse(R"LANG(function main() -> Int:
+    return match Choice.Some(7):
+        case Some(val value):
+            value
+        case Empty:
+            0
+function unrelated() -> Int:
+    return 42
+enum Choice:
+    Empty
+    Some(value: Int)
+)LANG","enum-session.lang");
+    auto first=session.compile(source);
+    check(interpret(first.module,"main").str()=="7","enum dependency baseline");
+    check(session.compile(source).report.hits==2,"enum match warm cache");
+    std::swap(source.enums[0].variants[0],source.enums[0].variants[1]);
+    auto changed=session.compile(source);
+    check(event(changed.report,"main").reason==QueryReason::DependencyChanged && event(changed.report,"unrelated").reason==QueryReason::Reused,
+          "variant tag changes invalidate constructor and keep unrelated MIR");
+    check(interpret(changed.module,"main").str()=="7" && interpret(first.module,"main").str()=="7","enum snapshots have independent tag maps");
+    // Adding a variant makes the existing exhaustive match non-exhaustive.
+    source.enums[0].variants.push_back({"Extra",{},source.enums[0].span});
+    rejects("E_MATCH",[&]{session.compile(source);});
+}
+void generic_queries() {
+    CompilerSession session;
+    auto source=frontend::parse(R"LANG(struct Box[T]:
+    value: T
+function main() -> Int:
+    val a = Box(7)
+    val b = Box(true)
+    return a.value
+function unrelated() -> Bool:
+    return true
+)LANG","generic-session.lang");
+    auto first=session.compile(source);
+    check(interpret(first.module,"main").str()=="7","generic source baseline");
+    check(session.compile(source).report.hits==2,"generic warm reuse");
+    source.structures[0].fields[0].mutable_field=true;
+    auto changed=session.compile(source);
+    check(event(changed.report,"main").reason==QueryReason::DependencyChanged &&
+          event(changed.report,"unrelated").reason==QueryReason::Reused,"generic owner contract invalidation");
+    check(interpret(changed.module,"main").str()=="7","changed generic layout snapshot");
+
+    auto names=frontend::parse(R"LANG(enum A:
+    X
+enum B:
+    X
+function choose() -> A:
+    return X
+)LANG","lookup-session.lang");
+    session.compile(names);
+    check(session.compile(names).report.hits==1,"warm contextual variant lookup");
+    auto extra=frontend::parse("function X():\n    pass\n","extra.lang");
+    names.functions.push_back(extra.functions[0]);
+    // The name now denotes a genuine first-class function, but the expected
+    // enum type proves that the old contextual variant is shadowed.
+    rejects("E_TYPE",[&]{session.compile(names);});
+}
+
+void generic_function_queries() {
+    auto ast=frontend::parse(R"LANG(function pick[T](first: T, second: T) -> T:
+    ignore second
+    return first
+function wrap[T](a: T, b: T) -> T:
+    return pick(first = a, second = b)
+function main() -> (Int, Bool):
+    return (wrap(5, 9), wrap(true, false))
+function independent() -> Int:
+    return 42
+)LANG","instantiation-session.lang");
+    CompilerSession session;
+    auto cold=session.compile(ast);
+    check(cold.report.misses==6 && cold.module.get().functions.size()==6,"six concrete functions discovered");
+    check(interpret(cold.module,"main").str()=="(5, true)","generic cold body");
+    auto warm=session.compile(ast);
+    check(warm.report.hits==6 && warm.report.misses==0 && warm.module.get()==cold.module.get(),"warm cache replays transitive specialization demands");
+    ast.functions[0].body[0].expressions[0].name="first";
+    ast.functions[0].body[1].expressions[0].name="second";
+    auto edited=session.compile(ast);
+    check(edited.report.hits==4 && edited.report.misses==2 &&
+          event(edited.report,"pick::[Int]").reason==QueryReason::DefinitionChanged &&
+          event(edited.report,"pick::[Bool]").reason==QueryReason::DefinitionChanged &&
+          event(edited.report,"wrap::[Int]").reason==QueryReason::Reused,"generic body edit rebuilds only affected instances");
+    check(interpret(edited.module,"main").str()=="(9, false)" && edited.module.get()==hir::compile(ast).get(),"generic edited module equals uncached compile");
+    check(interpret(cold.module,"main").str()=="(5, true)","old generic snapshot unaffected");
+    auto single=frontend::parse("function main() -> Int:\n    return wrap(5, 9)\n","instantiation-session.lang");
+    ast.functions[2]=single.functions[0];
+    auto pruned=session.compile(ast);
+    check(pruned.report.hits==3 && pruned.report.misses==1 && pruned.report.evicted>=2 &&
+          pruned.report.retained_entries==4 && pruned.module.get().functions.size()==4,"no longer demanded specializations evicted");
+    check(pruned.module.get()==hir::compile(ast).get(),"pruned module equals clean build");
+    ast.functions[0].parameters[0].name="left";
+    ast.functions[0].body[0].expressions[0].name="left";
+    rejects("E_ARGUMENT",[&]{session.compile(ast);});
+    ast.functions[1].body[0].expressions[0].labels[0]="left";
+    auto repaired=session.compile(ast);
+    check(repaired.module.get()==hir::compile(ast).get() && interpret(repaired.module,"main").str()=="9","generic named contract re-resolves caller");
+    CompilerSession tiny(SessionLimits{{},1000000,2});
+    for (unsigned i=0;i<4;++i) {
+        auto c=tiny.compile(ast);
+        check(c.report.retained_entries<=2 && c.report.charged_bytes<=1000000 && c.module.get()==repaired.module.get(),"bounded specialization query cache");
+    }
+    CompilerSession none(SessionLimits{{},0,0});
+    auto uncached=none.compile(ast);
+    check(uncached.report.hits==0 && uncached.report.charged_bytes==0 && uncached.module.get()==repaired.module.get(),"disabled cache discovers same instances");
+}
+
+void interface_queries() {
+    auto ast=frontend::parse(R"LANG(struct Point:
+    value: Int
+interface Read:
+    function read(self: Self) -> Int
+impl Read for Point:
+    function read(self: Self) -> Int:
+        return 1
+function generic[T: Read](x: T) -> Int:
+    return x.read()
+function main() -> Int:
+    return generic(Point(7))
+function unrelated() -> Int:
+    return 42
+)LANG","interface-session.lang");
+    CompilerSession session;
+    auto cold=session.compile(ast);
+    check(cold.report.misses==4 && interpret(cold.module,"main").str()=="1","explicit interface demand baseline");
+    check(session.compile(ast).report.hits==4,"warm method and interface demands");
+    auto literal=frontend::parse("function x() -> Int:\n    return 2\n","replacement.lang");
+    ast.method_groups[0].methods[0].body[0].expressions[0].literal=literal.functions[0].body[0].expressions[0].literal;
+    auto body=session.compile(ast);
+    check(body.report.hits==3 && body.report.misses==1 &&
+          event(body.report,"<method:Point.read>").reason==QueryReason::DefinitionChanged,
+          "method body-only edit reuses constrained callers");
+    check(interpret(body.module,"main").str()=="2" && interpret(cold.module,"main").str()=="1","method snapshots independent");
+    ast.method_groups[0].interface.reset();
+    auto structural=session.compile(ast);
+    check(event(structural.report,"main").reason==QueryReason::DependencyChanged &&
+          event(structural.report,"main").dependency=="<implements:Point:Read>" &&
+          event(structural.report,"generic::[Point]").reason==QueryReason::Reused,
+          "removed explicit witness re-proves structural conformance");
+    check(interpret(structural.module,"main").str()=="2" && structural.module.get()==hir::compile(ast).get(),"structural proof agrees with cold compile");
+    auto extra=frontend::parse(R"LANG(interface Extra:
+    function flag(self: Self) -> Bool
+extend Point:
+    function flag(self: Self) -> Bool:
+        return true
+)LANG","extra.lang");
+    ast.interfaces[0].methods.push_back(extra.interfaces[0].methods[0]);
+    rejects("E_INTERFACE",[&]{session.compile(ast);});
+    ast.method_groups[0].methods.push_back(extra.method_groups[0].methods[0]);
+    auto repaired=session.compile(ast);
+    check(event(repaired.report,"unrelated").reason==QueryReason::Reused &&
+          repaired.module.get()==hir::compile(ast).get(),"interface shape addition changes only dependent facts");
+    ast.method_groups[0].methods.erase(ast.method_groups[0].methods.begin());
+    rejects("E_INTERFACE",[&]{session.compile(ast);});
+    ast.interfaces[0].methods.erase(ast.interfaces[0].methods.begin());
+    rejects("E_NAME",[&]{session.compile(ast);}); // body still requires removed method
+}
+
+void parameterized_interface_queries() {
+    auto source=frontend::parse(R"LANG(struct Pair[A, B]:
+    first: A
+    second: B
+interface Read[T]:
+    function read(self: Self) -> T
+extend[T] Pair[T, Int]:
+    function read(self: Self) -> T:
+        return self.first
+function pull[X: Read[T], T](item: X) -> T:
+    return item.read()
+function main() -> Int:
+    val value = pull(Pair(7, 0))
+    ignore value
+    return 42
+function independent() -> Bool:
+    return true
+)LANG","parameterized-session.lang");
+    CompilerSession session;
+    auto first=session.compile(source);
+    check(first.report.misses==4 && first.module.get().functions.size()==4,"parameterized demand worklist");
+    auto warm=session.compile(source);
+    check(warm.report.hits==4 && warm.module.get()==first.module.get(),"parameterized proof and owner demand replay");
+    auto alternative=frontend::parse(R"LANG(extend[T] Pair[T, Bool]:
+    function read(self: Self) -> T:
+        return self.first
+)LANG","alternative.lang");
+    source.method_groups.push_back(alternative.method_groups[0]);
+    auto added=session.compile(source);
+    check(event(added.report,"main").reason==QueryReason::DependencyChanged &&
+          event(added.report,"main").dependency=="<method-family:Pair.read>" &&
+          event(added.report,"independent").reason==QueryReason::Reused &&
+          event(added.report,"<method:Pair[$0, Int].read>::[Int]").reason==QueryReason::Reused,
+          "new disjoint candidate invalidates selection facts not unrelated instance");
+    check(added.module.get()==hir::compile(source).get(),"warm and cold family selection equal");
+    auto revised=frontend::parse(R"LANG(extend[T] Pair[T, Int]:
+    function read(self: Self) -> Bool:
+        return true
+)LANG","revised.lang");
+    source.method_groups[0]=revised.method_groups[0];
+    auto changed=session.compile(source);
+    check(event(changed.report,"main").reason==QueryReason::DependencyChanged &&
+          event(changed.report,"pull::[Pair[Int, Int], Bool]").reason==QueryReason::Missing &&
+          changed.module.get().functions.size()==4 && changed.report.retained_entries==4,
+          "changed method result re-infers interface argument and prunes old instance");
+    check(changed.module.get()==hir::compile(source).get() && interpret(changed.module,"main").str()=="42","changed inferred interface matches cold result");
+    source.method_groups.erase(source.method_groups.begin());
+    rejects("E_INTERFACE",[&]{session.compile(source);});
+}
+
+void contract_queries() {
+    auto ast=frontend::parse(R"LANG(function positive(x: Int) -> Bool:
+    return x > 0
+function check(x: Int) -> Int:
+    requires positive(x)
+    ensures result == x
+    return x
+function main() -> Int:
+    return check(7)
+function unrelated() -> Bool:
+    return true
+)LANG","contract-session.lang");
+    CompilerSession session;
+    auto first=session.compile(ast);
+    check(first.report.misses==4 && interpret(first.module,"main").str()=="7","contract baseline");
+    check(session.compile(ast).report.hits==4,"contract warm cache");
+    auto replacement=frontend::parse("function positive(x: Int) -> Bool:\n    return false\n","replacement.lang");
+    ast.functions[0].body=replacement.functions[0].body;
+    auto body=session.compile(ast);
+    check(body.report.hits==3 && body.report.misses==1,"contract callee body change reuses caller");
+    rejects("E_PRECONDITION",[&]{interpret(body.module,"main");});
+    check(interpret(first.module,"main").str()=="7","old contract snapshot independent");
+    ast.functions[1].preconditions.clear();
+    auto relaxed=session.compile(ast);
+    check(event(relaxed.report,"check").reason==QueryReason::DefinitionChanged &&
+          event(relaxed.report,"main").reason==QueryReason::DependencyChanged &&
+          event(relaxed.report,"unrelated").reason==QueryReason::Reused,
+          "contract edit is signature dependency");
+    check(relaxed.module.get()==hir::compile(ast).get() && interpret(relaxed.module,"main").str()=="7","contract edit equals cold build");
+    ast.functions[1].postconditions[0].span.begin+=1;
+    auto relocated=session.compile(ast);
+    check(event(relocated.report,"check").reason==QueryReason::DefinitionChanged &&
+          event(relocated.report,"main").reason==QueryReason::Reused,"contract metadata excludes source locations");
+    // A generic contract is replayed and checked in its concrete instance.
+    auto generic=frontend::parse(R"LANG(function id[T](x: T) -> T:
+    ensures result == x
+    return x
+function main() -> Bool:
+    return id(true)
+)LANG","generic-contract.lang");
+    auto g=session.compile(generic);
+    check(interpret(g.module,"main")==Value::boolean(true) && session.compile(generic).report.hits==2,"generic contract reuse");
+    generic.functions[0].postconditions[0].condition=truth(false);
+    auto failure=session.compile(generic);
+    check(event(failure.report,"main").reason==QueryReason::DependencyChanged &&
+          event(failure.report,"id::[Bool]").reason==QueryReason::DefinitionChanged,"generic contract edit re-specializes");
+    rejects("E_POSTCONDITION",[&]{interpret(failure.module,"main");});
+}
+
+void refinement_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(type Byte = UInt[8]
+distinct type Percent = Byte where value <= 100
+struct Window:
+    low: UInt[8]
+    high: UInt[8]
+    invariant low <= high
+function percent(x: Byte) -> Percent:
+    return Percent(x)
+function window(x: Byte) -> Window:
+    return Window(x, x)
+function unrelated() -> Int:
+    return 42
+)LANG","refinement.lang");
+    auto first=session.compile(ast);
+    auto x=Value::integer(Type::natural(8),llvm::APInt(8,75));
+    check(interpret(first.module,"percent",{x}).str()=="Percent(75)","initial constraint");
+    check(session.compile(ast).report.hits==3,"all refinements reusable");
+    auto changed=frontend::parse(R"LANG(type Byte = UInt[8]
+distinct type Percent = Byte where value <= 50
+struct Window:
+    low: UInt[8]
+    high: UInt[8]
+    invariant low <= high
+function percent(x: Byte) -> Percent:
+    return Percent(x)
+function window(x: Byte) -> Window:
+    return Window(x, x)
+function unrelated() -> Int:
+    return 42
+)LANG","refinement.lang");
+    ast.aliases[1].constraint=changed.aliases[1].constraint;
+    auto narrowed=session.compile(ast);
+    check(event(narrowed.report,"unrelated").reason==QueryReason::Reused &&
+          event(narrowed.report,"window").reason==QueryReason::Reused &&
+          event(narrowed.report,"percent").reason!=QueryReason::Reused,"constraint change affects dependent function only");
+    rejects("E_CONSTRAINT",[&]{interpret(narrowed.module,"percent",{x});});
+    check(interpret(first.module,"percent",{x}).str()=="Percent(75)","old verified snapshot retains old constraint");
+    ast.structures[0].invariants[0].condition.kind=hir::ExprKind::Less;
+    auto stricter=session.compile(ast);
+    check(event(stricter.report,"unrelated").reason==QueryReason::Reused &&
+          event(stricter.report,"percent").reason==QueryReason::Reused &&
+          event(stricter.report,"window").reason!=QueryReason::Reused,"struct invariant changes dependent function only");
+    rejects("E_INVARIANT",[&]{interpret(stricter.module,"window",{x});});
+    check(stricter.module.get()==hir::compile(ast).get(),"refinement cache matches cold compilation");
+}
+
+void checked_conversion_queries() {
+    CompilerSession session;
+    constexpr std::string_view source=R"LANG(distinct type Pos = Int where value >= 0
+function convert(x: Int) -> Result[Pos, ConversionError]:
+    return x.try_as::[Pos]()
+function unrelated() -> Int:
+    return 42
+)LANG";
+    auto ast=frontend::parse(source,"checked.lang");
+    auto first=session.compile(ast);
+    auto zero=Value::big_integer(llvm::APInt(1,0));
+    check(interpret(first.module,"convert",{zero}).bits.isZero(),"initial conversion accepted");
+    check(session.compile(ast).report.hits==2,"checked conversion reused");
+    ast.aliases[0].constraint->kind=ExprKind::Greater;
+    auto second=session.compile(ast);
+    check(event(second.report,"convert").reason!=QueryReason::Reused &&
+        event(second.report,"unrelated").reason==QueryReason::Reused,"arbitrary bound invalidates only dependent function");
+    check(!interpret(second.module,"convert",{zero}).bits.isZero(),"tightened range changes conversion result");
+    check(second.module.get()==hir::compile(ast).get(),"checked conversion cache equals cold compile");
+    auto extension=frontend::parse(R"LANG(extend Int:
+    function try_as[T](self: Self) -> Result[T, ConversionError]:
+        return Err(ConversionError.OutOfRange)
+)LANG","extension.lang");
+    ast.method_groups=std::move(extension.method_groups);
+    rejects("E_INTERFACE",[&]{session.compile(ast);});
+    ast.method_groups.clear();
+    check(session.compile(ast).report.hits==2,"rejected core override preserves prior cached snapshot");
+}
+
+void checked_construction_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(struct W:
+    low: Int
+    high: Int
+    invariant low <= high
+function main() -> Bool:
+    return match W.try_create(1, 1):
+        case Ok(_):
+            true
+        case Err(_):
+            false
+function unrelated() -> Int:
+    return 42
+)LANG","creation.lang");
+    auto first=session.compile(ast);
+    check(interpret(first.module,"main")==Value::boolean(true),"initial checked constructor");
+    check(session.compile(ast).report.hits==2,"constructor cache hit");
+    ast.structures[0].invariants[0].condition.kind=ExprKind::Less;
+    auto changed=session.compile(ast);
+    check(event(changed.report,"main").reason==QueryReason::DependencyChanged &&
+          event(changed.report,"unrelated").reason==QueryReason::Reused,"constructor owner metadata invalidates dependent only");
+    check(interpret(changed.module,"main")==Value::boolean(false),"tightened invariant becomes Err");
+    check(interpret(first.module,"main")==Value::boolean(true),"old snapshot remains valid");
+    check(changed.module.get()==hir::compile(ast).get(),"checked constructor cache matches cold compilation");
+}
+
+void blob_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function greet() -> Text:
+    return "hello"
+function main() -> Text:
+    return greet() + "!"
+function unrelated() -> Int:
+    return 42
+)LANG","blob.lang");
+    auto first=session.compile(ast);
+    check(interpret(first.module,"main").data=="hello!","blob literal initial");
+    check(session.compile(ast).report.hits==3,"blob functions reusable");
+    ast.functions[0].body[0].expressions[0].literal=Value::blob(Type::text(),"world");
+    auto changed=session.compile(ast);
+    check(event(changed.report,"greet").reason==QueryReason::DefinitionChanged &&
+        event(changed.report,"main").reason==QueryReason::Reused,"blob value-only edit reuses caller");
+    check(interpret(changed.module,"main").data=="world!" && interpret(first.module,"main").data=="hello!","blob snapshots independent");
+    check(changed.module.get()==hir::compile(ast).get(),"incremental blob matches cold");
+    CompilerSession bounded(SessionLimits{{},first.report.charged_bytes,4096});
+    ast.functions[0].body[0].expressions[0].literal=Value::blob(Type::text(),std::string(first.report.charged_bytes+1000,'x'));
+    auto large=bounded.compile(ast);
+    check(!event(large.report,"greet").retained && interpret(large.module,"greet").data.size()>first.report.charged_bytes,
+        "cached blob data charged and oversized definition not retained");
+}
+
+void sequence_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function slice(value: Text) -> Text:
+    return value[1:]
+function character() -> Char:
+    return 'a'
+function unrelated() -> Int:
+    return 42
+)LANG","sequence.lang");
+    auto first=session.compile(ast);
+    auto text=Value::blob(Type::text(),"aé😀");
+    check(interpret(first.module,"slice",{text}).data=="é😀","initial suffix");
+    check(session.compile(ast).report.hits==3,"sequence cache hit");
+    ast.functions[0].body[0].expressions[0].slice_mask=2;
+    ast.functions[1].body[0].expressions[0].literal=Value::character(0x1f600);
+    auto changed=session.compile(ast);
+    check(event(changed.report,"slice").reason==QueryReason::DefinitionChanged &&
+        event(changed.report,"character").reason==QueryReason::DefinitionChanged &&
+        event(changed.report,"unrelated").reason==QueryReason::Reused,"slice presence and Char participate in identity");
+    check(interpret(changed.module,"slice",{text}).data=="a" &&
+        interpret(first.module,"slice",{text}).data=="é😀","slice snapshots independent");
+    check(interpret(changed.module,"character")==Value::character(0x1f600) &&
+        interpret(first.module,"character")==Value::character('a'),"Char snapshots independent");
+    check(changed.module.get()==hir::compile(ast).get(),"incremental sequence matches cold");
+}
+
+void array_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(type Sample = Array[Int, 2]
+function size_of(values: Sample) -> UInt[64]:
+    return values.length()
+function main() -> UInt[64]:
+    return size_of(Array(1, 2))
+function unrelated() -> Int:
+    return 42
+)LANG","array.lang");
+    auto first=session.compile(ast);
+    check(interpret(first.module,"main").str()=="2","initial array extent");
+    check(session.compile(ast).report.hits==3,"array cached");
+    ast.aliases[0].underlying.extent=3;
+    auto& call=ast.functions[1].body[0].expressions[0];
+    call.args[0].args.push_back(call.args[0].args[1]);
+    auto changed=session.compile(ast);
+    check(event(changed.report,"size_of").reason==QueryReason::DefinitionChanged &&
+        event(changed.report,"main").reason==QueryReason::DefinitionChanged &&
+        event(changed.report,"unrelated").reason==QueryReason::Reused,"array shape identity invalidates only affected queries");
+    check(interpret(changed.module,"main").str()=="3" && interpret(first.module,"main").str()=="2","array extent snapshots independent");
+    check(changed.module.get()==hir::compile(ast).get(),"array cache cold equality");
+}
+
+void indexed_assignment_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function update(a: Array[Int, 2]) -> Array[Int, 2]:
+    var values = a
+    values[0] += 1
+    return values
+function unrelated() -> Int:
+    return 42
+)LANG","indices.lang");
+    auto first=session.compile(ast);
+    auto arg=Value::array(Type::array(Type::big_integer(),2),{numeric::parse_integer("10"),numeric::parse_integer("20")});
+    check(interpret(first.module,"update",{arg}).elements[0].str()=="11","initial indexed update");
+    check(session.compile(ast).report.hits==2,"assignment path cache hit");
+    ast.functions[0].body[1].target_path[0].index->literal=numeric::parse_integer("1");
+    auto revised=session.compile(ast);
+    check(event(revised.report,"update").reason==QueryReason::DefinitionChanged &&
+        event(revised.report,"unrelated").reason==QueryReason::Reused,"index expression participates in cache identity");
+    check(interpret(first.module,"update",{arg}).elements[0].str()=="11" &&
+        interpret(revised.module,"update",{arg}).elements[1].str()=="21","index edit preserves snapshots");
+    check(revised.module.get()==hir::compile(ast).get(),"indexed write incremental equals cold");
+}
+
+void for_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function source() -> List[Int]:
+    return [1, 2]
+function main() -> Int:
+    var total = 0
+    for value in source():
+        total += value
+    return total
+function untouched() -> Int:
+    return 42
+)LANG","iteration.lang");
+    auto first=session.compile(ast);
+    check(interpret(first.module,"main").str()=="3","initial for cache");
+    check(session.compile(ast).report.hits==3,"for warm cache");
+    ast.functions[0].body[0].expressions[0].args[0].literal=numeric::parse_integer("10");
+    auto revised=session.compile(ast);
+    check(event(revised.report,"source").reason==QueryReason::DefinitionChanged &&
+        event(revised.report,"main").reason==QueryReason::Reused &&
+        event(revised.report,"untouched").reason==QueryReason::Reused,"for source body edit keeps callers");
+    check(interpret(revised.module,"main").str()=="12" && interpret(first.module,"main").str()=="3","for old snapshot independent");
+    auto& loop=ast.functions[1].body[1];
+    loop.pattern->name="element";
+    loop.body[0].expressions[0].name="element";
+    auto renamed=session.compile(ast);
+    check(event(renamed.report,"main").reason==QueryReason::DefinitionChanged &&
+        event(renamed.report,"source").reason==QueryReason::Reused,"for binding pattern participates in query identity");
+    check(renamed.module.get()==hir::compile(ast).get() && interpret(renamed.module,"main").str()=="12","for cache equals cold semantics");
+}
+
+void iterator_queries() {
+    CompilerSession session;
+    const std::string base=R"LANG(struct Cursor:
+    n: Int[32]
+extend Cursor:
+    function next(self: Self) -> Option[(Int[32], Self)]:
+        if self.n <= 0:
+            return None
+        return Some((self.n, Cursor(self.n - 1)))
+function main() -> Int[32]:
+    var total: Int[32] = 0
+    for item in Cursor(3):
+        total += item
+    return total
+function untouched() -> Int:
+    return 42
+)LANG";
+    auto first=session.compile(frontend::parse(base,"cursor.lang"));
+    check(interpret(first.module,"main").str()=="6","direct iterator before iter exists");
+    auto revised_ast=frontend::parse(base+R"LANG(extend Cursor:
+    function iter(self: Self) -> Self:
+        return Cursor(self.n + 1)
+)LANG","cursor.lang");
+    auto revised=session.compile(revised_ast);
+    check(interpret(revised.module,"main").str()=="10" && interpret(first.module,"main").str()=="6",
+          "adding iter changes resolution; old snapshot stays valid");
+    check(event(revised.report,"main").reason!=QueryReason::Reused &&
+          event(revised.report,"untouched").reason==QueryReason::Reused,
+          "negative iter lookup invalidates affected caller but not unrelated function");
+    check(revised.module.get()==hir::compile(revised_ast).get(),"iterator query equals cold");
+}
+
+void access_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function measure(borrow value: Text) -> UInt[64]:
+    return value.byte_length()
+function call(value: Text) -> UInt[64]:
+    return measure(value)
+function unrelated() -> Bool:
+    return true
+)LANG","access.lang");
+    auto first=session.compile(ast);
+    check(session.compile(ast).report.hits==3,"access signature warm cache");
+    auto data=Value::blob(Type::text(),"abc");
+    ExecutionLimits exact;exact.blob_live_bytes=3;
+    check(interpret(first.module,"call",{data},exact).str()=="3","borrow initial ownership budget");
+    ast.functions[0].parameters[0].mode=hir::ParameterMode::Value;
+    auto revised=session.compile(ast);
+    check(event(revised.report,"measure").reason==QueryReason::DefinitionChanged &&
+        event(revised.report,"call").reason==QueryReason::DependencyChanged &&
+        event(revised.report,"unrelated").reason==QueryReason::Reused,"parameter mode is part of query contract");
+    check(revised.module.get()==hir::compile(ast).get(),"mode edit incremental equals cold");
+    check(interpret(first.module,"call",{data},exact).str()=="3","old borrow snapshot remains independent");
+    ExecutionLimits plenty;
+    check(interpret(revised.module,"call",{data},plenty).str()=="3","value-mode revised call works");
+    try { (void)interpret(revised.module,"call",{data},exact);check(false,"value mode must charge copied parameter"); }
+    catch (const Diagnostic& d) {check(d.code=="E_LIMIT","value call requires duplicate logical payload");}
+}
+
+void defer_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function cleanup(inout value: Int):
+    value += 1
+function main() -> Int:
+    var state = 0
+    do:
+        defer:
+            cleanup(inout state)
+    return state
+function unrelated() -> Int:
+    return 42
+)LANG","cleanup.lang");
+    auto first=session.compile(ast);
+    check(interpret(first.module,"main").str()=="1","defer dependency initial value");
+    check(session.compile(ast).report.hits==3,"defer cache warm");
+    // Body-only helper edit need not recreate the caller's cleanup MIR.
+    ast.functions[0].body[0].expressions[0].literal=numeric::parse_integer("2");
+    auto changed=session.compile(ast);
+    check(event(changed.report,"cleanup").reason==QueryReason::DefinitionChanged &&
+        event(changed.report,"main").reason==QueryReason::Reused &&
+        event(changed.report,"unrelated").reason==QueryReason::Reused,"deferred call body-only dependencies");
+    check(interpret(changed.module,"main").str()=="2" && interpret(first.module,"main").str()=="1",
+        "defer snapshots stay independent");
+    auto& registration=ast.functions[1].body[1].body[0];
+    registration.body.push_back(registration.body.front());
+    auto twice=session.compile(ast);
+    check(event(twice.report,"main").reason==QueryReason::DefinitionChanged &&
+        event(twice.report,"cleanup").reason==QueryReason::Reused,"defer action edit invalidates its owner only");
+    check(interpret(twice.module,"main").str()=="4" && twice.module.get()==hir::compile(ast).get(),
+        "incremental defer equals cold");
+}
+
+void resource_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(@noncopyable
+struct Key:
+    id: Int
+function drop[T](take x: T):
+    pass
+function main():
+    val key = Key(9)
+    drop(take key)
+)LANG","resource.lang");
+    auto first=session.compile(ast);
+    check(session.compile(ast).report.misses==0,"warm noncopyable generic");
+    ast.structures.front().resource=true;
+    rejects("E_RESOURCE",[&]{session.compile(ast);});
+    rejects("E_RESOURCE",[&]{hir::compile(ast);});
+    ast.structures.front().resource=false;
+    check(session.compile(ast).module.get()==first.module.get(),"restored noncopyable rule");
+}
+
+void copy_policy_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(struct Token:
+    id: Int
+function same[T](borrow item: T) -> T:
+    return item
+function main() -> Int:
+    val input = Token(5)
+    val copied = same(input)
+    return copied.id
+function unrelated() -> Int:
+    return 17
+)LANG","copy-policy.lang");
+    auto first=session.compile(ast);
+    check(session.compile(ast).report.misses==0,"warm copy policy");
+    ast.structures.front().noncopyable=true;
+    rejects("E_COPY",[&]{session.compile(ast);});
+    rejects("E_COPY",[&]{hir::compile(ast);});
+    ast.structures.front().noncopyable=false;
+    auto restored=session.compile(ast);
+    check(restored.module.get()==first.module.get() && interpret(restored.module,"main").str()=="5",
+          "reverting the copy rule restores the previous behavior");
+    ast.functions[0].parameters[0].mode=hir::ParameterMode::Take;
+    ast.functions[0].body[0].expressions[0].argument_mode=hir::ParameterMode::Take;
+    ast.functions[1].body[1].expressions[0].args[0].argument_mode=hir::ParameterMode::Take;
+    ast.structures.front().noncopyable=true;
+    auto revised=session.compile(ast);
+    check(event(revised.report,"unrelated").reason==QueryReason::Reused &&
+          revised.module.get()==hir::compile(ast).get(),"transfer repair preserves unrelated cache entries");
+}
+
+void take_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function consume(value: Text) -> UInt[64]:
+    return value.byte_length()
+function main() -> UInt[64]:
+    val text = "abc"
+    return consume(text)
+function unrelated() -> Int:
+    return 42
+)LANG","take.lang");
+    auto first=session.compile(ast);
+    check(interpret(first.module,"main").str()=="3","ordinary call first snapshot");
+    check(session.compile(ast).report.hits==3,"take signature cache warm");
+    ast.functions[0].parameters[0].mode=hir::ParameterMode::Take;
+    try { (void)session.compile(ast);check(false,"mode change must invalidate unmarked call"); }
+    catch (const Diagnostic& d) {check(d.code=="E_ACCESS","changed take contract invalidates cached call");}
+    ast.functions[1].body[1].expressions[0].args[0].argument_mode=hir::ParameterMode::Take;
+    auto revised=session.compile(ast);
+    check(event(revised.report,"unrelated").reason==QueryReason::Reused,"independent query reused on take edit");
+    ExecutionLimits exact;exact.blob_live_bytes=3;
+    check(interpret(revised.module,"main",{},exact).str()=="3" &&
+        revised.module.get()==hir::compile(ast).get(),"take transfer cache equals cold");
+    try { (void)interpret(first.module,"main",{},exact);check(false,"ordinary snapshot retains copy budget"); }
+    catch (const Diagnostic& d) {check(d.code=="E_LIMIT","previous ordinary call still requires copy");}
+}
+
+void deferred_result_queries() {
+    const std::string source=R"LANG(function top() -> Result[Int]:
+    return middle("offline", true)
+
+function middle[T](reason: T, ready: Bool) -> Result[Int]:
+    val n = check_ready(reason, ready)?
+    val add: (Int) -> Int effects [] = x => x + n
+    return Ok(add(2))
+
+function check_ready[T](reason: T, ready: Bool) -> Result[Int]:
+    if not ready:
+        return Err(reason)
+    return Ok(40)
+
+function unrelated() -> Int:
+    return 17
+
+@entry
+function main() -> Result[Unit]:
+    assert top()? == 42
+    assert unrelated() == 17
+    return Ok(())
+)LANG";
+    auto ast=frontend::parse(source,"deferred.lang");
+    auto direct=hir::compile(ast);
+    const auto& functions=direct.get().functions;
+    check(functions.size()==6 && functions[0].name=="top" && functions[1].name=="unrelated" &&
+          functions[2].name=="main" && functions[3].name=="middle::[Text]" &&
+          functions[4].capture_count==1 && functions[5].name=="check_ready::[Text]",
+          "inferred dependencies keep source order and lifted closures next to their owner");
+    CompilerSession session;
+    auto cold=session.compile(ast);
+    auto warm=session.compile(ast);
+    check(cold.report.misses==5 && warm.report.hits==5 && cold.module.get()==direct.get() &&
+          warm.module.get()==direct.get(),"cached bundles preserve concrete dependency order");
+    CompilerSession bounded(SessionLimits{{},1000000,2});
+    auto initial=bounded.compile(ast);
+    check(initial.report.evicted==3 && initial.report.retained_entries==2 &&
+          event(initial.report,"middle::[Text]").retained && event(initial.report,"check_ready::[Text]").retained,
+          "only the newest two complete queries survive staging");
+    auto partial=bounded.compile(ast);
+    check(partial.report.hits==2 && partial.report.evicted==3 && partial.module.get()==direct.get(),
+          "staging cannot evict a resident before its last lookup in the same build");
+    auto invalid=frontend::parse(R"LANG(function before() -> Int:
+    return 1
+function another() -> Int:
+    return 2
+function invalid() -> Int:
+    effects []
+    return Shared(1).get()
+)LANG","unverified.lang");
+    auto bytes=bounded.cache_bytes();
+    rejects("E_EFFECT",[&]{bounded.compile(invalid);});
+    check(bounded.cache_bytes()==bytes && bounded.compile(ast).report.hits==2,
+          "failed module verification discards staged entries without displacing unrelated residents");
+    const auto budget=cold.report.charged_bytes*9/10;
+    CompilerSession edits(SessionLimits{{},budget,4096});
+    for (int i=0;i<1000;++i) {
+        auto text=source;
+        auto replace=[&](std::string_view from,std::string_view to) {
+            text.replace(text.find(from),from.size(),to);
+        };
+        replace("\"offline\"",i%3==0?"false":i%3==1?"1":"\"offline\"");
+        replace("Ok(40)","Ok("+std::to_string(40+i)+")");
+        replace("== 42","== "+std::to_string(42+i));
+        auto program=frontend::parse(std::string(i%4,'\n')+text,"deferred.lang");
+        auto build=edits.compile(program);
+        check(build.report.charged_bytes<=budget && build.report.hits+build.report.misses==5,
+              "repeated specialization changes stay inside the query budget");
+        // The entry point asserts the current payload after the lifted call.
+        interpret(build.module,"main");
+        if (i%50==0) check(build.module.get()==hir::compile(program).get(),
+                            "shifted incremental bundles agree with one-shot MIR");
+    }
+}
+void effect_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function leaf() -> Int:
+    return 1
+function mid() -> Int:
+    return leaf()
+function top() -> Int:
+    effects []
+    return mid()
+function contract() -> Int:
+    requires mid() == 1
+    return 2
+)LANG","effects.lang");
+    auto initial=session.compile(ast);
+    check(initial.module.function("top").inferred_effects==0 && initial.module.function("mid").inferred_effects==0,"initial pure summary");
+    check(session.compile(ast).report.hits==4,"warm effect graph");
+    auto changed=frontend::parse("function leaf() -> Int:\n    return Shared(1).get()\n","effects.lang");
+    auto previous=ast.functions[0];
+    ast.functions[0].body=changed.functions[0].body;
+    rejects("E_EFFECT",[&]{session.compile(ast);});
+    ast.functions[2].effect_upper.reset();
+    rejects("E_EFFECT",[&]{session.compile(ast);}); // cached contract must also be checked
+    auto old_contract=ast.functions[3];
+    ast.functions[3].preconditions.clear();
+    auto new_effect=session.compile(ast);
+    check(new_effect.module.function("mid").inferred_effects==effect_identity &&
+        new_effect.module.function("top").inferred_effects==effect_identity,"body-only effect edit re-infers cached callers");
+    check(event(new_effect.report,"mid").reason==QueryReason::Reused,"body cache stays reusable");
+    check(initial.module.function("mid").inferred_effects==0,"verified prior snapshot remains pure");
+    ast.functions[0]=previous;
+    ast.functions[3]=old_contract;
+    auto restored=session.compile(ast);
+    check(restored.module.function("mid").inferred_effects==0 && restored.module.get()==hir::compile(ast).get(),
+        "effect summaries decrease on fresh graph recomputation");
+    auto structural=frontend::parse(R"LANG(struct Box[T]:
+    value: T
+interface Read:
+    function read(self: Self) -> Int:
+        effects []
+extend[T] Box[T]:
+    function read(self: Self) -> Int:
+        return 1
+function require_read[X: Read](x: X) -> Int:
+    return 42
+function main() -> Int:
+    return require_read(Box(1))
+)LANG","effect-proof.lang");
+    CompilerSession proof;
+    auto first=proof.compile(structural);
+    check(first.module.get()==hir::compile(structural).get(),"cold proof equivalence");
+    auto warm=proof.compile(structural);
+    check(warm.report.hits==first.report.misses && warm.module.get()==first.module.get(),"effect proof replay on cache hits");
+    auto identity=frontend::parse("function replacement() -> Int:\n    return Shared(1).get()\n","effect-proof.lang");
+    structural.method_groups[0].methods[0].body=identity.functions[0].body;
+    rejects("E_EFFECT",[&]{proof.compile(structural);});
+}
+
+void callable_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function leaf(x: Int) -> Int:
+    return x
+function main() -> Int:
+    val cb: (Int) -> Int effects [] = leaf
+    return cb(7)
+function unused_reference() -> Int:
+    val cb: (Int) -> Int effects [] = leaf
+    return 1
+)LANG","callable-session.lang");
+    auto first=session.compile(ast);
+    check(interpret(first.module,"main").str()=="7" && session.compile(ast).report.hits==3,"callable warm reuse");
+    auto changed=frontend::parse("function leaf(x: Int) -> Int:\n    return Shared(x).get()\n","replacement.lang");
+    auto old=ast.functions[0].body;
+    ast.functions[0].body=changed.functions[0].body;
+    rejects("E_EFFECT",[&]{session.compile(ast);});
+    ast.functions[0].body=old;
+    auto fixed=session.compile(ast);
+    check(fixed.module.get()==hir::compile(ast).get() && event(fixed.report,"main").reason==QueryReason::Reused,
+        "invalid inferred reference bound rechecked on cache replay");
+    auto higher=frontend::parse(R"LANG(function identity[T](x: T) -> T:
+    effects []
+    return x
+function main() -> Int:
+    val cb: (Int) -> Int effects [] = identity
+    return cb(7)
+)LANG","callable-generics.lang");
+    auto initial=session.compile(higher);
+    auto again=session.compile(higher);
+    check(again.report.hits==initial.report.misses && again.module.get()==initial.module.get(),
+        "generic reference specialization replay");
+    auto fields=frontend::parse(R"LANG(struct Holder:
+    callback: (Int) -> Int effects []
+function identity(x: Int) -> Int:
+    effects []
+    return x
+function main() -> Int:
+    val item = Holder(identity)
+    return item.callback(7)
+)LANG","callable-field.lang");
+    auto before=session.compile(fields);
+    check(interpret(before.module,"main").str()=="7","invoke field");
+    auto extra=frontend::parse(R"LANG(extend Holder:
+    function callback(self: Self, x: Int) -> Int:
+        return x + 1
+)LANG","method.lang");
+    fields.method_groups=extra.method_groups;
+    auto after=session.compile(fields);
+    check(event(after.report,"main").reason==QueryReason::DependencyChanged &&
+        interpret(after.module,"main").str()=="8","new receiver method invalidates callable field fallback");
+}
+
+void closure_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(type Fn = (Int) -> Int effects []
+function leaf(x: Int) -> Int:
+    return x + 1
+function identity[T](value: T) -> T:
+    return value
+function factory(offset: Int) -> Fn:
+    return x => identity(leaf(x + offset))
+function main() -> Int:
+    val cb = factory(5)
+    return cb(1)
+)LANG","closure-session.lang");
+    auto first=session.compile(ast);
+    check(interpret(first.module,"main").str()=="7" && first.module.get()==hir::compile(ast).get(),"lifted lambda and nested demand cold parity");
+    auto warm=session.compile(ast);
+    check(warm.report.hits==first.report.misses && warm.module.get()==first.module.get(),"parent cache bundle replays lifted body and generic demands");
+    auto changed=frontend::parse("function leaf(x: Int) -> Int:\n    return Shared(x).get()\n","replacement.lang");
+    auto old=ast.functions[0].body;ast.functions[0].body=changed.functions[0].body;
+    rejects("E_EFFECT",[&]{session.compile(ast);});
+    ast.functions[0].body=old;
+    auto recovered=session.compile(ast);
+    check(recovered.module.get()==hir::compile(ast).get() && event(recovered.report,"factory").reason==QueryReason::Reused,
+        "cached lambda effect upper rechecked after callee body edit");
+    ast.functions[0].parameters[0].type=Type::boolean();
+    rejects("E_TYPE",[&]{session.compile(ast);});
+    ast.functions[0].parameters[0].type=Type::big_integer();
+    auto restored=session.compile(ast);
+    check(restored.module.get()==hir::compile(ast).get(),"lambda body dependency invalidates parent query");
+}
+
+void console_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function leaf():
+    ignore console.write("x")
+function caller():
+    leaf()
+)LANG","console-session.lang");
+    auto first=session.compile(ast);
+    check(first.module.function("caller").inferred_effects==effect_io,"cold IO effect propagates");
+    auto warm=session.compile(ast);
+    check(warm.report.hits==2 && warm.module.get()==first.module.get(),"cached console effect reverified");
+    auto replacement=frontend::parse("function leaf():\n    pass\n","pure.lang");
+    ast.functions[0].body=replacement.functions[0].body;
+    auto pure=session.compile(ast);
+    check(event(pure.report,"caller").reason==QueryReason::Reused && pure.module.function("caller").inferred_effects==0,
+        "reused caller drops inferred IO effect after callee edit");
+    auto replaced=frontend::parse("function replacement(text: Text) -> Result[Unit, ConsoleError]:\n    return Ok(())\n","raw.lang");
+    replaced.functions[0].name="console.write";
+    ast.functions[0].body=frontend::parse("function leaf():\n    ignore console.write(\"x\")\n","leaf.lang").functions[0].body;
+    auto intrinsic=session.compile(ast);
+    check(intrinsic.module.function("caller").inferred_effects==effect_io,"restored intrinsic");
+    ast.functions.push_back(replaced.functions[0]);
+    auto shadow=session.compile(ast);
+    check(event(shadow.report,"leaf").reason==QueryReason::DependencyChanged && shadow.module.function("caller").inferred_effects==0 &&
+        shadow.module.get()==hir::compile(ast).get(),"intrinsic negative dependency invalidated by actual qualified symbol");
+    ast.functions.pop_back();
+    auto source_shadow=frontend::parse(R"LANG(struct console:
+    pass
+extend console:
+    function write(text: Text) -> Result[Unit, ConsoleError]:
+        effects []
+        return Ok(())
+)LANG","module.lang");
+    ast.structures=source_shadow.structures;
+    ast.method_groups=source_shadow.method_groups;
+    auto method=session.compile(ast);
+    check(method.module.function("caller").inferred_effects==0 && method.module.get()==hir::compile(ast).get(),
+        "source associated method shadows core console namespace");
+    ast.method_groups.clear();
+    ast.structures.clear();
+    auto restored=session.compile(ast);
+    check(restored.module.function("caller").inferred_effects==effect_io && restored.module.get()==hir::compile(ast).get(),
+        "removing source method restores console effect");
+
+}
+
+void script_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function step() -> Result[Int, Bool]:
+    return Ok(1)
+val value = step()?
+assert value == 1
+)LANG","script-session.lang");
+    auto first=session.compile(ast);
+    auto name=std::string(implicit_script_name);
+    check(first.module.entrypoint().implicit_script && first.module.entrypoint().result==Type::result(Type::unit(),Type::boolean()),
+        "cold script signature inferred");
+    auto warm=session.compile(ast);
+    check(warm.report.hits==2 && warm.module.get()==first.module.get(),"warm script retained without a callable signature");
+    auto edited=frontend::parse("function step() -> Result[Int, Bool]:\n    return Ok(2)\n","edit.lang");
+    ast.functions[0].body=edited.functions[0].body;
+    auto reused=session.compile(ast);
+    check(event(reused.report,name).reason==QueryReason::Reused,"script cache survives body-only callee edit");
+    rejects("E_ASSERT",[&]{interpret(reused.module,name);});
+    auto changed=frontend::parse("function step() -> Result[Int, Text]:\n    return Err(\"failure\")\n","edit.lang");
+    ast.functions[0].result=changed.functions[0].result;
+    ast.functions[0].body=changed.functions[0].body;
+    auto retyped=session.compile(ast);
+    check(event(retyped.report,name).reason==QueryReason::DependencyChanged &&
+        retyped.module.entrypoint().result==Type::result(Type::unit(),Type::text()) &&
+        retyped.module.get()==hir::compile(ast).get(),"script re-infers error after callee signature change");
+    auto script=frontend::parse("pass\n","script-session.lang");
+    ast.script_body=script.script_body;ast.script_span=script.script_span;
+    auto no_error=session.compile(ast);
+    check(event(no_error.report,name).reason==QueryReason::DefinitionChanged &&
+        no_error.module.entrypoint().result==Type::unit(),"editing script removes propagation type");
+    ast.script_span.reset();
+    auto absent=session.compile(ast);
+    rejects("E_ENTRY",[&]{absent.module.entrypoint();});
+    ast.script_span=script.script_span;
+    auto restored=session.compile(ast);
+    check(event(restored.report,name).reason==QueryReason::Missing && restored.module.get()==hir::compile(ast).get(),
+        "script removal evicts cache; restoration is cold");
+}
+
+Program module_project(std::string_view root,std::string_view left,std::string_view selected,bool mocked=false,bool hidden=false) {
+    auto namespaces=std::make_shared<SourceNamespaces>();
+    auto register_functions=[&](Program& program,const std::string& module,const std::string& file) {
+        auto& scope=namespaces->files[file];
+        scope.module=module;
+        auto& symbols=namespaces->modules[module];
+        for (auto& fn:program.functions) {
+            auto identity=module_identity(module,fn.name);
+            scope.direct.emplace(fn.name,identity);
+            symbols.emplace(fn.name,ModuleSymbol{identity,!(hidden && module=="left"),fn.span});
+            fn.name=std::move(identity);
+        }
+    };
+    auto program=frontend::parse(root,"app.lang");
+    register_functions(program,"app","app.lang");
+    auto& app=namespaces->files.at("app.lang");
+    app.direct.emplace("chosen",module_identity(selected,"score"));
+    app.qualifiers.emplace("qualified","left");
+    if (mocked) app.qualifiers.emplace("console","mock");
+    for (const auto& module:{std::string("left"),std::string("right"),std::string("mock")}) {
+        auto text=left;
+        if (module=="right") text="function score() -> Int:\n    return 20\n";
+        if (module=="mock") text="function write_line(line: Text) -> Result[Unit, ConsoleError]:\n    return Ok(())\n";
+        auto file=module+".lang";
+        auto dependency=frontend::parse(text,file);
+        register_functions(dependency,module,file);
+        for (auto& fn:dependency.functions) program.functions.push_back(std::move(fn));
+    }
+    for (auto& enumeration:program.enums) {
+        auto identity=module_identity("app",enumeration.name);
+        app.direct.emplace(enumeration.name,identity);
+        namespaces->modules.at("app").emplace(enumeration.name,ModuleSymbol{identity,false,enumeration.span});
+        enumeration.name=std::move(identity);
+    }
+    program.namespaces=std::move(namespaces);
+    return program;
+}
+
+void module_queries() {
+    const std::string root=R"LANG(function main() -> Int:
+    val selected: () -> Int effects [] = () => chosen()
+    return selected()
+function through_module() -> Int:
+    return qualified.score()
+function output():
+    ignore console.write_line("hello")
+function make():
+    ignore Some(7)
+)LANG";
+    constexpr std::string_view initial="function score() -> Int:\n    return 10\n";
+    constexpr std::string_view edited="function score() -> Int:\n    return 123456\n";
+    CompilerSession session;
+    auto equivalent=[&](const Program& program) {
+        auto current=session.compile(program);
+        check(current.module.get()==hir::compile(program).get(),"scoped warm MIR differs from cold MIR");
+        return current;
+    };
+    auto first=equivalent(module_project(root,initial,"left"));
+    check(interpret(first.module,"app::main").str()=="10","base imported lambda target");
+    auto warm=equivalent(module_project(root,initial,"left"));
+    check(warm.report.misses==0 && warm.report.hits==first.report.misses,"all unchanged scoped queries reused");
+    auto body=equivalent(module_project(root,edited,"left"));
+    check(body.report.misses==1 && event(body.report,"left::score").reason==QueryReason::DefinitionChanged,
+          "body edit checks only the imported definition with unchanged signature");
+    check(interpret(body.module,"app::main").str()=="123456" && interpret(first.module,"app::main").str()=="10",
+          "reused closure calls the new implementation without changing the prior snapshot");
+    auto retarget=equivalent(module_project(root,edited,"right"));
+    const auto& lookup=event(retarget.report,"app::main");
+    check(retarget.report.misses==1 && lookup.reason==QueryReason::NameResolutionChanged && lookup.dependency=="chosen",
+          "retargeting an alias with the same signature invalidates the lambda's function bundle");
+    check(interpret(retarget.module,"app::main").str()=="20","lambda follows the resolved alias rather than a stale canonical identity");
+    auto mock=equivalent(module_project(root,edited,"right",true));
+    check(mock.report.misses==1 && event(mock.report,"app::output").reason==QueryReason::NameResolutionChanged &&
+          mock.module.function("app::output").inferred_effects==0 && retarget.module.function("app::output").inferred_effects==effect_io,
+          "adding a namespace alias displaces a previously unqualified core fallback");
+    auto enum_source=root+"enum Local:\n    Some(value: Int)\n";
+    auto new_variant=equivalent(module_project(enum_source,edited,"right",true));
+    const auto& variant_event=event(new_variant.report,"app::make");
+    check(new_variant.report.misses==1 && variant_event.reason==QueryReason::DependencyChanged &&
+          variant_event.dependency=="<variant:app:Some>","a newly available scoped enum variant invalidates the core variant fallback");
+    auto concealed=module_project(enum_source,edited,"right",true,true);
+    auto assert_private=[&](auto&& compile) {
+        try {compile();}
+        catch (const Diagnostic& d) {
+            check(d.code=="E_VISIBILITY" && d.span.file=="app.lang" && d.span.begin==root.find("qualified.score") &&
+                  !d.related.empty() && d.related.front().span.file=="left.lang","visibility error reports the original use and declaration");
+            return;
+        }
+        throw std::runtime_error("private imported member was reused");
+    };
+    assert_private([&]{session.compile(concealed);});
+    assert_private([&]{hir::compile(concealed);});
+    equivalent(module_project(enum_source,edited,"right",true));
+    CompilerSession cold(SessionLimits{{},0,4096});
+    auto uncached=cold.compile(module_project(enum_source,edited,"right",true));
+    check(uncached.report.hits==0 && uncached.report.charged_bytes==0 && uncached.module.get()==new_variant.module.get(),
+          "zero-budget scoped queries remain equivalent and retain no data");
+}
+
+void shifted_queries() {
+    constexpr std::string_view suffix=R"LANG(function identity[T](value: T) -> T:
+    return value
+function expand(value: Int) -> Int:
+    requires value >= 0
+    val wrap: (Int) -> Int effects [] = n => identity(n)
+    defer:
+        ignore wrap(3)
+    return match Some(wrap(value)):
+        case Some(found):
+            found
+        case None:
+            0
+@entry
+function main():
+    assert expand(7) == 8, "position"
+)LANG";
+    const auto before=std::string("function edited() -> Int:\n    return 1\n\n")+std::string(suffix);
+    const auto after=std::string("function edited() -> Int:\n    val a = 300\n    return a\n\n")+std::string(suffix);
+    auto check_snapshot=[&](CompilerSession& session,const std::string& source) {
+        auto program=frontend::parse(source,"shift.lang");
+        auto current=session.compile(program);
+        check(current.module.get()==hir::compile(program).get(),"rebased MIR including source positions matches a cold compile");
+        try {interpret(current.module,"main");}
+        catch (const Diagnostic& d) {
+            check(d.code=="E_ASSERT" && d.span.begin==source.find("assert expand"),"rebased runtime assertion selects the edited source offset");
+            return current;
+        }
+        throw std::runtime_error("expected assertion failure after reusing body");
+    };
+    CompilerSession session;
+    check_snapshot(session,before);
+    auto moved=check_snapshot(session,after);
+    check(moved.report.misses==1 && event(moved.report,"expand").reason==QueryReason::Reused &&
+          event(moved.report,"main").reason==QueryReason::Reused,"length-changing edit preserves later functions and the lifted lambda");
+    check(check_snapshot(session,before).report.misses==1,"shifting source locations backwards also reuses unchanged functions");
+    auto invalid=after;
+    invalid.replace(invalid.find("return value"),12,"return true");
+    auto malformed=frontend::parse(invalid,"shift.lang");
+    auto check_error=[&](auto&& compile) {
+        try {compile();}
+        catch (const Diagnostic& d) {
+            check(d.code=="E_TYPE" && !d.related.empty() && d.related.back().span.begin==invalid.find("identity(n)"),
+                 "replayed specialization demand reports its relocated lambda call");
+            return;
+        }
+        throw std::runtime_error("expected invalid concrete specialization");
+    };
+    check_error([&]{session.compile(malformed);});
+    check_error([&]{hir::compile(malformed);});
+}
+
+void initializer_queries() {
+    CompilerSession session;
+    auto parse=[](std::string value) {
+        return frontend::parse("struct Box:\n    n: Int"+value+
+            "\nfunction read() -> Int:\n    return Box().n\nfunction explicit_value() -> Int:\n    return Box(9).n\n","fields.lang");
+    };
+    auto original=session.compile(parse(" = 1"));
+    auto changed=parse(" = 2");
+    auto warm=session.compile(changed);
+    check(warm.module.get()==hir::compile(changed).get(),"field default change matches cold build");
+    check(interpret(original.module,"read").str()=="1" && interpret(warm.module,"read").str()=="2",
+          "updated initializer does not mutate prior snapshot");
+    check(event(warm.report,"read").reason==QueryReason::Reused &&
+          event(warm.report,"explicit_value").reason==QueryReason::Reused,"initializer edit preserves constructor callers");
+    rejects("E_ARGUMENT",[&]{session.compile(parse(""));});
+    auto restored=session.compile(parse(" = 3"));
+    check(interpret(restored.module,"read").str()=="3","default restored after missing argument error");
+
+    auto arguments=[](std::string value) {
+        return frontend::parse("function choose(x: Int, y: Int, z: Int"+value+") -> Int:\n    return z\n"
+            "function omitted() -> Int:\n    return choose(y = 3, x = 7)\n"
+            "function supplied() -> Int:\n    return choose(3, 7, 9)\n","defaults.lang");
+    };
+    auto first=session.compile(arguments(" = x + 1"));
+    auto second=session.compile(arguments(" = x + 2"));
+    check(interpret(first.module,"omitted").str()=="8" && interpret(second.module,"omitted").str()=="9",
+          "default edit leaves old snapshot unchanged");
+    check(event(second.report,"omitted").reason==QueryReason::Reused &&
+          event(second.report,"supplied").reason==QueryReason::Reused,"default edit reuses callers");
+    auto rebound=arguments(" = y + 2");
+    auto third=session.compile(rebound);
+    check(interpret(third.module,"omitted").str()=="5" && third.module.get()==hir::compile(rebound).get(),
+          "changing the parameter read by a default rebinds the caller");
+    rejects("E_ARGUMENT",[&]{session.compile(arguments(""));});
+    check(interpret(session.compile(arguments(" = x").functions).module,"omitted").str()=="7",
+          "definition-only API resolves defaults");
+
+    auto inputs=[](std::string field) {
+        return frontend::parse("struct Point:\n    x: Int\n    y: Int\n    z: Int = "+field+
+            "\nfunction projection() -> Int:\n    return Point(y = 7, x = 4).z\n","point.lang");
+    };
+    auto x=session.compile(inputs("x"));
+    auto other=inputs("y");
+    auto y=session.compile(other);
+    check(interpret(x.module,"projection").str()=="4" && interpret(y.module,"projection").str()=="7",
+          "same-type initializer input changed order");
+    check(y.module.get()==hir::compile(other).get(),"field dependency rebinding matches cold build");
+}
+
+void visibility_queries() {
+    CompilerSession session;
+    auto model=frontend::parse("struct Box:\n    value: Int = 7\n","model.lang");
+    model.functions=frontend::parse("function read() -> Int:\n    return Box().value\n","consumer.lang").functions;
+    auto before=session.compile(model);
+    check(interpret(before.module,"read").str()=="7","public projection");
+    model.structures[0].fields[0].module_only=true;
+    rejects("E_VISIBILITY",[&]{session.compile(model);});
+    model.structures[0].fields[0].module_only=false;
+    check(session.compile(model).module.get()==before.module.get(),"restoring field visibility");
+}
+
+void chain_queries() {
+    CompilerSession session;
+    auto source=[](char op) {
+        return std::string("function main() -> Int:\n    return 40 + 3 ")+op+" 1 + 2\n";
+    };
+    for (char op:{'+','-','+'}) {
+        auto ast=frontend::parse(source(op),"chain.lang",frontend::local_input);
+        auto cold=session.compile(ast);
+        check(cold.report.misses==1,"operator change invalidates chain");
+        check(session.compile(ast).report.hits==1,"chain reuse");
+        // The bounded parser still builds a binary tree for this expression.
+        auto tree=frontend::parse(source(op),"chain.lang");
+        check(cold.module.get()==hir::compile(tree).get(),"chain changes MIR or source spans");
+    }
+}
+
+void entry_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse("@entry\nfunction launch():\n    pass\nfunction other():\n    pass\n","entry.lang");
+    auto first=session.compile(ast);
+    check(first.module.entrypoint().name=="launch","cold entry metadata");
+    auto warm=session.compile(ast);
+    check(warm.report.hits==2 && warm.module.entrypoint().name=="launch","warm entry metadata");
+    ast.functions[1].entry_attribute=ast.functions[0].entry_attribute;
+    rejects("E_ENTRY",[&]{session.compile(ast);});
+    ast.functions[0].entry_attribute.reset();
+    auto changed=session.compile(ast);
+    check(changed.module.entrypoint().name=="other" && changed.module.get()==hir::compile(ast).get(),"entry change invalidates cache");
+}
+
+}
+int main() {
+    try {
+        queries(); budgets(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); generic_function_queries(); interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
+        chain_queries(); module_queries(); visibility_queries(); shifted_queries(); initializer_queries();
+        std::cout<<"Queries: "<<checks<<" checks, 0 failures\n";
+    } catch (const std::exception& e) {
+        std::cerr<<"FAILED: "<<e.what()<<'\n';
+        return 1;
+    }
+}

@@ -1,0 +1,29 @@
+# The caller owns the stream. This function consumes only the header.
+function read_header(inout rows: Reader[Text]) -> Result[Option[Text], FileError]:
+    match rows.next():
+        case Some(item):
+            return Ok(Some(item?))
+        case None:
+            return Ok(None)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    with val rows = stdin.lines(max_bytes = 65536):
+        match read_header(inout rows):
+            case Ok(Some(header)):
+                stdout.write_line(f"Columns: {header}")?
+            case Err(_):
+                stderr.write_line("Cannot read header")?
+                return Ok(ExitStatus(1))
+            case Ok(None):
+                stderr.write_line("Missing header")?
+                return Ok(ExitStatus(2))
+
+        for (number, item) in enumerate(rows, start = 1):
+            match item:
+                case Ok(line):
+                    stdout.write_line(f"{number} {line}")?
+                case Err(_):
+                    stderr.write_line(f"Cannot read record {number}")?
+                    return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

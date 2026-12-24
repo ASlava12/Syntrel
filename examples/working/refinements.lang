@@ -1,0 +1,19 @@
+# A percentage and a time window cannot accidentally hold invalid data.
+type Byte = UInt[8]
+distinct type Percentage = Byte where value <= 100
+
+struct Window:
+    var start: Int
+    end: Int
+    invariant 0 <= start and start <= end
+
+function report(raw: Byte, start: Int, end: Int) -> record(progress: Percentage, window: Window):
+    return record(progress = Percentage(raw), window = Window(start, end))
+
+function resize(window: Window, start: Int) -> Window:
+    var changed = window
+    changed.start = start
+    return changed
+
+function raw_value(progress: Percentage) -> Byte:
+    return progress as Byte

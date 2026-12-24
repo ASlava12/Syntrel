@@ -1,0 +1,12 @@
+{
+  "cases": 12,
+  "field_checks": 24,
+  "absolute_token_span_checks": 152,
+  "depth": 300,
+  "host_recursion_limit": 200,
+  "deep_checks": 6,
+  "failures": [],
+  "limitations": [
+    "lexical parts and field trees only; no runtime formatting or performance guarantee"
+  ]
+}

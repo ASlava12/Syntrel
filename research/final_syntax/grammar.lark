@@ -1,0 +1,264 @@
+// Concrete surface syntax v1.0. Reference grammar (Lark EBNF).
+// Semantic constraints (types, access rights, effects, contexts) are specified
+// in docs/syntax.md, not inferred by this grammar.
+start: _NL* statement*
+?statement: simple_line
+          | if_block | match_block | do_block | typed_do_block
+          | while_block | for_block | with_block | unsafe_block | defer_block
+          | comptime_block | init_block | deinit_block | module_statement
+          | value_binding | value_assignment | value_return | value_ignore
+          | declaration
+
+simple_line: simple_statement _NL
+?simple_statement: binding | assignment | return_simple
+                 | "break" -> break_statement
+                 | "continue" -> continue_statement
+                 | "pass" -> pass_statement
+                 | "ignore" expr -> ignore_statement
+                 | "assert" expr ["," expr] -> assert_statement
+                 | import_statement | from_import
+                 | expr -> expression_statement
+
+binding: binding_head "=" expr
+binding_head: binding_kind bind_target [":" type_expr]
+binding_kind: "val" -> immutable_binding
+            | "var" -> mutable_binding
+?bind_target: NAME -> name_binding
+            | "_" -> discard_binding
+            | _LPAR bind_target "," [bind_target ("," bind_target)* [","]] _RPAR -> tuple_binding
+
+assignment: lvalue assign_op expr
+!assign_op: "=" | "+=" | "-=" | "*=" | "**=" | "/=" | "//=" | "%=" | "&=" | "^=" | "|=" | "<<=" | ">>="
+lvalue: NAME lvalue_tail*
+?lvalue_tail: "." NAME -> field_target
+            | _LSQB expr _RSQB -> index_target
+
+return_simple: "return" [expr]
+value_binding: binding_head "=" value_block
+value_assignment: lvalue assign_op value_block
+value_return: "return" value_block
+value_ignore: "ignore" value_block
+?value_block: if_block | match_block | do_block | typed_do_block | with_block | unsafe_block | comptime_block
+suite: ":" _NL _INDENT statement+ _DEDENT
+if_block: "if" expr suite elif_clause* [else_clause]
+elif_clause: "elif" expr suite
+else_clause: "else" suite
+match_block: "match" expr ":" _NL _INDENT case_arm+ _DEDENT
+case_arm: "case" pattern ["if" expr] suite
+do_block: "do" suite
+typed_do_block: "do" "->" type_expr suite
+while_block: "while" expr suite
+for_block: "for" bind_target "in" expr suite
+with_block: "with" ["val" bind_target "="] expr suite
+unsafe_block: "unsafe" suite
+defer_block: "defer" suite
+comptime_block: "comptime" suite
+init_block: attribute* "init" suite
+deinit_block: attribute* "deinit" suite
+
+?pattern: or_pattern
+?or_pattern: simple_pattern ("|" simple_pattern)+ -> alternative_pattern
+           | simple_pattern
+?simple_pattern: "_" -> wildcard_pattern
+               | "val" NAME -> capture_pattern
+               | "=" qualified_name -> value_pattern
+               | pattern_literal -> literal_pattern
+               | qualified_name [_LPAR pattern_args _RPAR] -> value_or_constructor_pattern
+               | _LPAR _RPAR -> unit_pattern
+               | _LPAR pattern _RPAR -> grouped_pattern
+               | _LPAR pattern "," [pattern ("," pattern)* [","]] _RPAR -> tuple_pattern
+               | _LSQB [pattern_list] _RSQB -> list_pattern
+               | "record" _LPAR record_pattern_item ("," record_pattern_item)* [","] _RPAR -> record_pattern
+!pattern_literal: INT | FLOAT | "-" INT | "-" FLOAT | CHAR | TEXT_STRING | RAW_STRING | BYTE_STRING | "true" | "false"
+// One rest marker per immediate list is enforced with paired source diagnostics.
+pattern_list: list_pattern_item ("," list_pattern_item)* [","]
+?list_pattern_item: pattern
+                  | "*" ["val"] NAME -> rest_capture_pattern
+                  | "*" "_" -> rest_discard_pattern
+// Named structural fields use the same '=' separator as constructor patterns.
+?record_pattern_item: record_pattern_field | record_pattern_rest
+record_pattern_field: NAME "=" pattern
+record_pattern_rest: "*" "_"
+pattern_args: pattern_arg ("," pattern_arg)* [","]
+?pattern_arg: NAME "=" pattern -> named_pattern
+            | "*" "_" -> constructor_pattern_rest
+            | pattern
+
+module_statement: attribute* "module" qualified_name _NL
+import_statement: "import" qualified_name ["as" NAME]
+from_import: "from" qualified_name "import" (import_item ("," import_item)* | _LPAR import_item ("," import_item)* [","] _RPAR)
+import_item: NAME ["as" NAME]
+
+// Attributes and visibility apply only to declarations (including module bindings).
+declaration: attribute* visibility? decl_body
+           | attribute+ visibility? visible_binding
+           | visibility visible_binding
+           | foreign_definition
+?decl_body: function_definition | struct_definition | enum_definition
+          | interface_definition | impl_definition | extend_definition
+          | alias_definition | distinct_definition
+
+visible_binding: binding _NL | value_binding
+attribute: attribute_head _NL
+inline_attribute: attribute_head
+attribute_head: "@" qualified_name [_LPAR arguments _RPAR]
+!visibility: "public" | "package" | "module" | "private"
+
+function_definition: function_head ":" _NL _INDENT function_clause* statement+ _DEDENT
+function_head: "function" NAME [generic_params] _LPAR [parameters] _RPAR ["->" type_expr]
+parameters: parameter ("," parameter)* [","]
+parameter: inline_attribute* mode? parameter_name [":" type_expr] ["=" expr]
+?parameter_name: NAME | discard_parameter
+discard_parameter: "_"
+!mode: "borrow" | "inout" | "take" | "share"
+function_clause: "requires" expr _NL -> precondition
+               | "ensures" expr _NL -> postcondition
+               | "effects" effect_spec _NL -> effects_clause
+               | capture_clause _NL -> function_captures
+capture_clause: "captures" _LSQB [capture_item ("," capture_item)* [","]] _RSQB
+capture_item: mode? NAME
+effect_spec: _LSQB _RSQB -> pure_effects
+           | _LSQB qualified_name ("," qualified_name)* [","] _RSQB -> named_effects
+
+generic_params: _LSQB generic_param ("," generic_param)* [","] _RSQB
+?generic_param: inline_attribute* NAME [":" type_ref ("&" type_ref)*] -> type_parameter
+              | inline_attribute* constant_parameter_marker NAME ":" type_expr -> constant_parameter
+// Retain the actual declaration-head position even when a generic list
+// permits a physical line break between comptime and its name.
+constant_parameter_marker: "comptime"
+
+alias_definition: "type" NAME [generic_params] "=" type_expr _NL
+distinct_definition: "distinct" "type" NAME [generic_params] "=" type_expr [where_clause] _NL
+where_clause: "where" expr
+struct_definition: "struct" NAME [generic_params] ":" _NL _INDENT struct_item+ _DEDENT
+?struct_item: field_decl | "invariant" expr _NL -> invariant_clause | "pass" _NL -> empty_struct
+field_decl: attribute* visibility? field_mutability? NAME ":" type_expr ["=" expr] _NL
+field_mutability: "var" -> mutable_field
+enum_definition: "enum" NAME [generic_params] ":" _NL _INDENT enum_variant+ _DEDENT
+enum_variant: attribute* NAME [_LPAR variant_field ("," variant_field)* [","] _RPAR] _NL
+variant_field: inline_attribute* NAME ":" type_expr
+
+interface_definition: "interface" NAME [generic_params] ["extends" (type_ref ("," type_ref)* | _LPAR type_ref ("," type_ref)* [","] _RPAR)] ":" _NL _INDENT signature+ _DEDENT
+signature: attribute* visibility? function_head _NL 
+// A signature's terminating newline or contract suite is compulsory.
+         | attribute* visibility? function_head ":" _NL _INDENT function_clause+ _DEDENT
+impl_definition: "impl" [generic_params] type_ref "for" type_expr ":" _NL _INDENT method_definition+ _DEDENT
+extend_definition: "extend" [generic_params] type_expr ":" _NL _INDENT method_definition+ _DEDENT
+method_definition: attribute* visibility? function_definition
+// A bodyless module/local declaration is admissible only with @extern.
+foreign_definition: attribute+ visibility? function_head _NL
+                  | attribute+ visibility? function_head ":" _NL _INDENT function_clause+ _DEDENT
+
+// Types. Explicit expression specialization uses ::[...], never ordinary [].
+?type_expr: function_type | type_atom
+?type_atom: type_ref
+          | "dyn" type_ref -> dynamic_interface
+          | "record" _LPAR type_field ("," type_field)* [","] _RPAR -> structural_record_type
+          | _LPAR type_expr _RPAR -> grouped_type
+          | _LPAR type_expr "," [type_expr ("," type_expr)* [","]] _RPAR -> tuple_type
+type_ref: qualified_name [type_arguments]
+type_field: inline_attribute* NAME ":" type_expr
+function_type: _LPAR [function_type_param ("," function_type_param)* [","]] _RPAR "->" type_atom ["effects" effect_spec]
+function_type_param: mode? type_expr
+type_arguments: _LSQB type_arg ("," type_arg)* [","] _RSQB
+?type_arg: type_expr
+         | INT -> integer_type_argument
+         | "comptime" _LPAR expr _RPAR -> computed_type_argument
+
+// Expression precedence, low to high. Lambda is deliberately outermost.
+?expr: lambda_expr | pipe_expr
+lambda_expr: capture_clause? _LPAR [lambda_params] _RPAR "=>" expr
+           | capture_clause? lambda_single_param "=>" expr
+lambda_single_param: parameter_name -> lambda_params
+lambda_params: parameter_name ("," parameter_name)* [","]
+?pipe_expr: or_expr ("|>" pipe_stage)+ -> pipeline
+          | or_expr
+pipe_stage: mode? qualified_name [specialization] [call_args] [propagate_error]
+          | mode? _LPAR lambda_expr _RPAR [propagate_error]
+?or_expr: and_expr ("or" and_expr)+ -> logical_or
+        | and_expr
+?and_expr: not_expr ("and" not_expr)+ -> logical_and
+         | not_expr
+?not_expr: "not" not_expr -> logical_not
+         | comparison
+?comparison: bit_or [comparison_op bit_or]
+!comparison_op: "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" | "not" "in"
+?bit_or: bit_xor (bit_or_op bit_xor)*
+!bit_or_op: "|"
+?bit_xor: bit_and (bit_xor_op bit_and)*
+!bit_xor_op: "^"
+?bit_and: shift (bit_and_op shift)*
+!bit_and_op: "&"
+?shift: addition (shift_op addition)*
+!shift_op: "<<" | ">>"
+?addition: multiplication (add_op multiplication)*
+!add_op: "+" | "-"
+?multiplication: conversion (mul_op conversion)*
+!mul_op: "*" | "/" | "//" | "%"
+?conversion: unary "as" type_expr -> explicit_conversion
+           | unary
+?unary: unary_op unary -> unary_expression
+      | power
+!unary_op: "+" | "-" | "~"
+?power: postfix [power_op unary]
+!power_op: "**"
+?postfix: primary suffix* propagate_error?
+?suffix: "." NAME -> member_access
+       | call_args -> ordinary_call
+       | _LSQB subscript _RSQB -> subscription
+       | specialization -> explicit_specialization
+propagate_error: "?"
+specialization: _SPECIAL_START type_arg ("," type_arg)* [","] _RSQB
+call_args: _LPAR [arguments] _RPAR
+arguments: argument ("," argument)* [","]
+argument: [NAME "="] [mode] expr
+?subscript: [expr] ":" [expr] [":" [expr]] -> slice
+          | expr -> index
+?primary: literal
+        | NAME -> identifier
+        | _LPAR _RPAR -> unit_literal
+        | _LPAR expr _RPAR -> grouping
+        | _LPAR expr "," [expr ("," expr)* [","]] _RPAR -> tuple_literal
+        | _LSQB [expr ("," expr)* [","]] _RSQB -> list_literal
+        | _LBRACE [map_item ("," map_item)* [","]] _RBRACE -> map_literal
+        | "record" _LPAR record_item ("," record_item)* [","] _RPAR -> record_literal
+        | "lazy" _LPAR expr _RPAR -> lazy_expression
+        | "comptime" _LPAR expr _RPAR -> comptime_expression
+map_item: expr ":" expr
+record_item: NAME "=" expr
+?literal: INT -> integer_literal
+        | FLOAT -> float_literal
+        | CHAR -> char_literal
+        | string_literal
+        | "true" -> true_literal
+        | "false" -> false_literal
+?string_literal: TEXT_STRING -> text_literal
+               | RAW_STRING -> raw_literal
+               | BYTE_STRING -> byte_literal
+               | FORMAT_STRING -> format_literal
+qualified_name: NAME ("." NAME)*
+
+// Closing/opening tokens are named for the indentation filter.
+_SPECIAL_START: "::["
+_LPAR: "("
+_RPAR: ")"
+_LSQB: "["
+_RSQB: "]"
+_LBRACE: "{"
+_RBRACE: "}"
+%declare _INDENT _DEDENT
+_NL: /(?:\r?\n[ ]*(?:#[^\r\n]*)?)+/
+%ignore /[ ]+/
+%ignore /#[^\r\n]*/
+// Valid literal patterns (reference/inventory); shared lexer recognizes
+// complete boundaries and diagnoses malformed candidates before parsing.
+FLOAT.3: /(?:0|[1-9](?:_?[0-9])*)(?:(?:\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*)/
+INT.2: /(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|0|[1-9](?:_?[0-9])*)/
+TEXT_STRING.4: /"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:\\[^\r\n]|[^"\\\r\n])*"/
+RAW_STRING.5: /r"""(?:(?!""")[\s\S])*"""|r"[^"\r\n]*"/
+BYTE_STRING.5: /b"(?:\\[^\r\n]|[^"\\\r\n])*"/
+// FORMAT_STRING boundary is recognized by the shared mode-stack lexer;
+// this regex declares the terminal and its multiline capability for Lark.
+FORMAT_STRING.5: /f"""(?:\\[\s\S]|(?!""")[^\\])*"""|f"(?:\\[^\r\n]|[^"\\\r\n])*"/
+CHAR.4: /'(?:\\u\{[0-9a-fA-F]{1,6}\}|\\x[0-9a-fA-F]{2}|\\[^\r\n]|[^'\\\r\n])'/
+NAME: /(?:[A-Za-z_]|[^\x00-\x7F])(?:[A-Za-z0-9_]|[^\x00-\x7F])*/

@@ -1,0 +1,32 @@
+interface Fetch[T, E]:
+    function read(self: Self) -> Result[T, E]
+
+interface Source[T, E] extends Fetch[T, E]:
+    function create(value: T, error: E) -> Result[Self, E]
+
+struct Sensor[T, E]:
+    value: T
+    error: E
+    ready: Bool
+
+impl[T, E] Source[T, E] for Sensor[T, E]:
+    function read(self: Self) -> Result[T]:
+        if not self.ready:
+            return Err(self.error)
+        return Ok(self.value)
+
+    function create(value: T, error: E) -> Result[Self]:
+        return Ok(Sensor(value, error, true))
+
+function fetch[S: Fetch[T, E], T, E](source: S) -> Result[T, E]:
+    return source.read()
+
+val sensor = Sensor::[Int, Text].create(42, "offline")?
+val reading: Result[Int, Text] = fetch(sensor)
+assert reading? == 42
+val failed: Result[Text, Int] = fetch(Sensor("absent", 17, false))
+match failed:
+    case Err(reason):
+        assert reason == 17
+    case Ok(_):
+        assert false

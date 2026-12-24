@@ -1,0 +1,147 @@
+module telemetry.report
+
+from std import files, numbers, text, tasks, json
+
+struct Batch[T]:
+    source: Text
+    items: List[T]
+
+@derive(Serialize)
+struct Report:
+    count: Int
+    total: Int
+    minimum: Option[Int]
+    maximum: Option[Int]
+    mean: Option[Mean]
+    sequence: Wrapping[UInt[8]]
+
+struct Mean:
+    numerator: Int
+    denominator: Int
+    invariant denominator > 0
+
+struct Accumulator:
+    var count: Int = 0
+    var total: Int = 0
+    var minimum: Option[Int] = None
+    var maximum: Option[Int] = None
+    var sequence: Wrapping[UInt[8]] = 0
+    invariant count >= 0
+
+enum ReportError:
+    Usage
+    File(path: Text, error: FileError)
+    InvalidNumber(path: Text, line: Int, content: Text)
+    Serialization
+
+@load(LoadPolicy.OneShot)
+function read_batch(path: Text) -> Result[Batch[Int], ReportError]:
+    val content = (
+        files.read_text(Path(path))
+        .map_error(error => ReportError.File(path, error))
+    )?
+
+    var values: List[Int] = []
+    var line_number = 0
+
+    for line in text.lines(content):
+        line_number += 1
+        val raw = line |> text.trim
+        if raw.is_empty():
+            continue
+
+        val number = (
+            numbers.parse_int(raw)
+            .map_error(_ => ReportError.InvalidNumber(path, line_number, raw))
+        )?
+        values.append(number)
+
+    return Ok(Batch(source = path, items = values))
+
+@load(LoadPolicy.Hot)
+function add_value(inout stats: Accumulator, number: Int):
+    stats.count += 1
+    stats.total += number
+    stats.sequence += 1
+
+    stats.minimum = match stats.minimum:
+        case None:
+            Some(number)
+        case Some(current):
+            Some(min(current, number))
+
+    stats.maximum = match stats.maximum:
+        case None:
+            Some(number)
+        case Some(current):
+            Some(max(current, number))
+
+function mean(borrow stats: Accumulator) -> Option[Mean]:
+    effects []
+    if stats.count == 0:
+        return None
+    return Some(Mean(numerator = stats.total, denominator = stats.count))
+
+function analyze(left: Text, right: Text) -> Result[Report, ReportError]:
+    effects [io, suspend]
+
+    val (a, b) = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => read_batch(left))
+        val second = group.spawn(() => read_batch(right))
+        (group.join(first)?, group.join(second)?)
+
+    var stats = Accumulator()
+    for batch in [a, b]:
+        for number in batch.items:
+            add_value(inout stats, number)
+
+    return Ok(Report(
+        count = stats.count,
+        total = stats.total,
+        minimum = stats.minimum,
+        maximum = stats.maximum,
+        mean = mean(stats),
+        sequence = stats.sequence
+    ))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ReportError]:
+    val (left, right, as_json) = match args:
+        case [left, right]:
+            (left, right, false)
+        case [left, right, "--json"]:
+            (left, right, true)
+        case _:
+            return Err(ReportError.Usage)
+
+    val report = analyze(left, right)?
+
+    if as_json:
+        val encoded = (
+            json.encode(report)
+            .map_error(_ => ReportError.Serialization)
+        )?
+        print(encoded)
+    else:
+        print(f"Count: {report.count}")
+        print(f"Sum: {report.total}")
+        print(f"Min: {report.minimum}")
+        print(f"Max: {report.maximum}")
+
+        match report.mean:
+            case Some(value):
+                print(f"Mean: {value.numerator}/{value.denominator}")
+            case None:
+                print("No measurements")
+
+    return Ok(ExitStatus(0))
+
+@test
+function test_accumulation():
+    var stats = Accumulator()
+    assert mean(stats) == None
+    add_value(inout stats, 12)
+    add_value(inout stats, -4)
+    assert stats.total == 8
+    assert stats.minimum == Some(-4)
+    assert mean(stats) == Some(Mean(numerator = 8, denominator = 2))

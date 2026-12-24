@@ -1,0 +1,15 @@
+function timeout(inout calls: UInt[32]) -> Option[UInt[32]]:
+    calls += 1
+    return Some(3000)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var calls: UInt[32] = 0
+    for part in stdin.text_chunks(16, timeout_ms = timeout(inout calls)):
+        match part:
+            case Ok(text):
+                stdout.write(text)?
+            case Err(_):
+                return Ok(ExitStatus(1))
+    assert calls == 1
+    return Ok(ExitStatus(0))

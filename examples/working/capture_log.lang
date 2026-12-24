@@ -1,0 +1,28 @@
+enum CaptureLogError:
+    Process(error: ProcessError)
+    File(error: FileError)
+
+function save(path: Text, data: Bytes) -> Result[Unit, CaptureLogError]:
+    match files.write_bytes(path, data):
+        case Ok(_):
+            return Ok(())
+        case Err(error):
+            return Err(CaptureLogError.File(error))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, CaptureLogError]:
+    if args.length() < 3:
+        return Ok(ExitStatus(2))
+
+    match process.capture(args[2], args[3:]):
+        case Err(error):
+            return Err(CaptureLogError.Process(error))
+        case Ok(output):
+            save(args[0], output.stdout)?
+            save(args[1], output.stderr)?
+            val exit_status = match output.status:
+                case ProcessStatus.Exited(code):
+                    ExitStatus(code)
+                case ProcessStatus.Signaled(_):
+                    ExitStatus(125)
+            return Ok(exit_status)

@@ -1,0 +1,28 @@
+{
+  "numeric_regex_checks": 664,
+  "quoted_regex_checks": 21,
+  "token_checks": 60,
+  "escape_value_checks": 6,
+  "diagnostic_cases": 38,
+  "diagnostic_checks": 76,
+  "failures": [],
+  "map_duplicate_checks": 226,
+  "map_distinct_checks": 426,
+  "map_deferred_checks": 22,
+  "map_order_checks": 2,
+  "zero_escape_rejections": 720,
+  "zero_escape_payload_checks": 162,
+  "zero_escape_format_checks": 60,
+  "shared_escape_precedence_checks": 220,
+  "shared_escape_newline_checks": 8,
+  "shared_escape_direct_checks": 30,
+  "shared_escape_payload_checks": 70,
+  "shared_numeric_precedence_checks": 384,
+  "shared_numeric_token_checks": 110,
+  "shared_numeric_direct_checks": 39,
+  "shared_numeric_text_checks": 12,
+  "limitations": [
+    "valid token boundaries and lexical escapes; no typed range, numeric rounding or runtime evaluation",
+    "map key checks cover only conservative primitive literal identities; HIR resolves other key equality and uniqueness"
+  ]
+}

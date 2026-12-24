@@ -1,0 +1,20 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ProcessPipelineError]:
+    var word = "x"
+    for _ in range(0, 16):
+        word = word + word
+    val stage = [args[0], "wide", word, word, word, word, word, word, word, word]
+    # Nine valid stages exceed the former aggregate limit of 4 MiB.
+    val group = process.pipeline([stage, stage, stage, stage, stage, stage, stage, stage, stage])?
+    assert group.statuses.length() == 9
+    for status in group.statuses:
+        assert status == ProcessStatus.Exited(0)
+    # A single argument that cannot be passed to exec still reports its stage.
+    for _ in range(0, 8):
+        word = word + word
+    match process.pipeline([["/bin/cat"], [args[0], word]]):
+        case Err(ProcessPipelineError.Stage(index, ProcessError.ArgumentsTooLarge)):
+            assert index == 1
+        case _:
+            assert false
+    return Ok(ExitStatus(0))

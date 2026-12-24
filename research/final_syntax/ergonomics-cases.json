@@ -1,0 +1,41 @@
+{
+  "status": "Intended same operations and boundaries, syntax-only comparison; no runtime available",
+  "cases": [
+    {
+      "id": "local_pipeline",
+      "intent": "One-shot fallible preparation followed by a local recovery; outer function continues",
+      "before": "function process(source: Text):\n    function prepare() -> Result[Output, InputError]:\n        val parsed = parse(source)?\n        val checked = validate(parsed)?\n        return Ok(render(checked))\n\n    val outcome = prepare()\n    match outcome:\n        case Ok(val value):\n            display(value)\n        case Err(val error):\n            report(error)\n    finish()",
+      "after": "function process(source: Text):\n    val outcome = do -> Result[Output, InputError]:\n        val parsed = parse(source)?\n        val checked = validate(parsed)?\n        Ok(render(checked))\n\n    match outcome:\n        case Ok(val value):\n            display(value)\n        case Err(val error):\n            report(error)\n    finish()"
+    },
+    {
+      "id": "batch_item",
+      "intent": "Independent Result for each iteration, with continuation after an error",
+      "before": "function process_all(items: List[Text]):\n    for item in items:\n        function prepare_item() -> Result[Output, InputError]:\n            val parsed = parse(item)?\n            val checked = validate(parsed)?\n            return Ok(render(checked))\n        val outcome = prepare_item()\n        match outcome:\n            case Ok(val value):\n                display(value)\n            case Err(val error):\n                report(error)",
+      "after": "function process_all(items: List[Text]):\n    for item in items:\n        val outcome = do -> Result[Output, InputError]:\n            val parsed = parse(item)?\n            val checked = validate(parsed)?\n            Ok(render(checked))\n        match outcome:\n            case Ok(val value):\n                display(value)\n            case Err(val error):\n                report(error)"
+    },
+    {
+      "id": "resource_recovery",
+      "intent": "Resource acquisition and reading in local Result, clean up before outer fallback",
+      "before": "function read_or_default(path: Path) -> Text:\n    function read() -> Result[Text, FileError]:\n        return with val file = files.open(path)?:\n            file.read_all()\n    return match read():\n        case Ok(val value):\n            value\n        case Err(val error):\n            fallback(error)",
+      "after": "function read_or_default(path: Path) -> Text:\n    val outcome = do -> Result[Text, FileError]:\n        with val file = files.open(path)?:\n            file.read_all()\n    return match outcome:\n        case Ok(val value):\n            value\n        case Err(val error):\n            fallback(error)"
+    },
+    {
+      "id": "local_early_return",
+      "intent": "Both explicit Err return and ? stop a visible local computation, not the outer function",
+      "before": "function handle(source: Text):\n    function prepare() -> Result[Output, InputError]:\n        if source.is_empty():\n            return Err(InputError.Empty)\n        val parsed = parse(source)?\n        return Ok(render(parsed))\n    val outcome = prepare()\n    display_outcome(outcome)\n    finish()",
+      "after": "function handle(source: Text):\n    val outcome = do -> Result[Output, InputError]:\n        if source.is_empty():\n            return Err(InputError.Empty)\n        val parsed = parse(source)?\n        Ok(render(parsed))\n    display_outcome(outcome)\n    finish()"
+    },
+    {
+      "id": "short_expression",
+      "intent": "Counterexample: a short expression lambda already provides a local propagation boundary",
+      "before": "val outcome = result.run(() => Ok(parse(source)?))\ndisplay_outcome(outcome)",
+      "after": "val outcome = do -> Result[Output, InputError]:\n    Ok(parse(source)?)\ndisplay_outcome(outcome)"
+    },
+    {
+      "id": "explicit_scope",
+      "intent": "A one-shot helper whose name should not remain visible outside the value block",
+      "before": "val outcome = do:\n    function prepare() -> Result[Output, InputError]:\n        val parsed = parse(source)?\n        val checked = validate(parsed)?\n        return Ok(render(checked))\n    prepare()\ndisplay_outcome(outcome)",
+      "after": "val outcome = do -> Result[Output, InputError]:\n    val parsed = parse(source)?\n    val checked = validate(parsed)?\n    Ok(render(checked))\ndisplay_outcome(outcome)"
+    }
+  ]
+}

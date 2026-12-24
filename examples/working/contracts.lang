@@ -1,0 +1,24 @@
+function clamp(value: Int, low: Int, high: Int) -> Int:
+    requires low <= high
+    ensures low <= result and result <= high
+    effects []
+
+    if value < low:
+        return low
+
+    if value > high:
+        return high
+
+    return value
+
+function checked_area(width: Int, height: Int) -> Int:
+    requires width >= 0
+    requires height >= 0
+    ensures result >= 0
+
+    assert width <= 1000000, "width exceeds the supported range"
+
+    return width * height
+
+function report(value: Int, low: Int, high: Int) -> record(input: Int, output: Int):
+    return record(input = value, output = clamp(value, low, high))

@@ -1,0 +1,11 @@
+# Persistent read-only identity; ordinary values still copy independently.
+function retain[T](share value: Shared[T]) -> Shared[T]:
+    return value
+
+function report(values: List[Int]) -> (Bool, Bool, List[Int], List[Int]):
+    val original = Shared(values)
+    val alias = original |> share retain
+    val independent = Shared(values)
+    var edited = alias.get()
+    edited.append(99)
+    return (alias == original, independent == original, original.get(), edited)

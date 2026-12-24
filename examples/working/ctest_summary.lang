@@ -1,0 +1,93 @@
+# Summarize CTest result rows with single-token test names and times in seconds.
+from std import text, list, numbers, json
+
+@derive(Serialize)
+struct Summary:
+    var passed: UInt[64] = 0
+    var failed: UInt[64] = 0
+    var skipped: UInt[64] = 0
+    var slowest: Text = ""
+    var centiseconds: Int = 0
+
+function digits(value: Text) -> Option[Int]:
+    if value.is_empty() or value.byte_length() > 16:
+        return None
+    if value[0] == '+' or value[0] == '-':
+        return None
+    match numbers.parse_int(value):
+        case Ok(n):
+            return Some(n)
+        case Err(_):
+            return None
+
+function duration(value: Text) -> Option[Int]:
+    match text.split_once(value, "."):
+        case Some((whole, fraction)):
+            if fraction.byte_length() == 2:
+                match (digits(whole), digits(fraction)):
+                    case (Some(seconds), Some(rest)):
+                        return Some(seconds * 100 + rest)
+                    case _:
+                        pass
+        case None:
+            pass
+    return None
+
+function record_test(inout stats: Summary, line: Text) -> Bool:
+    val data = line.encode_utf8()
+    if data.find(b"Test") == None or data.find(b"#") == None:
+        return true
+    # CTest can attach the failure marker directly to the padding dots.
+    val row = match text.split_once(line, "***"):
+        case Some((left, right)):
+            left + " ***" + right
+        case None:
+            line
+    match list.collect_up_to(text.split_whitespace(row), 9):
+        case [progress, "Test", number, name, dots, status, elapsed, "sec"]:
+            if text.split_once(progress, "/") == None or number[0] != '#':
+                return true
+            val time = match duration(elapsed):
+                case Some(n):
+                    n
+                case None:
+                    return false
+            match status:
+                case "Passed":
+                    stats.passed += 1
+                case "***Skipped":
+                    stats.skipped += 1
+                case "***Failed":
+                    stats.failed += 1
+                case "***Timeout":
+                    stats.failed += 1
+                case _:
+                    return false
+            if stats.slowest.is_empty() or time > stats.centiseconds:
+                stats.slowest = name
+                stats.centiseconds = time
+        case [progress, "Test", number, *rest]:
+            if text.split_once(progress, "/") != None and number[0] == '#':
+                return false
+        case _:
+            pass
+    return true
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var stats = Summary()
+    for (number, item) in enumerate(stdin.lines(), start = 1):
+        match item:
+            case Ok(line):
+                if not record_test(inout stats, line):
+                    stderr.write_line(f"Invalid test result on line {number}")?
+                    return Ok(ExitStatus(2))
+            case Err(_):
+                stderr.write_line(f"Cannot read line {number}")?
+                return Ok(ExitStatus(1))
+    match json.encode(stats):
+        case Ok(report):
+            stdout.write_line(report)?
+            return Ok(ExitStatus(0))
+        case Err(_):
+            return Ok(ExitStatus(1))

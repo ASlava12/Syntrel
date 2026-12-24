@@ -1,0 +1,714 @@
+#include <llvm/ADT/SmallVector.h>
+#include "lang/hir.hpp"
+#include "access.hpp"
+#include <algorithm>
+#include <set>
+#include <map>
+
+namespace lang::hir {
+namespace {
+// A result obligation belongs to a value, independently of its machine
+// representation. Products are tracked field by field; a sum whose active
+// variant is unknown is tracked as a unit until an exhaustive match.
+using Path=std::vector<std::uint32_t>;
+using Obligation=std::pair<LocalId,Path>;
+// Two coupled path properties: pending result obligations and bindings
+// possibly moved on at least one reachable incoming path.
+struct State {
+    std::set<Obligation> pending;
+    std::map<LocalId,Span> moved;
+    void merge(const State& other) {
+        pending.insert(other.pending.begin(),other.pending.end());
+        for (const auto& [id,span]:other.moved) moved.try_emplace(id,span);
+    }
+    friend bool operator==(const State&,const State&)=default;
+};
+using Maybe=std::optional<State>;
+struct Flow { Maybe normal, breaks, continues; };
+bool prefix(const Path& a,const Path& b) {
+    return a.size()<=b.size() && std::equal(a.begin(),a.end(),b.begin());
+}
+void join(Maybe& into,const Maybe& from) {
+    if (!from) return;
+    if (!into) into=from;
+    else into->merge(*from);
+}
+void join(Flow& into,const Flow& from) {
+    join(into.normal,from.normal); join(into.breaks,from.breaks); join(into.continues,from.continues);
+}
+// Only prove resource-free Boolean structure. Never evaluate calls,
+// integer operations or opaque effects to classify control-flow paths.
+std::optional<bool> known_boolean(const Expression& e) {
+    if (e.kind==ExprKind::Literal && e.type==Type::boolean()) return !e.literal->bits.isZero();
+    if (e.kind==ExprKind::Chain && e.type==Type::boolean()) {
+        const bool stop=e.steps.front().kind==ExprKind::Or;
+        for (const auto& term:e.args) {
+            auto value=known_boolean(term);
+            if (!value || *value==stop) return value;
+        }
+        return !stop;
+    }
+    if (e.kind==ExprKind::Not) {
+        if (auto value=known_boolean(e.args[0])) return !*value;
+    }
+    if (e.kind==ExprKind::And || e.kind==ExprKind::Or || e.kind==ExprKind::If) {
+        auto first=known_boolean(e.args[0]);
+        if (!first) return {};
+        if (e.kind==ExprKind::And) return *first?known_boolean(e.args[1]):std::optional(false);
+        if (e.kind==ExprKind::Or) return *first?std::optional(true):known_boolean(e.args[1]);
+        return known_boolean(e.args[*first?1:2]);
+    }
+    return {};
+}
+bool propagates(const Expression& e) {
+    return e.kind==ExprKind::Propagate || std::any_of(e.args.begin(),e.args.end(),propagates);
+}
+std::optional<Obligation> place(const Expression& e) {
+    if (e.kind==ExprKind::Name && e.local) return Obligation{*e.local,{}};
+    if ((e.kind==ExprKind::Project || e.kind==ExprKind::Field) && e.index && e.args.size()==1)
+        if (auto p=place(e.args[0])) { p->second.push_back(*e.index); return p; }
+    return {};
+}
+class Checker {
+    const ResolvedFunction& fn_;
+    const Signatures& dependencies_;
+    bool closing_;
+    bool resource(const Type& type) const {
+        if (type.kind!=TypeKind::Struct) return false;
+        auto found=dependencies_.find(noncopyable_key(type.nominal));
+        return found!=dependencies_.end() && found->second.resource_marker;
+    }
+    bool owns(const Type& type) const {
+        llvm::SmallVector<const Type*,16> fields{&type};
+        while (!fields.empty()) {
+            auto* current=fields.pop_back_val();
+            if (current->is_callable()) continue;
+            if (resource(*current)) return true;
+            for (auto it=current->elements.rbegin();it!=current->elements.rend();++it)
+                fields.push_back(&*it);
+        }
+        return false;
+    }
+    bool obligated(const Type& type) const {return type.contains_result() || owns(type);}
+    void no_discard(const Type& type,const Span& at) const {
+        if (owns(type)) throw Diagnostic("E_RESOURCE","cannot discard an owned resource; close or transfer it",at);
+    }
+    void check_pattern(const TypedPattern& p) const {
+        if (!owns(p.type) || p.kind==PatternKind::Capture) return;
+        if (p.kind==PatternKind::Alternative) {
+            for (const auto& child:p.children) check_pattern(child);
+            return;
+        }
+        if (resource(p.type) || (p.kind!=PatternKind::Product && p.kind!=PatternKind::Constructor))
+            throw Diagnostic("E_RESOURCE","bind the resource to a name for cleanup or transfer",p.span);
+        const auto& fields=p.variant?p.type.elements.at(*p.variant).elements:p.type.elements;
+        std::vector<bool> covered(fields.size());
+        for (std::size_t i=0;i<p.children.size();++i) {
+            covered.at(p.indices.at(i))=true;
+            check_pattern(p.children[i]);
+        }
+        for (std::size_t i=0;i<fields.size();++i) if (!covered[i]) no_discard(fields[i],p.span);
+    }
+    std::size_t work_{};
+    std::vector<std::optional<LocalId>> loop_tails_;
+    std::vector<std::size_t> loop_cleanup_depth_;
+    struct CleanupScope {
+        std::vector<LocalId> locals;
+        std::vector<const Statement*> defers;
+    };
+    std::vector<CleanupScope> cleanup_;
+    struct LocalExit {std::size_t depth,loops; Maybe paths;};
+    LocalExit* local_exit_{};
+    void return_path(State& state,const Span& at,std::optional<std::size_t> end={}) {
+        if (auto* exit=local_exit_) {
+            unwind(state,exit->depth,at,true,end);
+            // Scope cleanup checked lexical locals. Only loops entered
+            // inside this boundary lose their unvisited elements.
+            for (auto i=exit->loops;i<loop_tails_.size();++i) if (loop_tails_[i]) {
+                Obligation tail{*loop_tails_[i],{}};
+                if (state.pending.contains(tail)) lost(tail,at,"unhandled result on local return");
+            }
+            join(exit->paths,Maybe{state});
+        } else {
+            unwind(state,0,at,true,end);
+            postconditions(state);
+            empty(state,at);
+        }
+    }
+    void tick(const Span& s) {
+        if (++work_>2000000) throw Diagnostic("E_LIMIT","result-obligation analysis budget exceeded",s);
+    }
+    [[noreturn]] void lost(const Obligation& p,const Span& at,std::string message) const {
+        const auto& local=fn_.locals.at(p.first);
+        if (local.iteration_tail)
+            throw Diagnostic("E_MUST_USE","early exit may discard unvisited Result-bearing elements; complete the traversal",
+                at,{{"Result-bearing iteration begins here",local.span}});
+        auto name=local.name;
+        const Type* type=&local.type;
+        for (auto i:p.second) {
+            name+="."+(type->is_named_product()?type->fields.at(i):std::to_string(i));
+            type=&type->elements.at(i);
+        }
+        if (owns(*type))
+            throw Diagnostic("E_RESOURCE","resource '"+name+"' may be lost; use with, close it or transfer ownership",
+                             at,{{"ownership acquired here",local.span}});
+        throw Diagnostic("E_MUST_USE",std::move(message)+": '"+name+"'; handle, transfer, or explicitly ignore the Result",
+                         at,{{"result-bearing binding declared here",local.span}});
+    }
+    void available(const State& state,LocalId id,const Span& at) const {
+        if (auto it=state.moved.find(id);it!=state.moved.end()) {
+            const auto& name=fn_.locals.at(id).name;
+            throw Diagnostic("E_MOVE","binding '"+name+"' may have been moved; initialize it before reading or lending it",at,
+                {{"ownership transferred here",it->second},{"binding declared here",fn_.locals.at(id).span}});
+        }
+    }
+    void empty(const State& state,const Span& at) const {
+        for (const auto& pending:state.pending) {
+            // The caller regains the final value of an inout place on
+            // every ordinary return, including propagated Err.
+            if (pending.first<fn_.signature.parameters.size() && fn_.signature.mode(pending.first)==ParameterMode::Inout)
+                continue;
+            lost(pending,at,"unhandled result on function exit");
+        }
+    }
+    void clear(State& state,const Obligation& p) {
+        auto it=state.pending.lower_bound(p);
+        while (it!=state.pending.end() && it->first==p.first && prefix(p.second,it->second)) it=state.pending.erase(it);
+    }
+    void add(State& state,LocalId id,const Type& type,Path& path) {
+        if (resource(type)) state.pending.emplace(id,path);
+        if (type.is_result() || ((type.is_sum() || type.is_distinct() || type.is_collection()) && obligated(type))) {
+            state.pending.emplace(id,path);
+        } else if (type.is_product()) {
+            for (std::uint32_t i=0;i<type.elements.size();++i) {
+                path.push_back(i); add(state,id,type.elements[i],path); path.pop_back();
+            }
+        }
+    }
+    void add(State& state,LocalId id) {
+        state.moved.erase(id);
+        const auto& local=fn_.locals.at(id);
+        if (local.iteration_tail) {state.pending.emplace(id,Path{});return;}
+        Path path; add(state,id,local.type,path);
+    }
+    void add(State& state,const ResolvedPattern& p) {
+        if (p.local) add(state,*p.local);
+        else if (p.elements.empty()) no_discard(p.type,p.span);
+        for (const auto& child:p.elements) add(state,child);
+    }
+    void bind(State& state,const Statement& s) {
+        if (s.pattern) add(state,*s.pattern);
+        else if (s.local) add(state,*s.local);
+    }
+    void assign(State& state,const Statement& s) {
+        if (s.target_path.empty()) state.moved.erase(*s.local);
+        Obligation p{*s.local,{}};
+        const auto* type=&fn_.locals.at(p.first).type;
+        const Type* aggregate=nullptr;
+        for (const auto& step:s.target_path) {
+            if (step.index) {
+                // Array obligations are tracked as an indivisible whole.
+                if (!aggregate) aggregate=type;
+                type=&type->elements.at(0);
+            } else {
+                if (!aggregate) p.second.push_back(*step.field);
+                type=&type->elements.at(*step.field);
+            }
+        }
+        // Editing a result-free leaf does not discard other Result fields.
+        if (!obligated(*type)) return;
+        auto it=state.pending.lower_bound(p);
+        if (it!=state.pending.end() && it->first==p.first && prefix(p.second,it->second))
+            lost(*it,s.span,"assignment would overwrite an unhandled result");
+        add(state,p.first,aggregate?*aggregate:*type,p.second);
+    }
+    void fresh(const Expression& e,bool consume) const {
+        if (!consume) no_discard(e.type,e.span);
+        if (e.type.contains_result() && !consume)
+            throw Diagnostic("E_MUST_USE","result-producing expression must be handled, transferred, or explicitly ignored",e.span);
+    }
+    void check_pending_argument(const Expression* earlier,const Expression& arg) const {
+        if (!earlier || !propagates(arg)) return;
+        if (owns(earlier->type))
+            throw Diagnostic("E_RESOURCE","a later '?' could abandon an already transferred resource; evaluate the fallible argument first",
+                             arg.span,{{"ownership transferred here",earlier->span}});
+        throw Diagnostic("E_MUST_USE","separate result-bearing arguments from a later '?' into explicitly handled steps",arg.span);
+    }
+    void expression(const Expression& e,State& state,bool consume) {
+        tick(e.span);
+        if (auto p=place(e)) {
+            available(state,p->first,e.span);
+            if (consume) clear(state,*p);
+            return;
+        }
+        if (auto p=expression_place(e)) {
+            available(state,p->root,e.span);
+            // Indexing copies an element, not the aggregate obligation.
+            // Reading a result-free field below an indexed product does
+            // not implicitly materialize a new pending Result.
+            for (const auto& step:p->path) if (step.index) expression(*step.index,state,false);
+            fresh(e,consume);return;
+        }
+        if (e.kind==ExprKind::Chain && e.type==Type::boolean()) {
+            const bool stop=e.steps.front().kind==ExprKind::Or;
+            bool certain=true;
+            for (const auto& term:e.args) {
+                if (certain) {
+                    expression(term,state,false);
+                    const auto value=known_boolean(term);
+                    if (value && *value==stop) return;
+                    certain=value.has_value();
+                } else {
+                    auto other=state;
+                    expression(term,other,false);
+                    state.merge(other);
+                }
+            }
+            return;
+        }
+        if ((e.kind==ExprKind::Add || e.kind==ExprKind::Chain) && e.type.is_list()) {
+            expression(e.args[0],state,true);
+            for (std::size_t i=1;i<e.args.size();++i) {
+                if (e.args[0].type.contains_result() && propagates(e.args[i]))
+                    throw Diagnostic("E_MUST_USE","separate result-bearing operands from a later '?' into explicitly handled steps",e.args[i].span);
+                expression(e.args[i],state,true);
+            }
+            fresh(e,consume);return;
+        }
+        switch (e.kind) {
+        case ExprKind::CheckedEntry:
+            expression(e.args[0],state,consume);return;
+        case ExprKind::If: {
+            expression(e.args[0],state,false);
+            if (auto known=known_boolean(e.args[0])) {
+                expression(e.args[*known?1:2],state,consume);return;
+            }
+            auto other=state;
+            expression(e.args[1],state,consume);
+            expression(e.args[2],other,consume);
+            state.merge(other);
+            return;
+        }
+        case ExprKind::And: case ExprKind::Or: {
+            expression(e.args[0],state,false);
+            if (auto known=known_boolean(e.args[0])) {
+                if ((e.kind==ExprKind::And && *known) || (e.kind==ExprKind::Or && !*known))
+                    expression(e.args[1],state,false);
+                return;
+            }
+            auto other=state;
+            expression(e.args[1],other,false);
+            state.merge(other);
+            return;
+        }
+        case ExprKind::MapLiteral:
+            // Each helper consumes the previous partial map, including any
+            // Result-bearing values. Only the complete map escapes.
+            expression(e.args.front(),state,true);
+            for (std::size_t i=1;i<e.args.size();++i) {
+                add(state,*e.local);
+                expression(e.args[i],state,i+1<e.args.size() || consume);
+                state.moved.erase(*e.local);
+            }
+            return;
+        case ExprKind::Pipe: {
+            expression(e.args[0],state,true);
+            add(state,*e.local);
+            expression(e.args[1],state,consume);
+            auto pending=state.pending.lower_bound({*e.local,{}});
+            if (pending!=state.pending.end() && pending->first==*e.local)
+                lost(*pending,e.span,"pipeline stage did not handle its Result input");
+            state.moved.erase(*e.local);
+            return;
+        }
+        case ExprKind::Propagate: {
+            // A typed do returns to language code, where ownership can
+            // still be transferred. A script or cell diagnostic cannot.
+            const auto& error=e.args[0].type.type_arguments[1];
+            if (!local_exit_ && (fn_.implicit_script || fn_.cell_output) && owns(error))
+                throw Diagnostic("E_RESOURCE","propagating "+error.str()+" would discard an owned resource; handle the error and close the resource",e.span);
+            expression(e.args[0],state,true);
+            // The Err edge executes currently registered cleanup. The
+            // successful edge must not inherit those cleanup effects.
+            auto failure=state;
+            return_path(failure,e.span);
+            fresh(e,consume);
+            return;
+        }
+        case ExprKind::IdentityValue:
+            if (e.mode(0)!=ParameterMode::Take) {expression(e.args[0],state,consume);return;}
+            [[fallthrough]];
+        case ExprKind::Call: case ExprKind::IndirectCall: case ExprKind::ListAppendInout: {
+            const Expression* pending_argument=nullptr;
+            for (std::size_t i=0;i<e.args.size();++i) {
+                const auto& arg=e.args[i];auto mode=e.mode(i);
+                check_pending_argument(pending_argument,arg);
+                if (mode==ParameterMode::Take) {
+                    // Preparation transfers ownership immediately. Even if
+                    // a later argument propagates Err, cleanup sees this
+                    // binding as moved, not restored by an uninvoked call.
+                    expression(arg,state,true);
+                    if (auto p=expression_place(arg)) {
+                        if (!p->path.empty()) throw Diagnostic("E_INTERNAL","partial take passed access check",arg.span);
+                        if (closing_ && p->root==0)
+                            throw Diagnostic("E_RESOURCE","close cannot transfer its receiver again",arg.span);
+                        state.moved.try_emplace(p->root,arg.span);
+                    }
+                } else if (mode!=ParameterMode::Value && mode!=ParameterMode::Share) {
+                    if (auto p=expression_place(arg)) {
+                        available(state,p->root,arg.span);
+                        for (const auto& step:p->path) if (step.index) expression(*step.index,state,false);
+                    } else expression(arg,state,false);
+                } else expression(arg,state,true);
+                if ((mode==ParameterMode::Value || mode==ParameterMode::Take) && obligated(arg.type)) pending_argument=&arg;
+            }
+            // Inout obligations remain at their source until invocation
+            // actually happens. No early argument ? can silently lose one.
+            // Without an interprocedural discharge summary the returned
+            // value conservatively carries a fresh pending obligation.
+            for (std::size_t i=0;i<e.args.size();++i) if (e.mode(i)==ParameterMode::Inout && e.args[i].type.contains_result()) {
+                auto p=place(e.args[i]);
+                if (!p) throw Diagnostic("E_MUST_USE","inout Result place is not statically trackable",e.args[i].span);
+                add(state,p->first,e.args[i].type,p->second);
+            }
+            fresh(e,consume);return;
+        }
+        case ExprKind::Construct: case ExprKind::VariantConstruct:
+        case ExprKind::TaskScope: case ExprKind::Tuple: case ExprKind::Record: case ExprKind::Array: case ExprKind::ArrayFill: case ExprKind::List: case ExprKind::ListAppend:
+        case ExprKind::WrapDistinct: case ExprKind::UnwrapDistinct: case ExprKind::TryConstruct: {
+            const Expression* pending_argument=nullptr;
+            for (const auto& arg:e.args) {
+                if ((e.kind==ExprKind::TryConstruct || e.kind==ExprKind::TaskScope) && owns(arg.type))
+                    throw Diagnostic("E_RESOURCE","cannot transfer a resource through a fallible constructor or task group",arg.span);
+                // A later ? could drop an already evaluated result temporary
+                // before the enclosing call/product receives it.
+                check_pending_argument(pending_argument,arg);
+                expression(arg,state,true);
+                if (obligated(arg.type)) pending_argument=&arg;
+            }
+            break;
+        }
+        default:
+            for (const auto& arg:e.args) expression(arg,state,false);
+            break;
+        }
+        fresh(e,consume);
+    }
+    static void pattern_ids(const ResolvedPattern& p,std::vector<LocalId>& ids) {
+        if (p.local) ids.push_back(*p.local);
+        for (const auto& child:p.elements) pattern_ids(child,ids);
+    }
+    static std::vector<LocalId> locals(const std::vector<Statement>& body) {
+        std::vector<LocalId> ids;
+        for (const auto& s:body) {
+            if (s.scope_result) ids.push_back(*s.scope_result);
+            if (s.kind==StmtKind::LocalBlock || s.kind==StmtKind::Val || s.kind==StmtKind::Var ||
+                (s.kind==StmtKind::Match && (s.match_mode==MatchMode::Val || s.match_mode==MatchMode::Var))) {
+                if (s.pattern) pattern_ids(*s.pattern,ids);
+                else if (s.local) ids.push_back(*s.local);
+            }
+        }
+        return ids;
+    }
+    Flow sequence(const std::vector<Statement>& body,State state) {
+        Flow out{std::move(state),{},{}};
+        for (const auto& s:body) {
+            if (!out.normal) break;
+            auto next=statement(s,std::move(*out.normal));
+            out.normal=std::move(next.normal);
+            join(out.breaks,next.breaks); join(out.continues,next.continues);
+        }
+        return out;
+    }
+    void enter_scope(const std::vector<Statement>& body,const std::vector<LocalId>& extras={}) {
+        auto ids=locals(body);
+        ids.insert(ids.end(),extras.begin(),extras.end());
+        cleanup_.push_back({std::move(ids),{}});
+    }
+    void leave_scope(State& state,std::size_t index,const Span& span,bool capture_cell=false,
+                     bool returning=false,bool normal=true) {
+        auto frame=cleanup_.at(index);
+        const Span* failure=nullptr;
+        for (auto it=frame.defers.rbegin();it!=frame.defers.rend();++it) {
+            tick((*it)->span);
+            if (const auto& action=(*it)->fallible_cleanup; action && !returning && !(normal && action->result))
+                failure=&(*it)->span;
+            auto result=scoped((*it)->body,std::move(state),(*it)->span);
+            if (!result.normal)
+                throw Diagnostic("E_INTERNAL","defer escaped its cleanup boundary",(*it)->span);
+            state=std::move(*result.normal);
+        }
+        if (capture_cell)
+            for (auto id:fn_.cell_output->bindings) available(state,id,span);
+        for (auto id:frame.locals) {
+            tick(span);
+            auto it=state.pending.lower_bound({id,{}});
+            if (it!=state.pending.end() && it->first==id) lost(*it,span,"unhandled result leaving its scope");
+            state.moved.erase(id);
+        }
+        if (failure) {
+            auto failed=state;
+            return_path(failed,*failure,index);
+        }
+    }
+    void unwind(State& state,std::size_t depth,const Span& span,bool returning=false,std::optional<std::size_t> end={}) {
+        for (auto i=end.value_or(cleanup_.size());i>depth;--i) leave_scope(state,i-1,span,false,returning,false);
+    }
+    Flow scoped(const std::vector<Statement>& body,State state,const Span& span,const std::vector<LocalId>& extras={},std::optional<LocalId> result={}) {
+        enter_scope(body,extras);
+        if (result) std::erase(cleanup_.back().locals,*result);
+        auto out=sequence(body,std::move(state));
+        if (out.normal) leave_scope(*out.normal,cleanup_.size()-1,span);
+        // Break/continue already unwound every crossed scope at their
+        // actual exit, before joining different control-flow paths.
+        cleanup_.pop_back();
+        return out;
+    }
+    void pattern_reads(const TypedPattern& pattern,const State& state) {
+        tick(pattern.span);
+        if (pattern.kind==PatternKind::Value && pattern.local)
+            available(state,*pattern.local,pattern.span);
+        for (const auto& child:pattern.children) pattern_reads(child,state);
+    }
+    Flow match(const Statement& s,State state) {
+        const auto& subject=s.expressions[0];
+        const bool result=subject.type.contains_result();
+        if (owns(subject.type) && !s.exhaustive)
+            throw Diagnostic("E_RESOURCE","a resource match must be exhaustive",s.span);
+        if (s.match_mode==MatchMode::Ignore && s.match_result) no_discard(*s.match_result,s.span);
+        if (result && !s.exhaustive)
+            throw Diagnostic("E_MUST_USE","handling a result-bearing match subject requires an exhaustive match",s.span);
+        expression(subject,state,true);
+        Flow out;
+        // Every arm can be entered from the original subject state; prior
+        // failed guards can also affect outer obligations. Union preserves
+        // obligations pending on any incoming path.
+        for (const auto& arm:s.cases) {
+            check_pattern(arm.pattern);
+            pattern_reads(arm.pattern,state);
+            auto current=state;
+            for (auto id:arm.captures) add(current,id);
+            enter_scope(arm.body,arm.captures);
+            if (arm.guard) {
+                if (result && propagates(*arm.guard))
+                    throw Diagnostic("E_MUST_USE","propagation in a guarded result match may discard the unmatched subject; handle it in the case body",arm.guard->span);
+                expression(*arm.guard,current,false);
+                // Failed guard: capture obligations remain tentative. The
+                // state union only includes outer bindings.
+                auto failed=current;
+                for (auto id:arm.captures) {clear(failed,{id,{}});failed.moved.erase(id);}
+                // A wildcard or capture always evaluates its guard. This
+                // includes if/elif conditions in value blocks. Only a
+                // refutable pattern has a path bypassing the guard.
+                if (arm.pattern.kind==PatternKind::Wildcard || arm.pattern.kind==PatternKind::Capture)
+                    state=std::move(failed);
+                else state.merge(failed);
+            }
+            auto branch=sequence(arm.body,std::move(current));
+            if (branch.normal && arm.value) {
+                expression(*arm.value,*branch.normal,true);
+                if (s.match_mode==MatchMode::Return) {
+                    return_path(*branch.normal,arm.value->span);
+                    branch.normal.reset();
+                }
+            }
+            if (branch.normal) leave_scope(*branch.normal,cleanup_.size()-1,arm.span);
+            cleanup_.pop_back();
+            join(out,branch);
+        }
+        if (!s.exhaustive) join(out.normal,Maybe{state});
+        if (out.normal) {
+            if (s.match_mode==MatchMode::Val || s.match_mode==MatchMode::Var) bind(*out.normal,s);
+            else if (s.match_mode==MatchMode::Assign) assign(*out.normal,s);
+        }
+        return out;
+    }
+    Flow statement(const Statement& s,State state) {
+        tick(s.span);
+        if (s.local && (!s.target_path.empty() || compound_operation(s.kind) || s.match_compound))
+            available(state,*s.local,s.span);
+        for (const auto& step:s.target_path)
+            if (step.index) expression(*step.index,state,false);
+        switch (s.kind) {
+        case StmtKind::Match: return match(s,std::move(state));
+        case StmtKind::Val: case StmtKind::Var:
+            expression(s.expressions[0],state,true); bind(state,s); break;
+        case StmtKind::Assign:
+            expression(s.expressions[0],state,true); assign(state,s); break;
+        case StmtKind::Ignore:
+            no_discard(s.expressions[0].type,s.span);
+            expression(s.expressions[0],state,true); break;
+        case StmtKind::Evaluate:
+            expression(s.expressions[0],state,false);
+            fresh(s.expressions[0],false); break;
+        case StmtKind::Return:
+            if (!s.expressions.empty()) expression(s.expressions[0],state,true);
+            return_path(state,s.span); return {};
+        case StmtKind::Defer:
+            if (const auto& action=s.fallible_cleanup) {
+                if (obligated(action->boundary.type_arguments[0]) ||
+                    (action->result && obligated(fn_.locals.at(*action->result).type.type_arguments[0])))
+                    throw Diagnostic("E_RESOURCE","close failure could discard an owned resource or unhandled Result in the success value",s.span);
+            }
+            cleanup_.back().defers.push_back(&s); break;
+        case StmtKind::Break:
+            unwind(state,loop_cleanup_depth_.back(),s.span);
+            if (!loop_tails_.empty() && loop_tails_.back()) {
+                Obligation tail{*loop_tails_.back(),{}};
+                if (state.pending.contains(tail)) lost(tail,s.span,"break would discard unvisited Result-bearing elements");
+            }
+            return {{},std::move(state),{}};
+        case StmtKind::Continue:
+            unwind(state,loop_cleanup_depth_.back(),s.span);
+            return {{},{},std::move(state)};
+        case StmtKind::LocalBlock: {
+            LocalExit exit{cleanup_.size(),loop_tails_.size(),{}};
+            auto previous=local_exit_;
+            local_exit_=&exit;
+            auto body=scoped(s.body,std::move(state),s.span);
+            local_exit_=previous;
+            if (body.normal || body.breaks || body.continues)
+                throw Diagnostic("E_INTERNAL","invalid local block exit",s.span);
+            if (exit.paths) add(*exit.paths,*s.local);
+            return {std::move(exit.paths),{},{}};
+        }
+        case StmtKind::Scope:
+            for (const auto& source:s.expressions) expression(source,state,false);
+            return scoped(s.body,std::move(state),s.span,{},s.scope_result);
+        case StmtKind::If: {
+            expression(s.expressions[0],state,false);
+            if (auto known=known_boolean(s.expressions[0]))
+                return scoped(*known?s.body:s.alternate,std::move(state),s.span);
+            auto out=scoped(s.body,state,s.span);
+            join(out,scoped(s.alternate,std::move(state),s.span));
+            return out;
+        }
+        case StmtKind::For: {
+            const auto& source=s.expressions[0];
+            if (owns(source.type))
+                throw Diagnostic("E_RESOURCE","a resource cannot be consumed implicitly as an iterator",s.span);
+            // The iterator owns the source's obligations. A hidden marker
+            // prevents return/? from discarding an unvisited Result tail.
+            expression(source,state,true);
+            if (s.expressions.size()>1) {
+                // A propagating start expression cannot lose the entire source.
+                if (s.remaining) add(state,*s.remaining);
+                for (std::size_t i=1;i<s.expressions.size();++i) expression(s.expressions[i],state,false);
+                if (s.remaining) clear(state,{*s.remaining,{}});
+            }
+            if (source.type.is_array() && !source.type.extent) break;
+            auto header=state;
+            std::vector<LocalId> binders;
+            pattern_ids(*s.pattern,binders);
+            for (;;) {
+                auto entry=header;
+                // The next pull needs its source even after a continue.
+                if (s.iterator_next && !s.iterator_cursor) expression(*s.iterator_next,entry,true);
+                if (s.remaining) add(entry,*s.remaining);
+                add(entry,*s.pattern);
+                loop_tails_.push_back(s.remaining);
+                loop_cleanup_depth_.push_back(cleanup_.size());
+                auto body=scoped(s.body,std::move(entry),s.span,binders);
+                loop_cleanup_depth_.pop_back();
+                loop_tails_.pop_back();
+                if (s.remaining) {
+                    Obligation tail{*s.remaining,{}};
+                    if (body.breaks && body.breaks->pending.contains(tail))
+                        lost(tail,s.span,"break would discard unvisited Result-bearing elements");
+                    // Only normal or continue paths reach the next
+                    // iteration; the marker is reintroduced at its entry.
+                    if (body.normal) clear(*body.normal,tail);
+                    if (body.continues) clear(*body.continues,tail);
+                }
+                auto next=header;
+                if (body.normal) next.merge(*body.normal);
+                if (body.continues) next.merge(*body.continues);
+                if (next==header) {
+                    Flow out{std::move(header),{},{}};
+                    join(out.normal,body.breaks);
+                    return out;
+                }
+                header=std::move(next);
+            }
+        }
+        case StmtKind::While: {
+            // Least fixed point of possible pending obligations at the loop
+            // header, including zero iterations and all continue edges.
+            auto header=state;
+            for (;;) {
+                auto after_test=header;
+                expression(s.expressions[0],after_test,false);
+                if (known_boolean(s.expressions[0])==false) return {std::move(after_test),{},{}};
+                loop_tails_.push_back(std::nullopt);
+                loop_cleanup_depth_.push_back(cleanup_.size());
+                auto body=scoped(s.body,after_test,s.span);
+                loop_cleanup_depth_.pop_back();
+                loop_tails_.pop_back();
+                auto next=header;
+                if (body.normal) next.merge(*body.normal);
+                if (body.continues) next.merge(*body.continues);
+                if (next==header) {
+                    Flow out{std::move(after_test),{},{}};
+                    join(out.normal,body.breaks);
+                    return out;
+                }
+                header=std::move(next);
+            }
+        }
+        default:
+            for (const auto& e:s.expressions) expression(e,state,false);
+            break;
+        }
+        return {std::move(state),{},{}};
+    }
+    void postconditions(const State& state) {
+        if (state.moved.empty()) return;
+        for (const auto& clause:fn_.postconditions) {
+            State observed;observed.moved=state.moved;
+            expression(clause.condition,observed,false);
+            empty(observed,clause.span);
+        }
+    }
+public:
+    Checker(const ResolvedFunction& fn,const Signatures& dependencies,bool closing)
+        :fn_(fn),dependencies_(dependencies),closing_(closing) {}
+    void run() {
+        // A named entry may return Err directly, without using ?.
+        const auto& result=fn_.signature.result;
+        if (fn_.entry_attribute && !fn_.imported_entry && result.is_result() && owns(result.type_arguments[1]))
+            throw Diagnostic("E_RESOURCE","entry error type "+result.type_arguments[1].str()+
+                " may discard an owned resource; handle the error before leaving the program",*fn_.entry_attribute);
+        // Contract evaluation observes independent value copies. Handling a
+        // Result in a clause cannot discharge the body's real obligation.
+        for (const auto* clauses:{&fn_.preconditions,&fn_.postconditions})
+            for (const auto& clause:*clauses) {
+                State observed;
+                expression(clause.condition,observed,false);
+                empty(observed,clause.span);
+            }
+        State initial;
+        for (LocalId i=0;i<fn_.signature.parameters.size();++i)
+            if (fn_.signature.mode(i)!=ParameterMode::Borrow) add(initial,i);
+        if (closing_) {
+            // The implementation discharges the receiver itself. Independent
+            // obligations inside its fields still require normal handling.
+            initial.pending.erase({0,Path{}});
+        }
+        enter_scope(fn_.body);
+        auto flow=sequence(fn_.body,std::move(initial));
+        if (flow.normal) {
+            if (fn_.cell_output && fn_.cell_output->display) {
+                no_discard(fn_.cell_output->display->type,fn_.cell_output->display->span);
+                expression(*fn_.cell_output->display,*flow.normal,true);
+            }
+            leave_scope(*flow.normal,0,fn_.span,fn_.cell_output.has_value());
+        }
+        cleanup_.pop_back();
+        if (flow.normal) {postconditions(*flow.normal);empty(*flow.normal,fn_.span);}
+    }
+};
+}
+void check_must_use(const ResolvedFunction& fn,const Signatures& dependencies,bool resource_close) {
+    Checker(fn,dependencies,resource_close).run();
+}
+}

@@ -1,0 +1,7 @@
+@entry
+function main():
+    var values: List[Int] = []
+    for i in range(0, 70000):
+        values.append(i)
+    assert values[69999] == 69999
+    ignore console.write_line(f"{values.length()}")

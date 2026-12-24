@@ -1,0 +1,43 @@
+from std import json
+
+@derive(Serialize)
+struct Sizes:
+    left: UInt[64]
+    right: UInt[64]
+
+function size(path: Text) -> Result[UInt[64], FileError]:
+    effects [io]
+    val bytes = files.read_bytes(path)?
+    return Ok(bytes.byte_length())
+
+function measure(left: Text, right: Text) -> Result[Sizes, FileError]:
+    effects [io, suspend]
+    val (a, b) = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => size(left))
+        val second = group.spawn(() => size(right))
+        (group.join(first)?, group.join(second)?)
+    return Ok(Sizes(left = a, right = b))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val (left, right) = match args:
+        case [a, b]:
+            (a, b)
+        case _:
+            console.write_line("Укажите два файла")?
+            return Ok(ExitStatus(2))
+
+    val sizes = match measure(left, right):
+        case Ok(value):
+            value
+        case Err(_):
+            console.write_line("Ошибка чтения")?
+            return Ok(ExitStatus(1))
+
+    match json.encode(sizes):
+        case Ok(data):
+            console.write_line(data)?
+        case Err(_):
+            console.write_line("Ошибка кодирования JSON")?
+            return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

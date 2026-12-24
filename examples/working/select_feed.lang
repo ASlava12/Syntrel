@@ -1,0 +1,26 @@
+# The candidate starts with a readiness marker. The backup is plain text.
+function select_feed(candidate: Text, backup: Text) -> Reader[Text]:
+    with val incoming = files.lines(candidate):
+        match incoming.next():
+            case Some(Ok("# ready")):
+                return take incoming
+            case _:
+                with val previous = files.lines(backup):
+                    return take previous
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case [candidate, backup]:
+            with val rows = select_feed(candidate, backup):
+                for item in rows:
+                    match item:
+                        case Ok(line):
+                            stdout.write_line(line)?
+                        case Err(_):
+                            stderr.write_line("Cannot read selected feed")?
+                            return Ok(ExitStatus(1))
+            return Ok(ExitStatus(0))
+        case _:
+            stderr.write_line("Usage: select_feed CANDIDATE BACKUP")?
+            return Ok(ExitStatus(64))

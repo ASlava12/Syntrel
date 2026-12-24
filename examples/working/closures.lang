@@ -1,0 +1,17 @@
+type Transform = (Int) -> Int effects []
+
+function add_offset(offset: Int) -> Transform:
+    effects []
+    return value => value + offset
+
+function transform[T](callback: (T) -> T effects [], values: List[T]) -> List[T]:
+    effects []
+    var result: List[T] = []
+    for value in values:
+        result.append(callback(value))
+    return result
+
+function report(offset: Int, values: List[Int]) -> List[Int]:
+    effects []
+    val add = add_offset(offset)
+    return transform(value => add(value), values)

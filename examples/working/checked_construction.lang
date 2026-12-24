@@ -1,0 +1,16 @@
+# A scheduling window with a bounded completion percentage.
+distinct type Percentage = UInt[8] where value <= 100
+
+struct Window:
+    start: Int
+    end: Int
+    invariant 0 <= start and start <= end
+
+struct Task:
+    window: Window
+    progress: Percentage
+
+function schedule(start: Int, end: Int, progress: UInt[8]) -> Result[Task, ConstructionError]:
+    val window = Window.try_create(start, end)?
+    val percentage = Percentage.try_create(progress)?
+    return Task.try_create(window, percentage)

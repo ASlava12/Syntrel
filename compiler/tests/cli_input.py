@@ -1,0 +1,697 @@
+"""One consuming protocol for user-defined sources and scoped readers."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+cli, sample = sys.argv[1:]
+
+
+def execute(path, cases):
+    binary = root / path.stem
+    subprocess.run([cli, "build", path, binary], check=True, timeout=30)
+    for command in ([cli, "start", path], [cli, "start-jit", path], [binary]):
+        for stdin, status, out, err in cases:
+            p = subprocess.run(command, input=stdin, capture_output=True, timeout=15)
+            if (p.returncode, p.stdout, p.stderr) != (status, out, err):
+                raise AssertionError((command, stdin, p))
+
+
+def reject(source, code):
+    path = root / "bad.lang"
+    path.write_text(source)
+    p = subprocess.run([cli, "check", path], capture_output=True, timeout=10)
+    if p.returncode != 1 or f"error[{code}]".encode() not in p.stderr:
+        raise AssertionError((source, code, p))
+
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    execute(Path(sample), [
+        (b"", 0, b"Longest line: 0 Unicode scalars\n", b""),
+        ("🌳猫\r\nabc\n".encode(), 0, b"Longest line: 3 Unicode scalars\n", b""),
+        (b"ok\n\xff\n", 1, b"", b"Cannot read UTF-8 input\n"),
+    ])
+    program = root / "source.lang"
+    counter = '''struct Counter:
+    var position: Int
+    var calls: Int = 0
+
+extend Counter:
+    function next(inout self: Self) -> Option[Int]:
+        self.calls += 1
+        if self.position >= 5:
+            return None
+        self.position += 1
+        return Some(self.position)
+
+'''
+    program.write_text('from std import reader\n' + counter + '''
+function pull[S: Input[T], T](inout source: S) -> Option[T]:
+    return source.next()
+
+function relay[S: Input[T], T](inout source: S) -> Option[T]:
+    return pull::[S, T](inout source)
+
+function count[S: Input[T], T](inout source: S) -> UInt[64]:
+    var n: UInt[64] = 0
+    for value in source:
+        ignore value
+        n += 1
+    return n
+
+@entry
+function main() -> ExitStatus:
+    var input = Counter(0)
+    assert pull(inout input) == Some(1)
+    for (i, n) in enumerate(input, start = 2):
+        assert (i as Int) == n
+        if i == 2:
+            continue
+        break
+    assert input.position == 3
+    assert count(inout input) == 2
+    assert input.calls == 6
+    var second = Counter(0)
+    assert reader.fold(inout second, 0, (a, v) => a + v) == 15
+    assert second.calls == 6
+    with val rows = stdin.lines():
+        match relay(inout rows):
+            case Some(Ok(line)):
+                assert line == "a"
+            case _:
+                return ExitStatus(1)
+        assert count(inout rows) == 2
+    return ExitStatus(0)
+''')
+    execute(program, [(b"a\nb\nc\n", 0, b"", b"")])
+
+    # The source would run forever if try_fold kept pulling after Err.
+    program.write_text('''
+from std import reader
+
+struct Records:
+    var calls: Int = 0
+
+extend Records:
+    function next(inout self: Self) -> Option[Result[Int, Text]]:
+        self.calls += 1
+        if self.calls == 1:
+            return Some(Ok(5))
+        if self.calls == 2:
+            return Some(Err("stop"))
+        return Some(Ok(100))
+
+@entry
+function main() -> ExitStatus:
+    var rows = Records()
+    match reader.try_fold(inout rows, 0, (a, v) => a + v):
+        case Err(message):
+            assert message == "stop"
+        case Ok(_):
+            return ExitStatus(1)
+    assert rows.calls == 2
+    return ExitStatus(0)
+''')
+    execute(program, [(b"", 0, b"", b"")])
+
+    program.write_text('''from std import reader
+
+@entry
+function main() -> ExitStatus:
+    with val chunks = stdin.chunks(3):
+        match reader.try_fold(inout chunks, 0, (a, b) => a + (b.byte_length() as Int)):
+            case Ok(n):
+                assert n == 7
+            case Err(_):
+                return ExitStatus(1)
+    return ExitStatus(0)
+''')
+    execute(program, [(b"\xffabcdef", 0, b"", b"")])
+
+    program.write_text(counter + '''
+var input = Counter(0)
+val pair = with val items = enumerate(inout input, start = 10):
+    defer:
+        ignore items.next()
+    items.next()
+match pair:
+    case Some((number, value)):
+        assert number == 10
+        assert value == 1
+    case None:
+        assert false
+assert input.calls == 2
+assert input.next() == Some(3)
+''')
+    execute(program, [(b"", 0, b"", b"")])
+    reject(counter + '''var source = Counter(0)
+val conflict = with val items = enumerate(inout source):
+    source.next()
+''', "E_ACCESS")
+    reject(counter + '''var source = Counter(0)
+val conflict = with val items = enumerate(inout source):
+    val items = 1
+    items
+''', "E_NAME")
+
+    reject(counter + "val input = Counter(0)\nfor n in input:\n    ignore n\n", "E_MUTABILITY")
+    reject(counter + "for n in Counter(0):\n    ignore n\n", "E_ACCESS")
+    reject(counter + '''function consume(take x: Counter):
+    pass
+var input = Counter(0)
+for n in input:
+    consume(take input)
+    continue
+''', "E_MOVE")
+    reject('''function leak[S: Input[T], T](inout source: S) -> Option[S]:
+    return None
+with val stream = stdin.lines():
+    ignore leak(inout stream)
+''', "E_ACCESS")
+    reject('''function wrong[S: Input[Int]](inout source: S):
+    ignore source.next()
+with val stream = stdin.lines():
+    wrong(inout stream)
+''', "E_INTERFACE")
+    reject('''function pull[S: Input[T], T](inout source: S) -> Option[T]:
+    return source.next()
+with val stream = stdin.lines():
+    pull(inout stream)
+''', "E_MUST_USE")
+    reject('''function pair[S: Input[T], T](inout a: S, inout b: S):
+    ignore a.next()
+    ignore b.next()
+with val stream = stdin.lines():
+    pair(inout stream, inout stream)
+''', "E_ACCESS")
+
+    reject('''function unchecked[S](inout source: S):
+    ignore source.next()
+function relay[S: Input[T], T](inout source: S):
+    unchecked::[S](inout source)
+with val stream = stdin.lines():
+    relay(inout stream)
+''', "E_ACCESS")
+
+    # The next item after a bounded read is deliberately an error.
+    program.write_text('''from std import reader
+
+struct Box[T]:
+    value: T
+
+extend[T] Box[T]:
+    function pair[A, B](self: Self, first: A, last: B) -> (T, A, B):
+        return (self.value, first, last)
+
+struct Feed:
+    var calls: Int = 0
+
+extend Feed:
+    function next(inout self: Self) -> Option[Result[Int, Text]]:
+        self.calls += 1
+        if self.calls == 4:
+            return Some(Err("bad record"))
+        if self.calls > 5:
+            return None
+        return Some(Ok(self.calls))
+
+function missing[A, B](value: A) -> Option[B]:
+    return None
+
+function inspect() -> Result[Bool, Text]:
+    val empty: Option[Text] = missing::[Int](1)
+    assert empty == None
+    val produce: (Int) -> Option[Text] effects [] = missing::[Int]
+    assert produce(2) == None
+    val b = Box(5)
+    assert b.pair::[Text]("hello", true) == (5, "hello", true)
+    var feed = Feed()
+    assert reader.window(inout feed, 100, 0)? == []
+    assert feed.calls == 0
+    assert reader.window::[Int](inout feed, 1, 2)? == [2, 3]
+    assert feed.calls == 3
+    match reader.read_up_to(inout feed, 10):
+        case Err(reason):
+            assert reason == "bad record"
+        case Ok(_):
+            return Ok(false)
+    assert feed.calls == 4
+    assert reader.read::[Int, Feed](inout feed)? == Some(5)
+    assert reader.window(inout feed, 2, 2)? == []
+    assert feed.calls == 6
+    var other = Feed()
+    match reader.window(inout other, 5, 1):
+        case Err(reason):
+            assert reason == "bad record"
+        case Ok(_):
+            return Ok(false)
+    return Ok(other.calls == 4)
+
+@entry
+function main() -> ExitStatus:
+    match inspect():
+        case Ok(true):
+            return ExitStatus(0)
+        case _:
+            return ExitStatus(1)
+''')
+    execute(program, [(b"", 0, b"", b"")])
+
+    reject('''function missing[A, B](value: A) -> Option[B]:
+    return None
+ignore missing::[Int](1)
+''', "E_INFER")
+    reject('''function same[A, B](value: A, extra: B) -> A:
+    return value
+val bad: Text = same::[Int](1, true)
+''', "E_TYPE")
+
+    reject('''struct Pair[A, B]:
+    left: A
+    right: B
+val value = Pair::[Int](1, true)
+''', "E_INFER")
+
+    # Persist both the index and whether the first item has been seen.
+    program.write_text(counter + '''
+function initial(inout calls: Int) -> UInt[64]:
+    calls += 1
+    return 40
+
+function consume(inout rows: Reader[Text]):
+    with val numbered = enumerate(inout rows, start = 100):
+        for (i, r) in numbered:
+            assert i == 100
+            ignore r
+            break
+        for (i, r) in numbered:
+            assert i == 101
+            ignore r
+            break
+
+@entry
+function main() -> ExitStatus:
+    var calls = 0
+    var x = Counter(0)
+    with val items = enumerate(inout x, start = initial(inout calls)):
+        for (i, n) in items:
+            assert i == 40
+            assert n == 1
+            break
+        for (i, n) in items:
+            assert (i as Int) == n + 39
+            if n == 2:
+                continue
+            break
+    assert x.position == 3
+    assert calls == 1
+    with val end = enumerate(inout x, start = 18446744073709551614):
+        for (i, n) in end:
+            assert n == 4
+            assert i == 18446744073709551614
+            break
+        for (i, n) in end:
+            assert n == 5
+            assert i == 18446744073709551615
+        for (i, n) in end:
+            return ExitStatus(1)
+    assert x.calls == 7
+    with val rows = stdin.lines():
+        consume(inout rows)
+        with val numbered = enumerate(inout rows):
+            for (i, r) in numbered:
+                assert i == 0
+                ignore r
+                break
+        match rows.next():
+            case Some(Ok(line)):
+                assert line == "d"
+            case _:
+                return ExitStatus(2)
+    return ExitStatus(0)
+''')
+    execute(program, [(b"a\nb\nc\nd\n", 0, b"", b"")])
+
+    scoped = counter + '''var x = Counter(0)
+with val items = enumerate(inout x):
+    '''
+    for body in ["ignore x.next()", "ignore x", "val alias = items",
+                 "x.position = 2", "for value in x:\n        ignore value",
+                 "with val again = enumerate(inout x):\n        pass"]:
+        reject(scoped + body + "\n", "E_ACCESS")
+    reject(counter + '''val x = Counter(0)
+with val items = enumerate(inout x):
+    pass
+''', "E_MUTABILITY")
+    reject(counter + '''var x = Counter(0)
+with val items = enumerate(x):
+    pass
+''', "E_ARGUMENT")
+    reject('''struct Bad:
+    var i: Int
+extend Bad:
+    function next(inout self: Self) -> Int:
+        return self.i
+var x = Bad(0)
+with val items = enumerate(inout x):
+    pass
+''', "E_INTERFACE")
+    reject('''from std import reader
+with val rows = stdin.lines():
+    with val items = enumerate(inout rows):
+        ignore reader.read(inout rows)
+''', "E_ACCESS")
+    reject('''with val rows = stdin.lines():
+    with val items = enumerate(inout rows):
+        for (i, result) in items:
+            ignore i
+''', "E_MUST_USE")
+
+    execute(Path(sample).with_name("numbered_rows.lang"), [
+        (b"\nname\nAda\n\nLinus\n", 0, b"Header at 2: name\n3: Ada\n5: Linus\n", b""),
+        (b"\n\n", 2, b"", b"Missing header\n"),
+        (b"\nname\n\xff\n", 1, b"Header at 2: name\n", b"Cannot read line 3\n"),
+        (b"\xff", 1, b"", b"Cannot read line 1\n"),
+    ])
+
+    program.write_text('''struct Dual:
+    var position: Int
+
+extend Dual:
+    function iter(self: Self) -> Range[Int, Int]:
+        return range(10, 12, 1)
+    function next(inout self: Self) -> Option[Int]:
+        self.position += 1
+        if self.position > 2:
+            return None
+        return Some(self.position)
+
+var x = Dual(0)
+var total = 0
+for n in x:
+    total += n
+assert total == 21
+with val x = enumerate(inout x):
+    for (i, n) in x:
+        assert (i as Int) + 1 == n
+assert x.position == 3
+''')
+    execute(program, [(b"", 0, b"", b"")])
+
+    # Resolve the original reader at different nesting depths.
+    program.write_text('''with val rows = stdin.lines():
+    with val numbered = enumerate(inout rows, start = 10):
+        with val missing = files.lines(""):
+            for (i, r) in numbered:
+                assert i == 10
+                match r:
+                    case Ok(line):
+                        assert line == "a"
+                    case Err(_):
+                        assert false
+                break
+        for (i, r) in numbered:
+            assert i == 11
+            match r:
+                case Ok(line):
+                    assert line == "b"
+                case Err(_):
+                    assert false
+''')
+    execute(program, [(b"a\nb\n", 0, b"", b"")])
+
+    program.write_text('''function pull[S: Input[T], T](inout source: S) -> Option[T]:
+    return source.next()
+
+function relay[S: Input[T], T](inout source: S) -> Option[T]:
+    return pull::[S, T](inout source)
+
+function one[S: Input[(UInt[64], Result[Text, FileError])]](inout source: S) -> UInt[64]:
+    for (number, item) in source:
+        ignore item
+        return number
+    return 0
+
+with val rows = stdin.lines():
+    with val numbered = enumerate(inout rows, start = 10):
+        match relay(inout numbered):
+            case Some((number, Ok(line))):
+                assert number == 10
+                assert line == "a"
+            case _:
+                assert false
+        assert one(inout numbered) == 11
+        match numbered.next():
+            case Some((number, Ok(line))):
+                assert number == 12
+                assert line == "c"
+            case _:
+                assert false
+        for (number, item) in numbered:
+            ignore item
+            assert number == 13
+''')
+    execute(program, [(b'a\nb\nc\nd\n', 0, b"", b"")])
+
+    program.write_text('''from std import reader
+struct Counter:
+    var count: Int
+extend Counter:
+    function next(inout self: Self) -> Option[Int]:
+        self.count += 1
+        if self.count > 4:
+            return None
+        return Some(self.count)
+
+function combine(acc: Int, item: (UInt[64], Int)) -> Int:
+    effects []
+    return acc + (item[0] as Int) + item[1]
+
+function pair[S: Input[T], T](inout left: S, inout right: S) -> (Option[T], Option[T]):
+    return (left.next(), right.next())
+
+var a = Counter(0)
+var b = Counter(1)
+with val left = enumerate(inout a, start = 10):
+    with val right = enumerate(inout b, start = 20):
+        val p = pair(right = inout right, left = inout left)
+        assert p == (Some((10, 1)), Some((20, 2)))
+        assert reader.fold(inout left, 0, combine) == 45
+        assert right.next() == Some((21, 3))
+assert a.count == 5
+assert b.count == 3
+''')
+    execute(program, [(b'', 0, b"", b"")])
+
+    reject(counter + '''function leak[S: Input[T], T](inout source: S) -> Option[S]:
+    return None
+var x = Counter(0)
+with val items = enumerate(inout x):
+    ignore leak(inout items)
+''', "E_ACCESS")
+    reject(counter + '''function twice[S: Input[T], T](inout a: S, inout b: S):
+    ignore a.next()
+    ignore b.next()
+var x = Counter(0)
+with val items = enumerate(inout x):
+    twice(inout items, inout items)
+''', "E_ACCESS")
+    reject(counter + '''function conflict[S: Input[T], T](inout source: S, item: Option[T]):
+    ignore item
+var x = Counter(0)
+with val items = enumerate(inout x):
+    conflict(inout items, items.next())
+''', "E_ACCESS")
+    reject(counter + '''function wrong[S: Input[Int]](inout source: S):
+    ignore source.next()
+var x = Counter(0)
+with val items = enumerate(inout x):
+    wrong(inout items)
+''', "E_INTERFACE")
+    reject('''function pass_through[S: Input[T], T](inout source: S) -> Option[T]:
+    return source.next()
+with val rows = stdin.lines():
+    with val items = enumerate(inout rows):
+        pass_through(inout items)
+''', "E_MUST_USE")
+
+    # Keep both the error and the index over a function boundary, including
+    # a reader token below another active stream.
+    program.write_text('''function get[S: Input[T], T](inout rows: S) -> Option[T]:
+    with val other = files.lines(""):
+        return rows.next()
+with val rows = stdin.lines():
+    with val numbered = enumerate(inout rows, start = 1):
+        match get(inout numbered):
+            case Some((number, Ok(line))):
+                assert number == 1
+                assert line == "a"
+            case _:
+                assert false
+        match get(inout numbered):
+            case Some((number, Err(_))):
+                assert number == 2
+            case _:
+                assert false
+''')
+    execute(program, [(b"a\n\xff\n", 0, b"", b"")])
+
+    # Binary data and continuation on the original reader after the loan.
+    program.write_text('''function consume[S: Input[T], T](inout source: S) -> Option[T]:
+    return source.next()
+function relay[S: Input[T], T](inout source: S) -> Option[T]:
+    return consume::[S,T](inout source)
+with val bytes = stdin.chunks(2):
+    with val numbered = enumerate(inout bytes, start = 10):
+        match relay(inout numbered):
+            case Some((number, Ok(data))):
+                assert number == 10
+                assert data == b"ab"
+            case _:
+                assert false
+        match numbered.next():
+            case Some((number, Ok(data))):
+                assert number == 11
+                assert data == b"cd"
+            case _:
+                assert false
+    match bytes.next():
+        case Some(Ok(data)):
+            assert data == b"ef"
+        case _:
+            assert false
+''')
+    execute(program, [(b"abcdef", 0, b"", b"")])
+
+    # Grouping preserves encounter order per key, isolates mutable values
+    # and leaves the item after the first error available to the caller.
+    program.write_text('''from std import reader
+from std.collections import Map
+
+struct Sequence:
+    var position: Int = 0
+
+extend Sequence:
+    function next(inout self: Self) -> Option[Int]:
+        if self.position == 6:
+            return None
+        self.position += 1
+        return Some(self.position)
+
+@test
+function grouped():
+    var source = Sequence()
+    val scale = 2
+    val groups = reader.fold_by(inout source, x => x % scale, 10, (a, x) => a * 10 + x)
+    assert groups.entries() == [(0, 10246), (1, 10135)]
+    val empty = reader.fold_by(inout source, x => x, 0, (a, x) => a + x)
+    assert empty.is_empty()
+
+@test
+function snapshots():
+    var groups: Map[Text, List[Int]] = {}
+    val initial = [7]
+    groups.accumulate("z", initial, 1, (a, x) => a + [x])
+    val original = groups
+    groups.accumulate("a", initial, 3, (a, x) => a + [x])
+    groups.accumulate("z", initial, 2, (a, x) => a + [x])
+    assert groups.get("z") == Some([7, 1, 2])
+    assert groups.get("a") == Some([7, 3])
+    assert original.get("z") == Some([7, 1])
+    assert initial == [7]
+
+struct Feed:
+    var calls: Int = 0
+
+extend Feed:
+    function next(inout self: Self) -> Option[Result[Int, Text]]:
+        self.calls += 1
+        if self.calls == 2:
+            return Some(Err("bad record"))
+        return Some(Ok(self.calls))
+
+@test
+function stop_on_error():
+    var feed = Feed()
+    match reader.try_fold_by(inout feed, x => x, 0, (a, x) => a + x):
+        case Err(reason):
+            assert reason == "bad record"
+        case Ok(_):
+            assert false
+    assert feed.calls == 2
+    match reader.read(inout feed):
+        case Ok(Some(n)):
+            assert n == 3
+        case _:
+            assert false
+
+function guarded(total: Int, n: Int) -> Int:
+    effects []
+    assert n != 99
+    return total + n
+
+@test
+function capacity():
+    var m: Map[Text, Int] = {}
+    ignore m.accumulate_bounded("b", 0, 2, guarded, max_groups = 2)
+    ignore m.accumulate_bounded("a", 0, 1, guarded, max_groups = 2)
+    ignore m.accumulate_bounded("a", 0, 4, guarded, max_groups = 2)
+    val snapshot = m
+    match m.accumulate_bounded("ab", 0, 99, guarded, max_groups = 2):
+        case Err(limit):
+            assert limit.max_groups == 2
+        case Ok(_):
+            assert false
+    assert m.entries() == snapshot.entries()
+    assert m.entries() == [("a", 5), ("b", 2)]
+
+@test
+function bounded():
+    var source = Sequence()
+    match reader.fold_by_bounded(inout source, x => x, 0, guarded, max_groups = 2):
+        case Err(limit):
+            assert limit.max_groups == 2
+        case Ok(_):
+            assert false
+    assert source.next() == Some(4)
+    match reader.fold_by_bounded(inout source, x => x, 0, guarded, max_groups = 0):
+        case Err(limit):
+            assert limit.max_groups == 0
+        case Ok(_):
+            assert false
+    assert source.next() == Some(6)
+    match reader.fold_by_bounded(inout source, x => x, 0, guarded, max_groups = 0):
+        case Ok(groups):
+            assert groups.is_empty()
+        case Err(_):
+            assert false
+
+@test
+function bounded_failure():
+    var feed = Feed()
+    match reader.try_fold_by_bounded(inout feed, x => x, 0, guarded, max_groups = 1):
+        case Err(reader.GroupError.Read(reason)):
+            assert reason == "bad record"
+        case _:
+            assert false
+    assert feed.calls == 2
+    match reader.try_fold_by_bounded(inout feed, x => x, 0, guarded, max_groups = 1):
+        case Err(reader.GroupError.Limit(limit)):
+            assert limit.max_groups == 1
+        case _:
+            assert false
+    assert feed.calls == 4
+''')
+    for mode in ("--both", "--aot"):
+        result = subprocess.run([cli, "test", mode, program], capture_output=True, timeout=30)
+        assert not result.returncode and b"6 passed, 0 failed" in result.stdout, result
+
+    reject('''from std import reader
+function noisy(line: Text) -> Text:
+    ignore console.write_line(line)
+    return line
+
+with val rows = stdin.lines():
+    ignore reader.try_fold_by(inout rows, noisy, 0, (a, line) => a + 1)
+''', "E_EFFECT")

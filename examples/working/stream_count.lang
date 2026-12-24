@@ -1,0 +1,24 @@
+# Count the bytes emitted by an external program.
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ProcessPipelineError]:
+    if args.length() == 0:
+        return Ok(ExitStatus(2))
+
+    val output = process.pipeline([args, ["/usr/bin/wc", "-c"]])?
+    for status in output.statuses:
+        match status:
+            case ProcessStatus.Exited(code):
+                if code != 0:
+                    return Ok(ExitStatus(code))
+            case ProcessStatus.Signaled(_):
+                return Ok(ExitStatus(125))
+
+    match output.stdout.decode_utf8():
+        case Ok(text):
+            match console.write(text):
+                case Ok(_):
+                    return Ok(ExitStatus(0))
+                case Err(_):
+                    return Ok(ExitStatus(1))
+        case Err(_):
+            return Ok(ExitStatus(1))

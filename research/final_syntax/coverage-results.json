@@ -1,0 +1,24 @@
+{
+  "corpus": 534,
+  "expected_nodes": 167,
+  "observed_expected_nodes": 167,
+  "observed_inline_nodes": [
+    "addition",
+    "bit_and",
+    "bit_or",
+    "bit_xor",
+    "comparison",
+    "multiplication",
+    "postfix",
+    "power",
+    "shift"
+  ],
+  "expected_terminal_alternatives": 54,
+  "observed_terminal_alternatives": 54,
+  "missing_nodes": [],
+  "missing_terminal_alternatives": {},
+  "unexpected_terminal_alternatives": {},
+  "limitations": [
+    "visible node kinds and retained terminal signatures, not full production or semantic coverage"
+  ]
+}

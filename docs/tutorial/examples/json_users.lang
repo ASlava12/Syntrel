@@ -1,0 +1,65 @@
+from std import json
+
+@derive(Serialize, Deserialize)
+struct User:
+    @wire_name("user_id")
+    id: UInt[8]
+    name: Text
+    email: Option[Text]
+    invariant id > 0
+
+@derive(Deserialize)
+struct Team:
+    users: List[User]
+
+function explain(error: json.BindError) -> Text:
+    match error:
+        case json.BindError.MissingField(key, offset):
+            return f"В объекте со смещением {offset} нет поля {key}"
+        case json.BindError.Expected(kind, offset):
+            return f"Смещение {offset}. Ожидался тип {kind}"
+        case json.BindError.OutOfRange(offset):
+            return f"Смещение {offset}. Число вне диапазона"
+        case json.BindError.Constraint(_, offset):
+            return f"Смещение {offset}. Идентификатор должен быть положительным"
+        case json.BindError.LengthMismatch(expected, actual, offset):
+            return f"Смещение {offset}. Ожидалось элементов: {expected}, получено: {actual}"
+        case json.BindError.Syntax(_):
+            return "Проверьте синтаксис JSON и ограничения документа"
+
+function show(team: Team) -> Result[ExitStatus, ConsoleError]:
+    for user in team.users:
+        val email = user.email.value_or_else(() => "нет почты")
+        stdout.write_line(f"{user.id}. {user.name} — {email}")?
+    return Ok(ExitStatus(0))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case [raw]:
+            match json.deserialize::[Team](raw):
+                case Ok(team):
+                    return show(team)
+                case Err(error):
+                    stderr.write_line(explain(error))?
+        case ["--file", path]:
+            val data = match files.read_bytes(path, max_bytes = 65536):
+                case Ok(bytes):
+                    bytes
+                case Err(FileError.TooLarge):
+                    stderr.write_line("Размер файла превышает 65536 байт")?
+                    return Ok(ExitStatus(1))
+                case Err(_):
+                    stderr.write_line("Не удалось прочитать файл")?
+                    return Ok(ExitStatus(1))
+            match json.deserialize_bytes::[Team](data):
+                case Ok(team):
+                    return show(team)
+                case Err(json.ByteBindError.Encoding(EncodingError.InvalidUtf8(offset))):
+                    stderr.write_line(f"Ошибка UTF-8 в байте {offset}")?
+                case Err(json.ByteBindError.Binding(error)):
+                    stderr.write_line(explain(error))?
+        case _:
+            stderr.write_line("Укажите один документ JSON или --file и путь")?
+            return Ok(ExitStatus(64))
+    return Ok(ExitStatus(2))

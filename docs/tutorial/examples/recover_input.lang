@@ -1,0 +1,23 @@
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var invalid = false
+    for part in stdin.text_chunks():
+        match part:
+            case Ok(text):
+                stdout.write(text)?
+            case Err(FileError.InvalidUtf8(offset)):
+                stderr.write_line(f"Invalid UTF-8 at byte {offset}")?
+                invalid = true
+                break
+            case Err(_):
+                return Ok(ExitStatus(1))
+
+    if invalid:
+        for part in stdin.chunks():
+            match part:
+                case Ok(data):
+                    stdout.write_bytes(data)?
+                case Err(_):
+                    return Ok(ExitStatus(1))
+        return Ok(ExitStatus(2))
+    return Ok(ExitStatus(0))

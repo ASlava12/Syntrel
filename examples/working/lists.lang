@@ -1,0 +1,19 @@
+# Dynamic homogeneous sequences, interpreter/JIT/AOT.
+function summarize(input: List[Int], index: Int, delta: Int) -> (List[Int], UInt[64], List[Int]):
+    var values = input
+    values[index] += delta
+    values.append(100)
+    return (values, values.length(), values[::-1])
+
+function fixed() -> List[Wrapping[UInt[8]]]:
+    var values: List[Wrapping[UInt[8]]] = [255, 1]
+    val index: UInt[8] = 0
+    values[index] += 1
+    values.append(42)
+    return values
+
+function select[T](values: List[T], index: Int) -> Option[T]:
+    return values.get(index)
+
+function words(values: List[Text]) -> List[Text]:
+    return values + ["end"]

@@ -1,0 +1,12 @@
+## Computes the quotient and remainder as one typed value.
+function divide(a: Int, b: Int) -> (Int, Int):
+    return (a // b, a % b)
+
+## A tuple is one argument, not two implicit arguments.
+function reverse(pair: (Int, Int)) -> (Int, Int):
+    val (first, second) = pair
+    return (second, first)
+
+function verify(a: Int, b: Int) -> (Int, Int, Bool):
+    val (quotient, remainder) = divide(a, b)
+    return (quotient, remainder, quotient * b + remainder == a)

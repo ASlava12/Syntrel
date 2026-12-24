@@ -1,0 +1,19 @@
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var limited = false
+    for part in stdin.text_chunks(3):
+        match part:
+            case Ok(text):
+                stdout.write(text)?
+            case Err(FileError.TooLarge):
+                limited = true
+            case Err(_):
+                return Ok(ExitStatus(1))
+    assert limited
+    for part in stdin.chunks(3):
+        match part:
+            case Ok(data):
+                stdout.write_bytes(data)?
+            case Err(_):
+                return Ok(ExitStatus(2))
+    return Ok(ExitStatus(0))

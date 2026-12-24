@@ -1,0 +1,221 @@
+string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
+set(dir "${BUILD_ROOT}/new-lang-modules-${id}")
+file(MAKE_DIRECTORY "${dir}/math" "${dir}/app")
+function(fail message)
+    file(REMOVE_RECURSE "${dir}")
+    message(FATAL_ERROR "${message}")
+endfunction()
+function(run expect expected_out expected_err)
+    execute_process(COMMAND ${ARGN} RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
+    if(NOT status STREQUAL "${expect}" OR NOT out STREQUAL "${expected_out}" OR NOT err MATCHES "${expected_err}")
+        fail("${ARGN} returned ${status}, stdout [${out}], stderr [${err}]")
+    endif()
+endfunction()
+set(root "${dir}/main.lang")
+set(numbers "${dir}/math/numbers.lang")
+set(out "${dir}/example")
+file(WRITE "${numbers}" [=[module math.numbers
+from math.extra import scale
+
+public struct Point:
+    value: Int[32]
+
+public enum Flag[T]:
+    Yes(value: T)
+    No
+
+function adjust(value: Int[32]) -> Int[32]:
+    return value + 1
+
+public function score(value: Int[32]) -> Int[32]:
+    return adjust(scale(value))
+
+public function invalid_when_called():
+    assert false, "dependency diagnostic"
+
+public function zero() -> Int[32]:
+    return 0
+
+public function unused(values: List[Text], huge: Int) -> Result[Int, ConsoleError]:
+    console.write_line("unused public function")?
+    return Ok(huge)
+]=])
+file(WRITE "${dir}/math/extra.lang" [=[import math.numbers as own_cycle
+public function scale(value: Int[32]) -> Int[32]:
+    return value * 2 + own_cycle.zero()
+@entry
+function other_launch():
+    assert false, "dependency entry ran"
+]=])
+file(WRITE "${dir}/app/internal.lang" [=[import math.extra as same
+public function inner() -> Int[32]:
+    return same.scale(4)
+function invisible() -> Int[32]:
+    return 17
+]=])
+file(WRITE "${root}" [=[module app
+import math.numbers as same
+from math.numbers import (
+    score as compute,
+    Point as Datum,
+)
+
+function local_shadow(same: record(score: (Int[32]) -> Int[32] effects [])) -> Int[32]:
+    val callback: (Int[32]) -> Int[32] effects [] = value => same.score(value)
+    return callback(2)
+
+function twice(value: Int[32]) -> Int[32]:
+    return value * 2
+
+function item(point: same.Point) -> Int[32]:
+    return point.value
+
+function exercise() -> Int[32]:
+    val f: (Int[32]) -> Int[32] effects [] = same.score
+    val p: Datum = same.Point(10)
+    val q: same.Point = Datum(4)
+    val flag: same.Flag[Int[32]] = same.Flag::[Int[32]].No
+    val fallback: Int[32] = match flag:
+        case same.Flag.No:
+            f(2)
+        case same.Flag.Yes(value):
+            value
+    return p.value + q.value + (1 |> compute) + fallback + local_shadow(record(score = twice)) + layer.inner()
+
+@entry
+function launch() -> ExitStatus:
+    assert (1 |> compute) == 3 and layer.inner() == 8
+    return ExitStatus(7)
+
+import app.internal as layer
+]=])
+foreach(mode run jit)
+    run(0 "34\n" "^$" "${CLI}" "${mode}" "${root}" exercise)
+    run(0 "12\n" "^$" "${CLI}" "${mode}" "${root}" item "Point(value = 12)")
+    run(0 "9\n" "^$" "${CLI}" "${mode}" "${root}" item "math.numbers.Point(value = 9)")
+endforeach()
+foreach(mode start start-jit)
+    run(7 "" "^$" "${CLI}" "${mode}" "${root}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${root}" "${out}")
+run(7 "" "^$" "${out}")
+execute_process(COMMAND "${NM}" "${out}" RESULT_VARIABLE status OUTPUT_VARIABLE symbols ERROR_VARIABLE err)
+if(NOT status STREQUAL "0" OR symbols MATCHES "(^|\n)[0-9A-Fa-f \t]*[A-Za-z][ \t]+_?new_lang_(big|blob|list|console|float)_" OR NOT symbols MATCHES "new_lang_process_entry")
+    fail("unexpected runtime symbols in granular AOT output [${symbols}] [${err}]")
+endif()
+run(1 "" "E_IO.*output must differ from source path" "${CLI}" build "${root}" "${numbers}")
+run(1 "" "E_IO.*output must differ from source path" "${CLI}" emit-object "${root}" exercise "${numbers}")
+run(1 "" "E_FUNCTION.*root source file" "${CLI}" run "${root}" internal::invisible)
+
+file(WRITE "${dir}/session-input" "\n:reset\n:quit\n")
+execute_process(COMMAND "${CLI}" check --session "${root}" INPUT_FILE "${dir}/session-input"
+    OUTPUT_VARIABLE queries ERROR_VARIABLE err RESULT_VARIABLE status TIMEOUT 20)
+string(REGEX MATCHALL "OK: [0-9]+ functions, 0 reused, [1-9][0-9]* checked" cold_reports "${queries}")
+list(LENGTH cold_reports cold_count)
+if(NOT status STREQUAL "0" OR NOT err STREQUAL "" OR NOT cold_count EQUAL 2 OR
+    NOT queries MATCHES "OK: [0-9]+ functions, [1-9][0-9]* reused, 0 checked")
+    fail("unexpected incremental check session [${queries}] [${err}]")
+endif()
+
+execute_process(COMMAND "${CLI}" build --session "${root}" "${out}" INPUT_FILE "${dir}/session-input"
+    OUTPUT_VARIABLE builds ERROR_VARIABLE err RESULT_VARIABLE status TIMEOUT 20)
+string(REGEX MATCHALL "AOT object generated, executable linked" generated "${builds}")
+list(LENGTH generated generated_count)
+set(repeated "linked")
+if(LINK_REPORT)
+    set(repeated "unchanged")
+endif()
+if(NOT status STREQUAL "0" OR NOT err STREQUAL "" OR NOT generated_count EQUAL 2 OR
+    NOT builds MATCHES "AOT object reused, executable ${repeated}")
+    fail("unexpected native build session [${builds}] [${err}]")
+endif()
+run(7 "" "^$" "${out}")
+file(GLOB leftovers "${dir}/.new-lang-link*")
+if(leftovers)
+    fail("build session left temporary objects [${leftovers}]")
+endif()
+
+execute_process(COMMAND "${CLI}" emit-ir "${root}" launch OUTPUT_VARIABLE original_ir RESULT_VARIABLE original_status)
+file(READ "${numbers}" original_numbers)
+string(REPLACE "function adjust" "function dead() -> Int:\n    return 123456789012345678901234567890\n\nfunction adjust"
+    changed_numbers "${original_numbers}")
+file(WRITE "${numbers}" "${changed_numbers}")
+execute_process(COMMAND "${CLI}" emit-ir "${root}" launch OUTPUT_VARIABLE updated_ir RESULT_VARIABLE updated_status)
+if(NOT original_status STREQUAL "0" OR NOT updated_status STREQUAL "0" OR NOT original_ir STREQUAL updated_ir)
+    fail("adding an unreachable declaration changed emitted LLVM IR")
+endif()
+file(WRITE "${numbers}" "${original_numbers}")
+
+file(WRITE "${root}" "import math.numbers\nnumbers.invalid_when_called()\n")
+foreach(mode start start-jit)
+    run(1 "" "numbers.lang:18:5" "${CLI}" "${mode}" "${root}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${root}" "${out}")
+run(1 "" "numbers.lang:18:5" "${out}")
+
+file(WRITE "${root}" "import math.numbers\nnumbers.adjust(1)\n")
+run(1 "" "E_VISIBILITY.*adjust.*numbers.lang" "${CLI}" check "${root}")
+file(WRITE "${root}" "from math.numbers import adjust\n")
+run(1 "" "E_VISIBILITY.*adjust" "${CLI}" check "${root}")
+file(WRITE "${root}" "import math.numbers as scores\nimport math.extra as scores\n")
+run(1 "" "E_NAME.*conflicting file-scope name 'scores'.*first declaration" "${CLI}" check "${root}")
+file(WRITE "${root}" "val (a, numbers) = (1, 2)\nimport math.numbers\n")
+run(1 "" "E_NAME.*conflicting file-scope name 'numbers'.*first declaration" "${CLI}" check "${root}")
+file(WRITE "${root}" "import math.numbers\nnumbers.missing(1)\n")
+run(1 "" "E_IMPORT.*missing" "${CLI}" check "${root}")
+file(WRITE "${root}" "import missing.module_name\n")
+run(1 "" "E_IMPORT.*cannot load module" "${CLI}" check "${root}")
+file(WRITE "${root}" "import math.numbers\n")
+file(WRITE "${numbers}" "module wrong\n")
+run(1 "" "E_MODULE.*header.*imported here" "${CLI}" check "${root}")
+file(WRITE "${numbers}" "assert false\n")
+run(1 "" "E_MODULE.*declarations only" "${CLI}" check "${root}")
+file(WRITE "${numbers}" [=[enum Hidden:
+    Data(value: Int)
+public function read(x: Hidden) -> Unit:
+    pass
+]=])
+run(1 "" "E_VISIBILITY.*public declaration exposes nonpublic type" "${CLI}" check "${root}")
+
+if(UNIX)
+    set(alias "${dir}/number-alias.lang")
+    file(CREATE_LINK "${numbers}" "${alias}")
+    file(WRITE "${root}" "import math.numbers\nimport number_alias\n")
+    file(RENAME "${alias}" "${dir}/number_alias.lang")
+    run(1 "" "E_MODULE.*one source file" "${CLI}" check "${root}")
+
+    file(MAKE_DIRECTORY "${dir}/nested" "${dir}/a")
+    file(WRITE "${dir}/nested/root.lang" "import outside\n")
+    file(WRITE "${dir}/outside.lang" "public function f() -> Int:\n    return 3\n")
+    file(CREATE_LINK "${dir}/outside.lang" "${dir}/nested/outside.lang" SYMBOLIC)
+    run(1 "" "E_IMPORT.*outside the root source directory" "${CLI}" check "${dir}/nested/root.lang")
+
+    file(WRITE "${dir}/a::b.lang" "import a.b\nfunction f() -> Int:\n    return b.f() + 1\n")
+    file(WRITE "${dir}/a/b.lang" "public function f() -> Int:\n    return 2\n")
+    run(0 "3\n" "^$" "${CLI}" run "${dir}/a::b.lang" f)
+endif()
+
+# A local project beyond the old byte, module and import budgets. Each
+# layer shares the leaf, with distinct aliases for the imported names.
+file(WRITE "${dir}/leaf.lang" "public function answer() -> Int[32]:\n    return 42\n")
+set(edges "")
+foreach(index RANGE 1 32)
+    string(APPEND edges "import leaf as alias${index}\n")
+endforeach()
+set(entry "")
+string(REPEAT "x" 131072 padding)
+foreach(index RANGE 1 129)
+    string(APPEND entry "import layer${index}\n")
+    file(WRITE "${dir}/layer${index}.lang" "${edges}#${padding}\npublic function value() -> Int[32]:\n    return alias32.answer()\n")
+endforeach()
+file(WRITE "${root}" "${entry}function read() -> Int[32]:\n    return layer129.value()\n")
+run(0 "42\n" "^$" "${CLI}" run "${root}" read)
+run(0 "42\n" "^$" "${CLI}" jit "${root}" read)
+
+# A single large file must also survive native source embedding.
+string(REPEAT "x" 4194305 padding)
+file(WRITE "${root}" "#${padding}\n@entry\nfunction main() -> ExitStatus:\n    return ExitStatus(0)\n")
+run(0 "" "^$" "${CLI}" build "${root}" "${out}")
+run(0 "" "^$" "${out}")
+
+file(REMOVE_RECURSE "${dir}")

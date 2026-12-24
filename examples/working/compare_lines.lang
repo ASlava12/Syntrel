@@ -1,0 +1,40 @@
+# Compare UTF-8 records, accepting both LF and CRLF.
+# Return 0 for equal inputs, 1 for a difference and 2 for invalid input.
+function compare(left: Text, right: Text) -> Result[ExitStatus, ConsoleError]:
+    with val first = files.lines(left):
+        with val second = files.lines(right):
+            for (number, item) in enumerate(first, start = 1):
+                match item:
+                    case Err(_):
+                        stderr.write_line(f"Cannot read {left} at line {number}")?
+                        return Ok(ExitStatus(2))
+                    case Ok(line):
+                        match second.next():
+                            case None:
+                                stdout.write_line(f"{right} ends before line {number}")?
+                                return Ok(ExitStatus(1))
+                            case Some(Err(_)):
+                                stderr.write_line(f"Cannot read {right} at line {number}")?
+                                return Ok(ExitStatus(2))
+                            case Some(Ok(other)):
+                                if line != other:
+                                    stdout.write_line(f"First difference at line {number}")?
+                                    return Ok(ExitStatus(1))
+            match second.next():
+                case None:
+                    return Ok(ExitStatus(0))
+                case Some(Ok(_)):
+                    stdout.write_line(f"{right} has extra lines")?
+                    return Ok(ExitStatus(1))
+                case Some(Err(_)):
+                    stderr.write_line(f"Cannot read {right}")?
+                    return Ok(ExitStatus(2))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case [left, right]:
+            return compare(left, right)
+        case _:
+            stderr.write_line("Usage: compare_lines LEFT RIGHT")?
+            return Ok(ExitStatus(2))

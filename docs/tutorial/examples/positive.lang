@@ -1,0 +1,45 @@
+from std import numbers, text
+
+enum ReadingError:
+    File
+    InvalidNumber
+    NotPositive
+
+function parse_number(line: Text) -> Result[Int, ReadingError]:
+    effects []
+    return numbers.parse_int(line).map_error(_ => ReadingError.InvalidNumber)
+
+function positive(n: Int) -> Result[Int, ReadingError]:
+    effects []
+    if n <= 0:
+        return Err(ReadingError.NotPositive)
+    return Ok(n)
+
+function read_positive(path: Text) -> Result[Int, ReadingError]:
+    return (
+        files.read_text(path)
+        .map_error(_ => ReadingError.File)
+        .map(text.trim)
+        .and_then(parse_number)
+        .and_then(positive)
+    )
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case [path]:
+            match read_positive(path):
+                case Ok(n):
+                    stdout.write_line(f"{n}")?
+                    return Ok(ExitStatus(0))
+                case Err(ReadingError.File):
+                    stderr.write_line("Ошибка чтения")?
+                    return Ok(ExitStatus(1))
+                case Err(ReadingError.InvalidNumber):
+                    stderr.write_line("Ожидалось целое число")?
+                case Err(ReadingError.NotPositive):
+                    stderr.write_line("Число должно быть положительным")?
+            return Ok(ExitStatus(2))
+        case _:
+            stderr.write_line("positive FILE")?
+            return Ok(ExitStatus(64))

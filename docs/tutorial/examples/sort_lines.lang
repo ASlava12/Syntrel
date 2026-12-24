@@ -1,0 +1,9 @@
+@entry
+function main() -> Result[ExitStatus]:
+    val lines = "pear\napple\n".encode_utf8()
+    val result = process.capture("/usr/bin/sort", stdin = lines)?
+    if result.status == ProcessStatus.Exited(0):
+        stdout.write_bytes(result.stdout)?
+        return Ok(ExitStatus(0))
+    stderr.write_bytes(result.stderr)?
+    return Ok(ExitStatus(1))

@@ -1,0 +1,15 @@
+{
+  "corpus": 534,
+  "layout_variants": 3738,
+  "spacing_pairs": 20,
+  "diagnostic_cases": 21,
+  "encoding_cases": 2,
+  "failures": [],
+  "layout_grammar_precedence_checks": 308,
+  "layout_preserved_diagnostic_checks": 226,
+  "layout_grammar_editor_checks": 924,
+  "limitations": [
+    "tree equality after syntactically neutral layout changes",
+    "not full formatter round-trip, doc-comment association, typing or execution"
+  ]
+}

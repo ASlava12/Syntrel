@@ -1,0 +1,26 @@
+{
+  "sdk_format": 1,
+  "name": "new-lang",
+  "version": "@PROJECT_VERSION@",
+  "system": "@CMAKE_SYSTEM_NAME@",
+  "processor": "@CMAKE_SYSTEM_PROCESSOR@",
+  "llvm": "@LLVM_PACKAGE_VERSION@",
+  "abi": "experimental",
+  "abi_versions": {
+    "native": @native_revision@,
+    "process": @process_revision@,
+    "component": 1,
+    "bundle_entry": 1,
+    "bundle_info": 2,
+    "bundle_timed": 1
+  },
+  "formats": {
+    "module": "lang-source-utf8-1",
+    "package_lock": 1,
+    "registry": 1
+  },
+  "runtime": "lib/new-lang",
+  "stdlib": "share/new-lang/stdlib",
+  "interface_sha256": {@sdk_hashes@
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "cases": 56,
+  "destination_checks": 266,
+  "ignore_value_block_checks": 16,
+  "failures": [],
+  "assert_message_rejection_checks": 28,
+  "limitations": [
+    "syntactic return/propagation/loop targets; not result type, effects, cleanup or runtime"
+  ]
+}

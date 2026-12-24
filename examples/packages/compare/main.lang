@@ -1,0 +1,15 @@
+import legacy.sensor as previous
+import current.sensor as latest
+
+val count = latest.maximum() + 1
+match previous.read_count(count):
+    case Ok(value):
+        console.write_line(f"v1 accepted {value}")?
+    case Err(_):
+        console.write_line("v1 rejected the reading")?
+
+match latest.read_count(count):
+    case Ok(value):
+        console.write_line(f"v2 accepted {value}")?
+    case Err(_):
+        console.write_line(f"v2 rejected {count}")?

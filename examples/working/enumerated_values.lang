@@ -1,0 +1,25 @@
+# The returned value owns a snapshot. Each traversal starts at the same index.
+function numbered(words: List[Text]) -> Enumerated[List[Text]]:
+    return enumerate(words, start = 1)
+
+function print_words(rows: Enumerated[List[Text]]) -> Result[Bool, ConsoleError]:
+    for (number, word) in rows:
+        stdout.write_line(f"{number} {word}")?
+    return Ok(true)
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    var words: List[Text] = ["first", "second"]
+    val rows = numbered(words)
+    words.append("later")
+    ignore print_words(rows)?
+    val nested = enumerate(rows, start = 10)
+    for (outer, (inner, word)) in nested:
+        stdout.write_line(f"{outer} {inner} {word}")?
+    val letters = enumerate("🌳a")
+    for (i, scalar) in letters:
+        stdout.write_line(f"{i} {scalar}")?
+    val numbers = enumerate(range(3, 0, -1), start = 7)
+    for (i, n) in numbers:
+        stdout.write_line(f"{i} {n}")?
+    return Ok(ExitStatus(0))

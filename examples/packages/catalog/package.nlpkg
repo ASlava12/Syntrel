@@ -1,0 +1,4 @@
+package shipping
+version 0.1.0
+dependency shop=rates ^1.0.0 rates
+dependency warehouse=rates ~1.1.0 rates

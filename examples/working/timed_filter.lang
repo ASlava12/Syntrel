@@ -1,0 +1,14 @@
+# Forward bytes until EOF. Report a stalled producer after one second.
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for part in stdin.chunks(timeout_ms = 1000):
+        match part:
+            case Ok(data):
+                stdout.write_bytes(data)?
+            case Err(FileError.TimedOut):
+                stderr.write_line("Timed out waiting for stdin")?
+                return Ok(ExitStatus(124))
+            case Err(_):
+                stderr.write_line("Cannot read stdin")?
+                return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

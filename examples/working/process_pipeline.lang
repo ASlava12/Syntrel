@@ -1,0 +1,40 @@
+# Pass the first program's stdout to the second program, then save the result.
+# Arguments: OUTPUT PRODUCER CONSUMER [PRODUCER_ARGUMENTS...]
+enum PipelineError:
+    Process(error: ProcessError)
+    File(error: FileError)
+
+function run(tool: Text, arguments: List[Text], input: Bytes) -> Result[ProcessOutput, PipelineError]:
+    match process.capture(tool, arguments, stdin = input):
+        case Ok(output):
+            return Ok(output)
+        case Err(error):
+            return Err(PipelineError.Process(error))
+
+function exit_code(status: ProcessStatus) -> UInt[8]:
+    return match status:
+        case ProcessStatus.Exited(code):
+            code
+        case ProcessStatus.Signaled(_):
+            125
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, PipelineError]:
+    if args.length() < 3:
+        return Ok(ExitStatus(2))
+
+    val first = run(args[1], args[3:], "".encode_utf8())?
+    val first_code = exit_code(first.status)
+    if first_code != 0:
+        return Ok(ExitStatus(first_code))
+
+    val second = run(args[2], [], first.stdout)?
+    val second_code = exit_code(second.status)
+    if second_code != 0:
+        return Ok(ExitStatus(second_code))
+
+    match files.write_bytes(args[0], second.stdout):
+        case Ok(_):
+            return Ok(ExitStatus(0))
+        case Err(error):
+            return Err(PipelineError.File(error))

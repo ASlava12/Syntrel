@@ -1,0 +1,18 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case [path, message]:
+            match files.write_text(path, message + "\n", sync_data = true):
+                case Ok(_):
+                    return Ok(ExitStatus(0))
+                case Err(FileError.NoSpace):
+                    stderr.write_line("Недостаточно места для отчёта")?
+                case Err(FileError.PublishedWithCleanupError):
+                    stderr.write_line("Отчёт сохранён, но временный каталог мог остаться")?
+                    return Ok(ExitStatus(3))
+                case Err(_):
+                    stderr.write_line("Не удалось сохранить отчёт")?
+            return Ok(ExitStatus(1))
+        case _:
+            stderr.write_line("Укажите путь и текст отчёта")?
+            return Ok(ExitStatus(2))

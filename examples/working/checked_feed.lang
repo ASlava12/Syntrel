@@ -1,0 +1,39 @@
+# Accept a UTF-8 feed only after validating its first line.
+from std import reader
+
+function open_feed(path: Text) -> Result[Reader[Text], Text]:
+    with val rows = files.lines(path):
+        match reader.read(inout rows):
+            case Ok(Some("# ready")):
+                return Ok(take rows)
+            case Ok(None):
+                return Err("empty")
+            case Ok(Some(_)):
+                return Err("header")
+            case Err(_):
+                return Err("read")
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case [path]:
+            match open_feed(path):
+                case Err("empty"):
+                    stderr.write_line("Empty feed")?
+                case Err("header"):
+                    stderr.write_line("Expected # ready")?
+                case Err(_):
+                    stderr.write_line("Cannot open feed")?
+                case Ok(rows):
+                    for (number, item) in enumerate(rows, start = 2):
+                        match item:
+                            case Ok(line):
+                                stdout.write_line(line)?
+                            case Err(_):
+                                stderr.write_line(f"Cannot read line {number}")?
+                                return Ok(ExitStatus(1))
+                    return Ok(ExitStatus(0))
+            return Ok(ExitStatus(1))
+        case _:
+            stderr.write_line("Usage: checked_feed FILE")?
+            return Ok(ExitStatus(64))

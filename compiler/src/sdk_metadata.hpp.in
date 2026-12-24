@@ -1,0 +1,12 @@
+#pragma once
+#include <string_view>
+
+namespace lang::sdk {
+inline constexpr std::string_view metadata=R"lang_sdk(@sdk_json@)lang_sdk";
+inline constexpr std::string_view lock_header="new-lang-lock @package_lock_revision@\n";
+inline constexpr char registry_header[]="new-lang-registry @registry_revision@";
+inline constexpr std::string_view component="new_lang_component_v@component_revision@";
+inline constexpr std::string_view bundle_entry="new_lang_bundle_entry_v@bundle_entry_revision@";
+inline constexpr std::string_view bundle_info="new_lang_bundle_info_v@bundle_info_revision@";
+inline constexpr std::string_view bundle_timed="new_lang_bundle_run_timed_v@bundle_timed_revision@";
+}

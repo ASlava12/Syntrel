@@ -1,0 +1,5 @@
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for exponent in range(6):
+        stdout.write_line(f"2 ** {exponent} = {2 ** exponent}")?
+    return Ok(ExitStatus(0))

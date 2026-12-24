@@ -1,0 +1,78 @@
+from std import list, text
+
+struct Countdown:
+    n: Int
+
+impl Iterator[Int] for Countdown:
+    function next(self: Self) -> Option[(Int, Self)]:
+        assert self.n > 0, "read past limit"
+        return Some((self.n, Countdown(self.n - 1)))
+
+struct Counter:
+    start: Int
+
+impl Iterable[Countdown] for Counter:
+    function iter(self: Self) -> Countdown:
+        assert self.start > 0, "unexpected iter"
+        return Countdown(self.start)
+
+function source(inout calls: Int) -> Range[Int, UInt[1]]:
+    calls += 1
+    return range(4)
+
+function pair[T](borrow items: List[T]) -> Option[Array[T, 2]]:
+    return items.to_array(1 + 1)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var calls = 0
+    assert list.collect_up_to(source(inout calls), 0).is_empty()
+    assert calls == 1
+    assert list.collect_up_to(Counter(0), 0).is_empty()
+    assert list.collect_up_to(Counter(3), 3) == [3, 2, 1]
+    assert list.collect_up_to(range(100000000000000000000000), 3) == [0, 1, 2]
+    assert list.collect_up_to(range(2), 8) == [0, 1]
+    assert list.collect(range(0)).is_empty()
+    assert list.collect(range(6, 0, -2)) == [6, 4, 2]
+    assert list.collect("🌳я") == ['🌳', 'я']
+    val bytes: List[UInt[8]] = list.collect(b"\x00\xff")
+    assert bytes == [0, 255]
+    assert list.collect(text.split("a::b::", "::")) == ["a", "b", ""]
+    assert list.collect(text.lines("a\r\nb\n")) == ["a", "b"]
+    val cursor = [1, 2, 3].iter()
+    match cursor.next():
+        case Some((_, rest)):
+            assert list.collect(rest) == [2, 3]
+            assert list.collect(rest.iter()) == [2, 3]
+        case None:
+            assert false
+    assert list.collect(cursor) == [1, 2, 3]
+    assert list.collect(array.fill("x", 2)) == ["x", "x"]
+    assert list.collect(source(inout calls)).to_array(4) == Some(Array(0, 1, 2, 3))
+    assert calls == 2
+    assert list.collect(source(inout calls)).to_array(3) == None
+    assert calls == 3
+    assert [1, 2].to_array(3) == None
+    assert [1].to_array(0) == None
+    val empty: List[Text] = []
+    assert empty.to_array(0) == Some(array.fill("", 0))
+    var words = ["а", "б"]
+    val snapshot = pair(words)
+    words[0] = "новое"
+    assert snapshot == Some(Array("а", "б"))
+    assert pair([[1], [2]]) == Some(Array([1], [2]))
+    val packet = b"\x00\x80\xff"
+    match packet.to_array(3):
+        case Some(data):
+            assert data[0] == 0 and data[1] == 128 and data[2] == 255
+            assert data.to_bytes() == packet
+        case None:
+            assert false
+    assert packet.to_array(2) == None
+    assert packet.to_array(4) == None
+    assert b"".to_array(0) == Some(array.fill(0 as UInt[8], 0))
+    assert array.fill(0 as UInt[8], 0).to_bytes() == b""
+    val limit: UInt[64] = 18446744073709551615
+    val capped = list.collect_up_to(enumerate("xx", limit).iter(), 1)
+    assert capped == [(limit, 'x')]
+    return Ok(ExitStatus(0))

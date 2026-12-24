@@ -1,0 +1,117 @@
+module std.reader
+from std.collections import Map, GroupLimit
+
+# Return None at EOF, preserving a read failure for propagation with ?.
+public function read[T, S: Input[Result[T, E]], E](inout source: S) -> Result[Option[T], E]:
+    match source.next():
+        case Some(item):
+            return Ok(Some(item?))
+        case None:
+            return Ok(None)
+
+# Consume at most count items. Return the number actually skipped.
+public function skip[T, S: Input[Result[T, E]], E](inout source: S, count: UInt[64]) -> Result[UInt[64], E]:
+    var skipped: UInt[64] = 0
+    while skipped < count:
+        match read(inout source)?:
+            case None:
+                break
+            case Some(_):
+                skipped += 1
+    return Ok(skipped)
+
+# Stop before reading item count + 1, even when it would report an error.
+public function read_up_to[T, S: Input[Result[T, E]], E](inout source: S, count: UInt[64]) -> Result[List[T], E]:
+    var items: List[T] = []
+    while items.length() < count:
+        match read(inout source)?:
+            case None:
+                break
+            case Some(item):
+                items.append(item)
+    return Ok(items)
+
+# Skip offset items and collect at most count. A zero count leaves the source untouched.
+public function window[T, S: Input[Result[T, E]], E](inout source: S, offset: UInt[64], count: UInt[64]) -> Result[List[T], E]:
+    if count == 0:
+        return Ok([])
+    val skipped = skip(inout source, offset)?
+    if skipped < offset:
+        return Ok([])
+    return read_up_to(inout source, count)
+
+# Consume a mutable input until next() returns None.
+public function fold[S: Input[T], T, A](inout source: S, initial: A, combine: (A, T) -> A effects []) -> A:
+    var accumulator = initial
+    while true:
+        match source.next():
+            case Some(item):
+                accumulator = combine(accumulator, item)
+            case None:
+                break
+    return accumulator
+
+# Stop at the first input error without requesting another item.
+public function try_fold[S: Input[Result[T, E]], T, E, A](inout source: S, initial: A, combine: (A, T) -> A effects []) -> Result[A, E]:
+    var accumulator = initial
+    while true:
+        match source.next():
+            case Some(item):
+                accumulator = combine(accumulator, item?)
+            case None:
+                break
+    return Ok(accumulator)
+
+## Fold a stream in input order with a separate accumulator per key.
+public function fold_by[S: Input[T], T, K, A](inout source: S, key: (T) -> K effects [], initial: A, combine: (A, T) -> A effects []) -> Map[K, A]:
+    var groups: Map[K, A] = Map()
+    while true:
+        match source.next():
+            case Some(item):
+                groups.accumulate(key(item), initial, item, combine)
+            case None:
+                break
+    return groups
+
+## Fold successful items per key and stop at the first input error.
+public function try_fold_by[S: Input[Result[T, E]], T, E, K, A](inout source: S, key: (T) -> K effects [], initial: A, combine: (A, T) -> A effects []) -> Result[Map[K, A], E]:
+    var groups: Map[K, A] = Map()
+    while true:
+        match read(inout source)?:
+            case Some(item):
+                groups.accumulate(key(item), initial, item, combine)
+            case None:
+                break
+    return Ok(groups)
+
+public enum GroupError[E]:
+    Read(reason: E)
+    Limit(reached: GroupLimit)
+
+## Stop after consuming the first item that would exceed max_groups.
+public function fold_by_bounded[S: Input[T], T, K, A](inout source: S, key: (T) -> K effects [], initial: A, combine: (A, T) -> A effects [], max_groups: UInt[64]) -> Result[Map[K, A], GroupLimit]:
+    var groups: Map[K, A] = Map()
+    while true:
+        match source.next():
+            case Some(item):
+                groups.accumulate_bounded(key(item), initial, item, combine, max_groups)?
+            case None:
+                break
+    return Ok(groups)
+
+## Distinguish the original input error from exceeding the group limit.
+public function try_fold_by_bounded[S: Input[Result[T, E]], T, E, K, A](inout source: S, key: (T) -> K effects [], initial: A, combine: (A, T) -> A effects [], max_groups: UInt[64]) -> Result[Map[K, A], GroupError[E]]:
+    var groups: Map[K, A] = Map()
+    while true:
+        match source.next():
+            case Some(Ok(item)):
+                match groups.accumulate_bounded(key(item), initial, item, combine, max_groups):
+                    case Err(limit):
+                        return Err(GroupError::[E].Limit(limit))
+                    case Ok(_):
+                        pass
+            case Some(Err(reason)):
+                return Err(GroupError::[E].Read(reason))
+            case None:
+                break
+    return Ok(groups)

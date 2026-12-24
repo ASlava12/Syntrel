@@ -1,0 +1,35 @@
+function timeout(inout order: Int) -> Option[UInt[32]]:
+    order = order * 10 + 1
+    return Some(5000)
+
+function size(inout order: Int) -> UInt[64]:
+    order = order * 10 + 2
+    return 3
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus]:
+    match args:
+        case [path]:
+            with val reader = files.chunks(path):
+                match reader.next():
+                    case Some(Ok(first)):
+                        stdout.write_line(f"{first.byte_length()}")?
+                    case _:
+                        assert false
+            with val text = files.text_chunks(path):
+                for part in text:
+                    stdout.write(part?)?
+        case ["ordered", _]:
+            var order = 0
+            for part in stdin.chunks(timeout_ms = timeout(inout order), size = size(inout order)):
+                val data = part?
+                assert data.byte_length() <= 3
+                stdout.write_bytes(data)?
+            assert order == 12
+        case _:
+            var order = 0
+            with val reader = stdin.text_chunks(timeout_ms = timeout(inout order)):
+                for part in reader:
+                    stdout.write(part?)?
+            assert order == 1
+    return Ok(ExitStatus(0))

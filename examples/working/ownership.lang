@@ -1,0 +1,43 @@
+# Explicit transfer: the source binding is unavailable afterward.
+function consume(take text: Text) -> UInt[64]:
+    return text.byte_length()
+
+function identity[T](take value: T) -> T:
+    return value
+
+function count() -> UInt[64]:
+    val text = "hello"
+    return consume(take text)
+
+# A mutable binding can be initialized again, even in its own RHS.
+function rebuild() -> Text:
+    var text = "hello"
+    text = identity(take text) + " world"
+    return text
+
+# Ordinary value assignment preserves independent value semantics.
+function snapshot() -> (UInt[64], Text):
+    val text = "hello"
+    val saved = text
+    val length = consume(take text)
+    return (length, saved)
+
+struct Box[T]:
+    value: T
+
+extend[T] Box[T]:
+    function unpack(take self: Self) -> T:
+        return self.value
+
+function pipeline() -> Text:
+    val box = Box("contents")
+    return box |> take Box.unpack
+
+function restored(flag: Bool) -> Text:
+    var text = "before"
+    do:
+        defer:
+            text = "after"
+        if flag:
+            ignore consume(take text)
+    return text

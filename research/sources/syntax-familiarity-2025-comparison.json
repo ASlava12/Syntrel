@@ -1,0 +1,550 @@
+{
+  "source": "Stack Overflow Developer Survey 2025, public CSV (Stack Exchange Inc.)",
+  "archive_url": "https://github.com/StackExchange/Survey/tree/6ae2209cd35a55e92739ba82f7887fb86807a069/packages/archive/2025",
+  "download": "https://media.githubusercontent.com/media/StackExchange/Survey/6ae2209cd35a55e92739ba82f7887fb86807a069/packages/archive/2025/results.csv",
+  "sha256": "2d1f65308877282edfb4470520eabbc08cb499118432a3dcec6a66c086aa2baa",
+  "license": "ODbL 1.0; contents DbCL 1.0",
+  "all_public_rows": 49191,
+  "answered_languages": 31671,
+  "mapped_languages_not_in_2025_answers": [
+    "Haskell",
+    "Julia"
+  ],
+  "language_counts": {
+    "JavaScript": 21005,
+    "HTML/CSS": 19698,
+    "SQL": 18633,
+    "Python": 18410,
+    "Bash/Shell (all shells)": 15503,
+    "TypeScript": 13859,
+    "Java": 9358,
+    "C#": 8852,
+    "C++": 7485,
+    "PowerShell": 7371,
+    "C": 6987,
+    "PHP": 5994,
+    "Go": 5219,
+    "Rust": 4724,
+    "Kotlin": 3420,
+    "Lua": 2910,
+    "Assembly": 2246,
+    "Ruby": 2046,
+    "Dart": 1885,
+    "Swift": 1719,
+    "R": 1569,
+    "Groovy": 1535,
+    "Visual Basic (.Net)": 1409,
+    "VBA": 1334,
+    "MATLAB": 1231,
+    "Perl": 1215,
+    "GDScript": 1062,
+    "Elixir": 847,
+    "Scala": 843,
+    "Delphi": 796,
+    "Lisp": 753,
+    "MicroPython": 723,
+    "Zig": 680,
+    "Erlang": 465,
+    "Fortran": 449,
+    "Ada": 431,
+    "F#": 406,
+    "OCaml": 367,
+    "Gleam": 354,
+    "Prolog": 338,
+    "COBOL": 308,
+    "Mojo": 145
+  },
+  "counts_by_group": {
+    "all_answered": {
+      "n": 31671,
+      "forms": {
+        "block_significant": 18722,
+        "block_layout_also": 19044,
+        "function_def": 19735,
+        "function_function": 25326,
+        "function_fn": 5098,
+        "function_func": 7214,
+        "function_fun": 3420,
+        "function_let": 664,
+        "function_type_first": 20907,
+        "binding_let_immutable": 6497,
+        "binding_let_mutable": 22557,
+        "binding_let_var": 1719,
+        "binding_const_var": 22706,
+        "binding_val_var": 3996,
+        "parameter_name_colon_type": 26040,
+        "generic_square": 20040,
+        "generic_angle": 25938,
+        "logic_words": 21813,
+        "arrow_lambda": 24970,
+        "pipe_symbol": 2932,
+        "pipe_first_argument": 2507,
+        "error_try_prefix_result": 680,
+        "error_postfix_question": 4724,
+        "f_string": 18410,
+        "binding_const_let": 22557,
+        "binding_let_mut": 4960,
+        "binding_bare_assignment": 19462,
+        "logic_words_primary": 20303,
+        "logic_c_style_symbols": 29886
+      }
+    },
+    "no_python_family_reported": {
+      "n": 13205,
+      "forms": {
+        "block_significant": 256,
+        "block_layout_also": 578,
+        "function_def": 1269,
+        "function_function": 10459,
+        "function_fn": 1331,
+        "function_func": 2241,
+        "function_fun": 1236,
+        "function_let": 206,
+        "function_type_first": 8343,
+        "binding_let_immutable": 2007,
+        "binding_let_mutable": 9550,
+        "binding_let_var": 715,
+        "binding_const_var": 9610,
+        "binding_val_var": 1394,
+        "parameter_name_colon_type": 7586,
+        "generic_square": 1608,
+        "generic_angle": 10937,
+        "logic_words": 3347,
+        "arrow_lambda": 10840,
+        "pipe_symbol": 819,
+        "pipe_first_argument": 657,
+        "error_try_prefix_result": 186,
+        "error_postfix_question": 1170,
+        "f_string": 0,
+        "binding_const_let": 9550,
+        "binding_let_mut": 1283,
+        "binding_bare_assignment": 996,
+        "logic_words_primary": 1837,
+        "logic_c_style_symbols": 12740
+      }
+    },
+    "coding_at_least_10_years": {
+      "n": 22141,
+      "forms": {
+        "block_significant": 12579,
+        "block_layout_also": 12837,
+        "function_def": 13428,
+        "function_function": 17681,
+        "function_fn": 3415,
+        "function_func": 5107,
+        "function_fun": 2370,
+        "function_let": 415,
+        "function_type_first": 14578,
+        "binding_let_immutable": 4521,
+        "binding_let_mutable": 15724,
+        "binding_let_var": 1280,
+        "binding_const_var": 15815,
+        "binding_val_var": 2800,
+        "parameter_name_colon_type": 17994,
+        "generic_square": 13594,
+        "generic_angle": 18201,
+        "logic_words": 14802,
+        "arrow_lambda": 17492,
+        "pipe_symbol": 1957,
+        "pipe_first_argument": 1665,
+        "error_try_prefix_result": 388,
+        "error_postfix_question": 3187,
+        "f_string": 12379,
+        "binding_const_let": 15724,
+        "binding_let_mut": 3366,
+        "binding_bare_assignment": 13209,
+        "logic_words_primary": 13785,
+        "logic_c_style_symbols": 20990
+      }
+    },
+    "js_ts_users": {
+      "n": 22557,
+      "forms": {
+        "block_significant": 13197,
+        "block_layout_also": 13406,
+        "function_def": 13964,
+        "function_function": 22557,
+        "function_fn": 3788,
+        "function_func": 5522,
+        "function_fun": 2645,
+        "function_let": 506,
+        "function_type_first": 14921,
+        "binding_let_immutable": 4751,
+        "binding_let_mutable": 22557,
+        "binding_let_var": 1273,
+        "binding_const_var": 22557,
+        "binding_val_var": 3006,
+        "parameter_name_colon_type": 19542,
+        "generic_square": 14171,
+        "generic_angle": 19699,
+        "logic_words": 15217,
+        "arrow_lambda": 22557,
+        "pipe_symbol": 2014,
+        "pipe_first_argument": 1713,
+        "error_try_prefix_result": 531,
+        "error_postfix_question": 3508,
+        "f_string": 12963,
+        "binding_const_let": 22557,
+        "binding_let_mut": 3683,
+        "binding_bare_assignment": 13751,
+        "logic_words_primary": 14407,
+        "logic_c_style_symbols": 22557
+      }
+    },
+    "python_family_users": {
+      "n": 18466,
+      "forms": {
+        "block_significant": 18466,
+        "block_layout_also": 18466,
+        "function_def": 18466,
+        "function_function": 14867,
+        "function_fn": 3767,
+        "function_func": 4973,
+        "function_fun": 2184,
+        "function_let": 458,
+        "function_type_first": 12564,
+        "binding_let_immutable": 4490,
+        "binding_let_mutable": 13007,
+        "binding_let_var": 1004,
+        "binding_const_var": 13096,
+        "binding_val_var": 2602,
+        "parameter_name_colon_type": 18454,
+        "generic_square": 18432,
+        "generic_angle": 15001,
+        "logic_words": 18466,
+        "arrow_lambda": 14130,
+        "pipe_symbol": 2113,
+        "pipe_first_argument": 1850,
+        "error_try_prefix_result": 494,
+        "error_postfix_question": 3554,
+        "f_string": 18410,
+        "binding_const_let": 13007,
+        "binding_let_mut": 3677,
+        "binding_bare_assignment": 18466,
+        "logic_words_primary": 18466,
+        "logic_c_style_symbols": 17146
+      }
+    },
+    "systems_language_users": {
+      "n": 12147,
+      "forms": {
+        "block_significant": 9043,
+        "block_layout_also": 9162,
+        "function_def": 9252,
+        "function_function": 9405,
+        "function_fn": 5004,
+        "function_func": 3729,
+        "function_fun": 1592,
+        "function_let": 486,
+        "function_type_first": 10910,
+        "binding_let_immutable": 5343,
+        "binding_let_mutable": 8099,
+        "binding_let_var": 819,
+        "binding_const_var": 8248,
+        "binding_val_var": 1841,
+        "parameter_name_colon_type": 10891,
+        "generic_square": 9495,
+        "generic_angle": 11489,
+        "logic_words": 11093,
+        "arrow_lambda": 9125,
+        "pipe_symbol": 1596,
+        "pipe_first_argument": 1319,
+        "error_try_prefix_result": 680,
+        "error_postfix_question": 4724,
+        "f_string": 8883,
+        "binding_const_let": 8099,
+        "binding_let_mut": 4817,
+        "binding_bare_assignment": 9165,
+        "logic_words_primary": 9583,
+        "logic_c_style_symbols": 12141
+      }
+    },
+    "functional_language_users": {
+      "n": 2313,
+      "forms": {
+        "block_significant": 1528,
+        "block_layout_also": 1850,
+        "function_def": 2072,
+        "function_function": 1856,
+        "function_fn": 971,
+        "function_func": 884,
+        "function_fun": 454,
+        "function_let": 664,
+        "function_type_first": 1628,
+        "binding_let_immutable": 1315,
+        "binding_let_mutable": 1687,
+        "binding_let_var": 240,
+        "binding_const_var": 1725,
+        "binding_val_var": 1030,
+        "parameter_name_colon_type": 2161,
+        "generic_square": 1847,
+        "generic_angle": 2002,
+        "logic_words": 2011,
+        "arrow_lambda": 2033,
+        "pipe_symbol": 1609,
+        "pipe_first_argument": 1184,
+        "error_try_prefix_result": 232,
+        "error_postfix_question": 805,
+        "f_string": 1477,
+        "binding_const_let": 1687,
+        "binding_let_mut": 1041,
+        "binding_bare_assignment": 1608,
+        "logic_words_primary": 1947,
+        "logic_c_style_symbols": 2291
+      }
+    },
+    "coding_at_most_2_years": {
+      "n": 825,
+      "forms": {
+        "block_significant": 480,
+        "block_layout_also": 484,
+        "function_def": 490,
+        "function_function": 606,
+        "function_fn": 95,
+        "function_func": 123,
+        "function_fun": 73,
+        "function_let": 35,
+        "function_type_first": 523,
+        "binding_let_immutable": 121,
+        "binding_let_mutable": 522,
+        "binding_let_var": 44,
+        "binding_const_var": 525,
+        "binding_val_var": 81,
+        "parameter_name_colon_type": 606,
+        "generic_square": 485,
+        "generic_angle": 593,
+        "logic_words": 576,
+        "arrow_lambda": 573,
+        "pipe_symbol": 108,
+        "pipe_first_argument": 97,
+        "error_try_prefix_result": 31,
+        "error_postfix_question": 80,
+        "f_string": 459,
+        "binding_const_let": 522,
+        "binding_let_mut": 92,
+        "binding_bare_assignment": 488,
+        "logic_words_primary": 509,
+        "logic_c_style_symbols": 727
+      }
+    }
+  },
+  "overlaps_all_answered": {
+    "function_def__function_function": {
+      "neither": 2480,
+      "second_only": 9456,
+      "both": 15870,
+      "first_only": 3865
+    },
+    "function_def__function_fn": {
+      "neither": 10848,
+      "first_only": 15725,
+      "both": 4010,
+      "second_only": 1088
+    },
+    "function_function__function_fn": {
+      "neither": 5509,
+      "first_only": 21064,
+      "both": 4262,
+      "second_only": 836
+    },
+    "binding_let_immutable__binding_let_mutable": {
+      "neither": 7368,
+      "second_only": 17806,
+      "both": 4751,
+      "first_only": 1746
+    },
+    "generic_square__generic_angle": {
+      "second_only": 9610,
+      "both": 16328,
+      "first_only": 3712,
+      "neither": 2021
+    },
+    "block_significant__logic_words": {
+      "neither": 9858,
+      "both": 18722,
+      "second_only": 3091
+    },
+    "pipe_first_argument__pipe_symbol": {
+      "neither": 28739,
+      "both": 2507,
+      "second_only": 425
+    }
+  },
+  "comparison_all_answered": {
+    "block_significant": {
+      "2025_count": 18722,
+      "2025_percent": 59.114,
+      "2026_count": 8379,
+      "2026_percent": 60.1767
+    },
+    "block_layout_also": {
+      "2025_count": 19044,
+      "2025_percent": 60.1307,
+      "2026_count": 8564,
+      "2026_percent": 61.5053
+    },
+    "function_def": {
+      "2025_count": 19735,
+      "2025_percent": 62.3125,
+      "2026_count": 8718,
+      "2026_percent": 62.6113
+    },
+    "function_function": {
+      "2025_count": 25326,
+      "2025_percent": 79.9659,
+      "2026_count": 11075,
+      "2026_percent": 79.5389
+    },
+    "function_fn": {
+      "2025_count": 5098,
+      "2025_percent": 16.0967,
+      "2026_count": 2737,
+      "2026_percent": 19.6567
+    },
+    "function_func": {
+      "2025_count": 7214,
+      "2025_percent": 22.7779,
+      "2026_count": 3278,
+      "2026_percent": 23.5421
+    },
+    "function_fun": {
+      "2025_count": 3420,
+      "2025_percent": 10.7985,
+      "2026_count": 1524,
+      "2026_percent": 10.9451
+    },
+    "function_let": {
+      "2025_count": 664,
+      "2025_percent": 2.0966,
+      "2026_count": 280,
+      "2026_percent": 2.0109
+    },
+    "function_type_first": {
+      "2025_count": 20907,
+      "2025_percent": 66.0131,
+      "2026_count": 9073,
+      "2026_percent": 65.1609
+    },
+    "binding_let_immutable": {
+      "2025_count": 6497,
+      "2025_percent": 20.514,
+      "2026_count": 3302,
+      "2026_percent": 23.7144
+    },
+    "binding_let_mutable": {
+      "2025_count": 22557,
+      "2025_percent": 71.2229,
+      "2026_count": 9698,
+      "2026_percent": 69.6495
+    },
+    "binding_let_var": {
+      "2025_count": 1719,
+      "2025_percent": 5.4277,
+      "2026_count": 827,
+      "2026_percent": 5.9394
+    },
+    "binding_const_var": {
+      "2025_count": 22706,
+      "2025_percent": 71.6933,
+      "2026_count": 9799,
+      "2026_percent": 70.3749
+    },
+    "binding_val_var": {
+      "2025_count": 3996,
+      "2025_percent": 12.6172,
+      "2026_count": 1731,
+      "2026_percent": 12.4318
+    },
+    "parameter_name_colon_type": {
+      "2025_count": 26040,
+      "2025_percent": 82.2203,
+      "2026_count": 11530,
+      "2026_percent": 82.8067
+    },
+    "generic_square": {
+      "2025_count": 20040,
+      "2025_percent": 63.2756,
+      "2026_count": 8888,
+      "2026_percent": 63.8322
+    },
+    "generic_angle": {
+      "2025_count": 25938,
+      "2025_percent": 81.8983,
+      "2026_count": 11417,
+      "2026_percent": 81.9951
+    },
+    "logic_words": {
+      "2025_count": 21813,
+      "2025_percent": 68.8737,
+      "2026_count": 9754,
+      "2026_percent": 70.0517
+    },
+    "arrow_lambda": {
+      "2025_count": 24970,
+      "2025_percent": 78.8418,
+      "2026_count": 10789,
+      "2026_percent": 77.4849
+    },
+    "pipe_symbol": {
+      "2025_count": 2932,
+      "2025_percent": 9.2577,
+      "2026_count": 1330,
+      "2026_percent": 9.5519
+    },
+    "pipe_first_argument": {
+      "2025_count": 2507,
+      "2025_percent": 7.9158,
+      "2026_count": 1031,
+      "2026_percent": 7.4045
+    },
+    "error_try_prefix_result": {
+      "2025_count": 680,
+      "2025_percent": 2.1471,
+      "2026_count": 398,
+      "2026_percent": 2.8584
+    },
+    "error_postfix_question": {
+      "2025_count": 4724,
+      "2025_percent": 14.9159,
+      "2026_count": 2540,
+      "2026_percent": 18.2419
+    },
+    "f_string": {
+      "2025_count": 18410,
+      "2025_percent": 58.1289,
+      "2026_count": 8182,
+      "2026_percent": 58.7619
+    },
+    "binding_const_let": {
+      "2025_count": 22557,
+      "2025_percent": 71.2229,
+      "2026_count": 9698,
+      "2026_percent": 69.6495
+    },
+    "binding_let_mut": {
+      "2025_count": 4960,
+      "2025_percent": 15.661,
+      "2026_count": 2630,
+      "2026_percent": 18.8883
+    },
+    "binding_bare_assignment": {
+      "2025_count": 19462,
+      "2025_percent": 61.4505,
+      "2026_count": 8641,
+      "2026_percent": 62.0583
+    },
+    "logic_words_primary": {
+      "2025_count": 20303,
+      "2025_percent": 64.106,
+      "2026_count": 9042,
+      "2026_percent": 64.9382
+    },
+    "logic_c_style_symbols": {
+      "2025_count": 29886,
+      "2025_percent": 94.3639,
+      "2026_count": 13079,
+      "2026_percent": 93.9313
+    }
+  },
+  "limitations": "Both surveys are nonprobability samples; potentially overlapping respondents, no matching records across years. Differences may be sample composition; syntax labels reflect current documentation and version unknown, not historical usage or preference."
+}

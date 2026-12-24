@@ -1,0 +1,28 @@
+struct Box[T]:
+    value: T
+
+interface Readable[T]:
+    function read(self: Self) -> T
+
+interface Factory[T] extends Readable[T]:
+    function create(value: T) -> Self
+
+impl[T] Factory[T] for Box[T]:
+    function create(value: T) -> Self:
+        return Box(value)
+
+    function read(self: Self) -> T:
+        return self.value
+
+extend[T] Box[T]:
+    function with_tag[Tag](self: Self, tag: Tag) -> (T, Tag):
+        return (self.value, tag)
+
+function extract[Source: Readable[T], T](source: Source) -> T:
+    return source.read()
+
+function report(value: Int, enabled: Bool) -> record(original: Int, selected: Bool, tagged: (Int, Bool)):
+    val item = Box::[Int].create(value)
+    val selected = extract(Box(enabled))
+    val original = extract(item)
+    return record(original = original, selected = selected, tagged = item.with_tag(selected))

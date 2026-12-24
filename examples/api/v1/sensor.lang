@@ -1,0 +1,6 @@
+module sensor
+
+public function read_count(count: Int) -> Result[Int]:
+    if count < 0:
+        return Err("negative")
+    return Ok(count)

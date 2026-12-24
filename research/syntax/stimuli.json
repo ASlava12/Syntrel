@@ -1,0 +1,112 @@
+[
+  {
+    "id": "T01",
+    "domain": "начинающие, условия",
+    "prompt": "При temperature=14 и limit=15 что возвращает classify? Что изменится при temperature=15?",
+    "answer": "normal; при 15 — hot.",
+    "variants": {
+      "A": "def classify(temperature: Int, limit: Int) -> Text:\n    if temperature >= limit:\n        return \"hot\"\n    else:\n        return \"normal\"",
+      "B": "def classify(temperature: Int, limit: Int) -> Text {\n    if temperature >= limit {\n        return \"hot\"\n    }\n    else {\n        return \"normal\"\n    }\n}",
+      "C": "def classify(temperature: Int, limit: Int) -> Text\n    if temperature >= limit\n        return \"hot\"\n    end\n    else\n        return \"normal\"\n    end\nend"
+    }
+  },
+  {
+    "id": "T02",
+    "domain": "прикладное программирование, цикл",
+    "prompt": "Что возвращает count_positive для [-2, 0, 3, 5]? Сколько раз выполняется увеличение count?",
+    "answer": "2; два раза.",
+    "variants": {
+      "A": "def count_positive(values: List[Int]) -> Int:\n    var count = 0\n    for value in values:\n        if value > 0:\n            count = count + 1\n    return count",
+      "B": "def count_positive(values: List[Int]) -> Int {\n    var count = 0\n    for value in values {\n        if value > 0 {\n            count = count + 1\n        }\n    }\n    return count\n}",
+      "C": "def count_positive(values: List[Int]) -> Int\n    var count = 0\n    for value in values\n        if value > 0\n            count = count + 1\n        end\n    end\n    return count\nend"
+    }
+  },
+  {
+    "id": "T03",
+    "domain": "типы, Option",
+    "prompt": "Каков результат first([]), first([7, 9])? Чем отсутствие значения отличается от целого 0?",
+    "answer": "None и Some(7); None — отдельный вариант Option, не число.",
+    "variants": {
+      "A": "def first(values: List[Int]) -> Option[Int]:\n    if values.is_empty():\n        return None\n    return Some(values[0])",
+      "B": "def first(values: List[Int]) -> Option[Int] {\n    if values.is_empty() {\n        return None\n    }\n    return Some(values[0])\n}",
+      "C": "def first(values: List[Int]) -> Option[Int]\n    if values.is_empty()\n        return None\n    end\n    return Some(values[0])\nend"
+    }
+  },
+  {
+    "id": "T04",
+    "domain": "составные типы, match",
+    "prompt": "Какой результат describe(Status.Maintenance)? Что надо изменить, чтобы поддержать новый вариант Unknown?",
+    "answer": "pause; добавить обработку Unknown, иначе сопоставление неполно.",
+    "variants": {
+      "A": "enum Status:\n    Online\n    Offline\n    Maintenance\ndef describe(status: Status) -> Text:\n    match status:\n        case Status.Online:\n            return \"ok\"\n        case Status.Offline:\n            return \"alert\"\n        case Status.Maintenance:\n            return \"pause\"",
+      "B": "enum Status {\n    Online\n    Offline\n    Maintenance\n}\ndef describe(status: Status) -> Text {\n    match status {\n        case Status.Online {\n            return \"ok\"\n        }\n        case Status.Offline {\n            return \"alert\"\n        }\n        case Status.Maintenance {\n            return \"pause\"\n        }\n    }\n}",
+      "C": "enum Status\n    Online\n    Offline\n    Maintenance\nend\ndef describe(status: Status) -> Text\n    match status\n        case Status.Online\n            return \"ok\"\n        end\n        case Status.Offline\n            return \"alert\"\n        end\n        case Status.Maintenance\n            return \"pause\"\n        end\n    end\nend"
+    }
+  },
+  {
+    "id": "T05",
+    "domain": "веб и I/O, ошибки",
+    "prompt": "Если read_text вернёт ошибку, будет ли выполнен parse_config? Что возвращает load_config при успехе обоих вызовов?",
+    "answer": "Нет; совместимый Err. При успехе — Ok(config).",
+    "variants": {
+      "A": "def load_config(path: Path) -> Result[Config, ConfigError]:\n    let text = try read_text(path)\n    let config = try parse_config(text)\n    return Ok(config)",
+      "B": "def load_config(path: Path) -> Result[Config, ConfigError] {\n    let text = try read_text(path)\n    let config = try parse_config(text)\n    return Ok(config)\n}",
+      "C": "def load_config(path: Path) -> Result[Config, ConfigError]\n    let text = try read_text(path)\n    let config = try parse_config(text)\n    return Ok(config)\nend"
+    }
+  },
+  {
+    "id": "T06",
+    "domain": "наука, функции первого класса",
+    "prompt": "Что возвращает double для [1, 2, 3]? Изменяет ли он исходный список согласно условию задачи?",
+    "answer": "[2, 4, 6]; нет, map и collect создают значение.",
+    "variants": {
+      "A": "def transform[T, U](values: List[T], f: (T) -> U) -> List[U]:\n    return values |> map(f) |> collect()\ndef double(values: List[Int]) -> List[Int]:\n    return transform(values, (x) => x * 2)",
+      "B": "def transform[T, U](values: List[T], f: (T) -> U) -> List[U] {\n    return values |> map(f) |> collect()\n}\ndef double(values: List[Int]) -> List[Int] {\n    return transform(values, (x) => x * 2)\n}",
+      "C": "def transform[T, U](values: List[T], f: (T) -> U) -> List[U]\n    return values |> map(f) |> collect()\nend\ndef double(values: List[Int]) -> List[Int]\n    return transform(values, (x) => x * 2)\nend"
+    }
+  },
+  {
+    "id": "T07",
+    "domain": "embedded, арифметика",
+    "prompt": "Что возвращает next_sequence(255)? Что произойдёт в checked_sequence(255)?",
+    "answer": "0; Err(Overflow).",
+    "variants": {
+      "A": "def next_sequence(current: UInt[8]) -> UInt[8]:\n    return wrapping.add(current, 1)\ndef checked_sequence(current: UInt[8]) -> Result[UInt[8], Overflow]:\n    return checked.add(current, 1)",
+      "B": "def next_sequence(current: UInt[8]) -> UInt[8] {\n    return wrapping.add(current, 1)\n}\ndef checked_sequence(current: UInt[8]) -> Result[UInt[8], Overflow] {\n    return checked.add(current, 1)\n}",
+      "C": "def next_sequence(current: UInt[8]) -> UInt[8]\n    return wrapping.add(current, 1)\nend\ndef checked_sequence(current: UInt[8]) -> Result[UInt[8], Overflow]\n    return checked.add(current, 1)\nend"
+    }
+  },
+  {
+    "id": "T08",
+    "domain": "скрипты и ОС",
+    "prompt": "Если path.text содержит пробелы, сколько аргументов передаётся программе? Когда вызывается внешняя программа?",
+    "answer": "Один аргумент после имени cat; в process.run.",
+    "variants": {
+      "A": "def read_file(path: Path) -> Result[Bytes, ProcessError]:\n    let output = try process.run(\"cat\", [path.text])\n    return Ok(output.stdout)",
+      "B": "def read_file(path: Path) -> Result[Bytes, ProcessError] {\n    let output = try process.run(\"cat\", [path.text])\n    return Ok(output.stdout)\n}",
+      "C": "def read_file(path: Path) -> Result[Bytes, ProcessError]\n    let output = try process.run(\"cat\", [path.text])\n    return Ok(output.stdout)\nend"
+    }
+  },
+  {
+    "id": "T09",
+    "domain": "игры, структуры и значения",
+    "prompt": "Если позиции x=1,y=2, скорости x=3,y=4 и dt=2, что возвращает advance?",
+    "answer": "Vec2(x=7, y=10).",
+    "variants": {
+      "A": "struct Vec2:\n    x: Float32\n    y: Float32\ndef advance(p: Vec2, v: Vec2, dt: Float32) -> Vec2:\n    return Vec2(x = p.x + v.x * dt, y = p.y + v.y * dt)",
+      "B": "struct Vec2 {\n    x: Float32\n    y: Float32\n}\ndef advance(p: Vec2, v: Vec2, dt: Float32) -> Vec2 {\n    return Vec2(x = p.x + v.x * dt, y = p.y + v.y * dt)\n}",
+      "C": "struct Vec2\n    x: Float32\n    y: Float32\nend\ndef advance(p: Vec2, v: Vec2, dt: Float32) -> Vec2\n    return Vec2(x = p.x + v.x * dt, y = p.y + v.y * dt)\nend"
+    }
+  },
+  {
+    "id": "T10",
+    "domain": "редактирование вложенных блоков",
+    "prompt": "Что возвращается при a=true,b=false? Затем переместите строку count = count + 2 из внутреннего if так, чтобы она исполнялась при a=true независимо от b.",
+    "answer": "0 до правки, 2 после. Увеличение на 2 должно быть вне внутреннего if, но внутри внешнего.",
+    "variants": {
+      "A": "def score(a: Bool, b: Bool) -> Int:\n    var count = 0\n    if a:\n        if b:\n            count = count + 2\n            count = count + 1\n    return count",
+      "B": "def score(a: Bool, b: Bool) -> Int {\n    var count = 0\n    if a {\n        if b {\n            count = count + 2\n            count = count + 1\n        }\n    }\n    return count\n}",
+      "C": "def score(a: Bool, b: Bool) -> Int\n    var count = 0\n    if a\n        if b\n            count = count + 2\n            count = count + 1\n        end\n    end\n    return count\nend"
+    }
+  }
+]

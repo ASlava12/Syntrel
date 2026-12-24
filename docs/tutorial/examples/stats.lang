@@ -1,0 +1,26 @@
+module stats
+
+struct Accumulator:
+    var count: Int = 0
+    var total: Int = 0
+    invariant count >= 0
+
+function add(inout stats: Accumulator, value: Int):
+    stats.count += 1
+    stats.total += value
+
+function mean(borrow stats: Accumulator) -> Option[(Int, Int)]:
+    effects []
+    if stats.count == 0:
+        return None
+    return Some((stats.total, stats.count))
+
+public function describe(values: List[Int]) -> Text:
+    var stats = Accumulator()
+    for value in values:
+        add(inout stats, value)
+    return match mean(stats):
+        case Some((total, count)):
+            f"Среднее: {total}/{count}"
+        case None:
+            "Нет измерений"

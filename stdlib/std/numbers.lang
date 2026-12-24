@@ -1,0 +1,29 @@
+module std.numbers
+
+public enum IntParseError:
+    InvalidSyntax
+    TooLong
+
+public function parse_int(value: Text) -> Result[Int, IntParseError]:
+    var first = true
+    var negative = false
+    var digits: UInt[32] = 0
+    var number = 0
+    for scalar in value:
+        val code = scalar.code_point()
+        if first:
+            first = false
+            if code == 45 or code == 43:
+                negative = code == 45
+                continue
+        if code < 48 or code > 57:
+            return Err(IntParseError.InvalidSyntax)
+        if digits == 4096:
+            return Err(IntParseError.TooLong)
+        number = number * 10 + ((code - 48) as Int)
+        digits += 1
+    if digits == 0:
+        return Err(IntParseError.InvalidSyntax)
+    if negative:
+        return Ok(-number)
+    return Ok(number)

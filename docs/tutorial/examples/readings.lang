@@ -1,0 +1,12 @@
+var values: List[Int] = [12, -4]
+values.append(7)
+var total = 0
+for value in values:
+    total += value
+
+console.write_line(f"Сумма: {total}")?
+match values.get(3):
+    case Some(value):
+        console.write_line(f"Четвёртое: {value}")?
+    case None:
+        console.write_line("Четвёртого значения нет")?

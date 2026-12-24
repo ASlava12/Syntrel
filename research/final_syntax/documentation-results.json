@@ -1,0 +1,14 @@
+{
+  "cases": 44,
+  "attachment_checks": 88,
+  "pairs": 14,
+  "pair_checks": 28,
+  "combined_formatting_checks": 2,
+  "failures": [],
+  "constant_head_marker_checks": 64,
+  "constant_head_attachment_checks": 144,
+  "constant_head_editor_checks": 192,
+  "limitations": [
+    "source-level doc attachment only; no Markdown/HIR/API visibility or full trivia formatter"
+  ]
+}

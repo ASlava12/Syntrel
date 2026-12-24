@@ -1,0 +1,24 @@
+# A Unicode-aware command-line text tool.
+function usage() -> Result[Unit, ConsoleError]:
+    return console.write_line("Usage: text-tool --help | (--echo | --reverse) TEXT")
+
+@entry
+function launch(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() == 1 and args[0] == "--help":
+        usage()?
+        return Ok(ExitStatus(0))
+
+    if args.length() != 2:
+        usage()?
+        return Ok(ExitStatus(2))
+
+    val (mode, text) = (args[0], args[1])
+    match mode:
+        case "--echo":
+            console.write_line(text)?
+        case "--reverse":
+            text[::-1] |> console.write_line?
+        case _:
+            usage()?
+            return Ok(ExitStatus(2))
+    return Ok(ExitStatus(0))

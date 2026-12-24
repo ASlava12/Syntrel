@@ -1,0 +1,13 @@
+# Forward valid UTF-8 to stdout. Exit with an error at the first invalid byte.
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for part in stdin.text_chunks():
+        match part:
+            case Ok(text):
+                stdout.write(text)?
+            case Err(FileError.InvalidUtf8(offset)):
+                stderr.write_line(f"Invalid UTF-8 at byte {offset}")?
+                return Ok(ExitStatus(2))
+            case Err(_):
+                return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

@@ -1,0 +1,27 @@
+{
+  "seed": 190067,
+  "corpora": {
+    "valid": {
+      "cases": 1000,
+      "distinct_sources": 1000,
+      "accepted": 1000,
+      "rejected": 0,
+      "sha256": "c5ab28370c727f71762e8ee1ea8aa54f6c200e0e77342388451c96a4cd9c67b4"
+    },
+    "mutated": {
+      "cases": 1500,
+      "distinct_sources": 1500,
+      "accepted": 359,
+      "rejected": 1141,
+      "sha256": "f1ea67c2dfc66b8eaf44897c5a7a7c4d797caa03a7ae80085e8a72337ad486ce"
+    }
+  },
+  "interpolation_tree_comparisons": 351,
+  "subscription_checks": 552,
+  "failures": [],
+  "limitations": [
+    "generated syntactic forms only, not typed executable programs",
+    "mutations may be valid and are not a negative oracle",
+    "shared lexer/context rules need separate independent tests"
+  ]
+}

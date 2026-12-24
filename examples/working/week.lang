@@ -1,0 +1,40 @@
+module week
+
+function usage() -> Result[ExitStatus, ConsoleError]:
+    console.write_line("Usage: week (all | workdays | weekend) [--reverse]")?
+    return Ok(ExitStatus(2))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val week = Array("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    match args:
+        case [group, *options]:
+            val reverse = match options:
+                case []:
+                    false
+                case ["--reverse"]:
+                    true
+                case _:
+                    return usage()
+
+            val days = match (group, reverse):
+                case ("all", false):
+                    week[:]
+                case ("all", true):
+                    week[::-1]
+                case ("workdays", false):
+                    week[:5]
+                case ("workdays", true):
+                    week[4::-1]
+                case ("weekend", false):
+                    week[5:]
+                case ("weekend", true):
+                    week[:4:-1]
+                case _:
+                    return usage()
+
+            for day in days:
+                console.write_line(day)?
+            return Ok(ExitStatus(0))
+        case []:
+            return usage()

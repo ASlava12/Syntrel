@@ -1,0 +1,70 @@
+## Вычисление статистики целых чисел из аргументов командной строки.
+from std import io, numbers
+
+struct Statistics:
+    module count: Int
+    module total: Int
+    module minimum: Int
+    module maximum: Int
+
+enum InputError:
+    NoNumbers
+    InvalidNumber(text: Text)
+
+function parse_number(text: Text) -> Result[Int, InputError]:
+    return match numbers.parse_int(text):
+        case Ok(number):
+            Ok(number)
+        case Err(_):
+            Err(InputError.InvalidNumber(text = text))
+
+function calculate(arguments: List[Text]) -> Result[Statistics, InputError]:
+    val (first_text, remaining) = match arguments:
+        case []:
+            return Err(InputError.NoNumbers)
+        case [head, *tail]:
+            (head, tail)
+
+    val first = parse_number(first_text)?
+    var count: Int = 1
+    var total = first
+    var minimum = first
+    var maximum = first
+
+    for argument in remaining:
+        val number = parse_number(argument)?
+        count += 1
+        total += number
+        minimum = min(minimum, number)
+        maximum = max(maximum, number)
+
+    return Ok(Statistics(
+        count = count,
+        total = total,
+        minimum = minimum,
+        maximum = maximum
+    ))
+
+function display(stats: Statistics):
+    print(f"Count: {stats.count}")
+    print(f"Sum: {stats.total}")
+    print(f"Min: {stats.minimum}")
+    print(f"Max: {stats.maximum}")
+    print(f"Mean (exact): {stats.total}/{stats.count}")
+
+function report_error(error: InputError):
+    match error:
+        case InputError.NoNumbers:
+            io.stderr("Usage: number_stats <integer> [<integer>...]")
+        case InputError.InvalidNumber(text):
+            io.stderr(f"Invalid integer: {text}")
+
+@entry
+function main(arguments: List[Text]) -> ExitStatus:
+    match calculate(arguments):
+        case Ok(stats):
+            display(stats)
+            return ExitStatus(0)
+        case Err(error):
+            report_error(error)
+            return ExitStatus(2)

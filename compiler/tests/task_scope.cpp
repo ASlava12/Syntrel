@@ -1,0 +1,288 @@
+#include "../runtime/task_scope.hpp"
+#include "lang/files.hpp"
+#include "lang/utf8.hpp"
+#include "lang/task_runtime.h"
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <unistd.h>
+#include <fcntl.h>
+
+// Compare every split of multibyte tails with the whole-value scanner.
+// Each read must return a complete valid prefix, including with size=1.
+static bool text_streams() {
+    char path[]="utf8-XXXXXX";
+    int fd=mkstemp(path);
+    if (fd<0) return false;
+    struct Cleanup {
+        int fd;
+        const char* path;
+        ~Cleanup() {close(fd);unlink(path);}
+    } cleanup{fd,path};
+    for (std::string suffix:{"","😀é中","\x80","\xc0\x80","\xe0\x9f","\xed\xa0","\xf4\x90",
+                            "\xf1","\xf1\x80","\xf1\x80\x80","\xf1\x80x","\xf1\x80\x80x"}) {
+        for (unsigned padding=0;padding<8;++padding) {
+            std::string source=std::string(padding,'a')+'\0'+"é中😀"+suffix;
+            auto expected=lang::utf8::scan(source).error;
+            if (ftruncate(fd,0) || pwrite(fd,source.data(),source.size(),0)!=static_cast<ssize_t>(source.size())) return false;
+            for (unsigned size=1;size<=12;++size) {
+                lang::files::Streams streams;
+                if (!lang::files::begin(streams,path,size,12)) return false;
+                uint64_t remaining=source.size();
+                std::string prefix;
+                for (;;) {
+                    auto block=lang::files::next_text(streams,12,remaining);
+                    if (block.status!=NEW_LANG_FILE_OK || block.bytes.empty()) {
+                        if (expected) {
+                            if (block.status!=NEW_LANG_FILE_INVALID_UTF8 || block.offset!=*expected) return false;
+                        } else if (block.status!=NEW_LANG_FILE_OK || remaining) return false;
+                        break;
+                    }
+                    if (!lang::utf8::valid(block.bytes) || block.bytes.size()>std::max(size,4u)) return false;
+                    prefix+=block.bytes;
+                    if (prefix.size()>source.size()) return false;
+                }
+                if (prefix!=source.substr(0,expected.value_or(source.size()))) return false;
+            }
+        }
+    }
+    // A one-byte prefix must not keep an entire failed read alive. The
+    // file budget still includes every byte read, including the bad tail.
+    constexpr std::size_t block=1024*1024;
+    for (std::size_t split:{1u,257u,65536u}) {
+        std::string source(block,'a');
+        source[split]=static_cast<char>(0xff);
+        if (pwrite(fd,source.data(),block,0)!=static_cast<ssize_t>(block)) return false;
+        lang::files::Streams streams;
+        if (!lang::files::begin(streams,path,block,block)) return false;
+        uint64_t remaining=block;
+        auto prefix=lang::files::next_text(streams,block,remaining);
+        auto error=lang::files::next_text(streams,block,remaining);
+        auto end=lang::files::next_text(streams,block,remaining);
+        lang::files::end(streams);
+        if (prefix.status!=NEW_LANG_FILE_OK || prefix.bytes!=source.substr(0,split) || remaining ||
+            error.status!=NEW_LANG_FILE_INVALID_UTF8 || error.offset!=split ||
+            end.status!=NEW_LANG_FILE_OK || !end.bytes.empty()) return false;
+        if (prefix.bytes.capacity()>std::max<std::size_t>(64,2*split)) {
+            std::fprintf(stderr,"retained %zu bytes for %zu-byte prefix\n",prefix.bytes.capacity(),split);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool standard_input() {
+    int saved=::dup(STDIN_FILENO);
+    int input[2];
+    if (::pipe(input)<0) return false;
+    struct Restore {
+        int saved;
+        ~Restore() {
+            if (saved<0) ::close(STDIN_FILENO);
+            else {::dup2(saved,STDIN_FILENO);::close(saved);}
+        }
+    } restore{saved};
+    if (::dup2(input[0],STDIN_FILENO)<0) return false;
+    if (input[0]!=STDIN_FILENO) ::close(input[0]);
+    std::string source="a🌳Z";
+    auto count=::write(input[1],source.data(),source.size());
+    ::close(input[1]);
+    if (count!=static_cast<ssize_t>(source.size())) return false;
+    lang::files::Streams streams;
+    uint64_t remaining=source.size();
+    if (!lang::files::begin_stdin(streams,3,4,false) ||
+        lang::files::next(streams,4,remaining).status!=NEW_LANG_FILE_UNAVAILABLE) return false;
+    lang::files::end(streams);
+    if (!lang::files::begin_stdin(streams,3,4,true) ||
+        lang::files::next_text(streams,4,remaining).bytes!="a" || remaining!=3) return false;
+    if (!lang::files::begin_stdin(streams,1,4,true) ||
+        lang::files::next(streams,4,remaining).status!=NEW_LANG_FILE_UNAVAILABLE) return false;
+    lang::files::end(streams);
+    lang::files::end(streams);
+    if (!lang::files::begin_stdin(streams,1,4,true) ||
+        lang::files::next_text(streams,4,remaining).bytes!="🌳" || remaining!=1) return false;
+    streams.reset();
+    char last=0;
+    if (::read(STDIN_FILENO,&last,1)!=1 || last!='Z') return false;
+
+    // The byte reader must see everything the text reader did not emit.
+    // Retry the same invalid sequence once, including a partial scalar that
+    // straddles the boundary between cached lines() input and descriptor I/O.
+    for (unsigned size:{1u,2u,3u,8u,64u}) {
+        for (std::string damage:{"\xfftail","\xf0\x9fX\n","\xed\xa0\x80","\xf0\x9f","\xf0\x9f\x8c"}) {
+            if (::pipe(input)<0 || ::dup2(input[0],STDIN_FILENO)<0) return false;
+            ::close(input[0]);
+            source="h\nabc"+damage;
+            if (::write(input[1],source.data(),6)!=6) return false;
+            streams.reset();
+            remaining=source.size();
+            if (!lang::files::begin_stdin(streams,1,64,true) ||
+                lang::files::next_line(streams,64,remaining).bytes!="h") return false;
+            lang::files::end(streams);
+            if (::write(input[1],source.data()+6,source.size()-6)!=static_cast<ssize_t>(source.size()-6))
+                return false;
+            ::close(input[1]);
+            for (unsigned attempt=0;attempt<2;++attempt) {
+                if (!lang::files::begin_stdin(streams,size,64,true)) return false;
+                std::string valid;
+                for (;;) {
+                    auto part=lang::files::next_text(streams,64,remaining);
+                    if (part.status==NEW_LANG_FILE_INVALID_UTF8) {
+                        if (part.offset!=valid.size() || valid!=(attempt?"":"abc")) return false;
+                        break;
+                    }
+                    if (part.status!=NEW_LANG_FILE_OK || part.bytes.empty()) return false;
+                    valid+=part.bytes;
+                }
+                lang::files::end(streams);
+            }
+            if (!lang::files::begin_stdin(streams,2,64,true)) return false;
+            std::string recovered;
+            for (;;) {
+                auto part=lang::files::next(streams,64,remaining);
+                if (part.status!=NEW_LANG_FILE_OK) return false;
+                if (part.bytes.empty()) break;
+                recovered+=part.bytes;
+            }
+            lang::files::end(streams);
+            if (recovered!=damage || remaining) return false;
+        }
+    }
+
+    // Vary live headroom to exercise scratch allocation, growth, reuse
+    // and fallback. Previously returned values must remain independent.
+    if (::pipe(input)<0) return false;
+    if (::dup2(input[0],STDIN_FILENO)<0) return false;
+    ::close(input[0]);
+    struct Writer {int fd; ~Writer(){::close(fd);}} writer{input[1]};
+    constexpr uint64_t size=4*1024*1024;
+    remaining=size*2;
+    if (!lang::files::begin_stdin(streams,size,size,true)) return false;
+    std::string first(512,'a');
+    if (::write(writer.fd,first.data(),first.size())!=512) return false;
+    auto held=lang::files::next(streams,128*1024,remaining);
+    if (held.status!=NEW_LANG_FILE_OK || held.bytes!=first) return false;
+    for (uint64_t live:{size,size,size/2,uint64_t(2)}) {
+        if (::write(writer.fd,"\0x",2)!=2) return false;
+        auto chunk=lang::files::next(streams,live,remaining);
+        if (chunk.status!=NEW_LANG_FILE_OK || chunk.bytes!=std::string("\0x",2)) return false;
+    }
+    lang::files::end(streams);
+    if (held.bytes!=first || remaining!=size*2-512-8) return false;
+
+    // A timeout cannot consume the byte budget or turn into EOF.
+    if (!lang::files::begin_stdin(streams,16,16,true,40)) return false;
+    auto before=std::chrono::steady_clock::now();
+    auto idle=lang::files::next(streams,16,remaining);
+    auto elapsed=std::chrono::steady_clock::now()-before;
+    if (idle.status!=NEW_LANG_FILE_TIMED_OUT || !idle.bytes.empty() ||
+        elapsed<std::chrono::milliseconds(30) || elapsed>std::chrono::seconds(3) ||
+        remaining!=size*2-512-8) return false;
+    lang::files::end(streams);
+    if (::write(writer.fd,"x",1)!=1 || !lang::files::begin_stdin(streams,16,16,true,0)) return false;
+    if (lang::files::next(streams,16,remaining).bytes!="x") return false;
+    lang::files::end(streams);
+    if (remaining!=size*2-512-9) return false;
+    const std::string records="\r\n1234\r\n12345\n";
+    remaining=records.size();
+    if (::write(writer.fd,records.data(),records.size())!=static_cast<ssize_t>(records.size()) ||
+        !lang::files::begin_stdin(streams,1,4,true,100)) return false;
+    if (!lang::files::next_line(streams,4,remaining).empty_line ||
+        lang::files::next_line(streams,4,remaining).bytes!="1234" ||
+        lang::files::next_line(streams,4,remaining).status!=NEW_LANG_FILE_TOO_LARGE) return false;
+    lang::files::end(streams);
+    if (!lang::files::begin_stdin(streams,6,6,true,100)) return false;
+    return lang::files::next(streams,6,remaining).bytes=="12345\n" && remaining==0;
+}
+
+int main() {
+    if (!text_streams()) return 10;
+    if (!standard_input()) return 11;
+    // The first task cannot complete until the second has started.
+    // The second cannot complete until the parent observes the first.
+    std::atomic<bool> started{},cancelled{},cleaned{},timed_out{};
+    auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    auto wait=[&](const std::atomic<bool>& flag) {
+        while (!flag.load()) {
+            if (std::chrono::steady_clock::now()>=deadline) {timed_out=true;break;}
+            std::this_thread::yield();
+        }
+    };
+    unsigned joins=0;
+    lang::tasks::run_group(2,[&](unsigned i) {
+        if (!i) wait(started);
+        else {started=true;wait(cancelled);cleaned=true;}
+    },[&](unsigned i) {++joins;return i==0;},[&]{cancelled=true;});
+    if (timed_out || !cleaned || joins!=1) return 1;
+
+    struct Probe {
+        std::atomic<bool> running{},stopped{};
+        std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    } probe;
+    auto worker=[](void* context,uint32_t index)->uint32_t {
+        auto& p=*static_cast<Probe*>(context);
+        if (index==0) {
+            while (!p.running && std::chrono::steady_clock::now()<p.deadline) std::this_thread::yield();
+            return p.running?1:0;
+        }
+        p.running=true;
+        while (!new_lang_task_cancelled() && std::chrono::steady_clock::now()<p.deadline)
+            std::this_thread::yield();
+        p.stopped=new_lang_task_cancelled();
+        return 0;
+    };
+    if (new_lang_tasks_run(worker,&probe,2) || !probe.stopped || new_lang_task_cancelled()) return 5;
+    char path[]="group-XXXXXX";
+    int fd=mkstemp(path);
+    if (fd<0) return 2;
+    auto written=write(fd,"1234",4);
+    close(fd);
+    if (written!=4) {unlink(path);return 3;}
+    // A failed invocation may skip explicit closes. Opening a new
+    // descriptor after teardown must reuse the lowest free slot.
+    auto* context=new_lang_blob_context_create(4,4);
+    if (!context) return 6;
+    auto* bytes=reinterpret_cast<const uint8_t*>(path);
+    if (!new_lang_stream_begin(context,bytes,std::string_view(path).size(),2)) return 70;
+    auto stale=new_lang_stream_bind(context,NEW_LANG_READ_BYTES,UINT64_MAX);
+    new_lang_stream_end(context);
+    if (!new_lang_stream_begin(context,bytes,std::string_view(path).size(),2)) return 71;
+    auto live=new_lang_stream_bind(context,NEW_LANG_READ_BYTES,UINT64_MAX);
+    if (new_lang_stream_bind(context,NEW_LANG_HANDOFF_BYTES,UINT64_MAX)!=live ||
+        new_lang_stream_bind(context,NEW_LANG_HANDOFF_TEXT,UINT64_MAX)) return 74;
+    uint64_t bind_credit=4;
+    new_lang_file_result result{};
+    if (!stale || !live || stale==live || new_lang_reader_next(context,&bind_credit,&result,stale,0) ||
+        result.status!=NEW_LANG_FILE_UNAVAILABLE || bind_credit!=4) return 72;
+    if (new_lang_reader_next(context,&bind_credit,&result,live,1) ||
+        result.status!=NEW_LANG_FILE_UNAVAILABLE || bind_credit!=4) return 73;
+    new_lang_stream_end(context);
+    for (unsigned i=0;i<2;++i) {
+        if (!new_lang_stream_begin(context,bytes,std::string_view(path).size(),2)) return 7;
+        uint64_t credit=2;
+        uint32_t status=0;
+        auto* v=new_lang_stream_next(context,&credit,&status);
+        if (!v || credit || status || new_lang_blob_byte_length(v)!=2 || new_lang_blob_data(v)[0]!='1') return 8;
+    }
+    new_lang_blob_context_destroy(context);
+    int reopened=::open(path,O_RDONLY);
+    if (reopened!=fd) return 9;
+    ::close(reopened);
+    std::string_view names[]={path,path};
+    lang::files::ReadResult results[2]{};
+    uint64_t remaining=7;
+    lang::files::read_group(names,2,3,false,8,8,remaining,results);
+    bool limited=remaining==3 && results[0].bytes=="1234" && results[1].status==NEW_LANG_FILE_BUDGET;
+    remaining=10;
+    lang::files::read_group(names,2,3,false,8,7,remaining,results);
+    limited=limited && remaining==6 && results[0].bytes=="1234" && results[1].status==NEW_LANG_FILE_MEMORY;
+    std::string_view invalid[]={"",path};
+    remaining=11;
+    lang::files::read_group(invalid,2,3,true,8,8,remaining,results);
+    limited=limited && remaining==6 && results[0].status==NEW_LANG_FILE_INVALID_PATH;
+    remaining=8;
+    lang::files::read_group(names,2,3,false,8,8,remaining,results);
+    unlink(path);
+    if (!limited || remaining || results[0].bytes!="1234" || results[1].bytes!="1234") return 4;
+}

@@ -1,0 +1,37 @@
+function take_input() -> Result[Bytes, FileError]:
+    for part in stdin.chunks(1):
+        return part
+    return Ok("".encode_utf8())
+
+@entry
+function main() -> Result[ExitStatus, FileError]:
+    val (a, b) = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => take_input())
+        val second = group.spawn(() => take_input())
+        (group.join(first), group.join(second))
+    match a:
+        case Err(FileError.Unavailable):
+            pass
+        case _:
+            assert false
+    match b:
+        case Err(FileError.Unavailable):
+            pass
+        case _:
+            assert false
+    for part in stdin.text_chunks(3):
+        val text = part?
+        assert text == "a"
+        match take_input():
+            case Err(FileError.Unavailable):
+                pass
+            case _:
+                assert false
+        break
+    var seen: UInt[64] = 0
+    for part in stdin.chunks(1):
+        val data = part?
+        assert data[0] == "🌳".encode_utf8()[seen]
+        seen += 1
+    assert seen == 4
+    return Ok(ExitStatus(0))

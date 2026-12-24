@@ -1,0 +1,6 @@
+from std import list
+
+val scores = [("Ира", 9), ("Анна", 10), ("Борис", 9)]
+val ranking = scores |> list.sorted_by(it, row => -row[1])
+for (name, score) in ranking:
+    console.write_line(f"{name}: {score}")?

@@ -1,0 +1,35 @@
+from std import numbers, text
+from stats import describe
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val path = match args:
+        case [file]:
+            file
+        case _:
+            console.write_line("Укажите один файл")?
+            return Ok(ExitStatus(2))
+
+    val content = match files.read_text(path):
+        case Ok(value):
+            value
+        case Err(_):
+            console.write_line(f"Не удалось прочитать {path}")?
+            return Ok(ExitStatus(1))
+
+    var values: List[Int] = []
+    var line_number = 0
+    for line in text.lines(content):
+        line_number += 1
+        val raw = line |> text.trim
+        if raw.is_empty():
+            continue
+        match numbers.parse_int(raw):
+            case Ok(number):
+                values.append(number)
+            case Err(_):
+                console.write_line(f"{path}:{line_number}: ожидалось целое число")?
+                return Ok(ExitStatus(2))
+
+    console.write_line(describe(values))?
+    return Ok(ExitStatus(0))

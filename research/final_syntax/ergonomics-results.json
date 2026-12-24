@@ -1,0 +1,226 @@
+{
+  "cases": [
+    {
+      "id": "local_pipeline",
+      "before": {
+        "lines": 12,
+        "lexical_tokens": 78,
+        "max_indent": 3,
+        "named_functions": 2,
+        "lambdas": 0,
+        "typed_blocks": 0
+      },
+      "after": {
+        "lines": 11,
+        "lexical_tokens": 71,
+        "max_indent": 3,
+        "named_functions": 1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      },
+      "delta": {
+        "lines": -1,
+        "lexical_tokens": -7,
+        "max_indent": 0,
+        "named_functions": -1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      }
+    },
+    {
+      "id": "batch_item",
+      "before": {
+        "lines": 12,
+        "lexical_tokens": 83,
+        "max_indent": 4,
+        "named_functions": 2,
+        "lambdas": 0,
+        "typed_blocks": 0
+      },
+      "after": {
+        "lines": 11,
+        "lexical_tokens": 76,
+        "max_indent": 4,
+        "named_functions": 1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      },
+      "delta": {
+        "lines": -1,
+        "lexical_tokens": -7,
+        "max_indent": 0,
+        "named_functions": -1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      }
+    },
+    {
+      "id": "resource_recovery",
+      "before": {
+        "lines": 9,
+        "lexical_tokens": 65,
+        "max_indent": 3,
+        "named_functions": 2,
+        "lambdas": 0,
+        "typed_blocks": 0
+      },
+      "after": {
+        "lines": 9,
+        "lexical_tokens": 62,
+        "max_indent": 3,
+        "named_functions": 1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      },
+      "delta": {
+        "lines": 0,
+        "lexical_tokens": -3,
+        "max_indent": 0,
+        "named_functions": -1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      }
+    },
+    {
+      "id": "local_early_return",
+      "before": {
+        "lines": 9,
+        "lexical_tokens": 63,
+        "max_indent": 3,
+        "named_functions": 2,
+        "lambdas": 0,
+        "typed_blocks": 0
+      },
+      "after": {
+        "lines": 8,
+        "lexical_tokens": 56,
+        "max_indent": 3,
+        "named_functions": 1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      },
+      "delta": {
+        "lines": -1,
+        "lexical_tokens": -7,
+        "max_indent": 0,
+        "named_functions": -1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      }
+    },
+    {
+      "id": "short_expression",
+      "before": {
+        "lines": 2,
+        "lexical_tokens": 23,
+        "max_indent": 0,
+        "named_functions": 0,
+        "lambdas": 1,
+        "typed_blocks": 0
+      },
+      "after": {
+        "lines": 3,
+        "lexical_tokens": 24,
+        "max_indent": 1,
+        "named_functions": 0,
+        "lambdas": 0,
+        "typed_blocks": 1
+      },
+      "delta": {
+        "lines": 1,
+        "lexical_tokens": 1,
+        "max_indent": 1,
+        "named_functions": 0,
+        "lambdas": -1,
+        "typed_blocks": 1
+      }
+    },
+    {
+      "id": "explicit_scope",
+      "before": {
+        "lines": 7,
+        "lexical_tokens": 48,
+        "max_indent": 2,
+        "named_functions": 1,
+        "lambdas": 0,
+        "typed_blocks": 0
+      },
+      "after": {
+        "lines": 5,
+        "lexical_tokens": 39,
+        "max_indent": 1,
+        "named_functions": 0,
+        "lambdas": 0,
+        "typed_blocks": 1
+      },
+      "delta": {
+        "lines": -2,
+        "lexical_tokens": -9,
+        "max_indent": -1,
+        "named_functions": -1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      }
+    }
+  ],
+  "ignore_pairs": [
+    {
+      "id": "ignored_local_result",
+      "before": {
+        "lines": 5,
+        "lexical_tokens": 28,
+        "max_indent": 2,
+        "named_functions": 1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      },
+      "after": {
+        "lines": 4,
+        "lexical_tokens": 24,
+        "max_indent": 2,
+        "named_functions": 1,
+        "lambdas": 0,
+        "typed_blocks": 1
+      },
+      "delta": {
+        "lines": -1,
+        "lexical_tokens": -4,
+        "max_indent": 0,
+        "named_functions": 0,
+        "lambdas": 0,
+        "typed_blocks": 0
+      }
+    },
+    {
+      "id": "ignored_with_resource",
+      "before": {
+        "lines": 4,
+        "lexical_tokens": 23,
+        "max_indent": 2,
+        "named_functions": 1,
+        "lambdas": 0,
+        "typed_blocks": 0
+      },
+      "after": {
+        "lines": 3,
+        "lexical_tokens": 19,
+        "max_indent": 2,
+        "named_functions": 1,
+        "lambdas": 0,
+        "typed_blocks": 0
+      },
+      "delta": {
+        "lines": -1,
+        "lexical_tokens": -4,
+        "max_indent": 0,
+        "named_functions": 0,
+        "lambdas": 0,
+        "typed_blocks": 0
+      }
+    }
+  ],
+  "limitations": [
+    "source structure only; no user experiment or execution",
+    "named reusable helpers and short expression lambdas remain useful"
+  ]
+}

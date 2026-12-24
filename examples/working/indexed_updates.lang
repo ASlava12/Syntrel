@@ -1,0 +1,27 @@
+# Value-semantic indexed assignment with checked preparation.
+function increment(values: Array[Int, 3], index: Int, amount: Int) -> Array[Int, 3]:
+    var result = values
+    result[index] += amount
+    return result
+
+function replace_cell(values: Array[Array[UInt[8], 2], 2], row: UInt[8], col: UInt[8], value: UInt[8]) -> Array[Array[UInt[8], 2], 2]:
+    var result = values
+    result[row][col] = value
+    return result
+
+struct Row:
+    var count: Int
+    name: Text
+
+struct Table:
+    var rows: Array[Row, 2]
+
+function increment_row(table: Table, index: UInt[8], amount: Int) -> Table:
+    var result = table
+    result.rows[index].count += amount
+    return result
+
+function wrapping_count(values: Array[Wrapping[UInt[8]], 2], index: UInt[8]) -> Array[Wrapping[UInt[8]], 2]:
+    var result = values
+    result[index] += 1
+    return result

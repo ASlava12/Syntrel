@@ -1,0 +1,22 @@
+from std import numbers, text
+
+function sum_fields(line: Text) -> Result[Int, Text]:
+    var total = 0
+    for (index, field) in enumerate(text.split(line, ","), start = 1):
+        val value = numbers.parse_int(text.trim(field)).map_error(_ => f"Поле {index}: ожидалось целое число")?
+        total += value
+    return Ok(total)
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case [line]:
+            match sum_fields(line):
+                case Ok(total):
+                    stdout.write_line(f"Сумма: {total}")?
+                    return Ok(ExitStatus(0))
+                case Err(message):
+                    stderr.write_line(message)?
+        case _:
+            stderr.write_line("Укажите строку чисел через запятую")?
+    return Ok(ExitStatus(2))

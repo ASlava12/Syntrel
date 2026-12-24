@@ -1,0 +1,44 @@
+# Use the same streaming calculation for a fixture and for real input.
+from std import reader
+
+struct Sample:
+    lines: List[Text]
+    var position: UInt[64] = 0
+
+impl Input[Result[Text, FileError]] for Sample:
+    function next(inout self: Self) -> Option[Result[Text, FileError]]:
+        if self.position >= self.lines.length():
+            return None
+        val line = self.lines[self.position]
+        self.position += 1
+        return Some(Ok(line))
+
+function longest[S: Input[Result[Text, FileError]]](inout source: S) -> Result[UInt[64], FileError]:
+    val zero: UInt[64] = 0
+    return reader.try_fold(inout source, zero, longer)
+
+function longer(maximum: UInt[64], line: Text) -> UInt[64]:
+    effects []
+    val length = line.scalar_length()
+    if length > maximum:
+        return length
+    return maximum
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var sample = Sample(["a", "🌳猫", ""])
+    match longest(inout sample):
+        case Ok(n):
+            assert n == 2
+        case Err(_):
+            return Ok(ExitStatus(2))
+    assert sample.position == 3
+    val result = with val lines = stdin.lines():
+        longest(inout lines)
+    match result:
+        case Ok(n):
+            stdout.write_line(f"Longest line: {n} Unicode scalars")?
+            return Ok(ExitStatus(0))
+        case Err(_):
+            stderr.write_line("Cannot read UTF-8 input")?
+            return Ok(ExitStatus(1))

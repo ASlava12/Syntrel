@@ -1,0 +1,16 @@
+function square(value: Int) -> Int:
+    effects []
+    return value * value
+
+function next_byte(value: Wrapping[UInt[8]]) -> Wrapping[UInt[8]]:
+    return value + 1
+
+function clamp(value: Int, low: Int, high: Int) -> Int:
+    requires low <= high
+    ensures low <= result and result <= high
+    effects []
+    if value < low:
+        return low
+    if value > high:
+        return high
+    return value

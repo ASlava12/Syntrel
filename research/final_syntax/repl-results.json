@@ -1,0 +1,32 @@
+{
+  "manual_cases": 127,
+  "manual_counts": {
+    "complete": 28,
+    "incomplete": 40,
+    "invalid": 59
+  },
+  "grammar_status_checks": 12,
+  "delimiter_status_checks": 6,
+  "physical_status_checks": 6,
+  "pattern_group_status_checks": 2,
+  "numeric_status_checks": 6,
+  "identifier_status_checks": 8,
+  "contextual_status_checks": 2,
+  "layout_precedence_status_checks": 12,
+  "tuple_status_checks": 2,
+  "sealed_prefix_rejections": 306,
+  "sealed_prefix_continuations": 142,
+  "corpus_sources": 534,
+  "unique_line_prefixes": 2138,
+  "corpus_classifications": {
+    "complete": 2500,
+    "incomplete": 1776,
+    "invalid": 0
+  },
+  "failures": [],
+  "limitations": [
+    "physical-line submissions, not arbitrary character prefixes",
+    "structural completeness, not HIR or type validation",
+    "no execution or persistent REPL state"
+  ]
+}

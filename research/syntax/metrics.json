@@ -1,0 +1,233 @@
+{
+  "cases": 10,
+  "roundtrip_checks": 30,
+  "totals": {
+    "A": {
+      "lines": 54,
+      "nonspace_chars": 1220,
+      "lexemes": 420
+    },
+    "B": {
+      "lines": 79,
+      "nonspace_chars": 1245,
+      "lexemes": 445
+    },
+    "C": {
+      "lines": 79,
+      "nonspace_chars": 1270,
+      "lexemes": 420
+    }
+  },
+  "by_case": [
+    {
+      "case": "T01",
+      "variant": "A",
+      "lines": 5,
+      "nonspace_chars": 96,
+      "lexemes": 25
+    },
+    {
+      "case": "T01",
+      "variant": "B",
+      "lines": 8,
+      "nonspace_chars": 99,
+      "lexemes": 28
+    },
+    {
+      "case": "T01",
+      "variant": "C",
+      "lines": 8,
+      "nonspace_chars": 102,
+      "lexemes": 25
+    },
+    {
+      "case": "T02",
+      "variant": "A",
+      "lines": 6,
+      "nonspace_chars": 102,
+      "lexemes": 34
+    },
+    {
+      "case": "T02",
+      "variant": "B",
+      "lines": 9,
+      "nonspace_chars": 105,
+      "lexemes": 37
+    },
+    {
+      "case": "T02",
+      "variant": "C",
+      "lines": 9,
+      "nonspace_chars": 108,
+      "lexemes": 34
+    },
+    {
+      "case": "T03",
+      "variant": "A",
+      "lines": 4,
+      "nonspace_chars": 91,
+      "lexemes": 33
+    },
+    {
+      "case": "T03",
+      "variant": "B",
+      "lines": 6,
+      "nonspace_chars": 93,
+      "lexemes": 35
+    },
+    {
+      "case": "T03",
+      "variant": "C",
+      "lines": 6,
+      "nonspace_chars": 95,
+      "lexemes": 33
+    },
+    {
+      "case": "T04",
+      "variant": "A",
+      "lines": 12,
+      "nonspace_chars": 176,
+      "lexemes": 40
+    },
+    {
+      "case": "T04",
+      "variant": "B",
+      "lines": 18,
+      "nonspace_chars": 182,
+      "lexemes": 46
+    },
+    {
+      "case": "T04",
+      "variant": "C",
+      "lines": 18,
+      "nonspace_chars": 188,
+      "lexemes": 40
+    },
+    {
+      "case": "T05",
+      "variant": "A",
+      "lines": 4,
+      "nonspace_chars": 127,
+      "lexemes": 36
+    },
+    {
+      "case": "T05",
+      "variant": "B",
+      "lines": 5,
+      "nonspace_chars": 128,
+      "lexemes": 37
+    },
+    {
+      "case": "T05",
+      "variant": "C",
+      "lines": 5,
+      "nonspace_chars": 129,
+      "lexemes": 36
+    },
+    {
+      "case": "T06",
+      "variant": "A",
+      "lines": 4,
+      "nonspace_chars": 154,
+      "lexemes": 69
+    },
+    {
+      "case": "T06",
+      "variant": "B",
+      "lines": 6,
+      "nonspace_chars": 156,
+      "lexemes": 71
+    },
+    {
+      "case": "T06",
+      "variant": "C",
+      "lines": 6,
+      "nonspace_chars": 158,
+      "lexemes": 69
+    },
+    {
+      "case": "T07",
+      "variant": "A",
+      "lines": 4,
+      "nonspace_chars": 163,
+      "lexemes": 55
+    },
+    {
+      "case": "T07",
+      "variant": "B",
+      "lines": 6,
+      "nonspace_chars": 165,
+      "lexemes": 57
+    },
+    {
+      "case": "T07",
+      "variant": "C",
+      "lines": 6,
+      "nonspace_chars": 167,
+      "lexemes": 55
+    },
+    {
+      "case": "T08",
+      "variant": "A",
+      "lines": 3,
+      "nonspace_chars": 118,
+      "lexemes": 38
+    },
+    {
+      "case": "T08",
+      "variant": "B",
+      "lines": 4,
+      "nonspace_chars": 119,
+      "lexemes": 39
+    },
+    {
+      "case": "T08",
+      "variant": "C",
+      "lines": 4,
+      "nonspace_chars": 120,
+      "lexemes": 38
+    },
+    {
+      "case": "T09",
+      "variant": "A",
+      "lines": 5,
+      "nonspace_chars": 109,
+      "lexemes": 54
+    },
+    {
+      "case": "T09",
+      "variant": "B",
+      "lines": 7,
+      "nonspace_chars": 111,
+      "lexemes": 56
+    },
+    {
+      "case": "T09",
+      "variant": "C",
+      "lines": 7,
+      "nonspace_chars": 113,
+      "lexemes": 54
+    },
+    {
+      "case": "T10",
+      "variant": "A",
+      "lines": 7,
+      "nonspace_chars": 84,
+      "lexemes": 36
+    },
+    {
+      "case": "T10",
+      "variant": "B",
+      "lines": 10,
+      "nonspace_chars": 87,
+      "lexemes": 39
+    },
+    {
+      "case": "T10",
+      "variant": "C",
+      "lines": 10,
+      "nonspace_chars": 90,
+      "lexemes": 36
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+function scale(x: UInt[8], factor: UInt[8] = 2) -> UInt[8]:
+    return x * factor
+function first[T](value: T, fallback: T = value) -> T:
+    return fallback
+function apply(f: (Int) -> Int effects [], x: Int = 6) -> Int:
+    return f(x)
+function count(items: List[Text], add: UInt[64] = 0) -> UInt[64]:
+    return items.length() + add
+function test() -> UInt[8]:
+    return 42 |> first
+@entry
+function main():
+    val x: UInt[8] = 42
+    assert (21 |> scale) == x
+    assert test() == x
+    assert (21 |> first(it, x)) == x
+    assert ([] |> count) == 0
+    assert ((n => n * n) |> apply) == 36
+    assert (0.25 |> half) == 0.125
+    assert (None |> fallback) == x
+    assert (21 |> borrow double) == x
+    assert (x |> borrow double) == 84
+    var total = 10
+    total |> update(3, inout it)
+    assert total == 13
+    total |> update(y = inout it, x = 7)
+    assert total == 20
+    assert (total |> diff(3, borrow it)) == 17
+    assert (21 |> scale(factor = 2, x = it)) == x
+    assert (21 |> scale(x = it)) == x
+    var calls = 0
+    assert ([next(inout calls)] |> observe(next(inout calls), it)) == 12
+    assert calls == 2
+    val callback: (UInt[8]) -> UInt[8] effects [] = n => n * 2
+    assert (21 |> callback) == x
+    assert ((21, 21) |> sum_pair) == x
+    assert checked().recover(_ => 0) == x
+function next(inout calls: Int) -> Int:
+    calls += 1
+    return calls
+function observe(after: Int, values: List[Int], before: Int = values[0]) -> Int:
+    return before * 10 + after
+function sum_pair(pair: (UInt[8], UInt[8])) -> UInt[8]:
+    return pair[0] + pair[1]
+function update(x: Int, inout y: Int, amount: Int = x):
+    y += amount
+function diff(x: Int, borrow y: Int, result_value: Int = y - x) -> Int:
+    return result_value
+function wrap(x: UInt[8], factor: UInt[8] = 2) -> Result[UInt[8], Text]:
+    return Ok(x * factor)
+function checked() -> Result[UInt[8], Text]:
+    val n = 21 |> wrap?
+    return Ok(n)
+function half(value: Float[32], divisor: Float[32] = 2.0) -> Float[32]:
+    return value / divisor
+function fallback(value: Option[UInt[8]], other: UInt[8] = 42) -> UInt[8]:
+    return value.value_or_else(() => other)
+function double(borrow x: UInt[8], factor: UInt[8] = 2) -> UInt[8]:
+    return x * factor

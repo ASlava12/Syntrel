@@ -1,0 +1,23 @@
+# Build a playlist, saving and restoring a checkpoint between edits.
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    var tracks: List[Text] = []
+    var checkpoint: Option[List[Text]] = None
+
+    for arg in args:
+        match arg:
+            case "--save":
+                checkpoint = Some(tracks)
+            case "--restore":
+                tracks = match checkpoint:
+                    case Some(saved):
+                        saved
+                    case None:
+                        console.write_line("No saved playlist")?
+                        return Ok(ExitStatus(2))
+            case _:
+                tracks.append(arg)
+
+    for track in tracks:
+        console.write_line(track)?
+    return Ok(ExitStatus(0))

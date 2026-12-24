@@ -1,0 +1,51 @@
+struct Countdown:
+    remaining: Int[32]
+
+impl Iterator[Int[32]] for Countdown:
+    function next(self: Self) -> Option[(Int[32], Self)]:
+        if self.remaining <= 0:
+            return None
+        return Some((self.remaining, Countdown(self.remaining - 1)))
+
+struct Budget:
+    limit: Int[32]
+
+impl Iterable[Countdown] for Budget:
+    function iter(self: Self) -> Countdown:
+        return Countdown(self.limit)
+
+function countdown(n: Int[32]) -> Int[32]:
+    var sum: Int[32] = 0
+    for value in Budget(n):
+        sum += value
+    return sum
+
+function stepped(start: UInt[8], stop: UInt[8], step: Int[16]) -> List[UInt[8]]:
+    var values: List[UInt[8]] = []
+    for number in range(start, stop, step):
+        values.append(number)
+    return values
+
+function sum(n: Int[32]) -> Int[32]:
+    var total: Int[32] = 0
+    for number in range(0 as Int[32], n):
+        total += number
+    return total
+
+function mixed(start: Int[8], stop: Int[8], step: Int) -> List[Int[8]]:
+    var values: List[Int[8]] = []
+    for number in range(start, stop, step):
+        values.append(number)
+    return values
+
+function big(start: Int, stop: Int, step: Int) -> List[Int]:
+    var values: List[Int] = []
+    for number in range(start, stop, step):
+        values.append(number)
+    return values
+
+function big_default(start: Int, stop: Int) -> List[Int]:
+    var values: List[Int] = []
+    for number in range(start, stop):
+        values.append(number)
+    return values

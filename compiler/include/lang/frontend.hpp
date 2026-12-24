@@ -1,0 +1,50 @@
+#pragma once
+#include "lang/hir.hpp"
+#include <set>
+
+namespace lang::frontend {
+struct Limits {
+    std::size_t source_bytes{4*1024*1024};
+    std::size_t tokens{1'000'000};
+    std::size_t nesting{256};
+    VerifyLimits numeric{};
+    bool iterative_groups{}; // delimiter stack is separate from recursive syntax
+};
+// For local programs and interactive cells, keep depth checks and let the input
+// buffer and token vector grow as needed, including for pasted source.
+inline constexpr Limits local_input{.source_bytes=SIZE_MAX,.tokens=SIZE_MAX,.iterative_groups=true};
+
+// First production-language subset: ASCII functions, product/sum types and control flow.
+// Unsupported Syntax 1.0 constructs are diagnosed, not assigned new meanings.
+// Reads a parsed declaration's original signature and preceding ## comments.
+std::string describe_function(std::string_view source,const hir::Definition& function);
+Value parse_blob_literal(std::string_view source,std::string file,Limits limits={});
+hir::Program parse(std::string_view source,std::string file,Limits limits={});
+struct SourceName { std::string text; Span span; };
+struct Import {
+    SourceName module;
+    std::optional<SourceName> member;
+    SourceName local;
+};
+struct SourceUnit {
+    hir::Program program;
+    std::optional<SourceName> module;
+    std::vector<Import> imports;
+    std::set<std::string> exported;
+    std::optional<Span> map_literal{};
+    std::vector<std::string> tests{}; // Explicit test roots, in source order.
+};
+SourceUnit parse_source_unit(std::string_view source,std::string file,Limits limits={});
+bool completion_site(std::string_view source,std::vector<std::string>& locals,
+                     std::vector<std::size_t>& readers,const hir::Program& declarations,
+                     std::string_view* receiver=nullptr);
+struct CellInput : SourceUnit { // only completed top-level units when incomplete
+    bool complete{};
+    // Conservative reference set. Includes declaration sites, patterns,
+    // implicit captures and interpolation expressions, but not raw text.
+    std::set<std::string,std::less<>> identifiers;
+    bool indexed{};
+};
+// Invalid input raises the same Diagnostic as ordinary source parsing.
+CellInput parse_cell(std::string_view source,std::string file,Limits limits={});
+} // namespace lang::frontend

@@ -1,0 +1,50 @@
+{
+  "program": "number_stats.lang",
+  "status": "expected behavior fixtures; no new-language runtime execution yet",
+  "cases": [
+    {
+      "args": [
+        "12",
+        "-4",
+        "7",
+        "20"
+      ],
+      "stdout": "Count: 4\nSum: 35\nMin: -4\nMax: 20\nMean (exact): 35/4\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    {
+      "args": [
+        "7"
+      ],
+      "stdout": "Count: 1\nSum: 7\nMin: 7\nMax: 7\nMean (exact): 7/1\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    {
+      "args": [
+        "340282366920938463463374607431768211456",
+        "-1"
+      ],
+      "stdout": "Count: 2\nSum: 340282366920938463463374607431768211455\nMin: -1\nMax: 340282366920938463463374607431768211456\nMean (exact): 340282366920938463463374607431768211455/2\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    {
+      "args": [],
+      "stdout": "",
+      "stderr": "Usage: number_stats <integer> [<integer>...]\n",
+      "exit_status": 2
+    },
+    {
+      "args": [
+        "10",
+        "abc",
+        "20"
+      ],
+      "stdout": "",
+      "stderr": "Invalid integer: abc\n",
+      "exit_status": 2
+    }
+  ]
+}

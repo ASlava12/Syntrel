@@ -1,0 +1,15 @@
+module join_args
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case [separator, first, *rest]:
+            console.write(first)?
+            for item in rest:
+                console.write(separator)?
+                console.write(item)?
+            console.write_line("")?
+            return Ok(ExitStatus(0))
+        case _:
+            console.write_line("Usage: join_args SEPARATOR ITEM...")?
+            return Ok(ExitStatus(2))

@@ -1,0 +1,46 @@
+struct Counter:
+    var value: Int[32]
+
+extend Counter:
+    function advance(inout self: Self, delta: Int[32]):
+        self.value += delta
+
+    function read(borrow self: Self) -> Int[32]:
+        return self.value
+
+function increment(inout value: Int[32]) -> Int[32]:
+    value += 1
+    return value
+
+function add_pair(inout left: Int[32], inout right: Int[32]):
+    left += 1
+    right += 1
+
+struct Pair:
+    var left: Int[32]
+    var right: Int[32]
+    invariant left == right
+
+function synchronized_pair(value: Int[32]) -> Pair:
+    var pair = Pair(value, value)
+    add_pair(inout pair.left, inout pair.right)
+    return pair
+
+function update(values: List[Int[32]]) -> (List[Int[32]], Int[32]):
+    var data = values
+    var cursor: Int[32] = -1
+    data[increment(inout cursor)] += 10
+    data[0] += increment(inout data[1])
+    return (data, cursor)
+
+function summarize(borrow values: List[Int[32]]) -> Int[32]:
+    var total: Int[32] = 0
+    for value in values:
+        total += value
+    return total
+
+function report(n: Int[32]) -> (Int[32], Int[32]):
+    var count = Counter(n)
+    count.advance(5)
+    count.value |> inout increment
+    return (count.read(), summarize([n, count.value]))

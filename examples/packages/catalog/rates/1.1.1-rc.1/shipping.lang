@@ -1,0 +1,10 @@
+module shipping
+
+public struct Quote:
+    amount: Int
+
+public function quote(items: Int) -> Quote:
+    return Quote(items * 11)
+
+public function total(order: Quote) -> Int:
+    return order.amount

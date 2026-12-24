@@ -1,0 +1,6 @@
+from shop.shipping import quote
+from warehouse.shipping import total
+
+val order = quote(3)
+val cost = total(order)
+console.write_line(f"Shipping: {cost}")?

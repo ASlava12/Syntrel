@@ -1,0 +1,26 @@
+# Simulate two outputs that can independently fail to flush.
+@resource
+struct Output:
+    name: Text
+    fail: Bool
+
+impl FallibleContext[Text, Text] for Output:
+    function provide(borrow self: Self) -> Text:
+        return self.name
+
+    function close(take self: Self) -> Result[Unit, Text]:
+        if self.fail:
+            return Err("close " + self.name)
+        return Ok(())
+
+function write_report() -> Result[Unit, List[Text]]:
+    with Output("log", true):
+        with val name = Output("report", true):
+            return Err(["write " + name])
+
+match write_report():
+    case Err(errors):
+        for error in errors:
+            ignore stdout.write_line(error)
+    case Ok(_):
+        pass

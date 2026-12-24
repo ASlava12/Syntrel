@@ -1,0 +1,39 @@
+{
+  "cases": 160,
+  "engines": 2,
+  "primary_checks": 320,
+  "grammar_cases": 22,
+  "grammar_positions": 132,
+  "multi_delimiter_primary": 10,
+  "multi_delimiter_related": 12,
+  "multi_delimiter_editor": 36,
+  "ordered_form_checks": 292,
+  "ordered_form_accepted": 116,
+  "ordered_form_rejected": 176,
+  "terminal_catalogue_sizes": {
+    "earley": 121,
+    "deterministic": 121
+  },
+  "rendered_invalid_corpus": 1122,
+  "grammar_invalid_corpus": 236,
+  "structured_corpus_points": 4704,
+  "related_checks": 320,
+  "failures": [],
+  "pattern_group_conflict_cases": 76,
+  "pattern_group_conflict_primary": 152,
+  "pattern_group_conflict_related": 570,
+  "pattern_group_conflict_editor": 2166,
+  "contextual_origin_conflict_cases": 51,
+  "contextual_origin_primary": 102,
+  "contextual_origin_related": 174,
+  "contextual_origin_editor": 828,
+  "contextual_origin_valid": 18,
+  "tuple_target_conflict_cases": 74,
+  "tuple_target_primary": 148,
+  "tuple_target_related": 148,
+  "tuple_target_editor": 888,
+  "limitations": [
+    "point positions in normalized source and mapped UTF-8/16/32 editor encodings, not visual highlight ranges",
+    "expected labels describe parser-state alternatives, not guaranteed repairs"
+  ]
+}

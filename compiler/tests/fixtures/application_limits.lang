@@ -1,0 +1,42 @@
+function read(path: Text) -> Result[Bytes, FileError]:
+    return files.read_bytes(path)
+
+function pair(first: Text, second: Text) -> Result[Unit, FileError]:
+    val (a, b) = with val group = tasks.scope():
+        val one = group.spawn(() => read(first))
+        val two = group.spawn(() => read(second))
+        (group.join(one)?, group.join(two)?)
+    assert a == b
+    return Ok(())
+
+function direct(first: Text, second: Text) -> Result[Unit, FileError]:
+    val (a, b) = with val group = tasks.scope():
+        val one = group.spawn(() => files.read_bytes(first))
+        val two = group.spawn(() => files.read_bytes(second))
+        (group.join(one)?, group.join(two)?)
+    assert a == b
+    return Ok(())
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, FileError]:
+    val data = files.read_bytes(args[0])?
+    if args.length() == 2:
+        # A handled failure can leave a sibling unobserved on every iteration.
+        for _ in range(0, 80):
+            match pair(args[1], args[0]):
+                case Err(FileError.NotFound):
+                    pass
+                case _:
+                    assert false
+            match direct(args[1], args[0]):
+                case Err(FileError.NotFound):
+                    pass
+                case _:
+                    assert false
+        pair(args[0], args[0])?
+        direct(args[0], args[0])?
+    # Cumulative payload exceeds 512 MiB. Only one small list is live at a time.
+    for _ in range(0, 8200):
+        val values = [data]
+        assert values[0].byte_length() == 65536
+    return Ok(ExitStatus(0))

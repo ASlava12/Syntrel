@@ -1,0 +1,19 @@
+from std import json
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for row in stdin.lines():
+        val text = match row:
+            case Ok(line):
+                line
+            case Err(_):
+                return Ok(ExitStatus(1))
+        match json.decode(text, 1500, 1501):
+            case Ok(doc):
+                assert doc.value() == json.Value.Array
+                stdout.write_line("ok")?
+            case Err(json.ParseError.DepthLimit(offset)):
+                stdout.write_line(f"depth {offset}")?
+            case Err(_):
+                return Ok(ExitStatus(2))
+    return Ok(ExitStatus(0))

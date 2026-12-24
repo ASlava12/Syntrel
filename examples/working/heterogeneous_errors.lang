@@ -1,0 +1,58 @@
+# The operation and both resources have independent error types.
+struct WriteError:
+    message: Text
+
+struct FlushError:
+    path: Text
+
+struct AuditError:
+    log: Text
+
+enum Failure:
+    Write(error: WriteError)
+    Flush(error: FlushError)
+    Audit(error: AuditError)
+
+@resource
+struct Writer:
+    path: Text
+
+impl FallibleContext[Text, FlushError] for Writer:
+    function provide(borrow self: Self) -> Text:
+        return self.path
+
+    function close(take self: Self) -> Result[Unit, FlushError]:
+        return Err(FlushError(self.path))
+
+@resource
+struct AuditLog:
+    name: Text
+
+impl FallibleContext[Text, AuditError] for AuditLog:
+    function provide(borrow self: Self) -> Text:
+        return self.name
+
+    function close(take self: Self) -> Result[Unit, AuditError]:
+        return Err(AuditError(self.name))
+
+function write(path: Text) -> Result[Unit, WriteError]:
+    return Err(WriteError("write " + path))
+
+function report() -> Result[Unit, List[Failure]]:
+    with AuditLog("audit"):
+        with val path = Writer("report"):
+            write(path)?
+            return Ok(())
+
+match report():
+    case Err(errors):
+        for error in errors:
+            match error:
+                case Failure.Write(cause):
+                    ignore stdout.write_line(cause.message)
+                case Failure.Flush(cause):
+                    ignore stdout.write_line("flush " + cause.path)
+                case Failure.Audit(cause):
+                    ignore stdout.write_line("close " + cause.log)
+    case Ok(_):
+        pass

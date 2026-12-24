@@ -1,0 +1,30 @@
+# Show a nonempty UTF-8 note. Each function declares its success type.
+@entry
+function main(args: List[Text]) -> Result[ExitStatus]:
+    if args.length() != 1:
+        stderr.write_line("Usage: note PATH")?
+        return Ok(ExitStatus(2))
+    match read_note(args[0]):
+        case Ok(text):
+            stdout.write_line(text)?
+            return Ok(ExitStatus(0))
+        case Err(EmptyNote(reason)):
+            stderr.write_line("Empty note: " + reason.path)?
+        case Err(FileError(cause)):
+            if cause == FileError.NotFound:
+                stderr.write_line("Missing note: " + args[0])?
+            else:
+                stderr.write_line("Cannot read note: " + args[0])?
+    return Ok(ExitStatus(1))
+
+struct EmptyNote:
+    path: Text
+
+function read_note(path: Text) -> Result[Text]:
+    val text = read_utf8(path)?
+    if text == "":
+        return Err(EmptyNote(path))
+    return Ok(text)
+
+function read_utf8(path: Text) -> Result[Text]:
+    return files.read_text(path)

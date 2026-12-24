@@ -1,0 +1,16 @@
+from std.collections import Map
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    var counts: Map[Text, Int] = Map()
+    for word in args:
+        val count = match counts.get(word):
+            case Some(n):
+                n
+            case None:
+                0
+        ignore counts.put(word, count + 1)
+
+    for (word, count) in counts:
+        console.write_line(f"{word}: {count}")?
+    return Ok(ExitStatus(0))

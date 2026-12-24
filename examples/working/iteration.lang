@@ -1,0 +1,29 @@
+# Natural traversal: the source is evaluated once and the binder is immutable.
+function sum(values: List[Int]) -> Int:
+    var total = 0
+    for value in values:
+        total += value
+    return total
+
+# Destructuring, continue, break and independent original mutations.
+function summarize(values: List[(Int, Bool)]) -> (Int, UInt[64]):
+    var total = 0
+    var count: UInt[64] = 0
+    for (value, accepted) in values:
+        if not accepted:
+            continue
+        total += value
+        count += 1
+    return (total, count)
+
+function scalars(text: Text) -> UInt[64]:
+    var count: UInt[64] = 0
+    for _ in text:
+        count += 1
+    return count
+
+function bytes_sum(data: Bytes) -> UInt[64]:
+    var total: UInt[64] = 0
+    for byte in data:
+        total += byte as UInt[64]
+    return total

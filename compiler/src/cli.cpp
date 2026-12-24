@@ -1,0 +1,2051 @@
+#include "symbol_display.hpp"
+#include "compiler_stack.hpp"
+#include "sdk_metadata.hpp"
+#include "inferred_errors.hpp"
+#include "lang/frontend.hpp"
+#include "lang/component.hpp"
+#include "component_internal.hpp"
+#include "lang/bundle_abi.h"
+#include "lang/utf8.hpp"
+#include "lang/process_output.hpp"
+#include "lang/process_deadline.hpp"
+#include "aot_build.hpp"
+#include "source_project.hpp"
+#include "release.hpp"
+#include "test_runner.hpp"
+#include "package.hpp"
+#include "repl_editor.hpp"
+#include "repl_code.hpp"
+#include "lang/interpreter.hpp"
+#include "lang/native.hpp"
+#include "lang/jit.hpp"
+#include "lang/numeric.hpp"
+#include "lang/session.hpp"
+#include <llvm-c/Core.h>
+#include <llvm/Support/Unicode.h>
+#include <llvm/Config/llvm-config.h>
+#include <algorithm>
+#include <charconv>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <set>
+#include <sstream>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+using namespace lang;
+void location(const Span& s,std::string_view path,std::string_view source,std::string_view label) {
+    if (s.file.empty()) return;
+    if (s.file!=path || s.begin>source.size()) {
+        std::cerr<<"  "<<label<<": "<<s.file<<":"<<s.begin<<"\n";
+        return;
+    }
+    auto pos=static_cast<std::size_t>(s.begin);
+    std::size_t line=1,first=0;
+    for (std::size_t i=0;i<pos;++i) if (source[i]=='\n') { ++line; first=i+1; }
+    auto end=source.find_first_of("\r\n",first);
+    if (end==std::string_view::npos) end=source.size();
+    std::cerr<<"  "<<label<<": "<<s.file<<":"<<line<<":"<<(pos-first+1)<<"\n";
+    // Locations remain byte offsets for editor and AOT compatibility.
+    // Render the underline in terminal columns, even for malformed input.
+    auto shown_first=pos>first+80?pos-80:first;
+    for (unsigned i=0;i<3 && shown_first>first && (source[shown_first]&0xc0)==0x80;++i)
+        --shown_first;
+    auto limit=std::min(end,shown_first+160);
+    if (pos>limit) return;
+    std::string snippet=shown_first>first?"...":"";
+    std::size_t indent=snippet.size(),marked=0;
+    auto offset=shown_first;
+    while (offset<limit) {
+        auto n=utf8::width(source,offset);
+        auto scalar=source.substr(offset,n);
+        int width=-1;
+        if (scalar.size()==n && offset+n<=end && utf8::valid(scalar)) {
+            if (offset+n>limit) break;
+            if (!utf8::forbidden_source_scalar(utf8::decode_scalar(scalar,0)))
+                width=llvm::sys::unicode::columnWidthUTF8(llvm::StringRef(scalar));
+        } else n=1;
+        if (width<0) {snippet+='?';width=1;}
+        else snippet+=scalar;
+        if (offset+n<=pos) indent+=width;
+        else if (offset<s.end) marked+=width;
+        offset+=n;
+    }
+    std::cerr<<"   | "<<snippet<<(offset<end?"...":"")<<"\n   | "<<std::string(indent,' ')
+             <<std::string(std::max<std::size_t>(1,marked),'^')<<"\n";
+}
+void project_diagnostic(const Diagnostic& error,const SourceProject& project) {
+    std::cerr<<"error["<<error.code<<"]: "<<error.what()<<'\n';
+    auto show=[&](const Span& span,std::string_view label) {
+        auto file=project.sources().find(span.file);
+        if (file!=project.sources().end()) location(span,file->first,file->second,label);
+        else location(span,{}, {},label);
+    };
+    show(error.span,"here");
+    for (const auto& related: error.related) show(related.span,related.label);
+}
+std::size_t nominal_prefix(std::string_view text,const Type& type,char separator) {
+    auto match=[&](std::string_view name) {
+        return text.size()>name.size() && text.starts_with(name) && text[name.size()]==separator?name.size()+1:0;
+    };
+    if (auto size=match(type.str())) return size;
+    if (auto size=match(type.nominal)) return size;
+    auto last=type.nominal.rfind("::");
+    if (last==std::string::npos) return 0;
+    if (auto size=match(std::string_view(type.nominal).substr(last+2))) return size;
+    auto dotted=type.nominal;
+    for (auto pos=dotted.find("::");pos!=std::string::npos;pos=dotted.find("::",pos+1)) dotted.replace(pos,2,".");
+    return match(dotted);
+}
+Value argument_value(const compiler_stack::Guard& stack,std::string_view text,const Type& type,Span span,bool nested_value=false) {
+    stack.check();
+    auto trim=[](std::string_view s) {
+        auto first=s.find_first_not_of(" \t\r\n");
+        if (first==std::string_view::npos) return std::string_view{};
+        return s.substr(first,s.find_last_not_of(" \t\r\n")-first+1);
+    };
+    if (type.is_text() && !nested_value) {
+        if (auto invalid=utf8::scan(text).error)
+            throw Diagnostic("E_ARGUMENT","Text argument is not valid UTF-8 at byte "+std::to_string(*invalid),span);
+        return Value::blob(type,std::string(text));
+    }
+    if (type.is_char() && !nested_value) {
+        auto scanned=utf8::scan(text);
+        if (scanned.error)
+            throw Diagnostic("E_ARGUMENT","Char argument is not valid UTF-8 at byte "+std::to_string(*scanned.error),span);
+        if (scanned.scalars==1) return Value::character(utf8::decode_scalar(text,0));
+    }
+    text=trim(text);
+    if (type.is_char() && !text.starts_with("'"))
+        throw Diagnostic("E_ARGUMENT",nested_value?"nested Char argument requires a single-quoted literal":
+            "Char argument must contain exactly one Unicode scalar or a single-quoted literal",span);
+    if (type.is_blob() || type.is_char()) {
+        if (type==Type::bytes() && text.starts_with("hex:")) {
+            text.remove_prefix(4);
+            auto hex=[](char c)->int {
+                if (c>='0' && c<='9') return c-'0';
+                if (c>='a' && c<='f') return c-'a'+10;
+                if (c>='A' && c<='F') return c-'A'+10;
+                return -1;
+            };
+            if (text.size()%2) throw Diagnostic("E_ARGUMENT","Bytes hex input requires pairs of digits",span);
+            std::string data;
+            for (std::size_t i=0;i<text.size();i+=2) {
+                auto a=hex(text[i]),b=hex(text[i+1]);
+                if (a<0 || b<0) throw Diagnostic("E_ARGUMENT","invalid Bytes hex digit",span);
+                data.push_back(static_cast<char>(a*16+b));
+            }
+            return Value::blob(type,std::move(data));
+        }
+        try {
+            auto v=frontend::parse_blob_literal(text,span.file);
+            if (v.type!=type) throw Diagnostic("E_ARGUMENT","wrong Text/Bytes/Char literal type",span);
+            return v;
+        } catch (const Diagnostic& d) {throw Diagnostic("E_ARGUMENT",d.what(),span);}
+    }
+    if (type.is_distinct()) {
+        auto prefix=nominal_prefix(text,type,'(');
+        bool wrapped=prefix && text.back()==')';
+        if (wrapped) text=text.substr(prefix,text.size()-prefix-1);
+        auto value=argument_value(stack,text,type.elements[0],span,nested_value || wrapped);
+        if (!type.accepts_range(value.bits))
+            throw Diagnostic("E_ARGUMENT","argument violates constraint of "+type.str(),span);
+        return Value::distinct(type,std::move(value));
+    }
+    if (type.is_sum()) {
+        auto bad=[&] { throw Diagnostic("E_ARGUMENT","expected enum argument of type "+type.str(),span); };
+        if (auto qualifier=nominal_prefix(text,type,'.')) text.remove_prefix(qualifier);
+        auto paren=text.find('(');
+        auto name=trim(text.substr(0,paren));
+        auto variant=std::find(type.fields.begin(),type.fields.end(),name);
+        if (variant==type.fields.end()) bad();
+        auto tag=static_cast<std::uint32_t>(variant-type.fields.begin());
+        const auto& fields=type.elements[tag].elements;
+        if (fields.empty()) {
+            if (paren!=std::string_view::npos) bad();
+            return Value::variant(type,tag,{});
+        }
+        if (paren==std::string_view::npos) bad();
+        auto constructor=Type::structure(std::string(name),type.variant_fields[tag],fields);
+        auto payload=argument_value(stack,std::string(name)+std::string(text.substr(paren)),constructor,span);
+        return Value::variant(type,tag,std::move(payload.elements));
+    }
+    if (type.is_product() || type.is_collection()) {
+        auto bad=[&] { throw Diagnostic("E_ARGUMENT","expected product argument of type "+type.str(),span); };
+        std::size_t prefix=0;
+        if (type.kind==TypeKind::Struct) prefix=nominal_prefix(text,type,'(');
+        else {
+            auto spelling=type.is_list()?std::string("["):type.is_tuple()?std::string("("):
+                type.kind==TypeKind::Record?"record(":type.str()+"(";
+            if (type.is_array() && !text.starts_with(spelling)) spelling="Array(";
+            if (text.starts_with(spelling)) prefix=spelling.size();
+        }
+        if (!prefix || text.size()<=prefix || text.back()!=(type.is_list()?']':')')) bad();
+        text.remove_prefix(prefix); text.remove_suffix(1);
+        // Each positional array element needs at least one source byte.
+        if (type.is_array() && type.extent>text.size()) bad();
+        std::vector<std::optional<Value>> slots(type.is_list()?0:type.storage_count());
+        std::size_t start=0,next=0,count=0;
+        std::vector<char> groups;
+        bool named=false;
+        auto add=[&](std::size_t end) {
+            auto field=trim(text.substr(start,end-start));
+            if (field.empty() || count>=(type.is_list()?maximum_list_elements:slots.size())) bad();
+            std::vector<char> nested;
+            std::size_t equals=std::string_view::npos;
+            for (std::size_t i=0;i<field.size();++i) {
+                if (field[i]=='"' || field[i]=='\'') {
+                    char quote=field[i];
+                    for (++i;i<field.size() && field[i]!=quote;++i)
+                        if (field[i]=='\\' && i+1<field.size()) ++i;
+                    if (i==field.size()) bad();
+                    continue;
+                }
+                if (field[i]=='(' || field[i]=='[') nested.push_back(field[i]);
+                else if (field[i]==')' || field[i]==']') {
+                    if (nested.empty() || nested.back()!=(field[i]==')'?'(':'[')) bad();
+                    nested.pop_back();
+                }
+                else if (field[i]=='=' && nested.empty()) { equals=i; break; }
+            }
+            std::size_t index=next;
+            if (equals!=std::string_view::npos) {
+                if (!type.is_named_product()) bad();
+                auto label=trim(field.substr(0,equals));
+                auto found=std::find(type.fields.begin(),type.fields.end(),label);
+                if (found==type.fields.end()) bad();
+                index=static_cast<std::size_t>(found-type.fields.begin());
+                field=trim(field.substr(equals+1)); named=true;
+            } else {
+                if (named || type.kind==TypeKind::Record) bad();
+                ++next;
+            }
+            if (type.is_list()) {slots.emplace_back(argument_value(stack,field,type.elements[0],span,true));++count;return;}
+            if (index>=slots.size() || slots[index]) bad();
+            slots[index]=argument_value(stack,field,type.storage_element(index),span,true);
+            ++count;
+        };
+        bool comma=false;
+        for (std::size_t i=0;i<text.size();++i) {
+            if (text[i]=='"' || text[i]=='\'') {
+                char quote=text[i];
+                for (++i;i<text.size() && text[i]!=quote;++i)
+                    if (text[i]=='\\' && i+1<text.size()) ++i;
+                if (i==text.size()) bad();
+                continue;
+            }
+            if (text[i]=='(' || text[i]=='[') groups.push_back(text[i]);
+            else if (text[i]==')' || text[i]==']') {
+                if (groups.empty() || groups.back()!=(text[i]==')'?'(':'[')) bad();
+                groups.pop_back();
+            }
+            else if (text[i]==',' && groups.empty()) { add(i); start=i+1; comma=true; }
+        }
+        if (!groups.empty()) bad();
+        if (!trim(text.substr(start)).empty()) add(text.size());
+        if (count!=slots.size() || (type.is_tuple() && count==1 && !comma)) bad();
+        std::vector<Value> values;
+        for (auto& value:slots) values.push_back(std::move(*value));
+        if (!type.invariants.empty()) {
+            std::vector<const Value*> fields;
+            for (const auto& value:values) fields.push_back(&value);
+            if (!invariants_hold(type,fields)) throw Diagnostic("E_ARGUMENT","argument violates invariant of "+type.str(),span);
+        }
+        return type.is_list()?Value::list(type,std::move(values)):type.is_array()?Value::array(type,std::move(values)):Value::product(type,std::move(values));
+    }
+    if (type==Type::boolean()) {
+        if (text=="true" || text=="false") return Value::boolean(text=="true");
+        throw Diagnostic("E_ARGUMENT","expected true or false",span);
+    }
+    if (type==Type::unit()) {
+        if (text=="()") return Value::unit();
+        throw Diagnostic("E_ARGUMENT","expected ()",span);
+    }
+    if (type.is_float()) {
+        auto parsed=numeric::parse_float_text(text,type,span);
+        if (parsed.bits.isZero()) return std::move(parsed.elements.front());
+        throw Diagnostic("E_ARGUMENT",parsed.elements.front().str(),span);
+    }
+    auto v=numeric::parse_integer(text,maximum_bigint_bits,span);
+    return type.is_big_integer()?v:numeric::convert_exact(v,type,span);
+}
+Value argument(std::string_view text,const Type& type,std::size_t index) {
+    return compiler_stack::run([&] {
+        return argument_value(compiler_stack::Guard{},text,type,{"<argument "+std::to_string(index+1)+">",0,text.size()});
+    });
+}
+// Host startup uses the same argument preflight and Err projection in all modes.
+process_host::Arguments validate_entry_arguments(const Function& f,int count,char** argv) {
+    if (f.parameters.empty()) return {};
+    auto valid=process_host::validate_argv(count,argv,ExecutionLimits::application());
+    if (valid.failure!=process_host::Arguments::Failure::None)
+        throw Diagnostic(process_host::argument_code(valid),process_host::argument_message(valid),
+            valid.failure==process_host::Arguments::Failure::List?f.span:
+                Span{process_host::argument_location(valid),0,valid.length});
+    return valid;
+}
+std::vector<Value> entry_arguments(const Function& f,int count,char** argv) {
+    if (f.parameters.empty()) return {};
+    std::vector<Value> args;
+    args.reserve(count);
+    for (int i=0;i<count;++i) args.push_back(Value::blob(Type::text(),std::string(argv[i])));
+    return {Value::list(Type::list(Type::text()),std::move(args))};
+}
+int entry_status(const Type& type,new_lang_process_outcome result) {
+    const Type* error=type.is_result()?&type.type_arguments[1]:nullptr;
+    ProcessErrors layout(error);
+    if (!valid_process_outcome(result,error!=nullptr,layout.variants.size(),layout.console))
+        throw Diagnostic("E_INTERNAL","invalid native process outcome");
+    if (result.kind==NEW_LANG_PROCESS_SUCCESS) return static_cast<int>(result.detail);
+    std::cerr<<"error[E_ENTRY_ERR]: "<<process_host::err_message(layout.name,
+        !layout.variants.empty()?std::string_view(layout.variants.at(result.detail)):std::string_view{},
+        layout.console && result.detail==1,result.written)<<'\n';
+    return 1;
+}
+new_lang_process_outcome entry_projection(const Value& result) {
+    const Value* status=&result;
+    if (result.type.is_result()) {
+        if (result.bits.getZExtValue()==1) {
+            const auto& raw=result.elements.at(0);
+            const bool grouped=inferred_errors(raw.type);
+            const auto& error=grouped?raw.elements.at(0):raw;
+            auto tag=error.type.is_sum()?static_cast<uint32_t>(error.bits.getZExtValue()):UINT32_MAX;
+            if (grouped) tag=ProcessErrors(&raw.type).offsets.at(raw.bits.getZExtValue())+(error.type.is_sum()?tag:0);
+            return {NEW_LANG_PROCESS_ERR,tag,error.type==Type::console_error() && tag==1?
+                error.elements.at(0).bits.getZExtValue():0};
+        }
+        status=&result.elements.at(0);
+    }
+    return {NEW_LANG_PROCESS_SUCCESS,status->type==Type::unit()?0u:static_cast<uint32_t>(status->elements.at(0).bits.getZExtValue()),0};
+}
+
+bool terminal_input() {
+#ifdef _WIN32
+    return _isatty(_fileno(stdin))!=0;
+#else
+    return isatty(STDIN_FILENO)!=0;
+#endif
+}
+
+struct InputLine {
+    std::string text;
+    bool eof{},overflow{};
+    std::string_view command() const {
+        std::string_view result=text;
+        if (result.ends_with('\n')) {
+            result.remove_suffix(1);
+            if (result.ends_with('\r')) result.remove_suffix(1);
+        }
+        return result;
+    }
+};
+InputLine read_line(std::size_t maximum) {
+    InputLine line;
+    auto next=std::cin.get();
+    while (next!=EOF) {
+        if (line.text.size()<maximum) line.text.push_back(static_cast<char>(next));
+        else line.overflow=true;
+        if (next=='\n') break;
+        next=std::cin.get();
+    }
+    if (std::cin.bad()) throw Diagnostic("E_IO","cannot read input");
+    line.eof=next==EOF;
+    return line;
+}
+
+std::uint64_t positive_budget(std::string_view text) {
+    std::uint64_t value{};
+    auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),value);
+    if (error!=std::errc{} || end!=text.data()+text.size() || !value)
+        throw Diagnostic("E_ARGUMENT","budget must be a positive decimal integer fitting UInt[64]");
+    return value;
+}
+
+std::uint32_t wall_limit(std::string_view text) {
+    auto ms=positive_budget(text);
+    if (ms>UINT32_MAX) throw Diagnostic("E_ARGUMENT","wall time must fit UInt[32]");
+    return static_cast<uint32_t>(ms);
+}
+
+struct MemoryOption {
+    std::string_view name;
+    std::size_t ExecutionLimits::*field;
+    std::size_t maximum;
+};
+constexpr MemoryOption memory_options[]={
+    {"list-elements",&ExecutionLimits::list_elements,maximum_list_elements},
+    {"list-live-bytes",&ExecutionLimits::list_live_bytes,SIZE_MAX},
+    {"list-work-bytes",&ExecutionLimits::list_work_bytes,SIZE_MAX},
+    {"blob-bytes",&ExecutionLimits::blob_bytes,maximum_blob_bytes},
+    {"blob-live-bytes",&ExecutionLimits::blob_live_bytes,SIZE_MAX}
+};
+const MemoryOption* memory_option(std::string_view name) {
+    for (const auto& option:memory_options) if (name==option.name) return &option;
+    return nullptr;
+}
+void set_memory_limit(ExecutionLimits& limits,const MemoryOption& option,std::string_view text) {
+    auto value=positive_budget(text);
+    if (value>option.maximum)
+        throw Diagnostic("E_ARGUMENT",std::string(option.name)+" cannot exceed "+std::to_string(option.maximum));
+    limits.*(option.field)=static_cast<std::size_t>(value);
+}
+void set_memory_limit(ExecutionLimits& limits,std::string_view assignment) {
+    auto space=assignment.find(' ');
+    auto option=memory_option(assignment.substr(0,space));
+    if (!option || space==assignment.npos) throw Diagnostic("E_ARGUMENT","expected a memory limit name and value");
+    auto value=assignment.substr(space+1);
+    if (value=="off") limits.*(option->field)=ExecutionLimits::application().*(option->field);
+    else set_memory_limit(limits,*option,value);
+}
+std::uint64_t session_steps(std::string_view value) {
+    return value=="off"?UINT64_MAX:positive_budget(value);
+}
+
+// Only the interactive renderer knows the standard collection layouts.
+// Internal diagnostics and constant identities keep the canonical Value::str.
+std::optional<std::string> display_collection(const Value& value,const Value::DisplayOverride& display) {
+    if (value.type.kind!=TypeKind::Struct || value.elements.size()!=1) return {};
+    const bool set=value.type.nominal=="std::collections::Set";
+    const auto& map=set?value.elements.front():value;
+    if (map.type.nominal!="std::collections::Map" || map.elements.size()!=1 ||
+        !map.elements.front().type.is_list()) return {};
+    std::string text=set?"Set([":"{";
+    bool first=true;
+    for (const auto& pair:map.elements.front().items()) {
+        if (!pair.type.is_tuple() || pair.elements.size()!=2) return {};
+        if (!first) text+=", ";
+        first=false;
+        text+=pair.elements[0].format(display);
+        if (!set) text+=": "+pair.elements[1].format(display);
+    }
+    return text+(set?"])":"}");
+}
+std::string repl_display(const Value& value,const hir::Program& library) {
+    // Match field visibility in completion and help. Standard maps and sets
+    // show logical entries, so their storage must still count toward the budget.
+    auto hidden=[&](const Value& part)->const hir::StructureDefinition* {
+        if (part.type.kind!=TypeKind::Struct || part.type.nominal=="std::collections::Map" ||
+            part.type.nominal=="std::collections::Set") return nullptr;
+        for (const auto& def:library.structures)
+            if (def.name==part.type.nominal && def.fields.size()==part.elements.size())
+                for (const auto& field:def.fields) if (field.module_only) return &def;
+        return nullptr;
+    };
+    std::size_t remaining=8192;
+    auto fits=[&](auto&& self,const Value& part)->bool {
+        const auto cost=32+part.data.size()+part.bits.getBitWidth()/8;
+        if (cost>remaining) return false;
+        remaining-=cost;
+        if (part.type.is_shared() || part.type.is_callable()) return true;
+        auto def=hidden(part);
+        auto items=part.items();
+        for (std::size_t i=0;i<items.size();++i) {
+            if (def && def->fields[i].module_only) continue;
+            if (!self(self,items[i])) return false;
+        }
+        return true;
+    };
+    if (!fits(fits,value)) return "<value exceeds display budget>";
+    Value::DisplayOverride display=[&](const Value& part)->std::optional<std::string> {
+        auto def=hidden(part);
+        if (!def) return display_collection(part,display);
+        std::string out=part.type.display()+"(";
+        for (std::size_t i=0;i<part.elements.size();++i) {
+            const auto& field=def->fields[i];
+            if (!field.module_only) out+=field.name+" = "+part.elements[i].format(display)+", ";
+        }
+        return out+"...)";
+    };
+    auto text=value.format(display);
+    return text.size()>8192?"<value exceeds display budget>":std::move(text);
+}
+
+class Repl {
+    struct Binding { std::string name; bool mutable_binding; Span span; Value value; };
+    CompilerSession compiler_;
+    hir::Program declarations_;
+    frontend::SourceUnit imports_;
+    hir::Program library_;
+    const std::string import_root_;
+    SourceProject project_;
+    std::optional<SourceProject> pending_project_;
+    // Declaration sites retain the names visible when their cell committed.
+    std::map<std::string,std::size_t,std::less<>> cell_limits_;
+    std::vector<Binding> bindings_;
+    ReplCode code_;
+    std::map<std::string,std::string> sources_;
+    // A cell containing only bindings can disappear when both its names and
+    // all functions created in it are gone. Declarations and imports persist.
+    std::set<std::string> binding_sources_;
+    void prune_sources() {
+        if (binding_sources_.empty()) return;
+        std::set<std::string_view> live;
+        for (const auto& binding:bindings_) live.insert(binding.span.file);
+        for (const auto& [_,module]:code_.modules)
+            live.insert(module->function(cell_function_name).span.file);
+        std::erase_if(binding_sources_,[&](const auto& file) {
+            if (live.contains(file)) return false;
+            sources_.erase(file);
+            return true;
+        });
+    }
+    bool jit_{};
+    ExecutionLimits execution_;
+    std::size_t interpreted_{},compiled_{},identity_fallbacks_{};
+    std::uint64_t peak_mapped_{};
+    std::size_t hits_{};
+    struct LastCell {
+        std::string source,file;
+        JitProgram program;
+    };
+    std::optional<LastCell> last_;
+    void evict() {
+        if (last_) { last_->program.unload(); last_.reset(); }
+    }
+
+    Value evaluate(const VerifiedModule& module,const std::vector<Value>& arguments,
+                   const new_lang_console_sink& sink,const std::string& file,
+                   const std::string& source,bool stable,std::uint32_t slot) {
+        bool native=jit_;
+        if (native) {
+            // Decide before executing any code. Replaying a failed native
+            // invocation could duplicate effects that have already happened.
+            try { check_entry_identity(module.function(cell_function_name)); }
+            catch (const Diagnostic& error) {
+                if (error.code!="E_ABI") throw;
+                native=false;
+                ++identity_fallbacks_;
+            }
+        }
+        if (!native) {
+            ++interpreted_;
+            return interpret_cell(module,arguments,execution_,&sink,&code_.modules,slot);
+        }
+        // The text determines the code only within one unchanged set of
+        // declarations, imports and binding types. Values are fresh inputs.
+        if (stable && last_ && last_->source==source) {
+            ++compiled_;
+            ++hits_;
+            try { return last_->program.execute(arguments,execution_,nullptr,&sink); }
+            catch (const Diagnostic& error) {
+                // Source offsets match exactly. Sites in earlier functions
+                // and standard modules must keep their original filenames.
+                auto span=error.span;
+                auto related=error.related;
+                if (span.file==last_->file) span.file=file;
+                for (auto& site:related) if (site.span.file==last_->file) site.span.file=file;
+                throw Diagnostic(error.code,error.what(),std::move(span),std::move(related));
+            }
+        }
+        evict();
+        NativeOptions options;
+        options.optimization=NativeOptimization::O0;
+        options.process_limits.trace_calls=execution_.trace_calls;
+        auto program=JitProgram::compile(module,cell_function_name,options);
+        peak_mapped_=std::max(peak_mapped_,program.memory().peak_bytes);
+        ++compiled_;
+        auto value=program.execute(arguments,execution_,nullptr,&sink);
+        if (stable && program.memory().charged_bytes<=4*1024*1024)
+            last_.emplace(LastCell{source,file,std::move(program)});
+        else program.unload();
+        return value;
+    }
+
+public:
+    Repl(bool jit,const std::string& root,ExecutionLimits limits)
+        :import_root_(SourceProject::import_root(root)),jit_(jit),execution_(limits) {}
+    void limits() const {
+        for (const auto& option:memory_options) {
+            auto value=execution_.*(option.field);
+            std::cout<<option.name<<" "<<(value==ExecutionLimits::application().*(option.field)?"off":std::to_string(value))<<'\n';
+        }
+    }
+    void limits(std::string_view assignment) {
+        auto next=execution_;
+        set_memory_limit(next,assignment);
+        ValueResources retained{};
+        for (const auto& binding:bindings_) retained+=binding.value.resources();
+        if (retained.list>next.list_live_bytes || retained.max_list>next.list_elements ||
+            retained.blob>next.blob_live_bytes || retained.max_blob>next.blob_bytes)
+            throw Diagnostic("E_LIMIT","existing REPL values exceed requested budget");
+        execution_=next;
+    }
+    void steps() const {std::cout<<(execution_.steps==UINT64_MAX?"off":std::to_string(execution_.steps))<<'\n';}
+    void steps(std::string_view value) {execution_.steps=session_steps(value);}
+    void modules() const {
+        if (library_.namespaces) for (const auto& [name,_]:library_.namespaces->modules)
+            if (name!="<repl>") std::cout<<name<<'\n';
+    }
+    void mode(bool jit) {if (!jit) evict();jit_=jit;}
+    void mode() const {std::cout<<(jit_?"jit":"interpret")<<'\n';}
+    void stats() const {
+        std::cout<<"jit="<<compiled_<<" interpret="<<interpreted_
+                 <<" identity_fallbacks="<<identity_fallbacks_
+                 <<" peak_mapped_bytes="<<peak_mapped_<<" hits="<<hits_
+                 <<" cached_bytes="<<(last_?last_->program.memory().charged_bytes:0);
+        if (!code_.modules.empty()) std::cout<<" callable_modules="<<code_.modules.size();
+        std::cout<<'\n';
+    }
+    void vars() const {
+        for (const auto& binding:bindings_)
+            std::cout<<(binding.mutable_binding?"var ":"val ")<<binding.name<<": "
+                     <<binding.value.type.display()<<'\n';
+    }
+    static bool drop_command(std::string_view line) {
+        return line==":drop" || line.starts_with(":drop ") || line.starts_with(":drop\t");
+    }
+    static void drop_names(std::string_view command,auto visit) {
+        auto start=command.find_first_not_of(" \t",5);
+        while (start!=command.npos) {
+            auto end=command.find_first_of(" \t",start);
+            visit(command.substr(start,end-start),start);
+            start=command.find_first_not_of(" \t",end);
+        }
+    }
+    void drop(std::string_view command,const std::string& file) {
+        std::set<std::string_view> removed;
+        drop_names(command,[&](std::string_view name,std::size_t start) {
+            Span site{file,start,start+name.size()};
+            if (std::none_of(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.name==name;}))
+                throw Diagnostic("E_NAME","unknown saved variable in :drop; use :vars to list variables",site);
+            if (!removed.insert(name).second)
+                throw Diagnostic("E_REPL_COMMAND","duplicate variable in :drop",site);
+        });
+        if (removed.empty()) throw Diagnostic("E_REPL_COMMAND","expected one or more variable names after :drop");
+        // Validate the entire command before invalidating cached argument layouts.
+        CellCodeRoots roots;
+        for (const auto& b:bindings_) if (!removed.contains(b.name)) roots.retain(b.value);
+        evict();
+        std::erase_if(bindings_,[&](const auto& b){return removed.contains(b.name);});
+        roots.prune(code_);
+        prune_sources();
+    }
+    void reset() {
+        evict();
+        interpreted_=compiled_=identity_fallbacks_=hits_=peak_mapped_=0;
+        compiler_.clear_cache();
+        declarations_={};
+        imports_={};
+        library_={};
+        project_={};
+        pending_project_.reset();
+        cell_limits_.clear();
+        bindings_.clear();
+        code_={};
+        sources_.clear();
+        binding_sources_.clear();
+    }
+    enum class CellMode { Run, Reload, InspectType, InspectEffects };
+    static bool single_expression(const frontend::CellInput& input) {
+        const auto& body=input.program.script_body;
+        return input.complete && input.imports.empty() && body.size()==1 &&
+               body.front().kind==hir::StmtKind::Evaluate;
+    }
+    void inspect(CellMode mode,std::string_view query,const std::string& file,std::string& source) {
+        const std::string command=mode==CellMode::InspectType?":type":":effects";
+        auto first=query.find_first_not_of(" \t");
+        if (first==query.npos) throw Diagnostic("E_REPL_COMMAND","expected an expression after "+command);
+        query.remove_prefix(first);
+        auto found=std::find_if(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.name==query;});
+        if (found!=bindings_.end()) {
+            std::cout<<(mode==CellMode::InspectType?found->value.type.display():effects_str(0))<<'\n';
+            return;
+        }
+        source=query;
+        auto input=frontend::parse_cell(source,file,frontend::local_input);
+        if (!single_expression(input))
+            throw Diagnostic("E_REPL_COMMAND","expected a single complete expression after "+command,{file,0,source.size()});
+        execute(std::move(input),file,source,mode);
+    }
+    using Methods=std::map<std::string,const hir::Definition*,std::less<>>;
+    Methods methods(const Type& type,const hir::Program& library) const {
+        Methods result;
+        auto builtin=[&](std::initializer_list<const char*> names) {
+            for (auto name:names) result.emplace(name,nullptr);
+        };
+        if (type.is_collection() || type.is_blob()) builtin({"get","try_slice","is_empty"});
+        if (type.is_collection() || type.is_blob() || type.nominal=="Enumerated") builtin({"iter"});
+        if (type.nominal=="Range" || type.nominal=="SequenceCursor" || type.nominal=="NumberedCursor")
+            builtin({"iter","next"});
+        if (type.is_collection()) builtin({"length"});
+        if (type.is_list()) builtin({"append","to_array"});
+        if (type.is_array() && type.sequence_element()==Type::natural(8)) builtin({"to_bytes"});
+        if (type.is_blob()) builtin({"byte_length","join"});
+        if (type.is_text()) builtin({"scalar_length","encode_utf8","parse_float","trim_byte_range","next_field_byte_range"});
+        if (type==Type::bytes()) builtin({"count_byte","decode_utf8","find","find_any","skip_any","to_array","read_le","read_be","read_le_at","read_be_at"});
+        if (type.is_char()) builtin({"code_point","to_text"});
+        if (type.is_float()) builtin({"to_text"});
+        if (type.is_fixed_number()) builtin({"to_le_bytes","to_be_bytes"});
+        if (type.is_integer()) builtin({"try_as"});
+        if (type.is_shared()) builtin({"get"});
+        for (const auto& group:hir::core_methods_program().method_groups) {
+            if (group.target.nominal!=type.nominal) continue;
+            for (const auto& method:group.methods) result.emplace(method.name,&method);
+        }
+        for (const auto* program:{&declarations_,&library}) for (const auto& group:program->method_groups) {
+            if (group.target.nominal.empty()) continue;
+            auto owner=program->namespaces?program->namespaces->lookup(group.target.nominal,group.span):group.target.nominal;
+            if (owner!=type.nominal) continue;
+            for (const auto& method:group.methods)
+                if (!method.parameters.empty() && method.parameters.front().name=="self")
+                    result[method.name]=&method;
+        }
+        return result;
+    }
+    bool visible_field(const Type& type,std::string_view field) const {
+        if (type.kind==TypeKind::Record) return true;
+        for (const auto* program:{&declarations_,&library_}) for (const auto& def:program->structures)
+            if (def.name==type.nominal) for (const auto& f:def.fields)
+                if (field==f.name) return !f.module_only;
+        return false;
+    }
+    using TypeSink=std::function<void(const Type&,const hir::Program&)>;
+    using MemberSink=std::function<void(std::string_view)>;
+    void complete_receiver(std::string_view receiver,const std::vector<std::string>& locals,const MemberSink& add) {
+        const std::string file="<repl:completion>";
+        try {
+            std::string source(receiver);
+            auto input=frontend::parse_cell(source,file,frontend::local_input);
+            if (!single_expression(input)) return;
+            // Do not resolve an unfinished local declaration against a
+            // shadowed value from an earlier cell.
+            for (const auto& name:locals) if (input.identifiers.contains(name)) return;
+            execute(std::move(input),file,source,CellMode::InspectType,[&](const Type& type,const hir::Program& library) {
+                for (const auto& [name,_]:methods(type,library)) add(name);
+                for (const auto& field:type.fields) if (visible_field(type,field)) add(field);
+            });
+        } catch (const Diagnostic&) {
+            // Incomplete or ill-typed input is normal while editing.
+            pending_project_.reset();
+        }
+    }
+    Suggestions complete(std::string_view line) {
+        constexpr std::string_view letters="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+        if (line.starts_with(":limits ")) {
+            Suggestions result{std::string(line.substr(8)),{}};
+            for (const auto& option:memory_options)
+                if (option.name.starts_with(line.substr(8))) result.matches.emplace_back(option.name);
+            return result;
+        }
+        if (line.starts_with(":type ")) line.remove_prefix(6);
+        else if (line.starts_with(":effects ")) line.remove_prefix(9);
+        auto start=line.find_last_not_of(letters)+1;
+        auto prefix=line.substr(start);
+        auto context=line.substr(0,start);
+        std::set<std::string> matches;
+        auto add=[&](std::string_view name) {
+            if (name.starts_with(prefix) && !name.empty() && name.find_first_not_of(letters)==name.npos)
+                matches.emplace(name);
+        };
+        auto many=[&](std::initializer_list<const char*> names) {for (auto name:names) add(name);};
+        auto finish=[&] {return Suggestions{std::string(prefix),{matches.begin(),matches.end()}};};
+        if (context==":") {
+            many({"help","type","effects","mode","modules","reload","reset","quit","stats","steps","limits","complete","vars","drop"});
+            return finish();
+        }
+        if (drop_command(context) && context.size()>5) {
+            if (context.back()!=' ' && context.back()!='\t') return finish();
+            std::set<std::string_view> used;
+            drop_names(context,[&](auto name,auto){used.insert(name);});
+            for (const auto& b:bindings_) if (!used.contains(b.name)) add(b.name);
+            return finish();
+        }
+        if (context==":mode ") {many({"jit","interpret"});return finish();}
+        static const Type builtin_sums[]={
+            Type::file_error(),Type::console_error(),Type::process_error(),Type::process_status(),
+            Type::conversion_error(),Type::construction_error(),Type::encoding_error(),
+            Type::sequence_error(),Type::float_parse_error()
+        };
+        bool help=line.starts_with(":help ");
+        std::vector<std::string> locals;
+        std::vector<std::size_t> readers;
+        std::string_view receiver;
+        if (help) {context.remove_prefix(6);line.remove_prefix(6);}
+        if (!frontend::completion_site(line,locals,readers,declarations_,&receiver)) return finish();
+        auto attribute=context.substr(context.find_last_of('\n')+1);
+        if (attribute.starts_with("@derive(")) {
+            attribute.remove_prefix(8);
+            auto first=attribute.find_first_not_of(" \t");
+            if (first==attribute.npos) many({"Serialize","Deserialize"});
+            else {
+                auto previous=attribute.substr(first);
+                auto comma=previous.find(',');
+                if (comma!=previous.npos && previous.find_first_not_of(" \t",comma+1)==previous.npos) {
+                    auto trait=previous.substr(0,comma);
+                    if (trait=="Serialize") add("Deserialize");
+                    if (trait=="Deserialize") add("Serialize");
+                }
+            }
+            return finish();
+        }
+        if (context=="@" || context.ends_with("\n@")) {
+            many({"noncopyable","resource","derive","entry","load"});
+            return finish();
+        }
+        auto spaces=library_.namespaces.get();
+        auto exports=[&](std::string_view module) {
+            if (spaces) if (auto it=spaces->modules.find(module);it!=spaces->modules.end()) {
+                for (const auto& [name,symbol]:it->second) if (symbol.exported) add(name);
+                return;
+            }
+            for (const auto& name:SourceProject::standard_exports(module)) add(name);
+        };
+        if (context=="from " || context=="import ") {
+            add("std");
+            if (spaces) for (const auto& [name,_]:spaces->modules) add(name.substr(0,name.find('.')));
+            return finish();
+        }
+        if (context=="from std." || context=="import std." || context=="from std import ") {
+            for (auto& name:SourceProject::standard_modules()) add(name.substr(4));
+            return finish();
+        }
+        if (context.starts_with("from ") && context.ends_with(" import ")) {
+            exports(context.substr(5,context.size()-13));
+            return finish();
+        }
+        if (context.ends_with('.')) {
+            context.remove_suffix(1);
+            auto first=context.find_last_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.")+1;
+            auto path=context.substr(first);
+            if (!receiver.empty() && (receiver!=path || (receiver.front()>='0' && receiver.front()<='9'))) {
+                complete_receiver(receiver,locals,add);
+                return finish();
+            }
+            auto root=path.substr(0,path.find('.'));
+            for (auto it=readers.rbegin();it!=readers.rend();++it) {
+                if (root!=locals[*it]) continue;
+                if (path==root && std::find(locals.begin()+*it+1,locals.end(),root)==locals.end())
+                    add("next");
+                return finish();
+            }
+            for (const auto& b:bindings_) if (root==b.name) {
+                const Type* type=&b.value.type;
+                while (path.find('.')!=path.npos) {
+                    path.remove_prefix(path.find('.')+1);
+                    auto field=path.substr(0,path.find('.'));
+                    if (!visible_field(*type,field)) return finish();
+                    auto pos=std::find(type->fields.begin(),type->fields.end(),field);
+                    if (pos==type->fields.end()) return finish();
+                    type=&type->elements.at(pos-type->fields.begin());
+                }
+                for (const auto& [name,_]:methods(*type,library_)) add(name);
+                for (const auto& field:type->fields) if (visible_field(*type,field)) add(field);
+                return finish();
+            }
+            if (spaces) {
+                const auto& scope=spaces->files.at("<repl>");
+                if (auto it=scope.qualifiers.find(path);it!=scope.qualifiers.end()) {
+                    exports(it->second);
+                    return finish();
+                }
+            }
+            if (!help) for (const auto& type:builtin_sums) if (path==type.nominal)
+                for (const auto& variant:type.fields) add(variant);
+            if (path=="console" || path=="stdout" || path=="stderr") many({"write","write_line","write_bytes"});
+            if (path=="stdin") many({"chunks","lines","text_chunks"});
+            if (path=="files") many({"chunks","lines","text_chunks","read_text","read_bytes","write_text","write_bytes"});
+            if (path=="process") many({"capture","pipeline"});
+            // Resolve qualified names and aliases with the same export checks
+            // as :help. Incomplete paths should produce no suggestions.
+            if (!path.empty()) {
+                try {
+                    auto name=spaces?spaces->lookup(path,{"<repl>",0,0}):std::string(path);
+                    for (const auto* program:{&declarations_,&library_})
+                        for (const auto& def:program->enums) if (def.name==name)
+                            for (const auto& variant:def.variants) add(variant.name);
+                } catch (const Diagnostic& error) {
+                    if (error.code!="E_IMPORT" && error.code!="E_VISIBILITY") throw;
+                }
+            }
+            return finish();
+        }
+        for (const auto& name:locals) add(name);
+        for (const auto& b:bindings_) add(b.name);
+        for (const auto& item:imports_.imports) add(item.local.text);
+        for (const auto& f:declarations_.functions) add(f.name);
+        for (const auto& d:declarations_.structures) add(d.name);
+        for (const auto& d:declarations_.enums) add(d.name);
+        if (!help) {
+            for (const auto& type:builtin_sums) add(type.nominal);
+            for (const auto& d:declarations_.aliases) add(d.name);
+            for (const auto& d:declarations_.interfaces) add(d.name);
+            many({"val","var","function","return","if","else","elif","while","for","in","match","case",
+                  "do","with","defer","assert","ignore","struct","enum","interface","extend","impl","type",
+                  "from","import","as","true","false","and","or","not","pass","break","continue",
+                  "Int","UInt","Bool","Text","Bytes","Char","Float","Unit","List","Array","Shared","Reader","Option",
+                  "Result","Some","None","Ok","Err","console","files","stdin","stdout","stderr","process","range","Range","enumerate","Enumerated","SequenceCursor","NumberedCursor","Iterator","Iterable","Input","Context","FallibleContext"});
+        }
+        return finish();
+    }
+    void describe(const hir::Definition& def) const {
+        auto source=def.span.file=="<core:methods>"?hir::core_methods_source():
+            (pending_project_?*pending_project_:project_).source(def.span.file);
+        if (source.empty()) source=sources_.at(def.span.file);
+        std::cout<<frontend::describe_function(source,def)<<'\n';
+    }
+    static std::string builtin_usage(const Type& type,std::string_view member) {
+        if (member=="iter" && (type.nominal=="Range" || type.nominal=="SequenceCursor" || type.nominal=="NumberedCursor"))
+            return "() returns this cursor at its current position.";
+        if (member=="iter") return "() returns a fresh cursor over this value.";
+        if (member=="next") return "() returns Some((item, rest)) or None.";
+        if (member=="get" && type.is_shared()) return "() -> "+type.elements.front().display();
+        if (member=="get") return "(index) -> "+Type::option(type.sequence_element()).display();
+        if (member=="try_slice") return "(start, stop[, step]) -> "+Type::slice_result(type.slice_type()).display();
+        if (member=="read_le_at" || member=="read_be_at") return "::[T](offset: UInt[64]) -> Option[T]\nReads a fixed-width integer or Float at a byte offset. Returns None for missing bytes or invalid padding.";
+        if (member=="read_le" || member=="read_be") return "::[T]() -> Option[T]\nRequires a fixed-width integer or Float, exact length and canonical padding.";
+        if (member=="to_bytes" || member=="to_le_bytes" || member=="to_be_bytes") return "() -> Bytes";
+        if (member=="to_array") return "(N) -> Option[Array["+type.sequence_element().display()+", N]]\nN must be a compile-time length. Returns None if the length differs.";
+        if (member=="append") return "(value: "+type.sequence_element().display()+") -> Unit\nRequires a mutable list.";
+        if (member=="length" || member=="byte_length" || member=="scalar_length") return "() -> UInt[64]";
+        if (member=="is_empty") return "() -> Bool";
+        if (member=="trim_byte_range") return "() -> (UInt[64], UInt[64])\nHalf-open UTF-8 byte range after trimming Unicode whitespace.";
+        if (member=="next_field_byte_range") return "(start: UInt[64]) -> Option[(UInt[64], UInt[64])]\nSkip Unicode whitespace and return the next half-open UTF-8 byte range. None at end or inside a scalar.";
+        if (member=="encode_utf8") return "() -> Bytes";
+        if (member=="decode_utf8") return "() -> "+Type::decode_result().display();
+        if (member=="parse_float") return "::[F]() -> Result[F, FloatParseError]";
+        if (member=="try_as") return "::[T]() -> Result[T, ConversionError]";
+        if (member=="count_byte") return "(byte: UInt[8]) -> UInt[64]";
+        if (member=="join") return "(parts: List["+type.display()+"]) -> "+type.display();
+        if (member=="find") return "(pattern: Bytes[, start: UInt[64]]) -> Option[UInt[64]]";
+        if (member=="skip_any") return "(values: Bytes[, start: UInt[64]]) -> UInt[64]\nFirst byte outside values at or after start, or the byte length.";
+        if (member=="find_any") return "(values: Bytes[, start: UInt[64]]) -> Option[UInt[64]]";
+        if (member=="code_point") return "() -> UInt[32]";
+        if (member=="to_text") return "() -> Text";
+        return " (builtin)";
+    }
+    void describe_value(const Type& type,const hir::Program& library,std::string_view member) const {
+        auto available=methods(type,library);
+        if (member.empty()) {
+            std::cout<<type.display()<<'\n';
+            for (const auto& [name,_]:available) std::cout<<"  "<<name<<'\n';
+            return;
+        }
+        if (auto it=available.find(member);it!=available.end()) {
+            if (it->second) {
+                describe(*it->second);
+                if (it->second->span.file=="<core:methods>") {
+                    std::cout<<"T = "<<type.type_arguments.at(0).display();
+                    if (type.is_result()) std::cout<<", E = "<<type.type_arguments.at(1).display();
+                    std::cout<<'\n';
+                }
+                return;
+            }
+            std::cout<<type.display()<<"."<<member<<builtin_usage(type,member)<<'\n';
+            return;
+        }
+        if (visible_field(type,member)) {
+            auto field=std::find(type.fields.begin(),type.fields.end(),member);
+            if (field!=type.fields.end()) {
+                std::cout<<member<<": "<<type.elements.at(field-type.fields.begin()).display()<<'\n';
+                return;
+            }
+        }
+        throw Diagnostic("E_NAME","no public member '"+std::string(member)+"' on "+type.display());
+    }
+    void help(std::string_view query,const std::string& file,std::string& source) {
+        constexpr std::string_view letters="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+        if (query.empty() || (query.find("::")!=query.npos &&
+            query.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:")==query.npos))
+            throw Diagnostic("E_REPL_COMMAND","expected a name or expression after :help");
+        const auto dot=query.find('.');
+        const auto root=query.substr(0,dot);
+        auto binding=std::find_if(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.name==root;});
+        const auto* spaces=library_.namespaces.get();
+        // Internal module identities must never reach namespace lookup.
+        // Complex receivers go through the ordinary source parser instead.
+        auto simple=query.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.")==query.npos;
+        if (!simple || (binding!=bindings_.end() && query.rfind('.')!=dot) ||
+            (query.front()>='0' && query.front()<='9')) {
+            std::vector<std::string> locals;
+            std::vector<std::size_t> readers;
+            std::string_view receiver,member;
+            if (frontend::completion_site(query,locals,readers,declarations_,&receiver) &&
+                !receiver.empty() && receiver.data()==query.data()) {
+                member=query.substr(receiver.size()+1);
+                if (member.find_first_not_of(letters)!=member.npos) member={};
+            }
+            source=member.empty()?query:receiver;
+            auto input=frontend::parse_cell(source,file,frontend::local_input);
+            if (!single_expression(input))
+                throw Diagnostic("E_REPL_COMMAND","expected a name or expression after :help");
+            execute(std::move(input),file,source,CellMode::InspectType,[&](const Type& type,const hir::Program& library) {
+                describe_value(type,library,member);
+            });
+            return;
+        }
+        if (binding!=bindings_.end()) {
+            describe_value(binding->value.type,library_,dot==query.npos?std::string_view{}:query.substr(dot+1));
+            return;
+        } else {
+            if (spaces && dot==query.npos) {
+                const auto& qualifiers=spaces->files.at("<repl>").qualifiers;
+                if (auto module=qualifiers.find(root);module!=qualifiers.end()) {
+                    for (const auto& [name,symbol]:spaces->modules.at(module->second))
+                        if (symbol.exported) std::cout<<name<<'\n';
+                    return;
+                }
+            }
+            auto name=spaces?spaces->lookup(query,{"<repl>",0,0}):std::string(query);
+            auto header=[&](std::string_view kind,const auto& def) {
+                std::cout<<kind<<" "<<query;
+                for (std::size_t i=0;i<def.generic_parameters.size();++i)
+                    std::cout<<(i?", ":"[")<<def.generic_parameters[i].name;
+                if (!def.generic_parameters.empty()) std::cout<<"]";
+                std::cout<<":\n";
+            };
+            auto variant=[](const hir::VariantDefinition& item) {
+                std::cout<<item.name;
+                for (std::size_t i=0;i<item.fields.size();++i) {
+                    const auto& field=item.fields[i];
+                    std::cout<<(i?", ":"(")<<field.name<<": "<<field.type.display();
+                }
+                if (!item.fields.empty()) std::cout<<")";
+                std::cout<<'\n';
+            };
+            for (const auto* program:{&declarations_,&library_}) {
+                for (const auto& def:program->functions) if (def.name==name) return describe(def);
+                for (const auto& def:program->structures) if (def.name==name) {
+                    header("struct",def);
+                    for (const auto& field:def.fields) if (!field.module_only)
+                        std::cout<<"  "<<(field.mutable_field?"var ":"")<<field.name<<": "<<field.type.display()<<'\n';
+                    return;
+                }
+                for (const auto& def:program->enums) {
+                    if (def.name==name) {
+                        header("enum",def);
+                        for (const auto& item:def.variants) {
+                            std::cout<<"  ";
+                            variant(item);
+                        }
+                        return;
+                    }
+                    if (name.starts_with(def.name+".")) {
+                        auto selected=std::string_view(name).substr(def.name.size()+1);
+                        for (const auto& item:def.variants) if (item.name==selected) return variant(item);
+                    }
+                }
+            }
+            if (name=="range") {
+                std::cout<<"range(stop) or range(stop, step = stride)\n"
+                           "range(start, stop) or range(start, stop, step)\n"
+                           "Lazy integer range. The start defaults to 0 and stop is excluded.\n"
+                           "The step defaults to 1. Negative steps count down. A zero step is invalid.\n";
+                return;
+            }
+        }
+        throw Diagnostic("E_NAME","no REPL documentation for '"+std::string(query)+"'");
+    }
+    void validate_prefix(const hir::Program& prefix) const {
+        std::map<std::string,Span> names;
+        for (const auto& binding:bindings_) names.emplace(binding.name,binding.span);
+        hir::validate_cell_prefix(prefix,std::move(names));
+    }
+    void diagnostic(const Diagnostic& error,std::string_view file,std::string_view source) {
+        const auto& project=pending_project_?*pending_project_:project_;
+        auto show=[&](const Span& span,std::string_view label) {
+            if (auto old=sources_.find(span.file);old!=sources_.end()) location(span,old->first,old->second,label);
+            else if (auto saved=code_.sources.find(span.file);saved!=code_.sources.end())
+                location(span,span.file,*saved->second.bytes,label);
+            else if (auto found=project.sources().find(span.file);found!=project.sources().end())
+                location(span,span.file,found->second,label);
+            else location(span,file,source,label);
+        };
+        std::cerr<<"error["<<error.code<<"]: "<<error.what()<<'\n';
+        show(error.span,"here");
+        for (const auto& related:error.related) show(related.span,related.label);
+        pending_project_.reset();
+    }
+    void execute(frontend::CellInput cell_input,const std::string& file,const std::string& source,CellMode mode=CellMode::Run,const TypeSink& inspect_type={}) {
+        const bool reload=mode==CellMode::Reload;
+        auto& input=cell_input.program;
+        auto candidate=declarations_;
+        const bool changed=reload || !cell_input.imports.empty() || (cell_input.map_literal && !imports_.map_literal);
+        frontend::SourceUnit imports;
+        hir::Program updated_library;
+        if (changed) {
+            imports=imports_;
+            if (!imports.map_literal) imports.map_literal=cell_input.map_literal;
+            imports.imports.insert(imports.imports.end(),cell_input.imports.begin(),cell_input.imports.end());
+            updated_library=pending_project_.emplace().load_imports(imports,reload?nullptr:&project_,import_root_);
+            if (reload && pending_project_->same_sources(project_)) {
+                pending_project_.reset();
+                return;
+            }
+        }
+        const auto& library=changed?updated_library:library_;
+        bool new_declarations=false;
+        auto append=[&](auto& target,auto& incoming) {
+            if (incoming.empty()) return;
+            new_declarations=true;
+            target.insert(target.end(),std::make_move_iterator(incoming.begin()),std::make_move_iterator(incoming.end()));
+        };
+        append(candidate.functions,input.functions);
+        append(candidate.structures,input.structures);
+        append(candidate.enums,input.enums);
+        append(candidate.interfaces,input.interfaces);
+        append(candidate.method_groups,input.method_groups);
+        append(candidate.aliases,input.aliases);
+        if (!new_declarations && !input.script_span && !changed) return;
+
+        if (library.namespaces) {
+            auto spaces=std::make_shared<hir::SourceNamespaces>(*library.namespaces);
+            spaces->interactive=std::move(spaces->files.at("<repl>"));
+            spaces->files.erase("<repl>");
+            spaces->interactive.module.clear();
+            const auto& active=(changed?imports:imports_).imports;
+            spaces->cell_limits=cell_limits_;
+            spaces->cell_limits.emplace(file,active.size());
+            std::map<std::string,Span> aliases;
+            for (std::size_t i=0;i<active.size();++i) {
+                aliases.emplace(active[i].local.text,active[i].local.span);
+                spaces->import_positions.emplace(active[i].local.text,i);
+            }
+            candidate.namespaces=std::move(spaces);
+            auto check=[&](const auto& declarations) {
+                for (const auto& decl:declarations) if (auto it=aliases.find(decl.name);it!=aliases.end())
+                    throw Diagnostic("E_NAME","REPL import conflicts with '"+decl.name+"'",it->second,
+                                     {{"existing binding or declaration",decl.span}});
+            };
+            check(bindings_);check(candidate.functions);check(candidate.structures);
+            check(candidate.enums);check(candidate.interfaces);check(candidate.aliases);
+            hir::validate_cell_prefix(input,std::move(aliases));
+        }
+
+        std::vector<Value> arguments;
+        std::vector<std::size_t> selected;
+        if (input.script_span) {
+            hir::Definition cell{std::string(cell_function_name),{},Type::unit(),std::move(input.script_body),*input.script_span};
+            cell.cell_mutability.emplace();
+            for (std::size_t i=0;i<bindings_.size();++i) {
+                const auto& binding=bindings_[i];
+                if (cell_input.indexed && !cell_input.identifiers.contains(binding.name)) continue;
+                selected.push_back(i);
+                cell.parameters.push_back({binding.name,binding.value.type,binding.span});
+                cell.cell_mutability->push_back(binding.mutable_binding);
+                if (mode==CellMode::Run) arguments.push_back(binding.value);
+            }
+            candidate.functions.push_back(std::move(cell));
+        }
+        auto compile=[&] {
+            if (!library.namespaces) return compiler_.compile(candidate);
+            auto combined=candidate;
+            auto include=[](auto& target,const auto& additions) {
+                target.insert(target.end(),additions.begin(),additions.end());
+            };
+            include(combined.functions,library.functions);
+            include(combined.structures,library.structures);
+            include(combined.enums,library.enums);
+            include(combined.interfaces,library.interfaces);
+            include(combined.method_groups,library.method_groups);
+            include(combined.aliases,library.aliases);
+            std::vector<hir::Parameter> retained;
+            if (reload) for (const auto& binding:bindings_)
+                retained.push_back({binding.name,binding.value.type,binding.span});
+            return compiler_.compile(combined,retained);
+        };
+        auto compiled=compile();
+        if (mode==CellMode::InspectEffects) {
+            auto effects=compiled.module.function(cell_function_name).inferred_effects;
+            for (const auto& binding:compiled.cell_bindings)
+                if (binding.cell_write) effects|=effect_mutate;
+            pending_project_.reset();
+            std::cout<<effects_str(effects)<<'\n';
+            return;
+        }
+        if (mode==CellMode::InspectType) {
+            // A cell returns (display, retained bindings...), wrapped in
+            // Result only when the expression itself propagates an error.
+            const auto& result=compiled.module.function(cell_function_name).result;
+            const auto& snapshot=result.is_result()?result.type_arguments.at(0):result;
+            if (!snapshot.is_tuple() || snapshot.elements.empty())
+                throw Diagnostic("E_INTERNAL","invalid REPL expression snapshot");
+            const auto& type=snapshot.elements.front();
+            if (inspect_type) inspect_type(type,library);
+            else std::cout<<type.display()<<'\n';
+            pending_project_.reset();
+            return;
+        }
+        if (compiled.cell_bindings.size()<selected.size())
+            throw Diagnostic("E_INTERNAL","missing REPL binding in cell snapshot",{file,0,0});
+        const auto added=compiled.cell_bindings.size()-selected.size();
+        const bool retain_source=new_declarations || !cell_input.imports.empty() || added;
+        const bool stable=!new_declarations && !changed && !added;
+        if (!stable) evict();
+        std::vector<Binding> updated;
+        std::optional<ReplCode> next_code;
+        std::string display;
+        if (input.script_span) {
+            const auto& fn=compiled.module.function(cell_function_name);
+            if ((fn.inferred_effects&effect_io) && !process_host::prepare_console())
+                throw Diagnostic("E_IO","cannot configure console pipe error handling",fn.span);
+            if (fn.inferred_effects&effect_io) std::cout.flush();
+            const new_lang_console_sink sink{nullptr,&process_host::console_write};
+            std::uint32_t slot=1;
+            while (code_.modules.contains(slot)) {
+                if (slot==UINT32_MAX)
+                    throw Diagnostic("E_LIMIT","no free REPL function module identifier",fn.span);
+                ++slot;
+            }
+            auto result=evaluate(compiled.module,arguments,sink,file,source,stable,slot);
+            if (fn.result.is_result()) {
+                if (result.bits.getZExtValue()!=0) {
+                    const auto& error=result.elements.at(0);
+                    const auto& cause=inferred_errors(error.type)?error.elements.at(0):error;
+                    throw Diagnostic("E_REPL_RESULT",repl_display(cause,library),fn.span);
+                }
+                auto success=std::move(result.elements.at(0));
+                result=std::move(success);
+            }
+            if (result.elements.size()!=compiled.cell_bindings.size()+1)
+                throw Diagnostic("E_INTERNAL","invalid REPL snapshot shape",fn.span);
+            if (result.elements.front().type!=Type::unit()) display=repl_display(result.elements.front(),library);
+            // Charge all retained values, including those outside the cell
+            // ABI. Never publish part of a failed or oversized update.
+            ValueResources retained{};
+            std::optional<CellCodeRoots> roots;
+            if (fn.result.contains_callable()) roots.emplace();
+            auto retain=[&](const Value& value) {
+                retained+=value.resources();
+                if (roots) roots->retain(value);
+            };
+            std::size_t cursor=0;
+            for (std::size_t i=0;i<bindings_.size();++i) {
+                if (cursor<selected.size() && selected[cursor]==i) ++cursor;
+                else retain(bindings_[i].value);
+            }
+            for (std::size_t i=1;i<result.elements.size();++i) retain(result.elements[i]);
+            const auto& limits=execution_;
+            if (retained.list>limits.list_live_bytes || retained.blob>limits.blob_live_bytes ||
+                retained.bigint>limits.bigint_live_bytes)
+                throw Diagnostic("E_LIMIT","REPL retained value budget exhausted",fn.span);
+            updated.reserve(compiled.cell_bindings.size());
+            for (std::size_t i=0;i<compiled.cell_bindings.size();++i) {
+                auto& local=compiled.cell_bindings[i];
+                updated.push_back({std::move(local.name),local.mutable_binding,std::move(local.span),std::move(result.elements[i+1])});
+            }
+            if (roots) next_code=roots->snapshot(code_,slot,std::move(compiled.module),
+                changed?*pending_project_:project_,file,retain_source?nullptr:&source);
+            candidate.functions.pop_back();
+        }
+        if (retain_source) {
+            if (!new_declarations && cell_input.imports.empty()) binding_sources_.insert(file);
+            sources_.emplace(file,source);
+        }
+        if (input.script_span) {
+            bindings_.reserve(bindings_.size()+added);
+            if (next_code) code_=std::move(*next_code);
+            for (std::size_t i=0;i<selected.size();++i) bindings_[selected[i]]=std::move(updated[i]);
+            for (std::size_t i=selected.size();i<updated.size();++i) bindings_.push_back(std::move(updated[i]));
+            if (next_code) prune_sources();
+        }
+        if (changed) {
+            imports_=std::move(imports);
+            library_=std::move(updated_library);
+            project_=std::move(*pending_project_);
+            pending_project_.reset();
+        }
+        if (new_declarations) {
+            if (candidate.namespaces) cell_limits_.emplace(file,imports_.imports.size());
+            candidate.namespaces.reset();
+            declarations_=std::move(candidate);
+        }
+        if (!display.empty()) std::cout<<display<<'\n';
+    }
+};
+
+int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
+    Repl repl(jit,root,limits);
+    const bool interactive=terminal_input();
+    bool failed=false;
+    std::string source;
+    ReplEditor editor(interactive,[&](std::string_view before) {
+        return repl.complete(source+std::string(before));
+    });
+    std::size_t cell=1;
+    for (;;) {
+        auto prompt=source.empty()?">>> ":"... ";
+        const auto file="<repl:"+std::to_string(cell)+">";
+        InputLine line;
+        if (editor.enabled()) {
+            line.text=editor.read(prompt);
+            line.eof=line.text.empty();
+        } else {
+            if (interactive) std::cout<<prompt<<std::flush;
+            line=read_line(source.max_size()-source.size());
+        }
+        try {
+            if (line.overflow || line.text.size()>source.max_size()-source.size())
+                throw Diagnostic("E_LIMIT","REPL input cannot fit in a string",{file,0,0});
+            auto command=line.command();
+            if (source.empty() && command.starts_with(':')) {
+                if (command==":quit") break;
+                if (command==":reset") repl.reset();
+                else if (command.starts_with(":complete ")) {
+                    for (auto& name:repl.complete(command.substr(10)).matches) std::cout<<name<<'\n';
+                }
+                else if (command==":vars") repl.vars();
+                else if (Repl::drop_command(command)) repl.drop(command,file);
+                else if (command==":modules") repl.modules();
+                else if (command==":reload") repl.execute({},file,source,Repl::CellMode::Reload);
+                else if (command==":mode") repl.mode();
+                else if (command==":mode jit") repl.mode(true);
+                else if (command==":mode interpret") repl.mode(false);
+                else if (command==":stats") repl.stats();
+                else if (command==":limits") repl.limits();
+                else if (command.starts_with(":limits ")) repl.limits(command.substr(8));
+                else if (command==":steps") repl.steps();
+                else if (command.starts_with(":steps ")) repl.steps(command.substr(7));
+                else if (command==":type" || command.starts_with(":type ")) repl.inspect(Repl::CellMode::InspectType,command.substr(5),file,source);
+                else if (command==":effects" || command.starts_with(":effects ")) repl.inspect(Repl::CellMode::InspectEffects,command.substr(8),file,source);
+                else if (command==":help") std::cout<<":help name, :help expression.method, :complete prefix, :type expression, :effects expression, :mode [interpret|jit], :stats, :steps [N|off], :limits [name N|off], :modules, :reload, :vars, :drop name [name ...], :reset, :quit\n";
+                else if (command.starts_with(":help ")) repl.help(command.substr(6),file,source);
+                else throw Diagnostic("E_REPL_COMMAND","commands are :help, :type expression, :effects expression, :mode [interpret|jit], :stats, :steps [N|off], :limits [name N|off], :modules, :reload, :vars, :drop name [name ...], :reset and :quit");
+            } else {
+                const bool submit=source.empty() || command.find_first_not_of(' ')==std::string_view::npos || line.eof;
+                source+=line.text;
+                if (!submit) continue;
+                auto input=frontend::parse_cell(source,file,frontend::local_input);
+                if (!input.complete) {
+                    repl.validate_prefix(input.program);
+                    if (!line.eof) continue;
+                    input.program=frontend::parse(source,file,frontend::local_input); // describe the incomplete unit at actual EOF
+                }
+                repl.execute(std::move(input),file,source);
+            }
+        } catch (const Diagnostic& error) {
+            failed=true;
+            repl.diagnostic(error,file,source.empty()?std::string_view(line.text):std::string_view(source));
+        }
+        source.clear();
+        ++cell;
+        if (line.eof) break;
+    }
+    return !interactive && failed?1:0;
+}
+
+std::vector<ProcessSourceFile> project_dependencies(const SourceProject& project,const std::string& path) {
+    std::vector<ProcessSourceFile> dependencies;
+    for (const auto& [file,text]:project.sources()) if (file!=path) dependencies.push_back({file,text});
+    return dependencies;
+}
+int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimits limits,TestMode mode) {
+    std::size_t passed=0,failed=0,invalid=0;
+    for (const auto* path:files) {
+        SourceProject project;
+        try {
+            const auto frontend_limits=frontend::local_input;
+            auto program=project.load(path,frontend_limits,packages);
+            auto module=hir::compile(program,{frontend_limits.numeric,frontend_limits.nesting});
+            if (project.tests().empty())
+                throw Diagnostic("E_TEST","no @test functions in '"+std::string(path)+"'");
+            NativeTestSuite native;
+            std::size_t index=0;
+            if (mode==TestMode::Aot) {
+                std::vector<std::string_view> names;
+                for (const auto& name:project.tests()) {
+                    const auto& fn=module.function(project.name_for_command(name));
+                    if (!(fn.inferred_effects & effect_io)) names.push_back(fn.name);
+                }
+                if (!names.empty()) {
+                    auto dependencies=project_dependencies(project,path);
+                    native=build_native_tests(module,names,{path,project.source(path),dependencies},limits);
+                }
+            }
+            for (const auto& name:project.tests()) {
+                try {
+                    if (mode==TestMode::Aot) {
+                        const auto& fn=module.function(project.name_for_command(name));
+                        if (fn.inferred_effects & effect_io)
+                            throw Diagnostic("E_TEST","test requires I/O; tests run without external access",fn.span);
+                        if (auto failure=native(index++);!failure.empty()) {
+                            ++failed;
+                            std::cerr<<"FAIL "<<path<<" "<<name<<'\n'<<failure;
+                            continue;
+                        }
+                    } else run_test(project,module,name,limits,mode);
+                    ++passed;
+                    std::cout<<"PASS "<<path<<" "<<name<<'\n';
+                } catch (const Diagnostic& d) {
+                    ++failed;
+                    std::cerr<<"FAIL "<<path<<" "<<name<<'\n';
+                    project_diagnostic(d,project);
+                }
+            }
+        } catch (const Diagnostic& d) {
+            ++invalid;
+            std::cerr<<"ERROR "<<path<<'\n';
+            project_diagnostic(d,project);
+        }
+    }
+    std::cout<<passed<<" passed, "<<failed<<" failed, "<<invalid<<" invalid files\n";
+    return failed || invalid ? 1 : 0;
+}
+
+BuildResult build_project(const VerifiedModule& module,const SourceProject& project,const std::string& path,
+                   const std::string& destination,ExecutableSession* cache,NativeOptions options) {
+    project.protect_output(destination);
+    auto dependencies=project_dependencies(project,path);
+    return build_executable(module,project,{path,project.source(path),dependencies},destination,cache,options);
+}
+
+std::vector<Value> call_arguments(const Function& function,int count,char** args) {
+    if (static_cast<std::size_t>(count)!=function.parameters.size())
+        throw Diagnostic("E_ARGUMENT","expected "+std::to_string(function.parameters.size())+" arguments for "+function.name,function.span);
+    std::vector<Value> values;
+    for (std::size_t i=0;i<function.parameters.size();++i)
+        values.push_back(argument(args[i],function.parameters[i].type,i));
+    return values;
+}
+
+int component_session(const Function& function,const SourceProject& project,const std::string& path,
+                      std::string_view policy,const std::vector<Value>& arguments,const hir::Program& source) {
+    auto retention=ComponentRetention::OneShot;
+    std::chrono::milliseconds idle{};
+    if (policy=="declared") {
+        auto def=std::find_if(source.functions.begin(),source.functions.end(),
+            [&](const auto& decl){return decl.name==function.name;});
+        if (def==source.functions.end() || !def->load_policy)
+            throw Diagnostic("E_LOAD","declared retention requires @load on the expected function",function.span);
+        const auto& declared=*def->load_policy;
+        switch (declared.kind) {
+        case hir::LoadPolicy::Kind::OneShot: break;
+        case hir::LoadPolicy::Kind::Cold:
+            retention=ComponentRetention::Cold;
+            idle=std::chrono::milliseconds(declared.idle_ms);
+            break;
+        case hir::LoadPolicy::Kind::Hot: retention=ComponentRetention::Pinned;break;
+        }
+    } else if (policy=="pinned") retention=ComponentRetention::Pinned;
+    else if (policy.starts_with("cold=")) {
+        auto number=policy.substr(5);
+        std::chrono::milliseconds::rep milliseconds{};
+        auto [end,error]=std::from_chars(number.data(),number.data()+number.size(),milliseconds);
+        if (error!=std::errc{} || end!=number.data()+number.size() || milliseconds<0)
+            throw Diagnostic("E_ARGUMENT","cold policy expects a nonnegative timeout in milliseconds");
+        retention=ComponentRetention::Cold;
+        idle=std::chrono::milliseconds(milliseconds);
+    } else if (policy!="one-shot") {
+        throw Diagnostic("E_ARGUMENT","expected declared, one-shot, pinned, or cold=MILLISECONDS retention");
+    }
+    NativeComponent component(function,path,retention,idle);
+    bool failed=false;
+    if (terminal_input()) std::cout<<"Press Enter to call again. :collect checks idle timeout. :status shows retention. :quit exits.\n";
+    for (;;) {
+        try {
+            std::cout<<component.execute(arguments).str()<<'\n';
+        } catch (const Diagnostic& error) {
+            failed=true;
+            project_diagnostic(error,project);
+        }
+        for (;;) {
+            std::cout.flush();
+            auto line=read_line(64);
+            const auto command=line.command();
+            if (line.eof || (!line.overflow && command==":quit")) return failed?1:0;
+            if (!line.overflow && command.empty()) break;
+            if (!line.overflow && command==":status") {
+                std::cout<<(component.loaded()?"retained":"released")<<'\n';
+            } else if (!line.overflow && command==":collect") {
+                std::cout<<(component.collect_idle()?"released idle component":"no idle component released")<<'\n';
+            } else {
+                failed=true;
+                std::cerr<<"Use Enter to call again, :collect, :status or :quit.\n";
+            }
+        }
+    }
+}
+
+NativeOptimization parse_optimization(std::string_view option) {
+    if (option=="-O0") return NativeOptimization::O0;
+    if (option=="-O2") return NativeOptimization::O2;
+    throw Diagnostic("E_ARGUMENT","expected -O0 or -O2");
+}
+
+int project_session(const std::string& path,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={}) {
+    const auto limits=frontend::local_input;
+    const auto object_budget=destination?budget/2:0;
+    CompilerSession compiler(SessionLimits{{limits.numeric,limits.nesting},budget});
+    ExecutableSession objects(object_budget);
+    SourceProject project;
+    bool failed=false;
+    std::size_t requests=0;
+    const auto action=destination?"build":"check";
+    if (terminal_input()) std::cout<<"Press Enter to "<<action<<" again. :reset clears the cache. :resources reports usage. :quit exits.\n";
+    for (;;) {
+        objects.link={};
+        bool ok=false;
+        ++requests;
+        try {
+            std::optional<PackageGraph> packages;
+            if (!manifest.empty()) packages.emplace(manifest,lock_mode);
+            auto checked=compiler.compile(project.load(path,limits,packages?&*packages:nullptr));
+            if (destination) {
+                const auto built=build_project(checked.module,project,path,*destination,&objects,options);
+                // Native objects have priority up to half of the session budget.
+                // Lend the unused portion to semantic queries between requests.
+                compiler.set_cache_budget(budget-objects.charged_bytes());
+                std::cout<<"AOT object "<<(built.reused?"reused":"generated")
+                         <<(built.linked?", executable linked, ":", executable unchanged, ")
+                         <<objects.charged_bytes()<<" object cache bytes, functions: "<<built.reused_functions
+                         <<" reused, "<<built.generated_functions<<" generated"
+                         <<", linker input: "<<(built.linked?objects.link.transport:"none")<<"\n";
+            }
+            const auto& report=checked.report;
+            std::cout<<"OK: "<<checked.module.get().functions.size()<<" functions, "<<report.hits<<" reused, "
+                     <<report.misses<<" checked, "<<compiler.cache_bytes()<<" cache bytes\n";
+            for (const auto& query:report.functions) if (query.reason!=QueryReason::Reused) {
+                std::cout<<"  "<<display_symbol(query.function)<<" — "<<query_reason(query.reason);
+                if (!query.dependency.empty()) std::cout<<" ("<<query.dependency<<')';
+                std::cout<<'\n';
+            }
+            ok=true;
+        } catch (const Diagnostic& error) {
+            failed=true;
+            // A link failure may still leave newly generated objects.
+            compiler.set_cache_budget(budget-objects.charged_bytes());
+            project_diagnostic(error,project);
+        }
+        // The next request reloads every source. Do not retain source buffers
+        // or the resolved import map while the session is idle.
+        project=SourceProject{};
+        std::cout.flush();
+        for (;;) {
+            auto line=read_line(64);
+            if (line.eof || (!line.overflow && line.command()==":quit")) return failed?1:0;
+            if (!line.overflow && line.command().empty()) break;
+            if (!line.overflow && line.command()==":resources") {
+                print_session_resources(requests,ok,compiler.cache_bytes(),objects.charged_bytes(),objects.link);
+                continue;
+            }
+            if (!line.overflow && line.command()==":reset") {compiler.clear_cache();objects.clear();compiler.set_cache_budget(budget);break;}
+            if (destination && !line.overflow) {
+                const auto cmd=line.command();
+                try {
+                    if (cmd.starts_with(":opt ")) options.optimization=parse_optimization(cmd.substr(5));
+                    else if (cmd.starts_with(":steps ")) options.process_limits.steps=session_steps(cmd.substr(7));
+                    else if (cmd.starts_with(":wall-ms ")) {
+                        auto value=cmd.substr(9);
+                        options.process_limits.wall_ms=value=="off"?0:wall_limit(value);
+                    } else if (cmd.starts_with(":limits ")) set_memory_limit(options.process_limits,cmd.substr(8));
+                    else if (cmd==":trace on" || cmd==":trace off") options.process_limits.trace_calls=cmd==":trace on";
+                    else if (cmd==":trace" || cmd.starts_with(":trace "))
+                        throw Diagnostic("E_ARGUMENT","expected :trace on or :trace off");
+                    else throw Diagnostic("E_ARGUMENT","expected Enter, :opt, :trace, :steps, :wall-ms, :limits, :resources, :reset or :quit");
+                    break;
+                }
+                catch (const Diagnostic& error) {failed=true;project_diagnostic(error,project);continue;}
+            }
+            failed=true;
+            std::cerr<<"Use Enter to "<<action<<" again, :resources for usage, :reset to clear the cache, or :quit to exit.\n";
+        }
+    }
+}
+
+std::string component_difference(const Function& old,const Function& next) {
+    if (old.name!=next.name) return "entry name changed to "+next.name;
+    if (old.published_effects()!=next.published_effects())
+        return "published effects changed from "+effects_str(old.published_effects())+" to "+effects_str(next.published_effects());
+    if (old.parameters.size()!=next.parameters.size()) return "parameter count changed";
+    auto changed=[](std::string label,const Type& a,const Type& b) {
+        auto left=a.display(),right=b.display();
+        return left==right?label+" definition changed for "+left:label+" changed from "+left+" to "+right;
+    };
+    for (std::size_t i=0;i<old.parameters.size();++i) {
+        auto label="parameter "+std::to_string(i+1);
+        if (old.parameter_mode(i)!=next.parameter_mode(i)) return label+" passing mode changed";
+        if (old.parameters[i].type!=next.parameters[i].type)
+            return changed(label,old.parameters[i].type,next.parameters[i].type);
+    }
+    if (old.result!=next.result) return changed("result",old.result,next.result);
+    return "packed component contract changed";
+}
+
+int check_component_api(int argc,char** argv,SourceProject& project) {
+    auto compile=[&](const std::string& path) {
+        project=SourceProject{};
+        const auto limits=frontend::local_input;
+        auto program=project.load(path,limits);
+        return hir::compile(program,{limits.numeric,limits.nesting});
+    };
+    auto before=compile(argv[2]);
+    auto baseline=std::move(project);
+    auto after=compile(argv[3]);
+    bool changed=false;
+    for (int i=5;i<argc;i+=2) {
+        const auto& old=before.function(baseline.name_for_command(argv[i]));
+        auto expected=[&] {
+            try { return detail::ComponentAbi(old); }
+            catch (const Diagnostic&) {
+                project=std::move(baseline);
+                throw;
+            }
+        }();
+        try {
+            const auto& next=after.function(project.name_for_command(argv[i]));
+            detail::ComponentAbi candidate(next);
+            if (expected.accepts(candidate.entry.args_bytes,candidate.entry.result_bytes,candidate.contract))
+                continue;
+            std::cout<<"BREAK "<<old.name<<"  "<<component_difference(old,next)<<"\n";
+        } catch (const Diagnostic& d) {
+            if (d.code!="E_FUNCTION" && d.code!="E_ABI" && d.code!="E_COMPONENT_ABI") throw;
+            std::cout<<"BREAK "<<old.name<<"  "<<d.what()<<"\n";
+        }
+        changed=true;
+    }
+    if (changed) return 3;
+    const int count=(argc-4)/2;
+    std::cout<<"OK: checked "<<count<<" component v1 contract"<<(count==1?"":"s")<<"\n";
+    return 0;
+}
+
+int check_api(int argc,char** argv,SourceProject& project) {
+    const auto limits=frontend::local_input;
+    hir::Limits semantic{limits.numeric,limits.nesting};
+    auto load_api=[&](const std::string& file) {
+        project=SourceProject{};
+        auto program=project.load(file,limits);
+        return hir::public_api(program,std::string(project.root_module()),semantic);
+    };
+    auto before=load_api(argv[2]);
+    auto baseline=std::move(project);
+    auto after=load_api(argv[3]);
+    auto candidate=std::move(project);
+    hir::ApiComparison comparison;
+    if (before.exports.empty() || before.module!=after.module)
+        return comparison.finish(before,after,std::cout);
+    std::vector<std::string> clients;
+    for (int i=5;i<argc;i+=2) clients.emplace_back(argv[i]);
+    compare_clients(baseline,candidate,clients,comparison,project,project_diagnostic);
+    return comparison.finish(before,after,std::cout);
+}
+
+void help(std::ostream& out,bool full=false) {
+    out<<"new-lang\n";
+    if (!full) {
+        out
+       <<"  new-lang start <file> [arguments...]   Run a program\n"
+       <<"  new-lang build <file> <executable>     Build an executable\n"
+       <<"  new-lang check <file>                  Check a program\n"
+       <<"  new-lang test <file>...                Run tests\n"
+       <<"  new-lang repl                          Open the interactive prompt\n";
+        out<<"  new-lang --help <command>              Show command usage\n"
+           <<"  new-lang --help all                    Show all commands and options\n";
+        return;
+    }
+    out<<"\nApplication limits are optional. Place options before the source path.\n"
+             <<"  Execution budgets for repl, test, run, jit, start, start-jit, build and build-bundle (before path):\n"
+             <<"    --list-elements N --list-live-bytes N --list-work-bytes N --blob-bytes N --blob-live-bytes N\n"
+             <<"  I/O for start, start-jit, build and build-bundle: --file-io-bytes N --output-bytes N --output-timeout-ms N\n"
+             <<"  Optional application limits: --wall-ms N --process-attempts N\n"
+             <<"  new-lang --version [--json]\n"
+             <<"  --trace on repl, test, run, jit, start, start-jit or build shows up to 32 callers on failure\n"
+             <<"  new-lang repl [--steps N] [--jit] [--root directory]\n"
+             <<"  new-lang fetch [--update] [--ca-file <pem>] [--credential-helper <https-url> <executable>]... <manifest>\n"
+             <<"  new-lang registry-add [--client <file>]... [--test-client <file>]... [--target <host|triple>]... [--ca-file <pem>] [--credential-helper <https-url> <executable>]... <registry.nlindex> <git+https-url#commit>\n"
+             <<"  new-lang check-registry <previous-index> <next-index>\n"
+             <<"  new-lang lock [--check] <manifest>\n"
+             <<"  Source commands accept --package <manifest> [--locked] immediately after the command (except check-api)\n"
+             <<"  new-lang check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
+             <<"  new-lang check-api <old-module> <new-module> [--client <file>]...\n"
+             <<"  new-lang test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] <file>...\n"
+             <<"  new-lang check <file>\n"
+             <<"  new-lang check --session [--cache-bytes N] <file>\n"
+             <<"  new-lang check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
+             <<"  new-lang effects <file> [function]\n"
+             <<"  new-lang run [--steps N] <file> <function> [typed arguments...]\n"
+             <<"  new-lang jit [--steps N] <file> <function> [typed arguments...]\n"
+             <<"  new-lang start [--steps N] <file> [arguments...]\n"
+             <<"  new-lang start-jit [--steps N] <file> [arguments...]\n"
+             <<"  new-lang build [-O0|-O2] [--steps N] <file> <executable>\n"
+             <<"  new-lang build [-O0|-O2] [--steps N] --session [--cache-bytes N] <file> <executable>\n"
+             <<"    In build --session, :opt -O0 or :opt -O2 changes optimization and rebuilds.\n"
+             <<"    :trace on or :trace off rebuilds with or without caller locations.\n"
+             <<"  new-lang build-bundle [limits] [--trace] [--cpu-specialized] <new directory> <profile=source.lang>...\n"
+             <<"  new-lang build-component [--trace] <file> <function> <library>\n"
+             <<"  new-lang check-component <expected source> <function> <library>\n"
+             <<"  new-lang run-component <expected source> <function> <library> [typed arguments...]\n"
+             <<"  new-lang component-session <expected source> <function> <library> <declared|one-shot|pinned|cold=ms> [typed arguments...]\n"
+             <<"  new-lang emit-process [-O0|-O2] [limits] <file> <output> [target triple]\n"
+             <<"  new-lang emit-entry <file> <output> [target triple]\n"
+             <<"  new-lang emit-ir <file> <function>\n"
+             <<"  new-lang emit-object <file> <function> <output> [target triple]\n";
+}
+bool command_help(std::ostream& out,std::string_view command) {
+    std::ostringstream all;
+    help(all,true);
+    std::istringstream lines(all.str());
+    const auto prefix="  new-lang "+std::string(command)+" ";
+    bool found=false;
+    for (std::string line;std::getline(lines,line);) {
+        if (!line.starts_with(prefix)) continue;
+        out<<line<<'\n';
+        found=true;
+    }
+    return found;
+}
+}
+int main(int argc,char** argv) {
+    using namespace lang;
+    std::string path;
+    SourceProject project;
+    process_host::ProcessDeadline process_deadline;
+    process_host::ProcessOutput process_output;
+    const std::string_view driver=argc>1?argv[1]:"";
+    auto usage=[&] {
+        if (driver.empty() || !command_help(std::cerr,driver)) help(std::cerr);
+    };
+    try {
+        if (argc>=2 && std::string_view(argv[1])=="--help") {
+            if (argc==2 || (argc==3 && std::string_view(argv[2])=="all")) help(std::cout,argc==3);
+            else if (argc!=3 || !command_help(std::cout,argv[2]))
+                throw Diagnostic("E_ARGUMENT","expected --help, --help <command> or --help all");
+            return 0;
+        }
+        if (argc>=2 && std::string_view(argv[1])=="--version") {
+            if (argc>3 || (argc==3 && std::string_view(argv[2])!="--json"))
+                throw Diagnostic("E_ARGUMENT","expected --version or --version --json");
+            unsigned major=0,minor=0,patch=0;
+            LLVMGetVersion(&major,&minor,&patch);
+            std::string runtime=std::to_string(major)+"."+std::to_string(minor)+"."+std::to_string(patch);
+            if (argc==3) {
+                static_assert(sdk::component==detail::component_symbol);
+                static_assert(sdk::bundle_entry==NEW_LANG_BUNDLE_ENTRY_SYMBOL);
+                static_assert(sdk::bundle_info==NEW_LANG_BUNDLE_INFO_SYMBOL);
+                static_assert(sdk::bundle_timed==NEW_LANG_BUNDLE_TIMED_SYMBOL);
+                std::cout<<"{\"llvm_runtime\":\""<<runtime<<"\",\"release\":"<<sdk::metadata<<"}\n";
+            } else std::cout<<"LLVM headers: "<<LLVM_VERSION_STRING<<"; LLVM runtime: "<<runtime<<'\n';
+            return runtime==std::to_string(LLVM_VERSION_MAJOR)+"."+std::to_string(LLVM_VERSION_MINOR)+"."+std::to_string(LLVM_VERSION_PATCH)?0:1;
+        }
+        std::set<std::string_view> budgets;
+        // Package parsing shifts argv, so keep the original command for budget checks.
+        const bool application=driver=="start" || driver=="start-jit" || driver=="build" ||
+                               driver=="build-bundle" || driver=="emit-process";
+        const bool local=application || driver=="run" || driver=="jit" || driver=="repl" || driver=="test";
+        auto execution=local?ExecutionLimits::application():ExecutionLimits{};
+        auto read_budget=[&](int& index) {
+            std::string_view option=argv[index];
+            if (!option.starts_with("--")) return false;
+            auto name=option.substr(2);
+            if (name=="trace") {
+                if (execution.trace_calls) throw Diagnostic("E_ARGUMENT","duplicate --trace");
+                execution.trace_calls=true;
+                return true;
+            }
+            auto memory=memory_option(name);
+            const bool process_option=name=="file-io-bytes" || name=="output-bytes" ||
+                name=="output-timeout-ms" || name=="wall-ms" || name=="process-attempts";
+            if (!memory && name!="steps" && !process_option) return false;
+            if (process_option && !application)
+                throw Diagnostic("E_ARGUMENT",std::string(option)+" requires start, start-jit, build, build-bundle or emit-process");
+            if (!budgets.insert(name).second || index+1>=argc)
+                throw Diagnostic("E_ARGUMENT","expected one "+std::string(option)+" N option");
+            std::string_view value=argv[++index];
+            if (memory) set_memory_limit(execution,*memory,value);
+            else if (name=="process-attempts") execution.process_attempts=positive_budget(value);
+            else if (name=="file-io-bytes") execution.file_io_bytes=positive_budget(value);
+            else if (name=="output-bytes") execution.io_bytes=positive_budget(value);
+            else if (name=="wall-ms") execution.wall_ms=wall_limit(value);
+            else if (name=="output-timeout-ms") {
+#ifdef _WIN32
+                throw Diagnostic("E_ARGUMENT","--output-timeout-ms requires a POSIX host");
+#else
+                auto ms=positive_budget(value);
+                if (ms>UINT32_MAX) throw Diagnostic("E_ARGUMENT","output timeout must fit UInt[32]");
+                execution.output_timeout_ms=static_cast<uint32_t>(ms);
+#endif
+            } else execution.steps=positive_budget(value);
+            return true;
+        };
+        if (argc>=2 && std::string_view(argv[1])=="repl") {
+            bool jit=false;
+            std::optional<std::string> root;
+            for (int i=2;i<argc;++i) {
+                std::string_view option=argv[i];
+                if (option=="--jit" && !jit) jit=true;
+                else if (read_budget(i)) continue;
+                else if (option=="--root" && !root && i+1<argc) root=argv[++i];
+                else { usage();return 2; }
+            }
+            return run_repl(jit,root.value_or("."),execution);
+        }
+        if (argc<3) { usage(); return 2; }
+        std::string_view command=argv[1];
+        if (command=="check-registry") {
+            if (argc!=4) {usage(); return 2;}
+            const auto added=check_registry(argv[2],argv[3]);
+            std::cout<<"Verified registry, new releases: "<<added<<'\n';
+            return 0;
+        }
+        if (command=="fetch" || command=="registry-add") {
+            bool update=false;
+            GitFetchOptions options;
+            ReleaseChecks checks;
+            int i=2;
+            while (i<argc && std::string_view(argv[i]).starts_with("--")) {
+                std::string_view flag=argv[i++];
+                if (flag=="--") break;
+                if (command=="fetch" && flag=="--update" && !update) update=true;
+                else if (command=="registry-add" && (flag=="--target" || flag=="--client" || flag=="--test-client") && i<argc && *argv[i]) {
+                    auto& values=flag=="--target"?checks.targets:flag=="--client"?checks.clients:checks.test_clients;
+                    std::string value=argv[i++];
+                    if (flag=="--target" && value=="host") value.clear();
+                    if (std::find(values.begin(),values.end(),value)==values.end()) values.push_back(std::move(value));
+                }
+                else if (flag=="--ca-file" && options.ca_file.empty() && i<argc && *argv[i])
+                    options.ca_file=argv[i++];
+                else if (flag=="--credential-helper" && i+1<argc &&
+                         options.helpers.emplace(argv[i],argv[i+1]).second) i+=2;
+                else {usage(); return 2;}
+            }
+            if (command=="registry-add") {
+                if (i!=argc-2) {usage(); return 2;}
+                if (checks.targets.empty()) checks.targets.emplace_back();
+                bool added=PackageGraph::add_release(argv[i],argv[i+1],std::move(options),project,checks);
+                std::cout<<(added?"Added release":"Release unchanged")<<'\n';
+                return 0;
+            }
+            if (i!=argc-1) {usage(); return 2;}
+            PackageGraph graph(argv[i],update?PackageGraph::Lock::Update:PackageGraph::Lock::Fetch,
+                               std::move(options));
+            std::cout<<(graph.fetch()?"Updated Git sources":"Git sources unchanged")<<'\n';
+            return 0;
+        }
+        if (command=="lock") {
+            const bool check=std::string_view(argv[2])=="--check";
+            if (argc!=(check?4:3)) {usage(); return 2;}
+            PackageGraph graph(argv[check?3:2],check?PackageGraph::Lock::Required:PackageGraph::Lock::Refresh);
+            const bool changed=graph.lock(check);
+            std::cout<<(changed?"Updated ":"Verified ")<<graph.lock_path()<<'\n';
+            return 0;
+        }
+        if (command=="check-release") {
+            if (argc<4 || (argc-4)%3) {usage(); return 2;}
+            ReleaseClients clients;
+            for (int i=4;i<argc;i+=3) {
+                if (std::string_view(argv[i])!="--client") {usage(); return 2;}
+                clients[argv[i+1]].emplace_back(argv[i+2]);
+            }
+            return check_release(argv[2],argv[3],clients,project,project_diagnostic);
+        }
+        if (command=="check-api") {
+            if (argc<4 || argc%2) {usage(); return 2;}
+            const bool components=argc>4 && std::string_view(argv[4])=="--component";
+            for (int i=4;i<argc;i+=2)
+                if (std::string_view(argv[i])!=(components?"--component":"--client")) {usage(); return 2;}
+            return components?check_component_api(argc,argv,project):check_api(argc,argv,project);
+        }
+        auto lock_mode=PackageGraph::Lock::Auto;
+        std::string manifest;
+        if (std::string_view(argv[2])=="--package") {
+            if (argc<5 || !*argv[3]) {usage(); return 2;}
+            manifest=argv[3];
+            argc-=2;
+            argv+=2;
+            if (std::string_view(argv[2])=="--locked") {
+                if (argc<4) {usage(); return 2;}
+                lock_mode=PackageGraph::Lock::Required;
+                --argc;
+                ++argv;
+            }
+        }
+        const bool emit_process=command=="emit-process";
+        std::optional<NativeOptimization> optimization;
+        bool session=false;
+        auto test_mode=TestMode::Interpret;
+        std::optional<std::size_t> cache_budget;
+        if (emit_process || command=="test" || command=="check" || command=="start" || command=="start-jit" || command=="run" || command=="jit" || command=="build") {
+            // Consume only driver options before the source. Everything
+            // after the path belongs to the invoked program or function.
+            int first=2;
+            for (;first<argc;++first) {
+                std::string_view option=argv[first];
+                if ((emit_process || command=="build") && option.starts_with("-O")) {
+                    if (optimization) throw Diagnostic("E_ARGUMENT","duplicate optimization level");
+                    optimization=parse_optimization(option);
+                } else if (option=="--cache-bytes") {
+                    if (cache_budget || first+1>=argc)
+                        throw Diagnostic("E_ARGUMENT","expected one --cache-bytes N option");
+                    std::string_view text=argv[++first];
+                    std::size_t bytes{};
+                    auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),bytes);
+                    if (error!=std::errc{} || end!=text.data()+text.size())
+                        throw Diagnostic("E_ARGUMENT","cache budget must be a nonnegative decimal integer fitting the host size");
+                    cache_budget=bytes;
+                } else if (command=="test" && (option=="--jit" || option=="--both" || option=="--aot")) {
+                    if (test_mode!=TestMode::Interpret)
+                        throw Diagnostic("E_ARGUMENT","select at most one of --jit, --both and --aot");
+                    test_mode=option=="--jit"?TestMode::Jit:option=="--both"?TestMode::Both:TestMode::Aot;
+                } else if (command=="test" && option=="--wall-ms") {
+                    if (execution.wall_ms || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --wall-ms N");
+                    execution.wall_ms=wall_limit(argv[++first]);
+                } else if (command!="check" && read_budget(first)) continue;
+                else if (option=="--session" && (command=="build" || command=="check") && !session) session=true;
+                else if (option=="--") {++first;break;}
+                else break;
+            }
+            argc-=first-2;
+            argv+=first-2;
+            if (argc<3) {usage(); return 2;}
+        }
+        NativeOptions process_options;
+        process_options.process_limits=execution;
+        if (optimization) process_options.optimization=*optimization;
+        if (cache_budget && !session)
+            throw Diagnostic("E_ARGUMENT","--cache-bytes requires check --session or build --session");
+        if (session) {
+            auto budget=cache_budget.value_or(SessionLimits{}.cache_bytes);
+            if (command=="check" && argc==3) return project_session(argv[2],budget,manifest,lock_mode);
+            if (command=="build" && argc==4) return project_session(argv[2],budget,manifest,lock_mode,argv[3],process_options);
+            usage();
+            return 2;
+        }
+        std::optional<PackageGraph> packages;
+        if (!manifest.empty()) packages.emplace(manifest,lock_mode);
+        if (command=="test" && execution.wall_ms && test_mode!=TestMode::Aot)
+            throw Diagnostic("E_ARGUMENT","test --wall-ms requires --aot");
+        if (command=="test")
+            return run_tests({argv+2,static_cast<std::size_t>(argc-2)},packages?&*packages:nullptr,execution,test_mode);
+        bool specialize=false;
+        if (command=="build-bundle" || command=="build-component") {
+            int first=2;
+            for (;first<argc;++first) {
+                std::string_view option=argv[first];
+                if (command=="build-bundle" && read_budget(first)) continue;
+                if (option=="--trace") {
+                    if (execution.trace_calls) throw Diagnostic("E_ARGUMENT","duplicate --trace");
+                    execution.trace_calls=true;
+                } else if (command=="build-bundle" && option=="--cpu-specialized") {
+                    if (specialize) throw Diagnostic("E_ARGUMENT","duplicate --cpu-specialized");
+                    specialize=true;
+                } else if (option=="--") {++first;break;}
+                else break;
+            }
+            argc-=first-2;
+            argv+=first-2;
+        }
+        if (command=="build-bundle") {
+            const int output=2;
+            if (argc<=output+1) {usage(); return 2;}
+            if (argc-output-1>NEW_LANG_BUNDLE_MAX_PROFILES)
+                throw Diagnostic("E_ARGUMENT","too many bundle profiles");
+            std::vector<std::string_view> profiles(argv+output+1,argv+argc);
+            build_bundle(argv[output],profiles,project,packages?&*packages:nullptr,specialize,execution);
+            return 0;
+        }
+        const bool component=command=="check-component" || command=="build-component" || command=="run-component" || command=="component-session";
+        if (((command=="build-component" || command=="check-component") && argc!=5)
+            || (command=="run-component" && argc<5)
+            || (command=="component-session" && argc<6)
+            || (command=="check" && argc!=3)
+            || (command=="effects" && argc>4)
+            || ((command=="run" || command=="jit") && argc<4)
+            || (command=="emit-ir" && argc!=4)
+            || (command=="emit-object" && (argc<5 || argc>6))
+            || ((emit_process || command=="emit-entry") && (argc<4 || argc>5))
+            || (command=="build" && argc!=4)
+            || (!emit_process && !component && command!="check" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
+            usage(); return 2;
+        }
+        path=argv[2];
+        const auto limits=frontend::local_input;
+        auto functions=project.load(path,limits,packages?&*packages:nullptr);
+        auto module=hir::compile(functions,{limits.numeric,limits.nesting});
+        if (command=="check") {
+            std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
+            return 0;
+        }
+        if (command=="effects") {
+            auto show=[](const Function& f) {
+                std::cout<<display_symbol(f.name)<<": inferred "<<effects_str(f.inferred_effects)<<"; "
+                    <<(f.effect_upper?"upper bound ":"published ")<<effects_str(f.published_effects())<<'\n';
+            };
+            if (argc==4) show(module.function(project.name_for_command(argv[3])));
+            else for (const auto& f:module.get().functions) show(f);
+            return 0;
+        }
+        if (command=="build") {
+            build_project(module,project,path,argv[3],nullptr,process_options);
+            return 0;
+        }
+        if (command=="start" || command=="start-jit") {
+            const auto& f=module.entrypoint();
+            auto valid=validate_entry_arguments(f,argc-3,argv+3);
+            process_output.enable(execution.output_timeout_ms);
+            const auto sink=process_output.sink();
+            auto prepare=[] {
+                if (!process_host::prepare_console()) throw Diagnostic("E_IO","cannot configure console pipe error handling");
+            };
+            if (command=="start-jit") {
+                auto program=JitProgram::compile_process(module,process_options);
+                std::vector<uint8_t> packed;
+                if (!f.parameters.empty()) packed=process_host::pack_argv(argc-3,argv+3,valid);
+                if (program.entry().io_runtime) prepare();
+                process_deadline.start(execution.wall_ms);
+                auto status=entry_status(f.result,program.execute_process(packed,program.entry().io_runtime?&sink:nullptr));
+                process_deadline.stop();
+                return status;
+            }
+            auto args=entry_arguments(f,argc-3,argv+3);
+            if (f.inferred_effects&effect_io) prepare();
+            process_deadline.start(execution.wall_ms);
+            auto value=interpret(module,f.name,args,execution,nullptr,&sink,FileAccess::LocalWithStdin,ProcessAccess::Local);
+            auto status=entry_status(f.result,entry_projection(value));
+            process_deadline.stop();
+            return status;
+        }
+        const bool entry=emit_process || command=="emit-entry";
+        auto name=entry?module.entrypoint().name:project.name_for_command(argv[3]);
+        const auto& f=module.function(name);
+        if (f.implicit_script && !entry)
+            throw Diagnostic("E_FUNCTION","root script has no named callable entry; use start, start-jit or build",f.span);
+        check_entry_identity(f);
+        if (command=="build-component") {
+            project.protect_output(argv[4]);
+            auto dependencies=project_dependencies(project,path);
+            build_component(module,name,{path,project.source(path),dependencies},argv[4],execution.trace_calls);
+        } else if (command=="check-component") {
+            check_component(f,argv[4]);
+            std::cout<<"OK: checked 1 component v1 contract\n";
+        } else if (command=="run-component") {
+            auto args=call_arguments(f,argc-5,argv+5);
+            std::cout<<NativeComponent(f,argv[4]).execute(args).str()<<'\n';
+        } else if (command=="component-session") {
+            return component_session(f,project,argv[4],argv[5],call_arguments(f,argc-6,argv+6),functions);
+        } else if (command=="run" || command=="jit") {
+            auto args=call_arguments(f,argc-4,argv+4);
+            if (command=="jit")
+                std::cout<<JitProgram::compile(module,name,process_options).execute(args,execution).str()<<'\n';
+            else std::cout<<interpret(module,name,args,execution).str()<<'\n';
+        } else if (command=="emit-ir") {
+            std::cout<<emit_llvm_ir(module,name).text;
+        } else {
+            auto options=process_options;
+            int output_index=entry?3:4;
+            if (argc==output_index+2) options.target=argv[output_index+1];
+            project.protect_output(argv[output_index]);
+            auto bytes=[&] {
+                if (!emit_process) return emit_object(module,name,options).object;
+                auto dependencies=project_dependencies(project,path);
+                return emit_process_object(module,options,{path,project.source(path),dependencies}).object;
+            }();
+            std::ofstream out(argv[output_index],std::ios::binary|std::ios::trunc);
+            if (!out) throw Diagnostic("E_IO","cannot open object output");
+            out.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
+            out.close();
+            if (!out) throw Diagnostic("E_IO","cannot write object output");
+        }
+        return 0;
+    } catch (const Diagnostic& d) {
+        project_diagnostic(d,project);
+        return 1;
+    } catch (const std::exception& e) {
+        std::cerr<<"error[E_INTERNAL]: "<<e.what()<<'\n';
+        return 1;
+    }
+}

@@ -1,0 +1,7 @@
+from sensor import maximum
+
+function remaining(count: Int) -> Int:
+    return maximum() - count
+
+val available = remaining(84)
+console.write_line(f"Remaining: {available}")?

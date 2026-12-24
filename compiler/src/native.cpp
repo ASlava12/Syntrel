@@ -1,0 +1,4043 @@
+#include "inferred_errors.hpp"
+#include "compiler_stack.hpp"
+#include "lang/call_trace.hpp"
+#include "iteration_site.hpp"
+#include "lang/native.hpp"
+#include "mir_charge.hpp"
+#include "native_body_key.hpp"
+#include "native_internal.hpp"
+#include "native_call.hpp"
+#include "component_internal.hpp"
+#include "lang/bigint_runtime.h"
+#include "lang/bundle_abi.h"
+#include "lang/float_runtime.h"
+#include "lang/blob_runtime.h"
+#include "lang/file_runtime.h"
+#include "lang/child_process.h"
+#include "lang/console_runtime.h"
+#include "lang/list_runtime.h"
+#include "lang/numeric.hpp"
+
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/SHA256.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Intrinsics.h>
+#include <llvm/IR/IntrinsicInst.h>
+#include <llvm/IR/LegacyPassManager.h>
+#include <llvm/IR/Verifier.h>
+#include <llvm/IR/DiagnosticInfo.h>
+#include <llvm/Object/ObjectFile.h>
+#include <llvm/Support/Endian.h>
+#include <llvm/MC/TargetRegistry.h>
+#include <llvm/Passes/PassBuilder.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/raw_ostream.h>
+#include <llvm/Target/TargetMachine.h>
+#include <llvm/TargetParser/Host.h>
+
+#include <limits>
+#include <algorithm>
+#include <map>
+#include <bit>
+#include <memory>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace lang {
+namespace {
+unsigned width(const Type& t) { return t==Type::unit() || (t.is_storage_product() && !t.storage_count())?1:t.bits; }
+std::uint64_t byte_count(const Type& t) {
+    if (t.is_list()) return 8;
+    if (t.is_array()) {
+        if (!t.extent) return 1;
+        auto stride=byte_count(t.elements[0]);
+        if (stride>PTRDIFF_MAX/t.extent) throw Diagnostic("E_LIMIT","array wire size exceeds address space");
+        return stride*t.extent;
+    }
+    if (t.is_shared() || t.is_callable()) throw Diagnostic("E_ABI","identity/callable has no packed encoding");
+    if (t.is_sum()) {
+        std::uint64_t smallest=std::numeric_limits<std::uint64_t>::max();
+        for (const auto& payload:t.elements) {
+            std::uint64_t size=0;
+            for (const auto& field:payload.elements) {
+                auto bytes=byte_count(field);
+                if (bytes>PTRDIFF_MAX-4-size) throw Diagnostic("E_LIMIT","variant wire size exceeds address space");
+                size+=bytes;
+            }
+            smallest=std::min(smallest,size);
+        }
+        return 4+smallest;
+    }
+    if (t.is_storage_product()) {
+        std::uint64_t total=0;
+        for (const auto& field:t.elements) {
+            auto bytes=byte_count(field);
+            if (bytes>PTRDIFF_MAX-total) throw Diagnostic("E_LIMIT","product wire size exceeds address space");
+            total+=bytes;
+        }
+        return total?total:1; // empty nominal product has a canonical zero-byte value marker
+    }
+    if (t.is_blob()) return 8;
+    return t.is_big_integer()?5:(static_cast<std::uint64_t>(width(t))+7)/8;
+}
+[[noreturn]] void codegen_error(std::string message) { throw Diagnostic("E_CODEGEN",std::move(message)); }
+
+void initialize_targets() {
+    static const bool initialized=[] {
+        LLVMInitializeAArch64TargetInfo();
+        LLVMInitializeAArch64Target();
+        LLVMInitializeAArch64TargetMC();
+        LLVMInitializeAArch64AsmPrinter();
+        LLVMInitializeX86TargetInfo();
+        LLVMInitializeX86Target();
+        LLVMInitializeX86TargetMC();
+        LLVMInitializeX86AsmPrinter();
+        return true;
+    }();
+    (void)initialized;
+}
+std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,new_lang_bundle_cpu specialization) {
+    initialize_targets();
+    llvm::Triple triple(llvm::Triple::normalize(options.target.empty()?llvm::sys::getDefaultTargetTriple():options.target));
+    if ((triple.getArch()!=llvm::Triple::aarch64 && triple.getArch()!=llvm::Triple::x86_64)
+        || !(triple.isMacOSX() || triple.isOSLinux()))
+        throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
+    std::string message;
+    const auto* target=llvm::TargetRegistry::lookupTarget(triple,message);
+    if (!target) throw Diagnostic("E_TARGET",message);
+    const char* cpu="generic";
+    const char* features="";
+    switch (specialization) {
+    case NEW_LANG_BUNDLE_GENERIC: break;
+    case NEW_LANG_BUNDLE_X86_V3:
+        if (!triple.isOSLinux() || triple.getArch()!=llvm::Triple::x86_64)
+            throw Diagnostic("E_TARGET","x86-64-v3 bundle variant requires Linux x86-64");
+        cpu="x86-64-v3";
+        break;
+    case NEW_LANG_BUNDLE_ARM_CSSC:
+        if (triple.getArch()!=llvm::Triple::aarch64)
+            throw Diagnostic("E_TARGET","CSSC bundle variant requires AArch64");
+        features="+cssc";
+        break;
+    default: throw Diagnostic("E_TARGET","invalid bundle CPU specialization");
+    }
+    auto level=options.optimization==NativeOptimization::O0?llvm::CodeGenOptLevel::None:llvm::CodeGenOptLevel::Default;
+    auto result=std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
+        triple,cpu,features,llvm::TargetOptions{},llvm::Reloc::PIC_,std::nullopt,level));
+    if (!result || !result->createDataLayout().isLittleEndian()) codegen_error("unsupported target data layout");
+    return result;
+}
+void verify_llvm(llvm::Module& module) {
+    std::string message;
+    llvm::raw_string_ostream out(message);
+    if (llvm::verifyModule(module,&out)) codegen_error("invalid generated LLVM IR: "+out.str());
+}
+void optimize(llvm::Module& module, llvm::TargetMachine& target, NativeOptimization level) {
+    if (level==NativeOptimization::O0) return;
+    llvm::LoopAnalysisManager loops;
+    llvm::FunctionAnalysisManager functions;
+    llvm::CGSCCAnalysisManager cgscc;
+    llvm::ModuleAnalysisManager modules;
+    llvm::PassBuilder passes(&target);
+    passes.registerModuleAnalyses(modules);
+    passes.registerCGSCCAnalyses(cgscc);
+    passes.registerFunctionAnalyses(functions);
+    passes.registerLoopAnalyses(loops);
+    passes.crossRegisterProxies(loops,functions,cgscc,modules);
+    auto pipeline=passes.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
+    pipeline.run(module,modules);
+    verify_llvm(module);
+}
+
+std::vector<bool> reachable_blocks(const Function& f) {
+    std::vector<bool> seen(f.blocks.size(),false);
+    std::vector<BlockId> pending{0};
+    seen[0]=true;
+    for (std::size_t i=0;i<pending.size();++i)
+        for (const auto& edge : f.blocks[pending[i]].exit.edges)
+            if (!seen[edge.target]) { seen[edge.target]=true; pending.push_back(edge.target); }
+    return seen;
+}
+struct NativeGraph {
+    std::unordered_map<std::string_view,const Function*> definitions;
+    std::unordered_map<std::string_view,std::vector<bool>> blocks;
+    std::unordered_set<std::string_view> workers;
+    std::vector<const Function*> discovered;
+    std::vector<const Function*> ordered;
+};
+NativeGraph native_graph(const VerifiedModule& input,std::span<const Function* const> roots) {
+    NativeGraph graph;
+    for (const auto& f:input.get().functions) graph.definitions.emplace(f.name,&f);
+    auto visit=[&](const Function& fn) {
+        graph.blocks.emplace(fn.name,reachable_blocks(fn));
+        graph.discovered.push_back(&fn);
+    };
+    for (auto* root:roots) if (!graph.blocks.contains(root->name)) visit(*root);
+    for (std::size_t q=0;q<graph.discovered.size();++q) {
+        const auto& fn=*graph.discovered[q];
+        const auto& reachable=graph.blocks.at(fn.name);
+        for (std::size_t i=0;i<fn.blocks.size();++i) if (reachable[i]) {
+            for (const auto& inst:fn.blocks[i].instructions) {
+                for (const auto& target:inst.task_callees)
+                    if (!graph.blocks.contains(target)) visit(*graph.definitions.at(target));
+                if ((inst.op==Op::Call || inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) &&
+                    !graph.blocks.contains(inst.callee)) visit(*graph.definitions.at(inst.callee));
+            }
+        }
+    }
+    std::vector<std::string_view> tasks;
+    auto task=[&](std::string_view name){if (graph.workers.insert(name).second) tasks.push_back(name);};
+    auto trace=[&](const Function& f,bool nested) {
+        const auto& reached=graph.blocks.at(f.name);
+        for (std::size_t b=0;b<f.blocks.size();++b) if (reached[b])
+            for (const auto& inst:f.blocks[b].instructions) {
+                for (const auto& target:inst.task_callees) task(target);
+                if (nested && (inst.op==Op::Call || inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate)) task(inst.callee);
+            }
+    };
+    for (const auto* f:graph.discovered) trace(*f,false);
+    for (std::size_t i=0;i<tasks.size();++i) trace(*graph.definitions.at(tasks[i]),true);
+    for (const auto& fn:input.get().functions) if (graph.blocks.contains(fn.name)) graph.ordered.push_back(&fn);
+    return graph;
+}
+
+NativeGraph native_graph(const VerifiedModule& input,const Function& root) {
+    const Function* roots[]={&root};
+    return native_graph(input,roots);
+}
+
+class ProcessLocations {
+    struct SourceLines {std::string_view text;std::vector<uint64_t> starts;uint64_t scanned{};};
+    std::map<std::string_view,SourceLines,std::less<>> files_;
+public:
+    explicit ProcessLocations(ProcessSource source) {
+        if (!source.file.empty()) files_.try_emplace(source.file,SourceLines{source.text,{}});
+        for (const auto& file:source.dependencies)
+            if (!file.file.empty()) files_.try_emplace(file.file,SourceLines{file.text,{}});
+    }
+    std::pair<uint64_t,uint64_t> at(std::string_view file,uint64_t offset) {
+        auto found=files_.find(file);
+        if (found==files_.end() || offset>found->second.text.size()) return {};
+        auto& [text,starts,scanned]=found->second;
+        if (starts.empty()) starts.push_back(0);
+        // A trailing, unused declaration does not need a line index when
+        // every embedded site occurs before it.
+        for (;scanned<offset;++scanned) if (text[scanned]=='\n') starts.push_back(scanned+1);
+        auto line=std::upper_bound(starts.begin(),starts.end(),offset);
+        return {static_cast<uint64_t>(line-starts.begin()),offset-*(line-1)+1};
+    }
+};
+// Symbols are stable across insertions and generated specializations. The
+// process wrapper owns one descriptor per layout and each body's site base.
+struct Partition {
+    std::map<std::string,Type> descriptors;
+    std::vector<std::pair<std::string,uint32_t>> bases;
+    static std::string symbol(std::string_view name) {
+        llvm::SHA256 hash;
+        hash.update(llvm::StringRef(name));
+        return llvm::toHex(hash.final());
+    }
+    static std::string descriptor(const Type& type) {
+        std::string layout;
+        auto append=[&](auto&& self,const Type& t)->void {
+            layout+=std::to_string(static_cast<unsigned>(t.kind))+"."+std::to_string(t.bits)+"."+
+                    std::to_string(t.extent)+"(";
+            for (const auto& child:t.elements) self(self,child);
+            layout+=")";
+        };
+        append(append,type);
+        return "lang.desc."+symbol(layout);
+    }
+};
+
+std::optional<Type> arithmetic_site(const Instruction& inst) {
+    if (inst.result.type.is_integer() && (inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul
+        || inst.op==Op::Neg || inst.op==Op::FloorDiv || inst.op==Op::Shl)) return inst.result.type;
+    return {};
+}
+
+// A direct call into the iteration library is also its public diagnostic
+// site. Store the library's checked counter type and range assertion here
+// so a relocated site keeps its explanation, including on object reuse.
+NativeSite instruction_site(const NativeGraph& code,const Function& fn,const Instruction& inst) {
+    NativeSite result{inst.span,fn.name,arithmetic_site(inst),inst.diagnostic};
+    if (inst.op==Op::CallIndirect && inst.result.type.nominal=="Range") {
+        // range is the iteration library's first-class factory.
+        result.diagnostic=detail::range_step_message;
+    } else if (inst.op==Op::Call) {
+        const auto& target=*code.definitions.at(inst.callee);
+        if (detail::iteration_core(target)) {
+            const bool cursor=!target.parameters.empty() && target.parameters.front().type.nominal=="NumberedCursor";
+            if (cursor || target.name.starts_with(detail::numbered_next_name))
+                result.arithmetic=Type::natural(64);
+            // The core's only assertion is the range stride check. A
+            // NumberedCursor may itself wrap a manually constructed Range.
+            if (target.result.nominal=="Range" || (!target.parameters.empty() &&
+                (target.parameters.front().type.nominal=="Range" || cursor)))
+                result.diagnostic=detail::range_step_message;
+        }
+    }
+    return result;
+}
+
+// Replay the site order of Generator::function with today's spans and
+// messages. Only extra callee locations depend on the lowering decisions.
+void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObject& unit,
+                  std::vector<NativeSite>& sites) {
+    const auto& reached=code.blocks.at(fn.name);
+    const auto start=sites.size();
+    auto extra=unit.callee_sites.begin();
+    for (std::size_t n=0;n<fn.blocks.size();++n) if (reached[n]) {
+        const auto& block=fn.blocks[n];
+        for (const auto& inst:block.instructions) {
+            sites.push_back(instruction_site(code,fn,inst));
+            if (extra!=unit.callee_sites.end() && *extra==sites.size()-start) {
+                const auto& target=*code.definitions.at(inst.callee);
+                sites.push_back({target.span,target.name,{},{}});
+                ++extra;
+            }
+        }
+        sites.push_back({block.exit.span,fn.name,{},{}});
+    }
+    if (extra!=unit.callee_sites.end()) codegen_error("inconsistent cached callee sites");
+}
+
+class Generator {
+    const compiler_stack::Guard* decode_stack_{};
+    llvm::LLVMContext& context_;
+    llvm::Module& module_;
+    llvm::IRBuilder<> b_;
+    const NativeGraph& code_;
+    const Function& root_;
+    std::span<const Function* const> tests_{};
+    unsigned integer_bits_;
+    bool process_;
+    ExecutionLimits process_limits_;
+    std::optional<ProcessSource> artifact_source_;
+    NativeEntry entry_;
+    Partition* partition_{};
+    FunctionObject* body_unit_{};
+    llvm::Value* site_base_{};
+    llvm::Value* iteration_caller_{};
+    llvm::Value* site_number(uint32_t number) {
+        auto* local=b_.getInt32(number);
+        return site_base_ && number?b_.CreateAdd(site_base_,local):local;
+    }
+    llvm::Value* failure_site(uint32_t number) {
+        auto* local=site_number(number);
+        if (!iteration_caller_) return local;
+        return b_.CreateSelect(b_.CreateIsNotNull(iteration_caller_),iteration_caller_,local);
+    }
+    std::unordered_map<std::string,llvm::Function*> functions_;
+    llvm::Value* runtime_context_{};
+    llvm::Value* blob_context_{};
+    llvm::Value* wrapper_blob_peak_{};
+    llvm::Value* list_context_{};
+    llvm::Value* console_context_{};
+    llvm::Value* files_remaining_{};
+    llvm::Value* capture_remaining_{};
+    llvm::Value* wrapper_list_peak_{};
+    llvm::Value* wrapper_list_work_{};
+    std::vector<std::pair<Type,llvm::Constant*>> list_descriptors_;
+    struct WireDescriptor {Type type;bool variant;llvm::Constant* global;};
+    std::vector<WireDescriptor> wire_descriptors_;
+    std::unordered_map<llvm::Type*,llvm::Value*> slot_scratch_;
+    struct Handles {
+        std::vector<llvm::Value*> big,blob,list;
+        bool empty() const {return big.empty() && blob.empty() && list.empty();}
+        void append(const Handles& other) {
+            big.insert(big.end(),other.big.begin(),other.big.end());
+            blob.insert(blob.end(),other.blob.begin(),other.blob.end());
+            list.insert(list.end(),other.list.begin(),other.list.end());
+        }
+        std::size_t size() const {return big.size()+blob.size()+list.size();}
+    };
+    static std::size_t owned_leaves(const Type& type) {return type.bigint_leaves()+type.blob_leaves()+type.list_leaves();}
+    llvm::Value* acquire_scratch_{};
+    llvm::Value* release_scratch_{};
+    llvm::Value* fixed_scratch_{};
+    llvm::Value* text_join_scratch_{};
+    llvm::Value* decimal_status_{};
+    llvm::Value* float_parse_bits_{};
+
+    llvm::IntegerType* i32() { return b_.getInt32Ty(); }
+    llvm::IntegerType* i64() { return b_.getInt64Ty(); }
+    llvm::PointerType* ptr() { return b_.getPtrTy(); }
+    void check_width(const Type& t,const Span& span,bool stored=true) {
+        if (stored && t.is_callable()) callable_values_=true;
+        if (stored && t.is_heap_slots()) entry_.list_runtime=true;
+        if (stored && t.is_big_integer()) entry_.bigint_runtime=true;
+        if (stored && t.is_blob()) entry_.blob_runtime=true;
+        if (stored && t.is_float()) entry_.float_runtime=true;
+        if (t.is_fixed_integer() && t.bits>integer_bits_)
+            throw Diagnostic("E_LIMIT","integer width exceeds native lowering budget: "+t.str(),span);
+        for (const auto& e:t.elements) check_width(e,span,stored && !t.is_callable() && (!t.is_array() || t.extent));
+    }
+    llvm::Type* ty(const Type& t) {
+        // Code pointer + source site used for callee-argument budget
+        // diagnostics. The verifier guarantees exact hidden call ABI.
+        if (t.is_callable()) return llvm::StructType::get(context_,{ptr(),i32(),ptr()});
+        if (t.is_sum()) {
+            std::vector<llvm::Type*> fields{i32()};
+            for (const auto& payload:t.elements) fields.push_back(ty(payload));
+            return llvm::StructType::get(context_,fields);
+        }
+        if (t.indirect_array()) return ptr();
+        if (t.is_array()) return llvm::ArrayType::get(ty(t.elements[0]),t.extent);
+        if (t.is_storage_product()) {
+            std::vector<llvm::Type*> fields;
+            for (const auto& e:t.elements) fields.push_back(ty(e));
+            return llvm::StructType::get(context_,fields);
+        }
+        if (t.is_big_integer() || t.is_blob() || t.is_heap_slots()) return ptr();
+        return llvm::IntegerType::get(context_,width(t));
+    }
+    llvm::StructType* ref_type() {return llvm::StructType::get(context_,{ptr(),i32()});}
+    llvm::StructType* charge_type() {return llvm::StructType::get(context_,{i64(),i64(),i64()});}
+    llvm::StructType* summary_type() {return llvm::StructType::get(context_,{charge_type(),i64(),i64(),i64()});}
+    llvm::Value* entry_alloca(llvm::Type* type,std::string_view name) {
+        auto& entry=b_.GetInsertBlock()->getParent()->getEntryBlock();
+        llvm::IRBuilder<> allocation(&entry,entry.begin());
+        return allocation.CreateAlloca(type,nullptr,llvm::StringRef(name));
+    }
+    llvm::Value* element_slot(const Type& element,llvm::Value* value) {
+        auto* type=ty(element);
+        auto size=module_.getDataLayout().getTypeAllocSize(type).getFixedValue();
+        auto*& slot=slot_scratch_[type];
+        if (!slot) slot=entry_alloca(size?type:b_.getInt8Ty(),"list.element.slot");
+        if (size) b_.CreateStore(value,slot);
+        else b_.CreateStore(b_.getInt8(0),slot);
+        return slot;
+    }
+    llvm::Value* list_length(llvm::Value* list) {
+        return runtime("new_lang_list_length",i64(),{ptr()},{list});
+    }
+    llvm::Value* list_address(llvm::Value* list,llvm::Value* index) {
+        return runtime("new_lang_list_at",ptr(),{ptr(),i64()},{list,index});
+    }
+    llvm::Value* load_slot(const Type& element,llvm::Value* address) {
+        if (!module_.getDataLayout().getTypeAllocSize(ty(element)).getFixedValue()) return zero(element);
+        return b_.CreateAlignedLoad(ty(element),address,llvm::Align(1));
+    }
+    llvm::Value* list_item(const Type& element,llvm::Value* list,llvm::Value* index) {
+        return load_slot(element,list_address(list,index));
+    }
+    // The length is bounded at runtime. Each loop has fixed SSA state;
+    // no dynamic alloca or per-element compiler expansion.
+    template<class Emit>
+    llvm::Value* fold(llvm::Value* count,llvm::Value* initial,const Emit& emit,bool stop_on_false=false) {
+        auto* origin=b_.GetInsertBlock();
+        auto* fn=origin->getParent();
+        auto* head=llvm::BasicBlock::Create(context_,"list.loop",fn);
+        auto* body=llvm::BasicBlock::Create(context_,"list.body",fn);
+        auto* done=llvm::BasicBlock::Create(context_,"list.done",fn);
+        b_.CreateBr(head);b_.SetInsertPoint(head);
+        auto* index=b_.CreatePHI(i64(),2);
+        auto* state=b_.CreatePHI(initial->getType(),2);
+        index->addIncoming(b_.getInt64(0),origin);state->addIncoming(initial,origin);
+        llvm::Value* more=b_.CreateICmpULT(index,count);
+        if (stop_on_false) more=b_.CreateAnd(more,state);
+        b_.CreateCondBr(more,body,done);b_.SetInsertPoint(body);
+        auto* next=emit(index,state);
+        auto* increment=b_.CreateAdd(index,b_.getInt64(1));
+        auto* tail=b_.GetInsertBlock();
+        b_.CreateBr(head);index->addIncoming(increment,tail);state->addIncoming(next,tail);
+        b_.SetInsertPoint(done);
+        return state;
+    }
+    llvm::Value* sat_add(llvm::Value* a,llvm::Value* b) {
+        auto* sum=b_.CreateAdd(a,b);
+        return b_.CreateSelect(b_.CreateICmpULT(sum,a),b_.getInt64(UINT64_MAX),sum);
+    }
+    llvm::Constant* metadata(llvm::Constant* value,std::string_view name) {
+        return new llvm::GlobalVariable(module_,value->getType(),true,llvm::GlobalValue::PrivateLinkage,value,llvm::StringRef(name));
+    }
+    llvm::Constant* metadata_array(llvm::Type* element,const std::vector<llvm::Constant*>& items,std::string_view name) {
+        if (items.empty()) return null();
+        return metadata(llvm::ConstantArray::get(llvm::ArrayType::get(element,items.size()),items),name);
+    }
+    void slot_leaves(const Type& t,uint64_t offset,std::vector<llvm::Constant*>& leaves,llvm::StructType* leaf_type) {
+        if (t.is_callable()) {
+            auto env=module_.getDataLayout().getStructLayout(llvm::cast<llvm::StructType>(ty(t)))->getElementOffset(2);
+            leaves.push_back(llvm::ConstantStruct::get(leaf_type,{b_.getInt64(offset+env),b_.getInt32(NEW_LANG_PAYLOAD_LIST)}));
+            return;
+        }
+        if (t.is_big_integer() || t.is_blob() || t.is_heap_slots()) {
+            auto kind=t.is_big_integer()?NEW_LANG_PAYLOAD_BIG:t.is_blob()?NEW_LANG_PAYLOAD_BLOB:NEW_LANG_PAYLOAD_LIST;
+            leaves.push_back(llvm::ConstantStruct::get(leaf_type,{b_.getInt64(offset),b_.getInt32(kind)}));
+            return;
+        }
+        if (!owned_leaves(t)) return;
+        const auto& dl=module_.getDataLayout();
+        if (t.is_array()) {
+            auto stride=dl.getTypeAllocSize(ty(t.elements[0])).getFixedValue();
+            for (uint64_t i=0;i<t.extent;++i) slot_leaves(t.elements[0],offset+i*stride,leaves,leaf_type);
+        } else {
+            auto* layout=dl.getStructLayout(llvm::cast<llvm::StructType>(ty(t)));
+            for (unsigned i=0;i<t.storage_count();++i)
+                slot_leaves(t.storage_element(i),offset+layout->getElementOffset(i+(t.is_sum()?1:0)),leaves,leaf_type);
+        }
+    }
+    llvm::Constant* list_descriptor(const Type& element) {
+        for (const auto& [type,g]:list_descriptors_) if (type==element) return g;
+        auto* descriptor=llvm::StructType::get(context_,{i64(),i64(),i64(),ptr(),ptr(),i64()});
+        std::string name=partition_?Partition::descriptor(element):"list.descriptor";
+        if (partition_) {
+            if (auto* existing=module_.getNamedGlobal(name)) return existing;
+            if (body_unit_) {
+                partition_->descriptors.try_emplace(name,element);
+                auto* ref=new llvm::GlobalVariable(module_,descriptor,true,llvm::GlobalValue::ExternalLinkage,nullptr,name);
+                ref->setVisibility(llvm::GlobalValue::HiddenVisibility);
+                return ref;
+            }
+        }
+        auto* leaf=llvm::StructType::get(context_,{i64(),i32()});
+        std::vector<llvm::Constant*> leaves;
+        slot_leaves(element,0,leaves,leaf);
+        auto stride=std::max<uint64_t>(1,module_.getDataLayout().getTypeAllocSize(ty(element)).getFixedValue());
+        // Compute each physical slot's wire length once when the runtime
+        // materializes its storage. Nested List lengths are already cached.
+        auto* signature=llvm::FunctionType::get(i64(),{ptr()},false);
+        auto* measure=llvm::Function::Create(signature,llvm::GlobalValue::InternalLinkage,"list.wire.size",module_);
+        auto saved=b_.saveIP();
+        b_.SetInsertPoint(llvm::BasicBlock::Create(context_,"entry",measure));
+        auto* length=element.variable_encoding()?encoded_size(element,load_slot(element,&*measure->arg_begin())):
+            b_.getInt64(byte_count(element));
+        b_.CreateRet(length);b_.restoreIP(saved);
+        auto* initializer=llvm::ConstantStruct::get(descriptor,{b_.getInt64(stride),
+            b_.getInt64(list_base_charge(element,1)-list_logical_header_charge),b_.getInt64(leaves.size()),
+            metadata_array(leaf,leaves,"list.leaves"),measure,b_.getInt64(0)});
+        auto* global=new llvm::GlobalVariable(module_,descriptor,true,
+            partition_?llvm::GlobalValue::ExternalLinkage:llvm::GlobalValue::PrivateLinkage,initializer,name);
+        if (partition_) global->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        list_descriptors_.emplace_back(element,global);
+        return global;
+    }
+    llvm::Constant* wire_descriptor(const Type& t,bool variant=false) {
+        for (const auto& d:wire_descriptors_) if (d.type==t && d.variant==variant) return d.global;
+        uint32_t kind;uint64_t extent=0,slot=0;
+        std::vector<llvm::Constant*> children;
+        if (variant) {
+            kind=NEW_LANG_WIRE_VARIANT;
+            for (const auto& e:t.elements) children.push_back(wire_descriptor(e));
+            extent=children.size();
+        } else if (t==Type::unit()) kind=NEW_LANG_WIRE_UNIT;
+        else if (t.is_char()) kind=NEW_LANG_WIRE_CHAR;
+        else if (t.is_big_integer()) kind=NEW_LANG_WIRE_BIG;
+        else if (t.is_blob()) kind=t.is_text()?NEW_LANG_WIRE_TEXT:NEW_LANG_WIRE_BYTES;
+        else if (t.is_list() || t.is_array()) {
+            kind=t.is_list()?NEW_LANG_WIRE_LIST:NEW_LANG_WIRE_ARRAY;
+            extent=t.is_array()?t.extent:0;
+            if (t.heap_sequence()) slot=list_base_charge(t.elements[0],1)-list_logical_header_charge;
+            children.push_back(wire_descriptor(t.elements[0]));
+        } else if (t.is_sum() || t.is_storage_product()) {
+            kind=t.is_sum()?NEW_LANG_WIRE_SUM:NEW_LANG_WIRE_PRODUCT;
+            for (const auto& e:t.elements) children.push_back(wire_descriptor(e,t.is_sum()));
+            extent=children.size();
+        } else kind=NEW_LANG_WIRE_FIXED;
+        auto* descriptor=llvm::StructType::get(context_,{i32(),i32(),i64(),i64(),ptr()});
+        auto* global=metadata(llvm::ConstantStruct::get(descriptor,{b_.getInt32(kind),b_.getInt32(t.bits),
+            b_.getInt64(extent),b_.getInt64(slot),metadata_array(ptr(),children,"wire.children")}),"wire.descriptor");
+        wire_descriptors_.push_back({t,variant,global});return global;
+    }
+    void handles(const Type& t,llvm::Value* value,Handles& out) {
+        if (t.is_callable()) {
+            if (entry_.list_runtime) out.list.push_back(b_.CreateExtractValue(value,{2}));
+            return;
+        }
+        if (t.is_big_integer()) { out.big.push_back(value); return; }
+        if (t.is_blob()) { out.blob.push_back(value); return; }
+        if (t.is_heap_slots()) { out.list.push_back(value); return; }
+        for (unsigned i=0;i<t.storage_count();++i)
+            if (owned_leaves(t.storage_element(i))) handles(t.storage_element(i),b_.CreateExtractValue(value,{i+(t.is_sum()?1u:0u)}),out);
+    }
+    llvm::Value* compare_big_constant(llvm::Value* value,const llvm::APInt& bits) {
+        auto mag=bits.isNegative()?-bits:bits;
+        std::vector<std::uint8_t> bytes;
+        auto width=mag.getActiveBits();
+        for (std::uint64_t pos=0;pos<width;pos+=8) {
+            auto i=static_cast<unsigned>(pos);
+            bytes.push_back(static_cast<std::uint8_t>(mag.extractBitsAsZExtValue(std::min(8u,width-i),i)));
+        }
+        llvm::Constant* data=null();
+        if (!bytes.empty()) {
+            auto* init=llvm::ConstantDataArray::get(context_,bytes);
+            data=new llvm::GlobalVariable(module_,init->getType(),true,llvm::GlobalValue::PrivateLinkage,init,"comparison.magnitude");
+        }
+        return runtime("new_lang_big_compare_constant",i32(),{ptr(),i32(),i32(),ptr()},
+                       {value,b_.getInt32(bits.isNegative()),b_.getInt32(bytes.size()),data});
+    }
+    llvm::Value* range_valid(const Type& t,llvm::Value* payload) {
+        if (!t.range) return b_.getTrue();
+        const auto& base=t.elements[0];
+        llvm::Value* valid=b_.getTrue();
+        if (base.is_big_integer()) {
+            if (t.range->low) valid=b_.CreateAnd(valid,b_.CreateICmpSGE(compare_big_constant(payload,*t.range->low),b_.getInt32(0)));
+            if (t.range->high) valid=b_.CreateAnd(valid,b_.CreateICmpSLE(compare_big_constant(payload,*t.range->high),b_.getInt32(0)));
+            return valid;
+        }
+        auto* low=llvm::ConstantInt::get(context_,*t.range->low);
+        auto* high=llvm::ConstantInt::get(context_,*t.range->high);
+        auto* ge=base.is_signed()?b_.CreateICmpSGE(payload,low):b_.CreateICmpUGE(payload,low);
+        auto* le=base.is_signed()?b_.CreateICmpSLE(payload,high):b_.CreateICmpULE(payload,high);
+        return b_.CreateAnd(ge,le);
+    }
+    llvm::Value* invariant_valid(const Type& t,llvm::Value* value) {
+        llvm::Value* valid=b_.getTrue();
+        for (const auto& atom:t.invariants) {
+            auto* a=b_.CreateExtractValue(value,{atom.left});
+            llvm::Value* rhs=nullptr;
+            bool sign=t.elements[atom.left].is_signed();
+            if (t.elements[atom.left].is_big_integer()) {
+                if (atom.right)
+                    a=runtime("new_lang_big_compare",i32(),{ptr(),ptr()},{a,b_.CreateExtractValue(value,{*atom.right})});
+                else a=compare_big_constant(a,*atom.constant);
+                rhs=b_.getInt32(0);
+            } else rhs=atom.right?b_.CreateExtractValue(value,{*atom.right}):llvm::ConstantInt::get(context_,*atom.constant);
+            llvm::CmpInst::Predicate predicate;
+            switch (atom.relation) {
+            case Relation::Equal: predicate=llvm::CmpInst::ICMP_EQ;break;
+            case Relation::NotEqual: predicate=llvm::CmpInst::ICMP_NE;break;
+            case Relation::Less: predicate=sign?llvm::CmpInst::ICMP_SLT:llvm::CmpInst::ICMP_ULT;break;
+            case Relation::LessEqual: predicate=sign?llvm::CmpInst::ICMP_SLE:llvm::CmpInst::ICMP_ULE;break;
+            case Relation::Greater: predicate=sign?llvm::CmpInst::ICMP_SGT:llvm::CmpInst::ICMP_UGT;break;
+            case Relation::GreaterEqual: predicate=sign?llvm::CmpInst::ICMP_SGE:llvm::CmpInst::ICMP_UGE;break;
+            default: codegen_error("invalid verified invariant relation");
+            }
+            valid=b_.CreateAnd(valid,b_.CreateICmp(predicate,a,rhs));
+        }
+        return valid;
+    }
+    llvm::Type* float_type(const Type& type) {return type.bits==32?b_.getFloatTy():b_.getDoubleTy();}
+    llvm::Value* float_comparison(const Type& type,llvm::CmpInst::Predicate predicate,llvm::Value* a,llvm::Value* b) {
+        auto* fp=float_type(type);
+        return b_.CreateFCmp(predicate,b_.CreateBitCast(a,fp),b_.CreateBitCast(b,fp));
+    }
+    llvm::Value* float_bits(const Type& type,llvm::Value* value) {
+        auto* raw=b_.CreateBitCast(value,ty(type));
+        const auto magnitude=type.bits==32?0x7fffffffull:0x7fffffffffffffffull;
+        const auto infinity=type.bits==32?0x7f800000ull:0x7ff0000000000000ull;
+        const auto nan=type.bits==32?0x7fc00000ull:0x7ff8000000000000ull;
+        auto* masked=b_.CreateAnd(raw,magnitude);
+        return b_.CreateSelect(b_.CreateICmpUGT(masked,llvm::ConstantInt::get(ty(type),infinity)),
+                               llvm::ConstantInt::get(ty(type),nan),raw);
+    }
+    llvm::Value* equal(const Type& t,llvm::Value* a,llvm::Value* b) {
+        if (t.is_float()) return float_comparison(t,llvm::CmpInst::FCMP_OEQ,a,b);
+        if (t.heap_sequence()) {
+            auto* length=list_length(a);
+            auto* same=b_.CreateICmpEQ(length,list_length(b));
+            auto* count=t.has_float_equality()?length:b_.CreateSelect(b_.CreateICmpEQ(a,b),b_.getInt64(0),length);
+            return fold(count,same,[&](llvm::Value* index,llvm::Value*) {
+                return equal(t.elements[0],list_item(t.elements[0],a,index),list_item(t.elements[0],b,index));
+            },true);
+        }
+        if (t.is_blob()) {
+            auto* order=runtime("new_lang_blob_compare",i32(),{ptr(),ptr()},{a,b});
+            return b_.CreateICmpEQ(order,b_.getInt32(0));
+        }
+        if (t.is_big_integer()) {
+            auto* order=runtime("new_lang_big_compare",i32(),{ptr(),ptr()},{a,b});
+            return b_.CreateICmpEQ(order,b_.getInt32(0));
+        }
+        if (t.is_sum()) {
+            auto* f=b_.GetInsertBlock()->getParent();
+            auto* same=llvm::BasicBlock::Create(context_,"enum.same.tag",f);
+            auto* different=llvm::BasicBlock::Create(context_,"enum.not.equal",f);
+            auto* join=llvm::BasicBlock::Create(context_,"enum.equal",f);
+            auto* tag=b_.CreateExtractValue(a,{0});
+            b_.CreateCondBr(b_.CreateICmpEQ(tag,b_.CreateExtractValue(b,{0})),same,different);
+            b_.SetInsertPoint(same);
+            auto* dispatch=b_.CreateSwitch(tag,different,t.elements.size());
+            std::vector<std::pair<llvm::Value*,llvm::BasicBlock*>> results;
+            for (unsigned i=0;i<t.elements.size();++i) {
+                auto* block=llvm::BasicBlock::Create(context_,"enum.compare.payload",f);
+                dispatch->addCase(b_.getInt32(i),block);
+                b_.SetInsertPoint(block);
+                auto* result=equal(t.elements[i],b_.CreateExtractValue(a,{i+1}),b_.CreateExtractValue(b,{i+1}));
+                results.emplace_back(result,b_.GetInsertBlock());
+                b_.CreateBr(join);
+            }
+            b_.SetInsertPoint(different); b_.CreateBr(join);
+            b_.SetInsertPoint(join);
+            auto* phi=b_.CreatePHI(b_.getInt1Ty(),results.size()+1);
+            phi->addIncoming(b_.getFalse(),different);
+            for (auto [v,block]:results) phi->addIncoming(v,block);
+            return phi;
+        }
+        if (!t.is_storage_product()) return b_.CreateICmpEQ(a,b);
+        llvm::Value* result=b_.getTrue();
+        for (unsigned i=0;i<t.storage_count();++i)
+            result=b_.CreateAnd(result,equal(t.storage_element(i),b_.CreateExtractValue(a,{i}),b_.CreateExtractValue(b,{i})));
+        return result;
+    }
+    llvm::StructType* result_type(Type t) { return llvm::StructType::get(i32(),ty(t)); }
+    llvm::ConstantInt* status(std::int32_t s) { return b_.getInt32(s); }
+    llvm::Constant* zero(Type t) { return llvm::Constant::getNullValue(ty(t)); }
+    llvm::Constant* null() { return llvm::ConstantPointerNull::get(ptr()); }
+    llvm::Value* runtime(std::string_view name,llvm::Type* result,std::initializer_list<llvm::Type*> signature,
+                         std::initializer_list<llvm::Value*> args) {
+        auto callee=module_.getOrInsertFunction(llvm::StringRef(name),llvm::FunctionType::get(result,signature,false));
+        return b_.CreateCall(callee,args);
+    }
+    llvm::Value* runtime_status(llvm::Value* ctx) {
+        return runtime("new_lang_big_status",i32(),{ptr()},{ctx});
+    }
+    void runtime_destroy(llvm::Value* ctx) {
+        runtime("new_lang_big_context_destroy",b_.getVoidTy(),{ptr()},{ctx});
+    }
+
+    std::uint32_t site(const Span& span, const std::string& function, std::optional<Type> arithmetic={},std::string diagnostic={}) {
+        if (entry_.sites.size()>=std::numeric_limits<std::uint32_t>::max())
+            throw Diagnostic("E_LIMIT","too many native source sites",span);
+        entry_.sites.push_back({span,function,arithmetic,std::move(diagnostic)});
+        return static_cast<std::uint32_t>(entry_.sites.size());
+    }
+    uint32_t callee_site(const Function& target) {
+        auto number=site(target.span,target.name);
+        if (body_unit_) body_unit_->callee_sites.push_back(number-1);
+        return number;
+    }
+    llvm::Value* outcome(Type type, llvm::Value* code, llvm::Value* value) {
+        auto* result=llvm::Constant::getNullValue(result_type(type));
+        auto* with_code=b_.CreateInsertValue(result,code,{0});
+        return b_.CreateInsertValue(with_code,value,{1});
+    }
+    // Split at each dynamically checked operation. Failures return normally
+    // through the checked internal ABI (never trap or poison the IR).
+    void guard_code_dynamic(llvm::Value* condition, llvm::Value* steps_site_ptr, llvm::Value* location,
+                    llvm::Value* failure, Type return_type,llvm::Value* child_trace=nullptr,unsigned join_site=0) {
+        auto* f=b_.GetInsertBlock()->getParent();
+        auto* ok=llvm::BasicBlock::Create(context_,"checked",f);
+        auto* bad=llvm::BasicBlock::Create(context_,"failure",f);
+        b_.CreateCondBr(condition,ok,bad);
+        b_.SetInsertPoint(bad);
+        b_.CreateAlignedStore(location,steps_site_ptr,llvm::Align(1));
+        if (child_trace)
+            runtime("new_lang_trace_join",b_.getVoidTy(),{ptr(),ptr(),i32()},
+                {steps_site_ptr,child_trace,site_number(join_site)});
+        b_.CreateRet(outcome(return_type,failure,zero(return_type)));
+        b_.SetInsertPoint(ok);
+    }
+    void guard_code(llvm::Value* condition,llvm::Value* error_site,std::uint32_t location,llvm::Value* failure,Type return_type) {
+        guard_code_dynamic(condition,error_site,failure_site(location),failure,return_type);
+    }
+    void guard(llvm::Value* condition,llvm::Value* error_site,std::uint32_t location,
+               std::int32_t failure,Type return_type) {
+        guard_code(condition,error_site,location,status(failure),return_type);
+    }
+    llvm::Value* checked_big(llvm::Value* value,llvm::Value* error_site,std::uint32_t location,Type result) {
+        guard_code(b_.CreateIsNotNull(value),error_site,location,runtime_status(runtime_context_),result);
+        return value;
+    }
+    void transfer_kind(std::string_view symbol,llvm::Value* context,const std::vector<llvm::Value*>& acquire,const std::vector<llvm::Value*>& release,
+                  llvm::Value* error_site,llvm::Value* location,Type result) {
+        if (acquire.empty() && release.empty()) return;
+        auto prepare=[&](const std::vector<llvm::Value*>& values,llvm::Value* scratch)->llvm::Value* {
+            if (values.empty()) return null();
+            for (std::size_t i=0;i<values.size();++i) {
+                auto* slot=b_.CreateGEP(ptr(),scratch,b_.getInt64(i));
+                b_.CreateStore(values[i],slot);
+            }
+            return scratch;
+        };
+        auto* a=prepare(acquire,acquire_scratch_);
+        auto* r=prepare(release,release_scratch_);
+        auto* code=runtime(symbol,i32(),{ptr(),ptr(),i64(),ptr(),i64()},
+                           {context,a,b_.getInt64(acquire.size()),r,b_.getInt64(release.size())});
+        guard_code_dynamic(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+    }
+    llvm::Value* pack_refs(const Handles& values,llvm::Value* scratch) {
+        if (values.empty()) return null();
+        std::size_t i=0;
+        auto append=[&](const auto& handles,int32_t kind) {
+            for (auto* value:handles) {
+                auto* ref=b_.CreateGEP(ref_type(),scratch,b_.getInt64(i++));
+                b_.CreateStore(value,b_.CreateStructGEP(ref_type(),ref,0));
+                b_.CreateStore(b_.getInt32(kind),b_.CreateStructGEP(ref_type(),ref,1));
+            }
+        };
+        append(values.big,NEW_LANG_PAYLOAD_BIG);append(values.blob,NEW_LANG_PAYLOAD_BLOB);append(values.list,NEW_LANG_PAYLOAD_LIST);
+        return scratch;
+    }
+    void transfer_dynamic(const Handles& acquire,const Handles& release,
+                  llvm::Value* error_site,llvm::Value* location,Type result) {
+        if (entry_.list_runtime) {
+            if (acquire.empty() && release.empty()) return;
+            auto* a=pack_refs(acquire,acquire_scratch_);auto* r=pack_refs(release,release_scratch_);
+            auto* code=runtime("new_lang_list_transfer",i32(),{ptr(),ptr(),i64(),ptr(),i64()},
+                {list_context_,a,b_.getInt64(acquire.size()),r,b_.getInt64(release.size())});
+            guard_code_dynamic(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+            return;
+        }
+        transfer_kind("new_lang_big_transfer",runtime_context_,acquire.big,release.big,error_site,location,result);
+        transfer_kind("new_lang_blob_transfer",blob_context_,acquire.blob,release.blob,error_site,location,result);
+    }
+    void transfer(const Handles& acquire,const Handles& release,llvm::Value* error_site,std::uint32_t location,Type result) {
+        transfer_dynamic(acquire,release,error_site,failure_site(location),result);
+    }
+    void compare_list_work(const Type& t,llvm::Value* a,llvm::Value* b,llvm::Value* error_site,uint32_t location,const Type& result) {
+        if (!t.has_list_equality()) return;
+        Handles refs;handles(t,a,refs);handles(t,b,refs);
+        auto* code=runtime("new_lang_list_compare_work",i32(),{ptr(),ptr(),i64()},
+            {list_context_,pack_refs(refs,acquire_scratch_),b_.getInt64(refs.size())});
+        guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+    }
+    llvm::Value* list_status() {return runtime("new_lang_list_status",i32(),{ptr()},{list_context_});}
+    llvm::Value* checked_list(llvm::Value* value,llvm::Value* error_site,uint32_t location,const Type& result) {
+        guard_code(b_.CreateIsNotNull(value),error_site,location,list_status(),result);return value;
+    }
+    void checked_list_code(llvm::Value* code,llvm::Value* error_site,uint32_t location,const Type& result) {
+        guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+    }
+    llvm::Value* blob_status() {return runtime("new_lang_blob_status",i32(),{ptr()},{blob_context_});}
+    llvm::Value* checked_blob(llvm::Value* value,llvm::Value* error_site,std::uint32_t location,Type result) {
+        guard_code(b_.CreateIsNotNull(value),error_site,location,blob_status(),result);
+        return value;
+    }
+    void setup_scratch(const Function& f,const std::vector<bool>& reached) {
+        acquire_scratch_=release_scratch_=fixed_scratch_=text_join_scratch_=decimal_status_=float_parse_bits_=nullptr;
+        if (!entry_.bigint_runtime && !entry_.blob_runtime && !entry_.list_runtime) return;
+        auto count_owned=[](const std::vector<Binding>& bs) {
+            std::size_t total=0;
+            for (const auto& b:bs) total+=owned_leaves(b.type);
+            return total;
+        };
+        std::size_t acquire=owned_leaves(f.result), release=0, scratch=0, join=0;
+        bool big_decimal=false,parse_float=false;
+        auto parameters=count_owned(f.parameters);
+        std::unordered_map<Reg,Type> types;
+        for (auto p:f.parameters) types.emplace(p.id,p.type);
+        for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n]) {
+            for (auto p:f.blocks[n].parameters) types.emplace(p.id,p.type);
+            for (const auto& inst:f.blocks[n].instructions) types.emplace(inst.result.id,inst.result.type);
+        }
+        for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n]) {
+            const auto& block=f.blocks[n];
+            std::size_t owned=count_owned(block.parameters);
+            for (const auto& inst:block.instructions) {
+                auto leaves=owned_leaves(inst.result.type);
+                if (leaves) {
+                    owned+=leaves;
+                    if (inst.op==Op::Array || inst.op==Op::ArrayFill || inst.op==Op::ListToArray || inst.op==Op::ReplaceIndex || inst.op==Op::Index || inst.op==Op::GetIndex || inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::Project || inst.op==Op::ReplaceField
+                        || inst.op==Op::SharedGet || inst.op==Op::FunctionWiden || inst.op==Op::MakeVariant || inst.op==Op::VariantProject || inst.op==Op::WrapDistinct || inst.op==Op::UnwrapDistinct || inst.op==Op::TryConstruct || inst.op==Op::EncodeUtf8 || inst.op==Op::DecodeUtf8)
+                        acquire=std::max(acquire,leaves);
+                    if (inst.op==Op::ConvertExact) {
+                        auto source=types.at(inst.operands[0]);
+                        if (source.is_big_integer()) acquire=std::max(acquire,std::size_t(1));
+                        else scratch=std::max(scratch,static_cast<std::size_t>(byte_count(source)));
+                    }
+                }
+                if (inst.op==Op::TextJoin) join=std::max(join,inst.operands.size());
+                if (inst.op==Op::FloatText) scratch=std::max(scratch,std::size_t(NEW_LANG_FLOAT_TEXT_CAPACITY));
+                if (inst.op==Op::ParseFloat) parse_float=true;
+                if (inst.op==Op::IntegerText) {
+                    const auto& source=types.at(inst.operands[0]);
+                    if (source.is_big_integer()) big_decimal=true;
+                    else scratch=std::max(scratch,static_cast<std::size_t>(byte_count(source)));
+                }
+                if (inst.op==Op::TryConvert) {
+                    const auto& source=types.at(inst.operands[0]);
+                    const auto& target=inst.result.type.type_arguments[0];
+                    const auto& base=target.is_distinct()?target.elements[0]:target;
+                    if (base.is_big_integer()) {
+                        if (source.is_big_integer()) acquire=std::max(acquire,std::size_t(1));
+                        else scratch=std::max(scratch,static_cast<std::size_t>(byte_count(source)));
+                    } else if (source.is_big_integer())
+                        scratch=std::max(scratch,static_cast<std::size_t>(byte_count(base)));
+                }
+                if ((inst.op==Op::Equal || inst.op==Op::NotEqual) && types.at(inst.operands[0]).has_list_equality())
+                    acquire=std::max(acquire,2*owned_leaves(types.at(inst.operands[0])));
+                if (inst.op==Op::Call) acquire=std::max(acquire,count_owned(code_.definitions.at(inst.callee)->parameters));
+                if (inst.op==Op::CallIndirect) {
+                    const auto& callable=types.at(inst.operands[0]);
+                    std::size_t total=0;
+                    for (std::size_t i=0;i<callable.parameter_count();++i) total+=owned_leaves(callable.elements[i]);
+                    acquire=std::max(acquire,total);
+                }
+            }
+            release=std::max(release,owned+parameters);
+            for (const auto& edge:block.exit.edges)
+                acquire=std::max(acquire,count_owned(f.blocks[edge.target].parameters));
+        }
+        if (acquire) acquire_scratch_=b_.CreateAlloca(entry_.list_runtime?static_cast<llvm::Type*>(ref_type()):ptr(),b_.getInt64(acquire),"big.acquire");
+        if (release) release_scratch_=b_.CreateAlloca(entry_.list_runtime?static_cast<llvm::Type*>(ref_type()):ptr(),b_.getInt64(release),"big.release");
+        if (scratch) fixed_scratch_=b_.CreateAlloca(b_.getInt8Ty(),b_.getInt64(scratch),"big.fixed");
+        if (join) text_join_scratch_=b_.CreateAlloca(ptr(),b_.getInt64(join),"text.join");
+        if (big_decimal) decimal_status_=b_.CreateAlloca(i32(),nullptr,"decimal.status");
+        if (parse_float) float_parse_bits_=b_.CreateAlloca(i64(),nullptr,"float.parse.bits");
+    }
+    void consume(llvm::Value* steps,llvm::Value* error_site,std::uint32_t location,Type return_type) {
+        if (process_ && process_limits_.steps==UINT64_MAX) return;
+        auto* left=b_.CreateAlignedLoad(i64(),steps,llvm::Align(8),"steps.left");
+        guard(b_.CreateICmpNE(left,b_.getInt64(0)),error_site,location,NEW_LANG_STEP_LIMIT,return_type);
+        // A cached JIT body can be called both with and without a budget.
+        // Preserve the sentinel across instructions and checked task joins.
+        auto* next=b_.CreateSub(left,b_.getInt64(1));
+        if (!process_) next=b_.CreateSelect(b_.CreateICmpEQ(left,b_.getInt64(UINT64_MAX)),left,next);
+        b_.CreateAlignedStore(next,steps,llvm::Align(8));
+    }
+    void inventory(const Function& f) {
+        const auto& blocks=code_.blocks.at(f.name);
+        check_width(f.result,f.span);
+        for (auto p : f.parameters) check_width(p.type,f.span);
+        for (std::size_t n=0;n<f.blocks.size();++n) if (blocks[n]) {
+            for (auto p : f.blocks[n].parameters) check_width(p.type,f.span);
+            for (const auto& inst : f.blocks[n].instructions) {
+                check_width(inst.result.type,inst.span);
+                if (inst.op==Op::TaskGroup) entry_.task_runtime=true;
+                if (inst.op==Op::StdinBegin && process_) entry_.blob_runtime=true;
+                if (inst.op==Op::ClosureCreate) entry_.list_runtime=true;
+                if (is_console_write(inst.op)) entry_.io_runtime=true;
+                if (process_ && (inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline)) entry_.capture_runtime=true;
+                if (process_ && (inst.op==Op::ReadGroup || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op))) entry_.files_runtime=true;
+            }
+        }
+    }
+    void inventory() {
+        for (const auto* f:code_.discovered) inventory(*f);
+    }
+
+    // Only partitioned process builds use this internal ABI. The wrapper
+    // and each worker own one context. Direct and indirect calls forward
+    // its address, including slots they do not themselves use.
+    enum RuntimeSlot : unsigned {Big,Blob,List,Console,Files,Capture,Slots};
+    llvm::Value* invocation_{};
+    bool callable_values_{};
+    bool guarded_stack_{};
+    llvm::Value* stack_floor_{};
+    llvm::Value* thread_floor() {
+        auto* window=module_.getNamedGlobal("lang.stack.window");
+        if (!window) {
+            window=new llvm::GlobalVariable(module_,i64(),true,llvm::GlobalValue::ExternalLinkage,
+                body_unit_?nullptr:b_.getInt64(UINT64_MAX),"lang.stack.window");
+            window->setVisibility(llvm::GlobalValue::HiddenVisibility);
+            if (!body_unit_)
+                window->setSection(module_.getTargetTriple().isOSBinFormatMachO()?"__DATA,__lang_stack":".lang_stack");
+        }
+        // The emitter fills this word after register allocation and spills.
+        auto* frame=b_.CreateLoad(i64(),window,true,"stack.frame");
+        return runtime("new_lang_stack_floor",i64(),{i64()},{frame});
+    }
+    llvm::Value* room_for_call(llvm::Value* floor) {
+        auto* save=llvm::Intrinsic::getOrInsertDeclaration(&module_,llvm::Intrinsic::stacksave,{ptr()});
+        return b_.CreateICmpUGT(b_.CreatePtrToInt(b_.CreateCall(save),i64()),floor);
+    }
+    // Only the small public ABI stub runs before the first check. Keep the
+    // unpacker / worker dispatch (which may spill large aggregates) separate.
+    llvm::Function* stack_entry(llvm::Function* outer,llvm::StructType* jobs=nullptr,unsigned count=0) {
+        if (!guarded_stack_) return outer;
+        auto signature=outer->getFunctionType()->params();
+        std::vector<llvm::Type*> types(signature.begin(),signature.end());
+        types.push_back(i64());
+        auto* body=llvm::Function::Create(llvm::FunctionType::get(i32(),types,false),
+            llvm::GlobalValue::InternalLinkage,"lang.checked",module_);
+        body->addFnAttr(llvm::Attribute::NoInline);
+        b_.SetInsertPoint(llvm::BasicBlock::Create(context_,"stack.entry",outer));
+        auto* floor=thread_floor();
+        if (!jobs) {
+            auto* site=outer->getArg(process_?3:outer->arg_size()-1);
+            wrapper_guard(b_.CreateIsNotNull(site),NEW_LANG_BAD_ARGUMENT);
+            b_.CreateAlignedStore(status(0),site,llvm::Align(1));
+            wrapper_guard(room_for_call(floor),NEW_LANG_STACK_LIMIT);
+        } else {
+            auto* ready=llvm::BasicBlock::Create(context_,"stack.ok",outer);
+            auto* failed=llvm::BasicBlock::Create(context_,"stack.failed",outer);
+            auto* done=llvm::BasicBlock::Create(context_,"stack.done",outer);
+            b_.CreateCondBr(room_for_call(floor),ready,failed);
+            b_.SetInsertPoint(failed);
+            auto* dispatch=b_.CreateSwitch(outer->getArg(1),done,count);
+            for (unsigned i=0;i<count;++i) {
+                auto* report=llvm::BasicBlock::Create(context_,"stack.report",outer);
+                dispatch->addCase(b_.getInt32(i),report);
+                b_.SetInsertPoint(report);
+                auto* slot=b_.CreateStructGEP(jobs,outer->getArg(0),3+3*i);
+                auto size=module_.getDataLayout().getTypeAllocSize(jobs->getElementType(3+3*i));
+                b_.CreateMemSet(slot,b_.getInt8(0),size.getFixedValue(),llvm::Align(1));
+                b_.CreateAlignedStore(status(NEW_LANG_STACK_LIMIT),slot,llvm::Align(1));
+                b_.CreateBr(done);
+            }
+            b_.SetInsertPoint(done);
+            b_.CreateRet(status(2));
+            b_.SetInsertPoint(ready);
+        }
+        std::vector<llvm::Value*> args;
+        for (auto& arg:outer->args()) args.push_back(&arg);
+        args.push_back(floor);
+        b_.CreateRet(b_.CreateCall(body,args));
+        return body;
+    }
+    llvm::StructType* context_type() {
+        return llvm::StructType::get(context_,std::vector<llvm::Type*>(Slots,ptr()));
+    }
+    llvm::Value* make_context(std::array<llvm::Value*,Slots> values) {
+        auto* type=context_type();
+        auto* ctx=b_.CreateAlloca(type,nullptr,"invocation");
+        for (unsigned i=0;i<Slots;++i)
+            b_.CreateStore(values[i]?values[i]:null(),b_.CreateStructGEP(type,ctx,i));
+        return ctx;
+    }
+    void forward_context(std::vector<llvm::Value*>& params) {
+        if (guarded_stack_) params.push_back(stack_floor_);
+        if (partition_) {params.push_back(invocation_);return;}
+        if (entry_.bigint_runtime) params.push_back(runtime_context_);
+        if (entry_.blob_runtime) params.push_back(blob_context_);
+        if (entry_.list_runtime) params.push_back(list_context_);
+        if (entry_.io_runtime) params.push_back(console_context_);
+        if (entry_.files_runtime) params.push_back(files_remaining_);
+        if (entry_.capture_runtime) params.push_back(capture_remaining_);
+    }
+    llvm::Function* declare(const Function& f) {
+        if (auto it=functions_.find(f.name);it!=functions_.end()) return it->second;
+        std::vector<llvm::Type*> params{ptr(),ptr(),i64()};
+        if (guarded_stack_) params.push_back(i64());
+        if (partition_) params.push_back(ptr());
+        else {
+            if (entry_.bigint_runtime) params.push_back(ptr());
+            if (entry_.blob_runtime) params.push_back(ptr());
+            if (entry_.list_runtime) params.push_back(ptr());
+            if (entry_.io_runtime) params.push_back(ptr());
+            if (entry_.files_runtime) params.push_back(ptr());
+            if (entry_.capture_runtime) params.push_back(ptr());
+        }
+        params.push_back(ptr()); // uniform invocation-local closure environment
+        for (std::size_t i=0;i<f.visible_parameter_count();++i) params.push_back(ty(f.parameters[i].type));
+        auto* signature=llvm::FunctionType::get(result_type(f.result),params,false);
+        auto name=partition_?Partition::symbol(f.name):std::to_string(functions_.size());
+        auto* native=llvm::Function::Create(signature,partition_?llvm::GlobalValue::ExternalLinkage:
+            llvm::GlobalValue::InternalLinkage,"lang.fn."+name,module_);
+        if (partition_) native->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        functions_.emplace(f.name,native);
+        return native;
+    }
+    llvm::Function* target_function(const std::string& name) {
+        return declare(*code_.definitions.at(name));
+    }
+    llvm::Intrinsic::ID overflow_intrinsic(Op op, bool sign) {
+        switch (op) {
+        case Op::Add: return sign?llvm::Intrinsic::sadd_with_overflow:llvm::Intrinsic::uadd_with_overflow;
+        case Op::Sub: return sign?llvm::Intrinsic::ssub_with_overflow:llvm::Intrinsic::usub_with_overflow;
+        case Op::Mul: return sign?llvm::Intrinsic::smul_with_overflow:llvm::Intrinsic::umul_with_overflow;
+        default: codegen_error("invalid checked arithmetic operation");
+        }
+    }
+    llvm::Value* negative(llvm::Value* value,Type t) {
+        return t.is_signed()?b_.CreateICmpSLT(value,zero(t)):b_.getFalse();
+    }
+    llvm::Value* saturate(Type t,llvm::Value* negative_result) {
+        auto min=t.is_signed()?llvm::APInt::getSignedMinValue(t.bits):llvm::APInt(t.bits,0);
+        auto max=t.is_signed()?llvm::APInt::getSignedMaxValue(t.bits):llvm::APInt::getAllOnes(t.bits);
+        return b_.CreateSelect(negative_result,llvm::ConstantInt::get(context_,min),llvm::ConstantInt::get(context_,max));
+    }
+    llvm::Value* finish_overflow(Type t,llvm::Value* value,llvm::Value* overflow,llvm::Value* negative_result,
+                                  llvm::Value* error_site,std::uint32_t location,Type return_type) {
+        if (t.overflow==OverflowPolicy::Checked)
+            guard(b_.CreateNot(overflow),error_site,location,NEW_LANG_OVERFLOW,return_type);
+        else if (t.overflow==OverflowPolicy::Saturating)
+            return b_.CreateSelect(overflow,saturate(t,negative_result),value);
+        return value;
+    }
+    llvm::Value* arithmetic(Op op,Type t,llvm::Value* a,llvm::Value* b,
+                              llvm::Value* error_site,std::uint32_t location,Type return_type) {
+        if (t.overflow==OverflowPolicy::Wrapping) {
+            if (op==Op::Add) return b_.CreateAdd(a,b);
+            if (op==Op::Sub) return b_.CreateSub(a,b);
+            return b_.CreateMul(a,b);
+        }
+        auto* intrinsic=llvm::Intrinsic::getOrInsertDeclaration(&module_,overflow_intrinsic(op,t.is_signed()),{ty(t)});
+        auto* evaluated=b_.CreateCall(intrinsic,{a,b});
+        auto* value=b_.CreateExtractValue(evaluated,{0});
+        auto* overflow=b_.CreateExtractValue(evaluated,{1});
+        llvm::Value* sign=b_.getFalse();
+        if (op==Op::Sub && !t.is_signed()) sign=b_.getTrue();
+        else if (t.is_signed()) sign=op==Op::Mul?b_.CreateXor(negative(a,t),negative(b,t)):negative(a,t);
+        return finish_overflow(t,value,overflow,sign,error_site,location,return_type);
+    }
+    // Restoring unsigned long division for non-native bit widths.
+    // LLVM's target legalization for arbitrary-width udiv/urem is not a
+    // portable contract. This loop uses only add/sub, comparison and
+    // constant shifts with a widened remainder (not an arbitrary libcall).
+    std::pair<llvm::Value*,llvm::Value*> unsigned_divrem(llvm::Value* a,llvm::Value* den,unsigned bits) {
+        if (bits<=64) return {b_.CreateUDiv(a,den),b_.CreateURem(a,den)};
+        auto* int_ty=llvm::IntegerType::get(context_,bits);
+        auto* rem_ty=llvm::IntegerType::get(context_,bits+1);
+        auto* den_wide=b_.CreateZExt(den,rem_ty);
+        auto* before=b_.GetInsertBlock();
+        auto* function=before->getParent();
+        auto* loop=llvm::BasicBlock::Create(context_,"divide.loop",function);
+        auto* done=llvm::BasicBlock::Create(context_,"divide.done",function);
+        b_.CreateBr(loop);
+        b_.SetInsertPoint(loop);
+        auto* count=b_.CreatePHI(i32(),2,"divide.count");
+        auto* numerator=b_.CreatePHI(int_ty,2,"divide.numerator");
+        auto* quotient=b_.CreatePHI(int_ty,2,"divide.quotient");
+        auto* remainder=b_.CreatePHI(rem_ty,2,"divide.remainder");
+        count->addIncoming(b_.getInt32(bits),before);
+        numerator->addIncoming(a,before);
+        quotient->addIncoming(llvm::ConstantInt::get(int_ty,0),before);
+        remainder->addIncoming(llvm::ConstantInt::get(rem_ty,0),before);
+
+        auto* high=b_.CreateZExt(b_.CreateLShr(numerator,bits-1),rem_ty);
+        auto* partial=b_.CreateOr(b_.CreateShl(remainder,1),high);
+        auto* enough=b_.CreateICmpUGE(partial,den_wide);
+        auto* next_rem=b_.CreateSelect(enough,b_.CreateSub(partial,den_wide),partial);
+        auto* next_q=b_.CreateOr(b_.CreateShl(quotient,1),b_.CreateZExt(enough,int_ty));
+        auto* next_num=b_.CreateShl(numerator,1);
+        auto* next_count=b_.CreateSub(count,b_.getInt32(1));
+        count->addIncoming(next_count,loop);
+        numerator->addIncoming(next_num,loop);
+        quotient->addIncoming(next_q,loop);
+        remainder->addIncoming(next_rem,loop);
+        b_.CreateCondBr(b_.CreateICmpNE(next_count,b_.getInt32(0)),loop,done);
+        b_.SetInsertPoint(done);
+        return {next_q,b_.CreateTrunc(next_rem,int_ty)};
+    }
+    llvm::Value* division(Op op,Type t,llvm::Value* a,llvm::Value* den,
+                            llvm::Value* error_site,std::uint32_t location,Type return_type) {
+        guard(b_.CreateICmpNE(den,zero(t)),error_site,location,NEW_LANG_DIVIDE_ZERO,return_type);
+        if (!t.is_signed()) {
+            auto [q,r]=unsigned_divrem(a,den,t.bits);
+            return op==Op::FloorDiv?q:r;
+        }
+        // Use unsigned magnitudes, including abs(MIN), so even i1 never
+        // evaluates a signed MIN / -1 operation in LLVM.
+        auto* aneg=negative(a,t);
+        auto* bneg=negative(den,t);
+        auto* sign=b_.CreateXor(aneg,bneg);
+        auto* abs_a=b_.CreateSelect(aneg,b_.CreateNeg(a),a);
+        auto* abs_b=b_.CreateSelect(bneg,b_.CreateNeg(den),den);
+        auto* overflow=b_.CreateAnd(b_.CreateICmpEQ(a,llvm::ConstantInt::get(context_,llvm::APInt::getSignedMinValue(t.bits))),
+                                    b_.CreateICmpEQ(den,llvm::ConstantInt::get(context_,llvm::APInt::getAllOnes(t.bits))));
+        if (op==Op::FloorDiv && t.overflow==OverflowPolicy::Checked)
+            guard(b_.CreateNot(overflow),error_site,location,NEW_LANG_OVERFLOW,return_type);
+        auto [q,r]=unsigned_divrem(abs_a,abs_b,t.bits);
+        auto* adjust=b_.CreateAnd(sign,b_.CreateICmpNE(r,zero(t)));
+        if (op==Op::Mod) {
+            auto* trunc_r=b_.CreateSelect(aneg,b_.CreateNeg(r),r);
+            return b_.CreateAdd(trunc_r,b_.CreateSelect(adjust,den,zero(t)));
+        }
+        auto* trunc_q=b_.CreateSelect(sign,b_.CreateNeg(q),q);
+        auto* floor_q=b_.CreateSub(trunc_q,b_.CreateZExtOrTrunc(adjust,ty(t)));
+        if (t.overflow==OverflowPolicy::Saturating)
+            return b_.CreateSelect(overflow,saturate(t,b_.getFalse()),floor_q);
+        return floor_q;
+    }
+    llvm::Value* shift(Op op,Type t,llvm::Value* a,Type count_type,llvm::Value* count,
+                         llvm::Value* error_site,std::uint32_t location,Type return_type) {
+        if (count_type.is_signed())
+            guard(b_.CreateNot(negative(count,count_type)),error_site,location,NEW_LANG_NEGATIVE_SHIFT,return_type);
+        unsigned comparison_bits=std::max(count_type.bits,static_cast<unsigned>(std::bit_width(t.bits)));
+        auto* compare_ty=llvm::IntegerType::get(context_,comparison_bits);
+        auto* wide=b_.CreateZExtOrTrunc(count,compare_ty);
+        auto* large=b_.CreateICmpUGE(wide,llvm::ConstantInt::get(compare_ty,t.bits));
+        // LLVM shift operands must be strictly less than the width. Select
+        // a safe count before computing even the ultimately unused branch.
+        auto* safe_count=b_.CreateZExtOrTrunc(b_.CreateSelect(large,llvm::ConstantInt::get(compare_ty,0),wide),ty(t));
+        auto* sign=negative(a,t);
+        if (op==Op::Shr) {
+            auto* shifted=t.is_signed()?b_.CreateAShr(a,safe_count):b_.CreateLShr(a,safe_count);
+            auto* extension=b_.CreateSelect(sign,llvm::ConstantInt::get(context_,llvm::APInt::getAllOnes(t.bits)),zero(t));
+            return b_.CreateSelect(large,extension,shifted);
+        }
+        auto* shifted=b_.CreateShl(a,safe_count);
+        auto* value=b_.CreateSelect(large,zero(t),shifted);
+        if (t.overflow==OverflowPolicy::Wrapping) return value;
+        auto* reverse=t.is_signed()?b_.CreateAShr(shifted,safe_count):b_.CreateLShr(shifted,safe_count);
+        auto* overflow=b_.CreateSelect(large,b_.CreateICmpNE(a,zero(t)),b_.CreateICmpNE(reverse,a));
+        return finish_overflow(t,value,overflow,sign,error_site,location,return_type);
+    }
+    llvm::Value* big_literal(const Value& literal,llvm::Value* site_ptr,std::uint32_t location,Type result) {
+        std::vector<std::uint8_t> bytes;
+        auto bits=literal.bits.getBitWidth();
+        for (std::uint64_t pos=0;pos<bits;pos+=8) {
+            auto i=static_cast<unsigned>(pos);
+            bytes.push_back(static_cast<std::uint8_t>(literal.bits.extractBitsAsZExtValue(std::min(8u,bits-i),i)));
+        }
+        auto* init=llvm::ConstantDataArray::get(context_,bytes);
+        auto* data=new llvm::GlobalVariable(module_,init->getType(),true,llvm::GlobalValue::PrivateLinkage,init,"big.literal");
+        auto* value=runtime("new_lang_big_from_bits",ptr(),{ptr(),i32(),i32(),ptr()},
+                            {runtime_context_,b_.getInt32(bits),b_.getInt32(1),data});
+        return checked_big(value,site_ptr,location,result);
+    }
+    llvm::Value* list_literal(const Value& v,llvm::Value* site_ptr,uint32_t location,const Type& result) {
+        // Serialize only the compile-time constant into immutable module
+        // data. The execution representation is always typed slots. A
+        // cached wire size bounds a shared DAG before host expansion.
+        NativeEntry wire{"list.literal",entry_.sites.at(location-1).span,{v.type},v.type,v.resources().wire_bytes,8,{}};
+        auto packed=pack_arguments(wire,{v});
+        auto* data=metadata(llvm::ConstantDataArray::get(context_,packed),"list.literal");
+        auto* offset=entry_alloca(i64(),"list.literal.offset");
+        b_.CreateStore(b_.getInt64(0),offset);
+        auto check=[&](llvm::Value* condition,llvm::Value* code) {
+            guard_code(condition,site_ptr,location,code,result);
+        };
+        return decode(v.type,data,b_.getInt64(packed.size()),offset,check);
+    }
+    llvm::Value* literal(const Value& v,llvm::Value* site_ptr,std::uint32_t location,const Type& result) {
+        if (v.type.heap_sequence()) return list_literal(v,site_ptr,location,result);
+        if (v.type.is_big_integer()) return big_literal(v,site_ptr,location,result);
+        if (v.type.is_blob()) {
+            llvm::Constant* data=null();
+            if (!v.data.empty()) {
+                auto* init=llvm::ConstantDataArray::getString(context_,llvm::StringRef(v.data.bytes()),false);
+                data=new llvm::GlobalVariable(module_,init->getType(),true,llvm::GlobalValue::PrivateLinkage,init,"blob.literal");
+            }
+            auto* value=runtime("new_lang_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
+                                {blob_context_,data,b_.getInt64(v.data.size()),b_.getInt32(v.type.is_text())});
+            return checked_blob(value,site_ptr,location,result);
+        }
+        if (v.type.is_sum()) {
+            auto tag=static_cast<unsigned>(v.bits.getZExtValue());
+            llvm::Value* aggregate=b_.CreateInsertValue(zero(v.type),b_.getInt32(tag),{0});
+            llvm::Value* payload=zero(v.type.elements[tag]);
+            for (unsigned i=0;i<v.elements.size();++i)
+                payload=b_.CreateInsertValue(payload,literal(v.elements[i],site_ptr,location,result),{i});
+            return b_.CreateInsertValue(aggregate,payload,{tag+1});
+        }
+        if (!v.type.is_storage_product()) return llvm::ConstantInt::get(context_,v.bits);
+        llvm::Value* aggregate=zero(v.type);
+        for (unsigned i=0;i<v.elements.size();++i)
+            aggregate=b_.CreateInsertValue(aggregate,literal(v.elements[i],site_ptr,location,result),{i});
+        return aggregate;
+    }
+    llvm::Value* big_convert(llvm::Value* arg,Type from,llvm::Value* site_ptr,std::uint32_t location,Type result) {
+        if (from.is_big_integer()) {
+            transfer(Handles{{arg},{},{}},{},site_ptr,location,result);
+            return arg;
+        }
+        auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(from)*8));
+        auto* packed=b_.CreateZExtOrTrunc(arg,packed_type);
+        b_.CreateAlignedStore(packed,fixed_scratch_,llvm::Align(1));
+        auto* value=runtime("new_lang_big_from_bits",ptr(),{ptr(),i32(),i32(),ptr()},
+                            {runtime_context_,b_.getInt32(from.bits),b_.getInt32(from.is_signed()),fixed_scratch_});
+        return checked_big(value,site_ptr,location,result);
+    }
+    // Compare an integer register to a mathematical, canonical signed
+    // constant without a conversion that might allocate or overflow.
+    llvm::Value* bound_check(llvm::Value* value,const Type& source,const llvm::APInt& bound,bool lower) {
+        if (source.is_big_integer()) {
+            auto* order=compare_big_constant(value,bound);
+            return lower?b_.CreateICmpSGE(order,b_.getInt32(0)):b_.CreateICmpSLE(order,b_.getInt32(0));
+        }
+        auto constant=Value::big_integer(bound);
+        if (!numeric::representable(constant,source))
+            return b_.getInt1(lower==bound.isNegative());
+        auto* rhs=llvm::ConstantInt::get(context_,numeric::convert_exact(constant,source).bits);
+        if (source.is_signed()) return lower?b_.CreateICmpSGE(value,rhs):b_.CreateICmpSLE(value,rhs);
+        return lower?b_.CreateICmpUGE(value,rhs):b_.CreateICmpULE(value,rhs);
+    }
+    static llvm::APInt math_bound(const llvm::APInt& bits,bool signed_type) {
+        return signed_type?bits.sextOrTrunc(bits.getSignificantBits()):bits.zextOrTrunc(bits.getActiveBits()+1);
+    }
+    llvm::Value* result_ok(const Type& result,llvm::Value* value) {
+        auto* payload=b_.CreateInsertValue(zero(result.elements[0]),value,{0});
+        return b_.CreateInsertValue(zero(result),payload,{1});
+    }
+    llvm::Value* result_error_value(const Type& result,llvm::Value* error) {
+        auto* payload=b_.CreateInsertValue(zero(result.elements[1]),error,{0});
+        return b_.CreateInsertValue(b_.CreateInsertValue(zero(result),b_.getInt32(1),{0}),payload,{2});
+    }
+    llvm::Value* result_error(const Type& result,llvm::Value* tag) {
+        return result_error_value(result,b_.CreateInsertValue(zero(result.type_arguments[1]),tag,{0}));
+    }
+    llvm::Value* normalized_index(llvm::Value* value,const Type& source) {
+        constexpr auto maximum=static_cast<std::uint64_t>(INT64_MAX);
+        auto* max=b_.getInt64(maximum);
+        auto* min=b_.getInt64(static_cast<std::uint64_t>(-INT64_MAX));
+        if (source.is_big_integer()) {
+            auto* magnitude=runtime("new_lang_big_count",i64(),{ptr()},{value});
+            auto* clamped=b_.CreateSelect(b_.CreateICmpUGT(magnitude,max),max,magnitude);
+            auto* sign=runtime("new_lang_big_negative",i32(),{ptr()},{value});
+            return b_.CreateSelect(b_.CreateICmpNE(sign,b_.getInt32(0)),b_.CreateNeg(clamped),clamped);
+        }
+        auto* converted=source.is_signed()?b_.CreateSExtOrTrunc(value,i64()):b_.CreateZExtOrTrunc(value,i64());
+        auto upper=llvm::APInt(64,maximum);
+        auto lower=-upper;
+        return b_.CreateSelect(bound_check(value,source,lower,true),
+            b_.CreateSelect(bound_check(value,source,upper,false),converted,max),min);
+    }
+    llvm::Value* array_index(const Instruction& inst,const Type& source,const Type& count_type,
+                             llvm::Value* array,llvm::Value* count,llvm::Value* error_site,
+                             std::uint32_t location,const Type& return_type) {
+        auto* idx=normalized_index(count,count_type);
+        auto* valid=b_.CreateICmpULT(idx,b_.getInt64(source.extent)); // negative values are huge unsigned
+        const auto& element=source.elements[0];
+        // Allocate a bounded fixed slot in the function entry, never
+        // dynamically in a loop. Only the checked success path loads.
+        auto read=[&]() -> llvm::Value* {
+            auto& entry=b_.GetInsertBlock()->getParent()->getEntryBlock();
+            llvm::IRBuilder<> allocation(&entry,entry.begin());
+            auto* slot=allocation.CreateAlloca(ty(source),nullptr,"array.index.slot");
+            b_.CreateStore(array,slot);
+            return b_.CreateLoad(ty(element),b_.CreateGEP(ty(source),slot,{b_.getInt64(0),idx}));
+        };
+        llvm::Value* selected=nullptr;
+        if (inst.op==Op::Index) {
+            guard(valid,error_site,location,NEW_LANG_INDEX,return_type);
+            selected=source.extent?read():zero(element);
+        } else if (!source.extent) selected=zero(inst.result.type);
+        else {
+            auto* function=b_.GetInsertBlock()->getParent();
+            auto* yes=llvm::BasicBlock::Create(context_,"array.index.some",function);
+            auto* no=llvm::BasicBlock::Create(context_,"array.index.none",function);
+            auto* join=llvm::BasicBlock::Create(context_,"array.index.join",function);
+            b_.CreateCondBr(valid,yes,no);
+            b_.SetInsertPoint(yes);
+            auto* element_value=read();
+            auto* payload=b_.CreateInsertValue(zero(inst.result.type.elements[1]),element_value,{0});
+            auto* some=b_.CreateInsertValue(b_.CreateInsertValue(zero(inst.result.type),b_.getInt32(1),{0}),payload,{2});
+            b_.CreateBr(join);
+            b_.SetInsertPoint(no); b_.CreateBr(join);
+            b_.SetInsertPoint(join);
+            auto* phi=b_.CreatePHI(ty(inst.result.type),2);
+            phi->addIncoming(some,yes);phi->addIncoming(zero(inst.result.type),no);
+            selected=phi;
+        }
+        Handles copied;
+        handles(inst.result.type,selected,copied);
+        transfer(copied,{},error_site,location,return_type);
+        return selected;
+    }
+    llvm::Value* array_write(const Instruction& inst,const Type& source,const Type& count_type,
+                             const std::vector<llvm::Value*>& args,llvm::Value* error_site,
+                             std::uint32_t location,const Type& return_type) {
+        auto* idx=normalized_index(args[1],count_type);
+        guard(b_.CreateICmpULT(idx,b_.getInt64(source.extent)),error_site,location,NEW_LANG_INDEX,return_type);
+        if (inst.op==Op::CheckIndex) return idx;
+        llvm::Value* value=zero(source);
+        if (source.extent) {
+            auto& entry=b_.GetInsertBlock()->getParent()->getEntryBlock();
+            llvm::IRBuilder<> allocation(&entry,entry.begin());
+            auto* slot=allocation.CreateAlloca(ty(source),nullptr,"array.replace.slot");
+            b_.CreateStore(args[0],slot);
+            b_.CreateStore(args[2],b_.CreateGEP(ty(source),slot,{b_.getInt64(0),idx}));
+            value=b_.CreateLoad(ty(source),slot);
+        }
+        Handles copied;
+        handles(source,value,copied);
+        transfer(copied,{},error_site,location,return_type);
+        return value;
+    }
+    llvm::Value* heap_array(const Type& array,llvm::Value* slots,bool repeat,
+                            llvm::Value* error_site,uint32_t location,const Type& result) {
+        auto* descriptor=list_descriptor(array.elements.front());
+        auto* count=b_.getInt64(array.extent);
+        auto* value=repeat?runtime("new_lang_list_repeat",ptr(),{ptr(),ptr(),ptr(),i64()},
+                                   {list_context_,descriptor,slots,count}):
+                           runtime("new_lang_list_create",ptr(),{ptr(),ptr(),ptr(),i64(),i32()},
+                                   {list_context_,descriptor,slots,count,b_.getInt32(1)});
+        return checked_list(value,error_site,location,result);
+    }
+    llvm::Value* list_construct(const Type& type,const std::vector<llvm::Value*>& args,
+                               llvm::Value* error_site,uint32_t location,const Type& result) {
+        const auto& element=type.elements[0];
+        auto* descriptor=list_descriptor(element);
+        auto* charge=entry_alloca(charge_type(),"list.constructor.charge");
+        b_.CreateStore(llvm::Constant::getNullValue(charge_type()),charge);
+        for (auto* value:args) {
+            auto* code=runtime("new_lang_list_measure_slot",i32(),{ptr(),ptr(),ptr(),ptr()},
+                {list_context_,descriptor,element_slot(element,value),charge});
+            checked_list_code(code,error_site,location,result);
+        }
+        auto* builder=checked_list(runtime("new_lang_list_begin",ptr(),{ptr(),ptr(),i64(),ptr()},
+            {list_context_,descriptor,b_.getInt64(args.size()),charge}),error_site,location,result);
+        for (auto* value:args) {
+            auto* code=runtime("new_lang_list_put",i32(),{ptr(),ptr(),ptr()},
+                {list_context_,builder,element_slot(element,value)});
+            checked_list_code(code,error_site,location,result);
+        }
+        return checked_list(runtime("new_lang_list_finish",ptr(),{ptr(),ptr()},{list_context_,builder}),error_site,location,result);
+    }
+    llvm::Value* byte_order(llvm::Value* packed,bool little) {
+        auto bits=packed->getType()->getIntegerBitWidth();
+        if (bits==8 || little==module_.getDataLayout().isLittleEndian()) return packed;
+        // llvm.bswap requires an even byte count. Discard the extra low byte after swapping.
+        auto* width=b_.getIntNTy(bits+(bits%16));
+        auto* swap=llvm::Intrinsic::getOrInsertDeclaration(&module_,llvm::Intrinsic::bswap,{width});
+        llvm::Value* reversed=b_.CreateCall(swap,{b_.CreateZExtOrTrunc(packed,width)});
+        if (bits%16) reversed=b_.CreateTrunc(b_.CreateLShr(reversed,8),packed->getType());
+        return reversed;
+    }
+    llvm::Value* read_number_bytes(const Type& result,llvm::Value* source,bool little,llvm::Value* offset) {
+        const auto& target=result.type_arguments.front();
+        auto count=byte_count(target);
+        auto* start=b_.GetInsertBlock();
+        auto* read=llvm::BasicBlock::Create(context_,"bytes.read",start->getParent());
+        auto* done=llvm::BasicBlock::Create(context_,"bytes.done",start->getParent());
+        auto* size=runtime("new_lang_blob_byte_length",i64(),{ptr()},{source});
+        // Avoid offset + count overflow. Only form a field address on the valid path.
+        auto* valid=offset?b_.CreateAnd(b_.CreateICmpUGE(size,b_.getInt64(count)),
+                                       b_.CreateICmpULE(offset,b_.CreateSub(size,b_.getInt64(count)))):
+                           b_.CreateICmpEQ(size,b_.getInt64(count));
+        b_.CreateCondBr(valid,read,done);
+        b_.SetInsertPoint(read);
+        auto* data=runtime("new_lang_blob_data",ptr(),{ptr()},{source});
+        if (offset) data=b_.CreateGEP(b_.getInt8Ty(),data,offset);
+        auto* width=b_.getIntNTy(count*8);
+        auto* packed=byte_order(b_.CreateAlignedLoad(width,data,llvm::Align(1)),little);
+        auto* value=b_.CreateTruncOrBitCast(packed,ty(target));
+        auto* canonical=b_.CreateIntCast(value,width,target.is_signed());
+        auto* none=zero(result);
+        auto* some=b_.CreateInsertValue(b_.CreateInsertValue(none,b_.getInt32(1),{0}),value,{2,0});
+        auto* option=b_.CreateSelect(b_.CreateICmpEQ(canonical,packed),some,none);
+        b_.CreateBr(done);
+        b_.SetInsertPoint(done);
+        auto* phi=b_.CreatePHI(ty(result),2);
+        phi->addIncoming(none,start);
+        phi->addIncoming(option,read);
+        return phi;
+    }
+    llvm::Value* list_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                          const std::unordered_map<Reg,Type>& types,llvm::Value* error_site,uint32_t location,const Type& result) {
+        const auto& source=types.at(inst.operands[0]);
+        const auto& element=source.elements[0];
+        auto* list=args[0];
+        switch (inst.op) {
+        case Op::ListLength:return list_length(list);
+        case Op::ListToArray: {
+            const auto& array=inst.result.type;
+            guard(b_.CreateICmpEQ(list_length(list),b_.getInt64(array.extent)),error_site,location,NEW_LANG_INDEX,result);
+            // List slots are contiguous with the target element allocation
+            // stride. A zero-size aggregate needs no address, even for [].
+            if (array.indirect_array())
+                return heap_array(array,list_address(list,b_.getInt64(0)),false,error_site,location,result);
+            auto* value=array.extent?load_slot(array,list_address(list,b_.getInt64(0))):zero(array);
+            Handles copied;
+            handles(array,value,copied);
+            transfer(copied,{},error_site,location,result);
+            return value;
+        }
+        case Op::Add:return checked_list(runtime("new_lang_list_concat",ptr(),{ptr(),ptr(),ptr()},
+            {list_context_,list,args[1]}),error_site,location,result);
+        case Op::ListAppend:return checked_list(runtime(inst.transferred.empty()?"new_lang_list_append":"new_lang_list_append_owned",ptr(),{ptr(),ptr(),ptr()},
+            {list_context_,list,element_slot(element,args[1])}),error_site,location,result);
+        case Op::CheckIndex:case Op::ReplaceIndex: {
+            auto* index=normalized_index(args[1],types.at(inst.operands[1]));
+            guard(b_.CreateICmpULT(index,list_length(list)),error_site,location,NEW_LANG_INDEX,result);
+            if (inst.op==Op::CheckIndex) return index;
+            return checked_list(runtime("new_lang_list_replace",ptr(),{ptr(),ptr(),i64(),ptr()},
+                {list_context_,list,index,element_slot(element,args[2])}),error_site,location,result);
+        }
+        case Op::Index:case Op::GetIndex: {
+            auto* index=normalized_index(args[1],types.at(inst.operands[1]));
+            auto* address=list_address(list,index);
+            auto* valid=b_.CreateIsNotNull(address);
+            llvm::Value* selected;
+            if (inst.op==Op::Index) {
+                guard(valid,error_site,location,NEW_LANG_INDEX,result);
+                selected=load_slot(element,address);
+            } else {
+                auto* fn=b_.GetInsertBlock()->getParent();
+                auto* yes=llvm::BasicBlock::Create(context_,"list.get.some",fn);
+                auto* no=llvm::BasicBlock::Create(context_,"list.get.none",fn);
+                auto* join=llvm::BasicBlock::Create(context_,"list.get.join",fn);
+                b_.CreateCondBr(valid,yes,no);b_.SetInsertPoint(yes);
+                auto* payload=b_.CreateInsertValue(zero(inst.result.type.elements[1]),load_slot(element,address),{0});
+                auto* some=b_.CreateInsertValue(b_.CreateInsertValue(zero(inst.result.type),b_.getInt32(1),{0}),payload,{2});
+                b_.CreateBr(join);b_.SetInsertPoint(no);b_.CreateBr(join);b_.SetInsertPoint(join);
+                auto* phi=b_.CreatePHI(ty(inst.result.type),2);
+                phi->addIncoming(some,yes);phi->addIncoming(zero(inst.result.type),no);
+                selected=phi;
+            }
+            Handles copied;handles(inst.result.type,selected,copied);transfer(copied,{},error_site,location,result);
+            return selected;
+        }
+        case Op::Slice:case Op::TrySlice: {
+            llvm::Value* bounds[3]{b_.getInt64(0),b_.getInt64(0),b_.getInt64(0)};
+            unsigned arg=1;
+            for (unsigned i=0;i<3;++i) if (*inst.index&(1u<<i)) {
+                bounds[i]=normalized_index(args[arg],types.at(inst.operands[arg]));++arg;
+            }
+            llvm::Value* slice;
+            if (source.is_array() && !source.indirect_array()) {
+                auto stride=module_.getDataLayout().getTypeAllocSize(ty(element)).getFixedValue();
+                slice=runtime("new_lang_array_slice",ptr(),{ptr(),ptr(),ptr(),i64(),i64(),i32(),i64(),i64(),i64()},
+                    {list_context_,list_descriptor(element),element_slot(source,args[0]),b_.getInt64(source.extent),
+                     b_.getInt64(stride),b_.getInt32(*inst.index),bounds[0],bounds[1],bounds[2]});
+            } else {
+                slice=runtime("new_lang_list_slice",ptr(),{ptr(),ptr(),i32(),i64(),i64(),i64()},
+                    {list_context_,list,b_.getInt32(*inst.index),bounds[0],bounds[1],bounds[2]});
+            }
+            if (inst.op==Op::Slice) return checked_list(slice,error_site,location,result);
+            auto* fn=b_.GetInsertBlock()->getParent();
+            auto* good=llvm::BasicBlock::Create(context_,"list.slice.ok",fn);
+            auto* bad=llvm::BasicBlock::Create(context_,"list.slice.err",fn);
+            auto* join=llvm::BasicBlock::Create(context_,"list.slice.join",fn);
+            b_.CreateCondBr(b_.CreateIsNotNull(slice),good,bad);b_.SetInsertPoint(bad);
+            auto* code=list_status();
+            auto* bounds_error=b_.CreateICmpEQ(code,status(NEW_LANG_SLICE_BOUNDS));
+            auto* step_error=b_.CreateICmpEQ(code,status(NEW_LANG_SLICE_STEP));
+            guard_code(b_.CreateOr(bounds_error,step_error),error_site,location,code,result);
+            auto* err=result_error(inst.result.type,b_.CreateSelect(bounds_error,b_.getInt32(0),b_.getInt32(1)));
+            auto* failure=b_.GetInsertBlock();b_.CreateBr(join);b_.SetInsertPoint(good);
+            auto* ok=result_ok(inst.result.type,slice);b_.CreateBr(join);b_.SetInsertPoint(join);
+            auto* phi=b_.CreatePHI(ty(inst.result.type),2);phi->addIncoming(ok,good);phi->addIncoming(err,failure);return phi;
+        }
+        default:codegen_error("invalid verified List operation");
+        }
+    }
+    llvm::Value* char_valid(llvm::Value* scalar) {
+        auto* t=llvm::cast<llvm::IntegerType>(scalar->getType());
+        auto c=[&](unsigned v){return llvm::ConstantInt::get(t,v);};
+        return b_.CreateAnd(b_.CreateICmpULE(scalar,c(0x10ffff)),
+            b_.CreateOr(b_.CreateICmpULT(scalar,c(0xd800)),b_.CreateICmpUGT(scalar,c(0xdfff))));
+    }
+    std::pair<llvm::Value*,llvm::Value*> process_timeout(llvm::Value* value) {
+        if (!value->getType()->isStructTy()) return {b_.getInt32(1),value};
+        auto* present=b_.CreateExtractValue(value,{0});
+        // Never pass an inactive variant payload across the ABI.
+        auto* ms=b_.CreateSelect(b_.CreateIsNotNull(present),b_.CreateExtractValue(value,{2,0}),b_.getInt32(0));
+        return {present,ms};
+    }
+    llvm::Value* process_pipeline(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                                  llvm::Value* error_site,uint32_t location,const Type& return_type) {
+        const auto& result=inst.result.type;
+        if (!entry_.capture_runtime) return result_error(result,status(0));
+        auto* count=list_length(args[0]);
+        auto* attempts=b_.CreateLoad(i64(),capture_remaining_);
+        guard(b_.CreateICmpULE(count,attempts),error_site,location,NEW_LANG_PROCESS_ATTEMPT_LIMIT,return_type);
+        b_.CreateStore(b_.CreateSub(attempts,count),capture_remaining_);
+        auto* capture=llvm::StructType::get(context_,{i32(),i32(),i32(),i32(),i64(),ptr(),ptr()});
+        auto* layout=llvm::StructType::get(context_,{capture,i64(),ptr()});
+        auto* slot=entry_alloca(layout,"pipeline.outcome");
+        auto* descriptor=list_descriptor(Type::process_status());
+        auto [timed,ms]=process_timeout(args[1]);
+        auto* critical=runtime("new_lang_child_pipeline_optional",i32(),{ptr(),i32(),i32(),ptr(),ptr(),ptr(),ptr(),ptr()},
+            {args[0],timed,ms,args.size()==3?args[2]:null(),blob_context_,list_context_,descriptor,slot});
+        guard_code(b_.CreateICmpEQ(critical,status(NEW_LANG_OK)),error_site,location,critical,return_type);
+        auto* outcome=b_.CreateLoad(layout,slot);
+        auto* code=b_.CreateExtractValue(outcome,{0,0});
+        auto* stage=b_.CreateExtractValue(outcome,{1});
+        auto* cause=b_.CreateInsertValue(zero(Type::process_error()),b_.CreateSub(code,status(1)),{0});
+        cause=b_.CreateInsertValue(cause,b_.CreateExtractValue(outcome,{0,4}),{NEW_LANG_CHILD_INVALID_ARGUMENT,0});
+        const auto& error=result.type_arguments[1];
+        auto* stage_error=b_.CreateInsertValue(zero(error),status(2),{0});
+        stage_error=b_.CreateInsertValue(stage_error,stage,{3,0});
+        stage_error=b_.CreateInsertValue(stage_error,cause,{3,1});
+        auto* global_error=b_.CreateInsertValue(zero(error),status(3),{0});
+        global_error=b_.CreateInsertValue(global_error,cause,{4,0});
+        auto* failure=b_.CreateSelect(b_.CreateICmpEQ(stage,b_.getInt64(UINT64_MAX)),global_error,stage_error);
+        failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_CHILD_UNAVAILABLE)),zero(error),failure);
+        failure=b_.CreateSelect(b_.CreateICmpEQ(count,b_.getInt64(0)),
+            b_.CreateInsertValue(zero(error),status(1),{0}),failure);
+        auto* output=b_.CreateInsertValue(zero(result.type_arguments[0]),b_.CreateExtractValue(outcome,{2}),{0});
+        output=b_.CreateInsertValue(output,b_.CreateExtractValue(outcome,{0,5}),{1});
+        output=b_.CreateInsertValue(output,b_.CreateExtractValue(outcome,{0,6}),{2});
+        return b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_CHILD_OK)),
+            result_ok(result,output),result_error_value(result,failure));
+    }
+    llvm::Value* process_capture(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                                 llvm::Value* error_site,uint32_t location,const Type& return_type) {
+        const auto& result=inst.result.type;
+        if (!entry_.capture_runtime) return result_error(result,status(NEW_LANG_CHILD_UNAVAILABLE-1));
+        auto* attempts=b_.CreateLoad(i64(),capture_remaining_);
+        guard(b_.CreateICmpNE(attempts,b_.getInt64(0)),error_site,location,NEW_LANG_PROCESS_ATTEMPT_LIMIT,return_type);
+        b_.CreateStore(b_.CreateSub(attempts,b_.getInt64(1)),capture_remaining_);
+        auto* outcome_type=llvm::StructType::get(context_,{i32(),i32(),i32(),i32(),i64(),ptr(),ptr()});
+        auto* outcome=entry_alloca(outcome_type,"child.outcome");
+        auto [timed,ms]=process_timeout(args[2]);
+        runtime("new_lang_child_capture_optional",b_.getVoidTy(),{ptr(),ptr(),i32(),i32(),ptr(),ptr(),ptr()},
+            {args[0],args[1],timed,ms,args.size()==4?args[3]:null(),blob_context_,outcome});
+        auto get=[&](unsigned index) {
+            return b_.CreateLoad(outcome_type->getElementType(index),b_.CreateStructGEP(outcome_type,outcome,index));
+        };
+        auto* code=get(0);
+        guard(b_.CreateICmpULE(code,status(NEW_LANG_CHILD_OUTPUT_LIMIT)),error_site,location,NEW_LANG_BLOB_MEMORY,return_type);
+        auto* error=b_.CreateInsertValue(zero(result.type_arguments[1]),b_.CreateSub(code,status(1)),{0});
+        error=b_.CreateInsertValue(error,get(4),{NEW_LANG_CHILD_INVALID_ARGUMENT,0});
+        auto* err=result_error_value(result,error);
+        auto* signaled=get(1);
+        auto* detail=get(2);
+        const auto& output_type=result.type_arguments[0];
+        auto* termination=b_.CreateInsertValue(zero(output_type.elements[0]),signaled,{0});
+        termination=b_.CreateInsertValue(termination,b_.CreateTrunc(detail,b_.getInt8Ty()),{1,0});
+        termination=b_.CreateInsertValue(termination,detail,{2,0});
+        auto* output=b_.CreateInsertValue(zero(output_type),termination,{0});
+        output=b_.CreateInsertValue(output,get(5),{1});
+        output=b_.CreateInsertValue(output,get(6),{2});
+        return b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_CHILD_OK)),result_ok(result,output),err);
+    }
+    llvm::Value* task_input(llvm::Value* job,const Type& type,llvm::Value* value,bool borrow) {
+        if (!owned_leaves(type)) return value;
+        if (type.is_big_integer() || type.is_blob() || type.heap_sequence()) {
+            auto kind=type.is_big_integer()?NEW_LANG_PAYLOAD_BIG:type.is_blob()?NEW_LANG_PAYLOAD_BLOB:NEW_LANG_PAYLOAD_LIST;
+            return runtime("new_lang_task_copy",ptr(),{ptr(),i32(),ptr(),i32()},
+                           {job,b_.getInt32(kind),value,b_.getInt32(borrow)});
+        }
+        // Inactive sum payloads have canonical null handles, which the
+        // runtime preserves without charging the worker's budget.
+        for (unsigned i=0;i<type.storage_count();++i) if (owned_leaves(type.storage_element(i))) {
+            auto index=i+(type.is_sum()?1u:0u);
+            auto* input=task_input(job,type.storage_element(i),b_.CreateExtractValue(value,{index}),borrow);
+            value=b_.CreateInsertValue(value,input,{index});
+        }
+        return value;
+    }
+    llvm::Value* task_group(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                            llvm::Value* steps,llvm::Value* depth,llvm::Value* error_site,
+                            unsigned location,const Type& return_type) {
+        guard(b_.CreateICmpUGT(depth,b_.getInt64(1)),error_site,location,NEW_LANG_DEPTH_LIMIT,return_type);
+        const auto n=static_cast<unsigned>(inst.task_callees.size());
+        // Each worker owns its counter, diagnostic site and result. Inputs
+        // and remaining call depth are immutable until the join barrier.
+        std::vector<llvm::Type*> layout{i64()};
+        const bool propagate=inst.result.type.is_result();
+        const auto& tuple=propagate?inst.result.type.type_arguments[0]:inst.result.type;
+        for (const auto& name:inst.task_callees) {
+            layout.push_back(i64());
+            layout.push_back(i32());
+            layout.push_back(result_type(code_.definitions.at(name)->result));
+        }
+        detail::TaskReads reads(inst,[&](const auto& name)->const Function& {return *code_.definitions.at(name);});
+        const bool reading=entry_.files_runtime && reads.mask;
+        const unsigned credits=layout.size();
+        if (reading) layout.insert(layout.end(),reads.count(),i64());
+        const unsigned traces=layout.size();
+        if (process_limits_.trace_calls)
+            layout.insert(layout.end(),n,llvm::ArrayType::get(i32(),detail::CallTrace::words));
+        const unsigned inputs=layout.size();
+        for (auto* arg:args) layout.push_back(arg->getType());
+        auto* record=llvm::StructType::get(context_,layout);
+        auto* frame=entry_alloca(record,"tasks.frame");
+        auto field=[&](llvm::Value* base,unsigned slot){return b_.CreateStructGEP(record,base,slot);};
+        b_.CreateStore(b_.CreateSub(depth,b_.getInt64(1)),field(frame,0));
+        if (reading) {
+            auto* remaining=b_.CreateLoad(i64(),files_remaining_);
+            auto* count=b_.getInt64(reads.count());
+            auto* base=b_.CreateUDiv(remaining,count);
+            auto* rest=b_.CreateURem(remaining,count);
+            for (unsigned rank=0;rank<reads.count();++rank) {
+                auto* bonus=b_.CreateZExt(b_.CreateICmpULT(b_.getInt64(rank),rest),i64());
+                b_.CreateStore(b_.CreateAdd(base,bonus),field(frame,credits+rank));
+            }
+        }
+        auto* total=b_.CreateLoad(i64(),steps);
+        auto* unmetered=b_.CreateICmpEQ(total,b_.getInt64(UINT64_MAX));
+        auto* share=b_.CreateUDiv(total,b_.getInt64(n));
+        auto* extra=b_.CreateURem(total,b_.getInt64(n));
+        for (unsigned i=0;i<n;++i) {
+            auto* bonus=b_.CreateZExt(b_.CreateICmpULT(b_.getInt64(i),extra),i64());
+            b_.CreateStore(b_.CreateSelect(unmetered,total,b_.CreateAdd(share,bonus)),field(frame,1+3*i));
+            b_.CreateStore(site_number(location),field(frame,2+3*i));
+            if (process_limits_.trace_calls) b_.CreateStore(b_.getInt32(0),field(frame,traces+i));
+        }
+        for (unsigned i=0;i<args.size();++i) b_.CreateStore(args[i],field(frame,inputs+i));
+
+        auto parent=b_.saveIP();
+        const bool managed=entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime;
+        std::vector<llvm::Type*> parameters{ptr(),i32()};
+        if (managed) parameters.push_back(ptr());
+        auto* signature=llvm::FunctionType::get(i32(),parameters,false);
+        auto* callback=llvm::Function::Create(signature,llvm::GlobalValue::InternalLinkage,"lang.task",module_);
+        auto* worker=stack_entry(callback,record,n);
+        auto* start=llvm::BasicBlock::Create(context_,"dispatch",worker);
+        auto* end=llvm::BasicBlock::Create(context_,"done",worker);
+        b_.SetInsertPoint(start);
+        auto* dispatch=b_.CreateSwitch(worker->getArg(1),end,n);
+        auto* data=worker->getArg(0);
+        unsigned cursor=inputs;
+        for (unsigned i=0;i<n;++i) {
+            auto* body=llvm::BasicBlock::Create(context_,"execute",worker);
+            dispatch->addCase(b_.getInt32(i),body);
+            b_.SetInsertPoint(body);
+            auto* target=target_function(inst.task_callees[i]);
+            std::vector<llvm::Value*> params{field(data,1+3*i),field(data,2+3*i),b_.CreateLoad(i64(),field(data,0))};
+            const auto& callee=*code_.definitions.at(inst.task_callees[i]);
+            if (guarded_stack_) {
+                auto* floor=worker->getArg(worker->arg_size()-1);
+                auto* ready=llvm::BasicBlock::Create(context_,"stack.ok",worker);
+                auto* bad=llvm::BasicBlock::Create(context_,"stack.failed",worker);
+                b_.CreateCondBr(room_for_call(floor),ready,bad);
+                b_.SetInsertPoint(bad);
+                b_.CreateStore(outcome(callee.result,status(NEW_LANG_STACK_LIMIT),zero(callee.result)),field(data,3+3*i));
+                b_.CreateRet(status(2));
+                b_.SetInsertPoint(ready);
+                params.push_back(floor);
+            }
+            auto* job=managed?worker->getArg(2):nullptr;
+            auto context=[&](unsigned kind) {
+                return runtime("new_lang_task_context",ptr(),{ptr(),i32()},{job,b_.getInt32(kind)});
+            };
+            auto* big=entry_.bigint_runtime?context(NEW_LANG_PAYLOAD_BIG):nullptr;
+            auto* blob=entry_.blob_runtime?context(NEW_LANG_PAYLOAD_BLOB):nullptr;
+            auto* list=entry_.list_runtime?context(NEW_LANG_PAYLOAD_LIST):nullptr;
+            auto* files=reading && reads.enabled(i)?field(data,credits+reads.rank(i)):nullptr;
+            if (partition_) params.push_back(make_context({big,blob,list,nullptr,files,nullptr}));
+            else {
+                if (big) params.push_back(big);
+                if (blob) params.push_back(blob);
+                if (list) params.push_back(list);
+                if (entry_.io_runtime) params.push_back(null());
+                if (entry_.files_runtime) params.push_back(files?files:null());
+                if (entry_.capture_runtime) params.push_back(null());
+            }
+            params.push_back(null());
+            for (unsigned j=0;j<callee.parameters.size();++j,++cursor) {
+                auto* input=b_.CreateLoad(layout.at(cursor),field(data,cursor));
+                params.push_back(task_input(job,callee.parameters[j].type,input,callee.borrowed(j)));
+            }
+            if (managed) {
+                auto* copy_status=runtime("new_lang_task_copy_status",i32(),{ptr()},{job});
+                auto* ready=llvm::BasicBlock::Create(context_,"ready",worker);
+                auto* bad=llvm::BasicBlock::Create(context_,"copy.failed",worker);
+                b_.CreateCondBr(b_.CreateICmpEQ(copy_status,status(0)),ready,bad);
+                b_.SetInsertPoint(bad);
+                b_.CreateStore(outcome(callee.result,copy_status,zero(callee.result)),field(data,3+3*i));
+                b_.CreateRet(status(2));
+                b_.SetInsertPoint(ready);
+            }
+            llvm::Value* prior=nullptr;
+            if (process_limits_.trace_calls)
+                prior=runtime("new_lang_trace_exchange",ptr(),{ptr()},{field(data,traces+i)});
+            auto* result=b_.CreateCall(target,params);
+            if (prior) runtime("new_lang_trace_exchange",ptr(),{ptr()},{prior});
+            b_.CreateStore(result,field(data,3+3*i));
+            auto* code=b_.CreateExtractValue(result,{0});
+            auto* tag=inst.joins.propagates(i)?b_.CreateExtractValue(result,{1,0}):status(0);
+            b_.CreateRet(b_.CreateSelect(b_.CreateICmpEQ(code,status(0)),tag,status(2)));
+        }
+        b_.SetInsertPoint(end);
+        b_.CreateRet(status(NEW_LANG_BAD_ARGUMENT));
+        b_.restoreIP(parent);
+
+        llvm::Value* launch;
+        if (managed) {
+            auto ops=[&](bool enabled,const char* name)->llvm::Value* {
+                return enabled?runtime(name,ptr(),{},{}):null();
+            };
+            launch=runtime("new_lang_tasks_managed",i32(),{ptr(),ptr(),i32(),ptr(),ptr(),ptr(),ptr(),ptr(),ptr()},
+                {callback,frame,b_.getInt32(n),
+                 entry_.bigint_runtime?runtime_context_:null(),ops(entry_.bigint_runtime,"new_lang_big_task_ops"),
+                 entry_.blob_runtime?blob_context_:null(),ops(entry_.blob_runtime,"new_lang_blob_task_ops"),
+                 entry_.list_runtime?list_context_:null(),ops(entry_.list_runtime,"new_lang_list_task_ops")});
+        } else launch=runtime("new_lang_tasks_run",i32(),{ptr(),ptr(),i32()},{callback,frame,b_.getInt32(n)});
+        guard_code(b_.CreateICmpEQ(launch,status(0)),error_site,location,launch,return_type);
+        llvm::Value* aggregate=zero(tuple);
+        llvm::Value* failed=b_.getFalse();
+        llvm::Value* error=propagate?zero(inst.result.type.type_arguments[1]):nullptr;
+        llvm::Value* unused=b_.getInt64(0);
+        llvm::Value* unused_files=b_.getInt64(0);
+        for (unsigned i=0;i<n;++i) {
+            auto* result=b_.CreateLoad(layout[3+3*i],field(frame,3+3*i));
+            auto* code=b_.CreateExtractValue(result,{0});
+            auto* site=b_.CreateLoad(i32(),field(frame,2+3*i));
+            guard_code_dynamic(b_.CreateOr(failed,b_.CreateICmpEQ(code,status(0))),error_site,site,code,return_type,
+                process_limits_.trace_calls?field(frame,traces+i):nullptr,location);
+            // Only joins that were observed refund their remaining steps.
+            // Speculative work after an Err cannot change the caller's budget.
+            unused=b_.CreateAdd(unused,b_.CreateSelect(failed,b_.getInt64(0),b_.CreateLoad(i64(),field(frame,1+3*i))));
+            if (reading && reads.enabled(i)) {
+                auto* left=b_.CreateLoad(i64(),field(frame,credits+reads.rank(i)));
+                unused_files=b_.CreateAdd(unused_files,b_.CreateSelect(failed,b_.getInt64(0),left));
+            }
+            auto* value=b_.CreateExtractValue(result,{1});
+            if (inst.joins.propagates(i)) {
+                const auto& source=code_.definitions.at(inst.task_callees[i])->result.type_arguments[1];
+                const auto& target=inst.result.type.type_arguments[1];
+                auto* raw=b_.CreateExtractValue(value,{2,0});
+                llvm::Value* converted=raw;
+                if (source!=target) {
+                    auto inject=[&](const Type& cause,llvm::Value* payload) {
+                        auto tag=error_tag(target,cause).value();
+                        auto* tagged=b_.CreateInsertValue(zero(target),b_.getInt32(tag),{0});
+                        return b_.CreateInsertValue(tagged,payload,{tag+1,0});
+                    };
+                    if (inferred_errors(source)) {
+                        auto* tag=b_.CreateExtractValue(raw,{0});
+                        converted=select_variant(tag,source.elements.size(),ty(target),[&](unsigned j) {
+                            return inject(source.elements[j].elements.front(),b_.CreateExtractValue(raw,{j+1,0}));
+                        });
+                    } else converted=inject(source,raw);
+                }
+                error=b_.CreateSelect(failed,error,converted);
+                failed=b_.CreateOr(failed,b_.CreateICmpNE(b_.CreateExtractValue(value,{0}),status(0)));
+                value=b_.CreateExtractValue(value,{1,0});
+            }
+            aggregate=b_.CreateInsertValue(aggregate,value,{i});
+        }
+        if (!process_ || process_limits_.steps!=UINT64_MAX)
+            b_.CreateStore(b_.CreateSelect(unmetered,total,unused),steps);
+        if (reading) {
+            // Unobserved speculative jobs cannot exhaust an unmetered parent.
+            auto* unlimited=b_.CreateICmpEQ(b_.CreateLoad(i64(),files_remaining_),b_.getInt64(UINT64_MAX));
+            b_.CreateStore(b_.CreateSelect(unlimited,b_.getInt64(UINT64_MAX),unused_files),files_remaining_);
+        }
+        return propagate?b_.CreateSelect(failed,result_error_value(inst.result.type,error),result_ok(inst.result.type,aggregate)):aggregate;
+    }
+    llvm::Value* read_group(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                            llvm::Value* error_site,uint32_t location,const Type& return_type) {
+        const auto& result=inst.result.type;
+        bool propagate=result.is_result();
+        const auto& tuple=propagate?result.type_arguments[0]:result;
+        llvm::Value* aggregate=zero(tuple);
+        if (!entry_.files_runtime) {
+            if (propagate) return result_error(result,status(NEW_LANG_FILE_UNAVAILABLE-1));
+            for (unsigned i=0;i<args.size();++i)
+                aggregate=b_.CreateInsertValue(aggregate,result_error(tuple.elements[i],status(NEW_LANG_FILE_UNAVAILABLE-1)),{i});
+            return aggregate;
+        }
+        auto* outcome=llvm::StructType::get(context_,{i32(),i32(),i64()});
+        auto* paths=entry_alloca(llvm::ArrayType::get(ptr(),args.size()),"tasks.paths");
+        auto* values=entry_alloca(llvm::ArrayType::get(ptr(),args.size()),"tasks.values");
+        auto* outcomes=entry_alloca(llvm::ArrayType::get(outcome,args.size()),"tasks.outcomes");
+        uint32_t mask=0;
+        for (unsigned i=0;i<args.size();++i) {
+            b_.CreateStore(args[i],b_.CreateInBoundsGEP(ptr(),paths,b_.getInt32(i)));
+            const auto& field=tuple.elements[i];
+            if ((inst.joins.propagates(i)?field:field.type_arguments[0]).is_text()) mask|=1u<<i;
+        }
+        auto* code=runtime("new_lang_files_group_masked",i32(),{ptr(),ptr(),i32(),i32(),i32(),ptr(),ptr(),ptr()},
+            {blob_context_,paths,b_.getInt32(args.size()),b_.getInt32(mask),b_.getInt32(inst.joins.checked),files_remaining_,outcomes,values});
+        auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_FILE_BUDGET)),
+            status(NEW_LANG_FILE_IO_LIMIT),status(NEW_LANG_BLOB_MEMORY));
+        guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,failure,return_type);
+        llvm::Value* failed=b_.getFalse();
+        llvm::Value* first=zero(Type::file_error());
+        for (unsigned i=0;i<args.size();++i) {
+            auto* slot=b_.CreateInBoundsGEP(outcome,outcomes,b_.getInt32(i));
+            auto* tag=b_.CreateLoad(i32(),slot);
+            auto* offset=b_.CreateLoad(i64(),b_.CreateStructGEP(outcome,slot,2));
+            auto* error=b_.CreateInsertValue(zero(Type::file_error()),b_.CreateSub(tag,status(1)),{0});
+            error=b_.CreateInsertValue(error,offset,{NEW_LANG_FILE_INVALID_UTF8,0});
+            auto* bad=b_.CreateICmpNE(tag,status(0));
+            llvm::Value* value=b_.CreateLoad(ptr(),b_.CreateInBoundsGEP(ptr(),values,b_.getInt32(i)));
+            if (inst.joins.propagates(i)) {
+                first=b_.CreateSelect(failed,first,error);
+                failed=b_.CreateOr(failed,bad);
+            } else {
+                const auto& field=tuple.elements[i];
+                value=b_.CreateSelect(bad,result_error_value(field,error),result_ok(field,value));
+            }
+            aggregate=b_.CreateInsertValue(aggregate,value,{i});
+        }
+        return propagate?b_.CreateSelect(failed,result_error_value(result,first),result_ok(result,aggregate)):aggregate;
+    }
+    llvm::Value* stream_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                                  llvm::Value* error_site,uint32_t location,const Type& return_type) {
+        if (opens_stream(inst.op)) {
+            const bool standard=inst.op==Op::StdinBegin;
+            const auto index=standard?0u:1u;
+            const bool sized=args.size()>index && args[index]->getType()==i64();
+            if (sized)
+                guard(b_.CreateIsNotNull(args[index]),error_site,location,NEW_LANG_CHUNK_SIZE,return_type);
+            if (!entry_.files_runtime) return zero(Type::unit());
+            // Look up the active value limit at run time, including after a
+            // session rebuild that reuses the same compiled function body.
+            auto* size=sized?args[index]:runtime("new_lang_stream_default_size",i64(),{ptr()},{blob_context_});
+            if (standard) {
+                auto* wait=args.size()>std::size_t(sized)?args.back():nullptr;
+                auto open=[&](llvm::Value* timeout) {
+                    auto* opened=timeout?
+                        runtime("new_lang_stdin_begin_timed",i32(),{ptr(),i64(),i32()},{blob_context_,size,timeout}):
+                        runtime("new_lang_stdin_begin",i32(),{ptr(),i64()},{blob_context_,size});
+                    guard(b_.CreateIsNotNull(opened),error_site,location,NEW_LANG_BLOB_MEMORY,return_type);
+                };
+                if (wait && wait->getType()->isStructTy()) {
+                    // Keep a single MIR resource identity. Only read the active payload.
+                    auto* f=b_.GetInsertBlock()->getParent();
+                    auto* timed=llvm::BasicBlock::Create(context_,"stdin.timed",f);
+                    auto* blocking=llvm::BasicBlock::Create(context_,"stdin.blocking",f);
+                    auto* ready=llvm::BasicBlock::Create(context_,"stdin.ready",f);
+                    b_.CreateCondBr(b_.CreateIsNotNull(b_.CreateExtractValue(wait,{0})),timed,blocking);
+                    b_.SetInsertPoint(timed);
+                    open(b_.CreateExtractValue(wait,{2,0}));
+                    b_.CreateBr(ready);
+                    b_.SetInsertPoint(blocking);
+                    open(nullptr);
+                    b_.CreateBr(ready);
+                    b_.SetInsertPoint(ready);
+                } else open(wait);
+            } else {
+                auto* path=runtime("new_lang_blob_data",ptr(),{ptr()},{args[0]});
+                auto* length=runtime("new_lang_blob_byte_length",i64(),{ptr()},{args[0]});
+                auto* opened=runtime("new_lang_stream_begin",i32(),{ptr(),ptr(),i64(),i64()},
+                                     {blob_context_,path,length,size});
+                guard(b_.CreateIsNotNull(opened),error_site,location,NEW_LANG_BLOB_MEMORY,return_type);
+            }
+            return zero(Type::unit());
+        }
+        if (inst.op==Op::StreamBind) {
+            if (!entry_.files_runtime) return zero(inst.result.type);
+            auto* token=runtime("new_lang_stream_bind",i64(),{ptr(),i32(),i64()},
+                {blob_context_,b_.getInt32(*inst.index),args.empty()?b_.getInt64(UINT64_MAX):args[0]});
+            return b_.CreateInsertValue(zero(inst.result.type),token,{0});
+        }
+        if (inst.op==Op::StreamEnd || inst.op==Op::StreamEndParent) {
+            auto symbol=inst.op==Op::StreamEndParent?"new_lang_stream_end_parent":"new_lang_stream_end";
+            if (entry_.files_runtime) runtime(symbol,b_.getVoidTy(),{ptr()},{blob_context_});
+            return zero(Type::unit());
+        }
+        const auto& option=inst.result.type;
+        const auto& item=option.type_arguments[0];
+        auto some=[&](llvm::Value* value) {
+            auto* tagged=b_.CreateInsertValue(zero(option),b_.getInt32(1),{0});
+            return b_.CreateInsertValue(tagged,value,{2,0});
+        };
+        if (!entry_.files_runtime) return some(result_error(item,status(NEW_LANG_FILE_UNAVAILABLE-1)));
+        bool text=item.type_arguments[0].is_text();
+        auto* layout=llvm::StructType::get(context_,{i32(),i32(),i64()});
+        auto* outcome=entry_alloca(layout,"stream.status");
+        auto mode=inst.op==Op::StreamLineNext?NEW_LANG_READ_LINE:text?NEW_LANG_READ_TEXT:NEW_LANG_READ_BYTES;
+        auto* blob=inst.op==Op::ReaderNext?
+            runtime("new_lang_reader_next",ptr(),{ptr(),ptr(),ptr(),i64(),i32()},
+                {blob_context_,files_remaining_,outcome,b_.CreateExtractValue(args[0],{0}),b_.getInt32(text)}):
+            runtime("new_lang_stream_pull",ptr(),{ptr(),ptr(),ptr(),i32(),i32(),i64()},
+            {blob_context_,files_remaining_,outcome,b_.getInt32(inst.index.value_or(0)),b_.getInt32(mode),
+             args.empty()?b_.getInt64(UINT64_MAX):args[0]});
+        auto* code=b_.CreateLoad(i32(),outcome);
+        auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_FILE_BUDGET)),
+                                      status(NEW_LANG_FILE_IO_LIMIT),status(NEW_LANG_BLOB_MEMORY));
+        auto* timeout=b_.CreateICmpEQ(code,status(NEW_LANG_FILE_TIMED_OUT));
+        guard_code(b_.CreateOr(timeout,b_.CreateICmpULE(code,status(NEW_LANG_FILE_IO_FAILURE))),error_site,location,failure,return_type);
+        auto* success=b_.CreateSelect(b_.CreateIsNull(blob),zero(option),some(result_ok(item,blob)));
+        auto* tag=b_.CreateSelect(timeout,status(NEW_LANG_FILE_TIMEOUT_TAG),b_.CreateSub(code,status(1)));
+        auto* error=b_.CreateInsertValue(zero(item.type_arguments[1]),tag,{0});
+        if (text) {
+            auto* offset=b_.CreateLoad(i64(),b_.CreateStructGEP(layout,outcome,2));
+            error=b_.CreateInsertValue(error,offset,{NEW_LANG_FILE_INVALID_UTF8,0});
+        }
+        return b_.CreateSelect(b_.CreateIsNull(code),success,some(result_error_value(item,error)));
+    }
+    llvm::Value* file_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                                llvm::Value* error_site,uint32_t location,const Type& return_type) {
+        const auto& result=inst.result.type;
+        if (!entry_.files_runtime) return result_error(result,status(NEW_LANG_FILE_UNAVAILABLE-1));
+        auto data=[&](llvm::Value* blob){return runtime("new_lang_blob_data",ptr(),{ptr()},{blob});};
+        auto size=[&](llvm::Value* blob){return runtime("new_lang_blob_byte_length",i64(),{ptr()},{blob});};
+        auto* path=data(args[0]);
+        auto* path_size=size(args[0]);
+        auto check_status=[&](llvm::Value* code) {
+            auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_FILE_BUDGET)),
+                status(NEW_LANG_FILE_IO_LIMIT),status(NEW_LANG_BLOB_MEMORY));
+            guard_code(b_.CreateICmpULE(code,status(NEW_LANG_FILE_IO_FAILURE)),error_site,location,failure,return_type);
+        };
+        if (is_file_write(inst.op)) {
+            auto* bytes=data(args[1]);
+            auto* length=size(args[1]);
+            auto* code=args.size()==3?
+                runtime("new_lang_files_write_with_sync",i32(),{ptr(),i64(),ptr(),i64(),ptr(),i32()},
+                    {path,path_size,bytes,length,files_remaining_,b_.CreateZExt(args[2],i32())}):
+                runtime("new_lang_files_write",i32(),{ptr(),i64(),ptr(),i64(),ptr()},
+                    {path,path_size,bytes,length,files_remaining_});
+            auto* full=b_.CreateICmpEQ(code,status(NEW_LANG_FILE_NO_SPACE));
+            auto* published=b_.CreateICmpEQ(code,status(NEW_LANG_FILE_PUBLISHED_CLEANUP_ERROR));
+            check_status(b_.CreateSelect(b_.CreateOr(full,published),status(NEW_LANG_FILE_OK),code));
+            auto* tag=b_.CreateSelect(full,status(NEW_LANG_FILE_NO_SPACE_TAG),b_.CreateSub(code,status(1)));
+            tag=b_.CreateSelect(published,status(NEW_LANG_FILE_PUBLISHED_CLEANUP_TAG),tag);
+            return b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_FILE_OK)),result_ok(result,zero(Type::unit())),
+                result_error(result,tag));
+        }
+        auto* outcome_type=llvm::StructType::get(context_,{i32(),i32(),i64()});
+        auto* outcome=entry_alloca(outcome_type,"files.outcome");
+        auto* text=b_.getInt32(inst.op==Op::FilesReadText);
+        auto* value=args.size()==2?
+            runtime("new_lang_files_read_limited",ptr(),{ptr(),ptr(),i64(),ptr(),i32(),ptr(),i64()},
+                {blob_context_,path,path_size,files_remaining_,text,outcome,args[1]}):
+            runtime("new_lang_files_read",ptr(),{ptr(),ptr(),i64(),ptr(),i32(),ptr()},
+                {blob_context_,path,path_size,files_remaining_,text,outcome});
+        auto* code=b_.CreateAlignedLoad(i32(),outcome,llvm::Align(4));
+        check_status(code);
+        auto* function=b_.GetInsertBlock()->getParent();
+        auto* good=llvm::BasicBlock::Create(context_,"files.ok",function);
+        auto* bad=llvm::BasicBlock::Create(context_,"files.err",function);
+        auto* join=llvm::BasicBlock::Create(context_,"files.join",function);
+        b_.CreateCondBr(b_.CreateICmpEQ(code,status(NEW_LANG_FILE_OK)),good,bad);
+        b_.SetInsertPoint(bad);
+        auto* offset=b_.CreateAlignedLoad(i64(),b_.CreateStructGEP(outcome_type,outcome,2),llvm::Align(8));
+        auto* error=b_.CreateInsertValue(zero(result.type_arguments[1]),b_.CreateSub(code,status(1)),{0});
+        error=b_.CreateInsertValue(error,offset,{NEW_LANG_FILE_INVALID_UTF8,0});
+        auto* err=result_error_value(result,error);
+        b_.CreateBr(join);
+        b_.SetInsertPoint(good);
+        auto* ok=result_ok(result,checked_blob(value,error_site,location,return_type));
+        auto* success=b_.GetInsertBlock();
+        b_.CreateBr(join);
+        b_.SetInsertPoint(join);
+        auto* phi=b_.CreatePHI(ty(result),2);
+        phi->addIncoming(ok,success);phi->addIncoming(err,bad);
+        return phi;
+    }
+    llvm::Value* blob_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                               const std::unordered_map<Reg,Type>& types,llvm::Value* error_site,std::uint32_t location,const Type& return_type) {
+        auto* value=args[0];
+        switch (inst.op) {
+        case Op::JoinList: {
+            auto* slots=list_address(args[1],b_.getInt64(0));
+            auto* count=list_length(args[1]);
+            return checked_blob(runtime("new_lang_blob_join_list",ptr(),{ptr(),ptr(),ptr(),i64()},
+                                {blob_context_,value,slots,count}),error_site,location,return_type);
+        }
+        case Op::TextJoin:
+            for (std::size_t i=0;i<args.size();++i)
+                b_.CreateStore(args[i],b_.CreateGEP(ptr(),text_join_scratch_,b_.getInt64(i)));
+            return checked_blob(runtime("new_lang_blob_join",ptr(),{ptr(),ptr(),i64()},
+                {blob_context_,text_join_scratch_,b_.getInt64(args.size())}),error_site,location,return_type);
+        case Op::Add:
+            return checked_blob(runtime("new_lang_blob_concat",ptr(),{ptr(),ptr(),ptr()},{blob_context_,value,args[1]}),
+                                error_site,location,return_type);
+        case Op::Index: case Op::GetIndex: {
+            const auto& source=types.at(inst.operands[0]);
+            auto* idx=normalized_index(args[1],types.at(inst.operands[1]));
+            auto* raw=runtime("new_lang_blob_index",i32(),{ptr(),i64(),i32()},{value,idx,b_.getInt32(source.is_text())});
+            auto* valid=b_.CreateICmpNE(raw,b_.getInt32(UINT32_MAX));
+            auto element=source.is_text()?Type::character():Type::natural(8);
+            auto* data=b_.CreateTrunc(raw,ty(element));
+            if (inst.op==Op::Index) {
+                guard(valid,error_site,location,NEW_LANG_INDEX,return_type);
+                return data;
+            }
+            const auto& option=inst.result.type;
+            auto* tag=b_.CreateSelect(valid,b_.getInt32(1),b_.getInt32(0));
+            auto* selected=b_.CreateSelect(valid,data,zero(element));
+            auto* payload=b_.CreateInsertValue(zero(option.elements[1]),selected,{0});
+            return b_.CreateInsertValue(b_.CreateInsertValue(zero(option),tag,{0}),payload,{2});
+        }
+        case Op::Slice: case Op::TrySlice: {
+            const auto& source=types.at(inst.operands[0]);
+            llvm::Value* bounds[3]{b_.getInt64(0),b_.getInt64(0),b_.getInt64(0)};
+            unsigned arg=1;
+            for (unsigned i=0;i<3;++i) if (*inst.index&(1u<<i)) {
+                bounds[i]=normalized_index(args[arg],types.at(inst.operands[arg]));
+                ++arg;
+            }
+            auto* slice=runtime("new_lang_blob_slice",ptr(),{ptr(),ptr(),i32(),i64(),i64(),i64(),i32()},
+                {blob_context_,value,b_.getInt32(*inst.index),bounds[0],bounds[1],bounds[2],b_.getInt32(source.is_text())});
+            if (inst.op==Op::Slice) return checked_blob(slice,error_site,location,return_type);
+            auto* f=b_.GetInsertBlock()->getParent();
+            auto* good=llvm::BasicBlock::Create(context_,"slice.ok",f);
+            auto* bad=llvm::BasicBlock::Create(context_,"slice.err",f);
+            auto* join=llvm::BasicBlock::Create(context_,"slice.join",f);
+            b_.CreateCondBr(b_.CreateIsNotNull(slice),good,bad);
+            b_.SetInsertPoint(bad);
+            auto* code=blob_status();
+            auto* is_bounds=b_.CreateICmpEQ(code,status(NEW_LANG_SLICE_BOUNDS));
+            auto* is_step=b_.CreateICmpEQ(code,status(NEW_LANG_SLICE_STEP));
+            guard_code(b_.CreateOr(is_bounds,is_step),error_site,location,code,return_type);
+            auto* err=result_error(inst.result.type,b_.CreateSelect(is_bounds,b_.getInt32(0),b_.getInt32(1)));
+            auto* failure=b_.GetInsertBlock();b_.CreateBr(join);
+            b_.SetInsertPoint(good);
+            auto* ok=result_ok(inst.result.type,slice);b_.CreateBr(join);
+            b_.SetInsertPoint(join);
+            auto* phi=b_.CreatePHI(ty(inst.result.type),2);
+            phi->addIncoming(ok,good);phi->addIncoming(err,failure);return phi;
+        }
+        case Op::TextBounds: {
+            bool trim=args.size()==1;
+            auto* stop=entry_alloca(i64(),"bounds.end");
+            auto* begin=runtime("new_lang_blob_text_bounds_wide",i64(),{ptr(),i64(),i32(),ptr()},
+                {value,trim?b_.getInt64(0):args[1],b_.getInt32(trim),stop});
+            auto* end=b_.CreateLoad(i64(),stop);
+            auto* pair=b_.CreateInsertValue(zero(Type::tuple({Type::natural(64),Type::natural(64)})),begin,{0});
+            pair=b_.CreateInsertValue(pair,end,{1});
+            if (trim) return pair;
+            auto* none=zero(inst.result.type);
+            auto* some=b_.CreateInsertValue(b_.CreateInsertValue(none,b_.getInt32(1),{0}),pair,{2,0});
+            return b_.CreateSelect(b_.CreateICmpEQ(begin,end),none,some);
+        }
+        case Op::TextNext: {
+            auto* stop=entry_alloca(i64(),"scalar.end");
+            auto* scalar=runtime("new_lang_blob_text_next_wide",i32(),{ptr(),i64(),ptr()},{value,args[1],stop});
+            guard(b_.CreateICmpNE(scalar,b_.getInt32(UINT32_MAX)),error_site,location,NEW_LANG_TEXT_CURSOR,return_type);
+            auto* pair=b_.CreateInsertValue(zero(inst.result.type),b_.CreateTrunc(scalar,ty(Type::character())),{0});
+            return b_.CreateInsertValue(pair,b_.CreateLoad(i64(),stop),{1});
+        }
+        case Op::FindBytes: case Op::FindAnyByte: {
+            auto* start=args.size()==3?args[2]:b_.getInt64(0);
+            auto* hit=runtime(inst.op==Op::FindBytes?"new_lang_blob_find":"new_lang_blob_find_any",i64(),{ptr(),ptr(),i64()},{value,args[1],start});
+            auto* none=zero(inst.result.type);
+            auto* some=b_.CreateInsertValue(b_.CreateInsertValue(none,b_.getInt32(1),{0}),hit,{2,0});
+            return b_.CreateSelect(b_.CreateICmpEQ(hit,b_.getInt64(UINT64_MAX)),none,some);
+        }
+        case Op::JsonQuote:
+            return checked_blob(runtime("new_lang_blob_json_quote",ptr(),{ptr(),ptr()},{blob_context_,value}),
+                                error_site,location,return_type);
+        case Op::JsonReadString: {
+            auto* next=entry_alloca(i64(),"json.next");
+            auto* text=runtime("new_lang_blob_json_read",ptr(),{ptr(),ptr(),i64(),ptr()},
+                               {blob_context_,value,args[1],next});
+            auto* code=blob_status();
+            guard_code(b_.CreateICmpEQ(code,status(NEW_LANG_OK)),error_site,location,code,return_type);
+            auto* none=zero(inst.result.type);
+            auto* some=b_.CreateInsertValue(none,b_.getInt32(1),{0});
+            some=b_.CreateInsertValue(some,text,{2,0,0});
+            some=b_.CreateInsertValue(some,b_.CreateAlignedLoad(i64(),next,llvm::Align(8)),{2,0,1});
+            return b_.CreateSelect(b_.CreateIsNull(text),none,some);
+        }
+        case Op::SkipAnyByte:
+            return runtime("new_lang_blob_skip_any",i64(),{ptr(),ptr(),i64()},
+                {value,args[1],args.size()==3?args[2]:b_.getInt64(0)});
+        case Op::CountByte:
+            return runtime("new_lang_blob_count_byte",i64(),{ptr(),i32()},{value,b_.CreateZExt(args[1],i32())});
+        case Op::ByteLength:
+            return runtime("new_lang_blob_byte_length",i64(),{ptr()},{value});
+        case Op::ScalarLength:
+            return runtime("new_lang_blob_scalar_length",i64(),{ptr()},{value});
+        case Op::EncodeUtf8:
+            transfer(Handles{{},{value},{}},{},error_site,location,return_type);return value;
+        case Op::ProcessCapture:
+            return process_capture(inst,args,error_site,location,return_type);
+        case Op::FilesReadText: case Op::FilesReadBytes: case Op::FilesWriteText: case Op::FilesWriteBytes:
+            return file_operation(inst,args,error_site,location,return_type);
+        case Op::ConsoleWrite: case Op::ConsoleWriteLine: case Op::ConsoleWriteBytes:
+        case Op::StderrWrite: case Op::StderrWriteLine: case Op::StderrWriteBytes: {
+            auto* bytes=runtime("new_lang_blob_data",ptr(),{ptr()},{value});
+            auto* size=runtime("new_lang_blob_byte_length",i64(),{ptr()},{value});
+            auto* progress=entry_alloca(i64(),"console.progress");
+            auto* code=runtime("new_lang_console_write_to",i32(),{ptr(),i32(),ptr(),i64(),i32(),ptr()},
+                {console_context_,b_.getInt32(writes_stderr(inst.op)?NEW_LANG_CONSOLE_STDERR:NEW_LANG_CONSOLE_STDOUT),
+                 bytes,size,b_.getInt32(writes_line(inst.op)),progress});
+            auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_CONSOLE_BUDGET)),
+                status(NEW_LANG_CONSOLE_LIMIT),status(NEW_LANG_CONSOLE_PROTOCOL));
+            guard_code(b_.CreateICmpULE(code,status(NEW_LANG_CONSOLE_FAILED)),error_site,location,failure,return_type);
+            const auto& result=inst.result.type;
+            auto* failed=b_.CreateICmpEQ(code,status(NEW_LANG_CONSOLE_FAILED));
+            auto* err=b_.CreateInsertValue(zero(result.type_arguments[1]),b_.CreateZExt(failed,i32()),{0});
+            err=b_.CreateInsertValue(err,b_.CreateAlignedLoad(i64(),progress,llvm::Align(8)),{2,0});
+            return b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_CONSOLE_OK)),
+                result_ok(result,zero(Type::unit())),result_error_value(result,err));
+        }
+        case Op::DecodeUtf8: {
+            auto* f=b_.GetInsertBlock()->getParent();
+            auto* good=llvm::BasicBlock::Create(context_,"utf8.ok",f);
+            auto* bad=llvm::BasicBlock::Create(context_,"utf8.err",f);
+            auto* join=llvm::BasicBlock::Create(context_,"utf8.join",f);
+            auto* offset=runtime("new_lang_blob_utf8_error_offset",i64(),{ptr()},{value});
+            b_.CreateCondBr(b_.CreateICmpEQ(offset,b_.getInt64(UINT64_MAX)),good,bad);
+            b_.SetInsertPoint(bad);
+            auto* error=b_.CreateInsertValue(zero(inst.result.type.type_arguments[1]),offset,{1,0});
+            auto* err=result_error_value(inst.result.type,error);b_.CreateBr(join);
+            b_.SetInsertPoint(good);
+            transfer(Handles{{},{value},{}},{},error_site,location,return_type);
+            auto* ok=result_ok(inst.result.type,value);
+            auto* success=b_.GetInsertBlock();b_.CreateBr(join);
+            b_.SetInsertPoint(join);
+            auto* phi=b_.CreatePHI(ty(inst.result.type),2);
+            phi->addIncoming(ok,success);phi->addIncoming(err,bad);return phi;
+        }
+        case Op::Equal: case Op::NotEqual: case Op::Less: case Op::LessEqual: case Op::Greater: case Op::GreaterEqual: {
+            auto* order=runtime("new_lang_blob_compare",i32(),{ptr(),ptr()},{value,args[1]});
+            auto predicate=inst.op==Op::Equal?llvm::CmpInst::ICMP_EQ:inst.op==Op::NotEqual?llvm::CmpInst::ICMP_NE:
+                inst.op==Op::Less?llvm::CmpInst::ICMP_SLT:inst.op==Op::LessEqual?llvm::CmpInst::ICMP_SLE:
+                inst.op==Op::Greater?llvm::CmpInst::ICMP_SGT:llvm::CmpInst::ICMP_SGE;
+            return b_.CreateICmp(predicate,order,b_.getInt32(0));
+        }
+        default:codegen_error("invalid Text/Bytes operation");
+        }
+    }
+    llvm::Value* try_construct(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                               llvm::Value* site_ptr,std::uint32_t location,const Type& return_type) {
+        const auto& result=inst.result.type;
+        const auto& target=result.type_arguments[0];
+        llvm::Value* candidate=zero(target);
+        for (unsigned i=0;i<args.size();++i)
+            candidate=b_.CreateInsertValue(candidate,args[i],{i});
+        auto* valid=target.is_distinct()?range_valid(target,args[0]):invariant_valid(target,candidate);
+        auto* f=b_.GetInsertBlock()->getParent();
+        auto* good=llvm::BasicBlock::Create(context_,"construction.ok",f);
+        auto* bad=llvm::BasicBlock::Create(context_,"construction.err",f);
+        auto* join=llvm::BasicBlock::Create(context_,"construction.join",f);
+        b_.CreateCondBr(valid,good,bad);
+        b_.SetInsertPoint(bad);
+        auto* err=result_error(result,b_.getInt32(target.is_distinct()?0:1));
+        b_.CreateBr(join);
+        b_.SetInsertPoint(good);
+        Handles owned;
+        handles(target,candidate,owned);
+        transfer(owned,{},site_ptr,location,return_type);
+        auto* ok=result_ok(result,candidate);
+        auto* success=b_.GetInsertBlock();
+        b_.CreateBr(join);
+        b_.SetInsertPoint(join);
+        auto* phi=b_.CreatePHI(ty(result),2);
+        phi->addIncoming(ok,success);
+        phi->addIncoming(err,bad);
+        return phi;
+    }
+    llvm::Value* try_convert(const Instruction& inst,llvm::Value* arg,const Type& source,
+                             llvm::Value* site_ptr,std::uint32_t location,const Type& return_type) {
+        const auto& result=inst.result.type;
+        const auto& target=result.type_arguments[0];
+        const auto& base=target.is_distinct()?target.elements[0]:target;
+        llvm::Value* fits=b_.getTrue();
+        if (base.is_char()) {
+            auto zero_bound=llvm::APInt(1,0);
+            auto max_bound=llvm::APInt(22,0x10ffff);
+            auto below=llvm::APInt(17,0xd7ff),above=llvm::APInt(17,0xe000);
+            fits=b_.CreateAnd(b_.CreateAnd(bound_check(arg,source,zero_bound,true),bound_check(arg,source,max_bound,false)),
+                b_.CreateOr(bound_check(arg,source,below,false),bound_check(arg,source,above,true)));
+        } else if (!numeric::domain_included(source,base)) {
+            auto low=base.is_signed()?llvm::APInt::getSignedMinValue(base.bits):llvm::APInt(base.bits,0);
+            auto high=base.is_signed()?llvm::APInt::getSignedMaxValue(base.bits):llvm::APInt::getAllOnes(base.bits);
+            fits=b_.CreateAnd(bound_check(arg,source,math_bound(low,base.is_signed()),true),
+                              bound_check(arg,source,math_bound(high,base.is_signed()),false));
+        }
+        llvm::Value* allowed=b_.getTrue();
+        if (target.range) {
+            if (target.range->low) allowed=b_.CreateAnd(allowed,bound_check(arg,source,math_bound(*target.range->low,base.is_signed()),true));
+            if (target.range->high) allowed=b_.CreateAnd(allowed,bound_check(arg,source,math_bound(*target.range->high,base.is_signed()),false));
+        }
+        auto* f=b_.GetInsertBlock()->getParent();
+        auto* good=llvm::BasicBlock::Create(context_,"conversion.ok",f);
+        auto* bad=llvm::BasicBlock::Create(context_,"conversion.err",f);
+        auto* join=llvm::BasicBlock::Create(context_,"conversion.join",f);
+        b_.CreateCondBr(b_.CreateAnd(fits,allowed),good,bad);
+        b_.SetInsertPoint(bad);
+        // Err contains a nullary ConversionError. No successful payload
+        // handles are acquired, and inactive storage is canonical zero.
+        auto* tag=b_.CreateSelect(fits,b_.getInt32(1),b_.getInt32(0));
+        auto* err=result_error(result,tag);
+        b_.CreateBr(join);
+        b_.SetInsertPoint(good);
+        llvm::Value* converted=nullptr;
+        if (base.is_big_integer()) converted=big_convert(arg,source,site_ptr,location,return_type);
+        else if (source.is_big_integer()) {
+            runtime("new_lang_big_write_fixed",b_.getVoidTy(),{ptr(),i32(),ptr()},
+                    {arg,b_.getInt32(base.bits),fixed_scratch_});
+            auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(base)*8));
+            auto* packed=b_.CreateAlignedLoad(packed_type,fixed_scratch_,llvm::Align(1));
+            converted=b_.CreateTruncOrBitCast(packed,ty(base));
+        } else converted=source.is_signed()?b_.CreateSExtOrTrunc(arg,ty(base)):b_.CreateZExtOrTrunc(arg,ty(base));
+        if (target.is_distinct()) converted=b_.CreateInsertValue(zero(target),converted,{0});
+        auto* ok=result_ok(result,converted);
+        auto* success=b_.GetInsertBlock();
+        b_.CreateBr(join);
+        b_.SetInsertPoint(join);
+        auto* phi=b_.CreatePHI(ty(result),2);
+        phi->addIncoming(ok,success);
+        phi->addIncoming(err,bad);
+        return phi;
+    }
+    llvm::Value* count_value(llvm::Value* value,Type type,llvm::Value* error_site,std::uint32_t location,Type result) {
+        if (type.is_big_integer()) {
+            auto* sign=runtime("new_lang_big_negative",i32(),{ptr()},{value});
+            guard(b_.CreateICmpEQ(sign,status(0)),error_site,location,NEW_LANG_NEGATIVE_SHIFT,result);
+            return runtime("new_lang_big_count",i64(),{ptr()},{value});
+        }
+        if (type.is_signed()) guard(b_.CreateNot(negative(value,type)),error_site,location,NEW_LANG_NEGATIVE_SHIFT,result);
+        auto* narrowed=b_.CreateZExtOrTrunc(value,i64());
+        if (type.bits<=64) return narrowed;
+        auto* max=llvm::ConstantInt::get(context_,llvm::APInt::getLowBitsSet(type.bits,64));
+        return b_.CreateSelect(b_.CreateICmpUGT(value,max),
+                               b_.getInt64(std::numeric_limits<uint64_t>::max()),narrowed);
+    }
+    std::int32_t bigint_opcode(Op op) {
+        switch (op) {
+        case Op::Add:return NEW_LANG_BIG_ADD;
+        case Op::Sub:return NEW_LANG_BIG_SUB;
+        case Op::Mul:return NEW_LANG_BIG_MUL;
+        case Op::FloorDiv:return NEW_LANG_BIG_DIV;
+        case Op::Mod:return NEW_LANG_BIG_MOD;
+        case Op::Neg:return NEW_LANG_BIG_NEG;
+        case Op::BitNot:return NEW_LANG_BIG_NOT;
+        case Op::BitAnd:return NEW_LANG_BIG_AND;
+        case Op::BitOr:return NEW_LANG_BIG_OR;
+        case Op::BitXor:return NEW_LANG_BIG_XOR;
+        default:codegen_error("unexpected arbitrary Int operation");
+        }
+    }
+    llvm::Value* range_advance(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                               const std::unordered_map<Reg,Type>& types,llvm::Value* error_site,
+                               std::uint32_t location,Type return_type) {
+        const auto& t=inst.result.type;
+        const auto& stride=types.at(inst.operands[2]);
+        auto packed_type=[&](const Type& type) {
+            return llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(type)*8));
+        };
+        auto pack=[&](llvm::Value* value,const Type& type) {
+            auto* packed=packed_type(type);
+            auto* slot=entry_alloca(packed,"range.operand");
+            b_.CreateAlignedStore(b_.CreateZExtOrTrunc(value,packed),slot,llvm::Align(1));
+            return slot;
+        };
+        if (t.is_big_integer()) {
+            bool dynamic=stride.is_big_integer();
+            auto* value=runtime("new_lang_big_range_advance",ptr(),{ptr(),ptr(),ptr(),ptr(),i32(),i32(),ptr()},
+                {runtime_context_,args[0],args[1],dynamic?args[2]:null(),
+                 b_.getInt32(dynamic?0:stride.bits),b_.getInt32(stride.is_signed()),
+                 dynamic?null():pack(args[2],stride)});
+            return checked_big(value,error_site,location,return_type);
+        }
+        if (stride.is_big_integer()) {
+            auto* output=entry_alloca(packed_type(t),"range.output");
+            auto* code=runtime("new_lang_big_range_advance_fixed",i32(),{ptr(),i32(),i32(),ptr(),ptr(),ptr()},
+                {args[2],b_.getInt32(t.bits),b_.getInt32(t.is_signed()),pack(args[0],t),pack(args[1],t),output});
+            guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,return_type);
+            return b_.CreateZExtOrTrunc(b_.CreateAlignedLoad(packed_type(t),output,llvm::Align(1)),ty(t));
+        }
+        unsigned width=std::max(t.bits+static_cast<unsigned>(!t.is_signed()),
+            stride.bits+static_cast<unsigned>(!stride.is_signed()))+1;
+        auto* wide=llvm::IntegerType::get(context_,width);
+        auto extend=[&](llvm::Value* value,const Type& type) {
+            return type.is_signed()?b_.CreateSExt(value,wide):b_.CreateZExt(value,wide);
+        };
+        auto* current=extend(args[0],t);auto* stop=extend(args[1],t);auto* step=extend(args[2],stride);
+        auto* zero=llvm::ConstantInt::get(wide,0);
+        guard(b_.CreateICmpNE(step,zero),error_site,location,NEW_LANG_RANGE_STEP,return_type);
+        auto* descending=b_.CreateICmpSLT(step,zero);
+        auto* candidate=b_.CreateAdd(current,step);
+        auto* finished=b_.CreateSelect(descending,
+            b_.CreateOr(b_.CreateICmpSLE(current,stop),b_.CreateICmpSLE(candidate,stop)),
+            b_.CreateOr(b_.CreateICmpSGE(current,stop),b_.CreateICmpSGE(candidate,stop)));
+        return b_.CreateTrunc(b_.CreateSelect(finished,stop,candidate),ty(t));
+    }
+    llvm::Value* big_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                               const std::unordered_map<Reg,Type>& types,llvm::Value* error_site,
+                               std::uint32_t location,Type return_type) {
+        switch (inst.op) {
+        case Op::Equal:case Op::NotEqual:case Op::Less:case Op::LessEqual:case Op::Greater:case Op::GreaterEqual: {
+            auto* order=runtime("new_lang_big_compare",i32(),{ptr(),ptr()},{args[0],args[1]});
+            auto predicate=inst.op==Op::Equal?llvm::CmpInst::ICMP_EQ:
+                inst.op==Op::NotEqual?llvm::CmpInst::ICMP_NE:inst.op==Op::Less?llvm::CmpInst::ICMP_SLT:
+                inst.op==Op::LessEqual?llvm::CmpInst::ICMP_SLE:inst.op==Op::Greater?llvm::CmpInst::ICMP_SGT:llvm::CmpInst::ICMP_SGE;
+            return b_.CreateICmp(predicate,order,b_.getInt32(0));
+        }
+        case Op::Shl:case Op::Shr: {
+            auto* count=count_value(args[1],types.at(inst.operands[1]),error_site,location,return_type);
+            auto* value=runtime("new_lang_big_shift",ptr(),{ptr(),i32(),ptr(),i64()},
+                                {runtime_context_,b_.getInt32(inst.op==Op::Shl),args[0],count});
+            return checked_big(value,error_site,location,return_type);
+        }
+        case Op::Neg:case Op::BitNot: {
+            auto* value=runtime("new_lang_big_unary",ptr(),{ptr(),i32(),ptr()},
+                                {runtime_context_,b_.getInt32(bigint_opcode(inst.op)),args[0]});
+            return checked_big(value,error_site,location,return_type);
+        }
+        default: {
+            auto* value=runtime("new_lang_big_binary",ptr(),{ptr(),i32(),ptr(),ptr()},
+                                {runtime_context_,b_.getInt32(bigint_opcode(inst.op)),args[0],args[1]});
+            return checked_big(value,error_site,location,return_type);
+        }
+        }
+    }
+    void trace_caller(const Function& f,llvm::Value* error_site,unsigned location,llvm::Value* synthetic) {
+        if (!process_limits_.trace_calls || detail::iteration_core(f)) return;
+        auto* primary=b_.CreateSelect(synthetic,error_site,null());
+        runtime("new_lang_trace_frame",b_.getVoidTy(),{ptr(),i32()},{primary,site_number(location)});
+    }
+    void function(const Function& f) {
+        auto* native=target_function(f.name);
+        auto arg=native->arg_begin();
+        llvm::Value* steps=&*arg++;
+        llvm::Value* error_site=&*arg++;
+        llvm::Value* depth=&*arg++;
+        slot_scratch_.clear();
+        if (guarded_stack_) stack_floor_=&*arg++;
+        if (partition_) invocation_=&*arg++;
+        else {
+            runtime_context_=entry_.bigint_runtime?&*arg++:nullptr;
+            blob_context_=entry_.blob_runtime?&*arg++:nullptr;
+            list_context_=entry_.list_runtime?&*arg++:nullptr;
+            console_context_=entry_.io_runtime?&*arg++:nullptr;
+            files_remaining_=entry_.files_runtime?&*arg++:nullptr;
+            capture_remaining_=entry_.capture_runtime?&*arg++:nullptr;
+        }
+        llvm::Value* environment=&*arg++;
+        Handles parameter_owned;
+        std::map<Reg,Handles> parameter_registers;
+        bool has_parameter_transfer=false,has_cow=false;
+        std::unordered_set<Reg> input_regs;
+        for (const auto& p:f.parameters) input_regs.insert(p.id);
+        for (const auto& block:f.blocks) for (const auto& inst:block.instructions) {
+            has_cow|=inst.op==Op::ListAppendCow ||
+                (!inst.transferred.empty() && (inst.op==Op::Add || inst.op==Op::ReplaceIndex));
+            for (auto position:inst.transferred)
+                has_parameter_transfer|=input_regs.contains(inst.operands[position]);
+        }
+        // Carry provenance alongside lists through branches and loop backedges.
+        // External inputs do not depend on host-specific reference counts.
+        std::unordered_map<Reg,llvm::PHINode*> local_phis;
+        std::unordered_set<Reg> local_results;
+        auto local_list=[&](Reg r)->llvm::Value* {
+            if (auto it=local_phis.find(r);it!=local_phis.end()) return it->second;
+            return b_.getInt32(local_results.contains(r));
+        };
+        steps->setName("steps"); error_site->setName("error.site"); depth->setName("depth");
+        std::unordered_map<Reg,llvm::Value*> regs;
+        std::unordered_map<Reg,Type> types;
+        for (std::size_t i=0;i<f.parameters.size();++i) {
+            const auto& p=f.parameters[i];
+            types.emplace(p.id,p.type);
+            if (i<f.visible_parameter_count()) {
+                auto* value=&*arg++;
+                value->setName("r"+std::to_string(p.id));
+                regs.emplace(p.id,value);
+            }
+        }
+        const auto& reached=code_.blocks.at(f.name);
+        std::vector<llvm::BasicBlock*> blocks(f.blocks.size(),nullptr);
+        std::vector<std::vector<llvm::PHINode*>> phis(f.blocks.size());
+        for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n])
+            blocks[n]=llvm::BasicBlock::Create(context_,"b"+std::to_string(n),native);
+        for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n]) {
+            b_.SetInsertPoint(blocks[n]);
+            for (auto p : f.blocks[n].parameters) {
+                auto* phi=b_.CreatePHI(ty(p.type),0,"r"+std::to_string(p.id));
+                phis[n].push_back(phi); regs.emplace(p.id,phi); types.emplace(p.id,p.type);
+                if (has_cow && p.type.is_list()) local_phis.emplace(p.id,b_.CreatePHI(i32(),0,"list.local"));
+            }
+        }
+        b_.SetInsertPoint(blocks[0]);
+        setup_scratch(f,reached);
+        // The error slot is zero on successful calls. For direct calls into
+        // core only, consume a caller site on entry and restore that invariant
+        // before any further calls, including callbacks into user code.
+        if (detail::iteration_core(f)) {
+            iteration_caller_=b_.CreateAlignedLoad(i32(),error_site,llvm::Align(1));
+            b_.CreateAlignedStore(b_.getInt32(0),error_site,llvm::Align(1));
+        }
+        if (body_unit_) {
+            auto load=[&](RuntimeSlot slot) {
+                return b_.CreateLoad(ptr(),b_.CreateStructGEP(context_type(),invocation_,slot));
+            };
+            if (entry_.bigint_runtime) runtime_context_=load(Big);
+            if (entry_.blob_runtime) blob_context_=load(Blob);
+            if (entry_.list_runtime) list_context_=load(List);
+            if (entry_.io_runtime) console_context_=load(Console);
+            if (entry_.files_runtime) files_remaining_=load(Files);
+            if (entry_.capture_runtime) capture_remaining_=load(Capture);
+            auto* base=new llvm::GlobalVariable(module_,i32(),true,llvm::GlobalValue::ExternalLinkage,nullptr,
+                "lang.sites."+Partition::symbol(f.name));
+            base->setVisibility(llvm::GlobalValue::HiddenVisibility);
+            site_base_=b_.CreateLoad(i32(),base);
+        }
+        if (f.capture_count) {
+            // Only ClosureCreate can target a capturing function. The
+            // environment is immutable, pinned by the suspended caller,
+            // and its typed slot has exactly the verified capture shape.
+            auto* address=runtime("new_lang_shared_get",ptr(),{ptr()},{environment});
+            auto* tuple=load_slot(f.capture_type(),address);
+            for (unsigned i=0;i<f.capture_count;++i)
+                regs.emplace(f.parameters[f.visible_parameter_count()+i].id,b_.CreateExtractValue(tuple,{i}));
+        }
+        for (std::size_t i=0;i<f.parameters.size();++i) if (!f.borrowed(i)) {
+            const auto& p=f.parameters[i];
+            if (has_parameter_transfer) {
+                Handles owned;handles(p.type,regs.at(p.id),owned);
+                parameter_owned.append(owned);
+                if (!owned.empty()) parameter_registers.emplace(p.id,std::move(owned));
+            } else handles(p.type,regs.at(p.id),parameter_owned);
+        }
+        for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n]) {
+            b_.SetInsertPoint(blocks[n]);
+            const auto& block=f.blocks[n];
+            if (code_.workers.contains(f.name)) {
+                auto* cancelled=runtime("new_lang_task_cancelled",i32(),{},{});
+                guard(b_.CreateICmpEQ(cancelled,status(0)),error_site,0,NEW_LANG_TASK_LIMIT,f.result);
+            }
+            bool has_transfers=std::any_of(block.instructions.begin(),block.instructions.end(),
+                [](const Instruction& inst){return !inst.transferred.empty();});
+            Handles block_owned;
+            std::map<Reg,Handles> block_registers;
+            std::unordered_set<Reg> moved_inputs;
+            auto own=[&](Reg reg,const Type& t,llvm::Value* value) {
+                if (!has_transfers) {handles(t,value,block_owned);return;}
+                Handles owned;handles(t,value,owned);
+                if (!owned.empty()) block_registers.emplace(reg,std::move(owned));
+            };
+            for (const auto& p:block.parameters) own(p.id,p.type,regs.at(p.id));
+            for (const auto& inst : block.instructions) {
+                auto info=instruction_site(code_,f,inst);
+                auto location=site(inst.span,f.name,std::move(info.arithmetic),std::move(info.diagnostic));
+                consume(steps,error_site,location,f.result);
+                std::vector<llvm::Value*> args;
+                for (auto r : inst.operands) args.push_back(regs.at(r));
+                llvm::Value* value=nullptr;
+                if (inst.op==Op::Constant)
+                    value=literal(*inst.literal,error_site,location,f.result);
+                else if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
+                    const auto& target=*code_.definitions.at(inst.callee);
+                    value=b_.CreateInsertValue(zero(inst.result.type),target_function(inst.callee),{0});
+                    // Concrete function sites are one-based. Zero requests
+                    // a dynamic call site for a source-less core function.
+                    auto* origin=detail::iteration_core(target)?b_.getInt32(0):site_number(callee_site(target));
+                    value=b_.CreateInsertValue(value,origin,{1});
+                    if (inst.op==Op::ClosureCreate) {
+                        auto capture=target.capture_type();
+                        llvm::Value* tuple=zero(capture);
+                        for (unsigned i=0;i<args.size();++i) tuple=b_.CreateInsertValue(tuple,args[i],{i});
+                        auto* box=checked_list(runtime("new_lang_shared_create",ptr(),{ptr(),ptr(),ptr()},
+                            {list_context_,list_descriptor(capture),element_slot(capture,tuple)}),error_site,location,f.result);
+                        value=b_.CreateInsertValue(value,box,{2});
+                    }
+                }
+                else if (inst.op==Op::FunctionWiden) {
+                    value=args[0];Handles copied;handles(inst.result.type,value,copied);
+                    transfer(copied,{},error_site,location,f.result);
+                }
+                else if (inst.op==Op::RangeAdvance)
+                    value=range_advance(inst,args,types,error_site,location,f.result);
+                else if (inst.op==Op::SharedCreate) {
+                    const auto& payload=inst.result.type.elements[0];
+                    value=checked_list(runtime("new_lang_shared_create",ptr(),{ptr(),ptr(),ptr()},
+                        {list_context_,list_descriptor(payload),element_slot(payload,args[0])}),error_site,location,f.result);
+                } else if (inst.op==Op::SharedGet) {
+                    auto* address=runtime("new_lang_shared_get",ptr(),{ptr()},{args[0]});
+                    guard(b_.CreateIsNotNull(address),error_site,location,NEW_LANG_INTERNAL,f.result);
+                    value=load_slot(inst.result.type,address);
+                    Handles copied;handles(inst.result.type,value,copied);
+                    transfer(copied,{},error_site,location,f.result);
+                }
+                else if (inst.op==Op::TaskGroup)
+                    value=task_group(inst,args,steps,depth,error_site,location,f.result);
+                else if (is_stream(inst.op))
+                    value=stream_operation(inst,args,error_site,location,f.result);
+                else if (inst.op==Op::ReadGroup)
+                    value=read_group(inst,args,error_site,location,f.result);
+                else if (inst.op==Op::ProcessPipeline)
+                    value=process_pipeline(inst,args,error_site,location,f.result);
+                else if (inst.op==Op::ArrayFill && inst.result.type.indirect_array())
+                    value=heap_array(inst.result.type,element_slot(inst.result.type.elements[0],args[0]),true,error_site,location,f.result);
+                else if (inst.op==Op::List || (inst.op==Op::Array && inst.result.type.indirect_array()))
+                    value=list_construct(inst.result.type,args,error_site,location,f.result);
+                else if ((inst.op==Op::Equal || inst.op==Op::NotEqual) && types.at(inst.operands[0]).has_list_equality()) {
+                    const auto& t=types.at(inst.operands[0]);
+                    compare_list_work(t,args[0],args[1],error_site,location,f.result);
+                    value=equal(t,args[0],args[1]);
+                    if (inst.op==Op::NotEqual) value=b_.CreateNot(value);
+                }
+                else if ((inst.op==Op::Slice || inst.op==Op::TrySlice) && types.at(inst.operands[0]).is_array())
+                    value=list_operation(inst,args,types,error_site,location,f.result);
+                else if (inst.op==Op::Add && !inst.transferred.empty()) {
+                    value=checked_list(runtime("new_lang_list_concat_cow",ptr(),{ptr(),ptr(),ptr(),i32()},
+                        {list_context_,args[0],args[1],local_list(inst.operands[0])}),error_site,location,f.result);
+                }
+                else if (inst.op==Op::ReplaceIndex && !inst.transferred.empty()) {
+                    auto* index=normalized_index(args[1],types.at(inst.operands[1]));
+                    auto* slot=element_slot(inst.result.type.sequence_element(),args[2]);
+                    value=checked_list(runtime("new_lang_list_replace_cow",ptr(),{ptr(),ptr(),i64(),ptr(),i32()},
+                        {list_context_,args[0],index,slot,local_list(inst.operands[0])}),error_site,location,f.result);
+                }
+                else if (inst.op==Op::ListAppendCow) {
+                    auto* slot=element_slot(inst.result.type.sequence_element(),args[1]);
+                    value=checked_list(runtime("new_lang_list_append_cow",ptr(),{ptr(),ptr(),ptr(),i32()},
+                        {list_context_,args[0],slot,local_list(inst.operands[0])}),error_site,location,f.result);
+                }
+                else if (!inst.operands.empty() && types.at(inst.operands[0]).heap_sequence() &&
+                         (inst.op==Op::ListLength || inst.op==Op::ListToArray || inst.op==Op::Add || inst.op==Op::ListAppend ||
+                          inst.op==Op::CheckIndex || inst.op==Op::ReplaceIndex || inst.op==Op::Index ||
+                          inst.op==Op::GetIndex || inst.op==Op::Slice || inst.op==Op::TrySlice))
+                    value=list_operation(inst,args,types,error_site,location,f.result);
+                else if (inst.op==Op::TryConvert)
+                    value=try_convert(inst,args[0],types.at(inst.operands[0]),error_site,location,f.result);
+                else if (inst.op==Op::TryConstruct)
+                    value=try_construct(inst,args,error_site,location,f.result);
+                else if (inst.op==Op::ViewIndex) {
+                    auto* relative=normalized_index(args[2],types.at(inst.operands[2]));
+                    auto* absolute=b_.CreateAdd(args[0],relative);
+                    auto* valid=b_.CreateAnd(b_.CreateICmpULT(relative,args[1]),b_.CreateICmpUGE(absolute,args[0]));
+                    value=b_.CreateSelect(valid,absolute,b_.getInt64(UINT64_MAX));
+                }
+                else if (inst.op==Op::ReadLE || inst.op==Op::ReadBE)
+                    value=read_number_bytes(inst.result.type,args[0],inst.op==Op::ReadLE,args.size()==2?args[1]:nullptr);
+                else if (inst.op==Op::WriteLE || inst.op==Op::WriteBE) {
+                    const auto& source=types.at(inst.operands[0]);
+                    auto count=byte_count(source);
+                    auto* packed=b_.CreateIntCast(args[0],b_.getIntNTy(count*8),source.is_signed());
+                    auto* data=element_slot(Type::natural(count*8),byte_order(packed,inst.op==Op::WriteLE));
+                    value=checked_blob(runtime("new_lang_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
+                        {blob_context_,data,b_.getInt64(count),b_.getInt32(0)}),error_site,location,f.result);
+                }
+                else if (inst.op==Op::BytesToArray) {
+                    const auto& array=inst.result.type;
+                    auto* size=runtime("new_lang_blob_byte_length",i64(),{ptr()},{args[0]});
+                    guard(b_.CreateICmpEQ(size,b_.getInt64(array.extent)),error_site,location,NEW_LANG_INDEX,f.result);
+                    auto* data=runtime("new_lang_blob_data",ptr(),{ptr()},{args[0]});
+                    value=array.indirect_array()?heap_array(array,data,false,error_site,location,f.result):
+                          array.extent?load_slot(array,data):zero(array);
+                }
+                else if (inst.op==Op::ArrayToBytes) {
+                    const auto& array=types.at(inst.operands[0]);
+                    auto* data=array.indirect_array()?list_address(args[0],b_.getInt64(0)):element_slot(array,args[0]);
+                    value=checked_blob(runtime("new_lang_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
+                        {blob_context_,data,b_.getInt64(array.extent),b_.getInt32(0)}),error_site,location,f.result);
+                }
+                else if (inst.op==Op::ArrayLength)
+                    value=b_.getInt64(types.at(inst.operands[0]).extent);
+                else if (inst.op==Op::CheckIndex || inst.op==Op::ReplaceIndex)
+                    value=array_write(inst,types.at(inst.operands[0]),types.at(inst.operands[1]),
+                                      args,error_site,location,f.result);
+                else if ((inst.op==Op::Index || inst.op==Op::GetIndex) && types.at(inst.operands[0]).is_array())
+                    value=array_index(inst,types.at(inst.operands[0]),types.at(inst.operands[1]),
+                                      args[0],args[1],error_site,location,f.result);
+                else if (inst.op==Op::CodePoint)
+                    value=b_.CreateZExt(args[0],i32());
+                else if (inst.op==Op::FloatText) {
+                    const auto width=types.at(inst.operands[0]).bits;
+                    auto* size=runtime("new_lang_float_format",i32(),{i64(),i32(),ptr()},
+                        {b_.CreateZExtOrTrunc(args[0],i64()),b_.getInt32(width),fixed_scratch_});
+                    guard(b_.CreateICmpNE(size,b_.getInt32(0)),error_site,location,NEW_LANG_INTERNAL,f.result);
+                    value=checked_blob(runtime("new_lang_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
+                        {blob_context_,fixed_scratch_,b_.CreateZExt(size,i64()),b_.getInt32(1)}),error_site,location,f.result);
+                }
+                else if (inst.op==Op::ParseFloat) {
+                    const auto& result=inst.result.type;
+                    const auto& target=result.type_arguments[0];
+                    auto* data=runtime("new_lang_blob_data",ptr(),{ptr()},{args[0]});
+                    auto* size=runtime("new_lang_blob_byte_length",i64(),{ptr()},{args[0]});
+                    b_.CreateStore(b_.getInt64(0),float_parse_bits_);
+                    auto* code=runtime("new_lang_float_parse",i32(),{ptr(),i64(),i32(),ptr()},
+                        {data,size,b_.getInt32(target.bits),float_parse_bits_});
+                    guard(b_.CreateICmpULE(code,b_.getInt32(NEW_LANG_FLOAT_TEXT_TOO_LONG)),
+                          error_site,location,NEW_LANG_INTERNAL,f.result);
+                    auto* ok=b_.CreateICmpEQ(code,b_.getInt32(NEW_LANG_FLOAT_TEXT_OK));
+                    auto* bits=b_.CreateZExtOrTrunc(b_.CreateLoad(i64(),float_parse_bits_),ty(target));
+                    auto* error=b_.CreateSelect(ok,b_.getInt32(0),b_.CreateSub(code,b_.getInt32(1)));
+                    value=b_.CreateInsertValue(zero(result),b_.CreateZExt(b_.CreateNot(ok),i32()),{0});
+                    value=b_.CreateInsertValue(value,bits,{1,0});
+                    value=b_.CreateInsertValue(value,error,{2,0,0});
+                }
+                else if (inst.op==Op::IntegerText) {
+                    const auto& from=types.at(inst.operands[0]);
+                    llvm::Value* text;
+                    if (from.is_big_integer()) {
+                        auto create=module_.getOrInsertFunction("new_lang_blob_from_bytes",
+                            llvm::FunctionType::get(ptr(),{ptr(),ptr(),i64(),i32()},false)).getCallee();
+                        text=runtime("new_lang_big_to_decimal",ptr(),{ptr(),ptr(),ptr(),ptr()},
+                            {args[0],blob_context_,create,decimal_status_});
+                        auto* code=b_.CreateLoad(i32(),decimal_status_);
+                        guard_code(b_.CreateICmpEQ(code,status(NEW_LANG_OK)),error_site,location,code,f.result);
+                    } else {
+                        auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(from)*8));
+                        auto* packed=b_.CreateZExtOrTrunc(args[0],packed_type);
+                        b_.CreateAlignedStore(packed,fixed_scratch_,llvm::Align(1));
+                        text=runtime("new_lang_blob_from_integer",ptr(),{ptr(),ptr(),i32(),i32()},
+                            {blob_context_,fixed_scratch_,b_.getInt32(from.bits),b_.getInt32(from.is_signed())});
+                    }
+                    value=checked_blob(text,error_site,location,f.result);
+                }
+                else if (inst.op==Op::CharText) {
+                    value=checked_blob(runtime("new_lang_blob_from_scalar",ptr(),{ptr(),i32()},
+                        {blob_context_,b_.CreateZExt(args[0],i32())}),error_site,location,f.result);
+                }
+                else if (inst.op==Op::WrapDistinct || inst.op==Op::UnwrapDistinct) {
+                    if (inst.op==Op::WrapDistinct) {
+                        if (inst.result.type.range)
+                            guard(range_valid(inst.result.type,args[0]),error_site,location,NEW_LANG_CONSTRAINT,f.result);
+                        value=b_.CreateInsertValue(zero(inst.result.type),args[0],{0});
+                    } else value=b_.CreateExtractValue(args[0],{0});
+                    Handles copied;
+                    handles(inst.result.type,value,copied);
+                    transfer(copied,{},error_site,location,f.result);
+                }
+                else if (inst.op==Op::IsVariant)
+                    value=b_.CreateICmpEQ(b_.CreateExtractValue(args[0],{0}),b_.getInt32(*inst.index));
+                else if (inst.op==Op::Array || inst.op==Op::ArrayFill || inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::Project || inst.op==Op::ReplaceField
+                         || inst.op==Op::SharedGet || inst.op==Op::MakeVariant || inst.op==Op::VariantProject) {
+                    if (inst.op==Op::ArrayFill) {
+                        value=zero(inst.result.type);
+                        for (unsigned i=0;i<inst.result.type.extent;++i) value=b_.CreateInsertValue(value,args[0],{i});
+                    } else if ((inst.op==Op::Array || inst.op==Op::Tuple || inst.op==Op::Product)) {
+                        value=zero(inst.result.type);
+                        for (unsigned i=0;i<args.size();++i) value=b_.CreateInsertValue(value,args[i],{i});
+                    } else if (inst.op==Op::Project) value=b_.CreateExtractValue(args[0],{*inst.index});
+                    else if (inst.op==Op::ReplaceField) value=b_.CreateInsertValue(args[0],args[1],{*inst.index});
+                    else if (inst.op==Op::MakeVariant) {
+                        auto tag=*inst.index;
+                        llvm::Value* payload=zero(inst.result.type.elements[tag]);
+                        for (unsigned i=0;i<args.size();++i) payload=b_.CreateInsertValue(payload,args[i],{i});
+                        value=b_.CreateInsertValue(zero(inst.result.type),b_.getInt32(tag),{0});
+                        value=b_.CreateInsertValue(value,payload,{tag+1});
+                    } else {
+                        guard(b_.CreateICmpEQ(b_.CreateExtractValue(args[0],{0}),b_.getInt32(*inst.variant)),
+                              error_site,location,NEW_LANG_VARIANT,f.result);
+                        value=b_.CreateExtractValue(args[0],{*inst.variant+1,*inst.index});
+                    }
+                    if ((inst.op==Op::Product || inst.op==Op::ReplaceField) && !inst.result.type.invariants.empty())
+                        guard(invariant_valid(inst.result.type,value),error_site,location,NEW_LANG_INVARIANT,f.result);
+                    // A consumed single-field variant passes its existing
+                    // handles to the result. The block drops the old owner below.
+                    if (inst.transferred.empty()) {
+                        Handles copied;
+                        handles(inst.result.type,value,copied);
+                        transfer(copied,{},error_site,location,f.result);
+                    }
+                }
+                else if (inst.op==Op::ConvertExact && inst.result.type.is_float()) {
+                    const auto& from=types.at(inst.operands[0]);
+                    auto* target=float_type(inst.result.type);
+                    if (from==inst.result.type) value=args[0];
+                    else if (from.is_float())
+                        value=float_bits(inst.result.type,b_.CreateFPExt(b_.CreateBitCast(args[0],float_type(from)),target));
+                    else value=float_bits(inst.result.type,from.is_signed()?b_.CreateSIToFP(args[0],target):b_.CreateUIToFP(args[0],target));
+                }
+                else if (inst.op==Op::ConvertExact && inst.result.type.is_big_integer())
+                    value=big_convert(args[0],types.at(inst.operands[0]),error_site,location,f.result);
+                else if (inst.op!=Op::Call && !inst.operands.empty() && types.at(inst.operands[0]).is_blob())
+                    value=blob_operation(inst,args,types,error_site,location,f.result);
+                else if (inst.op!=Op::Call && !inst.operands.empty() && types.at(inst.operands[0]).is_big_integer())
+                    value=big_operation(inst,args,types,error_site,location,f.result);
+                else switch (inst.op) {
+                case Op::Constant: value=llvm::ConstantInt::get(context_,inst.literal->bits); break;
+                case Op::Require: case Op::Ensure: case Op::Assert:
+                    guard(args[0],error_site,location,inst.op==Op::Require?NEW_LANG_PRECONDITION:
+                        inst.op==Op::Ensure?NEW_LANG_POSTCONDITION:NEW_LANG_ASSERTION,f.result);
+                    value=zero(Type::unit());
+                    break;
+                case Op::Not: case Op::BitNot: value=b_.CreateNot(args[0]); break;
+                case Op::Equal: value=equal(types.at(inst.operands[0]),args[0],args[1]); break;
+                case Op::NotEqual: value=b_.CreateNot(equal(types.at(inst.operands[0]),args[0],args[1])); break;
+                case Op::Less: case Op::LessEqual: case Op::Greater: case Op::GreaterEqual: {
+                    const auto& type=types.at(inst.operands[0]);
+                    if (type.is_float()) {
+                        auto predicate=inst.op==Op::Less?llvm::CmpInst::FCMP_OLT:inst.op==Op::LessEqual?llvm::CmpInst::FCMP_OLE:
+                            inst.op==Op::Greater?llvm::CmpInst::FCMP_OGT:llvm::CmpInst::FCMP_OGE;
+                        value=float_comparison(type,predicate,args[0],args[1]);
+                        break;
+                    }
+                    bool sign=type.is_signed();
+                    auto predicate=inst.op==Op::Less?(sign?llvm::CmpInst::ICMP_SLT:llvm::CmpInst::ICMP_ULT)
+                        :inst.op==Op::LessEqual?(sign?llvm::CmpInst::ICMP_SLE:llvm::CmpInst::ICMP_ULE)
+                        :inst.op==Op::Greater?(sign?llvm::CmpInst::ICMP_SGT:llvm::CmpInst::ICMP_UGT)
+                        :(sign?llvm::CmpInst::ICMP_SGE:llvm::CmpInst::ICMP_UGE);
+                    value=b_.CreateICmp(predicate,args[0],args[1]);
+                    break;
+                }
+                case Op::FloatPower: {
+                    auto* bits=runtime("new_lang_float_pow",i64(),{i64(),i64(),i32()},
+                        {b_.CreateZExtOrTrunc(args[0],i64()),b_.CreateZExtOrTrunc(args[1],i64()),
+                         b_.getInt32(inst.result.type.bits)});
+                    value=b_.CreateZExtOrTrunc(bits,args[0]->getType());
+                    break;
+                }
+                case Op::Add: case Op::Sub: case Op::Mul: case Op::FloatDiv:
+                    if (inst.result.type.is_float()) {
+                        auto* fp=float_type(inst.result.type);
+                        auto* a=b_.CreateBitCast(args[0],fp);
+                        auto* b=b_.CreateBitCast(args[1],fp);
+                        auto op=inst.op==Op::Add?llvm::Instruction::FAdd:inst.op==Op::Sub?llvm::Instruction::FSub:
+                            inst.op==Op::Mul?llvm::Instruction::FMul:llvm::Instruction::FDiv;
+                        value=float_bits(inst.result.type,b_.CreateBinOp(op,a,b));
+                    } else value=arithmetic(inst.op,inst.result.type,args[0],args[1],error_site,location,f.result);
+                    break;
+                case Op::Neg:
+                    if (inst.result.type.is_float())
+                        value=float_bits(inst.result.type,b_.CreateFNeg(b_.CreateBitCast(args[0],float_type(inst.result.type))));
+                    else value=arithmetic(Op::Sub,inst.result.type,zero(inst.result.type),args[0],error_site,location,f.result);
+                    break;
+                case Op::FloorDiv: case Op::Mod:
+                    value=division(inst.op,inst.result.type,args[0],args[1],error_site,location,f.result);
+                    break;
+                case Op::BitAnd: value=b_.CreateAnd(args[0],args[1]); break;
+                case Op::BitOr: value=b_.CreateOr(args[0],args[1]); break;
+                case Op::BitXor: value=b_.CreateXor(args[0],args[1]); break;
+                case Op::Shl: case Op::Shr: {
+                    auto count_type=types.at(inst.operands[1]);
+                    auto* count=args[1];
+                    if (count_type.is_big_integer()) {
+                        count=count_value(count,count_type,error_site,location,f.result);
+                        count_type=Type::natural(64);
+                    }
+                    value=shift(inst.op,inst.result.type,args[0],count_type,count,error_site,location,f.result);
+                    break;
+                }
+                case Op::ConvertExact:
+                    value=types.at(inst.operands[0]).is_signed()?b_.CreateSExtOrTrunc(args[0],ty(inst.result.type))
+                        :b_.CreateZExtOrTrunc(args[0],ty(inst.result.type));
+                    break;
+                case Op::CallIndirect: {
+                    const auto& callable=types.at(inst.operands[0]);
+                    guard(b_.CreateICmpUGT(depth,b_.getInt64(1)),error_site,location,NEW_LANG_DEPTH_LIMIT,f.result);
+                    if (guarded_stack_) guard(room_for_call(stack_floor_),error_site,location,NEW_LANG_STACK_LIMIT,f.result);
+                    auto* code_pointer=b_.CreateExtractValue(args[0],{0});
+                    auto* callee_site=b_.CreateExtractValue(args[0],{1});
+                    auto* inherited=b_.CreateSelect(b_.CreateIsNull(callee_site),failure_site(location),b_.getInt32(0));
+                    std::vector<llvm::Value*> params={steps,error_site,b_.CreateSub(depth,b_.getInt64(1))};
+                    forward_context(params);
+                    params.push_back(b_.CreateExtractValue(args[0],{2}));
+                    if (entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime) {
+                        Handles copied;
+                        for (std::size_t i=0;i<callable.parameter_count();++i) {
+                            auto mode=callable.parameter_mode(i);
+                            if (mode!=ParameterMode::Borrow && mode!=ParameterMode::Inout)
+                                handles(callable.elements[i],args[i+1],copied);
+                        }
+                        if (!copied.empty()) transfer_dynamic(copied,{},error_site,b_.CreateOr(callee_site,inherited),f.result);
+                    }
+                    params.insert(params.end(),args.begin()+1,args.end());
+                    std::vector<llvm::Type*> param_types;
+                    for (auto* arg:params) param_types.push_back(arg->getType());
+                    auto* signature=llvm::FunctionType::get(result_type(inst.result.type),param_types,false);
+                    b_.CreateAlignedStore(inherited,error_site,llvm::Align(1));
+                    auto* returned=b_.CreateCall(signature,code_pointer,params);
+                    auto* code=b_.CreateExtractValue(returned,{0});
+                    auto* ok=llvm::BasicBlock::Create(context_,"indirect.ok",native);
+                    auto* failed=llvm::BasicBlock::Create(context_,"indirect.failed",native);
+                    b_.CreateCondBr(b_.CreateICmpEQ(code,status(NEW_LANG_OK)),ok,failed);
+                    b_.SetInsertPoint(failed);
+                    trace_caller(f,error_site,location,b_.CreateIsNull(callee_site));
+                    b_.CreateRet(outcome(f.result,code,zero(f.result)));
+                    b_.SetInsertPoint(ok);value=b_.CreateExtractValue(returned,{1});
+                    break;
+                }
+                case Op::Call: {
+                    guard(b_.CreateICmpUGT(depth,b_.getInt64(1)),error_site,location,NEW_LANG_DEPTH_LIMIT,f.result);
+                    if (guarded_stack_) guard(room_for_call(stack_floor_),error_site,location,NEW_LANG_STACK_LIMIT,f.result);
+                    std::vector<llvm::Value*> params={steps,error_site,b_.CreateSub(depth,b_.getInt64(1))};
+                    forward_context(params);
+                    params.push_back(null());
+                    if (entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime) {
+                        const auto& callee=*code_.definitions.at(inst.callee);
+                        Handles copied;
+                        std::vector<bool> moved;
+                        if (!inst.transferred.empty()) {
+                            moved.resize(callee.parameters.size());
+                            for (auto position:inst.transferred) moved[position]=true;
+                        }
+                        for (std::size_t i=0;i<callee.parameters.size();++i)
+                            if (!callee.borrowed(i) && (moved.empty() || !moved[i])) handles(callee.parameters[i].type,args[i],copied);
+                        if (!copied.empty()) {
+                            auto* origin=detail::iteration_core(callee)?failure_site(location):site_number(callee_site(callee));
+                            transfer_dynamic(copied,{},error_site,origin,f.result);
+                        }
+                        // A moved handle is already accounted for. The
+                        // callee owns that occurrence and releases it.
+                        for (auto position:inst.transferred) {
+                            auto reg=inst.operands[position];
+                            if (parameter_registers.contains(reg)) moved_inputs.insert(reg);
+                            else block_registers.erase(reg);
+                        }
+                    }
+                    params.insert(params.end(),args.begin(),args.end());
+                    if (detail::iteration_core(*code_.definitions.at(inst.callee)))
+                        b_.CreateAlignedStore(failure_site(location),error_site,llvm::Align(1));
+                    auto* returned=b_.CreateCall(target_function(inst.callee),params);
+                    auto* code=b_.CreateExtractValue(returned,{0});
+                    auto* ok=llvm::BasicBlock::Create(context_,"call.ok",native);
+                    auto* failed=llvm::BasicBlock::Create(context_,"call.failed",native);
+                    b_.CreateCondBr(b_.CreateICmpEQ(code,status(NEW_LANG_OK)),ok,failed);
+                    b_.SetInsertPoint(failed);
+                    trace_caller(f,error_site,location,b_.getInt1(detail::iteration_core(*code_.definitions.at(inst.callee))));
+                    b_.CreateRet(outcome(f.result,code,zero(f.result)));
+                    b_.SetInsertPoint(ok);
+                    value=b_.CreateExtractValue(returned,{1});
+                    break;
+                }
+                default: codegen_error("operation not implemented by native backend");
+                }
+                if (has_cow && creates_local_list(inst.op) && inst.result.type.is_list())
+                    local_results.insert(inst.result.id);
+                if (inst.op!=Op::Call && !inst.transferred.empty())
+                    block_registers.erase(inst.operands.front());
+                regs.emplace(inst.result.id,value); types.emplace(inst.result.id,inst.result.type);
+                own(inst.result.id,inst.result.type,value);
+            }
+            for (const auto& [_,owned]:block_registers) block_owned.append(owned);
+            const auto& exit=block.exit;
+            auto location=site(exit.span,f.name);
+            consume(steps,error_site,location,f.result);
+            if (exit.kind==ExitKind::MatchFailure) {
+                b_.CreateAlignedStore(site_number(location),error_site,llvm::Align(1));
+                b_.CreateRet(outcome(f.result,status(NEW_LANG_MATCH_FAILURE),zero(f.result)));
+            } else if (exit.kind==ExitKind::Return) {
+                auto* returned=regs.at(*exit.value);
+                Handles acquired;
+                handles(f.result,returned,acquired);
+                if (moved_inputs.empty()) block_owned.append(parameter_owned);
+                else for (const auto& [reg,owned]:parameter_registers)
+                    if (!moved_inputs.contains(reg)) block_owned.append(owned);
+                transfer(acquired,block_owned,error_site,location,f.result);
+                b_.CreateRet(outcome(f.result,status(NEW_LANG_OK),returned));
+            } else {
+                // Distinguish parallel CFG edges, including two edges from
+                // one branch to the same target with different arguments.
+                auto* predecessor=b_.GetInsertBlock();
+                std::vector<llvm::BasicBlock*> bridges;
+                for (const auto& edge : exit.edges) {
+                    auto* bridge=llvm::BasicBlock::Create(context_,"edge",native);
+                    bridges.push_back(bridge);
+                    b_.SetInsertPoint(bridge);
+                    Handles acquired;
+                    for (std::size_t i=0;i<edge.arguments.size();++i)
+                        handles(f.blocks[edge.target].parameters[i].type,regs.at(edge.arguments[i]),acquired);
+                    transfer(acquired,block_owned,error_site,location,f.result);
+                    auto* incoming=b_.GetInsertBlock();
+                    for (std::size_t i=0;i<edge.arguments.size();++i) {
+                        auto r=edge.arguments[i];
+                        phis[edge.target][i]->addIncoming(regs.at(r),incoming);
+                        if (has_cow && types.at(r).is_list())
+                            local_phis.at(f.blocks[edge.target].parameters[i].id)->addIncoming(local_list(r),incoming);
+                    }
+                    b_.CreateBr(blocks[edge.target]);
+                }
+                b_.SetInsertPoint(predecessor);
+                if (exit.kind==ExitKind::Jump) b_.CreateBr(bridges[0]);
+                else b_.CreateCondBr(regs.at(*exit.value),bridges[0],bridges[1]);
+            }
+        }
+        iteration_caller_=nullptr;
+    }
+    void wrapper_guard(llvm::Value* condition, std::int32_t failure) {
+        auto* wrapper=b_.GetInsertBlock()->getParent();
+        auto* ok=llvm::BasicBlock::Create(context_,"entry.ok",wrapper);
+        auto* failed=llvm::BasicBlock::Create(context_,"entry.failed",wrapper);
+        b_.CreateCondBr(condition,ok,failed);
+        b_.SetInsertPoint(failed);
+        b_.CreateRet(status(failure));
+        b_.SetInsertPoint(ok);
+    }
+    void measure_one(std::string_view symbol,llvm::Value* ctx,llvm::Value* out) {
+        if (!ctx || !out) return;
+        auto* f=b_.GetInsertBlock()->getParent();
+        auto* measure=llvm::BasicBlock::Create(context_,"entry.measure",f);
+        auto* finish=llvm::BasicBlock::Create(context_,"entry.clean",f);
+        b_.CreateCondBr(b_.CreateIsNotNull(out),measure,finish);
+        b_.SetInsertPoint(measure);
+        auto* bytes=runtime(symbol,i64(),{ptr()},{ctx});
+        b_.CreateAlignedStore(bytes,out,llvm::Align(1));b_.CreateBr(finish);
+        b_.SetInsertPoint(finish);
+    }
+    void clean_one(std::string_view peak_symbol,std::string_view destroy_symbol,llvm::Value* ctx,llvm::Value* peak) {
+        if (!ctx) return;
+        measure_one(peak_symbol,ctx,peak);
+        runtime(destroy_symbol,b_.getVoidTy(),{ptr()},{ctx});
+    }
+    void clean_context(llvm::Value* ctx,llvm::Value* peak) {
+        measure_one("new_lang_list_work",list_context_,wrapper_list_work_);
+        clean_one("new_lang_list_peak","new_lang_list_context_destroy",list_context_,wrapper_list_peak_);
+        clean_one("new_lang_big_peak","new_lang_big_context_destroy",ctx,peak);
+        clean_one("new_lang_blob_peak","new_lang_blob_context_destroy",blob_context_,wrapper_blob_peak_);
+    }
+    void big_wrapper_guard(llvm::Value* condition,llvm::Value* failure,llvm::Value* ctx,llvm::Value* peak) {
+        auto* f=b_.GetInsertBlock()->getParent();
+        auto* ok=llvm::BasicBlock::Create(context_,"entry.ok",f);
+        auto* failed=llvm::BasicBlock::Create(context_,"entry.failed",f);
+        b_.CreateCondBr(condition,ok,failed);
+        b_.SetInsertPoint(failed);
+        clean_context(ctx,peak);
+        b_.CreateRet(failure);
+        b_.SetInsertPoint(ok);
+    }
+    template<class Emit>
+    llvm::Value* select_variant(llvm::Value* tag,std::size_t count,llvm::Type* result,const Emit& emit) {
+        auto* f=b_.GetInsertBlock()->getParent();
+        auto* invalid=llvm::BasicBlock::Create(context_,"enum.invalid.tag",f);
+        auto* merge=llvm::BasicBlock::Create(context_,"enum.merge",f);
+        auto* dispatch=b_.CreateSwitch(tag,invalid,count);
+        std::vector<std::pair<llvm::Value*,llvm::BasicBlock*>> values;
+        for (unsigned i=0;i<count;++i) {
+            auto* block=llvm::BasicBlock::Create(context_,"enum.variant",f);
+            dispatch->addCase(b_.getInt32(i),block);
+            b_.SetInsertPoint(block);
+            auto* value=emit(i);
+            values.emplace_back(value,b_.GetInsertBlock());
+            b_.CreateBr(merge);
+        }
+        // Tags are validated on decode, and created only by verified
+        // constructors. A defensive default never touches inactive fields.
+        b_.SetInsertPoint(invalid); b_.CreateBr(merge);
+        b_.SetInsertPoint(merge);
+        auto* phi=b_.CreatePHI(result,count+1);
+        phi->addIncoming(llvm::Constant::getNullValue(result),invalid);
+        for (auto [value,block]:values) phi->addIncoming(value,block);
+        return phi;
+    }
+    template<class Check>
+    llvm::Value* decode(const Type& t,llvm::Value* args,llvm::Value* args_size,llvm::Value* offset,
+                        const Check& check,bool prescanned=false) {
+        if (decode_stack_) decode_stack_->check();
+        if (t.heap_sequence()) {
+            if (!prescanned) {
+                auto* end=entry_alloca(i64(),"list.prescan.offset");
+                b_.CreateStore(b_.CreateLoad(i64(),offset),end);
+                auto* code=runtime("new_lang_list_prescan",i32(),{ptr(),ptr(),ptr(),i64(),ptr()},
+                    {list_context_,wire_descriptor(t),args,args_size,end});
+                check(b_.CreateICmpEQ(code,status(0)),code);
+            }
+            auto* count=t.is_array()?b_.getInt64(t.extent):decode(Type::natural(64),args,args_size,offset,check,true);
+            auto* builder=runtime("new_lang_list_begin",ptr(),{ptr(),ptr(),i64(),ptr()},
+                {list_context_,list_descriptor(t.elements[0]),count,null()});
+            check(b_.CreateIsNotNull(builder),list_status());
+            fold(count,b_.getFalse(),[&](llvm::Value*,llvm::Value* state) {
+                auto* value=decode(t.elements[0],args,args_size,offset,check,true);
+                auto* code=runtime("new_lang_list_put",i32(),{ptr(),ptr(),ptr()},
+                    {list_context_,builder,element_slot(t.elements[0],value)});
+                check(b_.CreateICmpEQ(code,status(0)),code);return state;
+            });
+            auto* value=runtime("new_lang_list_finish",ptr(),{ptr(),ptr()},{list_context_,builder});
+            check(b_.CreateIsNotNull(value),list_status());
+            return value;
+        }
+        if (t.is_sum()) {
+            auto* tag=decode(Type::natural(32),args,args_size,offset,check,prescanned);
+            check(b_.CreateICmpULT(tag,b_.getInt32(t.elements.size())),status(NEW_LANG_BAD_ARGUMENT));
+            return select_variant(tag,t.elements.size(),ty(t),[&](unsigned i)->llvm::Value* {
+                llvm::Value* payload=zero(t.elements[i]);
+                for (unsigned j=0;j<t.elements[i].elements.size();++j)
+                    payload=b_.CreateInsertValue(payload,decode(t.elements[i].elements[j],args,args_size,offset,check,prescanned),{j});
+                auto* aggregate=b_.CreateInsertValue(zero(t),tag,{0});
+                return b_.CreateInsertValue(aggregate,payload,{i+1});
+            });
+        }
+        if (t.is_storage_product() && t.storage_count()) {
+            llvm::Value* value=zero(t);
+            for (unsigned i=0;i<t.storage_count();++i)
+                value=b_.CreateInsertValue(value,decode(t.storage_element(i),args,args_size,offset,check,prescanned),{i});
+            if (t.is_distinct() && t.range)
+                check(range_valid(t,b_.CreateExtractValue(value,{0})),status(NEW_LANG_BAD_ARGUMENT));
+            if (!t.invariants.empty()) check(invariant_valid(t,value),status(NEW_LANG_BAD_ARGUMENT));
+            return value;
+        }
+        if (t.is_blob()) {
+            auto* value=runtime("new_lang_blob_decode",ptr(),{ptr(),ptr(),i64(),ptr(),i32()},
+                                {blob_context_,args,args_size,offset,b_.getInt32(t.is_text())});
+            check(b_.CreateIsNotNull(value),blob_status());
+            return value;
+        }
+        if (t.is_big_integer()) {
+            auto* value=runtime("new_lang_big_decode",ptr(),{ptr(),ptr(),i64(),ptr()},{runtime_context_,args,args_size,offset});
+            check(b_.CreateIsNotNull(value),runtime_status(runtime_context_));
+            return value;
+        }
+        auto count=byte_count(t);
+        auto* at=b_.CreateAlignedLoad(i64(),offset,llvm::Align(8));
+        check(b_.CreateICmpULE(at,args_size),status(NEW_LANG_BAD_ARGUMENT));
+        check(b_.CreateICmpUGE(b_.CreateSub(args_size,at),b_.getInt64(count)),status(NEW_LANG_BAD_ARGUMENT));
+        auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(count*8));
+        auto* address=b_.CreateGEP(b_.getInt8Ty(),args,at);
+        auto* packed=b_.CreateAlignedLoad(packed_type,address,llvm::Align(1));
+        if (t==Type::unit() || t.is_storage_product()) check(b_.CreateICmpEQ(packed,llvm::ConstantInt::get(packed_type,0)),status(NEW_LANG_BAD_ARGUMENT));
+        else if (width(t)!=count*8)
+            check(b_.CreateICmpULE(packed,llvm::ConstantInt::get(packed_type,
+                  llvm::APInt::getLowBitsSet(packed_type->getBitWidth(),width(t)))),status(NEW_LANG_BAD_ARGUMENT));
+        b_.CreateAlignedStore(b_.CreateAdd(at,b_.getInt64(count)),offset,llvm::Align(8));
+        if (t.is_storage_product()) return zero(t);
+        auto* value=b_.CreateZExtOrTrunc(packed,ty(t));
+        if (t.is_char()) check(char_valid(value),status(NEW_LANG_BAD_ARGUMENT));
+        return value;
+    }
+    llvm::Value* encoded_size(const Type& t,llvm::Value* v) {
+        if (t.is_shared() || t.is_callable()) return b_.getInt64(UINT64_MAX);
+        if (!t.variable_encoding()) return b_.getInt64(byte_count(t));
+        if (t.heap_sequence()) {
+            auto* bytes=runtime("new_lang_list_encoded_size",i64(),{ptr()},{v});
+            if (t.is_list()) return bytes;
+            return b_.CreateSelect(b_.CreateICmpEQ(bytes,b_.getInt64(UINT64_MAX)),bytes,b_.CreateSub(bytes,b_.getInt64(8)));
+        }
+        if (t.is_big_integer()) return runtime("new_lang_big_encoded_size",i64(),{ptr()},{v});
+        if (t.is_blob()) return runtime("new_lang_blob_encoded_size",i64(),{ptr()},{v});
+        if (t.is_sum()) {
+            auto* tag=b_.CreateExtractValue(v,{0});
+            auto* payload=select_variant(tag,t.elements.size(),i64(),[&](unsigned i)->llvm::Value* {
+                llvm::Value* total=b_.getInt64(0);
+                for (unsigned j=0;j<t.elements[i].elements.size();++j)
+                    total=sat_add(total,encoded_size(t.elements[i].elements[j],b_.CreateExtractValue(v,{i+1,j})));
+                return total;
+            });
+            return sat_add(b_.getInt64(4),payload);
+        }
+        llvm::Value* total=b_.getInt64(0);
+        for (unsigned i=0;i<t.storage_count();++i)
+            total=sat_add(total,encoded_size(t.storage_element(i),b_.CreateExtractValue(v,{i})));
+        return total;
+    }
+    // Caller preflights the complete result size before the first store.
+    llvm::Value* encode(const Type& t,llvm::Value* value,llvm::Value* output,llvm::Value* offset,
+                        llvm::Value* ctx,llvm::Value* peak) {
+        if (t.heap_sequence()) {
+            auto* count=list_length(value);
+            auto* start=offset;
+            if (t.is_list()) {
+                b_.CreateAlignedStore(count,b_.CreateGEP(b_.getInt8Ty(),output,offset),llvm::Align(1));
+                start=b_.CreateAdd(offset,b_.getInt64(8));
+            }
+            return fold(count,start,[&](llvm::Value* index,llvm::Value* at) {
+                return encode(t.elements[0],list_item(t.elements[0],value,index),output,at,ctx,peak);
+            });
+        }
+        if (t.is_sum()) {
+            auto* tag=b_.CreateExtractValue(value,{0});
+            auto* start=encode(Type::natural(32),tag,output,offset,ctx,peak);
+            return select_variant(tag,t.elements.size(),i64(),[&](unsigned i)->llvm::Value* {
+                auto* at=start;
+                for (unsigned j=0;j<t.elements[i].elements.size();++j)
+                    at=encode(t.elements[i].elements[j],b_.CreateExtractValue(value,{i+1,j}),output,at,ctx,peak);
+                return at;
+            });
+        }
+        if (t.is_storage_product()) {
+            if (!t.storage_count()) {
+                auto* address=b_.CreateGEP(b_.getInt8Ty(),output,offset);
+                b_.CreateAlignedStore(b_.getInt8(0),address,llvm::Align(1));
+                return b_.CreateAdd(offset,b_.getInt64(1));
+            }
+            for (unsigned i=0;i<t.storage_count();++i)
+                offset=encode(t.storage_element(i),b_.CreateExtractValue(value,{i}),output,offset,ctx,peak);
+            return offset;
+        }
+        auto* address=b_.CreateGEP(b_.getInt8Ty(),output,offset);
+        auto* count=encoded_size(t,value);
+        if (t.is_blob()) {
+            auto* code=runtime("new_lang_blob_encode",i32(),{ptr(),ptr(),i64()},{value,address,count});
+            big_wrapper_guard(b_.CreateICmpEQ(code,status(0)),code,ctx,peak);
+        } else if (t.is_big_integer()) {
+            auto* code=runtime("new_lang_big_encode",i32(),{ptr(),ptr(),i64()},{value,address,count});
+            big_wrapper_guard(b_.CreateICmpEQ(code,status(0)),code,ctx,peak);
+        } else {
+            auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(t)*8));
+            b_.CreateAlignedStore(b_.CreateZExtOrTrunc(value,packed_type),address,llvm::Align(1));
+        }
+        return b_.CreateAdd(offset,count);
+    }
+    void project_process(llvm::Value* value,llvm::Value* output) {
+        const auto& type=root_.result;
+        const Type* success_type=&type;
+        llvm::Value* success=value;
+        llvm::Value* tag=b_.getInt32(NEW_LANG_PROCESS_SUCCESS);
+        llvm::Value* failure_detail=b_.getInt32(UINT32_MAX);
+        llvm::Value* failure_written=b_.getInt64(0);
+        if (type.is_result()) {
+            tag=b_.CreateExtractValue(value,{0});
+            success=b_.CreateExtractValue(value,{1,0});
+            success_type=&type.type_arguments[0];
+            const auto& error_type=type.type_arguments[1];
+            if (error_type.is_sum()) {
+                auto* error=b_.CreateExtractValue(value,{2,0});
+                failure_detail=b_.CreateExtractValue(error,{0});
+                if (inferred_errors(error_type)) {
+                    ProcessErrors layout(&error_type);
+                    auto* member=failure_detail;
+                    failure_detail=b_.getInt32(UINT32_MAX);
+                    for (unsigned i=0;i<layout.offsets.size();++i) {
+                        auto* active=b_.CreateICmpEQ(member,b_.getInt32(i));
+                        llvm::Value* detail=b_.getInt32(layout.offsets[i]);
+                        if (error_type.elements[i].elements[0].is_sum())
+                            detail=b_.CreateAdd(detail,b_.CreateExtractValue(error,{i+1,0,0}));
+                        failure_detail=b_.CreateSelect(active,detail,failure_detail);
+                    }
+                    if (layout.console)
+                        failure_written=b_.CreateSelect(b_.CreateICmpEQ(failure_detail,b_.getInt32(1)),
+                            b_.CreateExtractValue(error,{1,0,2,0}),b_.getInt64(0));
+                } else if (error_type==Type::console_error())
+                    failure_written=b_.CreateSelect(b_.CreateICmpEQ(failure_detail,b_.getInt32(1)),
+                        b_.CreateExtractValue(error,{2,0}),b_.getInt64(0));
+            }
+        }
+        llvm::Value* success_detail=b_.getInt32(0);
+        if (*success_type!=Type::unit())
+            success_detail=b_.CreateZExt(b_.CreateExtractValue(success,{0}),i32());
+        auto* failed=b_.CreateICmpEQ(tag,b_.getInt32(NEW_LANG_PROCESS_ERR));
+        auto* detail=b_.CreateSelect(failed,failure_detail,success_detail);
+        auto* written=b_.CreateSelect(failed,failure_written,b_.getInt64(0));
+        // Current supported targets have the same C layout and byte order.
+        // No size query, walk or serialization of the arbitrary Err payload.
+        b_.CreateAlignedStore(tag,output,llvm::Align(1));
+        b_.CreateAlignedStore(detail,b_.CreateGEP(b_.getInt8Ty(),output,b_.getInt64(4)),llvm::Align(1));
+        b_.CreateAlignedStore(written,b_.CreateGEP(b_.getInt8Ty(),output,b_.getInt64(8)),llvm::Align(1));
+    }
+    void artifact_metadata() {
+        if (!artifact_source_) return;
+        const auto source=*artifact_source_;
+        auto* text_type=llvm::StructType::get(context_,{ptr(),i64()});
+        auto* site_type=llvm::StructType::get(context_,{text_type,i64(),i64(),i64(),text_type,text_type});
+        std::map<std::string,llvm::Constant*,std::less<>> strings;
+        auto text=[&](std::string_view item)->llvm::Constant* {
+            llvm::Constant* data=null();
+            if (!item.empty()) {
+                auto it=strings.find(item);
+                if (it==strings.end()) {
+                    data=metadata(llvm::ConstantDataArray::getString(context_,llvm::StringRef(item),false),"artifact.text");
+                    strings.emplace(std::string(item),data);
+                } else data=it->second;
+            }
+            return llvm::ConstantStruct::get(text_type,{data,b_.getInt64(item.size())});
+        };
+        ProcessLocations locations(source);
+        auto make_site=[&](const Span& span,std::string_view arithmetic,std::string_view diagnostic)->llvm::Constant* {
+            const auto [line,column]=locations.at(span.file,span.begin);
+            return llvm::ConstantStruct::get(site_type,{text(span.file),b_.getInt64(span.begin),
+                b_.getInt64(line),b_.getInt64(column),text(arithmetic),text(diagnostic)});
+        };
+        std::vector<llvm::Constant*> sites;
+        if (!process_ && entry_.sites.size()>detail::component_site_limit)
+            throw Diagnostic("E_LIMIT","component diagnostic site budget exhausted",root_.span);
+        sites.reserve(entry_.sites.size());
+        for (const auto& site:entry_.sites)
+            sites.push_back(make_site(site.span,site.arithmetic?site.arithmetic->str():std::string{},site.diagnostic));
+        auto* all_sites=metadata_array(site_type,sites,"artifact.sites");
+        auto* entry_site=make_site(entry_.span,{}, {});
+        if (!process_) {
+            auto* info_type=llvm::StructType::get(context_,{i32(),i32(),i32(),i32(),text_type,i64(),i64(),ptr(),site_type});
+            auto contract=detail::component_contract(root_);
+            auto* info=llvm::ConstantStruct::get(info_type,{b_.getInt32(sizeof(detail::ComponentMetadata)),
+                b_.getInt32(detail::component_flags(entry_)|(process_limits_.trace_calls?detail::ComponentTrace:0u)),b_.getInt32(sites.size()),b_.getInt32(0),
+                text(contract),b_.getInt64(entry_.args_bytes),b_.getInt64(entry_.result_bytes),all_sites,entry_site});
+            new llvm::GlobalVariable(module_,info_type,true,llvm::GlobalValue::ExternalLinkage,info,detail::component_symbol);
+            return;
+        }
+        if (process_limits_.wall_ms)
+            new llvm::GlobalVariable(module_,i32(),true,llvm::GlobalValue::ExternalLinkage,
+                b_.getInt32(process_limits_.wall_ms),"new_lang_process_wall_ms");
+        std::vector<llvm::Constant*> variants;
+        unsigned flags=entry_.parameters.empty()?0:NEW_LANG_PROCESS_ARGV;
+        if (!tests_.empty()) flags|=NEW_LANG_PROCESS_TEST;
+        if (entry_.io_runtime) flags|=NEW_LANG_PROCESS_CONSOLE;
+        if (process_limits_.trace_calls) flags|=NEW_LANG_PROCESS_TRACE;
+        std::string error_name;
+        if (root_.result.is_result()) {
+            const auto& error=root_.result.type_arguments[1];
+            ProcessErrors layout(&error);
+            error_name=layout.name;
+            for (const auto& name:layout.variants) variants.push_back(text(name));
+            if (layout.console) flags|=NEW_LANG_PROCESS_CONSOLE_ERROR;
+        }
+        auto* info_type=llvm::StructType::get(context_,{i32(),i32(),i32(),i32(),text_type,ptr(),ptr(),site_type});
+        auto* info=llvm::ConstantStruct::get(info_type,{b_.getInt32(flags),b_.getInt32(variants.size()),
+            b_.getInt32(sites.size()),b_.getInt32(process_limits_.output_timeout_ms),text(error_name),metadata_array(text_type,variants,"process.variants"),
+            all_sites,entry_site});
+        new llvm::GlobalVariable(module_,info_type,true,llvm::GlobalValue::ExternalLinkage,info,"new_lang_process_info");
+    }
+    // Only private ORC entries accept an opaque output context for a
+    // variable result. The public packed ABI always takes a byte buffer.
+    template<class Check>
+    llvm::Value* result_storage(detail::ResultBuffer mode,llvm::Value* output,llvm::Value* capacity,
+                                llvm::Value* value,Check check) {
+        if (!entry_.result.variable_encoding()) return output;
+        auto* size=encoded_size(entry_.result,value);
+        check(b_.CreateAnd(b_.CreateICmpNE(size,b_.getInt64(UINT64_MAX)),b_.CreateICmpUGE(capacity,size)),
+              status(NEW_LANG_OUTPUT_SIZE));
+        if (mode==detail::ResultBuffer::Caller) return output;
+        auto* bytes=runtime("new_lang_jit_result",ptr(),{ptr(),i64()},{output,size});
+        check(b_.CreateIsNotNull(bytes),status(NEW_LANG_OUTPUT_SIZE));
+        return bytes;
+    }
+    void big_wrapper(detail::ResultBuffer mode=detail::ResultBuffer::Caller) {
+        blob_context_=wrapper_blob_peak_=list_context_=wrapper_list_peak_=wrapper_list_work_=runtime_context_=nullptr;
+        slot_scratch_.clear();
+        bool list_parameters=entry_.list_runtime || entry_.io_runtime;
+        bool blob_parameters=entry_.blob_runtime || list_parameters;
+        std::vector<llvm::Type*> parameter_types{ptr(),i64(),ptr(),i64(),i64(),i64(),i32(),i64()};
+        if (blob_parameters) {parameter_types.push_back(i64());parameter_types.push_back(i64());}
+        if (list_parameters) {parameter_types.push_back(i64());parameter_types.push_back(i64());parameter_types.push_back(i64());}
+        parameter_types.push_back(ptr()); // big peak
+        if (blob_parameters) parameter_types.push_back(ptr());
+        if (list_parameters) {parameter_types.push_back(ptr());parameter_types.push_back(ptr());}
+        if (entry_.io_runtime) {parameter_types.push_back(ptr());parameter_types.push_back(i64());parameter_types.push_back(ptr());}
+        parameter_types.push_back(ptr()); // error site
+        if (process_) parameter_types={ptr(),i64(),ptr(),ptr(),ptr()};
+        auto* signature=llvm::FunctionType::get(i32(),parameter_types,false);
+        auto* wrapper=llvm::Function::Create(signature,llvm::GlobalValue::ExternalLinkage,
+            process_?"new_lang_process_entry":detail::native_entry_symbol(entry_),module_);
+        wrapper=stack_entry(wrapper);
+        auto arg=wrapper->arg_begin();
+        llvm::Value* args=&*arg++;
+        llvm::Value* args_size=&*arg++;
+        llvm::Value* output=&*arg++;
+        llvm::Value *output_size,*budget,*depth,*bits,*live,*blob_limit,*blob_live,*list_elements,*list_live,*list_work;
+        llvm::Value *peak=nullptr,*sink=nullptr,*io_limit=nullptr,*io_written=nullptr,*error_site;
+        if (process_) {
+            const auto& limits=process_limits_;
+            output_size=b_.getInt64(sizeof(new_lang_process_outcome));
+            budget=b_.getInt64(limits.steps);depth=b_.getInt64(limits.call_depth);
+            bits=b_.getInt32(limits.bigint_bits);live=b_.getInt64(limits.bigint_live_bytes);
+            blob_limit=b_.getInt64(limits.blob_bytes);blob_live=b_.getInt64(limits.blob_live_bytes);
+            list_elements=b_.getInt64(limits.list_elements);list_live=b_.getInt64(limits.list_live_bytes);
+            list_work=b_.getInt64(limits.list_work_bytes);
+            error_site=&*arg++;sink=&*arg++;
+            io_limit=b_.getInt64(limits.io_bytes);io_written=null();
+        } else {
+            output_size=&*arg++;budget=&*arg++;depth=&*arg++;bits=&*arg++;live=&*arg++;
+            blob_limit=blob_parameters?&*arg++:nullptr;
+            blob_live=blob_parameters?&*arg++:nullptr;
+            list_elements=list_parameters?&*arg++:nullptr;
+            list_live=list_parameters?&*arg++:nullptr;
+            list_work=list_parameters?&*arg++:nullptr;
+            peak=&*arg++;
+            if (blob_parameters) wrapper_blob_peak_=&*arg++;
+            if (list_parameters) {wrapper_list_peak_=&*arg++;wrapper_list_work_=&*arg++;}
+            sink=entry_.io_runtime?&*arg++:nullptr;
+            io_limit=entry_.io_runtime?&*arg++:nullptr;
+            io_written=entry_.io_runtime?&*arg++:nullptr;
+            error_site=&*arg++;
+        }
+        b_.SetInsertPoint(llvm::BasicBlock::Create(context_,"entry",wrapper));
+        wrapper_guard(b_.CreateIsNotNull(error_site),NEW_LANG_BAD_ARGUMENT);
+        b_.CreateAlignedStore(status(0),error_site,llvm::Align(1));
+        if (entry_.io_runtime) {
+            // C context has the platform layout of {pointer, uint64, uint64, pointer}.
+            auto* state=llvm::StructType::get(context_,{ptr(),i64(),i64(),ptr()});
+            console_context_=entry_alloca(state,"console.context");
+            runtime("new_lang_console_init",b_.getVoidTy(),{ptr(),ptr(),i64(),ptr()},{console_context_,sink,io_limit,io_written});
+        }
+        if (entry_.capture_runtime) {
+            capture_remaining_=entry_alloca(i64(),"capture.remaining");
+            b_.CreateStore(b_.getInt64(process_?process_limits_.process_attempts:ExecutionLimits{}.process_attempts),capture_remaining_);
+        }
+        if (entry_.files_runtime) {
+            files_remaining_=entry_alloca(i64(),"files.remaining");
+            b_.CreateAlignedStore(b_.getInt64(process_?process_limits_.file_io_bytes:ExecutionLimits{}.file_io_bytes),files_remaining_,llvm::Align(8));
+        }
+        llvm::Value* test_index=nullptr;
+        if (!tests_.empty()) {
+            wrapper_guard(b_.CreateAnd(b_.CreateIsNotNull(args),b_.CreateICmpEQ(args_size,b_.getInt64(4))),
+                          NEW_LANG_BAD_ARGUMENT);
+            test_index=b_.CreateAlignedLoad(i32(),args,llvm::Align(1));
+            wrapper_guard(b_.CreateICmpULT(test_index,b_.getInt32(tests_.size())),NEW_LANG_BAD_ARGUMENT);
+            args_size=b_.getInt64(0);
+        }
+        auto* valid_ptr=b_.CreateIsNotNull(output);
+        if (entry_.args_bytes) valid_ptr=b_.CreateAnd(valid_ptr,b_.CreateIsNotNull(args));
+        wrapper_guard(valid_ptr,NEW_LANG_BAD_ARGUMENT);
+        wrapper_guard(b_.CreateICmpNE(depth,b_.getInt64(0)),NEW_LANG_DEPTH_LIMIT);
+        wrapper_guard(b_.CreateICmpULE(bits,b_.getInt32(maximum_bigint_bits)),NEW_LANG_BIGINT_CONFIGURATION);
+        wrapper_guard(b_.CreateICmpUGE(args_size,b_.getInt64(entry_.args_bytes)),NEW_LANG_BAD_ARGUMENT);
+        if (!process_) {
+            if (entry_.result.variable_encoding())
+                wrapper_guard(b_.CreateICmpUGE(output_size,b_.getInt64(entry_.result_bytes)),NEW_LANG_OUTPUT_SIZE);
+            else wrapper_guard(b_.CreateICmpEQ(output_size,b_.getInt64(entry_.result_bytes)),NEW_LANG_BAD_ARGUMENT);
+        }
+
+        if (blob_parameters)
+            wrapper_guard(b_.CreateICmpULE(blob_limit,b_.getInt64(maximum_blob_bytes)),NEW_LANG_BLOB_CONFIGURATION);
+        if (entry_.list_runtime)
+            wrapper_guard(b_.CreateICmpULE(list_elements,b_.getInt64(maximum_list_elements)),NEW_LANG_LIST_CONFIGURATION);
+        llvm::Value* ctx=nullptr;
+        if (entry_.bigint_runtime) {
+            ctx=runtime("new_lang_big_context_create",ptr(),{i32(),i64()},{bits,live});
+            wrapper_guard(b_.CreateIsNotNull(ctx),NEW_LANG_BIGINT_MEMORY);
+            runtime_context_=ctx;
+        }
+        if (entry_.blob_runtime) {
+            auto* candidate=runtime("new_lang_blob_context_create",ptr(),{i64(),i64()},{blob_limit,blob_live});
+            big_wrapper_guard(b_.CreateIsNotNull(candidate),status(NEW_LANG_BLOB_MEMORY),ctx,peak);
+            blob_context_=candidate;
+        }
+        if (entry_.list_runtime) {
+            auto* big_domain=ctx?runtime("new_lang_big_domain",ptr(),{ptr()},{ctx}):null();
+            auto* blob_domain=blob_context_?runtime("new_lang_blob_domain",ptr(),{ptr()},{blob_context_}):null();
+            auto* candidate=runtime("new_lang_list_context_create",ptr(),{i64(),i64(),i64(),ptr(),ptr()},
+                {list_elements,list_live,list_work,big_domain,blob_domain});
+            big_wrapper_guard(b_.CreateIsNotNull(candidate),status(NEW_LANG_LIST_MEMORY),ctx,peak);
+            list_context_=candidate;
+        }
+        auto* offset=b_.CreateAlloca(i64(),nullptr,"args.offset");
+        b_.CreateAlignedStore(b_.getInt64(0),offset,llvm::Align(8));
+        auto* steps=b_.CreateAlloca(i64(),nullptr,"steps");
+        b_.CreateAlignedStore(budget,steps,llvm::Align(8));
+        std::vector<llvm::Value*> params={steps,error_site,depth};
+        if (guarded_stack_) {
+            auto* floor=wrapper->getArg(wrapper->arg_size()-1);
+            big_wrapper_guard(room_for_call(floor),status(NEW_LANG_STACK_LIMIT),ctx,peak);
+            params.push_back(floor);
+        }
+        if (partition_) params.push_back(make_context({ctx,blob_context_,list_context_,console_context_,files_remaining_,capture_remaining_}));
+        else {
+            if (entry_.bigint_runtime) params.push_back(ctx);
+            if (entry_.blob_runtime) params.push_back(blob_context_);
+            if (entry_.list_runtime) params.push_back(list_context_);
+            if (entry_.io_runtime) params.push_back(console_context_);
+            if (entry_.files_runtime) params.push_back(files_remaining_);
+            if (entry_.capture_runtime) params.push_back(capture_remaining_);
+        }
+        params.push_back(null());
+        auto check=[&](llvm::Value* condition,llvm::Value* failure) {
+            big_wrapper_guard(condition,failure,ctx,peak);
+        };
+        Handles borrowed_inputs;
+        for (std::size_t i=0;i<entry_.parameters.size();++i) {
+            const auto& t=entry_.parameters[i];
+            auto* value=decode(t,args,args_size,offset,check);
+            params.push_back(value);
+            if (root_.borrowed(i)) handles(t,value,borrowed_inputs);
+        }
+        check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(NEW_LANG_BAD_ARGUMENT));
+        // Decoded owned inputs transfer into the root frame. A borrowed
+        // input remains wrapper-owned until the callee acquired its result.
+        auto* primary=target_function(root_.name);
+        llvm::Value* selected=primary;
+        if (test_index) {
+            // All test functions have the same Unit() signature and runtime slots.
+            std::vector<llvm::Constant*> targets;
+            for (const auto* test:tests_) targets.push_back(target_function(test->name));
+            auto* type=llvm::ArrayType::get(ptr(),targets.size());
+            auto* table=new llvm::GlobalVariable(module_,type,true,llvm::GlobalValue::PrivateLinkage,
+                llvm::ConstantArray::get(type,targets),"test.functions");
+            selected=b_.CreateLoad(ptr(),b_.CreateInBoundsGEP(type,table,{b_.getInt32(0),test_index}));
+        }
+        auto* returned=b_.CreateCall(primary->getFunctionType(),selected,params);
+        auto* code=b_.CreateExtractValue(returned,{0});
+        big_wrapper_guard(b_.CreateICmpEQ(code,status(0)),code,ctx,peak);
+        auto* value=b_.CreateExtractValue(returned,{1});
+        if (!borrowed_inputs.empty()) {
+            if (entry_.list_runtime) {
+                auto* refs=b_.CreateAlloca(ref_type(),b_.getInt64(borrowed_inputs.size()),"root.borrowed");
+                auto* released=runtime("new_lang_list_transfer",i32(),{ptr(),ptr(),i64(),ptr(),i64()},
+                    {list_context_,null(),b_.getInt64(0),pack_refs(borrowed_inputs,refs),b_.getInt64(borrowed_inputs.size())});
+                check(b_.CreateICmpEQ(released,status(0)),released);
+            } else {
+                auto release=[&](std::string_view symbol,llvm::Value* domain,const std::vector<llvm::Value*>& refs) {
+                    if (refs.empty()) return;
+                    auto* slots=b_.CreateAlloca(ptr(),b_.getInt64(refs.size()),"root.borrowed");
+                    for (std::size_t i=0;i<refs.size();++i)
+                        b_.CreateStore(refs[i],b_.CreateGEP(ptr(),slots,b_.getInt64(i)));
+                    auto* released=runtime(symbol,i32(),{ptr(),ptr(),i64(),ptr(),i64()},
+                        {domain,null(),b_.getInt64(0),slots,b_.getInt64(refs.size())});
+                    check(b_.CreateICmpEQ(released,status(0)),released);
+                };
+                release("new_lang_big_transfer",ctx,borrowed_inputs.big);
+                release("new_lang_blob_transfer",blob_context_,borrowed_inputs.blob);
+            }
+        }
+        Handles result_handles;
+        handles(entry_.result,value,result_handles);
+        llvm::Value* expected_big=b_.getInt64(0),*expected_blob=b_.getInt64(0),*expected_list=b_.getInt64(0);
+        for (auto* handle:result_handles.big)
+            expected_big=sat_add(expected_big,runtime("new_lang_big_payload",i64(),{ptr()},{handle}));
+        for (auto* handle:result_handles.blob)
+            expected_blob=sat_add(expected_blob,runtime("new_lang_blob_payload",i64(),{ptr()},{handle}));
+        if (!result_handles.list.empty()) {
+            auto* charge=entry_alloca(charge_type(),"result.charge");
+            for (auto* handle:result_handles.list) {
+                runtime("new_lang_list_charge",b_.getVoidTy(),{ptr(),ptr()},{handle,charge});
+                auto* measured=b_.CreateLoad(charge_type(),charge);
+                expected_big=sat_add(expected_big,b_.CreateExtractValue(measured,{0}));
+                expected_blob=sat_add(expected_blob,b_.CreateExtractValue(measured,{1}));
+                expected_list=sat_add(expected_list,b_.CreateExtractValue(measured,{2}));
+            }
+        }
+        auto verify_retained=[&](std::string_view symbol,llvm::Value* c,llvm::Value* expected) {
+            if (!c) return;
+            check(b_.CreateICmpEQ(runtime(symbol,i64(),{ptr()},{c}),expected),status(NEW_LANG_INTERNAL));
+        };
+        verify_retained("new_lang_big_live",ctx,expected_big);
+        verify_retained("new_lang_blob_live",blob_context_,expected_blob);
+        verify_retained("new_lang_list_live",list_context_,expected_list);
+        if (process_) project_process(value,output);
+        else {
+            output=result_storage(mode,output,output_size,value,check);
+            encode(entry_.result,value,output,b_.getInt64(0),ctx,peak);
+        }
+        clean_context(ctx,peak);
+        b_.CreateRet(status(0));
+    }
+    void wrapper(detail::ResultBuffer mode) {
+        runtime_context_=blob_context_=list_context_=nullptr;slot_scratch_.clear();
+        auto* signature=llvm::FunctionType::get(i32(),{ptr(),i64(),ptr(),i64(),i64(),i64(),ptr()},false);
+        auto* wrapper=llvm::Function::Create(signature,llvm::GlobalValue::ExternalLinkage,"new_lang_entry",module_);
+        wrapper=stack_entry(wrapper);
+        auto arg=wrapper->arg_begin();
+        llvm::Value* args=&*arg++;
+        llvm::Value* args_size=&*arg++;
+        llvm::Value* output=&*arg++;
+        llvm::Value* output_size=&*arg++;
+        llvm::Value* budget=&*arg++;
+        llvm::Value* depth=&*arg++;
+        llvm::Value* error_site=&*arg++;
+        b_.SetInsertPoint(llvm::BasicBlock::Create(context_,"entry",wrapper));
+        wrapper_guard(b_.CreateIsNotNull(error_site),NEW_LANG_BAD_ARGUMENT);
+        b_.CreateAlignedStore(status(0),error_site,llvm::Align(1));
+        bool dynamic_args=std::any_of(entry_.parameters.begin(),entry_.parameters.end(),[](const Type& t){return t.variable_encoding();});
+        auto* valid_args=dynamic_args?b_.CreateICmpUGE(args_size,b_.getInt64(entry_.args_bytes)):
+            b_.CreateICmpEQ(args_size,b_.getInt64(entry_.args_bytes));
+        auto* valid_result=entry_.result.variable_encoding()?b_.CreateICmpUGE(output_size,b_.getInt64(entry_.result_bytes)):
+            b_.CreateICmpEQ(output_size,b_.getInt64(entry_.result_bytes));
+        auto* valid_ptr=b_.CreateIsNotNull(output);
+        if (entry_.args_bytes) valid_ptr=b_.CreateAnd(valid_ptr,b_.CreateIsNotNull(args));
+        wrapper_guard(b_.CreateAnd(valid_ptr,valid_args),NEW_LANG_BAD_ARGUMENT);
+        wrapper_guard(valid_result,entry_.result.variable_encoding()?NEW_LANG_OUTPUT_SIZE:NEW_LANG_BAD_ARGUMENT);
+        auto* steps=b_.CreateAlloca(i64(),nullptr,"steps");
+        b_.CreateAlignedStore(budget,steps,llvm::Align(8));
+        std::vector<llvm::Value*> params={steps,error_site,depth};
+        if (guarded_stack_) {
+            auto* floor=wrapper->getArg(wrapper->arg_size()-1);
+            wrapper_guard(room_for_call(floor),NEW_LANG_STACK_LIMIT);
+            params.push_back(floor);
+        }
+        params.push_back(null());
+        auto* offset=b_.CreateAlloca(i64(),nullptr,"args.offset");
+        b_.CreateAlignedStore(b_.getInt64(0),offset,llvm::Align(8));
+        auto check=[&](llvm::Value* condition,llvm::Value* failure) { wrapper_guard(condition,static_cast<int32_t>(llvm::cast<llvm::ConstantInt>(failure)->getZExtValue())); };
+        for (const auto& t:entry_.parameters)
+            params.push_back(decode(t,args,args_size,offset,check));
+        check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(NEW_LANG_BAD_ARGUMENT));
+        wrapper_guard(b_.CreateICmpNE(depth,b_.getInt64(0)),NEW_LANG_DEPTH_LIMIT);
+        auto* returned=b_.CreateCall(target_function(root_.name),params);
+        auto* code=b_.CreateExtractValue(returned,{0});
+        auto* success=llvm::BasicBlock::Create(context_,"success",wrapper);
+        auto* failure=llvm::BasicBlock::Create(context_,"failure",wrapper);
+        b_.CreateCondBr(b_.CreateICmpEQ(code,status(0)),success,failure);
+        b_.SetInsertPoint(failure);
+        b_.CreateRet(code);
+        b_.SetInsertPoint(success);
+        llvm::Value* value=b_.CreateExtractValue(returned,{1});
+        output=result_storage(mode,output,output_size,value,check);
+        encode(entry_.result,value,output,b_.getInt64(0),nullptr,nullptr);
+        b_.CreateRet(status(0));
+    }
+    void float_wrapper() {
+        const auto* symbol=process_?"new_lang_process_entry":detail::native_entry_symbol(entry_);
+        auto* body=module_.getFunction(symbol);
+        body->setName("new_lang_float_body");
+        body->setLinkage(llvm::GlobalValue::InternalLinkage);
+        body->addFnAttr(llvm::Attribute::NoInline);
+        auto* wrapper=llvm::Function::Create(body->getFunctionType(),llvm::GlobalValue::ExternalLinkage,symbol,module_);
+        b_.SetInsertPoint(llvm::BasicBlock::Create(context_,"entry",wrapper));
+        auto* scope=b_.CreateAlloca(llvm::ArrayType::get(i64(),sizeof(new_lang_float_scope)/sizeof(uint64_t)));
+        std::vector<llvm::Value*> args;
+        for (auto& arg:wrapper->args()) args.push_back(&arg);
+        const auto sink_index=process_?4:entry_.io_runtime?args.size()-4:args.size();
+        auto* sink=runtime("new_lang_float_enter",ptr(),{ptr(),ptr()},{scope,
+            sink_index<args.size()?args[sink_index]:null()});
+        if (sink_index<args.size()) args[sink_index]=sink;
+        auto* outcome=b_.CreateCall(body,args);
+        runtime("new_lang_float_leave",b_.getVoidTy(),{ptr()},{scope});
+        b_.CreateRet(outcome);
+    }
+
+public:
+    Generator(llvm::LLVMContext& context,llvm::Module& module,const NativeGraph& code,const Function& root,
+              const NativeOptions& options,bool process=false,std::optional<ProcessSource> source={})
+        : context_(context),module_(module),b_(context),code_(code),root_(root),
+          integer_bits_(std::min(options.integer_bits,4096u)),process_(process),
+          process_limits_(options.process_limits),artifact_source_(source),
+          entry_(detail::describe_native_entry(root_,process_)),guarded_stack_(process && options.process_limits.call_depth==SIZE_MAX) {}
+    // A library probe needs the process runtime slots but has no entry
+    // arguments to serialize. In particular a public function may take a closure.
+    Generator(llvm::LLVMContext& context,llvm::Module& module,const NativeGraph& code,
+              const NativeOptions& options)
+        : context_(context),module_(module),b_(context),code_(code),root_(*code.discovered.front()),
+          integer_bits_(std::min(options.integer_bits,4096u)),process_(true),
+          process_limits_(options.process_limits) {}
+    NativeEntry inventory_only() {
+        inventory();
+        return entry_;
+    }
+    NativeEntry body_requirements(const Function& fn,const NativeEntry& global) {
+        inventory(fn);
+        // A callable can carry a boxed environment. A task launcher also
+        // forks the memory domains of its children, including indirect uses.
+        if (callable_values_) entry_.list_runtime=global.list_runtime;
+        if (entry_.task_runtime) {
+            entry_.list_runtime=global.list_runtime;
+            entry_.blob_runtime=global.blob_runtime;
+            entry_.bigint_runtime=global.bigint_runtime;
+            entry_.files_runtime=global.files_runtime;
+        }
+        return std::move(entry_);
+    }
+    NativeEntry body(Partition& plan,const NativeEntry& abi,const Function& fn,FunctionObject& unit) {
+        partition_=&plan;
+        body_unit_=&unit;
+        entry_=abi;
+        function(fn);
+        return std::move(entry_);
+    }
+    NativeEntry projection(Partition& plan,NativeEntry entry) {
+        partition_=&plan;
+        entry_=std::move(entry);
+        for (const auto& [name,base]:plan.bases) {
+            auto* global=new llvm::GlobalVariable(module_,i32(),true,llvm::GlobalValue::ExternalLinkage,
+                b_.getInt32(base),"lang.sites."+name);
+            global->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        }
+        for (const auto& [name,type]:plan.descriptors) list_descriptor(type);
+        big_wrapper();
+        if (entry_.float_runtime) float_wrapper();
+        artifact_metadata();
+        return std::move(entry_);
+    }
+    void bodies() {
+        inventory();
+        for (const auto* fn:code_.ordered) declare(*fn);
+        for (const auto* fn:code_.ordered) function(*fn);
+    }
+    void library(std::span<const Function* const> roots) {
+        bodies();
+        // Keep each independently callable root alive through global DCE.
+        for (auto* root:roots) {
+            auto* fn=declare(*root);
+            fn->setLinkage(llvm::GlobalValue::ExternalLinkage);
+            fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        }
+    }
+    NativeEntry run(detail::ResultBuffer mode,std::span<const Function* const> tests={},
+                    const compiler_stack::Guard* decode_stack=nullptr) {
+        decode_stack_=decode_stack;
+        tests_=tests;
+        guarded_stack_|=mode==detail::ResultBuffer::Jit;
+        bodies();
+        if (process_ || entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime) big_wrapper(mode);
+        else wrapper(mode);
+        if (entry_.float_runtime) float_wrapper();
+        artifact_metadata();
+        return std::move(entry_);
+    }
+};
+
+} // namespace
+
+namespace {
+detail::PreparedNative new_module(const NativeOptions& options,new_lang_bundle_cpu cpu=NEW_LANG_BUNDLE_GENERIC) {
+    detail::PreparedNative generated;
+    generated.context=std::make_unique<llvm::LLVMContext>();
+    generated.target=machine(options,cpu);
+    generated.module=std::make_unique<llvm::Module>("new_lang",*generated.context);
+    generated.module->setTargetTriple(generated.target->getTargetTriple());
+    generated.module->setDataLayout(generated.target->createDataLayout());
+    return generated;
+}
+detail::PreparedNative prepare(const NativeGraph& code,const Function& root,const NativeOptions& options,
+                               bool process,std::optional<ProcessSource> source={},new_lang_bundle_cpu cpu=NEW_LANG_BUNDLE_GENERIC,
+                               detail::ResultBuffer mode=detail::ResultBuffer::Caller) {
+    // A retry builds an entirely private LLVM module. No code has been
+    // published or executed while generating the argument decoder.
+    return compiler_stack::run([&] {
+        compiler_stack::Guard stack;
+        auto generated=new_module(options,cpu);
+        generated.entry=Generator(*generated.context,*generated.module,code,root,options,process,source).run(mode,{},&stack);
+        verify_llvm(*generated.module);
+        optimize(*generated.module,*generated.target,options.optimization);
+        return generated;
+    });
+}
+// LLVM reports final stack sizes after prologue/epilogue insertion, including
+// register spills. A single bound covers direct and indirect calls alike.
+struct FrameSizes final : llvm::DiagnosticHandler {
+    uint64_t largest{};
+    bool handleDiagnostics(const llvm::DiagnosticInfo& info) override {
+        if (auto* stack=llvm::dyn_cast<llvm::DiagnosticInfoStackSize>(&info)) {
+            largest=std::max(largest,stack->getStackSize());
+            return true;
+        }
+        return false;
+    }
+};
+void fill_stack_window(llvm::SmallVectorImpl<char>& bytes,uint64_t size) {
+    auto image=llvm::object::ObjectFile::createObjectFile(
+        llvm::MemoryBufferRef({bytes.data(),bytes.size()},"new_lang"));
+    if (!image) codegen_error(llvm::toString(image.takeError()));
+    for (auto section:(*image)->sections()) {
+        auto name=section.getName();
+        if (!name) codegen_error(llvm::toString(name.takeError()));
+        if (*name!="__lang_stack" && *name!=".lang_stack") continue;
+        auto data=section.getContents();
+        if (!data) codegen_error(llvm::toString(data.takeError()));
+        if (data->size()<8 || llvm::support::endian::read64le(data->data())!=UINT64_MAX)
+            codegen_error("invalid stack window section");
+        // This dedicated, relocation-free word is part of the compiler's
+        // own in-memory output. Never rewrite a linked or external image.
+        llvm::support::endian::write64le(bytes.data()+(data->data()-bytes.data()),size);
+        return;
+    }
+    codegen_error("missing stack window section");
+}
+std::vector<uint8_t> object_bytes(detail::PreparedNative& generated,uint64_t* unit_size=nullptr,
+                                  uint64_t other_frames=0) {
+    auto* window=generated.module->getNamedGlobal("lang.stack.window");
+    bool projection=window && window->hasInitializer();
+    FrameSizes* frames=nullptr;
+    if (projection || unit_size) {
+        auto handler=std::make_unique<FrameSizes>();
+        frames=handler.get();
+        generated.context->setDiagnosticHandler(std::move(handler));
+        for (auto& f:*generated.module) if (!f.isDeclaration()) f.addFnAttr("warn-stack-size","0");
+    }
+    llvm::SmallVector<char,0> bytes;
+    llvm::raw_svector_ostream out(bytes);
+    llvm::legacy::PassManager passes;
+    if (generated.target->addPassesToEmitFile(passes,out,nullptr,llvm::CodeGenFileType::ObjectFile,false))
+        codegen_error("target does not support object emission");
+    passes.run(*generated.module);
+    if (unit_size) *unit_size=frames->largest;
+    if (projection) {
+        // Calling the thread query makes every guarded wrapper non-leaf.
+        if (!frames->largest) codegen_error("target did not report native stack frame sizes");
+        fill_stack_window(bytes,std::max(other_frames,frames->largest));
+    }
+    return {bytes.begin(),bytes.end()};
+}
+}
+std::vector<uint8_t> detail::native_object_bytes(PreparedNative& generated) {
+    return object_bytes(generated);
+}
+NativeEntry detail::describe_native_entry(const Function& root,bool process) {
+    check_entry_identity(root);
+    NativeEntry entry{root.name,root.span,{},root.result,0,0,{}};
+    if (!process) entry.result_bytes=byte_count(root.result);
+    for (const auto& p:root.parameters) {
+        entry.parameters.push_back(p.type);
+        auto bytes=byte_count(p.type);
+        if (bytes>std::numeric_limits<std::uint64_t>::max()-entry.args_bytes)
+            throw Diagnostic("E_LIMIT","native entry argument layout too large",root.span);
+        entry.args_bytes+=bytes;
+    }
+    return entry;
+}
+detail::PreparedNative detail::prepare_native(const VerifiedModule& input,std::string_view name,const NativeOptions& options,ResultBuffer mode) {
+    const auto& root=input.function(name);
+    return prepare(native_graph(input,root),root,options,false,{},NEW_LANG_BUNDLE_GENERIC,mode);
+}
+detail::PreparedNative detail::prepare_process(const VerifiedModule& input,const NativeOptions& options,
+                                                std::optional<ProcessSource> metadata) {
+    const auto& root=input.entrypoint();
+    return prepare(native_graph(input,root),root,options,true,metadata);
+}
+
+NativeIR emit_llvm_ir(const VerifiedModule& module,std::string_view entry,NativeOptions options) {
+    auto generated=detail::prepare_native(module,entry,options);
+    std::string text;
+    llvm::raw_string_ostream out(text);
+    generated.module->print(out,nullptr);
+    return {generated.target->getTargetTriple().str(),std::move(generated.entry),out.str()};
+}
+NativeObject emit_object(const VerifiedModule& module,std::string_view entry,NativeOptions options) {
+    auto generated=detail::prepare_native(module,entry,options);
+    auto bytes=object_bytes(generated);
+    return {generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes)};
+}
+std::vector<std::uint8_t> emit_library_probe(const VerifiedModule& module,std::span<const std::string_view> names,
+                                             NativeOptions options) {
+    auto generated=new_module(options);
+    if (names.empty()) return {};
+    std::vector<const Function*> roots;
+    for (auto name:names) roots.push_back(&module.function(name));
+    const auto code=native_graph(module,roots);
+    Generator(*generated.context,*generated.module,code,options).library(roots);
+    verify_llvm(*generated.module);
+    optimize(*generated.module,*generated.target,options.optimization);
+    auto bytes=object_bytes(generated);
+    if (bytes.empty()) codegen_error("empty library object");
+    return bytes;
+}
+NativeObject emit_component_object(const VerifiedModule& module,std::string_view name,ProcessSource source,bool trace) {
+    const auto& root=module.function(name);
+    if (root.implicit_script || root.capture_count)
+        throw Diagnostic("E_COMPONENT_ABI","select a concrete named function for the component",root.span);
+    NativeOptions options;
+    options.process_limits.trace_calls=trace;
+    auto generated=prepare(native_graph(module,root),root,options,false,source);
+    auto bytes=object_bytes(generated);
+    return {generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes)};
+}
+static ProcessObject process_artifact(detail::PreparedNative& generated,uint64_t other_frames=0) {
+    auto bytes=object_bytes(generated,nullptr,other_frames);
+    return {generated.target->getTargetTriple().str(),generated.entry.bigint_runtime,generated.entry.blob_runtime,
+        generated.entry.list_runtime,generated.entry.io_runtime,std::move(bytes),generated.entry.float_runtime,generated.entry.files_runtime,generated.entry.capture_runtime,generated.entry.task_runtime};
+}
+ProcessObject emit_test_object(const VerifiedModule& module,std::span<const std::string_view> names,
+                               NativeOptions options,ProcessSource source) {
+    if (names.empty() || names.size()>UINT32_MAX) throw Diagnostic("E_TEST","invalid test suite size");
+    std::vector<const Function*> roots;
+    for (auto name:names) {
+        const auto& fn=module.function(name);
+        if (!fn.parameters.empty() || fn.capture_count || fn.result!=Type::unit() ||
+            fn.implicit_script || fn.entry_attribute || (fn.inferred_effects & effect_io))
+            throw Diagnostic("E_TEST","expected a Unit test without arguments or I/O",fn.span);
+        roots.push_back(&fn);
+    }
+    const auto code=native_graph(module,roots);
+    auto generated=new_module(options);
+    generated.entry=Generator(*generated.context,*generated.module,code,*roots.front(),options,true,source)
+        .run(detail::ResultBuffer::Caller,roots);
+    verify_llvm(*generated.module);
+    optimize(*generated.module,*generated.target,options.optimization);
+    return process_artifact(generated);
+}
+
+ProcessObject emit_process_object(const VerifiedModule& module,NativeOptions options,ProcessSource source) {
+    auto generated=detail::prepare_process(module,options,source);
+    return process_artifact(generated);
+}
+
+namespace {
+class ProfileConstants {
+    llvm::Module& module_;
+    llvm::LLVMContext& context_;
+    llvm::IRBuilder<> builder_;
+    llvm::StructType* text_type_;
+
+    llvm::Constant* text(std::string_view value) {
+        auto* bytes=llvm::ConstantDataArray::getString(context_,llvm::StringRef(value),false);
+        auto* global=new llvm::GlobalVariable(module_,bytes->getType(),true,llvm::GlobalValue::PrivateLinkage,
+                                              bytes,"bundle.text");
+        return llvm::ConstantStruct::get(text_type_,{global,builder_.getInt64(value.size())});
+    }
+public:
+    llvm::StructType* const type;
+    explicit ProfileConstants(llvm::Module& module):module_(module),context_(module.getContext()),builder_(context_),
+        text_type_(llvm::StructType::get(context_,{builder_.getPtrTy(),builder_.getInt64Ty()})),
+        type(llvm::StructType::get(context_,{text_type_,text_type_})) {}
+    llvm::Constant* profile(const ProcessProfile& item) {
+        return llvm::ConstantStruct::get(type,{text(item.name),text(item.contract)});
+    }
+};
+}
+new_lang_bundle_cpu host_bundle_specialization() {
+    llvm::Triple target(llvm::Triple::normalize(llvm::sys::getDefaultTargetTriple()));
+    if (target.getArch()==llvm::Triple::aarch64) return NEW_LANG_BUNDLE_ARM_CSSC;
+    if (target.getArch()==llvm::Triple::x86_64 && target.isOSLinux()) return NEW_LANG_BUNDLE_X86_V3;
+    return NEW_LANG_BUNDLE_GENERIC;
+}
+ProcessObject emit_process_component(const VerifiedModule& verified,const ProcessProfile& profile,ProcessSource source,
+                                     new_lang_bundle_cpu cpu,bool trace) {
+    NativeOptions options;
+    options.process_limits.trace_calls=trace;
+    return emit_process_component(verified,profile,source,cpu,options);
+}
+ProcessObject emit_process_component(const VerifiedModule& verified,const ProcessProfile& profile,ProcessSource source,
+                                     new_lang_bundle_cpu cpu,const NativeOptions& options) {
+    const auto& root=verified.entrypoint();
+    auto generated=prepare(native_graph(verified,root),root,options,true,source,cpu);
+    auto& module=*generated.module;
+    auto* entry=module.getFunction("new_lang_process_entry");
+    auto* metadata=module.getNamedGlobal("new_lang_process_info");
+    entry->setName(NEW_LANG_BUNDLE_ENTRY_SYMBOL);
+    llvm::IRBuilder<> builder(*generated.context);
+    ProfileConstants profiles(module);
+    auto* type=llvm::StructType::get(*generated.context,{builder.getInt32Ty(),builder.getInt32Ty(),profiles.type,
+                                                        metadata->getValueType()});
+    auto* value=llvm::ConstantStruct::get(type,{builder.getInt32(sizeof(new_lang_bundle_info)),builder.getInt32(cpu),
+                                               profiles.profile(profile),metadata->getInitializer()});
+    new llvm::GlobalVariable(module,type,true,llvm::GlobalValue::ExternalLinkage,value,NEW_LANG_BUNDLE_INFO_SYMBOL);
+    metadata->eraseFromParent();
+    verify_llvm(module);
+    return process_artifact(generated);
+}
+ProcessObject emit_bundle_index(std::span<const ProcessProfile> profiles,new_lang_bundle_cpu cpu,const NativeOptions& options) {
+    auto generated=new_module(options);
+    const auto& limits=options.process_limits;
+    auto& module=*generated.module;
+    llvm::IRBuilder<> builder(*generated.context);
+    ProfileConstants records(module);
+    std::vector<llvm::Constant*> values;
+    values.reserve(profiles.size());
+    for (const auto& profile:profiles) values.push_back(records.profile(profile));
+    auto* array=llvm::ArrayType::get(records.type,values.size());
+    auto* table=new llvm::GlobalVariable(module,array,true,llvm::GlobalValue::PrivateLinkage,
+                                         llvm::ConstantArray::get(array,values),"bundle.profiles");
+    auto* type=llvm::StructType::get(*generated.context,{builder.getInt32Ty(),builder.getInt32Ty(),builder.getPtrTy()});
+    auto* index=llvm::ConstantStruct::get(type,{builder.getInt32(values.size()),builder.getInt32(cpu),table});
+    new llvm::GlobalVariable(module,type,true,llvm::GlobalValue::ExternalLinkage,index,"new_lang_bundle_profiles_v2");
+    const uint32_t timeouts[]={limits.wall_ms,limits.output_timeout_ms};
+    auto* policy=llvm::ConstantDataArray::get(*generated.context,timeouts);
+    new llvm::GlobalVariable(module,policy->getType(),true,llvm::GlobalValue::ExternalLinkage,policy,"new_lang_bundle_timeouts_v1");
+    verify_llvm(module);
+    return process_artifact(generated);
+}
+
+// Lookup precedes even LLVMContext and TargetMachine creation for a body.
+// The wrapper owns source coordinates and shared list descriptors.
+static ProcessObjectBuild partitioned_process(const NativeGraph& code,
+        const Function& root,const NativeOptions& options,ProcessSource source,
+        std::shared_ptr<const ProcessObject> previous,std::array<uint8_t,32>& projection) {
+    auto generated=new_module(options);
+    std::size_t reused=0;
+    std::map<std::array<uint8_t,32>,std::shared_ptr<const FunctionObject>> index;
+    if (previous) for (const auto& unit:previous->units) index.emplace(unit->key,unit);
+    Partition plan;
+    const auto abi=Generator(*generated.context,*generated.module,code,root,options,true).inventory_only();
+    auto merged=abi;
+    std::vector<std::shared_ptr<const FunctionObject>> units;
+    units.reserve(code.ordered.size());
+    for (const auto* fn:code.ordered) {
+        auto local_abi=Generator(*generated.context,*generated.module,code,root,options,true)
+            .body_requirements(*fn,abi);
+        auto key=detail::NativeBodyKey{}.digest(*fn,local_abi,code.workers.contains(fn->name),
+                                                code.blocks.at(fn->name),code.definitions);
+        plan.bases.emplace_back(Partition::symbol(fn->name),static_cast<uint32_t>(merged.sites.size()));
+        if (auto found=index.find(key);found!=index.end()) {
+            const auto& unit=*found->second;
+            for (const auto& type:unit.descriptors)
+                plan.descriptors.try_emplace(Partition::descriptor(type),type);
+            replay_sites(code,*fn,unit,merged.sites);
+            units.push_back(found->second);
+            ++reused;
+        } else {
+            auto unit=std::make_shared<FunctionObject>();
+            unit->key=key;
+            Partition body;
+            auto local=new_module(options);
+            local.entry=Generator(*local.context,*local.module,code,root,options,true)
+                .body(body,local_abi,*fn,*unit);
+            verify_llvm(*local.module);
+            for (auto& [name,type]:body.descriptors) {
+                plan.descriptors.try_emplace(name,type);
+                unit->descriptors.push_back(std::move(type));
+            }
+            auto& sites=local.entry.sites;
+            merged.sites.insert(merged.sites.end(),std::make_move_iterator(sites.begin()),std::make_move_iterator(sites.end()));
+            optimize(*local.module,*local.target,options.optimization);
+            unit->bytes=object_bytes(local,options.process_limits.call_depth==SIZE_MAX?&unit->stack_frame:nullptr);
+            units.push_back(std::move(unit));
+        }
+        if (merged.sites.size()>std::numeric_limits<uint32_t>::max())
+            codegen_error("too many diagnostic sites");
+    }
+    ProcessLocations locations(source);
+    auto current=detail::NativeBodyKey{}.projection(merged,locations,options.process_limits);
+    if (previous && !previous->object.empty() && previous->units==units && current==projection)
+        return {std::move(previous),true,reused};
+    projection=current;
+    generated.entry=Generator(*generated.context,*generated.module,code,root,options,true,source)
+        .projection(plan,std::move(merged));
+    verify_llvm(*generated.module);
+    optimize(*generated.module,*generated.target,options.optimization);
+    uint64_t largest=0;
+    for (const auto& unit:units) largest=std::max(largest,unit->stack_frame);
+    auto result=process_artifact(generated,largest);
+    result.units=std::move(units);
+    return {std::make_shared<const ProcessObject>(std::move(result)),false,reused};
+}
+
+struct ProcessObjectCache::Entry {
+    struct Location {
+        std::string file;
+        uint64_t offset;
+        std::pair<uint64_t,uint64_t> position;
+    };
+    std::shared_ptr<const ProcessObject> artifact;
+    NativeOptions options;
+    std::string root;
+    std::vector<Function> functions;
+    std::vector<Location> locations;
+    std::array<uint8_t,32> projection{};
+    std::size_t bytes{};
+
+    static void charge_unit(detail::MIRCharge& charge,const FunctionObject& unit) {
+        charge.add(sizeof(FunctionObject));
+        charge.capacity(unit.bytes);
+        charge.capacity(unit.callee_sites);
+        charge.capacity(unit.descriptors);
+        for (const auto& type:unit.descriptors) charge.type(type);
+    }
+    static detail::MIRCharge base_charge(const ProcessObject& artifact,const NativeOptions& options,const std::string& root,
+                                         std::size_t budget) {
+        detail::MIRCharge charge(budget);
+        charge.add(sizeof(Entry)+sizeof(ProcessObject));
+        charge.string(root);
+        charge.string(options.target);
+        charge.string(artifact.target);
+        charge.capacity(artifact.object);
+        charge.capacity(artifact.units);
+        for (const auto& unit:artifact.units) {
+            charge_unit(charge,*unit);
+            if (charge.over_budget()) break;
+        }
+        return charge;
+    }
+    std::size_t charge(std::size_t budget) const {
+        auto charge=base_charge(*artifact,options,root,budget);
+        charge.capacity(functions);
+        for (const auto& fn:functions) charge.function(fn);
+        charge.capacity(locations);
+        for (const auto& location:locations) charge.string(location.file);
+        return charge.total();
+    }
+};
+
+ProcessObjectCache::ProcessObjectCache(std::size_t byte_budget,bool separate_functions)
+    :byte_budget_(byte_budget),separate_functions_(separate_functions) {}
+ProcessObjectCache::~ProcessObjectCache()=default;
+void ProcessObjectCache::clear() {entry_.reset();}
+std::size_t ProcessObjectCache::charged_bytes() const {return entry_?entry_->bytes:0;}
+
+void ProcessObjectCache::trim_to(std::size_t bytes) {
+    if (!entry_ || entry_->bytes<=bytes) return;
+    if (!separate_functions_ || bytes<sizeof(Entry)+sizeof(ProcessObject)) {
+        clear();
+        return;
+    }
+    // A partial snapshot is only a lookup table. Never mutate the artifact
+    // held by the linker or return the partial snapshot as a complete hit.
+    auto current=std::move(entry_);
+    auto retained=std::make_shared<ProcessObject>();
+    auto base=Entry::base_charge(*retained,current->options,current->root,bytes);
+    if (base.total()>=bytes) return;
+    auto available=bytes-base.total();
+    const auto& units=current->artifact->units;
+    std::vector<std::pair<std::size_t,std::size_t>> costs;
+    for (std::size_t i=0;i<units.size();++i) {
+        detail::MIRCharge cost(available);
+        cost.add(sizeof(units[i]));
+        Entry::charge_unit(cost,*units[i]);
+        if (!cost.over_budget()) costs.emplace_back(cost.total(),i);
+    }
+    std::sort(costs.begin(),costs.end());
+    std::size_t count=0;
+    for (const auto& item:costs) {
+        if (item.first>available) break;
+        available-=item.first;
+        ++count;
+    }
+    if (!count) return;
+    retained->units.reserve(count);
+    for (std::size_t i=0;i<count;++i) retained->units.push_back(units[costs[i].second]);
+    current->artifact=std::move(retained);
+    current->bytes=current->charge(bytes);
+    if (current->bytes<=bytes) entry_=std::move(current);
+}
+
+ProcessObjectBuild ProcessObjectCache::compile(const VerifiedModule& module,NativeOptions options,ProcessSource source) {
+    if (!byte_budget_ && !separate_functions_)
+        return {std::make_shared<const ProcessObject>(emit_process_object(module,std::move(options),source)),false};
+    const auto& root=module.entrypoint();
+    const auto code=native_graph(module,root);
+    if (separate_functions_) {
+        auto candidate=std::make_unique<Entry>();
+        candidate->root=root.name;
+        candidate->options=options;
+        // The execution policy belongs to the wrapper. Other options can
+        // change machine code or the target ABI and invalidate all bodies.
+        auto body_options=options;
+        if (entry_) body_options.process_limits=entry_->options.process_limits;
+        // Tracing and enabling/disabling step checks change function bodies.
+        // Changes between two finite budgets only affect the wrapper.
+        body_options.process_limits.trace_calls=options.process_limits.trace_calls;
+        if ((body_options.process_limits.call_depth==SIZE_MAX)!=(options.process_limits.call_depth==SIZE_MAX))
+            body_options.process_limits.call_depth=options.process_limits.call_depth;
+        if ((body_options.process_limits.steps==UINT64_MAX)!=(options.process_limits.steps==UINT64_MAX))
+            body_options.process_limits.steps=options.process_limits.steps;
+        if (entry_ && entry_->options==body_options) {
+            candidate->artifact=entry_->artifact;
+            candidate->projection=entry_->projection;
+        }
+        auto built=partitioned_process(code,root,options,source,candidate->artifact,candidate->projection);
+        if (!built.reused) {
+            candidate->artifact=built.artifact;
+            candidate->bytes=candidate->charge(byte_budget_);
+            entry_=std::move(candidate);
+            trim_to(byte_budget_);
+        }
+        return built;
+    }
+    ProcessLocations locations(source);
+    if (entry_ && entry_->options==options && entry_->root==root.name &&
+        std::equal(entry_->functions.begin(),entry_->functions.end(),code.ordered.begin(),code.ordered.end(),
+                   [](const Function& old,const Function* current){return old==*current;}) &&
+        std::all_of(entry_->locations.begin(),entry_->locations.end(),[&](const auto& site) {
+            return locations.at(site.file,site.offset)==site.position;
+        }))
+        return {entry_->artifact,true,entry_->artifact->units.size()};
+
+    auto generated=prepare(code,root,options,true,source);
+    auto artifact=std::make_shared<const ProcessObject>(process_artifact(generated));
+    auto charge=Entry::base_charge(*artifact,options,root.name,byte_budget_);
+    charge.objects<Function>(code.ordered.size());
+    charge.objects<Entry::Location>(generated.entry.sites.size());
+    charge.add(sizeof(Entry::Location)); // entry span used for launcher diagnostics
+    charge.string(generated.entry.span.file);
+    for (const auto& site:generated.entry.sites) charge.string(site.span.file);
+    for (const auto* fn:code.ordered) {
+        if (charge.total()>byte_budget_) return {std::move(artifact),false};
+        charge.function(*fn);
+    }
+    if (charge.total()>byte_budget_) return {std::move(artifact),false};
+
+    auto candidate=std::make_unique<Entry>();
+    candidate->artifact=artifact;
+    candidate->options=options;
+    candidate->root=root.name;
+    candidate->functions.reserve(code.ordered.size());
+    for (const auto* fn:code.ordered) candidate->functions.push_back(*fn);
+    candidate->locations.reserve(generated.entry.sites.size()+1);
+    auto remember=[&](const Span& span) {
+        candidate->locations.push_back({span.file,span.begin,locations.at(span.file,span.begin)});
+    };
+    for (const auto& site:generated.entry.sites) remember(site.span);
+    remember(generated.entry.span);
+    candidate->bytes=candidate->charge(byte_budget_);
+    if (candidate->bytes>byte_budget_) return {std::move(artifact),false};
+    entry_=std::move(candidate);
+    return {std::move(artifact),false};
+}
+} // namespace lang

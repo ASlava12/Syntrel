@@ -1,0 +1,23 @@
+struct Counter:
+    var sequence: Wrapping[UInt[8]]
+
+function increment(value: Int) -> Int:
+    return value + 1
+
+function subtract(left: Int, right: Int) -> Int:
+    return left - right
+
+function calculate(value: Int) -> Int:
+    return value |> subtract(100, it) |> increment
+
+function advance(value: Wrapping[UInt[8]]) -> Wrapping[UInt[8]]:
+    var counter = Counter(value)
+    counter.sequence += 1
+    return counter.sequence
+
+function choose(pair: (Int, Int), expected: Int) -> Int:
+    return match pair:
+        case (=expected, expected):
+            expected
+        case (left, right):
+            left + right

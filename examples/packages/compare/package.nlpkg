@@ -1,0 +1,4 @@
+package compare
+version 0.1.0
+dependency legacy=telemetry 1.0.0 ../../api/v1/package.nlpkg
+dependency current=telemetry 2.0.0 ../../api/v2/package.nlpkg

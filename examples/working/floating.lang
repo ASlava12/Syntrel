@@ -1,0 +1,11 @@
+module floating
+
+public function average(left: Float[64], right: Float[64]) -> Float[64]:
+    # Sum first where addition cannot overflow to keep subnormal inputs.
+    val half_max: Float[64] = 8.988465674311579e307
+    if left >= -half_max and left <= half_max and right >= -half_max and right <= half_max:
+        return (left + right) / 2.0
+    return left / 2.0 + right / 2.0
+
+public function ratio(numerator: Float[64], denominator: Float[64]) -> Float[64]:
+    return numerator / denominator

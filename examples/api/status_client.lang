@@ -1,0 +1,9 @@
+from batch import first
+
+val states: List[Bool] = [true, false]
+val initial: Result[Bool, Text] = first(states)
+match initial:
+    case Ok(enabled):
+        assert enabled
+    case Err(reason):
+        console.write_line(reason)?

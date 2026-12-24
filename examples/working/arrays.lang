@@ -1,0 +1,20 @@
+# Fixed-shape typed arrays with safe indexing and no mandatory runtime.
+function summarize(values: Array[Int, 3]) -> record(total: Int, first: Int, last: Int, size: UInt[64]):
+    var total = 0
+    var i: UInt[64] = 0
+    while i < values.length():
+        total += values[i]
+        i += 1
+    return record(total = total, first = values[0], last = values[2], size = values.length())
+
+function fixed(a: UInt[16], b: UInt[16], c: UInt[16]) -> Array[UInt[16], 3]:
+    return Array::[UInt[16], 3](a, b, c)
+
+function select(values: Array[Text, 2], index: Int) -> Option[Text]:
+    return values.get(index)
+
+function replicated(value: Text) -> Array[Text, 3]:
+    return array.fill(value, 3)
+
+function nested(values: Array[Array[Char, 2], 2], row: UInt[8], col: UInt[8]) -> Char:
+    return values[row][col]

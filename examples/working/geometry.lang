@@ -1,0 +1,20 @@
+struct Point:
+    var x: Int
+    var y: Int
+
+struct Rectangle:
+    var origin: Point
+    width: Int
+    height: Int
+
+## Return a new value; the original rectangle is unchanged.
+function translate(rectangle: Rectangle, dx: Int, dy: Int) -> Rectangle:
+    var moved = rectangle
+    moved.origin.x += dx
+    moved.origin.y += dy
+    return moved
+
+function geometry(width: Int, height: Int, dx: Int, dy: Int) -> record(area: Int, origin: Point, perimeter: Int):
+    val original = Rectangle(origin = Point(x = 0, y = 0), width = width, height = height)
+    val moved = translate(original, dy = dy, dx = dx)
+    return record(perimeter = 2 * (moved.width + moved.height), origin = moved.origin, area = moved.width * moved.height)

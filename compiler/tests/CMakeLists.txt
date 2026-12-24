@@ -1,0 +1,832 @@
+add_executable(lang-core-tests core_tests.cpp)
+target_link_libraries(lang-core-tests PRIVATE lang_core)
+target_compile_options(lang-core-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME core COMMAND lang-core-tests)
+
+add_executable(lang-hir-tests hir_tests.cpp)
+target_link_libraries(lang-hir-tests PRIVATE lang_core)
+target_compile_options(lang-hir-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME hir COMMAND lang-hir-tests)
+
+add_executable(lang-session-tests session_tests.cpp)
+target_link_libraries(lang-session-tests PRIVATE lang_core)
+target_compile_options(lang-session-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME session COMMAND lang-session-tests)
+
+if(UNIX)
+    add_executable(lang-native-tests native_tests.cpp)
+    target_link_libraries(lang-native-tests PRIVATE lang_jit ${CMAKE_DL_LIBS})
+    add_dependencies(lang-native-tests lang_bigint_runtime lang_blob_runtime lang_list_runtime lang_console_runtime lang_float_runtime)
+    target_compile_options(lang-native-tests PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_definitions(lang-native-tests PRIVATE
+        LANG_TEST_CC="${CMAKE_C_COMPILER}"
+        LANG_TEST_CXX="${CMAKE_CXX_COMPILER}"
+        LANG_BIGINT_RUNTIME="$<TARGET_FILE:lang_bigint_runtime>"
+        LANG_BLOB_RUNTIME="$<TARGET_FILE:lang_blob_runtime>"
+        LANG_LIST_RUNTIME="$<TARGET_FILE:lang_list_runtime>"
+        LANG_CONSOLE_RUNTIME="$<TARGET_FILE:lang_console_runtime>"
+        LANG_FLOAT_RUNTIME="$<TARGET_FILE:lang_float_runtime>"
+        LANG_BIGINT_ORACLE="${CMAKE_CURRENT_SOURCE_DIR}/bigint_oracle.tsv"
+        LANG_TEST_INCLUDE="${PROJECT_SOURCE_DIR}/compiler/include")
+    add_test(NAME native COMMAND lang-native-tests)
+    add_test(NAME native_float COMMAND lang-native-tests --float)
+    set_tests_properties(native PROPERTIES TIMEOUT 300)
+endif()
+
+add_executable(lang-numeric-tests numeric_tests.cpp)
+target_link_libraries(lang-numeric-tests PRIVATE lang_core)
+target_compile_options(lang-numeric-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME numeric COMMAND lang-numeric-tests)
+
+add_executable(lang-bigint-tests bigint_tests.cpp)
+target_link_libraries(lang-bigint-tests PRIVATE lang_native)
+target_compile_options(lang-bigint-tests PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_definitions(lang-bigint-tests PRIVATE LANG_BIGINT_ORACLE="${CMAKE_CURRENT_SOURCE_DIR}/bigint_oracle.tsv")
+add_test(NAME bigint COMMAND lang-bigint-tests)
+
+add_executable(lang-frontend-tests frontend_tests.cpp)
+target_link_libraries(lang-frontend-tests PRIVATE lang_native)
+target_compile_options(lang-frontend-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME frontend COMMAND lang-frontend-tests)
+add_executable(lang-repl-prefix-tests repl_prefix_tests.cpp)
+target_link_libraries(lang-repl-prefix-tests PRIVATE lang_core)
+add_test(NAME repl_prefixes COMMAND lang-repl-prefix-tests "${PROJECT_SOURCE_DIR}/examples/working")
+set_tests_properties(repl_prefixes PROPERTIES TIMEOUT 180)
+set_tests_properties(frontend PROPERTIES TIMEOUT 90)
+add_test(NAME cli_factorial COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/factorial.lang" factorial 30)
+set_tests_properties(cli_factorial PROPERTIES PASS_REGULAR_EXPRESSION "^265252859812191058636308480000000")
+add_test(NAME cli_gcd COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/gcd.lang" gcd -987654321000000000000000 123456789000000000000000)
+set_tests_properties(cli_gcd PROPERTIES PASS_REGULAR_EXPRESSION "^9000000000000000")
+add_test(NAME cli_fixed_add COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/fixed_add.lang" add 20 22)
+set_tests_properties(cli_fixed_add PROPERTIES PASS_REGULAR_EXPRESSION "^42")
+
+if(UNIX)
+    add_test(NAME cli_aot COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/fixed_add.lang"
+        "-DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/compiler/include"
+        "-DCC=${CMAKE_C_COMPILER}"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_aot.cmake")
+endif()
+
+add_executable(lang-bigint-runtime-tests bigint_runtime_tests.cpp)
+target_link_libraries(lang-bigint-runtime-tests PRIVATE lang_bigint_runtime)
+target_compile_options(lang-bigint-runtime-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME bigint_runtime COMMAND lang-bigint-runtime-tests)
+
+if(UNIX)
+    add_test(NAME cli_bigint_aot COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/factorial.lang"
+        "-DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/compiler/include"
+        "-DCXX=${CMAKE_CXX_COMPILER}"
+        "-DRUNTIME=$<TARGET_FILE:lang_bigint_runtime>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_bigint_aot.cmake")
+endif()
+
+add_executable(lang-jit-tests jit_tests.cpp)
+target_link_libraries(lang-jit-tests PRIVATE lang_jit)
+target_compile_options(lang-jit-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME jit COMMAND lang-jit-tests)
+add_test(NAME cli_jit_factorial COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/factorial.lang" factorial 30)
+set_tests_properties(cli_jit_factorial PROPERTIES PASS_REGULAR_EXPRESSION "^265252859812191058636308480000000")
+add_test(NAME cli_jit_gcd COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/gcd.lang" gcd -987654321000000000000000 123456789000000000000000)
+set_tests_properties(cli_jit_gcd PROPERTIES PASS_REGULAR_EXPRESSION "^9000000000000000")
+add_test(NAME cli_jit_fixed_add COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/fixed_add.lang" add 20 22)
+set_tests_properties(cli_jit_fixed_add PROPERTIES PASS_REGULAR_EXPRESSION "^42")
+add_test(NAME cli_version COMMAND new-lang --version)
+add_test(NAME cli_tuple_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/divmod.lang" verify 17 5)
+set_tests_properties(cli_tuple_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "^[(]3, 2, true[)]")
+add_test(NAME cli_tuple_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/divmod.lang" verify -17 5)
+set_tests_properties(cli_tuple_jit PROPERTIES PASS_REGULAR_EXPRESSION "^[(]-4, 3, true[)]")
+add_test(NAME cli_tuple_argument COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/divmod.lang" reverse "(12, -34)")
+set_tests_properties(cli_tuple_argument PROPERTIES PASS_REGULAR_EXPRESSION "^[(]-34, 12[)]")
+add_test(NAME cli_tuple_invalid_argument COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/divmod.lang" reverse "(12,)")
+set_tests_properties(cli_tuple_invalid_argument PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_geometry_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/geometry.lang" geometry 17 5 10 -3)
+set_tests_properties(cli_geometry_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]area = 85, origin = Point[(]x = 10, y = -3[)], perimeter = 44[)]")
+add_test(NAME cli_geometry_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/geometry.lang" geometry 17 5 10 -3)
+set_tests_properties(cli_geometry_jit PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]area = 85, origin = Point[(]x = 10, y = -3[)], perimeter = 44[)]")
+add_test(NAME cli_geometry_argument COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/geometry.lang" translate "Rectangle(height=5, origin=Point(y=2,x=1), width=17)" 10 -3)
+set_tests_properties(cli_geometry_argument PROPERTIES PASS_REGULAR_EXPRESSION "^Rectangle[(]origin = Point[(]x = 11, y = -1[)], width = 17, height = 5[)]")
+add_test(NAME cli_geometry_invalid_argument COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/geometry.lang" translate "Rectangle(height=5, origin=Point(y=2,x=1), height=17)" 10 -3)
+set_tests_properties(cli_geometry_invalid_argument PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_enum_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/division.lang" classify 17 5)
+set_tests_properties(cli_enum_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]result = Division.Remainder[(]quotient = 3, remainder = 2[)], successful = true[)]")
+add_test(NAME cli_enum_jit_exact COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/division.lang" classify 20 5)
+set_tests_properties(cli_enum_jit_exact PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]result = Division.Exact[(]quotient = 4[)], successful = true[)]")
+add_test(NAME cli_enum_jit_empty COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/division.lang" classify 20 0)
+set_tests_properties(cli_enum_jit_empty PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]result = Division.ZeroDivisor, successful = false[)]")
+add_test(NAME cli_enum_argument COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/division.lang" successful "Division.Remainder(remainder=2, quotient=3)")
+set_tests_properties(cli_enum_argument PROPERTIES PASS_REGULAR_EXPRESSION "^true")
+add_test(NAME cli_enum_invalid_argument COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/division.lang" successful "Division.ZeroDivisor()")
+set_tests_properties(cli_enum_invalid_argument PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_result_success COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/result.lang" percentage 1 4)
+set_tests_properties(cli_result_success PROPERTIES PASS_REGULAR_EXPRESSION "Ok[(]value = 25[)]")
+add_test(NAME cli_result_error COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/result.lang" percentage 1 0)
+set_tests_properties(cli_result_error PROPERTIES PASS_REGULAR_EXPRESSION "Err[(]error = ArithmeticError.ZeroDivisor[)]")
+add_test(NAME cli_option_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/result.lang" as_option 17 5)
+set_tests_properties(cli_option_jit PROPERTIES PASS_REGULAR_EXPRESSION "Some[(]value = Division\\[Int\\][(]quotient = 3, remainder = 2[)][)]")
+add_test(NAME cli_generic_argument COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/result.lang" describe "Result[Division[Int], ArithmeticError].Ok(value=Division[Int](quotient=42,remainder=0))")
+set_tests_properties(cli_generic_argument PROPERTIES PASS_REGULAR_EXPRESSION "^42")
+add_test(NAME cli_generic_function_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/generic_functions.lang" report 42 true)
+set_tests_properties(cli_generic_function_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "Ok[(]value = Pair\\[Bool, Int\\][(]first = true, second = 42[)][)]")
+add_test(NAME cli_generic_function_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/generic_functions.lang" report 42 false)
+set_tests_properties(cli_generic_function_jit PROPERTIES PASS_REGULAR_EXPRESSION "Err[(]error = Rejection.Disabled[)]")
+add_test(NAME cli_generic_function_later_inference COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/generic_functions.lang" preview 42 false)
+set_tests_properties(cli_generic_function_later_inference PROPERTIES PASS_REGULAR_EXPRESSION "[(]Option\\[Int\\].None, true[)]")
+add_test(NAME cli_interface_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/interfaces.lang" analyze 3 4 2)
+set_tests_properties(cli_interface_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]original = 12, scaled = 48, square = 9[)]")
+add_test(NAME cli_interface_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/interfaces.lang" analyze 3 4 2)
+set_tests_properties(cli_interface_jit PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]original = 12, scaled = 48, square = 9[)]")
+add_test(NAME cli_associated_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/interfaces.lang" unit_area)
+set_tests_properties(cli_associated_jit PROPERTIES PASS_REGULAR_EXPRESSION "^1")
+add_test(NAME cli_parameterized_interface_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/generic_interfaces.lang" report 42 true)
+set_tests_properties(cli_parameterized_interface_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]original = 42, selected = true, tagged = [(]42, true[)][)]")
+add_test(NAME cli_parameterized_interface_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/generic_interfaces.lang" report 12345678901234567890 false)
+set_tests_properties(cli_parameterized_interface_jit PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]original = 12345678901234567890, selected = false, tagged = [(]12345678901234567890, false[)][)]")
+add_test(NAME cli_contract_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/contracts.lang" report 42 0 10)
+set_tests_properties(cli_contract_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]input = 42, output = 10[)]")
+add_test(NAME cli_contract_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/contracts.lang" checked_area 7 6)
+set_tests_properties(cli_contract_jit PROPERTIES PASS_REGULAR_EXPRESSION "^42")
+add_test(NAME cli_contract_precondition COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/contracts.lang" clamp 42 10 0)
+set_tests_properties(cli_contract_precondition PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_contract_assertion COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/contracts.lang" checked_area 1000001 1)
+set_tests_properties(cli_contract_assertion PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_refinement_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/refinements.lang" report 42 0 1000000000000000000000)
+set_tests_properties(cli_refinement_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]progress = Percentage[(]42[)], window = Window[(]start = 0, end = 1000000000000000000000[)][)]")
+add_test(NAME cli_refinement_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/refinements.lang" report 42 0 1000000000000000000000)
+set_tests_properties(cli_refinement_jit PROPERTIES PASS_REGULAR_EXPRESSION "^record[(]progress = Percentage[(]42[)], window = Window[(]start = 0, end = 1000000000000000000000[)][)]")
+add_test(NAME cli_refinement_input COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/refinements.lang" raw_value "Percentage(99)")
+set_tests_properties(cli_refinement_input PROPERTIES PASS_REGULAR_EXPRESSION "^99")
+add_test(NAME cli_refinement_constraint COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/refinements.lang" report 101 0 100)
+set_tests_properties(cli_refinement_constraint PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_refinement_invariant COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/refinements.lang" report 42 101 100)
+set_tests_properties(cli_refinement_invariant PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_refinement_invalid_input COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/refinements.lang" resize "Window(start = 10, end = 0)" 0)
+set_tests_properties(cli_refinement_invalid_input PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_conversion_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/conversions.lang" progress 42 1000000000000000000000)
+set_tests_properties(cli_conversion_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "Ok[(]value = record[(]completed = ByteCount[(]420000000000000000000[)], percent = Percentage[(]42[)][)][)]")
+add_test(NAME cli_conversion_constraint COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/conversions.lang" progress 101 1000)
+set_tests_properties(cli_conversion_constraint PROPERTIES PASS_REGULAR_EXPRESSION "Err[(]error = ConversionError.ConstraintViolation[)]")
+add_test(NAME cli_conversion_range COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/conversions.lang" progress 256 1000)
+set_tests_properties(cli_conversion_range PROPERTIES PASS_REGULAR_EXPRESSION "Err[(]error = ConversionError.OutOfRange[)]")
+add_test(NAME cli_conversion_bigint_bound COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/conversions.lang" progress 42 -1)
+set_tests_properties(cli_conversion_bigint_bound PROPERTIES PASS_REGULAR_EXPRESSION "Err[(]error = ConversionError.ConstraintViolation[)]")
+add_test(NAME cli_conversion_narrow COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/conversions.lang" narrow -9223372036854775808)
+set_tests_properties(cli_conversion_narrow PROPERTIES PASS_REGULAR_EXPRESSION "Ok[(]value = -9223372036854775808[)]")
+add_test(NAME cli_creation_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/checked_construction.lang" schedule 0 1000000000000000000000 42)
+set_tests_properties(cli_creation_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "Ok[(]value = Task[(]window = Window[(]start = 0, end = 1000000000000000000000[)], progress = Percentage[(]42[)][)][)]")
+add_test(NAME cli_creation_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/checked_construction.lang" schedule 0 1000000000000000000000 42)
+set_tests_properties(cli_creation_jit PROPERTIES PASS_REGULAR_EXPRESSION "Ok[(]value = Task[(]window = Window[(]start = 0, end = 1000000000000000000000[)], progress = Percentage[(]42[)][)][)]")
+add_test(NAME cli_creation_invariant COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/checked_construction.lang" schedule 2 1 42)
+set_tests_properties(cli_creation_invariant PROPERTIES PASS_REGULAR_EXPRESSION "Err[(]error = ConstructionError.InvariantViolation[)]")
+add_test(NAME cli_creation_constraint COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/checked_construction.lang" schedule 0 100 101)
+set_tests_properties(cli_creation_constraint PROPERTIES PASS_REGULAR_EXPRESSION "Err[(]error = ConstructionError.ConstraintViolation[)]")
+add_executable(lang-blob-runtime-tests blob_runtime_tests.cpp)
+target_link_libraries(lang-blob-runtime-tests PRIVATE lang_blob_runtime)
+target_compile_options(lang-blob-runtime-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME blob_runtime COMMAND lang-blob-runtime-tests)
+add_test(NAME cli_text_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/text_bytes.lang" greet "мир")
+set_tests_properties(cli_text_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "Привет, мир!")
+add_test(NAME cli_text_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/text_bytes.lang" inspect "é😀")
+set_tests_properties(cli_text_jit PROPERTIES PASS_REGULAR_EXPRESSION "bytes = 6, scalars = 2")
+add_test(NAME cli_bytes_decode COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/text_bytes.lang" decode hex:c3a9)
+set_tests_properties(cli_bytes_decode PROPERTIES PASS_REGULAR_EXPRESSION "Ok[(]value = \"é!\"[)]")
+add_test(NAME cli_bytes_invalid COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/text_bytes.lang" decode hex:ff)
+set_tests_properties(cli_bytes_invalid PROPERTIES PASS_REGULAR_EXPRESSION "Err[(]error = EncodingError.InvalidUtf8[(]offset = 0[)][)]")
+add_test(NAME cli_text_mixed COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/text_bytes.lang" message "мир" 123456789012345678901)
+set_tests_properties(cli_text_mixed PROPERTIES PASS_REGULAR_EXPRESSION "count = 123456789012345678901")
+add_test(NAME cli_text_nested COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/text_bytes.lang" echo "Message(label = \"a,b=()\", payload = b\"x\", count = 42)")
+set_tests_properties(cli_text_nested PROPERTIES PASS_REGULAR_EXPRESSION "count = 42")
+add_test(NAME cli_sequence_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/sequences.lang" inspect "aé😀b" 2)
+set_tests_properties(cli_sequence_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "Some[(]value = '😀'[)]")
+add_test(NAME cli_sequence_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/sequences.lang" inspect "aé😀b" -1)
+set_tests_properties(cli_sequence_jit PROPERTIES PASS_REGULAR_EXPRESSION "reversed = \"b😀éa\"")
+add_test(NAME cli_sequence_error COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/sequences.lang" select "aé😀b" 0 4 0)
+set_tests_properties(cli_sequence_error PROPERTIES PASS_REGULAR_EXPRESSION "Err[(]error = SequenceError.ZeroStep[)]")
+add_test(NAME cli_char COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/sequences.lang" describe "😀")
+set_tests_properties(cli_char PROPERTIES PASS_REGULAR_EXPRESSION "code_point = 128512")
+add_test(NAME cli_char_nested COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/sequences.lang" character_from_pair "(',', '😀')")
+set_tests_properties(cli_char_nested PROPERTIES PASS_REGULAR_EXPRESSION "^'😀'")
+add_test(NAME cli_char_invalid COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/sequences.lang" describe "é")
+set_tests_properties(cli_char_invalid PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_array_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/arrays.lang" summarize "Array(7,-2,100000000000000000000)")
+set_tests_properties(cli_array_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "total = 100000000000000000005")
+add_test(NAME cli_array_fixed COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/arrays.lang" fixed 1 2 65535)
+set_tests_properties(cli_array_fixed PROPERTIES PASS_REGULAR_EXPRESSION "Array\\[UInt\\[16\\], 3\\][(]1, 2, 65535[)]")
+add_test(NAME cli_array_get COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/arrays.lang" select "Array(\"é\", \"😀\")" 1)
+set_tests_properties(cli_array_get PROPERTIES PASS_REGULAR_EXPRESSION "Some[(]value = \"😀\"[)]")
+add_test(NAME cli_array_fill COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/arrays.lang" replicated мир)
+set_tests_properties(cli_array_fill PROPERTIES PASS_REGULAR_EXPRESSION "Array\\[Text, 3\\][(]\"мир\", \"мир\", \"мир\"[)]")
+add_test(NAME cli_array_nested COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/arrays.lang" nested "Array(Array('a','b'), Array('é','😀'))" 1 1)
+set_tests_properties(cli_array_nested PROPERTIES PASS_REGULAR_EXPRESSION "^'😀'")
+add_test(NAME cli_array_invalid COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/arrays.lang" summarize "Array(1,2)")
+set_tests_properties(cli_array_invalid PROPERTIES WILL_FAIL TRUE)
+add_test(NAME cli_pipeline_position COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/ergonomics.lang" calculate 42)
+set_tests_properties(cli_pipeline_position PROPERTIES PASS_REGULAR_EXPRESSION "^59")
+add_test(NAME cli_contextual_wrap COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/ergonomics.lang" advance 255)
+set_tests_properties(cli_contextual_wrap PROPERTIES PASS_REGULAR_EXPRESSION "^0")
+add_test(NAME cli_value_pattern COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/ergonomics.lang" choose "(42, 7)" 42)
+set_tests_properties(cli_value_pattern PROPERTIES PASS_REGULAR_EXPRESSION "^7")
+add_test(NAME cli_indexed_update COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/indexed_updates.lang" increment "Array(1,2,3)" 1 42)
+set_tests_properties(cli_indexed_update PROPERTIES PASS_REGULAR_EXPRESSION "Array\\[Int, 3\\][(]1, 44, 3[)]")
+add_test(NAME cli_indexed_nested COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/indexed_updates.lang" replace_cell "Array(Array(1,2),Array(3,4))" 1 0 42)
+set_tests_properties(cli_indexed_nested PROPERTIES PASS_REGULAR_EXPRESSION "Array\\[UInt\\[8\\], 2\\][(]42, 4[)]")
+add_test(NAME cli_indexed_wrapping COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/indexed_updates.lang" wrapping_count "Array(255,42)" 0)
+set_tests_properties(cli_indexed_wrapping PROPERTIES PASS_REGULAR_EXPRESSION "[(]0, 42[)]")
+add_test(NAME cli_indexed_failure COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/indexed_updates.lang" increment "Array(1,2,3)" -1 42)
+set_tests_properties(cli_indexed_failure PROPERTIES WILL_FAIL TRUE)
+
+add_test(NAME cli_list_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/lists.lang" summarize "[1,2,3]" 1 40)
+set_tests_properties(cli_list_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "\\[1, 42, 3, 100\\]")
+add_test(NAME cli_list_fixed COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/lists.lang" fixed)
+set_tests_properties(cli_list_fixed PROPERTIES PASS_REGULAR_EXPRESSION "\\[0, 1, 42\\]")
+add_test(NAME cli_list_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/lists.lang" summarize "[1,2,3]" 1 40)
+set_tests_properties(cli_list_jit PROPERTIES PASS_REGULAR_EXPRESSION "\\[1, 42, 3, 100\\]")
+add_test(NAME cli_list_fixed_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/lists.lang" fixed)
+set_tests_properties(cli_list_fixed_jit PROPERTIES PASS_REGULAR_EXPRESSION "\\[0, 1, 42\\]")
+add_test(NAME cli_list_words_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/lists.lang" words "[\"a\",\"b\"]")
+set_tests_properties(cli_list_words_jit PROPERTIES PASS_REGULAR_EXPRESSION "\"end\"")
+add_test(NAME cli_list_failure COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/lists.lang" summarize "[1,2,3]" 3 40)
+set_tests_properties(cli_list_failure PROPERTIES WILL_FAIL TRUE)
+
+add_executable(lang-list-runtime-tests list_runtime_tests.cpp)
+target_link_libraries(lang-list-runtime-tests PRIVATE lang_list_runtime lang_bigint_runtime lang_blob_runtime)
+target_compile_options(lang-list-runtime-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME list_runtime COMMAND lang-list-runtime-tests)
+
+add_executable(lang-list-wire-tests list_wire_tests.cpp)
+target_link_libraries(lang-list-wire-tests PRIVATE lang_native)
+target_compile_options(lang-list-wire-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME list_wire COMMAND lang-list-wire-tests)
+
+if(UNIX)
+    add_test(NAME cli_list_aot COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/lists.lang"
+        "-DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/compiler/include"
+        "-DCXX=${CMAKE_CXX_COMPILER}"
+        "-DRUNTIME=$<TARGET_FILE:lang_list_runtime>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_list_aot.cmake")
+endif()
+
+add_test(NAME cli_for_list COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/iteration.lang" sum "[100, -2, 3]")
+set_tests_properties(cli_for_list PROPERTIES PASS_REGULAR_EXPRESSION "^101")
+add_test(NAME cli_for_tuple_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/iteration.lang" summarize "[(2,true),(9,false),(3,true)]")
+set_tests_properties(cli_for_tuple_jit PROPERTIES PASS_REGULAR_EXPRESSION "[(]5, 2[)]")
+add_test(NAME cli_for_text_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/iteration.lang" scalars "aé😀")
+set_tests_properties(cli_for_text_jit PROPERTIES PASS_REGULAR_EXPRESSION "^3")
+add_test(NAME cli_for_empty COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/iteration.lang" sum "[]")
+set_tests_properties(cli_for_empty PROPERTIES PASS_REGULAR_EXPRESSION "^0")
+add_test(NAME cli_access_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/access.lang" report 5)
+set_tests_properties(cli_access_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "[(]11, 16[)]")
+add_test(NAME cli_access_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/access.lang" update "[10, 20]")
+set_tests_properties(cli_access_jit PROPERTIES PASS_REGULAR_EXPRESSION "[(]\\[41, 21\\], 0[)]")
+add_test(NAME cli_defer_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/deferred_cleanup.lang" scope_order)
+set_tests_properties(cli_defer_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "^321")
+add_test(NAME cli_defer_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/deferred_cleanup.lang" visited)
+set_tests_properties(cli_defer_jit PROPERTIES PASS_REGULAR_EXPRESSION "\\[10, 0, 11, 1, 2, 3\\]")
+add_test(NAME cli_take_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/ownership.lang" rebuild)
+set_tests_properties(cli_take_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "hello world")
+add_test(NAME cli_take_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/ownership.lang" pipeline)
+set_tests_properties(cli_take_jit PROPERTIES PASS_REGULAR_EXPRESSION "contents")
+add_test(NAME cli_shared_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/shared.lang" report "[1, 2]")
+set_tests_properties(cli_shared_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "[(]true, false, \\[1, 2\\], \\[1, 2, 99\\][)]")
+add_test(NAME cli_shared_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/shared.lang" report "[1, 2]")
+set_tests_properties(cli_shared_jit PROPERTIES PASS_REGULAR_EXPRESSION "[(]true, false, \\[1, 2\\], \\[1, 2, 99\\][)]")
+add_test(NAME cli_effect_summary COMMAND new-lang effects "${PROJECT_SOURCE_DIR}/examples/working/effects.lang" report)
+set_tests_properties(cli_effect_summary PROPERTIES PASS_REGULAR_EXPRESSION "inferred \\[identity\\]; published \\[identity\\]")
+add_test(NAME cli_effect_execution COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/effects.lang" report 9)
+set_tests_properties(cli_effect_execution PROPERTIES PASS_REGULAR_EXPRESSION "[(]10, true[)]")
+add_test(NAME cli_callable_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/callables.lang" report true "[1, 2, 3]")
+set_tests_properties(cli_callable_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "\\[2, 3, 4\\]")
+add_test(NAME cli_callable_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/callables.lang" report false "[1, 2, 3]")
+set_tests_properties(cli_callable_jit PROPERTIES PASS_REGULAR_EXPRESSION "\\[0, 1, 2\\]")
+add_test(NAME cli_closure_interpreter COMMAND new-lang run "${PROJECT_SOURCE_DIR}/examples/working/closures.lang" report 10 "[1, 2, 3]")
+set_tests_properties(cli_closure_interpreter PROPERTIES PASS_REGULAR_EXPRESSION "\\[11, 12, 13\\]")
+add_test(NAME cli_closure_jit COMMAND new-lang jit "${PROJECT_SOURCE_DIR}/examples/working/closures.lang" report -2 "[1, 2, 3]")
+set_tests_properties(cli_closure_jit PROPERTIES PASS_REGULAR_EXPRESSION "\\[-1, 0, 1\\]")
+
+add_test(NAME cli_entry COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/entry.lang"
+    "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/compiler/include"
+    "-DLIST_RUNTIME=$<TARGET_FILE:lang_list_runtime>"
+    "-DBLOB_RUNTIME=$<TARGET_FILE:lang_blob_runtime>"
+    "-DBIG_RUNTIME=$<TARGET_FILE:lang_bigint_runtime>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_entry.cmake")
+
+add_test(NAME cli_console COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/console.lang"
+    "-DTOOL=${PROJECT_SOURCE_DIR}/examples/working/text_cli.lang"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_console.cmake")
+
+add_executable(lang-console-runtime-tests console_runtime_tests.cpp)
+target_link_libraries(lang-console-runtime-tests PRIVATE lang_console_runtime)
+target_compile_options(lang-console-runtime-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME console_runtime COMMAND lang-console-runtime-tests)
+
+add_test(NAME cli_build COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DTOOL=${PROJECT_SOURCE_DIR}/examples/working/text_cli.lang"
+    "-DCONSOLE=${PROJECT_SOURCE_DIR}/examples/working/console.lang"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DNM=${CMAKE_NM}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_build.cmake")
+
+add_test(NAME cli_script COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DSCRIPT=${PROJECT_SOURCE_DIR}/examples/working/script.lang"
+    "-DFORMATTED=${PROJECT_SOURCE_DIR}/examples/working/formatted_text.lang"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_script.cmake")
+
+add_test(NAME cli_repl COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_repl.cmake")
+
+add_test(NAME cli_repl_jit COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DREPL_OPTION=--jit"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_repl.cmake")
+
+add_test(NAME cli_modules COMMAND "${CMAKE_COMMAND}"
+    "-DLINK_REPORT=${LANG_LINK_DEPENDENCY_FILE}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DNM=${CMAKE_NM}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_modules.cmake")
+
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME native_components COMMAND lang-native-tests --components "$<TARGET_FILE:new-lang>")
+    add_test(NAME cli_components COMMAND "${CMAKE_COMMAND}"
+        "-DCXX=${CMAKE_CXX_COMPILER}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DHOST_APPLE=${APPLE}"
+        "-DNM=${CMAKE_NM}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_components.cmake")
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(CheckCXXSymbolExists)
+    check_cxx_symbol_exists(posix_spawn_file_actions_addclosefrom_np "spawn.h" LANG_HAVE_SPAWN_CLOSEFROM)
+endif()
+if(APPLE OR LANG_HAVE_SPAWN_CLOSEFROM)
+    add_executable(lang-capture-fixture capture_fixture.c)
+    add_test(NAME cli_streaming COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DFIXTURE=$<TARGET_FILE:lang-capture-fixture>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/stream_count.lang"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_streaming.cmake")
+    add_test(NAME cli_capture COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DNM=${CMAKE_NM}"
+        "-DFIXTURE=$<TARGET_FILE:lang-capture-fixture>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/capture_log.lang"
+        "-DPIPELINE=${PROJECT_SOURCE_DIR}/examples/working/process_pipeline.lang"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_capture.cmake")
+endif()
+
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME cli_bundle COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DHOST_APPLE=${APPLE}"
+        "-DNM=${CMAKE_NM}"
+        "-DARCH=${CMAKE_SYSTEM_PROCESSOR}"
+        "-DLLVM_OBJDUMP=${LLVM_TOOLS_BINARY_DIR}/llvm-objdump"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_bundle.cmake")
+    add_test(NAME cli_float COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_float.cmake")
+    add_test(NAME cli_files COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/file_copy.lang"
+        "-DNM=${CMAKE_NM}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_files.cmake")
+    add_test(NAME cli_float_text COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/average_cli.lang"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_float_text.cmake")
+endif()
+
+add_test(NAME cli_std_sources COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/file_stats.lang"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_std_sources.cmake")
+
+add_test(NAME cli_json COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/file_stats.lang"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_json.cmake")
+
+add_test(NAME cli_field_defaults COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_field_defaults.cmake")
+
+add_test(NAME cli_sequence_patterns COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_sequence_patterns.cmake")
+
+add_test(NAME cli_local_blocks COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_local_blocks.cmake")
+
+add_test(NAME cli_value_blocks COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_value_blocks.cmake")
+
+add_test(NAME cli_match_places COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/telemetry_report.lang"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_match_places.cmake")
+
+add_test(NAME cli_result_combinators COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/result_pipeline.lang"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_result_combinators.cmake")
+
+if(UNIX)
+    add_executable(lang-task-tests task_scope.cpp)
+    target_link_libraries(lang-task-tests PRIVATE lang_files_runtime lang_tasks_runtime Threads::Threads)
+    add_test(NAME task_scope COMMAND lang-task-tests)
+    add_test(NAME cli_task_scope COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_task_scope.cmake")
+    add_test(NAME cli_computation_tasks COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:new-lang>"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/parallel_primes.lang"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_computation_tasks.cmake")
+endif()
+
+add_executable(lang-task-memory-tests task_memory_tests.cpp)
+target_link_libraries(lang-task-memory-tests PRIVATE lang_tasks_runtime lang_list_runtime lang_bigint_runtime lang_blob_runtime)
+target_compile_options(lang-task-memory-tests PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME task_memory COMMAND lang-task-memory-tests)
+
+if(LANG_LINK_DEPENDENCY_FILE AND UNIX)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME cli_link_session COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_link_session.py"
+            "$<TARGET_FILE:new-lang>" "${CMAKE_CURRENT_BINARY_DIR}" ${LANG_SESSION_TRANSPORT})
+        set_tests_properties(cli_link_session PROPERTIES TIMEOUT 45)
+        add_test(NAME cli_graph_cache COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../benchmark-graph.py" --cli "$<TARGET_FILE:new-lang>"
+            --modules 31 --width 6 --cache-bytes 131072 --edits 2 --require-partial --resources)
+        set_tests_properties(cli_graph_cache PROPERTIES TIMEOUT 90)
+        add_test(NAME cli_shared_cache COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../benchmark-graph.py" --cli "$<TARGET_FILE:new-lang>"
+            --modules 31 --width 6 --shared --edits 2 --require-elastic --resources)
+        set_tests_properties(cli_shared_cache PROPERTIES TIMEOUT 90)
+    endif()
+endif()
+
+if(UNIX)
+    add_executable(lang-link-snapshot-tests link_snapshot_tests.cpp ../src/link_snapshot.cpp)
+    target_link_libraries(lang-link-snapshot-tests PRIVATE lang_core Threads::Threads)
+    target_compile_options(lang-link-snapshot-tests PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME link_snapshot COMMAND lang-link-snapshot-tests)
+    set_tests_properties(link_snapshot PROPERTIES TIMEOUT 30)
+endif()
+
+add_test(NAME cli_list_pipeline COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/list_pipeline.lang"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_list_pipeline.cmake")
+
+add_test(NAME cli_collections COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/frequencies.lang"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_collections.cmake")
+
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME cli_repl_modules COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_repl_modules.py"
+        "$<TARGET_FILE:new-lang>" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(cli_repl_modules PROPERTIES TIMEOUT 40)
+endif()
+
+if(UNIX AND LANG_HAVE_HISTEDIT AND LANG_EDIT_LIBRARY AND Python3_Interpreter_FOUND)
+    add_test(NAME cli_repl_tab COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_repl_tab.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_repl_tab PROPERTIES TIMEOUT 35)
+endif()
+
+add_test(NAME cli_steps COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/million_sum.lang"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_steps.cmake")
+
+add_test(NAME cli_memory COMMAND "${CMAKE_COMMAND}"
+    "-DCLI=$<TARGET_FILE:new-lang>"
+    "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/large_list.lang"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_memory.cmake")
+
+if(UNIX AND Python3_Interpreter_FOUND)
+    add_test(NAME cli_wc COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_wc.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/wc.lang")
+    set_tests_properties(cli_wc PROPERTIES TIMEOUT 90)
+endif()
+
+if(UNIX AND Python3_Interpreter_FOUND)
+    add_test(NAME cli_utf8_stream COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_utf8_stream.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/utf8_check.lang")
+    set_tests_properties(cli_utf8_stream PROPERTIES TIMEOUT 90)
+endif()
+
+if(UNIX AND Python3_Interpreter_FOUND)
+    add_executable(lang-publication-tests file_publication.cpp)
+    target_link_libraries(lang-publication-tests PRIVATE lang_files_runtime Threads::Threads)
+    add_test(NAME file_publication COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/file_publication.py" "$<TARGET_FILE:lang-publication-tests>")
+    set_tests_properties(file_publication PROPERTIES TIMEOUT 40)
+    add_test(NAME cli_cache COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_cache.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_cache PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_wall COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_wall.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working" "$<TARGET_EXISTS:lang-capture-fixture>")
+    set_tests_properties(cli_wall PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_output_timeout COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_output_timeout.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_output_timeout PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_stdin COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_stdin.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working")
+    set_tests_properties(cli_stdin PROPERTIES TIMEOUT 90)
+endif()
+
+if(UNIX AND Python3_Interpreter_FOUND)
+    add_test(NAME cli_input COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_input.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/input_summary.lang")
+    set_tests_properties(cli_input PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_reader_generic COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_reader_generic.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/line_window.lang")
+    set_tests_properties(cli_reader_generic PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_check_api COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_check_api.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_check_api PROPERTIES TIMEOUT 30)
+    add_test(NAME cli_packages COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_packages.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_packages PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_package_versions COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_package_versions.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_package_versions PROPERTIES TIMEOUT 90)
+    if(APPLE OR LANG_HAVE_SPAWN_CLOSEFROM)
+        add_test(NAME cli_git_sources COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_git_sources.py" "$<TARGET_FILE:new-lang>")
+        add_test(NAME cli_git_scale COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_git_scale.py" "$<TARGET_FILE:new-lang>")
+        add_test(NAME cli_git_https COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_git_https.py" "$<TARGET_FILE:new-lang>")
+        set_tests_properties(cli_git_sources cli_git_scale cli_git_https PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    endif()
+    add_test(NAME cli_registry COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_registry.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_registry PROPERTIES TIMEOUT 30)
+    add_test(NAME cli_format_groups COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_format_groups.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_format_groups PROPERTIES TIMEOUT 180)
+    add_test(NAME cli_bigint_values COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_bigint_values.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_bigint_values PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_power COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_power.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_power PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_sort COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_sort.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_sort PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_test_runner COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_test_runner.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_test_runner PROPERTIES TIMEOUT 60)
+    add_test(NAME cli_package_scale COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_package_scale.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_package_scale PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_package_lock COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_package_lock.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_package_lock PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_prerelease COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_prerelease.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_prerelease PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_package_catalog COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_package_catalog.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_package_catalog PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_check_release COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_check_release.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_check_release PROPERTIES TIMEOUT 30)
+    add_test(NAME cli_inferred_errors COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_inferred_errors.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/inferred_errors.lang")
+    set_tests_properties(cli_inferred_errors PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_fallible_context COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_fallible_context.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/fallible_context.lang")
+    set_tests_properties(cli_fallible_context PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_resource COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_resource.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/resource.lang")
+    set_tests_properties(cli_resource PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_noncopyable COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_noncopyable.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/noncopyable.lang")
+    set_tests_properties(cli_noncopyable PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_context COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_context.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/context.lang")
+    set_tests_properties(cli_context PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_reader_outcomes COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_reader_outcomes.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/checked_feed.lang")
+    set_tests_properties(cli_reader_outcomes PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_readers COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_readers.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/table_rows.lang")
+    set_tests_properties(cli_readers PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_stack COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_stack.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_stack PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_nesting COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_nesting.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_nesting PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_chains COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_chains.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_chains PROPERTIES TIMEOUT 180)
+    add_test(NAME cli_large_arrays COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_large_arrays.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_large_arrays PROPERTIES TIMEOUT 180)
+    add_test(NAME cli_deep_types COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_deep_types.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_deep_types PROPERTIES TIMEOUT 180)
+    add_test(NAME cli_call_trace COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_call_trace.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_call_trace PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_iteration_sites COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_iteration_sites.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_iteration_sites PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_float_bytes COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_float_bytes.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_float_bytes PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_integer_bytes COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_integer_bytes.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_integer_bytes PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_cursors COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_cursors.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/cursors.lang")
+    set_tests_properties(cli_cursors PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_enumerated_values COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_enumerated_values.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/enumerated_values.lang")
+    set_tests_properties(cli_enumerated_values PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_enumerate COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_enumerate.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/enumerate.lang")
+    set_tests_properties(cli_enumerate PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_lines COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_lines.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/number_lines.lang")
+    set_tests_properties(cli_lines PROPERTIES TIMEOUT 90)
+endif()
+
+if(UNIX AND Python3_Interpreter_FOUND)
+    add_test(NAME cli_text_fields COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_text_fields.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/ctest_summary.lang")
+    set_tests_properties(cli_text_fields PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_large_values COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_large_values.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_large_values PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_application_limits COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_application_limits.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_application_limits PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_log_summary COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_log_summary.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/log_summary.lang")
+    set_tests_properties(cli_log_summary PROPERTIES TIMEOUT 180)
+    add_test(NAME cli_log_session COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_log_session.py" "$<TARGET_FILE:new-lang>"
+        "${PROJECT_SOURCE_DIR}/examples/working/log_summary.lang")
+    set_tests_properties(cli_log_session PROPERTIES TIMEOUT 180)
+endif()
+
+if(TARGET new-lang-sdk AND Python3_Interpreter_FOUND)
+    add_test(NAME cli_tutorial COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cli_tutorial.py"
+        "$<TARGET_FILE:new-lang>" "${PROJECT_SOURCE_DIR}/docs/tutorial/examples" "$<TARGET_EXISTS:lang-capture-fixture>")
+    set_tests_properties(cli_tutorial PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_sdk COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cli_sdk.py"
+        "${CMAKE_COMMAND}" "${PROJECT_BINARY_DIR}" "$<CONFIG>")
+    set_tests_properties(cli_sdk PROPERTIES TIMEOUT 150)
+    if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME sdk_switch COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/sdk_switch.py")
+        set_tests_properties(sdk_switch PROPERTIES TIMEOUT 60)
+    endif()
+endif()
+
+if(UNIX AND Python3_Interpreter_FOUND)
+    add_test(NAME cli_json_arrays COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_arrays.py" "$<TARGET_FILE:new-lang>")
+    add_test(NAME cli_json_document COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_document.py" "$<TARGET_FILE:new-lang>")
+    add_test(NAME cli_json_strings COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_strings.py" "$<TARGET_FILE:new-lang>")
+    add_test(NAME cli_json_bytes COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_bytes.py" "$<TARGET_FILE:new-lang>")
+    add_test(NAME cli_file_limits COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_file_limits.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_file_limits PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_json_byte_binding COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_byte_binding.py" "$<TARGET_FILE:new-lang>")
+    set_tests_properties(cli_json_arrays cli_json_document PROPERTIES TIMEOUT 120)
+    set_tests_properties(cli_json_strings cli_json_bytes cli_json_byte_binding PROPERTIES TIMEOUT 180)
+endif()
+
+option(LANG_FUZZ_FRONTEND "Instrument lang_core and build the Clang libFuzzer driver" OFF)
+if(LANG_FUZZ_FRONTEND)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(FATAL_ERROR "LANG_FUZZ_FRONTEND requires Clang with compiler-rt libFuzzer")
+    endif()
+    target_compile_options(lang_core PRIVATE -fsanitize=fuzzer-no-link,address,undefined
+        -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(lang_core INTERFACE -fsanitize=address,undefined)
+    add_executable(lang-fuzz-frontend fuzz_frontend.cpp)
+    target_link_libraries(lang-fuzz-frontend PRIVATE lang_core)
+    target_compile_options(lang-fuzz-frontend PRIVATE -fsanitize=fuzzer-no-link,address,undefined
+        -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(lang-fuzz-frontend PRIVATE -fsanitize=fuzzer)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME fuzz_frontend COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/run_frontend_fuzz.py" $<TARGET_FILE:lang-fuzz-frontend>)
+    set_tests_properties(fuzz_frontend PROPERTIES TIMEOUT 180 LABELS fuzz)
+endif()
+
+function(lang_runtime_fuzzer name seed)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(FATAL_ERROR "lang-fuzz-${name} requires Clang with compiler-rt libFuzzer")
+    endif()
+    add_executable(lang-fuzz-${name} fuzz_${name}.cpp ${ARGN})
+    target_include_directories(lang-fuzz-${name} PRIVATE ../include)
+    target_compile_options(lang-fuzz-${name} PRIVATE -fsanitize=fuzzer-no-link,address,undefined
+        -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(lang-fuzz-${name} PRIVATE -fsanitize=fuzzer,address,undefined)
+    add_test(NAME fuzz_${name} COMMAND lang-fuzz-${name} -runs=100000 -seed=${seed} -max_len=4096 -timeout=10)
+    set_tests_properties(fuzz_${name} PROPERTIES TIMEOUT 120 LABELS fuzz)
+endfunction()
+
+option(LANG_FUZZ_BLOB "Build an isolated libFuzzer driver for Text and Bytes ABI decoding" OFF)
+if(LANG_FUZZ_BLOB)
+    lang_runtime_fuzzer(blob 319 ../runtime/blob.cpp)
+    target_include_directories(lang-fuzz-blob SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+    target_link_libraries(lang-fuzz-blob PRIVATE ${LANG_LLVM_CORE_LIBRARIES})
+endif()
+
+option(LANG_FUZZ_COLLECTIONS "Build an isolated libFuzzer driver for Array and List ABI" OFF)
+if(LANG_FUZZ_COLLECTIONS)
+    lang_runtime_fuzzer(collections 320 ../runtime/list.cpp ../runtime/list_wire.cpp)
+endif()
+
+option(LANG_TSAN_RUNTIME "Run standalone threaded runtime tests under ThreadSanitizer" OFF)
+if(LANG_TSAN_RUNTIME)
+    add_test(NAME runtime_tsan COMMAND "${CMAKE_COMMAND}" -E env "CXX=${CMAKE_CXX_COMPILER}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../run-runtime-sanitizers.sh" --thread)
+    set_tests_properties(runtime_tsan PROPERTIES TIMEOUT 240 LABELS tsan)
+endif()
+
+option(LANG_FUZZ_MIXED "Build the mixed payload ABI libFuzzer driver" OFF)
+if(LANG_FUZZ_MIXED)
+    lang_runtime_fuzzer(mixed 321 ../runtime/list.cpp ../runtime/list_wire.cpp
+        ../runtime/bigint.cpp ../runtime/blob.cpp)
+endif()

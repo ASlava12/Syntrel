@@ -1,0 +1,6 @@
+module batch
+
+public function first[T](borrow values: List[T]) -> Result[T]:
+    if values.length() == 0:
+        return Err("empty batch")
+    return Ok(values[0])

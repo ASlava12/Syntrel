@@ -1,0 +1,25 @@
+function bound(inout calls: UInt[64]) -> UInt[64]:
+    calls += 1
+    return 4
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var calls: UInt[64] = 0
+    var oversized = false
+    for part in stdin.lines(timeout_ms = 3000, max_bytes = bound(inout calls)):
+        match part:
+            case Ok(line):
+                stdout.write_line(line)?
+            case Err(FileError.TooLarge):
+                oversized = true
+            case Err(_):
+                return Ok(ExitStatus(1))
+    assert calls == 1
+    assert oversized
+    for part in stdin.chunks(3):
+        match part:
+            case Ok(data):
+                stdout.write_bytes(data)?
+            case Err(_):
+                return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

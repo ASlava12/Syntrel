@@ -1,0 +1,8 @@
+# Return an exit status based on the number of command-line arguments.
+@entry
+function launch(args: List[Text]) -> ExitStatus:
+    if args.length() == 0:
+        return ExitStatus(2)
+    if args[0] == "--help":
+        return ExitStatus(0)
+    return ExitStatus(7)

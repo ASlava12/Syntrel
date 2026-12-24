@@ -1,0 +1,13 @@
+# Read a percentage and an arbitrary-size nonnegative byte count.
+# Invalid user input is a Result, not an abort.
+distinct type Percentage = UInt[8] where value <= 100
+distinct type ByteCount = Int where value >= 0
+
+function progress(raw: Int, total: Int) -> Result[record(percent: Percentage, completed: ByteCount), ConversionError]:
+    val percent = raw.try_as::[Percentage]()?
+    val count = total.try_as::[ByteCount]()?
+    val completed = (count as Int) * ((percent as UInt[8]) as Int) // 100
+    return Ok(record(percent = percent, completed = ByteCount(completed)))
+
+function narrow(value: Int) -> Result[Int[64], ConversionError]:
+    return value.try_as::[Int[64]]()

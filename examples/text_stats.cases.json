@@ -1,0 +1,41 @@
+{
+  "program": "text_stats.lang",
+  "status": "expected behavior fixtures; no new-language runtime execution yet",
+  "cases": [
+    {
+      "args": ["sample.txt"],
+      "files": {"sample.txt": "hello world\nlanguage design\n"},
+      "stdout": "Lines: 2\nWords: 4\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    {
+      "args": ["empty.txt"],
+      "files": {"empty.txt": ""},
+      "stdout": "Lines: 0\nWords: 0\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    {
+      "args": ["unicode.txt"],
+      "files": {"unicode.txt": "Привет мир\n世界\n"},
+      "stdout": "Lines: 2\nWords: 3\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    {
+      "args": [],
+      "files": {},
+      "stdout": "",
+      "stderr": "Usage: text_stats <file>\n",
+      "exit_status": 2
+    },
+    {
+      "args": ["missing.txt"],
+      "files": {},
+      "stdout": "",
+      "stderr_prefix": "Cannot open file: ",
+      "exit_status": 2
+    }
+  ]
+}

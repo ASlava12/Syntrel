@@ -1,0 +1,23 @@
+{
+  "raw_cases": 10,
+  "position_checks": 106,
+  "lsp_round_trips": 318,
+  "metadata_point_checks": 48,
+  "byte_round_trips": 106,
+  "invalid_positions": 53,
+  "token_span_checks": 62,
+  "diagnostic_points": 258,
+  "related_points": 174,
+  "virtual_eof_checks": 30,
+  "failures": [],
+  "physical_source_cases": 237,
+  "physical_source_rejections": 474,
+  "physical_source_editor_checks": 1422,
+  "physical_source_round_trips": 2844,
+  "malformed_utf8_checks": 8,
+  "host_surrogate_checks": 4,
+  "limitations": [
+    "decoded UTF-8 source snapshots and precise parser points, not full LSP or terminal display widths",
+    "invalid Unicode source scalars retain positions; malformed UTF-8 and host surrogates have no decoded byte map"
+  ]
+}

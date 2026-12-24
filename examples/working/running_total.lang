@@ -1,0 +1,22 @@
+from std import list, numbers
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.is_empty():
+        console.write_line("Usage: running_total CHANGE...")?
+        return Ok(ExitStatus(2))
+
+    val changes = match list.try_map(args, numbers.parse_int):
+        case Ok(values):
+            values
+        case Err(_):
+            console.write_line("Expected integer changes")?
+            return Ok(ExitStatus(2))
+
+    var totals = changes
+    for i in range(1, totals.length()):
+        totals[i] += totals[i - 1]
+
+    for i in range(0, totals.length()):
+        console.write_line(f"{changes[i]} -> {totals[i]}")?
+    return Ok(ExitStatus(0))

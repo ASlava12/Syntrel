@@ -1,0 +1,67 @@
+function first(path: Text) -> Result[Bytes, FileError]:
+    for part in files.chunks(path, 2):
+        return part
+    return Ok("".encode_utf8())
+
+function propagate(path: Text, missing: Text) -> Result[Unit, FileError]:
+    for outer in files.chunks(path, 1):
+        ignore outer
+        for inner in files.chunks(missing, 1):
+            val data = inner?
+            assert data.byte_length() == 1
+    return Ok(())
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, FileError]:
+    var n: UInt[64] = 0
+    for part in files.chunks(args[0], 2):
+        val data = part?
+        n += data.byte_length()
+        for sub in files.chunks(args[0], 1):
+            val x = sub?
+            assert x.byte_length() == 1
+            break
+        if n == 2:
+            continue
+        if n == 4:
+            break
+    assert n == 4
+    for i in range(0, 100):
+        val one = first(args[0])?
+        assert one.byte_length() == 2
+        match propagate(args[0], args[1]):
+            case Err(FileError.NotFound):
+                pass
+            case _:
+                return Ok(ExitStatus(5))
+    val (left, right) = with val group = tasks.scope(deterministic = true):
+        val a = group.spawn(() => first(args[0]))
+        val b = group.spawn(() => first(args[0]))
+        (group.join(a)?, group.join(b)?)
+    assert left == right and left == "ab".encode_utf8()
+    var failures = 0
+    for part in files.chunks(args[1], 2):
+        match part:
+            case Ok(_):
+                return Ok(ExitStatus(3))
+            case Err(FileError.NotFound):
+                failures += 1
+                continue
+            case Err(_):
+                return Ok(ExitStatus(4))
+    assert failures == 1
+    return rotation(args[0])
+
+function rotation(path: Text) -> Result[ExitStatus, FileError]:
+    var n = 0
+    for part in files.chunks(path, 2):
+        val bytes = part?
+        if n == 0:
+            files.write_bytes(path, "zzzz".encode_utf8())?
+            assert bytes == "ab".encode_utf8()
+        else:
+            assert bytes == "cd".encode_utf8()
+        n += 1
+    assert n == 2
+    assert (files.read_text(path)?) == "zzzz"
+    return Ok(ExitStatus(0))

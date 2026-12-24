@@ -1,0 +1,176 @@
+"""Compare complete document traversal with Python, including order and number spelling."""
+from pathlib import Path
+import json
+import random
+import subprocess
+import sys
+import tempfile
+
+
+def number(raw):
+    return ("number", raw)
+
+
+def reject(_):
+    raise ValueError()
+
+
+def members(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError()
+    return ("object", pairs)
+
+
+def parse(text):
+    item = json.loads(text, parse_int=number, parse_float=number, parse_constant=reject,
+                      object_pairs_hook=members)
+    json.dumps(item, ensure_ascii=False).encode()  # isolated surrogate escapes
+    return item
+
+
+def generate(rng, depth):
+    if depth and rng.random() < 0.6:
+        children = [generate(rng, depth - 1) for _ in range(rng.randrange(4))]
+        if rng.randrange(2):
+            return children
+        return {f"{i}🌳": v for i, v in enumerate(children)}
+    return rng.choice([None, True, False, "", "\0\n", "a\\b", "🐈", -1.5, 2**100])
+
+
+def cases(seed):
+    for line in ('null', 'true', 'false', '""', '[]', '{}', ' [1,2, {"a":[{}]}] ',
+                 '{"":[true,null,"str"],"a":{"a":1},"z":[]}', '{"z":1,"a":-0}',
+                 '[-0.00E-10,1e+99999,0.0,1000000000000000000000000000000001234]',
+                 '["\\ud83c\\udf33","\\u0000"]', '["\\ud800"]', ' [0,]', '[1 2]', '{}{}',
+                 '""x', ' tru', 'False', '[}', '{]', '{"a":1,}', '{"key" : }',
+                 '', ' ', '.', '-', '+1', '.1', '00', '1.', '1e-', '1E', '1e+2.', 'NaN', 'Infinity',
+                 '['*8 + '0' + ']'*8, json.dumps(list(range(127)))):
+        yield line
+    rng = random.Random(seed)
+    for _ in range(60):
+        line = json.dumps(generate(rng, 4), ensure_ascii=rng.choice([True, False]))
+        yield line
+        i = rng.randrange(len(line))
+        yield line[:i]
+        yield line[:i] + rng.choice(['"', ':', ',', '}', ']', '💎', '0', '\x00']) + line[i:]
+
+
+cli = sys.argv[1]
+seed = int(sys.argv[2]) if len(sys.argv) > 2 else 302
+fixture = Path(__file__).parent / "fixtures" / "json_document.lang"
+special = {
+    '{"a":1,"\\u0061":2}': 'duplicate 7',
+    '{"z":{},"z":[],"a":1,"a":2}': 'duplicate 8',
+    '{"a":[{"":1,"":2}]}': 'duplicate 12',
+    '['*9 + ']'*9: 'depth 8',
+    '[0,' + '0,'*126 + '0]': 'nodes 255',
+    '["猫",]': 'invalid 7',
+}
+lines = list(cases(seed)) + list(special)
+payload = ("\n".join(lines)+"\n").encode()
+options = ["--steps", "100000000"]
+with tempfile.TemporaryDirectory() as work:
+    binary = Path(work) / "document"
+    subprocess.run([cli, "build", *options, fixture, binary], check=True, timeout=40)
+    baseline = None
+    for cmd in ([cli, "start", *options, fixture], [cli, "start-jit", *options, fixture], [binary]):
+        p = subprocess.run(cmd, input=payload, capture_output=True, timeout=40)
+        rows = p.stdout.decode().split("\n")
+        if p.returncode or p.stderr or rows[-1] or len(rows) != len(lines)+1:
+            raise AssertionError((cmd, seed, p.returncode, p.stderr, len(rows), len(lines)))
+        for i, (line, row) in enumerate(zip(lines, rows)):
+            if line in special:
+                ok = row == special[line]
+            else:
+                try:
+                    expected = parse(line)
+                except ValueError:
+                    ok = row.startswith("invalid ") and row[8:].isdigit() and int(row[8:]) <= len(line.encode())
+                else:
+                    try:
+                        ok = parse(row) == expected
+                    except ValueError:
+                        ok = False
+            if not ok:
+                raise AssertionError((cmd, seed, i, line, row, special.get(line)))
+        if baseline is not None:
+            assert baseline == rows, (cmd, seed)
+        baseline = rows
+    print(f"{len(lines)} documents x 3 modes, seed={seed}")
+
+# Depth exceeds the default language call stack. Only the iterative parser runs here.
+deep = fixture.with_name("json_deep.lang")
+payload = b"".join(b"[" * n + b"0" + b"]" * n + b"\n" for n in (1500, 1501))
+with tempfile.TemporaryDirectory() as work:
+    binary = Path(work) / "deep"
+    subprocess.run([cli, "build", *options, deep, binary], check=True, timeout=40)
+    for cmd in ([cli, "start", *options, deep], [cli, "start-jit", *options, deep], [binary]):
+        p = subprocess.run(cmd, input=payload, capture_output=True, timeout=40)
+        assert not p.returncode and not p.stderr and p.stdout == b"ok\ndepth 1500\n", p
+
+# Forged offsets would make every navigation method unsafe.
+with tempfile.TemporaryDirectory() as work:
+    source = Path(work) / "invalid.lang"
+    for body, code in (
+        ("return json.Document([], 0)", "E_VISIBILITY"),
+        ("return json.Document(doc.nodes, 99)", "E_VISIBILITY"),
+    ):
+        source.write_text("from std import json\nfunction make(doc: json.Document) -> json.Document:\n    " + body + "\n")
+        p = subprocess.run([cli, "check", source], capture_output=True, timeout=10)
+        assert p.returncode == 1 and code.encode() in p.stderr, p
+
+# Typed projection, round trips, checked construction and explicit opt-in.
+binding = fixture.with_name("json_binding.lang")
+with tempfile.TemporaryDirectory() as work:
+    binary = Path(work) / "binding"
+    subprocess.run([cli, "build", binding, binary], check=True, timeout=40)
+    for cmd in ([cli, "start", binding], [cli, "start-jit", binding], [binary]):
+        p = subprocess.run(cmd, capture_output=True, timeout=40)
+        assert not p.returncode and not p.stderr and not p.stdout, p
+
+    source = Path(work) / "reject.lang"
+    for traits, payload, body, expected in (
+        ("Serialize", "Text", "json.deserialize::[Item](raw, 1, 2)", "requires @derive(Deserialize)"),
+        ("Deserialize", "Text", "json.encode(item)", "requires @derive(Serialize)"),
+        ("Deserialize", "List[Bytes]", "json.deserialize::[Item](raw, 1, 2)", "not defined for Bytes"),
+        ("Serialize", "Text", "json.deserialize_bytes::[Item](raw.encode_utf8(), 1, 2)", "requires @derive(Deserialize)"),
+        ("Deserialize", "Text", "json.encode_bytes(item)", "requires @derive(Serialize)"),
+        ("Deserialize", "List[Bytes]", "json.deserialize_bytes::[Item](raw.encode_utf8(), 1, 2)", "not defined for Bytes"),
+        ("Serialize", "List[Bytes]", "json.encode_bytes(item)", "not defined for Bytes"),
+        ("Deserialize, Deserialize", "Text", "json.encode(item)", "duplicate @derive"),
+    ):
+        source.write_text(f"""from std import json
+@derive({traits})
+struct Item:
+    value: {payload}
+function test_item(raw: Text, item: Item):
+    ignore {body}
+""")
+        p = subprocess.run([cli, "check", source], capture_output=True, text=True, timeout=10)
+        assert p.returncode == 1 and "E_DERIVE" in p.stderr and expected in p.stderr, p
+        assert "reject.lang:" in p.stderr, p
+        if "_bytes" in body:
+            assert f"reject.lang:{4 if payload == 'List[Bytes]' else 6}:" in p.stderr, p
+
+# Same schema shape and expression, different wire name. Reload must discard
+# both the specialized HIR and any cached JIT code for the old mapping.
+with tempfile.TemporaryDirectory() as work:
+    model = Path(work) / "model.lang"
+    schema = """module model
+@derive(Serialize, Deserialize)
+public struct Item:
+    @wire_name("a")
+    value: Int
+"""
+    expr = 'json.deserialize::[Item]("{\\"a\\":1,\\"b\\":2}", 1, 3).map(x => x.value).recover(_ => 0)\n'
+    byte_expr = ('json.deserialize_bytes::[Item]("{\\"a\\":1,\\"b\\":2}".encode_utf8(), 1, 3)'
+                 '.map(x => json.encode_bytes(x).recover(_ => b"")).recover(_ => b"")\n')
+    model.write_text(schema)
+    with subprocess.Popen([cli, "repl", "--jit", "--root", work], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        proc.stdin.write("from model import Item\nfrom std import json\n" + (expr + byte_expr) * 2)
+        proc.stdin.flush()
+        assert [proc.stdout.readline() for _ in range(4)] == ["1\n", 'b"{\\"a\\":1}"\n'] * 2
+        model.write_text(schema.replace('"a"', '"b"'))
+        out, err = proc.communicate(":reload\n" + expr + byte_expr, timeout=15)
+        assert not proc.returncode and out == '2\nb"{\\"b\\":2}"\n' and not err, (out, err)

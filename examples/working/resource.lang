@@ -1,0 +1,26 @@
+# A recording session must be finished, even on an early return.
+@resource
+struct Recording:
+    name: Text
+
+impl Context[Text] for Recording:
+    function provide(borrow self: Self) -> Text:
+        return self.name
+
+    function close(take self: Self) -> Unit:
+        ignore stdout.write_line("finished " + self.name)
+
+function open_recording() -> Result[Recording, Text]:
+    return Ok(Recording("sample"))
+
+function run_recording() -> Result[Unit, Text]:
+    val session = open_recording()?
+    with val name = take session:
+        ignore stdout.write_line("recording " + name)
+        return Ok(())
+
+match run_recording():
+    case Ok(_):
+        pass
+    case Err(_):
+        assert false

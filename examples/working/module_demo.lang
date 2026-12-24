@@ -1,0 +1,10 @@
+module argument_report
+
+from text_tools.stats import count_scalars
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val count = args.length()
+    val scalars = count_scalars(args)
+    console.write_line(f"Arguments: {count}, Unicode scalars: {scalars}")?
+    return Ok(ExitStatus(0))

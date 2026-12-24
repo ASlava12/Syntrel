@@ -1,0 +1,21 @@
+{
+  "modes": 5,
+  "stage_forms": 6,
+  "input_forms": 3,
+  "matrix_checks": 180,
+  "differential_tree_checks": 90,
+  "ordinary_call_role_checks": 10,
+  "chain_checks": 2,
+  "inout_default_checks": 8,
+  "lambda_forms": 9,
+  "lambda_stage_checks": 270,
+  "lambda_tree_checks": 135,
+  "lambda_arity_checks": 6,
+  "lambda_boundary_checks": 2,
+  "predicate_boundary_checks": 1380,
+  "predicate_tree_distinctions": 440,
+  "failures": [],
+  "limitations": [
+    "syntax-level roles and call preparation, not type resolution, moves, writable places or runtime effects"
+  ]
+}

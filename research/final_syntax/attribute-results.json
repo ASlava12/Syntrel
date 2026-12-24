@@ -1,0 +1,10 @@
+{
+  "targets": 41,
+  "placement_checks": 205,
+  "known_contract_checks": 54,
+  "failures": [],
+  "limitations": [
+    "known attribute target/header syntax, not ABI compatibility or execution",
+    "arbitrary attribute contract resolution remains HIR"
+  ]
+}

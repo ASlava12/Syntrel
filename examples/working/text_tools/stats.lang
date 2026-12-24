@@ -1,0 +1,8 @@
+module text_tools.stats
+
+@load(LoadPolicy.Cold(idle = Duration.seconds(5)))
+public function count_scalars(values: List[Text]) -> UInt[64]:
+    var total: UInt[64] = 0
+    for value in values:
+        total += value.scalar_length()
+    return total

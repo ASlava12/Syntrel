@@ -1,0 +1,502 @@
+#include "task_memory.hpp"
+#include "lang/bigint_runtime.h"
+#include "lang/decimal.hpp"
+#include "lang/execution_limits.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cstddef>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace {
+using Word=uint32_t;
+using Wide=uint64_t;
+using Magnitude=std::vector<Word>;
+using lang::maximum_bigint_bits;
+struct Number {
+    bool neg{};
+    Magnitude mag;
+};
+void trim(Magnitude& m) { while (!m.empty() && m.back()==0) m.pop_back(); }
+void normalize(Number& n) { trim(n.mag); if (n.mag.empty()) n.neg=false; }
+uint32_t magnitude_bits(const Magnitude& a) {
+    if (a.empty()) return 0;
+    return static_cast<uint32_t>((a.size()-1)*32+std::bit_width(a.back()));
+}
+bool power_of_two(const Magnitude& a) {
+    unsigned found=0;
+    for (Word w:a) {
+        if (!w) continue;
+        if (found || !std::has_single_bit(w)) return false;
+        found=1;
+    }
+    return found!=0;
+}
+uint32_t signed_bits(const Number& n) {
+    auto bits=magnitude_bits(n.mag);
+    if (!bits) return 1;
+    return bits+static_cast<uint32_t>(!n.neg || !power_of_two(n.mag));
+}
+uint64_t payload(uint32_t bits) { return ((static_cast<uint64_t>(bits)+63)/64)*8; }
+int compare_mag(const Magnitude& a,const Magnitude& b) {
+    if (a.size()!=b.size()) return a.size()<b.size()?-1:1;
+    for (std::size_t i=a.size();i>0;--i)
+        if (a[i-1]!=b[i-1]) return a[i-1]<b[i-1]?-1:1;
+    return 0;
+}
+Magnitude add_mag(const Magnitude& a,const Magnitude& b) {
+    Magnitude out(std::max(a.size(),b.size()),0);
+    Wide carry=0;
+    for (std::size_t i=0;i<out.size();++i) {
+        Wide sum=carry+(i<a.size()?a[i]:0u)+(i<b.size()?b[i]:0u);
+        out[i]=static_cast<Word>(sum);
+        carry=sum>>32;
+    }
+    if (carry) out.push_back(static_cast<Word>(carry));
+    return out;
+}
+// Preconditions: a >= b, nonnegative magnitudes.
+void sub_in_place(Magnitude& a,const Magnitude& b) {
+    Wide borrow=0;
+    for (std::size_t i=0;i<a.size();++i) {
+        Wide sub=borrow+(i<b.size()?b[i]:0u);
+        Wide x=a[i];
+        a[i]=static_cast<Word>(x-sub);
+        borrow=x<sub;
+    }
+    trim(a);
+}
+Magnitude sub_mag(const Magnitude& a,const Magnitude& b) {
+    auto out=a; sub_in_place(out,b); return out;
+}
+void increment(Magnitude& a) {
+    for (auto& w:a) { ++w; if (w) return; }
+    a.push_back(1);
+}
+Number add(const Number& a,const Number& b,bool subtract=false) {
+    bool bn=(b.neg!=subtract) && !b.mag.empty();
+    if (a.neg==bn) return {a.neg,add_mag(a.mag,b.mag)};
+    auto order=compare_mag(a.mag,b.mag);
+    if (!order) return {};
+    return order>0?Number{a.neg,sub_mag(a.mag,b.mag)}:Number{bn,sub_mag(b.mag,a.mag)};
+}
+int compare_number(const Number& a,const Number& b) {
+    if (a.neg!=b.neg) return a.neg?-1:1;
+    int order=compare_mag(a.mag,b.mag);
+    return a.neg?-order:order;
+}
+Number range_advance(const Number& current,const Number& stop,const Number& step) {
+    // Check remaining mathematical distance before adding, avoiding even
+    // an out-of-domain temporary candidate on the terminating step.
+    auto order=compare_number(current,stop);
+    if (step.neg?order<=0:order>=0) return stop;
+    auto distance=step.neg?add(current,stop,true):add(stop,current,true);
+    if (compare_mag(step.mag,distance.mag)>=0) return stop;
+    return add(current,step);
+}
+Magnitude left_mag(const Magnitude& a,uint32_t n) {
+    if (a.empty()) return {};
+    auto whole=n/32, bits=n%32;
+    Magnitude out(a.size()+whole+(bits?1:0),0);
+    Wide carry=0;
+    for (std::size_t i=0;i<a.size();++i) {
+        Wide part=(static_cast<Wide>(a[i])<<bits)|carry;
+        out[i+whole]=static_cast<Word>(part);
+        carry=part>>32;
+    }
+    if (bits) out[a.size()+whole]=static_cast<Word>(carry);
+    trim(out); return out;
+}
+Magnitude multiply_mag(const Magnitude& a,const Magnitude& b) {
+    if (a.empty() || b.empty()) return {};
+    // Powers of two occur repeatedly during exponentiation by squaring.
+    if (power_of_two(a)) return left_mag(b,magnitude_bits(a)-1);
+    if (power_of_two(b)) return left_mag(a,magnitude_bits(b)-1);
+    Magnitude out(a.size()+b.size(),0);
+    for (std::size_t i=0;i<a.size();++i) {
+        Wide carry=0;
+        for (std::size_t j=0;j<b.size();++j) {
+            Wide sum=static_cast<Wide>(a[i])*b[j]+out[i+j]+carry;
+            out[i+j]=static_cast<Word>(sum);
+            carry=sum>>32;
+        }
+        out[i+b.size()]=static_cast<Word>(carry);
+    }
+    trim(out);
+    return out;
+}
+std::pair<Magnitude,Magnitude> div_mag(const Magnitude& a,const Magnitude& b) {
+    if (compare_mag(a,b)<0) return {{},a};
+    Magnitude q(a.size(),0),r;
+    if (b.size()==1) {
+        Wide remainder=0;
+        for (std::size_t i=a.size();i>0;--i) {
+            Wide partial=(remainder<<32)|a[i-1];
+            q[i-1]=static_cast<Word>(partial/b[0]);
+            remainder=partial%b[0];
+        }
+        if (remainder) r.push_back(static_cast<Word>(remainder));
+    } else {
+        // Restoring division with reusable remainder storage. No new vector
+        // per bit, no dependence on target-wide division instructions.
+        r.reserve(b.size()+1);
+        for (uint32_t i=magnitude_bits(a);i>0;--i) {
+            uint32_t bit=i-1;
+            Word carry=(a[bit/32]>>(bit%32))&1u;
+            for (auto& w:r) {
+                Word next=w>>31;
+                w=(w<<1)|carry;
+                carry=next;
+            }
+            if (carry) r.push_back(carry);
+            if (compare_mag(r,b)>=0) {
+                sub_in_place(r,b);
+                q[bit/32]|=Word(1)<<(bit%32);
+            }
+        }
+    }
+    trim(q); trim(r); return {std::move(q),std::move(r)};
+}
+Number divide(const Number& a,const Number& b,bool remainder) {
+    auto [q,r]=div_mag(a.mag,b.mag);
+    bool sign=a.neg!=b.neg;
+    if (sign && !r.empty()) { increment(q); r=sub_mag(b.mag,r); }
+    Number out=remainder?Number{b.neg,std::move(r)}:Number{sign,std::move(q)};
+    normalize(out); return out;
+}
+Number right(const Number& a,uint64_t n) {
+    if (a.mag.empty()) return {};
+    if (n>=magnitude_bits(a.mag)) return a.neg?Number{true,{1}}:Number{};
+    auto whole=static_cast<std::size_t>(n/32);
+    auto bits=static_cast<unsigned>(n%32);
+    bool lost=false;
+    for (std::size_t i=0;i<whole;++i) lost|=a.mag[i]!=0;
+    if (bits) lost|=(a.mag[whole]&((Word(1)<<bits)-1))!=0;
+    Magnitude out(a.mag.size()-whole,0);
+    for (std::size_t i=whole;i<a.mag.size();++i) {
+        out[i-whole]=a.mag[i]>>bits;
+        if (bits && i+1<a.mag.size()) out[i-whole]|=a.mag[i+1]<<(32-bits);
+    }
+    trim(out);
+    if (a.neg && lost) increment(out);
+    Number result{a.neg,std::move(out)}; normalize(result); return result;
+}
+void mask_width(Magnitude& m,uint32_t width) {
+    if (width%32 && !m.empty()) m.back()&=(Word(1)<<(width%32))-1;
+}
+void twos_negate(Magnitude& m,uint32_t width) {
+    Word carry=1;
+    for (auto& w:m) {
+        Wide v=static_cast<Wide>(~w)+carry;
+        w=static_cast<Word>(v); carry=static_cast<Word>(v>>32);
+    }
+    mask_width(m,width);
+}
+Magnitude twos(const Number& a,uint32_t width) {
+    Magnitude out((static_cast<std::size_t>(width)+31)/32,0);
+    std::copy(a.mag.begin(),a.mag.end(),out.begin());
+    if (a.neg) twos_negate(out,width);
+    return out;
+}
+Number from_twos(Magnitude m,uint32_t width,bool sign) {
+    bool neg=sign && ((m[(width-1)/32]>>((width-1)%32))&1u);
+    if (neg) twos_negate(m,width);
+    Number n{neg,std::move(m)}; normalize(n); return n;
+}
+Number bitwise(const Number& a,const Number* b,int32_t op) {
+    uint32_t width=b?std::max(signed_bits(a),signed_bits(*b)):signed_bits(a);
+    auto out=twos(a,width);
+    if (b) {
+        auto other=twos(*b,width);
+        for (std::size_t i=0;i<out.size();++i) {
+            if (op==NEW_LANG_BIG_AND) out[i]&=other[i];
+            else if (op==NEW_LANG_BIG_OR) out[i]|=other[i];
+            else out[i]^=other[i];
+        }
+    } else for (auto& w:out) w=~w;
+    mask_width(out,width);
+    return from_twos(std::move(out),width,true);
+}
+Number from_bytes(uint32_t width,bool sign,const uint8_t* bytes) {
+    Magnitude out((static_cast<std::size_t>(width)+31)/32,0);
+    auto size=(static_cast<std::size_t>(width)+7)/8;
+    for (std::size_t i=0;i<size;++i) out[i/4]|=static_cast<Word>(bytes[i])<<((i%4)*8);
+    return from_twos(std::move(out),width,sign);
+}
+bool valid_padding(uint32_t width,const uint8_t* bytes) {
+    return width%8==0 || bytes[(width-1)/8]<(1u<<(width%8));
+}
+bool bit(const uint8_t* bytes,uint32_t i) { return ((bytes[i/8]>>(i%8))&1u)!=0; }
+uint64_t limited(const Magnitude& m) {
+    if (m.size()>2) return std::numeric_limits<uint64_t>::max();
+    return (m.empty()?0:static_cast<Wide>(m[0]))|(m.size()==2?static_cast<Wide>(m[1])<<32:0);
+}
+}
+struct new_lang_big {
+    Number number;
+    uint32_t bits;
+    uint64_t refs{1};
+    new_lang_big* prev{};
+    new_lang_big* next{};
+};
+struct new_lang_big_context {
+    uint32_t bits;
+    new_lang_payload_account account;
+    new_lang_payload_domain domain{};
+    int32_t status{NEW_LANG_OK};
+    new_lang_big* head{};
+};
+namespace {
+new_lang_big* fail(new_lang_big_context* ctx,int32_t status) { ctx->status=status; return nullptr; }
+void unlink(new_lang_big_context* ctx,new_lang_big* value) {
+    if (value->prev) value->prev->next=value->next;
+    else ctx->head=value->next;
+    if (value->next) value->next->prev=value->prev;
+    delete value;
+}
+new_lang_big* make(new_lang_big_context* ctx,Number result) {
+    normalize(result);
+    auto width=signed_bits(result);
+    if (width>ctx->bits) return fail(ctx,NEW_LANG_BIGINT_BITS);
+    auto bytes=payload(width);
+    if (bytes>ctx->account.limit-ctx->account.live) return fail(ctx,NEW_LANG_BIGINT_MEMORY);
+    // A cancellation/bitwise operation must not retain the capacity of a
+    // much wider intermediate under a tiny logical charge.
+    if (result.mag.capacity()>2*result.mag.size()) {
+        Magnitude exact(result.mag.begin(),result.mag.end());
+        result.mag.swap(exact);
+    }
+    auto* value=new new_lang_big{std::move(result),width,1,nullptr,ctx->head};
+    if (ctx->head) ctx->head->prev=value;
+    ctx->head=value;
+    ctx->account.live+=bytes;
+    ctx->account.peak=std::max(ctx->account.peak,ctx->account.live);
+    ctx->status=NEW_LANG_OK;
+    return value;
+}
+template<class F> new_lang_big* guarded(new_lang_big_context* ctx,F&& fn) noexcept {
+    try { return fn(); }
+    catch (const std::bad_alloc&) { return fail(ctx,NEW_LANG_BIGINT_MEMORY); }
+    catch (const std::length_error&) { return fail(ctx,NEW_LANG_BIGINT_MEMORY); }
+    catch (...) { return fail(ctx,NEW_LANG_INTERNAL); }
+}
+}
+extern "C" {
+new_lang_big_context* new_lang_big_context_create(uint32_t bit_limit,uint64_t live_limit) {
+    if (bit_limit>maximum_bigint_bits) return nullptr;
+    auto* ctx=new(std::nothrow) new_lang_big_context{bit_limit,{live_limit,0,0}};
+    if (ctx) {
+        static const new_lang_payload_ops ops{
+            [](const void* v){return new_lang_big_payload(static_cast<const new_lang_big*>(v));},
+            [](void* v){++static_cast<new_lang_big*>(v)->refs;},
+            [](void* c,void* v){auto* p=static_cast<new_lang_big*>(v);if (--p->refs==0) unlink(static_cast<new_lang_big_context*>(c),p);}
+        };
+        ctx->domain={ctx,&ctx->account,&ops,bit_limit};
+    }
+    return ctx;
+}
+void new_lang_big_context_destroy(new_lang_big_context* ctx) {
+    if (!ctx) return;
+    while (ctx->head) unlink(ctx,ctx->head);
+    delete ctx;
+}
+const new_lang_payload_domain* new_lang_big_domain(new_lang_big_context* ctx) {return &ctx->domain;}
+int32_t new_lang_big_status(const new_lang_big_context* ctx) { return ctx->status; }
+uint64_t new_lang_big_live(const new_lang_big_context* ctx) { return ctx->account.live; }
+uint64_t new_lang_big_peak(const new_lang_big_context* ctx) { return ctx->account.peak; }
+uint64_t new_lang_big_payload(const new_lang_big* value) { return value?payload(value->bits):0; }
+uint64_t new_lang_big_encoded_size(const new_lang_big* value) { return 4+(static_cast<uint64_t>(value->bits)+7)/8; }
+new_lang_big* new_lang_big_from_bits(new_lang_big_context* ctx,uint32_t width,int32_t sign,const uint8_t* bytes) {
+    return guarded(ctx,[&]()->new_lang_big* {
+        if (!width || width>maximum_bigint_bits || !bytes || !valid_padding(width,bytes)) return fail(ctx,NEW_LANG_BAD_ARGUMENT);
+        return make(ctx,from_bytes(width,sign!=0,bytes));
+    });
+}
+new_lang_big* new_lang_big_decode(new_lang_big_context* ctx,const uint8_t* bytes,uint64_t size,uint64_t* offset) {
+    return guarded(ctx,[&]()->new_lang_big* {
+        if (!bytes || !offset || *offset>size || size-*offset<4) return fail(ctx,NEW_LANG_BAD_ARGUMENT);
+        auto start=*offset;
+        uint32_t width=0;
+        for (unsigned i=0;i<4;++i) width|=static_cast<uint32_t>(bytes[start+i])<<(8*i);
+        uint64_t count=(static_cast<uint64_t>(width)+7)/8;
+        if (!width || count>size-start-4) return fail(ctx,NEW_LANG_BAD_ARGUMENT);
+        auto* data=bytes+start+4;
+        if (!valid_padding(width,data) || (width>1 && bit(data,width-1)==bit(data,width-2))) return fail(ctx,NEW_LANG_BAD_ARGUMENT);
+        if (width>ctx->bits) return fail(ctx,NEW_LANG_BIGINT_BITS);
+        auto* value=make(ctx,from_bytes(width,true,data));
+        if (value) *offset=start+4+count;
+        return value;
+    });
+}
+int32_t new_lang_big_encode(const new_lang_big* value,uint8_t* bytes,uint64_t capacity) {
+    auto count=(static_cast<uint64_t>(value->bits)+7)/8;
+    if (!bytes || capacity<4+count) return NEW_LANG_OUTPUT_SIZE;
+    auto width=value->bits;
+    for (unsigned i=0;i<4;++i) bytes[i]=static_cast<uint8_t>(width>>(8*i));
+    new_lang_big_write_fixed(value,width,bytes+4);
+    return NEW_LANG_OK;
+}
+void new_lang_big_write_fixed(const new_lang_big* value,uint32_t width,uint8_t* bytes) {
+    auto count=(static_cast<uint64_t>(width)+7)/8;
+    const auto& n=value->number;
+    unsigned carry=1;
+    for (uint64_t i=0;i<count;++i) {
+        unsigned byte=i/4<n.mag.size()?static_cast<uint8_t>(n.mag[i/4]>>((i%4)*8)):0;
+        if (n.neg) { auto v=(byte^255u)+carry; byte=v&255u; carry=v>>8; }
+        if (i+1==count && width%8) byte&=(1u<<(width%8))-1;
+        bytes[i]=static_cast<uint8_t>(byte);
+    }
+}
+
+new_lang_big* new_lang_big_unary(new_lang_big_context* ctx,int32_t op,const new_lang_big* a) {
+    return guarded(ctx,[&]()->new_lang_big* {
+        if (op==NEW_LANG_BIG_NEG) return make(ctx,Number{!a->number.neg,a->number.mag});
+        if (op==NEW_LANG_BIG_NOT) return make(ctx,bitwise(a->number,nullptr,op));
+        return fail(ctx,NEW_LANG_INTERNAL);
+    });
+}
+new_lang_big* new_lang_big_binary(new_lang_big_context* ctx,int32_t op,const new_lang_big* a,const new_lang_big* b) {
+    return guarded(ctx,[&]()->new_lang_big* {
+        const auto& x=a->number; const auto& y=b->number;
+        switch (op) {
+        case NEW_LANG_BIG_ADD: return make(ctx,add(x,y));
+        case NEW_LANG_BIG_SUB: return make(ctx,add(x,y,true));
+        case NEW_LANG_BIG_MUL:
+            if (!x.mag.empty() && !y.mag.empty() && static_cast<uint64_t>(a->bits)+b->bits>ctx->bits+3u)
+                return fail(ctx,NEW_LANG_BIGINT_BITS);
+            return make(ctx,Number{x.neg!=y.neg,multiply_mag(x.mag,y.mag)});
+        case NEW_LANG_BIG_DIV: case NEW_LANG_BIG_MOD:
+            if (y.mag.empty()) return fail(ctx,NEW_LANG_DIVIDE_ZERO);
+            return make(ctx,divide(x,y,op==NEW_LANG_BIG_MOD));
+        case NEW_LANG_BIG_AND: case NEW_LANG_BIG_OR: case NEW_LANG_BIG_XOR:
+            return make(ctx,bitwise(x,&y,op));
+        default: return fail(ctx,NEW_LANG_INTERNAL);
+        }
+    });
+}
+new_lang_big* new_lang_big_shift(new_lang_big_context* ctx,int32_t left,const new_lang_big* a,uint64_t count) {
+    return guarded(ctx,[&]()->new_lang_big* {
+        if (!left) return make(ctx,right(a->number,count));
+        if (a->number.mag.empty()) return make(ctx,{});
+        if (a->bits>ctx->bits || count>ctx->bits-a->bits) return fail(ctx,NEW_LANG_BIGINT_BITS);
+        // The signed width grows by exactly count bits for nonzero input.
+        if (payload(a->bits+static_cast<uint32_t>(count))>ctx->account.limit-ctx->account.live)
+            return fail(ctx,NEW_LANG_BIGINT_MEMORY);
+        return make(ctx,Number{a->number.neg,left_mag(a->number.mag,static_cast<uint32_t>(count))});
+    });
+}
+new_lang_big* new_lang_big_range_advance(new_lang_big_context* ctx,const new_lang_big* current,
+    const new_lang_big* stop,const new_lang_big* step,uint32_t step_width,int32_t step_signed,const uint8_t* fixed_step) {
+    return guarded(ctx,[&]()->new_lang_big* {
+        if (!current || !stop || (!step && (!step_width || step_width>maximum_bigint_bits || !fixed_step ||
+            !valid_padding(step_width,fixed_step)))) return fail(ctx,NEW_LANG_BAD_ARGUMENT);
+        Number converted;
+        if (!step) converted=from_bytes(step_width,step_signed!=0,fixed_step);
+        const auto& stride=step?step->number:converted;
+        if (stride.mag.empty()) return fail(ctx,NEW_LANG_RANGE_STEP);
+        return make(ctx,range_advance(current->number,stop->number,stride));
+    });
+}
+int32_t new_lang_big_range_advance_fixed(const new_lang_big* step,uint32_t width,int32_t sign,
+    const uint8_t* current,const uint8_t* stop,uint8_t* output) {
+    if (!step || !width || width>maximum_bigint_bits || !current || !stop || !output ||
+        !valid_padding(width,current) || !valid_padding(width,stop)) return NEW_LANG_BAD_ARGUMENT;
+    if (step->number.mag.empty()) return NEW_LANG_RANGE_STEP;
+    try {
+        auto n=range_advance(from_bytes(width,sign!=0,current),from_bytes(width,sign!=0,stop),step->number);
+        auto bits=signed_bits(n);
+        new_lang_big value{std::move(n),bits};
+        new_lang_big_write_fixed(&value,width,output);return NEW_LANG_OK;
+    } catch (const std::bad_alloc&) {return NEW_LANG_BIGINT_MEMORY;}
+      catch (const std::length_error&) {return NEW_LANG_BIGINT_MEMORY;}
+      catch (...) {return NEW_LANG_INTERNAL;}
+}
+int32_t new_lang_big_compare(const new_lang_big* a,const new_lang_big* b) {
+    if (a->number.neg!=b->number.neg) return a->number.neg?-1:1;
+    int order=compare_mag(a->number.mag,b->number.mag);
+    return a->number.neg?-order:order;
+}
+int32_t new_lang_big_compare_constant(const new_lang_big* a,int32_t negative,uint32_t size,const uint8_t* magnitude) {
+    const auto& n=a->number;
+    bool neg=negative!=0;
+    if (n.neg!=neg) return n.neg?-1:1;
+    auto bytes=(magnitude_bits(n.mag)+7u)/8u;
+    int order=0;
+    if (bytes!=size) order=bytes<size?-1:1;
+    else for (uint32_t i=bytes;i>0;--i) {
+        auto b=i-1;
+        auto x=static_cast<uint8_t>(n.mag[b/4]>>((b%4)*8));
+        if (x!=magnitude[b]) { order=x<magnitude[b]?-1:1; break; }
+    }
+    return neg?-order:order;
+}
+new_lang_blob* new_lang_big_to_decimal(const new_lang_big* value,new_lang_blob_context* blob,
+                                      new_lang_make_text_fn make_text,int32_t* status) {
+    try {
+        auto text=lang::decimal::magnitude(value->number.mag,value->number.neg);
+        *status=NEW_LANG_OK;
+        return make_text(blob,reinterpret_cast<const uint8_t*>(text.data()),text.size(),1);
+    } catch (const std::bad_alloc&) {
+        *status=NEW_LANG_BLOB_MEMORY;
+        return nullptr;
+    }
+}
+int32_t new_lang_big_negative(const new_lang_big* a) { return a->number.neg?1:0; }
+uint64_t new_lang_big_count(const new_lang_big* a) { return limited(a->number.mag); }
+int32_t new_lang_big_transfer(new_lang_big_context* ctx,new_lang_big* const* acquire,uint64_t n,
+                              new_lang_big* const* release,uint64_t m) {
+    uint64_t post=ctx->account.live;
+    for (uint64_t i=0;i<m;++i) {
+        if (!release[i]) continue; // inactive leaf of a compiler-owned tagged value
+        auto bytes=payload(release[i]->bits);
+        if (bytes>post) { ctx->status=NEW_LANG_INTERNAL; return ctx->status; }
+        post-=bytes;
+    }
+    for (uint64_t i=0;i<n;++i) {
+        if (!acquire[i]) continue;
+        auto bytes=payload(acquire[i]->bits);
+        if (bytes>ctx->account.limit-post) { ctx->status=NEW_LANG_BIGINT_MEMORY; return ctx->status; }
+        post+=bytes;
+    }
+    for (uint64_t i=0;i<n;++i) if (acquire[i]) ++acquire[i]->refs;
+    for (uint64_t i=0;i<m;++i) if (release[i] && --release[i]->refs==0) unlink(ctx,release[i]);
+    ctx->account.live=post;
+    ctx->account.peak=std::max(ctx->account.peak,post);
+    ctx->status=NEW_LANG_OK;
+    return ctx->status;
+}
+}
+
+extern "C" const void* new_lang_big_task_ops() {
+    using namespace lang::tasks;
+    static const Domain ops{
+        [](void* p,Memory& m,unsigned i,unsigned n)->void* {
+            auto* parent=static_cast<new_lang_big_context*>(p);
+            auto* c=new_lang_big_context_create(parent->bits,credit(parent->account,i,n));
+            if (c) m.leaves[0]=&c->domain;
+            if (c) {m.parents[0]=&parent->account;m.accounts[0]=&c->account;}
+            return c;
+        },
+        [](void* ctx,Memory& m,const void* input)->void* {
+            auto* c=static_cast<new_lang_big_context*>(ctx);
+            auto* source=static_cast<const new_lang_big*>(input);
+            auto* v=guarded(c,[&]{return make(c,source->number);});
+            if (!v) m.status=c->status;
+            return v;
+        },
+        [](void* ctx,void* value) {
+            auto* v=static_cast<new_lang_big*>(value);
+            new_lang_big_transfer(static_cast<new_lang_big_context*>(ctx),nullptr,0,&v,1);
+        },
+        [](void* p,void* ctx,bool publish,bool) {
+            auto* c=static_cast<new_lang_big_context*>(ctx);
+            if (publish) adopt(static_cast<new_lang_big_context*>(p),c,&new_lang_big::prev);
+            new_lang_big_context_destroy(c);
+        }
+    };
+    return &ops;
+}

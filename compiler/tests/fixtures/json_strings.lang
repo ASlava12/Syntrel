@@ -1,0 +1,25 @@
+from std import json
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for row in stdin.lines():
+        val text = match row:
+            case Ok(line):
+                line
+            case Err(_):
+                return Ok(ExitStatus(1))
+        match json.decode_string_object(text, max_fields = 64):
+            case Ok(fields):
+                for (key, value) in fields:
+                    match json.encode(value):
+                        case Ok(encoded):
+                            stdout.write_line(encoded)?
+                        case Err(_):
+                            return Ok(ExitStatus(1))
+            case Err(json.DecodeError.DuplicateKey):
+                stdout.write_line("duplicate")?
+            case Err(json.DecodeError.TooManyFields):
+                stdout.write_line("limit")?
+            case Err(_):
+                stdout.write_line("invalid")?
+    return Ok(ExitStatus(0))

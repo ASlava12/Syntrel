@@ -1,0 +1,1651 @@
+{
+  "source": "https://ocaml-sf.org/docs/2023/survey-results.html#appendix-text-q12",
+  "question": "Q12: What is a pain point when learning the OCaml language?",
+  "total_published_responses": 223,
+  "distinct_texts": 219,
+  "method": "case-insensitive predefined keyword matching; weighted by published duplicate counts; multiple labels allowed; no raw text stored",
+  "corpus_sha256": "ab16458869ab4cab9e2661fbbd0bfe46a15728d6ba1107486cab8a96275f4476",
+  "counts": {
+    "no_reported_pain": 16,
+    "tooling_build_setup": 62,
+    "syntax_notation": 31,
+    "semantic_type_paradigm": 45,
+    "libraries_api": 44,
+    "diagnostics_debugging": 29,
+    "documentation_learning": 61,
+    "platform_performance": 12,
+    "unmatched": 5,
+    "community_adoption": 7
+  },
+  "labels_per_answer": {
+    "1": 156,
+    "2": 49,
+    "3": 15,
+    "4": 2,
+    "5": 1
+  },
+  "rows": [
+    {
+      "id": "dc937b59892604f5a86ac96936cd7ff09e25f18ae6b758e8014a24c7fa039e91",
+      "weight": 4,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "917f2b9ebe684250b81da8cedb093e96e90a18fc5ed7064d6d0028e16df9204a",
+      "weight": 2,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "36435d4a7aeddf3ccbdbded91bef1c2691d08616fdcc6ae2ba62b52b2bf5459c",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "044956007e79f7616fa28527e54aa72b1ff1ffbd11cdd72a1e635847e07df602",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "3b645f57dd9f40c5edf928beb9bd137cfa457eb44778190d1a064a51ca6a8592",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "6e282acd8fbba787824e39c95e5b18dc605831b0132d797536292c79709a9ca7",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm",
+        "diagnostics_debugging",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "0644c3a745302cec3e1d4980225f88cddc7254f681984c5982d54d510cc8beb6",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup",
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "0b6b349df82057192cbc7781e0f4530a0060cb345717bc59378e1ffd15d70bbf",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "b57f4fa72a8bbfd5c5b3fab59c81daddf2af718cb229a660d5e8962e01e88da7",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "e5afae3b41d50e886cc193203b759adfb78de5a3b051e817b404fd399ccdb195",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "413f7bc2f6233792eda00142c79b8de347e30f47abdd595df1823bd10920717f",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "ee62dc9a3cce2fa4ffa5b5874761a4c6f6ab6edef05f1e8a842b6ee6f9ec289d",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "665ce0a8b29c7bf364a73261122898bf3332af6f6636a9e4a6c8fbe05499414a",
+      "weight": 1,
+      "labels": [
+        "unmatched"
+      ]
+    },
+    {
+      "id": "b059688f23a45a94425ca92e318f98aaa4852d18082f0807d262e09fdfa3b22c",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "c18592c41f19ad90ed476d6aac6fef57e9e5e22fb101cf0e9e31a868289fb7fb",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "b3c8c33e33900a351b7d6f078d8c58b1fc4eed45cf9ec765201e1e9cae5e1a28",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "914058e882a48405de6be0ce398b0bbb98e3f74af13794d3cf62828c765b63df",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "0b362c92d096f0c047f827ace77c8b49188dff96e548d9a902a5ea26bf0ffe9f",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "acb560d82678d9a09de7d538623813988a7ff8be2d49cdb2bf822597c4dc34c0",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "semantic_type_paradigm",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "500439ad8cb8a0acea34a2d372ca9a8ac6adf36688ff45edd1f89b0b5cd6c98f",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "deeca9a1d423639ba4a1ad1bb1709608c33182cc9b45c93ba9467f97dff85557",
+      "weight": 1,
+      "labels": [
+        "syntax_notation",
+        "diagnostics_debugging",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "2357ff4668fbc0d4350c085828dfebf5c3603b2eaf75e7ae5b82e32ed1061a2e",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "aa133704bc43816980e5d05b67e31cb80f7cb96cbf570c8cd9e2e5b389fdbe7a",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "5c8dac7459a246c615541c91b22251527dc57d9673334019cc7b44c52adc1c66",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "c205924de0fe636ccdde4ed616fef66f75b78e98b03620637965c033fd161141",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "03f2e42f37211cd399d31d76b8699ccae81845c950e70fdb80a79a798399ab05",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "diagnostics_debugging",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "f3d02320a600d26d67812ac455fb07ddf59218dd9a94ab9699a9239acc86188f",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "48dfd42cecc0a9f79fea8be3a727f513b1409de477870fd3eec7d1fffdb2ce6d",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "8e5885e8c02df08f349b24afee08efbc321e1a77373cb5730e3a31bd8d1395a6",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "5c0fb90453bc2e273b19b1d2751a95982eaf2fd1923a7a90f0b0749d56cf2350",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup",
+        "semantic_type_paradigm",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "4042918453a5d67876b9fdb392de92b27d2f28e5778862087f858315012ba4cc",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "de8ad1eb122b1efe91cc8a6fff6ca8c5f3329f50d0848d508f85ea8c11b86dec",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "semantic_type_paradigm",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "2a7af12a8490045d219af45ba2f79fa0c02fcc37e2e47c1da07f493a2222556c",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "7f8151f7a73ade98c8c0ffe0fb64362960ad8938a0efbc445309ea8667ef6936",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "8e8cf37ca3b6c7afe04224d63c705bb2c0855e75b91bcb685f8dbe998e1db4cf",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "bfa97790eab5abe6be036a1af8f4d0ad12828960c604148a99c1c8bac6323965",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "fa45dfd2c8cf711895ea04959b24c51f680ae9fb7e4456529c1f98c53107cd23",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "ed8388dedb9d0f18e32bab332c28ce75b21a34a8b88aac3cf79270ecd74f81f8",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "7885690990f8441c645c70bdb0d244bbf8970f342747680d0fff8fa06637ae09",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "e2d09b8b9019d4769e55d8bfbd297801380a030ffab57eedad79f495ec7e2908",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "d09d74ee7c7a321ae4fc359f1e4b6a21428a54091482a33f3f17b01e346e2c58",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "ee57d4d4ed2d6996e1464a82719fd39649de57d4d581f8d0f00ed22060f01374",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "b3472c20d4be4e663d805d0fb275886be1958801484532889286f3fcd7f85b1e",
+      "weight": 1,
+      "labels": [
+        "syntax_notation",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "70de674f2774add4426e0f97252989824a1eb0b11bb046f67358136d92abb78b",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "68594a284fc9ccdaa1fd6879f2f58d757d76ed47191a304b69860a73451f9bdf",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "cf7c582efc45e7c7341e1bc95ee72648baff10343ff54f01d481fa4d5c381a00",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "e833d77c37e1f018a575cd40a330ae384e4692d9ebda0729fab151c17c648620",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "f0682435824cfe90f142653ff382be0defd1a6400e237a0e0d1ed9552b8d91de",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "bc2d7104dcfb13e34078070fbd93ed6039d7e121c2ad66409033d1d8b0545b0e",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "3d7c60b0ece25cd06f5b1c1abafbbd2df5036282d9bc2c018995643de6ceef38",
+      "weight": 1,
+      "labels": [
+        "unmatched"
+      ]
+    },
+    {
+      "id": "a592a5b1698c6e609ef8c75ef65b80e11be1fd5f6165ee7f3e1727d0a01e3163",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "5f1710ce51f7401fe8fe5f22f383e2588c662f44dcb63e8c9c4a0ef03b8f2c5c",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "dbdb042d503eae1112ea0e7f44be5efed674a5b07e7a27d881fb1ded77ccc75d",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "c38792c6879b93db7e67f48124e82b0ff393dbb08b035111ab060a4ba884335f",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "c3fc54aa5390dc2c333d4bb596a339d552ad787337c1fdaac3957ca5a7facf50",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "2314725447db92af95e169ed4a1098d0ff9c29d39e4ab762148d657857986405",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "c11198425dd815eafff96dbb2e367de8e1594cf15e24426d9d1ff5b4ff7f26c4",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "26ff775a559da991a84fb299925fb0b56d6261fe5790836753219d90ec2e635d",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "2e36866eb3a35b5c339c56b0bee72f816df334c11603f5ccc2dcfd68b925fbbc",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "8d1795da703ad0a430814e65adf05e9dfc4d0520eae206a51172df829d82c30c",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "7581044f5e0a16eb5c1c2a90909fc03ac8e414c38ee90167360fd927b0e53211",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "74b2aa6d8249841106ca758ad6ca958db16113f15ea0f3e1b221d359e11870d2",
+      "weight": 1,
+      "labels": [
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "f6cb5bbfcd2a4480680c8942f4ab8c060f0194f38ff3daffc236354a0efa3124",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "1cc7345f6447ee7a2699a1fb4d47c6a66c2821f124aeb539a8debaa00d2ddf80",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "6cc5d1c572076002594e3b90d9eb0db58b79a0e10b2893bf42e8c403c30259b5",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "f66962762e85b0ccbfd30934c16713fba5ded12e6e96d03966d75980db2bf18e",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "6747038b5cff963dec4cb3a5d9ff6bd0c8c1c6d9702a7117378e495529fb7e49",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "ab2b7ee0639da8994e767f395017464aa089ba466aebf5764a3f2335eee6ac87",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "625bd17b7e10bf47ee6f410d278fbe810ef50cb5d172307ea9fda320475f871e",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "732a690754b4a39ecfbf47dbfb3940b2caf5427fe575ebe18c3e5b7da83dc3e0",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "semantic_type_paradigm",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "0c99ff52f9bb8c2b9c6fa39eee06952f4406174e976f88615aefc6ce63ee4870",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "42c327e151f57291819337d926d2d5815c5e5b9c627f02c0cf421b56ebc6abdf",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "7575c98bb293f8c74ee04e9a342148d3ec90fb878868f02da15566a228d1b5bb",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "8e45b8c076c718d291ad0f85f433a048921352468e82df5dd62e33c69280eeb5",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "350fdf33c231af71cdd33c4d119f6c972feabf9c4f53ae75bb212925445d5914",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "78f80f257b5ab6989068a860b4e7e5dd75a5001a25c68c3ebdea885304002c67",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "d8aea4ef9ed5f4e997b2b3da7f2adcee208e8700466ff3295533e53b33e5e73f",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "ad0b76fea84c8a9cbb97499d5fcd31620db65c63cfda9dfbb1be14a250735212",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "e696529ff0679e02c981af7947f143761abeb11eca44f6177da756f1042d1797",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "030fa122c72847db72c3f7d47ea9d3b24ea67243726a9366f2ba0ae121829508",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "4338892b2b753d162fcd36633be001f072378e920bc4bb7e596d7dff2b373fa0",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "10578b572c111ddd79c4a36a643d655d831441688be390aa5d6244a8f950efeb",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "0e65bf998ce00f1d32d1e915285e80144c9faf165912649a4ae2e6985bcfbc19",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "2eee27d3ca3d1276097ed80137fdee4b29bb3cd2ae07b8554538ba55312fa4f5",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "95c1beb5aebe4d0de263a0cbe032d27755ab2907b544119193d0d5cb29960cc4",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "13aec111fa7e3ded0218f43ed488857dc886f63143c38e5ade987c3eb43d17a4",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "a0863f561fe63196cf2000f66af668ac5e28e8736170c982021d77c5412c5440",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "3288c0b84fb1d52f05dfacf87159815f43d8c2f5a96412c0f29b3ee81262fabb",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "081126f1e0a922b1e9e984f4a45fa98193a2bdd358f4d6558dec7d4cfd901546",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "0403f08f87c5f800ab8ab0d3abbe93f6ffb29e2ad3b607bb2d696de9b082bfc8",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "5cd285c50fe0aca91e2a5bc251a337431eaf74c993f50ba4eb634b6a17d5c8c2",
+      "weight": 1,
+      "labels": [
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "b9fffdd9b8226ca5f7e050fab7eeb6a1aca7231e971d1dd5e7d1daad82529b32",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "732c19ebba6e06e22fdf20fc1e31692c723de72b54dc8bd0539e1aaa51513c00",
+      "weight": 1,
+      "labels": [
+        "syntax_notation",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "bf5175e74efad658e0c43dbac5a21c05d14f78402d8902d6edf7943f2193b95b",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "909d5d30f59949b3f6f4978f78330c3cd3959e6f9db2846d30114c9b21b4064b",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "49d3b40551a91f55b935f64cb316df803e88b3e7f53900f0f31d498afdd366e5",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "4a8e57c9c2b5d1ad6a861e8d181b11539dc490781b1baa81a504ec8157a69455",
+      "weight": 1,
+      "labels": [
+        "unmatched"
+      ]
+    },
+    {
+      "id": "e890a703f8e77d8469e17c00fd29d5515c1f041bd3efa5528049432c6ec41f03",
+      "weight": 1,
+      "labels": [
+        "syntax_notation",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "3310f7207bd70e75283a8e452fe00c2a2711bd1f947a32686c0683f28b21f9e4",
+      "weight": 1,
+      "labels": [
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "31babfd0b536eb4f28b170cb8f36ba8ab9c761cde7833a5ac4d706c0e067ef21",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "12bdf6d7724ae0beeb4f49bb482cae69d87c2ac2fdea51fed40ba1dbe2791603",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "85a984eb49e785da152b5c41a8b54d027805d964299fa053e1bf06adf6af6cef",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "68e9e45e2847cd5bb86a4d0043a303bc7007756e39d706ae87064077e28ea43f",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "31650937ea09ab040c8c0d0b89d19394e2badd2072926d4ef7a5a3a3f7dea413",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "7c05572aece87dbc64f03bbcae00b555c066651bdabdf28084cc32b89eb30ac4",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "734804cf61f37b14e2796dac2277ffe4edc61138e3b181611b74859fe93b592d",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "3356c01f878761df999bdcb59a48e9e77ad4dcd9870cad9bba9e72322975f255",
+      "weight": 1,
+      "labels": [
+        "syntax_notation",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "3f34db3da9caaeffb1bf88e4c17a0ff0a33933415c9963b073b546fd96b21063",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "b740c36d7534d5d9d4025846785ebf4a45ae964ba7f2d19954d36df733c920ec",
+      "weight": 1,
+      "labels": [
+        "community_adoption"
+      ]
+    },
+    {
+      "id": "6fbd232818e4b79a03a76e048bc7d4ffad72b2da8d495df94187e9d639178eeb",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "22337a8dd033fc60b158c01f81d40ca9ec1b46c75adb6bb25ac72c2b24c5174c",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "12b05113423f6bd7a77ed95a9540cc05bb60a2d589e83f4b7e96900c08627e9d",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "664cfcda530a35e05c8fa096d5720972242d43fece7621d469d1542b794096f9",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "c9cc8196d279e6aceedfecc7c548ee029e932ef0bb96a4ca4ef7e6568c8aa7a6",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "e562b6b37fcf4bb736a09c1c44b3208f4ae4d088a9aba4856a75e3b79a9298dc",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "5736936dcd5a67cfc3598a88da865b7269cc2ae3dd6186a4f746cf93cd60b17e",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "370507285b52c34a7187a9183582e6a7bb3b0b85c82c28a19140906541ef6f79",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup",
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "4b98f0c57f00834daa2643beb8217e087978f380c15e4e65ef8dfe8584728254",
+      "weight": 1,
+      "labels": [
+        "syntax_notation",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "4d6c45e48c7dc9e48a0f1a325ba8b51760e2c2e21b6d9a44aa5753ee23f066fa",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "d437692c91c886e141a9bd45673b4fb1f75456354e3e9ceec9ef0d75de40d17d",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "94b96e530232c07605f41c6c94ecfffddb9460bf490a47fb7e57f1e97f20db4c",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "57d7f19c1bc36185ec85e77a328acd99d061f3c8edaa1b143aa9da01c9b19289",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "b07c93565c9c28db7bd3201a5c7a5a0bda9460a614d39531e0cccb2c250b999d",
+      "weight": 1,
+      "labels": [
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "84129cd8a9e78a3410c2a6a5698e41e13e2a6a1f35e4545e0d6eeaa63855fc60",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "378881607053e8d74438f47ba6682e81e02f83af28168e47007947359f22790b",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "42fe304b2c2c13d9977535cc1993641aaaa06c11cd30368cac607c432d97b4f0",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "24404652b26da01db712d76add37e7b5be84acd919fb7f771a9c59f2f18f9958",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "1b298c7cd4ced9dd5089bd7e5ffcdd2cd0736fbefa8bf1ffceedadb31adc6e1e",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "e8bdb1849681ddadf28c903c011930d15c0eb71045d790c663767d40cd015746",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "bafaf3fae12a9b147bfa7a8ba21af9d94c4d89c2cf88acc78a970f1921f4358f",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "2fd6c282aa0005284569ad7d8e2097f040a7bea5f363d7ab19e7c0c294405177",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "31482ddce7dcbb2a7f039d4dc5c250307f777559bd93367dc754e014987b39d2",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "syntax_notation",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "0bb04afd17230b12b946de5e1795b43e85f04994d0380806e452f226178bc2cb",
+      "weight": 1,
+      "labels": [
+        "unmatched"
+      ]
+    },
+    {
+      "id": "049cb2d9fa54204b0b775fc9d4039ea817220febb61343780fdb404aed06d341",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "f3f86b777b433df6921317ec55af70aac0ca65995a209ea6bdb646011da54e19",
+      "weight": 1,
+      "labels": [
+        "community_adoption"
+      ]
+    },
+    {
+      "id": "0150d835ae51214dc2f7e3d0b945ac27263e0a1ed327ff6e4664918a2513e998",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "fd8e0d52dc68ab0a4c36647ed788bc7aa2d5975f2b630bec9b68eb745966bfe9",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "541b9d4cf5b0283570bdda0e5aac539f658039a5f1f08c84eba094303a91c973",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "7bb0f6784b8d98752cb6960207efea4bcb5656e30e575e9d7b5dae7d8956dcc3",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "e9712199e93ccb82bd85c365e18a2f3a4912c3a32d47945506bf43ab85e0a95f",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "27c93a6afcc4ec0e27a7171cabdab2bd710ad7926dcc8ef608a5757e26bad4aa",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "7c470e2a2d22b41626a8f2f56a3902f7c365986140f6adc2fd3f053a9e512e52",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "226ac8eafd53482311bf6e79af28d43a60c813fa03cbdc4324872631b9610327",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "0e0dc37641943427e5881e273a0ef94a1c2e6d17e3886abeec5b2bf537f4f102",
+      "weight": 1,
+      "labels": [
+        "unmatched"
+      ]
+    },
+    {
+      "id": "3ab5c271374d43cf74b604fca9d1a473d9aaa1a0fb25ce62a8cd2bc1176308d5",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "a7dff7aff79fedc6744bf43bfe2569f52d43aeb97ac35db760db687be6459366",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "8de23197b341816245d4995cbb93c0fc6b470ec582f5c9831b3d7ada70a732f6",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "semantic_type_paradigm",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "84155abca8a93923f88d65105414775158dae523fbf69cb8063f0d024a79d61b",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "d62fef8f789c6c63e4a89a8157b3e4e20a8bf9b37c805da7cedb44a414d939ff",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "7c2e85dda2ad96523934322a902dbbb736eba3c6d5ed2cf99bb5c19bf3868ccd",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "656a5c7bd332289a69d52ed1888680b21f2b0a03a9be7cbb62ae47819792e318",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "syntax_notation",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "a5737d165c539cce00329de182aeffc5902dbf2bf52af70c1fb91e7521a9c606",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "ddb3fc68cb06dffb1011364208bef51b220a64e1ca04c12b293744c524269d81",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "d366f1f5aa9c0a7058ba76f4fa3aaa1da0ae6eb90333b2190f6078c90efb496f",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "e19f735c77a141eb295722d3e8a47370c9bc7acb659fdea1456192ba98e2c169",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "03c8ff087f8c57ef1be730518ebf7562c36119615a84f04f7576390f17407919",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "7c2d357a8f77cbf3894eaff72ed634a3593cf6bb2c20982bce0916113f52f7ea",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "3adf681bdfc45142d25e2daa37e3059beab6a79c3494331a586f7214e4638b88",
+      "weight": 1,
+      "labels": [
+        "community_adoption"
+      ]
+    },
+    {
+      "id": "e93f90ade1bd673d43b485cdcd6f6f343a94608628d35e040134000794fe04eb",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "81f7cdb5b111f24766ea8829194e824dd10aa27a757839c1e814cc5b8d23b30c",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "32fd16c9fccf8a9fb5fef5586e51c41c936a10fc66ae3082ec84d8344fb9e8b9",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "d1194704a772c540a0e20f3b7c44e47333567f348dbd1f1e1bde9f3e26888074",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "afdb617afd4c5e9247ecff32ee4f2fc6617cc86e7cce0db41d87ac9a9d45d534",
+      "weight": 1,
+      "labels": [
+        "community_adoption"
+      ]
+    },
+    {
+      "id": "d308e2cf5b8588588e4377f6ec84735725d69396b94f63c1226242b5217742a4",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "1802d05905a6beb95af79a37dde922aec8f79ef93b90718b7b59d31110ac0f8f",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "0cf8e8ac79a8bf70bdc48cb8094a30bdf00c68f1df03626c40d2e22e83972fbc",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "4472098f8eb0119b3d1e824dcba21f2223b6a9f1416ad9d46296e1b81a66df98",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "5ea0f10335097b22b6a3b744334e0119c7e462d5f75473f692825d777b3faa8f",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup",
+        "syntax_notation",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "c0ef170008e36551e74823cd7a44a823c0789b282037ac0c989f1c69dd24a235",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "27cfc78eafac5ba5f73b2a7239c14d467d83f9e50117671483f7ecb340805f22",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "6adf5ca74006b4901074a3c71d28f5df10cb9822a3cfc621fbef693d6130759e",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "38bbb9d412be4c5f3b580b267070af5b5d1b2ddc83e1cccda7bd6459648aad59",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "9173e8d2218f4d9acc8b1530be49f5945cf7bce78bc3b76cba3c5b2e444ef7d2",
+      "weight": 1,
+      "labels": [
+        "syntax_notation",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "b2f3fc0b64b07f92b0038cec2035f762ab8d4212ff0d95ccbed728ff476f8b3b",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "202b8ea100344f62233b85bebfe94ca31d054fb74d532d06842251fe95a1bf30",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "68a240cc2919b02241ad77e8566361855abdb474c6bcf5569e80f2c3a0a11581",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm",
+        "community_adoption"
+      ]
+    },
+    {
+      "id": "c81894ba3c630a4c395399868544b561b204ecba8edbdeb18fa9a452a9d3a2bf",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "19080405afaaedf3c4c76e04ba06b8b51d480944bcaca1bbfe758f89cb65a29a",
+      "weight": 1,
+      "labels": [
+        "syntax_notation",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "64c04844e03b2c189f7a3a34a553eaee428f7d5278b6db0c4a6fb489d22898f6",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "71bc27253fae56ba26b432aa6b6be10de8bedac5cdb9a28209023189d6e21cdc",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "e61744d0c9937acc68dae643794e29943db8e9bd6924fda71f4a25f5fe95b1e0",
+      "weight": 1,
+      "labels": [
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "5af38050d1d9f1160db637a881685c965c27dedb7287f5c1a7615b035816f149",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "ce8fae2e6be041a30efcd5fa269dc0e4ece3f313388adf36b703013ec3ade5a5",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "a50d9d0f52869f23c6d365dc6b45000cf5ef109510c500cd08bd65e9074f18ea",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup",
+        "semantic_type_paradigm",
+        "libraries_api",
+        "community_adoption"
+      ]
+    },
+    {
+      "id": "c8bd4965429decb170112db1b5b3bac5bb484fd76659761ce27301da71a248ce",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "fb09a89ea405c0b56aed08379fd1af86ab68d7fd3a2ef05817db07765c9f5d97",
+      "weight": 1,
+      "labels": [
+        "libraries_api",
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "c99896ff7cb69741b42f34d469237a6ec4a82766a6e21a42d76d3b7ef7a6d23d",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "46b42b4229cd7a39c564e780bb665a8bde4fdf722007e8473f167fe53ed4b995",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "caf9f906b16a91cb0160c50abdac8bd6db9a283fa9751f9801ef991554b46a8a",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "ab906be12ca6d9f28ad5687f2b0ab8bc5e4535060485ee9c6eec3580777424ee",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "112b67e05127413c73ef5ace2fe0f9bab738889ab116782aee97137588cf783a",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "e35c483fc470fd8b4f13c1fc478fafaeba7740e031c389b546b54454746c437a",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "6bbe2a974f255b25a93c6090d6765b455ea4037f588de40bc60bc91f5ac8b79c",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "f6b292df1537218127863f194fe10266383b128545e84e8a730d29b85ef374cc",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "ac634853c471eed53e5447542df4b0466475102655476850ce11478cdf0fe638",
+      "weight": 1,
+      "labels": [
+        "syntax_notation",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "1ee54bcfd9e7bc3865307737ffd7ee251101a48d5ca77e435694891260dcbdc7",
+      "weight": 1,
+      "labels": [
+        "syntax_notation",
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "7924f6273f328243b81f9ae45c287c544f2a3489852d4bc514538d92902d59d6",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "18a191337169d70235d3b3bc7b70022cfccc13e6f49a352de7d339f9ea60f2ea",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "719fa6988298a3b02fa927e42d4aa81c806f91ecb5f0137ec5c461deca9b56b5",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging",
+        "community_adoption"
+      ]
+    },
+    {
+      "id": "913c41b7575008723aea96755dc1fb2719001952b92b70ac8331975d2133a489",
+      "weight": 1,
+      "labels": [
+        "documentation_learning",
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "fbc6c1d4c3b6db8fb54278582eb1d965ed644e97509e130346ae130da5406cb3",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "07e38d3e83e1090c8f651ed6b95a2591fc32eb7e119901fefc8ec7c9b5fb063f",
+      "weight": 1,
+      "labels": [
+        "diagnostics_debugging"
+      ]
+    },
+    {
+      "id": "56f138b46676f15299f5ebfce55df03c200a4a5b00d6c238e438ecf541363018",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "140bedbf9c3f6d56a9846d2ba7088798683f4da0c248231336e6a05679e4fdfe",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "68c6ec663b90254377e39103eadef6951ed3b61ec6496174c388e8fff60e46f5",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "bd1bff83a9b19744cb6253bc24826add26986207683f7ca924af6c15dd049ed7",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "dc3f99a4b5d8c5b961abb7ed72597c0263a3e3634b2f8d86d627203a42980de2",
+      "weight": 1,
+      "labels": [
+        "no_reported_pain"
+      ]
+    },
+    {
+      "id": "2a240532b2d070b7c414d09a4fb3865388ebc66571d43578501fa7f352f03c9f",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "1451c4860a4f5404f7fcb91ff237da437acf0ec0991cdd01cc7e5e79c502ec96",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "2b40d9c63c525e395f88eaf500187bd6b6fa4c7b4d4aab8c94bf5d7797281d8a",
+      "weight": 1,
+      "labels": [
+        "semantic_type_paradigm"
+      ]
+    },
+    {
+      "id": "ac48d1139fb183483afe60305a7ca4718d1b6375226410f62a4dc3d3415a0971",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "8ea308704b912407c2f0150348df23a86450fb9b18f779acb7690260e5984b3b",
+      "weight": 1,
+      "labels": [
+        "documentation_learning"
+      ]
+    },
+    {
+      "id": "9c6a1caf497371dc8e79690a5d09b07e45aa5182e4c007acbe9b034489de01bb",
+      "weight": 1,
+      "labels": [
+        "libraries_api"
+      ]
+    },
+    {
+      "id": "93b8edb0066d58b98bcf1f5e223a186f231ab09ae359ceb2e771fa381c5f9dc5",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "4948b3732cb7d3676433920a8452d2b3feaace0699ab157781c3b2cfc9b6efd0",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    },
+    {
+      "id": "af3e10d3cf7d8ed20cd40ee3a88112ee353ec9ed6d68ac3721cf7ab4dc78b2bf",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup",
+        "syntax_notation",
+        "platform_performance"
+      ]
+    },
+    {
+      "id": "3a209a76dfad3b273365d9c8e9649f95c296dc1570a6368865b0bb8f3af9b399",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "5a3461b5be8a509893eb2e5b2d3ae85940281df88b1b9d295dbfc5d083651db8",
+      "weight": 1,
+      "labels": [
+        "tooling_build_setup"
+      ]
+    },
+    {
+      "id": "e261630c7903db90ddcdca7363eb26b4c3bac7003bbbd5025afefc87b38d0e2e",
+      "weight": 1,
+      "labels": [
+        "syntax_notation"
+      ]
+    }
+  ]
+}

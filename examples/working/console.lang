@@ -1,0 +1,6 @@
+# A real command-line program: each argument is printed on its own line.
+@entry
+function launch(args: List[Text]) -> Result[Unit, ConsoleError]:
+    for arg in args:
+        console.write_line(arg)?
+    return Ok(())

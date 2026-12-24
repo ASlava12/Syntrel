@@ -1,0 +1,20 @@
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var timed_out = false
+    for part in stdin.text_chunks(16, timeout_ms = 100):
+        match part:
+            case Ok(text):
+                stdout.write(text)?
+            case Err(FileError.TimedOut):
+                timed_out = true
+                stderr.write_line("retry")?
+            case Err(_):
+                return Ok(ExitStatus(1))
+    assert timed_out
+    for part in stdin.text_chunks(16, timeout_ms = 3000):
+        match part:
+            case Ok(text):
+                stdout.write(text)?
+            case Err(_):
+                return Ok(ExitStatus(2))
+    return Ok(ExitStatus(0))

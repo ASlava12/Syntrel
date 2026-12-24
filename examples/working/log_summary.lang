@@ -1,0 +1,107 @@
+module log_summary
+
+from std import json
+from std import numbers
+
+@derive(Serialize)
+struct Counts:
+    var debug: UInt[64] = 0
+    var info: UInt[64] = 0
+    var warn: UInt[64] = 0
+    var error: UInt[64] = 0
+
+function record_level(line: Text) -> Option[Text]:
+    val fields = match json.decode_string_object(line):
+        case Ok(items):
+            items
+        case Err(_):
+            return None
+    var level = ""
+    var seen_message = false
+    for (key, value) in fields:
+        if key == "level":
+            level = value
+        elif key == "message":
+            seen_message = true
+    if not seen_message:
+        return None
+    return Some(level)
+
+function consume(inout counts: Counts, number: UInt[64], item: Result[Text, FileError]) -> Result[UInt[8], ConsoleError]:
+    val line = match item:
+        case Ok(value):
+            value
+        case Err(FileError.InvalidUtf8(offset)):
+            stderr.write_line(f"line {number}: invalid UTF-8 at byte {offset}")?
+            return Ok(2)
+        case Err(FileError.TimedOut):
+            stderr.write_line(f"line {number}: stdin timed out")?
+            return Ok(124)
+        case Err(FileError.TooLarge):
+            stderr.write_line(f"line {number}: too long")?
+            return Ok(2)
+        case Err(_):
+            stderr.write_line("cannot read input")?
+            return Ok(1)
+    match record_level(line):
+        case Some("DEBUG"):
+            counts.debug += 1
+        case Some("INFO"):
+            counts.info += 1
+        case Some("WARN"):
+            counts.warn += 1
+        case Some("ERROR"):
+            counts.error += 1
+        case _:
+            stderr.write_line(f"line {number}: invalid record")?
+            return Ok(2)
+    return Ok(0)
+
+function parse_timeout(text: Text) -> Option[UInt[32]]:
+    val value = match numbers.parse_int(text):
+        case Ok(n):
+            n
+        case Err(_):
+            return None
+    match value.try_as::[UInt[32]]():
+        case Ok(ms):
+            return Some(ms)
+        case Err(_):
+            return None
+
+function usage() -> Result[ExitStatus, ConsoleError]:
+    stderr.write_line("Usage: log_summary [FILE | --timeout-ms MS]")?
+    return Ok(ExitStatus(64))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    var counts = Counts()
+    match args:
+        case ["--timeout-ms"]:
+            return usage()
+        case [path]:
+            for (number, item) in enumerate(files.lines(path), start = 1):
+                val status = consume(inout counts, number, item)?
+                if status != 0:
+                    return Ok(ExitStatus(status))
+        case _:
+            val timeout: Option[UInt[32]] = match args:
+                case []:
+                    None
+                case ["--timeout-ms", raw]:
+                    val parsed = parse_timeout(raw)
+                    if parsed == None:
+                        return usage()
+                    parsed
+                case _:
+                    return usage()
+            for (number, item) in enumerate(stdin.lines(timeout_ms = timeout), start = 1):
+                val status = consume(inout counts, number, item)?
+                if status != 0:
+                    return Ok(ExitStatus(status))
+    match json.encode(counts):
+        case Ok(summary):
+            stdout.write_line(summary)?
+        case Err(_):
+            return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

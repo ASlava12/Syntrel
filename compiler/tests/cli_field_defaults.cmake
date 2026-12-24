@@ -1,0 +1,244 @@
+string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
+set(dir "${BUILD_ROOT}/field-defaults-${id}")
+file(MAKE_DIRECTORY "${dir}")
+function(run status errors)
+    execute_process(COMMAND ${ARGN} RESULT_VARIABLE got OUTPUT_VARIABLE out ERROR_VARIABLE err
+        WORKING_DIRECTORY "${dir}" TIMEOUT 20)
+    if(NOT got STREQUAL "${status}" OR NOT out STREQUAL "" OR NOT err MATCHES "${errors}")
+        file(REMOVE_RECURSE "${dir}")
+        message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
+    endif()
+endfunction()
+file(WRITE "${dir}/model.lang" [=[module model
+
+function tag() -> Int:
+    return 17
+
+public function scaled(value: Int, by: Int = tag()) -> Int:
+    return value * by
+
+public struct Batch[T]:
+    items: List[T] = []
+    first: Option[T] = None
+    label: Int = tag()
+
+public struct Interval:
+    start: Int = 0
+    stop: Int
+    invariant start <= stop
+]=])
+file(WRITE "${dir}/probe.lang" [=[from model import Batch, Interval, scaled
+
+function tag() -> Int:
+    return 99
+
+function unreachable() -> Int:
+    assert false
+    return 0
+
+struct Counter:
+    var count: Int = 0
+    var sequence: Wrapping[UInt[8]] = 255
+    minimum: Option[Int] = None
+    invariant count >= 0
+
+struct Rectangle:
+    width: Int
+    height: Int = width
+    area: Int = width * height
+
+struct Pair[T]:
+    first: T
+    second: T = first
+
+struct Transform:
+    base: Int = 3
+    scale: (Int) -> Int effects [] = value => value * base
+    value: Int = 2
+
+struct Mixed:
+    x: Int
+    y: Int = tag()
+    z: Int
+    w: Int = unreachable()
+    counter: Counter = Counter()
+
+function next_value(inout cursor: Int) -> Int:
+    cursor += 1
+    return cursor
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    assert scaled(2) == 34
+    assert scaled(2, 5) == 10
+    var a = Counter()
+    a.sequence += 1
+    a.count += 2
+    assert a.sequence == 0
+    assert a.minimum == None
+    val b = Counter(4)
+    assert b.sequence == 255 and b.count == 4
+    var cursor = 0
+    val mixed = Mixed(z = next_value(inout cursor), x = next_value(inout cursor), w = 3)
+    assert cursor == 2 and mixed.x == 2 and mixed.z == 1
+    assert mixed.y == 99 and mixed.w == 3 and mixed.counter.count == 0
+
+    val square = Rectangle(next_value(inout cursor))
+    assert square.width == 3 and square.height == 3 and square.area == 9
+    assert cursor == 3
+    val rect = Rectangle(height = next_value(inout cursor), width = next_value(inout cursor))
+    assert cursor == 5 and rect.area == 20
+    val pair = Pair("twice")
+    assert pair.second == pair.first
+    val transform = Transform()
+    assert transform.scale(4) == 12
+    val empty: Batch[Text] = Batch()
+    assert empty.first == None and empty.items.length() == 0
+    assert empty.label == 17
+    val inferred = Batch(first = Some(42))
+    assert inferred.first == Some(42) and inferred.items.length() == 0
+    match Batch::[Int].try_create(label = 1):
+        case Ok(item):
+            assert item.first == None and item.label == 1
+        case Err(_):
+            return Ok(ExitStatus(3))
+
+    val valid = Interval(stop = 8)
+    assert valid.start == 0 and valid.stop == 8
+    match Interval.try_create(stop = -1):
+        case Err(_):
+            pass
+        case Ok(_):
+            return Ok(ExitStatus(4))
+    return Ok(ExitStatus(0))
+]=])
+foreach(mode start start-jit)
+    run(0 "^$" "${CLI}" "${mode}" probe.lang)
+endforeach()
+run(0 "^$" "${CLI}" build probe.lang "${dir}/probe")
+run(0 "^$" "${dir}/probe")
+file(WRITE "${dir}/defaults.lang" [=[struct Tile[T]:
+    value: T
+extend[T] Tile[T]:
+    function both(borrow self: Self, other: T = self.value) -> (T, T):
+        return (self.value, other)
+function stop() -> Int:
+    assert false
+    return 0
+function check(value: Int = stop()) -> Int:
+    return value
+function mix(a: Int, b: Int, c: Int = 10 * a + b) -> Int:
+    return c
+function borrow_x(borrow value: Text = "ok") -> Text:
+    return value
+function take_x(take value: Text = "ok") -> Text:
+    return value
+function repeat[T](value: T, items: List[T] = [value]) -> List[T]:
+    return items
+function square(value: Int, by: Int = value) -> Int:
+    return value * by
+function measure(width: Int, height: Int = width, area: Int = width * height) -> Int:
+    return area
+function pair[T](first: T, second: T = first) -> (T, T):
+    return (first, second)
+struct Point:
+    x: Int
+extend Point:
+    function scale(borrow self: Self, factor: Int = self.x) -> Int:
+        return self.x * factor
+function next(inout calls: Int) -> Int:
+    calls += 1
+    return calls
+function add(inout total: Int, amount: Int = total):
+    total += amount
+@entry
+function main():
+    var calls = 0
+    assert measure(next(inout calls)) == 1
+    assert calls == 1
+    assert measure(5) == 25
+    assert measure(5, height = 3) == 15
+    assert measure(5, area = 7) == 7
+    assert pair(15) == (15, 15)
+    assert pair("hi") == ("hi", "hi")
+    assert Point(4).scale() == 16
+    add(inout calls)
+    assert calls == 2
+    assert borrow_x() == "ok"
+    assert take_x() == "ok"
+    assert repeat(2) == [2]
+    assert (4 |> square) == 16
+    assert Tile(3).both() == (3, 3)
+    calls = 0
+    assert mix(b = next(inout calls), a = next(inout calls)) == 21
+    assert calls == 2
+    assert check(1) == 1
+]=])
+foreach(mode start start-jit)
+    run(0 "^$" "${CLI}" "${mode}" defaults.lang)
+endforeach()
+run(0 "^$" "${CLI}" build defaults.lang "${dir}/defaults")
+run(0 "^$" "${dir}/defaults")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/fixtures/pipe_defaults.lang" DESTINATION "${dir}")
+foreach(mode start start-jit)
+    run(0 "^$" "${CLI}" "${mode}" pipe_defaults.lang)
+endforeach()
+run(0 "^$" "${CLI}" build pipe_defaults.lang "${dir}/pipe_defaults")
+run(0 "^$" "${dir}/pipe_defaults")
+function(reject message body)
+    file(WRITE "${dir}/reject.lang" "${body}\n")
+    run(1 "${message}" "${CLI}" check reject.lang)
+endfunction()
+reject("E_LITERAL.*UInt" [=[function scale(x: UInt[8], factor: UInt[8] = 2) -> UInt[8]:
+    return x * factor
+function bad() -> UInt[8]:
+    return 256 |> scale]=])
+reject("E_TYPE" [=[function scale(x: UInt[8], factor: UInt[8] = 2) -> UInt[8]:
+    return x * factor
+function bad(n: Int) -> UInt[8]:
+    return n |> scale]=])
+reject("E_ARGUMENT.*required parameter follows" [=[function bad(x: Int = 1, y: Int):
+    pass]=])
+reject("E_ARGUMENT.*inout" [=[function bad(inout x: Int = 1):
+    pass]=])
+reject("E_NAME.*before initialization" [=[function bad(x: Int = y, y: Int = 1):
+    pass]=])
+reject("E_NAME.*before initialization" [=[function bad(x: Int = x):
+    pass]=])
+reject("E_EFFECT" [=[function bad(x: Result[Text, FileError] = files.read_text("bad")):
+    ignore x]=])
+reject("E_ENTRY" [=[@entry
+function main(args: List[Text] = []):
+    pass]=])
+reject("E_CONTRACT" [=[function bad(x: Int = get()?):
+    pass]=])
+reject("E_ARGUMENT.*missing required parameter" [=[function add(a: Int, b: Int = 1) -> Int:
+    return a + b
+function bad() -> Int:
+    return add(b = 2)]=])
+reject("E_ARGUMENT.*missing required field 'stop'" [=[from model import Interval
+function bad() -> Interval:
+    return Interval(1)]=])
+reject("E_ARGUMENT.*supplied twice" [=[from model import Interval
+function bad() -> Interval:
+    return Interval(1, start = 2)]=])
+reject("E_EFFECT.*Bad.value" [=[struct Bad:
+    value: Result[Text, FileError] = files.read_text("bad")]=])
+reject("E_NAME" [=[struct Bad:
+    value: Int = local
+function bad(local: Int) -> Bad:
+    return Bad()]=])
+reject("E_NAME.*before initialization" [=[function later() -> Int:
+    return 3
+struct Bad:
+    first: Int = later()
+    later: Int = 0]=])
+reject("E_NAME.*before initialization" [=[struct Bad:
+    first: Int = first]=])
+reject("E_LITERAL" [=[struct Bad:
+    value: Wrapping[UInt[8]] = 256]=])
+reject("E_INFER" [=[from model import Batch
+function bad() -> Int:
+    val unknown = Batch()
+    return unknown.label]=])
+file(REMOVE_RECURSE "${dir}")

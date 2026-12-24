@@ -1,0 +1,72 @@
+from std import json
+
+@derive(Serialize, Deserialize)
+struct Row:
+    @wire_name("user_id")
+    id: UInt[8]
+    label: Text
+    pair: Array[Int[16], 2]
+    tags: Option[List[Text]]
+    invariant id > 0
+
+function describe(error: json.BindError) -> Text:
+    match error:
+        case json.BindError.Syntax(reason):
+            match reason:
+                case json.ParseError.Invalid(i):
+                    return f"invalid {i}"
+                case json.ParseError.DuplicateKey(i):
+                    return f"duplicate {i}"
+                case json.ParseError.DepthLimit(i):
+                    return f"depth {i}"
+                case json.ParseError.NodeLimit(i):
+                    return f"nodes {i}"
+        case json.BindError.MissingField(key, i):
+            return f"missing {key} {i}"
+        case json.BindError.Expected(kind, i):
+            return f"expected {kind} {i}"
+        case json.BindError.OutOfRange(i):
+            return f"range {i}"
+        case json.BindError.Constraint(_, i):
+            return f"constraint {i}"
+        case json.BindError.LengthMismatch(expected, actual, i):
+            return f"length {expected} {actual} {i}"
+
+function inspect(data: Bytes) -> Result[Unit, ConsoleError]:
+    match json.deserialize_bytes::[Row](data, max_depth = 4, max_nodes = 16):
+        case Err(json.ByteBindError.Encoding(EncodingError.InvalidUtf8(i))):
+            stdout.write_line(f"utf8 {i}")?
+        case Err(json.ByteBindError.Binding(error)):
+            stdout.write_line(describe(error))?
+        case Ok(row):
+            match json.encode_bytes(row):
+                case Ok(raw):
+                    stdout.write_bytes(raw)?
+                    stdout.write_line("")?
+                case Err(_):
+                    assert false
+    return Ok(())
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match json.encode_bytes([1.0, 0.0 / 0.0]):
+        case Err(json.JsonError.NonFinite):
+            pass
+        case _:
+            assert false
+    val data = match files.read_bytes(args[0]):
+        case Ok(bytes):
+            bytes
+        case Err(_):
+            return Ok(ExitStatus(1))
+    var i: UInt[64] = 0
+    while i < data.byte_length():
+        if data.byte_length() - i < 2:
+            return Ok(ExitStatus(2))
+        val size = (data[i] as UInt[64]) * 256 + (data[i + 1] as UInt[64])
+        i += 2
+        if data.byte_length() - i < size:
+            return Ok(ExitStatus(2))
+        inspect(data[i:i + size])?
+        i += size
+    return Ok(ExitStatus(0))

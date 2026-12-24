@@ -1,0 +1,12 @@
+{
+  "contexts": 33,
+  "expressions": 9,
+  "layouts": 3,
+  "context_cases": 891,
+  "naming_cases": 6,
+  "failures": [],
+  "limitations": [
+    "syntax/context only; not type checking or execution",
+    "finite cross-product, not proof of ambiguity freedom"
+  ]
+}

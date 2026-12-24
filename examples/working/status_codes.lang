@@ -1,0 +1,16 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val labels = {
+        "200": "OK",
+        "404": "Not Found",
+        "503": "Service Unavailable",
+    }
+
+    for code in args:
+        val label = match labels.get(code):
+            case Some(text):
+                text
+            case None:
+                "Unknown"
+        console.write_line(f"{code}: {label}")?
+    return Ok(ExitStatus(0))

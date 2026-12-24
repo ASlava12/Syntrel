@@ -1,0 +1,32 @@
+module scores
+
+from std import numbers
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.is_empty():
+        console.write_line("Usage: scores SCORE... (0..100)")?
+        return Ok(ExitStatus(2))
+
+    val average = do:
+        var total = 0
+        var count = 0
+        for raw in args:
+            val score = match numbers.parse_int(raw):
+                case Ok(value) if value >= 0 and value <= 100:
+                    value
+                case _:
+                    console.write_line(f"Invalid score: {raw}")?
+                    return Ok(ExitStatus(2))
+            total += score
+            count += 1
+        total // count
+
+    val category = if average >= 80:
+        "high"
+    elif average >= 50:
+        "medium"
+    else:
+        "low"
+    console.write_line(f"Average (rounded down): {average} ({category})")?
+    return Ok(ExitStatus(0))

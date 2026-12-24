@@ -1,0 +1,11 @@
+module sensor
+
+public function read_count(count: Int) -> Result[Int]:
+    if count < 0:
+        return Err("negative")
+    if count > 100:
+        return Err(count)
+    return Ok(count)
+
+public function maximum() -> Int:
+    return 100

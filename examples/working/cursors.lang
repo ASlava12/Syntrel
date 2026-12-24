@@ -1,0 +1,29 @@
+# Pull one value, then pass the remaining cursor to a regular for loop.
+function first_two[C: Iterator[T], T](cursor: C) -> Option[(T, T)]:
+    match cursor.next():
+        case None:
+            return None
+        case Some((first, rest)):
+            match rest.next():
+                case None:
+                    return None
+                case Some((second, _)):
+                    return Some((first, second))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val words: List[Text] = ["skip", "apple", "pear"]
+    val rows = enumerate(words, start = 1)
+    val cursor = rows.iter()
+    match cursor.next():
+        case Some((_, rest)):
+            for (i, word) in rest:
+                stdout.write_line(f"{i} {word}")?
+        case None:
+            return Ok(ExitStatus(1))
+    match first_two(enumerate("🌳猫a").iter()):
+        case Some(((i, left), (j, right))):
+            stdout.write_line(f"{i} {left} {j} {right}")?
+        case None:
+            return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

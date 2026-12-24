@@ -1,0 +1,34 @@
+# The first nonempty line is the header. Preserve original line numbers.
+function read_header[S: Input[(UInt[64], Result[Text, FileError])]](inout rows: S) -> Result[Option[(UInt[64], Text)], UInt[64]]:
+    for (number, item) in rows:
+        match item:
+            case Ok(line):
+                if line != "":
+                    return Ok(Some((number, line)))
+            case Err(_):
+                return Err(number)
+    return Ok(None)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    with val rows = stdin.lines(max_bytes = 65536):
+        with val numbered = enumerate(inout rows, start = 1):
+            match read_header(inout numbered):
+                case Ok(Some((number, header))):
+                    stdout.write_line(f"Header at {number}: {header}")?
+                case Ok(None):
+                    stderr.write_line("Missing header")?
+                    return Ok(ExitStatus(2))
+                case Err(number):
+                    stderr.write_line(f"Cannot read line {number}")?
+                    return Ok(ExitStatus(1))
+
+            for (number, item) in numbered:
+                match item:
+                    case Ok(line):
+                        if line != "":
+                            stdout.write_line(f"{number}: {line}")?
+                    case Err(_):
+                        stderr.write_line(f"Cannot read line {number}")?
+                        return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

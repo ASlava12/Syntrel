@@ -1,0 +1,46 @@
+string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
+set(dir "${BUILD_ROOT}/steps-${id}")
+file(MAKE_DIRECTORY "${dir}")
+function(run status output errors)
+    execute_process(COMMAND ${ARGN} RESULT_VARIABLE got OUTPUT_VARIABLE out ERROR_VARIABLE err
+        WORKING_DIRECTORY "${dir}" TIMEOUT 120)
+    if(NOT got STREQUAL "${status}" OR NOT out STREQUAL "${output}" OR NOT err MATCHES "${errors}")
+        file(REMOVE_RECURSE "${dir}")
+        message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
+    endif()
+endfunction()
+set(limit "E_LIMIT.*execution step budget exhausted")
+set(probe "${dir}/args.lang")
+file(WRITE "${probe}" [=[function increment(n: Int) -> Int:
+    return n + 1
+
+@entry
+function main(args: List[Text]):
+    assert args == ["--steps", "0"]
+]=])
+foreach(mode start start-jit)
+    run(1 "" "${limit}" "${CLI}" "${mode}" --steps 1000000 "${SOURCE}")
+    run(0 "499999500000\n" "^$" "${CLI}" "${mode}" "${SOURCE}")
+    run(0 "" "^$" "${CLI}" "${mode}" --steps 1000 "${probe}" --steps 0)
+endforeach()
+foreach(mode run jit)
+    run(1 "" "${limit}" "${CLI}" "${mode}" --steps 1 "${probe}" increment 5)
+    run(0 "6\n" "^$" "${CLI}" "${mode}" --steps 18446744073709551615 "${probe}" increment 5)
+endforeach()
+foreach(bad 0 -3 1x 1.0 18446744073709551616)
+    run(1 "" "E_ARGUMENT" "${CLI}" start --steps "${bad}" "${SOURCE}")
+endforeach()
+run(1 "" "E_ARGUMENT" "${CLI}" build --steps 10 --steps 12 "${SOURCE}" "${dir}/bad")
+run(1 "" "E_ARGUMENT" "${CLI}" start --steps)
+run(0 "" "^$" "${CLI}" build --steps 1 "${SOURCE}" "${dir}/sum")
+run(1 "" "${limit}" "${dir}/sum")
+run(0 "" "^$" "${CLI}" build --steps 100000000 "${SOURCE}" "${dir}/sum")
+run(0 "499999500000\n" "^$" "${dir}/sum")
+file(WRITE "${dir}/commands" ":steps 100000000\n\n:quit\n")
+execute_process(COMMAND "${CLI}" build --session --steps 1 "${SOURCE}" "${dir}/session"
+    INPUT_FILE "${dir}/commands" RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 60)
+if(NOT status STREQUAL "0" OR err OR NOT out MATCHES "executable linked, [0-9]+ object cache bytes, functions: [1-9][0-9]* reused, 0 generated" OR NOT out MATCHES "executable unchanged")
+    message(FATAL_ERROR "session did not reuse native bodies after changing only the step budget [${out}] [${err}]")
+endif()
+run(0 "499999500000\n" "^$" "${dir}/session")
+file(REMOVE_RECURSE "${dir}")

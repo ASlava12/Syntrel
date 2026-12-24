@@ -1,0 +1,28 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args[0] == "line":
+        for item in stdin.lines():
+            match item:
+                case Ok("header"):
+                    break
+                case _:
+                    return Ok(ExitStatus(3))
+
+    for item in stdin.text_chunks(8):
+        match item:
+            case Ok(text):
+                stdout.write(text)?
+                if args[0] == "early":
+                    break
+            case Err(FileError.InvalidUtf8(offset)):
+                stderr.write_line(f"invalid at {offset}")?
+            case Err(_):
+                return Ok(ExitStatus(4))
+
+    for item in stdin.chunks(3):
+        match item:
+            case Ok(data):
+                stdout.write_bytes(data)?
+            case Err(_):
+                return Ok(ExitStatus(5))
+    return Ok(ExitStatus(0))

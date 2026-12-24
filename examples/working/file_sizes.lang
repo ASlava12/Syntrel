@@ -1,0 +1,27 @@
+module file_sizes
+
+function file_sizes(left: Text, right: Text) -> Result[(UInt[64], UInt[64]), FileError]:
+    effects [io, suspend]
+    val lengths = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => (files.read_bytes(left)?).byte_length())
+        val second = group.spawn(() => (files.read_bytes(right)?).byte_length())
+        (group.join(first)?, group.join(second)?)
+    return Ok(lengths)
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val (left, right) = match args:
+        case [a, b]:
+            (a, b)
+        case _:
+            console.write_line("Usage: file_sizes LEFT RIGHT")?
+            return Ok(ExitStatus(2))
+    match file_sizes(left, right):
+        case Ok((a, b)):
+            console.write_line(f"{left}: {a} bytes")?
+            console.write_line(f"{right}: {b} bytes")?
+            console.write_line(f"Total: {a + b} bytes")?
+            return Ok(ExitStatus(0))
+        case Err(_):
+            console.write_line("Cannot read input files")?
+            return Ok(ExitStatus(1))

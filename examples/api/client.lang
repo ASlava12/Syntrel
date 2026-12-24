@@ -1,0 +1,8 @@
+from batch import first
+
+val numbers: List[Int] = [12, 24]
+val names: List[Text] = ["temperature", "humidity"]
+val count = first(numbers)?
+val label = first(names)?
+assert count == 12
+assert label == "temperature"

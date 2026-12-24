@@ -1,0 +1,14 @@
+from stats import describe
+
+@test
+function empty_readings():
+    val values: List[Int] = []
+    assert describe(values) == "Нет измерений"
+
+@test
+function mixed_readings():
+    assert describe([12, -4]) == "Среднее: 8/2"
+
+@test
+function zero_is_a_reading():
+    assert describe([0]) == "Среднее: 0/1"

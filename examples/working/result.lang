@@ -1,0 +1,29 @@
+struct Division[T]:
+    quotient: T
+    remainder: T
+
+enum ArithmeticError:
+    ZeroDivisor
+
+function divide(a: Int, b: Int) -> Result[Division[Int], ArithmeticError]:
+    if b == 0:
+        return Err(ArithmeticError.ZeroDivisor)
+    return Ok(Division(a // b, a % b))
+
+function percentage(a: Int, b: Int) -> Result[Int, ArithmeticError]:
+    val result = divide(a * 100, b)?
+    return Ok(result.quotient)
+
+function as_option(a: Int, b: Int) -> Option[Division[Int]]:
+    return match divide(a, b):
+        case Ok(value):
+            Some(value)
+        case Err(_):
+            None
+
+function describe(value: Result[Division[Int], ArithmeticError]) -> Int:
+    return match value:
+        case Ok(division):
+            division.quotient
+        case Err(_):
+            0

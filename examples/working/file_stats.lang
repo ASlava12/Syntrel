@@ -1,0 +1,96 @@
+module file_stats
+
+from std import text, numbers, json
+
+@derive(Serialize)
+struct Mean:
+    numerator: Int
+    denominator: Int
+    invariant denominator > 0
+
+@derive(Serialize)
+struct Report:
+    count: Int
+    total: Int
+    mean: Option[Mean]
+
+function mean(count: Int, total: Int) -> Option[Mean]:
+    if count == 0:
+        return None
+    return Some(Mean(total, count))
+
+struct Stats:
+    var count: Int = 0
+    var total: Int = 0
+    invariant count >= 0
+
+enum ReportError:
+    File(path: Text, cause: FileError)
+    InvalidNumber(path: Text, line: Int, cause: numbers.IntParseError)
+
+function read_batch(path: Text) -> Result[Stats, ReportError]:
+    val content = match files.read_text(path):
+        case Ok(value):
+            value
+        case Err(error):
+            return Err(ReportError.File(path, error))
+
+    var stats = Stats()
+    var line_number = 0
+    for line in text.lines(content):
+        line_number += 1
+        val raw = line |> text.trim
+        if raw == "":
+            continue
+        match numbers.parse_int(raw):
+            case Ok(number):
+                stats.count += 1
+                stats.total += number
+            case Err(error):
+                return Err(ReportError.InvalidNumber(path, line_number, error))
+    return Ok(stats)
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val as_json = args.length() > 0 and args[0] == "--json"
+    var start: UInt[64] = 0
+    if as_json:
+        start = 1
+    if args.length() == start:
+        console.write_line("Usage: file-stats [--json] FILE ...")?
+        return Ok(ExitStatus(2))
+
+    var stats = Stats()
+    for path in args[start:]:
+        match read_batch(path):
+            case Ok(batch):
+                stats.count += batch.count
+                stats.total += batch.total
+            case Err(ReportError.File(source, _)):
+                console.write_line(f"Cannot read {source}")?
+                return Ok(ExitStatus(1))
+            case Err(ReportError.InvalidNumber(source, line, numbers.IntParseError.TooLong)):
+                console.write_line(f"{source}:{line}: integer too long")?
+                return Ok(ExitStatus(2))
+            case Err(ReportError.InvalidNumber(source, line, numbers.IntParseError.InvalidSyntax)):
+                console.write_line(f"{source}:{line}: invalid integer")?
+                return Ok(ExitStatus(2))
+
+    val report = Report(stats.count, stats.total, mean(stats.count, stats.total))
+    if as_json:
+        match json.encode(report):
+            case Ok(output):
+                console.write_line(output)?
+                return Ok(ExitStatus(0))
+            case Err(_):
+                console.write_line("Cannot encode report")?
+                return Ok(ExitStatus(1))
+
+    console.write_line(f"Count: {report.count}")?
+    console.write_line(f"Sum: {report.total}")?
+    match report.mean:
+        case Some(value):
+            console.write_line(f"Mean: {value.numerator}/{value.denominator}")?
+        case None:
+            console.write_line("No measurements")?
+    return Ok(ExitStatus(0))

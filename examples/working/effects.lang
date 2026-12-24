@@ -1,0 +1,23 @@
+# A local mutation does not escape the function.
+function increment(inout value: Int):
+    effects [mutate]
+    value += 1
+
+function local_count(value: Int) -> Int:
+    effects []
+    var count = value
+    increment(inout count)
+    return count
+
+function read(value: Shared[Int]) -> Int:
+    effects []
+    return value.get()
+
+function fresh(value: Int) -> Shared[Int]:
+    effects [identity]
+    return Shared(value)
+
+function report(value: Int) -> (Int, Bool):
+    val first = fresh(local_count(value))
+    val second = fresh(local_count(value))
+    return (read(first), first != second)

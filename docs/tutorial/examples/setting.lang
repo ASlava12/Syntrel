@@ -1,0 +1,19 @@
+from std import text
+
+function parse_setting(line: Text) -> Result[(Text, Text), Text]:
+    val (key, value) = text.split_once(line, "=").ok_or("Ожидалось имя=значение")?
+    val name = text.trim(key)
+    if name.is_empty():
+        return Err("Пустое имя")
+    return Ok((name, value))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    for line in args:
+        match parse_setting(line):
+            case Ok((name, value)):
+                stdout.write_line(f"{name}: {value}")?
+            case Err(message):
+                stderr.write_line(message)?
+                return Ok(ExitStatus(2))
+    return Ok(ExitStatus(0))

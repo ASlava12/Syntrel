@@ -1,0 +1,9 @@
+import stable.shipping as current
+import trial.shipping as candidate
+
+val items = 3
+val before = current.total(current.quote(items))
+val after = candidate.total(candidate.quote(items))
+val difference = after - before
+
+console.write_line(f"Stable: {before}, preview: {after}, difference: {difference}")?

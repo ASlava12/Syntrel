@@ -1,0 +1,14 @@
+from std import list, text
+
+function format_tags(tags: List[Text]) -> Text:
+    return (
+        tags
+        |> list.map(it, text.trim)
+        |> list.filter(it, tag => not tag.is_empty())
+        |> text.join(it, ", ")
+    )
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    stdout.write_line(format_tags(args))?
+    return Ok(ExitStatus(0))

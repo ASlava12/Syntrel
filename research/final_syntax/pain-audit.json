@@ -1,0 +1,598 @@
+{
+  "results": [
+    {
+      "id": "layout_else",
+      "group": "G06",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "if ready:\n    work()\nelse:\n    wait()",
+      "diagnostic": null
+    },
+    {
+      "id": "layout_bad_dedent",
+      "group": "G06",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "if ready:\n    work()\n  wait()",
+      "diagnostic": "3:3: dedent does not match prior levels [0, 4]; got 2"
+    },
+    {
+      "id": "layout_comment_only",
+      "group": "G06",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "if ready:\n    # comment\n    work()\n    # end",
+      "diagnostic": null
+    },
+    {
+      "id": "layout_tabs",
+      "group": "G06",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "if ready:\n\twork()",
+      "diagnostic": "2:1: expected an indented block after ':'; add four spaces or use pass for an empty block; block opened here at 1:9"
+    },
+    {
+      "id": "layout_continuation",
+      "group": "G06",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val total = (a\n    + b)",
+      "diagnostic": null
+    },
+    {
+      "id": "layout_no_continuation",
+      "group": "G06",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val total = a\n    + b",
+      "diagnostic": "2:5: unexpected indentation; previous logical line does not open a block; previous logical line ends at 1:13"
+    },
+    {
+      "id": "assignment_condition",
+      "group": "G01",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "if x = y:\n    work()",
+      "diagnostic": "1:6: unexpected '='; expected '!=', '%', '&', '(', '*', '**', '+', '-', or 23 other alternatives"
+    },
+    {
+      "id": "assignment_chain",
+      "group": "G01",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "x = y = 1",
+      "diagnostic": "1:7: unexpected '='; expected '!=', '%', '&', '(', '*', '**', '+', '-', or 23 other alternatives"
+    },
+    {
+      "id": "increment",
+      "group": "G02",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val a = x++",
+      "diagnostic": "1:11: adjacent ++/-- are not operators; separate the signs with spaces"
+    },
+    {
+      "id": "effect_sequence",
+      "group": "G05",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val a = f(), g()",
+      "diagnostic": "1:12: unexpected ','; expected '!=', '%', '&', '(', '*', '**', '+', '-', or 22 other alternatives"
+    },
+    {
+      "id": "explicit_short_circuit",
+      "group": "G03",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val ok = ready and not failed",
+      "diagnostic": null
+    },
+    {
+      "id": "symbolic_logic",
+      "group": "G03",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val ok = ready && not failed",
+      "diagnostic": "1:17: unexpected '&'; expected an expression"
+    },
+    {
+      "id": "numeric_word_boundary",
+      "group": "G03",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val ok = 1and true",
+      "diagnostic": "1:11: numeric literal and following word require a separator"
+    },
+    {
+      "id": "comparison_chain",
+      "group": "G04",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val ok = a < b < c",
+      "diagnostic": "1:16: unexpected '<'; expected '%', '&', '(', '*', '**', '+', '-', '.', or 14 other alternatives"
+    },
+    {
+      "id": "bit_compare_parenthesized",
+      "group": "G04",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val ok = (flags & mask) != 0",
+      "diagnostic": null
+    },
+    {
+      "id": "bit_compare_unparenthesized",
+      "group": "G04",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val ok = flags & mask != 0",
+      "diagnostic": "1:10: parenthesize mixed arithmetic, bitwise, shift or comparison operators"
+    },
+    {
+      "id": "mixed_shift_sum",
+      "group": "G04",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val shifted = value << offset + 1",
+      "diagnostic": "1:24: parenthesize mixed arithmetic, bitwise, shift or comparison operators"
+    },
+    {
+      "id": "mixed_shift_sum_grouped",
+      "group": "G04",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val shifted = value << (offset + 1)",
+      "diagnostic": null
+    },
+    {
+      "id": "pipe_step",
+      "group": "G08",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val y = source |> filter(it, good) |> collect",
+      "diagnostic": null
+    },
+    {
+      "id": "pipe_error_postfix",
+      "group": "G09",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val y = source |> parse?",
+      "diagnostic": null
+    },
+    {
+      "id": "pipe_error_grouped",
+      "group": "G09",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val y = (source |> parse)?",
+      "diagnostic": null
+    },
+    {
+      "id": "pipe_comparison_grouped",
+      "group": "G04",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val ok = (source |> transform) == target",
+      "diagnostic": null
+    },
+    {
+      "id": "pipe_bound_method",
+      "group": "G08",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val y = source |> object.transform",
+      "diagnostic": null
+    },
+    {
+      "id": "pipe_factory_method",
+      "group": "G08",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val y = source |> factory().transform()",
+      "diagnostic": "1:28: unexpected '.'; expected '?', '|>' or end of line"
+    },
+    {
+      "id": "pipe_named_first",
+      "group": "G08",
+      "scope": "semantic",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "DEFERRED",
+      "source": "val y = source |> f(it, value = other)",
+      "diagnostic": null
+    },
+    {
+      "id": "generic_index_distinct",
+      "group": "G07",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val y = f::[List[Int]](items[0])",
+      "diagnostic": null
+    },
+    {
+      "id": "generic_old_angle",
+      "group": "G07",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val y = f<List[Int]>(x)",
+      "diagnostic": "1:20: unexpected '>'; expected '%', '&', '(', '*', '**', '+', '-', '.', or 14 other alternatives"
+    },
+    {
+      "id": "value_if_no_else",
+      "group": "G06",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "val y = if ready:\n    1",
+      "diagnostic": "1:9: if used as a value requires else"
+    },
+    {
+      "id": "value_do_nested_if",
+      "group": "G06",
+      "scope": "semantic",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "DEFERRED",
+      "source": "val y = do:\n    if ready:\n        1\n    else:\n        2",
+      "diagnostic": null
+    },
+    {
+      "id": "lambda_simple",
+      "group": "G08",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val f = (x) => x + 1",
+      "diagnostic": null
+    },
+    {
+      "id": "default_after_required",
+      "group": "G07",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "function f(x = 0, y: Int):\n    pass",
+      "diagnostic": "1:19: required parameter after default parameter; first default parameter at 1:12"
+    },
+    {
+      "id": "named_duplicate",
+      "group": "G07",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "f(x = 1, x = 2)",
+      "diagnostic": "1:10: duplicate argument name: x; previous binding at 1:3"
+    },
+    {
+      "id": "pattern_capture_explicit",
+      "group": "G07",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "match x:\n    case Some(val number):\n        print(number)",
+      "diagnostic": null
+    },
+    {
+      "id": "pattern_duplicate_capture",
+      "group": "G07",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "match x:\n    case (val a, val a):\n        pass",
+      "diagnostic": "2:22: duplicate pattern binding: a; previous binding at 2:15"
+    },
+    {
+      "id": "pattern_alt_different_capture",
+      "group": "G07",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "match x:\n    case A(val a) | B(val b):\n        pass",
+      "diagnostic": "2:21: pattern alternatives must bind the same names (missing a; unexpected b); first alternative at 2:10"
+    },
+    {
+      "id": "return_defer",
+      "group": "G09",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "function f():\n    defer:\n        return 1",
+      "diagnostic": "3:9: return requires a function or explicitly typed do body and cannot exit a defer"
+    },
+    {
+      "id": "propagate_defer",
+      "group": "G09",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "function f():\n    defer:\n        print(load()?)",
+      "diagnostic": "3:21: cannot propagate out of this context"
+    },
+    {
+      "id": "propagate_defer_interpolation",
+      "group": "G09",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "function f():\n    defer:\n        print(f\"{load()?}\")",
+      "diagnostic": "3:24: invalid interpolation context: cannot propagate out of this context"
+    },
+    {
+      "id": "propagate_contract",
+      "group": "G09",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "function f():\n    requires load()?\n    pass",
+      "diagnostic": "2:20: cannot propagate out of this context"
+    },
+    {
+      "id": "propagate_contract_interpolation",
+      "group": "G09",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "function f():\n    requires f\"{load()?}\" == \"x\"\n    pass",
+      "diagnostic": "2:23: invalid interpolation context: cannot propagate out of this context"
+    },
+    {
+      "id": "propagate_comptime_interpolation",
+      "group": "G09",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "comptime:\n    print(f\"{load()?}\")",
+      "diagnostic": "2:20: invalid interpolation context: cannot propagate out of this context"
+    },
+    {
+      "id": "propagate_attr",
+      "group": "G09",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "@tag(load()?)\nfunction f():\n    pass",
+      "diagnostic": "1:12: cannot propagate out of this context"
+    },
+    {
+      "id": "propagate_default",
+      "group": "G09",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "function f(x = load()? ):\n    pass",
+      "diagnostic": "1:22: cannot propagate out of this context"
+    },
+    {
+      "id": "attr_empty",
+      "group": "G07",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "@entry()\nfunction main():\n    pass",
+      "diagnostic": "1:8: unexpected ')'; expected an expression, '_', 'borrow', 'inout', 'share' or 'take'"
+    },
+    {
+      "id": "entry_and_statement",
+      "group": "G12",
+      "scope": "normative",
+      "expected_accept": false,
+      "actual_accept": false,
+      "status": "MATCH",
+      "source": "@entry\nfunction main():\n    pass\nprint(1)",
+      "diagnostic": "4:1: @entry cannot coexist with executable top-level script statements"
+    },
+    {
+      "id": "entry_module_comment",
+      "group": "G12",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "# comment\nmodule sample\n@entry\nfunction start():\n    pass",
+      "diagnostic": null
+    },
+    {
+      "id": "legacy_names_ordinary",
+      "group": "G12",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val async = 1\nval await = 2\nval null = 3",
+      "diagnostic": null
+    },
+    {
+      "id": "unicode_nfc",
+      "group": "accessibility",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val размер = 1",
+      "diagnostic": null
+    },
+    {
+      "id": "unicode_mixed_scripts",
+      "group": "accessibility",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val pаy = 1",
+      "diagnostic": null
+    },
+    {
+      "id": "bool_truthiness",
+      "group": "G03",
+      "scope": "semantic",
+      "expected_accept": false,
+      "actual_accept": true,
+      "status": "DEFERRED",
+      "source": "if 1:\n    work()",
+      "diagnostic": null
+    },
+    {
+      "id": "immutable_reassignment",
+      "group": "G10",
+      "scope": "semantic",
+      "expected_accept": false,
+      "actual_accept": true,
+      "status": "DEFERRED",
+      "source": "val count = 1\ncount = 2",
+      "diagnostic": null
+    },
+    {
+      "id": "unhandled_result",
+      "group": "G09",
+      "scope": "semantic",
+      "expected_accept": false,
+      "actual_accept": true,
+      "status": "DEFERRED",
+      "source": "files.read_text(path)",
+      "diagnostic": null
+    },
+    {
+      "id": "camel_case_allowed",
+      "group": "naming",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val someObject = 1",
+      "diagnostic": null
+    },
+    {
+      "id": "pascal_value_allowed",
+      "group": "naming",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "val SomeObject = 1",
+      "diagnostic": null
+    },
+    {
+      "id": "snake_type_allowed",
+      "group": "naming",
+      "scope": "normative",
+      "expected_accept": true,
+      "actual_accept": true,
+      "status": "MATCH",
+      "source": "struct some_type:\n    pass",
+      "diagnostic": null
+    }
+  ],
+  "counts": {
+    "MATCH": 50,
+    "DEFERRED": 5
+  },
+  "operator_tree_collisions": [],
+  "naming": {
+    "counts": {
+      "binding": {
+        "snake_case": 229
+      },
+      "parameter": {
+        "snake_case": 112
+      },
+      "attribute": {
+        "snake_case": 35
+      },
+      "function": {
+        "snake_case": 84
+      },
+      "field": {
+        "snake_case": 61
+      },
+      "type": {
+        "PascalCase": 29
+      },
+      "generic": {
+        "uppercase": 12
+      },
+      "variant": {
+        "PascalCase": 20
+      },
+      "effect": {
+        "snake_case": 4
+      },
+      "module": {
+        "snake_case": 22
+      }
+    },
+    "exceptions": [],
+    "deferred": [],
+    "unicode_warnings": [],
+    "shadowing": [],
+    "scope": "syntactic name categories, lexical shadowing and file-local Unicode warnings including parsed interpolation; not resolved imports, constants, FFI names or semantic scopes"
+  }
+}

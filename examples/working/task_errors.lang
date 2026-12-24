@@ -1,0 +1,51 @@
+struct Missing:
+    name: Text
+
+struct Invalid:
+    value: Int
+
+struct Offline:
+    service: Text
+
+enum Failure:
+    Network(error: Offline)
+    Input(error: Missing)
+    Data(error: Invalid)
+
+function lookup(ok: Bool) -> Result[Int, Missing]:
+    if not ok:
+        return Err(Missing("temperature"))
+    return Ok(10)
+
+function validate(ok: Bool) -> Result[Int, Invalid]:
+    if not ok:
+        return Err(Invalid(-5))
+    return Ok(20)
+
+function fetch(ok: Bool) -> Result[Int, Offline]:
+    if not ok:
+        return Err(Offline("metrics"))
+    return Ok(12)
+
+function compute(a: Bool, b: Bool, c: Bool) -> Result[Int, Failure]:
+    val (left, right) = with val group = tasks.scope():
+        val first = group.spawn(() => lookup(a)? + validate(b)?)
+        val second = group.spawn(() => fetch(c))
+        (group.join(first)?, group.join(second)?)
+    return Ok(left + right)
+
+function probe(a: Bool, b: Bool, c: Bool) -> Text:
+    return match compute(a, b, c):
+        case Ok(n):
+            f"{n}"
+        case Err(Failure.Network(cause)):
+            cause.service
+        case Err(Failure.Input(cause)):
+            cause.name
+        case Err(Failure.Data(cause)):
+            f"{cause.value}"
+
+assert probe(true, true, true) == "42"
+assert probe(false, false, false) == "temperature"
+assert probe(true, false, false) == "-5"
+assert probe(true, true, false) == "metrics"

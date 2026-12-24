@@ -1,0 +1,68 @@
+function check_tasks(path: Text, cap: UInt[64]) -> Result[Unit, FileError]:
+    val (a, b, c) = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => files.read_bytes(path, max_bytes = cap))
+        val second = group.spawn(() => files.read_text(path, max_bytes = 3))
+        val third = group.spawn(() => files.read_text(path))
+        (group.join(first)?, group.join(second), group.join(third))
+    assert a == "💡".encode_utf8()
+    match b:
+        case Err(FileError.TooLarge):
+            pass
+        case _:
+            assert false
+    assert c? == "💡"
+    return Ok(())
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, FileError]:
+    val path = args[0]
+    if args.length() > 4:
+        var size: UInt[64] = 8190
+        for file in args:
+            match files.read_bytes(file, max_bytes = size - 1):
+                case Err(FileError.TooLarge):
+                    pass
+                case _:
+                    assert false
+            val bytes = files.read_bytes(file, max_bytes = size)?
+            assert bytes.byte_length() == size
+            assert (files.read_text(file, max_bytes = size + 1)?).encode_utf8() == bytes
+            size += 1
+        return Ok(ExitStatus(0))
+    if args.length() == 1:
+        val data = files.read_bytes(path, max_bytes = 18446744073709551615)?
+        assert data.byte_length() == 4
+        return Ok(ExitStatus(0))
+    if args.length() == 2:
+        check_tasks(path, 4)?
+        return Ok(ExitStatus(0))
+    if args.length() == 4:
+        val data = files.read_bytes(path, max_bytes = 4)?
+        assert data.byte_length() <= 4
+        return Ok(ExitStatus(0))
+    val limit: UInt[64] = 4
+    match files.read_bytes(path = path, max_bytes = 0):
+        case Err(FileError.TooLarge):
+            pass
+        case _:
+            assert false
+    match files.read_text(path, limit - 1):
+        case Err(FileError.TooLarge):
+            pass
+        case _:
+            assert false
+    match files.read_text(args[1], max_bytes = limit):
+        case Err(FileError.TooLarge):
+            pass
+        case _:
+            assert false
+    assert files.read_text(args[2], max_bytes = 0)? == ""
+    assert files.read_bytes(args[2], 0)? == b""
+    assert files.read_bytes(path, max_bytes = limit)? == "💡".encode_utf8()
+    assert files.read_text(path, max_bytes = limit)? == "💡"
+    match files.read_text(args[1], max_bytes = 5):
+        case Err(FileError.InvalidUtf8(2)):
+            pass
+        case _:
+            assert false
+    return Ok(ExitStatus(0))

@@ -1,0 +1,151 @@
+from std import json
+
+@derive(Serialize, Deserialize)
+struct Value:
+    @wire_name("user_id")
+    id: UInt[8]
+    label: Text
+    active: Bool
+    extra: Option[List[Int]]
+    invariant id > 0
+
+@derive(Deserialize)
+struct Page[T]:
+    rows: List[T]
+
+function verify():
+    assert json.decode_bytes(b"[1]").map(_ => true).recover(_ => false)
+    assert json.decode("[1]", max_nodes = 1).map(_ => false).recover(e => e == json.ParseError.NodeLimit(1))
+    assert json.decode("[]", max_depth = 0).map(_ => false).recover(e => e == json.ParseError.DepthLimit(0))
+    assert json.decode_string_array("[]").map(_ => true).recover(_ => false)
+    val page = json.deserialize::[Page[Value]]("{\"rows\":[{\"user_id\":7,\"label\":\"猫\",\"active\":true,\"other\":{}},{\"active\":false,\"user_id\":9,\"label\":\"\",\"extra\":[1,-2]}]}", 5, 24)
+    match page:
+        case Ok(data):
+            assert data.rows.length() == 2
+            assert data.rows[0] == Value(7, "猫", true, None)
+            assert data.rows[1] == Value(9, "", false, Some([1, -2]))
+            val encoded = json.encode(data.rows).recover(_ => "")
+            match json.deserialize::[List[Value]](encoded, 4, 24):
+                case Ok(rows):
+                    assert rows == data.rows
+                case Err(_):
+                    assert false
+        case Err(_):
+            assert false
+    match json.deserialize::[Value]("{\"user_id\":0,\"label\":\"x\",\"active\":true}", 2, 8):
+        case Err(json.BindError.Constraint(_, 0)):
+            pass
+        case _:
+            assert false
+    match json.deserialize::[Value](" {}", 1, 1):
+        case Err(json.BindError.MissingField("user_id", 1)):
+            pass
+        case _:
+            assert false
+    match json.deserialize::[Value]("null", 0, 1):
+        case Err(json.BindError.Expected("object", 0)):
+            pass
+        case _:
+            assert false
+    match json.deserialize::[List[Wrapping[UInt[8]]]]("[1, 256]", 1, 3):
+        case Err(json.BindError.OutOfRange(4)):
+            pass
+        case _:
+            assert false
+    match json.deserialize::[Int]("3.0", 0, 1):
+        case Err(json.BindError.Expected("integer", 0)):
+            pass
+        case _:
+            assert false
+    match json.deserialize::[Option[Text]]("null", 0, 1):
+        case Ok(None):
+            pass
+        case _:
+            assert false
+    match json.deserialize::[Bool]("true", 0, 0):
+        case Err(json.BindError.Syntax(json.ParseError.NodeLimit(0))):
+            pass
+        case _:
+            assert false
+    assert json.deserialize::[Float[64]]("-1.25e1", 0, 1).recover(_ => 0.0) == -12.5
+    assert json.deserialize::[Char]("\"🍎\"", 0, 1).recover(_ => 'a') == '🍎'
+    match json.decode("{\"n\":-128}", 1, 2):
+        case Ok(doc):
+            match doc.field("n"):
+                case Some(child):
+                    assert json.from_document::[Int[8]](child).recover(_ => 0) == -128
+                case None:
+                    assert false
+        case Err(_):
+            assert false
+
+@derive(Serialize, Deserialize)
+struct Pair[T]:
+    values: Array[T, 2]
+
+@derive(Deserialize)
+struct Empty:
+    pass
+
+@derive(Serialize, Deserialize)
+struct Row:
+    flag: Bool
+    bits: UInt[9]
+    number: Int[129]
+    values: List[Text]
+
+function fixed_arrays():
+    val raw = "[{\"flag\":false,\"bits\":511,\"number\":-340282366920938463463374607431768211456,\"values\":[\"a\",\"猫\"]},{\"flag\":true,\"bits\":0,\"number\":340282366920938463463374607431768211455,\"values\":[]}]"
+    match json.deserialize::[Array[Row, 2]](raw, 4, 20):
+        case Ok(rows):
+            assert json.encode(rows).recover(_ => "") == raw
+        case Err(_):
+            assert false
+    match json.deserialize::[Array[Int, 0]]("[]", 1, 1):
+        case Ok(values):
+            assert values.length() == 0
+        case Err(_):
+            assert false
+    match json.deserialize::[Array[Empty, 2]]("[{},{}]", 2, 3):
+        case Ok(values):
+            assert values.length() == 2
+        case Err(_):
+            assert false
+    match json.deserialize::[Pair[Array[UInt[7], 2]]]("{\"values\":[[0,1],[126,127]]}", 3, 8):
+        case Ok(pair):
+            assert pair.values[1][0] == 126
+            assert json.encode(pair).recover(_ => "") == "{\"values\":[[0,1],[126,127]]}"
+        case Err(_):
+            assert false
+    match json.deserialize::[Array[Option[List[Text]], 2]]("[[\"猫\",\"a\"],null]", 2, 5):
+        case Ok(values):
+            assert values[0] == Some(["猫", "a"])
+            assert values[1] == None
+        case Err(_):
+            assert false
+    match json.deserialize::[Array[Int, 2]]("[\"not an integer\"]", 1, 2):
+        case Err(json.BindError.LengthMismatch(2, 1, 0)):
+            pass
+        case _:
+            assert false
+    match json.deserialize::[Pair[Int]]("{\"values\":[1,2,3]}", 2, 5):
+        case Err(json.BindError.LengthMismatch(2, 3, 10)):
+            pass
+        case _:
+            assert false
+    match json.deserialize::[Array[Int, 0]]("{}", 1, 1):
+        case Err(json.BindError.Expected("array", 0)):
+            pass
+        case _:
+            assert false
+    match json.deserialize::[Array[UInt[8], 2]]("[1, 256]", 1, 3):
+        case Err(json.BindError.OutOfRange(4)):
+            pass
+        case _:
+            assert false
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    verify()
+    fixed_arrays()
+    return Ok(ExitStatus(0))

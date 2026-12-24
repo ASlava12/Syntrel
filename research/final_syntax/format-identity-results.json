@@ -1,0 +1,18 @@
+{
+  "pairs": 24,
+  "pair_checks": 48,
+  "source_checks": 186,
+  "generated_candidates": 200,
+  "generated_source_checks": 76,
+  "metadata_checks": 2,
+  "field_checks": 288,
+  "changed_normalizations": 186,
+  "idempotence_checks": 186,
+  "depth": 300,
+  "deep_checks": 2,
+  "failures": [],
+  "limitations": [
+    "conservative structural formatting identity, not full semantic equivalence",
+    "reference boundary formatter only; no doc-comment association or production formatter"
+  ]
+}

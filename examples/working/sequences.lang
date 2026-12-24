@@ -1,0 +1,18 @@
+# Unicode scalar indexing, strict slicing and explicitly handled errors.
+function inspect(text: Text, index: Int) -> record(character: Option[Char], reversed: Text, every_second: Text):
+    return record(character = text.get(index), reversed = text[::-1], every_second = text[::2])
+
+function select(text: Text, start: Int, stop: Int, step: Int) -> Result[Text, SequenceError]:
+    return text.try_slice(start, stop, step)
+
+function describe(character: Char) -> record(code_point: UInt[32], text: Text):
+    return record(code_point = character.code_point(), text = character.to_text())
+
+function decode_scalar(number: Int) -> Result[Char, ConversionError]:
+    return number.try_as::[Char]()
+
+function reverse_bytes(data: Bytes) -> Bytes:
+    return data[::-1]
+
+function character_from_pair(pair: (Char, Char)) -> Char:
+    return pair[1]

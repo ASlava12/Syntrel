@@ -1,0 +1,29 @@
+module average_cli
+
+from floating import average
+
+function calculate(args: List[Text]) -> Result[Float[64], FloatParseError]:
+    val left = args[0].parse_float::[Float[64]]()?
+    val right = args[1].parse_float::[Float[64]]()?
+    return Ok(average(left, right))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() != 2:
+        console.write_line("Usage: average LEFT RIGHT")?
+        return Ok(ExitStatus(2))
+
+    match calculate(args):
+        case Ok(value):
+            console.write_line(f"Average: {value}")?
+            return Ok(ExitStatus(0))
+        case Err(error):
+            val message = match error:
+                case FloatParseError.InvalidSyntax:
+                    "Expected a decimal number"
+                case FloatParseError.OutOfRange:
+                    "Number is outside Float[64] range"
+                case FloatParseError.TooLong:
+                    "Number exceeds the text length limit"
+            console.write_line(message)?
+            return Ok(ExitStatus(2))

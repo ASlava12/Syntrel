@@ -1,0 +1,219 @@
+module std.iter
+
+public struct Mapped[S, C, T, U]:
+    module source: S
+    module transform: (T) -> U effects []
+
+public struct MapCursor[C, T, U]:
+    module cursor: C
+    module transform: (T) -> U effects []
+
+impl[S, C, T, U] Iterable[MapCursor[C, T, U]] for Mapped[S, C, T, U]:
+    function iter(self: Self) -> MapCursor[C, T, U]:
+        return MapCursor(self.source.iter(), self.transform)
+
+impl[C, T, U] Iterator[U] for MapCursor[C, T, U]:
+    function next(self: Self) -> Option[(U, Self)]:
+        match self.cursor.next():
+            case None:
+                return None
+            case Some((item, rest)):
+                return Some((self.transform(item), MapCursor(rest, self.transform)))
+
+## Transform each item only when requested by the consumer.
+public function map[S: Iterable[C], C: Iterator[T], T, U](source: S, transform: (T) -> U effects []) -> Mapped[S, C, T, U]:
+    return Mapped::[S, C, T, U](source, transform)
+
+public struct Filtered[S, C, T]:
+    module source: S
+    module predicate: (T) -> Bool effects []
+
+public struct FilterCursor[C, T]:
+    module cursor: C
+    module predicate: (T) -> Bool effects []
+
+impl[S, C, T] Iterable[FilterCursor[C, T]] for Filtered[S, C, T]:
+    function iter(self: Self) -> FilterCursor[C, T]:
+        return FilterCursor(self.source.iter(), self.predicate)
+
+impl[C, T] Iterator[T] for FilterCursor[C, T]:
+    function next(self: Self) -> Option[(T, Self)]:
+        var cursor = self.cursor
+        while true:
+            match cursor.next():
+                case None:
+                    return None
+                case Some((item, rest)):
+                    if self.predicate(item):
+                        return Some((item, FilterCursor(rest, self.predicate)))
+                    cursor = rest
+        return None
+
+## Yield matching items in order. Each request scans only until the next match or end.
+public function filter[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T) -> Bool effects []) -> Filtered[S, C, T]:
+    return Filtered::[S, C, T](source, predicate)
+
+impl[C, T, U] Iterable[MapCursor[C, T, U]] for MapCursor[C, T, U]:
+    function iter(self: Self) -> Self:
+        return self
+
+impl[C, T] Iterable[FilterCursor[C, T]] for FilterCursor[C, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+public struct Limited[S, C, T]:
+    module source: S
+    module count: UInt[64]
+
+public struct LimitCursor[C, T]:
+    module cursor: Option[C]
+    module remaining: UInt[64]
+
+impl[S, C, T] Iterable[LimitCursor[C, T]] for Limited[S, C, T]:
+    function iter(self: Self) -> LimitCursor[C, T]:
+        if self.count == 0:
+            return LimitCursor::[C, T](None, 0)
+        return LimitCursor::[C, T](Some(self.source.iter()), self.count)
+
+impl[C, T] Iterator[T] for LimitCursor[C, T]:
+    function next(self: Self) -> Option[(T, Self)]:
+        if self.remaining == 0:
+            return None
+        match self.cursor:
+            case None:
+                return None
+            case Some(cursor):
+                match cursor.next():
+                    case None:
+                        return None
+                    case Some((item, rest)):
+                        if self.remaining == 1:
+                            return Some((item, LimitCursor::[C, T](None, 0)))
+                        return Some((item, LimitCursor::[C, T](Some(rest), self.remaining - 1)))
+
+impl[C, T] Iterable[LimitCursor[C, T]] for LimitCursor[C, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Yield at most count items. A zero limit never starts the source.
+public function limit[S: Iterable[C], C: Iterator[T], T](source: S, count: UInt[64]) -> Limited[S, C, T]:
+    return Limited::[S, C, T](source, count)
+
+## Return the first matching item, or None when no item matches.
+public function find[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T) -> Bool effects []) -> Option[T]:
+    for item in source:
+        if predicate(item):
+            return Some(item)
+    return None
+
+## Stop at the first match. An empty source returns false.
+public function any[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T) -> Bool effects []) -> Bool:
+    for item in source:
+        if predicate(item):
+            return true
+    return false
+
+## Stop at the first failed check. An empty source returns true.
+public function all[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T) -> Bool effects []) -> Bool:
+    for item in source:
+        if not predicate(item):
+            return false
+    return true
+
+## Update an accumulator in traversal order. An empty source returns initial.
+public function fold[S: Iterable[C], C: Iterator[T], T, A](source: S, initial: A, combine: (A, T) -> A effects []) -> A:
+    var accumulator = initial
+    for item in source:
+        accumulator = combine(accumulator, item)
+    return accumulator
+
+## Fold in order and return the first error without requesting another item.
+public function try_fold[S: Iterable[C], C: Iterator[T], T, A, E](source: S, initial: A, combine: (A, T) -> Result[A, E] effects []) -> Result[A, E]:
+    var accumulator = initial
+    for item in source:
+        accumulator = combine(accumulator, item)?
+    return Ok(accumulator)
+
+## Start with the first item and combine from left to right. An empty source returns None.
+public function reduce[S: Iterable[C], C: Iterator[T], T](source: S, combine: (T, T) -> T effects []) -> Option[T]:
+    var result: Option[T] = None
+    for item in source:
+        match result:
+            case None:
+                result = Some(item)
+            case Some(previous):
+                result = Some(combine(previous, item))
+    return result
+
+public struct Zipped[L, R, C, D, T, U]:
+    module left: L
+    module right: R
+
+public struct ZipCursor[C, D, T, U]:
+    module left: C
+    module right: D
+
+impl[L, R, C, D, T, U] Iterable[ZipCursor[C, D, T, U]] for Zipped[L, R, C, D, T, U]:
+    function iter(self: Self) -> ZipCursor[C, D, T, U]:
+        return ZipCursor::[C, D, T, U](self.left.iter(), self.right.iter())
+
+impl[C, D, T, U] Iterator[(T, U)] for ZipCursor[C, D, T, U]:
+    function next(self: Self) -> Option[((T, U), Self)]:
+        match self.left.next():
+            case None:
+                return None
+            case Some((a, left_rest)):
+                match self.right.next():
+                    case None:
+                        return None
+                    case Some((b, right_rest)):
+                        return Some(((a, b), ZipCursor::[C, D, T, U](left_rest, right_rest)))
+
+impl[C, D, T, U] Iterable[ZipCursor[C, D, T, U]] for ZipCursor[C, D, T, U]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Pair items until either source ends. Each step reads the left side first.
+public function zip[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[U], T, U](left: L, right: R) -> Zipped[L, R, C, D, T, U]:
+    return Zipped::[L, R, C, D, T, U](left, right)
+
+public struct ZippedLongest[L, R, C, D, T, U]:
+    module left: L
+    module right: R
+
+public struct LongestCursor[C, D, T, U]:
+    module left: Option[C]
+    module right: Option[D]
+
+impl[L, R, C, D, T, U] Iterable[LongestCursor[C, D, T, U]] for ZippedLongest[L, R, C, D, T, U]:
+    function iter(self: Self) -> LongestCursor[C, D, T, U]:
+        return LongestCursor::[C, D, T, U](Some(self.left.iter()), Some(self.right.iter()))
+
+function advance[C: Iterator[T], T](cursor: Option[C]) -> (Option[T], Option[C]):
+    match cursor:
+        case None:
+            return (None, None)
+        case Some(active):
+            match active.next():
+                case None:
+                    return (None, None)
+                case Some((item, rest)):
+                    return (Some(item), Some(rest))
+
+impl[C, D, T, U] Iterator[(Option[T], Option[U])] for LongestCursor[C, D, T, U]:
+    function next(self: Self) -> Option[((Option[T], Option[U]), Self)]:
+        val (a, left_rest) = advance(self.left)
+        val (b, right_rest) = advance(self.right)
+        match (a, b):
+            case (None, None):
+                return None
+            case pair:
+                return Some((pair, LongestCursor::[C, D, T, U](left_rest, right_rest)))
+
+impl[C, D, T, U] Iterable[LongestCursor[C, D, T, U]] for LongestCursor[C, D, T, U]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Pair items until both sources end. None marks a missing item on either side.
+public function zip_longest[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[U], T, U](left: L, right: R) -> ZippedLongest[L, R, C, D, T, U]:
+    return ZippedLongest::[L, R, C, D, T, U](left, right)

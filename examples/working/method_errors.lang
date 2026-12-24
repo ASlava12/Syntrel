@@ -1,0 +1,34 @@
+struct Gauge:
+    value: Int
+
+extend Gauge:
+    function read(borrow self: Self) -> Result[Int]:
+        ensures valid(result)
+        return Gauge.validate(self.value)
+
+    function validate(value: Int) -> Result[Int]:
+        if value < 0:
+            return Err("below zero")
+        return Ok(value)
+
+function valid(reading: Result[Int, Text]) -> Bool:
+    return match reading:
+        case Ok(n):
+            n >= 0
+        case Err(reason):
+            reason == "below zero"
+
+function display(value: Int) -> Result[Text]:
+    val n = Gauge(value).read()?
+    return Ok(f"{n} units")
+
+match display(12):
+    case Ok(message):
+        assert message == "12 units"
+    case Err(_):
+        assert false
+match display(-1):
+    case Err(reason):
+        assert reason == "below zero"
+    case Ok(_):
+        assert false

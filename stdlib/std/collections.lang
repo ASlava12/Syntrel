@@ -1,0 +1,184 @@
+module std.collections
+
+public struct Map[K, V]:
+    module var pairs: List[(K, V)] = []
+
+public enum MapError:
+    DuplicateKey
+
+# Lower bound in a sorted sequence with distinct keys.
+function locate[K, V](borrow pairs: List[(K, V)], key: K) -> UInt[64]:
+    assert key == key, "Map keys must compare equal to themselves"
+    var low: UInt[64] = 0
+    var high = pairs.length()
+    while low < high:
+        val middle = low + (high - low) // 2
+        if pairs[middle][0] < key:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+# Only call with the insertion position returned by locate on these pairs.
+function store_at[K, V](inout pairs: List[(K, V)], i: UInt[64], key: K, value: V) -> Option[V]:
+    if i == pairs.length():
+        pairs.append((key, value))
+    elif pairs[i][0] == key:
+        val old = pairs[i][1]
+        # Return the replaced value and transfer the other pairs.
+        ignore pairs
+        pairs[i] = (key, value)
+        return Some(old)
+    else:
+        ignore pairs
+        pairs = pairs[:i] + [(key, value)] + pairs[i:]
+    return None
+
+public struct GroupLimit:
+    max_groups: UInt[64]
+
+# A full map can still update existing keys. Check before invoking combine.
+function accumulate_at[K, V, T](inout pairs: List[(K, V)], key: K, initial: V, item: T, combine: (V, T) -> V effects [], limit: Option[UInt[64]]) -> Bool:
+    val i = locate(pairs, key)
+    var previous = initial
+    if i < pairs.length() and pairs[i][0] == key:
+        previous = pairs[i][1]
+    else:
+        match limit:
+            case Some(maximum):
+                if pairs.length() >= maximum:
+                    return false
+            case None:
+                pass
+    val next_value = combine(previous, item)
+    ignore store_at(inout pairs, i, key, next_value)
+    return true
+
+extend[K, V] Map[K, V]:
+    function length(borrow self: Self) -> UInt[64]:
+        return self.pairs.length()
+
+    function is_empty(borrow self: Self) -> Bool:
+        return self.pairs.is_empty()
+
+    ## Returns a snapshot of all pairs in ascending key order.
+    function entries(borrow self: Self) -> List[(K, V)]:
+        return self.pairs
+
+    function keys(borrow self: Self) -> List[K]:
+        var result: List[K] = []
+        for (key, _) in self.pairs:
+            result.append(key)
+        return result
+
+    function values(borrow self: Self) -> List[V]:
+        var result: List[V] = []
+        for (_, value) in self.pairs:
+            result.append(value)
+        return result
+
+    function contains(borrow self: Self, key: K) -> Bool:
+        val i = locate(self.pairs, key)
+        return i < self.pairs.length() and self.pairs[i][0] == key
+
+    ## Returns the stored value or None if the key is absent.
+    function get(borrow self: Self, key: K) -> Option[V]:
+        val i = locate(self.pairs, key)
+        if i < self.pairs.length() and self.pairs[i][0] == key:
+            return Some(self.pairs[i][1])
+        return None
+
+    ## Inserts or replaces a value and returns the previous value if present.
+    function put(inout self: Self, key: K, value: V) -> Option[V]:
+        val i = locate(self.pairs, key)
+        return store_at(inout self.pairs, i, key, value)
+
+    ## Combine an item with the current value or the initial value for a new key.
+    function accumulate[T](inout self: Self, key: K, initial: V, item: T, combine: (V, T) -> V effects []):
+        ignore accumulate_at(inout self.pairs, key, initial, item, combine, None)
+
+    ## Reject a new group at capacity before calling combine. Existing keys remain writable.
+    function accumulate_bounded[T](inout self: Self, key: K, initial: V, item: T, combine: (V, T) -> V effects [], max_groups: UInt[64]) -> Result[Unit, GroupLimit]:
+        if accumulate_at(inout self.pairs, key, initial, item, combine, Some(max_groups)):
+            return Ok(())
+        return Err(GroupLimit(max_groups))
+
+    ## Removes the key and returns its previous value if present.
+    function remove(inout self: Self, key: K) -> Option[V]:
+        val i = locate(self.pairs, key)
+        if i == self.pairs.length() or self.pairs[i][0] != key:
+            return None
+        val old = self.pairs[i][1]
+        ignore self.pairs
+        self.pairs = self.pairs[:i] + self.pairs[i + 1:]
+        return Some(old)
+
+public function try_from_entries[K, V](entries: List[(K, V)]) -> Result[Map[K, V], MapError]:
+    var result: Map[K, V] = Map()
+    for (key, value) in entries:
+        if result.contains(key):
+            return Err(MapError.DuplicateKey)
+        ignore result.put(key, value)
+    return Ok(result)
+
+public struct Set[T]:
+    module var members: Map[T, Bool] = Map()
+
+extend[T] Set[T]:
+    public function from_values(values: List[T]) -> Self:
+        var result: Set[T] = Set()
+        for value in values:
+            ignore result.add(value)
+        return result
+
+    function length(borrow self: Self) -> UInt[64]:
+        return self.members.length()
+
+    function is_empty(borrow self: Self) -> Bool:
+        return self.members.is_empty()
+
+    function contains(borrow self: Self, value: T) -> Bool:
+        return self.members.contains(value)
+
+    ## Returns true if the value was newly inserted.
+    function add(inout self: Self, value: T) -> Bool:
+        return self.members.put(value, true) == None
+
+    function remove(inout self: Self, value: T) -> Bool:
+        return self.members.remove(value) != None
+
+    function values(borrow self: Self) -> List[T]:
+        return self.members.keys()
+
+public struct OrderedIterator[T]:
+    module data: List[T]
+    module index: UInt[64]
+
+impl[T] Iterator[T] for OrderedIterator[T]:
+    function next(self: Self) -> Option[(T, Self)]:
+        if self.index >= self.data.length():
+            return None
+        return Some((self.data[self.index], OrderedIterator(self.data, self.index + 1)))
+
+impl[K, V] Iterable[OrderedIterator[(K, V)]] for Map[K, V]:
+    function iter(self: Self) -> OrderedIterator[(K, V)]:
+        return OrderedIterator(self.pairs, 0)
+
+impl[T] Iterable[OrderedIterator[T]] for Set[T]:
+    function iter(self: Self) -> OrderedIterator[T]:
+        return OrderedIterator(self.values(), 0)
+
+# Compiler calls these private helpers in source order. The check is an
+# argument of literal_put, so it finishes before the value is evaluated.
+function literal_start[K, V](key: K, value: V) -> Map[K, V]:
+    var result: Map[K, V] = Map()
+    ignore result.put(key, value)
+    return result
+
+function literal_check[K, V](current: Map[K, V], key: K) -> (Bool, (Map[K, V], K)):
+    return (not current.contains(key), (current, key))
+
+function literal_put[K, V](pending: (Map[K, V], K), value: V) -> Map[K, V]:
+    var result = pending[0]
+    ignore result.put(pending[1], value)
+    return result

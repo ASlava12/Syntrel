@@ -1,0 +1,11 @@
+{
+  "operators": 13,
+  "rhs_forms": 9,
+  "plan_checks": 238,
+  "differential_tree_checks": 117,
+  "failures": [],
+  "limitations": [
+    "abstract ordered phases and retained operands, not executed programs",
+    "place stability, access, cleanup and abrupt edges require HIR/MIR"
+  ]
+}

@@ -1,0 +1,176 @@
+"""Install, relocate and exercise the SDK outside the source and build trees."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def smoke(root, work):
+    sample = root / "share/new-lang/examples/log_summary.lang"
+    metadata = json.loads((root / "share/new-lang/sdk.json").read_text())
+    notes = (root / "share/new-lang/CHANGELOG.md").read_text(encoding="utf-8")
+    heading = next(line for line in notes.splitlines() if line.startswith("## "))
+    assert heading.split()[1] == metadata["version"], heading
+    archives = root / metadata["runtime"]
+    assert (root / metadata["stdlib"] / "std/json.lang").is_file()
+    assert (root / metadata["stdlib"] / "std/reader.lang").is_file()
+    assert (root / "include/lang/process_abi.h").is_file()
+    cli = work / "driver"
+    cli.symlink_to(root / "bin/new-lang")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_"))}
+    env["PATH"] = "/usr/bin:/bin"
+    if sys.platform == "darwin":
+        env.pop("SDKROOT", None)
+    data = b'{"level":"INFO","message":"example"}\n'
+    expected = b'{"debug":0,"info":1,"warn":0,"error":0}\n'
+
+    def run(*cmd, stdin=b"", status=0):
+        p = subprocess.run(cmd, input=stdin, env=env, cwd=work, capture_output=True, timeout=60)
+        if p.returncode != status:
+            raise AssertionError((cmd, p.returncode, p.stdout, p.stderr))
+        return p
+
+    assert ("LLVM runtime: " + metadata["llvm"]) in run(cli, "--version").stdout.decode()
+    report = json.loads(run(cli, "--version", "--json").stdout)
+    assert report == {"release": metadata, "llvm_runtime": metadata["llvm"]}, report
+    assert b"E_ARGUMENT" in run(cli, "--version", "--bogus", status=1).stderr
+    assert metadata["abi_versions"] == dict(native=1, process=1, component=1, bundle_entry=1,
+                                            bundle_info=2, bundle_timed=1)
+    assert metadata["formats"] == dict(module="lang-source-utf8-1", package_lock=1, registry=1)
+    for name, digest in metadata["interface_sha256"].items():
+        assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
+    for command in ("start", "start-jit"):
+        assert run(cli, command, sample, stdin=data).stdout == expected
+    tutorial = root / "share/new-lang/tutorial"
+    assert (tutorial / "README.md").is_file()
+    assert b"3 passed, 0 failed" in run(cli, "test", "--aot", tutorial / "examples/stats_test.lang").stdout
+    assert run(cli, "start", tutorial / "examples/report.lang", "12", "-4").stdout.decode() == "Среднее: 8/2\n"
+    window = work / "window"
+    run(cli, "build", sample.with_name("line_window.lang"), window)
+    assert run(window, "1", "1", stdin=b"skip\nkeep\nlast\n").stdout == b"keep\n"
+    summary = work / "summary"
+    run(cli, "build", sample.with_name("ctest_summary.lang"), summary)
+    assert run(summary, stdin=b"1/1 Test #1: sample ... Passed 0.25 sec\n").stdout == (
+        b'{"passed":1,"failed":0,"skipped":0,"slowest":"sample","centiseconds":25}\n')
+    exe = work / "pilot"
+    run(cli, "build", sample, exe)
+    assert run(exe, stdin=data).stdout == expected
+    timed = work / "timed"
+    run(cli, "build", "--wall-ms", "5000", sample, timed)
+    assert run(timed, stdin=data).stdout == expected
+    session = run(cli, "build", "--session", sample, exe, stdin=b":resources\n\n:resources\n:quit\n")
+    reports = [json.loads(line) for line in session.stdout.splitlines() if line.startswith(b"{")]
+    assert len(reports) == 2 and reports[0]["published_bytes"] == exe.stat().st_size, reports
+    if (root / "libexec/new-lang/ld64.lld").is_file():
+        assert reports[0]["transport"] == "pipe" and reports[1]["published_bytes"] == 0, reports
+    assert run(exe, stdin=data).stdout == expected
+    bundle = work / "two profiles"
+    run(cli, "build-bundle", bundle, f"summary={sample}")
+    assert run(bundle / "run", "summary", stdin=data).stdout == expected
+
+    if sys.platform == "darwin":
+        original = exe.read_bytes()
+        env["SDKROOT"] = str(work / "missing macOS SDK")
+        try:
+            assert b"E_TOOLCHAIN" in run(cli, "build", sample, exe, status=1).stderr
+            assert exe.read_bytes() == original
+            assert run(cli, "start", sample, stdin=data).stdout == expected
+        finally:
+            del env["SDKROOT"]
+    # A missing SDK archive must never be replaced with a build-tree or cwd copy.
+    launcher = archives / "liblang_process_launcher.a"
+    decoy = work / launcher.name
+    original = exe.read_bytes()
+    launcher.rename(decoy)
+    try:
+        failure = run(cli, "build", sample, exe, status=1)
+        assert b"E_TOOLCHAIN" in failure.stderr and str(launcher.resolve()).encode() in failure.stderr, failure.stderr
+        assert exe.read_bytes() == original
+    finally:
+        decoy.rename(launcher)
+    # The application and its generated components must work after removing
+    # access to the SDK through every path used for compilation.
+    offline = work / "offline"
+    root.rename(offline)
+    try:
+        assert run(exe, stdin=data).stdout == expected
+        assert run(bundle / "run", "summary", stdin=data).stdout == expected
+    finally:
+        offline.rename(root)
+
+
+def mixed_release(root, work):
+    # Simulate packaging mistakes even when the file inventory has been
+    # regenerated. Use the actual installed CLI for the activation probe.
+    package = runpy.run_path(str(Path(__file__).parents[1] / "package-sdk.py"))
+    metadata = root / "share/new-lang/sdk.json"
+    original = metadata.read_text()
+    home = work / "selection"
+    candidate = work / "candidate"
+    shutil.copytree(root, candidate)
+
+    def seal(directory, release, revision=2):
+        data = {"format": revision, "files": package["inventory"](directory)}
+        if revision == 2:
+            data["release"] = release
+        (directory / "manifest.json").write_text(json.dumps(data))
+
+    def publish(directory, info):
+        (directory / "share/new-lang/sdk.json").write_text(json.dumps(
+            dict(info, architectures=[os.uname().machine])))
+        seal(directory, info)
+
+    def reject(message):
+        try:
+            package["switch"](home, candidate)
+        except ValueError as error:
+            assert message in str(error), error
+        else:
+            raise AssertionError("mixed SDK was selected")
+        assert (home / "current").resolve() == root
+
+    publish(root, json.loads(original))
+    package["switch"](home, root)
+    for field, key in (("abi_versions", "process"), ("formats", "package_lock")):
+        wrong = json.loads(original)
+        wrong[field][key] += 1
+        publish(candidate, wrong)
+        package["verify"](candidate)  # Consistent on disk, different in the CLI.
+        reject("compiler and SDK")
+    info = json.loads(original)
+    publish(candidate, info)
+    seal(candidate, dict(info, version="9.9.9"))
+    reject("manifest and SDK")
+    seal(candidate, info, revision=1)
+    reject("requires manifest format 2")
+    for path in ("include/lang/process_abi.h", "share/new-lang/stdlib/std/json.lang"):
+        file = candidate / path
+        saved = file.read_bytes()
+        file.write_bytes(saved + b"\n")
+        seal(candidate, info)
+        reject("compiler inputs")
+        file.write_bytes(saved)
+    publish(candidate, info)
+    package["switch"](home, candidate)
+    assert (home / "current").resolve() == candidate
+    package["switch"](home, None)
+    assert (home / "current").resolve() == root
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        source = work / "install"
+        target = work / "moved SDK"
+        cmd = [sys.argv[1], "--install", sys.argv[2], "--component", "SDK", "--prefix", source]
+        if len(sys.argv)>3 and sys.argv[3]:
+            cmd.extend(["--config", sys.argv[3]])
+        subprocess.run(cmd, check=True, timeout=45)
+        source.rename(target)
+        smoke(target, work)
+        mixed_release(target, work)

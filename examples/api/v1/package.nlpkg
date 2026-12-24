@@ -1,0 +1,5 @@
+package telemetry
+version 1.0.0
+module batch
+module sensor
+component sensor.read_count

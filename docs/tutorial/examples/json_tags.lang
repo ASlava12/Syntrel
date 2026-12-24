@@ -1,0 +1,18 @@
+from std import json
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case [raw]:
+            match json.decode_string_array(raw, max_items = 3):
+                case Ok(tags):
+                    stdout.write_line(" | ".join(tags))?
+                    return Ok(ExitStatus(0))
+                case Err(json.ArrayDecodeError.InvalidArray(offset)):
+                    stderr.write_line(f"Ошибка формата на смещении {offset} байт")?
+                case Err(json.ArrayDecodeError.TooManyItems(limit)):
+                    stderr.write_line(f"Допустимо не более {limit} тегов")?
+            return Ok(ExitStatus(2))
+        case _:
+            stderr.write_line("Укажите JSON-массив строк")?
+            return Ok(ExitStatus(64))

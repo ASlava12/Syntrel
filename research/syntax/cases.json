@@ -1,0 +1,101 @@
+[
+  {
+    "id": "T01", "domain": "начинающие, условия", "prompt": "При temperature=14 и limit=15 что возвращает classify? Что изменится при temperature=15?",
+    "answer": "normal; при 15 — hot.", "nodes": [
+      {"block": "def classify(temperature: Int, limit: Int) -> Text", "body": [
+        {"block": "if temperature >= limit", "body": ["return \"hot\""]},
+        {"block": "else", "body": ["return \"normal\""]}
+      ]}
+    ]
+  },
+  {
+    "id": "T02", "domain": "прикладное программирование, цикл", "prompt": "Что возвращает count_positive для [-2, 0, 3, 5]? Сколько раз выполняется увеличение count?",
+    "answer": "2; два раза.", "nodes": [
+      {"block": "def count_positive(values: List[Int]) -> Int", "body": [
+        "var count = 0",
+        {"block": "for value in values", "body": [
+          {"block": "if value > 0", "body": ["count = count + 1"]}
+        ]},
+        "return count"
+      ]}
+    ]
+  },
+  {
+    "id": "T03", "domain": "типы, Option", "prompt": "Каков результат first([]), first([7, 9])? Чем отсутствие значения отличается от целого 0?",
+    "answer": "None и Some(7); None — отдельный вариант Option, не число.", "nodes": [
+      {"block": "def first(values: List[Int]) -> Option[Int]", "body": [
+        {"block": "if values.is_empty()", "body": ["return None"]},
+        "return Some(values[0])"
+      ]}
+    ]
+  },
+  {
+    "id": "T04", "domain": "составные типы, match", "prompt": "Какой результат describe(Status.Maintenance)? Что надо изменить, чтобы поддержать новый вариант Unknown?",
+    "answer": "pause; добавить обработку Unknown, иначе сопоставление неполно.", "nodes": [
+      {"block": "enum Status", "body": ["Online", "Offline", "Maintenance"]},
+      {"block": "def describe(status: Status) -> Text", "body": [
+        {"block": "match status", "body": [
+          {"block": "case Status.Online", "body": ["return \"ok\""]},
+          {"block": "case Status.Offline", "body": ["return \"alert\""]},
+          {"block": "case Status.Maintenance", "body": ["return \"pause\""]}
+        ]}
+      ]}
+    ]
+  },
+  {
+    "id": "T05", "domain": "веб и I/O, ошибки", "prompt": "Если read_text вернёт ошибку, будет ли выполнен parse_config? Что возвращает load_config при успехе обоих вызовов?",
+    "answer": "Нет; совместимый Err. При успехе — Ok(config).", "nodes": [
+      {"block": "def load_config(path: Path) -> Result[Config, ConfigError]", "body": [
+        "let text = try read_text(path)", "let config = try parse_config(text)", "return Ok(config)"
+      ]}
+    ]
+  },
+  {
+    "id": "T06", "domain": "наука, функции первого класса", "prompt": "Что возвращает double для [1, 2, 3]? Изменяет ли он исходный список согласно условию задачи?",
+    "answer": "[2, 4, 6]; нет, map и collect создают значение.", "nodes": [
+      {"block": "def transform[T, U](values: List[T], f: (T) -> U) -> List[U]", "body": [
+        "return values |> map(f) |> collect()"
+      ]},
+      {"block": "def double(values: List[Int]) -> List[Int]", "body": [
+        "return transform(values, (x) => x * 2)"
+      ]}
+    ]
+  },
+  {
+    "id": "T07", "domain": "embedded, арифметика", "prompt": "Что возвращает next_sequence(255)? Что произойдёт в checked_sequence(255)?",
+    "answer": "0; Err(Overflow).", "nodes": [
+      {"block": "def next_sequence(current: UInt[8]) -> UInt[8]", "body": ["return wrapping.add(current, 1)"]},
+      {"block": "def checked_sequence(current: UInt[8]) -> Result[UInt[8], Overflow]", "body": ["return checked.add(current, 1)"]}
+    ]
+  },
+  {
+    "id": "T08", "domain": "скрипты и ОС", "prompt": "Если path.text содержит пробелы, сколько аргументов передаётся программе? Когда вызывается внешняя программа?",
+    "answer": "Один аргумент после имени cat; в process.run.", "nodes": [
+      {"block": "def read_file(path: Path) -> Result[Bytes, ProcessError]", "body": [
+        "let output = try process.run(\"cat\", [path.text])",
+        "return Ok(output.stdout)"
+      ]}
+    ]
+  },
+  {
+    "id": "T09", "domain": "игры, структуры и значения", "prompt": "Если позиции x=1,y=2, скорости x=3,y=4 и dt=2, что возвращает advance?",
+    "answer": "Vec2(x=7, y=10).", "nodes": [
+      {"block": "struct Vec2", "body": ["x: Float32", "y: Float32"]},
+      {"block": "def advance(p: Vec2, v: Vec2, dt: Float32) -> Vec2", "body": [
+        "return Vec2(x = p.x + v.x * dt, y = p.y + v.y * dt)"
+      ]}
+    ]
+  },
+  {
+    "id": "T10", "domain": "редактирование вложенных блоков", "prompt": "Что возвращается при a=true,b=false? Затем переместите строку count = count + 2 из внутреннего if так, чтобы она исполнялась при a=true независимо от b.",
+    "answer": "0 до правки, 2 после. Увеличение на 2 должно быть вне внутреннего if, но внутри внешнего.", "nodes": [
+      {"block": "def score(a: Bool, b: Bool) -> Int", "body": [
+        "var count = 0",
+        {"block": "if a", "body": [
+          {"block": "if b", "body": ["count = count + 2", "count = count + 1"]}
+        ]},
+        "return count"
+      ]}
+    ]
+  }
+]

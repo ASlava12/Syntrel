@@ -1,0 +1,14 @@
+from stats import describe
+from std import list, numbers
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val readings = match list.try_map(args, numbers.parse_int):
+        case Ok(values):
+            values
+        case Err(_):
+            console.write_line("Ожидались целые числа")?
+            return Ok(ExitStatus(2))
+
+    console.write_line(describe(readings))?
+    return Ok(ExitStatus(0))

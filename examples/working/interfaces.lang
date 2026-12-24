@@ -1,0 +1,39 @@
+struct Rectangle:
+    width: Int
+    height: Int
+
+struct Square:
+    side: Int
+
+interface Measured:
+    function area(self: Self) -> Int
+
+interface Scalable extends Measured:
+    function scaled(self: Self, factor: Int) -> Self
+
+impl Scalable for Rectangle:
+    function area(self: Self) -> Int:
+        return self.width * self.height
+
+    function scaled(self: Self, factor: Int) -> Self:
+        return Rectangle(self.width * factor, self.height * factor)
+
+extend Rectangle:
+    public function unit() -> Self:
+        return Rectangle(1, 1)
+
+extend Square:
+    function area(self: Self) -> Int:
+        return self.side * self.side
+
+function area_of[T: Measured](shape: T) -> Int:
+    return shape.area()
+
+function analyze(width: Int, height: Int, factor: Int) -> record(original: Int, scaled: Int, square: Int):
+    val rectangle = Rectangle(width, height)
+    val scaled = rectangle.scaled(factor)
+    val square = Square(width)
+    return record(original = area_of(rectangle), scaled = area_of(scaled), square = area_of(square))
+
+function unit_area() -> Int:
+    return Rectangle.unit().area()

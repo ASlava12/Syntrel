@@ -1,0 +1,40 @@
+# Best-effort tracing around a computation, including early exits.
+struct Trace[T]:
+    label: Text
+    value: T
+
+impl[T] Context[T] for Trace[T]:
+    function provide(borrow self: Self) -> T:
+        ignore stdout.write_line("begin " + self.label)
+        return self.value
+
+    function close(take self: Self) -> Unit:
+        ignore stdout.write_line("end " + self.label)
+
+function difference(a: Int, b: Int) -> Int:
+    with val (left, right) = Trace("difference", (a, b)):
+        defer:
+            ignore stdout.write_line("leaving body")
+        return left - right
+
+assert difference(6, 2) == 4
+
+# The binding becomes visible only after the context has closed.
+val distance = with val (start, finish) = Trace("distance", (9, 4)):
+    if start > finish:
+        start - finish
+    else:
+        finish - start
+assert distance == 5
+
+# Transfer a previously created context into a block.
+function complete(take trace: Trace[Text]) -> Text:
+    return with val message = take trace:
+        message
+
+function handoff() -> Text:
+    val original = Trace("handoff", "done")
+    val pending = take original
+    return complete(take pending)
+
+assert handoff() == "done"

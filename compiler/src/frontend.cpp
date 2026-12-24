@@ -1,0 +1,2167 @@
+#include "compiler_stack.hpp"
+#include "lang/frontend.hpp"
+#include "lang/numeric.hpp"
+#include "lang/utf8.hpp"
+#include <algorithm>
+#include <unordered_set>
+
+namespace lang::frontend {
+namespace {
+enum class Kind {
+    Name, Number, FloatNumber, Text, Bytes, Char, FormatStart, FormatText, FieldStart, FieldEnd, FormatEnd,
+    Symbol, Newline, Indent, Dedent, End, Pending
+};
+struct IncompleteInput {};
+struct OpenLiteral { std::size_t begin; };
+struct Token {
+    Kind kind;
+    bool wraps_group{};
+    std::string_view text;
+    std::size_t begin,end;
+    Token(Kind k,std::string_view value,std::size_t from,std::size_t to)
+        :kind(k),text(value),begin(from),end(to) {}
+};
+bool ascii_name_start(char c) { return (c>='a'&&c<='z') || (c>='A'&&c<='Z') || c=='_'; }
+bool digit(char c) { return c>='0'&&c<='9'; }
+bool ascii_name(char c) { return ascii_name_start(c)||digit(c); }
+const std::unordered_set<std::string_view> reserved{
+    "val","var","function","return","if","elif","else","while","for","in","break","continue","pass",
+    "match","case","do","with","defer","unsafe","ignore","assert","struct","enum","type","distinct","record",
+    "interface","extends","impl","extend","dyn","public","package","module","private","import","from","as",
+    "init","deinit","borrow","inout","take","share","requires","ensures","effects","captures","invariant",
+    "where","comptime","lazy","and","or","not","true","false","_"
+};
+const std::unordered_set<std::string_view> builtin_types{
+    "Int","UInt","Bool","Unit","Wrapping","Saturating","Text","Bytes","Float","Char","Option","Result","ConversionError","ConstructionError","EncodingError","SequenceError","ConsoleError","FloatParseError","FileError","ProcessError","ProcessOutput","ProcessStatus","ProcessPipelineOutput","ProcessPipelineError",
+    "List","Array","Overflowing","Shared","ExitStatus"
+};
+// Consume a complete escape, including its delimiters, before interpreting
+// any later source character as part of the surrounding literal grammar.
+template<class Error>
+std::uint32_t decode_escape(std::string_view text,std::size_t& pos,std::size_t end,bool bytes,Error error) {
+    auto slash=pos++;
+    if (pos>=end || text[pos]=='\n' || text[pos]=='\r')
+        error("unterminated literal escape",slash,pos);
+    auto hex=[](char c)->int {
+        if (c>='0' && c<='9') return c-'0';
+        if (c>='a' && c<='f') return c-'a'+10;
+        if (c>='A' && c<='F') return c-'A'+10;
+        return -1;
+    };
+    char c=text[pos++];
+    switch (c) {
+    case '\\': case '"': case '\'': return static_cast<unsigned char>(c);
+    case 'n': return '\n';
+    case 'r': return '\r';
+    case 't': return '\t';
+    case '0':
+        if (pos<end && digit(text[pos])) error("short NUL escape cannot be followed by a digit",pos,pos+1);
+        return 0;
+    case 'x': {
+        if (end-pos<2 || hex(text[pos])<0 || hex(text[pos+1])<0)
+            error("hex escape requires two digits",slash,pos);
+        auto value=static_cast<std::uint32_t>(hex(text[pos])*16+hex(text[pos+1]));
+        pos+=2;
+        return value;
+    }
+    case 'u': {
+        if (bytes) error("Unicode escapes are not permitted in Bytes",slash,pos);
+        if (pos>=end || text[pos++]!='{') error("Unicode escape requires braces",slash,pos);
+        std::uint32_t value=0;
+        unsigned digits=0;
+        while (pos<end && text[pos]!='}') {
+            auto d=hex(text[pos]);
+            if (d<0 || ++digits>6) error("invalid Unicode escape",pos,pos+1);
+            value=value*16+static_cast<unsigned>(d);
+            ++pos;
+        }
+        if (!digits || pos>=end) error("unterminated Unicode escape",slash,pos);
+        ++pos;
+        if (!utf8::scalar(value)) error("invalid Unicode scalar in Text escape",slash,pos);
+        return value;
+    }
+    default:
+        error("unknown literal escape",slash,pos);
+        return 0; // The diagnostic callback always throws.
+    }
+}
+class Lexer {
+    compiler_stack::Guard stack_;
+    std::string_view source_;
+    const std::string& file_;
+    Limits limits_;
+    std::vector<Token> tokens_;
+    std::vector<std::size_t> groups_;
+    std::size_t last_open_{};
+    std::size_t pos_{},indent_{},format_depth_{};
+    bool start_{true},logical_{},interactive_{};
+    [[noreturn]] void fail(std::string code,std::string message,std::size_t begin,std::size_t end,
+                           std::vector<RelatedSpan> related={}) const {
+        throw Diagnostic(std::move(code),std::move(message),{file_,begin,end},std::move(related));
+    }
+    void emit(Kind kind,std::size_t begin,std::size_t end) {
+        if (tokens_.size()>=limits_.tokens) fail("E_LIMIT","source token budget exhausted",begin,end);
+        tokens_.push_back({kind,source_.substr(begin,end-begin),begin,end});
+    }
+    void newline() {
+        auto begin=pos_;
+        if (source_[pos_]=='\r') {
+            if (pos_+1==source_.size() || source_[pos_+1]!='\n')
+                fail("E_SYNTAX","lone carriage return is not a source newline",pos_,pos_+1);
+            ++pos_;
+        }
+        ++pos_;
+        if (groups_.empty() && logical_) { emit(Kind::Newline,begin,pos_); logical_=false; }
+        start_=true;
+    }
+    void layout() {
+        auto begin=pos_;
+        while (pos_<source_.size() && source_[pos_]==' ') ++pos_;
+        if (pos_==source_.size() || source_[pos_]=='#' || source_[pos_]=='\n' || source_[pos_]=='\r') return;
+        start_=false;
+        if (!groups_.empty()) return;
+        auto spaces=pos_-begin;
+        if ((spaces%4)!=0 || spaces>indent_+4)
+            fail("E_SYNTAX","block indentation must use steps of four ASCII spaces",begin,pos_);
+        if (spaces>indent_) { emit(Kind::Indent,begin,pos_); indent_=spaces; }
+        else while (spaces<indent_) { indent_-=4; emit(Kind::Dedent,pos_,pos_); }
+    }
+    void symbol(std::string_view text,std::size_t begin) {
+        const auto end=pos_;
+        if (text=="++" || text=="--") fail("E_SYNTAX","increment/decrement operators do not exist",begin,end);
+        if (text=="(" || text=="[" || text=="{") {
+            if (!limits_.iterative_groups && groups_.size()+format_depth_>=limits_.nesting) fail("E_LIMIT","delimiter nesting budget exhausted",begin,end);
+            groups_.push_back(tokens_.size());
+        } else if (text==")" || text=="]" || text=="}") {
+            if (groups_.empty()) fail("E_SYNTAX","unmatched closing delimiter",begin,end);
+            const auto opening=groups_.back();
+            auto& opener=tokens_[opening];
+            if ((text==")" && opener.text!="(") || (text=="]" && opener.text!="[") || (text=="}" && opener.text!="{"))
+                fail("E_SYNTAX","mismatched closing delimiter",begin,end,{{"opened here",{file_,opener.begin,opener.end}}});
+            // The previous closing parenthesis must match the opening
+            // immediately inside this one. Adjacent opens alone are not
+            // sufficient: ((a), b) and ((a) + b) need both parser levels.
+            if (limits_.iterative_groups && text==")" && last_open_==opening+1 &&
+                tokens_.back().kind==Kind::Symbol && tokens_.back().text==")")
+                opener.wraps_group=true;
+            last_open_=opening;
+            groups_.pop_back();
+        }
+        emit(Kind::Symbol,begin,end);
+    }
+    struct FieldContext {
+        std::size_t opening,group_base;
+        std::string_view outer_quote;
+    };
+    [[noreturn]] void unclosed_field(FieldContext field,std::size_t boundary,const char* label) const {
+        std::vector<RelatedSpan> related{{label,{file_,boundary,std::min(source_.size(),boundary+1)}}};
+        if (groups_.size()>field.group_base) {
+            const auto& group=tokens_[groups_.back()];
+            related.push_back({"unclosed inner delimiter",{file_,group.begin,group.end}});
+        }
+        fail("E_SYNTAX","unclosed interpolation field",field.opening,field.opening+1,std::move(related));
+    }
+    void field(std::size_t opening,std::string_view quote) {
+        FieldContext context{opening,groups_.size(),quote};
+        const auto group_base=context.group_base;
+        while (pos_<source_.size()) {
+            auto c=source_[pos_];
+            if ((c=='\n' && pos_+1==source_.size()) || (c=='\r' && pos_+2==source_.size()))
+                unclosed_field(context,pos_,"physical line ends here");
+            if (c=='\n' || c=='\r' || c=='#')
+                fail("E_SYNTAX","interpolation fields cannot contain a physical newline or comment",pos_,pos_+1,
+                     {{"interpolation field opens here",{file_,opening,opening+1}}});
+            if (c==' ') {++pos_;continue;}
+            if (c=='\t') fail("E_SYNTAX","tabs are not allowed outside comments/literals",pos_,pos_+1);
+            if (c=='}' && groups_.size()==group_base) {
+                auto end=pos_++;
+                emit(Kind::FieldEnd,end,pos_);
+                return;
+            }
+            if ((c=='}' && tokens_[groups_.back()].text!="{") || ((c==')' || c==']') && groups_.size()==group_base)) {
+                auto site=groups_.size()>group_base?tokens_[groups_.back()].begin:opening;
+                fail("E_SYNTAX","mismatched delimiter in interpolation field",pos_,pos_+1,
+                     {{"opened here",{file_,site,site+1}}});
+            }
+            scan_token(&context);
+        }
+        unclosed_field(context,pos_,"end of input");
+    }
+    void formatted(std::size_t begin,const FieldContext* owner) {
+        stack_.check();
+        if (++format_depth_+(limits_.iterative_groups?0:groups_.size())>limits_.nesting)
+            fail("E_LIMIT","formatted literal nesting budget exhausted",begin,pos_+1);
+        bool triple=source_.substr(pos_).starts_with("\"\"\"");
+        auto quote=triple?std::string_view("\"\"\""):std::string_view("\"");
+        pos_+=quote.size();
+        emit(Kind::FormatStart,begin,pos_);
+        auto fragment=pos_;
+        while (pos_<source_.size()) {
+            if (source_.substr(pos_).starts_with(quote)) {
+                if (fragment<pos_) emit(Kind::FormatText,fragment,pos_);
+                auto end=pos_;
+                pos_+=quote.size();
+                emit(Kind::FormatEnd,end,pos_);
+                --format_depth_;
+                return;
+            }
+            auto c=source_[pos_];
+            if (owner && (c=='\n' || c=='\r'))
+                fail("E_SYNTAX","physical newline in interpolation field",pos_,pos_+1,
+                     {{"interpolation field opens here",{file_,owner->opening,owner->opening+1}}});
+            if (!triple && (c=='\n' || c=='\r'))
+                fail("E_SYNTAX","physical newline in ordinary literal",pos_,pos_+1);
+            if (c=='\\') {
+                (void)decode_escape(source_,pos_,source_.size(),false,[&](std::string message,std::size_t first,std::size_t last) {
+                    fail("E_LITERAL",std::move(message),first,last);
+                });
+                continue;
+            }
+            if (c=='{' || c=='}') {
+                if (pos_+1<source_.size() && source_[pos_+1]==c) {pos_+=2;continue;}
+                if (c=='}') fail("E_SYNTAX","single '}' in formatted Text; write '}}' for a literal brace",pos_,pos_+1);
+                if (fragment<pos_) emit(Kind::FormatText,fragment,pos_);
+                auto opening=pos_++;
+                emit(Kind::FieldStart,opening,pos_);
+                field(opening,quote);
+                fragment=pos_;
+                continue;
+            }
+            ++pos_;
+        }
+        if (interactive_ && triple && !owner) throw OpenLiteral{pos_};
+        fail("E_SYNTAX","unterminated formatted Text",pos_,pos_,{{"opened here",{file_,begin,begin+1}}});
+    }
+    void scan_token(const FieldContext* owner) {
+        auto c=source_[pos_];
+        auto begin=pos_++;
+        bool prefixed=(c=='b' || c=='r' || c=='f') && pos_<source_.size() && source_[pos_]=='"';
+        if (c=='"' || c=='\'' || prefixed) {
+            if (prefixed && c=='f') { formatted(begin,owner);return; }
+            bool raw=prefixed && c=='r', bytes=prefixed && c=='b',character=c=='\'';
+
+            auto opening=prefixed?pos_:begin;
+            bool triple=!character && source_.substr(opening).starts_with("\"\"\"");
+            if (triple && bytes) fail("E_LITERAL","triple Bytes literals are not permitted",begin,opening+3);
+            auto quote=character?std::string_view("'"):triple?std::string_view("\"\"\""):std::string_view("\"");
+            pos_=opening+quote.size();
+            bool closed=false;
+            while (pos_<source_.size()) {
+                if (source_.substr(pos_).starts_with(quote)) {pos_+=quote.size();closed=true;break;}
+                char next=source_[pos_++];
+                if (owner && (next=='\n' || next=='\r')) {
+                    if (quote==owner->outer_quote && pos_-1==opening+quote.size())
+                        unclosed_field(*owner,opening,"quote encountered here");
+                    fail("E_SYNTAX","physical newline in interpolation field",pos_-1,pos_,
+                         {{"interpolation field opens here",{file_,owner->opening,owner->opening+1}},
+                          {"literal opens here",{file_,opening,opening+quote.size()}}});
+                }
+                if (!triple && (next=='\n' || next=='\r'))
+                    fail("E_SYNTAX","physical newline in ordinary literal",pos_-1,pos_);
+                if (!raw && next=='\\') {
+                    if (owner || (interactive_ && triple)) {
+                        --pos_;
+                        (void)decode_escape(source_,pos_,source_.size(),bytes,[&](std::string message,std::size_t first,std::size_t last) {
+                            fail("E_LITERAL",std::move(message),first,last);
+                        });
+                    } else {
+                        if (pos_==source_.size() || source_[pos_]=='\n' || source_[pos_]=='\r')
+                            fail("E_LITERAL","unterminated literal escape",begin,pos_);
+                        ++pos_;
+                    }
+                }
+            }
+            if (!closed) {
+                if (owner && quote==owner->outer_quote)
+                    unclosed_field(*owner,opening,"quote encountered here");
+                if (interactive_ && triple && !owner) throw OpenLiteral{begin};
+                fail("E_SYNTAX","unterminated string literal",begin,pos_);
+            }
+            emit(character?Kind::Char:bytes?Kind::Bytes:Kind::Text,begin,pos_);
+        } else if (ascii_name_start(c)) {
+            while (pos_<source_.size() && ascii_name(source_[pos_])) ++pos_;
+            emit(Kind::Name,begin,pos_);
+        } else if (digit(c)) {
+            bool floating=false;
+            const bool prefixed=c=='0' && pos_<source_.size() &&
+                std::string_view("xXoObB").find(source_[pos_])!=std::string_view::npos;
+            if (!prefixed) {
+                auto digits=[&] {
+                    while (pos_<source_.size() && (digit(source_[pos_]) || source_[pos_]=='_')) ++pos_;
+                };
+                digits();
+                auto fraction_point=[&] {
+                    if (pos_==source_.size() || source_[pos_]!='.') return false;
+                    if (pos_+1==source_.size()) return true;
+                    auto following=source_[pos_+1];
+                    if (following=='e' || following=='E')
+                        return pos_+2==source_.size() || !ascii_name_start(source_[pos_+2]);
+                    return !ascii_name_start(following) || following=='_';
+                };
+                if (fraction_point()) {
+                    floating=true;
+                    ++pos_;
+                    digits();
+                }
+                if (pos_<source_.size() && (source_[pos_]=='e' || source_[pos_]=='E')) {
+                    floating=true;
+                    ++pos_;
+                    if (pos_<source_.size() && (source_[pos_]=='+' || source_[pos_]=='-')) ++pos_;
+                    digits();
+                }
+                // A second numeric point stays part of the erroneous token.
+                if (floating && fraction_point()) {
+                    ++pos_;
+                    digits();
+                }
+            }
+            while (pos_<source_.size() && ascii_name(source_[pos_])) ++pos_;
+            if (prefixed && pos_+1<source_.size() && source_[pos_]=='.' && digit(source_[pos_+1]))
+                fail("E_LITERAL","non-decimal numeric literal cannot contain a decimal point",begin,pos_+1);
+            if (floating) numeric::validate_float_spelling(source_.substr(begin,pos_-begin),{file_,begin,pos_});
+            else if (owner) numeric::validate_integer_spelling(source_.substr(begin,pos_-begin),{file_,begin,pos_});
+            emit(floating?Kind::FloatNumber:Kind::Number,begin,pos_);
+        } else if (c=='.' && pos_<source_.size() && digit(source_[pos_])) {
+            fail("E_LITERAL","decimal fraction requires digits on both sides of the point",begin,pos_);
+        } else if (static_cast<unsigned char>(c)>=128) {
+            fail("E_UNSUPPORTED","Unicode identifiers require the complete frontend",begin,pos_);
+        } else {
+            // Longest token wins, including known but unsupported forms.
+            constexpr std::string_view multi[]={"**=","//=","<<=",">>=","->","==","!=","<=",">=","+=","-=",
+                "*=","%=","&=","|=","^=","/=","**","//","<<",">>","++","--","=>","|>","::"};
+            bool matched=false;
+            for (auto text : multi) if (source_.substr(begin).starts_with(text)) {
+                pos_=begin+text.size(); symbol(text,begin); matched=true; break;
+            }
+            if (!matched) {
+                if (std::string_view("()[]{},:.=+-*%&|^~<>/?@").find(c)==std::string_view::npos)
+                    fail("E_UNSUPPORTED","token is not part of the executable subset",begin,pos_);
+                symbol(source_.substr(begin,1),begin);
+            }
+        }
+    }
+public:
+    Lexer(std::string_view source,const std::string& file,Limits limits,bool interactive=false)
+        :source_(source),file_(file),limits_(limits),interactive_(interactive) {}
+    std::vector<Token> run() {
+        if (limits_.nesting>512) fail("E_LIMIT","frontend nesting budget exceeds implementation ceiling",0,0);
+        if (source_.size()>limits_.source_bytes) fail("E_LIMIT","source byte budget exhausted",0,0);
+        if (auto invalid=utf8::scan(source_).error) fail("E_LITERAL","source is not valid UTF-8",*invalid,*invalid+1);
+        for (std::size_t i=0;i<source_.size();) {
+            auto n=utf8::width(source_,i),c=utf8::decode_scalar(source_,i);
+            if (utf8::forbidden_source_scalar(c)) fail("E_SYNTAX","forbidden physical source scalar; use an escape for data",i,i+n);
+            if (c=='\r' && (i+1==source_.size() || source_[i+1]!='\n'))
+                fail("E_SYNTAX","lone carriage return is not a source newline",i,i+1);
+            i+=n;
+        }
+        while (pos_<source_.size()) {
+            if (start_) layout();
+            if (pos_==source_.size()) break;
+            char c=source_[pos_];
+            if (c=='\n' || c=='\r') { newline(); continue; }
+            if (c==' ') { ++pos_; continue; }
+            if (c=='#') { while (pos_<source_.size() && source_[pos_]!='\n' && source_[pos_]!='\r') ++pos_; continue; }
+            if (c=='\t') fail("E_SYNTAX","tabs are not allowed outside comments/literals",pos_,pos_+1);
+            logical_=true;
+            start_=false;
+            try {scan_token(nullptr);}
+            catch (const OpenLiteral& literal) {
+                emit(Kind::Pending,literal.begin,literal.begin);
+                return std::move(tokens_);
+            }
+        }
+        if (!groups_.empty()) {
+            if (interactive_) {
+                emit(Kind::Pending,pos_,pos_);
+                return std::move(tokens_);
+            }
+            auto p=tokens_[groups_.back()];
+            fail("E_SYNTAX","unclosed delimiter",pos_,pos_,{{"opened here",{file_,p.begin,p.end}}});
+        }
+        if (logical_) emit(Kind::Newline,pos_,pos_);
+        while (indent_) { indent_-=4; emit(Kind::Dedent,pos_,pos_); }
+        emit(Kind::End,pos_,pos_);
+        return std::move(tokens_);
+    }
+};
+std::vector<Token> lex(std::string_view source,const std::string& file,Limits limits,bool interactive=false) {
+    return compiler_stack::run([&]{return Lexer(source,file,limits,interactive).run();});
+}
+using hir::Expr;
+using hir::ExprKind;
+using hir::Stmt;
+using hir::StmtKind;
+enum class Root { Atom, Arithmetic, Shift, AndBits, XorBits, OrBits, Compare, Logic, Cast, Group, Propagated, Pipeline };
+struct Parsed { Expr expression; Root root; std::size_t height{1}; };
+struct Binary { int priority; ExprKind kind; Root root; };
+std::optional<Binary> binary(std::string_view text) {
+    if (text=="or") return Binary{1,ExprKind::Or,Root::Logic};
+    if (text=="and") return Binary{2,ExprKind::And,Root::Logic};
+    if (text=="==") return Binary{4,ExprKind::Equal,Root::Compare};
+    if (text=="!=") return Binary{4,ExprKind::NotEqual,Root::Compare};
+    if (text=="<") return Binary{4,ExprKind::Less,Root::Compare};
+    if (text=="<=") return Binary{4,ExprKind::LessEqual,Root::Compare};
+    if (text==">") return Binary{4,ExprKind::Greater,Root::Compare};
+    if (text==">=") return Binary{4,ExprKind::GreaterEqual,Root::Compare};
+    if (text=="|") return Binary{5,ExprKind::BitOr,Root::OrBits};
+    if (text=="^") return Binary{6,ExprKind::BitXor,Root::XorBits};
+    if (text=="&") return Binary{7,ExprKind::BitAnd,Root::AndBits};
+    if (text=="<<") return Binary{8,ExprKind::Shl,Root::Shift};
+    if (text==">>") return Binary{8,ExprKind::Shr,Root::Shift};
+    if (text=="+") return Binary{9,ExprKind::Add,Root::Arithmetic};
+    if (text=="-") return Binary{9,ExprKind::Sub,Root::Arithmetic};
+    if (text=="**") return Binary{12,ExprKind::Power,Root::Arithmetic};
+    if (text=="*") return Binary{10,ExprKind::Mul,Root::Arithmetic};
+    if (text=="/") return Binary{10,ExprKind::FloatDiv,Root::Arithmetic};
+    if (text=="//") return Binary{10,ExprKind::FloorDiv,Root::Arithmetic};
+    if (text=="%") return Binary{10,ExprKind::Mod,Root::Arithmetic};
+    return {};
+}
+bool bits_root(Root r) { return r==Root::Shift || r==Root::AndBits || r==Root::XorBits || r==Root::OrBits; }
+bool grouping_required(Root outer,Root inner) {
+    if (outer==Root::Compare && inner==Root::Compare) return true;
+    if (bits_root(outer)) return inner==Root::Arithmetic || inner==Root::Compare || (bits_root(inner)&&outer!=inner);
+    return (outer==Root::Arithmetic || outer==Root::Compare) && bits_root(inner);
+}
+std::optional<StmtKind> assignment(std::string_view s) {
+    if (s=="=") return StmtKind::Assign;
+    if (s=="+=") return StmtKind::AddAssign;
+    if (s=="-=") return StmtKind::SubAssign;
+    if (s=="**=") return StmtKind::PowerAssign;
+    if (s=="*=") return StmtKind::MulAssign;
+    if (s=="/=") return StmtKind::FloatDivAssign;
+    if (s=="//=") return StmtKind::FloorDivAssign;
+    if (s=="%=") return StmtKind::ModAssign;
+    if (s=="&=") return StmtKind::BitAndAssign;
+    if (s=="|=") return StmtKind::BitOrAssign;
+    if (s=="^=") return StmtKind::BitXorAssign;
+    if (s=="<<=") return StmtKind::ShlAssign;
+    if (s==">>=") return StmtKind::ShrAssign;
+    return {};
+}
+class Parser {
+    compiler_stack::Guard stack_;
+    std::optional<Span> map_literal_;
+    std::string file_;
+    Limits limits_;
+    std::vector<Token> tokens_;
+    std::size_t pos_{},depth_{};
+    std::size_t type_capacity_=compiler_stack::type_capacity();
+    bool interactive_{};
+    struct Depth {
+        Parser& p;
+        explicit Depth(Parser& parser,bool type=false):p(parser) {
+            p.stack_.check();
+            const bool local_type=type && p.limits_.iterative_groups && p.limits_.nesting==Limits{}.nesting;
+            if (++p.depth_>(local_type?p.type_capacity_:p.limits_.nesting)) {
+                if (local_type) p.fail("E_LIMIT","insufficient stack for recursive type operations",p.peek());
+                // In the REPL the closing tokens that identify a group
+                // may arrive on the next line. Reparse the complete cell.
+                if (p.interactive_ && p.limits_.iterative_groups &&
+                    p.tokens_.back().kind==Kind::Pending && p.at("("))
+                    throw IncompleteInput{};
+                p.fail("E_LIMIT","parser nesting budget exhausted",p.peek());
+            }
+        }
+        ~Depth(){--p.depth_;}
+    };
+    const Token& peek(std::size_t offset=0) const { return tokens_[std::min(pos_+offset,tokens_.size()-1)]; }
+    Span span(Token t) const { return {file_,t.begin,t.end}; }
+    [[noreturn]] void fail(std::string code,std::string message,Token t) const {
+        if (t.kind==Kind::Pending && code=="E_SYNTAX") throw IncompleteInput{};
+        throw Diagnostic(std::move(code),std::move(message),span(t));
+    }
+    bool trailing_layout() const {
+        auto i=pos_;
+        while (i+1<tokens_.size() && tokens_[i].kind==Kind::Dedent) ++i;
+        return tokens_[i].kind==Kind::End;
+    }
+    bool at(std::string_view text) const { return (peek().kind==Kind::Name || peek().kind==Kind::Symbol) && peek().text==text; }
+    bool take(std::string_view text) { if (!at(text)) return false; ++pos_; return true; }
+    Token get() { auto result=peek(); if (result.kind!=Kind::End && result.kind!=Kind::Pending) ++pos_; return result; }
+    Token require(std::string_view text) {
+        if (!at(text)) fail("E_SYNTAX","expected '"+std::string(text)+"'",peek());
+        return get();
+    }
+    Token require(Kind kind,std::string message) {
+        if (interactive_ && kind==Kind::Indent && trailing_layout()) throw IncompleteInput{};
+        if (peek().kind!=kind) fail("E_SYNTAX",std::move(message),peek());
+        return get();
+    }
+    Token name() {
+        auto token=require(Kind::Name,"expected name");
+        if (reserved.contains(token.text)) fail("E_SYNTAX","keyword cannot be used as a name",token);
+        return token;
+    }
+    SourceName path(Token first) {
+        SourceName result{std::string(first.text),span(first)};
+        while (take(".")) {
+            auto part=name();
+            result.text+='.';
+            result.text+=part.text;
+            result.span.end=part.end;
+        }
+        return result;
+    }
+    void end_line() { require(Kind::Newline,"expected end of logical line"); }
+    hir::BindingPattern binding_pattern() {
+        Depth guard(*this);
+        auto start=peek();
+        if (take("(")) {
+            std::vector<hir::BindingPattern> children;
+            children.push_back(binding_pattern());
+            require(","); // (name) is not a tuple binding
+            while (!at(")")) {
+                children.push_back(binding_pattern());
+                if (!take(",")) break;
+            }
+            auto end=require(")");
+            return {{},std::move(children),{file_,start.begin,end.end}};
+        }
+        if (take("_")) return {"_",{},span(start)};
+        auto id=name();
+        return {std::string(id.text),{},span(id)};
+    }
+    Type array_type_tail() {
+        auto element=type();
+        require(",");
+        auto count=require(Kind::Number,"expected nonnegative fixed Array length");
+        auto parsed=numeric::parse_integer(count.text,33,span(count));
+        auto extent=parsed.bits.getLimitedValue();
+        if (extent>UINT32_MAX) fail("E_LIMIT","Array length exceeds UInt32 representation",count);
+        take(","); require("]");
+        return Type::array(std::move(element),static_cast<std::uint32_t>(extent));
+    }
+    std::pair<EffectMask,Token> effect_bound() {
+        require("[");
+        EffectMask bound=0;
+        std::map<EffectMask,Token> origins;
+        if (!at("]")) do {
+            auto token=name();
+            auto bit=effect_named(token.text);
+            if (!bit) fail("E_EFFECT","unknown effect '"+std::string(token.text)+"'",token);
+            if (auto previous=origins.find(*bit);previous!=origins.end())
+                throw Diagnostic("E_EFFECT","duplicate effect '"+std::string(token.text)+"'",span(token),{{"first effect listed here",span(previous->second)}});
+            origins.emplace(*bit,token);bound|=*bit;
+        } while (take(",") && !at("]"));
+        return {bound,require("]")};
+    }
+    // Keep the outer pair (which may introduce a callable type) and
+    // the innermost pair (possibly a tuple or unit). Only the intermediate
+    // pairs are guaranteed to be redundant in both grammars.
+    std::size_t skip_wrappers(Token outer) {
+        const auto first=pos_;
+        if (outer.wraps_group)
+            while (peek().wraps_group) ++pos_;
+        return pos_-first;
+    }
+    void close_wrappers(std::size_t count) {
+        for (std::size_t i=0;i<count;++i) require(")");
+    }
+    Type type() {
+        Depth guard(*this,true);
+        if (take("(")) {
+            auto start=tokens_[pos_-1];
+            const auto wrappers=skip_wrappers(start);
+            std::vector<Type> elements;
+            std::vector<ParameterMode> modes;
+            bool comma=false;
+            if (!at(")")) do {
+                if (elements.size()>=UINT32_MAX) fail("E_LIMIT","too many tuple/callable type elements",peek());
+                auto mode=ParameterMode::Value;
+                if (take("borrow")) mode=ParameterMode::Borrow;
+                else if (take("inout")) mode=ParameterMode::Inout;
+                else if (take("take")) mode=ParameterMode::Take;
+                else if (take("share")) mode=ParameterMode::Share;
+                modes.push_back(mode);elements.push_back(type());
+                if (!take(",")) break;
+                comma=true;
+            } while (!at(")"));
+            close_wrappers(wrappers);
+            require(")");
+            if (take("->")) {
+                auto result=type();
+                if (!take("effects"))
+                    fail("E_INFER","functional type needs an explicit effect upper bound in this prototype; use effects [...] or effects []",peek());
+                auto [bound,end]=effect_bound();(void)end;
+                if (!(bound&effect_mutate) && std::find(modes.begin(),modes.end(),ParameterMode::Inout)!=modes.end())
+                    fail("E_EFFECT","inout callable parameter requires mutate in its effect bound",start);
+                return Type::callable(std::move(elements),std::move(result),std::move(modes),bound);
+            }
+            if (elements.empty()) fail("E_SYNTAX","empty parentheses in a type require a function arrow",start);
+            if (std::any_of(modes.begin(),modes.end(),[](auto mode){return mode!=ParameterMode::Value;}))
+                fail("E_TYPE","parameter modes require a callable type",start);
+            if (elements.size()==1 && !comma) return std::move(elements[0]);
+            return Type::tuple(std::move(elements));
+        }
+        if (take("record")) {
+            require("(");
+            std::vector<std::string> fields;
+            std::vector<Type> types;
+            std::map<std::string,Span> seen;
+            do {
+                auto field=name();
+                auto [prev,added]=seen.emplace(std::string(field.text),span(field));
+                if (!added) throw Diagnostic("E_NAME","duplicate record field '"+std::string(field.text)+"'",span(field),{{"previous field",prev->second}});
+                if (fields.size()>=UINT32_MAX) fail("E_LIMIT","too many record type fields",field);
+                require(":");
+                fields.emplace_back(field.text); types.push_back(type());
+            } while (take(",") && !at(")"));
+            require(")");
+            return Type::record(std::move(fields),std::move(types));
+        }
+        auto token=name();
+        if (token.text=="Bool") return Type::boolean();
+        if (token.text=="Unit") return Type::unit();
+        if (token.text=="Text") return Type::text();
+        if (token.text=="Bytes") return Type::bytes();
+        if (token.text=="Char") return Type::character();
+        if (token.text=="Array") {require("[");return array_type_tail();}
+        if (token.text=="Shared") {require("[");auto element=type();require("]");return Type::shared(std::move(element));}
+        if (token.text=="List") {require("[");auto element=type();require("]");return Type::list(std::move(element));}
+        if (token.text=="Int" && !at("[")) return Type::big_integer();
+        if (token.text=="Float" && take("[")) {
+            auto width=require(Kind::Number,"expected Float width");
+            auto parsed=numeric::parse_integer(width.text,32,span(width));
+            const auto bits=parsed.bits.getLimitedValue(65);
+            if (bits!=32 && bits!=64) fail("E_TYPE","supported Float widths are 32 and 64",width);
+            require("]");
+            return Type::floating(static_cast<unsigned>(bits));
+        }
+        if (token.text=="Int" || token.text=="UInt") {
+            require("[");
+            auto n=require(Kind::Number,"expected fixed integer width");
+            auto parsed=numeric::parse_integer(n.text,32,span(n));
+            auto width=parsed.bits.getLimitedValue(static_cast<std::uint64_t>(limits_.numeric.integer_bits)+1);
+            if (!width || width>limits_.numeric.integer_bits)
+                fail("E_LIMIT","fixed integer width outside implementation budget",n);
+            require("]");
+            return token.text=="Int"?Type::integer(static_cast<unsigned>(width)):Type::natural(static_cast<unsigned>(width));
+        }
+        if (token.text=="Wrapping" || token.text=="Saturating") {
+            require("["); auto t=type(); require("]");
+            if (!t.is_fixed_integer() || t.overflow!=OverflowPolicy::Checked)
+                fail("E_TYPE","overflow policy requires an ordinary fixed integer",token);
+            t.overflow=token.text=="Wrapping"?OverflowPolicy::Wrapping:OverflowPolicy::Saturating;
+            return t;
+        }
+        if (builtin_types.contains(token.text) && token.text!="Option" && token.text!="Result" && token.text!="ConversionError" && token.text!="ConstructionError" && token.text!="EncodingError" && token.text!="SequenceError" && token.text!="ConsoleError" && token.text!="FileError" && token.text!="ProcessError" && token.text!="ProcessOutput" && token.text!="ProcessStatus" && token.text!="ProcessPipelineOutput" && token.text!="ProcessPipelineError" && token.text!="FloatParseError" && token.text!="ExitStatus")
+            fail("E_UNSUPPORTED","type '"+std::string(token.text)+"' is not implemented in the current frontend",token);
+        auto qualified=path(token);
+        std::vector<Type> args;
+        if (take("[")) {
+            do { args.push_back(type()); } while (take(",") && !at("]"));
+            require("]");
+        }
+        return Type::named(std::move(qualified.text),std::move(args));
+    }
+    std::size_t height(std::size_t child,Token site) const {
+        if (child>=limits_.nesting) fail("E_LIMIT","expression tree depth budget exhausted",site);
+        return child+1;
+    }
+    Parsed call(Token token,bool record,bool stage=false) {
+        std::vector<Expr> args;
+        std::vector<std::string> labels;
+        std::vector<Span> sites;
+        bool named=false;
+        std::size_t deepest=0;
+        if (!at(")")) {
+            do {
+                auto start=peek();
+                std::string label;
+                if (record || (peek().kind==Kind::Name && peek(1).text=="=")) {
+                    auto id=name(); require("="); label=std::string(id.text); named=true;
+                }
+                auto mode=hir::ParameterMode::Value;
+                if (take("borrow")) mode=hir::ParameterMode::Borrow;
+                else if (take("inout")) mode=hir::ParameterMode::Inout;
+                else if (take("take")) mode=hir::ParameterMode::Take;
+                else if (take("share")) mode=hir::ParameterMode::Share;
+                if (record && mode!=hir::ParameterMode::Value)
+                    fail("E_ARGUMENT","ownership modifier is not valid on a record field",start);
+                auto before=pos_;
+                auto arg=expression();
+                arg.expression.argument_mode=mode;
+                if (stage && pos_==before+1 && tokens_[before].text=="it" && arg.expression.kind==ExprKind::Name) {
+                    arg.expression.kind=ExprKind::PipeInput;arg.expression.name.clear();
+                }
+                deepest=std::max(deepest,arg.height);
+                args.push_back(std::move(arg.expression)); labels.push_back(std::move(label)); sites.push_back(span(start));
+            } while (take(",") && !at(")"));
+        }
+        auto end=require(")");
+        if (record && args.empty()) fail("E_SYNTAX","record literal requires at least one field",token);
+        Expr out{record?ExprKind::Record:ExprKind::Call,std::move(args),record?std::string{}:std::string(token.text),{},{file_,token.begin,end.end}};
+        if (named) { out.labels=std::move(labels); out.label_spans=std::move(sites); }
+        return {std::move(out),Root::Atom,height(deepest,token)};
+    }
+    bool parenthesized_lambda() const {
+        if (!at("(")) return false;
+        std::size_t i=pos_+1;
+        if (tokens_.at(i).text!=")") {
+            while (true) {
+                const auto& token=tokens_.at(i);
+                if (token.kind!=Kind::Name || (token.text!="_" && reserved.contains(token.text))) return false;
+                ++i;
+                if (tokens_.at(i).text!="," ) break;
+                ++i;
+                if (tokens_.at(i).text==")") break;
+            }
+        }
+        return tokens_.at(i).text==")" && tokens_.at(i+1).text=="=>";
+    }
+    Parsed lambda(bool grouped) {
+        auto start=peek();
+        if (grouped) require("(");
+        std::vector<std::string> params;std::vector<Span> spans;
+        std::map<std::string,Span> seen;
+        if (!grouped || !at(")")) do {
+            auto token=at("_")?get():name();
+            if (params.size()>=UINT32_MAX) fail("E_LIMIT","too many lambda parameters",token);
+            if (token.text!="_") {
+                auto [previous,added]=seen.emplace(std::string(token.text),span(token));
+                if (!added) throw Diagnostic("E_NAME","duplicate lambda parameter '"+std::string(token.text)+"'",span(token),{{"first parameter",previous->second}});
+            }
+            params.emplace_back(token.text);spans.push_back(span(token));
+            if (!grouped || !take(",")) break;
+        } while (!at(")"));
+        if (grouped) require(")");
+        require("=>");
+        auto body=expression();
+        auto end=tokens_[pos_-1].end;
+        Expr out{ExprKind::Lambda,{std::move(body.expression)},{},{},{file_,start.begin,end}};
+        out.lambda_parameters=std::move(params);out.lambda_parameter_spans=std::move(spans);
+        return {std::move(out),Root::Atom,height(body.height,start)};
+    }
+    Parsed format_literal() {
+        auto start=get();
+        std::vector<Expr> parts;
+        std::size_t deepest=0,literal_bytes=0;
+        while (peek().kind!=Kind::FormatEnd) {
+            if (peek().kind==Kind::FormatText) {
+                auto token=get();
+                auto text=blob_literal(token);
+                if (text.data.size()>limits_.numeric.blob_bytes-literal_bytes)
+                    fail("E_LIMIT","formatted literal text exceeds byte budget",token);
+                literal_bytes+=text.data.size();
+                parts.push_back({ExprKind::Literal,{},{},std::move(text),span(token)});
+            } else {
+                auto opening=require(Kind::FieldStart,"expected interpolation field");
+                if (peek().kind==Kind::FieldEnd) fail("E_SYNTAX","empty interpolation field",opening);
+                auto value=expression();
+                deepest=std::max(deepest,value.height);
+                parts.push_back(std::move(value.expression));
+                require(Kind::FieldEnd,"expected '}' after one interpolation expression");
+            }
+        }
+        auto end=get();
+        Span site{file_,start.begin,end.end};
+        if (parts.empty()) return {{ExprKind::Literal,{},{},Value::blob(Type::text(),{}),site},Root::Atom};
+        if (parts.size()==1 && !deepest) {
+            parts.front().span=site;
+            return {std::move(parts.front()),Root::Atom};
+        }
+        return {{ExprKind::TextJoin,std::move(parts),{},{},site},Root::Atom,height(std::max(deepest,std::size_t(1)),start)};
+    }
+    Parsed prefix(int min) {
+        // The enclosing expression already accounts for this level.
+        auto token=peek();
+        if (min<=1 && ((token.kind==Kind::Name && (token.text=="_" || !reserved.contains(token.text)) && peek(1).text=="=>") || parenthesized_lambda()))
+            return lambda(at("("));
+        if (token.kind==Kind::FormatStart) return format_literal();
+        if (token.kind==Kind::Text || token.kind==Kind::Bytes || token.kind==Kind::Char) {
+            get();
+            return {{ExprKind::Literal,{},{},blob_literal(token),span(token)},Root::Atom};
+        }
+        if (take("not")) {
+            if (min>3) fail("E_SYNTAX","logical not needs grouping in this position",token);
+            auto arg=expression(3);
+            std::vector<Expr> args;
+            args.push_back(std::move(arg.expression));
+            return {{ExprKind::Not,std::move(args),{},{},span(token)},Root::Atom,height(arg.height,token)};
+        }
+        if (at("-") || at("~") || at("+")) {
+            get();
+            auto arg=expression(12);
+            auto unary=token.text=="-"?ExprKind::Neg:token.text=="+"?ExprKind::Pos:ExprKind::BitNot;
+            std::vector<Expr> args;
+            args.push_back(std::move(arg.expression));
+            return {{unary,std::move(args),{},{},span(token)},arg.root==Root::Arithmetic?Root::Arithmetic:Root::Atom,height(arg.height,token)};
+        }
+        if (take("{")) {
+            if (!map_literal_) map_literal_=span(token);
+            std::vector<Expr> entries;
+            std::map<std::pair<std::string,std::string>,Span> keys;
+            std::size_t deepest=0;
+            if (!at("}")) do {
+                if (entries.size()/2>=limits_.numeric.list_elements) fail("E_LIMIT","Map literal exceeds element budget",peek());
+                auto key=expression();
+                require(":");
+                if (auto& value=key.expression.literal) {
+                    auto [first,unique]=keys.emplace(std::pair{value->type.str(),value->str()},key.expression.span);
+                    if (!unique) throw Diagnostic("E_DUPLICATE_KEY","duplicate key in Map literal",key.expression.span,
+                                                   {{"first occurrence",first->second}});
+                }
+                auto value=expression();
+                deepest=std::max({deepest,key.height,value.height});
+                entries.push_back(std::move(key.expression));
+                entries.push_back(std::move(value.expression));
+            } while (take(",") && !at("}"));
+            auto end=require("}");
+            return {{ExprKind::MapLiteral,std::move(entries),{},{},{file_,token.begin,end.end}},Root::Atom,height(deepest,token)};
+        }
+        if (take("[")) {
+            std::vector<Expr> elements;std::size_t deepest=0;
+            if (!at("]")) do {
+                if (elements.size()>=limits_.numeric.list_elements) fail("E_LIMIT","List constructor exceeds element budget",peek());
+                auto next=expression();deepest=std::max(deepest,next.height);
+                elements.push_back(std::move(next.expression));
+            } while (take(",") && !at("]"));
+            auto end=require("]");
+            return {{ExprKind::List,std::move(elements),{},{},{file_,token.begin,end.end}},Root::Atom,height(deepest,token)};
+        }
+        if (take("(")) {
+            if (take(")")) return {{ExprKind::Literal,{},{},Value::unit(),{file_,token.begin,tokens_[pos_-1].end}},Root::Atom};
+            const auto wrappers=skip_wrappers(token);
+            auto inside=expression();
+            close_wrappers(wrappers);
+            if (take(",")) {
+                std::vector<Expr> elements;
+                auto deepest=inside.height;
+                elements.push_back(std::move(inside.expression));
+                while (!at(")")) {
+                    if (elements.size()>=UINT32_MAX) fail("E_LIMIT","too many tuple elements",peek());
+                    auto next=expression();
+                    deepest=std::max(deepest,next.height);
+                    elements.push_back(std::move(next.expression));
+                    if (!take(",")) break;
+                }
+                auto end=require(")");
+                return {{ExprKind::Tuple,std::move(elements),{},{},{file_,token.begin,end.end}},Root::Atom,height(deepest,token)};
+            }
+            require(")");
+            inside.root=Root::Group;
+            return inside;
+        }
+        if (token.kind==Kind::FloatNumber) {
+            get();
+            return {{ExprKind::FloatLiteral,{},std::string(token.text),{},span(token)},Root::Atom};
+        }
+        if (token.kind==Kind::Number) {
+            get();
+            return {{ExprKind::Literal,{},{},numeric::parse_integer(token.text,limits_.numeric.bigint_bits,span(token)),span(token)},Root::Atom};
+        }
+        if (take("true") || take("false"))
+            return {{ExprKind::Literal,{},{},Value::boolean(token.text=="true"),span(token)},Root::Atom};
+        if (take("record")) { require("("); return call(token,true); }
+        if (at("inout") || at("borrow") || at("take") || at("share"))
+            fail("E_UNSUPPORTED","explicit ownership modes are not implemented yet",peek());
+        if (peek().kind!=Kind::Name || reserved.contains(peek().text))
+            fail("E_SYNTAX","expected expression",peek());
+        token=name();
+        if (take("(")) {
+            auto result=call(token,false);
+            if (token.text=="Array") {result.expression.kind=ExprKind::Array;result.expression.name.clear();}
+            return result;
+        }
+        return {{ExprKind::Name,{},std::string(token.text),{},span(token)},Root::Atom};
+    }
+    Parsed expression(int min=1) {
+        Depth guard(*this);
+        auto left=prefix(min);
+        while (true) {
+            if (min<=1 && take("|>")) {
+                auto marker=tokens_[pos_-1];
+                if (left.root==Root::Compare || left.root==Root::Logic)
+                    fail("E_SYNTAX","parenthesize logical or comparison expression at the pipeline boundary",marker);
+                if (at("(")) {
+                    auto stage=prefix(1);
+                    if (stage.root!=Root::Group || stage.expression.kind!=ExprKind::Lambda || stage.expression.lambda_parameters.size()!=1)
+                        fail("E_SYNTAX","pipeline lambda stage must be a parenthesized unary lambda",marker);
+                    if (take("?")) {
+                        auto question=tokens_[pos_-1];
+                        stage.expression={ExprKind::Propagate,{std::move(stage.expression)},{},{},span(question)};
+                        stage.height=height(stage.height,question);
+                    }
+                    auto deep=height(std::max(left.height,stage.height),marker);
+                    left={{ExprKind::Pipe,{std::move(left.expression),std::move(stage.expression)},{},{},span(marker)},Root::Pipeline,deep};
+                    continue;
+                }
+                auto mode=hir::ParameterMode::Value;
+                if (take("borrow")) mode=hir::ParameterMode::Borrow;
+                else if (take("inout")) mode=hir::ParameterMode::Inout;
+                else if (take("take")) mode=hir::ParameterMode::Take;
+                else if (take("share")) mode=hir::ParameterMode::Share;
+                auto target=name();
+                std::string path(target.text);
+                while (take(".")) path+="."+std::string(name().text);
+                std::vector<Type> specialization;
+                if (take("::")) {
+                    auto spec=tokens_[pos_-1];
+                    if (!at("[") || peek().begin!=spec.end) fail("E_SYNTAX","explicit specialization uses the indivisible ::[ token",spec);
+                    get();
+                    do { specialization.push_back(type()); } while (take(",") && !at("]"));
+                    require("]");
+                }
+                Parsed stage{{ExprKind::Call,{},path,{},span(target)},Root::Atom};
+                if (take("(")) {
+                    stage=call({Kind::Name,path,target.begin,target.end},false,true);
+                    auto holes=std::count_if(stage.expression.args.begin(),stage.expression.args.end(),[](const auto& arg){return arg.kind==ExprKind::PipeInput;});
+                    if (holes!=1) fail("E_SYNTAX","pipeline call requires exactly one direct it argument; omit parentheses for a unary stage",target);
+                } else stage.expression.args.push_back({ExprKind::PipeInput,{},{},{},span(target)});
+                if (mode!=hir::ParameterMode::Value) {
+                    for (auto& arg:stage.expression.args) if (arg.kind==ExprKind::PipeInput) {
+                        if (arg.argument_mode!=hir::ParameterMode::Value)
+                            fail("E_ARGUMENT","pipeline input mode specified twice",target);
+                        arg.argument_mode=mode;
+                    }
+                }
+                stage.expression.specialization=std::move(specialization);
+                if (take("?")) {
+                    auto question=tokens_[pos_-1];
+                    stage.expression={ExprKind::Propagate,{std::move(stage.expression)},{},{},span(question)};
+                    stage.height=height(stage.height,question);
+                }
+                auto deep=height(std::max(left.height,stage.height),marker);
+                left={{ExprKind::Pipe,{std::move(left.expression),std::move(stage.expression)},{},{},span(marker)},Root::Pipeline,deep};
+                continue;
+            }
+            if (left.root==Root::Pipeline) break; // group before a different postfix/operator
+            if (left.root==Root::Propagated && (at(".") || at("[") || at("(") || at("?") || at("::")))
+                fail("E_SYNTAX","postfix ? ends the chain; group the expression before another postfix",peek());
+            if (take("?")) {
+                auto marker=tokens_[pos_-1];
+                auto deep=height(left.height,marker);
+                std::vector<Expr> args; args.push_back(std::move(left.expression));
+                left={{ExprKind::Propagate,std::move(args),{},{},span(marker)},Root::Propagated,deep};
+                continue;
+            }
+            if (at("::") && !(peek(1).text=="[" && peek(1).begin==peek().end)) break;
+            if (take("::")) {
+                auto marker=tokens_[pos_-1];
+                if (!at("[") || peek().begin!=marker.end) fail("E_SYNTAX","explicit specialization uses the indivisible ::[ token",marker);
+                get();
+                if (!left.expression.specialization.empty()) fail("E_SYNTAX","repeated explicit specialization",marker);
+                std::string path;
+                std::optional<Expr> receiver;
+                std::vector<Type> owner;
+                const auto receiver_height=left.height;
+                if (left.expression.kind==ExprKind::Name) path=left.expression.name;
+                else if (left.expression.kind==ExprKind::Field && left.expression.args.size()==1) {
+                    const auto& base=left.expression.args[0];
+                    if (base.kind==ExprKind::Name) {
+                        path=base.name+"."+left.expression.name;
+                        owner=base.specialization;
+                    } else {
+                        path=left.expression.name;
+                        receiver=std::move(left.expression.args[0]);
+                    }
+                } else fail("E_UNSUPPORTED","specialization requires a named function, method or constructor",marker);
+                if ((path=="Array" || path=="List") && !receiver) {
+                    auto target=path=="Array"?array_type_tail():Type::list(type());
+                    if (path=="List") require("]");
+                    auto end=tokens_[pos_-1];
+                    require("(");
+                    left=call({Kind::Name,path,left.expression.span.begin,end.end},false);
+                    left.expression.kind=path=="Array"?ExprKind::Array:ExprKind::List;
+                    left.expression.name.clear();
+                    left.expression.target=std::move(target);
+                    continue;
+                }
+                std::vector<Type> args;
+                do { args.push_back(type()); } while (take(",") && !at("]"));
+                auto end=require("]");
+                if (take("(")) {
+                    Token target{Kind::Name,path,left.expression.span.begin,end.end};
+                    left=call(target,false);
+                    left.expression.owner_specialization=std::move(owner);
+                    if (receiver) {
+                        left.expression.kind=ExprKind::MemberCall;
+                        left.expression.span.begin=receiver->span.begin;
+                        if (!left.expression.labels.empty()) {
+                            left.expression.labels.insert(left.expression.labels.begin(),"");
+                            left.expression.label_spans.insert(left.expression.label_spans.begin(),receiver->span);
+                        }
+                        left.expression.args.insert(left.expression.args.begin(),std::move(*receiver));
+                        left.height=height(std::max(left.height,receiver_height),marker);
+                    }
+                } else if (receiver) fail("E_UNSUPPORTED","specialized bound method values are not implemented yet; call the method",marker);
+                left.expression.specialization=std::move(args);
+                continue;
+            }
+            if (take(".")) {
+                auto field=name();
+                if (take("(")) {
+                    auto receiver=std::move(left);
+                    left=call(field,false);
+                    if (receiver.expression.kind==ExprKind::Name) {
+                        left.expression.name=receiver.expression.name+"."+left.expression.name;
+                        left.expression.span.begin=receiver.expression.span.begin;
+                        left.expression.owner_specialization=std::move(receiver.expression.specialization);
+                    } else {
+                        left.expression.kind=ExprKind::MemberCall;
+                        left.expression.span.begin=receiver.expression.span.begin;
+                        if (!left.expression.labels.empty()) {
+                            left.expression.labels.insert(left.expression.labels.begin(),"");
+                            left.expression.label_spans.insert(left.expression.label_spans.begin(),receiver.expression.span);
+                        }
+                        left.expression.args.insert(left.expression.args.begin(),std::move(receiver.expression));
+                        left.height=height(std::max(left.height,receiver.height),field);
+                    }
+                    continue;
+                }
+                auto deep=height(left.height,field);
+                std::vector<Expr> args; args.push_back(std::move(left.expression));
+                left={{ExprKind::Field,std::move(args),std::string(field.text),{},span(field)},Root::Atom,deep};
+                continue;
+            }
+            if (take("[")) {
+                auto marker=tokens_[pos_-1];
+                auto first_token=pos_;
+                std::vector<Expr> args;
+                args.push_back(std::move(left.expression));
+                std::size_t deepest=left.height;
+                std::uint8_t mask=0;
+                auto slot=[&](unsigned flag) {
+                    auto value=expression();
+                    deepest=std::max(deepest,value.height);
+                    args.push_back(std::move(value.expression));mask|=flag;
+                };
+                if (!at(":") && !at("::") && !at("]")) slot(1);
+                auto first_end=pos_;
+                bool double_colon=take("::");
+                bool slice=double_colon || take(":");
+                if (slice) {
+                    if (!double_colon && !at(":") && !at("]")) slot(2);
+                    if (double_colon || take(":")) {
+                        if (!at("]")) slot(4);
+                    }
+                } else {
+                    if (!(mask&1)) fail("E_SYNTAX","index expression is required",peek());
+                    // A direct specialization at this index level needs
+                    // grouping, unlike one inside a nested call/index.
+                    unsigned nested=0;
+                    for (auto i=first_token;i<first_end;++i) {
+                        auto spelling=tokens_[i].text;
+                        if (!nested && spelling=="::")
+                            fail("E_SYNTAX","group explicit specialization inside an index",tokens_[i]);
+                        if (spelling=="(" || spelling=="[") ++nested;
+                        else if (spelling==")" || spelling=="]") --nested;
+                    }
+                }
+                auto end=require("]");
+                auto deep=height(deepest,marker);
+                Expr expr{slice?ExprKind::Slice:ExprKind::Project,std::move(args),{},{},{file_,marker.begin,end.end}};
+                if (slice) expr.slice_mask=mask;
+                left={std::move(expr),Root::Atom,deep};
+                continue;
+            }
+            if (take("(")) {
+                auto marker=tokens_[pos_-1];
+                auto callee=std::move(left);
+                left=call(marker,false);
+                left.expression.kind=ExprKind::IndirectCall;
+                left.expression.name.clear();left.expression.span.begin=callee.expression.span.begin;
+                if (!left.expression.labels.empty()) {
+                    left.expression.labels.insert(left.expression.labels.begin(),"");
+                    left.expression.label_spans.insert(left.expression.label_spans.begin(),callee.expression.span);
+                }
+                left.expression.args.insert(left.expression.args.begin(),std::move(callee.expression));
+                left.height=height(std::max(left.height,callee.height),marker);
+                continue;
+            }
+            if (at("as") && min<=11) {
+                auto marker=get();
+                if (left.root==Root::Cast) fail("E_SYNTAX","successive as conversions require grouping",marker);
+                auto target=type();
+                auto deep=height(left.height,marker);
+                std::vector<Expr> args;
+                args.push_back(std::move(left.expression));
+                left={{ExprKind::Cast,std::move(args),{},{},span(marker),target},Root::Cast,deep};
+                continue;
+            }
+            auto op=binary(peek().text);
+            if (!op || op->priority<min) break;
+            auto marker=get();
+            if (op->kind==ExprKind::Power && left.root==Root::Cast)
+                fail("E_SYNTAX","group the converted base before **",marker);
+            auto right=expression(op->priority+(op->kind==ExprKind::Power?0:1));
+            if (grouping_required(op->root,left.root) || grouping_required(op->root,right.root))
+                fail("E_SYNTAX","explicit grouping required at this operator boundary",marker);
+            const auto family=hir::chain_family(op->kind);
+            auto& base=left.expression;
+            const bool chain=base.kind==ExprKind::Chain;
+            if (limits_.iterative_groups && family!=ExprKind::Literal &&
+                family==hir::chain_family(chain?base.steps.front().kind:base.kind)) {
+                if (!chain) {
+                    std::vector<Expr> args;
+                    args.push_back(std::move(base));
+                    base={ExprKind::Chain,std::move(args),{},{},span(marker)};
+                    left.height=height(left.height,marker);
+                }
+                base.steps.push_back({op->kind,span(marker)});
+                base.args.push_back(std::move(right.expression));
+                base.span=span(marker);
+                left.height=std::max(left.height,height(right.height,marker));
+                left.root=op->root;
+                continue;
+            }
+            auto deep=height(std::max(left.height,right.height),marker);
+            std::vector<Expr> args;
+            args.reserve(2);
+            args.push_back(std::move(left.expression)); args.push_back(std::move(right.expression));
+            left={{op->kind,std::move(args),{},{},span(marker)},op->root,deep};
+        }
+        return left;
+    }
+    hir::MatchPattern simple_pattern() {
+        Depth guard(*this);
+        using K=hir::PatternKind;
+        auto start=peek();
+        hir::MatchPattern out{K::Wildcard,{}, {},{}, {},{},false,false,span(start)};
+        if (take("_")) return out;
+        if (take("val")) { auto id=name(); out.kind=K::Capture; out.name=std::string(id.text); out.span=span(id); return out; }
+        if (take("=")) {
+            auto id=name();out.kind=K::Value;out.name=std::string(id.text);out.span=span(id);
+            while (take(".")) {auto field=name();out.name+="."+std::string(field.text);out.span.end=field.end;}
+            return out;
+        }
+        if (start.kind==Kind::Text || start.kind==Kind::Bytes || start.kind==Kind::Char) {
+            get();out.kind=K::Literal;out.literal=blob_literal(start);return out;
+        }
+        if (take("true") || take("false")) { out.kind=K::Literal; out.literal=Value::boolean(start.text=="true"); return out; }
+        if (start.kind==Kind::Number || at("-")) {
+            bool negative=take("-");
+            auto token=require(Kind::Number,"expected integer pattern");
+            auto value=numeric::parse_integer(token.text,limits_.numeric.bigint_bits,span(token));
+            if (negative) {
+                const Value* p=&value;
+                value=numeric::evaluate(Op::Neg,value.type,std::span(&p,1),span(start),limits_.numeric.bigint_bits);
+            }
+            out.kind=K::Literal; out.literal=std::move(value); out.span.end=token.end; return out;
+        }
+        if (take("(")) {
+            if (take(")")) { out.kind=K::Literal; out.literal=Value::unit(); return out; }
+            auto first=pattern();
+            if (!take(",")) { require(")"); return first; }
+            out.kind=K::Tuple; out.children.push_back(std::move(first));
+            while (!at(")")) { out.children.push_back(pattern()); if (!take(",")) break; }
+            auto end=require(")"); out.span.end=end.end; return out;
+        }
+        if (take("[")) {
+            out.kind=K::Sequence;
+            while (!at("]")) {
+                if (take("*")) {
+                    if (out.gap) fail("E_PATTERN","only one rest is allowed per sequence pattern",peek());
+                    if (!take("_")) {
+                        (void)take("val");
+                        auto rest=name();
+                        out.name=std::string(rest.text);
+                    }
+                    out.gap=out.children.size();
+                } else out.children.push_back(pattern());
+                if (!take(",")) break;
+            }
+            out.span.end=require("]").end;
+            return out;
+        }
+        bool record=take("record");
+        if (record) out.kind=K::Record;
+        else {
+            auto id=name(); out.kind=K::Constructor; out.name=std::string(id.text);
+            while (take(".")) { out.name+="."+std::string(name().text); }
+            if (!at("(") && out.name.find('.')==std::string::npos && !(id.text.front()>='A' && id.text.front()<='Z')) {
+                out.kind=K::Capture;out.span=span(id);return out;
+            }
+        }
+        if (record || at("(")) {
+            require("("); out.has_payload=true;
+            if (at(")")) fail("E_SYNTAX","empty constructor pattern is written without parentheses",peek());
+            do {
+                auto label=peek();
+                if (take("*")) {
+                    require("_"); out.rest=true;
+                    (void)take(",");
+                    break;
+                }
+                std::string name_label;
+                if (record || (peek().kind==Kind::Name && peek(1).text=="=")) {
+                    auto id=name(); require("="); name_label=std::string(id.text);
+                }
+                out.labels.push_back(std::move(name_label)); out.label_spans.push_back(span(label));
+                out.children.push_back(pattern());
+            } while (take(",") && !at(")"));
+            auto end=require(")"); out.span.end=end.end;
+        }
+        return out;
+    }
+    hir::MatchPattern pattern() {
+        Depth guard(*this);
+        auto first=simple_pattern();
+        if (!take("|")) return first;
+        hir::MatchPattern out{hir::PatternKind::Alternative,{}, {},{}, {},{},false,false,first.span};
+        out.children.push_back(std::move(first));
+        do { out.children.push_back(simple_pattern()); } while (take("|"));
+        out.span.end=out.children.back().span.end;
+        return out;
+    }
+    Stmt match_statement(Token start,hir::MatchMode mode) {
+        Depth guard(*this);
+        auto subject=transfer_or_expression();
+        require(":"); end_line(); require(Kind::Indent,"expected case arms");
+        Stmt result{StmtKind::Match,{},{},{std::move(subject)},{},{},span(start)};
+        result.match_mode=mode;
+        while (peek().kind!=Kind::Dedent && peek().kind!=Kind::End) {
+            auto marker=require("case");
+            auto p=pattern();
+            std::optional<Expr> condition;
+            if (take("if")) condition=expression().expression;
+            result.cases.push_back({std::move(p),std::move(condition),suite(),span(marker)});
+        }
+        if (result.cases.empty()) fail("E_SYNTAX","match requires at least one case",peek());
+        require(Kind::Dedent,"expected end of match");
+        return result;
+    }
+    std::vector<Stmt> suite() {
+        Depth guard(*this);
+        require(":"); end_line();
+        require(Kind::Indent,"expected indented block");
+        std::vector<Stmt> out;
+        bool seen=false;
+        while (peek().kind!=Kind::Dedent && peek().kind!=Kind::End) {
+            seen=true;
+            auto marker=peek();
+            if (auto stmt=statement()) out.push_back(std::move(*stmt));
+            else if (peek().kind==Kind::Dedent)
+                // Preserve a trailing pass so an earlier expression cannot
+                // accidentally become the value of the block.
+                out.push_back(Stmt{StmtKind::Scope,{},{},{},{},{},span(marker)});
+        }
+        if (!seen) fail("E_SYNTAX","empty block; use pass",peek());
+        require(Kind::Dedent,"expected end of block");
+        return out;
+    }
+    Stmt if_statement(Token start) {
+        Depth guard(*this);
+        auto condition=expression().expression;
+        auto yes=suite();
+        std::vector<Stmt> alternate;
+        if (at("elif")) alternate.push_back(if_statement(get()));
+        else if (take("else")) alternate=suite();
+        return {StmtKind::If,{},{},{std::move(condition)},std::move(yes),std::move(alternate),span(start)};
+    }
+    Expr transfer_or_expression() {
+        if (!take("take")) return expression().expression;
+        auto source=name();
+        Expr result{ExprKind::Name,{},std::string(source.text),{},span(source)};
+        result.argument_mode=hir::ParameterMode::Take;
+        return result;
+    }
+    Stmt with_statement(Token start) {
+        hir::BindingPattern target{"_",{},span(start)};
+        if (take("val")) {
+            target=binding_pattern();
+            require("=");
+        }
+        auto source=transfer_or_expression();
+        Stmt out{StmtKind::Scope,{},{},{std::move(source)},suite(),{},span(start)};
+        if (target.name.empty() || target.name=="_") out.pattern=std::move(target);
+        else out.name=std::move(target.name);
+        return out;
+    }
+    bool starts_value_block() const {
+        if (!at("with")) return at("if") || at("match") || at("do");
+        // The task-group grammar parses spawn/join as a single expression.
+        return !(peek(1).text=="val" && peek(3).text=="=" && peek(4).text=="tasks" &&
+                 peek(5).text=="." && peek(6).text=="scope");
+    }
+
+    // Value blocks share match's lexical scopes, result join, cleanup and
+    // prepared assignment target. Only a final block is in value position.
+    Stmt as_value_block(Stmt source,hir::MatchMode mode) {
+        Depth guard(*this);
+        using K=hir::PatternKind;
+        const auto site=source.span;
+        Stmt result{StmtKind::Match,{},{},{{ExprKind::Literal,{},{},Value::unit(),site}},{},{},site};
+        if (source.kind==StmtKind::Match) result=std::move(source);
+        else {
+            auto arm=[&](std::optional<Expr> test,std::vector<Stmt> body,const Span& at) {
+                hir::MatchPattern any{K::Wildcard,{},{},{},{},{},false,false,at};
+                result.cases.push_back({std::move(any),std::move(test),std::move(body),at});
+            };
+            if (source.kind==StmtKind::Scope) {
+                if (source.name.empty() && !source.pattern) arm({},std::move(source.body),site);
+                else {
+                    arm({}, {},site);
+                    result.cases.back().body.push_back(std::move(source));
+                }
+            }
+            else {
+                for (;;) {
+                    arm(std::move(source.expressions.front()),std::move(source.body),source.span);
+                    if (source.alternate.empty()) {
+                        if (interactive_ && trailing_layout()) throw IncompleteInput{};
+                        throw Diagnostic("E_SYNTAX","a value-producing if requires an else branch",source.span);
+                    }
+                    if (source.alternate.size()!=1 || source.alternate.front().kind!=StmtKind::If) {
+                        auto at=source.alternate.front().span;
+                        arm({},std::move(source.alternate),at);
+                        break;
+                    }
+                    auto next=std::move(source.alternate.front());
+                    source=std::move(next);
+                }
+            }
+        }
+        result.match_mode=mode;
+        for (auto& arm:result.cases) if (!arm.body.empty()) {
+            auto& tail=arm.body.back();
+            if (tail.kind==StmtKind::Scope && (!tail.name.empty() || tail.pattern)) {
+                Stmt body{StmtKind::Scope,{},{},{},std::move(tail.body),{},tail.span};
+                tail.body.clear();
+                tail.body.push_back(as_value_block(std::move(body),hir::MatchMode::Statement));
+            } else if (tail.kind==StmtKind::If || (tail.kind==StmtKind::Scope && tail.name.empty() && !tail.pattern && !tail.body.empty()) ||
+                (tail.kind==StmtKind::Match && tail.match_mode==hir::MatchMode::Statement))
+                tail=as_value_block(std::move(tail),hir::MatchMode::Statement);
+        }
+        return result;
+    }
+    Stmt do_statement(Token token) {
+        std::optional<Type> result;
+        if (take("->")) result=type();
+        Stmt scope{StmtKind::Scope,{},{},{},suite(),{},span(token)};
+        if (!result) return scope;
+        // The last expression has the same checking and cleanup as an
+        // explicit return, but its destination belongs to this block.
+        Stmt block{StmtKind::LocalBlock,{},std::move(result),{},{},{},span(token)};
+        block.body.push_back(as_value_block(std::move(scope),hir::MatchMode::Return));
+        return block;
+    }
+    Stmt value_block(Token start,hir::MatchMode mode) {
+        auto token=get();
+        auto source=token.text=="match"?match_statement(token,mode):
+            token.text=="if"?if_statement(token):token.text=="with"?with_statement(token):do_statement(token);
+        if (source.kind==StmtKind::LocalBlock) {
+            Stmt scope{StmtKind::Scope,{},{},{},{},{},span(token)};
+            scope.body.push_back(std::move(source));
+            source=std::move(scope);
+        }
+        auto result=as_value_block(std::move(source),mode);
+        result.span=span(start);
+        return result;
+    }
+    Value blob_literal(Token token) {
+        bool bytes=token.kind==Kind::Bytes,character=token.kind==Kind::Char;
+        bool fragment=token.kind==Kind::FormatText;
+        bool raw=!fragment && token.text.starts_with("r\"");
+        std::size_t opening=(bytes || raw)?1:0;
+        bool triple=!character && token.text.substr(opening).starts_with("\"\"\"");
+        auto quotes=triple?3u:1u;
+        auto begin=fragment?0:opening+quotes;
+        auto end=fragment?token.text.size():token.text.size()-quotes;
+        std::string out;
+        auto char_error=[&](std::size_t i,std::size_t width,std::string message) -> void {
+            throw Diagnostic("E_LITERAL",std::move(message),{file_,token.begin+i,token.begin+i+width},
+                             {{"Char literal starts here",{file_,token.begin,token.begin+1}}});
+        };
+        for (std::size_t i=begin;i<end;++i) {
+            char c=token.text[i];
+            if (character && !out.empty())
+                char_error(i,utf8::width(token.text,i),"Char literal contains a second Unicode scalar");
+            if (character && c!='\\') {
+                auto width=utf8::width(token.text,i);
+                out.append(token.text.substr(i,width));i+=width-1;continue;
+            }
+            // CRLF is a physical source newline, even inside triple data.
+            if (c=='\r' && i+1<end && token.text[i+1]=='\n') {out.push_back('\n');++i;continue;}
+            if (c!='\\' || raw) {
+                if (bytes && static_cast<unsigned char>(c)>=128)
+                    fail("E_LITERAL","Bytes literal permits only ASCII source characters",token);
+                out.push_back(c);
+                if (fragment && (c=='{' || c=='}')) ++i; // the lexer validated a doubled brace
+                continue;
+            }
+            auto next=i;
+            auto value=decode_escape(token.text,next,end,bytes,[&](std::string message,std::size_t first,std::size_t last) {
+                throw Diagnostic("E_LITERAL",std::move(message),{file_,token.begin+first,token.begin+last});
+            });
+            if (bytes) out.push_back(static_cast<char>(value));
+            else utf8::append_scalar(out,value);
+            i=next-1;
+        }
+        if (character) {
+            if (out.empty()) char_error(end,1,"Char literal must contain one Unicode scalar");
+            return Value::character(utf8::decode_scalar(out,0));
+        }
+        if (out.size()>limits_.numeric.blob_bytes) fail("E_LIMIT","Text/Bytes literal exceeds byte budget",token);
+        return Value::blob(bytes?Type::bytes():Type::text(),std::move(out));
+    }
+    std::string assertion_message(Token token) {
+        auto value=blob_literal(token);
+        if (!value.type.is_text()) fail("E_TYPE","assertion message must be Text",token);
+        if (value.data.size()>65536) fail("E_LIMIT","assertion diagnostic message exceeds implementation budget",token);
+        return value.data.bytes();
+    }
+    Expr task_scope(Token start) {
+        Depth guard(*this);
+        require("val");
+        auto group=name();
+        require("="); require("tasks"); require("."); require("scope"); require("(");
+        if (take("deterministic")) {require("=");require("true");}
+        require(")"); require(":"); end_line();
+        require(Kind::Indent,"expected task group body");
+        std::vector<std::string> handles;
+        std::vector<Expr> calls;
+        std::unordered_set<std::string_view> bound{group.text};
+        while (take("val")) {
+            auto task=name();
+            if (!bound.insert(task.text).second) fail("E_TASK","duplicate task or group name",task);
+            handles.emplace_back(task.text);
+            require("="); require(group.text); require("."); require("spawn"); require("(");
+            auto site=peek();
+            auto job=expression().expression;
+            if (job.kind!=ExprKind::Lambda || !job.lambda_parameters.empty())
+                fail("E_TASK","spawn expects a zero-argument lambda",site);
+            // Handles belong to the scope protocol, even inside a nested
+            // expression. A lambda parameter may shadow a handle locally.
+            auto validate=[&](auto&& self,const Expr& e)->void {
+                if (e.argument_mode!=ParameterMode::Value && e.argument_mode!=ParameterMode::Borrow)
+                    throw Diagnostic("E_TASK","task captures are read-only",e.span);
+                if ((e.kind==ExprKind::Name || e.kind==ExprKind::Call) &&
+                    bound.contains(std::string_view(e.name).substr(0,e.name.find('.'))))
+                    throw Diagnostic("E_TASK","task and group handles cannot be captured",e.span);
+                std::vector<std::string_view> hidden;
+                for (const auto& param:e.lambda_parameters)
+                    if (auto node=bound.extract(param);node) hidden.push_back(node.value());
+                for (const auto& arg:e.args) self(self,arg);
+                bound.insert(hidden.begin(),hidden.end());
+            };
+            validate(validate,job.args.front());
+            calls.push_back(std::move(job));
+            require(")");end_line();
+        }
+        if (calls.size()<2 || calls.size()>16) fail("E_TASK","expected 2 to 16 tasks",start);
+        require("(");
+        TaskJoins joins;
+        std::vector<Span> join_sites;
+        for (std::size_t i=0;i<handles.size();++i) {
+            if (i) require(",");
+            auto join=peek();
+            require(group.text);require(".");require("join");require("(");
+            auto task=name();
+            if (task.text!=handles[i]) fail("E_TASK","join each task once in spawn order; expected "+handles[i],task);
+            require(")");
+            if (take("?")) joins.checked|=1u<<i;
+            join_sites.push_back({file_,join.begin,tokens_[pos_-1].end});
+        }
+        require(")"); end_line(); require(Kind::Dedent,"expected end of task group");
+        Expr result{ExprKind::TaskScope,std::move(calls),{},{},span(start)};
+        result.labels=std::move(handles);
+        result.label_spans=std::move(join_sites);
+        result.joins=joins;
+        if (joins.checked) return {ExprKind::Propagate,{std::move(result)},{},{},span(start)};
+        return result;
+    }
+    std::optional<Stmt> statement() {
+        auto start=peek();
+        if (take("with")) return with_statement(start);
+        if (take("pass")) { end_line(); return {}; }
+        if (take("assert")) {
+            Stmt out{StmtKind::Assert,{},{},{expression().expression},{},{},span(start)};
+            if (take(",")) {
+                if (peek().kind!=Kind::Text) fail("E_UNSUPPORTED","dynamic assertion messages require runtime Text",peek());
+                out.diagnostic=assertion_message(get());
+            }
+            end_line();
+            return out;
+        }
+        if (at("requires") || at("ensures") || at("effects") || at("captures"))
+            fail("E_SYNTAX","contract clauses belong before executable statements in a function",peek());
+        if (take("match")) return match_statement(start,hir::MatchMode::Statement);
+        if (take("if")) return if_statement(start);
+        if (take("while")) {
+            auto cond=expression().expression;
+            return Stmt{StmtKind::While,{},{},{std::move(cond)},suite(),{},span(start)};
+        }
+        if (take("for")) {
+            auto pattern=binding_pattern();
+            require("in");
+            auto source=expression().expression;
+            Stmt out{StmtKind::For,{},{},{std::move(source)},suite(),{},span(start)};
+            out.pattern=std::move(pattern);
+            return out;
+        }
+        if (take("do")) return do_statement(start);
+        if (take("defer")) return Stmt{StmtKind::Defer,{},{},{},suite(),{},span(start)};
+        if (take("break") || take("continue")) {
+            end_line(); return Stmt{start.text=="break"?StmtKind::Break:StmtKind::Continue,{},{},{},{},{},span(start)};
+        }
+        if (take("return")) {
+            if (starts_value_block()) return value_block(start,hir::MatchMode::Return);
+            std::vector<Expr> args;
+            if (peek().kind!=Kind::Newline) args.push_back(transfer_or_expression());
+            end_line(); return Stmt{StmtKind::Return,{},{},std::move(args),{},{},span(start)};
+        }
+        if (take("val") || take("var")) {
+            auto pattern=binding_pattern();
+            std::optional<Type> annotation;
+            if (take(":")) annotation=type();
+            require("=");
+            if (starts_value_block()) {
+                auto stmt=value_block(start,start.text=="val"?hir::MatchMode::Val:hir::MatchMode::Var);
+                stmt.annotation=std::move(annotation);
+                if (!pattern.name.empty() && pattern.name!="_") stmt.name=std::move(pattern.name);
+                else stmt.pattern=std::move(pattern);
+                return stmt;
+            }
+            bool scoped=take("with");
+            auto value=scoped?task_scope(start):transfer_or_expression();
+            if (!scoped) end_line();
+            Stmt stmt{start.text=="val"?StmtKind::Val:StmtKind::Var,{},annotation,{std::move(value)},{},{},pattern.span};
+            if (!pattern.name.empty() && pattern.name!="_") stmt.name=std::move(pattern.name);
+            else stmt.pattern=std::move(pattern);
+            return stmt;
+        }
+        if (start.kind==Kind::Name && !reserved.contains(start.text)) {
+            // Look ahead only along a complete lvalue path. An '=' inside
+            // an index's nested call/specialization is not an assignment.
+            std::size_t offset=1;
+            while (true) {
+                if (peek(offset).kind==Kind::Symbol && peek(offset).text=="." &&
+                    peek(offset+1).kind==Kind::Name && !reserved.contains(peek(offset+1).text)) {
+                    offset+=2;
+                } else if (peek(offset).kind==Kind::Symbol && peek(offset).text=="[") {
+                    unsigned square=1;++offset;
+                    // A REPL cell can terminate with Pending instead of End.
+                    // peek clamps beyond EOF, so bound the scan by actual tokens.
+                    while (square && offset<tokens_.size()-pos_ && peek(offset).kind!=Kind::Newline) {
+                        if (peek(offset).kind==Kind::Symbol) {
+                            if (peek(offset).text=="[") ++square;
+                            else if (peek(offset).text=="]") --square;
+                        }
+                        ++offset;
+                    }
+                    if (square) break;
+                } else break;
+            }
+            if (auto op=assignment(peek(offset).text)) {
+                get();
+                std::vector<hir::TargetAccess> path;
+                while (at(".") || at("[")) {
+                    if (take(".")) {
+                        auto field=name();
+                        path.push_back({std::string(field.text),{},span(field)});
+                    } else {
+                        auto marker=get();
+                        auto first=pos_;
+                        auto index=expression().expression;
+                        auto last=pos_;
+                        if (at(":") || at("::")) fail("E_UNSUPPORTED","slice assignment is not implemented yet",peek());
+                        auto end=require("]");
+                        unsigned nested=0;
+                        for (auto i=first;i<last;++i) if (tokens_[i].kind==Kind::Symbol) {
+                            auto spelling=tokens_[i].text;
+                            if (!nested && spelling=="::")
+                                fail("E_SYNTAX","group explicit specialization inside an index",tokens_[i]);
+                            if (spelling=="(" || spelling=="[") ++nested;
+                            else if (spelling==")" || spelling=="]") --nested;
+                        }
+                        path.push_back({{},std::move(index),{file_,marker.begin,end.end}});
+                    }
+                    if (path.size()>limits_.nesting) fail("E_LIMIT","assignment path nesting budget exhausted",start);
+                }
+                get();
+                if (starts_value_block()) {
+                    auto stmt=value_block(start,hir::MatchMode::Assign);
+                    stmt.name=std::string(start.text);
+                    stmt.match_assignment=*op;
+                    stmt.target_path=std::move(path);
+                    return stmt;
+                }
+                auto value=*op==StmtKind::Assign?transfer_or_expression():expression().expression;
+                end_line();
+                Stmt stmt{*op,std::string(start.text),{},{std::move(value)},{},{},span(start)};
+                stmt.target_path=std::move(path);
+                return stmt;
+            }
+        }
+        bool ignore=take("ignore");
+        if (ignore && starts_value_block()) return value_block(start,hir::MatchMode::Ignore);
+        auto value=expression().expression;
+        end_line();
+        return Stmt{ignore?StmtKind::Ignore:StmtKind::Evaluate,{},{},{std::move(value)},{},{},span(start)};
+    }
+    hir::Definition function(bool declaration=false) {
+        auto marker=require("function");
+        auto id=name();
+        if (id.text=="Array" || id.text=="Shared") fail("E_NAME","cannot redeclare core type constructor",id);
+        auto generics=generic_parameters(true);
+        require("(");
+        std::vector<hir::Parameter> params;
+        std::map<std::size_t,Expr> defaults;
+        if (!at(")")) {
+            do {
+                auto mode=hir::ParameterMode::Value;
+                if (take("borrow")) mode=hir::ParameterMode::Borrow;
+                else if (take("inout")) mode=hir::ParameterMode::Inout;
+                else if (take("take")) mode=hir::ParameterMode::Take;
+                else if (take("share")) mode=hir::ParameterMode::Share;
+                auto p=name(); require(":"); params.push_back({std::string(p.text),type(),span(p),mode});
+                if (take("=")) {
+                    if (declaration) fail("E_INTERFACE","interface requirements cannot supply defaults",p);
+                    defaults.emplace(params.size()-1,expression().expression);
+                } else if (!defaults.empty()) fail("E_ARGUMENT","required parameter follows a default parameter",p);
+            } while (take(",") && !at(")"));
+        }
+        require(")");
+        auto result=take("->")?type():Type::unit();
+        hir::Definition out{std::string(id.text),std::move(params),result,{},{file_,marker.begin,id.end},std::move(generics)};
+        out.parameter_defaults=std::move(defaults);
+        if (declaration && !out.generic_parameters.empty())
+            fail("E_UNSUPPORTED","generic interface methods are not implemented yet",id);
+        if (declaration && !at(":")) { end_line(); return out; }
+        Depth guard(*this);
+        require(":"); end_line(); require(Kind::Indent,"expected function body");
+        unsigned phase=0;
+        bool executable=false,clause=false;
+        while (peek().kind!=Kind::Dedent && peek().kind!=Kind::End) {
+            auto site=peek();
+            if (take("requires")) {
+                if (phase>0) fail("E_SYNTAX","requires clauses must precede ensures, effects and body",site);
+                out.preconditions.push_back({expression().expression,span(site)}); end_line(); clause=true;
+            } else if (take("ensures")) {
+                if (phase>1) fail("E_SYNTAX","ensures clauses must precede effects and body",site);
+                phase=1; out.postconditions.push_back({expression().expression,span(site)}); end_line(); clause=true;
+            } else if (take("effects")) {
+                if (phase>1) fail("E_SYNTAX","duplicate or misplaced effects clause",site);
+                phase=2;
+                if (take("pure")) fail("E_SYNTAX","use effects [] for an empty effect set",site);
+                auto [bound,end]=effect_bound();
+                out.effect_upper=bound;out.effect_span={file_,site.begin,end.end};
+                end_line(); clause=true;
+            } else if (at("captures")) fail("E_UNSUPPORTED","explicit captures are not implemented yet",site);
+            else {
+                if (declaration) fail("E_SYNTAX","interface signatures contain only contract clauses",site);
+                phase=3; executable=true;
+                if (auto stmt=statement()) out.body.push_back(std::move(*stmt));
+            }
+        }
+        if (!declaration && !executable && interactive_ && trailing_layout()) throw IncompleteInput{};
+        if ((!declaration && !executable) || (declaration && !clause))
+            fail("E_SYNTAX",declaration?"empty interface contract block":"function requires executable body; use pass",peek());
+        auto last=pos_-1;
+        while (tokens_[last].kind==Kind::Dedent) --last;
+        out.source_extent=Span{file_,marker.begin,tokens_[last].end};
+        require(Kind::Dedent,"expected end of function");
+        return out;
+    }
+    hir::InterfaceRef interface_ref() {
+        auto id=path(name());
+        hir::InterfaceRef out{std::move(id.text),std::move(id.span)};
+        if (take("[")) {
+            do { out.arguments.push_back(type()); } while (take(",") && !at("]"));
+            require("]");
+        }
+        return out;
+    }
+    std::vector<hir::GenericParameter> generic_parameters(bool allow_constraints=false) {
+        std::vector<hir::GenericParameter> result;
+        if (!take("[")) return result;
+        do {
+            if (at("comptime")) fail("E_UNSUPPORTED","constant generic parameters are not implemented yet",peek());
+            auto token=name();
+            if (builtin_types.contains(token.text)) fail("E_NAME","generic parameter cannot shadow a built-in type",token);
+            hir::GenericParameter parameter{std::string(token.text),span(token)};
+            if (take(":")) {
+                if (!allow_constraints) fail("E_UNSUPPORTED","constraints on generic data types are not implemented yet",peek());
+                do { parameter.constraints.push_back(interface_ref()); } while (take("&"));
+            }
+            result.push_back(std::move(parameter));
+        } while (take(",") && !at("]"));
+        require("]");
+        return result;
+    }
+    hir::StructureDefinition structure(bool serialize,bool deserialize) {
+        require("struct"); auto id=name();
+        if (builtin_types.contains(id.text)) fail("E_NAME","cannot redeclare a built-in type",id);
+        auto generics=generic_parameters();
+        require(":"); end_line(); require(Kind::Indent,"expected structure fields or pass");
+        hir::StructureDefinition out{std::string(id.text),{},span(id),std::move(generics)};
+        out.serialize=serialize;
+        out.deserialize=deserialize;
+        std::set<std::string> wire_names;
+        if (take("pass")) {
+            end_line(); require(Kind::Dedent,"pass must be the only item in an empty structure");
+            return out;
+        }
+        while (peek().kind!=Kind::Dedent && peek().kind!=Kind::End) {
+            if (take("invariant")) {
+                auto marker=tokens_[pos_-1];
+                out.invariants.push_back({expression().expression,span(marker)});
+                end_line();continue;
+            }
+            std::optional<std::string> wire;
+            if (take("@")) {
+                auto attribute=name();
+                if (attribute.text!="wire_name") fail("E_UNSUPPORTED","unknown field attribute",attribute);
+                if (!serialize && !deserialize) fail("E_DERIVE","@wire_name requires @derive(Serialize) or @derive(Deserialize) on the structure",attribute);
+                require("(");
+                auto key=require(Kind::Text,"@wire_name expects a Text literal");
+                wire=blob_literal(key).data.bytes();
+                require(")");
+                end_line();
+            }
+            if (at("private") || at("package"))
+                fail("E_UNSUPPORTED","private and package fields are not implemented yet",peek());
+            bool module_only=take("module");
+            if (!module_only) take("public");
+            bool mut=take("var");
+            auto field=name(); require(":"); auto field_type=type();
+            if ((serialize || deserialize) && !wire_names.insert(wire.value_or(std::string(field.text))).second)
+                fail("E_DERIVE","duplicate serialized field name",field);
+            std::optional<Expr> initializer;
+            if (take("=")) initializer=expression().expression;
+            end_line();
+            out.fields.push_back({std::string(field.text),std::move(field_type),mut,span(field),std::move(wire),std::move(initializer),module_only});
+        }
+        if (out.fields.empty()) fail("E_SYNTAX","empty structure requires pass",peek());
+        require(Kind::Dedent,"expected end of structure");
+        return out;
+    }
+    hir::EnumDefinition enumeration() {
+        require("enum"); auto id=name();
+        if (builtin_types.contains(id.text)) fail("E_NAME","cannot redeclare a built-in type",id);
+        auto generics=generic_parameters();
+        require(":"); end_line(); require(Kind::Indent,"expected enum variants");
+        hir::EnumDefinition out{std::string(id.text),{},span(id),std::move(generics)};
+        while (peek().kind!=Kind::Dedent && peek().kind!=Kind::End) {
+            auto token=name();
+            hir::VariantDefinition variant{std::string(token.text),{},span(token)};
+            if (take("(")) {
+                do {
+                    auto field=name(); require(":");
+                    variant.fields.push_back({std::string(field.text),type(),false,span(field)});
+                } while (take(",") && !at(")"));
+                require(")");
+            }
+            end_line(); out.variants.push_back(std::move(variant));
+        }
+        if (out.variants.empty()) fail("E_SYNTAX","enum requires at least one variant",peek());
+        require(Kind::Dedent,"expected end of enum");
+        return out;
+    }
+    hir::AliasDefinition alias_definition() {
+        auto marker=peek();
+        bool distinct=take("distinct");
+        require("type");
+        auto id=name();
+        if (builtin_types.contains(id.text)) fail("E_NAME","cannot redeclare a built-in type",id);
+        auto parameters=generic_parameters();
+        require("=");
+        hir::AliasDefinition out{std::string(id.text),type(),distinct,{},span(marker),{},std::move(parameters)};
+        if (take("where")) {
+            if (!distinct) fail("E_SYNTAX","only distinct type declarations can carry a where constraint",tokens_[pos_-1]);
+            out.constraint_span=span(tokens_[pos_-1]);
+            out.constraint=expression().expression;
+        }
+        end_line();
+        return out;
+    }
+    hir::InterfaceDefinition interface_definition() {
+        auto marker=require("interface"); auto id=name();
+        if (builtin_types.contains(id.text)) fail("E_NAME","cannot redeclare a built-in type",id);
+        auto generics=generic_parameters();
+        hir::InterfaceDefinition out{std::string(id.text),{},{},span(marker),std::move(generics)};
+        if (take("extends")) {
+            bool grouped=take("(");
+            do { out.parents.push_back(interface_ref()); } while (take(",") && !(grouped && at(")")));
+            if (grouped) require(")");
+        }
+        require(":"); end_line(); require(Kind::Indent,"expected interface members");
+        while (peek().kind!=Kind::Dedent && peek().kind!=Kind::End) out.methods.push_back(function(true));
+        if (out.methods.empty()) fail("E_SYNTAX","interface requires a method signature",peek());
+        require(Kind::Dedent,"expected end of interface");
+        return out;
+    }
+    hir::MethodGroup method_group() {
+        auto marker=get();
+        const bool impl=marker.text=="impl";
+        auto generics=generic_parameters(true);
+        std::optional<hir::InterfaceRef> interface;
+        if (impl) { interface=interface_ref(); require("for"); }
+        hir::MethodGroup out{type(),std::move(interface),{},span(marker),std::move(generics)};
+        require(":"); end_line(); require(Kind::Indent,"expected method declarations");
+        while (peek().kind!=Kind::Dedent && peek().kind!=Kind::End) {
+            if (!impl) (void)take("public"); // module-local prototype; no extra visibility layer
+            out.methods.push_back(function());
+        }
+        if (out.methods.empty()) fail("E_SYNTAX","method group requires a method declaration",peek());
+        require(Kind::Dedent,"expected end of method declarations");
+        return out;
+    }
+public:
+    Parser(std::string_view source,std::string file,Limits limits,bool interactive=false)
+        :file_(std::move(file)),limits_(limits),tokens_(lex(source,file_,limits,interactive)),interactive_(interactive) {}
+    void index_names(CellInput& cell) const {
+        for (const auto& token:tokens_)
+            if (token.kind==Kind::Name) cell.identifiers.emplace(token.text);
+        cell.indexed=true;
+    }
+    Value standalone_blob() {
+        auto token=get();
+        if (token.kind!=Kind::Text && token.kind!=Kind::Bytes && token.kind!=Kind::Char) fail("E_LITERAL","expected Text/Bytes/Char literal",token);
+        auto value=blob_literal(token);
+        end_line();
+        require(Kind::End,"unexpected trailing literal input");
+        return value;
+    }
+    hir::LoadPolicy load_policy() {
+        using Policy=hir::LoadPolicy;
+        require("("); require("LoadPolicy"); require(".");
+        auto mode=name();
+        Policy policy{Policy::Kind::OneShot};
+        if (mode.text=="Hot") policy.kind=Policy::Kind::Hot;
+        else if (mode.text=="Cold") {
+            policy.kind=Policy::Kind::Cold;
+            require("("); require("idle"); require("="); require("Duration"); require(".");
+            auto unit=name();
+            if (unit.text!="seconds" && unit.text!="milliseconds")
+                fail("E_LOAD","idle duration expects seconds or milliseconds",unit);
+            require("(");
+            auto count=require(Kind::Number,"expected nonnegative integer for idle duration");
+            auto value=numeric::parse_integer(count.text,65,span(count)).bits.getLimitedValue();
+            const uint64_t scale=unit.text=="seconds"?1000:1;
+            if (value>INT64_MAX/scale) fail("E_LOAD","idle duration exceeds signed 64-bit milliseconds",count);
+            policy.idle_ms=static_cast<int64_t>(value*scale);
+            require(")"); require(")");
+        } else if (mode.text!="OneShot") fail("E_LOAD","expected LoadPolicy.OneShot, Cold or Hot",mode);
+        require(")");
+        return policy;
+    }
+    void run(hir::Program& out,SourceUnit* unit=nullptr) {
+        bool beginning=true;
+        while (peek().kind!=Kind::End) {
+            if (peek().kind==Kind::Indent) fail("E_SYNTAX","unexpected top-level indentation",peek());
+            if (unit && !interactive_ && at("module") && peek(1).kind==Kind::Name && !reserved.contains(peek(1).text)) {
+                auto marker=get();
+                if (!beginning) fail("E_MODULE","module header must appear once at the beginning of the file",marker);
+                unit->module=path(name());
+                end_line();
+                beginning=false;
+                continue;
+            }
+            beginning=false;
+            if (unit && (at("import") || at("from"))) {
+                read_import(*unit);
+                continue;
+            }
+            std::optional<Span> entry;
+            bool test=false;
+            bool serialize=false,deserialize=false,noncopyable=false,resource=false;
+            std::optional<hir::LoadPolicy> load;
+            auto begin=peek().begin;
+            while (take("@")) {
+                auto marker=tokens_[pos_-1];
+                auto attr=name();
+                if (attr.text=="load") {
+                    if (load) fail("E_LOAD","duplicate @load policy",attr);
+                    load=load_policy();
+                } else if (attr.text=="resource") {
+                    if (resource) fail("E_ATTRIBUTE","duplicate @resource",attr);
+                    resource=true;
+                } else if (attr.text=="noncopyable") {
+                    if (noncopyable) fail("E_ATTRIBUTE","duplicate @noncopyable",attr);
+                    noncopyable=true;
+                } else if (attr.text=="derive") {
+                    require("(");
+                    do {
+                        auto trait=name();
+                        if (trait.text!="Serialize" && trait.text!="Deserialize")
+                            fail("E_UNSUPPORTED","unsupported derivation",trait);
+                        auto& enabled=trait.text=="Serialize"?serialize:deserialize;
+                        if (enabled) fail("E_DERIVE","duplicate @derive trait",trait);
+                        enabled=true;
+                    } while (take(","));
+                    require(")");
+                } else if (attr.text=="test") {
+                    if (test) fail("E_TEST","duplicate @test",attr);
+                    if (interactive_) fail("E_TEST","declare tests in a source file",attr);
+                    test=true;
+                } else if (attr.text=="entry") {
+                    if (entry) fail("E_ENTRY","duplicate @entry",attr);
+                    entry=Span{file_,marker.begin,attr.end};
+                } else fail("E_UNSUPPORTED","attribute is not implemented",attr);
+                end_line();
+                if (interactive_ && peek().kind==Kind::End) throw IncompleteInput{};
+            }
+            bool exported=false,visibility=false;
+            if (unit && !interactive_ && (at("public") || at("module") || at("private"))) {
+                auto marker=get();
+                exported=marker.text=="public";
+                visibility=true;
+            }
+            if (test && (entry || !at("function")))
+                fail("E_TEST","@test requires a top-level function without @entry",peek());
+            if (load && !at("function")) fail("E_LOAD","@load requires a top-level function",peek());
+            if (entry && !at("function")) fail("E_ENTRY","@entry must decorate a top-level function",peek());
+            auto append=[&](auto& declarations,auto def) {
+                if (exported) unit->exported.insert(def.name);
+                declarations.push_back(std::move(def));
+            };
+            if ((serialize || deserialize) && !at("struct")) fail("E_DERIVE","@derive requires a structure",peek());
+            if (resource && !at("struct")) fail("E_ATTRIBUTE","@resource requires a structure",peek());
+            if (noncopyable && !at("struct")) fail("E_ATTRIBUTE","@noncopyable requires a structure",peek());
+            if (at("struct")) {
+                auto decl=structure(serialize,deserialize);
+                decl.noncopyable=noncopyable || resource;
+                decl.resource=resource;
+                append(out.structures,std::move(decl));
+            }
+            else if (at("enum")) append(out.enums,enumeration());
+            else if (at("function")) {
+                auto marker=peek();
+                auto def=function();
+                if (test) {
+                    if (!def.parameters.empty() || !def.generic_parameters.empty() || def.result!=Type::unit())
+                        fail("E_TEST","@test requires a nongeneric function with no arguments returning Unit",marker);
+                    if (unit) unit->tests.push_back(def.name);
+                }
+                if ((entry || load || test) && def.source_extent) def.source_extent->begin=begin;
+                def.load_policy=load;
+                def.entry_attribute=std::move(entry);
+                append(out.functions,std::move(def));
+            }
+            else if (at("type") || at("distinct")) append(out.aliases,alias_definition());
+            else if (at("interface")) append(out.interfaces,interface_definition());
+            else if (visibility) fail("E_MODULE","visibility here requires a named declaration",peek());
+            else if (at("impl") || at("extend")) out.method_groups.push_back(method_group());
+            else {
+                if (at("module") || at("import") || at("from") || at("init") || at("deinit") ||
+                    at("public") || at("package") || at("private"))
+                    fail("E_UNSUPPORTED","declaration is not implemented at file scope",peek());
+                auto start=peek();
+                if (auto stmt=statement()) out.script_body.push_back(std::move(*stmt));
+                if (!out.script_span) out.script_span=Span{file_,start.begin,tokens_[pos_-1].end};
+                else out.script_span->end=tokens_[pos_-1].end;
+            }
+        }
+        if (unit) unit->map_literal=map_literal_;
+    }
+private:
+    void read_import(SourceUnit& unit) {
+        const bool selected=take("from");
+        if (!selected) require("import");
+        auto module=path(name());
+        auto append=[&](std::optional<SourceName> member,SourceName local) {
+            if (builtin_types.contains(local.text)) throw Diagnostic("E_IMPORT","import alias conflicts with a core type",local.span);
+            unit.imports.push_back({module,std::move(member),std::move(local)});
+        };
+        if (selected) {
+            require("import");
+            bool grouped=take("(");
+            do {
+                auto token=name();
+                SourceName member{std::string(token.text),span(token)};
+                if (take("as")) token=name();
+                append(std::move(member),{std::string(token.text),span(token)});
+            } while (take(",") && !(grouped && at(")")));
+            if (grouped) require(")");
+        } else if (take("as")) {
+            auto local=name();
+            append({}, {std::string(local.text),span(local)});
+        } else {
+            auto local=module.text.substr(module.text.find_last_of('.')+1);
+            auto site=module.span;
+            site.begin=site.end-local.size();
+            append({}, {std::move(local),std::move(site)});
+        }
+        end_line();
+    }
+};
+} // namespace
+
+std::string describe_function(std::string_view source,const hir::Definition& function) {
+    auto begin=function.span.begin;
+    auto tokens=lex(source,function.span.file,local_input);
+    auto last=std::find_if(tokens.begin(),tokens.end(),[&](const Token& token) {
+        return token.begin>=begin && token.kind==Kind::Newline;
+    });
+    if (last==tokens.end() || begin>=last->begin)
+        throw Diagnostic("E_REPL_COMMAND","signature is unavailable",function.span);
+    auto signature=source.substr(begin,last->begin-begin);
+    std::string result(signature);
+    std::vector<std::string_view> comments;
+    auto line=source.rfind('\n',begin);
+    while (line!=source.npos && line>0) {
+        auto previous=source.rfind('\n',line-1);
+        auto start=previous==source.npos?0:previous+1;
+        auto comment=source.substr(start,line-start);
+        auto marker=comment.find_first_not_of(' ');
+        if (marker==comment.npos || !comment.substr(marker).starts_with("##")) break;
+        comment.remove_prefix(marker+2);
+        if (comment.starts_with(" ")) comment.remove_prefix(1);
+        if (comment.ends_with("\r")) comment.remove_suffix(1);
+        comments.push_back(comment);
+        line=previous;
+    }
+    for (auto it=comments.rbegin();it!=comments.rend();++it) {result+='\n';result+=*it;}
+    return result;
+}
+
+Value parse_blob_literal(std::string_view source,std::string file,Limits limits) {
+    return Parser(source,std::move(file),limits).standalone_blob();
+}
+hir::Program parse(std::string_view source,std::string file,Limits limits) {
+    return compiler_stack::run([&] {
+        hir::Program out;
+        Parser(source,file,limits).run(out);
+        return out;
+    });
+}
+SourceUnit parse_source_unit(std::string_view source,std::string file,Limits limits) {
+    return compiler_stack::run([&] {
+        SourceUnit out;
+        Parser(source,file,limits).run(out.program,&out);
+        return out;
+    });
+}
+// Walk one postfix chain backwards from the member dot. The lexer has
+// already validated nesting, so strings and nested calls stay indivisible.
+static std::string_view completion_receiver(std::string_view source,
+                                            const std::vector<Token>& tokens,std::size_t dot) {
+    auto i=dot;
+    while (i) {
+        const auto& t=tokens[i-1];
+        if (t.kind==Kind::Symbol && (t.text=="?" || t.text=="::" || t.text==".")) {--i;continue;}
+        if (t.kind==Kind::Name && (!reserved.contains(t.text) || t.text=="record")) {
+            --i;
+            if (i && tokens[i-1].text==".") continue;
+            break;
+        }
+        if (t.kind==Kind::Text || t.kind==Kind::Bytes || t.kind==Kind::Char ||
+            t.kind==Kind::Number || t.kind==Kind::FloatNumber) {--i;break;}
+        if (t.kind==Kind::FormatEnd) {
+            unsigned depth=1;
+            --i;
+            while (i && depth) {
+                auto k=tokens[--i].kind;
+                if (k==Kind::FormatEnd) ++depth;
+                if (k==Kind::FormatStart) --depth;
+            }
+            break;
+        }
+        if (t.kind!=Kind::Symbol || (t.text!=")" && t.text!="]" && t.text!="}")) break;
+        unsigned depth=1;
+        --i;
+        while (i && depth) {
+            const auto& part=tokens[--i];
+            if (part.kind!=Kind::Symbol) continue;
+            if (part.text==")" || part.text=="]" || part.text=="}") ++depth;
+            if (part.text=="(" || part.text=="[" || part.text=="{") --depth;
+        }
+        if (t.text=="}") break;
+    }
+    return source.substr(tokens[i].begin,tokens[dot].begin-tokens[i].begin);
+}
+
+bool completion_site(std::string_view source,std::vector<std::string>& locals,
+                     std::vector<std::size_t>& readers,const hir::Program& declarations,std::string_view* receiver) {
+    if (receiver) *receiver={};
+    // A sentinel is tokenized only at a code position. Comments consume it
+    // and an open quoted literal either suspends the lexer or diagnoses.
+    auto probe=std::string(source)+"_";
+    try {
+        auto tokens=lex(probe,"<completion>",local_input,true);
+        std::vector<std::pair<std::size_t,std::size_t>> scopes;
+        std::vector<std::string> parameters;
+        std::vector<std::string> pending_bindings;
+        bool pending_reader=false;
+        std::vector<std::size_t> reader_parameters;
+        readers.clear();
+        bool header=false;
+        for (std::size_t i=0;i<tokens.size();++i) {
+            const auto& token=tokens[i];
+            if (token.kind==Kind::Name && token.end==probe.size()) {
+                if (receiver && i && tokens[i-1].text==".")
+                    *receiver=completion_receiver(source,tokens,i-1);
+                return true;
+            }
+            if (token.kind==Kind::Indent) {
+                scopes.emplace_back(locals.size(),readers.size());
+                if (pending_reader) readers.push_back(locals.size());
+                locals.insert(locals.end(),pending_bindings.begin(),pending_bindings.end());
+                pending_bindings.clear();
+                pending_reader=false;
+                for (auto position:reader_parameters) readers.push_back(locals.size()+position);
+                reader_parameters.clear();
+                locals.insert(locals.end(),parameters.begin(),parameters.end());
+                parameters.clear();
+            } else if (token.kind==Kind::Dedent && !scopes.empty()) {
+                locals.resize(scopes.back().first);
+                readers.resize(scopes.back().second);
+                scopes.pop_back();
+            } else if (token.kind==Kind::Newline) header=false;
+            else if (token.kind==Kind::Name) {
+                if (token.text=="function") header=true;
+                if (token.text=="val" && i && tokens[i-1].text=="with") {
+                    // Consume the binding pattern once, even when '=' is missing.
+                    // Otherwise each nested "with val" rescans the same suffix
+                    // and registers the same names again. Leave the cursor token
+                    // for the outer loop, including in an unfinished pattern.
+                    const auto first=i+1;
+                    auto end=first;
+                    while (end<tokens.size() && tokens[end].kind!=Kind::Newline &&
+                           tokens[end].text!="=" && tokens[end].end!=probe.size())
+                        ++end;
+                    i=end-1;
+                    if (end==tokens.size() || tokens[end].text!="=") continue;
+                    i=end;
+                    const auto previous=pending_bindings.size();
+                    for (auto j=first;j<end;++j)
+                        if (tokens[j].kind==Kind::Name && tokens[j].text!="_")
+                            pending_bindings.emplace_back(tokens[j].text);
+                    // Only offer next() for known input sources. Context can
+                    // provide arbitrary values, including tuples of bindings.
+                    if (end==first+1 && pending_bindings.size()>previous && end+1<tokens.size()) {
+                        auto factory=tokens[end+1].text;
+                        pending_reader=factory=="enumerate" || ((factory=="files" || factory=="stdin") &&
+                            end+3<tokens.size() && tokens[end+2].text=="." &&
+                            (tokens[end+3].text=="lines" || tokens[end+3].text=="chunks" ||
+                             tokens[end+3].text=="text_chunks"));
+                        for (const auto& f:declarations.functions) if (f.name==factory) {
+                            const auto& t=f.result;
+                            pending_reader=t.returns_reader() || t.nominal=="Reader" ||
+                                (t.nominal=="Result" && !t.type_arguments.empty() && t.type_arguments[0].nominal=="Reader");
+                        }
+                    }
+                }
+                else if (i && (tokens[i-1].text=="val" || tokens[i-1].text=="var" || tokens[i-1].text=="function"))
+                    locals.emplace_back(token.text);
+                if (header && i+1<tokens.size() && tokens[i+1].text==":" && i &&
+                    (tokens[i-1].text=="(" || tokens[i-1].text=="," || tokens[i-1].text=="borrow" ||
+                     tokens[i-1].text=="inout" || tokens[i-1].text=="take" || tokens[i-1].text=="share")) {
+                    if (tokens[i-1].text=="inout" && i+2<tokens.size() && tokens[i+2].text=="Reader")
+                        reader_parameters.push_back(parameters.size());
+                    parameters.emplace_back(token.text);
+                }
+            }
+        }
+    } catch (const Diagnostic&) {}
+    return false;
+}
+CellInput parse_cell(std::string_view source,std::string file,Limits limits) {
+    return compiler_stack::run([&] {
+        CellInput input;
+        try {
+            Parser parser(source,file,limits,true);
+            parser.run(input.program,&input);
+            parser.index_names(input);
+            input.complete=true;
+        } catch (const IncompleteInput&) {
+            // Already completed top-level units remain available for contextual
+            // validation. An open unit never enters the program.
+        }
+        return input;
+    });
+}
+} // namespace lang::frontend

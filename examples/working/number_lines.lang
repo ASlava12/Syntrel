@@ -1,0 +1,30 @@
+# Number UTF-8 lines from a file or stdin. Normalize CRLF and LF.
+function emit(number: UInt[64], item: Result[Text, FileError]) -> Result[Bool, ConsoleError]:
+    match item:
+        case Ok(line):
+            stdout.write(f"{number} ")?
+            stdout.write_line(line)?
+            return Ok(true)
+        case Err(FileError.InvalidUtf8(offset)):
+            stderr.write_line(f"Invalid UTF-8 at byte {offset}")?
+        case Err(FileError.TooLarge):
+            stderr.write_line(f"Line {number} is too long")?
+        case Err(_):
+            stderr.write_line("Cannot read input")?
+    return Ok(false)
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case []:
+            for (number, item) in enumerate(stdin.lines(), start = 1):
+                if not emit(number, item)?:
+                    return Ok(ExitStatus(1))
+        case [path]:
+            for (number, item) in enumerate(files.lines(path), start = 1):
+                if not emit(number, item)?:
+                    return Ok(ExitStatus(1))
+        case _:
+            stderr.write_line("Usage: number_lines [FILE]")?
+            return Ok(ExitStatus(2))
+    return Ok(ExitStatus(0))

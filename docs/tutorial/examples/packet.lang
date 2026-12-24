@@ -1,0 +1,34 @@
+function describe(borrow data: Bytes) -> Result[Text, Text]:
+    effects []
+    val version = data.read_be_at::[UInt[8]](0).ok_or("Нет версии")?
+    if version != 1:
+        return Err("Неизвестная версия")
+    val port = data.read_be_at::[UInt[16]](1).ok_or("Нет порта")?
+    val size = data.read_le_at::[UInt[16]](3).ok_or("Нет длины")?
+    if data.byte_length() != 5 + (size as UInt[64]):
+        return Err("Неверная длина данных")
+    return Ok(f"Порт {port}, байтов данных {size}")
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val path = match args:
+        case [name]:
+            name
+        case _:
+            stderr.write_line("Укажите один файл")?
+            return Ok(ExitStatus(2))
+
+    val data = match files.read_bytes(path):
+        case Ok(bytes):
+            bytes
+        case Err(_):
+            stderr.write_line("Ошибка чтения")?
+            return Ok(ExitStatus(1))
+
+    match describe(data):
+        case Ok(summary):
+            stdout.write_line(summary)?
+            return Ok(ExitStatus(0))
+        case Err(message):
+            stderr.write_line(message)?
+            return Ok(ExitStatus(2))

@@ -1,0 +1,2 @@
+# Only for hosts whose built-in UCD predates Unicode 16.
+unicodedata2==16.0.0

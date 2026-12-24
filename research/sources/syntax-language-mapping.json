@@ -1,0 +1,381 @@
+{
+  "method": "Selected modern language references; tags mark a documented syntax in a language, not an individual's knowledge, frequency of use or preference. Languages and versions not mapped for a tag remain unknown. Some tags are deliberately conservative, and tags overlap.",
+  "language_references": {
+    "Python": [
+      "https://docs.python.org/3/reference/compound_stmts.html",
+      "https://docs.python.org/3/reference/expressions.html",
+      "https://peps.python.org/pep-0695/"
+    ],
+    "MicroPython": [
+      "https://docs.micropython.org/en/latest/genrst/index.html"
+    ],
+    "GDScript": [
+      "https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_basics.html"
+    ],
+    "Haskell": [
+      "https://www.haskell.org/definition/haskell2010.pdf"
+    ],
+    "F#": [
+      "https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/functions/",
+      "https://learn.microsoft.com/dotnet/fsharp/language-reference/values/"
+    ],
+    "Scala": [
+      "https://docs.scala-lang.org/scala3/reference/other-new-features/indentation.html",
+      "https://docs.scala-lang.org/tour/generic-classes.html"
+    ],
+    "Ruby": [
+      "https://docs.ruby-lang.org/en/master/syntax/methods_rdoc.html",
+      "https://docs.ruby-lang.org/en/master/syntax/operators_rdoc.html"
+    ],
+    "Elixir": [
+      "https://elixir.hexdocs.pm/operators.html",
+      "https://elixir.hexdocs.pm/1.20.2/Kernel.html"
+    ],
+    "Rust": [
+      "https://doc.rust-lang.org/reference/items/functions.html",
+      "https://doc.rust-lang.org/book/ch03-01-variables-and-mutability.html",
+      "https://doc.rust-lang.org/core/result/index.html"
+    ],
+    "Zig": [
+      "https://ziglang.org/documentation/master/"
+    ],
+    "Gleam": [
+      "https://tour.gleam.run/functions/functions/",
+      "https://tour.gleam.run/functions/pipelines/",
+      "https://tour.gleam.run/basics/assignments/"
+    ],
+    "Kotlin": [
+      "https://kotlinlang.org/docs/basic-syntax.html",
+      "https://kotlinlang.org/docs/functions.html",
+      "https://kotlinlang.org/docs/generics.html"
+    ],
+    "Swift": [
+      "https://docs.swift.org/swift-book/documentation/the-swift-programming-language/thebasics/",
+      "https://docs.swift.org/swift-book/documentation/the-swift-programming-language/functions/"
+    ],
+    "Go": [
+      "https://go.dev/ref/spec"
+    ],
+    "JavaScript": [
+      "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Language_overview",
+      "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Functions/Arrow_functions"
+    ],
+    "TypeScript": [
+      "https://www.typescriptlang.org/docs/handbook/2/functions.html",
+      "https://www.typescriptlang.org/docs/handbook/2/generics.html",
+      "https://www.typescriptlang.org/docs/handbook/variable-declarations.html"
+    ],
+    "PHP": [
+      "https://www.php.net/manual/en/functions.user-defined.php"
+    ],
+    "Lua": [
+      "https://www.lua.org/manual/5.4/manual.html"
+    ],
+    "Julia": [
+      "https://docs.julialang.org/en/v1/manual/functions/"
+    ],
+    "R": [
+      "https://stat.ethz.ch/R-manual/R-devel/RHOME/library/base/html/pipeOp.html",
+      "https://stat.ethz.ch/R-manual/R-devel/doc/manual/R-lang.html#Functions"
+    ],
+    "PowerShell": [
+      "https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_functions"
+    ],
+    "C": [
+      "https://en.cppreference.com/w/c/language/function_definition.html"
+    ],
+    "C++": [
+      "https://en.cppreference.com/w/cpp/language/function.html",
+      "https://en.cppreference.com/w/cpp/language/operator_alternative.html"
+    ],
+    "Java": [
+      "https://docs.oracle.com/javase/specs/jls/se21/html/jls-8.html"
+    ],
+    "C#": [
+      "https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/classes",
+      "https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/lambda-expressions"
+    ],
+    "Dart": [
+      "https://dart.dev/language/functions",
+      "https://dart.dev/language/generics"
+    ],
+    "OCaml": [
+      "https://ocaml.org/docs/values-and-functions",
+      "https://ocaml.org/manual/latest/api/Stdlib.html"
+    ]
+  },
+  "forms": {
+    "block_significant": {
+      "description": "Indentation determines compound statement blocks in ordinary syntax (Python family and GDScript); F#/Haskell/Scala excluded from this narrow profile.",
+      "languages": [
+        "Python",
+        "MicroPython",
+        "GDScript"
+      ]
+    },
+    "block_layout_also": {
+      "description": "Narrow profile plus other languages with layout rules; Haskell permits explicit braces and Scala version/use of Scala 3 unknown.",
+      "languages": [
+        "Python",
+        "MicroPython",
+        "GDScript",
+        "F#",
+        "Haskell",
+        "Scala"
+      ]
+    },
+    "function_def": {
+      "description": "Ordinary defining keyword def for named callable definitions (not necessarily top-level functions; Ruby methods).",
+      "languages": [
+        "Python",
+        "MicroPython",
+        "Ruby",
+        "Scala",
+        "Elixir"
+      ]
+    },
+    "function_function": {
+      "description": "Keyword function in defining a named function (R uses a function expression with binding, still token exposure).",
+      "languages": [
+        "JavaScript",
+        "TypeScript",
+        "PHP",
+        "Lua",
+        "Julia",
+        "R",
+        "PowerShell"
+      ]
+    },
+    "function_fn": {
+      "description": "Keyword fn for a named function.",
+      "languages": [
+        "Rust",
+        "Zig",
+        "Gleam"
+      ]
+    },
+    "function_func": {
+      "description": "Keyword func for a named function.",
+      "languages": [
+        "Go",
+        "Swift",
+        "GDScript"
+      ]
+    },
+    "function_fun": {
+      "description": "Keyword fun for named functions in Kotlin.",
+      "languages": [
+        "Kotlin"
+      ]
+    },
+    "function_let": {
+      "description": "Function binding commonly written with let.",
+      "languages": [
+        "F#",
+        "OCaml"
+      ]
+    },
+    "function_type_first": {
+      "description": "Declaration commonly starts with return type, not a required function keyword.",
+      "languages": [
+        "C",
+        "C++",
+        "Java",
+        "C#",
+        "Dart"
+      ]
+    },
+    "binding_let_immutable": {
+      "description": "let introduces a binding immutable/non-reassignable by default; not a claim about deep immutability.",
+      "languages": [
+        "Rust",
+        "Swift",
+        "F#",
+        "OCaml",
+        "Gleam"
+      ]
+    },
+    "binding_let_mutable": {
+      "description": "let introduces a reassignable binding; negative transfer risk for our let.",
+      "languages": [
+        "JavaScript",
+        "TypeScript"
+      ]
+    },
+    "binding_let_var": {
+      "description": "Exact pair let non-reassignable / var reassignable. Excludes Nim because no separate survey response.",
+      "languages": [
+        "Swift"
+      ]
+    },
+    "binding_const_var": {
+      "description": "const/var distinguish non-reassignable and reassignable local declarations; JS/TS var has other scoping, not identical to candidate.",
+      "languages": [
+        "Zig",
+        "JavaScript",
+        "TypeScript"
+      ]
+    },
+    "binding_val_var": {
+      "description": "val/var pair; val cannot be reassigned.",
+      "languages": [
+        "Kotlin",
+        "Scala"
+      ]
+    },
+    "parameter_name_colon_type": {
+      "description": "One documented parameter annotation style name: Type. Python annotations need not enforce types. F#/OCaml annotation can be parenthesized.",
+      "languages": [
+        "Python",
+        "Rust",
+        "TypeScript",
+        "Kotlin",
+        "Swift",
+        "Scala",
+        "Zig",
+        "GDScript",
+        "Gleam",
+        "F#",
+        "OCaml"
+      ]
+    },
+    "generic_square": {
+      "description": "Square brackets for generic type application; equivalent syntax does not imply common type system. Python versions unknown.",
+      "languages": [
+        "Python",
+        "Go",
+        "Scala"
+      ]
+    },
+    "generic_angle": {
+      "description": "Angle brackets for generic type application.",
+      "languages": [
+        "Rust",
+        "TypeScript",
+        "Kotlin",
+        "Swift",
+        "C++",
+        "Java",
+        "C#",
+        "Dart",
+        "F#"
+      ]
+    },
+    "logic_words": {
+      "description": "and/or/not spellings exist as logical operators, not necessarily Bool-only semantics (e.g. Python, Lua). Ruby has differing precedence. C++ alternative tokens included.",
+      "languages": [
+        "Python",
+        "MicroPython",
+        "GDScript",
+        "Lua",
+        "Ruby",
+        "Elixir",
+        "C++"
+      ]
+    },
+    "arrow_lambda": {
+      "description": "An anonymous function form with => including parenthesized parameter list.",
+      "languages": [
+        "JavaScript",
+        "TypeScript",
+        "C#",
+        "Scala",
+        "Dart"
+      ]
+    },
+    "pipe_symbol": {
+      "description": "Documented |> pipeline/application operator; meanings differ.",
+      "languages": [
+        "Elixir",
+        "R",
+        "Gleam",
+        "F#",
+        "OCaml",
+        "Julia"
+      ]
+    },
+    "pipe_first_argument": {
+      "description": "Documented default insertion of left value into first argument of RHS call (Gleam has fallback rules; R lazy semantics).",
+      "languages": [
+        "Elixir",
+        "R",
+        "Gleam"
+      ]
+    },
+    "error_try_prefix_result": {
+      "description": "Prefix try propagates an error from the current function using an error union; exact semantic analogue only Zig in mapped set.",
+      "languages": [
+        "Zig"
+      ]
+    },
+    "error_postfix_question": {
+      "description": "Postfix ? propagates residual/error in Rust.",
+      "languages": [
+        "Rust"
+      ]
+    },
+    "f_string": {
+      "description": "Explicit f-prefixed interpolated text literal; conservative Python-only mapping, version/feature use unknown.",
+      "languages": [
+        "Python"
+      ]
+    },
+    "binding_const_let": {
+      "description": "const non-reassignable / let reassignable. Does not imply deep immutability.",
+      "languages": [
+        "JavaScript",
+        "TypeScript"
+      ]
+    },
+    "binding_let_mut": {
+      "description": "let non-reassignable by default / explicit let mut or let mutable.",
+      "languages": [
+        "Rust",
+        "F#"
+      ]
+    },
+    "binding_bare_assignment": {
+      "description": "Ordinary named local can be created by an assignment without declaring let/var/const (not necessarily immutability). Conservative mapping.",
+      "languages": [
+        "Python",
+        "MicroPython",
+        "Ruby",
+        "Julia",
+        "R"
+      ]
+    },
+    "logic_words_primary": {
+      "description": "Conservative word-operator set excluding C++ alternative tokens; same words may differ semantically.",
+      "languages": [
+        "Python",
+        "MicroPython",
+        "GDScript",
+        "Lua",
+        "Ruby",
+        "Elixir"
+      ]
+    },
+    "logic_c_style_symbols": {
+      "description": "Selected languages with &&, ||, ! forms; semantics vary and some support words too.",
+      "languages": [
+        "JavaScript",
+        "TypeScript",
+        "C",
+        "C++",
+        "Java",
+        "C#",
+        "Rust",
+        "Go",
+        "Kotlin",
+        "Swift",
+        "Dart",
+        "PHP",
+        "Scala",
+        "Ruby",
+        "Elixir",
+        "GDScript",
+        "Julia"
+      ]
+    }
+  }
+}

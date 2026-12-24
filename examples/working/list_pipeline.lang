@@ -1,0 +1,22 @@
+from std import list, numbers, text
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val parsed = (
+        args
+        |> list.map(it, text.trim)
+        |> list.try_map(it, numbers.parse_int)
+    )
+    match parsed:
+        case Ok(values):
+            val total = (
+                values
+                |> list.filter(it, n => n > 0)
+                |> list.map(it, n => n * n)
+                |> list.fold(it, 0, (sum, n) => sum + n)
+            )
+            console.write_line(f"Sum of positive squares: {total}")?
+            return Ok(ExitStatus(0))
+        case Err(_):
+            console.write_line("Expected integer arguments")?
+            return Ok(ExitStatus(2))

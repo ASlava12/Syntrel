@@ -1,0 +1,30 @@
+struct Pair[A, B]:
+    first: A
+    second: B
+
+enum Rejection:
+    Disabled
+
+function flip[A, B](pair: Pair[A, B]) -> Pair[B, A]:
+    return Pair(pair.second, pair.first)
+
+function accepted[T](value: T, enabled: Bool) -> Result[T, Rejection]:
+    if enabled:
+        return Ok(value)
+    return Err(Rejection.Disabled)
+
+function report(value: Int, enabled: Bool) -> Result[Pair[Bool, Int], Rejection]:
+    val pair = accepted(Pair(value, enabled), enabled)?
+    return Ok(flip(pair))
+
+function optional[T](value: T, enabled: Bool) -> Option[T]:
+    if enabled:
+        return Some(value)
+    return None
+
+function same[T](first: T, second: T) -> Bool:
+    return first == second
+
+function preview(value: Int, enabled: Bool) -> (Option[Int], Bool):
+    val item = optional(value, enabled)
+    return (item, same(None, item))

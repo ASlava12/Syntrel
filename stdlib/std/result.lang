@@ -1,0 +1,21 @@
+module std.result
+
+public function map_error[T, E, F](outcome: Result[T, E], transform: (E) -> F effects []) -> Result[T, F]:
+    return outcome.map_error(transform)
+
+public function recover[T, E](outcome: Result[T, E], fallback: (E) -> T effects []) -> T:
+    return outcome.recover(fallback)
+
+public function or_else[T, E, F](outcome: Result[T, E], fallback: (E) -> Result[T, F] effects []) -> Result[T, F]:
+    return outcome.or_else(fallback)
+
+public function run[T, E](callback: () -> Result[T, E] effects [io]) -> Result[T, E]:
+    return callback()
+
+## Transform only the successful value.
+public function map[T, E, U](outcome: Result[T, E], transform: (T) -> U effects []) -> Result[U, E]:
+    return outcome.map(transform)
+
+## Continue with a fallible operation only on success.
+public function and_then[T, E, U](outcome: Result[T, E], next: (T) -> Result[U, E] effects []) -> Result[U, E]:
+    return outcome.and_then(next)

@@ -1,0 +1,20 @@
+@entry
+function main() -> Result[ExitStatus, FileError]:
+    for item in stdin.lines():
+        assert item? == "header"
+        break
+    for part in stdin.text_chunks(3):
+        assert part? == "a"
+        break
+    for line in stdin.lines(timeout_ms = 100):
+        match line:
+            case Ok(value):
+                assert value == "🌳"
+            case Err(FileError.TimedOut):
+                ignore stderr.write_line("retry")
+            case Err(_):
+                return Ok(ExitStatus(1))
+    for line in stdin.lines(timeout_ms = 3000):
+        val value = line?
+        ignore stdout.write_line(value)
+    return Ok(ExitStatus(0))

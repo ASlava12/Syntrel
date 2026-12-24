@@ -1,0 +1,125 @@
+"""Line framing, UTF-8 boundaries and reader hand-off in all process modes."""
+from pathlib import Path
+import os
+import select
+import subprocess
+import sys
+import tempfile
+
+
+def commands(source, *opts):
+    binary = root / source.stem
+    subprocess.run([cli, "build", *opts, source, binary], check=True, timeout=30)
+    return [[cli, mode, *opts, source] for mode in ("start", "start-jit")] + [[binary]]
+
+
+def check(command, data, expected, code=0, error=b""):
+    result = subprocess.run(command, input=data, capture_output=True, timeout=15)
+    if (result.returncode, result.stdout, result.stderr) != (code, expected, error):
+        raise AssertionError((command, result.returncode, result.stdout[:100], result.stderr[:300]))
+
+
+def resume(command):
+    first = "header\na🌳\r\npart".encode()
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as source, os.fdopen(writer, "wb", buffering=0) as sink:
+        sink.write(first)
+        p = subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            if not select.select([p.stderr], [], [], 5)[0] or p.stderr.readline() != b"retry\n":
+                raise AssertionError(("missing timeout", command))
+            sink.write(b"ial\n")
+            sink.close()
+            out, err = p.communicate(timeout=6)
+            if p.returncode or out != b"partial\n" or err:
+                raise AssertionError((command, p.returncode, out, err))
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+
+cli, example = sys.argv[1], Path(sys.argv[2])
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    path = root / "input.txt"
+    full = commands(example)
+    for payload in [b"", b"\n", b"a\r\n\n\x00\rb\nlast\r", b"\r\n"*500,
+                    b"x"*16383+b"\r\n"+b"y"*16382+"🌳\n終".encode()]:
+        parts = payload.split(b"\n")
+        lines = [p.removesuffix(b"\r") for p in parts[:-1]]
+        if parts[-1]:
+            lines.append(parts[-1])
+        out = b"".join(str(i).encode()+b" "+line+b"\n" for i, line in enumerate(lines, 1))
+        path.write_bytes(payload)
+        for command in full:
+            check(command, payload, out)
+            check([*command, path], b"", out)
+    for bad in (b"\xff", b"\xf0\x9f"):
+        payload = b"ok\r\nabc"+bad+b"\nlater"
+        path.write_bytes(payload)
+        for command in full:
+            for cmd in (command, [*command, path]):
+                check(cmd, payload, b"1 ok\n", 1, b"Invalid UTF-8 at byte 7\n")
+    for command in commands(example, "--blob-bytes", "64"):
+        check(command, b"x"*64+b"\r\n", b"1 "+b"x"*64+b"\n")
+        check(command, b"x"*65+b"\n", b"", 1, b"Line 1 is too long\n")
+    fixture = Path(__file__).parent / "fixtures" / "line_resume.lang"
+    budget = len("header\na🌳\r\npartial\n".encode())
+    for command in commands(fixture, "--file-io-bytes", str(budget)):
+        resume(command)
+    broken = root / "bad.lang"
+    for expr in ['stdin.lines(1)', 'stdin.lines(size = 1)', 'files.lines()', 'files.lines("a", 1)']:
+        broken.write_text(f'function test() -> Int:\n    for item in {expr}:\n        ignore item\n    return 0\n')
+        p = subprocess.run([cli, "check", broken], capture_output=True, timeout=10)
+        if p.returncode == 0 or b"E_ARGUMENT" not in p.stderr:
+            raise AssertionError((expr, p.stderr))
+
+    # The per-reader limit counts UTF-8 bytes before the terminator. It can
+    # be stricter than the global blob budget and can also allow empty lines only.
+    limit_source = root / "limited.lang"
+    def limited(limit):
+        limit_source.write_text(example.read_text()
+            .replace("stdin.lines()", f"stdin.lines(max_bytes = {limit}, timeout_ms = 3000)")
+            .replace("files.lines(path)", f"files.lines(path, max_bytes = {limit})"))
+        return commands(limit_source)
+
+    for command in limited(4):
+        for payload, out, status, err in [
+                ("🌳\r\n".encode(), "1 🌳\n".encode(), 0, b""),
+                ("🌳x\n".encode(), b"", 1, b"Line 1 is too long\n"),
+                (b"\nabc\r", b"1 \n2 abc\r\n", 0, b""),
+                (b"abcd\r", b"", 1, b"Line 1 is too long\n"),
+                (b"abcd\rX\n", b"", 1, b"Line 1 is too long\n"),
+                (b"\xff1234", b"", 1, b"Line 1 is too long\n")]:
+            path.write_bytes(payload)
+            check(command, payload, out, status, err)
+            check([*command, path], b"", out, status, err)
+    for command in limited(0):
+        check(command, b"\r\n\nx", b"1 \n2 \n", 1, b"Line 3 is too long\n")
+        check(command, b"", b"")
+    for command in limited(18446744073709551615):
+        check(command, b"tail", b"1 tail\n")
+
+    data = "a\r\n🌳\n12345\r\nafter".encode()
+    for command in commands(fixture.with_name("line_limit.lang"), "--file-io-bytes", str(len(data))):
+        check(command, data, data.replace(b"a\r\n", b"a\n", 1))
+
+    # Split CRLF at a 16 KiB block boundary, then recover a rejected
+    # record including the CR and the unread suffix without charging twice.
+    limit_source.write_text(fixture.with_name("line_limit.lang").read_text()
+        .replace("return 4", "return 16383").replace("chunks(3)", "chunks(65536)"))
+    first = b"a"*16383
+    for tail in (b"b"*16383+b"\rX\nmore", b"b"*16383+b"\r"):
+        data = first + b"\r\n" + tail
+        for command in commands(limit_source, "--file-io-bytes", str(len(data))):
+            check(command, data, first+b"\n"+tail)
+
+    for call, code in [('stdin.lines(max_bytes = true)', b'E_TYPE'),
+                       ('stdin.lines(max_bytes = 4, max_bytes = 4)', b'E_ARGUMENT'),
+                       ('files.lines("file", timeout_ms = 1)', b'E_ARGUMENT'),
+                       ('stdin.chunks(4, max_bytes = 4)', b'E_ARGUMENT')]:
+        broken.write_text(f'function test() -> Int:\n    for item in {call}:\n        ignore item\n    return 0\n')
+        p = subprocess.run([cli, "check", broken], capture_output=True, timeout=10)
+        if p.returncode == 0 or code not in p.stderr:
+            raise AssertionError((call, p.stderr))

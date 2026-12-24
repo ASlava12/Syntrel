@@ -1,0 +1,6 @@
+val values = [12, -4, 9]
+var total = 0
+for value in values:
+    total += value
+
+console.write_line(f"Count: {values.length()}, sum: {total}")?

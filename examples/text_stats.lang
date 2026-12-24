@@ -1,0 +1,64 @@
+## Статистика текстового файла. Контракты std в этом примере проектные.
+from std import files, io, result, text
+
+enum ReportError:
+    Usage
+    OpenFailed(message: Text)
+    ReadFailed(message: Text)
+
+struct Report:
+    module lines: Int
+    module words: Int
+
+function read_document(path: Text) -> Result[Text, ReportError]:
+    val document = with val reader = (
+        files.open_text(path)
+        |> result.map_error(it, (error) => ReportError.OpenFailed(error.message))?
+    ):
+        (
+            reader.read_all()
+            |> result.map_error(it, (error) => ReportError.ReadFailed(error.message))?
+        )
+
+    return Ok(document)
+
+function summarize(document: Text) -> Report:
+    var line_count = 0
+    var word_count = 0
+
+    for line in text.lines(document):
+        line_count += 1
+        for word in text.words(line):
+            word_count += 1
+
+    return Report(lines = line_count, words = word_count)
+
+function prepare(arguments: List[Text]) -> Result[Report, ReportError]:
+    if arguments.size() != 1:
+        return Err(ReportError.Usage)
+
+    return Ok((
+        arguments[0]
+        |> read_document?
+        |> summarize
+    ))
+
+function display_error(error: ReportError):
+    match error:
+        case ReportError.Usage:
+            io.stderr("Usage: text_stats <file>")
+        case ReportError.OpenFailed(message):
+            io.stderr(f"Cannot open file: {message}")
+        case ReportError.ReadFailed(message):
+            io.stderr(f"Cannot read file: {message}")
+
+@entry
+function main(arguments: List[Text]) -> ExitStatus:
+    match prepare(arguments):
+        case Ok(report):
+            print(f"Lines: {report.lines}")
+            print(f"Words: {report.words}")
+            return ExitStatus(0)
+        case Err(error):
+            display_error(error)
+            return ExitStatus(2)

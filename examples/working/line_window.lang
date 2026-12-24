@@ -1,0 +1,54 @@
+# Print up to COUNT lines after SKIP records, from stdin or a UTF-8 file.
+from std import numbers, reader
+
+function size(text: Text) -> Option[UInt[64]]:
+    match numbers.parse_int(text):
+        case Ok(n):
+            match n.try_as::[UInt[64]]():
+                case Ok(value):
+                    return Some(value)
+                case Err(_):
+                    return None
+        case Err(_):
+            return None
+
+function open_lines(file: Option[Text]) -> Reader[Text]:
+    match file:
+        case Some(path):
+            with val rows = files.lines(path):
+                return take rows
+        case None:
+            with val rows = stdin.lines():
+                return take rows
+
+function print_lines(inout rows: Reader[Text], skip: UInt[64], count: UInt[64]) -> Result[ExitStatus, ConsoleError]:
+    match reader.window(inout rows, skip, count):
+        case Ok(lines):
+            for line in lines:
+                stdout.write_line(line)?
+            return Ok(ExitStatus(0))
+        case Err(FileError.InvalidUtf8(offset)):
+            stderr.write_line(f"Invalid UTF-8 at byte {offset}")?
+        case Err(_):
+            stderr.write_line("Cannot read input")?
+    return Ok(ExitStatus(1))
+
+function usage() -> Result[ExitStatus, ConsoleError]:
+    stderr.write_line("Usage: line_window SKIP COUNT [FILE]")?
+    return Ok(ExitStatus(64))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val (start, length, file) = match args:
+        case [a, b]:
+            (a, b, None)
+        case [a, b, path]:
+            (a, b, Some(path))
+        case _:
+            return usage()
+    match (size(start), size(length)):
+        case (Some(skip), Some(count)):
+            with val rows = open_lines(file):
+                return print_lines(inout rows, skip, count)
+        case _:
+            return usage()

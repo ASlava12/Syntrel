@@ -1,0 +1,56 @@
+module parallel_primes
+
+from std import numbers
+
+enum RangeError:
+    OutOfRange
+
+function is_prime(value: Int[32]) -> Bool:
+    if value < 2:
+        return false
+    var divisor: Int[32] = 2
+    while divisor <= value // divisor:
+        if value % divisor == 0:
+            return false
+        divisor += 1
+    return true
+
+function count_primes(start: Int[32], stop: Int[32]) -> Result[Int[32], RangeError]:
+    if start < 0 or stop > 2000 or start > stop:
+        return Err(RangeError.OutOfRange)
+    var candidate = start
+    var count: Int[32] = 0
+    while candidate < stop:
+        if is_prime(candidate):
+            count += 1
+        candidate += 1
+    return Ok(count)
+
+function parallel_count(limit: Int[32]) -> Result[Int[32], RangeError]:
+    effects [suspend]
+    val midpoint = limit // 2
+    val (left, right) = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => count_primes(0, midpoint))
+        val second = group.spawn(() => count_primes(midpoint, limit))
+        (group.join(first)?, group.join(second)?)
+    return Ok(left + right)
+
+function parse_limit(text: Text) -> Result[Int[32], RangeError]:
+    val raw = numbers.parse_int(text).map_error(_ => RangeError.OutOfRange)?
+    return raw.try_as::[Int[32]]().map_error(_ => RangeError.OutOfRange)
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() == 1:
+        match parse_limit(args[0]):
+            case Ok(limit):
+                match parallel_count(limit):
+                    case Ok(count):
+                        console.write_line(f"Primes below {limit}: {count}")?
+                        return Ok(ExitStatus(0))
+                    case Err(_):
+                        pass
+            case Err(_):
+                pass
+    console.write_line("Usage: primes LIMIT (0..2000)")?
+    return Ok(ExitStatus(2))

@@ -1,0 +1,72 @@
+[
+  {
+    "id":"M01", "decision":"S03", "label":"Неизменяемая декларация, изменяемая декларация, переназначение",
+    "prompt":"Какая привязка изменяема? Что произойдёт, если поменять limit? Почему?",
+    "answer":"count изменяем; повторное присваивание limit запрещено.",
+    "instruction":"В каждой версии один способ создаёт неизменяемую привязку, другой — изменяемую; обычное присваивание изменяет существующую привязку.",
+    "variants":{"A":"let limit = 3\nvar count = 0\ncount = count + 1","B":"limit = 3\nvar count = 0\ncount = count + 1","C":"let limit = 3\nlet mut count = 0\ncount = count + 1"}
+  },
+  {
+    "id":"M02", "decision":"S04", "label":"Порядок имени и типа",
+    "prompt":"Какого типа total и какой тип должен вернуть f?",
+    "answer":"Int; Bool.",
+    "instruction":"Все варианты описывают одну сигнатуру; считайте типы обязательными и неизменяемыми.",
+    "variants":{"A":"def f(total: Int) -> Bool:","B":"def f(Int total) -> Bool:","C":"def f(total Int) -> Bool:"}
+  },
+  {
+    "id":"M03", "decision":"S05", "label":"Объявление функции",
+    "prompt":"Какие аргументы у функции и что она возвращает при n=4?",
+    "answer":"Один Int n; 8.",
+    "instruction":"Все варианты объявляют обычную функцию.",
+    "variants":{"A":"def twice(n: Int) -> Int:\n    return n * 2","B":"fn twice(n: Int) -> Int:\n    return n * 2","C":"function twice(n: Int) -> Int:\n    return n * 2"}
+  },
+  {
+    "id":"M04", "decision":"S06", "label":"Тип функции высшего порядка",
+    "prompt":"Сколько аргументов принимает callback и что он возвращает? Что возвращает apply?",
+    "answer":"Два аргумента Int и Text; Bool. apply тоже возвращает Bool.",
+    "instruction":"Callable описывает параметры и результат; стрелка в типе имеет тот же смысл.",
+    "variants":{"A":"def apply(callback: (Int, Text) -> Bool) -> Bool:\n    return callback(7, \"ok\")","B":"def apply(callback: Callable[[Int, Text], Bool]) -> Bool:\n    return callback(7, \"ok\")","C":"def apply(callback: fn(Int, Text) -> Bool) -> Bool:\n    return callback(7, \"ok\")"}
+  },
+  {
+    "id":"M05", "decision":"S07", "label":"Параметризация типов",
+    "prompt":"Что означает T? Каков тип результата при T=Text?",
+    "answer":"Параметр типа; List[Text] (или эквивалент).",
+    "instruction":"Скобки в объявлении типа/функции содержат параметры типов.",
+    "variants":{"A":"def singleton[T](value: T) -> List[T]:\n    return [value]","B":"def singleton<T>(value: T) -> List<T>:\n    return [value]"}
+  },
+  {
+    "id":"M06", "decision":"S08", "label":"Логические операторы",
+    "prompt":"Каков результат при ready=true, paused=false, failed=false? А если failed=true?",
+    "answer":"true; false.",
+    "instruction":"not/! — отрицание, and/&& — конъюнкция, or/|| — дизъюнкция. Вычисление короткозамкнутое.",
+    "variants":{"A":"return ready and not (paused or failed)","B":"return ready && !(paused || failed)"}
+  },
+  {
+    "id":"M07", "decision":"S10", "label":"Явное распространение ошибки",
+    "prompt":"Будет ли вызван parse после ошибки read? Что возвращает load?",
+    "answer":"Нет; Err ошибки read согласно совместимому типу. При успехе — результат parse.",
+    "instruction":"try и ? явно прекращают текущую функцию при Err; при Ok извлекают значение. match разбирает те же два варианта.",
+    "variants":{"A":"def load(path: Path) -> Result[Config, Error]:\n    let text = try read(path)\n    return parse(text)","B":"def load(path: Path) -> Result[Config, Error]:\n    let text = read(path)?\n    return parse(text)","C":"def load(path: Path) -> Result[Config, Error]:\n    match read(path):\n        case Ok(text):\n            return parse(text)\n        case Err(error):\n            return Err(error)"}
+  },
+  {
+    "id":"M08", "decision":"S13", "label":"Композиция функций",
+    "prompt":"Что произойдёт сначала, filter или map? Каков результат для [-1, 2, 3]?",
+    "answer":"filter; [4, 6].",
+    "instruction":"filter выбирает положительные числа; double удваивает; collect создаёт список. |> и | передают значение первым аргументом следующей функции, в этих версиях имеют одинаковое значение.",
+    "variants":{"A":"return values |> filter(positive) |> map(double) |> collect()","B":"return values | filter(positive) | map(double) | collect()","C":"return collect(map(filter(values, positive), double))"}
+  },
+  {
+    "id":"M09", "decision":"S11", "label":"Отсутствующее значение",
+    "prompt":"Какие два состояния результата? Допустим ли обычный Int вместо явного Some?",
+    "answer":"Some(Int) и None; по условию задачи автоматического оборачивания нет.",
+    "instruction":"Option[T] и T? — два варианта обозначения одного типа; отсутствие не является общим null. Конструкторы одинаковы.",
+    "variants":{"A":"def find(key: Text) -> Option[Int]:\n    return None","B":"def find(key: Text) -> Int?:\n    return None"}
+  },
+  {
+    "id":"M10", "decision":"S12", "label":"Короткие функции",
+    "prompt":"Какой результат map получает при values=[1,2,3]?",
+    "answer":"[2,3,4].",
+    "instruction":"Все варианты представляют функцию одного параметра, выполняющую x+1.",
+    "variants":{"A":"return map(values, (x) => x + 1)","B":"return map(values, lambda x: x + 1)","C":"def increment(x: Int) -> Int:\n    return x + 1\nreturn map(values, increment)"}
+  }
+]

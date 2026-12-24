@@ -1,0 +1,37 @@
+function answer(ok: Bool) -> Result[Int, Text]:
+    if ok:
+        return Ok(42)
+    return Err("skip")
+
+function pair() -> Result[Int, Text]:
+    val (left, right) = with val group = tasks.scope():
+        val first = group.spawn(() => answer(false))
+        val second = group.spawn(() => answer(true))
+        (group.join(first)?, group.join(second)?)
+    return Ok(left + right)
+
+function workload() -> Int:
+    for _ in range(0, 80):
+        match pair():
+            case Err(message):
+                assert message == "skip"
+            case Ok(_):
+                assert false
+    var items: List[Int] = []
+    for i in range(0, 70000):
+        items.append(i)
+    var total = 0
+    for i in range(0, 150000):
+        total += i
+    return items[69999] + total
+
+function wide() -> UInt[64]:
+    var data = "x"
+    for _ in range(0, 24):
+        data = data + data
+    return data.byte_length()
+
+@test
+function local_defaults():
+    assert wide() == 16777216
+    assert workload() == 11249994999

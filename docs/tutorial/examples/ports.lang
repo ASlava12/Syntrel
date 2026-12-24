@@ -1,0 +1,17 @@
+function endpoint(args: List[Text]) -> Result[Text, Text]:
+    val service = args.get(0).ok_or("Укажите сервис")?
+    if args.length() > 1:
+        return Err("Укажите один сервис")
+    val ports = {"http": 80, "https": 443}
+    val port = ports.get(service).ok_or_else(() => f"Неизвестный сервис: {service}")?
+    return Ok(f"localhost:{port}")
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match endpoint(args):
+        case Ok(address):
+            stdout.write_line(address)?
+            return Ok(ExitStatus(0))
+        case Err(message):
+            stderr.write_line(message)?
+            return Ok(ExitStatus(2))

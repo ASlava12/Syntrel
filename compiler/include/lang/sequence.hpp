@@ -1,0 +1,253 @@
+#pragma once
+#include "lang/utf8.hpp"
+#include <algorithm>
+#include <utility>
+#include <cstdint>
+#include <string_view>
+#include <optional>
+
+namespace lang::sequence {
+// Check the complete output before allocating it, including separators between empty parts.
+template<class Part>
+inline std::optional<std::size_t> join_size(std::size_t count,std::string_view separator,
+                                            std::size_t limit,const Part& part) {
+    std::size_t size=0;
+    for (std::size_t i=0;i<count;++i) {
+        if (i) {
+            if (separator.size()>limit-size) return {};
+            size+=separator.size();
+        }
+        auto bytes=part(i).size();
+        if (bytes>limit-size) return {};
+        size+=bytes;
+    }
+    return size;
+}
+template<class Part>
+inline void append_join(std::string& output,std::size_t size,std::size_t count,
+                        std::string_view separator,const Part& part) {
+    output.reserve(size);
+    for (std::size_t i=0;i<count;++i) {
+        if (i) output.append(separator);
+        output.append(part(i));
+    }
+}
+
+// Internal normalized arguments preserve all outcomes for bounded sequences:
+// huge magnitudes saturate at INT64_MAX, never truncate or wrap.
+// Absolute offset, including the start position. All 256 byte values
+// (including NUL) are ordinary data. No slice or heap allocation needed.
+inline std::optional<std::uint64_t> find_any_byte(std::string_view data,std::string_view needles,std::uint64_t start) {
+    if (start>=data.size() || needles.empty()) return std::nullopt;
+    if (needles.size()==1) {
+        auto at=data.find(needles.front(),static_cast<std::size_t>(start));
+        if (at==std::string_view::npos) return std::nullopt;
+        return at;
+    }
+    bool member[256]{};
+    for (unsigned char byte:needles) member[byte]=true;
+    for (auto i=static_cast<std::size_t>(start);i<data.size();++i)
+        if (member[static_cast<unsigned char>(data[i])]) return i;
+    return std::nullopt;
+}
+
+// Absolute index of the first byte outside the set, capped at the end.
+// A fixed-size lookup table keeps repeated and non-ASCII values inexpensive.
+inline std::uint64_t skip_any_byte(std::string_view data,std::string_view values,std::uint64_t start) {
+    if (start>=data.size()) return data.size();
+    if (values.empty()) return start;
+    bool member[256]{};
+    for (unsigned char byte:values) member[byte]=true;
+    auto i=static_cast<std::size_t>(start);
+    while (i<data.size() && member[static_cast<unsigned char>(data[i])]) ++i;
+    return i;
+}
+
+// Two-Way substring search. The critical cut and period let us skip already
+// matched bytes without allocating a table proportional to the pattern.
+inline std::optional<std::uint64_t> find_bytes(std::string_view data,std::string_view pattern,std::uint64_t start) {
+    const auto n=data.size(),m=pattern.size();
+    if (start>n || m>n-start) return std::nullopt;
+    if (!m) return start;
+    if (m==1) return find_any_byte(data,pattern,start);
+    // Compare suffixes in each lexical order. Store the start of the maximal
+    // suffix, so even the leftmost possible cut has a nonnegative index.
+    auto maximal_suffix=[&](bool reverse) {
+        std::size_t cut=0,candidate=1,matched=0,period=1;
+        while (candidate+matched<m) {
+            auto a=static_cast<unsigned char>(pattern[cut+matched]);
+            auto b=static_cast<unsigned char>(pattern[candidate+matched]);
+            if (a==b) {
+                if (++matched==period) {candidate+=period;matched=0;}
+            } else if ((a>b)!=reverse) {
+                candidate+=matched+1;
+                matched=0;
+                period=candidate-cut;
+            } else {
+                cut=candidate++;
+                period=1;
+                matched=0;
+            }
+        }
+        return std::pair{cut,period};
+    };
+    auto [cut,period]=std::max(maximal_suffix(false),maximal_suffix(true));
+    std::size_t overlap=0;
+    if (pattern.substr(0,cut)==pattern.substr(period,cut)) overlap=m-period;
+    else period=std::max(cut,m-cut+1);
+
+    std::size_t known=0;
+    for (auto pos=static_cast<std::size_t>(start);pos<=n-m;) {
+        auto i=std::max(cut,known);
+        while (i<m && pattern[i]==data[pos+i]) ++i;
+        if (i<m) {
+            pos+=i-cut+1;
+            known=0;
+            continue;
+        }
+        // The right half matched. Verify the left half backwards, retaining
+        // the overlap of a periodic pattern for the next alignment.
+        i=cut;
+        while (i>known && pattern[i-1]==data[pos+i-1]) --i;
+        if (i<=known) return pos;
+        pos+=period;
+        known=overlap;
+    }
+    return std::nullopt;
+}
+
+enum class Error { None, Bounds, ZeroStep };
+struct Plan {
+    std::int64_t first{},stride{1};
+    std::uint64_t count{};
+    Error error{Error::None};
+};
+inline Plan plan(std::uint64_t length,unsigned mask,std::int64_t start,std::int64_t stop,std::int64_t step) {
+    // length is bounded by the blob implementation ceiling; INT64_MIN is
+    // never passed by the compiler (normalize it to -INT64_MAX).
+    auto n=static_cast<std::int64_t>(length);
+    if (!(mask&4)) step=1;
+    if (!step) return {0,1,0,Error::ZeroStep};
+    if ((mask&1) && (start<0 || start>n)) return {0,step,0,Error::Bounds};
+    if ((mask&2) && (stop<0 || stop>n)) return {0,step,0,Error::Bounds};
+    if (step>0) {
+        if (!(mask&1)) start=0;
+        if (!(mask&2)) stop=n;
+        if (start>=stop) return {start,step,0};
+        return {start,step,static_cast<std::uint64_t>(1+(stop-start-1)/step)};
+    }
+    if (!(mask&1)) start=n-1;
+    if (!(mask&2)) stop=-1;
+    // A reverse start selects an actual element unless omitted.
+    if ((mask&1) && start==n) return {0,step,0,Error::Bounds};
+    if (start<=stop) return {start,step,0};
+    auto magnitude=static_cast<std::uint64_t>(-(step+1))+1;
+    return {start,step,1+static_cast<std::uint64_t>(start-stop-1)/magnitude};
+}
+// Plan in logical units before translating a contiguous Text range to bytes.
+// The caller supplies the validated scalar count for Text or byte size for Bytes.
+struct BlobPlan {
+    Plan selection;
+    bool scalar_stride;
+};
+inline BlobPlan blob_plan(std::string_view data,std::size_t units,unsigned mask,
+                          std::int64_t start,std::int64_t stop,std::int64_t step) {
+    auto p=plan(units,mask,start,stop,step);
+    if (!p.count || units==data.size()) return {p,false};
+    if (p.stride!=1) return {p,true};
+    std::size_t first=0;
+    for (std::int64_t i=0;i<p.first;++i) first+=utf8::width(data,first);
+    std::size_t end=first;
+    if (static_cast<std::uint64_t>(p.first)+p.count==units) end=data.size();
+    else for (std::uint64_t i=0;i<p.count;++i) end+=utf8::width(data,end);
+    return {{static_cast<std::int64_t>(first),1,end-first},false};
+}
+inline std::optional<std::uint32_t> index(std::string_view data,bool text,std::int64_t i) {
+    if (i<0) return {};
+    if (!text) {
+        if (static_cast<std::uint64_t>(i)>=data.size()) return {};
+        return static_cast<unsigned char>(data[static_cast<std::size_t>(i)]);
+    }
+    std::size_t offset=0;
+    while (offset<data.size() && i) {offset+=utf8::width(data,offset);--i;}
+    if (offset==data.size()) return {};
+    return utf8::decode_scalar(data,offset);
+}
+// Internal byte cursor for linear Text traversal. Unlike scalar index,
+// this touches at most four bytes. It checks boundary, width and canonical
+// scalar even for a directly constructed MIR cursor or raw runtime test.
+struct TextNext {std::uint32_t scalar;std::uint64_t next;};
+inline std::optional<TextNext> text_next(std::string_view text,std::uint64_t offset) {
+    if (offset>=text.size()) return {};
+    auto at=static_cast<std::size_t>(offset);
+    auto n=utf8::width(text,at);
+    if (n>text.size()-at || !utf8::valid(text.substr(at,n))) return {};
+    return TextNext{utf8::decode_scalar(text,at),offset+n};
+}
+// Unicode White_Space, independent of the host locale. Text is already
+// validated. Walk forward only to the end of one field, or trim both ends.
+inline bool whitespace(std::uint32_t c) {
+    return (c>=9 && c<=13) || c==32 || c==133 || c==160 || c==5760 ||
+        (c>=8192 && c<=8202) || c==8232 || c==8233 || c==8239 || c==8287 || c==12288;
+}
+inline std::pair<std::size_t,std::size_t> text_bounds(std::string_view text,std::uint64_t offset,bool trim) {
+    auto limit=text.size();
+    if (offset>=limit || (static_cast<unsigned char>(text[offset])&0xc0)==0x80) return {limit,limit};
+    auto start=static_cast<std::size_t>(offset);
+    while (start<limit) {
+        auto width=utf8::width(text,start);
+        if (width>limit-start) return {limit,limit};
+        if (!whitespace(utf8::decode_scalar(text,start))) break;
+        start+=width;
+    }
+    if (!trim) {
+        auto stop=start;
+        while (stop<limit) {
+            auto width=utf8::width(text,stop);
+            if (width>limit-stop) return {limit,limit};
+            if (whitespace(utf8::decode_scalar(text,stop))) break;
+            stop+=width;
+        }
+        return {start,stop};
+    }
+    while (limit>start) {
+        auto last=utf8::previous(text,limit);
+        if (last<start || utf8::width(text,last)!=limit-last) return {text.size(),text.size()};
+        if (!whitespace(utf8::decode_scalar(text,last))) break;
+        limit=last;
+    }
+    return {start,limit};
+}
+// Enumerate selected scalar/byte spans, O(input length) with no offset
+// vector and no allocation. On the second pass, emit exact encoded bytes.
+template<class Visit>
+void walk(std::string_view data,bool text,const Plan& p,const Visit& visit) {
+    if (!p.count) return;
+    if (!text) {
+        if (p.stride==1) {
+            visit(data.substr(static_cast<std::size_t>(p.first),static_cast<std::size_t>(p.count)));
+            return;
+        }
+        auto index=p.first;
+        for (std::uint64_t i=0;i<p.count;++i) {
+            visit(data.substr(static_cast<std::size_t>(index),1));
+            if (i+1<p.count) index+=p.stride;
+        }
+        return;
+    }
+    std::size_t offset=0;
+    for (std::int64_t i=0;i<p.first;++i) offset+=utf8::width(data,offset);
+    for (std::uint64_t i=0;i<p.count;++i) {
+        visit(data.substr(offset,utf8::width(data,offset)));
+        if (i+1==p.count) break;
+        if (p.stride>0) for (std::int64_t j=0;j<p.stride;++j) offset+=utf8::width(data,offset);
+        else for (std::int64_t j=0;j>p.stride;--j) offset=utf8::previous(data,offset);
+    }
+}
+inline std::size_t output_size(std::string_view data,bool text,const Plan& p) {
+    if (!text) return static_cast<std::size_t>(p.count);
+    std::size_t size=0;
+    walk(data,text,p,[&](auto piece){size+=piece.size();});
+    return size;
+}
+}

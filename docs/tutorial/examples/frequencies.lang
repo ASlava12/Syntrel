@@ -1,0 +1,28 @@
+from std import list, reader, text
+
+function report(inout rows: Reader[Text]) -> Result[ExitStatus, ConsoleError]:
+    match reader.try_fold_by_bounded(inout rows, text.trim, 0, (n, line) => n + 1, max_groups = 128):
+        case Ok(groups):
+            val ranking = groups.entries() |> list.sorted_by(it, row => -row[1])
+            for (name, count) in ranking:
+                stdout.write_line(f"{name}: {count}")?
+            return Ok(ExitStatus(0))
+        case Err(reader.GroupError.Limit(limit)):
+            stderr.write_line(f"Превышен лимит групп: {limit.max_groups}")?
+            return Ok(ExitStatus(2))
+        case Err(reader.GroupError.Read(_)):
+            stderr.write_line("Ошибка чтения")?
+            return Ok(ExitStatus(1))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case []:
+            with val rows = stdin.lines(max_bytes = 4096):
+                return report(inout rows)
+        case [path]:
+            with val rows = files.lines(path, max_bytes = 4096):
+                return report(inout rows)
+        case _:
+            stderr.write_line("frequencies [FILE]")?
+            return Ok(ExitStatus(64))

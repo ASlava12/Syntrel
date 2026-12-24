@@ -1,0 +1,156 @@
+from std import iter, list, text
+
+struct Probe:
+    count: Int
+
+struct Cursor:
+    left: Int
+
+impl Iterable[Cursor] for Probe:
+    function iter(self: Self) -> Cursor:
+        assert self.count > 0, "source started under a zero limit"
+        return Cursor(self.count)
+
+impl Iterator[Int] for Cursor:
+    function next(self: Self) -> Option[(Int, Self)]:
+        assert self.left > 0, "requested one more item"
+        return Some((self.left, Cursor(self.left - 1)))
+
+function even(n: Int) -> Bool:
+    effects []
+    return n % 2 == 0
+
+function render(n: Int) -> Text:
+    effects []
+    assert even(n), "mapped before filtering"
+    return f"#{n}"
+
+function verify():
+    val none = Probe(0) |> iter.map(it, n => n // 0) |> iter.filter(it, even) |> iter.limit(it, 0)
+    assert list.collect(none).is_empty()
+    val first = Probe(5) |> iter.filter(it, even) |> iter.map(it, render) |> iter.limit(it, 2)
+    assert list.collect(first) == ["#4", "#2"]
+    assert list.collect(first) == ["#4", "#2"]
+    match first.iter().next():
+        case Some(("#4", rest)):
+            assert list.collect(rest) == ["#2"]
+        case _:
+            assert false
+    val exact = iter.limit(Probe(2), 2)
+    assert list.collect(exact) == [2, 1]
+    assert list.collect(iter.limit(range(2), 5)) == [0, 1]
+    assert list.collect(iter.filter(range(8), _ => false)).is_empty()
+    assert list.collect(iter.limit(iter.filter(range(8), even), 2)) == [0, 2]
+    assert list.collect(iter.filter(iter.limit(range(8), 2), even)) == [0]
+    var offset = 10
+    var source = [1, 2]
+    val snapshot = iter.map(source, n => n + offset)
+    offset = 42
+    source.append(3)
+    assert list.collect(snapshot) == [11, 12]
+    val fields = text.split("a,,猫,🌳,end", ",") |> iter.filter(it, s => not s.is_empty())
+    assert list.collect_up_to(fields, 3) == ["a", "猫", "🌳"]
+    for n in iter.map(Probe(1), n => n + 1):
+        assert n == 2
+        break
+    val max: UInt[64] = 18446744073709551615
+    assert list.collect(iter.limit(enumerate("xx", max), 1)) == [(max, 'x')]
+
+function check_positive(total: Int, n: Int) -> Result[Int, Text]:
+    effects []
+    if n == 1:
+        return Err(f"stopped at {total}")
+    return Ok(total + n)
+
+function terminals():
+    # Probe asserts on an extra call. Reaching the final item must stop each operation.
+    assert iter.find(Probe(3), n => n == 1) == Some(1)
+    assert iter.any(Probe(3), n => n == 1)
+    assert not iter.all(Probe(3), n => n > 1)
+    assert iter.find(range(5), n => n > 7) == None
+    assert iter.find(range(1000000000), even) == Some(0)
+    assert not iter.any(range(0), _ => true)
+    assert iter.all(range(0), _ => false)
+    assert iter.all("🌳🌳", c => c == '🌳')
+    assert not iter.any(b"abc", byte => byte == 255)
+    assert iter.fold(range(0), 9, (a, n) => a // n) == 9
+    assert iter.fold(range(4), "", (s, n) => f"{s}{n}") == "0123"
+    assert iter.reduce(range(0), (a, b) => a + b) == None
+    assert iter.reduce([8], (a, b) => a // 0) == Some(8)
+    assert iter.reduce([10, 4, 3], (a, b) => a - b) == Some(3)
+    assert iter.try_fold(range(0), 9, check_positive).recover(_ => 0) == 9
+    assert iter.try_fold(range(2, 5), 1, check_positive).recover(_ => 0) == 10
+    match iter.try_fold(Probe(3), 0, check_positive):
+        case Err("stopped at 5"):
+            pass
+        case _:
+            assert false
+    val max: UInt[64] = 18446744073709551615
+    assert iter.any(enumerate("xx", max), item => item[0] == max)
+    val threshold = 5
+    val source = range(1000) |> iter.filter(it, even) |> iter.map(it, n => n ** 2)
+    assert iter.find(source, n => n > threshold) == Some(16)
+
+function pairs():
+    val rows = text.split("a,猫,🌳", ",") |> iter.zip(it, range(1, 1000000000))
+    assert list.collect(rows) == [("a", 1), ("猫", 2), ("🌳", 3)]
+    match rows.iter().next():
+        case Some((("a", 1), rest)):
+            assert list.collect(rest) == [("猫", 2), ("🌳", 3)]
+        case _:
+            assert false
+    assert list.collect(rows) == [("a", 1), ("猫", 2), ("🌳", 3)]
+    assert list.collect(iter.zip(range(2), Probe(2))) == [(0, 2), (1, 1)]
+    assert list.collect(iter.zip(Probe(3), range(2))) == [(3, 0), (2, 1)]
+    assert list.collect(iter.zip(range(0), Probe(1))).is_empty()
+    assert list.collect(iter.zip(Probe(1), range(0))).is_empty()
+    assert list.collect(iter.limit(iter.zip(Probe(0), Probe(0)), 0)).is_empty()
+    assert list.collect(iter.limit(iter.zip(Probe(1), Probe(1)), 1)) == [(1, 1)]
+    val products = iter.zip([2, 3], [4, 5]) |> iter.map(it, p => p[0] * p[1])
+    assert iter.fold(products, 0, (a, n) => a + n) == 23
+
+function longest():
+    assert list.collect(iter.zip_longest(range(0), range(0))).is_empty()
+    val rows = list.collect(iter.zip_longest(["a", "b"], range(1)))
+    assert rows == [(Some("a"), Some(0)), (Some("b"), None)]
+    val other = list.collect(iter.zip_longest(range(0), "猫🌳"))
+    assert other == [(None, Some('猫')), (None, Some('🌳'))]
+    val optional: List[Option[Int]] = [None]
+    match iter.zip_longest(optional, range(3)).iter().next():
+        case Some(((Some(None), Some(0)), rest)):
+            assert list.collect(rest) == [(None, Some(1)), (None, Some(2))]
+        case _:
+            assert false
+    val limited = iter.limit(iter.zip_longest(Probe(1), Probe(1)), 1)
+    assert list.collect(limited) == [(Some(1), Some(1))]
+
+function check_pair_lengths():
+    for m in range(13):
+        for n in range(13):
+            var i = 0
+            for (a, b) in iter.zip(range(m), range(100, 100 + n)):
+                assert a == i
+                assert b == i + 100
+                i += 1
+            assert i <= m and i <= n and (i == m or i == n)
+            i = 0
+            for (a, b) in iter.zip_longest(range(m), range(100, 100 + n)):
+                if i < m:
+                    assert a == Some(i)
+                else:
+                    assert a == None
+                if i < n:
+                    assert b == Some(i + 100)
+                else:
+                    assert b == None
+                i += 1
+            assert i >= m and i >= n and (i == m or i == n)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    verify()
+    terminals()
+    pairs()
+    longest()
+    check_pair_lengths()
+    return Ok(ExitStatus(0))

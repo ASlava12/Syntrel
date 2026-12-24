@@ -1,0 +1,82 @@
+{
+  "constraint_identity": {
+    "list_checks": 112,
+    "identity_checks": 28,
+    "format_checks": 96,
+    "forced_collision_checks": 2,
+    "deep_identity_depth": 1024,
+    "scaling": [
+      {
+        "n": 128,
+        "metrics": {
+          "fingerprints": 128,
+          "exact_comparisons": 0,
+          "distinct_collisions": 0
+        },
+        "duplicate_metrics": {
+          "fingerprints": 129,
+          "exact_comparisons": 1,
+          "distinct_collisions": 0
+        },
+        "ms": 5.439,
+        "peak_traced_bytes": 14309
+      },
+      {
+        "n": 256,
+        "metrics": {
+          "fingerprints": 256,
+          "exact_comparisons": 0,
+          "distinct_collisions": 0
+        },
+        "duplicate_metrics": {
+          "fingerprints": 257,
+          "exact_comparisons": 1,
+          "distinct_collisions": 0
+        },
+        "ms": 10.784,
+        "peak_traced_bytes": 26317
+      },
+      {
+        "n": 512,
+        "metrics": {
+          "fingerprints": 512,
+          "exact_comparisons": 0,
+          "distinct_collisions": 0
+        },
+        "duplicate_metrics": {
+          "fingerprints": 513,
+          "exact_comparisons": 1,
+          "distinct_collisions": 0
+        },
+        "ms": 21.485,
+        "peak_traced_bytes": 50142
+      },
+      {
+        "n": 1024,
+        "metrics": {
+          "fingerprints": 1024,
+          "exact_comparisons": 0,
+          "distinct_collisions": 0
+        },
+        "duplicate_metrics": {
+          "fingerprints": 1025,
+          "exact_comparisons": 1,
+          "distinct_collisions": 0
+        },
+        "ms": 43.54,
+        "peak_traced_bytes": 99139
+      }
+    ]
+  },
+  "types": 26,
+  "contexts": 8,
+  "context_checks": 208,
+  "distinct_pairs": 9,
+  "failures": [],
+  "conversion_precedence_checks": 1140,
+  "conversion_boundary_rejections": 40,
+  "conversion_tree_distinctions": 14,
+  "limitations": [
+    "syntax only; not type identity, constraints, effect inference or overload resolution"
+  ]
+}

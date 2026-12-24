@@ -1,0 +1,62 @@
+function input(inout order: Int) -> Bytes:
+    order = order * 10 + 1
+    return b"a\0b"
+
+function deadline(inout order: Int) -> Option[UInt[32]]:
+    order = order * 10 + 2
+    return Some(4294967295)
+
+function tool(inout order: Int) -> Text:
+    order = order * 10 + 3
+    return "/bin/cat"
+
+function capture(wait: Option[UInt[32]]) -> Result[ProcessOutput, ProcessError]:
+    return process.capture("/bin/cat", timeout_ms = wait, stdin = b"abc")
+
+function chain(wait: Option[UInt[32]]) -> Result[ProcessPipelineOutput, ProcessPipelineError]:
+    return process.pipeline([["/bin/cat"]], stdin = b"abc", timeout_ms = wait)
+
+@entry
+function main() -> Result[ExitStatus, ProcessError]:
+    val empty = process.capture("/bin/cat")?
+    assert empty.stdout == b""
+    assert empty.status == ProcessStatus.Exited(0)
+    val raw = process.capture("/bin/cat", stdin = b"a\0b")?
+    assert raw.stdout == b"a\0b"
+    var order = 0
+    val out = process.capture(stdin = input(inout order), timeout_ms = deadline(inout order), executable = tool(inout order))?
+    assert order == 123
+    assert out.stdout == raw.stdout
+    val ready = capture(None)?
+    assert ready.stdout == b"abc"
+    match capture(Some(0)):
+        case Err(ProcessError.TimedOut):
+            pass
+        case _:
+            assert false
+    match process.capture("/bin/cat", timeout_ms = Some(0)):
+        case Err(ProcessError.TimedOut):
+            pass
+        case _:
+            assert false
+    match process.pipeline([["/bin/cat"], ["/bin/cat"]], stdin = raw.stdout):
+        case Ok(copied):
+            assert copied.stdout == raw.stdout
+        case Err(_):
+            assert false
+    match process.pipeline([["/bin/cat"]], timeout_ms = None):
+        case Ok(done):
+            assert done.stdout == b""
+        case Err(_):
+            assert false
+    match chain(None):
+        case Ok(done):
+            assert done.stdout == b"abc"
+        case Err(_):
+            assert false
+    match chain(Some(0)):
+        case Err(ProcessPipelineError.Capture(ProcessError.TimedOut)):
+            pass
+        case _:
+            assert false
+    return Ok(ExitStatus(0))

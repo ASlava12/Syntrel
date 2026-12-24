@@ -1,0 +1,147 @@
+{
+  "profile": "16.0.0",
+  "host_unicode": "16.0.0",
+  "normalization_backend": "16.0.0",
+  "table_sha256": "ff6cf6790d164d251c8ae12463348f7838338adfe6d1abfeb7b1dde519ed080e",
+  "result_sha256": "578936cfed5f9ca83c311eeb2bf17b0f5c135ec67430923a4fe5ecfef2aee4f4",
+  "identifier_cases": 17,
+  "warning_cases": 10,
+  "interval_checks": 12113,
+  "host_comparison": {
+    "comparisons": 2219876,
+    "mismatches": [],
+    "mismatch_count": 0
+  },
+  "outcomes": [
+    {
+      "id": "ascii",
+      "accepted": true
+    },
+    {
+      "id": "underscore",
+      "accepted": true
+    },
+    {
+      "id": "cyrillic",
+      "accepted": true
+    },
+    {
+      "id": "east_asian",
+      "accepted": true
+    },
+    {
+      "id": "unicode16_start",
+      "accepted": true
+    },
+    {
+      "id": "unicode16_continue",
+      "accepted": true
+    },
+    {
+      "id": "unicode16_field",
+      "accepted": true
+    },
+    {
+      "id": "unicode16_digit_start",
+      "accepted": false
+    },
+    {
+      "id": "unassigned",
+      "accepted": false
+    },
+    {
+      "id": "nfc_precomposed",
+      "accepted": true
+    },
+    {
+      "id": "nfc_decomposed",
+      "accepted": false
+    },
+    {
+      "id": "nfc_compat_single",
+      "accepted": false
+    },
+    {
+      "id": "default_ignorable",
+      "accepted": false
+    },
+    {
+      "id": "join_control_name",
+      "accepted": false
+    },
+    {
+      "id": "ignorable_in_literal",
+      "accepted": true
+    },
+    {
+      "id": "combining_start",
+      "accepted": false
+    },
+    {
+      "id": "normalization_in_literal_preserved",
+      "accepted": true
+    },
+    {
+      "id": "japanese",
+      "warnings": []
+    },
+    {
+      "id": "korean",
+      "warnings": []
+    },
+    {
+      "id": "chinese",
+      "warnings": []
+    },
+    {
+      "id": "single_script",
+      "warnings": []
+    },
+    {
+      "id": "word_mix",
+      "warnings": [
+        "mixed_scripts"
+      ]
+    },
+    {
+      "id": "same_name_repeated",
+      "warnings": []
+    },
+    {
+      "id": "similar_names",
+      "warnings": [
+        "confusable_names"
+      ]
+    },
+    {
+      "id": "field_occurrences",
+      "warnings": [
+        "confusable_names"
+      ]
+    },
+    {
+      "id": "nested_field_occurrences",
+      "warnings": [
+        "confusable_names"
+      ]
+    },
+    {
+      "id": "interpolation_style",
+      "warnings": 1
+    },
+    {
+      "id": "identifier_boundary_matrix",
+      "identifier_boundary_rejections": 270,
+      "identifier_boundary_editor_checks": 810,
+      "identifier_boundary_valid_checks": 58,
+      "identifier_ascii_parity_checks": 256,
+      "identifier_boundary_sha256": "07fd5101a3f152f42a591ca62275b80d796e75cbd80b6b83dc0c7973eacbc7e9"
+    }
+  ],
+  "failures": [],
+  "identifier_boundary_rejections": 270,
+  "identifier_boundary_editor_checks": 810,
+  "identifier_boundary_valid_checks": 58,
+  "identifier_ascii_parity_checks": 256,
+  "identifier_boundary_sha256": "07fd5101a3f152f42a591ca62275b80d796e75cbd80b6b83dc0c7973eacbc7e9"
+}

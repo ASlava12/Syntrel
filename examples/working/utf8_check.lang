@@ -1,0 +1,24 @@
+# Validate UTF-8 without loading the whole file. Offsets start at byte zero.
+function measure(path: Text) -> Result[(UInt[64], UInt[64]), FileError]:
+    var scalars: UInt[64] = 0
+    var bytes: UInt[64] = 0
+    for part in files.text_chunks(path):
+        val text = part?
+        scalars += text.scalar_length()
+        bytes += text.byte_length()
+    return Ok((scalars, bytes))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() != 1:
+        console.write_line("Usage: utf8-check FILE")?
+        return Ok(ExitStatus(2))
+    match measure(args[0]):
+        case Ok((scalars, bytes)):
+            console.write_line(f"{scalars} scalars, {bytes} bytes")?
+            return Ok(ExitStatus(0))
+        case Err(FileError.InvalidUtf8(offset)):
+            console.write_line(f"Invalid UTF-8 at byte {offset}")?
+        case Err(_):
+            console.write_line(f"Cannot read {args[0]}")?
+    return Ok(ExitStatus(1))

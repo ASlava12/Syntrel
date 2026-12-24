@@ -1,0 +1,21 @@
+# Unicode text, binary input, explicit encoding and typed errors.
+function greet(name: Text) -> Text:
+    return "Привет, " + name + "!"
+
+function inspect(text: Text) -> record(bytes: UInt[64], scalars: UInt[64], binary: Bytes):
+    return record(bytes = text.byte_length(), scalars = text.scalar_length(), binary = text.encode_utf8())
+
+function decode(data: Bytes) -> Result[Text, EncodingError]:
+    val text = data.decode_utf8()?
+    return Ok(text + "!")
+
+struct Message:
+    label: Text
+    payload: Bytes
+    count: Int
+
+function message(text: Text, count: Int) -> Message:
+    return Message(greet(text), text.encode_utf8(), count)
+
+function echo(value: Message) -> Message:
+    return value

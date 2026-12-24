@@ -1,0 +1,22 @@
+from std import json
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for row in stdin.lines():
+        val text = match row:
+            case Ok(line):
+                line
+            case Err(_):
+                return Ok(ExitStatus(1))
+        match json.decode_string_array(text, max_items = 64):
+            case Ok(items):
+                match json.encode(items):
+                    case Ok(encoded):
+                        stdout.write_line(encoded)?
+                    case Err(_):
+                        return Ok(ExitStatus(1))
+            case Err(json.ArrayDecodeError.InvalidArray(offset)):
+                stdout.write_line(f"invalid {offset}")?
+            case Err(json.ArrayDecodeError.TooManyItems(limit)):
+                stdout.write_line(f"limit {limit}")?
+    return Ok(ExitStatus(0))

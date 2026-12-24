@@ -1,0 +1,14 @@
+# Copy arbitrary bytes through a pipeline and report the size separately.
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var size: UInt[64] = 0
+    for part in stdin.chunks():
+        match part:
+            case Ok(data):
+                stdout.write_bytes(data)?
+                size += data.byte_length()
+            case Err(_):
+                stderr.write_line("Cannot read stdin")?
+                return Ok(ExitStatus(1))
+    stderr.write_line(f"{size} bytes")?
+    return Ok(ExitStatus(0))

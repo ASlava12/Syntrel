@@ -1,0 +1,3 @@
+# Fixed-width calculation; this function also compiles to native machine code.
+function add(a: Int[32], b: Int[32]) -> Int[32]:
+    return a + b

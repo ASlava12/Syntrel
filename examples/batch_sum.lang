@@ -1,0 +1,49 @@
+## Независимая обработка каждой группы целых чисел.
+from std import io, numbers, result, text
+
+enum GroupError:
+    Empty
+    InvalidNumber(value: Text)
+
+function report_error(group_number: Int, error: GroupError):
+    match error:
+        case GroupError.Empty:
+            io.stderr(f"Group {group_number}: empty group")
+        case GroupError.InvalidNumber(value):
+            io.stderr(f"Group {group_number}: invalid integer {value}")
+
+@entry
+function main(arguments: List[Text]) -> ExitStatus:
+    if arguments.is_empty():
+        io.stderr("Usage: batch_sum <comma-separated integers> ...")
+        return ExitStatus(2)
+
+    var group_number = 0
+    var status = ExitStatus(0)
+
+    for argument in arguments:
+        group_number += 1
+
+        val outcome = do -> Result[Int, GroupError]:
+            if argument.is_empty():
+                return Err(GroupError.Empty)
+
+            var total = 0
+            for piece in text.split(argument, ","):
+                val number = (
+                    piece
+                    |> numbers.parse_int
+                    |> result.map_error(it, (_) => GroupError.InvalidNumber(piece))?
+                )
+                total += number
+
+            Ok(total)
+
+        match outcome:
+            case Ok(total):
+                print(f"Group {group_number}: {total}")
+            case Err(error):
+                report_error(group_number, error)
+                status = ExitStatus(2)
+
+    return status

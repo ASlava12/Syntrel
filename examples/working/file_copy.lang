@@ -1,0 +1,24 @@
+# Copy bytes as-is, or validate UTF-8 before copying text.
+# --sync-data asks the OS to flush the staged file before replacement.
+function copy(source: Text, destination: Text, as_text: Bool, sync: Bool) -> Result[Unit, FileError]:
+    if as_text:
+        val data = files.read_text(source)?
+        return files.write_text(destination, data, sync_data = sync)
+    val data = files.read_bytes(source)?
+    return files.write_bytes(destination, data, sync_data = sync)
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, FileError]:
+    if args.length() < 2:
+        return Ok(ExitStatus(2))
+    var as_text = false
+    var sync = false
+    for option in args[2:]:
+        if option == "--text" and not as_text:
+            as_text = true
+        elif option == "--sync-data" and not sync:
+            sync = true
+        else:
+            return Ok(ExitStatus(2))
+    copy(args[0], args[1], as_text, sync)?
+    return Ok(ExitStatus(0))

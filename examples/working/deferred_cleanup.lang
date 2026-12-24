@@ -1,0 +1,45 @@
+# Deferred blocks read their lexically resolved bindings at scope exit.
+function scope_order() -> Int:
+    var trace = 0
+    do:
+        defer:
+            trace = trace * 10 + 1
+        defer:
+            trace = trace * 10 + 2
+        trace = 3
+    return trace
+
+# The ordinary result is computed first; inout state is finalized afterward.
+function measure(inout total: Int) -> Int:
+    ensures total == result + 10
+    defer:
+        total += 10
+    return total
+
+function failure() -> Result[Unit, Bool]:
+    return Err(true)
+
+function acquire_then_finish(inout total: Int) -> Result[Unit, Bool]:
+    defer:
+        total += 100
+    failure()?
+    return Ok(())
+
+function report(start: Int) -> (Int, Int, Result[Unit, Bool], Int):
+    var total = start
+    val measured = measure(inout total)
+    val after_measure = total
+    val outcome = acquire_then_finish(inout total)
+    return (measured, after_measure, outcome, total)
+
+function visited() -> List[Int]:
+    var values: List[Int] = []
+    for item in range(0, 5):
+        defer:
+            values.append(item)
+        if item == 2:
+            continue
+        if item == 3:
+            break
+        values.append(item + 10)
+    return values

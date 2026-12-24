@@ -1,0 +1,6092 @@
+{
+  "valid": [
+    {
+      "id": "empty",
+      "source": "",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "comments_only",
+      "source": "    # comment\n  # another\n\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "comment_layout",
+      "source": "function calculate():\n    # leading\n\n    val x = 2\n  # arbitrary\n    # same block\n    return x\n# outside\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "crlf_no_final",
+      "source": "if true:\r\n    print(1)",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "expression_continuation",
+      "source": "val x = (\n  1\n        + 2\n)\n",
+      "nodes": [
+        "addition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "unicode_names",
+      "source": "val имя = 1\nval 汉字 = 2\nval हिन्दी = 3\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "ordinary_old_words",
+      "source": "val def = 1\nval fn = 2\nval let = 3\nval async = 4\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "explicit_specialization_multiline",
+      "source": "val x = identity::[\n Int\n](1)\n",
+      "nodes": [
+        "explicit_specialization",
+        "ordinary_call"
+      ],
+      "absent": [
+        "subscription"
+      ]
+    },
+    {
+      "id": "index_then_call",
+      "source": "val x = f[T](1)\n",
+      "nodes": [
+        "subscription",
+        "ordinary_call"
+      ],
+      "absent": [
+        "explicit_specialization"
+      ]
+    },
+    {
+      "id": "slice",
+      "source": "val x = values[::2]\nval y = values[:]\nval z = values[1:]\n",
+      "nodes": [
+        "slice"
+      ],
+      "absent": [
+        "explicit_specialization"
+      ]
+    },
+    {
+      "id": "arrow_lambda",
+      "source": "val a = (x, y) => x + y\nval b = () => 1\n",
+      "nodes": [
+        "lambda_expr"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouping_not_lambda",
+      "source": "val a = (x)\nval b = (x,)\n",
+      "nodes": [
+        "grouping",
+        "tuple_literal"
+      ],
+      "absent": [
+        "lambda_expr"
+      ]
+    },
+    {
+      "id": "power_and_not",
+      "source": "val x = -2 ** 2\nval y = not a in b and c or d\n",
+      "nodes": [
+        "unary_expression",
+        "power",
+        "logical_not",
+        "logical_and",
+        "logical_or"
+      ],
+      "absent": []
+    },
+    {
+      "id": "named_parameters",
+      "source": "function f(borrow a: Text, inout b: Buffer, c: Int = 1):\n    pass\nf(a = borrow text, b = inout buffer)\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "record_and_named_pattern",
+      "source": "val r: record(x: Int, y: Text) = record(x = 1, y = \"a\")\nmatch r:\n    case Point(x = val x, y = _):\n        print(x)\n",
+      "nodes": [
+        "named_pattern",
+        "capture_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "generic_constant",
+      "source": "struct Buffer[T: Eq & Hash, comptime N: UInt[64]]:\n    items: Array[T, comptime(N)]\n",
+      "nodes": [
+        "constant_parameter",
+        "type_parameter",
+        "computed_type_argument"
+      ],
+      "absent": []
+    },
+    {
+      "id": "generic_impl",
+      "source": "impl[T] Eq for Box[T]:\n    function eq(borrow self: Box[T], other: Box[T]) -> Bool:\n        return true\n",
+      "nodes": [
+        "impl_definition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "match_alternative",
+      "source": "match n:\n    case -1 | 0 | 1:\n        pass\n    case (val x, _):\n        print(x)\n    case [val x, val y]:\n        print(x, y)\n    case Color.Red:\n        pass\n",
+      "nodes": [
+        "alternative_pattern",
+        "tuple_pattern",
+        "list_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "value_do",
+      "source": "function f() -> Int:\n    return do:\n        val x = 1\n        x\n",
+      "nodes": [
+        "value_return",
+        "do_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "value_assigned",
+      "source": "var x = 0\nx = if test:\n    1\nelse:\n    2\n",
+      "nodes": [
+        "value_assignment"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_no_value",
+      "source": "with context():\n    pass\n",
+      "nodes": [
+        "with_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "defer_local_loop",
+      "source": "function f():\n    defer:\n        while ready:\n            break\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "script_result",
+      "source": "val text = read()?\nprint(text)\n",
+      "nodes": [
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "lifecycle",
+      "source": "module sample\ninit:\n    start()\ndeinit:\n    stop()\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "attributes_and_qualified_import",
+      "source": "module sample\nimport lib.math as m\nfrom lib.math import sin as s, cos\n@settings.load(Policy.Cold)\npackage val x = 1\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "function_type_effects",
+      "source": "val f: (Int, Text) -> Bool effects [io] = callback\nval g: () -> ((Int) -> Int) = factory\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "string_escapes",
+      "source": "val s = \"\\u{1F600}\\x41\\n\\0\"\nval c = '\\x41'\nval d = '\\u{1F600}'\nval b = b\"\\xFF\\0\"\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "format_expression",
+      "source": "val s = f\"result: {max(a, b)} {{ok}}\"\nval t = f\"\"\"field: {mapping[\"x\"]}\"\"\"\nval u = f\"unicode \\u{1F600}\"\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "format_nested_map",
+      "source": "val text = f\"\"\"value: { {\"x\": 1}[\"x\"] }\"\"\"\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "raw_and_triple",
+      "source": "val r = r\"C:\\\"\nval m = r\"\"\"line\n  # data\n\"\"\"\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "signed_literals",
+      "source": "val h = -0xFF\nval f = 1e+6\nval d = 0.01\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "pipe_generic",
+      "source": "val x = values |> map::[Int](it, transform) |> collect\n",
+      "nodes": [
+        "pipeline",
+        "specialization"
+      ],
+      "absent": []
+    },
+    {
+      "id": "explicit_capture",
+      "source": "function f():\n    captures [borrow parent]\n    return captures [borrow parent] (x) => x + parent\n",
+      "nodes": [
+        "function_captures",
+        "lambda_expr"
+      ],
+      "absent": []
+    },
+    {
+      "id": "signature_contract",
+      "source": "@extern(\"C\")\nfunction f(x: Int[32]) -> Int[32]:\n    requires x >= 0\n    effects []\n",
+      "nodes": [
+        "foreign_definition",
+        "effects_clause"
+      ],
+      "absent": []
+    },
+    {
+      "id": "in_out_and_distinct",
+      "source": "distinct type Limited = Int where value >= 0\nstruct Empty:\n    pass\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "destructure_loop",
+      "source": "for (key, value) in pairs:\n    send(key, value)\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "module_comptime",
+      "source": "comptime:\n    if supported:\n        register()\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "map_slice_and_comparison",
+      "source": "val a = {\"x\": [1, 2]}\nval x = a[\"x\"][:1]\nval b = a != None\n",
+      "nodes": [],
+      "absent": []
+    },
+    {
+      "id": "foreign_symbol_alias",
+      "source": "@extern(\"C\", symbol = \"abs\")\nfunction c_abs(x: Int[32]) -> Int[32]\n",
+      "nodes": [
+        "foreign_definition"
+      ]
+    },
+    {
+      "id": "foreign_visibility_multiple_attributes",
+      "source": "@extern(\"C\")\n@library(\"math\")\npublic function c_sin(x: Float[64]) -> Float[64]\n",
+      "nodes": [
+        "foreign_definition"
+      ]
+    },
+    {
+      "id": "export_function",
+      "source": "@export(\"C\")\npublic function f(x: Int[32]) -> Int[32]:\n    return x\n",
+      "nodes": [
+        "function_definition"
+      ],
+      "absent": [
+        "foreign_definition"
+      ]
+    },
+    {
+      "id": "attribute_module_field_param",
+      "source": "@allocator(Policy.System)\nmodule data\n@derive(Serialize)\nstruct User:\n    @wire_name(\"id\")\n    id: Int\n@inline\nfunction f(@alignment(16) borrow p: User) -> Int:\n    return p.id\n",
+      "nodes": [
+        "module_statement",
+        "field_decl",
+        "inline_attribute",
+        "attribute"
+      ]
+    },
+    {
+      "id": "attributes_enum_payload",
+      "source": "enum Message:\n    @wire_id(1)\n    Data(@wire_name(\"data\") payload: Bytes)\n    @wire_id(2)\n    Empty\n",
+      "nodes": [
+        "enum_variant",
+        "inline_attribute"
+      ]
+    },
+    {
+      "id": "attribute_generic_and_record",
+      "source": "function f[@specialize T](x: T):\n    val r: record(@wire_name(\"x\") field: T) = record(field = x)\n",
+      "nodes": [
+        "generic_params",
+        "inline_attribute",
+        "structural_record_type"
+      ]
+    },
+    {
+      "id": "attribute_lifecycle",
+      "source": "module app\n@depends_on(logging)\ninit:\n    start()\n@trace\ndeinit:\n    stop()\n",
+      "nodes": [
+        "attribute",
+        "init_block",
+        "deinit_block"
+      ]
+    },
+    {
+      "id": "attribute_type_and_local",
+      "source": "@label(\"units\")\ndistinct type Meter = Float[64]\nfunction f():\n    @placement(Place.Stack)\n    val x = 1\n",
+      "nodes": [
+        "attribute",
+        "distinct_definition",
+        "visible_binding"
+      ]
+    },
+    {
+      "id": "attribute_interface_and_impl",
+      "source": "interface I:\n    @note(\"value\")\n    function f(@tag x: Int) -> Int\n@label(\"test\")\nimpl I for Thing:\n    @inline\n    function f(x: Int) -> Int:\n        return x\n",
+      "nodes": [
+        "signature",
+        "method_definition",
+        "inline_attribute"
+      ]
+    },
+    {
+      "id": "entry_no_args",
+      "source": "@entry\nfunction start():\n    print(\"Hello\")\n",
+      "nodes": [
+        "function_definition"
+      ]
+    },
+    {
+      "id": "entry_cli_args",
+      "source": "@entry\nfunction my_program(args: List[Text]) -> ExitStatus:\n    print(args)\n    return ExitStatus(0)\n",
+      "nodes": [
+        "function_definition"
+      ]
+    },
+    {
+      "id": "entry_result",
+      "source": "@entry\nfunction main(args: List[Text]) -> Result[Unit, InputError]:\n    val stats = calculate(args)?\n    display(stats)\n    return Ok(())\n",
+      "nodes": [
+        "function_definition"
+      ]
+    },
+    {
+      "id": "entry_inferred_arguments",
+      "source": "@entry\nfunction run(args):\n    print(args)\n",
+      "nodes": [
+        "function_definition"
+      ]
+    },
+    {
+      "id": "entry_declarative_module",
+      "source": "module application.cli\nimport math\nval version = \"1.0\"\nmodule val config = comptime(32)\n@entry\nfunction run(args: List[Text]):\n    print(version)\nfunction helper():\n    pass\ninit:\n    register()\ndeinit:\n    unregister()\n",
+      "nodes": [
+        "function_definition"
+      ]
+    },
+    {
+      "id": "entry_other_attribute",
+      "source": "@inline\n@entry\nfunction run():\n    pass\n",
+      "nodes": [
+        "function_definition"
+      ]
+    },
+    {
+      "id": "ordinary_main_not_marker",
+      "source": "function main():\n    pass\nprint(\"script\")\n",
+      "nodes": [
+        "function_definition"
+      ]
+    },
+    {
+      "id": "library_without_entry",
+      "source": "public function calculate(x: Int) -> Int:\n    return x * 2\n",
+      "nodes": [
+        "function_definition"
+      ]
+    },
+    {
+      "id": "entry_custom_type_alias",
+      "source": "type Arguments = List[Text]\n@entry\nfunction run(args: Arguments):\n    print(args)\n",
+      "nodes": [
+        "function_definition"
+      ]
+    },
+    {
+      "id": "mixed_bit_grouped",
+      "source": "val x = (a & b) != 0\nval y = a << (offset + 1)\nval z = (a & b) | c"
+    },
+    {
+      "id": "bit_inside_call",
+      "source": "val x = flags & make_mask(offset + 1)"
+    },
+    {
+      "id": "arithmetic_normal",
+      "source": "val x = a + b * c\nval enabled = a + b > c"
+    },
+    {
+      "id": "pipe_fallible_stages",
+      "source": "function f(source):\n    return source |> parse? |> validate? |> render",
+      "nodes": [
+        "pipeline",
+        "propagate_error"
+      ]
+    },
+    {
+      "id": "pipe_grouped_postfix",
+      "source": "val x = (source |> parse)?"
+    },
+    {
+      "id": "pipe_explicit_receiver",
+      "source": "val input = source\nval receiver = factory()\nval output = input |> receiver.transform"
+    },
+    {
+      "id": "format_result_propagation",
+      "source": "function f() -> Result[Text, Error]:\n    return Ok(f\"{load()?}\")"
+    },
+    {
+      "id": "format_lambda_own_context",
+      "source": "function f():\n    defer:\n        print(f\"\"\"{() => load()?}\"\"\")"
+    },
+    {
+      "id": "compiletime_local_function",
+      "source": "comptime:\n    function compute():\n        return 1\n    print(compute())"
+    },
+    {
+      "id": "compiletime_local_loop",
+      "source": "comptime:\n    for value in values:\n        if value:\n            break"
+    },
+    {
+      "id": "lazy_result_explicit",
+      "source": "val deferred = lazy(load())"
+    },
+    {
+      "id": "same_pattern_alternatives",
+      "source": "match x:\n    case A(val item) | B(val item):\n        print(item)"
+    },
+    {
+      "id": "same_pattern_different_arms",
+      "source": "match x:\n    case A(val item):\n        print(item)\n    case B(val item):\n        print(item)"
+    },
+    {
+      "id": "field_var",
+      "source": "struct Item:\n    var count: Int\n    name: Text"
+    },
+    {
+      "id": "numeric_word_separated",
+      "source": "val x = 1 in values\nval y = 1 as Int"
+    },
+    {
+      "id": "unary_signs_spaced",
+      "source": "val result = a - -b\nval other = a + +b"
+    },
+    {
+      "id": "grouped_result_member",
+      "source": "val x = (load()?).name"
+    },
+    {
+      "id": "grouped_result_index",
+      "source": "val x = (load()?)[0]"
+    },
+    {
+      "id": "grouped_nested_result",
+      "source": "val x = (load()?)?"
+    },
+    {
+      "id": "result_last_in_chain",
+      "source": "val x = source.read().data?"
+    },
+    {
+      "id": "converted_then_index",
+      "source": "val x = (value as List[Int])[0]"
+    },
+    {
+      "id": "numeric_word_boundary_unicode",
+      "source": "val x = 1 in ℘"
+    },
+    {
+      "id": "value_tail_if_complete",
+      "source": "val x = do:\n    if flag:\n        1\n    else:\n        2"
+    },
+    {
+      "id": "value_prior_statement_if",
+      "source": "val x = do:\n    if flag:\n        log()\n    1"
+    },
+    {
+      "id": "value_match_nested_if_complete",
+      "source": "val x = match item:\n    case Some(val y):\n        if valid(y):\n            y\n        else:\n            0\n    case None:\n        0"
+    },
+    {
+      "id": "value_tail_else_propagates",
+      "source": "val x = if flag:\n    do:\n        if more:\n            1\n        else:\n            2\nelse:\n    0"
+    },
+    {
+      "id": "statement_tail_if_no_else",
+      "source": "do:\n    if flag:\n        work()"
+    },
+    {
+      "id": "computed_type_argument_local_lambda",
+      "source": "val value: Array[Int, comptime(apply(() => load()?))] = source"
+    },
+    {
+      "id": "bit_simple_unary_operand",
+      "source": "val x = mask & ~flags\nval y = mask & -1"
+    },
+    {
+      "id": "bit_unary_power_grouped",
+      "source": "val x = mask & (-base ** exponent)"
+    },
+    {
+      "id": "callable_modes",
+      "source": "val f: (borrow Buffer, inout State) -> Unit effects [io] = callback"
+    },
+    {
+      "id": "callable_nested_modes",
+      "source": "val f: ((take Value) -> Unit, borrow Context) -> ((share Shared[Value]) -> Int effects []) = callback"
+    },
+    {
+      "id": "callable_mode_tuple_type",
+      "source": "val f: (borrow (Int, Int)) -> Unit = callback"
+    },
+    {
+      "id": "callable_zero_args",
+      "source": "val f: () -> Unit effects [] = callback"
+    },
+    {
+      "id": "unit_pattern",
+      "source": "match result:\n    case Ok(()):\n        pass"
+    },
+    {
+      "id": "grouped_alternative_pattern",
+      "source": "match x:\n    case (A | B):\n        pass"
+    },
+    {
+      "id": "grouped_alternative_bindings",
+      "source": "match x:\n    case (A(val x) | B(val x)):\n        print(x)"
+    },
+    {
+      "id": "unit_pattern_nested_tuple",
+      "source": "match x:\n    case ((), val item):\n        print(item)"
+    },
+    {
+      "id": "nullary_pattern_bare",
+      "source": "match x:\n    case None:\n        pass"
+    },
+    {
+      "id": "capture_distinct_parameter",
+      "source": "function outer(parent: Int):\n    function inner(x: Int):\n        captures [borrow parent]\n        return parent + x\n    return inner"
+    },
+    {
+      "id": "lambda_capture_distinct_parameter",
+      "source": "val f = captures [borrow parent] (x) => x + parent"
+    },
+    {
+      "id": "local_type_lexical",
+      "source": "function f():\n    struct Local:\n        x: Int\n    val item = Local(x = 1)"
+    },
+    {
+      "id": "module_interface_impl_extension",
+      "source": "public interface I:\n    function f(borrow self: Self) -> Int\nimpl I for Value:\n    function f(borrow self: Value) -> Int:\n        return self.x\nextend Value:\n    public function g(borrow self: Value) -> Int:\n        return self.x"
+    },
+    {
+      "id": "local_single_attr_binding",
+      "source": "function f():\n    @placement(Place.Stack)\n    val value = 1"
+    },
+    {
+      "id": "local_plain_destructure",
+      "source": "function f():\n    val (left, right) = pair\n    print(left + right)"
+    },
+    {
+      "id": "distinct_effects",
+      "source": "function f():\n    effects [io, network.read]\n    pass"
+    },
+    {
+      "id": "distinct_import_names",
+      "source": "from math import sin as sine, cos as cosine"
+    },
+    {
+      "id": "attribute_metadata_helper_call",
+      "source": "@tag(make(borrow x))\nstruct Value:\n    pass"
+    },
+    {
+      "id": "result_pipeline_stage_recover",
+      "source": "val output = (source |> parse |> result.recover(it, (error) => fallback(error)) |> render)"
+    },
+    {
+      "id": "result_pipeline_stage_map_error",
+      "source": "val output = source |> parse |> result.map_error(it, (error) => AppError.Parse(error))? |> render"
+    },
+    {
+      "id": "result_pipeline_run_lambda",
+      "source": "val outcome = result.run(() => Ok((source |> parse? |> validate? |> render)))"
+    },
+    {
+      "id": "result_pipeline_local_block",
+      "source": "val outcome = do:\n    function prepare() -> Result[Output, InputError]:\n        val parsed = parse(source)?\n        val checked = validate(parsed)?\n        return Ok(render(checked))\n    prepare()\nval output = match outcome:\n    case Ok(val value):\n        value\n    case Err(val error):\n        fallback(error)"
+    },
+    {
+      "id": "associated_function_no_receiver",
+      "source": "extend Point:\n    public function origin() -> Point:\n        return Point(x = 0, y = 0)"
+    },
+    {
+      "id": "method_first_receiver",
+      "source": "extend Point:\n    function move(inout self: Point, offset: Point):\n        pass"
+    },
+    {
+      "id": "numeric_literal_grouped_member",
+      "source": "val x = (1).foo()\nval y = (1.0).foo()\nval z = (-1).foo()"
+    },
+    {
+      "id": "float_scientific_full_form",
+      "source": "val x = 1.0e+3\nval y = 1e-3"
+    },
+    {
+      "id": "member_after_index",
+      "source": "val x = data[1].foo()"
+    },
+    {
+      "id": "unicode_keyword_prefix",
+      "source": "val ifé = 1\nval function变量 = 2\nval functionality = 3"
+    },
+    {
+      "id": "unicode_uncased_and_rtl",
+      "source": "val 資料 = 1\nval размер = 2\nval נתון = 3"
+    },
+    {
+      "id": "ordinary_unicode_text",
+      "source": "val text = \"مرحبا 👩‍💻\""
+    },
+    {
+      "id": "escaped_control_text",
+      "source": "val text = \"\\0\\x1f\\u{2028}\\u{2029}\\u{FEFF}\""
+    },
+    {
+      "id": "escaped_control_bytes",
+      "source": "val data = b\"\\0\\x1f\\x7f\""
+    },
+    {
+      "id": "escaped_control_char",
+      "source": "val nul = '\\0'"
+    },
+    {
+      "id": "physical_tab_in_literal",
+      "source": "val text = \"a\tb\""
+    },
+    {
+      "id": "physical_tab_in_comment",
+      "source": "# tab\tcomment\nval x = 1"
+    },
+    {
+      "id": "interpolated_map",
+      "source": "val text = f\"{ {1: 2} }\""
+    },
+    {
+      "id": "interpolated_quoted_comment",
+      "source": "val text = f\"\"\"{ {\"key\": \"#\"} }\"\"\""
+    },
+    {
+      "id": "literal_hash_and_braces",
+      "source": "val text = f\"{{#}} {value}\"\nval char = '#'"
+    },
+    {
+      "id": "triple_literal_layout",
+      "source": "val text = \"\"\"a\n# this is text\n    b\"\"\"\nprint(text)"
+    },
+    {
+      "id": "entry_declarative_initializer",
+      "source": "val value = load()\n@entry\nfunction start():\n    pass"
+    },
+    {
+      "id": "entry_lambda_initializer",
+      "source": "val callback = () => load()?\n@entry\nfunction start():\n    pass"
+    },
+    {
+      "id": "entry_function_propagation",
+      "source": "@entry\nfunction start() -> Result[Unit, Error]:\n    load()?\n    return Ok(())"
+    },
+    {
+      "id": "generic_value_names_distinct",
+      "source": "function f[T, comptime N: Int](value: T, length: Int):\n    pass"
+    },
+    {
+      "id": "generic_capture_distinct",
+      "source": "function f[T](value: T):\n    captures [parent]\n    return value"
+    },
+    {
+      "id": "unicode16_identifier",
+      "source": "val 𑎀 = 1"
+    },
+    {
+      "id": "unicode16_continue",
+      "source": "val value𐵀 = 1"
+    },
+    {
+      "id": "extern_named_abi",
+      "source": "@extern(abi = \"C\", symbol = \"sample\")\nfunction sample(value: Int[32]) -> Int[32]"
+    },
+    {
+      "id": "extern_computed_abi",
+      "source": "@extern(target.abi, symbol = symbol_name)\nfunction sample() -> Unit"
+    },
+    {
+      "id": "export_named_symbol",
+      "source": "@export(\"C\", symbol = \"sample\")\nprivate function sample() -> Unit:\n    pass"
+    },
+    {
+      "id": "export_named_args_reordered",
+      "source": "@export(symbol = \"sample\", abi = \"C\")\nfunction sample() -> Unit:\n    pass"
+    },
+    {
+      "id": "with_value_binding",
+      "source": "function f(path: Path) -> Result[Text, FileError]:\n    val text = with val file = files.open(path)?:\n        file.read_text()?\n    return Ok(text)"
+    },
+    {
+      "id": "with_value_return",
+      "source": "function f(path: Path) -> Result[Text, FileError]:\n    return with val file = files.open(path)?:\n        file.read_text()"
+    },
+    {
+      "id": "with_value_assignment",
+      "source": "var value: Int = 0\nvalue = with resource:\n    calculate()"
+    },
+    {
+      "id": "with_value_nested_do",
+      "source": "val value = do:\n    with resource:\n        if ready:\n            1\n        else:\n            2"
+    },
+    {
+      "id": "unsafe_value_binding",
+      "source": "val value = unsafe:\n    read_value()"
+    },
+    {
+      "id": "unsafe_value_return",
+      "source": "function f() -> Int:\n    return unsafe:\n        read_value()"
+    },
+    {
+      "id": "unsafe_value_assignment",
+      "source": "var value: Int = 0\nvalue = unsafe:\n    read_value()"
+    },
+    {
+      "id": "unsafe_value_nested_if",
+      "source": "val value = unsafe:\n    if ready:\n        1\n    else:\n        2"
+    },
+    {
+      "id": "comptime_value_binding",
+      "source": "val width = comptime:\n    val bits = target.word_bits()\n    bits * 2"
+    },
+    {
+      "id": "comptime_value_return",
+      "source": "function f() -> Int:\n    return comptime:\n        val base = target.word_bits()\n        base * 2"
+    },
+    {
+      "id": "comptime_value_nested_if",
+      "source": "val width = comptime:\n    if target.supports_simd():\n        128\n    else:\n        32"
+    },
+    {
+      "id": "comptime_value_local_function",
+      "source": "val width = comptime:\n    function calculate() -> Int:\n        return 2 * 32\n    calculate()"
+    },
+    {
+      "id": "value_block_statement_tail",
+      "source": "with resource:\n    if ready:\n        work()"
+    },
+    {
+      "id": "local_fallible_with_block",
+      "source": "val outcome = do:\n    function read() -> Result[Text, FileError]:\n        return with val file = files.open(path)?:\n            file.read_text()\n    read()"
+    },
+    {
+      "id": "pipeline_tail_grouped_in_with",
+      "source": "val value = with resource:\n    (\n        load()\n        |> transform\n    )"
+    },
+    {
+      "id": "discard_tuple_binding",
+      "source": "val (_, value) = pair\nfor (_, item) in values:\n    print(item)"
+    },
+    {
+      "id": "ordinary_false_literal",
+      "source": "val ready = false"
+    },
+    {
+      "id": "bitwise_xor",
+      "source": "val mask = left ^ right"
+    },
+    {
+      "id": "field_index_assignment",
+      "source": "var data = source\ndata.field = 1\ndata.rows[row][column] += 2"
+    },
+    {
+      "id": "all_compound_arithmetic",
+      "source": "var value = 2\nvalue += 1\nvalue -= 1\nvalue *= 2\nvalue **= 2\nvalue /= 2\nvalue //= 2\nvalue %= 2"
+    },
+    {
+      "id": "all_compound_bitwise",
+      "source": "var value: UInt[8] = 0\nvalue &= mask\nvalue |= flag\nvalue ^= other\nvalue <<= 1\nvalue >>= 1"
+    },
+    {
+      "id": "all_comparisons",
+      "source": "val eq = a == b\nval ne = a != b\nval lt = a < b\nval le = a <= b\nval gt = a > b\nval ge = a >= b\nval inside = a in values\nval outside = a not in values"
+    },
+    {
+      "id": "all_unary_and_binary_operators",
+      "source": "val a = +x\nval b = -x\nval c = ~mask\nval d = x + y - z\nval e = x * y / z\nval f = x // y % z\nval g = x ** y\nval h = mask & other\nval i = mask ^ other\nval j = mask | other\nval k = mask << offset\nval l = mask >> offset"
+    },
+    {
+      "id": "all_pattern_literal_kinds",
+      "source": "match value:\n    case 1:\n        pass\n    case -1:\n        pass\n    case 1.5:\n        pass\n    case -1.5:\n        pass\n    case 'a':\n        pass\n    case \"text\":\n        pass\n    case r\"raw\":\n        pass\n    case b\"bytes\":\n        pass\n    case true:\n        pass\n    case false:\n        pass\n    case _:\n        pass"
+    },
+    {
+      "id": "all_visibility_modifiers",
+      "source": "public struct Item:\n    public name: Text\n    package label: Text\n    module count: Int\n    private internal_value: Int"
+    },
+    {
+      "id": "all_modes",
+      "source": "function f(borrow a: Value, inout b: Value, take c: Resource, share d: Shared[Value]):\n    consume(borrow a, inout b, take c, share d)"
+    },
+    {
+      "id": "typed_do_script",
+      "source": "val outcome = do -> Result[Output, InputError]:\n    val parsed = parse(source)?\n    Ok(render(parsed))\nprint(outcome)"
+    },
+    {
+      "id": "typed_do_early_return",
+      "source": "function f(source: Text):\n    val outcome = do -> Result[Output, Error]:\n        if source.is_empty():\n            return Err(Error.Empty)\n        Ok(parse(source)?)\n    display(outcome)"
+    },
+    {
+      "id": "typed_do_alias_result",
+      "source": "type LocalResult = Result[Output, Error]\nval outcome = do -> LocalResult:\n    Ok(load()?)"
+    },
+    {
+      "id": "typed_do_general_result",
+      "source": "val value = do -> Int:\n    if ready:\n        return 1\n    2"
+    },
+    {
+      "id": "typed_do_assignment",
+      "source": "var outcome: Result[Int, Error] = Ok(0)\noutcome = do -> Result[Int, Error]:\n    Ok(load()?)"
+    },
+    {
+      "id": "typed_do_return_value",
+      "source": "function f() -> Result[Int, Error]:\n    return do -> Result[Int, Error]:\n        return Ok(load()?)"
+    },
+    {
+      "id": "typed_do_nested_plain_do",
+      "source": "val outcome = do -> Result[Int, Error]:\n    do:\n        Ok(load()?)"
+    },
+    {
+      "id": "typed_do_nested_boundaries",
+      "source": "val outer = do -> Result[Int, OuterError]:\n    val inner = do -> Result[Int, InnerError]:\n        Ok(load()?)\n    match inner:\n        case Ok(val value):\n            Ok(value)\n        case Err(_):\n            Err(OuterError.Invalid)"
+    },
+    {
+      "id": "typed_do_local_loop",
+      "source": "for outer in values:\n    val outcome = do -> Result[Int, Error]:\n        for item in values:\n            if ready:\n                break\n            continue\n        Ok(1)\n    display(outcome)"
+    },
+    {
+      "id": "plain_do_loop_keeps_boundary",
+      "source": "for item in values:\n    do:\n        if ready:\n            break"
+    },
+    {
+      "id": "typed_do_with_cleanup",
+      "source": "val outcome = do -> Result[Text, Error]:\n    with val file = files.open(path)?:\n        defer:\n            log(\"closed\")\n        file.read_all()"
+    },
+    {
+      "id": "typed_do_in_defer",
+      "source": "function f():\n    defer:\n        val outcome = do -> Result[Int, Error]:\n            return Ok(load()?)\n        ignore outcome"
+    },
+    {
+      "id": "typed_do_in_comptime",
+      "source": "val outcome = comptime:\n    val inner = do -> Result[Int, Error]:\n        Ok(load()?)\n    inner"
+    },
+    {
+      "id": "typed_do_entry_initializer",
+      "source": "val outcome = do -> Result[Int, Error]:\n    Ok(load()?)\n@entry\nfunction start():\n    display(outcome)"
+    },
+    {
+      "id": "typed_do_format",
+      "source": "val outcome = do -> Result[Text, Error]:\n    Ok(f\"{load()?}\")"
+    },
+    {
+      "id": "typed_do_nested_tail_if",
+      "source": "val outcome = do:\n    do -> Result[Int, Error]:\n        if ready:\n            Ok(1)\n        else:\n            Err(Error.Invalid)"
+    },
+    {
+      "id": "typed_do_standalone_unit",
+      "source": "do -> Unit:\n    if ready:\n        return\n    ()"
+    },
+    {
+      "id": "typed_do_functional_type",
+      "source": "val callback = do -> ((Int) -> Int):\n    (value) => value + 1"
+    },
+    {
+      "id": "lambda_discard_parameter",
+      "source": "val fallback = (_) => 0"
+    },
+    {
+      "id": "lambda_multiple_discards",
+      "source": "val f = (_, value, _) => value"
+    },
+    {
+      "id": "function_discard_parameter",
+      "source": "function f(_: Int, value: Text, _: Bool) -> Text:\n    return value"
+    },
+    {
+      "id": "function_discard_mode",
+      "source": "function f(borrow _: Buffer, take _: Resource):\n    pass"
+    },
+    {
+      "id": "function_discard_with_attribute",
+      "source": "function f(@tag _: Int, value: Int):\n    return value"
+    },
+    {
+      "id": "abi_discard_parameter",
+      "source": "@extern(\"C\")\nfunction f(_: Int[32]) -> Unit"
+    },
+    {
+      "id": "discard_capture_no_collision",
+      "source": "function f(_: Int):\n    captures [parent]\n    return parent"
+    },
+    {
+      "id": "lambda_discard_with_capture",
+      "source": "val f = captures [parent] (_, value) => parent + value"
+    },
+    {
+      "id": "lexical_outer_shadow",
+      "source": "val value = 1\ndo:\n    val value = value + 1\n    print(value)\nprint(value)"
+    },
+    {
+      "id": "lexical_branch_reuse",
+      "source": "if ready:\n    val item = 1\nelse:\n    val item = 2"
+    },
+    {
+      "id": "lexical_loop_shadow",
+      "source": "val item = source\nfor item in items(item):\n    print(item)\nprint(item)"
+    },
+    {
+      "id": "lexical_with_shadow",
+      "source": "val resource = source\nwith val resource = acquire(resource):\n    use(resource)\nuse(resource)"
+    },
+    {
+      "id": "lexical_pattern_guard",
+      "source": "val item = source\nmatch value:\n    case Some(val item) if valid(item):\n        print(item)\n    case None:\n        print(item)"
+    },
+    {
+      "id": "lexical_alternative_capture_one_binding",
+      "source": "match value:\n    case A(val item) | B(val item):\n        print(item)"
+    },
+    {
+      "id": "lexical_typed_do_shadow",
+      "source": "val value = 1\nval outcome = do -> Int:\n    val value = value + 1\n    value\nprint(value)"
+    },
+    {
+      "id": "lexical_var_assignment",
+      "source": "var count = 0\nif ready:\n    count += 1"
+    },
+    {
+      "id": "lexical_capture_reference",
+      "source": "val parent = source\nfunction f():\n    captures [parent]\n    return parent"
+    },
+    {
+      "id": "lexical_overload_functions",
+      "source": "function f(value: Int):\n    pass\nfunction f(value: Text):\n    pass"
+    },
+    {
+      "id": "lexical_generic_outer_shadow",
+      "source": "function f[T](value: T):\n    do:\n        val T = 1"
+    },
+    {
+      "id": "contextual_result_body_local",
+      "source": "function f(input: Int) -> Int:\n    ensures result >= 0\n    val result = input\n    return result"
+    },
+    {
+      "id": "result_parameter_without_ensures",
+      "source": "function f(result: Int) -> Int:\n    requires result >= 0\n    return result"
+    },
+    {
+      "id": "contextual_value_without_where",
+      "source": "distinct type Limited[comptime value: Int] = Int"
+    },
+    {
+      "id": "contextual_self_ordinary_generic",
+      "source": "function f[Self](value: Self) -> Self:\n    return value"
+    },
+    {
+      "id": "grouped_import_single",
+      "source": "from math import (sin)",
+      "nodes": [
+        "from_import",
+        "import_item"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_import_trailing_comma",
+      "source": "from math import (sin,)",
+      "nodes": [
+        "from_import",
+        "import_item"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_import_multiline",
+      "source": "from math import (\n    sin,\n    cos as cosine, # note\n    tan,\n)\nprint(sin(0))",
+      "nodes": [
+        "from_import",
+        "import_item",
+        "ordinary_call"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_import_single_line",
+      "source": "from math import (sin, cos as cosine, tan)",
+      "nodes": [
+        "from_import",
+        "import_item"
+      ],
+      "absent": []
+    },
+    {
+      "id": "flat_import_multiple",
+      "source": "from math import sin, cos as cosine, tan",
+      "nodes": [
+        "from_import",
+        "import_item"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_import_distinct_aliases",
+      "source": "from math import (sin as s, sin as sine,)",
+      "nodes": [
+        "from_import",
+        "import_item"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_import_with_entry",
+      "source": "module script\nfrom std import (io, result,)\n@entry\nfunction main():\n    pass",
+      "nodes": [
+        "from_import",
+        "function_definition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_parent_single",
+      "source": "interface Named extends (Printable):\n    function name() -> Text",
+      "nodes": [
+        "interface_definition",
+        "signature"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_parent_single_trailing",
+      "source": "interface Named extends (Printable,):\n    function name() -> Text",
+      "nodes": [
+        "interface_definition",
+        "signature"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_parents_multiline",
+      "source": "interface Named[T] extends (\n    Printable[T],\n    Comparable[T],\n):\n    function name() -> Text",
+      "nodes": [
+        "interface_definition",
+        "signature",
+        "type_arguments"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_parents_flat",
+      "source": "interface Named[T] extends Printable[T], Comparable[T]:\n    function name() -> Text",
+      "nodes": [
+        "interface_definition",
+        "signature"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_parents_single_line",
+      "source": "interface Named[T] extends (Printable[T], Comparable[T]):\n    function name() -> Text",
+      "nodes": [
+        "interface_definition",
+        "signature"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pattern_nested_alternative_distinct",
+      "source": "match source:\n    case (A(val item) | B(val item), val other):\n        consume(item, other)",
+      "nodes": [
+        "alternative_pattern",
+        "tuple_pattern",
+        "capture_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pattern_separate_alternative_distinct",
+      "source": "match source:\n    case (A(val item), B(val other) | C(val other)):\n        consume(item, other)",
+      "nodes": [
+        "alternative_pattern",
+        "tuple_pattern",
+        "capture_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "separate_named_call_labels",
+      "source": "val value = f(name = g(name = 1))",
+      "nodes": [
+        "argument",
+        "ordinary_call"
+      ],
+      "absent": []
+    },
+    {
+      "id": "separate_record_labels",
+      "source": "val value = record(item = record(item = 1))",
+      "nodes": [
+        "record_literal",
+        "record_item"
+      ],
+      "absent": []
+    },
+    {
+      "id": "separate_variant_field_labels",
+      "source": "enum State:\n    First(value: Int)\n    Second(value: Text)",
+      "nodes": [
+        "enum_variant",
+        "variant_field"
+      ],
+      "absent": []
+    },
+    {
+      "id": "separate_pattern_arm_bindings",
+      "source": "match source:\n    case A(val item):\n        print(item)\n    case B(val item):\n        print(item)",
+      "nodes": [
+        "case_arm",
+        "capture_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_same_quote_index",
+      "source": "val message = f\"Имя: {user[\"name\"]}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_same_quote_call",
+      "source": "val message = f\"{format.pad(\"x\", width = 3)}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_same_quote_nested",
+      "source": "val message = f\"{f\"{value}\"}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_same_triple_nested",
+      "source": "val message = f\"\"\"{f\"\"\"{value}\"\"\"}\"\"\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_raw_same_quote",
+      "source": "val message = f\"{r\"C:\\Users\\Alice\"}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_bytes_same_quote",
+      "source": "val message = f\"{b\"ABC\\x00\"}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_char_delimiters",
+      "source": "val message = f\"{fn('}', '#', '\"')}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_map_string_keys",
+      "source": "val message = f\"{ {\"name\": user.name} }\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_escaped_braces_no_field",
+      "source": "val message = f\"{{key: value}}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_mixed_nested_fields",
+      "source": "val message = f\"{user[\"name\"]}: {f\"{user[\"score\"]}\"}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_quote_in_triple_text",
+      "source": "val message = f\"\"\"before \"{user[\"name\"]}\" after\"\"\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_multiline_text_same_quote",
+      "source": "val message = f\"\"\"start\n    {user[\"name\"]}\nend\"\"\"\nprint(message)",
+      "nodes": [
+        "format_literal",
+        "ordinary_call"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_unicode_escape_and_field",
+      "source": "val message = f\"\\u{1F600} {user[\"name\"]}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_nested_own_context",
+      "source": "function f() -> Result[Text, Error]:\n    return Ok(f\"{f\"{load()?}\"}\")",
+      "nodes": [
+        "format_literal",
+        "function_definition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_nested_lambda_own_context",
+      "source": "val callback = lazy(f\"{f\"{() => load()?}\"}\")",
+      "nodes": [
+        "format_literal",
+        "lazy_expression"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_same_quote_comments_in_literal",
+      "source": "val text = f\"{format(\"#\", \"}\")}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "compound_value_if",
+      "source": "var count = 0\ncount += if condition:\n    1\nelse:\n    0",
+      "nodes": [
+        "value_assignment",
+        "assign_op",
+        "if_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "compound_value_match",
+      "source": "var count = 0\ncount += match option:\n    case Some(val amount):\n        amount\n    case None:\n        0",
+      "nodes": [
+        "value_assignment",
+        "assign_op",
+        "match_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "compound_value_do",
+      "source": "var count = 0\ncount += do:\n    val n = calculate()\n    n",
+      "nodes": [
+        "value_assignment",
+        "assign_op",
+        "do_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "compound_value_typed_do",
+      "source": "var count = 0\ncount += do -> Int:\n    return calculate()",
+      "nodes": [
+        "value_assignment",
+        "assign_op",
+        "typed_do_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "compound_value_with",
+      "source": "var count = 0\ncount += with val file = open():\n    file.read()",
+      "nodes": [
+        "value_assignment",
+        "assign_op",
+        "with_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "compound_value_unsafe",
+      "source": "var count = 0\ncount += unsafe:\n    read_ptr()",
+      "nodes": [
+        "value_assignment",
+        "assign_op",
+        "unsafe_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "compound_value_comptime",
+      "source": "var count = 0\ncount += comptime:\n    2 + 3",
+      "nodes": [
+        "value_assignment",
+        "assign_op",
+        "comptime_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "compound_indexed_value_block",
+      "source": "data[row()][column()].amount += if ready:\n    increment()\nelse:\n    0",
+      "nodes": [
+        "value_assignment",
+        "assign_op",
+        "if_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "compound_value_with_propagation",
+      "source": "function f() -> Result[Unit, Error]:\n    values[index()?] += do:\n        load()?\n    return Ok(())",
+      "nodes": [
+        "value_assignment",
+        "assign_op",
+        "do_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_borrow",
+      "source": "val result = source |> borrow inspect",
+      "nodes": [
+        "pipeline",
+        "pipe_stage",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_take",
+      "source": "val result = source |> take convert",
+      "nodes": [
+        "pipeline",
+        "pipe_stage",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_inout",
+      "source": "val result = source |> inout update",
+      "nodes": [
+        "pipeline",
+        "pipe_stage",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_share",
+      "source": "val result = source |> share attach",
+      "nodes": [
+        "pipeline",
+        "pipe_stage",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_mode_generic",
+      "source": "val result = source |> library.convert::[Output](take it, flag = true)",
+      "nodes": [
+        "pipeline",
+        "pipe_stage",
+        "mode",
+        "specialization"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_mode_mixed_args",
+      "source": "val result = source |> transform(take it, inout state, config = borrow settings)",
+      "nodes": [
+        "pipeline",
+        "pipe_stage",
+        "mode",
+        "argument"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_mode_bound_receiver",
+      "source": "val result = source |> borrow processor.inspect",
+      "nodes": [
+        "pipeline",
+        "pipe_stage",
+        "mode",
+        "qualified_name"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_mode_chain",
+      "source": "val result = (\n    input\n    |> take convert?\n    |> borrow inspect\n    |> share publish\n)",
+      "nodes": [
+        "pipeline",
+        "pipe_stage",
+        "mode",
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_mode_local_result",
+      "source": "val result = do -> Result[Output, Error]:\n    Ok(input |> take transform? |> borrow render)",
+      "nodes": [
+        "pipeline",
+        "typed_do_block",
+        "mode",
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_mode_indexed_place",
+      "source": "val result = values[index()] |> inout adjust",
+      "nodes": [
+        "pipeline",
+        "pipe_stage",
+        "mode",
+        "subscription"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_mode_computed_input",
+      "source": "val result = create() |> take finish",
+      "nodes": [
+        "pipeline",
+        "pipe_stage",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_mode_nested_format",
+      "source": "function f() -> Result[Text, Error]:\n    return Ok(f\"{input |> take transform?}\")",
+      "nodes": [
+        "format_literal",
+        "function_definition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "borrow_default_value",
+      "source": "function f(borrow item: Text = \"default\"):\n    print(item)",
+      "nodes": [
+        "parameter",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "take_default_value",
+      "source": "function f(take item: Resource = create()):\n    use(take item)",
+      "nodes": [
+        "parameter",
+        "mode",
+        "argument"
+      ],
+      "absent": []
+    },
+    {
+      "id": "share_default_value",
+      "source": "function f(share item: Shared[Resource] = create_shared()):\n    use(share item)",
+      "nodes": [
+        "parameter",
+        "mode",
+        "argument"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_second_argument",
+      "source": "val result = data |> ((x) => process(config, x))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "pipe_stage"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_tuple_reorder",
+      "source": "val result = divide(17, 5) |> ((pair) => process(pair[1], pair[0]))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "subscription"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_named_argument",
+      "source": "val result = data |> ((x) => process(first = config, second = x))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "argument"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_duplicate_read",
+      "source": "val result = data |> ((x) => calculate(x, x))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_mode_take",
+      "source": "val result = data |> take ((x) => process(config, take x))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_mode_inout",
+      "source": "val result = data |> inout ((x) => update(config, inout x))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_mode_borrow",
+      "source": "val result = data |> borrow ((x) => inspect(borrow x, config))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_mode_share",
+      "source": "val result = data |> share ((x) => publish(config, share x))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_explicit_capture",
+      "source": "val result = data |> (captures [borrow config] (x) => process(config, x))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "capture_clause"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_placeholder_discard",
+      "source": "val result = data |> ((_) => constant())",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "discard_parameter"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_single_trailing",
+      "source": "val result = data |> ((x,) => process(x))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_outer_error",
+      "source": "function f() -> Result[Output, Error]:\n    return Ok(data |> ((x) => convert(config, x))?)",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_inner_error",
+      "source": "val result = data |> ((x) => Ok(convert(config, x)?))",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_both_error",
+      "source": "function f() -> Result[Output, Error]:\n    return Ok(data |> ((x) => Ok(convert(config, x)?))?)",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_nested_chain",
+      "source": "val result = (\n    data\n    |> ((x) => (x |> prepare |> validate))\n    |> finish\n)",
+      "nodes": [
+        "pipeline",
+        "lambda_expr",
+        "grouping"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_interpolation",
+      "source": "function f() -> Result[Text, Error]:\n    return Ok(f\"{data |> ((x) => convert(config, x))?}\")",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_tuple_literal",
+      "source": "val result = (17, 5) |> ((pair) => process(pair[1], pair[0]))",
+      "nodes": [
+        "pipeline",
+        "tuple_literal",
+        "lambda_expr"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_lambda_return_lambda",
+      "source": "val callback = data |> ((x) => (y) => x + y)",
+      "nodes": [
+        "pipeline",
+        "lambda_expr"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_decimal_fraction_exponent",
+      "source": "val value = 1_234.0_5e-2_0",
+      "nodes": [
+        "float_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_upper_base_prefix",
+      "source": "val a = 0XFF_FF\nval b = 0B10_01\nval c = 0O7_0",
+      "nodes": [
+        "integer_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_unicode_scalar_char",
+      "source": "val a = '😀'\nval b = 'é'\nval c = '\\u{301}'",
+      "nodes": [
+        "char_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_text_hex_vs_byte_hex",
+      "source": "val text = \"\\xFF\"\nval raw = b\"\\xFF\"",
+      "nodes": [
+        "text_literal",
+        "byte_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_char_escape_quote",
+      "source": "val c = '\\''",
+      "nodes": [
+        "char_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_empty_quoted_forms",
+      "source": "val a = \"\"\nval b = r\"\"\nval c = b\"\"\nval d = \"\"\"\"\"\"",
+      "nodes": [
+        "text_literal",
+        "raw_literal",
+        "byte_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_triple_text_boundary",
+      "source": "val first = \"\"\"line 1\nline 2\"\"\"\nval second = \"end\"",
+      "nodes": [
+        "text_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_numeric_in_pattern_and_type",
+      "source": "val x: UInt[0x20] = 1\nmatch x:\n    case 0b1:\n        pass",
+      "nodes": [
+        "integer_type_argument",
+        "literal_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_numeric_in_interpolation",
+      "source": "val x = f\"{123.0e+4}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_parenthesized_numeric_member",
+      "source": "val x = (1).method()",
+      "nodes": [
+        "grouping",
+        "member_access"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_tuple_resources",
+      "source": "with val (reader, writer) = open_pair():\n    transfer(reader, writer)",
+      "nodes": [
+        "with_block",
+        "tuple_binding",
+        "name_binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_nested_tuple_resource",
+      "source": "with val ((reader, _), writer) = open_pair():\n    transfer(reader, writer)",
+      "nodes": [
+        "with_block",
+        "tuple_binding",
+        "discard_binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_single_tuple_resource",
+      "source": "with val (reader,) = open_single():\n    read(reader)",
+      "nodes": [
+        "with_block",
+        "tuple_binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_discard_resource",
+      "source": "with val _ = scope():\n    pass",
+      "nodes": [
+        "with_block",
+        "discard_binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_tuple_all_discard",
+      "source": "with val (_, _) = scope():\n    pass",
+      "nodes": [
+        "with_block",
+        "tuple_binding",
+        "discard_binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_tuple_result_propagation",
+      "source": "function f() -> Result[Unit, Error]:\n    with val (reader, writer) = open_pair()?:\n        transfer(reader, writer)?\n    return Ok(())",
+      "nodes": [
+        "with_block",
+        "tuple_binding",
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_tuple_value_block",
+      "source": "val result = with val (reader, writer) = open_pair():\n    transfer(reader, writer)",
+      "nodes": [
+        "value_binding",
+        "with_block",
+        "tuple_binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_tuple_compound_rhs",
+      "source": "count += with val (reader, writer) = open_pair():\n    transfer(reader, writer)",
+      "nodes": [
+        "value_assignment",
+        "with_block",
+        "tuple_binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_tuple_multiline_header",
+      "source": "with val (\n    reader,\n    writer,\n) = open_pair():\n    transfer(reader, writer)",
+      "nodes": [
+        "with_block",
+        "tuple_binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_tuple_lexical_shadow",
+      "source": "val reader = source\nwith val (reader, writer) = open_pair(reader):\n    transfer(reader, writer)\nprint(reader)",
+      "nodes": [
+        "with_block",
+        "tuple_binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "with_nested_scope_tuple",
+      "source": "with val (reader, writer) = open_pair():\n    with val (reader, output) = open_pair(reader):\n        transfer(reader, output)\n    transfer(reader, writer)",
+      "nodes": [
+        "with_block",
+        "tuple_binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "layout_colon_inside_map",
+      "source": "val result = {\n    \"one\":\n        1,\n    \"two\":\n        2,\n}",
+      "nodes": [
+        "map_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "layout_grouped_continuation_indent",
+      "source": "val result = (\n    1\n        + 2\n)",
+      "nodes": [
+        "grouping",
+        "addition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "layout_comment_before_valid_body",
+      "source": "if ready:\n# comment at arbitrary indentation\n    pass",
+      "nodes": [
+        "if_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "layout_function_comment_then_body",
+      "source": "function f():\n    # comment\n    pass",
+      "nodes": [
+        "function_definition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "layout_multiline_literal_indent",
+      "source": "val text = \"\"\"first\n    text\n\"\"\"\nprint(text)",
+      "nodes": [
+        "text_literal",
+        "ordinary_call"
+      ],
+      "absent": []
+    },
+    {
+      "id": "rest_capture_head",
+      "source": "match value:\n    case [*val prefix, val last]:\n        use(prefix, last)\n",
+      "nodes": [
+        "list_pattern",
+        "rest_capture_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "rest_capture_tail",
+      "source": "match value:\n    case [val first, *val tail] if valid(tail):\n        use(first, tail)\n",
+      "nodes": [
+        "list_pattern",
+        "rest_capture_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "rest_capture_middle",
+      "source": "match value:\n    case [val first, *val middle, val last]:\n        use(first, middle, last)\n",
+      "nodes": [
+        "rest_capture_pattern"
+      ]
+    },
+    {
+      "id": "rest_capture_entire",
+      "source": "match value:\n    case [*val all_items]:\n        pass\n",
+      "nodes": [
+        "rest_capture_pattern"
+      ]
+    },
+    {
+      "id": "rest_discard_entire",
+      "source": "match value:\n    case [*_]:\n        pass\n",
+      "nodes": [
+        "rest_discard_pattern"
+      ]
+    },
+    {
+      "id": "rest_discard_middle",
+      "source": "match value:\n    case [0, *_, 1]:\n        pass\n",
+      "nodes": [
+        "rest_discard_pattern"
+      ]
+    },
+    {
+      "id": "rest_discard_prefix",
+      "source": "match value:\n    case [*_, val last]:\n        pass\n",
+      "nodes": [
+        "rest_discard_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "rest_nested",
+      "source": "match value:\n    case [[val first, *val row], *val rows]:\n        pass\n",
+      "nodes": [
+        "rest_capture_pattern",
+        "list_pattern"
+      ]
+    },
+    {
+      "id": "rest_alternatives",
+      "source": "match value:\n    case [val first, *val rest] | [*val rest, val first]:\n        pass\n",
+      "nodes": [
+        "alternative_pattern",
+        "rest_capture_pattern"
+      ]
+    },
+    {
+      "id": "rest_constructor_pattern",
+      "source": "match value:\n    case Some([val first, *val tail]):\n        pass\n",
+      "nodes": [
+        "value_or_constructor_pattern",
+        "rest_capture_pattern"
+      ]
+    },
+    {
+      "id": "rest_pattern_layout",
+      "source": "match value:\n    case [\n        val first,\n        * val rest,\n    ]:\n        use(first, rest)\n",
+      "nodes": [
+        "rest_capture_pattern"
+      ]
+    },
+    {
+      "id": "rest_value_match",
+      "source": "function f():\n    val (first, remaining) = match items:\n        case []:\n            return Err(Empty)\n        case [val first, *val remaining]:\n            (first, remaining)\n    return Ok(first)\n",
+      "nodes": [
+        "value_binding",
+        "tuple_binding",
+        "rest_capture_pattern"
+      ]
+    },
+    {
+      "id": "record_pattern_exact",
+      "source": "match value:\n    case record(active = true, name = val name):\n        use(name)\n",
+      "nodes": [
+        "record_pattern",
+        "record_pattern_field",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "record_pattern_open",
+      "source": "match value:\n    case record(name = val name, *_):\n        use(name)\n",
+      "nodes": [
+        "record_pattern",
+        "record_pattern_rest"
+      ]
+    },
+    {
+      "id": "record_pattern_any",
+      "source": "match value:\n    case record(*_):\n        pass\n",
+      "nodes": [
+        "record_pattern",
+        "record_pattern_rest"
+      ]
+    },
+    {
+      "id": "record_pattern_nested",
+      "source": "match value:\n    case record(first = record(inner = val item, *_), second = val other, *_):\n        pass\n",
+      "nodes": [
+        "record_pattern",
+        "record_pattern_rest"
+      ]
+    },
+    {
+      "id": "record_pattern_list",
+      "source": "match value:\n    case record(items = [val first, *val rest], *_):\n        pass\n",
+      "nodes": [
+        "record_pattern",
+        "list_pattern",
+        "rest_capture_pattern"
+      ]
+    },
+    {
+      "id": "record_pattern_in_list",
+      "source": "match value:\n    case [record(item = val first, *_), *_]:\n        pass\n",
+      "nodes": [
+        "record_pattern",
+        "rest_discard_pattern"
+      ]
+    },
+    {
+      "id": "record_pattern_constructor",
+      "source": "match value:\n    case Some(record(name = val name, *_)):\n        pass\n",
+      "nodes": [
+        "record_pattern",
+        "value_or_constructor_pattern"
+      ]
+    },
+    {
+      "id": "record_pattern_alternative",
+      "source": "match value:\n    case record(first = val item) | record(second = val item, *_):\n        use(item)\n",
+      "nodes": [
+        "record_pattern",
+        "alternative_pattern"
+      ]
+    },
+    {
+      "id": "record_pattern_field_alternative",
+      "source": "match value:\n    case record(value = A | B, *_):\n        pass\n",
+      "nodes": [
+        "record_pattern",
+        "alternative_pattern"
+      ]
+    },
+    {
+      "id": "record_pattern_guard",
+      "source": "match value:\n    case record(name = val name, *_) if valid(name):\n        use(name)\n",
+      "nodes": [
+        "record_pattern",
+        "record_pattern_rest"
+      ]
+    },
+    {
+      "id": "record_pattern_layout",
+      "source": "match value:\n    case record(\n        name = val name,\n        *_ ,\n    ):\n        use(name)\n",
+      "nodes": [
+        "record_pattern",
+        "record_pattern_rest"
+      ]
+    },
+    {
+      "id": "record_pattern_literal_subject",
+      "source": "match record(name = \"Alice\", active = true):\n    case record(active = true, name = val name):\n        print(name)\n    case _:\n        pass\n",
+      "nodes": [
+        "record_literal",
+        "record_pattern"
+      ]
+    },
+    {
+      "id": "record_pattern_value_match",
+      "source": "val result = match value:\n    case record(value = val item, *_):\n        Some(item)\n    case _:\n        None\n",
+      "nodes": [
+        "value_binding",
+        "record_pattern"
+      ]
+    },
+    {
+      "id": "constructor_rest_named",
+      "source": "match value:\n    case Response.Success(status = 200, body = val text, *_):\n        use(text)\n",
+      "nodes": [
+        "value_or_constructor_pattern",
+        "named_pattern",
+        "constructor_pattern_rest"
+      ]
+    },
+    {
+      "id": "constructor_rest_all",
+      "source": "match value:\n    case Payload(*_):\n        pass\n",
+      "nodes": [
+        "constructor_pattern_rest"
+      ]
+    },
+    {
+      "id": "constructor_rest_positional",
+      "source": "match value:\n    case Payload(val first, *_):\n        use(first)\n",
+      "nodes": [
+        "capture_pattern",
+        "constructor_pattern_rest"
+      ]
+    },
+    {
+      "id": "constructor_rest_mixed",
+      "source": "match value:\n    case Payload(val first, last = val last, *_):\n        use(first, last)\n",
+      "nodes": [
+        "pattern_args",
+        "named_pattern",
+        "constructor_pattern_rest"
+      ]
+    },
+    {
+      "id": "constructor_rest_nested",
+      "source": "match value:\n    case Outer(Inner(val item, *_), record(flag = true, *_), *_):\n        pass\n",
+      "nodes": [
+        "constructor_pattern_rest",
+        "record_pattern"
+      ]
+    },
+    {
+      "id": "constructor_rest_in_record",
+      "source": "match value:\n    case record(item = Some(val item, *_), *_):\n        pass\n",
+      "nodes": [
+        "record_pattern_rest",
+        "constructor_pattern_rest"
+      ]
+    },
+    {
+      "id": "constructor_rest_in_list",
+      "source": "match value:\n    case [Entry(val first, *_), *_]:\n        pass\n",
+      "nodes": [
+        "constructor_pattern_rest",
+        "rest_discard_pattern"
+      ]
+    },
+    {
+      "id": "constructor_rest_alternative",
+      "source": "match value:\n    case First(val item, *_) | Second(value = val item, *_):\n        use(item)\n",
+      "nodes": [
+        "alternative_pattern",
+        "constructor_pattern_rest"
+      ]
+    },
+    {
+      "id": "constructor_rest_guard",
+      "source": "match value:\n    case Response.Success(body = val text, *_) if valid(text):\n        use(text)\n",
+      "nodes": [
+        "constructor_pattern_rest"
+      ]
+    },
+    {
+      "id": "constructor_rest_layout",
+      "source": "match value:\n    case Payload(\n        val first,\n        last = val last,\n        * _,\n    ):\n        use(first, last)\n",
+      "nodes": [
+        "constructor_pattern_rest"
+      ]
+    },
+    {
+      "id": "constructor_rest_value_match",
+      "source": "val outcome = match value:\n    case Payload(value = val item, *_):\n        Some(item)\n    case _:\n        None\n",
+      "nodes": [
+        "value_binding",
+        "constructor_pattern_rest"
+      ]
+    },
+    {
+      "id": "alternative_binding_sites_nested",
+      "source": "match input:\n    case (A(val item) | (B(val item) | C(val item))):\n        use(item)",
+      "nodes": [
+        "alternative_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "alternative_binding_sites_independent",
+      "source": "match input:\n    case (A(val left) | B(val left), C(val right) | D(val right)):\n        use(left, right)",
+      "nodes": [
+        "alternative_pattern",
+        "tuple_pattern"
+      ]
+    },
+    {
+      "id": "alternative_binding_sites_unicode",
+      "source": "match input:\r\n    case (\r\n        A(val имя)\r\n        | B(val имя)\r\n    ) if valid(f\"😀{имя}\"):\r\n        print(имя)",
+      "nodes": [
+        "alternative_pattern",
+        "capture_pattern",
+        "format_literal"
+      ]
+    },
+    {
+      "id": "alternative_binding_sites_separate_arms",
+      "source": "match input:\n    case A(val item) | B(val item):\n        use(item)\n    case C(val item) | D(val item):\n        use(item)",
+      "nodes": [
+        "alternative_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "metadata_lambda_default",
+      "source": "function run(callback = (item) => item):\n    return callback(1)",
+      "nodes": [
+        "lambda_expr",
+        "parameter"
+      ]
+    },
+    {
+      "id": "metadata_lambda_attribute",
+      "source": "@tag((name) => f\"😀{name}\")\nfunction run():\n    pass",
+      "nodes": [
+        "lambda_expr",
+        "format_literal"
+      ]
+    },
+    {
+      "id": "metadata_lambda_nested_capture",
+      "source": "@tag((outer) => captures [borrow outer] () => outer)\nfunction run():\n    pass",
+      "nodes": [
+        "lambda_expr",
+        "capture_clause"
+      ]
+    },
+    {
+      "id": "metadata_lambda_type_arg",
+      "source": "val sizes: Array[Int, comptime(apply((item) => item, 2))] = source",
+      "nodes": [
+        "computed_type_argument",
+        "lambda_expr"
+      ]
+    },
+    {
+      "id": "metadata_lambda_contract",
+      "source": "function test(value: Int):\n    requires valid((item) => item + value)\n    pass",
+      "nodes": [
+        "precondition",
+        "lambda_expr"
+      ]
+    },
+    {
+      "id": "bare_pattern_pre_case_forward_capture",
+      "source": "val expected = 1\nmatch input:\n    case (=expected, val expected):\n        use(expected)",
+      "nodes": [
+        "value_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "bare_pattern_pre_case_reverse_capture",
+      "source": "val expected = 1\nmatch input:\n    case (val expected, =expected):\n        use(expected)",
+      "nodes": [
+        "value_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "bare_pattern_qualified_record",
+      "source": "val constants = source\nmatch input:\n    case record(field = =constants.active, *_):\n        pass",
+      "nodes": [
+        "record_pattern",
+        "value_pattern"
+      ]
+    },
+    {
+      "id": "bare_pattern_alternative_group",
+      "source": "val expected = 1\nmatch input:\n    case A(=expected, val expected) | B(=expected, val expected):\n        use(expected)",
+      "nodes": [
+        "alternative_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "bare_pattern_unicode_crlf",
+      "source": "val имя = 1\r\nmatch input:\r\n    case (\"😀\", =имя, val имя):\r\n        use(имя)",
+      "nodes": [
+        "tuple_pattern",
+        "value_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "ignore_block_plain",
+      "source": "ignore do:\n    val result = load()\n    result",
+      "nodes": [
+        "value_ignore",
+        "do_block"
+      ]
+    },
+    {
+      "id": "ignore_block_local_result",
+      "source": "function refresh():\n    ignore do -> Result[Unit, Error]:\n        update()?\n        Ok(())",
+      "nodes": [
+        "value_ignore",
+        "typed_do_block",
+        "propagate_error"
+      ]
+    },
+    {
+      "id": "ignore_block_if",
+      "source": "ignore if ready:\n    load()\nelse:\n    fallback()",
+      "nodes": [
+        "value_ignore",
+        "if_block",
+        "else_clause"
+      ]
+    },
+    {
+      "id": "ignore_block_match",
+      "source": "ignore match outcome:\n    case Ok(val item):\n        report(item)\n    case Err(val error):\n        report(error)",
+      "nodes": [
+        "value_ignore",
+        "match_block"
+      ]
+    },
+    {
+      "id": "ignore_block_with",
+      "source": "ignore with val (reader, writer) = acquire():\n    transfer(reader, writer)",
+      "nodes": [
+        "value_ignore",
+        "with_block",
+        "tuple_binding"
+      ]
+    },
+    {
+      "id": "ignore_block_unsafe",
+      "source": "ignore unsafe:\n    read_ptr()",
+      "nodes": [
+        "value_ignore",
+        "unsafe_block"
+      ]
+    },
+    {
+      "id": "ignore_block_comptime",
+      "source": "ignore comptime:\n    1 + 2",
+      "nodes": [
+        "value_ignore",
+        "comptime_block"
+      ]
+    },
+    {
+      "id": "ignore_block_defer",
+      "source": "function refresh():\n    defer:\n        ignore do -> Result[Unit, Error]:\n            update()?\n            Ok(())",
+      "nodes": [
+        "value_ignore",
+        "defer_block",
+        "typed_do_block"
+      ]
+    },
+    {
+      "id": "ignore_block_outer_return",
+      "source": "function f():\n    ignore do:\n        if failed:\n            return Err(error)\n        load()\n    return Ok(())",
+      "nodes": [
+        "value_ignore",
+        "return_simple"
+      ]
+    },
+    {
+      "id": "map_separate_nested_keys",
+      "source": "val data = {\"a\": {\"a\": 1}, \"b\": {\"a\": 1}}",
+      "nodes": [
+        "map_literal"
+      ]
+    },
+    {
+      "id": "map_dynamic_keys_deferred",
+      "source": "val data = {load_key(): first(), load_key(): second()}",
+      "nodes": [
+        "map_literal",
+        "map_item"
+      ]
+    },
+    {
+      "id": "map_computed_key_deferred",
+      "source": "val data = {1 + 0: 1, 1: 2}",
+      "nodes": [
+        "map_literal"
+      ]
+    },
+    {
+      "id": "slice_step_grouped",
+      "source": "val result = values[start::([1].length())]",
+      "nodes": [
+        "slice",
+        "grouping",
+        "list_literal"
+      ],
+      "absent": [
+        "specialization"
+      ]
+    },
+    {
+      "id": "index_specialization_grouped",
+      "source": "val result = values[(choose::[Int](x))]",
+      "nodes": [
+        "index",
+        "grouping",
+        "explicit_specialization"
+      ],
+      "absent": [
+        "slice"
+      ]
+    },
+    {
+      "id": "index_specialization_in_argument",
+      "source": "val result = values[choose(other::[Int](x))]",
+      "nodes": [
+        "index",
+        "ordinary_call",
+        "explicit_specialization"
+      ],
+      "absent": [
+        "slice"
+      ]
+    },
+    {
+      "id": "slice_explicit_stop_specialization",
+      "source": "val result = values[start:choose::[Int](x)]",
+      "nodes": [
+        "slice",
+        "explicit_specialization"
+      ],
+      "absent": [
+        "index"
+      ]
+    },
+    {
+      "id": "target_index_specialization_grouped",
+      "source": "values[(choose::[Int](x))] += 1",
+      "nodes": [
+        "index_target",
+        "grouping",
+        "explicit_specialization"
+      ],
+      "absent": [
+        "slice"
+      ]
+    },
+    {
+      "id": "assert_condition_propagation",
+      "source": "function run() -> Result[Unit, Error]:\n    assert ready()?\n    return Ok(())",
+      "nodes": [
+        "assert_statement",
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "assert_condition_message",
+      "source": "assert ready()?, f\"state: {state}\"",
+      "nodes": [
+        "assert_statement",
+        "propagate_error",
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "assert_message_local_lambda",
+      "source": "assert valid, explain(() => Ok(load()?))",
+      "nodes": [
+        "assert_statement",
+        "lambda_expr",
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "dotted_import_tail",
+      "source": "import tools.geometry\ngeometry.area()",
+      "nodes": [
+        "import_statement",
+        "ordinary_call"
+      ],
+      "absent": []
+    },
+    {
+      "id": "dotted_import_alias_distinct",
+      "source": "import first.geometry as a\nimport second.geometry as b\na.area()\nb.area()",
+      "nodes": [
+        "import_statement",
+        "ordinary_call"
+      ],
+      "absent": []
+    },
+    {
+      "id": "dotted_import_filewide",
+      "source": "function area():\n    return geometry.area()\nimport tools.geometry",
+      "nodes": [
+        "import_statement",
+        "return_simple"
+      ],
+      "absent": []
+    },
+    {
+      "id": "from_import_alias_local_shadow",
+      "source": "from math import sin\ndo:\n    val sin = sin\n    inspect(sin)",
+      "nodes": [
+        "from_import",
+        "do_block",
+        "binding"
+      ],
+      "absent": []
+    },
+    {
+      "id": "import_alias_not_member_conflict",
+      "source": "import a as area\nstruct Room:\n    area: Int",
+      "nodes": [
+        "import_statement",
+        "struct_definition",
+        "field_decl"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_predicate_grouped_input",
+      "source": "val result = (ready and flag) |> audit",
+      "nodes": [
+        "logical_and",
+        "grouping",
+        "pipeline"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_predicate_grouped_operand",
+      "source": "val result = ready and (flag |> audit)",
+      "nodes": [
+        "logical_and",
+        "grouping",
+        "pipeline"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_comparison_grouped_input",
+      "source": "val result = (value >= limit) |> audit",
+      "nodes": [
+        "comparison_op",
+        "grouping",
+        "pipeline"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_comparison_grouped_operand",
+      "source": "val result = (value |> limit) >= threshold",
+      "nodes": [
+        "comparison_op",
+        "grouping",
+        "pipeline"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_arithmetic_input_unchanged",
+      "source": "val result = base + extra |> format",
+      "nodes": [
+        "addition",
+        "pipeline"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipe_predicate_lambda_local",
+      "source": "val result = data |> ((item) => ready and (item |> check))",
+      "nodes": [
+        "logical_and",
+        "lambda_expr",
+        "pipeline"
+      ],
+      "absent": []
+    },
+    {
+      "id": "signed_min_as_int8",
+      "source": "val minimum = -128 as Int[8]",
+      "nodes": [
+        "explicit_conversion",
+        "unary_expression",
+        "integer_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "unary_bit_conversion",
+      "source": "val mask = ~flags as UInt[8]",
+      "nodes": [
+        "explicit_conversion",
+        "unary_expression",
+        "type_ref"
+      ],
+      "absent": []
+    },
+    {
+      "id": "power_before_conversion",
+      "source": "val result = 2 ** 3 as Float[64]",
+      "nodes": [
+        "explicit_conversion",
+        "power",
+        "power_op"
+      ],
+      "absent": []
+    },
+    {
+      "id": "negative_power_before_conversion",
+      "source": "val result = -2 ** -3 as Float[64]",
+      "nodes": [
+        "explicit_conversion",
+        "unary_expression",
+        "power",
+        "power_op"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_conversion_power_base",
+      "source": "val result = (base as Float[64]) ** exponent",
+      "nodes": [
+        "grouping",
+        "explicit_conversion",
+        "power_op"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_conversion_power_exponent",
+      "source": "val result = base ** (exponent as Float[64])",
+      "nodes": [
+        "grouping",
+        "explicit_conversion",
+        "power_op"
+      ],
+      "absent": []
+    },
+    {
+      "id": "grouped_power_conversion_bitwise",
+      "source": "val result = mask & (base ** exponent as UInt[8])",
+      "nodes": [
+        "grouping",
+        "explicit_conversion",
+        "power_op",
+        "bit_and"
+      ],
+      "absent": []
+    },
+    {
+      "id": "signed_conversion_propagation",
+      "source": "function run() -> Result[Int, Error]:\n    return Ok(-load()? as Int[8])",
+      "nodes": [
+        "explicit_conversion",
+        "unary_expression",
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "match_guarded_wildcard",
+      "source": "match input:\n    case _ if ready:\n        pass\n    case A:\n        pass",
+      "nodes": [
+        "wildcard_pattern",
+        "case_arm"
+      ],
+      "absent": []
+    },
+    {
+      "id": "match_final_wildcard_alternative",
+      "source": "match input:\n    case A | _:\n        pass",
+      "nodes": [
+        "alternative_pattern",
+        "wildcard_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "match_guarded_irrefutable_alternative",
+      "source": "match input:\n    case A | _ if check():\n        pass\n    case B:\n        pass",
+      "nodes": [
+        "alternative_pattern",
+        "case_arm",
+        "ordinary_call"
+      ],
+      "absent": []
+    },
+    {
+      "id": "match_nested_final_wildcard",
+      "source": "match input:\n    case Box(A | _):\n        pass\n    case _:\n        pass",
+      "nodes": [
+        "alternative_pattern",
+        "value_or_constructor_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "match_structural_total_deferred",
+      "source": "match input:\n    case [*_]:\n        pass\n    case _:\n        pass",
+      "nodes": [
+        "list_pattern",
+        "rest_discard_pattern",
+        "wildcard_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "match_value_final_capture",
+      "source": "val result = match input:\n    case A:\n        1\n    case val other:\n        other",
+      "nodes": [
+        "capture_pattern",
+        "value_binding",
+        "match_block"
+      ],
+      "absent": []
+    },
+    {
+      "id": "default_previous_parameter_scope",
+      "source": "function run(first: Int, second = first + 1):\n    return second",
+      "nodes": [
+        "parameter",
+        "addition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "default_previous_lambda_scope",
+      "source": "function run(first: Int, callback = (item) => first + item):\n    return callback",
+      "nodes": [
+        "lambda_expr",
+        "parameter"
+      ],
+      "absent": []
+    },
+    {
+      "id": "default_later_name_lambda_shadow",
+      "source": "function run(callback = (later) => later, later = 1):\n    pass",
+      "nodes": [
+        "lambda_expr",
+        "parameter"
+      ],
+      "absent": []
+    },
+    {
+      "id": "default_previous_field_scope",
+      "source": "struct Holder:\n    first: Int\n    second: Int = first + 1",
+      "nodes": [
+        "field_decl",
+        "addition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "default_previous_interface_scope",
+      "source": "interface Check:\n    function test(first: Int, second: Int = first)",
+      "nodes": [
+        "signature",
+        "parameter"
+      ],
+      "absent": []
+    },
+    {
+      "id": "default_label_not_reference",
+      "source": "function run(item = record(later = 1), later = 2):\n    pass",
+      "nodes": [
+        "record_literal",
+        "parameter"
+      ],
+      "absent": []
+    },
+    {
+      "id": "zero_hex_followed_digits",
+      "source": "val value = \"\\x0012\"",
+      "nodes": [
+        "text_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "zero_hex_followed_digits_bytes",
+      "source": "val data = b\"\\x0012\"",
+      "nodes": [
+        "byte_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "zero_unicode_followed_digits",
+      "source": "val value = \"\\u{0}12\"",
+      "nodes": [
+        "text_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "raw_octal_like_text",
+      "source": "val value = r\"\\012\"",
+      "nodes": [
+        "raw_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "zero_interpolation_boundary",
+      "source": "val value = f\"\\0{item}12\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "zero_nonascii_digit",
+      "source": "val value = \"\\0９\"",
+      "nodes": [
+        "text_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_escaped_codepoint_braces",
+      "source": "val value = f\"\\x7B{item}\\u{7D}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "format_escape_backslash_then_field",
+      "source": "val value = f\"\\\\{item}\"",
+      "nodes": [
+        "format_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "raw_unknown_escape_literal",
+      "source": "val value = r\"\\q \\u{bogus} \\{\"",
+      "nodes": [
+        "raw_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "literal_triple_newline_data",
+      "source": "val value = \"\"\"first\nsecond\"\"\"",
+      "nodes": [
+        "text_literal"
+      ],
+      "absent": []
+    },
+    {
+      "id": "contract_header_context",
+      "source": "function run(input: Int):\n    requires input > 0\n    ensures result >= input\n    return input",
+      "nodes": [
+        "precondition",
+        "postcondition",
+        "function_definition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "contract_shared_result_context",
+      "source": "function run(input: Int):\n    ensures result >= input\n    ensures result > 0\n    return input",
+      "nodes": [
+        "postcondition",
+        "function_definition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "contract_interface_context",
+      "source": "interface Check:\n    function test(input: Int) -> Bool:\n        requires input > 0\n        ensures result",
+      "nodes": [
+        "signature",
+        "postcondition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "contract_where_context",
+      "source": "distinct type Positive = Int where value > 0",
+      "nodes": [
+        "distinct_definition",
+        "where_clause"
+      ],
+      "absent": []
+    },
+    {
+      "id": "contract_invariant_complete_fields",
+      "source": "struct Item:\n    low: Int\n    invariant low <= high\n    high: Int",
+      "nodes": [
+        "invariant_clause",
+        "field_decl"
+      ],
+      "absent": []
+    },
+    {
+      "id": "contract_where_lambda_local",
+      "source": "distinct type Positive = Int where valid(() => Ok(check(value)?))",
+      "nodes": [
+        "where_clause",
+        "lambda_expr",
+        "propagate_error"
+      ],
+      "absent": []
+    },
+    {
+      "id": "contract_result_local_shadow",
+      "source": "function run():\n    ensures valid((result) => result)\n    return value",
+      "nodes": [
+        "postcondition",
+        "lambda_expr"
+      ],
+      "absent": []
+    },
+    {
+      "id": "specialization_direct_computed_lambda",
+      "source": "val output = convert::[comptime(apply((item) => item, 1))](input)",
+      "nodes": [
+        "explicit_specialization",
+        "computed_type_argument",
+        "lambda_expr"
+      ]
+    },
+    {
+      "id": "specialization_pipe_computed_lambda",
+      "source": "val output = input |> convert::[comptime(apply((item) => item, 1))](it, extra)",
+      "nodes": [
+        "pipe_stage",
+        "computed_type_argument",
+        "lambda_expr"
+      ]
+    },
+    {
+      "id": "specialization_default_computed_argument",
+      "source": "function run(first: Int, second: Int = convert::[comptime(2)](first)):\n    return second",
+      "nodes": [
+        "explicit_specialization",
+        "computed_type_argument"
+      ]
+    },
+    {
+      "id": "specialization_contract_computed_argument",
+      "source": "function run(input: Int):\n    ensures verify::[comptime(2)](result, input)\n    return input",
+      "nodes": [
+        "postcondition",
+        "explicit_specialization",
+        "computed_type_argument"
+      ]
+    },
+    {
+      "id": "specialization_local_lambda_result",
+      "source": "function run():\n    return convert::[comptime(apply(() => Ok(check()?), 1))](load()?)",
+      "nodes": [
+        "computed_type_argument",
+        "lambda_expr",
+        "propagate_error"
+      ]
+    },
+    {
+      "id": "escaped_physical_unicode_scalars",
+      "source": "val text = \"\\u{202E}\\u{FEFF}\\x00\\u{2028}\\u{85}\\r\"",
+      "nodes": [
+        "text_literal"
+      ]
+    },
+    {
+      "id": "independent_alternative_capture_groups",
+      "source": "match source:\n    case (A(val left) | B(val left), C(val right) | D(val right)):\n        use(left, right)",
+      "nodes": [
+        "alternative_pattern",
+        "tuple_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "independent_capture_rest_groups",
+      "source": "match source:\n    case ([*val first] | A(val first), B(val second) | [*val second]):\n        use(first, second)",
+      "nodes": [
+        "alternative_pattern",
+        "rest_capture_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "constant_generic_head_split_after_attribute",
+      "source": "function resize[\n    @tag\n    ## Capacity.\n    comptime\n    N: Int,\n](value: Int):\n    return value",
+      "nodes": [
+        "constant_parameter",
+        "constant_parameter_marker",
+        "inline_attribute"
+      ]
+    },
+    {
+      "id": "constant_generic_name_continuation_doc",
+      "source": "struct Buffer[\n    comptime\n    ## Detached.\n    N: Int,\n]:\n    pass",
+      "nodes": [
+        "constant_parameter",
+        "constant_parameter_marker"
+      ]
+    },
+    {
+      "id": "constant_generic_alias_split",
+      "source": "type Vector[\n    @tag(name = \"size\")\n    ## Length.\n    comptime\n    N: Int,\n] = Array[Int, comptime(N)]",
+      "nodes": [
+        "alias_definition",
+        "constant_parameter",
+        "constant_parameter_marker",
+        "computed_type_argument"
+      ]
+    },
+    {
+      "id": "format_shared_numeric_field",
+      "source": "val text = f\"{0xFF_00} {1_234.0_5e-2_0} {0xf + 1}\"",
+      "nodes": [
+        "format_literal"
+      ]
+    },
+    {
+      "id": "format_shared_numeric_looking_text",
+      "source": "val text = f\"1e+ 0b102 1f {item1} {show(\"1e+\")}\"",
+      "nodes": [
+        "format_literal"
+      ]
+    },
+    {
+      "id": "format_shared_numeric_nested_suffix",
+      "source": "val text = f\"\"\"{f\"{0B1010}\"}\r\n😀 {(1).as_text()}\"\"\"",
+      "nodes": [
+        "format_literal"
+      ]
+    },
+    {
+      "id": "unicode_identifier_looking_format_text",
+      "source": "val text = f\"data name‍ café 😀 {имя}\"",
+      "nodes": [
+        "format_literal"
+      ]
+    },
+    {
+      "id": "unicode_nested_legal_name_field",
+      "source": "val café = 1\nval text = f\"{f\"{café}\"}\"",
+      "nodes": [
+        "format_literal"
+      ]
+    },
+    {
+      "id": "unicode_keyword_discard_unchanged",
+      "source": "val _ = 1\nval text = f\"{true} {false} {comptime(1)}\"",
+      "nodes": [
+        "format_literal",
+        "discard_binding"
+      ]
+    },
+    {
+      "id": "contextual_result_plain_parameter_requires_only",
+      "source": "function run(result: Int):\n    requires result > 0\n    return result",
+      "nodes": [
+        "precondition"
+      ]
+    },
+    {
+      "id": "contextual_value_generic_without_where",
+      "source": "distinct type Positive[value] = Int",
+      "nodes": [
+        "distinct_definition"
+      ],
+      "absent": [
+        "where_clause"
+      ]
+    },
+    {
+      "id": "contextual_self_generic_nested_plain_function",
+      "source": "extend Item:\n    function run(value: Self):\n        function nested[Self]():\n            pass\n        return value",
+      "nodes": [
+        "extend_definition",
+        "generic_params"
+      ]
+    },
+    {
+      "id": "comptime_expr_and_value_suite_distinct",
+      "source": "val expression = comptime(1 + 2)\nval block = comptime:\n    1 + 2",
+      "nodes": [
+        "comptime_expression",
+        "comptime_block"
+      ]
+    },
+    {
+      "id": "layout_classification_lambda_and_assignment",
+      "source": "data.rows[choose(1)] += do:\n    val callback = (item) => item\n    callback(1)",
+      "nodes": [
+        "value_assignment",
+        "lambda_expr",
+        "index_target"
+      ]
+    },
+    {
+      "id": "whole_tuple_binding_repeated_discards",
+      "source": "## Target.\nval ((first,), (_, (second, _)), third) = source",
+      "nodes": [
+        "tuple_binding",
+        "discard_binding"
+      ]
+    },
+    {
+      "id": "whole_tuple_nested_scope_shadow",
+      "source": "val (first, (second, third)) = source\ndo:\n    val (first, (fourth, _)) = source\n    use(first, fourth)",
+      "nodes": [
+        "tuple_binding",
+        "do_block"
+      ]
+    },
+    {
+      "id": "whole_tuple_resource_value",
+      "source": "val result = with val ((reader,), (_, writer)) = acquire():\n    transfer(reader, writer)",
+      "nodes": [
+        "with_block",
+        "tuple_binding",
+        "discard_binding"
+      ]
+    },
+    {
+      "id": "pattern_summary_reversed_branch_names",
+      "source": "match input:\n    case A(val first, val second, val third) | B(val third, val second, val first):\n        use(first, second, third)",
+      "nodes": [
+        "alternative_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "pattern_summary_independent_record_groups",
+      "source": "match input:\n    case (record(first = A(val left) | B(val left), second = val middle), C(val right) | D(val right)):\n        use(left, middle, right)",
+      "nodes": [
+        "record_pattern",
+        "alternative_pattern",
+        "tuple_pattern"
+      ]
+    },
+    {
+      "id": "pattern_summary_skewed_valid",
+      "source": "match input:\n    case (val first, (val second, (val third, (val fourth, val fifth)))):\n        use(first, second, third, fourth, fifth)",
+      "nodes": [
+        "tuple_pattern",
+        "capture_pattern"
+      ]
+    },
+    {
+      "id": "distinct_parent_format_literal_payload",
+      "source": "interface Combined extends Trait[comptime(f\" {name}\")], Trait[comptime(f\"{ name }\")]:\n    function run()",
+      "nodes": [
+        "interface_definition"
+      ],
+      "absent": []
+    },
+    {
+      "id": "distinct_generic_grouped_type_argument",
+      "source": "function f[T: Trait[Int] & Trait[(Int)]]():\n    pass",
+      "nodes": [
+        "type_parameter"
+      ],
+      "absent": []
+    },
+    {
+      "id": "distinct_generic_format_field_order",
+      "source": "type Alias[T: Trait[comptime(f\"{a}{b}\")] & Trait[comptime(f\"{b}{a}\")]] = T",
+      "nodes": [
+        "type_parameter"
+      ],
+      "absent": []
+    },
+    {
+      "id": "rest_bare_capture",
+      "source": "match value:\n    case [*rest]:\n        pass\n",
+      "nodes": [
+        "rest_capture_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipeline_bare_unary",
+      "source": "val out = input |> convert",
+      "nodes": [
+        "pipeline",
+        "pipe_stage"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipeline_explicit_second",
+      "source": "val out = input |> convert(config, it)",
+      "nodes": [
+        "pipeline",
+        "argument"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipeline_explicit_named",
+      "source": "val out = input |> convert(config = config, source = it)",
+      "nodes": [
+        "pipeline",
+        "argument"
+      ],
+      "absent": []
+    },
+    {
+      "id": "pipeline_explicit_mode",
+      "source": "val out = input |> convert(config, inout it)",
+      "nodes": [
+        "pipeline",
+        "mode"
+      ],
+      "absent": []
+    },
+    {
+      "id": "bare_pattern_capture",
+      "source": "match value:\n    case Some(name):\n        use(name)\n    case None:\n        pass",
+      "nodes": [
+        "capture_pattern",
+        "value_or_constructor_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "explicit_value_pattern",
+      "source": "val expected = 1\nmatch value:\n    case (=expected, expected):\n        use(expected)",
+      "nodes": [
+        "value_pattern",
+        "capture_pattern"
+      ],
+      "absent": []
+    },
+    {
+      "id": "unary_lambda_bare",
+      "source": "val f = x => x + 1",
+      "nodes": [
+        "lambda_expr"
+      ],
+      "absent": []
+    },
+    {
+      "id": "empty_effect_list",
+      "source": "function f():\n    effects []\n    pass",
+      "nodes": [
+        "pure_effects"
+      ],
+      "absent": []
+    }
+  ],
+  "invalid": [
+    {
+      "id": "two_space_indent",
+      "source": "function f():\n  pass\n",
+      "message": "exactly four"
+    },
+    {
+      "id": "eight_space_jump",
+      "source": "if true:\n        pass\n",
+      "message": "exactly four"
+    },
+    {
+      "id": "wrong_dedent",
+      "source": "if true:\n    if true:\n        pass\n  pass\n",
+      "message": "dedent"
+    },
+    {
+      "id": "first_indent",
+      "source": "    val x = 1\n",
+      "message": "first significant"
+    },
+    {
+      "id": "tabs",
+      "source": "function f():\n\tpass\n"
+    },
+    {
+      "id": "mixed_indent",
+      "source": "if true:\n    \tpass\n"
+    },
+    {
+      "id": "outside_continuation",
+      "source": "val a = 1 +\n    2\n"
+    },
+    {
+      "id": "missing_colon",
+      "source": "if true\n    pass\n"
+    },
+    {
+      "id": "empty_block",
+      "source": "if true:\n# only comment\n"
+    },
+    {
+      "id": "brace_body",
+      "source": "function f() { print(1) }\n"
+    },
+    {
+      "id": "one_line_block",
+      "source": "if true: print(1)\n"
+    },
+    {
+      "id": "two_statements",
+      "source": "val x = 1; val y = 2\n"
+    },
+    {
+      "id": "dangling_else",
+      "source": "else:\n    pass\n"
+    },
+    {
+      "id": "def_alias",
+      "source": "def f():\n    pass\n"
+    },
+    {
+      "id": "fn_alias",
+      "source": "fn f():\n    pass\n"
+    },
+    {
+      "id": "let_alias",
+      "source": "let x = 1\n"
+    },
+    {
+      "id": "try_alias",
+      "source": "val x = try read()\n"
+    },
+    {
+      "id": "async_alias",
+      "source": "async function f():\n    pass\n"
+    },
+    {
+      "id": "unparenthesized_multi_parameter_lambda",
+      "source": "val f = x, y => x + y\n"
+    },
+    {
+      "id": "duplicate_lambda_parameter",
+      "source": "val f = (x, x) => x\n",
+      "message": "duplicate"
+    },
+    {
+      "id": "missing_binding_initializer",
+      "source": "val x: Int\n"
+    },
+    {
+      "id": "assign_in_condition",
+      "source": "if x = 3:\n    pass\n"
+    },
+    {
+      "id": "chained_assignment",
+      "source": "x = y = 1\n"
+    },
+    {
+      "id": "increment",
+      "source": "x++\n"
+    },
+    {
+      "id": "chained_compare",
+      "source": "val x = a < b < c\n"
+    },
+    {
+      "id": "symbolic_logic",
+      "source": "val x = a && b\n"
+    },
+    {
+      "id": "comma_expression",
+      "source": "val x = a, b\n"
+    },
+    {
+      "id": "pipeline_hidden_zero_argument",
+      "source": "val x = a |> f()\n",
+      "message": "pipeline call requires one direct it argument"
+    },
+    {
+      "id": "angle_specialization",
+      "source": "val x = identity<Int>(1)\n"
+    },
+    {
+      "id": "wrong_type_generics",
+      "source": "val x: List<Int> = y\n"
+    },
+    {
+      "id": "default_before_required",
+      "source": "function f(a: Int = 0, b: Int):\n    pass\n",
+      "message": "required parameter"
+    },
+    {
+      "id": "duplicate_parameter",
+      "source": "function f(x: Int, x: Int):\n    pass\n",
+      "message": "duplicate"
+    },
+    {
+      "id": "positional_after_named",
+      "source": "f(a = 1, 2)\n",
+      "message": "positional argument"
+    },
+    {
+      "id": "duplicate_named_argument",
+      "source": "f(a = 1, a = 2)\n",
+      "message": "duplicate"
+    },
+    {
+      "id": "duplicate_generic",
+      "source": "function f[T, T](x: T):\n    pass\n",
+      "message": "duplicate"
+    },
+    {
+      "id": "duplicate_capture",
+      "source": "val f = captures [borrow a, share a] () => a\n",
+      "message": "duplicate"
+    },
+    {
+      "id": "value_if_missing_else",
+      "source": "val x = if condition:\n    1\n",
+      "message": "requires else"
+    },
+    {
+      "id": "return_top",
+      "source": "return 1\n",
+      "message": "return requires"
+    },
+    {
+      "id": "break_outside_loop",
+      "source": "break\n",
+      "message": "requires a loop"
+    },
+    {
+      "id": "break_across_function",
+      "source": "while condition:\n    function f():\n        break\n",
+      "message": "requires a loop"
+    },
+    {
+      "id": "return_from_defer",
+      "source": "function f():\n    defer:\n        return 1\n",
+      "message": "cannot exit"
+    },
+    {
+      "id": "propagate_from_defer",
+      "source": "function f():\n    defer:\n        cleanup()?\n",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "propagate_from_comptime",
+      "source": "function f():\n    val x = comptime(read()?)\n",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "late_contract",
+      "source": "function f():\n    print(1)\n    effects []\n"
+    },
+    {
+      "id": "contract_order",
+      "source": "function f():\n    effects []\n    requires true\n    pass\n",
+      "message": "contract order"
+    },
+    {
+      "id": "duplicate_effects",
+      "source": "function f():\n    effects []\n    effects [io]\n    pass\n",
+      "message": "only once"
+    },
+    {
+      "id": "reserved_name",
+      "source": "val function = 1\n"
+    },
+    {
+      "id": "bad_unicode",
+      "source": "val x​y = 2\n",
+      "message": "NFC Unicode"
+    },
+    {
+      "id": "non_nfc",
+      "source": "val café = 2\n",
+      "message": "NFC Unicode"
+    },
+    {
+      "id": "byte_unicode",
+      "source": "val b = b\"я\"\n",
+      "message": "non-ASCII"
+    },
+    {
+      "id": "byte_unicode_escape",
+      "source": "val b = b\"\\u{41}\"\n",
+      "message": "Unicode escapes"
+    },
+    {
+      "id": "unknown_escape",
+      "source": "val s = \"\\q\"\n",
+      "message": "unknown escape"
+    },
+    {
+      "id": "invalid_hex_escape",
+      "source": "val s = \"\\xG0\"\n",
+      "message": "two hex"
+    },
+    {
+      "id": "invalid_unicode_scalar",
+      "source": "val s = \"\\u{D800}\"\n",
+      "message": "Unicode scalar"
+    },
+    {
+      "id": "out_of_range_scalar",
+      "source": "val s = \"\\u{110000}\"\n",
+      "message": "Unicode scalar"
+    },
+    {
+      "id": "empty_char",
+      "source": "val c = ''\n",
+      "message": "Char must contain exactly one Unicode scalar, got 0"
+    },
+    {
+      "id": "two_char",
+      "source": "val c = 'ab'\n",
+      "message": "Char must contain exactly one Unicode scalar, got 2"
+    },
+    {
+      "id": "malformed_format",
+      "source": "val s = f\"{x\"\n",
+      "message": "unclosed"
+    },
+    {
+      "id": "unmatched_format_close",
+      "source": "val s = f\"x}\"\n",
+      "message": "single closing brace"
+    },
+    {
+      "id": "empty_format_field",
+      "source": "val s = f\"{}\"\n",
+      "message": "empty interpolation"
+    },
+    {
+      "id": "format_spec_sugar",
+      "source": "val s = f\"{x:03}\"\n",
+      "message": "invalid interpolation"
+    },
+    {
+      "id": "format_mismatch",
+      "source": "val s = f\"{(x]}\"\n",
+      "message": "mismatched"
+    },
+    {
+      "id": "format_comment",
+      "source": "val s = f\"{x # c}\"\n",
+      "message": "no comments"
+    },
+    {
+      "id": "leading_zero",
+      "source": "val x = 001\n",
+      "message": "decimal numeric literal cannot have a leading zero"
+    },
+    {
+      "id": "bad_digit_separator",
+      "source": "val x = 1__2\n",
+      "message": "digit separator _ must be between two valid digits"
+    },
+    {
+      "id": "bad_hex",
+      "source": "val x = 0xGG\n",
+      "message": "expected hexadecimal digit in numeric literal"
+    },
+    {
+      "id": "duplicate_module",
+      "source": "module one\nmodule two\n",
+      "message": "must occur once"
+    },
+    {
+      "id": "module_not_first",
+      "source": "val x = 1\nmodule one\n",
+      "message": "before other"
+    },
+    {
+      "id": "nested_module",
+      "source": "function f():\n    module x\n",
+      "message": "file scope"
+    },
+    {
+      "id": "nested_import",
+      "source": "function f():\n    import x\n",
+      "message": "file scope"
+    },
+    {
+      "id": "nested_init",
+      "source": "function f():\n    init:\n        pass\n",
+      "message": "module/file scope"
+    },
+    {
+      "id": "duplicate_init",
+      "source": "init:\n    pass\ninit:\n    pass\n",
+      "message": "duplicate init_block"
+    },
+    {
+      "id": "duplicate_record_fields",
+      "source": "val r = record(x = 1, x = 2)\n",
+      "message": "duplicate"
+    },
+    {
+      "id": "empty_struct_with_field",
+      "source": "struct X:\n    pass\n    x: Int\n",
+      "message": "sole item"
+    },
+    {
+      "id": "attempt_discard_assignment",
+      "source": "_ = read()\n"
+    },
+    {
+      "id": "bare_cr",
+      "source": "val x = 1\rval y = 2\n"
+    },
+    {
+      "id": "bom",
+      "source": "﻿val x = 1\n",
+      "message": "without BOM"
+    },
+    {
+      "id": "old_ffi_block",
+      "source": "extern \"C\":\n    function f(x: Int[32]) -> Int[32]\n"
+    },
+    {
+      "id": "bodyless_unannotated",
+      "source": "function f(x: Int[32]) -> Int[32]\n"
+    },
+    {
+      "id": "bodyless_not_extern",
+      "source": "@export(\"C\")\nfunction f(x: Int[32]) -> Int[32]\n",
+      "message": "requires exactly one @extern"
+    },
+    {
+      "id": "duplicate_extern",
+      "source": "@extern(\"C\")\n@extern(\"C\")\nfunction f() -> Int\n",
+      "message": "requires exactly one @extern"
+    },
+    {
+      "id": "extern_with_body",
+      "source": "@extern(\"C\")\nfunction f() -> Int:\n    return 1\n",
+      "message": "only decorate"
+    },
+    {
+      "id": "extern_no_abi",
+      "source": "@extern\nfunction f() -> Int\n",
+      "message": "requires an ABI"
+    },
+    {
+      "id": "extern_on_struct",
+      "source": "@extern(\"C\")\nstruct X:\n    pass\n",
+      "message": "only decorate"
+    },
+    {
+      "id": "foreign_missing_type",
+      "source": "@extern(\"C\")\nfunction f(a) -> Int\n",
+      "message": "explicit type"
+    },
+    {
+      "id": "foreign_missing_result",
+      "source": "@extern(\"C\")\nfunction f(a: Int)\n",
+      "message": "explicit return type"
+    },
+    {
+      "id": "foreign_generic",
+      "source": "@extern(\"C\")\nfunction f[T](a: T) -> T\n",
+      "message": "cannot have generic"
+    },
+    {
+      "id": "foreign_default",
+      "source": "@extern(\"C\")\nfunction f(a: Int = 1) -> Int\n",
+      "message": "cannot have a default"
+    },
+    {
+      "id": "foreign_nested",
+      "source": "function g():\n    @extern(\"C\")\n    function f() -> Int\n",
+      "message": "requires file scope"
+    },
+    {
+      "id": "foreign_conflicting_attributes",
+      "source": "@extern(\"C\")\n@export(\"C\")\nfunction f() -> Int\n",
+      "message": "cannot decorate the same function"
+    },
+    {
+      "id": "export_missing_types",
+      "source": "@export(\"C\")\nfunction f(a):\n    return a\n",
+      "message": "explicit type"
+    },
+    {
+      "id": "attribute_without_args_parens",
+      "source": "@test()\nfunction f():\n    pass\n"
+    },
+    {
+      "id": "attribute_on_statement",
+      "source": "@trace\nif true:\n    pass\n"
+    },
+    {
+      "id": "attribute_extern_field",
+      "source": "struct S:\n    @extern(\"C\")\n    x: Int\n",
+      "message": "only decorate"
+    },
+    {
+      "id": "attribute_extern_param",
+      "source": "function f(@extern(\"C\") x: Int):\n    pass\n",
+      "message": "only decorate"
+    },
+    {
+      "id": "attribute_export_field",
+      "source": "struct S:\n    @export(\"C\")\n    x: Int\n",
+      "message": "implemented ABI function"
+    },
+    {
+      "id": "attribute_export_no_abi",
+      "source": "@export\nfunction f() -> Unit:\n    pass\n",
+      "message": "requires an ABI"
+    },
+    {
+      "id": "export_nested",
+      "source": "function g():\n    @export(\"C\")\n    function f() -> Unit:\n        pass\n",
+      "message": "requires file scope"
+    },
+    {
+      "id": "entry_on_struct",
+      "source": "@entry\nstruct S:\n    pass\n",
+      "message": "@entry requires"
+    },
+    {
+      "id": "entry_on_binding",
+      "source": "@entry\nval x = 1\n",
+      "message": "@entry requires"
+    },
+    {
+      "id": "entry_on_field",
+      "source": "struct S:\n    @entry\n    x: Int\n",
+      "message": "@entry requires"
+    },
+    {
+      "id": "entry_on_parameter",
+      "source": "function f(@entry x: Int):\n    pass\n",
+      "message": "@entry requires"
+    },
+    {
+      "id": "entry_on_method",
+      "source": "extend Thing:\n    @entry\n    function start():\n        pass\n",
+      "message": "@entry requires"
+    },
+    {
+      "id": "entry_interface_signature",
+      "source": "interface Task:\n    @entry\n    function run() -> Unit\n",
+      "message": "@entry requires"
+    },
+    {
+      "id": "entry_foreign",
+      "source": "@entry\n@extern(\"C\")\nfunction run() -> Unit\n",
+      "message": "@entry requires"
+    },
+    {
+      "id": "entry_nested",
+      "source": "function f():\n    @entry\n    function run():\n        pass\n",
+      "message": "@entry requires file scope"
+    },
+    {
+      "id": "entry_argument_marker",
+      "source": "@entry(\"main\")\nfunction run():\n    pass\n",
+      "message": "takes no arguments"
+    },
+    {
+      "id": "entry_duplicate_marker",
+      "source": "@entry\n@entry\nfunction run():\n    pass\n",
+      "message": "requires one"
+    },
+    {
+      "id": "entry_two_functions",
+      "source": "@entry\nfunction a():\n    pass\n@entry\nfunction b():\n    pass\n",
+      "message": "only one @entry"
+    },
+    {
+      "id": "entry_generic",
+      "source": "@entry\nfunction run[T]():\n    pass\n",
+      "message": "cannot have generic parameters"
+    },
+    {
+      "id": "entry_two_parameters",
+      "source": "@entry\nfunction run(a: List[Text], b: Int):\n    pass\n",
+      "message": "zero parameters or one"
+    },
+    {
+      "id": "entry_default_parameter",
+      "source": "@entry\nfunction run(args: List[Text] = []):\n    pass\n",
+      "message": "cannot have a default"
+    },
+    {
+      "id": "entry_parameter_mode",
+      "source": "@entry\nfunction run(take args: List[Text]):\n    pass\n",
+      "message": "cannot have an ownership mode"
+    },
+    {
+      "id": "entry_export_conflict",
+      "source": "@entry\n@export(\"C\")\nfunction run() -> Unit:\n    pass\n",
+      "message": "cannot be combined"
+    },
+    {
+      "id": "entry_and_implicit_before",
+      "source": "print(\"before\")\n@entry\nfunction run():\n    pass\n",
+      "message": "cannot coexist"
+    },
+    {
+      "id": "entry_and_implicit_after",
+      "source": "@entry\nfunction run():\n    pass\nprint(\"after\")\n",
+      "message": "cannot coexist"
+    },
+    {
+      "id": "entry_and_top_level_control",
+      "source": "@entry\nfunction run():\n    pass\nif true:\n    print(\"script\")\n",
+      "message": "cannot coexist"
+    },
+    {
+      "id": "entry_and_top_level_assignment",
+      "source": "module val x = 1\n@entry\nfunction run():\n    pass\nx = 2\n",
+      "message": "cannot coexist"
+    },
+    {
+      "id": "numeric_word_boundary",
+      "source": "val x = 1and true",
+      "message": "numeric literal"
+    },
+    {
+      "id": "numeric_word_cast",
+      "source": "val x = 1.0as Float[64]",
+      "message": "numeric literal"
+    },
+    {
+      "id": "bit_comparison_requires_grouping",
+      "source": "val x = a & b != 0",
+      "message": "parenthesize"
+    },
+    {
+      "id": "bit_shift_arithmetic_requires_grouping",
+      "source": "val x = a << b + 1",
+      "message": "parenthesize"
+    },
+    {
+      "id": "bit_arithmetic_requires_grouping",
+      "source": "val x = a & b * 2",
+      "message": "parenthesize"
+    },
+    {
+      "id": "bit_mixed_requires_grouping",
+      "source": "val x = a & b | c",
+      "message": "parenthesize"
+    },
+    {
+      "id": "format_propagation_defer",
+      "source": "function f():\n    defer:\n        print(f\"{load()?}\")",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "format_propagation_contract",
+      "source": "function f():\n    requires f\"{load()?}\" == \"x\"\n    pass",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "format_propagation_comptime",
+      "source": "comptime:\n    print(f\"{load()?}\")",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "format_propagation_nested",
+      "source": "function f():\n    defer:\n        print(f\"\"\"{f\"{load()?}\"}\"\"\")",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "attribute_propagation",
+      "source": "@tag(load()?)\nfunction f():\n    pass",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "default_propagation",
+      "source": "function f(x = load()? ):\n    pass",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "field_default_propagation",
+      "source": "struct Item:\n    field: Text = load()?",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "lazy_nonlocal_propagation",
+      "source": "function f():\n    val deferred = lazy(load()?)",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "compiletime_nonlocal_return",
+      "source": "function f():\n    comptime:\n        return 1\n    return 0",
+      "message": "return requires"
+    },
+    {
+      "id": "compiletime_nonlocal_break",
+      "source": "for item in items:\n    comptime:\n        break",
+      "message": "break/continue"
+    },
+    {
+      "id": "pipe_propagation_defer",
+      "source": "function f():\n    defer:\n        source |> parse?",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "pipe_result_comparison_ungrouped",
+      "source": "val x = source |> parse? == other"
+    },
+    {
+      "id": "pipe_effectful_receiver_requires_binding",
+      "source": "val x = source |> factory().transform()"
+    },
+    {
+      "id": "duplicate_tuple_binding",
+      "source": "val (x, x) = pair",
+      "message": "duplicate tuple binding"
+    },
+    {
+      "id": "duplicate_struct_field",
+      "source": "struct Item:\n    field: Int\n    field: Text",
+      "message": "duplicate struct field"
+    },
+    {
+      "id": "duplicate_enum_variant",
+      "source": "enum State:\n    Ready\n    Ready",
+      "message": "duplicate enum variant"
+    },
+    {
+      "id": "duplicate_variant_field",
+      "source": "enum State:\n    Ready(x: Int, x: Int)",
+      "message": "duplicate variant field"
+    },
+    {
+      "id": "duplicate_pattern_capture",
+      "source": "match x:\n    case (val a, val a):\n        pass",
+      "message": "duplicate pattern binding"
+    },
+    {
+      "id": "different_alternative_capture",
+      "source": "match x:\n    case A(val a) | B(val b):\n        pass",
+      "message": "same names"
+    },
+    {
+      "id": "duplicate_named_pattern",
+      "source": "match x:\n    case Item(a = val x, a = val y):\n        pass",
+      "message": "duplicate pattern field"
+    },
+    {
+      "id": "positional_after_named_pattern",
+      "source": "match x:\n    case Item(a = val x, val y):\n        pass",
+      "message": "positional pattern"
+    },
+    {
+      "id": "unspaced_double_plus",
+      "source": "val x = a++b"
+    },
+    {
+      "id": "unspaced_double_minus",
+      "source": "val x = a--b"
+    },
+    {
+      "id": "unspaced_double_unary_minus",
+      "source": "val x = --b"
+    },
+    {
+      "id": "optional_chaining_like_member",
+      "source": "val x = load()?.name"
+    },
+    {
+      "id": "optional_chaining_like_index",
+      "source": "val x = load()?[0]"
+    },
+    {
+      "id": "null_coalesce_like",
+      "source": "val x = load()??"
+    },
+    {
+      "id": "optional_call_like",
+      "source": "val x = load()?()"
+    },
+    {
+      "id": "value_do_tail_if_missing_else",
+      "source": "val x = do:\n    if flag:\n        1",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "value_match_tail_if_missing_else",
+      "source": "val x = match y:\n    case Some(val n):\n        if n > 0:\n            n\n    case None:\n        0",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "value_if_else_tail_if_missing_else",
+      "source": "val x = if flag:\n    1\nelse:\n    if other:\n        2",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "computed_type_argument_nonlocal_propagation",
+      "source": "val value: Array[Int, comptime(load()?)] = source",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "computed_type_argument_interpolated_propagation",
+      "source": "val value: Array[Int, comptime(f\"{load()?}\")] = source",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "bit_unary_power_unparenthesized",
+      "source": "val x = mask & -base ** exponent",
+      "message": "parenthesize"
+    },
+    {
+      "id": "nullary_empty_pattern",
+      "source": "match x:\n    case None():\n        pass"
+    },
+    {
+      "id": "grouped_alternative_conflict",
+      "source": "match x:\n    case (A(val x) | B(val y)):\n        pass",
+      "message": "same names"
+    },
+    {
+      "id": "function_capture_parameter_conflict",
+      "source": "function f(x):\n    captures [x]\n    return x",
+      "message": "capture name conflicts"
+    },
+    {
+      "id": "lambda_capture_parameter_conflict",
+      "source": "val f = captures [take x] (x) => x",
+      "message": "capture name conflicts"
+    },
+    {
+      "id": "foreign_capture",
+      "source": "@extern(\"C\")\nfunction f() -> Unit:\n    captures [x]",
+      "message": "bodyless signatures"
+    },
+    {
+      "id": "interface_capture",
+      "source": "interface I:\n    function f() -> Unit:\n        captures [x]",
+      "message": "bodyless signatures"
+    },
+    {
+      "id": "export_capture",
+      "source": "@export(\"C\")\nfunction f() -> Unit:\n    captures [x]\n    pass",
+      "message": "ABI export cannot declare captures"
+    },
+    {
+      "id": "entry_capture",
+      "source": "@entry\nfunction f():\n    captures [x]\n    pass",
+      "message": "@entry cannot declare captures"
+    },
+    {
+      "id": "local_public_function",
+      "source": "function f():\n    public function g():\n        pass",
+      "message": "visibility modifiers require"
+    },
+    {
+      "id": "local_private_binding",
+      "source": "function f():\n    private val x = 1",
+      "message": "visibility modifiers require"
+    },
+    {
+      "id": "local_impl",
+      "source": "function f():\n    impl I for T:\n        function g(self):\n            pass",
+      "message": "require file scope"
+    },
+    {
+      "id": "local_extend",
+      "source": "function f():\n    extend T:\n        function g(self):\n            pass",
+      "message": "require file scope"
+    },
+    {
+      "id": "local_interface",
+      "source": "function f():\n    interface I:\n        function g() -> Unit",
+      "message": "require file scope"
+    },
+    {
+      "id": "public_impl_block",
+      "source": "public impl I for T:\n    function f(self):\n        pass",
+      "message": "not impl/extend blocks"
+    },
+    {
+      "id": "private_extend_block",
+      "source": "private extend T:\n    function f(self):\n        pass",
+      "message": "not impl/extend blocks"
+    },
+    {
+      "id": "interface_member_visibility",
+      "source": "interface I:\n    public function f() -> Unit",
+      "message": "inherited from the interface"
+    },
+    {
+      "id": "impl_member_visibility",
+      "source": "impl I for T:\n    private function f(self):\n        pass",
+      "message": "follows the interface"
+    },
+    {
+      "id": "attribute_discard_binding",
+      "source": "@tag\nval _ = load()",
+      "message": "one named entity"
+    },
+    {
+      "id": "attribute_destructuring",
+      "source": "@tag\nval (x, y) = pair",
+      "message": "one named entity"
+    },
+    {
+      "id": "visibility_destructuring",
+      "source": "public val (x, y) = pair",
+      "message": "one named entity"
+    },
+    {
+      "id": "duplicate_effect",
+      "source": "function f():\n    effects [io, io]\n    pass",
+      "message": "duplicate effect"
+    },
+    {
+      "id": "duplicate_qualified_effect",
+      "source": "function f():\n    effects [network.read, network.read]\n    pass",
+      "message": "duplicate effect"
+    },
+    {
+      "id": "duplicate_import_binding",
+      "source": "from math import sin as f, cos as f",
+      "message": "duplicate import binding"
+    },
+    {
+      "id": "attribute_mode_argument",
+      "source": "@tag(inout x)\nstruct Value:\n    pass",
+      "message": "metadata values"
+    },
+    {
+      "id": "duplicate_generic_constraint",
+      "source": "function f[T: I & I]():\n    pass",
+      "message": "duplicate interface constraint"
+    },
+    {
+      "id": "duplicate_parent_interface",
+      "source": "interface I extends A, A:\n    function f() -> Unit",
+      "message": "duplicate interface constraint"
+    },
+    {
+      "id": "method_nonfirst_self",
+      "source": "extend Point:\n    function f(other: Int, self: Point):\n        pass",
+      "message": "receiver self must be the first"
+    },
+    {
+      "id": "method_receiver_default",
+      "source": "extend Point:\n    function f(self: Point = origin()):\n        pass",
+      "message": "receiver self cannot have a default"
+    },
+    {
+      "id": "interface_receiver_nonfirst",
+      "source": "interface I:\n    function f(other: Int, self: Self) -> Unit",
+      "message": "receiver self must be the first"
+    },
+    {
+      "id": "numeric_member_unparenthesized",
+      "source": "val x = 1.foo()",
+      "message": "parenthesize a numeric literal"
+    },
+    {
+      "id": "numeric_member_spaced",
+      "source": "val x = 1 .foo()",
+      "message": "parenthesize a numeric literal"
+    },
+    {
+      "id": "numeric_float_member",
+      "source": "val x = 1.0.foo()",
+      "message": "parenthesize a numeric literal"
+    },
+    {
+      "id": "malformed_float_interpreted_as_member",
+      "source": "val x = 1.e+3",
+      "message": "parenthesize a numeric literal"
+    },
+    {
+      "id": "bare_cr_literal",
+      "source": "val x = \"\"\"a\rb\"\"\"",
+      "message": "physical source character"
+    },
+    {
+      "id": "physical_nul_comment",
+      "source": "# note\u0000\nval x = 1",
+      "message": "physical source character"
+    },
+    {
+      "id": "physical_nul_text",
+      "source": "val x = \"a\u0000b\"",
+      "message": "physical source character"
+    },
+    {
+      "id": "physical_nul_char",
+      "source": "val x = '\u0000'",
+      "message": "physical source character"
+    },
+    {
+      "id": "physical_unicode_line_separator",
+      "source": "val x = \"a b\"",
+      "message": "physical source character"
+    },
+    {
+      "id": "physical_unicode_paragraph_separator",
+      "source": "# note ",
+      "message": "physical source character"
+    },
+    {
+      "id": "physical_direction_control",
+      "source": "val x = \"a‎b\"",
+      "message": "physical source character"
+    },
+    {
+      "id": "interior_bom",
+      "source": "val x = \"a﻿b\"",
+      "message": "physical source character"
+    },
+    {
+      "id": "mismatched_delimiter",
+      "source": "val x = (1]",
+      "message": "mismatched closing delimiter"
+    },
+    {
+      "id": "unclosed_delimiter",
+      "source": "val x = (1",
+      "message": "unclosed delimiter"
+    },
+    {
+      "id": "unmatched_delimiter",
+      "source": ")",
+      "message": "unmatched closing delimiter"
+    },
+    {
+      "id": "entry_initializer_early_exit",
+      "source": "val value = load()?\n@entry\nfunction start():\n    pass",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "entry_initializer_interpolation",
+      "source": "@entry\nfunction start():\n    pass\nval value = f\"{load()?}\"",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "entry_visible_initializer_pipe",
+      "source": "public val value = source |> load?\n@entry\nfunction start():\n    pass",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "entry_block_initializer_exit",
+      "source": "val value = do:\n    load()?\n@entry\nfunction start():\n    pass",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "generic_value_name_conflict",
+      "source": "function f[T](T: T):\n    pass",
+      "message": "value parameter name conflicts"
+    },
+    {
+      "id": "constant_generic_value_name_conflict",
+      "source": "function f[comptime N: Int](N: Int):\n    pass",
+      "message": "value parameter name conflicts"
+    },
+    {
+      "id": "generic_capture_name_conflict",
+      "source": "function f[T]():\n    captures [T]\n    pass",
+      "message": "capture name conflicts with generic"
+    },
+    {
+      "id": "default_ignorable_identifier",
+      "source": "val name️ = 1",
+      "message": "default-ignorable"
+    },
+    {
+      "id": "extern_missing_named_abi",
+      "source": "@extern(symbol = \"sample\")\nfunction sample() -> Unit",
+      "message": "requires an ABI"
+    },
+    {
+      "id": "extern_duplicate_abi",
+      "source": "@extern(\"C\", abi = \"C\")\nfunction sample() -> Unit",
+      "message": "supplied more than once"
+    },
+    {
+      "id": "extern_positional_symbol",
+      "source": "@extern(\"C\", \"sample\")\nfunction sample() -> Unit",
+      "message": "symbol must be named"
+    },
+    {
+      "id": "extern_unknown_arg",
+      "source": "@extern(\"C\", extra = 1)\nfunction sample() -> Unit",
+      "message": "unknown argument"
+    },
+    {
+      "id": "export_missing_named_abi",
+      "source": "@export(symbol = \"sample\")\nfunction sample() -> Unit:\n    pass",
+      "message": "requires an ABI"
+    },
+    {
+      "id": "export_duplicate_abi",
+      "source": "@export(\"C\", abi = \"C\")\nfunction sample() -> Unit:\n    pass",
+      "message": "supplied more than once"
+    },
+    {
+      "id": "export_positional_symbol",
+      "source": "@export(\"C\", \"sample\")\nfunction sample() -> Unit:\n    pass",
+      "message": "symbol must be named"
+    },
+    {
+      "id": "export_unknown_arg",
+      "source": "@export(\"C\", extra = 1)\nfunction sample() -> Unit:\n    pass",
+      "message": "unknown argument"
+    },
+    {
+      "id": "with_value_if_missing_else",
+      "source": "val value = with resource:\n    if ready:\n        1",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "unsafe_value_if_missing_else",
+      "source": "val value = unsafe:\n    if ready:\n        1",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "comptime_value_if_missing_else",
+      "source": "val value = comptime:\n    if ready:\n        1",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "nested_with_value_if_missing_else",
+      "source": "val value = do:\n    with resource:\n        if ready:\n            1",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "comptime_value_nonlocal_propagation",
+      "source": "function f():\n    val value = comptime:\n        load()?",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "comptime_value_nonlocal_return",
+      "source": "function f():\n    val value = comptime:\n        return 1",
+      "message": "return requires"
+    },
+    {
+      "id": "with_value_defer_propagation",
+      "source": "function f():\n    defer:\n        val value = with resource:\n            load()?",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "unsafe_value_defer_propagation",
+      "source": "function f():\n    defer:\n        val value = unsafe:\n            load()?",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "entry_with_initializer_propagation",
+      "source": "val value = with resource:\n    load()?\n@entry\nfunction start():\n    pass",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "defer_not_value",
+      "source": "val value = defer:\n    clean()"
+    },
+    {
+      "id": "loop_not_value",
+      "source": "val value = while ready:\n    work()"
+    },
+    {
+      "id": "lifecycle_not_value",
+      "source": "val value = init:\n    work()"
+    },
+    {
+      "id": "pipeline_continuation_without_grouping",
+      "source": "val value = source\n|> transform",
+      "message": "pipeline continuation requires parentheses"
+    },
+    {
+      "id": "pipeline_tail_without_grouping",
+      "source": "val value = with resource:\n    load()\n    |> transform",
+      "message": "pipeline continuation requires parentheses"
+    },
+    {
+      "id": "typed_do_no_type",
+      "source": "val outcome = do ->:\n    Ok(1)"
+    },
+    {
+      "id": "typed_do_missing_colon",
+      "source": "val outcome = do -> Result[Int, Error]\n    Ok(1)"
+    },
+    {
+      "id": "typed_do_outer_break",
+      "source": "for item in values:\n    val outcome = do -> Result[Int, Error]:\n        break",
+      "message": "requires a loop"
+    },
+    {
+      "id": "typed_do_outer_continue",
+      "source": "for item in values:\n    val outcome = do -> Result[Int, Error]:\n        continue",
+      "message": "requires a loop"
+    },
+    {
+      "id": "typed_do_defer_nonlocal_return",
+      "source": "val outcome = do -> Result[Int, Error]:\n    defer:\n        return Ok(1)",
+      "message": "cannot exit"
+    },
+    {
+      "id": "typed_do_defer_nonlocal_propagation",
+      "source": "val outcome = do -> Result[Int, Error]:\n    defer:\n        load()?",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "typed_do_tail_if_missing_else",
+      "source": "val outcome = do -> Result[Int, Error]:\n    if ready:\n        Ok(1)",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "typed_do_statement_tail_if_missing_else",
+      "source": "do -> Unit:\n    if ready:\n        ()",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "typed_do_nested_tail_if_missing_else",
+      "source": "val outcome = do:\n    do -> Result[Int, Error]:\n        if ready:\n            Ok(1)",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "plain_do_annotation_not_boundary",
+      "source": "val outcome: Result[Int, Error] = do:\n    Ok(load()?)\n@entry\nfunction start():\n    pass",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "plain_do_return_not_boundary",
+      "source": "val outcome = do:\n    return Ok(1)",
+      "message": "return requires"
+    },
+    {
+      "id": "typed_do_as_call_argument",
+      "source": "val outcome = f(do -> Result[Int, Error]:\n    Ok(1))"
+    },
+    {
+      "id": "typed_do_top_level_statement_with_entry",
+      "source": "do -> Unit:\n    ()\n@entry\nfunction start():\n    pass",
+      "message": "cannot coexist"
+    },
+    {
+      "id": "lambda_discard_not_value",
+      "source": "val f = (_) => _"
+    },
+    {
+      "id": "function_discard_not_value",
+      "source": "function f(_: Int):\n    return _"
+    },
+    {
+      "id": "discard_named_argument",
+      "source": "f(_ = 1)"
+    },
+    {
+      "id": "duplicate_named_params_with_discard",
+      "source": "function f(_, value: Int, value: Int):\n    pass",
+      "message": "duplicate parameter"
+    },
+    {
+      "id": "duplicate_lambda_names_with_discard",
+      "source": "val f = (_, value, value) => value",
+      "message": "duplicate lambda parameter"
+    },
+    {
+      "id": "discard_generic_not_type",
+      "source": "function f[_]():\n    pass"
+    },
+    {
+      "id": "duplicate_lexical_val",
+      "source": "val value = 1\nval value = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_var",
+      "source": "val value = 1\nvar value = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_tuple",
+      "source": "val (left, right) = pair\nvar right = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_parameter",
+      "source": "function f(value: Int):\n    val value = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_capture",
+      "source": "function f():\n    captures [parent]\n    val parent = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_generic",
+      "source": "function f[T](value: T):\n    val T = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_loop",
+      "source": "for item in values:\n    val item = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_resource",
+      "source": "with val file = open():\n    val file = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_pattern",
+      "source": "match value:\n    case Some(val item):\n        val item = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_alternative",
+      "source": "match value:\n    case A(val item) | B(val item):\n        val item = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_typed_do",
+      "source": "val outcome = do -> Int:\n    val item = 1\n    val item = 2\n    item",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_plain_do",
+      "source": "do:\n    val item = 1\n    val item = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_comptime",
+      "source": "comptime:\n    val item = 1\n    val item = 2",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_function_value",
+      "source": "function f():\n    pass\nval f = 1",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "duplicate_lexical_value_function",
+      "source": "val f = 1\nfunction f():\n    pass",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "contextual_result_parameter",
+      "source": "function f(result: Int) -> Int:\n    ensures result >= 0\n    return -result",
+      "message": "result is contextual in ensures"
+    },
+    {
+      "id": "contextual_result_capture",
+      "source": "function f() -> Int:\n    ensures result >= 0\n    captures [result]\n    return 1",
+      "message": "result is contextual in ensures"
+    },
+    {
+      "id": "contextual_result_generic",
+      "source": "function f[comptime result: Int]() -> Int:\n    ensures result >= 0\n    return 1",
+      "message": "result is contextual in ensures"
+    },
+    {
+      "id": "contextual_result_interface_parameter",
+      "source": "interface I:\n    function f(result: Int) -> Int:\n        ensures result >= 0",
+      "message": "result is contextual in ensures"
+    },
+    {
+      "id": "contextual_value_generic",
+      "source": "distinct type Limited[comptime value: Int] = Int where value > 0",
+      "message": "value is contextual in where"
+    },
+    {
+      "id": "contextual_self_interface_generic",
+      "source": "interface I[Self]:\n    function f() -> Unit",
+      "message": "Self is contextual"
+    },
+    {
+      "id": "contextual_self_method_generic",
+      "source": "extend T:\n    function f[Self]() -> Unit:\n        pass",
+      "message": "Self is contextual"
+    },
+    {
+      "id": "contextual_self_impl_generic",
+      "source": "impl[Self] I for T:\n    function f() -> Unit:\n        pass",
+      "message": "Self is contextual"
+    },
+    {
+      "id": "ungrouped_import_trailing_comma",
+      "source": "from math import sin,\nprint(sin(0))",
+      "message": "trailing comma requires parentheses around the from-import list"
+    },
+    {
+      "id": "ungrouped_import_multiline",
+      "source": "from math import sin,\n    cos",
+      "message": "trailing comma requires parentheses around the from-import list"
+    },
+    {
+      "id": "empty_import_group",
+      "source": "from math import ()",
+      "message": ""
+    },
+    {
+      "id": "import_group_missing_separator",
+      "source": "from math import (sin\n    cos)",
+      "message": ""
+    },
+    {
+      "id": "nested_import_group",
+      "source": "from math import (sin, (cos, tan))",
+      "message": ""
+    },
+    {
+      "id": "grouped_import_glob",
+      "source": "from math import (*)",
+      "message": ""
+    },
+    {
+      "id": "grouped_import_duplicate",
+      "source": "from math import (\n    sin,\n    cos as sin,\n)",
+      "message": "duplicate import binding: sin; previous binding at 2:5"
+    },
+    {
+      "id": "grouped_import_local",
+      "source": "function f():\n    from math import (sin, cos)",
+      "message": "import must be at file scope"
+    },
+    {
+      "id": "grouped_import_multiple_modules",
+      "source": "import (math, io)",
+      "message": ""
+    },
+    {
+      "id": "empty_interface_parent_group",
+      "source": "interface X extends ():\n    function f()",
+      "message": ""
+    },
+    {
+      "id": "parent_group_missing_separator",
+      "source": "interface X extends (A\n B):\n    function f()",
+      "message": ""
+    },
+    {
+      "id": "ungrouped_parent_trailing_comma",
+      "source": "interface X extends A, :\n    function f()",
+      "message": ""
+    },
+    {
+      "id": "nested_interface_parent_group",
+      "source": "interface X extends (A, (B, C)):\n    function f()",
+      "message": ""
+    },
+    {
+      "id": "grouped_parent_duplicate",
+      "source": "interface X extends (\n    Printable,\n    Printable,\n):\n    function f()",
+      "message": "duplicate interface constraint or parent"
+    },
+    {
+      "id": "grouped_parent_dynamic",
+      "source": "interface X extends (dyn A, B):\n    function f()",
+      "message": ""
+    },
+    {
+      "id": "format_nested_mismatch",
+      "source": "val message = f\"{user[\"name\")}\"",
+      "message": "mismatched delimiter in f-string field"
+    },
+    {
+      "id": "format_same_quote_unclosed_field",
+      "source": "val message = f\"{user[\"name\"]\"",
+      "message": "unclosed f-string field"
+    },
+    {
+      "id": "format_nested_single_closing_brace",
+      "source": "val message = f\"{f\"bad }\"}\"",
+      "message": "single closing brace"
+    },
+    {
+      "id": "format_unclosed_nested_field",
+      "source": "val message = f\"{f\"{value\"}\"",
+      "message": "unclosed f-string field"
+    },
+    {
+      "id": "format_nested_comment",
+      "source": "val message = f\"{f\"{value # comment}\"}\"",
+      "message": "no comments"
+    },
+    {
+      "id": "format_nested_newline",
+      "source": "val message = f\"\"\"{f\"\"\"prefix\n{value}\"\"\"}\"\"\"",
+      "message": "single expression"
+    },
+    {
+      "id": "format_nested_invalid_escape",
+      "source": "val message = f\"{f\"\\q\"}\"",
+      "message": "unknown escape"
+    },
+    {
+      "id": "format_text_invalid_unicode_escape",
+      "source": "val message = f\"\\u{not_hex} {value}\"",
+      "message": "expected u{1–6 hex digits}"
+    },
+    {
+      "id": "format_nested_lazy_propagation",
+      "source": "val text = lazy(f\"{f\"{load()?}\"}\")",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "format_field_format_spec",
+      "source": "val message = f\"{value:08}\"",
+      "message": "invalid interpolation"
+    },
+    {
+      "id": "compound_value_if_no_else",
+      "source": "count += if condition:\n    1",
+      "message": "requires else"
+    },
+    {
+      "id": "compound_value_nested_if_no_else",
+      "source": "count += do:\n    if condition:\n        1",
+      "message": "requires else"
+    },
+    {
+      "id": "compound_value_loop",
+      "source": "count += while running:\n    pass",
+      "message": ""
+    },
+    {
+      "id": "compound_value_defer",
+      "source": "count += defer:\n    pass",
+      "message": ""
+    },
+    {
+      "id": "compound_value_block_break",
+      "source": "count += do:\n    break",
+      "message": "requires"
+    },
+    {
+      "id": "compound_value_comptime_propagation",
+      "source": "function f() -> Result[Unit, Error]:\n    count += comptime:\n        load()?\n    return Ok(())",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "pipe_mode_duplicate",
+      "source": "val result = source |> take borrow convert()",
+      "message": ""
+    },
+    {
+      "id": "pipeline_hidden_first_argument",
+      "source": "val result = source |> take convert(extra)",
+      "message": "pipeline call requires one direct it argument"
+    },
+    {
+      "id": "pipe_mode_bad_placeholder",
+      "source": "val result = source |> convert(it, take _)",
+      "message": ""
+    },
+    {
+      "id": "pipe_mode_without_input",
+      "source": "val result = |> take convert",
+      "message": ""
+    },
+    {
+      "id": "pipe_mode_before_input",
+      "source": "val result = take source |> convert",
+      "message": ""
+    },
+    {
+      "id": "pipe_mode_postfix",
+      "source": "val result = source |> convert take",
+      "message": ""
+    },
+    {
+      "id": "pipe_mode_receiver_call",
+      "source": "val result = source |> take factory().convert()",
+      "message": ""
+    },
+    {
+      "id": "pipe_mode_illegal_scope",
+      "source": "function f():\n    defer:\n        ignore source |> take convert?",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "inout_parameter_default",
+      "source": "function f(inout count: Int = 0):\n    count += 1",
+      "message": "inout parameter requires"
+    },
+    {
+      "id": "inout_signature_default",
+      "source": "interface Service:\n    function f(inout count: Int = 0)",
+      "message": "inout parameter requires"
+    },
+    {
+      "id": "inout_discard_default",
+      "source": "function f(inout _: Int = 0):\n    pass",
+      "message": "inout parameter requires"
+    },
+    {
+      "id": "pipe_lambda_zero_arity",
+      "source": "val result = data |> (() => constant())",
+      "message": "pipeline lambda must accept exactly one argument"
+    },
+    {
+      "id": "pipe_lambda_multi_arity",
+      "source": "val result = data |> ((x, y) => process(y, x))",
+      "message": "pipeline lambda must accept exactly one argument"
+    },
+    {
+      "id": "pipe_lambda_multi_discard",
+      "source": "val result = data |> ((_, _) => constant())",
+      "message": "pipeline lambda must accept exactly one argument"
+    },
+    {
+      "id": "pipe_lambda_missing_outer_group",
+      "source": "val result = data |> (x) => process(config, x)",
+      "message": ""
+    },
+    {
+      "id": "pipe_lambda_arbitrary_group",
+      "source": "val result = data |> (transform)",
+      "message": ""
+    },
+    {
+      "id": "pipe_lambda_placeholder",
+      "source": "val result = data |> ((x) => process(config, _))",
+      "message": ""
+    },
+    {
+      "id": "pipe_lambda_double_mode",
+      "source": "val result = data |> take borrow ((x) => process(x))",
+      "message": ""
+    },
+    {
+      "id": "pipe_lambda_unbound_call",
+      "source": "val result = data |> ((x) => process(x))(extra)",
+      "message": ""
+    },
+    {
+      "id": "pipe_lambda_postfix_member",
+      "source": "val result = data |> ((x) => process(x)).field",
+      "message": ""
+    },
+    {
+      "id": "pipe_lambda_propagation_defer",
+      "source": "function f():\n    defer:\n        ignore data |> ((x) => convert(x))?",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "literal_bin_invalid_digit",
+      "source": "val x = 0b102",
+      "message": "base-2 numeric literal"
+    },
+    {
+      "id": "literal_octal_invalid_digit",
+      "source": "val x = 0o78",
+      "message": "base-8 numeric literal"
+    },
+    {
+      "id": "literal_base_missing_digit",
+      "source": "val x = 0x",
+      "message": "expected hexadecimal digit"
+    },
+    {
+      "id": "literal_base_separator_after_prefix",
+      "source": "val x = 0b_1",
+      "message": "digit separator"
+    },
+    {
+      "id": "literal_exp_missing_digit",
+      "source": "val x = 1e+",
+      "message": "expected exponent decimal digit"
+    },
+    {
+      "id": "literal_exp_separator",
+      "source": "val x = 1e_2",
+      "message": "digit separator"
+    },
+    {
+      "id": "literal_fraction_trailing_separator",
+      "source": "val x = 1.2_",
+      "message": "digit separator"
+    },
+    {
+      "id": "literal_fraction_leading_point",
+      "source": "val x = .5",
+      "message": "digits on both sides"
+    },
+    {
+      "id": "literal_fraction_trailing_point",
+      "source": "val x = 1.",
+      "message": "digits on both sides"
+    },
+    {
+      "id": "literal_fraction_extra_point",
+      "source": "val x = 1.2.3",
+      "message": "extra decimal point"
+    },
+    {
+      "id": "literal_base_fraction",
+      "source": "val x = 0x1.2",
+      "message": "non-decimal numeric literal"
+    },
+    {
+      "id": "literal_combining_char",
+      "source": "val x = 'é'",
+      "message": "exactly one Unicode scalar, got 2"
+    },
+    {
+      "id": "literal_char_malformed_unicode",
+      "source": "val x = '\\u{xyz}'",
+      "message": "expected u{1–6 hex digits}"
+    },
+    {
+      "id": "literal_char_malformed_hex",
+      "source": "val x = '\\x4'",
+      "message": "expected two hex digits"
+    },
+    {
+      "id": "literal_char_surrogate",
+      "source": "val x = '\\u{D800}'",
+      "message": "escape is not a Unicode scalar"
+    },
+    {
+      "id": "literal_unclosed_text",
+      "source": "val x = \"unfinished",
+      "message": "Text literal must close before a physical newline"
+    },
+    {
+      "id": "literal_unclosed_raw",
+      "source": "val x = r\"unfinished",
+      "message": "raw Text literal must close before a physical newline"
+    },
+    {
+      "id": "literal_unclosed_triple",
+      "source": "val x = \"\"\"unfinished",
+      "message": "unterminated Text literal"
+    },
+    {
+      "id": "literal_triple_bytes",
+      "source": "val x = b\"\"\"ABC\"\"\"",
+      "message": "Bytes literal does not support triple quotes"
+    },
+    {
+      "id": "literal_nested_invalid_number",
+      "source": "val x = f\"{f\"{0b102}\"}\"",
+      "message": "base-2 numeric literal"
+    },
+    {
+      "id": "literal_nested_bad_char",
+      "source": "val x = f\"{f\"{'ab'}\"}\" ",
+      "message": "exactly one Unicode scalar, got 2"
+    },
+    {
+      "id": "with_tuple_duplicate",
+      "source": "with val (reader, reader) = open_pair():\n    pass",
+      "message": "duplicate tuple binding"
+    },
+    {
+      "id": "with_nested_tuple_duplicate",
+      "source": "with val (reader, (writer, reader)) = open_pair():\n    pass",
+      "message": "duplicate tuple binding"
+    },
+    {
+      "id": "with_tuple_redeclare",
+      "source": "with val (reader, writer) = open_pair():\n    val writer = another",
+      "message": "duplicate lexical binding"
+    },
+    {
+      "id": "with_tuple_mutable_keyword",
+      "source": "with var (reader, writer) = open_pair():\n    pass",
+      "message": ""
+    },
+    {
+      "id": "with_tuple_inline_var",
+      "source": "with val (reader, var writer) = open_pair():\n    pass",
+      "message": ""
+    },
+    {
+      "id": "with_tuple_refutable_pattern",
+      "source": "with val Some(val reader) = open_pair():\n    pass",
+      "message": ""
+    },
+    {
+      "id": "with_tuple_no_acquisition",
+      "source": "with val (reader, writer):\n    pass",
+      "message": ""
+    },
+    {
+      "id": "with_tuple_missing_comma",
+      "source": "with val (reader writer) = open_pair():\n    pass",
+      "message": ""
+    },
+    {
+      "id": "with_tuple_group_not_tuple",
+      "source": "with val (reader) = open_pair():\n    pass",
+      "message": ""
+    },
+    {
+      "id": "with_tuple_empty",
+      "source": "with val () = open_pair():\n    pass",
+      "message": ""
+    },
+    {
+      "id": "layout_missing_suite_indent",
+      "source": "if ready:\nprint(1)",
+      "message": "expected an indented block"
+    },
+    {
+      "id": "layout_comment_only_suite",
+      "source": "function f():\n    # comment only",
+      "message": "expected an indented block"
+    },
+    {
+      "id": "layout_unexpected_indent",
+      "source": "val value = 1\n    print(value)",
+      "message": "unexpected indentation"
+    },
+    {
+      "id": "layout_missing_nested_suite",
+      "source": "if ready:\n    if inner:\nprint(1)",
+      "message": "expected an indented block"
+    },
+    {
+      "id": "layout_incomplete_type_annotation",
+      "source": "val item:\n",
+      "message": ""
+    },
+    {
+      "id": "rest_duplicate_capture",
+      "source": "match value:\n    case [*val first, *val second]:\n        pass\n",
+      "message": "list pattern permits only one rest element"
+    },
+    {
+      "id": "rest_duplicate_discard",
+      "source": "match value:\n    case [*_, *_]:\n        pass\n",
+      "message": "list pattern permits only one rest element"
+    },
+    {
+      "id": "rest_duplicate_mixed",
+      "source": "match value:\n    case [*val first, *_, val last]:\n        pass\n",
+      "message": "list pattern permits only one rest element"
+    },
+    {
+      "id": "rest_duplicate_name",
+      "source": "match value:\n    case [val item, *val item]:\n        pass\n",
+      "message": "duplicate pattern binding: item"
+    },
+    {
+      "id": "rest_duplicate_nested_name",
+      "source": "match value:\n    case [[*val rest], *val rest]:\n        pass\n",
+      "message": "duplicate pattern binding: rest"
+    },
+    {
+      "id": "rest_alternative_names",
+      "source": "match value:\n    case [*val first] | [*val second]:\n        pass\n",
+      "message": "pattern alternatives must bind the same names"
+    },
+    {
+      "id": "rest_bare_star",
+      "source": "match value:\n    case [*]:\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "rest_missing_name",
+      "source": "match value:\n    case [*val]:\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "rest_mutable_capture",
+      "source": "match value:\n    case [*var items]:\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "rest_grouped",
+      "source": "match value:\n    case [(*val rest)]:\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "rest_alternative_item",
+      "source": "match value:\n    case [*val rest | A]:\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "rest_tuple_pattern",
+      "source": "match value:\n    case (val first, *val rest):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "rest_constructor_args",
+      "source": "match value:\n    case Some(*val rest):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "rest_case_outside_list",
+      "source": "match value:\n    case *val rest:\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "rest_value_list",
+      "source": "val result = [*val rest]\n",
+      "message": ""
+    },
+    {
+      "id": "rest_call_spread",
+      "source": "f(*rest)\n",
+      "message": ""
+    },
+    {
+      "id": "rest_binding_list",
+      "source": "val [first, *rest] = source\n",
+      "message": ""
+    },
+    {
+      "id": "rest_for_binding",
+      "source": "for (first, *rest) in source:\n    pass\n",
+      "message": ""
+    },
+    {
+      "id": "record_pattern_duplicate_field",
+      "source": "match value:\n    case record(name = val first, name = val second):\n        pass\n",
+      "message": "duplicate record pattern field: name"
+    },
+    {
+      "id": "record_pattern_duplicate_marker",
+      "source": "match value:\n    case record(name = val name, *_, *_):\n        pass\n",
+      "message": "record pattern permits only one rest marker"
+    },
+    {
+      "id": "record_pattern_marker_not_final",
+      "source": "match value:\n    case record(*_, name = val name):\n        pass\n",
+      "message": "record rest marker must be final"
+    },
+    {
+      "id": "record_pattern_duplicate_capture",
+      "source": "match value:\n    case record(first = val item, second = val item):\n        pass\n",
+      "message": "duplicate pattern binding: item"
+    },
+    {
+      "id": "record_pattern_nested_duplicate",
+      "source": "match value:\n    case record(first = val item, second = record(inner = val item, *_)):\n        pass\n",
+      "message": "duplicate pattern binding: item"
+    },
+    {
+      "id": "record_pattern_alternative_mismatch",
+      "source": "match value:\n    case record(first = val item) | record(second = val other, *_):\n        pass\n",
+      "message": "pattern alternatives must bind the same names"
+    },
+    {
+      "id": "record_pattern_positional",
+      "source": "match value:\n    case record(val item, *_):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "record_pattern_positional_wildcard",
+      "source": "match value:\n    case record(name = val name, _):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "record_pattern_bare_label",
+      "source": "match value:\n    case record(name):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "record_pattern_colon",
+      "source": "match value:\n    case record(name: val name):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "record_pattern_empty",
+      "source": "match value:\n    case record():\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "record_pattern_named_rest",
+      "source": "match value:\n    case record(name = val name, *val remaining):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "record_pattern_double_star",
+      "source": "match value:\n    case record(name = val name, **_):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "record_pattern_rest_alternative",
+      "source": "match value:\n    case record(*_ | A):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "record_literal_rest",
+      "source": "val result = record(name = 1, *_)",
+      "message": ""
+    },
+    {
+      "id": "record_type_rest",
+      "source": "val result: record(name: Int, *_) = value",
+      "message": ""
+    },
+    {
+      "id": "record_pattern_binding",
+      "source": "val record(name = val name, *_) = value",
+      "message": ""
+    },
+    {
+      "id": "constructor_rest_duplicate",
+      "source": "match value:\n    case Payload(val item, *_, *_):\n        pass\n",
+      "message": "constructor pattern permits only one rest marker"
+    },
+    {
+      "id": "constructor_rest_not_final",
+      "source": "match value:\n    case Payload(*_, val item):\n        pass\n",
+      "message": "constructor rest marker must be final"
+    },
+    {
+      "id": "constructor_rest_before_named",
+      "source": "match value:\n    case Payload(*_, name = val item):\n        pass\n",
+      "message": "constructor rest marker must be final"
+    },
+    {
+      "id": "constructor_rest_positional_after_named",
+      "source": "match value:\n    case Payload(name = val item, val other, *_):\n        pass\n",
+      "message": "positional pattern after named pattern"
+    },
+    {
+      "id": "constructor_rest_duplicate_named",
+      "source": "match value:\n    case Payload(name = val item, name = val other, *_):\n        pass\n",
+      "message": "duplicate pattern field: name"
+    },
+    {
+      "id": "constructor_rest_duplicate_capture",
+      "source": "match value:\n    case Payload(val item, name = val item, *_):\n        pass\n",
+      "message": "duplicate pattern binding: item"
+    },
+    {
+      "id": "constructor_rest_alternative_mismatch",
+      "source": "match value:\n    case First(val item, *_) | Second(*_):\n        pass\n",
+      "message": "pattern alternatives must bind the same names"
+    },
+    {
+      "id": "constructor_rest_named_capture",
+      "source": "match value:\n    case Payload(name = val item, *val rest):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "constructor_rest_double_star",
+      "source": "match value:\n    case Payload(**_):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "constructor_rest_as_alternative",
+      "source": "match value:\n    case Payload(*_ | A):\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "constructor_rest_bare",
+      "source": "match value:\n    case *_:\n        pass\n",
+      "message": ""
+    },
+    {
+      "id": "constructor_rest_in_call",
+      "source": "val result = Payload(name = item, *_)",
+      "message": ""
+    },
+    {
+      "id": "alternative_binding_sites_redeclare",
+      "source": "match input:\n    case A(val item) | B(val item) | C(val item):\n        val item = 2",
+      "message": "duplicate lexical binding item"
+    },
+    {
+      "id": "ignore_value_if_no_else",
+      "source": "ignore if ready:\n    load()",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "ignore_value_nested_if_no_else",
+      "source": "ignore do:\n    if ready:\n        load()",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "ignore_value_with_tail_if_no_else",
+      "source": "ignore with resource:\n    if ready:\n        load()",
+      "message": "if used as a value requires else"
+    },
+    {
+      "id": "ignore_value_comptime_outer_propagation",
+      "source": "ignore comptime:\n    load()?",
+      "message": "cannot propagate out of this context"
+    },
+    {
+      "id": "ignore_value_defer_outer_propagation",
+      "source": "function f():\n    defer:\n        ignore do:\n            load()?",
+      "message": "cannot propagate out of this context"
+    },
+    {
+      "id": "ignore_value_local_loop_escape",
+      "source": "while ready:\n    ignore do -> Unit:\n        break",
+      "message": "break/continue requires a loop"
+    },
+    {
+      "id": "ignore_value_loop",
+      "source": "ignore while ready:\n    pass",
+      "message": ""
+    },
+    {
+      "id": "ignore_value_for",
+      "source": "ignore for item in data:\n    pass",
+      "message": ""
+    },
+    {
+      "id": "ignore_value_defer",
+      "source": "ignore defer:\n    pass",
+      "message": ""
+    },
+    {
+      "id": "ignore_value_init",
+      "source": "ignore init:\n    pass",
+      "message": ""
+    },
+    {
+      "id": "ignore_value_deinit",
+      "source": "ignore deinit:\n    pass",
+      "message": ""
+    },
+    {
+      "id": "ignore_value_as_expression",
+      "source": "val outcome = ignore do:\n    1",
+      "message": ""
+    },
+    {
+      "id": "ignore_value_as_call_arg",
+      "source": "f(ignore do:\n    1)",
+      "message": ""
+    },
+    {
+      "id": "ignore_value_entry_top",
+      "source": "ignore do:\n    load()\n@entry\nfunction main():\n    pass",
+      "message": "@entry"
+    },
+    {
+      "id": "delimiter_specialization_wrong_close",
+      "source": "val value = convert::[Int)",
+      "message": "mismatched closing delimiter"
+    },
+    {
+      "id": "delimiter_eof_after_comment",
+      "source": "val value = (\r\n    # comment 😀",
+      "message": "unclosed delimiter"
+    },
+    {
+      "id": "field_nested_delimiter_wrong_close",
+      "source": "val text = f\"\"\"first\r\n😀 {f\"{(value]}\"}\r\nend\"\"\"",
+      "message": "mismatched delimiter in f-string field"
+    },
+    {
+      "id": "field_specialization_wrong_close",
+      "source": "val text = f\"{convert::[Int)}\"",
+      "message": "mismatched delimiter in f-string field"
+    },
+    {
+      "id": "field_unclosed_inner_group",
+      "source": "val text = f\"😀 {call(\"",
+      "message": "unclosed f-string field"
+    },
+    {
+      "id": "field_unmatched_closer_related",
+      "source": "val text = f\"{value)}\"",
+      "message": "unmatched delimiter in f-string field"
+    },
+    {
+      "id": "order_pipeline_positional_after_named",
+      "source": "val result = input |> f(it, first = 1, 2)",
+      "message": "positional argument after named argument"
+    },
+    {
+      "id": "order_nested_format_argument",
+      "source": "val text = f\"😀 {f\"{call(first = 1, 2)}\"}\"",
+      "message": "positional argument after named argument"
+    },
+    {
+      "id": "order_discard_default_parameter",
+      "source": "function f(_: Int = 1, _: Int):\n    pass",
+      "message": "required parameter after default parameter"
+    },
+    {
+      "id": "order_attribute_default_parameter",
+      "source": "function f(@tag borrow first: Int = 1, @tag take last: Int):\n    pass",
+      "message": "required parameter after default parameter"
+    },
+    {
+      "id": "order_interface_contract",
+      "source": "interface Check:\n    function test() -> Bool:\n        ensures true\n        requires true",
+      "message": "contract order"
+    },
+    {
+      "id": "order_foreign_contract",
+      "source": "@extern(\"C\")\nfunction f() -> Unit:\n    ensures true\n    requires true",
+      "message": "contract order"
+    },
+    {
+      "id": "order_receiver_after_discard",
+      "source": "interface Check:\n    function f(_: Int, borrow self: Self) -> Unit",
+      "message": "receiver self must be the first parameter"
+    },
+    {
+      "id": "map_duplicate_text_literal",
+      "source": "val data = {\"key\": 1, \"key\": 2}",
+      "message": "duplicate literal map key"
+    },
+    {
+      "id": "map_duplicate_text_escapes",
+      "source": "val data = {\"A\": 1, \"\\x41\": 2}",
+      "message": "duplicate literal map key"
+    },
+    {
+      "id": "map_duplicate_raw_text",
+      "source": "val data = {r\"A\": 1, \"\\u{41}\": 2}",
+      "message": "duplicate literal map key"
+    },
+    {
+      "id": "map_duplicate_bytes",
+      "source": "val data = {b\"A\": 1, b\"\\x41\": 2}",
+      "message": "duplicate literal map key"
+    },
+    {
+      "id": "map_duplicate_char",
+      "source": "val data = {'A': 1, '\\u{41}': 2}",
+      "message": "duplicate literal map key"
+    },
+    {
+      "id": "map_duplicate_base_spelling",
+      "source": "val data = {0x00_FF: 1, 0Xff: 2}",
+      "message": "duplicate literal map key"
+    },
+    {
+      "id": "map_duplicate_unit",
+      "source": "val data = {(): 1, (()) : 2}",
+      "message": "duplicate literal map key"
+    },
+    {
+      "id": "map_duplicate_bool",
+      "source": "val data = {true: 1, (true): 2}",
+      "message": "duplicate literal map key"
+    },
+    {
+      "id": "map_duplicate_nested_f",
+      "source": "val text = f\"😀 {f\"{ {\"key\": 1, \"key\": 2} }\"}\"",
+      "message": "duplicate literal map key"
+    },
+    {
+      "id": "slice_step_list_spaced",
+      "source": "val result = values[start:: [1].length()]",
+      "message": "parenthesize a list-starting slice step"
+    },
+    {
+      "id": "slice_step_list_compact",
+      "source": "val result = values[::[1].length()]",
+      "message": "if this is a slice step"
+    },
+    {
+      "id": "slice_step_list_split_colons",
+      "source": "val result = values[start: :[1].length()]",
+      "message": "parenthesize a list-starting slice step"
+    },
+    {
+      "id": "index_specialization_ungrouped",
+      "source": "val result = values[choose::[Int](x)]",
+      "message": "parenthesize specialization in an index"
+    },
+    {
+      "id": "index_specialization_ungrouped_arithmetic",
+      "source": "val result = values[offset + choose::[Int](x)]",
+      "message": "parenthesize specialization in an index"
+    },
+    {
+      "id": "target_index_specialization_ungrouped",
+      "source": "values[choose::[Int](x)] += 1",
+      "message": "parenthesize specialization in an index"
+    },
+    {
+      "id": "index_specialization_nested_f",
+      "source": "val text = f\"{values[choose::[Int](x)]}\"",
+      "message": "parenthesize specialization in an index"
+    },
+    {
+      "id": "assert_message_propagation",
+      "source": "assert false, load_message()?",
+      "message": "assert diagnostic message cannot propagate Result"
+    },
+    {
+      "id": "assert_message_propagation_field",
+      "source": "assert false, f\"{load_message()?}\"",
+      "message": "assert diagnostic message cannot propagate Result"
+    },
+    {
+      "id": "assert_message_propagation_nested_field",
+      "source": "assert false, f\"😀 {f\"{load_message()?}\"}\"",
+      "message": "assert diagnostic message cannot propagate Result"
+    },
+    {
+      "id": "assert_message_propagation_pipeline",
+      "source": "assert false, source |> build_message?",
+      "message": "assert diagnostic message cannot propagate Result"
+    },
+    {
+      "id": "assert_message_propagation_lambda_call",
+      "source": "function run() -> Result[Unit, Error]:\n    assert false, explain(() => Ok(load()?))?\n    return Ok(())",
+      "message": "assert diagnostic message cannot propagate Result"
+    },
+    {
+      "id": "assert_message_propagation_typed_do",
+      "source": "val outcome = do -> Result[Unit, Error]:\n    assert false, load_message()?\n    Ok(())",
+      "message": "assert diagnostic message cannot propagate Result"
+    },
+    {
+      "id": "duplicate_file_import_tail",
+      "source": "import first.geometry\nimport second.geometry",
+      "message": "duplicate file import binding"
+    },
+    {
+      "id": "duplicate_file_import_alias",
+      "source": "from math import sin as calc\nfrom other import cos as calc",
+      "message": "duplicate file import binding"
+    },
+    {
+      "id": "duplicate_file_import_mixed",
+      "source": "from math import sin as calc\nimport other.geometry as calc",
+      "message": "duplicate file import binding"
+    },
+    {
+      "id": "import_collision_value",
+      "source": "import math as value\nval value = 1",
+      "message": "import binding conflicts with file declaration"
+    },
+    {
+      "id": "import_collision_function",
+      "source": "function f():\n    pass\nimport a as f",
+      "message": "import binding conflicts with file declaration"
+    },
+    {
+      "id": "import_collision_type",
+      "source": "from geometry import Point\npublic struct Point:\n    pass",
+      "message": "import binding conflicts with file declaration"
+    },
+    {
+      "id": "import_collision_visible_value",
+      "source": "import a as item\npublic val item = do:\n    1",
+      "message": "import binding conflicts with file declaration"
+    },
+    {
+      "id": "pipe_ungrouped_and",
+      "source": "val result = ready and flag |> audit",
+      "message": "parenthesize logical or comparison expression at the pipeline boundary"
+    },
+    {
+      "id": "pipe_ungrouped_or",
+      "source": "val result = ready or flag |> audit",
+      "message": "parenthesize logical or comparison expression at the pipeline boundary"
+    },
+    {
+      "id": "pipe_ungrouped_not",
+      "source": "val result = not flag |> audit",
+      "message": "parenthesize logical or comparison expression at the pipeline boundary"
+    },
+    {
+      "id": "pipe_ungrouped_comparison",
+      "source": "val result = value > limit |> audit",
+      "message": "parenthesize logical or comparison expression at the pipeline boundary"
+    },
+    {
+      "id": "pipe_ungrouped_membership",
+      "source": "val result = value not in items |> audit",
+      "message": "parenthesize logical or comparison expression at the pipeline boundary"
+    },
+    {
+      "id": "pipe_ungrouped_right_predicate",
+      "source": "val result = flag |> check and ready",
+      "message": "parenthesize the pipeline"
+    },
+    {
+      "id": "pipe_ungrouped_in_field",
+      "source": "val text = f\"{ready and flag |> audit}\"",
+      "message": "parenthesize logical or comparison expression at the pipeline boundary"
+    },
+    {
+      "id": "conversion_before_power_ungrouped",
+      "source": "val result = base as Float[64] ** exponent",
+      "message": "parenthesize the conversion"
+    },
+    {
+      "id": "conversion_power_before_bitwise_ungrouped",
+      "source": "val result = base ** exponent as UInt[8] & mask",
+      "message": "parenthesize mixed arithmetic"
+    },
+    {
+      "id": "conversion_power_after_bitwise_ungrouped",
+      "source": "val result = mask & base ** exponent as UInt[8]",
+      "message": "parenthesize mixed arithmetic"
+    },
+    {
+      "id": "conversion_negative_power_bitwise_ungrouped",
+      "source": "val result = mask & -base ** exponent as UInt[8]",
+      "message": "parenthesize mixed arithmetic"
+    },
+    {
+      "id": "match_unreachable_after_wildcard",
+      "source": "match input:\n    case _:\n        pass\n    case A:\n        pass",
+      "message": "unreachable case after an unguarded irrefutable case"
+    },
+    {
+      "id": "match_unreachable_after_capture",
+      "source": "match input:\n    case val item:\n        pass\n    case A:\n        pass",
+      "message": "unreachable case after an unguarded irrefutable case"
+    },
+    {
+      "id": "match_unreachable_after_total_alt",
+      "source": "val result = match input:\n    case (A | _):\n        1\n    case B:\n        2",
+      "message": "unreachable case after an unguarded irrefutable case"
+    },
+    {
+      "id": "pattern_unreachable_after_wildcard",
+      "source": "match input:\n    case _ | A:\n        pass",
+      "message": "unreachable pattern alternative after an irrefutable alternative"
+    },
+    {
+      "id": "pattern_unreachable_after_capture",
+      "source": "match input:\n    case val item | val item if check(item):\n        pass",
+      "message": "unreachable pattern alternative after an irrefutable alternative"
+    },
+    {
+      "id": "pattern_unreachable_nested_alternative",
+      "source": "match input:\n    case Outer(value = (A | _) | B):\n        pass",
+      "message": "unreachable pattern alternative after an irrefutable alternative"
+    },
+    {
+      "id": "default_self_parameter",
+      "source": "function run(item = item):\n    pass",
+      "message": "default expression references its own or a later parameter"
+    },
+    {
+      "id": "default_later_parameter",
+      "source": "function run(first = later, later = 1):\n    pass",
+      "message": "default expression references its own or a later parameter"
+    },
+    {
+      "id": "default_later_outer_shadow",
+      "source": "val later = 1\nfunction run(first = later, later = 2):\n    pass",
+      "message": "default expression references its own or a later parameter"
+    },
+    {
+      "id": "default_later_lambda",
+      "source": "function run(callback = () => later, later = 1):\n    pass",
+      "message": "default expression references its own or a later parameter"
+    },
+    {
+      "id": "default_later_capture",
+      "source": "function run(callback = captures [later] () => later, later = 1):\n    pass",
+      "message": "default expression references its own or a later parameter"
+    },
+    {
+      "id": "default_later_pipe",
+      "source": "function run(first = input |> later, later = callback):\n    pass",
+      "message": "default expression references its own or a later parameter"
+    },
+    {
+      "id": "default_later_interpolation",
+      "source": "function run(first = f\"{later}\", later = 1):\n    pass",
+      "message": "default expression references its own or a later parameter"
+    },
+    {
+      "id": "default_later_field",
+      "source": "struct Holder:\n    first: Int = later\n    later: Int = 1",
+      "message": "default expression references its own or a later field"
+    },
+    {
+      "id": "default_later_interface",
+      "source": "interface Check:\n    function test(first = later, later = 1)",
+      "message": "default expression references its own or a later parameter"
+    },
+    {
+      "id": "zero_escape_octal_text",
+      "source": "val value = \"\\012\"",
+      "message": "escape cannot be followed by an ASCII decimal digit"
+    },
+    {
+      "id": "zero_escape_octal_bytes",
+      "source": "val data = b\"\\012\"",
+      "message": "escape cannot be followed by an ASCII decimal digit"
+    },
+    {
+      "id": "zero_escape_octal_char",
+      "source": "val letter = '\\01'",
+      "message": "escape cannot be followed by an ASCII decimal digit"
+    },
+    {
+      "id": "zero_escape_octal_f",
+      "source": "val value = f\"{item}\\09\"",
+      "message": "escape cannot be followed by an ASCII decimal digit"
+    },
+    {
+      "id": "zero_escape_octal_nested_f",
+      "source": "val value = f\"{f\"\\08\"}\"",
+      "message": "escape cannot be followed by an ASCII decimal digit"
+    },
+    {
+      "id": "zero_escape_octal_triple",
+      "source": "val text = \"\"\"first\n\\012\nend\"\"\"",
+      "message": "escape cannot be followed by an ASCII decimal digit"
+    },
+    {
+      "id": "zero_escape_octal_pattern",
+      "source": "match value:\n    case \"\\012\":\n        pass",
+      "message": "escape cannot be followed by an ASCII decimal digit"
+    },
+    {
+      "id": "zero_escape_equivalent_map_keys",
+      "source": "val data = {\"\\x0012\": 1, \"\\u{0}12\": 2}",
+      "message": "duplicate literal map key"
+    },
+    {
+      "id": "format_escape_open_brace_first",
+      "source": "val value = f\"\\{item}\"",
+      "message": "unknown escape {"
+    },
+    {
+      "id": "format_unknown_escape_before_brace",
+      "source": "val value = f\"\\q }\"",
+      "message": "unknown escape q"
+    },
+    {
+      "id": "format_invalid_scalar_before_brace",
+      "source": "val value = f\"\\u{D800} }\"",
+      "message": "escape is not a Unicode scalar"
+    },
+    {
+      "id": "format_nested_ordinary_escape_first",
+      "source": "val value = f\"{show(\"\\q\") ]}\"",
+      "message": "unknown escape q"
+    },
+    {
+      "id": "triple_escape_physical_line",
+      "source": "val value = \"\"\"first\\\nsecond\"\"\"",
+      "message": "backslash before physical newline is not a line continuation"
+    },
+    {
+      "id": "format_triple_escape_physical_line",
+      "source": "val value = f\"\"\"first\\\nsecond\"\"\"",
+      "message": "backslash before physical newline is not a line continuation"
+    },
+    {
+      "id": "byte_invalid_content_before_escape",
+      "source": "val value = b\"я \\q\"",
+      "message": "non-ASCII byte literal"
+    },
+    {
+      "id": "contract_where_external_propagation",
+      "source": "distinct type Positive = Int where check(value)?",
+      "message": "cannot propagate out of this context"
+    },
+    {
+      "id": "contract_result_external_propagation",
+      "source": "function run():\n    ensures check(result)?\n    return value",
+      "message": "cannot propagate out of this context"
+    },
+    {
+      "id": "contract_invariant_external_propagation",
+      "source": "struct Item:\n    value: Int\n    invariant check(value)?",
+      "message": "cannot propagate out of this context"
+    },
+    {
+      "id": "specialization_direct_comptime_nonlocal_propagation",
+      "source": "function run():\n    return convert::[comptime(check()?)](input)",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "specialization_pipe_comptime_nonlocal_propagation",
+      "source": "function run():\n    return input |> convert::[comptime(check()?)]",
+      "message": "cannot propagate"
+    },
+    {
+      "id": "specialization_runtime_default_unavailable",
+      "source": "function run(first: Int = convert::[comptime(2)](second), second: Int = 1):\n    pass",
+      "message": "default expression references its own or a later parameter"
+    },
+    {
+      "id": "physical_bidi_after_unicode_crlf",
+      "source": "val text = \"😀\"\r\n# имя ‮",
+      "message": "U+202E"
+    },
+    {
+      "id": "physical_lone_cr_after_unicode",
+      "source": "val text = \"😀\"\rval next = 2",
+      "message": "U+000D"
+    },
+    {
+      "id": "physical_separator_inside_multiline_format",
+      "source": "val text = f\"\"\"first\r\n😀 {value} end\"\"\"",
+      "message": "U+2028"
+    },
+    {
+      "id": "pattern_conflict_both_alternative_groups",
+      "source": "match source:\n    case (A(val item) | B(val item), C(val item) | D(val item)):\n        pass",
+      "message": "duplicate pattern binding: item"
+    },
+    {
+      "id": "pattern_conflict_prior_group",
+      "source": "match source:\n    case [A(val item) | B(val item), *val item]:\n        pass",
+      "message": "duplicate pattern binding: item"
+    },
+    {
+      "id": "pattern_conflict_duplicate_group",
+      "source": "match source:\n    case (val item, A(val item) | B(val item)):\n        pass",
+      "message": "duplicate pattern binding: item"
+    },
+    {
+      "id": "pattern_conflict_unicode_nested_groups",
+      "source": "match source:\r\n    case record(\r\n        first = A(\"😀\", val имя) | B(val имя),\r\n        second = C(val имя) | [*val имя],\r\n    ):\r\n        pass",
+      "message": "duplicate pattern binding: имя"
+    },
+    {
+      "id": "pattern_conflict_local_to_branch",
+      "source": "match source:\n    case Wrapper((A(val item) | B(val item), C(val item) | D(val item))) | Other(val item):\n        pass",
+      "message": "duplicate pattern binding: item"
+    },
+    {
+      "id": "constant_generic_split_duplicate",
+      "source": "function resize[\n    comptime\n    N: Int,\n    @tag\n    comptime\n    N: Int,\n]():\n    pass",
+      "message": "duplicate generic parameter"
+    },
+    {
+      "id": "constant_generic_split_value_conflict",
+      "source": "function resize[\n    comptime\n    N: Int,\n](N: Int):\n    pass",
+      "message": "value parameter name conflicts with generic parameter"
+    },
+    {
+      "id": "format_numeric_exponent_before_delimiter",
+      "source": "val text = f\"{1e+ ]}\"",
+      "message": "expected exponent decimal digit"
+    },
+    {
+      "id": "format_numeric_binary_before_text_brace",
+      "source": "val text = f\"{0b102} }\"",
+      "message": "base-2 numeric literal"
+    },
+    {
+      "id": "format_numeric_suffix_before_inner_literal",
+      "source": "val text = f\"{1f\"bad }\"}\"",
+      "message": "following word require a separator"
+    },
+    {
+      "id": "format_numeric_leading_point_before_delimiter",
+      "source": "val text = f\"{.5 ]}\"",
+      "message": "digits on both sides"
+    },
+    {
+      "id": "format_numeric_nested_crlf",
+      "source": "val text = f\"\"\"first\r\n😀 {f\"{0x1.2 ]}\"}\r\nend\"\"\"",
+      "message": "non-decimal numeric literal"
+    },
+    {
+      "id": "unicode_joiner_before_later_delimiter",
+      "source": "val x = name‍ ]",
+      "message": "default-ignorable"
+    },
+    {
+      "id": "unicode_invalid_name_before_field_delimiter",
+      "source": "val x = f\"{name😀 ]}\"",
+      "message": "XID_Continue"
+    },
+    {
+      "id": "unicode_non_nfc_before_field_delimiter",
+      "source": "val x = f\"{café ]}\"",
+      "message": "not NFC"
+    },
+    {
+      "id": "unicode_keyword_suffix_invalid",
+      "source": "val‍ x = 1",
+      "message": "default-ignorable"
+    },
+    {
+      "id": "unicode_invalid_name_before_later_inner_quote",
+      "source": "val x = f\"{name‍ f\"bad }\"}\"",
+      "message": "default-ignorable"
+    },
+    {
+      "id": "unicode_invalid_name_open_parameter",
+      "source": "function f(name‍,\n",
+      "message": "default-ignorable"
+    },
+    {
+      "id": "contextual_result_multiple_origins",
+      "source": "function run(result: Int):\n    ensures true\n    ensures true\n    pass",
+      "message": "result is contextual in ensures"
+    },
+    {
+      "id": "contextual_result_capture_multiple_origins",
+      "source": "function run():\n    ensures true\n    ensures true\n    captures [borrow result]\n    pass",
+      "message": "result is contextual in ensures"
+    },
+    {
+      "id": "contextual_where_generic_marker_crlf",
+      "source": "distinct type Positive[\r\n    @tag(\"😀\") comptime\r\n    value: Int,\r\n] = Int where value > 0",
+      "message": "value is contextual in where"
+    },
+    {
+      "id": "contextual_self_owner_after_attribute",
+      "source": "@tag\npublic interface Reader[Self]:\n    function read() -> Int",
+      "message": "Self is contextual"
+    },
+    {
+      "id": "contextual_self_member_owner_origin",
+      "source": "@tag\nimpl Reader for Buffer:\n    function ready() -> Bool:\n        return true\n    function read[@tag(\"😀\") comptime Self: Int]() -> Int:\n        return 0",
+      "message": "Self is contextual"
+    },
+    {
+      "id": "layout_invalid_comptime_expression_colon",
+      "source": "val x = comptime(1):",
+      "message": "unexpected ':'"
+    },
+    {
+      "id": "layout_invalid_if_after_expression",
+      "source": "val x = 1 if ready:",
+      "message": "unexpected 'if'"
+    },
+    {
+      "id": "layout_invalid_head_wrong_body_indent",
+      "source": "function ():\n  pass",
+      "message": "unexpected '('"
+    },
+    {
+      "id": "layout_invalid_lambda_rhs_colon",
+      "source": "data.rows[choose(1)] += (x) => x:\n  pass",
+      "message": "unexpected ':'"
+    },
+    {
+      "id": "layout_invalid_nested_comptime_colon_crlf",
+      "source": "function f():\r\n    val имя = comptime(show(\"😀\")):\r\n      pass",
+      "message": "unexpected ':'"
+    },
+    {
+      "id": "whole_tuple_earliest_duplicate_val",
+      "source": "val (item, (item, item)) = source",
+      "message": "duplicate tuple binding: item"
+    },
+    {
+      "id": "whole_tuple_earliest_competing_names",
+      "source": "var (a, (b, a, b)) = source",
+      "message": "duplicate tuple binding: a"
+    },
+    {
+      "id": "whole_tuple_earliest_duplicate_for",
+      "source": "for (item, (item, item)) in values:\n    pass",
+      "message": "duplicate tuple binding: item"
+    },
+    {
+      "id": "whole_tuple_earliest_duplicate_with_value",
+      "source": "val output = with val (item, (item, item)) = acquire():\n    source",
+      "message": "duplicate tuple binding: item"
+    },
+    {
+      "id": "whole_tuple_earliest_duplicate_crlf",
+      "source": "val text = \"😀\"\r\nval (\r\n    имя,\r\n    (other,\r\n      имя, other),\r\n) = source",
+      "message": "duplicate tuple binding: имя"
+    },
+    {
+      "id": "pattern_summary_conflict_after_map_swap",
+      "source": "match input:\n    case (A(val item) | B(val item), record(a = val first, b = val second, c = val third), C(val item, val extra) | D(val item, val extra)):\n        pass",
+      "message": "duplicate pattern binding: item"
+    },
+    {
+      "id": "pattern_summary_duplicate_order_large_child",
+      "source": "match input:\n    case ((val other, val item), (val item, (val first, val second, val other))):\n        pass",
+      "message": "duplicate pattern binding: item"
+    },
+    {
+      "id": "pattern_summary_mismatch_after_merge",
+      "source": "match input:\n    case A(val first, val second, val item) | B(val second, val other, val first):\n        pass",
+      "message": "pattern alternatives must bind the same names (missing item; unexpected other)"
+    },
+    {
+      "id": "duplicate_parent_format_spacing",
+      "source": "interface Combined extends Trait[comptime(f\"{name}\")], Trait[comptime(f\"{ name }\")]:\n    function run()",
+      "message": "duplicate interface constraint or parent"
+    },
+    {
+      "id": "duplicate_generic_nested_format_spacing",
+      "source": "function f[T: Trait[comptime(f\"{f\"{name}\"}\")] & Trait[comptime(f\"{ f\"{ name }\" }\")]]():\n    pass",
+      "message": "duplicate interface constraint or parent"
+    },
+    {
+      "id": "duplicate_parent_multiline_format_spacing",
+      "source": "interface Combined extends (\n    Trait[comptime(f\"\"\"😀\r\n{name}\"\"\")],\n    Trait[comptime(f\"\"\"😀\r\n{ name }\"\"\")],\n):\n    function run()",
+      "message": "duplicate interface constraint or parent"
+    },
+    {
+      "id": "pipeline_missing_input",
+      "source": "val x = a |> f(other)",
+      "message": "pipeline call requires one direct it argument"
+    },
+    {
+      "id": "pipeline_duplicate_input",
+      "source": "val x = a |> f(it, it)",
+      "message": "exactly one direct it argument"
+    },
+    {
+      "id": "pipeline_nested_input",
+      "source": "val x = a |> f(it.field)",
+      "message": "pipeline call requires one direct it argument"
+    },
+    {
+      "id": "pipeline_mode_wrong_position",
+      "source": "val x = a |> take f(it)",
+      "message": "place the ownership mode on the explicit it argument"
+    },
+    {
+      "id": "pattern_duplicate_bare",
+      "source": "match x:\n    case (a, a):\n        pass",
+      "message": "duplicate pattern binding"
+    },
+    {
+      "id": "old_pure_effects",
+      "source": "function f():\n    effects pure\n    pass",
+      "message": ""
+    }
+  ]
+}

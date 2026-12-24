@@ -1,0 +1,3 @@
+# Forward binary input without decoding or buffering the entire stream.
+for part in stdin.chunks():
+    stdout.write_bytes(part?)?

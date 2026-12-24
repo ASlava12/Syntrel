@@ -1,0 +1,41 @@
+# Core methods are specialized only when called.
+extend[T, E] Result[T, E]:
+    ## Transform only the error. A successful value passes through unchanged.
+    function map_error[F](self: Self, transform: (E) -> F effects []) -> Result[T, F]:
+        match self:
+            case Ok(value):
+                return Ok(value)
+            case Err(error):
+                return Err(transform(error))
+
+    ## Return the successful value or compute a fallback from the error.
+    function recover(self: Self, fallback: (E) -> T effects []) -> T:
+        match self:
+            case Ok(value):
+                return value
+            case Err(error):
+                return fallback(error)
+
+    ## On failure, call the fallback to produce another Result.
+    function or_else[F](self: Self, fallback: (E) -> Result[T, F] effects []) -> Result[T, F]:
+        match self:
+            case Ok(value):
+                return Ok(value)
+            case Err(error):
+                return fallback(error)
+
+    ## Transform only the successful value. An error passes through unchanged.
+    function map[U](self: Self, transform: (T) -> U effects []) -> Result[U, E]:
+        match self:
+            case Ok(value):
+                return Ok(transform(value))
+            case Err(error):
+                return Err(error)
+
+    ## On success, return the next operation's Result with the same error type.
+    function and_then[U](self: Self, next: (T) -> Result[U, E] effects []) -> Result[U, E]:
+        match self:
+            case Ok(value):
+                return next(value)
+            case Err(error):
+                return Err(error)

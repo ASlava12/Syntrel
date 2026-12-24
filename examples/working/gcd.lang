@@ -1,0 +1,16 @@
+# Greatest common divisor for arbitrary-size signed integers.
+function gcd(a: Int, b: Int) -> Int:
+    var left = a
+    var right = b
+
+    if left < 0:
+        left = -left
+    if right < 0:
+        right = -right
+
+    while right != 0:
+        val remainder = left % right
+        left = right
+        right = remainder
+
+    return left

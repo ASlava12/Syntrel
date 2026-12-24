@@ -1,0 +1,186 @@
+"""Bounded dynamic call sites in the interpreter, JIT, REPL and executable."""
+from pathlib import Path
+import json
+import re
+import subprocess
+import sys
+import tempfile
+
+cli = sys.argv[1]
+direct = '''function divide(value: Int[32]) -> Int[32]:
+    return 42 // value
+
+function compute(value: Int[32]) -> Int[32]:
+    return divide(value) + 1
+
+@entry
+function main() -> ExitStatus:
+    ignore compute(0)
+    return ExitStatus(0)
+'''
+indirect = direct.replace('compute(value:', 'compute(f: (Int[32]) -> Int[32] effects [], value:').replace(
+    'return divide(value)', 'return f(value)').replace('compute(0)', 'compute(divide, 0)')
+recursive = '''function recurse(n: Int[32]) -> Int[32]:
+    if n == 0:
+        return 1 // n
+    return recurse(n - 1) + 1
+
+@entry
+function main() -> ExitStatus:
+    ignore recurse(48)
+    return ExitStatus(0)
+'''
+task = direct.replace('    ignore compute(0)', '''    val (a, b) = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => compute(0))
+        val second = group.spawn(() => divide(0))
+        (group.join(first), group.join(second))''')
+cursor = '''function walk() -> Int:
+    val max: UInt[64] = 18446744073709551615
+    for (i, c) in enumerate("xy", max).iter():
+        ignore i
+    return 1
+
+@entry
+function main() -> ExitStatus:
+    ignore walk()
+    return ExitStatus(0)
+'''
+
+
+def verify(command, expected, code="E_DIVIDE_ZERO", truncated=False):
+    p = subprocess.run(command, input="", text=True, capture_output=True, timeout=15)
+    sites = re.findall(r"^  (?:(?:here|called from[^:]*): |at ).*:(\d+:\d+)$", p.stderr, re.M)
+    if (p.returncode != 1 or p.stdout or f"error[{code}]" not in p.stderr or sites != expected
+            or p.stderr.count("older calls omitted") != int(truncated) or "<core:" in p.stderr):
+        raise AssertionError((command, expected, p.returncode, p.stdout, p.stderr))
+    return p.stderr
+
+
+def modes(program, expected, code="E_DIVIDE_ZERO", *, trace=True, truncated=False, steps=None):
+    source.write_text(program)
+    options = ["--trace"] if trace else []
+    if steps:
+        options += ["--steps", str(steps)]
+    for mode in ("start", "start-jit"):
+        verify([cli, mode, *options, source], expected, code, truncated)
+    subprocess.run([cli, "build", *options, source, app], check=True, timeout=25)
+    verify([app], expected, code, truncated)
+
+
+def trace_session(level):
+    source.write_text(direct)
+    clean = root / "clean"
+    expected = {}
+    for enabled in (False, True):
+        flags = ["--trace"] if enabled else []
+        subprocess.run([cli, "build", level, *flags, source, clean], check=True, timeout=30)
+        sites = ["2:15", "5:12", "9:12"] if enabled else ["2:15"]
+        expected[enabled] = (sites, verify([clean], sites))
+    with subprocess.Popen([cli, "build", level, "--session", source, app],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True) as proc:
+        try:
+            request = 0
+            for command, enabled, generated in (
+                    (None, False, 3), (":trace on", True, 3), (":trace on", True, 0),
+                    (":trace invalid", True, None), ("", True, 0),
+                    (":trace off", False, 3), ("", False, 0)):
+                if generated is not None:
+                    request += 1
+                proc.stdin.write(("" if command is None else command+"\n")+":resources\n")
+                proc.stdin.flush()
+                rows = []
+                for line in proc.stdout:
+                    if line.startswith("{"):
+                        info = json.loads(line)
+                        break
+                    rows.append(line)
+                else:
+                    raise AssertionError(rows)
+                report = "".join(rows)
+                if info["requests"] != request or not info["ok"]:
+                    raise AssertionError((report, info))
+                if generated is None:
+                    if "error[E_ARGUMENT]" not in report or "AOT object" in report:
+                        raise AssertionError(report)
+                elif (f"functions: {3-generated} reused, {generated} generated" not in report or
+                      (request > 1 and "3 reused, 0 checked" not in report)):
+                    raise AssertionError(report)
+                sites, diagnostic = expected[enabled]
+                if verify([app], sites) != diagnostic:
+                    raise AssertionError((level, command, "clean and incremental diagnostics differ"))
+            proc.communicate(":quit\n", timeout=10)
+            if proc.returncode != 1:  # Invalid command is remembered until exit.
+                raise AssertionError(proc.returncode)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    source, app = root / "example.lang", root / "app"
+    for level in ("-O0", "-O2"):
+        trace_session(level)
+    modes(direct, ["2:15"], trace=False)
+    modes(direct, ["2:15", "5:12", "9:12"])
+    for mode in ("run", "jit"):
+        verify([cli, mode, "--trace", source, "compute", "0"], ["2:15", "5:12"])
+    modes(indirect, ["2:15", "5:12", "9:12"])
+    modes(cursor, ["3:5", "9:12"], "E_OVERFLOW")
+    modes(recursive, ["3:18"] + ["4:12"] * 32, truncated=True)
+    # Exhaustion at the call instruction itself must retain older recursive
+    # frames with the very same source coordinates.
+    modes(recursive, ["4:12"] * 8 + ["8:12"], "E_LIMIT", steps=57)
+    modes(task, ["2:15", "5:12", "9:5"])
+    for _ in range(4):
+        verify([app], ["2:15", "5:12", "9:5"])
+    # A session survives link errors, so never reuse the previous executable.
+    for extra in ([], ["--wall-ms", "5000"]):
+        app.unlink()
+        result = subprocess.run([cli, "build", "--trace", *extra, "--session", source, app],
+                                input="\n:quit\n", text=True, capture_output=True, timeout=30, check=True)
+        if not app.is_file() or "error[" in result.stderr:
+            raise AssertionError(result)
+        verify([app], ["2:15", "5:12", "9:5"])
+    session = direct.split("@entry")[0] + "compute(0 as Int[32])\ndivide(0 as Int[32])\n:quit\n"
+    for opts in ([], ["--jit"]):
+        p = subprocess.run([cli, "repl", "--trace", *opts], input=session, text=True,
+                           timeout=15, capture_output=True)
+        calls = re.findall(r"called from: <repl:(\d+)>", p.stderr)
+        if p.stderr.count("error[E_DIVIDE_ZERO]") != 2 or calls != ["2", "3", "4"]:
+            raise AssertionError((opts, p.stderr, calls))
+
+    if sys.platform in ("darwin", "linux"):
+        source.write_text(direct)
+        for trace in (False, True):
+            flags = ["--trace"] if trace else []
+            image = root / f"compute-{trace}.nlang"
+            subprocess.run([cli, "build-component", *flags, source, "compute", image], check=True, timeout=25)
+            args = [source, "compute", image]
+            verify([cli, "run-component", *args, "0"], ["2:15", "5:12"] if trace else ["2:15"])
+            assert subprocess.check_output([cli, "run-component", *args, "2"], timeout=15) == b"22\n"
+            for policy, status in (("one-shot", "released"), ("pinned", "retained")):
+                p = subprocess.run([cli, "component-session", *args, policy, "0"],
+                                   input=":status\n\n:quit\n", text=True, capture_output=True, timeout=15)
+                if (p.returncode != 1 or p.stdout != status + "\n" or p.stderr.count("example.lang:2:15") != 2
+                        or p.stderr.count("called from:") != 2 * int(trace)):
+                    raise AssertionError((policy, p.stdout, p.stderr))
+            bundle = root / f"bundle-{trace}"
+            subprocess.run([cli, "build-bundle", *flags, bundle, f"report={source}"], check=True, timeout=25)
+            verify([bundle / "run", "report"], ["2:15", "5:12", "9:12"] if trace else ["2:15"])
+
+        # A leaf has no calls that would bring the trace object into the image.
+        leaf = root / "leaf.nlang"
+        subprocess.run([cli, "build-component", "--trace", source, "divide", leaf], check=True, timeout=25)
+        verify([cli, "run-component", source, "divide", leaf, "0"], ["2:15"])
+        source.write_text(task)
+        bundle = root / "tasks"
+        subprocess.run([cli, "build-bundle", "--trace", bundle, f"report={source}"], check=True, timeout=25)
+        timed = root / "timed-tasks"
+        subprocess.run([cli, "build-bundle", "--trace", "--wall-ms", "5000", timed,
+                        f"report={source}"], check=True, timeout=25)
+        source.unlink()
+        for app in (bundle, timed):
+            verify([app / "run", "report"], ["2:15", "5:12", "9:5"])

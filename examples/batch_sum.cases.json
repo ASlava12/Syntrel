@@ -1,0 +1,36 @@
+{
+  "program": "batch_sum.lang",
+  "status": "expected behavior fixtures; no new-language runtime execution yet",
+  "cases": [
+    {
+      "args": ["1,2,3", "4,-1", "8"],
+      "stdout": "Group 1: 6\nGroup 2: 3\nGroup 3: 8\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    {
+      "args": ["1,2", "bad,9", "5,-2"],
+      "stdout": "Group 1: 3\nGroup 3: 3\n",
+      "stderr": "Group 2: invalid integer bad\n",
+      "exit_status": 2
+    },
+    {
+      "args": ["", "7", "1,,2"],
+      "stdout": "Group 2: 7\n",
+      "stderr": "Group 1: empty group\nGroup 3: invalid integer \n",
+      "exit_status": 2
+    },
+    {
+      "args": ["340282366920938463463374607431768211456,-1", "0"],
+      "stdout": "Group 1: 340282366920938463463374607431768211455\nGroup 2: 0\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    {
+      "args": [],
+      "stdout": "",
+      "stderr": "Usage: batch_sum <comma-separated integers> ...\n",
+      "exit_status": 2
+    }
+  ]
+}

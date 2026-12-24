@@ -1,0 +1,21 @@
+from std import list
+
+function positive_squares(values: List[Int]) -> Int:
+    return (
+        values
+        |> list.filter(it, n => n > 0)
+        |> list.map(it, n => n * n)
+        |> list.fold(it, 0, (total, n) => total + n)
+    )
+
+function first[T](values: List[T]) -> Option[T]:
+    return values.get(0)
+
+function first_message(values: List[Int]) -> Text:
+    return first(values).map(n => f"Первое: {n}").value_or_else(() => "Пустой список")
+
+val readings = [3, -2, 4]
+val total = positive_squares(readings)
+console.write_line(f"Сумма квадратов: {total}")?
+console.write_line(first_message(readings))?
+console.write_line(first_message([]))?

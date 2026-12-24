@@ -1,0 +1,13 @@
+from std import iter
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val squares = (
+        range(1000000000)
+        |> iter.filter(it, n => n % 2 == 0)
+        |> iter.map(it, n => n ** 2)
+        |> iter.limit(it, count = 4)
+    )
+    for square in squares:
+        stdout.write_line(f"{square}")?
+    return Ok(ExitStatus(0))

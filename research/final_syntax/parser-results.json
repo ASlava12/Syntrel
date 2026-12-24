@@ -1,0 +1,124 @@
+{
+  "reference_states": 1223,
+  "reference_conflicts": [
+    {
+      "lookahead": "COMMA",
+      "kind": "reduce/reduce",
+      "reductions": [
+        "<parameter_name : NAME>",
+        "<primary : NAME>"
+      ],
+      "shift_candidates": []
+    },
+    {
+      "lookahead": "COMMA",
+      "kind": "shift/reduce",
+      "reductions": [
+        "<function_type_param : type_expr>"
+      ],
+      "shift_candidates": [
+        "<type_atom : _LPAR type_expr * COMMA _RPAR>",
+        "<type_atom : _LPAR type_expr * COMMA type_expr COMMA _RPAR>",
+        "<type_atom : _LPAR type_expr * COMMA type_expr _RPAR>",
+        "<type_atom : _LPAR type_expr * COMMA type_expr __type_atom_star_26 COMMA _RPAR>",
+        "<type_atom : _LPAR type_expr * COMMA type_expr __type_atom_star_26 _RPAR>"
+      ]
+    },
+    {
+      "lookahead": "DOT",
+      "kind": "shift/reduce",
+      "reductions": [
+        "<primary : NAME>"
+      ],
+      "shift_candidates": [
+        "<lvalue_tail :  * DOT NAME>"
+      ]
+    },
+    {
+      "lookahead": "_LSQB",
+      "kind": "shift/reduce",
+      "reductions": [
+        "<primary : NAME>"
+      ],
+      "shift_candidates": [
+        "<lvalue_tail :  * _LSQB expr _RSQB>"
+      ]
+    },
+    {
+      "lookahead": "_RPAR",
+      "kind": "reduce/reduce",
+      "reductions": [
+        "<parameter_name : NAME>",
+        "<primary : NAME>"
+      ],
+      "shift_candidates": []
+    },
+    {
+      "lookahead": "_RPAR",
+      "kind": "shift/reduce",
+      "reductions": [
+        "<function_type_param : type_expr>"
+      ],
+      "shift_candidates": [
+        "<type_atom : _LPAR type_expr * _RPAR>"
+      ]
+    }
+  ],
+  "deterministic_states": 1235,
+  "deterministic_conflicts": [],
+  "samples": 4037,
+  "positive": 2918,
+  "negative": 1119,
+  "targeted_prefix_cases": 128,
+  "operator_pair_cases": 432,
+  "deep_cases": 6,
+  "ergonomic_sources": 12,
+  "diagnostic_checks": 21,
+  "raw_comparisons": 4686,
+  "raw_accepted": 4419,
+  "raw_rejected": 267,
+  "token_position_checks": 26867,
+  "failures": [],
+  "benchmark": [
+    {
+      "functions": 5,
+      "bytes": 1089,
+      "lines": 44,
+      "median_ms": {
+        "earley": 166.201,
+        "deterministic": 3.726
+      },
+      "ratio": 44.61
+    },
+    {
+      "functions": 20,
+      "bytes": 4369,
+      "lines": 179,
+      "median_ms": {
+        "earley": 691.031,
+        "deterministic": 14.795
+      },
+      "ratio": 46.71
+    },
+    {
+      "functions": 80,
+      "bytes": 17509,
+      "lines": 719,
+      "median_ms": {
+        "earley": 2751.706,
+        "deterministic": 60.763
+      },
+      "ratio": 45.29
+    }
+  ],
+  "platform": {
+    "python": "3.14.7",
+    "machine": "arm64",
+    "system": "Darwin"
+  },
+  "limitations": [
+    "finite differential corpus; not a proof of all-source equivalence",
+    "LALR conflict freedom is for the mechanically derived token grammar",
+    "wall-clock parse+validation of Python prototypes, not compiler or LLVM performance"
+  ]
+}

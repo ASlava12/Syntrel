@@ -1,0 +1,150 @@
+module telemetry_report
+
+from std import numbers, text, json
+
+struct Batch[T]:
+    source: Text
+    items: List[T]
+
+@derive(Serialize)
+struct Report:
+    count: Int
+    total: Int
+    minimum: Option[Int]
+    maximum: Option[Int]
+    mean: Option[Mean]
+    sequence: Wrapping[UInt[8]]
+
+@derive(Serialize)
+struct Mean:
+    numerator: Int
+    denominator: Int
+    invariant denominator > 0
+
+struct Accumulator:
+    var count: Int = 0
+    var total: Int = 0
+    var minimum: Option[Int] = None
+    var maximum: Option[Int] = None
+    var sequence: Wrapping[UInt[8]] = 0
+    invariant count >= 0
+
+enum ReportError:
+    File(path: Text, error: FileError)
+    InvalidNumber(path: Text, line: Int, content: Text)
+
+@load(LoadPolicy.OneShot)
+function parse_batch(path: Text, content: Text) -> Result[Batch[Int], ReportError]:
+    var values: List[Int] = []
+    var line_number = 0
+
+    for line in text.lines(content):
+        line_number += 1
+        val raw = line |> text.trim
+        if raw.is_empty():
+            continue
+
+        val number = (
+            numbers.parse_int(raw)
+            .map_error(_ => ReportError.InvalidNumber(path, line_number, raw))
+        )?
+        values.append(number)
+
+    return Ok(Batch(source = path, items = values))
+
+@load(LoadPolicy.Hot)
+function add_value(inout stats: Accumulator, number: Int):
+    stats.count += 1
+    stats.total += number
+    stats.sequence += 1
+
+    stats.minimum = match stats.minimum:
+        case Some(current) if current < number:
+            Some(current)
+        case _:
+            Some(number)
+
+    stats.maximum = match stats.maximum:
+        case Some(current) if current > number:
+            Some(current)
+        case _:
+            Some(number)
+
+function mean(borrow stats: Accumulator) -> Option[Mean]:
+    effects []
+    if stats.count == 0:
+        return None
+    return Some(Mean(numerator = stats.total, denominator = stats.count))
+
+function read_batch(path: Text) -> Result[Batch[Int], ReportError]:
+    effects [io]
+    val content = files.read_text(path).map_error(error => ReportError.File(path, error))?
+    return parse_batch(path, content)
+
+function analyze(left: Text, right: Text) -> Result[Report, ReportError]:
+    effects [io, suspend]
+    val (a, b) = with val group = tasks.scope(deterministic = true):
+        val x = group.spawn(() => read_batch(left))
+        val y = group.spawn(() => read_batch(right))
+        (group.join(x)?, group.join(y)?)
+
+    var stats = Accumulator()
+    for batch in [a, b]:
+        for number in batch.items:
+            add_value(inout stats, number)
+
+    return Ok(Report(
+        count = stats.count,
+        total = stats.total,
+        minimum = stats.minimum,
+        maximum = stats.maximum,
+        mean = mean(stats),
+        sequence = stats.sequence
+    ))
+
+function display(number: Option[Int]) -> Text:
+    return match number:
+        case None:
+            "n/a"
+        case Some(value):
+            f"{value}"
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val (left, right, as_json) = match args:
+        case [a, b]:
+            (a, b, false)
+        case [a, b, "--json"]:
+            (a, b, true)
+        case _:
+            console.write_line("Usage: telemetry LEFT RIGHT [--json]")?
+            return Ok(ExitStatus(2))
+
+    val report = match analyze(left, right):
+        case Ok(value):
+            value
+        case Err(ReportError.File(path, _)):
+            console.write_line(f"Cannot read {path}")?
+            return Ok(ExitStatus(1))
+        case Err(ReportError.InvalidNumber(path, line, _)):
+            console.write_line(f"{path}:{line}: invalid integer")?
+            return Ok(ExitStatus(2))
+
+    if as_json:
+        match json.encode(report):
+            case Ok(encoded):
+                console.write_line(encoded)?
+            case Err(_):
+                console.write_line("Cannot encode report")?
+                return Ok(ExitStatus(1))
+    else:
+        console.write_line(f"Count: {report.count}")?
+        console.write_line(f"Sum: {report.total}")?
+        console.write_line(f"Min: {display(report.minimum)}")?
+        console.write_line(f"Max: {display(report.maximum)}")?
+        match report.mean:
+            case Some(value):
+                console.write_line(f"Mean: {value.numerator}/{value.denominator}")?
+            case None:
+                console.write_line("No measurements")?
+    return Ok(ExitStatus(0))

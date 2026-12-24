@@ -1,0 +1,26 @@
+struct Reading[T, E]:
+    value: T
+    failure: E
+    ready: Bool
+
+extend[T, E] Reading[T, E]:
+    function read(self: Self) -> Result[T]:
+        return select_value(self.value, self.failure, self.ready)
+
+function select_value[T, E](value: T, error: E, ready: Bool) -> Result[T]:
+    if not ready:
+        return Err(error)
+    return Ok(value)
+
+function first[T, E](sample: Reading[T, E]) -> Result[T]:
+    val n = sample.read()?
+    return Ok(n)
+
+val good: Result[Int, Text] = first(Reading(42, "offline", true))
+assert good? == 42
+val bad: Result[Text, Int] = first(Reading("empty", 17, false))
+match bad:
+    case Err(reason):
+        assert reason == 17
+    case Ok(_):
+        assert false

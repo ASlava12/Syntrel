@@ -1,0 +1,27 @@
+{
+  "profile": "16.0.0",
+  "hosts": [
+    {
+      "python": "3.14.7",
+      "host_unicode": "16.0.0",
+      "normalization_backend": "16.0.0",
+      "result_sha256": "9fbb6e128f94b953f164cb9a7c3a2ac5452bdebfc8d7d9734521d816e1cf2a46",
+      "table_sha256": "ff6cf6790d164d251c8ae12463348f7838338adfe6d1abfeb7b1dde519ed080e"
+    },
+    {
+      "python": "3.12.14",
+      "host_unicode": "15.0.0",
+      "normalization_backend": "16.0.0",
+      "result_sha256": "9fbb6e128f94b953f164cb9a7c3a2ac5452bdebfc8d7d9734521d816e1cf2a46",
+      "table_sha256": "ff6cf6790d164d251c8ae12463348f7838338adfe6d1abfeb7b1dde519ed080e"
+    },
+    {
+      "python": "3.10.21",
+      "host_unicode": "13.0.0",
+      "normalization_backend": "16.0.0",
+      "result_sha256": "9fbb6e128f94b953f164cb9a7c3a2ac5452bdebfc8d7d9734521d816e1cf2a46",
+      "table_sha256": "ff6cf6790d164d251c8ae12463348f7838338adfe6d1abfeb7b1dde519ed080e"
+    }
+  ],
+  "identical": true
+}

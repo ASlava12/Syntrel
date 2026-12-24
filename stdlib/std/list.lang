@@ -1,0 +1,115 @@
+module std.list
+
+## Collect all items of a finite iterable in traversal order.
+public function collect[S: Iterable[C], C: Iterator[T], T](source: S) -> List[T]:
+    var items: List[T] = []
+    for item in source:
+        items.append(item)
+    return items
+
+## Collect at most count items without requesting the next item after the limit.
+public function collect_up_to[S: Iterable[C], C: Iterator[T], T](source: S, count: UInt[64]) -> List[T]:
+    var items: List[T] = []
+    if count == 0:
+        return items
+    for item in source:
+        items.append(item)
+        if items.length() == count:
+            break
+    return items
+
+public function map[T, U](values: List[T], transform: (T) -> U effects []) -> List[U]:
+    var output: List[U] = []
+    for value in values:
+        output.append(transform(value))
+    return output
+
+public function filter[T](values: List[T], predicate: (T) -> Bool effects []) -> List[T]:
+    var output: List[T] = []
+    for value in values:
+        if predicate(value):
+            output.append(value)
+    return output
+
+public function fold[T, A](values: List[T], initial: A, combine: (A, T) -> A effects []) -> A:
+    var accumulator = initial
+    for value in values:
+        accumulator = combine(accumulator, value)
+    return accumulator
+
+public function try_map[T, U, E](values: List[T], transform: (T) -> Result[U, E] effects []) -> Result[List[U], E]:
+    var output: List[U] = []
+    for value in values:
+        output.append(transform(value)?)
+    return Ok(output)
+
+public function find[T](values: List[T], predicate: (T) -> Bool effects []) -> Option[T]:
+    for value in values:
+        if predicate(value):
+            return Some(value)
+    return None
+
+public function any[T](values: List[T], predicate: (T) -> Bool effects []) -> Bool:
+    for value in values:
+        if predicate(value):
+            return true
+    return false
+
+public function all[T](values: List[T], predicate: (T) -> Bool effects []) -> Bool:
+    for value in values:
+        if not predicate(value):
+            return false
+    return true
+
+public function try_fold[T, A, E](values: List[T], initial: A, combine: (A, T) -> Result[A, E] effects []) -> Result[A, E]:
+    var accumulator = initial
+    for value in values:
+        accumulator = combine(accumulator, value)?
+    return Ok(accumulator)
+
+## Stable sort. The comparison must define a strict weak ordering.
+public function sorted_with[T](values: List[T], before: (T, T) -> Bool effects []) -> List[T]:
+    val count = values.length()
+    var current = values
+    var width: UInt[64] = 1
+    while width < count:
+        var output: List[T] = []
+        var start: UInt[64] = 0
+        while start < count:
+            var middle = count
+            if width < count - start:
+                middle = start + width
+            var end = count
+            if width < count - middle:
+                end = middle + width
+            var left = start
+            var right = middle
+            while left < middle or right < end:
+                # Take from the left run on ties.
+                if right < end and (left == middle or before(current[right], current[left])):
+                    output.append(current[right])
+                    right += 1
+                else:
+                    output.append(current[left])
+                    left += 1
+            start = end
+        current = output
+        if width >= count - width:
+            return current
+        width += width
+    return current
+
+## Returns the elements in ascending order without changing the source.
+public function sorted[T](values: List[T]) -> List[T]:
+    return sorted_with(values, (a, b) => a < b)
+
+## Evaluate the key exactly once per element in input order.
+public function sorted_by[T, K](values: List[T], key: (T) -> K effects []) -> List[T]:
+    var keyed: List[(K, T)] = []
+    for value in values:
+        keyed.append((key(value), value))
+    val ordered = sorted_with(keyed, (a, b) => a[0] < b[0])
+    var output: List[T] = []
+    for (_, value) in ordered:
+        output.append(value)
+    return output

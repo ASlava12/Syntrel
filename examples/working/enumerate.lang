@@ -1,0 +1,44 @@
+# The index counts Unicode scalars, independently of UTF-8 byte length.
+function positions(text: Text) -> List[UInt[64]]:
+    var found: List[UInt[64]] = []
+    for (index, scalar) in enumerate(text):
+        if scalar == ' ':
+            continue
+        found.append(index)
+    return found
+
+function next_start(inout calls: UInt[64]) -> UInt[64]:
+    calls += 1
+    return calls
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    assert positions("a 🌳終") == [0, 2, 3]
+    var calls: UInt[64] = 0
+    var items: List[(UInt[64], Text)] = [(7, "one"), (8, "two")]
+    for (index, (key, value)) in enumerate(items, start = next_start(inout calls)):
+        assert index + 6 == key
+        items.append((9, "later"))
+        stdout.write_line(f"{index} {value}")?
+    assert calls == 1
+    assert items.length() == 4
+    val fixed = Array::[Text, 2]("a", "b")
+    var total: UInt[64] = 0
+    for (i, word) in enumerate(fixed):
+        for (j, _) in enumerate(word, start = i):
+            total += j
+    assert total == 1
+    for pair in enumerate(range(3, 6), 10):
+        assert (pair[0] as Int) == pair[1] + 7
+    for (i, byte) in enumerate(b"ab"):
+        assert i + 97 == (byte as UInt[64])
+    val last: UInt[64] = 18446744073709551615
+    for (i, _) in enumerate("x", last):
+        assert i == last
+    for (i, _) in enumerate("xy", last):
+        assert i == last
+        break
+    for _ in enumerate("", next_start(inout calls)):
+        return Ok(ExitStatus(1))
+    assert calls == 2
+    return Ok(ExitStatus(0))

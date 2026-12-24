@@ -1,0 +1,25 @@
+module std.option
+
+## Transform the value inside Some. Skip the callback for None.
+public function map[T, U](item: Option[T], transform: (T) -> U effects []) -> Option[U]:
+    return item.map(transform)
+
+## Continue with an optional operation only for Some.
+public function and_then[T, U](item: Option[T], next: (T) -> Option[U] effects []) -> Option[U]:
+    return item.and_then(next)
+
+## Compute an alternative Option only for None.
+public function or_else[T](item: Option[T], fallback: () -> Option[T] effects []) -> Option[T]:
+    return item.or_else(fallback)
+
+## Return the stored value or compute a default only for None.
+public function value_or_else[T](item: Option[T], fallback: () -> T effects []) -> T:
+    return item.value_or_else(fallback)
+
+## Return Ok for Some or Err with the supplied error for None.
+public function ok_or[T, E](item: Option[T], error: E) -> Result[T, E]:
+    return item.ok_or(error)
+
+## Return Ok for Some. Compute the error only for None.
+public function ok_or_else[T, E](item: Option[T], make_error: () -> E effects []) -> Result[T, E]:
+    return item.ok_or_else(make_error)

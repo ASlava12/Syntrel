@@ -1,0 +1,27 @@
+from std import iter, numbers, text
+
+function add_square(total: Int, field: Text) -> Result[Int, Text]:
+    effects []
+    val n = numbers.parse_int(field).map_error(_ => f"Ожидалось число, получено «{field}»")?
+    return Ok(total + n ** 2)
+
+function sum_squares(line: Text) -> Result[Int, Text]:
+    return (
+        text.split(line, ",")
+        |> iter.map(it, text.trim)
+        |> iter.try_fold(it, 0, add_square)
+    )
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match args:
+        case [line]:
+            match sum_squares(line):
+                case Ok(total):
+                    stdout.write_line(f"Сумма квадратов: {total}")?
+                    return Ok(ExitStatus(0))
+                case Err(message):
+                    stderr.write_line(message)?
+        case _:
+            stderr.write_line("Укажите строку чисел через запятую")?
+    return Ok(ExitStatus(2))

@@ -1,0 +1,225 @@
+"""Path-sensitive obligations for explicitly managed resources."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+cli, example = sys.argv[1:]
+base = Path(example).read_text().split("function run_recording")[0]
+
+
+def run(command, output="", code=None):
+    p = subprocess.run(command, text=True, capture_output=True, timeout=25)
+    if code:
+        assert p.returncode == 1 and f"error[{code}]" in p.stderr and not p.stdout, (command, p)
+    else:
+        assert (p.returncode, p.stdout, p.stderr) == (0, output, ""), (command, p)
+
+
+def modes(path, output):
+    app = root / "app"
+    run([cli, "build", path, app])
+    for command in ([cli, "start", path], [cli, "start-jit", path], [app]):
+        run(command, output)
+
+
+fallible = '''@resource
+struct Handle:
+    name: Text
+
+extend Handle:
+    function close(take self: Self) -> Result[Unit, Text]:
+        ignore stdout.write_line(self.name)
+        if self.name == "bad":
+            return Err("failed")
+        return Ok(())
+'''
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    source = root / "resource.lang"
+    modes(example, "recording sample\nfinished sample\n")
+    source.write_text(base + fallible + '''
+function finish(name: Text) -> Result[Unit, Text]:
+    val writer = Handle(name)
+    Handle.close(take writer)?
+    return Ok(())
+
+function fail() -> Result[Unit, Text]:
+    return Err("body")
+
+function process_item(early: Bool) -> Result[Unit, Text]:
+    val first = Recording("outer")
+    defer:
+        Recording.close(take first)
+    val second = Recording("inner")
+    if early:
+        Recording.close(take second)
+        return Ok(())
+    with take second:
+        fail()?
+    return Ok(())
+
+function route[T](take x: T) -> Option[T]:
+    return Some(take x)
+
+match process_item(true):
+    case Ok(_):
+        pass
+    case Err(_):
+        assert false
+match process_item(false):
+    case Err(error):
+        assert error == "body"
+    case Ok(_):
+        assert false
+val ticket = Recording("routed")
+val pending = route(take ticket)
+match take pending:
+    case Some(value):
+        Recording.close(take value)
+    case None:
+        pass
+match finish("ok"):
+    case Ok(_):
+        pass
+    case Err(_):
+        assert false
+match finish("bad"):
+    case Ok(_):
+        assert false
+    case Err(error):
+        assert error == "failed"
+''')
+    modes(source, "finished inner\nfinished outer\n" * 2 + "finished routed\nok\nbad\n")
+
+    source.write_text(base + '''
+struct Wrapper[T]:
+    value: T
+
+@resource
+struct Lock[T]:
+    id: T
+
+extend[T] Lock[T]:
+    function close(take self: Self):
+        pass
+
+function run():
+    val lk = Lock(1)
+    Lock.close(take lk)
+    val recording = Recording("boxed")
+    val box = Wrapper(take recording)
+    match take box:
+        case Wrapper(item):
+            Recording.close(take item)
+run()
+''')
+    modes(source, "finished boxed\n")
+    for code, program in [
+        ("E_RESOURCE", '''function pair(take first: Recording, take second: Recording):
+    Recording.close(take first)
+    Recording.close(take second)
+function bad() -> Result[Unit, Text]:
+    val first = Recording("x")
+    pair(take first, take open_recording()?)
+    return Ok(())'''),
+        ("E_RESOURCE", '''struct Wrapper[T]:
+    value: T
+val box = Wrapper(Recording("x"))
+match take box:
+    case Wrapper(_):
+        pass'''),
+        ("E_RESOURCE", '''function bad(inout item: Recording):
+    item = Recording("overwrite")'''),
+        ("E_RESOURCE", 'val leaked = Recording("x")'),
+        ("E_RESOURCE", 'ignore Recording("x")'),
+        ("E_RESOURCE", 'val _ = Recording("x")'),
+        ("E_RESOURCE", 'val (_, n) = (Recording("x"), 1)'),
+        ("E_RESOURCE", 'var item = Recording("x")\nitem = Recording("y")\nRecording.close(take item)'),
+        ("E_RESOURCE", 'function drop[T](take x: T):\n    pass\ndrop(take Recording("x"))'),
+        ("E_RESOURCE", 'function bad(take x: Recording, flag: Bool):\n    if flag:\n        Recording.close(take x)'),
+        ("E_RESOURCE", 'function bad() -> Result[Unit, Text]:\n    val a = Recording("x")\n    val b = open_recording()?\n    Recording.close(take a)\n    Recording.close(take b)\n    return Ok(())'),
+        ("E_RESOURCE", 'match open_recording():\n    case Ok(_):\n        pass\n    case Err(_):\n        pass'),
+        ("E_RESOURCE", 'match Recording("x"):\n    case Recording(name):\n        ignore name'),
+        ("E_RESOURCE", 'var n = 0\nwhile n < 2:\n    val a = Recording("x")\n    n += 1\n    continue'),
+        ("E_RESOURCE", 'while true:\n    val a = Recording("x")\n    break'),
+        ("E_RESOURCE", 'function view(borrow a: Recording) -> Text:\n    return a.name\nignore view(Recording("x"))'),
+        ("E_RESOURCE", 'ignore if true:\n    Recording("x")\nelse:\n    Recording("y")'),
+        ("E_RESOURCE", '@resource\nstruct Bad:\n    pass\nextend Bad:\n    function close(take self: Self):\n        Bad.close(take self)'),
+        ("E_RESOURCE", '@resource\nstruct Bad:\n    pass\nextend Bad:\n    function close(borrow self: Self):\n        pass'),
+        ("E_MOVE", 'val a = Recording("x")\nRecording.close(take a)\nRecording.close(take a)'),
+        ("E_COPY", 'val a = Recording("x")\nval b = a'),
+        ("E_MUST_USE", 'val a = Handle("x")\nHandle.close(take a)'),
+        ("E_ATTRIBUTE", '@resource\n@resource\nstruct Bad:\n    pass'),
+        ("E_ATTRIBUTE", '@resource\nfunction f():\n    pass'),
+    ]:
+        source.write_text(base + fallible + program + "\n")
+        try:
+            run([cli, "check", source], code=code)
+        except AssertionError:
+            print(program)
+            raise
+
+    (root / "handles.lang").write_text('''module handles
+@resource
+public struct File:
+    name: Text
+
+extend File:
+    function close(take self: Self):
+        ignore stdout.write_line(self.name)
+''')
+    client = root / "client.lang"
+    good = '''module client
+from handles import File
+@entry
+function main() -> ExitStatus:
+    val file = File("module")
+    File.close(take file)
+    return ExitStatus(0)
+'''
+    client.write_text(good)
+    modes(client, "module\n")
+    client.write_text(good.replace("    File.close(take file)\n", ""))
+    run([cli, "check", client], code="E_RESOURCE")
+
+    # A caller can close a returned owner. A process diagnostic cannot.
+    failure = '''
+function failed() -> Result[Unit, Recording]:
+    return Err(Recording("owner"))
+'''
+    source.write_text(base + failure + '''
+match failed():
+    case Err(owner):
+        Recording.close(take owner)
+    case Ok(_):
+        pass
+''')
+    modes(source, "finished owner\n")
+    for body in [
+        'failed()?',
+        'stdout.write_line("before")?\nfailed()?',
+        '@entry\nfunction main() -> Result[Unit, Recording]:\n    return failed()',
+        '''enum Failure:
+    Owner(value: Recording)
+
+@entry
+function main() -> Result[Unit, Failure]:
+    return Err(Failure.Owner(Recording("owner")))''',
+    ]:
+        source.write_text(base + failure + body + "\n")
+        run([cli, "check", source], code="E_RESOURCE")
+
+    # The nearest typed do returns to a caller that can take ownership.
+    source.write_text(base + failure + '''
+val recovered = do -> Result[Unit, Recording]:
+    failed()?
+    Ok(())
+match take recovered:
+    case Err(owner):
+        Recording.close(take owner)
+    case Ok(_):
+        pass
+''')
+    modes(source, "finished owner\n")

@@ -1,0 +1,86 @@
+from std import json
+
+function quote(text: Text) -> Text:
+    match json.encode(text):
+        case Ok(result):
+            return result
+        case Err(_):
+            assert false
+            return ""
+
+function render(doc: json.Document) -> Text:
+    match doc.value():
+        case json.Value.Null:
+            return "null"
+        case json.Value.String(text):
+            return quote(text)
+        case json.Value.Number(raw):
+            return raw
+        case json.Value.Boolean(flag):
+            if flag:
+                return "true"
+            return "false"
+        case _:
+            var parts: List[Text] = []
+            for (key, child) in doc:
+                val value = render(child)
+                match key:
+                    case Some(name):
+                        parts.append(quote(name) + ":" + value)
+                    case None:
+                        parts.append(value)
+            if doc.value() == json.Value.Array:
+                return "[" + ",".join(parts) + "]"
+            return "{" + ",".join(parts) + "}"
+
+function diagnostic(error: json.ParseError) -> Text:
+    match error:
+        case json.ParseError.Invalid(offset):
+            return f"invalid {offset}"
+        case json.ParseError.DuplicateKey(offset):
+            return f"duplicate {offset}"
+        case json.ParseError.DepthLimit(offset):
+            return f"depth {offset}"
+        case json.ParseError.NodeLimit(offset):
+            return f"nodes {offset}"
+
+# A two-byte big-endian size keeps arbitrary binary inputs independent.
+function frames(data: Bytes) -> Result[ExitStatus, ConsoleError]:
+    var i: UInt[64] = 0
+    while i < data.byte_length():
+        if data.byte_length() - i < 2:
+            return Ok(ExitStatus(2))
+        val size = (data[i] as UInt[64]) * 256 + (data[i + 1] as UInt[64])
+        i += 2
+        if data.byte_length() - i < size:
+            return Ok(ExitStatus(2))
+        match json.decode_bytes(data[i:i + size], max_depth = 8, max_nodes = 128):
+            case Ok(doc):
+                stdout.write_line(render(doc))?
+            case Err(json.ByteDecodeError.Encoding(EncodingError.InvalidUtf8(offset))):
+                stdout.write_line(f"utf8 {offset}")?
+            case Err(json.ByteDecodeError.Syntax(error)):
+                stdout.write_line(diagnostic(error))?
+        i += size
+    return Ok(ExitStatus(0))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() == 1:
+        match files.read_bytes(args[0]):
+            case Ok(data):
+                return frames(data)
+            case Err(_):
+                return Ok(ExitStatus(1))
+    for row in stdin.lines():
+        val text = match row:
+            case Ok(line):
+                line
+            case Err(_):
+                return Ok(ExitStatus(1))
+        match json.decode(text, max_depth = 8, max_nodes = 128):
+            case Ok(doc):
+                stdout.write_line(render(doc))?
+            case Err(error):
+                stdout.write_line(diagnostic(error))?
+    return Ok(ExitStatus(0))

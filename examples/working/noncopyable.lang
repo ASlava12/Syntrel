@@ -1,0 +1,37 @@
+# A job ticket has one owner. The label is an ordinary Text value.
+@noncopyable
+struct Ticket:
+    label: Text
+
+impl Context[Text] for Ticket:
+    function provide(borrow self: Self) -> Text:
+        return self.label
+
+    function close(take self: Self) -> Unit:
+        ignore stdout.write_line("closed " + self.label)
+
+struct Envelope[T]:
+    item: T
+
+function forward[T](take item: T) -> T:
+    return take item
+
+function label(borrow ticket: Ticket) -> Text:
+    return ticket.label
+
+function submit(take ticket: Ticket) -> Option[Envelope[Ticket]]:
+    return Some(Envelope(take ticket))
+
+function run():
+    val ticket = Ticket("report")
+    assert label(ticket) == "report"
+    val pending = forward(take ticket)
+    val job = submit(take pending)
+    match take job:
+        case Some(Envelope(resource)):
+            with val name = take resource:
+                ignore stdout.write_line("running " + name)
+        case None:
+            assert false
+
+run()

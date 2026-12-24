@@ -1,0 +1,118 @@
+module std.text
+
+public function trim(value: Text) -> Text:
+    val (start, stop) = value.trim_byte_range()
+    if start == 0 and stop == value.byte_length():
+        return value
+    return segment(value.encode_utf8(), start, stop)
+
+# Only called at UTF-8 scalar boundaries.
+function segment(data: Bytes, start: UInt[64], stop: UInt[64]) -> Text:
+    match data[start:stop].decode_utf8():
+        case Ok(value):
+            return value
+        case Err(_):
+            assert false
+            return ""
+
+public struct Lines:
+    value: Text
+    offset: UInt[64]
+
+impl Iterator[Text] for Lines:
+    function next(self: Self) -> Option[(Text, Self)]:
+        val data = self.value.encode_utf8()
+        val limit = data.byte_length()
+        if self.offset >= limit:
+            return None
+        if self.offset > 0:
+            val previous = data[self.offset - 1]
+            if previous != 10 and previous != 13:
+                return None
+            if previous == 13 and data[self.offset] == 10:
+                return None
+        match data.find_any(b"\r\n", self.offset):
+            case Some(position):
+                var following = position + 1
+                if data[position] == 13 and following < limit and data[following] == 10:
+                    following += 1
+                return Some((segment(data, self.offset, position), Lines(self.value, following)))
+            case None:
+                return Some((segment(data, self.offset, limit), Lines(self.value, limit)))
+
+impl Iterable[Lines] for Lines:
+    function iter(self: Self) -> Lines:
+        return self
+
+public function lines(value: Text) -> Lines:
+    return Lines(value, 0)
+
+## Split at the first exact occurrence. An empty or missing separator gives None.
+public function split_once(value: Text, separator: Text) -> Option[(Text, Text)]:
+    if separator.is_empty():
+        return None
+    val data = value.encode_utf8()
+    val needle = separator.encode_utf8()
+    match data.find(needle):
+        case Some(offset):
+            val after = offset + needle.byte_length()
+            return Some((segment(data, 0, offset), segment(data, after, data.byte_length())))
+        case None:
+            return None
+
+public struct Split:
+    module data: Bytes
+    module separator: Bytes
+    module offset: Option[UInt[64]]
+
+impl Iterator[Text] for Split:
+    function next(self: Self) -> Option[(Text, Self)]:
+        val start = match self.offset:
+            case Some(index):
+                index
+            case None:
+                return None
+        if not self.separator.is_empty():
+            match self.data.find(self.separator, start):
+                case Some(stop):
+                    val after = stop + self.separator.byte_length()
+                    val rest = Split(self.data, self.separator, Some(after))
+                    return Some((segment(self.data, start, stop), rest))
+                case None:
+                    pass
+        val last = segment(self.data, start, self.data.byte_length())
+        return Some((last, Split(self.data, self.separator, None)))
+
+impl Iterable[Split] for Split:
+    function iter(self: Self) -> Split:
+        return self
+
+## Iterate over non-overlapping splits, keeping empty fields. An empty separator leaves the input whole.
+public function split(value: Text, separator: Text) -> Split:
+    return Split(value.encode_utf8(), separator.encode_utf8(), Some(0))
+
+## Join all fields in order, inserting the separator only between fields.
+public function join(borrow parts: List[Text], separator: Text) -> Text:
+    return separator.join(parts)
+
+public struct SplitWhitespace:
+    module value: Text
+    module offset: UInt[64]
+
+impl Iterator[Text] for SplitWhitespace:
+    function next(self: Self) -> Option[(Text, Self)]:
+        val (start, stop) = match self.value.next_field_byte_range(self.offset):
+            case Some(bounds):
+                bounds
+            case None:
+                return None
+        val field = segment(self.value.encode_utf8(), start, stop)
+        return Some((field, SplitWhitespace(self.value, stop)))
+
+impl Iterable[SplitWhitespace] for SplitWhitespace:
+    function iter(self: Self) -> SplitWhitespace:
+        return self
+
+## Yield nonempty fields separated by one or more Unicode whitespace characters.
+public function split_whitespace(value: Text) -> SplitWhitespace:
+    return SplitWhitespace(value, 0)

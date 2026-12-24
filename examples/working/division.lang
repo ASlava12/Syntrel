@@ -1,0 +1,24 @@
+enum Division:
+    Exact(quotient: Int)
+    Remainder(quotient: Int, remainder: Int)
+    ZeroDivisor
+
+function divide(a: Int, b: Int) -> Division:
+    if b == 0:
+        return Division.ZeroDivisor
+    val quotient = a // b
+    val remainder = a % b
+    if remainder == 0:
+        return Division.Exact(quotient)
+    return Division.Remainder(remainder = remainder, quotient = quotient)
+
+function successful(result: Division) -> Bool:
+    return match result:
+        case Division.Exact(*_) | Division.Remainder(*_):
+            true
+        case Division.ZeroDivisor:
+            false
+
+function classify(a: Int, b: Int) -> record(result: Division, successful: Bool):
+    val result = divide(a, b)
+    return record(result = result, successful = successful(result))

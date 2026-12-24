@@ -1,0 +1,39 @@
+# Sum valid readings and keep processing after a bad one.
+from std import numbers, result, text
+
+enum ReadingError:
+    Invalid(raw: Text)
+    Negative(value: Int)
+
+function nonnegative(value: Int) -> Result[Int, ReadingError]:
+    if value < 0:
+        return Err(ReadingError.Negative(value))
+    return Ok(value)
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    var total = 0
+    var rejected = 0
+    for raw in args:
+        val outcome = do -> Result[Int, ReadingError]:
+            (
+                raw
+                |> text.trim
+                |> numbers.parse_int
+                |> result.map_error(it, _ => ReadingError.Invalid(raw))?
+                |> nonnegative
+            )
+
+        match outcome:
+            case Ok(value):
+                total += value
+            case Err(ReadingError.Invalid(original)):
+                rejected += 1
+                console.write_line(f"Invalid integer: {original}")?
+            case Err(ReadingError.Negative(number)):
+                rejected += 1
+                console.write_line(f"Negative reading: {number}")?
+    console.write_line(f"Sum: {total}, rejected: {rejected}")?
+    if rejected > 0:
+        return Ok(ExitStatus(2))
+    return Ok(ExitStatus(0))

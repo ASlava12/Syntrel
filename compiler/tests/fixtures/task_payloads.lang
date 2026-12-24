@@ -1,0 +1,11 @@
+function inspect(rows: List[(Int, Text, Option[Bytes], Char)], fail: Bool) -> Result[UInt[64], List[(Int, Text, Option[Bytes], Char)]]:
+    if fail:
+        return Err(rows[::-1])
+    return Ok(rows.length())
+
+function collect(left: List[(Int, Text, Option[Bytes], Char)], right: List[(Int, Text, Option[Bytes], Char)], a: Bool, b: Bool) -> Result[UInt[64], List[(Int, Text, Option[Bytes], Char)]]:
+    val (x, y) = with val group = tasks.scope():
+        val first = group.spawn(() => inspect(left, a))
+        val second = group.spawn(() => inspect(right, b))
+        (group.join(first)?, group.join(second)?)
+    return Ok(x + y)
