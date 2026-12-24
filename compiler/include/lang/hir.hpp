@@ -116,7 +116,7 @@ struct Stmt {
     std::optional<BindingPattern> pattern{}; // val/var or immutable for pattern
     std::vector<TargetAccess> target_path{}; // ordered field/index path after root local
     MatchMode match_mode{MatchMode::Statement};
-    std::vector<MatchCase> cases{};
+    std::vector<MatchCase> cases; // complete type only after MatchCase; no eager default init
     std::string diagnostic{}; // static assertion message; full Text expressions pending
     StmtKind match_assignment{StmtKind::Assign};
     friend bool operator==(const Stmt&, const Stmt&) = default;
@@ -441,7 +441,7 @@ struct Statement {
     bool exhaustive{};
     std::optional<Type> match_result{};
     std::optional<ExprKind> match_compound{};
-    std::vector<TypedCase> cases{};
+    std::vector<TypedCase> cases; // complete type only after TypedCase; no eager default init
     std::string diagnostic{};
     std::optional<LocalId> remaining{}; // hidden must-use obligation for unvisited for elements
     std::optional<LocalId> iterator_cursor{};
