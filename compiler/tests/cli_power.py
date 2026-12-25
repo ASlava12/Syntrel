@@ -17,7 +17,7 @@ for mode in ([], ["--jit"]):
     assert session.stdout == "1024\n" and not session.stderr, session
 
 with tempfile.TemporaryDirectory() as work:
-    source = Path(work) / "powers.lang"
+    source = Path(work) / "powers.lsyn"
     source.write_text('''
 function cursor(inout i: Int) -> Int:
     i += 1
@@ -159,4 +159,4 @@ function budget():
         assert subprocess.check_output([binary], text=True, timeout=10).strip() == expected
         if nm:
             symbols = subprocess.check_output([nm, binary], text=True, timeout=10)
-            assert ("new_lang_float_pow" in symbols) == ("**" in expression), expression
+            assert ("syntrel_float_pow" in symbols) == ("**" in expression), expression

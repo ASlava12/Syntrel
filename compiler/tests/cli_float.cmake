@@ -1,5 +1,5 @@
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
-set(dir "${BUILD_ROOT}/new-lang-float-${id}")
+set(dir "${BUILD_ROOT}/syntrel-float-${id}")
 file(MAKE_DIRECTORY "${dir}")
 function(run status output errors)
     execute_process(COMMAND ${ARGN} RESULT_VARIABLE got OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
@@ -8,7 +8,7 @@ function(run status output errors)
         message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-set(source "${dir}/float.lang")
+set(source "${dir}/float.lsyn")
 file(WRITE "${source}" [=[function average(a: Float[32], b: Float[32]) -> Float[32]:
     var total = a + b
     total /= 2.0

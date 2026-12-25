@@ -2,48 +2,48 @@
 
 ## Работающие исходники (прототип C++)
 
-В отличие от остальных проектных примеров, [working/factorial.lang](working/factorial.lang), [working/gcd.lang](working/gcd.lang), [working/fixed_add.lang](working/fixed_add.lang), [working/divmod.lang](working/divmod.lang), [working/geometry.lang](working/geometry.lang), [working/division.lang](working/division.lang), [working/result.lang](working/result.lang), [working/generic_functions.lang](working/generic_functions.lang), [working/interfaces.lang](working/interfaces.lang), [working/generic_interfaces.lang](working/generic_interfaces.lang) и [working/contracts.lang](working/contracts.lang) уже выполняются через C++ frontend → HIR → MIR. После [сборки](../docs/implementation.md):
+В отличие от остальных проектных примеров, [working/factorial.lsyn](working/factorial.lsyn), [working/gcd.lsyn](working/gcd.lsyn), [working/fixed_add.lsyn](working/fixed_add.lsyn), [working/divmod.lsyn](working/divmod.lsyn), [working/geometry.lsyn](working/geometry.lsyn), [working/division.lsyn](working/division.lsyn), [working/result.lsyn](working/result.lsyn), [working/generic_functions.lsyn](working/generic_functions.lsyn), [working/interfaces.lsyn](working/interfaces.lsyn), [working/generic_interfaces.lsyn](working/generic_interfaces.lsyn) и [working/contracts.lsyn](working/contracts.lsyn) уже выполняются через C++ frontend → HIR → MIR. После [сборки](../docs/implementation.md):
 
 ~~~sh
-build/compiler/new-lang run examples/working/factorial.lang factorial 30
+build/compiler/syntrel run examples/working/factorial.lsyn factorial 30
 # 265252859812191058636308480000000
-build/compiler/new-lang run examples/working/gcd.lang gcd -987654321000000000000000 123456789000000000000000
+build/compiler/syntrel run examples/working/gcd.lsyn gcd -987654321000000000000000 123456789000000000000000
 # 9000000000000000
-build/compiler/new-lang run examples/working/fixed_add.lang add 20 22
+build/compiler/syntrel run examples/working/fixed_add.lsyn add 20 22
 # 42
-build/compiler/new-lang jit examples/working/divmod.lang verify -17 5
+build/compiler/syntrel jit examples/working/divmod.lsyn verify -17 5
 # (-4, 3, true)
-build/compiler/new-lang jit examples/working/divmod.lang reverse '(12, -34)'
+build/compiler/syntrel jit examples/working/divmod.lsyn reverse '(12, -34)'
 # (-34, 12)
-build/compiler/new-lang jit examples/working/geometry.lang geometry 17 5 10 -3
+build/compiler/syntrel jit examples/working/geometry.lsyn geometry 17 5 10 -3
 # record(area = 85, origin = Point(x = 10, y = -3), perimeter = 44)
-build/compiler/new-lang jit examples/working/division.lang classify 17 5
+build/compiler/syntrel jit examples/working/division.lsyn classify 17 5
 # record(result = Division.Remainder(quotient = 3, remainder = 2), successful = true)
-build/compiler/new-lang jit examples/working/division.lang classify 20 0
+build/compiler/syntrel jit examples/working/division.lsyn classify 20 0
 # record(result = Division.ZeroDivisor, successful = false)
-build/compiler/new-lang jit examples/working/result.lang percentage 1 4
+build/compiler/syntrel jit examples/working/result.lsyn percentage 1 4
 # Result[Int, ArithmeticError].Ok(value = 25)
-build/compiler/new-lang jit examples/working/result.lang percentage 1 0
+build/compiler/syntrel jit examples/working/result.lsyn percentage 1 0
 # Result[Int, ArithmeticError].Err(error = ArithmeticError.ZeroDivisor)
-build/compiler/new-lang run examples/working/generic_functions.lang report 42 true
+build/compiler/syntrel run examples/working/generic_functions.lsyn report 42 true
 # Result[Pair[Bool, Int], Rejection].Ok(value = Pair[Bool, Int](first = true, second = 42))
-build/compiler/new-lang jit examples/working/generic_functions.lang preview 42 false
+build/compiler/syntrel jit examples/working/generic_functions.lsyn preview 42 false
 # (Option[Int].None, true)
-build/compiler/new-lang jit examples/working/interfaces.lang analyze 3 4 2
+build/compiler/syntrel jit examples/working/interfaces.lsyn analyze 3 4 2
 # record(original = 12, scaled = 48, square = 9)
-build/compiler/new-lang jit examples/working/interfaces.lang unit_area
+build/compiler/syntrel jit examples/working/interfaces.lsyn unit_area
 # 1
-build/compiler/new-lang jit examples/working/generic_interfaces.lang report 42 true
+build/compiler/syntrel jit examples/working/generic_interfaces.lsyn report 42 true
 # record(original = 42, selected = true, tagged = (42, true))
-build/compiler/new-lang jit examples/working/contracts.lang checked_area 7 6
+build/compiler/syntrel jit examples/working/contracts.lsyn checked_area 7 6
 # 42
-build/compiler/new-lang jit examples/working/arrays.lang summarize 'Array(7,-2,100000000000000000000)'
+build/compiler/syntrel jit examples/working/arrays.lsyn summarize 'Array(7,-2,100000000000000000000)'
 # record(first = 7, last = 100000000000000000000, size = 3, total = 100000000000000000005)
-build/compiler/new-lang jit examples/working/ergonomics.lang calculate 42
+build/compiler/syntrel jit examples/working/ergonomics.lsyn calculate 42
 # 59
-build/compiler/new-lang jit examples/working/ergonomics.lang advance 255
+build/compiler/syntrel jit examples/working/ergonomics.lsyn advance 255
 # 0
-build/compiler/new-lang run examples/working/ergonomics.lang choose '(42, 7)' 42
+build/compiler/syntrel run examples/working/ergonomics.lsyn choose '(42, 7)' 42
 # 7
 ~~~
 
@@ -53,13 +53,13 @@ factorial рассчитан на неотрицательный аргумен�
 
 ## telemetry_report — рабочая версия
 
-[Запускаемая утилита](working/telemetry_report.lang) читает два файла последовательно. Каждая непустая строка содержит одно целое число. Флаг `--json` ставится после путей. Пример запуска из корня проекта приведён ниже.
+[Запускаемая утилита](working/telemetry_report.lsyn) читает два файла последовательно. Каждая непустая строка содержит одно целое число. Флаг `--json` ставится после путей. Пример запуска из корня проекта приведён ниже.
 
 ```sh
 work=$(mktemp -d)
 printf '12\n-4\n7\n' > "$work/left"
 printf '20\n' > "$work/right"
-build/compiler/new-lang start-jit examples/working/telemetry_report.lang "$work/left" "$work/right" --json
+build/compiler/syntrel start-jit examples/working/telemetry_report.lsyn "$work/left" "$work/right" --json
 ```
 
 ```json
@@ -68,20 +68,20 @@ build/compiler/new-lang start-jit examples/working/telemetry_report.lang "$work/
 
 ## telemetry_report — комплексный пример целевого языка
 
-[Исходник](telemetry_report.lang) демонстрирует обработку двух текстовых файлов с целочисленными измерениями, конкурентное чтение, типизированные ошибки, конвейеры, обобщённые структуры, Option/Result, @entry, контракты, явные права доступа, политику загрузки и JSON-сериализацию. Оба исследовательских парсера приняли исходник; это проверка синтаксиса, не выполнения. Имена библиотечных API и атрибутов в этом примере проектные. Среднее вычисляет Option[Mean] без предусловия пустого набора. Группа задач ограничена только чтением; ранний Err отменяет оставшиеся задачи и дожидается завершения согласно целевому контракту. Рефлексия вынесена в отдельные примеры спецификации, чтобы не усложнять приложение неиспользуемым вычислением.
+[Исходник](telemetry_report.lsyn) демонстрирует обработку двух текстовых файлов с целочисленными измерениями, конкурентное чтение, типизированные ошибки, конвейеры, обобщённые структуры, Option/Result, @entry, контракты, явные права доступа, политику загрузки и JSON-сериализацию. Оба исследовательских парсера приняли исходник; это проверка синтаксиса, не выполнения. Имена библиотечных API и атрибутов в этом примере проектные. Среднее вычисляет Option[Mean] без предусловия пустого набора. Группа задач ограничена только чтением; ранний Err отменяет оставшиеся задачи и дожидается завершения согласно целевому контракту. Рефлексия вынесена в отдельные примеры спецификации, чтобы не усложнять приложение неиспользуемым вычислением.
 
-Предполагаемый запуск: `lang run examples/telemetry_report.lang -- first.txt second.txt --json`. Например, для файлов с измерениями `12, -4, 7` и `20` (по одному числу на строку) итог: count=4, total=35, minimum=-4, maximum=20, mean=Mean(numerator=35, denominator=4), sequence=4. При ошибке чтения или разбора возвращается соответствующий вариант ReportError. Без `--json` выводится текстовый отчёт.
+Предполагаемый запуск: `lang run examples/telemetry_report.lsyn -- first.txt second.txt --json`. Например, для файлов с измерениями `12, -4, 7` и `20` (по одному числу на строку) итог: count=4, total=35, minimum=-4, maximum=20, mean=Mean(numerator=35, denominator=4), sequence=4. При ошибке чтения или разбора возвращается соответствующий вариант ReportError. Без `--json` выводится текстовый отчёт.
 
 ## number_stats
 
-[Исходник](number_stats.lang) — пример консольной программы в спроектированном языке. Она получает произвольное количество десятичных целых чисел из аргументов, рассчитывает количество, сумму, минимум, максимум и точное среднее. Среднее выводится как несокращённое рациональное отношение суммы к количеству, не как округлённая плавающая точка: это сохраняет точность при произвольной разрядности Int.
+[Исходник](number_stats.lsyn) — пример консольной программы в спроектированном языке. Она получает произвольное количество десятичных целых чисел из аргументов, рассчитывает количество, сумму, минимум, максимум и точное среднее. Среднее выводится как несокращённое рациональное отношение суммы к количеству, не как округлённая плавающая точка: это сохраняет точность при произвольной разрядности Int.
 
 ### Интерфейс программы
 
 После появления компилятора и CLI (названия команд и расширение пока условные) можно будет запускать примерно так:
 
 ~~~sh
-lang run examples/number_stats.lang -- 12 -4 7 20
+lang run examples/number_stats.lsyn -- 12 -4 7 20
 ~~~
 
 Или после AOT-сборки:
@@ -123,17 +123,17 @@ Mean (exact): 35/4
 Проверить структуру исходника (без исполнения):
 
 ~~~sh
-./research/final_syntax/run-check.sh examples/number_stats.lang
+./research/final_syntax/run-check.sh examples/number_stats.lsyn
 ~~~
 
 ## text_stats
 
-[Исходник](text_stats.lang) — второй сквозной пример: получает один путь из CLI, читает текст через область ресурса, вычисляет количество строк и слов, выводит результат либо типизированную ошибку.
+[Исходник](text_stats.lsyn) — второй сквозной пример: получает один путь из CLI, читает текст через область ресурса, вычисляет количество строк и слов, выводит результат либо типизированную ошибку.
 
 После реализации frontend/std возможный запуск:
 
 ~~~sh
-lang run examples/text_stats.lang -- sample.txt
+lang run examples/text_stats.lsyn -- sample.txt
 ~~~
 
 Для файла с содержимым:
@@ -156,10 +156,10 @@ Words: 4
 
 ## batch_sum
 
-[Исходник](batch_sum.lang) — пример независимых групп аргументов с локальной обработкой ошибок. Каждый аргумент — список целых чисел, разделённых запятыми. Ошибка одной группы не мешает обработке остальных:
+[Исходник](batch_sum.lsyn) — пример независимых групп аргументов с локальной обработкой ошибок. Каждый аргумент — список целых чисел, разделённых запятыми. Ошибка одной группы не мешает обработке остальных:
 
 ~~~sh
-lang run examples/batch_sum.lang -- 1,2 "bad,9" 5,-2
+lang run examples/batch_sum.lsyn -- 1,2 "bad,9" 5,-2
 ~~~
 
 Ожидаемый stdout:

@@ -4,7 +4,7 @@
 
 ## 1. Проблема на реальном примере
 
-Существующий `examples/number_stats.lang` принимает список аргументов командной строки переменной длины. Для выделения первого числа требовалась следующая схема:
+Существующий `examples/number_stats.lsyn` принимает список аргументов командной строки переменной длины. Для выделения первого числа требовалась следующая схема:
 
 ~~~lang
 if arguments.is_empty():
@@ -43,7 +43,7 @@ for argument in arguments[1:]:
 
 ## 4. Демонстрация CLI
 
-В `calculate` первого [CLI-примера](../../examples/number_stats.lang) выделение аргументов теперь использует один match:
+В `calculate` первого [CLI-примера](../../examples/number_stats.lsyn) выделение аргументов теперь использует один match:
 
 ~~~lang
 val (first_text, remaining) = match arguments:

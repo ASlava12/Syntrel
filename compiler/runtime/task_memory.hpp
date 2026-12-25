@@ -17,16 +17,16 @@ struct Domain {
 struct Memory {
     const Domain* ops[3]{};
     void* contexts[3]{};
-    const new_lang_payload_domain* leaves[2]{};
-    new_lang_payload_account* parents[3]{};
-    new_lang_payload_account* accounts[3]{};
+    const syntrel_payload_domain* leaves[2]{};
+    syntrel_payload_account* parents[3]{};
+    syntrel_payload_account* accounts[3]{};
     uint32_t status{};
     void* copy(unsigned kind,const void* source) {
         if (!source || status) return nullptr;
         return ops[kind]->copy(contexts[kind],*this,source);
     }
 };
-inline uint64_t credit(const new_lang_payload_account& account,unsigned i,unsigned n) {
+inline uint64_t credit(const syntrel_payload_account& account,unsigned i,unsigned n) {
     return share(account.limit-account.live,i,n);
 }
 // Only the parent splices allocation chains, after every worker has joined.

@@ -66,14 +66,14 @@ with tempfile.TemporaryDirectory() as work:
     check_data(larger, data)
     check_data(larger, b"x" * 65535 + b"\r\n\n")
     check_data(modes(source, directory, "--blob-bytes", "4096"), b"x"*65535 + b"\n")
-    explicit = directory / "explicit.lang"
+    explicit = directory / "explicit.lsyn"
     explicit.write_text(Path(source).read_text().replace("files.chunks(path)", "files.chunks(path, size = 65536)"))
     check_error(modes(explicit, directory, "--blob-bytes", "65535"), path, "TooLarge")
 
     # One occurrence of every byte plus two extra 0xff bytes. Avoid
     # decoding raw data, including bytes negative on signed-char hosts.
     path.write_bytes(bytes(range(256)) + b"\xff\xff")
-    probe = directory / "probe.lang"
+    probe = directory / "probe.lsyn"
     probe.write_text("""@entry
 function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     val raw = files.read_bytes(args[0])?
@@ -127,7 +127,7 @@ function main() -> Result[ExitStatus, FileError]:
 
     # Keep a low descriptor ceiling for the loop, after the compiler has
     # already built the executable. Repeated early returns must close files.
-    scope = Path(__file__).parent / "fixtures" / "stream_scope.lang"
+    scope = Path(__file__).parent / "fixtures" / "stream_scope.lsyn"
     for command in modes(scope, directory):
         path.write_bytes(b"abcd")
         run(["sh", "-c", 'ulimit -n 64 && exec "$@"', "scope", *command, path, directory / "missing"])

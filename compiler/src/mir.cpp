@@ -1232,13 +1232,13 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         expect(args[0],Type::text(),s);
         expect(inst.result.type,Type::unit(),s);break;
     case Op::StreamBind:
-        if (!inst.index || *inst.index>NEW_LANG_HANDOFF_TEXT) fail("invalid reader mode",s);
+        if (!inst.index || *inst.index>SYNTREL_HANDOFF_TEXT) fail("invalid reader mode",s);
         if (!args.empty()) {
             arity(1);
             if (*inst.index!=2) fail("only line readers accept a byte limit",s);
             expect(args[0],Type::natural(64),s);
         }
-        expect(inst.result.type,Type::reader(*inst.index==0 || *inst.index==NEW_LANG_HANDOFF_BYTES),s);
+        expect(inst.result.type,Type::reader(*inst.index==0 || *inst.index==SYNTREL_HANDOFF_BYTES),s);
         break;
     case Op::ReaderNext:
         arity(1);
@@ -1584,9 +1584,9 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
                             top=i.result.id;
                         }
                         else if (i.op==Op::StreamBind) {
-                            if (*i.index>=NEW_LANG_HANDOFF_BYTES) {
+                            if (*i.index>=SYNTREL_HANDOFF_BYTES) {
                                 if (!f.declared_result().returns_reader() || parent.at(*top) || !bound.contains(*top) ||
-                                    (stream_mode.at(*top)==0)!=(*i.index==NEW_LANG_HANDOFF_BYTES))
+                                    (stream_mode.at(*top)==0)!=(*i.index==SYNTREL_HANDOFF_BYTES))
                                     fail("reader handoff requires one local bound reader of the declared kind",i.span);
                                 handoff=i.result.id;
                             } else {

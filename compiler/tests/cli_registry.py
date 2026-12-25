@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 cli = Path(sys.argv[1]).resolve()
-header = "new-lang-registry 1\n"
+header = "syntrel-registry 1\n"
 release = "tools 1.0.0 git+https://example.invalid/tools.git#" + "a" * 40
 preview = release.replace("1.0.0", "2.0.0-rc.1+build.2").replace("a" * 40, "b" * 64)
 
@@ -35,4 +35,4 @@ with tempfile.TemporaryDirectory() as work:
     verify(large + "\n" + release, "duplicate registry entry")
     entries = "".join("\n" + release.replace("tools ", f"tools{i} ") for i in range(16384))
     verify(header + release + entries, "new releases: 16384", 0)
-    verify("new-lang-registry 2\n", "unsupported registry")
+    verify("syntrel-registry 2\n", "unsupported registry")

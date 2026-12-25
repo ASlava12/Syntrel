@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
 
     def verify(directory, expected):
-        options = ["--package", directory / "package.nlpkg", directory / "main.lang"]
+        options = ["--package", directory / "package.nlpkg", directory / "main.lsyn"]
         for command in ["start", "start-jit"]:
             assert run(command, *options) == expected
         binary = root / "comparison"
@@ -42,11 +42,11 @@ with tempfile.TemporaryDirectory() as work:
     for n in (1, 2):
         folder = f"lib{n}"
         package("demo.meter", f"{n}.0.0", folder, "module data\n")
-        write(root / folder / "internal.lang", f"""module internal
+        write(root / folder / "internal.lsyn", f"""module internal
 public function multiplier() -> Int:
     return {n}
 """)
-        write(root / folder / "data.lang", """module data
+        write(root / folder / "data.lsyn", """module data
 from internal import multiplier
 
 public struct Reading:
@@ -61,7 +61,7 @@ public function number(value: Reading) -> Int:
         # No alias needed when the two versions are reached transitively.
         package(f"adapter{n}", "1.0.0", f"adapter{n}",
                 f"module adapter{n}\ndependency demo.meter {n}.0.0 ../{folder}/package.nlpkg\n")
-        write(root / f"adapter{n}" / f"adapter{n}.lang", f"""module adapter{n}
+        write(root / f"adapter{n}" / f"adapter{n}.lsyn", f"""module adapter{n}
 import data
 public function sample(n: Int) -> data.Reading:
     return data.measure(n)
@@ -71,7 +71,7 @@ public function read(value: data.Reading) -> Int:
 
     edges = "".join(f"dependency adapter{n} 1.0.0 ../adapter{n}/package.nlpkg\n" for n in (1, 2))
     manifest = package("demo", "1.0.0", "client", edges)
-    main = write(manifest.parent / "main.lang", """import adapter1
+    main = write(manifest.parent / "main.lsyn", """import adapter1
 import adapter2
 
 val first = adapter1.read(adapter1.sample(12))
@@ -121,13 +121,13 @@ function sample() -> Int:
         prefix = "previous" if n == 1 else "updated"
         dep = f"dependency {prefix}=demo.meter {n}.0.0 ../lib{n}/package.nlpkg\n"
         release = package("api", f"1.0.{n}", f"api{n}", "module service\ncomponent service.read\n" + dep)
-        write(release.parent / "service.lang", f"""module service
+        write(release.parent / "service.lsyn", f"""module service
 import {prefix}.data as sensor
 public function read() -> sensor.Reading:
     return sensor.measure(1)
 """)
         releases.append(release)
-    consumer = write(root / "test.lang", "from service import read\nval reading = read()\n")
+    consumer = write(root / "test.lsyn", "from service import read\nval reading = read()\n")
     run("check-release", *releases, "--client", "service", consumer, status=3,
         messages=("CLIENT checked", "BREAK service::read", "BREAK component service::read", *names, "minimum major"))
     # Changing only the import alias must not alter a public or binary contract.
@@ -142,7 +142,7 @@ public function read() -> sensor.Reading:
                 f"dependency a=demo.meter {left}.0.0 ../lib{left}/package.nlpkg\n"
                 f"dependency b=demo.meter {right}.0.0 ../lib{right}/package.nlpkg\n")
 
-    script = write(swap / "main.lang", """import a.data as first
+    script = write(swap / "main.lsyn", """import a.data as first
 import b.data as second
 val a = first.number(first.measure(1))
 val b = second.number(second.measure(1))

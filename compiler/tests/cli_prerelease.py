@@ -23,8 +23,8 @@ with tempfile.TemporaryDirectory() as work:
     before = root / "before" / "package.nlpkg"
     after = root / "after" / "package.nlpkg"
     body = "module data\npublic function read(n: Int) -> Int:\n    return n\n"
-    old = before.parent / "data.lang"
-    new = after.parent / "data.lang"
+    old = before.parent / "data.lsyn"
+    new = after.parent / "data.lsyn"
     old.write_text(body)
     new.write_text(body)
 
@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory() as work:
     compare("2.0.0-rc.1", "2.0.0", 4, "REVIEW")
 
     manifest = root / "app" / "package.nlpkg"
-    source = manifest.parent / "main.lang"
+    source = manifest.parent / "main.lsyn"
     source.write_text("from data import read\nval n = read()\nconsole.write_line(f\"{n}\")?\n")
     lock = manifest.parent / "package.nlpkg.lock"
     opts = ["--package", manifest, source]
@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory() as work:
         folder = root / "catalog" / version
         folder.mkdir()
         publish(folder / "package.nlpkg", version)
-        (folder / "data.lang").write_text(f"module data\npublic function read() -> Int:\n    return {value}\n")
+        (folder / "data.lsyn").write_text(f"module data\npublic function read() -> Int:\n    return {value}\n")
 
     add("1.2.0-rc.2", 2)
     add("1.2.0-rc.10+ci.07", 10)

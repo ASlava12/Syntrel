@@ -378,7 +378,7 @@ struct PackageGraph::Resolver {
                 if (best==0) return;
                 depth=split_depth;
             } catch (const Unavailable&) {
-                if (!first) first.emplace("E_FETCH","missing registry release; run new-lang fetch <manifest>");
+                if (!first) first.emplace("E_FETCH","missing registry release; run syntrel fetch <manifest>");
             } catch (const Pruned&) {
                 depth=split_depth;
             } catch (const Diagnostic& d) {
@@ -405,7 +405,7 @@ bool PackageGraph::add_release(const std::string& path,const std::string& spec,G
     for (const auto& [name,_]:package.modules) {
         auto file=name;
         std::replace(file.begin(),file.end(),'.','/');
-        if (!git.contains(revision,file+".lang"))
+        if (!git.contains(revision,file+".lsyn"))
             throw Diagnostic("E_REGISTRY","missing public module '"+name+"'");
     }
     for (const auto& [_,dep]:package.dependencies)
@@ -487,8 +487,8 @@ PackageGraph::Resolution PackageGraph::resolve(const Package& importer,const std
     std::string relative=name;
     std::replace(relative.begin(),relative.end(),'.','/');
     std::error_code ec;
-    bool local=importer.snapshot.empty()?fs::exists(fs::path(importer.directory)/(relative+".lang"),ec):
-        git_.contains(importer.snapshot,relative+".lang");
+    bool local=importer.snapshot.empty()?fs::exists(fs::path(importer.directory)/(relative+".lsyn"),ec):
+        git_.contains(importer.snapshot,relative+".lsyn");
     if (ec) throw Diagnostic("E_IO","cannot check local module '"+name+"'",at);
     if (local || importer.modules.contains(name))
         throw Diagnostic("E_PACKAGE","local module '"+name+"' conflicts with dependency '"+selected->name+"'",at);

@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as work:
     def manifest(directory, name, declarations="", version="1.0.0"):
         return write(root / directory / "package.nlpkg", f"package {name}\nversion {version}\n{declarations}")
 
-    example_args = ["--package", example / "package.nlpkg", example / "main.lang"]
+    example_args = ["--package", example / "package.nlpkg", example / "main.lsyn"]
     for command in ["start", "start-jit"]:
         run(command, *example_args, output="Remaining: 16\n")
     binary = root / "monitor"
@@ -47,11 +47,11 @@ with tempfile.TemporaryDirectory() as work:
 
     # Diamond graph with a private helper in the common leaf and a space in its path.
     leaf = manifest("shared lib", "shared", "module math.scale\n", "2.0.0+local")
-    helper = write(leaf.parent / "internal.lang", """module internal
+    helper = write(leaf.parent / "internal.lsyn", """module internal
 public function factor() -> Int:
     return 3
 """)
-    write(leaf.parent / "math" / "scale.lang", """module math.scale
+    write(leaf.parent / "math" / "scale.lsyn", """module math.scale
 from internal import factor
 public function scale(value: Int) -> Int:
     return value * factor()
@@ -59,7 +59,7 @@ public function scale(value: Int) -> Int:
     dep = "dependency shared 2.0.0+local ../shared lib/package.nlpkg\n"
     for package in ["left", "right"]:
         manifest(package, package, f"module {package}\n" + dep)
-        write(root / package / f"{package}.lang", f"""module {package}
+        write(root / package / f"{package}.lsyn", f"""module {package}
 from math.scale import scale
 public function compute(n: Int) -> Int:
     return scale(n)
@@ -71,7 +71,7 @@ import right
 function answer() -> Int:
     return left.compute(2) + right.compute(4)
 """
-    main = write(app.parent / "src" / "main.lang", body)
+    main = write(app.parent / "src" / "main.lsyn", body)
     opts = ["--package", app]
     for command in ["run", "jit"]:
         run(command, *opts, main, "answer", output="18\n")
@@ -87,11 +87,11 @@ function answer() -> Int:
     write(main, "from math.scale import scale\n" + body)
     run("check", *opts, main, error="E_IMPORT")
     write(main, body)
-    shadow = write(app.parent / "left.lang", "module left\n")
+    shadow = write(app.parent / "left.lsyn", "module left\n")
     run("check", *opts, main, error="conflicts with dependency")
     shadow.unlink()
     # Existing modules cannot bypass visibility through the name cache.
-    right = root / "right" / "right.lang"
+    right = root / "right" / "right.lsyn"
     previous = right.read_text()
     write(right, previous.replace("from math.scale import scale", "from left import compute as scale"))
     run("check", *opts, main, error="cannot load module 'left'")
@@ -116,14 +116,14 @@ function answer() -> Int:
         run("check", *opts, main, error=error)
     # A nested dependency cannot be reached by spelling its private file as a local import.
     manifest("app/vendor", "vendor", "module library\n")
-    write(app.parent / "vendor" / "hidden.lang", "module vendor.hidden\n")
+    write(app.parent / "vendor" / "hidden.lsyn", "module vendor.hidden\n")
     manifest("app", "demo", edges + "dependency vendor 1.0.0 vendor/package.nlpkg\n")
     write(main, "import vendor.hidden\n" + body)
     run("check", *opts, main, error="belongs to nested package")
 
     # A running session must re-read every pin even if no source file changed.
     live = manifest("live", "live", dep)
-    script = write(live.parent / "main.lang", """from math.scale import scale
+    script = write(live.parent / "main.lsyn", """from math.scale import scale
 val value = scale(7)
 console.write_line(f"{value}")?
 """)
@@ -163,12 +163,12 @@ console.write_line(f"{value}")?
     for version, number in [("1.0.0", "1"), ("1.0.1", "2")]:
         manifest("lib" + number, "library", "module data\n", number + ".0.0")
         value = '"error"' if number == "1" else "false"
-        write(root / ("lib" + number) / "data.lang", f"""module data
+        write(root / ("lib" + number) / "data.lsyn", f"""module data
 public function read() -> Result[Int]:
     return Err({value})
 """)
         pkg = manifest(version, "demo", f"module service\ndependency library {number}.0.0 ../lib{number}/package.nlpkg\n", version)
-        write(pkg.parent / "service.lang", """module service
+        write(pkg.parent / "service.lsyn", """module service
 from data import read
 public function fetch() -> Result[Int]:
     return read()

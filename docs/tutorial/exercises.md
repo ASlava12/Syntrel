@@ -4,7 +4,7 @@
 
 ## Расстояние
 
-В конце `numbers.lang` добавьте функцию с проверяемым обещанием о знаке результата.
+В конце `numbers.lsyn` добавьте функцию с проверяемым обещанием о знаке результата.
 
 ```text
 function distance(a: Int, b: Int) -> Int:
@@ -16,16 +16,16 @@ function distance(a: Int, b: Int) -> Int:
 ```
 
 ```sh
-new-lang run numbers.lang distance 3 10
-new-lang run numbers.lang distance 10 3
-new-lang run numbers.lang distance 4 4
+syntrel run numbers.lsyn distance 3 10
+syntrel run numbers.lsyn distance 10 3
+syntrel run numbers.lsyn distance 4 4
 ```
 
 Ожидаются `7`, `7`, `0`. Условие `ensures` относится к обоим выходам из функции.
 
 ## Сумма
 
-В `pipeline.lang` удалите шаг `map`, переименуйте функцию в `positive_sum` и обновите её вызов и подпись результата.
+В `pipeline.lsyn` удалите шаг `map`, переименуйте функцию в `positive_sum` и обновите её вызов и подпись результата.
 
 ```text
 function positive_sum(values: List[Int]) -> Int:
@@ -40,7 +40,7 @@ function positive_sum(values: List[Int]) -> Int:
 
 ## Пустые строки
 
-В `files.lang` перед циклом добавьте `var skipped = 0`. Внутри цикла замените условие пропуска.
+В `files.lsyn` перед циклом добавьте `var skipped = 0`. Внутри цикла замените условие пропуска.
 
 ```text
         if raw.is_empty():
@@ -56,9 +56,9 @@ function positive_sum(values: List[Int]) -> Int:
 
 ```sh
 printf '12\n   \n-4' > test.txt
-new-lang start files.lang test.txt
+syntrel start files.lsyn test.txt
 printf '12\n\nошибка' > test.txt
-new-lang start files.lang test.txt
+syntrel start files.lsyn test.txt
 ```
 
 Первый запуск должен показать одну пропущенную строку и среднее `8/2`. Второй сообщит об ошибке в строке 3. Счётчик `line_number` должен увеличиваться на каждой строке, включая пропущенные.

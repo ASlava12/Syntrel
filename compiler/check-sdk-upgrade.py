@@ -18,7 +18,7 @@ def main():
         package["verify"](path)
 
     def metadata(path):
-        return json.loads((path / "share/new-lang/sdk.json").read_text())
+        return json.loads((path / "share/syntrel/sdk.json").read_text())
 
     versions = [metadata(path)["version"] for path in (old, new)]
     if versions[0] == versions[1]:
@@ -40,8 +40,8 @@ def main():
             # the candidate. Keep every executable through both rollbacks.
             for kit in ([old, new] if index == 1 else [target]):
                 app = root / f"summary-{len(apps)}"
-                subprocess.run([current / "bin/new-lang", "build",
-                                kit / "share/new-lang/examples/log_summary.lang", app],
+                subprocess.run([current / "bin/syntrel", "build",
+                                kit / "share/syntrel/examples/log_summary.lsyn", app],
                                cwd=root, check=True, timeout=90)
                 apps.append(app)
             for app in apps:

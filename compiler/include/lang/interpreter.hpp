@@ -24,7 +24,7 @@ enum class ProcessAccess {Unavailable,Local};
 // resource limits are diagnostic failures, not user-visible Result values.
 Value interpret(const VerifiedModule& module, std::string_view entry,
                 const std::vector<Value>& arguments = {}, ExecutionLimits limits = {},
-                ExecutionMetrics* metrics = nullptr,const new_lang_console_sink* sink=nullptr,
+                ExecutionMetrics* metrics = nullptr,const syntrel_console_sink* sink=nullptr,
                 FileAccess files=FileAccess::Unavailable,ProcessAccess processes=ProcessAccess::Unavailable);
 // The private REPL entry transports interpreter Values directly. Shared
 // identities never enter the packed external ABI.
@@ -32,6 +32,6 @@ Value interpret(const VerifiedModule& module, std::string_view entry,
 // Slot zero is reserved for standalone interpreter calls.
 using CellModules = std::map<std::uint32_t,std::shared_ptr<const VerifiedModule>>;
 Value interpret_cell(const VerifiedModule& module,const std::vector<Value>& bindings,
-                     ExecutionLimits limits={},const new_lang_console_sink* sink=nullptr,
+                     ExecutionLimits limits={},const syntrel_console_sink* sink=nullptr,
                      const CellModules* retained=nullptr,std::uint32_t slot=0);
 }

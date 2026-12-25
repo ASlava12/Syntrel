@@ -49,7 +49,7 @@ def run(*cmd, stdin="", output="", error=None):
 
 stack_error = "insufficient native stack space"
 with tempfile.TemporaryDirectory() as work:
-    src = Path(work) / "depth.lang"
+    src = Path(work) / "depth.lsyn"
     app = Path(work) / "app"
     for body in (direct, indirect):
         src.write_text(body + entry)

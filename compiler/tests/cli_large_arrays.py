@@ -16,7 +16,7 @@ def run(*args, expected="", error=None):
 
 
 with tempfile.TemporaryDirectory() as work:
-    src = Path(work) / "arrays.lang"
+    src = Path(work) / "arrays.lsyn"
     binary = Path(work) / "arrays"
     src.write_text("""function name() -> Text:
     var a = array.fill("hello", 5000)

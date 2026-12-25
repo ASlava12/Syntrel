@@ -6,7 +6,7 @@ import tempfile
 
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as work:
-    src = Path(work) / "format.lang"
+    src = Path(work) / "format.lsyn"
     app = Path(work) / "app"
     fields = "{step(inout i, stop)?}" * 513
     src.write_text('''function step(inout i: Int, stop: Int) -> Result[Int, Bool]:

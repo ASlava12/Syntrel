@@ -97,7 +97,7 @@ def verify(args, directory):
             f"-DLANG_REQUIRE_LLVM_VERSION={args.version}", "-DCMAKE_BUILD_TYPE=Release",
             f"-DCMAKE_CXX_COMPILER={args.cxx}")
     command("cmake", "--build", build, "--parallel", args.jobs)
-    cli = build / "compiler/new-lang"
+    cli = build / "compiler/syntrel"
     links = subprocess.check_output(["otool", "-L", str(cli)], text=True)
     if str(llvm_lib.resolve()) not in links:
         raise RuntimeError("Built CLI did not link the isolated LLVM library")

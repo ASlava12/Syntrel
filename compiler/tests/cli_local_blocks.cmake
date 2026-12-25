@@ -9,7 +9,7 @@ function(run status output errors)
         message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-set(probe "${dir}/blocks.lang")
+set(probe "${dir}/blocks.lsyn")
 file(WRITE "${probe}" [=[type Number = Result[Int, Bool]
 
 function checked(n: Int) -> Result[Int, Bool]:

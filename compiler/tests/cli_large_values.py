@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as work:
     with path.open("wb") as stream:
         stream.seek(2**26 - 1)
         stream.write("💡".encode())
-    source = root / "large.lang"
+    source = root / "large.lsyn"
     source.write_text("""@entry
 function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     val path = args[0]

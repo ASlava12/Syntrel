@@ -33,8 +33,8 @@ stats("${dir}/stats")
 
 # Imported modules are available outside the compiler tree. Both import
 # spellings share one copy, and a local file cannot replace std.text.
-file(WRITE "${dir}/std/text.lang" "invalid local file")
-file(WRITE "${dir}/probe.lang" [=[from std import text as strings
+file(WRITE "${dir}/std/text.lsyn" "invalid local file")
+file(WRITE "${dir}/probe.lsyn" [=[from std import text as strings
 import std.text
 from std.numbers import parse_int, IntParseError
 
@@ -97,29 +97,29 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     return Ok(ExitStatus(0))
 ]=])
 foreach(mode start start-jit)
-    run(0 "" "^$" "${CLI}" "${mode}" probe.lang)
+    run(0 "" "^$" "${CLI}" "${mode}" probe.lsyn)
 endforeach()
-run(0 "" "^$" "${CLI}" build probe.lang "${dir}/probe")
+run(0 "" "^$" "${CLI}" build probe.lsyn "${dir}/probe")
 run(0 "" "^$" "${dir}/probe")
-file(WRITE "${dir}/join.lang" [=[@entry
+file(WRITE "${dir}/join.lsyn" [=[@entry
 function main() -> Result[ExitStatus, ConsoleError]:
     val joined = "--".join(["ab", "", "cd"])
     assert joined.byte_length() == 8
     return Ok(ExitStatus(0))
 ]=])
 foreach(mode start start-jit)
-    run(0 "" "^$" "${CLI}" "${mode}" --blob-bytes 8 join.lang)
-    run(1 "" "E_LIMIT.*exceeds byte budget" "${CLI}" "${mode}" --blob-bytes 7 join.lang)
-    run(1 "" "E_LIMIT.*live payload" "${CLI}" "${mode}" --blob-live-bytes 14 join.lang)
+    run(0 "" "^$" "${CLI}" "${mode}" --blob-bytes 8 join.lsyn)
+    run(1 "" "E_LIMIT.*exceeds byte budget" "${CLI}" "${mode}" --blob-bytes 7 join.lsyn)
+    run(1 "" "E_LIMIT.*live payload" "${CLI}" "${mode}" --blob-live-bytes 14 join.lsyn)
 endforeach()
-run(0 "" "^$" "${CLI}" build --blob-bytes 8 join.lang "${dir}/join-ok")
+run(0 "" "^$" "${CLI}" build --blob-bytes 8 join.lsyn "${dir}/join-ok")
 run(0 "" "^$" "${dir}/join-ok")
-run(0 "" "^$" "${CLI}" build --blob-bytes 7 join.lang "${dir}/join-limit")
+run(0 "" "^$" "${CLI}" build --blob-bytes 7 join.lsyn "${dir}/join-limit")
 run(1 "" "E_LIMIT.*exceeds byte budget" "${dir}/join-limit")
 # A fully materialized traversal would exceed the execution budget here.
 string(REPEAT "x\n" 70000 tail)
 file(WRITE "${dir}/many" "first\n${tail}")
-file(WRITE "${dir}/early.lang" [=[from std.text import lines, split
+file(WRITE "${dir}/early.lsyn" [=[from std.text import lines, split
 
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, FileError]:
@@ -133,12 +133,12 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     return Ok(ExitStatus(3))
 ]=])
 foreach(mode start start-jit)
-    run(0 "" "^$" "${CLI}" "${mode}" early.lang many)
+    run(0 "" "^$" "${CLI}" "${mode}" early.lsyn many)
 endforeach()
-run(0 "" "^$" "${CLI}" build early.lang "${dir}/early")
+run(0 "" "^$" "${CLI}" build early.lsyn "${dir}/early")
 run(0 "" "^$" "${dir}/early" many)
 # Streaming through the entire input must fit even a one-element list budget.
-file(WRITE "${dir}/stream.lang" [=[from std import text
+file(WRITE "${dir}/stream.lsyn" [=[from std import text
 
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
@@ -151,10 +151,10 @@ function main() -> Result[ExitStatus, ConsoleError]:
     return Ok(ExitStatus(0))
 ]=])
 foreach(mode start start-jit)
-    run(0 "" "^$" "${CLI}" "${mode}" --list-elements 1 stream.lang)
+    run(0 "" "^$" "${CLI}" "${mode}" --list-elements 1 stream.lsyn)
 endforeach()
-run(0 "" "^$" "${CLI}" build --list-elements 1 stream.lang "${dir}/stream")
+run(0 "" "^$" "${CLI}" build --list-elements 1 stream.lsyn "${dir}/stream")
 run(0 "" "^$" "${dir}/stream")
-file(WRITE "${dir}/private.lang" "from std.text import segment\n")
-run(1 "" "E_VISIBILITY" "${CLI}" check private.lang)
+file(WRITE "${dir}/private.lsyn" "from std.text import segment\n")
+run(1 "" "E_VISIBILITY" "${CLI}" check private.lsyn)
 file(REMOVE_RECURSE "${dir}")

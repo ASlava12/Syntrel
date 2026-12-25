@@ -26,7 +26,7 @@ def modes(source, output):
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    source = root / "test.lang"
+    source = root / "test.lsyn"
     modes(example, "running report\nclosed report\n")
     source.write_text(header + '''
 function checked(take ticket: Ticket) -> Result[Ticket, Text]:
@@ -104,7 +104,7 @@ match take saved:
             print(program)
             raise
 
-    (root / "tokens.lang").write_text('''module tokens
+    (root / "tokens.lsyn").write_text('''module tokens
 @noncopyable
 public struct Key:
     number: Int

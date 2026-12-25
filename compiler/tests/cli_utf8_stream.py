@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as work:
         check(programs, prefix + "😀".encode()[:position])
         check(programs, prefix + "😀".encode()[:position] + b"X")
 
-    echo = root / "echo.lang"
+    echo = root / "echo.lsyn"
     echo.write_text("""@entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     for part in files.text_chunks(args[0], 1):
@@ -68,7 +68,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
 
     # Keep every prefix live across 64 readers. The invalid suffix is still
     # charged as physical I/O, even when the returned Text is only one byte.
-    retain = Path(__file__).parent / "fixtures" / "retain_prefixes.lang"
+    retain = Path(__file__).parent / "fixtures" / "retain_prefixes.lsyn"
     path.write_bytes(b"a\xff" + b"x" * (2**20 - 2))
     # The last read needs two bytes to encounter the invalid byte. With
     # only one left, it yields "a" then reports a budget error on the probe.

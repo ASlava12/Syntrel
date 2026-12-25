@@ -14,7 +14,7 @@ struct Termination {
     uint32_t signal{};
 };
 struct Capture {
-    new_lang_child_status status{NEW_LANG_CHILD_UNAVAILABLE};
+    syntrel_child_status status{SYNTREL_CHILD_UNAVAILABLE};
     bool signaled{};
     uint32_t detail{};
     uint64_t argument_index{};

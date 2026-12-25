@@ -38,7 +38,7 @@ def across_modes(program, message, line, column):
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work).resolve()
-    source = root / "iteration.lang"
+    source = root / "iteration.lsyn"
     binary = root / "app"
     numbered = '''struct Source:
     var n: Int

@@ -26,10 +26,10 @@
 
 using namespace lang;
 namespace {
-const Span site{"native.lang",10,11};
-const Span add_site{"native.lang",20,23};
-const Span call_site{"native.lang",30,35};
-const Span ret_site{"native.lang",40,44};
+const Span site{"native.lsyn",10,11};
+const Span add_site{"native.lsyn",20,23};
+const Span call_site{"native.lsyn",30,35};
+const Span ret_site{"native.lsyn",40,44};
 const Type B=Type::boolean();
 const Type U=Type::unit();
 const Type I=Type::integer(16);
@@ -68,7 +68,7 @@ class Temp {
 public:
     Temp() {
         llvm::SmallString<128> path;
-        if (auto ec=llvm::sys::fs::createUniqueDirectory("new-lang-native-tests",path))
+        if (auto ec=llvm::sys::fs::createUniqueDirectory("syntrel-native-tests",path))
             throw std::runtime_error(ec.message());
         path_=path.str().str();
     }
@@ -105,11 +105,11 @@ void components(const std::string& cli) {
     constexpr std::string_view console=R"(function emit() -> Result[Unit, ConsoleError]:
     return console.write("abc")
 )";
-    const auto source=temp.path("module.lang");
+    const auto source=temp.path("module.lsyn");
     const auto image=temp.path("first.component");
     const auto replacement=temp.path("second.component");
     const auto console_image=temp.path("console.component");
-    const auto expected=hir::compile(frontend::parse(one,"contract.lang"));
+    const auto expected=hir::compile(frontend::parse(one,"contract.lsyn"));
     const auto& fn=expected.function("value");
     write_file(source,one);
     run_command(cli,{"build-component",source,"value",image});
@@ -148,10 +148,10 @@ void components(const std::string& cli) {
     }
     check(NativeComponent(fn,image).execute({})==number(I,23),"new instance must find the replacement after prior handles release");
 
-    const auto console_contract=hir::compile(frontend::parse(console,"contract.lang"));
+    const auto console_contract=hir::compile(frontend::parse(console,"contract.lsyn"));
     NativeComponent active(console_contract.function("emit"),console_image,ComponentRetention::Cold,std::chrono::milliseconds(0));
     struct SinkState {NativeComponent* component; bool called{},evicted{};} state{&active};
-    const new_lang_console_sink sink{&state,[](void* user,uint32_t,const uint8_t*,uint64_t size,uint64_t* written)->int32_t {
+    const syntrel_console_sink sink{&state,[](void* user,uint32_t,const uint8_t*,uint64_t size,uint64_t* written)->int32_t {
         auto& state=*static_cast<SinkState*>(user);
         state.called=true;
         state.evicted=state.component->collect_idle();
@@ -173,11 +173,11 @@ class Loaded {
     void* handle_{};
 public:
     NativeObject object;
-    new_lang_entry_fn invoke{};
-    new_lang_entry_big_fn invoke_big{};
-    new_lang_entry_values_fn invoke_values{};
-    new_lang_entry_lists_fn invoke_lists{};
-    new_lang_entry_io_fn invoke_io{};
+    syntrel_entry_fn invoke{};
+    syntrel_entry_big_fn invoke_big{};
+    syntrel_entry_values_fn invoke_values{};
+    syntrel_entry_lists_fn invoke_lists{};
+    syntrel_entry_io_fn invoke_io{};
     std::optional<JitProgram> jit;
     Loaded(const VerifiedModule& m,std::string_view name,NativeOptimization optimization)
         : object(emit_object(m,name,NativeOptions{{},optimization})) {
@@ -202,11 +202,11 @@ public:
         } else run_command(LANG_TEST_CC,{flag,obj,"-o",dylib});
         handle_=dlopen(dylib.c_str(),RTLD_NOW|RTLD_LOCAL);
         if (!handle_) throw std::runtime_error(dlerror());
-        if (object.entry.io_runtime) invoke_io=reinterpret_cast<new_lang_entry_io_fn>(dlsym(handle_,"new_lang_entry_io"));
-        else if (object.entry.list_runtime) invoke_lists=reinterpret_cast<new_lang_entry_lists_fn>(dlsym(handle_,"new_lang_entry_lists"));
-        else if (object.entry.blob_runtime) invoke_values=reinterpret_cast<new_lang_entry_values_fn>(dlsym(handle_,"new_lang_entry_values"));
-        else if (object.entry.bigint_runtime) invoke_big=reinterpret_cast<new_lang_entry_big_fn>(dlsym(handle_,"new_lang_entry_big"));
-        else invoke=reinterpret_cast<new_lang_entry_fn>(dlsym(handle_,"new_lang_entry"));
+        if (object.entry.io_runtime) invoke_io=reinterpret_cast<syntrel_entry_io_fn>(dlsym(handle_,"syntrel_entry_io"));
+        else if (object.entry.list_runtime) invoke_lists=reinterpret_cast<syntrel_entry_lists_fn>(dlsym(handle_,"syntrel_entry_lists"));
+        else if (object.entry.blob_runtime) invoke_values=reinterpret_cast<syntrel_entry_values_fn>(dlsym(handle_,"syntrel_entry_values"));
+        else if (object.entry.bigint_runtime) invoke_big=reinterpret_cast<syntrel_entry_big_fn>(dlsym(handle_,"syntrel_entry_big"));
+        else invoke=reinterpret_cast<syntrel_entry_fn>(dlsym(handle_,"syntrel_entry"));
         if (!invoke && !invoke_big && !invoke_values && !invoke_lists && !invoke_io) {
             auto message=std::string(name)+" ("+dylib+"): "+dlerror();
             dlclose(handle_); handle_=nullptr;
@@ -227,7 +227,7 @@ public:
 
     Value execute(const std::vector<Value>& args,ExecutionLimits limits={},std::uint64_t* peak=nullptr,
                   std::uint64_t* blob_peak=nullptr,std::uint64_t* list_peak=nullptr,std::uint64_t* list_work=nullptr,
-                  const new_lang_console_sink* sink=nullptr,std::uint64_t* io_written=nullptr) const {
+                  const syntrel_console_sink* sink=nullptr,std::uint64_t* io_written=nullptr) const {
         auto packed=pack_arguments(object.entry,args);
         auto capacity=native_result_capacity(object.entry,limits.bigint_bits,limits.bigint_live_bytes,
             limits.blob_bytes,limits.blob_live_bytes,limits.list_elements,limits.list_live_bytes);
@@ -247,7 +247,7 @@ public:
                        peak,blob_peak,&site_id):invoke_big?invoke_big(packed.data(),packed.size(),output.data(),output.size(),
                        limits.steps,limits.call_depth,limits.bigint_bits,limits.bigint_live_bytes,peak,&site_id):
             invoke(packed.data(),packed.size(),output.data(),output.size(),limits.steps,limits.call_depth,&site_id);
-        if (status!=NEW_LANG_OK) {
+        if (status!=SYNTREL_OK) {
             check(output==unchanged,"native failure wrote result");
             native_failure(object.entry,status,site_id);
         }
@@ -293,7 +293,7 @@ function relay(a: Float[32], b: Float[32]) -> Result[Float[32], ConsoleError]:
     console.write("!")?
     return Ok(a + b)
 )";
-    const auto verified=hir::compile(frontend::parse(program,"float.lang"));
+    const auto verified=hir::compile(frontend::parse(program,"float.lsyn"));
     const auto f32=Type::floating(32),f64=Type::floating(64);
     auto bits=[](const Type& type,uint64_t value){return Value::floating(type,llvm::APInt(type.bits,value));};
     const auto one=bits(f32,0x3f800000),half=bits(f32,0x33800000),tiny=bits(f32,1);
@@ -398,7 +398,7 @@ function relay(a: Float[32], b: Float[32]) -> Result[Float[32], ConsoleError]:
     }
     Loaded relay(verified,"relay",optimization);
     struct Callback {int seen{};} state;
-    const new_lang_console_sink sink{&state,[](void* user,uint32_t,const uint8_t*,uint64_t size,uint64_t* written)->int32_t {
+    const syntrel_console_sink sink{&state,[](void* user,uint32_t,const uint8_t*,uint64_t size,uint64_t* written)->int32_t {
         static_cast<Callback*>(user)->seen=std::fegetround();
         (void)std::fesetround(FE_DOWNWARD);
         *written=size;
@@ -601,7 +601,7 @@ Module program() {
           {op(12,I,Op::Add,{10,9},add_site),op(13,I,Op::Sub,{9,11})},jump(1,{13,12,11})}
     },site};
     Function entry{"start",{{0,I}},I,{{{}, {op(1,I,Op::Call,{0},call_site,"sum")},ret(1)}},site};
-    Function unused{"unused",{},B,{{{}, {constant(0,Value::boolean(true),{"unused.lang",0,1})},ret(0)}},site};
+    Function unused{"unused",{},B,{{{}, {constant(0,Value::boolean(true),{"unused.lsyn",0,1})},ret(0)}},site};
     return {{entry,sum,unused}};
 }
 void control(NativeOptimization optimization) {
@@ -616,7 +616,7 @@ void control(NativeOptimization optimization) {
     check(std::none_of(native.object.entry.sites.begin(),native.object.entry.sites.end(),
                       [](const NativeSite& s){return s.function=="unused";}),"unreachable function emitted");
     auto ir=emit_llvm_ir(m,"start",NativeOptions{{},optimization});
-    check(!ir.entry.bigint_runtime && ir.text.find("new_lang_big_")==std::string::npos,
+    check(!ir.entry.bigint_runtime && ir.text.find("syntrel_big_")==std::string::npos,
           "fixed-only module contains no BigInt runtime calls");
     check(ir.entry==native.object.entry,"IR and object diagnostic maps differ");
     if (optimization==NativeOptimization::O0) {
@@ -641,7 +641,7 @@ void control(NativeOptimization optimization) {
 Value big(std::string_view s) { return numeric::parse_integer(s); }
 Value big(int n) { return Value::big_integer(llvm::APInt(64,static_cast<std::uint64_t>(n),true)); }
 VerifiedModule source_program(std::string_view source) {
-    return hir::compile(frontend::parse(source,"native-source.lang"));
+    return hir::compile(frontend::parse(source,"native-source.lsyn"));
 }
 void bigint_native(NativeOptimization optimization) {
     const auto A=Type::big_integer();
@@ -707,17 +707,17 @@ void bigint_native(NativeOptimization optimization) {
     };
     auto invalid=packed;
     invalid[1]=0; // zero bit width
-    check(invoke(invalid,out.size())==NEW_LANG_BAD_ARGUMENT && out==unchanged,"zero dynamic width rejected");
+    check(invoke(invalid,out.size())==SYNTREL_BAD_ARGUMENT && out==unchanged,"zero dynamic width rejected");
     invalid=packed; invalid[5]=0xff; // padding
-    check(invoke(invalid,out.size())==NEW_LANG_BAD_ARGUMENT && out==unchanged,"invalid dynamic padding");
+    check(invoke(invalid,out.size())==SYNTREL_BAD_ARGUMENT && out==unchanged,"invalid dynamic padding");
     invalid=packed; invalid[5]=0; // width 2 for zero, not canonical
-    check(invoke(invalid,out.size())==NEW_LANG_BAD_ARGUMENT && out==unchanged,"noncanonical dynamic width");
+    check(invoke(invalid,out.size())==SYNTREL_BAD_ARGUMENT && out==unchanged,"noncanonical dynamic width");
     invalid=packed; invalid.pop_back();
-    check(invoke(invalid,out.size())==NEW_LANG_BAD_ARGUMENT && out==unchanged,"truncated dynamic input");
+    check(invoke(invalid,out.size())==SYNTREL_BAD_ARGUMENT && out==unchanged,"truncated dynamic input");
     invalid=packed; invalid.push_back(0);
-    check(invoke(invalid,out.size())==NEW_LANG_BAD_ARGUMENT && out==unchanged,"trailing dynamic input");
-    check(invoke(packed,4)==NEW_LANG_OUTPUT_SIZE && out==unchanged,"small output buffer rejected");
-    check(invoke(packed,out.size(),maximum_bigint_bits+1)==NEW_LANG_BIGINT_CONFIGURATION && out==unchanged,"runtime configuration validation");
+    check(invoke(invalid,out.size())==SYNTREL_BAD_ARGUMENT && out==unchanged,"trailing dynamic input");
+    check(invoke(packed,4)==SYNTREL_OUTPUT_SIZE && out==unchanged,"small output buffer rejected");
+    check(invoke(packed,out.size(),maximum_bigint_bits+1)==SYNTREL_BIGINT_CONFIGURATION && out==unchanged,"runtime configuration validation");
 }
 void bigint_lifetimes(NativeOptimization optimization) {
     const auto A=Type::big_integer();
@@ -814,7 +814,7 @@ void abi(NativeOptimization optimization) {
     check(args==std::vector<std::uint8_t>{0,1,0xff,0x1f},"little-endian non-byte width ABI");
     std::vector<std::uint8_t> out{0x55,0x55}; std::uint32_t site_id=0;
     auto invoke_bad=[&](const std::uint8_t* p,std::uint64_t n,std::uint8_t* r,std::uint64_t size,std::uint32_t* location){
-        check(native.invoke(p,n,r,size,100,10,location)==NEW_LANG_BAD_ARGUMENT,"invalid ABI buffer accepted");
+        check(native.invoke(p,n,r,size,100,10,location)==SYNTREL_BAD_ARGUMENT,"invalid ABI buffer accepted");
         check(out==std::vector<std::uint8_t>{0x55,0x55},"invalid ABI changed result");
     };
     invoke_bad(args.data(),args.size()-1,out.data(),out.size(),&site_id);
@@ -875,7 +875,7 @@ void cross_and_executable() {
         for (const auto& symbol : obj.symbols()) {
             auto name=symbol.getName();
             if (!name) throw std::runtime_error(llvm::toString(name.takeError()));
-            if (*name=="new_lang_entry" || *name=="_new_lang_entry") exported=true;
+            if (*name=="syntrel_entry" || *name=="_syntrel_entry") exported=true;
         }
         check(exported,"C ABI symbol not emitted");
 
@@ -892,7 +892,7 @@ void cross_and_executable() {
             if (!name) throw std::runtime_error(llvm::toString(name.takeError()));
             first|=name->ends_with("lang.fn.0");
             second|=name->ends_with("lang.fn.2");
-            check(!name->contains("new_lang_entry"),"probe unexpectedly emitted a packed wrapper");
+            check(!name->contains("syntrel_entry"),"probe unexpectedly emitted a packed wrapper");
         }
         check(first && second,"optimized library lost a public root");
     }
@@ -924,7 +924,7 @@ void cross_and_executable() {
 int main(void) {
     uint8_t args[2]={10,0}, out[2]={0,0};
     uint32_t site=99;
-    int32_t status=new_lang_entry(args,2,out,2,1000,20,&site);
+    int32_t status=syntrel_entry(args,2,out,2,1000,20,&site);
     return status || site || out[0]!=55 || out[1]!=0;
 }
 )C");
@@ -953,7 +953,7 @@ function same(a: (Bool, (Int[65], Unit), UInt[3]), b: (Bool, (Int[65], Unit), UI
     std::vector<std::uint8_t> out(reversed.object.entry.result_bytes,0xa5),unchanged=out;
     std::uint32_t err=99;
     fixed_bytes[9]=0xff;
-    check(reversed.invoke(fixed_bytes.data(),fixed_bytes.size(),out.data(),out.size(),100,4,&err)==NEW_LANG_BAD_ARGUMENT && out==unchanged,"nested padding rejected atomically");
+    check(reversed.invoke(fixed_bytes.data(),fixed_bytes.size(),out.data(),out.size(),100,4,&err)==SYNTREL_BAD_ARGUMENT && out==unchanged,"nested padding rejected atomically");
     Loaded same(fixed,"same",optimization);
     compare(fixed,same,{p,p});
     compare(fixed,same,{p,q});
@@ -991,18 +991,18 @@ function call_swap(p: (Int, Int), n: Int) -> (Int, (Int, Int), Bool):
     auto capacity=native_result_capacity(echo.object.entry,1024);
     std::vector<std::uint8_t> dynamic_output(capacity,0x5c),not_written=dynamic_output;
     std::uint64_t peak=0;
-    check(echo.invoke_big(packed.data(),packed.size(),dynamic_output.data(),minimal,100,4,1024,4096,&peak,&err)==NEW_LANG_OUTPUT_SIZE && dynamic_output==not_written,
+    check(echo.invoke_big(packed.data(),packed.size(),dynamic_output.data(),minimal,100,4,1024,4096,&peak,&err)==SYNTREL_OUTPUT_SIZE && dynamic_output==not_written,
           "late variable result capacity rejected before first fixed-field store");
-    check(echo.invoke_big(packed.data(),packed.size(),dynamic_output.data(),capacity,100,4,1024,4096,&peak,&err)==NEW_LANG_OK && !err,"mixed tuple encoding");
+    check(echo.invoke_big(packed.data(),packed.size(),dynamic_output.data(),capacity,100,4,1024,4096,&peak,&err)==SYNTREL_OK && !err,"mixed tuple encoding");
     check(std::equal(packed.begin(),packed.end(),dynamic_output.begin()),"mixed tuple byte order roundtrip");
     check(std::all_of(dynamic_output.begin()+packed.size(),dynamic_output.end(),[](auto b){return b==0x5c;}),"mixed tuple leaves unused capacity untouched");
     auto invalid=packed; invalid[0]=0xff;
     dynamic_output=not_written;
-    check(echo.invoke_big(invalid.data(),invalid.size(),dynamic_output.data(),capacity,100,4,1024,4096,&peak,&err)==NEW_LANG_BAD_ARGUMENT && dynamic_output==not_written,"mixed padding rejected");
+    check(echo.invoke_big(invalid.data(),invalid.size(),dynamic_output.data(),capacity,100,4,1024,4096,&peak,&err)==SYNTREL_BAD_ARGUMENT && dynamic_output==not_written,"mixed padding rejected");
     invalid=packed; invalid.pop_back();
-    check(echo.invoke_big(invalid.data(),invalid.size(),dynamic_output.data(),capacity,100,4,1024,4096,&peak,&err)==NEW_LANG_BAD_ARGUMENT && dynamic_output==not_written,"mixed truncation rejected");
+    check(echo.invoke_big(invalid.data(),invalid.size(),dynamic_output.data(),capacity,100,4,1024,4096,&peak,&err)==SYNTREL_BAD_ARGUMENT && dynamic_output==not_written,"mixed truncation rejected");
     invalid=packed; invalid.push_back(0);
-    check(echo.invoke_big(invalid.data(),invalid.size(),dynamic_output.data(),capacity,100,4,1024,4096,&peak,&err)==NEW_LANG_BAD_ARGUMENT && dynamic_output==not_written,"mixed trailing argument rejected");
+    check(echo.invoke_big(invalid.data(),invalid.size(),dynamic_output.data(),capacity,100,4,1024,4096,&peak,&err)==SYNTREL_BAD_ARGUMENT && dynamic_output==not_written,"mixed trailing argument rejected");
     for (unsigned bits:{0u,1u,64u,128u,1024u}) for (std::size_t budget:{0u,8u,32u,256u,4096u})
         compare(dynamic,echo,{arg},ExecutionLimits{100,4,bits,budget});
 
@@ -1071,7 +1071,7 @@ function empty(p: Marker) -> Marker:
     std::vector<std::uint8_t> out(changed.object.entry.result_bytes,0xd7),unchanged=out;
     packed[1]=1;
     std::uint32_t err=99;
-    check(changed.invoke(packed.data(),packed.size(),out.data(),out.size(),100,4,&err)==NEW_LANG_BAD_ARGUMENT && out==unchanged,"nonzero empty structure marker rejected");
+    check(changed.invoke(packed.data(),packed.size(),out.data(),out.size(),100,4,&err)==SYNTREL_BAD_ARGUMENT && out==unchanged,"nonzero empty structure marker rejected");
     Loaded empty(fixed,"empty",optimization);
     compare(fixed,empty,{marker_value});
     check(empty.object.entry.args_bytes==1 && empty.object.entry.result_bytes==1,"nonempty host buffer even for empty product");
@@ -1180,15 +1180,15 @@ function same(p: Choice, q: Choice) -> Bool:
     check(packed==std::vector<std::uint8_t>({2,0,0,0,1,42,0}),"tag and active fields only");
     std::vector<std::uint8_t> out(7,0xa5),unchanged=out;
     std::uint32_t err=99;
-    check(echo.invoke(packed.data(),packed.size(),out.data(),4,100,4,&err)==NEW_LANG_OUTPUT_SIZE && out==unchanged,"fixed enum output checked before tag store");
+    check(echo.invoke(packed.data(),packed.size(),out.data(),4,100,4,&err)==SYNTREL_OUTPUT_SIZE && out==unchanged,"fixed enum output checked before tag store");
     auto invalid=packed; invalid[0]=3;
-    check(echo.invoke(invalid.data(),invalid.size(),out.data(),out.size(),100,4,&err)==NEW_LANG_BAD_ARGUMENT && out==unchanged,"invalid host tag rejected");
+    check(echo.invoke(invalid.data(),invalid.size(),out.data(),out.size(),100,4,&err)==SYNTREL_BAD_ARGUMENT && out==unchanged,"invalid host tag rejected");
     invalid=packed; invalid.pop_back();
-    check(echo.invoke(invalid.data(),invalid.size(),out.data(),out.size(),100,4,&err)==NEW_LANG_BAD_ARGUMENT && out==unchanged,"truncated active payload rejected");
+    check(echo.invoke(invalid.data(),invalid.size(),out.data(),out.size(),100,4,&err)==SYNTREL_BAD_ARGUMENT && out==unchanged,"truncated active payload rejected");
     invalid=packed; invalid.push_back(0);
-    check(echo.invoke(invalid.data(),invalid.size(),out.data(),out.size(),100,4,&err)==NEW_LANG_BAD_ARGUMENT && out==unchanged,"trailing inactive payload rejected");
+    check(echo.invoke(invalid.data(),invalid.size(),out.data(),out.size(),100,4,&err)==SYNTREL_BAD_ARGUMENT && out==unchanged,"trailing inactive payload rejected");
     auto empty=pack_arguments(echo.object.entry,{values[0]});
-    check(echo.invoke(empty.data(),empty.size(),out.data(),out.size(),100,4,&err)==NEW_LANG_OK && !err
+    check(echo.invoke(empty.data(),empty.size(),out.data(),out.size(),100,4,&err)==SYNTREL_OK && !err
           && std::equal(empty.begin(),empty.end(),out.begin()) && out[4]==0xa5,"only active prefix written");
     Loaded same(fixed,"same",optimization);
     for (const auto& a:values) for (const auto& b:values) {
@@ -1268,9 +1268,9 @@ function alternative() -> Int:
     auto bytes=pack_arguments(dynamic_echo.object.entry,{cases[2]});
     std::vector<std::uint8_t> variable_output(native_result_capacity(dynamic_echo.object.entry,1024),0xc1),saved=variable_output;
     std::uint64_t peak=0;
-    check(dynamic_echo.invoke_big(bytes.data(),bytes.size(),variable_output.data(),4,100,4,1024,4096,&peak,&err)==NEW_LANG_OUTPUT_SIZE
+    check(dynamic_echo.invoke_big(bytes.data(),bytes.size(),variable_output.data(),4,100,4,1024,4096,&peak,&err)==SYNTREL_OUTPUT_SIZE
           && variable_output==saved,"dynamic enum capacity preflight");
-    check(dynamic_echo.invoke_big(bytes.data(),bytes.size(),variable_output.data(),variable_output.size(),100,4,1024,4096,&peak,&err)==NEW_LANG_OK
+    check(dynamic_echo.invoke_big(bytes.data(),bytes.size(),variable_output.data(),variable_output.size(),100,4,1024,4096,&peak,&err)==SYNTREL_OK
           && std::equal(bytes.begin(),bytes.end(),variable_output.begin()),"nested tags roundtrip");
     Loaded alternative(dynamic,"alternative",optimization);
     compare(dynamic,alternative,{});
@@ -1592,10 +1592,10 @@ function large_literal():
     auto packed=pack_arguments(fixed.object.entry,{number(I,-1)});
     std::vector<std::uint8_t> out(2,0xa5),saved=out;
     std::uint32_t site_id=0;
-    check(fixed.invoke(packed.data(),packed.size(),out.data(),out.size(),1000,20,&site_id)==NEW_LANG_PRECONDITION &&
+    check(fixed.invoke(packed.data(),packed.size(),out.data(),out.size(),1000,20,&site_id)==SYNTREL_PRECONDITION &&
           site_id && out==saved,"precondition failure leaves output unchanged");
     packed=pack_arguments(fixed.object.entry,{number(I,13)});
-    check(fixed.invoke(packed.data(),packed.size(),out.data(),out.size(),1000,20,&site_id)==NEW_LANG_ASSERTION &&
+    check(fixed.invoke(packed.data(),packed.size(),out.data(),out.size(),1000,20,&site_id)==SYNTREL_ASSERTION &&
           site_id && out==saved,"assertion failure leaves output unchanged");
     check(fixed.object.entry.sites.at(site_id-1).diagnostic=="unlucky\nvalue","assertion source-site message retained");
     for (auto x:{big(0),big(17),big("1234567890123456789012345678901234567890")}) {
@@ -1665,14 +1665,14 @@ function tag(x: Int) -> Int:
         compare(m,window,{number(I,x),number(I,y)});
     std::vector<std::uint8_t> packed{101}, out(1,0xa5), saved=out;
     std::uint32_t site_id{};
-    check(echo.invoke(packed.data(),packed.size(),out.data(),out.size(),100,10,&site_id)==NEW_LANG_BAD_ARGUMENT &&
+    check(echo.invoke(packed.data(),packed.size(),out.data(),out.size(),100,10,&site_id)==SYNTREL_BAD_ARGUMENT &&
         out==saved,"raw constrained input rejected");
-    check(percent.invoke(packed.data(),packed.size(),out.data(),out.size(),100,10,&site_id)==NEW_LANG_CONSTRAINT &&
+    check(percent.invoke(packed.data(),packed.size(),out.data(),out.size(),100,10,&site_id)==SYNTREL_CONSTRAINT &&
         site_id && out==saved,"constraint failure leaves output unchanged");
     packed={2,0,1,0};out.assign(4,0xa5);saved=out;
-    check(window_echo.invoke(packed.data(),packed.size(),out.data(),out.size(),100,10,&site_id)==NEW_LANG_BAD_ARGUMENT &&
+    check(window_echo.invoke(packed.data(),packed.size(),out.data(),out.size(),100,10,&site_id)==SYNTREL_BAD_ARGUMENT &&
         out==saved,"raw invalid struct rejected");
-    check(window.invoke(packed.data(),packed.size(),out.data(),out.size(),100,10,&site_id)==NEW_LANG_INVARIANT &&
+    check(window.invoke(packed.data(),packed.size(),out.data(),out.size(),100,10,&site_id)==SYNTREL_INVARIANT &&
         site_id && out==saved,"invariant failure leaves output unchanged");
     std::vector<Value> values;
     for (auto x:{"-18446744073709551617","-18446744073709551616","-18446744073709551615","-1","0","1",
@@ -1691,10 +1691,10 @@ function tag(x: Int) -> Int:
     packed={2,0,0,0,1, 1,0,0,0,0};
     out.assign(64,0xa5);saved=out;
     std::uint64_t peak{};
-    check(span_echo.invoke_big(packed.data(),packed.size(),out.data(),out.size(),100,10,128,1024,&peak,&site_id)==NEW_LANG_BAD_ARGUMENT &&
+    check(span_echo.invoke_big(packed.data(),packed.size(),out.data(),out.size(),100,10,128,1024,&peak,&site_id)==SYNTREL_BAD_ARGUMENT &&
         out==saved,"raw invalid arbitrary Int invariant rejected");
     packed=pack_arguments(span.object.entry,{values[0],values[6]});
-    check(span.invoke_big(packed.data(),packed.size(),out.data(),out.size(),100,10,128,1024,&peak,&site_id)==NEW_LANG_INVARIANT &&
+    check(span.invoke_big(packed.data(),packed.size(),out.data(),out.size(),100,10,128,1024,&peak,&site_id)==SYNTREL_INVARIANT &&
         site_id && out==saved,"arbitrary Int invariant failure leaves output unchanged");
 }
 
@@ -1775,7 +1775,7 @@ function computed(x: Int) -> Result[Percent, ConversionError]:
     auto invalid=pack_arguments(percent.object.entry,{big("18446744073709551616")});
     std::vector<std::uint8_t> output(64,0xa5),before=output;
     std::uint32_t site_id{};std::uint64_t peak{};
-    check(echo.invoke_big(invalid.data(),invalid.size(),output.data(),output.size(),100,10,300,4096,&peak,&site_id)==NEW_LANG_BAD_ARGUMENT &&
+    check(echo.invoke_big(invalid.data(),invalid.size(),output.data(),output.size(),100,10,300,4096,&peak,&site_id)==SYNTREL_BAD_ARGUMENT &&
         output==before,"invalid arbitrary Int range at ABI entry");
 }
 
@@ -1846,14 +1846,14 @@ function order() -> Result[Window[Bool], ConstructionError]:
     auto packed=pack_arguments(create.object.entry,args);
     std::vector<std::uint8_t> out(64,0xa5),saved=out;
     std::uint32_t site_id=99;std::uint64_t peak{};
-    check(create.invoke_big(packed.data(),packed.size(),out.data(),out.size(),1000,20,128,24,&peak,&site_id)==NEW_LANG_OK &&
+    check(create.invoke_big(packed.data(),packed.size(),out.data(),out.size(),1000,20,128,24,&peak,&site_id)==SYNTREL_OK &&
         !site_id && peak==24,"failed product uses only its input handles");
     check(std::equal(out.begin(),out.begin()+8,std::vector<std::uint8_t>{1,0,0,0,1,0,0,0}.begin()) &&
         std::equal(out.begin()+8,out.end(),saved.begin()+8),"Err ABI has no inactive successful payload");
     args={big(1),big(2),big(42)};
     packed=pack_arguments(create.object.entry,args);
     out=saved;
-    check(create.invoke_big(packed.data(),packed.size(),out.data(),out.size(),1000,20,128,24,&peak,&site_id)==NEW_LANG_BIGINT_MEMORY &&
+    check(create.invoke_big(packed.data(),packed.size(),out.data(),out.size(),1000,20,128,24,&peak,&site_id)==SYNTREL_BIGINT_MEMORY &&
         site_id && out==saved,"resource failure on successful construction stays critical");
 }
 
@@ -1973,16 +1973,16 @@ function classify(value: Text) -> UInt[8]:
         return fn.invoke_values(packed.data(),packed.size(),out.data(),out.size(),100,20,128,512,128,512,
                                 &big_peak,&blob_peak,&site_id);
     };
-    check(invoke(greet,invalid)==NEW_LANG_BAD_ARGUMENT && out==saved,"raw invalid Text rejected");
-    check(invoke(decode,invalid)==NEW_LANG_OK && !site_id && out[0]==1,"same bytes are data, decode Err");
+    check(invoke(greet,invalid)==SYNTREL_BAD_ARGUMENT && out==saved,"raw invalid Text rejected");
+    check(invoke(decode,invalid)==SYNTREL_OK && !site_id && out[0]==1,"same bytes are data, decode Err");
     out=saved;invalid[0]=2;
-    check(invoke(decode,invalid)==NEW_LANG_BAD_ARGUMENT && out==saved,"raw truncated Bytes rejected");
+    check(invoke(decode,invalid)==SYNTREL_BAD_ARGUMENT && out==saved,"raw truncated Bytes rejected");
     invalid[0]=0;
-    check(invoke(decode,invalid)==NEW_LANG_BAD_ARGUMENT && out==saved,"raw trailing Bytes rejected");
+    check(invoke(decode,invalid)==SYNTREL_BAD_ARGUMENT && out==saved,"raw trailing Bytes rejected");
     auto packed=pack_arguments(greet.object.entry,{text("a")});
     auto required=interpret(m,"greet",{text("a")}).data.size()+8;
     check(greet.invoke_values(packed.data(),packed.size(),out.data(),required-1,100,20,128,512,128,512,
-        &big_peak,&blob_peak,&site_id)==NEW_LANG_OUTPUT_SIZE && out==saved,"dynamic output preflight atomic");
+        &big_peak,&blob_peak,&site_id)==SYNTREL_OUTPUT_SIZE && out==saved,"dynamic output preflight atomic");
 }
 
 void characters_sequences_native(NativeOptimization optimization) {
@@ -2116,10 +2116,10 @@ function defaults(text: Text) -> (Text, Text, Text, Text):
     std::vector<uint8_t> out(4,0xa5),saved=out;
     uint32_t error_site=99;
     for (auto input:std::vector<std::vector<uint8_t>>{{0,0xd8,0},{0,0,0x11},{0,0,0x80}})
-        check(code.invoke(input.data(),input.size(),out.data(),out.size(),100,20,&error_site)==NEW_LANG_BAD_ARGUMENT &&
+        check(code.invoke(input.data(),input.size(),out.data(),out.size(),100,20,&error_site)==SYNTREL_BAD_ARGUMENT &&
             out==saved,"raw Char input rejects surrogate/range/padding");
     const uint8_t valid[]={0,0xf6,1};
-    check(code.invoke(valid,sizeof valid,out.data(),out.size(),100,20,&error_site)==NEW_LANG_OK &&
+    check(code.invoke(valid,sizeof valid,out.data(),out.size(),100,20,&error_site)==SYNTREL_OK &&
         out==std::vector<uint8_t>{0,0xf6,1,0} && !error_site,"raw Char canonical encoding");
 }
 
@@ -2223,20 +2223,20 @@ function length_preserves_evaluation() -> UInt[64]:
     uint32_t error_site=99;
     std::vector<uint8_t> out(3,0xa5),saved=out;
     uint8_t good[]={1,2,127};
-    check(make.invoke(good,sizeof good,out.data(),out.size(),100,20,&error_site)==NEW_LANG_OK &&
+    check(make.invoke(good,sizeof good,out.data(),out.size(),100,20,&error_site)==SYNTREL_OK &&
         out==std::vector<uint8_t>{1,2,127},"packed array exact element layout");
     out=saved;
     uint8_t bad[]={1,2,128};
-    check(make.invoke(bad,sizeof bad,out.data(),out.size(),100,20,&error_site)==NEW_LANG_BAD_ARGUMENT &&
+    check(make.invoke(bad,sizeof bad,out.data(),out.size(),100,20,&error_site)==SYNTREL_BAD_ARGUMENT &&
         out==saved,"array element padding checked");
     uint8_t bad_array[]={1,128,3,0,0};
     std::vector<uint8_t> fixed_out(32,0xa5),fixed_saved=fixed_out;
-    check(fixed.invoke(bad_array,sizeof bad_array,fixed_out.data(),fixed_out.size(),100,20,&error_site)==NEW_LANG_BAD_ARGUMENT &&
+    check(fixed.invoke(bad_array,sizeof bad_array,fixed_out.data(),fixed_out.size(),100,20,&error_site)==SYNTREL_BAD_ARGUMENT &&
         fixed_out==fixed_saved,"array argument padding checked");
     uint8_t zero_marker=0,invalid_marker=1,empty_out=0xa5;
-    check(empty.invoke(&zero_marker,1,&empty_out,1,100,20,&error_site)==NEW_LANG_OK && empty_out==0,"canonical empty array marker");
+    check(empty.invoke(&zero_marker,1,&empty_out,1,100,20,&error_site)==SYNTREL_OK && empty_out==0,"canonical empty array marker");
     empty_out=0xa5;
-    check(empty.invoke(&invalid_marker,1,&empty_out,1,100,20,&error_site)==NEW_LANG_BAD_ARGUMENT && empty_out==0xa5,"empty array marker checked");
+    check(empty.invoke(&invalid_marker,1,&empty_out,1,100,20,&error_site)==SYNTREL_BAD_ARGUMENT && empty_out==0xa5,"empty array marker checked");
 }
 
 void ergonomic_native(NativeOptimization optimization) {
@@ -2384,7 +2384,7 @@ function matrix(a: Array[Array[UInt[8], 2], 2], i: UInt[8], j: UInt[8], n: UInt[
     uint8_t packed[]={1,2,2,0};
     uint8_t output[]={0xa5,0xa5};
     uint32_t error_site=0;
-    check(order.invoke(packed,sizeof packed,output,sizeof output,100,20,&error_site)==NEW_LANG_INDEX &&
+    check(order.invoke(packed,sizeof packed,output,sizeof output,100,20,&error_site)==SYNTREL_INDEX &&
         error_site && output[0]==0xa5 && output[1]==0xa5,"failed target preparation leaves output unchanged");
 }
 void lists_native(NativeOptimization optimization) {
@@ -2561,7 +2561,7 @@ function order(a: List[UInt[7]], i: Int[16]) -> List[UInt[7]]:
     uint32_t dag_site=99;
     check(dag.invoke_lists && !dag.object.entry.bigint_runtime && !dag.object.entry.blob_runtime &&
         dag.invoke_lists(nullptr,0,tiny,sizeof tiny,1000,20,0,0,0,0,2,UINT64_MAX,UINT64_MAX,
-            nullptr,nullptr,nullptr,nullptr,&dag_site)==NEW_LANG_OUTPUT_SIZE &&
+            nullptr,nullptr,nullptr,nullptr,&dag_site)==SYNTREL_OUTPUT_SIZE &&
         std::equal(std::begin(tiny),std::end(tiny),std::begin(untouched)),"cached DAG wire size rejects small output without expansion");
     auto graph_limits=limits;graph_limits.list_elements=2;graph_limits.list_live_bytes=SIZE_MAX;graph_limits.list_work_bytes=SIZE_MAX;
     reject("E_LIMIT",[&]{dag.jit->execute({},graph_limits);});
@@ -2577,14 +2577,14 @@ function order(a: List[UInt[7]], i: Int[16]) -> List[UInt[7]]:
             cfg.blob_bytes,cfg.blob_live_bytes,cfg.list_elements,cfg.list_live_bytes,cfg.list_work_bytes,&bp,&tp,&lp,&work,&error_site);
     };
     for (std::size_t n=0;n<packed.size();++n)
-        check(invoke(packed,n,output.size())==NEW_LANG_BAD_ARGUMENT && output==saved && !error_site,
+        check(invoke(packed,n,output.size())==SYNTREL_BAD_ARGUMENT && output==saved && !error_site,
             "raw List truncated input rejected before output");
     auto trailing=packed;trailing.push_back(0);
-    check(invoke(trailing,trailing.size(),output.size())==NEW_LANG_BAD_ARGUMENT && output==saved,"raw List trailing byte");
+    check(invoke(trailing,trailing.size(),output.size())==SYNTREL_BAD_ARGUMENT && output==saved,"raw List trailing byte");
     auto enormous=packed;std::fill_n(enormous.begin(),8,0xff);
-    check(invoke(enormous,enormous.size(),output.size())==NEW_LANG_LIST_ELEMENTS && output==saved,"raw List huge length");
-    check(invoke(packed,packed.size(),packed.size()-1)==NEW_LANG_OUTPUT_SIZE && output==saved,"raw List short output buffer");
-    check(invoke(packed,packed.size(),output.size())==NEW_LANG_OK && !error_site && std::equal(packed.begin(),packed.end(),output.begin()) &&
+    check(invoke(enormous,enormous.size(),output.size())==SYNTREL_LIST_ELEMENTS && output==saved,"raw List huge length");
+    check(invoke(packed,packed.size(),packed.size()-1)==SYNTREL_OUTPUT_SIZE && output==saved,"raw List short output buffer");
+    check(invoke(packed,packed.size(),output.size())==SYNTREL_OK && !error_site && std::equal(packed.begin(),packed.end(),output.begin()) &&
         std::all_of(output.begin()+packed.size(),output.end(),[](uint8_t x){return x==0xa5;}),"raw List canonical result and untouched suffix");
     auto bad=packed;
     // Locate first Char by using the canonical byte sequence of the pair.
@@ -2592,12 +2592,12 @@ function order(a: List[UInt[7]], i: Int[16]) -> List[UInt[7]]:
     auto c=std::search(bad.begin(),bad.end(),char_pair.begin(),char_pair.end());
     check(c!=bad.end(),"raw Char fixture located");
     c[0]=0;c[1]=0xd8;
-    check(invoke(bad,bad.size(),output.size())==NEW_LANG_BAD_ARGUMENT && output==saved && !bp && !tp && !lp,
+    check(invoke(bad,bad.size(),output.size())==SYNTREL_BAD_ARGUMENT && output==saved && !bp && !tp && !lp,
         "raw invalid nested Char rejected before allocation");
     bad=packed;bad[8]=0;
-    check(invoke(bad,bad.size(),output.size())==NEW_LANG_BAD_ARGUMENT && output==saved,"raw invalid Int width");
+    check(invoke(bad,bad.size(),output.size())==SYNTREL_BAD_ARGUMENT && output==saved,"raw invalid Int width");
     auto config=limits;config.bigint_live_bytes=resources.bigint-1;
-    check(invoke(packed,packed.size(),output.size(),config)==NEW_LANG_BIGINT_MEMORY && output==saved && !bp && !tp && !lp,
+    check(invoke(packed,packed.size(),output.size(),config)==SYNTREL_BIGINT_MEMORY && output==saved && !bp && !tp && !lp,
         "raw nested payload preflight is atomic");
 }
 void for_native(NativeOptimization optimization) {
@@ -2798,7 +2798,7 @@ function label_sum(a: List[Text]) -> UInt[64]:
     uint8_t output[11],saved[11];
     std::fill_n(output,11,0xa5);std::fill_n(saved,11,0xa5);uint32_t error_site=99;
     check(next.invoke_values(packed.data(),packed.size(),output,sizeof output,100,20,0,0,128,128,nullptr,nullptr,&error_site)==
-        NEW_LANG_TEXT_CURSOR && error_site && std::equal(std::begin(output),std::end(output),std::begin(saved)),
+        SYNTREL_TEXT_CURSOR && error_site && std::equal(std::begin(output),std::end(output),std::begin(saved)),
         "invalid raw TextNext cursor leaves result untouched");
 }
 
@@ -3270,7 +3270,7 @@ struct ConsoleTrace {
     uint64_t prefix{};
     static int32_t write(void* user,uint32_t stream,const uint8_t* data,uint64_t length,uint64_t* written) {
         auto& trace=*static_cast<ConsoleTrace*>(user);
-        if (stream!=NEW_LANG_CONSOLE_STDOUT) throw std::runtime_error("wrong console stream");
+        if (stream!=SYNTREL_CONSOLE_STDOUT) throw std::runtime_error("wrong console stream");
         trace.chunks.push_back(length);
         if (trace.chunks.size()==trace.fail_at) {
             if (trace.malformed==1) {*written=length+1;return 1;}
@@ -3321,11 +3321,11 @@ function twice(text: Text) -> Result[Unit, ConsoleError]:
 function pure() -> UInt[8]:
     effects [io]
     return 7
-)LANG","console.lang"));
+)LANG","console.lsyn"));
     check(m.function("line").inferred_effects==effect_io && m.function("routed").inferred_effects==effect_io &&
         m.function("pure").inferred_effects==0,"console effect inference across direct and indirect calls");
     auto pure=emit_llvm_ir(m,"pure",NativeOptions{{},optimization});
-    check(!pure.entry.io_runtime && !pure.entry.blob_runtime && pure.text.find("new_lang_console_")==std::string::npos,
+    check(!pure.entry.io_runtime && !pure.entry.blob_runtime && pure.text.find("syntrel_console_")==std::string::npos,
         "declared IO upper bound alone does not link runtime");
     Loaded line(m,"line",optimization), direct(m,"direct",optimization), deferred(m,"deferred",optimization),
         critical(m,"critical",optimization), routed(m,"routed",optimization), twice(m,"twice",optimization);
@@ -3335,7 +3335,7 @@ function pure() -> UInt[8]:
     auto run=[&](const Loaded& loaded,std::string text,ConsoleTrace spec,ExecutionLimits limits={},bool sink_present=true) {
         std::vector<Value> args{Value::blob(Type::text(),std::move(text))};
         ConsoleTrace a=spec,b=spec,c=spec;
-        new_lang_console_sink sa{&a,&ConsoleTrace::write},sb{&b,&ConsoleTrace::write},sc{&c,&ConsoleTrace::write};
+        syntrel_console_sink sa{&a,&ConsoleTrace::write},sb{&b,&ConsoleTrace::write},sc{&c,&ConsoleTrace::write};
         ExecutionMetrics am,cm;
         uint64_t written=UINT64_MAX,pb=0,pl=0,lw=0;
         auto interpreter=capture([&]{return interpret(m,loaded.object.entry.name,args,limits,&am,sink_present?&sa:nullptr);});
@@ -3406,10 +3406,10 @@ function pure() -> UInt[8]:
     auto packed=pack_arguments(line.object.entry,{Value::blob(Type::text(),text)});
     std::vector<uint8_t> small(line.object.entry.result_bytes,0xa5);
     auto original=small;uint32_t site_id=99;uint64_t written=99;
-    ConsoleTrace sink_trace=first;new_lang_console_sink sink{&sink_trace,&ConsoleTrace::write};
+    ConsoleTrace sink_trace=first;syntrel_console_sink sink{&sink_trace,&ConsoleTrace::write};
     auto code=line.invoke_io(packed.data(),packed.size(),small.data(),small.size(),1000,16,1024,4096,1024,4096,
         16,4096,4096,nullptr,nullptr,nullptr,nullptr,&sink,1024,&written,&site_id);
-    check(code==NEW_LANG_OUTPUT_SIZE && site_id==0 && small==original && written==1 && sink_trace.bytes.size()==1,
+    check(code==SYNTREL_OUTPUT_SIZE && site_id==0 && small==original && written==1 && sink_trace.bytes.size()==1,
           "native result buffer failure preserves packed sentinel but not external bytes");
     // Early wire rejection resets the per-invocation counter; it cannot
     // execute any sink callback. Reuse the same native/JIT program.
@@ -3418,16 +3418,16 @@ function pure() -> UInt[8]:
     sink_trace={};written=99;site_id=99;
     code=line.invoke_io(packed.data(),packed.size()-1,output.data(),output.size(),1000,16,1024,4096,1024,4096,
         16,4096,4096,nullptr,nullptr,nullptr,nullptr,&sink,1024,&written,&site_id);
-    check(code==NEW_LANG_BAD_ARGUMENT && written==0 && sink_trace.chunks.empty() && output==saved,
+    check(code==SYNTREL_BAD_ARGUMENT && written==0 && sink_trace.chunks.empty() && output==saved,
           "malformed raw input does not invoke capability and resets counter");
-    new_lang_console_sink absent{&sink_trace,nullptr};written=99;site_id=99;
+    syntrel_console_sink absent{&sink_trace,nullptr};written=99;site_id=99;
     code=line.invoke_io(packed.data(),packed.size(),output.data(),output.size(),1000,16,1024,4096,1024,4096,
         16,4096,4096,nullptr,nullptr,nullptr,nullptr,&absent,1024,&written,&site_id);
     auto absent_native=unpack_result(line.object.entry,output);
     ExecutionMetrics absent_metrics;
     auto absent_jit=line.jit->execute({Value::blob(Type::text(),text)},{},&absent_metrics,&absent);
     auto absent_interp=interpret(m,"line",{Value::blob(Type::text(),text)},{},nullptr,&absent);
-    check(code==NEW_LANG_OK && !site_id && !written && !absent_metrics.io_written_bytes &&
+    check(code==SYNTREL_OK && !site_id && !written && !absent_metrics.io_written_bytes &&
         err(Outcome{absent_native},0) && absent_native==absent_jit && absent_jit==absent_interp,
         "null callback is typed Unavailable in all modes");
 
@@ -3502,8 +3502,8 @@ function launch(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         assert false, "stop"
     return Ok(ExitStatus(255))
 )LANG");
-    auto module=hir::compile(frontend::parse(source,"process.lang"));
-    auto artifact=emit_process_object(module,NativeOptions{{},optimization},{"process.lang",source});
+    auto module=hir::compile(frontend::parse(source,"process.lsyn"));
+    auto artifact=emit_process_object(module,NativeOptions{{},optimization},{"process.lsyn",source});
     check(artifact.list_runtime && artifact.blob_runtime && artifact.io_runtime,"process artifact inventory");
     Temp temp;
     auto object=temp.path("process.o");
@@ -3522,9 +3522,9 @@ function launch(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     auto* raw=dlopen(library.c_str(),RTLD_NOW|RTLD_LOCAL);
     if (!raw) throw std::runtime_error(dlerror());
     struct Close {void* handle;~Close(){dlclose(handle);}} close{raw};
-    auto entry=reinterpret_cast<new_lang_process_entry_fn>(dlsym(raw,"new_lang_process_entry"));
-    auto info=static_cast<const new_lang_process_metadata*>(dlsym(raw,"new_lang_process_info"));
-    check(entry && info && (info->flags&(NEW_LANG_PROCESS_ARGV|NEW_LANG_PROCESS_CONSOLE|NEW_LANG_PROCESS_CONSOLE_ERROR))==7 &&
+    auto entry=reinterpret_cast<syntrel_process_entry_fn>(dlsym(raw,"syntrel_process_entry"));
+    auto info=static_cast<const syntrel_process_metadata*>(dlsym(raw,"syntrel_process_info"));
+    check(entry && info && (info->flags&(SYNTREL_PROCESS_ARGV|SYNTREL_PROCESS_CONSOLE|SYNTREL_PROCESS_CONSOLE_ERROR))==7 &&
         info->variant_count==2 && info->site_count>0 && info->entry.line==2,"process metadata C layout");
     check(std::string_view(info->error_type.data,info->error_type.size)=="ConsoleError" &&
         std::string_view(info->variants[1].data,info->variants[1].size)=="WriteFailed","process error metadata");
@@ -3534,25 +3534,25 @@ function launch(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         wire.insert(wire.end(),text.begin(),text.end());return wire;
     };
     auto wire=packed("hello");
-    uint32_t site=99;new_lang_process_outcome outcome{99,99,99};
+    uint32_t site=99;syntrel_process_outcome outcome{99,99,99};
     ConsoleTrace trace;
-    new_lang_console_sink sink{&trace,&ConsoleTrace::write};
-    check(entry(wire.data(),wire.size(),&outcome,&site,&sink)==NEW_LANG_OK && !site &&
-        outcome.kind==NEW_LANG_PROCESS_SUCCESS && outcome.detail==255 && !outcome.written &&
+    syntrel_console_sink sink{&trace,&ConsoleTrace::write};
+    check(entry(wire.data(),wire.size(),&outcome,&site,&sink)==SYNTREL_OK && !site &&
+        outcome.kind==SYNTREL_PROCESS_SUCCESS && outcome.detail==255 && !outcome.written &&
         trace.bytes=="hello\n","raw process success status and console");
     site=99;
-    check(entry(wire.data(),wire.size(),&outcome,&site,nullptr)==NEW_LANG_OK && !site &&
-        outcome.kind==NEW_LANG_PROCESS_ERR && outcome.detail==0 && !outcome.written,"raw process unavailable projection");
+    check(entry(wire.data(),wire.size(),&outcome,&site,nullptr)==SYNTREL_OK && !site &&
+        outcome.kind==SYNTREL_PROCESS_ERR && outcome.detail==0 && !outcome.written,"raw process unavailable projection");
     trace={};trace.fail_at=1;trace.prefix=2;
-    check(entry(wire.data(),wire.size(),&outcome,&site,&sink)==NEW_LANG_OK && !site &&
-        outcome.kind==NEW_LANG_PROCESS_ERR && outcome.detail==1 && outcome.written==2 &&
+    check(entry(wire.data(),wire.size(),&outcome,&site,&sink)==SYNTREL_OK && !site &&
+        outcome.kind==SYNTREL_PROCESS_ERR && outcome.detail==1 && outcome.written==2 &&
         trace.bytes=="he","raw process partial console error projection");
     auto saved=outcome;trace={};
-    check(entry(wire.data(),wire.size()-1,&outcome,&site,&sink)==NEW_LANG_BAD_ARGUMENT && !site &&
+    check(entry(wire.data(),wire.size()-1,&outcome,&site,&sink)==SYNTREL_BAD_ARGUMENT && !site &&
         outcome.kind==saved.kind && outcome.detail==saved.detail && outcome.written==saved.written && trace.chunks.empty(),
         "raw process invalid packed argv leaves outcome unchanged");
     auto abort=packed("abort");trace={};
-    check(entry(abort.data(),abort.size(),&outcome,&site,&sink)==NEW_LANG_ASSERTION && site &&
+    check(entry(abort.data(),abort.size(),&outcome,&site,&sink)==SYNTREL_ASSERTION && site &&
         outcome.kind==saved.kind && outcome.detail==saved.detail && outcome.written==saved.written &&
         trace.bytes=="abort\n","critical process failure retains external I/O but not outcome");
     check(site<=info->site_count && info->sites[site-1].line==5 &&
@@ -3560,7 +3560,7 @@ function launch(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         "process critical site line and assertion data");
     auto jit=JitProgram::compile_process(module,NativeOptions{{},optimization});
     trace={};outcome=jit.execute_process(wire,&sink);
-    check(outcome.kind==NEW_LANG_PROCESS_SUCCESS && outcome.detail==255 && trace.bytes=="hello\n",
+    check(outcome.kind==SYNTREL_PROCESS_SUCCESS && outcome.detail==255 && trace.bytes=="hello\n",
         "same process projection in JIT");
     trace={};reject("E_ASSERT",[&]{jit.execute_process(abort,&sink);});
     check(trace.bytes=="abort\n","JIT critical process trace");
@@ -3584,14 +3584,14 @@ function launch() -> Result[Unit, Problem]:
         expected.elements[0].elements[0].items()[0].data.size()==262144,"ordinary large error payload");
     auto projected=JitProgram::compile_process(large,NativeOptions{{},optimization});
     auto result=projected.execute_process({});
-    check(result.kind==NEW_LANG_PROCESS_ERR && result.detail==0 && !result.written,
+    check(result.kind==SYNTREL_PROCESS_ERR && result.detail==0 && !result.written,
         "process projection ignores large dynamic error payload");
     auto scalar=source_program("@entry\nfunction launch() -> Result[Unit, Bool]:\n    return Err(false)\n");
     auto pure=emit_process_object(scalar,NativeOptions{{},optimization});
     check(!pure.bigint_runtime && !pure.blob_runtime && !pure.list_runtime && !pure.io_runtime,"pure process needs no payload runtime");
     auto p=JitProgram::compile_process(scalar,NativeOptions{{},optimization});
     auto result2=p.execute_process({});
-    check(result2.kind==NEW_LANG_PROCESS_ERR && result2.detail==UINT32_MAX && !result2.written,
+    check(result2.kind==SYNTREL_PROCESS_ERR && result2.detail==UINT32_MAX && !result2.written,
         "non-enum Err projection uses sentinel");
     auto script=source_program(R"LANG(defer:
     ignore console.write_line("outer")
@@ -3608,7 +3608,7 @@ do:
     for (bool fail:{false,true}) {
         ConsoleTrace interpreted,compiled;
         if (fail) {interpreted.fail_at=compiled.fail_at=1;interpreted.prefix=compiled.prefix=1;}
-        new_lang_console_sink a{&interpreted,&ConsoleTrace::write},b{&compiled,&ConsoleTrace::write};
+        syntrel_console_sink a{&interpreted,&ConsoleTrace::write},b{&compiled,&ConsoleTrace::write};
         auto actual=interpret(script,script.entrypoint().name,{}, {},nullptr,&a);
         auto result=script_jit.execute_process({},&b);
         check(interpreted==compiled && result.kind==actual.bits.getZExtValue() &&
@@ -3618,7 +3618,7 @@ do:
             "script process projection");
     }
     ConsoleTrace bad;bad.fail_at=1;bad.malformed=1;
-    new_lang_console_sink bad_sink{&bad,&ConsoleTrace::write};
+    syntrel_console_sink bad_sink{&bad,&ConsoleTrace::write};
     reject("E_IO_PROTOCOL",[&]{script_jit.execute_process({},&bad_sink);});
     check(bad.chunks.size()==1,"critical script failure skips user defer");
     auto no_entry=source_program("function main():\n    pass\n");
@@ -3638,8 +3638,8 @@ function launch():
     assert callback(5) == 6, "checked callback"
 )LANG";
     auto compile=[](std::string_view text,std::string_view dead={}) {
-        auto program=frontend::parse(text,"app.lang");
-        auto unrelated=frontend::parse(dead,"unused.lang");
+        auto program=frontend::parse(text,"app.lsyn");
+        auto unrelated=frontend::parse(dead,"unused.lsyn");
         for (auto& fn:unrelated.functions) program.functions.push_back(std::move(fn));
         return hir::compile(program);
     };
@@ -3666,14 +3666,14 @@ function main() -> ExitStatus:
           "O2 folds a call across function boundaries in a release object");
     ProcessObjectCache cache(4*1024*1024);
     const auto base=compile(source);
-    auto first=cache.compile(base,options,{"app.lang",source});
+    auto first=cache.compile(base,options,{"app.lsyn",source});
     const auto cost=cache.charged_bytes();
     check(!first.reused && cost>first.artifact->object.capacity() && cost<=4*1024*1024,
           "AOT cache charges the retained object and its validation key");
-    auto warm=cache.compile(base,options,{"app.lang",source});
+    auto warm=cache.compile(base,options,{"app.lsyn",source});
     check(warm.reused && warm.artifact==first.artifact,"warm build shares the same emitted object");
     auto unused=compile(source,"function debris() -> Int:\n    return 1000000000000000000000000\n");
-    auto ignored=cache.compile(unused,options,{"app.lang",source});
+    auto ignored=cache.compile(unused,options,{"app.lsyn",source});
     check(ignored.reused && ignored.artifact==warm.artifact && !ignored.artifact->bigint_runtime,
           "adding a dead function does not change AOT output or pull in its runtime");
 
@@ -3681,61 +3681,61 @@ function main() -> ExitStatus:
     shifted.replace(0,6,"#a #b\n");
     auto relocated=compile(shifted);
     check(base.get()==relocated.get(),"equal-length comment edit leaves verified MIR and byte spans equal");
-    auto positions=cache.compile(relocated,options,{"app.lang",shifted});
+    auto positions=cache.compile(relocated,options,{"app.lsyn",shifted});
     check(!positions.reused && positions.artifact->object!=first.artifact->object,
           "source line and column changes invalidate embedded process metadata");
-    auto fresh=emit_process_object(relocated,options,{"app.lang",shifted});
+    auto fresh=emit_process_object(relocated,options,{"app.lsyn",shifted});
     check(positions.artifact->object==fresh.object,"cached path's regenerated metadata matches a cold object byte for byte");
-    check(cache.compile(relocated,options,{"app.lang",shifted}).reused,"new coordinates can be cached");
+    check(cache.compile(relocated,options,{"app.lsyn",shifted}).reused,"new coordinates can be cached");
 
     auto changed=shifted;
     changed[changed.find("value + 1")+8]='2';
     auto reachable=compile(changed);
-    auto modified=cache.compile(reachable,options,{"app.lang",changed});
+    auto modified=cache.compile(reachable,options,{"app.lsyn",changed});
     check(!modified.reused && modified.artifact->object!=positions.artifact->object,
           "editing a callee reached through a function reference invalidates its caller's process object");
     auto unsupported=options;
     unsupported.target="wasm32-unknown-unknown";
-    reject("E_TARGET",[&]{cache.compile(reachable,unsupported,{"app.lang",changed});});
-    check(cache.compile(reachable,options,{"app.lang",changed}).artifact==modified.artifact,
+    reject("E_TARGET",[&]{cache.compile(reachable,unsupported,{"app.lsyn",changed});});
+    check(cache.compile(reachable,options,{"app.lsyn",changed}).artifact==modified.artifact,
           "a failed generation cannot replace the last cached object");
     auto cross=options;
     cross.target="x86_64-unknown-linux-musl";
-    auto other_target=cache.compile(reachable,cross,{"app.lang",changed});
+    auto other_target=cache.compile(reachable,cross,{"app.lsyn",changed});
     check(!other_target.reused && other_target.artifact->target==cross.target,"target triple participates in cache validation");
     cache.clear();
     check(cache.charged_bytes()==0 && !first.artifact->object.empty() &&
-          !cache.compile(base,options,{"app.lang",source}).reused,"reset drops retention while live immutable results stay valid");
+          !cache.compile(base,options,{"app.lsyn",source}).reused,"reset drops retention while live immutable results stay valid");
     for (auto budget:{std::size_t(0),cost-1}) {
         ProcessObjectCache small(budget);
         for (int i=0;i<2;++i) {
-            auto built=small.compile(base,options,{"app.lang",source});
+            auto built=small.compile(base,options,{"app.lsyn",source});
             check(!built.reused && small.charged_bytes()==0 && built.artifact->object==first.artifact->object,
                   "zero and insufficient budgets bypass retention with the same object code");
         }
     }
 
     ProcessObjectCache split(4*1024*1024,true);
-    auto initial=split.compile(base,options,{"app.lang",source});
+    auto initial=split.compile(base,options,{"app.lsyn",source});
     auto tighter=options;
     tighter.process_limits.steps=7;
-    auto limited=split.compile(base,tighter,{"app.lang",source});
+    auto limited=split.compile(base,tighter,{"app.lsyn",source});
     check(!limited.reused && limited.reused_functions==2 &&
           limited.artifact->units==initial.artifact->units &&
           limited.artifact->object!=initial.artifact->object,
           "changing the step allowance rebuilds only the process wrapper");
-    check(split.compile(base,tighter,{"app.lang",source}).reused,"same allowance reuses wrapper");
-    auto restored=split.compile(base,options,{"app.lang",source});
+    check(split.compile(base,tighter,{"app.lsyn",source}).reused,"same allowance reuses wrapper");
+    auto restored=split.compile(base,options,{"app.lsyn",source});
     check(!restored.reused && restored.artifact->object==initial.artifact->object,
           "restoring the allowance reproduces the original object");
-    auto moved=split.compile(relocated,options,{"app.lang",shifted});
+    auto moved=split.compile(relocated,options,{"app.lsyn",shifted});
     check(initial.artifact->units.size()==2 && initial.artifact->units==moved.artifact->units &&
           moved.reused_functions==2 && !moved.reused,"coordinate-only edit shares both native bodies");
-    auto edit=split.compile(reachable,options,{"app.lang",changed});
+    auto edit=split.compile(reachable,options,{"app.lsyn",changed});
     check(edit.reused_functions==1 && !edit.reused,"only the changed callback needs machine code");
     auto cold_matches=[&](const ProcessObjectBuild& warm,const VerifiedModule& verified,const std::string& text) {
         ProcessObjectCache cold(4*1024*1024,true);
-        auto fresh=cold.compile(verified,options,{"app.lang",text});
+        auto fresh=cold.compile(verified,options,{"app.lsyn",text});
         const auto& a=*warm.artifact;
         const auto& b=*fresh.artifact;
         check(a.object==b.object && std::equal(a.units.begin(),a.units.end(),b.units.begin(),b.units.end(),
@@ -3745,11 +3745,11 @@ function main() -> ExitStatus:
     cold_matches(moved,relocated,shifted);
     cold_matches(edit,reachable,changed);
     ProcessObjectCache bounded(4*1024*1024,true);
-    auto original=bounded.compile(reachable,options,{"app.lang",changed});
+    auto original=bounded.compile(reachable,options,{"app.lsyn",changed});
     const auto full_cost=bounded.charged_bytes();
     bounded.trim_to(full_cost-1);
     check(bounded.charged_bytes()>0 && bounded.charged_bytes()<full_cost,"retain partial function cache");
-    auto partial=bounded.compile(reachable,options,{"app.lang",changed});
+    auto partial=bounded.compile(reachable,options,{"app.lsyn",changed});
     check(!partial.reused && partial.reused_functions>0,"partial cache must rebuild the wrapper");
     cold_matches(partial,reachable,changed);
     bounded.trim_to(1);
@@ -3763,28 +3763,28 @@ function main():
     assert accepts("ok"), "bad"
 )LANG";
     auto owned=compile(ownership);
-    split.compile(owned,options,{"app.lang",ownership});
+    split.compile(owned,options,{"app.lsyn",ownership});
     ownership.insert(0,"# shift\n");
     auto shifted_owned=compile(ownership);
-    auto replayed=split.compile(shifted_owned,options,{"app.lang",ownership});
+    auto replayed=split.compile(shifted_owned,options,{"app.lsyn",ownership});
     check(replayed.reused_functions==2,"copied argument site follows callee span");
     cold_matches(replayed,shifted_owned,ownership);
     ownership.insert(ownership.find("text: Text"),"borrow ");
     auto borrowed=compile(ownership);
-    auto changed_mode=split.compile(borrowed,options,{"app.lang",ownership});
+    auto changed_mode=split.compile(borrowed,options,{"app.lsyn",ownership});
     check(changed_mode.reused_functions==0,"callee borrowing changes caller transfer code");
     cold_matches(changed_mode,borrowed,ownership);
-    split.compile(reachable,options,{"app.lang",changed});
-    auto foreign=split.compile(reachable,cross,{"app.lang",changed});
+    split.compile(reachable,options,{"app.lsyn",changed});
+    auto foreign=split.compile(reachable,cross,{"app.lsyn",changed});
     check(!foreign.reused_functions && foreign.artifact->target==cross.target,"never reuse bodies across targets");
     ProcessObjectCache compact(cost/2,true);
-    auto compact_build=compact.compile(base,options,{"app.lang",source});
+    auto compact_build=compact.compile(base,options,{"app.lsyn",source});
     check(compact.charged_bytes()>0 && compact.charged_bytes()<=cost/2 &&
-          compact.compile(base,options,{"app.lang",source}).artifact==compact_build.artifact,
+          compact.compile(base,options,{"app.lsyn",source}).artifact==compact_build.artifact,
           "session retains native units and wrapper without a copy of the MIR");
     ProcessObjectCache tiny(1,true);
-    tiny.compile(base,options,{"app.lang",source});
-    check(!tiny.charged_bytes() && !tiny.compile(base,options,{"app.lang",source}).reused_functions,
+    tiny.compile(base,options,{"app.lsyn",source});
+    check(!tiny.charged_bytes() && !tiny.compile(base,options,{"app.lsyn",source}).reused_functions,
           "oversized units bypass retention");
 
     auto storage_probe=base.get();
@@ -3797,9 +3797,9 @@ function main():
     entry->blocks.front().instructions.push_back(constant(10000,Value::list(list_type,std::move(reserved))));
     auto large_key=VerifiedModule::verify(std::move(storage_probe));
     ProcessObjectCache small(2*1024*1024);
-    auto large=small.compile(large_key,options,{"app.lang",source});
+    auto large=small.compile(large_key,options,{"app.lsyn",source});
     check(!large.artifact->object.empty() && small.charged_bytes()==0 &&
-          !small.compile(large_key,options,{"app.lang",source}).reused,
+          !small.compile(large_key,options,{"app.lsyn",source}).reused,
           "an oversized retained List backing allocation bypasses cache even with a small encoded object");
 }
 
@@ -4014,9 +4014,9 @@ function launch() -> ExitStatus:
             write_file((dir/(std::string(target)+suffix)).string(),llvm::StringRef(
                 reinterpret_cast<const char*>(image.object.data()),image.object.size()));
         };
-        save_bundle("-index.o",emit_bundle_index(profiles,NEW_LANG_BUNDLE_GENERIC,bundle_options));
-        save_bundle("-quick.o",emit_process_component(pure_process,profiles[0],{},NEW_LANG_BUNDLE_GENERIC,bundle_options));
-        save_bundle("-spin.o",emit_process_component(spin,profiles[1],{},NEW_LANG_BUNDLE_GENERIC,bundle_options));
+        save_bundle("-index.o",emit_bundle_index(profiles,SYNTREL_BUNDLE_GENERIC,bundle_options));
+        save_bundle("-quick.o",emit_process_component(pure_process,profiles[0],{},SYNTREL_BUNDLE_GENERIC,bundle_options));
+        save_bundle("-spin.o",emit_process_component(spin,profiles[1],{},SYNTREL_BUNDLE_GENERIC,bundle_options));
         for (auto optimization : {NativeOptimization::O0,NativeOptimization::O2}) {
             std::string label=std::string(target)+(optimization==NativeOptimization::O0?"-O0":"-O2");
             auto artifact=emit_object(m,"start",NativeOptions{std::string(target)+"-unknown-linux-musl",optimization});
@@ -4108,16 +4108,16 @@ function launch() -> ExitStatus:
 int main(void) {
     uint8_t args[2]={10,0}, out[2]={0,0};
     uint32_t site=99;
-    int32_t status=new_lang_entry(args,2,out,2,1000,20,&site);
+    int32_t status=syntrel_entry(args,2,out,2,1000,20,&site);
     if (status || site || out[0]!=55 || out[1]!=0) return 1;
     out[0]=0x55; out[1]=0x55;
-    status=new_lang_entry(args,2,out,2,0,20,&site);
-    if (status!=NEW_LANG_STEP_LIMIT || site!=CALL_SITE || out[0]!=0x55 || out[1]!=0x55) return 2;
-    status=new_lang_entry(args,2,out,2,1000,1,&site);
-    if (status!=NEW_LANG_DEPTH_LIMIT || site!=CALL_SITE || out[0]!=0x55 || out[1]!=0x55) return 3;
+    status=syntrel_entry(args,2,out,2,0,20,&site);
+    if (status!=SYNTREL_STEP_LIMIT || site!=CALL_SITE || out[0]!=0x55 || out[1]!=0x55) return 2;
+    status=syntrel_entry(args,2,out,2,1000,1,&site);
+    if (status!=SYNTREL_DEPTH_LIMIT || site!=CALL_SITE || out[0]!=0x55 || out[1]!=0x55) return 3;
     args[0]=0xe8; args[1]=0x03; /* 1000 */
-    status=new_lang_entry(args,2,out,2,1000,20,&site);
-    if (status!=NEW_LANG_OVERFLOW || site!=ADD_SITE || out[0]!=0x55 || out[1]!=0x55) return 4;
+    status=syntrel_entry(args,2,out,2,1000,20,&site);
+    if (status!=SYNTREL_OVERFLOW || site!=ADD_SITE || out[0]!=0x55 || out[1]!=0x55) return 4;
     return 0;
 }
 )C";
@@ -4133,21 +4133,21 @@ int main(void) {
     uint8_t args[19]={0}, out[9]={0};
     uint32_t site=99;
     memcpy(args+1,neg5,9); memcpy(args+10,two,9);
-    if (new_lang_entry(args,19,out,9,1000,20,&site) || site || memcmp(out,neg3,9)) return 1;
+    if (syntrel_entry(args,19,out,9,1000,20,&site) || site || memcmp(out,neg3,9)) return 1;
     args[0]=1;
-    if (new_lang_entry(args,19,out,9,1000,20,&site) || site || memcmp(out,one,9)) return 2;
+    if (syntrel_entry(args,19,out,9,1000,20,&site) || site || memcmp(out,one,9)) return 2;
     memcpy(args+1,min,9); memcpy(args+10,neg1,9); args[0]=0;
-    if (new_lang_entry(args,19,out,9,1000,20,&site)!=NEW_LANG_OVERFLOW || !site || memcmp(out,one,9)) return 3;
+    if (syntrel_entry(args,19,out,9,1000,20,&site)!=SYNTREL_OVERFLOW || !site || memcmp(out,one,9)) return 3;
     args[0]=1;
-    if (new_lang_entry(args,19,out,9,1000,20,&site) || site || memcmp(out,zero,9)) return 4;
+    if (syntrel_entry(args,19,out,9,1000,20,&site) || site || memcmp(out,zero,9)) return 4;
     memcpy(args+10,zero,9);
-    if (new_lang_entry(args,19,out,9,1000,20,&site)!=NEW_LANG_DIVIDE_ZERO || !site || memcmp(out,zero,9)) return 5;
+    if (syntrel_entry(args,19,out,9,1000,20,&site)!=SYNTREL_DIVIDE_ZERO || !site || memcmp(out,zero,9)) return 5;
     args[0]=2; memcpy(args+1,one,9); memcpy(args+10,far,9);
-    if (new_lang_entry(args,19,out,9,1000,20,&site)!=NEW_LANG_OVERFLOW || !site || memcmp(out,zero,9)) return 6;
+    if (syntrel_entry(args,19,out,9,1000,20,&site)!=SYNTREL_OVERFLOW || !site || memcmp(out,zero,9)) return 6;
     args[0]=3; memcpy(args+1,neg1,9);
-    if (new_lang_entry(args,19,out,9,1000,20,&site) || site || memcmp(out,neg1,9)) return 7;
+    if (syntrel_entry(args,19,out,9,1000,20,&site) || site || memcmp(out,neg1,9)) return 7;
     memcpy(args+10,neg1,9);
-    if (new_lang_entry(args,19,out,9,1000,20,&site)!=NEW_LANG_NEGATIVE_SHIFT || !site || memcmp(out,neg1,9)) return 8;
+    if (syntrel_entry(args,19,out,9,1000,20,&site)!=SYNTREL_NEGATIVE_SHIFT || !site || memcmp(out,neg1,9)) return 8;
     return 0;
 }
 )C");
@@ -4164,15 +4164,15 @@ int main(void) {
     uint32_t site=99;
     uint64_t peak=0;
     memset(out,0x55,sizeof out);
-    if (new_lang_entry_big(input,sizeof input,out,sizeof out,1000000,1024,65536,8*1024*1024,&peak,&site)
+    if (syntrel_entry_big(input,sizeof input,out,sizeof out,1000000,1024,65536,8*1024*1024,&peak,&site)
         || site || peak!=EXPECTED_PEAK || memcmp(out,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof out;++i) if (out[i]!=0x55) return 2;
     memset(out,0x55,sizeof out); memcpy(unchanged,out,sizeof out);
-    if (new_lang_entry_big(input,sizeof input,out,sizeof out,1000000,1024,32,1024,&peak,&site)!=NEW_LANG_BIGINT_BITS
+    if (syntrel_entry_big(input,sizeof input,out,sizeof out,1000000,1024,32,1024,&peak,&site)!=SYNTREL_BIGINT_BITS
         || !site || memcmp(out,unchanged,sizeof out)) return 3;
-    if (new_lang_entry_big(input,sizeof input,out,sizeof out,1000000,1024,65536,16,&peak,&site)!=NEW_LANG_BIGINT_MEMORY
+    if (syntrel_entry_big(input,sizeof input,out,sizeof out,1000000,1024,65536,16,&peak,&site)!=SYNTREL_BIGINT_MEMORY
         || !site || memcmp(out,unchanged,sizeof out)) return 4;
-    if (new_lang_entry_big(input,sizeof input,out,5,1000000,1024,65536,1024,&peak,&site)!=NEW_LANG_OUTPUT_SIZE
+    if (syntrel_entry_big(input,sizeof input,out,5,1000000,1024,65536,1024,&peak,&site)!=SYNTREL_OUTPUT_SIZE
         || memcmp(out,unchanged,sizeof out)) return 5;
     return 0;
 }
@@ -4191,13 +4191,13 @@ int main(void) {
     uint8_t out[32], unchanged[32];
     uint32_t site=99; uint64_t peak=0;
     memset(out,0x55,sizeof out); memcpy(unchanged,out,sizeof out);
-    if (new_lang_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,4096,&peak,&site)
+    if (syntrel_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,4096,&peak,&site)
         || site || peak!=EXPECTED_PEAK || memcmp(out,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof out;++i) if (out[i]!=0x55) return 2;
     memcpy(out,unchanged,sizeof out);
-    if (new_lang_entry_big(input,sizeof input,out,12,1000,20,1024,4096,&peak,&site)!=NEW_LANG_OUTPUT_SIZE
+    if (syntrel_entry_big(input,sizeof input,out,12,1000,20,1024,4096,&peak,&site)!=SYNTREL_OUTPUT_SIZE
         || memcmp(out,unchanged,sizeof out)) return 3;
-    if (new_lang_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,EXPECTED_PEAK-1,&peak,&site)!=NEW_LANG_BIGINT_MEMORY
+    if (syntrel_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,EXPECTED_PEAK-1,&peak,&site)!=SYNTREL_BIGINT_MEMORY
         || memcmp(out,unchanged,sizeof out)) return 4;
     return 0;
 }
@@ -4217,16 +4217,16 @@ int main(void) {
     uint8_t out[64], unchanged[64];
     uint32_t site=99; uint64_t peak=0;
     memset(out,0x55,sizeof out); memcpy(unchanged,out,sizeof out);
-    if (new_lang_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,4096,&peak,&site)
+    if (syntrel_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,4096,&peak,&site)
         || site || peak!=EXPECTED_PEAK || memcmp(out,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof out;++i) if (out[i]!=0x55) return 2;
     memcpy(out,unchanged,sizeof out);
-    if (new_lang_entry_big(input,sizeof input,out,24,1000,20,1024,4096,&peak,&site)!=NEW_LANG_OUTPUT_SIZE
+    if (syntrel_entry_big(input,sizeof input,out,24,1000,20,1024,4096,&peak,&site)!=SYNTREL_OUTPUT_SIZE
         || memcmp(out,unchanged,sizeof out)) return 3;
-    if (new_lang_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,EXPECTED_PEAK-1,&peak,&site)!=NEW_LANG_BIGINT_MEMORY
+    if (syntrel_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,EXPECTED_PEAK-1,&peak,&site)!=SYNTREL_BIGINT_MEMORY
         || memcmp(out,unchanged,sizeof out)) return 4;
     uint8_t bad[sizeof input]; memcpy(bad,input,sizeof input); bad[11]=1;
-    if (new_lang_entry_big(bad,sizeof bad,out,sizeof out,1000,20,1024,4096,&peak,&site)!=NEW_LANG_BAD_ARGUMENT
+    if (syntrel_entry_big(bad,sizeof bad,out,sizeof out,1000,20,1024,4096,&peak,&site)!=SYNTREL_BAD_ARGUMENT
         || memcmp(out,unchanged,sizeof out)) return 5;
     return 0;
 }
@@ -4246,18 +4246,18 @@ int main(void) {
     uint8_t out[64], unchanged[64];
     uint32_t site=99; uint64_t peak=0;
     memset(out,0x55,sizeof out); memcpy(unchanged,out,sizeof out);
-    if (new_lang_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,4096,&peak,&site)
+    if (syntrel_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,4096,&peak,&site)
         || site || peak!=EXPECTED_PEAK || memcmp(out,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof out;++i) if (out[i]!=0x55) return 2;
     memcpy(out,unchanged,sizeof out);
-    if (new_lang_entry_big(input,sizeof input,out,4,1000,20,1024,4096,&peak,&site)!=NEW_LANG_OUTPUT_SIZE
+    if (syntrel_entry_big(input,sizeof input,out,4,1000,20,1024,4096,&peak,&site)!=SYNTREL_OUTPUT_SIZE
         || memcmp(out,unchanged,sizeof out)) return 3;
-    if (new_lang_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,EXPECTED_PEAK-1,&peak,&site)!=NEW_LANG_BIGINT_MEMORY
+    if (syntrel_entry_big(input,sizeof input,out,sizeof out,1000,20,1024,EXPECTED_PEAK-1,&peak,&site)!=SYNTREL_BIGINT_MEMORY
         || memcmp(out,unchanged,sizeof out)) return 4;
     uint8_t bad[sizeof input]; memcpy(bad,input,sizeof input); bad[0]=3;
-    if (new_lang_entry_big(bad,sizeof bad,out,sizeof out,1000,20,1024,4096,&peak,&site)!=NEW_LANG_BAD_ARGUMENT
+    if (syntrel_entry_big(bad,sizeof bad,out,sizeof out,1000,20,1024,4096,&peak,&site)!=SYNTREL_BAD_ARGUMENT
         || memcmp(out,unchanged,sizeof out)) return 5;
-    if (new_lang_entry_big(empty,sizeof empty,out,sizeof out,1000,20,1024,64,&peak,&site)
+    if (syntrel_entry_big(empty,sizeof empty,out,sizeof out,1000,20,1024,64,&peak,&site)
         || site || memcmp(out,empty,4) || out[4]!=0x55) return 6;
     return 0;
 }
@@ -4270,25 +4270,25 @@ int main(void) {
     const uint8_t ok[]={0,0,0,0,43,0}, err[]={1,0,0,0,0,0,0,0};
     uint32_t site=99;
     memset(out,0x55,sizeof out);
-    if (new_lang_entry(input,sizeof input,out,sizeof out,1000,20,&site) || site
+    if (syntrel_entry(input,sizeof input,out,sizeof out,1000,20,&site) || site
         || memcmp(out,ok,sizeof ok) || out[6]!=0x55) return 1;
     input[2]=0;
-    if (new_lang_entry(input,sizeof input,out,sizeof out,1000,20,&site) || site
+    if (syntrel_entry(input,sizeof input,out,sizeof out,1000,20,&site) || site
         || memcmp(out,err,sizeof err)) return 2;
     memcpy(saved,out,sizeof out);
-    if (new_lang_entry(input,sizeof input,out,7,1000,20,&site)!=NEW_LANG_OUTPUT_SIZE
+    if (syntrel_entry(input,sizeof input,out,7,1000,20,&site)!=SYNTREL_OUTPUT_SIZE
         || memcmp(out,saved,sizeof out)) return 3;
     input[0]=0xff; input[1]=0x7f; input[2]=1;
-    if (new_lang_entry(input,sizeof input,out,sizeof out,1000,20,&site)!=NEW_LANG_OVERFLOW
+    if (syntrel_entry(input,sizeof input,out,sizeof out,1000,20,&site)!=SYNTREL_OVERFLOW
         || !site || memcmp(out,saved,sizeof out)) return 4;
     input[0]=0xff; input[1]=0xff;
-    if (new_lang_entry(input,sizeof input,out,sizeof out,1000,20,&site)!=NEW_LANG_PRECONDITION
+    if (syntrel_entry(input,sizeof input,out,sizeof out,1000,20,&site)!=SYNTREL_PRECONDITION
         || !site || memcmp(out,saved,sizeof out)) return 5;
     input[0]=13; input[1]=0;
-    if (new_lang_entry(input,sizeof input,out,sizeof out,1000,20,&site)!=NEW_LANG_ASSERTION
+    if (syntrel_entry(input,sizeof input,out,sizeof out,1000,20,&site)!=SYNTREL_ASSERTION
         || !site || memcmp(out,saved,sizeof out)) return 6;
     input[0]=11; input[2]=0;
-    if (new_lang_entry(input,sizeof input,out,sizeof out,1000,20,&site)!=NEW_LANG_POSTCONDITION
+    if (syntrel_entry(input,sizeof input,out,sizeof out,1000,20,&site)!=SYNTREL_POSTCONDITION
         || !site || memcmp(out,saved,sizeof out)) return 7;
     return 0;
 }
@@ -4304,16 +4304,16 @@ int main(void) {
     uint8_t output[64], saved[64];
     uint32_t site=99; uint64_t peak=0;
     memset(output,0xa5,sizeof output); memcpy(saved,output,sizeof output);
-    if (new_lang_entry_big(input,sizeof input,output,sizeof output,1000,20,128,4096,&peak,&site)
+    if (syntrel_entry_big(input,sizeof input,output,sizeof output,1000,20,128,4096,&peak,&site)
         || site || peak!=EXPECTED_PEAK || memcmp(output,input,sizeof input)) return 1;
     for (unsigned i=sizeof input;i<sizeof output;++i) if (output[i]!=0xa5) return 2;
     memcpy(output,saved,sizeof output);
     input[0]=101;
-    if (new_lang_entry_big(input,sizeof input,output,sizeof output,1000,20,128,4096,&peak,&site)!=NEW_LANG_CONSTRAINT
+    if (syntrel_entry_big(input,sizeof input,output,sizeof output,1000,20,128,4096,&peak,&site)!=SYNTREL_CONSTRAINT
         || !site || memcmp(output,saved,sizeof output)) return 3;
     // high = +2^64, canonical signed width 66, falls outside the invariant.
     const uint8_t high[]={100,1,0,0,0,1,66,0,0,0,0,0,0,0,0,0,0,0,1};
-    if (new_lang_entry_big(high,sizeof high,output,sizeof output,1000,20,128,4096,&peak,&site)!=NEW_LANG_INVARIANT
+    if (syntrel_entry_big(high,sizeof high,output,sizeof output,1000,20,128,4096,&peak,&site)!=SYNTREL_INVARIANT
         || !site || memcmp(output,saved,sizeof output)) return 4;
     return 0;
 }
@@ -4335,17 +4335,17 @@ int main(void) {
     uint8_t output[64], saved[64];
     uint32_t site=99; uint64_t peak=0;
     memset(output,0xa5,sizeof output); memcpy(saved,output,sizeof output);
-    if (new_lang_entry_big(input,sizeof input,output,sizeof output,1000,20,128,4096,&peak,&site)
+    if (syntrel_entry_big(input,sizeof input,output,sizeof output,1000,20,128,4096,&peak,&site)
         || site || peak!=EXPECTED_PEAK || memcmp(output,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof output;++i) if (output[i]!=0xa5) return 2;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_big(negative,sizeof negative,output,sizeof output,1000,20,128,8,&peak,&site)
+    if (syntrel_entry_big(negative,sizeof negative,output,sizeof output,1000,20,128,8,&peak,&site)
         || site || peak!=8 || memcmp(output,neg_expected,sizeof neg_expected)) return 3;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_big(huge,sizeof huge,output,sizeof output,1000,20,128,4096,&peak,&site)
+    if (syntrel_entry_big(huge,sizeof huge,output,sizeof output,1000,20,128,4096,&peak,&site)
         || site || memcmp(output,huge_expected,sizeof huge_expected)) return 4;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_big(input,sizeof input,output,sizeof output,1000,20,128,EXPECTED_PEAK-1,&peak,&site)!=NEW_LANG_BIGINT_MEMORY
+    if (syntrel_entry_big(input,sizeof input,output,sizeof output,1000,20,128,EXPECTED_PEAK-1,&peak,&site)!=SYNTREL_BIGINT_MEMORY
         || !site || memcmp(output,saved,sizeof output)) return 5;
     return 0;
 }
@@ -4365,15 +4365,15 @@ int main(void) {
     uint8_t output[64], saved[64];
     uint32_t site=99; uint64_t peak=0;
     memset(output,0xa5,sizeof output); memcpy(saved,output,sizeof output);
-    if (new_lang_entry_big(input,sizeof input,output,sizeof output,1000,20,128,4096,&peak,&site)
+    if (syntrel_entry_big(input,sizeof input,output,sizeof output,1000,20,128,4096,&peak,&site)
         || site || peak!=EXPECTED_PEAK || memcmp(output,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof output;++i) if (output[i]!=0xa5) return 2;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_big(invalid,sizeof invalid,output,sizeof output,1000,20,128,16,&peak,&site)
+    if (syntrel_entry_big(invalid,sizeof invalid,output,sizeof output,1000,20,128,16,&peak,&site)
         || site || peak!=16 || memcmp(output,err,sizeof err)) return 3;
     for (unsigned i=sizeof err;i<sizeof output;++i) if (output[i]!=0xa5) return 4;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_big(input,sizeof input,output,sizeof output,1000,20,128,EXPECTED_PEAK-1,&peak,&site)!=NEW_LANG_BIGINT_MEMORY
+    if (syntrel_entry_big(input,sizeof input,output,sizeof output,1000,20,128,EXPECTED_PEAK-1,&peak,&site)!=SYNTREL_BIGINT_MEMORY
         || !site || memcmp(output,saved,sizeof output)) return 5;
     return 0;
 }
@@ -4396,15 +4396,15 @@ int main(void) {
     uint8_t output[64], saved[64];
     uint32_t site=99;uint64_t peak=0;
     memset(output,0xa5,sizeof output);memcpy(saved,output,sizeof output);
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,0,0,128,128,0,&peak,&site)
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,0,0,128,128,0,&peak,&site)
         || site || peak!=EXPECTED_PEAK || memcmp(output,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof output;++i) if (output[i]!=0xa5) return 2;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_values(invalid,sizeof invalid,output,sizeof output,1000,20,0,0,128,ERR_PEAK,0,&peak,&site)
+    if (syntrel_entry_values(invalid,sizeof invalid,output,sizeof output,1000,20,0,0,128,ERR_PEAK,0,&peak,&site)
         || site || peak!=ERR_PEAK || memcmp(output,err,sizeof err)) return 3;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,0,0,128,EXPECTED_PEAK-1,0,&peak,&site)
-        !=NEW_LANG_BLOB_MEMORY || !site || memcmp(output,saved,sizeof output)) return 4;
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,0,0,128,EXPECTED_PEAK-1,0,&peak,&site)
+        !=SYNTREL_BLOB_MEMORY || !site || memcmp(output,saved,sizeof output)) return 4;
     return 0;
 }
 )C";
@@ -4421,14 +4421,14 @@ int main(void) {
     uint8_t output[64],saved[64];
     uint32_t site=99;uint64_t big=0,blob=0;
     memset(output,0xa5,sizeof output);memcpy(saved,output,sizeof output);
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,4096,&big,&blob,&site)
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,4096,&big,&blob,&site)
         || site || big!=BIG_PEAK || blob!=BLOB_PEAK || memcmp(output,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof output;++i) if (output[i]!=0xa5) return 2;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,128,BIG_PEAK-1,128,4096,&big,&blob,&site)
-        !=NEW_LANG_BIGINT_MEMORY || memcmp(output,saved,sizeof output)) return 3;
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,BLOB_PEAK-1,&big,&blob,&site)
-        !=NEW_LANG_BLOB_MEMORY || memcmp(output,saved,sizeof output)) return 4;
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,128,BIG_PEAK-1,128,4096,&big,&blob,&site)
+        !=SYNTREL_BIGINT_MEMORY || memcmp(output,saved,sizeof output)) return 3;
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,BLOB_PEAK-1,&big,&blob,&site)
+        !=SYNTREL_BLOB_MEMORY || memcmp(output,saved,sizeof output)) return 4;
     return 0;
 }
 )C";
@@ -4446,16 +4446,16 @@ int main(void) {
     uint8_t output[64],saved[64];
     uint32_t site=99;uint64_t peak=0;
     memset(output,0xa5,sizeof output);memcpy(saved,output,sizeof output);
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,0,0,128,128,0,&peak,&site)
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,0,0,128,128,0,&peak,&site)
         || site || peak!=EXPECTED_PEAK || memcmp(output,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof output;++i) if (output[i]!=0xa5) return 2;
     memcpy(output,saved,sizeof output);
     input[18]=input[19]=0;
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,0,0,128,128,0,&peak,&site)
-        !=NEW_LANG_SLICE_STEP || !site || memcmp(output,saved,sizeof output)) return 3;
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,0,0,128,128,0,&peak,&site)
+        !=SYNTREL_SLICE_STEP || !site || memcmp(output,saved,sizeof output)) return 3;
     input[16]=0xd8;input[17]=0;
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,0,0,128,128,0,&peak,&site)
-        !=NEW_LANG_BAD_ARGUMENT || memcmp(output,saved,sizeof output)) return 4;
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,0,0,128,128,0,&peak,&site)
+        !=SYNTREL_BAD_ARGUMENT || memcmp(output,saved,sizeof output)) return 4;
     return 0;
 }
 )C";
@@ -4482,21 +4482,21 @@ int main(void) {
     uint8_t output[64],saved[64];
     uint32_t site=99;uint64_t big=0,blob=0;
     memset(output,0xa5,sizeof output);memcpy(saved,output,sizeof output);
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,4096,&big,&blob,&site)
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,4096,&big,&blob,&site)
         || site || big!=BIG_PEAK || blob!=BLOB_PEAK || memcmp(output,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof output;++i) if (output[i]!=0xa5) return 2;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,128,BIG_PEAK-1,128,4096,&big,&blob,&site)
-        !=NEW_LANG_BIGINT_MEMORY || !site || memcmp(output,saved,sizeof output)) return 3;
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,BLOB_PEAK-1,&big,&blob,&site)
-        !=NEW_LANG_BLOB_MEMORY || !site || memcmp(output,saved,sizeof output)) return 4;
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,128,BIG_PEAK-1,128,4096,&big,&blob,&site)
+        !=SYNTREL_BIGINT_MEMORY || !site || memcmp(output,saved,sizeof output)) return 3;
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,BLOB_PEAK-1,&big,&blob,&site)
+        !=SYNTREL_BLOB_MEMORY || !site || memcmp(output,saved,sizeof output)) return 4;
     input[sizeof input-1]=2;
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,4096,&big,&blob,&site)
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,4096,&big,&blob,&site)
         || site || big!=NONE_BIG || blob!=NONE_BLOB || memcmp(output,none,sizeof none)) return 5;
     for (unsigned i=sizeof none;i<sizeof output;++i) if (output[i]!=0xa5) return 6;
     memcpy(output,saved,sizeof output);input[0]=128;
-    if (new_lang_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,4096,&big,&blob,&site)
-        !=NEW_LANG_BAD_ARGUMENT || memcmp(output,saved,sizeof output)) return 7;
+    if (syntrel_entry_values(input,sizeof input,output,sizeof output,1000,20,128,4096,128,4096,&big,&blob,&site)
+        !=SYNTREL_BAD_ARGUMENT || memcmp(output,saved,sizeof output)) return 7;
     return 0;
 }
 )C";
@@ -4509,17 +4509,17 @@ int main(void) {
     uint8_t output[4],saved[4];
     uint32_t site=99;
     memset(output,0xa5,sizeof output);memcpy(saved,output,sizeof output);
-    if (new_lang_entry(input,sizeof input,output,sizeof output,1000,20,&site) ||
+    if (syntrel_entry(input,sizeof input,output,sizeof output,1000,20,&site) ||
         site || memcmp(output,expected,sizeof expected) || input[2]!=3) return 1;
     memcpy(output,saved,sizeof output);
     input[4]=2;
-    if (new_lang_entry(input,sizeof input,output,sizeof output,1000,20,&site)!=NEW_LANG_INDEX ||
+    if (syntrel_entry(input,sizeof input,output,sizeof output,1000,20,&site)!=SYNTREL_INDEX ||
         !site || memcmp(output,saved,sizeof output)) return 2;
     input[4]=1;input[5]=2;
-    if (new_lang_entry(input,sizeof input,output,sizeof output,1000,20,&site)!=NEW_LANG_INDEX ||
+    if (syntrel_entry(input,sizeof input,output,sizeof output,1000,20,&site)!=SYNTREL_INDEX ||
         !site || memcmp(output,saved,sizeof output)) return 3;
     input[5]=0;input[6]=128;
-    if (new_lang_entry(input,sizeof input,output,sizeof output,1000,20,&site)!=NEW_LANG_BAD_ARGUMENT ||
+    if (syntrel_entry(input,sizeof input,output,sizeof output,1000,20,&site)!=SYNTREL_BAD_ARGUMENT ||
         memcmp(output,saved,sizeof output)) return 4;
     return 0;
 }
@@ -4549,20 +4549,20 @@ int main(void) {
     uint8_t output[sizeof expected+16],saved[sizeof output],bad[sizeof input];
     uint32_t site=99;uint64_t peak=0,work=0;
     memset(saved,0xa5,sizeof saved);memcpy(output,saved,sizeof output);
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,0,0,10,LIST_PEAK,LIST_WORK,
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,0,0,10,LIST_PEAK,LIST_WORK,
         0,0,&peak,&work,&site) || site || peak!=LIST_PEAK || work!=LIST_WORK || memcmp(output,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof output;++i) if (output[i]!=0xa5) return 2;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,0,0,10,LIST_PEAK-1,LIST_WORK,
-        0,0,&peak,&work,&site)!=NEW_LANG_LIST_MEMORY || memcmp(output,saved,sizeof output)) return 3;
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,0,0,10,LIST_PEAK,LIST_WORK-1,
-        0,0,&peak,&work,&site)!=NEW_LANG_LIST_WORK || !site || memcmp(output,saved,sizeof output)) return 4;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,0,0,10,LIST_PEAK-1,LIST_WORK,
+        0,0,&peak,&work,&site)!=SYNTREL_LIST_MEMORY || memcmp(output,saved,sizeof output)) return 3;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,0,0,10,LIST_PEAK,LIST_WORK-1,
+        0,0,&peak,&work,&site)!=SYNTREL_LIST_WORK || !site || memcmp(output,saved,sizeof output)) return 4;
     memcpy(bad,input,sizeof bad);bad[sizeof bad-2]=3;
-    if (new_lang_entry_lists(bad,sizeof bad,output,sizeof output,1000,20,0,0,0,0,10,LIST_PEAK,LIST_WORK,
-        0,0,&peak,&work,&site)!=NEW_LANG_INDEX || !site || memcmp(output,saved,sizeof output)) return 5;
+    if (syntrel_entry_lists(bad,sizeof bad,output,sizeof output,1000,20,0,0,0,0,10,LIST_PEAK,LIST_WORK,
+        0,0,&peak,&work,&site)!=SYNTREL_INDEX || !site || memcmp(output,saved,sizeof output)) return 5;
     memcpy(bad,input,sizeof bad);bad[8]=128;
-    if (new_lang_entry_lists(bad,sizeof bad,output,sizeof output,1000,20,0,0,0,0,10,LIST_PEAK,LIST_WORK,
-        0,0,&peak,&work,&site)!=NEW_LANG_BAD_ARGUMENT || peak || work || memcmp(output,saved,sizeof output)) return 6;
+    if (syntrel_entry_lists(bad,sizeof bad,output,sizeof output,1000,20,0,0,0,0,10,LIST_PEAK,LIST_WORK,
+        0,0,&peak,&work,&site)!=SYNTREL_BAD_ARGUMENT || peak || work || memcmp(output,saved,sizeof output)) return 6;
     return 0;
 }
 )C";
@@ -4586,20 +4586,20 @@ int main(void) {
     uint8_t output[sizeof expected+16],saved[sizeof output],bad[sizeof input];
     uint32_t site=99;uint64_t big=0,blob=0,list=0,work=0;
     memset(saved,0xa5,sizeof saved);memcpy(output,saved,sizeof output);
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1000,20,128,BIG_PEAK,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1000,20,128,BIG_PEAK,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
         &big,&blob,&list,&work,&site) || site || big!=BIG_PEAK || blob!=BLOB_PEAK || list!=LIST_PEAK || work!=LIST_WORK ||
         memcmp(output,expected,sizeof expected)) return 1;
     for (unsigned i=sizeof expected;i<sizeof output;++i) if (output[i]!=0xa5) return 2;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1000,20,128,BIG_PEAK-1,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
-        &big,&blob,&list,&work,&site)!=NEW_LANG_BIGINT_MEMORY || memcmp(output,saved,sizeof output)) return 3;
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1000,20,128,BIG_PEAK,128,BLOB_PEAK-1,10,LIST_PEAK,LIST_WORK,
-        &big,&blob,&list,&work,&site)!=NEW_LANG_BLOB_MEMORY || memcmp(output,saved,sizeof output)) return 4;
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof expected-1,1000,20,128,BIG_PEAK,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
-        &big,&blob,&list,&work,&site)!=NEW_LANG_OUTPUT_SIZE || memcmp(output,saved,sizeof output)) return 5;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1000,20,128,BIG_PEAK-1,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
+        &big,&blob,&list,&work,&site)!=SYNTREL_BIGINT_MEMORY || memcmp(output,saved,sizeof output)) return 3;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1000,20,128,BIG_PEAK,128,BLOB_PEAK-1,10,LIST_PEAK,LIST_WORK,
+        &big,&blob,&list,&work,&site)!=SYNTREL_BLOB_MEMORY || memcmp(output,saved,sizeof output)) return 4;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof expected-1,1000,20,128,BIG_PEAK,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
+        &big,&blob,&list,&work,&site)!=SYNTREL_OUTPUT_SIZE || memcmp(output,saved,sizeof output)) return 5;
     memcpy(bad,input,sizeof bad);bad[8]=0;
-    if (new_lang_entry_lists(bad,sizeof bad,output,sizeof output,1000,20,128,BIG_PEAK,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
-        &big,&blob,&list,&work,&site)!=NEW_LANG_BAD_ARGUMENT || big || blob || list || work || memcmp(output,saved,sizeof output)) return 6;
+    if (syntrel_entry_lists(bad,sizeof bad,output,sizeof output,1000,20,128,BIG_PEAK,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
+        &big,&blob,&list,&work,&site)!=SYNTREL_BAD_ARGUMENT || big || blob || list || work || memcmp(output,saved,sizeof output)) return 6;
     return 0;
 }
 )C";
@@ -4618,21 +4618,21 @@ int main(void) {
     uint8_t output[sizeof expected],saved[sizeof output],bad[sizeof input];
     uint32_t site=99;uint64_t blob=0,list=0,work=0;
     memset(saved,0xa5,sizeof saved);memcpy(output,saved,sizeof output);
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
         0,&blob,&list,&work,&site) || site || blob!=BLOB_PEAK || list!=LIST_PEAK || work!=LIST_WORK ||
         memcmp(output,expected,sizeof expected)) return 1;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,128,BLOB_PEAK-1,10,LIST_PEAK,LIST_WORK,
-        0,&blob,&list,&work,&site)!=NEW_LANG_BLOB_MEMORY || memcmp(output,saved,sizeof output)) return 2;
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,128,BLOB_PEAK,10,LIST_PEAK-1,LIST_WORK,
-        0,&blob,&list,&work,&site)!=NEW_LANG_LIST_MEMORY || memcmp(output,saved,sizeof output)) return 3;
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK-1,
-        0,&blob,&list,&work,&site)!=NEW_LANG_LIST_WORK || !site || memcmp(output,saved,sizeof output)) return 4;
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,1,20,0,0,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
-        0,&blob,&list,&work,&site)!=NEW_LANG_STEP_LIMIT || !site || memcmp(output,saved,sizeof output)) return 5;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,128,BLOB_PEAK-1,10,LIST_PEAK,LIST_WORK,
+        0,&blob,&list,&work,&site)!=SYNTREL_BLOB_MEMORY || memcmp(output,saved,sizeof output)) return 2;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,128,BLOB_PEAK,10,LIST_PEAK-1,LIST_WORK,
+        0,&blob,&list,&work,&site)!=SYNTREL_LIST_MEMORY || memcmp(output,saved,sizeof output)) return 3;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1000,20,0,0,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK-1,
+        0,&blob,&list,&work,&site)!=SYNTREL_LIST_WORK || !site || memcmp(output,saved,sizeof output)) return 4;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,1,20,0,0,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
+        0,&blob,&list,&work,&site)!=SYNTREL_STEP_LIMIT || !site || memcmp(output,saved,sizeof output)) return 5;
     memcpy(bad,input,sizeof bad);bad[8]=0xff;
-    if (new_lang_entry_lists(bad,sizeof bad,output,sizeof output,1000,20,0,0,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
-        0,&blob,&list,&work,&site)!=NEW_LANG_BAD_ARGUMENT || memcmp(output,saved,sizeof output)) return 6;
+    if (syntrel_entry_lists(bad,sizeof bad,output,sizeof output,1000,20,0,0,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
+        0,&blob,&list,&work,&site)!=SYNTREL_BAD_ARGUMENT || memcmp(output,saved,sizeof output)) return 6;
     return 0;
 }
 )C";
@@ -4655,16 +4655,16 @@ int main(void) {
     uint8_t output[sizeof expected],saved[sizeof output];
     uint32_t site=99;uint64_t big=0,blob=0,list=0,work=0;
     memset(saved,0xa5,sizeof saved);memcpy(output,saved,sizeof output);
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,10000,40,256,BIG_PEAK,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,10000,40,256,BIG_PEAK,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
         &big,&blob,&list,&work,&site) || site || big!=BIG_PEAK || blob!=BLOB_PEAK || list!=LIST_PEAK || work!=LIST_WORK ||
         memcmp(output,expected,sizeof expected)) return 1;
     memcpy(output,saved,sizeof output);
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,10000,40,256,BIG_PEAK-1,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
-        &big,&blob,&list,&work,&site)!=NEW_LANG_BIGINT_MEMORY || memcmp(output,saved,sizeof output)) return 2;
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,10000,40,256,BIG_PEAK,128,BLOB_PEAK-1,10,LIST_PEAK,LIST_WORK,
-        &big,&blob,&list,&work,&site)!=NEW_LANG_BLOB_MEMORY || memcmp(output,saved,sizeof output)) return 3;
-    if (new_lang_entry_lists(input,sizeof input,output,sizeof output,10000,40,256,BIG_PEAK,128,BLOB_PEAK,10,LIST_PEAK-1,LIST_WORK,
-        &big,&blob,&list,&work,&site)!=NEW_LANG_LIST_MEMORY || memcmp(output,saved,sizeof output)) return 4;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,10000,40,256,BIG_PEAK-1,128,BLOB_PEAK,10,LIST_PEAK,LIST_WORK,
+        &big,&blob,&list,&work,&site)!=SYNTREL_BIGINT_MEMORY || memcmp(output,saved,sizeof output)) return 2;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,10000,40,256,BIG_PEAK,128,BLOB_PEAK-1,10,LIST_PEAK,LIST_WORK,
+        &big,&blob,&list,&work,&site)!=SYNTREL_BLOB_MEMORY || memcmp(output,saved,sizeof output)) return 3;
+    if (syntrel_entry_lists(input,sizeof input,output,sizeof output,10000,40,256,BIG_PEAK,128,BLOB_PEAK,10,LIST_PEAK-1,LIST_WORK,
+        &big,&blob,&list,&work,&site)!=SYNTREL_LIST_MEMORY || memcmp(output,saved,sizeof output)) return 4;
     return 0;
 }
 )C";
@@ -4674,7 +4674,7 @@ int main(void) {
 struct Trace { uint8_t bytes[4]; uint64_t used; unsigned calls; int fail; };
 static int32_t write(void* user,uint32_t stream,const uint8_t* data,uint64_t size,uint64_t* written) {
     auto* trace=(Trace*)user;
-    if (stream!=NEW_LANG_CONSOLE_STDOUT || size>sizeof trace->bytes-trace->used) return 7;
+    if (stream!=SYNTREL_CONSOLE_STDOUT || size>sizeof trace->bytes-trace->used) return 7;
     ++trace->calls;
     *written=trace->fail?1:size;
     memcpy(trace->bytes+trace->used,data,*written);
@@ -4686,18 +4686,18 @@ int main() {
     uint8_t ok[]={0,0,0,0,0},err[]={1,0,0,0,1,0,0,0,1,0,0,0,0,0,0,0};
     uint64_t written=99;uint32_t site=99;
     memset(saved,0xa5,sizeof saved);memcpy(output,saved,sizeof output);
-    Trace trace{};new_lang_console_sink sink{&trace,write};
-    if (new_lang_entry_io(input,sizeof input,output,sizeof output,1000,16,0,0,32,4096,16,4096,4096,
+    Trace trace{};syntrel_console_sink sink{&trace,write};
+    if (syntrel_entry_io(input,sizeof input,output,sizeof output,1000,16,0,0,32,4096,16,4096,4096,
         nullptr,nullptr,nullptr,nullptr,&sink,3,&written,&site) || site || written!=3 || trace.calls!=2 ||
         trace.used!=3 || memcmp(trace.bytes,">x\n",3) || memcmp(output,ok,sizeof ok) ||
         memcmp(output+sizeof ok,saved+sizeof ok,sizeof output-sizeof ok)) return 1;
     trace={};trace.fail=1;memcpy(output,saved,sizeof output);
-    if (new_lang_entry_io(input,sizeof input,output,sizeof output,1000,16,0,0,32,4096,16,4096,4096,
+    if (syntrel_entry_io(input,sizeof input,output,sizeof output,1000,16,0,0,32,4096,16,4096,4096,
         nullptr,nullptr,nullptr,nullptr,&sink,3,&written,&site) || site || written!=1 || trace.calls!=1 ||
         trace.used!=1 || trace.bytes[0]!='>' || memcmp(output,err,sizeof err)) return 2;
     trace={};memcpy(output,saved,sizeof output);
-    if (new_lang_entry_io(input,sizeof input,output,sizeof output,1000,16,0,0,32,4096,16,4096,4096,
-        nullptr,nullptr,nullptr,nullptr,&sink,2,&written,&site)!=NEW_LANG_CONSOLE_LIMIT || !site ||
+    if (syntrel_entry_io(input,sizeof input,output,sizeof output,1000,16,0,0,32,4096,16,4096,4096,
+        nullptr,nullptr,nullptr,nullptr,&sink,2,&written,&site)!=SYNTREL_CONSOLE_LIMIT || !site ||
         written || trace.calls || memcmp(output,saved,sizeof output)) return 3;
     return 0;
 }

@@ -3,7 +3,7 @@
 #include "lang/process_output.hpp"
 #ifdef LANG_TIMED_LAUNCHER
 #include "lang/process_deadline.hpp"
-extern "C" const uint32_t new_lang_process_wall_ms;
+extern "C" const uint32_t syntrel_process_wall_ms;
 #endif
 #include "process_runner.hpp"
 #include "lang/native_status.hpp"
@@ -12,22 +12,22 @@ extern "C" const uint32_t new_lang_process_wall_ms;
 #include <iostream>
 #include <new>
 
-extern "C" uint64_t new_lang_stack_floor(uint64_t frame) noexcept {
+extern "C" uint64_t syntrel_stack_floor(uint64_t frame) noexcept {
     return lang::detail::stack_floor(frame);
 }
 
 namespace {
-std::string_view view(new_lang_process_text t) {
+std::string_view view(syntrel_process_text t) {
     return t.size?std::string_view(t.data,static_cast<std::size_t>(t.size)):std::string_view{};
 }
-void location(const new_lang_process_site& site,const char* label="here") {
+void location(const syntrel_process_site& site,const char* label="here") {
     if (!site.file.size) return;
     std::cerr<<"  "<<label<<": "<<view(site.file)<<":";
     if (site.line) std::cerr<<site.line<<":"<<site.column;
     else std::cerr<<site.begin;
     std::cerr<<'\n';
 }
-int critical(const new_lang_process_metadata& info,int32_t status,uint32_t site) {
+int critical(const syntrel_process_metadata& info,int32_t status,uint32_t site) {
     using lang::process_host::process_error;
     if (site>info.site_count) return process_error("E_INTERNAL","invalid native diagnostic site");
     const auto* detail=site?&info.sites[site-1]:nullptr;
@@ -49,7 +49,7 @@ int process_error(std::string_view code,std::string_view message) {
     std::cerr<<"error["<<code<<"]: "<<message<<'\n';
     return 1;
 }
-int run_process(const new_lang_process_metadata& info,new_lang_process_entry_fn entry,int argc,char** argv,detail::TraceExchange exchange) {
+int run_process(const syntrel_process_metadata& info,syntrel_process_entry_fn entry,int argc,char** argv,detail::TraceExchange exchange) {
 #ifdef LANG_TIMED_LAUNCHER
     ProcessDeadline deadline;
 #endif
@@ -57,7 +57,7 @@ int run_process(const new_lang_process_metadata& info,new_lang_process_entry_fn 
     output.enable(info.output_timeout_ms);
     try {
         std::vector<uint8_t> arguments;
-        if (info.flags&NEW_LANG_PROCESS_TEST) {
+        if (info.flags&SYNTREL_PROCESS_TEST) {
             if (argc!=1) return process_error("E_TEST","expected one test index");
             std::string_view text=argv[0];
             uint32_t index{};
@@ -66,7 +66,7 @@ int run_process(const new_lang_process_metadata& info,new_lang_process_entry_fn 
                 return process_error("E_TEST","invalid test index");
             arguments.resize(sizeof(index));
             std::memcpy(arguments.data(),&index,sizeof(index));
-        } else if (info.flags&NEW_LANG_PROCESS_ARGV) {
+        } else if (info.flags&SYNTREL_PROCESS_ARGV) {
             auto validation=validate_argv(argc,argv,lang::ExecutionLimits::application());
             if (validation.failure!=Arguments::Failure::None) {
                 process_error(argument_code(validation),argument_message(validation));
@@ -77,23 +77,23 @@ int run_process(const new_lang_process_metadata& info,new_lang_process_entry_fn 
             arguments=pack_argv(argc,argv,validation);
         }
         const auto sink=output.sink();
-        const bool console=bool(info.flags&NEW_LANG_PROCESS_CONSOLE);
+        const bool console=bool(info.flags&SYNTREL_PROCESS_CONSOLE);
         if (console && !prepare_console()) return process_error("E_IO","cannot configure console pipe error handling");
-        new_lang_process_outcome outcome{};
+        syntrel_process_outcome outcome{};
         uint32_t site=0;
         lang::detail::CallTrace trace(exchange);
 #ifdef LANG_TIMED_LAUNCHER
-        deadline.start(new_lang_process_wall_ms);
+        deadline.start(syntrel_process_wall_ms);
 #endif
         auto status=entry(arguments.data(),arguments.size(),&outcome,&site,console?&sink:nullptr);
-        if (status!=NEW_LANG_OK) return critical(info,status,site);
+        if (status!=SYNTREL_OK) return critical(info,status,site);
         if (site || !lang::valid_process_outcome(outcome,info.error_type.size!=0,info.variant_count,
-                                   bool(info.flags&NEW_LANG_PROCESS_CONSOLE_ERROR)))
+                                   bool(info.flags&SYNTREL_PROCESS_CONSOLE_ERROR)))
             return process_error("E_INTERNAL","invalid native process outcome");
-        if (outcome.kind==NEW_LANG_PROCESS_SUCCESS) return static_cast<int>(outcome.detail);
+        if (outcome.kind==SYNTREL_PROCESS_SUCCESS) return static_cast<int>(outcome.detail);
         auto variant=info.variant_count?view(info.variants[outcome.detail]):std::string_view{};
         return process_error("E_ENTRY_ERR",err_message(view(info.error_type),variant,
-            bool(info.flags&NEW_LANG_PROCESS_CONSOLE_ERROR) && outcome.detail==1,outcome.written));
+            bool(info.flags&SYNTREL_PROCESS_CONSOLE_ERROR) && outcome.detail==1,outcome.written));
     } catch (const std::bad_alloc&) {
         return process_error("E_LIMIT","cannot allocate process startup data");
     } catch (const std::exception& e) {
@@ -105,9 +105,9 @@ int run_process(const new_lang_process_metadata& info,new_lang_process_entry_fn 
 #ifdef LANG_TIMED_LAUNCHER
 // This entry runs inside the loaded profile, alongside its file and child
 // process cleanup hooks. The call trace is local to the same image as well.
-extern "C" int new_lang_bundle_run_timed_v1(const new_lang_process_metadata* info,
-    new_lang_process_entry_fn entry,int argc,char** argv,uint32_t expected_wall_ms) {
-    if (!expected_wall_ms || expected_wall_ms!=new_lang_process_wall_ms)
+extern "C" int syntrel_bundle_run_timed_v1(const syntrel_process_metadata* info,
+    syntrel_process_entry_fn entry,int argc,char** argv,uint32_t expected_wall_ms) {
+    if (!expected_wall_ms || expected_wall_ms!=syntrel_process_wall_ms)
         return lang::process_host::process_error("E_COMPONENT_ABI","bundle execution deadline mismatch");
     return lang::process_host::run_process(*info,entry,argc,argv);
 }

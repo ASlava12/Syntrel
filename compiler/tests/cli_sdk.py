@@ -11,17 +11,17 @@ import tempfile
 
 
 def smoke(root, work):
-    sample = root / "share/new-lang/examples/log_summary.lang"
-    metadata = json.loads((root / "share/new-lang/sdk.json").read_text())
-    notes = (root / "share/new-lang/CHANGELOG.md").read_text(encoding="utf-8")
+    sample = root / "share/syntrel/examples/log_summary.lsyn"
+    metadata = json.loads((root / "share/syntrel/sdk.json").read_text())
+    notes = (root / "share/syntrel/CHANGELOG.md").read_text(encoding="utf-8")
     heading = next(line for line in notes.splitlines() if line.startswith("## "))
     assert heading.split()[1] == metadata["version"], heading
     archives = root / metadata["runtime"]
-    assert (root / metadata["stdlib"] / "std/json.lang").is_file()
-    assert (root / metadata["stdlib"] / "std/reader.lang").is_file()
+    assert (root / metadata["stdlib"] / "std/json.lsyn").is_file()
+    assert (root / metadata["stdlib"] / "std/reader.lsyn").is_file()
     assert (root / "include/lang/process_abi.h").is_file()
     cli = work / "driver"
-    cli.symlink_to(root / "bin/new-lang")
+    cli.symlink_to(root / "bin/syntrel")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "LD_"))}
     env["PATH"] = "/usr/bin:/bin"
     if sys.platform == "darwin":
@@ -46,15 +46,15 @@ def smoke(root, work):
         assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
     for command in ("start", "start-jit"):
         assert run(cli, command, sample, stdin=data).stdout == expected
-    tutorial = root / "share/new-lang/tutorial"
+    tutorial = root / "share/syntrel/tutorial"
     assert (tutorial / "README.md").is_file()
-    assert b"3 passed, 0 failed" in run(cli, "test", "--aot", tutorial / "examples/stats_test.lang").stdout
-    assert run(cli, "start", tutorial / "examples/report.lang", "12", "-4").stdout.decode() == "Среднее: 8/2\n"
+    assert b"3 passed, 0 failed" in run(cli, "test", "--aot", tutorial / "examples/stats_test.lsyn").stdout
+    assert run(cli, "start", tutorial / "examples/report.lsyn", "12", "-4").stdout.decode() == "Среднее: 8/2\n"
     window = work / "window"
-    run(cli, "build", sample.with_name("line_window.lang"), window)
+    run(cli, "build", sample.with_name("line_window.lsyn"), window)
     assert run(window, "1", "1", stdin=b"skip\nkeep\nlast\n").stdout == b"keep\n"
     summary = work / "summary"
-    run(cli, "build", sample.with_name("ctest_summary.lang"), summary)
+    run(cli, "build", sample.with_name("ctest_summary.lsyn"), summary)
     assert run(summary, stdin=b"1/1 Test #1: sample ... Passed 0.25 sec\n").stdout == (
         b'{"passed":1,"failed":0,"skipped":0,"slowest":"sample","centiseconds":25}\n')
     exe = work / "pilot"
@@ -66,7 +66,7 @@ def smoke(root, work):
     session = run(cli, "build", "--session", sample, exe, stdin=b":resources\n\n:resources\n:quit\n")
     reports = [json.loads(line) for line in session.stdout.splitlines() if line.startswith(b"{")]
     assert len(reports) == 2 and reports[0]["published_bytes"] == exe.stat().st_size, reports
-    if (root / "libexec/new-lang/ld64.lld").is_file():
+    if (root / "libexec/syntrel/ld64.lld").is_file():
         assert reports[0]["transport"] == "pipe" and reports[1]["published_bytes"] == 0, reports
     assert run(exe, stdin=data).stdout == expected
     bundle = work / "two profiles"
@@ -108,7 +108,7 @@ def mixed_release(root, work):
     # Simulate packaging mistakes even when the file inventory has been
     # regenerated. Use the actual installed CLI for the activation probe.
     package = runpy.run_path(str(Path(__file__).parents[1] / "package-sdk.py"))
-    metadata = root / "share/new-lang/sdk.json"
+    metadata = root / "share/syntrel/sdk.json"
     original = metadata.read_text()
     home = work / "selection"
     candidate = work / "candidate"
@@ -121,7 +121,7 @@ def mixed_release(root, work):
         (directory / "manifest.json").write_text(json.dumps(data))
 
     def publish(directory, info):
-        (directory / "share/new-lang/sdk.json").write_text(json.dumps(
+        (directory / "share/syntrel/sdk.json").write_text(json.dumps(
             dict(info, architectures=[os.uname().machine])))
         seal(directory, info)
 
@@ -148,7 +148,7 @@ def mixed_release(root, work):
     reject("manifest and SDK")
     seal(candidate, info, revision=1)
     reject("requires manifest format 2")
-    for path in ("include/lang/process_abi.h", "share/new-lang/stdlib/std/json.lang"):
+    for path in ("include/lang/process_abi.h", "share/syntrel/stdlib/std/json.lsyn"):
         file = candidate / path
         saved = file.read_bytes()
         file.write_bytes(saved + b"\n")

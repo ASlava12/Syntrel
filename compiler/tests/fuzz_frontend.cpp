@@ -15,7 +15,7 @@ template<class F> static void probe(F action) {
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     using namespace lang;
     std::string_view input(reinterpret_cast<const char*>(data), size);
-    probe([&] { (void)frontend::parse_cell(input, "cell.lang"); });
+    probe([&] { (void)frontend::parse_cell(input, "cell.lsyn"); });
     probe([&] {
         std::vector<std::string> locals;
         std::vector<std::size_t> readers;
@@ -26,7 +26,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         }
     });
     probe([&] {
-        auto unit = frontend::parse_source_unit(input, "source.lang");
+        auto unit = frontend::parse_source_unit(input, "source.lsyn");
         if (unit.imports.empty()) (void)hir::compile(unit.program);
     });
     return 0;

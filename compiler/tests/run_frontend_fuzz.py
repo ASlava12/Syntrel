@@ -13,9 +13,9 @@ if args.runs < 1 or args.seed < 0:
     parser.error("expected a positive run count and a nonnegative seed")
 
 examples = Path(__file__).resolve().parents[2] / "examples/working"
-with tempfile.TemporaryDirectory(prefix="new-lang-fuzz-") as temp:
+with tempfile.TemporaryDirectory(prefix="syntrel-fuzz-") as temp:
     corpus = Path(temp)
-    for source in examples.glob("*.lang"):
+    for source in examples.glob("*.lsyn"):
         (corpus / source.name).write_bytes(source.read_bytes())
     # Include incomplete editor input alongside complete programs.
     (corpus / "index").write_text("xs[\n")

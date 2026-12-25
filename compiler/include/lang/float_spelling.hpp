@@ -6,7 +6,7 @@ namespace lang::detail {
 enum class FloatSpelling { Valid, TooLong, Digit, Separator, LeadingZero, Trailing };
 
 inline FloatSpelling check_float_spelling(std::string_view text) {
-    if (text.size()>NEW_LANG_FLOAT_TEXT_MAX_INPUT) return FloatSpelling::TooLong;
+    if (text.size()>SYNTREL_FLOAT_TEXT_MAX_INPUT) return FloatSpelling::TooLong;
     std::size_t offset=0;
     auto match=[&](char c) {
         if (offset<text.size() && text[offset]==c) {++offset;return true;}

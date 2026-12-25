@@ -95,7 +95,7 @@ CompilerSession хранит последние успешные результ�
 
 ### Исследовательский C ABI
 
-Один объект экспортирует new_lang_entry. Параметры упакованы последовательно little-endian, N-битовое значение занимает ceil(N/8) байт, знаковые значения передают точный двоичный шаблон без sign-extended padding, Unit — нулевой байт. Перед загрузкой проверяются длины/наличие буферов, padding, каноничность Unit и Bool. Внешний C вызывающий код отвечает за действительные указатели, объём доступной памяти и отдельный error_site: это явная граница доверия, не источник указателей в безопасном языке. Выходной буфер не изменяется при отказе, включая ошибку входа, лимит шага/глубины и переполнение. native_failure восстанавливает код, объяснение и точный byte-span из метаданных артефакта. Типизированные pack/unpack проверяют битовую ширину и представление до FFI. Впоследствии @export("C") потребует отдельного отображения публичных типов и нативных ABI; данный entry-ABI не является его реализацией.
+Один объект экспортирует syntrel_entry. Параметры упакованы последовательно little-endian, N-битовое значение занимает ceil(N/8) байт, знаковые значения передают точный двоичный шаблон без sign-extended padding, Unit — нулевой байт. Перед загрузкой проверяются длины/наличие буферов, padding, каноничность Unit и Bool. Внешний C вызывающий код отвечает за действительные указатели, объём доступной памяти и отдельный error_site: это явная граница доверия, не источник указателей в безопасном языке. Выходной буфер не изменяется при отказе, включая ошибку входа, лимит шага/глубины и переполнение. native_failure восстанавливает код, объяснение и точный byte-span из метаданных артефакта. Типизированные pack/unpack проверяют битовую ширину и представление до FFI. Впоследствии @export("C") потребует отдельного отображения публичных типов и нативных ABI; данный entry-ABI не является его реализацией.
 
 ### Проверки исполнения
 
@@ -144,14 +144,14 @@ CLI стенда явно выбирает функцию: **не** предпо
 
 ~~~sh
 cmake --build build --parallel 4
-build/compiler/new-lang check examples/working/factorial.lang
-build/compiler/new-lang run examples/working/factorial.lang factorial 30
+build/compiler/syntrel check examples/working/factorial.lsyn
+build/compiler/syntrel run examples/working/factorial.lsyn factorial 30
 # 265252859812191058636308480000000
-build/compiler/new-lang run examples/working/gcd.lang gcd -987654321000000000000000 123456789000000000000000
+build/compiler/syntrel run examples/working/gcd.lsyn gcd -987654321000000000000000 123456789000000000000000
 # 9000000000000000
-build/compiler/new-lang run examples/working/fixed_add.lang add 20 22
+build/compiler/syntrel run examples/working/fixed_add.lsyn add 20 22
 # 42
-build/compiler/new-lang emit-ir examples/working/fixed_add.lang add
+build/compiler/syntrel emit-ir examples/working/fixed_add.lsyn add
 ~~~
 
 Первоначально emit-object из исходника создавал объект достижимого fixed scalar ядра; тест [cli_aot.cmake](../compiler/tests/cli_aot.cmake) связывает его с C-драйвером и запускает executable. Это пока не финальная AOT toolchain с автоматическим @entry и SDK. [frontend_tests.cpp](../compiler/tests/frontend_tests.cpp): 47 проверок, включая исходниковый факториал, CRLF, точный порядок операций, границы группировок, отказ неподдержанных возможностей, лексические/типовые отрицательные тесты, точные primary/related spans. Три запуска CLI и standalone AOT CTest прошли. Все три файла examples/working независимо приняли оба исследовательских парсера, без изменения их грамматики. Полный CTest в Debug и Release: 11/11 тестовых целей, 237 756 внутренних проверок плюс 4 CLI/AOT-процедуры, без ошибок; отдельные 8 cross-исполнений Linux прошли.
@@ -170,7 +170,7 @@ build/compiler/new-lang emit-ir examples/working/fixed_add.lang add
 
 ### Модульность и host ABI
 
-Если reachable MIR не использует Int, native сохраняет прежний new_lang_entry, не создаёт context и не содержит ссылок на new_lang_big_* (O0/O2). При необходимости runtime NativeEntry.bigint_runtime=true и объект экспортирует new_lang_entry_big. Внутренние функции получают указатель контекста; внешняя сигнатура расширена битовым/живым бюджетом и необязательным peak_bytes. Fixed scalars сохраняют прежний packing; Int — uint32 little-endian минимальная знаковая ширина, затем ceil(width/8) байтов точного two's-complement с нулевым padding. args_bytes/result_bytes для Int — минимальные размеры; native_result_capacity рассчитывает буфер результата по бюджету. Wrapper проверяет динамические длины, каноничность, padding и точное исчерпание входа; результат записывается только при успехе, лишняя ёмкость не модифицируется. Host-пойнтеры остаются доверенной границей C ABI, не доступными в безопасном исходном коде.
+Если reachable MIR не использует Int, native сохраняет прежний syntrel_entry, не создаёт context и не содержит ссылок на syntrel_big_* (O0/O2). При необходимости runtime NativeEntry.bigint_runtime=true и объект экспортирует syntrel_entry_big. Внутренние функции получают указатель контекста; внешняя сигнатура расширена битовым/живым бюджетом и необязательным peak_bytes. Fixed scalars сохраняют прежний packing; Int — uint32 little-endian минимальная знаковая ширина, затем ceil(width/8) байтов точного two's-complement с нулевым padding. args_bytes/result_bytes для Int — минимальные размеры; native_result_capacity рассчитывает буфер результата по бюджету. Wrapper проверяет динамические длины, каноничность, padding и точное исчерпание входа; результат записывается только при успехе, лишняя ёмкость не модифицируется. Host-пойнтеры остаются доверенной границей C ABI, не доступными в безопасном исходном коде.
 
 BigInt object из emit-object связывается с build/compiler/liblang_bigint_runtime.a через C++ linker; фиксированный объект не нуждается в этой библиотеке. Окончательная интегрированная toolchain будет выбирать runtime автоматически по метаданным; текущий CLI генерирует объект, а не выполняет линкование. macOS Release архив runtime 20 320 B, объект factorial 3008 B, реально связанный executable с C++ драйвером 54 040 B (без libLLVM dependency runtime). Размеры относятся к данному тесту, не универсальные гарантии всех программ.
 
@@ -178,7 +178,7 @@ BigInt object из emit-object связывается с build/compiler/liblang_
 
 - Native differential расширен до 161 452 проверок в 162 реально связанных объектах (O0/O2), включая все BigInt операции с 480 независимыми Python-int примерами, смешанные fixed/Int conversions и counts, рекурсивные вызовы, loop 10 000 итераций, одинаковые peak logical bytes, bit/memory failures, точные primary spans, повторные aliases на рёбрах, повторение отказов, неизменность выходного буфера и отсутствие runtime calls у fixed-only артефакта.
 - [bigint_runtime_tests.cpp](../compiler/tests/bigint_runtime_tests.cpp): 28 730 прямых проверок, 10 000 операций create/release в одном контексте, атомарный transfer, malformed dynamic ABI, 256 наборов случайных limb boundaries 1–2048 бит, повторный encode/decode, освобождение нормальных и критических путей. [run-runtime-sanitizers.sh](../compiler/run-runtime-sanitizers.sh) — самостоятельный ASan/UBSan прогон runtime без LLVM (на текущем macOS прошёл).
-- [cli_bigint_aot.cmake](../compiler/tests/cli_bigint_aot.cmake): реальный исходник examples/working/factorial.lang → LLVM object → C++ link с отдельным runtime → standalone executable; проверены 109-bit результат 30! и peak 72 B логического payload. Это не исполнение компилятора внутри executable.
+- [cli_bigint_aot.cmake](../compiler/tests/cli_bigint_aot.cmake): реальный исходник examples/working/factorial.lsyn → LLVM object → C++ link с отдельным runtime → standalone executable; проверены 109-bit результат 30! и peak 72 B логического payload. Это не исполнение компилятора внутри executable.
 - Cross-check статически собирает runtime C++20 GCC/musl для Linux AArch64 и x86-64 и связывает с LLVM-объектами каждого O0/O2. Четыре дополнительных процесса проверяют factorial, память/битовые лимиты, недостаточный output capacity и правильные байты; все прошли. Не скачивает toolchain/образ и удаляет временные файлы. При повторном тестировании контейнерный x86-64 binfmt/QEMU иногда завершал процесс сигналом 11: 3/500 запусков одного fixed numeric executable и 1/500 запусков независимого GCC/musl `int main(void){return 0;}`. Значит, контейнерная эмуляция нестабильна даже без кода языка; это не доказательство отсутствия всех ошибок native. Прямой qemu-x86_64 в локальной Colima VM дал 0/100 отказов того же numeric executable. Cross-check сохраняет nonzero exit как ошибку (не скрывает автоматическим retry); опциональный LANG_X86_64_RUNNER принимает путь к исполняемому runner с одним аргументом artifact path. При контрольном прогоне использован прямой QEMU.
 
 ~~~sh
@@ -203,11 +203,11 @@ ASAN_OPTIONS=detect_leaks=1 CXX=clang++ ./compiler/run-runtime-sanitizers.sh
 ### Запуск
 
 ~~~sh
-build/compiler/new-lang jit examples/working/factorial.lang factorial 30
+build/compiler/syntrel jit examples/working/factorial.lsyn factorial 30
 # 265252859812191058636308480000000
-build/compiler/new-lang jit examples/working/gcd.lang gcd -987654321000000000000000 123456789000000000000000
+build/compiler/syntrel jit examples/working/gcd.lsyn gcd -987654321000000000000000 123456789000000000000000
 # 9000000000000000
-build/compiler/new-lang jit examples/working/fixed_add.lang add 20 22
+build/compiler/syntrel jit examples/working/fixed_add.lsyn add 20 22
 # 42
 ~~~
 
@@ -217,10 +217,10 @@ build/compiler/new-lang jit examples/working/fixed_add.lang add 20 22
 
 - В [native_tests.cpp](../compiler/tests/native_tests.cpp) каждый из 162 объектов AOT одновременно имеет независимый ORC JIT program. 85 290 дополнительных differential checks включают точное совпадение NativeEntry, значения/код/сообщение/span ошибки и peak BigInt bytes для поддержанных скаляров. Это те же независимые numeric/Python oracle, все политики, 4096-bit wide arithmetic/shift/division, arbitrary Int, calls, CFG, HIR source lowering и ресурсные сценарии.
 - [jit_tests.cpp](../compiler/tests/jit_tests.cpp): 2123 проверки ownership и budget, 1000 повторных вызовов каждого из двух изолированных sessions (идентичное имя функции, разные тела), live bytes не растут, unload освобождает все mappings, moved/unloaded program не вызывает старый код. 32 последовательных нулевых отказа и новых сессий с точным бюджетом, чистое восстановление; после ошибок runtime сессия исполняется вновь. Старый JIT snapshot и новый HIR/MIR snapshot после независимой правки не смешиваются.
-- Три CLI JIT-процедуры проверяют реальные .lang исходники. Вызовы не используют внешний linker и не создают файлов артефактов.
-- Команда `new-lang --version` выводит версии заголовков и фактически загруженной LLVM-библиотеки; несовпадение числовой версии считается ошибкой, отдельная CLI-проверка входит в CTest.
+- Три CLI JIT-процедуры проверяют реальные .lsyn исходники. Вызовы не используют внешний linker и не создают файлов артефактов.
+- Команда `syntrel --version` выводит версии заголовков и фактически загруженной LLVM-библиотеки; несовпадение числовой версии считается ошибкой, отдельная CLI-проверка входит в CTest.
 - На macOS AArch64 с установленной LLVM 23.1.2: 389 849 внутренних проверок (включая 161 452 AOT и 85 290 JIT differential checks), 9 CLI/AOT процедур, 18/18 целей Debug. Release также прошёл прежний набор 17/17 до добавления проверки версии, сама проверка версии прошла после пересборки CLI. Пример JIT session: 49 152 байта учтённых отображений. После рефакторинга native lowering повторно прошли все 12 кросс-исполнений Linux AArch64/x86-64, O0/O2 (x86-64 через явный QEMU runner).
-- На LLVM **23.1.7**: Release на macOS AArch64, 18/18 CTest, все те же 389 849 внутренних проверок и 9 CLI/AOT процедур, 0 ошибок. Использован официальный пакет Homebrew `arm64_golden_gate` (`llvm/23.1.7_1`), SHA256 `a5a000b1c9730fd5dacd62ade8a4b58070095198d17ff47082bbd05715ec691f`, проверенный по метаданным пакета. Его зависимости Z3 5.5.0 и zstd 1.6.0 проверены и извлечены рядом. Пути динамических библиотек исправлялись только во временной копии; CMake требовал точный релиз, `otool` подтвердил путь к временной LLVM, `new-lang --version` подтвердил headers и runtime 23.1.7. C++ компилятор оставался установленным Clang 23.1.2; lowering/optimizer/JITLink и ORC — LLVM 23.1.7. Все временные toolchain/build directories удалены; глобальная LLVM осталась без изменений. Кросс-исполнения выше относятся к 23.1.2, не к этому прогону.
+- На LLVM **23.1.7**: Release на macOS AArch64, 18/18 CTest, все те же 389 849 внутренних проверок и 9 CLI/AOT процедур, 0 ошибок. Использован официальный пакет Homebrew `arm64_golden_gate` (`llvm/23.1.7_1`), SHA256 `a5a000b1c9730fd5dacd62ade8a4b58070095198d17ff47082bbd05715ec691f`, проверенный по метаданным пакета. Его зависимости Z3 5.5.0 и zstd 1.6.0 проверены и извлечены рядом. Пути динамических библиотек исправлялись только во временной копии; CMake требовал точный релиз, `otool` подтвердил путь к временной LLVM, `syntrel --version` подтвердил headers и runtime 23.1.7. C++ компилятор оставался установленным Clang 23.1.2; lowering/optimizer/JITLink и ORC — LLVM 23.1.7. Все временные toolchain/build directories удалены; глобальная LLVM осталась без изменений. Кросс-исполнения выше относятся к 23.1.2, не к этому прогону.
 
 ### Ещё не реализовано на момент прогона JIT
 
@@ -237,14 +237,14 @@ build/compiler/new-lang jit examples/working/fixed_add.lang add 20 22
 - Native host ABI: компоненты записываются рекурсивно в порядке типа, без межполевого padding и без заголовка кортежа. Fixed-only tuple не подключает BigInt runtime. Int leaf использует уже проверенный width+payload формат. Динамический результат preflight проверяет **весь** размер перед первой записью, включая фиксированные поля, предшествующие Int. Новый runtime helper сообщает точную encoded size, не меняя модель управления памятью. На нормальном выходе проверяется сумма удержанных leaf charges, а tail ёмкости не записывается. Верхняя граница host output capacity учитывает одновременно bit/live budgets; при заведомо невозможной ёмкости сохраняется минимальная форма, чтобы вернуть фактическую runtime-ошибку. Это не публичный ABI пользователя.
 - Инкрементальная сессия сравнивает структурную идентичность сигнатур и recursive payload всех кэшируемых типов, значений и binding patterns; изменение внутреннего типа инвалидирует непосредственно зависящие функции. Удаление/лимиты по-прежнему не создают persistent cache.
 
-Новый [работающий исходник](../examples/working/divmod.lang):
+Новый [работающий исходник](../examples/working/divmod.lsyn):
 
 ~~~sh
-build/compiler/new-lang run examples/working/divmod.lang verify 17 5
+build/compiler/syntrel run examples/working/divmod.lsyn verify 17 5
 # (3, 2, true)
-build/compiler/new-lang jit examples/working/divmod.lang verify -17 5
+build/compiler/syntrel jit examples/working/divmod.lsyn verify -17 5
 # (-4, 3, true)
-build/compiler/new-lang jit examples/working/divmod.lang reverse '(12, -34)'
+build/compiler/syntrel jit examples/working/divmod.lsyn reverse '(12, -34)'
 # (-34, 12)
 ~~~
 
@@ -261,12 +261,12 @@ build/compiler/new-lang jit examples/working/divmod.lang reverse '(12, -34)'
 - Интерпретатор и LLVM применяют тот же recursive product layout, что для tuple: immutable BigInt leaf handle retain/release по каждой копии, transactional accounting на CFG edges/calls, при ReplaceField учитывается полный новый продукт. Native uses insertvalue/extractvalue; fixed-only product не требует BigInt runtime. ABI canonical packed leaf order (без межполевого padding); empty nominal product — один нулевой байт на host boundary при пустом LLVM struct внутри. Nested packed validation, preflight size и неизменяемый output при отказе сохраняются. Оба физических типа не подменяют C layout или публичный ABI.
 - CompilerSession учитывает имена, permissions, дочерние типы, source labels и поля в cache cost. Конструктор — dependency signature, не отдельный кэш функции; изменение layout инвалидирует непосредственно использующие контракт функции. Имена параметров ordinary call отслеживаются только при именованном вызове; простая смена имени параметра не инвалидирует позиционного caller. Изменение объявлений типов разрешается заново; гранулярный type query cache пока не реализован, но не требуется пересобирать MIR независимых функций.
 
-Пример [geometry.lang](../examples/working/geometry.lang), проверенный обоими исследовательскими синтаксическими парсерами:
+Пример [geometry.lsyn](../examples/working/geometry.lsyn), проверенный обоими исследовательскими синтаксическими парсерами:
 
 ~~~sh
-build/compiler/new-lang jit examples/working/geometry.lang geometry 17 5 10 -3
+build/compiler/syntrel jit examples/working/geometry.lsyn geometry 17 5 10 -3
 # record(area = 85, origin = Point(x = 10, y = -3), perimeter = 44)
-build/compiler/new-lang jit examples/working/geometry.lang translate 'Rectangle(height=5, origin=Point(y=2,x=1), width=17)' 10 -3
+build/compiler/syntrel jit examples/working/geometry.lsyn translate 'Rectangle(height=5, origin=Point(y=2,x=1), width=17)' 10 -3
 # Rectangle(origin = Point(x = 11, y = -1), width = 17, height = 5)
 ~~~
 
@@ -284,20 +284,20 @@ build/compiler/new-lang jit examples/working/geometry.lang translate 'Rectangle(
 - Исчерпывающий анализ: bounded pattern-matrix usefulness с finite constructor specialization для enum, вложенных products, Bool, Unit и полностью перечисленного конечного целочисленного домена. У guarded rows нет гарантии покрытия. Redundant case/alternative диагностируются. Value match (return, val/var, simple assignment, ignore) требует полноты и совместимого типа нормально завершающихся tail expressions; statement-match может быть частичным и продолжить выполнение. В CFG arm scopes и result slot объединяются через typed block arguments; недостижимый failure path полного match понижается в проверяемый E_MATCH, а не LLVM unreachable/UB.
 - Инкрементальность: case/pattern/guard metadata и recursive enum contracts учитываются в cache charge; перестановка вариантов, добавление варианта и изменение payload пересчитывают зависимые функции и полноту. Unrelated functions остаются reusable. Pattern analysis имеет явный бюджет 200 000 операций и 1024 column depth (кроме обычных AST/type budgets), отказ E_LIMIT вместо бесконтрольной комбинаторики.
 
-Пример без исключений и без NULL: [division.lang](../examples/working/division.lang).
+Пример без исключений и без NULL: [division.lsyn](../examples/working/division.lsyn).
 
 ~~~sh
-build/compiler/new-lang jit examples/working/division.lang classify 17 5
+build/compiler/syntrel jit examples/working/division.lsyn classify 17 5
 # record(result = Division.Remainder(quotient = 3, remainder = 2), successful = true)
-build/compiler/new-lang jit examples/working/division.lang classify 20 0
+build/compiler/syntrel jit examples/working/division.lsyn classify 20 0
 # record(result = Division.ZeroDivisor, successful = false)
-build/compiler/new-lang jit examples/working/division.lang successful 'Division.Remainder(remainder=2, quotient=3)'
+build/compiler/syntrel jit examples/working/division.lsyn successful 'Division.Remainder(remainder=2, quotient=3)'
 # true
 ~~~
 
 Открыто для следующей итерации: generic type instantiation, `Option`/`Result`, must-use и `?`, contextual constructors для generic типов, константные bare-name patterns, list/rest bindings, nested value-tail blocks, field/compound match assignment, runtime ownership иных ресурсов и компактное native sum representation. Полная семантика эффектов/заимствования/контрактов остаётся общей задачей языка.
 
-Проверки: 31/31 CTest в Debug/Release на локальной LLVM 23.1.2 и 31/31 на точной изолированной LLVM 23.1.7 Release; **399 559** внутренних проверок (167 710 AOT / 212 объектов, 88 598 JIT / 212 программ) плюс 22 CLI/AOT процедуры, 0 ошибок. 24/24 cross-исполнений Linux AArch64/x86-64 O0/O2, включая 4 новых enum fixtures с pattern matching, active tag ABI и отказами до output store. Native differential tests проверяют смену вариантов в циклах, вложенные payload, equality без неактивных полей, точные step/bit/live limits, прямую попытку неправильной MIR projection. Отдельный ASan/UBSan runtime-прогон с leak detection: 28 734 проверки, 0 ошибок. Исходник division.lang принят обоими независимыми исследовательскими парсерами. Точные headers/runtime 23.1.7 подтверждены, временные сборки удалены; локальная глобальная установка осталась 23.1.2, рабочий build — 18 MiB.
+Проверки: 31/31 CTest в Debug/Release на локальной LLVM 23.1.2 и 31/31 на точной изолированной LLVM 23.1.7 Release; **399 559** внутренних проверок (167 710 AOT / 212 объектов, 88 598 JIT / 212 программ) плюс 22 CLI/AOT процедуры, 0 ошибок. 24/24 cross-исполнений Linux AArch64/x86-64 O0/O2, включая 4 новых enum fixtures с pattern matching, active tag ABI и отказами до output store. Native differential tests проверяют смену вариантов в циклах, вложенные payload, equality без неактивных полей, точные step/bit/live limits, прямую попытку неправильной MIR projection. Отдельный ASan/UBSan runtime-прогон с leak detection: 28 734 проверки, 0 ошибок. Исходник division.lsyn принят обоими независимыми исследовательскими парсерами. Точные headers/runtime 23.1.7 подтверждены, временные сборки удалены; локальная глобальная установка осталась 23.1.2, рабочий build — 18 MiB.
 
 ## Параметрические типы, Option/Result и распространение ошибок
 
@@ -308,18 +308,18 @@ build/compiler/new-lang jit examples/working/division.lang successful 'Division.
 - Текущие ограничения: не любые цепочки временных Result и `?` могут быть доказаны безопасными (например, result-bearing аргумент перед следующим аргументом с ранним выходом, propagation в guarded match с result-bearing subject). Разбить такие комбинации на явно обработанные шаги можно без изменения результата. Полная модель вложенных recovery scopes, типизированного do, effects, которые выведут и объединят возможные error types, более точного анализа путей и borrow/move ещё открыта. Generic functions, constraints, compile-time parameters и отдельная компиляция специализаций пока не реализованы.
 - CompilerSession учитывает символические nominal contracts, type args, явные специализации и отрицательные lookup dependencies (появление одноимённой обычной функции может изменить разрешение короткого variant name). Изменение generic declaration инвалидирует использующие её функции; независимые MIR сохраняются. Специализации не записываются в persistent cache.
 
-Работающий пример: [result.lang](../examples/working/result.lang).
+Работающий пример: [result.lsyn](../examples/working/result.lsyn).
 
 ~~~sh
-build/compiler/new-lang run examples/working/result.lang percentage 1 4
+build/compiler/syntrel run examples/working/result.lsyn percentage 1 4
 # Result[Int, ArithmeticError].Ok(value = 25)
-build/compiler/new-lang jit examples/working/result.lang percentage 1 0
+build/compiler/syntrel jit examples/working/result.lsyn percentage 1 0
 # Result[Int, ArithmeticError].Err(error = ArithmeticError.ZeroDivisor)
-build/compiler/new-lang jit examples/working/result.lang as_option 17 5
+build/compiler/syntrel jit examples/working/result.lsyn as_option 17 5
 # Option[Division[Int]].Some(value = Division[Int](quotient = 3, remainder = 2))
 ~~~
 
-Проверки: **35/35 CTest** в Debug и Release на локальной LLVM 23.1.2 и на отдельной точной LLVM **23.1.7** Release с подтверждёнными headers и runtime. Всего **400 949** внутренних проверок (168 594 AOT / 222 объектов, 89 072 JIT / 222 программ) плюс 26 CLI/AOT процедур, 0 ошибок. 28/28 Linux AArch64/x86-64 O0/O2 cross execution, включая новые Result fixtures (Ok, Err, output preflight, checked overflow). Проверены вложенные generic конструкторы, phantom identity, пропуск дальнейших вычислений на Err, пропагация разных success types, BigInt payload и exact limits, отказ при потерянных обязательствах, cache invalidation и CLI generic argument. Отдельный probe подтвердил пользовательский двухпараметрический generic enum внутри generic struct в интерпретаторе и JIT. Исходник result.lang приняли оба независимых reference parsers. Временные сборки и точные LLVM packages удалены; единственный рабочий build — 18 MiB, глобальная LLVM по-прежнему 23.1.2.
+Проверки: **35/35 CTest** в Debug и Release на локальной LLVM 23.1.2 и на отдельной точной LLVM **23.1.7** Release с подтверждёнными headers и runtime. Всего **400 949** внутренних проверок (168 594 AOT / 222 объектов, 89 072 JIT / 222 программ) плюс 26 CLI/AOT процедур, 0 ошибок. 28/28 Linux AArch64/x86-64 O0/O2 cross execution, включая новые Result fixtures (Ok, Err, output preflight, checked overflow). Проверены вложенные generic конструкторы, phantom identity, пропуск дальнейших вычислений на Err, пропагация разных success types, BigInt payload и exact limits, отказ при потерянных обязательствах, cache invalidation и CLI generic argument. Отдельный probe подтвердил пользовательский двухпараметрический generic enum внутри generic struct в интерпретаторе и JIT. Исходник result.lsyn приняли оба независимых reference parsers. Временные сборки и точные LLVM packages удалены; единственный рабочий build — 18 MiB, глобальная LLVM по-прежнему 23.1.2.
 
 ## Обобщённые функции: конечная специализация по запросу
 
@@ -330,18 +330,18 @@ build/compiler/new-lang jit examples/working/result.lang as_option 17 5
 - Cache: зависимость caller от template signature (не тела) плюс список запрошенных конкретных аргументов. На hit сохранённые demands воспроизводят ту же worklist, после чего конкретные definitions формируются из **текущего** тела template. Изменение тела generic функции инвалидирует соответствующие concrete queries, не caller с неизменной сигнатурой. Transitive calls также переиспользуются через demands. Исчезнувшие из worklist instances удаляются из памяти cache после успешной verification. Charged storage учитывает специализации, а прежние общие byte/entry limits и нулевой budget действуют без исключений.
 - Пока не поддержаны constraints/interfaces, generic methods, const parameters, partial explicit type arguments, generic entry без обычного wrapper, erased/shared code generation и отдельная компиляция template contracts. Это проверяемый первый этап реализации generics, не гарантия общей параметрической семантики или оптимальной дедупликации кодогенерации.
 
-Пример: [generic_functions.lang](../examples/working/generic_functions.lang).
+Пример: [generic_functions.lsyn](../examples/working/generic_functions.lsyn).
 
 ~~~sh
-build/compiler/new-lang run examples/working/generic_functions.lang report 42 true
+build/compiler/syntrel run examples/working/generic_functions.lsyn report 42 true
 # Result[Pair[Bool, Int], Rejection].Ok(value = Pair[Bool, Int](first = true, second = 42))
-build/compiler/new-lang jit examples/working/generic_functions.lang report 42 false
+build/compiler/syntrel jit examples/working/generic_functions.lsyn report 42 false
 # Result[Pair[Bool, Int], Rejection].Err(error = Rejection.Disabled)
-build/compiler/new-lang jit examples/working/generic_functions.lang preview 42 false
+build/compiler/syntrel jit examples/working/generic_functions.lsyn preview 42 false
 # (Option[Int].None, true)
 ~~~
 
-Проверки: **38/38 CTest**, Debug/Release на локальной LLVM 23.1.2 и изолированный Release на точной LLVM **23.1.7** (подтверждены реальные headers/runtime; версия на 7 декабря 2026 остаётся [стабильной последней](https://llvm.org/Documentation.html)). **402 849** внутренних проверок (169 766 AOT / 230 объектов, 89 762 JIT / 230 программ), плюс 29 CLI/AOT процедур, 0 ошибок. 28/28 cross-executions Linux AArch64/x86-64 O0/O2, включая обновлённый fixed generic Result fixture. Отдельный ASan/UBSan прогон frontend и CompilerSession с leak detection — 2/2 теста, 2 274 проверки, 0 ошибок. Проверены рекурсивная worklist, два разных concrete типа, contextual/deferred inference (включая неудачную первую попытку), сохранение source-order failures, generic Result и must-use, bounded expansion, template call diagnostics, точные depth/live limits, warm replay, независимые body edits, исчезнувшие instances и zero cache. Исходник generic_functions.lang принят обоими reference parsers. Одноразовые debug, sanitizer, cross и LLVM exact builds удалены; локальная LLVM осталась 23.1.2.
+Проверки: **38/38 CTest**, Debug/Release на локальной LLVM 23.1.2 и изолированный Release на точной LLVM **23.1.7** (подтверждены реальные headers/runtime; версия на 7 декабря 2026 остаётся [стабильной последней](https://llvm.org/Documentation.html)). **402 849** внутренних проверок (169 766 AOT / 230 объектов, 89 762 JIT / 230 программ), плюс 29 CLI/AOT процедур, 0 ошибок. 28/28 cross-executions Linux AArch64/x86-64 O0/O2, включая обновлённый fixed generic Result fixture. Отдельный ASan/UBSan прогон frontend и CompilerSession с leak detection — 2/2 теста, 2 274 проверки, 0 ошибок. Проверены рекурсивная worklist, два разных concrete типа, contextual/deferred inference (включая неудачную первую попытку), сохранение source-order failures, generic Result и must-use, bounded expansion, template call diagnostics, точные depth/live limits, warm replay, независимые body edits, исчезнувшие instances и zero cache. Исходник generic_functions.lsyn принят обоими reference parsers. Одноразовые debug, sanitizer, cross и LLVM exact builds удалены; локальная LLVM осталась 23.1.2.
 
 ## Методы, интерфейсные контракты и ограничения generic-функций
 
@@ -352,16 +352,16 @@ build/compiler/new-lang jit examples/working/generic_functions.lang preview 42 f
 - Generic function/method остается demand-driven; тело проверяется на конкретной специализации. Ограничение проверяется при каждом concrete demand, но **ещё не доказано**, что произвольное тело шаблона корректно для всех типов, удовлетворяющих его declared constraints (может использовать дополнительные concrete operations, как на предыдущем этапе). Полная параметрическая проверка без мономорфизации — следующий исследовательский/инженерный шаг. Generic method level parameters поддержаны; целевой тип extend/impl пока конкретный. Не поддержаны parameterized interfaces, generic owner groups `impl[T]` / `extend[T]`, type-level constraints, dyn, first-class bound methods, visibility/module resolution, ownership modifiers и contract bodies. Associated functions пока доступны для обычного именованного типа или Bool/Unit/Int; для generic/fixed/structural owner поддержаны receiver methods. `public` у extension method не создаёт дополнительный публичный ABI в single-file прототипе.
 - При structural proof dependencies включают flattened interface member inventory, symbolic signatures и точные method signatures; при explicit proof — проверенный conformance marker. Добавление/удаление требований, несовместимая смена метода, исчезновение explicit proof или переименование параметра корректно инвалидируют затронутые запросы. Изменение тела метода при неизменном контракте обновляет только его MIR (или вызываемые специализации, если они изменились), independent callers и snapshots остаются корректными. Warm specialization demands снова проверяют constraint proofs. Лимиты HIR на interface work и типовые узлы настраиваемы, по умолчанию 200 000 checks и 1 000 000 logical type nodes; полное потребление машинной памяти ещё не ограничено этими счётчиками. Cache по-прежнему in-memory и ограничен byte/entry budgets.
 
-Пример: [interfaces.lang](../examples/working/interfaces.lang), два способа соответствия интерфейсу.
+Пример: [interfaces.lsyn](../examples/working/interfaces.lsyn), два способа соответствия интерфейсу.
 
 ~~~sh
-build/compiler/new-lang run examples/working/interfaces.lang analyze 3 4 2
+build/compiler/syntrel run examples/working/interfaces.lsyn analyze 3 4 2
 # record(original = 12, scaled = 48, square = 9)
-build/compiler/new-lang jit examples/working/interfaces.lang unit_area
+build/compiler/syntrel jit examples/working/interfaces.lsyn unit_area
 # 1
 ~~~
 
-Проверки: **41/41 CTest** в Debug/Release на локальной LLVM 23.1.2 и Release на точной LLVM **23.1.7**, headers/runtime подтверждены. **403 609** внутренних проверок (170 248 AOT / 238 объектов, 90 002 JIT / 238 программ), плюс 32 CLI/AOT процедуры, 0 ошибок. 28/28 Linux AArch64/x86-64 O0/O2 cross executions, обновлён fixed Result fixture с generic constrained call и receiver method. Отдельный ASan/UBSan frontend/session — 2/2 теста, 2 312 проверок, 0 ошибок. Проверены явные/структурные proof, inheritance diamond/cycle/conflict и несовместимые signatures, computed receiver и named arguments, порядок ошибок, Result receiver ownership, generic method и cache dependency transitions. Исходник interfaces.lang принят обоими независимыми reference parsers. При первой загрузке точной LLVM возник transient connection reset, повтор успешно верифицировал пакеты и полный тестовый набор. Временные сборки удалены; рабочий build — 20 MiB, глобальная LLVM сохранена на 23.1.2.
+Проверки: **41/41 CTest** в Debug/Release на локальной LLVM 23.1.2 и Release на точной LLVM **23.1.7**, headers/runtime подтверждены. **403 609** внутренних проверок (170 248 AOT / 238 объектов, 90 002 JIT / 238 программ), плюс 32 CLI/AOT процедуры, 0 ошибок. 28/28 Linux AArch64/x86-64 O0/O2 cross executions, обновлён fixed Result fixture с generic constrained call и receiver method. Отдельный ASan/UBSan frontend/session — 2/2 теста, 2 312 проверок, 0 ошибок. Проверены явные/структурные proof, inheritance diamond/cycle/conflict и несовместимые signatures, computed receiver и named arguments, порядок ошибок, Result receiver ownership, generic method и cache dependency transitions. Исходник interfaces.lsyn принят обоими независимыми reference parsers. При первой загрузке точной LLVM возник transient connection reset, повтор успешно верифицировал пакеты и полный тестовый набор. Временные сборки удалены; рабочий build — 20 MiB, глобальная LLVM сохранена на 23.1.2.
 
 ## Параметрические интерфейсы, generic owner groups и вывод через контракты
 
@@ -373,16 +373,16 @@ build/compiler/new-lang jit examples/working/interfaces.lang unit_area
 - Cache отслеживает symbolic interface schemas, family candidate inventories, chosen concrete/generic method signatures и доказательства constraints. Изменение результата метода может поменять выведенный параметр интерфейса и создать другую concrete specialization, старый instance удаляется. Добавление disjoint candidate инвалидирует запросы, читавшие соответствующую семью, при этом неизменённая конкретная функция может быть переиспользована. Owner and method demands replay через существующий bounded in-memory session. Лимиты: finite type tree, interface depth/work/storage, generic family selection/inference, specialization expansion; symbolic constraints и owner args включены в preflight/cache charge.
 - Ещё открыто: generic interface member parameters, constraints на generic type/interface declarations, exact overlap/coherence и symbolic entailment, произвольные nonnominal generic owners, implicit inference type namespace без `::[...]`, dyn dispatch, полноценная проверка parametric body под constraints без инстанцирования, ownership modes, separate package/ABI. Generic arithmetic body по-прежнему проверяется на фактических типах; это не доказательство parametric correctness для всех допустимых T.
 
-Работающий исходник: [generic_interfaces.lang](../examples/working/generic_interfaces.lang).
+Работающий исходник: [generic_interfaces.lsyn](../examples/working/generic_interfaces.lsyn).
 
 ~~~sh
-build/compiler/new-lang run examples/working/generic_interfaces.lang report 42 true
+build/compiler/syntrel run examples/working/generic_interfaces.lsyn report 42 true
 # record(original = 42, selected = true, tagged = (42, true))
-build/compiler/new-lang jit examples/working/generic_interfaces.lang report 12345678901234567890 false
+build/compiler/syntrel jit examples/working/generic_interfaces.lsyn report 12345678901234567890 false
 # record(original = 12345678901234567890, selected = false, tagged = (12345678901234567890, false))
 ~~~
 
-Проверки: **43/43 CTest** в Debug/Release на локальной LLVM 23.1.2 и Release на точной LLVM **23.1.7** с подтверждёнными headers/runtime. **404 211** внутренних проверок (170 614 AOT / 242 объектов, 90 212 JIT / 242 программ), плюс 34 CLI/AOT процедуры, 0 ошибок. 28/28 Linux AArch64/x86-64 O0/O2 cross executions с обновлённым Result fixture: параметрический interface, generic impl, concrete receiver и fixed overflow. ASan/UBSan frontend/session — 2/2 теста, 2 338 проверок, 0 ошибок. Проверены generic inherited contracts, nested interface args, inferred and deferred arguments, group scope, separate owner/method specializations, static and bound calls, recursive owner proofs, overlap rejection, stale-cache re-inference и pruning; исходник generic_interfaces.lang принимают оба независимых reference parsers. Временные сборки удалены, рабочий build — 21 MiB; глобальная LLVM осталась 23.1.2.
+Проверки: **43/43 CTest** в Debug/Release на локальной LLVM 23.1.2 и Release на точной LLVM **23.1.7** с подтверждёнными headers/runtime. **404 211** внутренних проверок (170 614 AOT / 242 объектов, 90 212 JIT / 242 программ), плюс 34 CLI/AOT процедуры, 0 ошибок. 28/28 Linux AArch64/x86-64 O0/O2 cross executions с обновлённым Result fixture: параметрический interface, generic impl, concrete receiver и fixed overflow. ASan/UBSan frontend/session — 2/2 теста, 2 338 проверок, 0 ошибок. Проверены generic inherited contracts, nested interface args, inferred and deferred arguments, group scope, separate owner/method specializations, static and bound calls, recursive owner proofs, overlap rejection, stale-cache re-inference и pruning; исходник generic_interfaces.lsyn принимают оба независимых reference parsers. Временные сборки удалены, рабочий build — 21 MiB; глобальная LLVM осталась 23.1.2.
 
 ## Проверяемые функциональные контракты и assert
 
@@ -396,20 +396,20 @@ build/compiler/new-lang jit examples/working/generic_interfaces.lang report 1234
 - Signature inventory содержит source-independent contract expression trees, с normalized generic type arguments и canonical stripping of spans; вызовы внутри clauses образуют обычные signature dependencies. Interface/generic impl сравнивает точные normalized contracts (в дополнение к прежним method types/names); interface ancestor substitution и generic specialization также подставляют типы в clauses. Пока это консервативное exact contract matching: variance/implication и automatic inherited obligations не заявляются. Generic тела и clauses проверяются при конкретной специализации; безусловная proof of parametric semantics остаётся впереди.
 - Cache charge включает clause trees, spans и static message metadata. Изменение контракта есть semantic signature change, даже если параметры/результат те же; простой перенос source span не инвалидирует caller, но обновляет диагностику самой функции. Body-only edit вызываемой функции внутри predicate переиспользует неизменившегося caller и выполняет новый callee body. Proven checks остаются частью публичного source contract, даже когда удалены из MIR.
 
-Пример: [contracts.lang](../examples/working/contracts.lang).
+Пример: [contracts.lsyn](../examples/working/contracts.lsyn).
 
 ~~~sh
-build/compiler/new-lang run examples/working/contracts.lang report 42 0 10
+build/compiler/syntrel run examples/working/contracts.lsyn report 42 0 10
 # record(input = 42, output = 10)
-build/compiler/new-lang jit examples/working/contracts.lang checked_area 7 6
+build/compiler/syntrel jit examples/working/contracts.lsyn checked_area 7 6
 # 42
-build/compiler/new-lang jit examples/working/contracts.lang clamp 42 10 0
+build/compiler/syntrel jit examples/working/contracts.lsyn clamp 42 10 0
 # error[E_PRECONDITION]: function precondition failed (requires low <= high)
 ~~~
 
 Следующий этап типовых инвариантов потребует checked construction/refinement и проверки всех внешних входов, а не только добавления asserts в пользовательский код. Открыты distinct/where, aliases и invariant, stronger static proofs, general effects, ownership contracts и полная диагностическая Text модель.
 
-Проверки: **47/47 CTest** Debug/Release на локальной LLVM 23.1.2 и Release на точной LLVM **23.1.7**, фактические headers/runtime подтверждены. **404 909** внутренних проверок (171 032 AOT / 258 объектов, 90 434 JIT / 258 программ), плюс 38 CLI/AOT процедур, 0 ошибок. 28/28 Linux AArch64/x86-64 O0/O2 cross executions: fixed generic Result fixture проверяет три новые contract failure statuses, ошибку переполнения, ранний Err return с ensures и неизменённый output. ASan/UBSan core/frontend/session — 3/3 теста, 5 028 проверок, 0 ошибок. Дифференциальные тесты сверяют значение, source span, diagnostic code/message, шаги, depth и BigInt budgets. Проверены contract scope, header collision, short-circuit proof, retained resource failures, every return path, generic/interface metadata и incremental edits. contracts.lang приняли оба reference parsers. Временные debug/exact/sanitizer/cross builds удалены; рабочий build — 22 MiB, глобальная LLVM не изменена.
+Проверки: **47/47 CTest** Debug/Release на локальной LLVM 23.1.2 и Release на точной LLVM **23.1.7**, фактические headers/runtime подтверждены. **404 909** внутренних проверок (171 032 AOT / 258 объектов, 90 434 JIT / 258 программ), плюс 38 CLI/AOT процедур, 0 ошибок. 28/28 Linux AArch64/x86-64 O0/O2 cross executions: fixed generic Result fixture проверяет три новые contract failure statuses, ошибку переполнения, ранний Err return с ensures и неизменённый output. ASan/UBSan core/frontend/session — 3/3 теста, 5 028 проверок, 0 ошибок. Дифференциальные тесты сверяют значение, source span, diagnostic code/message, шаги, depth и BigInt budgets. Проверены contract scope, header collision, short-circuit proof, retained resource failures, every return path, generic/interface metadata и incremental edits. contracts.lsyn приняли оба reference parsers. Временные debug/exact/sanitizer/cross builds удалены; рабочий build — 22 MiB, глобальная LLVM не изменена.
 
 ## Псевдонимы, distinct types и проверяемые инварианты значений
 
@@ -422,18 +422,18 @@ build/compiler/new-lang jit examples/working/contracts.lang clamp 42 10 0
 - Normalized range/invariant metadata входит в type identity/signatures/dependencies и bounded cache charge. Изменение ограничения инвалидирует зависимые запросы, не затрагивая независимые функции; старые verified snapshots сохраняют прежнюю семантику. Must-use obligation Result внутри opaque distinct value сохраняется до передачи, явного открытия/обработки или ignore.
 - Следующие задачи: interval constraints над arbitrary Int, fallible checked construction через Result, общие resource-safe/user-defined predicates и proof engine, прозрачные aliases в value namespaces, constraints над generic data schemas, полная ownership/effects модель.
 
-Работающий пример: [refinements.lang](../examples/working/refinements.lang).
+Работающий пример: [refinements.lsyn](../examples/working/refinements.lsyn).
 
 ~~~sh
-build/compiler/new-lang run examples/working/refinements.lang report 42 0 1000000000000000000000
+build/compiler/syntrel run examples/working/refinements.lsyn report 42 0 1000000000000000000000
 # record(progress = Percentage(42), window = Window(start = 0, end = 1000000000000000000000))
-build/compiler/new-lang jit examples/working/refinements.lang report 101 0 100
+build/compiler/syntrel jit examples/working/refinements.lsyn report 101 0 100
 # error[E_CONSTRAINT]: value violates distinct type constraint
-build/compiler/new-lang jit examples/working/refinements.lang resize 'Window(start = 0, end = 100)' 101
+build/compiler/syntrel jit examples/working/refinements.lsyn resize 'Window(start = 0, end = 100)' 101
 # error[E_INVARIANT]: structure invariant failed
 ~~~
 
-Проверки: **53/53 CTest** Release на LLVM 23.1.2; полный набор также прошёл в Debug на 23.1.2 и Release на точной 23.1.7 (проверены SHA256 пакетов, версия headers/runtime). Заключительное усиление verifier для zero-width/noncanonical arbitrary Int invariant metadata отдельно пересобрано и проверено на обеих версиях LLVM и ASan/UBSan. **407 294** внутренних проверок в итоговом Release (171 826 AOT / 274 объектов, 90 882 JIT / 274 программ), плюс 44 CLI/AOT процедуры. ASan/UBSan core/frontend/session/runtime — 4/4 и повторный core с новой проверкой, без ошибок. **32/32** Linux AArch64/x86-64 O0/O2 cross executions, включая отдельный refinement fixture с arbitrary Int comparisons, E_CONSTRAINT/E_INVARIANT, сохранением output и согласованным peak payload; оба независимых reference parsers принимают refinements.lang. Проверены opaque MIR boundaries, raw malformed inputs, generic identity, Result obligations, canonical signed ranges, allocation-free signed constant comparison (в том числе INT64_MIN и multi-limb bounds), mutation validation и cache dependency transitions. Временные builds и LLVM packages очищены; рабочий build — 23 MiB, системную LLVM не меняли.
+Проверки: **53/53 CTest** Release на LLVM 23.1.2; полный набор также прошёл в Debug на 23.1.2 и Release на точной 23.1.7 (проверены SHA256 пакетов, версия headers/runtime). Заключительное усиление verifier для zero-width/noncanonical arbitrary Int invariant metadata отдельно пересобрано и проверено на обеих версиях LLVM и ASan/UBSan. **407 294** внутренних проверок в итоговом Release (171 826 AOT / 274 объектов, 90 882 JIT / 274 программ), плюс 44 CLI/AOT процедуры. ASan/UBSan core/frontend/session/runtime — 4/4 и повторный core с новой проверкой, без ошибок. **32/32** Linux AArch64/x86-64 O0/O2 cross executions, включая отдельный refinement fixture с arbitrary Int comparisons, E_CONSTRAINT/E_INVARIANT, сохранением output и согласованным peak payload; оба независимых reference parsers принимают refinements.lsyn. Проверены opaque MIR boundaries, raw malformed inputs, generic identity, Result obligations, canonical signed ranges, allocation-free signed constant comparison (в том числе INT64_MIN и multi-limb bounds), mutation validation и cache dependency transitions. Временные builds и LLVM packages очищены; рабочий build — 23 MiB, системную LLVM не меняли.
 
 ## Arbitrary Int refinements и fallible exact conversion
 
@@ -441,22 +441,22 @@ build/compiler/new-lang jit examples/working/refinements.lang resize 'Window(sta
 - `value.try_as::[Target]()` — первый core exact conversion API (обычный generic member call, **не новый синтаксис**), для integer receiver (Int и fixed), integer target или distinct с integer underlying. Result имеет тип `Result[Target, ConversionError]`. Target может быть alias или concrete generic parameter. Dynamic/noninteger conversions, fallible struct construction и общий dispatch через интерфейс ещё впереди; distinct source должен явно раскрыть underlying value через as, чтобы не терять nominal barrier.
 - Error enum: `ConversionError.OutOfRange` означает, что математическое значение непредставимо в underlying type; `ConversionError.ConstraintViolation` — представимо, но не входит в where interval. Проверка representability предшествует constraint classification. Overflow policy Wrapping/Saturating влияет на арифметику, но не меняет exact conversion: недопустимое значение никогда не усекается и не насыщается. `as` остаётся proof-only; критический checked constructor сохраняется для гарантированных входов. Expected data rejection становится обычным Err; step, call, memory и arbitrary Int bit failures остаются critical errors, не выдаются за conversion rejection.
 - Core integer receiver method не допускает override через extend/impl; добавление пользовательских пакетов не может изменить семантику основных преобразований. ConversionError имеет qualified variants по умолчанию и не загрязняет обычное пространство имён вариантов пользовательских enum. `Result` поддерживает прежние match, ?, явное ignore и must-use. Receiver expression вычисляется ровно один раз.
-- MIR `TryConvert` — одна typed operation, verifier требует integer source, canonical Result/ConversionError shape, integer target или single distinct integer wrapper. Interpreter сравнивает математические signed/unsigned ranges исходного значения без материализации converted value на Err; independent LLVM lowering проверяет fit и interval до перехода в success block. Для fixed-source bound вне её domain comparison вычисляется статически; для arbitrary source используется allocation-free comparison с private constant magnitude bytes. Успех Int→fixed использует новый internal `new_lang_big_write_fixed` (canonical exact-width little-endian two's complement с zero padding, вызывается только после fit proof), не создаёт временный BigInt; fixed→Int материализуется только в success branch. Ok и Err строятся как обычные verified sum representations и имеют нулевые inactive payload slots.
+- MIR `TryConvert` — одна typed operation, verifier требует integer source, canonical Result/ConversionError shape, integer target или single distinct integer wrapper. Interpreter сравнивает математические signed/unsigned ranges исходного значения без материализации converted value на Err; independent LLVM lowering проверяет fit и interval до перехода в success block. Для fixed-source bound вне её domain comparison вычисляется статически; для arbitrary source используется allocation-free comparison с private constant magnitude bytes. Успех Int→fixed использует новый internal `syntrel_big_write_fixed` (canonical exact-width little-endian two's complement с zero padding, вызывается только после fit proof), не создаёт временный BigInt; fixed→Int материализуется только в success branch. Ok и Err строятся как обычные verified sum representations и имеют нулевые inactive payload slots.
 - BigInt success удерживает ровно один logical payload occurrence, failure не приобретает successful handles. Fixed-only operations не подключают BigInt runtime. Верна прежняя атомарность external output при critical failure; нормальный Err записывается в output как значение. Bounds и generic target types входят в existing dependency inventory и bounded cache charge; изменение where не инвалидирует независимые запросы. Ошибка добавления конфликтующего core метода не портит старый verified cache snapshot.
 - Открыты fallible constructors для arbitrary structure invariants, general pattern/predicate refinements, alias value namespaces, general numeric literals/context inference, Float и Text/Bytes. Прототип не заявляет полную dependent type proof system.
 
-Работающее приложение: [conversions.lang](../examples/working/conversions.lang).
+Работающее приложение: [conversions.lsyn](../examples/working/conversions.lsyn).
 
 ~~~sh
-build/compiler/new-lang run examples/working/conversions.lang progress 42 1000000000000000000000
+build/compiler/syntrel run examples/working/conversions.lsyn progress 42 1000000000000000000000
 # Result[record(completed: ByteCount, percent: Percentage), ConversionError].Ok(value = record(completed = ByteCount(420000000000000000000), percent = Percentage(42)))
-build/compiler/new-lang jit examples/working/conversions.lang progress 101 1000
+build/compiler/syntrel jit examples/working/conversions.lsyn progress 101 1000
 # Result[record(completed: ByteCount, percent: Percentage), ConversionError].Err(error = ConversionError.ConstraintViolation)
-build/compiler/new-lang jit examples/working/conversions.lang narrow 9223372036854775808
+build/compiler/syntrel jit examples/working/conversions.lsyn narrow 9223372036854775808
 # Result[Int[64], ConversionError].Err(error = ConversionError.OutOfRange)
 ~~~
 
-Проверки: **58/58 CTest** Debug/Release на LLVM 23.1.2 и Release на точной LLVM **23.1.7**, фактические runtime/headers подтверждены; **415 018** внутренних проверок (177 074 AOT / 300 linked objects, 93 310 JIT / 300 programs), плюс 49 CLI/AOT процедур. 36/36 Linux AArch64/x86-64 O0/O2 cross executions, дополнительный conversion fixture сверяет 65-bit signed wire representation, arbitrary Int open bound, оба Err variants, peak payload и critical output atomicity. ASan/UBSan core/frontend/session/runtime — 4/4. Exhaustive UInt[8]→Int[8], Int[8]→UInt[3], signed/unsigned/wrapping boundary cases, 1/65/257-bit output, arbitrary Int intervals and negative constants, generic target, match/?/must-use, rejected conversion with zero successful output allocation budget, malformed external inputs и incremental edits покрыты. Оба reference parsers принимают conversions.lang. Временные сборки, cross runners и проверенные LLVM packages удалены; build — 24 MiB.
+Проверки: **58/58 CTest** Debug/Release на LLVM 23.1.2 и Release на точной LLVM **23.1.7**, фактические runtime/headers подтверждены; **415 018** внутренних проверок (177 074 AOT / 300 linked objects, 93 310 JIT / 300 programs), плюс 49 CLI/AOT процедур. 36/36 Linux AArch64/x86-64 O0/O2 cross executions, дополнительный conversion fixture сверяет 65-bit signed wire representation, arbitrary Int open bound, оба Err variants, peak payload и critical output atomicity. ASan/UBSan core/frontend/session/runtime — 4/4. Exhaustive UInt[8]→Int[8], Int[8]→UInt[3], signed/unsigned/wrapping boundary cases, 1/65/257-bit output, arbitrary Int intervals and negative constants, generic target, match/?/must-use, rejected conversion with zero successful output allocation budget, malformed external inputs и incremental edits покрыты. Оба reference parsers принимают conversions.lsyn. Временные сборки, cross runners и проверенные LLVM packages удалены; build — 24 MiB.
 
 ## Fallible nominal construction
 
@@ -468,18 +468,18 @@ build/compiler/new-lang jit examples/working/conversions.lang narrow 92233720368
 - Must-use: в potentially rejected construction нельзя передавать Result-bearing поля (проверка рекурсивная, в HIR и MIR), иначе failure path потерял бы необработанные обязательства. Infallible construction без range/invariants может передавать вложенные Result, поскольку payload всегда сохраняется. Это консервативное ограничение до полной модели ownership/error recovery для rejected input values.
 - Открыты richer structured diagnostic payload, fallible field replacement и general invariant predicates, alias namespaces и полноценные Text/Bytes/collections. Общий пользовательский lifetime/ownership inference ещё не заменён текущей value-only моделью.
 
-Пример: [checked_construction.lang](../examples/working/checked_construction.lang).
+Пример: [checked_construction.lsyn](../examples/working/checked_construction.lsyn).
 
 ~~~sh
-build/compiler/new-lang run examples/working/checked_construction.lang schedule 0 1000000000000000000000 42
+build/compiler/syntrel run examples/working/checked_construction.lsyn schedule 0 1000000000000000000000 42
 # Result[Task, ConstructionError].Ok(value = Task(window = Window(start = 0, end = 1000000000000000000000), progress = Percentage(42)))
-build/compiler/new-lang jit examples/working/checked_construction.lang schedule 2 1 42
+build/compiler/syntrel jit examples/working/checked_construction.lsyn schedule 2 1 42
 # Result[Task, ConstructionError].Err(error = ConstructionError.InvariantViolation)
-build/compiler/new-lang jit examples/working/checked_construction.lang schedule 0 100 101
+build/compiler/syntrel jit examples/working/checked_construction.lsyn schedule 0 100 101
 # Result[Task, ConstructionError].Err(error = ConstructionError.ConstraintViolation)
 ~~~
 
-Проверки: **62/62 CTest** Debug/Release на LLVM 23.1.2 и Release на точной LLVM 23.1.7 с подтверждёнными headers/runtime; первый запрос Homebrew API получил transient connection reset, повтор прошёл. **417 652** внутренних проверок (178 688 AOT / 316 linked objects, 94 296 JIT / 316 programs), 53 CLI/AOT процедуры. **40/40** Linux AArch64/x86-64 O0/O2 cross executions, новый checked-construction fixture подтверждает canonical Ok/Err, отсутствие acquire при неудаче, resource failure atomicity. ASan/UBSan core/frontend/session — 3/3. Покрыты empty/generic/named constructors, explicit and inferred specialization, source evaluation order, match и ?, fixed/arbitrary constraints, nested Result preservation и conservative must-use rejection, malformed MIR, incremental owner schema edits, отказ переопределить core constructor. Оба независимых reference parsers принимают checked_construction.lang. Временные сборки и downloaded LLVM packages очищены; рабочая сборка — 24 MiB.
+Проверки: **62/62 CTest** Debug/Release на LLVM 23.1.2 и Release на точной LLVM 23.1.7 с подтверждёнными headers/runtime; первый запрос Homebrew API получил transient connection reset, повтор прошёл. **417 652** внутренних проверок (178 688 AOT / 316 linked objects, 94 296 JIT / 316 programs), 53 CLI/AOT процедуры. **40/40** Linux AArch64/x86-64 O0/O2 cross executions, новый checked-construction fixture подтверждает canonical Ok/Err, отсутствие acquire при неудаче, resource failure atomicity. ASan/UBSan core/frontend/session — 3/3. Покрыты empty/generic/named constructors, explicit and inferred specialization, source evaluation order, match и ?, fixed/arbitrary constraints, nested Result preservation и conservative must-use rejection, malformed MIR, incremental owner schema edits, отказ переопределить core constructor. Оба независимых reference parsers принимают checked_construction.lsyn. Временные сборки и downloaded LLVM packages очищены; рабочая сборка — 24 MiB.
 
 ## Text/Bytes: Unicode scalar text, binary payload и независимый runtime
 
@@ -488,22 +488,22 @@ build/compiler/new-lang jit examples/working/checked_construction.lang schedule 
 - `+` и `+=` для same-type Text/Bytes означают concatenation. `== != < <= > >=` имеют exact content semantics; ordering lexicographic по unsigned bytes (для canonical UTF-8 соответствует Unicode scalar order), не locale collation. `byte_length()` возвращает UInt[64]; `Text.scalar_length()` считает Unicode-скаляры, не bytes и не grapheme clusters. Обычный API `Text.encode_utf8() -> Bytes`, `Bytes.decode_utf8() -> Result[Text, EncodingError]`; invalid encoding возвращает `EncodingError.InvalidUtf8(offset: UInt[64])`, zero-based byte offset начала первого ошибочного UTF-8 sequence. Overlong, truncated, surrogate, out-of-range и invalid continuations отклоняются. Core methods не переопределяются, пользовательские методы других имён допустимы. Result требует обычной обработки/передачи/ignore.
 - Отдельный portable [blob runtime](../compiler/runtime/blob.cpp) без LLVM (static lib lang_blob_runtime); native values используют opaque immutable storage handles, refcount и intrusive context list. Encode UTF-8 и successful decode физически share immutable storage; invalid decode не создаёт successful payload. Concatenation проверяет size и charge до allocation. Normal release удаляет storage при последней ссылке, critical abort уничтожает context. Нет GC, cyclic references и пользовательских lifetimes в этой value-only модели. Empty blob имеет logical charge 1, чтобы число пустых retained refs также ограничивалось.
 - ExecutionLimits: `blob_bytes` (default 4 MiB, implementation ceiling 64 MiB) — per-value bytes; `blob_live_bytes` (default 8 MiB) — сумма max(1,length) на logical retained occurrence; `ExecutionMetrics.peak_blob_bytes` отдельно от arbitrary Int. Это измеряемый logical payload budget, не полный RSS/allocator overhead. Interpreter preflights before copying; native retain/release transfers use final live set, retains before releases. Mixed copy checks bigint budget before blob budget; literal/input materialization visits leaf order. Critical failure после transfer одного компонента уничтожает оба context, partial state не виден. Resource failures remain E_LIMIT, не EncodingError. Current conservative CFG lowering may duplicate logical references across branches including propagation, even though physical storage shared.
-- Native inventory независимо выбирает bigint и blob runtime по reachable storage leaves. Text-only AOT links only blob component (не bigint); scalar-only и bigint-only ABI unchanged. Mixed or blob-only artifact exports `new_lang_entry_values`: additional per-value/live blob budgets, optional separate peak counters; each blob wire leaf is uint64 little-endian byte length + exact bytes (без trailing NUL), sums encode only active payload, UTF-8 checked on Text decode. Packed host helpers validate typed data and native result, capacity calculation bounds mixed dynamic payload without subtracting unrelated alternative maxima; whole-output size preflight before writing. Raw invalid length, UTF-8, trailing data and resource errors leave output unchanged. JIT registers only needed component symbols, uses same lowering/ABI, context per execute.
+- Native inventory независимо выбирает bigint и blob runtime по reachable storage leaves. Text-only AOT links only blob component (не bigint); scalar-only и bigint-only ABI unchanged. Mixed or blob-only artifact exports `syntrel_entry_values`: additional per-value/live blob budgets, optional separate peak counters; each blob wire leaf is uint64 little-endian byte length + exact bytes (без trailing NUL), sums encode only active payload, UTF-8 checked on Text decode. Packed host helpers validate typed data and native result, capacity calculation bounds mixed dynamic payload without subtracting unrelated alternative maxima; whole-output size preflight before writing. Raw invalid length, UTF-8, trailing data and resource errors leave output unchanged. JIT registers only needed component symbols, uses same lowering/ABI, context per execute.
 - Incremental cache charges string capacities, generic expansion charges literal payload in 64-byte accounting units, body-only text edit preserves caller reuse and snapshots. Source CLI: top-level Text is exact argument string (including surrounding whitespace), Bytes uses `hex:c3a9` or a b-literal; composite Text/Bytes values accept quoted canonical representation, delimiter scanning skips escaped quoted data. OS argv cannot carry physical NUL; use Bytes hex or quoted nested escape. Native packed ABI carries NUL without restriction.
 - Открыты Char, slicing/indexing/iterator and grapheme operations, Unicode normalization APIs, f-interpolation, dynamic assertion messages, I/O/stdlib, full identifiers, first-class functions and general ownership. Text/Bytes implementation is a vertical core fragment, not the complete string ecosystem.
 
-Пример: [text_bytes.lang](../examples/working/text_bytes.lang).
+Пример: [text_bytes.lsyn](../examples/working/text_bytes.lsyn).
 
 ~~~sh
-build/compiler/new-lang run examples/working/text_bytes.lang greet мир
+build/compiler/syntrel run examples/working/text_bytes.lsyn greet мир
 # "Привет, мир!"
-build/compiler/new-lang jit examples/working/text_bytes.lang inspect 'é😀'
+build/compiler/syntrel jit examples/working/text_bytes.lsyn inspect 'é😀'
 # record(binary = b"\xc3\xa9\xf0\x9f\x98\x80", bytes = 6, scalars = 2)
-build/compiler/new-lang jit examples/working/text_bytes.lang decode hex:61ff
+build/compiler/syntrel jit examples/working/text_bytes.lsyn decode hex:61ff
 # Result[Text, EncodingError].Err(error = EncodingError.InvalidUtf8(offset = 1))
 ~~~
 
-Проверки: **69/69 CTest** Debug/Release на локальной LLVM 23.1.2 и Release на точной LLVM **23.1.7**, headers/runtime подтверждены. **424 738** внутренних проверок (181 720 AOT / 340 linked objects, 96 190 JIT / 340 programs), плюс 59 CLI/AOT процедур. **48/48** Linux AArch64/x86-64 O0/O2 cross executions: blob-only object links without bigint runtime, mixed object links both; tested exact UTF-8/binary wire, invalid encoding offset, both peak budgets and unchanged output on critical failure. Первый cross driver ошибочно ожидал peak=1 у всего propagation function; независимый interpreter oracle и Linux probe показали peak=2 из-за прежних CFG logical copies; corrected fixture passes (direct failed decode still needs only input charge). ASan/UBSan core/frontend/session/bigint_runtime/blob_runtime — 5/5, отдельный portable runtime sanitizer script также проходит (31 953 проверок). Покрыты Unicode boundary sequences, non-normalized literal identity, NUL, raw/triple/escapes, typed decoding, invalid external UTF-8/length/trailing bytes, mixed budget priority, repeated loops and calls, incremental literal edits, nested quoted CLI. Оба reference parsers принимают text_bytes.lang. Временные сборки, cross probes и LLVM packages удалены; рабочий build — 25 MiB, отдельный Release blob runtime archive — 9 536 bytes.
+Проверки: **69/69 CTest** Debug/Release на локальной LLVM 23.1.2 и Release на точной LLVM **23.1.7**, headers/runtime подтверждены. **424 738** внутренних проверок (181 720 AOT / 340 linked objects, 96 190 JIT / 340 programs), плюс 59 CLI/AOT процедур. **48/48** Linux AArch64/x86-64 O0/O2 cross executions: blob-only object links without bigint runtime, mixed object links both; tested exact UTF-8/binary wire, invalid encoding offset, both peak budgets and unchanged output on critical failure. Первый cross driver ошибочно ожидал peak=1 у всего propagation function; независимый interpreter oracle и Linux probe показали peak=2 из-за прежних CFG logical copies; corrected fixture passes (direct failed decode still needs only input charge). ASan/UBSan core/frontend/session/bigint_runtime/blob_runtime — 5/5, отдельный portable runtime sanitizer script также проходит (31 953 проверок). Покрыты Unicode boundary sequences, non-normalized literal identity, NUL, raw/triple/escapes, typed decoding, invalid external UTF-8/length/trailing bytes, mixed budget priority, repeated loops and calls, incremental literal edits, nested quoted CLI. Оба reference parsers принимают text_bytes.lsyn. Временные сборки, cross probes и LLVM packages удалены; рабочий build — 25 MiB, отдельный Release blob runtime archive — 9 536 bytes.
 
 ## Char, проверенная индексация и срезы Text/Bytes
 
@@ -514,29 +514,29 @@ build/compiler/new-lang jit examples/working/text_bytes.lang decode hex:61ff
 - Shared [sequence plan](../compiler/include/lang/sequence.hpp) безопасно нормализует integer magnitudes относительно bounded sequence length, включая huge positive/negative strides. O(input) walker выбирает UTF-8 spans без массива byte offsets; предварительно вычисляет точный byte size и проверяет оба blob budgets, затем выделяет и заполняет storage. Bytes обращается непосредственно к byte positions. В native сборке Char-only и fixed numeric conversion не требуют runtime, fixed-index Text/Bytes подключают только blob runtime, arbitrary Int indexing — оба компонента. Optional typed errors используют только active payload. Native status (22–24) имеет точный source site; critical failure оставляет output неизменным. Raw Char entry wire — 3 little-endian bytes, старшие 3 bits нулевые.
 - CLI понимает одиночный скаляр или quoted Char на верхнем уровне, quoted Char в составных аргументах. REPL-подобное отображение canonical literal можно повторно разобрать. Открыты generic collections/iterator, mutable indexing, zero-copy slices/borrow model и grapheme-aware библиотека; current slice всегда создаёт immutable value.
 
-Пример: [sequences.lang](../examples/working/sequences.lang).
+Пример: [sequences.lsyn](../examples/working/sequences.lsyn).
 
 ~~~sh
-build/compiler/new-lang run examples/working/sequences.lang inspect 'aé😀b' 2
-build/compiler/new-lang jit examples/working/sequences.lang select 'aé😀b' 0 4 0
+build/compiler/syntrel run examples/working/sequences.lsyn inspect 'aé😀b' 2
+build/compiler/syntrel jit examples/working/sequences.lsyn select 'aé😀b' 0 4 0
 # Result[Text, SequenceError].Err(error = SequenceError.ZeroStep)
-build/compiler/new-lang jit examples/working/sequences.lang describe '😀'
+build/compiler/syntrel jit examples/working/sequences.lsyn describe '😀'
 # record(code_point = 128512, text = "😀")
 ~~~
 
-Проверки текущей итерации: **75/75 CTest** на LLVM 23.1.2 Debug/Release и точной LLVM **23.1.7** Release (headers/runtime подтверждены); **515 475** внутренних проверок (186 060 AOT / 368 linked objects, 98 962 JIT / 368 programs, 85 647 portable blob runtime), плюс 65 CLI/AOT процедур. **52/52** Linux AArch64/x86-64 O0/O2 cross executions: новый sequence fixture подтверждает scalar/Option/UTF-8 packed wire, peak budget, zero-step failure и отказ surrogate на C boundary, без bigint runtime. **4/4** ASan/UBSan core/frontend/session/blob runtime. Оба независимых reference parsers принимают sequences.lang. После полного suite уточнена только CLI-диагностика многоскалярного raw Char; 6/6 профильных CLI-тестов повторно прошли на локальной LLVM 23.1.2. Temporary Debug, LLVM package/Release build, cross fixtures and sanitizer builds удалены; рабочий build — 26 MiB, Release blob runtime archive — 16 664 bytes.
+Проверки текущей итерации: **75/75 CTest** на LLVM 23.1.2 Debug/Release и точной LLVM **23.1.7** Release (headers/runtime подтверждены); **515 475** внутренних проверок (186 060 AOT / 368 linked objects, 98 962 JIT / 368 programs, 85 647 portable blob runtime), плюс 65 CLI/AOT процедур. **52/52** Linux AArch64/x86-64 O0/O2 cross executions: новый sequence fixture подтверждает scalar/Option/UTF-8 packed wire, peak budget, zero-step failure и отказ surrogate на C boundary, без bigint runtime. **4/4** ASan/UBSan core/frontend/session/blob runtime. Оба независимых reference parsers принимают sequences.lsyn. После полного suite уточнена только CLI-диагностика многоскалярного raw Char; 6/6 профильных CLI-тестов повторно прошли на локальной LLVM 23.1.2. Temporary Debug, LLVM package/Release build, cross fixtures and sanitizer builds удалены; рабочий build — 26 MiB, Release blob runtime archive — 16 664 bytes.
 
 ## Fixed Array[T,N]
 
 - Compact type metadata: one element type plus extent participates in type equality, generic substitution/inference, method identity and cache dependency. Verifier charges full expanded by-value shape without copying metadata; zero extent checks element schema but has no runtime payload. Supports nested Array and arbitrary product/sum/Text/Bytes/Int elements. `Array(...)` infers or uses target type; `Array::[T,N](...)` specializes explicitly. `array.fill(value, length)` evaluates the value once, requires a compile-time integer expression yielding nonnegative extent within resource ceiling, preflights repeated logical charges. `length()`, strict `[i]` and `get(i)`, equality, generic calls and ordinary value transfer.
 - LLVM representation uses ArrayType, fixed entry-frame storage slot for checked dynamic index; no dynamic alloca in loop or load on invalid get. Scalar-only arrays need no runtime; empty array of Text/Int also needs none if no other operation uses dynamic payload. Native copies retain only selected active handles under independent budgets, with priority BigInt then blob. Packed ABI concatenates N element encodings, one zero byte for N=0; every leaf validated before entry, complete result capacity preflight before write. Result-bearing arrays preserve whole-value must-use obligations; dynamic access does not implicitly discharge all elements. Current limitation: indexed write, array slicing/sequence pattern, dynamic List, full const generics and general allocation/stack resource model are not implemented.
-- CLI accepts canonical `Array[Type, N](...)` or shorter `Array(...)` when argument type is known, including nested arrays. Example [arrays.lang](../examples/working/arrays.lang). Initial full Release suite **81/81**, including differential AOT/JIT tests, **56/56** cross executions on Linux ARM64/x86-64 O0/O2; both reference parsers accepted example. This verification preceded the subsequent user-requested syntax revision.
+- CLI accepts canonical `Array[Type, N](...)` or shorter `Array(...)` when argument type is known, including nested arrays. Example [arrays.lsyn](../examples/working/arrays.lsyn). Initial full Release suite **81/81**, including differential AOT/JIT tests, **56/56** cross executions on Linux ARM64/x86-64 O0/O2; both reference parsers accepted example. This verification preceded the subsequent user-requested syntax revision.
 
 ## Ergonomic syntax revision (ADR 126)
 
 - The agreed value-only executable subset now accepts direct contextual integer literals in fixed integer context; exact signed-bound and overflow-domain checks occur in HIR. Literal out of range is E_LITERAL even for Wrapping and Saturating. Compound assignments use target context, same-type arithmetic/comparison uses typed neighboring operand for direct literal; variables of different types stay incompatible. Unconstrained literal Int remains arbitrary.
 - C++ parser supports bare capture and explicit local `=name` value pattern. Comparison resolves against pre-arm binding before new captures; HIR coverage conservatively treats value tests as potentially matching, not proof of exhaustiveness. Lowering uses existing verified equality operations, no new runtime. Uppercase bare constructors retain old shape. `effects []` replaces old pure spelling; actual effect inference/borrow/receiver ownership remains future work.
-- Named pipe lowered via synthetic lexical temporary whose value is computed before receiver/arguments. Bare stage and explicit argument hole, including named position, specialization, chained propagation and grouped lexical it, use normal call resolution, generic specialization and ? lowering. No hidden insertion when parentheses present. Must-use transfers input obligations to the temporary and verifies its consumption. Lambda stages and ownership modes are target syntax only until their semantic implementations. Example [ergonomics.lang](../examples/working/ergonomics.lang), full [telemetry example](../examples/telemetry_report.lang) remains target-language demonstration.
+- Named pipe lowered via synthetic lexical temporary whose value is computed before receiver/arguments. Bare stage and explicit argument hole, including named position, specialization, chained propagation and grouped lexical it, use normal call resolution, generic specialization and ? lowering. No hidden insertion when parentheses present. Must-use transfers input obligations to the temporary and verifies its consumption. Lambda stages and ownership modes are target syntax only until their semantic implementations. Example [ergonomics.lsyn](../examples/working/ergonomics.lsyn), full [telemetry example](../examples/telemetry_report.lsyn) remains target-language demonstration.
 
 **Проверка ADR 125–126:** текущий suite **84/84 CTest** Debug/Release на LLVM 23.1.2 и Release на точной LLVM **23.1.7** (headers/runtime), **518 401** внутренних проверок (187 846 AOT / 408 linked objects, 100 020 JIT / 408 programs), 74 CLI/AOT процедуры. Повторный cross-check окончательного компилятора **56/56** Linux AArch64/x86-64 O0/O2. ASan/UBSan core/frontend/session — 3/3. Проверены контекстные signed literals, generic inference независимо от порядка typed/literal аргументов, wrapping без BigInt runtime, прямые/именованные позиции it, lexical it в группировке, порядок вычисления входа, ? success/error и must-use, =name до capture shadowing, runtime value pattern не доказывает exhaustiveness, native parity O0/O2 и resource limits. Reference grammar: 67 документационных блоков, 4 комплексных примера, 463 положительных и 561 отрицательный case; 4037 differential parser cases, 0 derived LR conflicts, 0 failures. Все 23 группы исследовательского аудита пройдены (включая мигрированные diagnostic/parser/layout/scope); 167/167 видимых грамматических видов, 54/54 сохранённых альтернатив. Pipeline audit проверяет реальную указанную позицию/метку/режим входа, 180 mode/shape checks, 270 lambda stages, 1380 predicate boundary checks. Отчёты сохранены в research/final_syntax. Нулевые naming/Unicode warnings в примерах. Рабочая сборка — 27 MiB; временные проверки точной LLVM, ASan/UBSan и reference parsers очищены.
 
@@ -545,12 +545,12 @@ build/compiler/new-lang jit examples/working/sequences.lang describe '😀'
 - Один parser-independent `TargetAccess` описывает шаг поля или выражения индекса, со своим source span. C++ parser отличает lvalue от обычной подписки/вызова только по полному пути до assignment token; вложенные индексы и named arguments не меняют классификацию. HIR проверяет var корня, mutable каждого поля, Array и integer index, ожидаемый тип RHS, compound policy и структурную глубину. Граница явной специализации/индекса остаётся той же, что при чтении. Нормализация, generic instantiation, resource measurement и session cache charge/equality включают index AST.
 - Нижний уровень использует `CheckIndex` (array,index → checked UInt[64]) до RHS, включая huge/negative index. Terminal ordinary assignment не читает старый элемент для вычисления RHS. Вложенный шаг и compound assignment извлекают значение через существующий checked Index/Project. Подготовленные parent snapshots и нормализованные индексы сохраняются в SSA/CFG slots через вызовы и ?; каждый index expression вычисляется ровно один раз, порядок слева направо. `ReplaceIndex` независимо проверяет индекс/type и строит новое значение, `ReplaceField` проверяет nominal invariants при обратном восстановлении пути. Публикуется только полностью восстановленный корень, до неё не меняется исходное значение. Это не rollback уже выполненных эффектов (в текущем value-only subset нет inout/alias mutation).
 - Native LLVM использует bounded fixed frame slot для Array replacement: проверка диапазона до GEP/store, aggregate load возвращает новый value, handles retain только его активного payload. Не создаются динамические alloca в цикле; fixed scalar array writes runtime-free. Interpreter предварительно проверяет logical charge полного нового значения, BigInt затем blob; ABI output не изменяется при critical failure. Полная модель stack/physical allocation остаётся открытой. Must-use analysis посещает индексы до RHS, запрещает потерю непогашенного Result при замене result-bearing элемента; внутри Array сохраняется консервативная whole-value obligation. Изменение result-free leaf не погашает и не создаёт чужие обязательства.
-- `values[i] = value`, `values[i] += amount`, `matrix[row][col] = value`, `table.rows[i].count += amount`, `values[index()?] = load()?` работают в interpreter/JIT/AOT. Не реализованы slice assignment, dynamic List и полный borrow/inout place contract. Пример [indexed_updates.lang](../examples/working/indexed_updates.lang).
+- `values[i] = value`, `values[i] += amount`, `matrix[row][col] = value`, `table.rows[i].count += amount`, `values[index()?] = load()?` работают в interpreter/JIT/AOT. Не реализованы slice assignment, dynamic List и полный borrow/inout place contract. Пример [indexed_updates.lsyn](../examples/working/indexed_updates.lsyn).
 
 ~~~sh
-build/compiler/new-lang jit examples/working/indexed_updates.lang increment 'Array(1,2,3)' 1 42
+build/compiler/syntrel jit examples/working/indexed_updates.lsyn increment 'Array(1,2,3)' 1 42
 # Array[Int, 3](1, 44, 3)
-build/compiler/new-lang jit examples/working/indexed_updates.lang wrapping_count 'Array(255,42)' 0
+build/compiler/syntrel jit examples/working/indexed_updates.lsyn wrapping_count 'Array(255,42)' 0
 # Array[Wrapping[UInt[8]], 2](0, 42)
 ~~~
 
@@ -565,16 +565,16 @@ ADR 127: telemetry example упрощён без очередной смены �
 - Бюджеты до ADR 333: 65 536 элементов на отдельный List, 16 MiB живой логической нагрузки List в SSA/frames, 512 MiB суммарной логической работы materialization/comparison. Вложенные immutable backing кэшируют только сводку своей нагрузки; суммы насыщаются, preflight включает BigInt и Text/Bytes payload до выделения нового списка. Плата за логические значения не является измерением RSS, физической ёмкости буфера или универсальным ограничителем CPU. Persistent cache отсутствует. Аппаратные и рабочие ограничения должны быть общими с будущим native runtime; текущий append копирует весь список и не обещает амортизированное O(1).
 - Результаты независимой критики: конкатенация переносит must-use обязательства обоих операндов; `+=` для Result-bearing List временно требует явной ordinary assignment. Контекст типа передаётся в литералы конкатенации, включая соседний типизированный List. Неподдержанные ownership modes и nested append имеют явную диагностику. Никаких новых синтаксических сокращений не введено.
 - Проверка reservation из критики: индексы проверяются до RHS; один вызов функции индекса и один SSA CheckIndex, нормализованный регистр используется и для чтения, и для замены. Неверный индекс предотвращает вычисление падающего RHS. Правило будущего borrow/inout запрещает конфликтующую мутацию подготовленного места, в том числе изменение длины/буфера того же контейнера, даже если индекс ещё в диапазоне; чтение и доказанное непересечение разрешены. Наблюдаемый `next_index(inout cursor)`, `take_last(inout values)` и RHS append — acceptance tests будущей системы доступа, не работающие возможности в нынешнем value-only фрагменте.
-- Native lowering/packed List ABI **не реализованы** и отклоняются с E_UNSUPPORTED вместо неправильной LLVM раскладки или fallback. Рабочий пример [lists.lang](../examples/working/lists.lang) выполняется командой:
+- Native lowering/packed List ABI **не реализованы** и отклоняются с E_UNSUPPORTED вместо неправильной LLVM раскладки или fallback. Рабочий пример [lists.lsyn](../examples/working/lists.lsyn) выполняется командой:
 
 ~~~sh
-build/compiler/new-lang run examples/working/lists.lang summarize '[1,2,3]' 1 40
+build/compiler/syntrel run examples/working/lists.lsyn summarize '[1,2,3]' 1 40
 # ([1, 42, 3, 100], 4, [100, 3, 42, 1])
 ~~~
 
 Telemetry target уже содержит два актуальных теста `mean(Accumulator()) == None` и `mean(stats) == Some(Mean(numerator = 8, denominator = 2))`. Представление Mean — сумма и количество измерений, не канонизированная сокращённая дробь; это осознанный контракт демонстрационной программы, не требование числового ядра.
 
-Проверки этой итерации на локальной LLVM 23.1.2 Release: **91/91 CTest**, после последних уточнений контекста и исполнимого Mean-теста повторно **90/90** без неизменившегося длительного native regression suite; frontend — **518 проверок**, 0 failures. Оба независимых reference parsers приняли lists.lang. Явный native List отказ дополнительно проверен через emit_object и CLI. Рабочая сборка — 28 MiB; временные каталоги reference parser удалены. Полная проверка нового native List runtime на точной LLVM 23.1.7, иных архитектурах и санитайзерах относится к следующему backend milestone.
+Проверки этой итерации на локальной LLVM 23.1.2 Release: **91/91 CTest**, после последних уточнений контекста и исполнимого Mean-теста повторно **90/90** без неизменившегося длительного native regression suite; frontend — **518 проверок**, 0 failures. Оба независимых reference parsers приняли lists.lsyn. Явный native List отказ дополнительно проверен через emit_object и CLI. Рабочая сборка — 28 MiB; временные каталоги reference parser удалены. Полная проверка нового native List runtime на точной LLVM 23.1.7, иных архитектурах и санитайзерах относится к следующему backend milestone.
 
 
 ## Native List: типизированный runtime и ABI (ADR 130)
@@ -613,15 +613,15 @@ Telemetry target уже содержит два актуальных теста 
 - `List` constructor uses measured borrowed builder, append/concat/replace/slice use runtime typed storage. `CheckIndex` validates before RHS, normalized Int64 checked index flows through to read/write; index/get only load on success. `TrySlice` maps bounds/step to Result only, propagates memory/work/element error critically. Dynamic equality recursively compares actual typed elements, only selected sum fields, short-circuits length/mismatch and same backing; root operation charges both values including nested dynamic resources once. Existing syntax and semantics unchanged.
 - Boundary wire decode emits separate canonical schema descriptors; allocation-free prescan before owned builder of each outer List, then typed recursive decoder in counted loops with nested prescan skipped. Nominal/refinement constraints still checked during typed decode. MIR List constant uses immutable wire in module (host size preflight) and the same generated decoder; no runtime serialization as storage and no duplicate charge for adopted child values.
 - Encoded length now cached at **native List storage creation**, not recomputed through nested graph: descriptor includes infallible generated element wire-size callback; active payload Big/blob sizes and cached nested List sizes sum with saturation. Whole result size (including aggregates) checked before first output store; saturation returns OUTPUT_SIZE. 40-level shared DAG raw AOT regression confirms short buffer rejection without expansion. Actual encode loops write only canonical used prefix, no padding or pointer identity. Host pack also uses cached length; JIT passes configured List limits to capacity calculation and enforces independent 128 MiB input/output wire cap.
-- New exported `new_lang_entry_lists`, legacy scalar/Int/blob entry symbols remain unchanged. ORC explicit symbol allowlist adds only reached components; user AOT can link only needed runtime archive(s). Native host harness links optional archives and verifies interpreter/JIT/AOT value, diagnostics and exact success-path logical peaks/work on O0/O2; external wire tests cover every truncated prefix, invalid tag, Unicode/padding, bounds, config limits, output unchanged on failure, no temporary double charge. Repeated JIT execute/unload reclaims mapped code. Cross fixtures combine fixed-only List, mixed tuple with nested Option[List], alias and exact limits.
+- New exported `syntrel_entry_lists`, legacy scalar/Int/blob entry symbols remain unchanged. ORC explicit symbol allowlist adds only reached components; user AOT can link only needed runtime archive(s). Native host harness links optional archives and verifies interpreter/JIT/AOT value, diagnostics and exact success-path logical peaks/work on O0/O2; external wire tests cover every truncated prefix, invalid tag, Unicode/padding, bounds, config limits, output unchanged on failure, no temporary double charge. Repeated JIT execute/unload reclaims mapped code. Cross fixtures combine fixed-only List, mixed tuple with nested Option[List], alias and exact limits.
 
 Рабочий пример:
 
 ~~~sh
-build/compiler/new-lang run examples/working/lists.lang summarize '[1,2,3]' 1 40
-build/compiler/new-lang jit examples/working/lists.lang summarize '[1,2,3]' 1 40
+build/compiler/syntrel run examples/working/lists.lsyn summarize '[1,2,3]' 1 40
+build/compiler/syntrel jit examples/working/lists.lsyn summarize '[1,2,3]' 1 40
 # обе команды: ([1, 42, 3, 100], 4, [100, 3, 42, 1])
-build/compiler/new-lang emit-object examples/working/lists.lang fixed /tmp/fixed-list.o
+build/compiler/syntrel emit-object examples/working/lists.lsyn fixed /tmp/fixed-list.o
 ~~~
 
 `fixed` демонстрирует явно фиксированный тип индекса и wrapping counter: standalone C++ driver links `liblang_list_runtime.a` alone, no LLVM/BigInt/Blob. `cli_list_aot.cmake` verifies result `[0, 1, 42]`, untouched suffix and short-output failure. Object size 3576 B, linked Release macOS AArch64 executable 53 992 B for this fixture; measurements not universal. An untyped integer index remains mathematical Int and may genuinely select BigInt runtime; fixed index type controls this explicitly.
@@ -630,7 +630,7 @@ build/compiler/new-lang emit-object examples/working/lists.lang fixed /tmp/fixed
 
 Независимый критик участвовал в JIT/AOT harness integration, добавил differential fixtures and cross-check, подтвердил cached-size callback and active variant rules; выявленные риски conservative host cap, native physical/stack bounds and malformed nominal decode явно зафиксированы. Блокирующих дефектов по текущему проверенному fragment не обнаружено.
 
-Проверка ADR 131: **97/97 CTest** на локальной LLVM 23.1.2 Release, включая окончательный DAG regression и CLI standalone AOT. LLVM 23.1.2 Debug и изолированная точная LLVM **23.1.7** Release — **96/96 CTest** до двух последних тестовых дополнений (генератор/runtime те же), дополнительный standalone CLI AOT script также прошёл на обеих сборках. Exact headers/runtime 23.1.7 подтверждены и пакеты проверены SHA256; текущая стабильная версия подтверждена [официальным сайтом LLVM](https://llvm.org/Documentation.html). Local Release: 191 050 AOT проверок / 456 linked objects и 102 132 JIT / 456 programs; новый List subset — 2466 AOT / 32 objects и 1700 JIT / 32 programs. JIT lifecycle 2815, List runtime 203, wire 82, frontend 520 проверок. ASan/UBSan portable runtimes — BigInt 29 838, blob 85 647, List 203; **70/70 cross executions** Linux AArch64/x86-64 (68 generated O0/O2 artifacts + два standalone List-runtime suites), оба reference parsers приняли lists.lang. Все ошибки/регрессии 0. Runtime archive List ~24 KiB; рабочая сборка ~25 MiB. Temporary Debug, exact LLVM, cross, sanitizer, parser packages and CLI test artifacts удалены.
+Проверка ADR 131: **97/97 CTest** на локальной LLVM 23.1.2 Release, включая окончательный DAG regression и CLI standalone AOT. LLVM 23.1.2 Debug и изолированная точная LLVM **23.1.7** Release — **96/96 CTest** до двух последних тестовых дополнений (генератор/runtime те же), дополнительный standalone CLI AOT script также прошёл на обеих сборках. Exact headers/runtime 23.1.7 подтверждены и пакеты проверены SHA256; текущая стабильная версия подтверждена [официальным сайтом LLVM](https://llvm.org/Documentation.html). Local Release: 191 050 AOT проверок / 456 linked objects и 102 132 JIT / 456 programs; новый List subset — 2466 AOT / 32 objects и 1700 JIT / 32 programs. JIT lifecycle 2815, List runtime 203, wire 82, frontend 520 проверок. ASan/UBSan portable runtimes — BigInt 29 838, blob 85 647, List 203; **70/70 cross executions** Linux AArch64/x86-64 (68 generated O0/O2 artifacts + два standalone List-runtime suites), оба reference parsers приняли lists.lsyn. Все ошибки/регрессии 0. Runtime archive List ~24 KiB; рабочая сборка ~25 MiB. Temporary Debug, exact LLVM, cross, sanitizer, parser packages and CLI test artifacts удалены.
 
 
 ## for по встроенным коллекциям (ADR 132)
@@ -641,11 +641,11 @@ build/compiler/new-lang emit-object examples/working/lists.lang fixed /tmp/fixed
 - Interpreter CFG transports checked `RegisterValue{value,charge}`, caches the logical charge at creation, preflights final live set before transport. Moves departing reg's last occurrence, copies prior duplicates and function-param occurrences; after move no further read of that reg, permutations/swaps preserve simultaneous semantics. Return can transfer the already checked register as well. Logical budgets/metrics unchanged. New `interpreter_edge_copy_payload` diagnostic counts logical dynamic payload of copied CFG occurrences, not RSS, not a language budget. For a 10 000-scalar Text counting loop measured copied payload at most 2× input size (initial snapshot/function-binding copies only), no repeated full-string scan or deep copy on each edge. Independent critic's O(n²) warning addressed at both cursor and CFG transport levels. Arbitrary extra user aliases still follow ordinary value semantics.
 
 ~~~sh
-build/compiler/new-lang run examples/working/iteration.lang sum '[1,2,3]'
+build/compiler/syntrel run examples/working/iteration.lsyn sum '[1,2,3]'
 # 6
-build/compiler/new-lang jit examples/working/iteration.lang summarize '[(2,true),(9,false),(3,true)]'
+build/compiler/syntrel jit examples/working/iteration.lsyn summarize '[(2,true),(9,false),(3,true)]'
 # (5, 2)
-build/compiler/new-lang jit examples/working/iteration.lang scalars 'aé😀'
+build/compiler/syntrel jit examples/working/iteration.lsyn scalars 'aé😀'
 # 3
 ~~~
 
@@ -653,7 +653,7 @@ build/compiler/new-lang jit examples/working/iteration.lang scalars 'aé😀'
 
 Независимый критик проверил snapshot/CFG/must-use и добавил differential native O0/O2, cross fixture, invalid direct MIR TextNext tests. Инкрементальный тест показывает body-only edit функции источника переиспользует main, изменение pattern инвалидирует только её; независимые старые snapshots сохраняются.
 
-Проверки ADR 132: **101/101 CTest** на локальной LLVM 23.1.2 Debug/Release и на изолированной точной LLVM **23.1.7** Release (headers/runtime подтверждены, SHA256 packages). Local/isolated Release: 191 374 AOT checks / 486 linked objects, 102 332 JIT checks / 486 programs; новый for subset 324 AOT checks / 30 objects и 200 JIT checks / 30 programs. Frontend 549, query cache 2178, Text/Bytes runtime 85 659 проверок; ASan/UBSan portable runtime BigInt/blob/List прошли без ошибок. **74/74** Linux AArch64/x86-64 cross executions (72 generated O0/O2 artifacts + два List runtime suites). Две первоначальные попытки стандартной container x86-64 эмуляции дали intermittent exit 139 на старых scalar и mixed-list fixtures, все AArch64 прошли; полный повтор через direct Colima QEMU прошёл, включая старые и новые fixtures. Это сохранённая оговорка нестабильного раннера из предыдущих экспериментов, а не скрытое игнорирование отказов. Оба reference parsers приняли iteration.lang. Temporary packages, Debug/cross/sanitizer/parser artifacts удалены; рабочая сборка ~30 MiB.
+Проверки ADR 132: **101/101 CTest** на локальной LLVM 23.1.2 Debug/Release и на изолированной точной LLVM **23.1.7** Release (headers/runtime подтверждены, SHA256 packages). Local/isolated Release: 191 374 AOT checks / 486 linked objects, 102 332 JIT checks / 486 programs; новый for subset 324 AOT checks / 30 objects и 200 JIT checks / 30 programs. Frontend 549, query cache 2178, Text/Bytes runtime 85 659 проверок; ASan/UBSan portable runtime BigInt/blob/List прошли без ошибок. **74/74** Linux AArch64/x86-64 cross executions (72 generated O0/O2 artifacts + два List runtime suites). Две первоначальные попытки стандартной container x86-64 эмуляции дали intermittent exit 139 на старых scalar и mixed-list fixtures, все AArch64 прошли; полный повтор через direct Colima QEMU прошёл, включая старые и новые fixtures. Это сохранённая оговорка нестабильного раннера из предыдущих экспериментов, а не скрытое игнорирование отказов. Оба reference parsers приняли iteration.lsyn. Temporary packages, Debug/cross/sanitizer/parser artifacts удалены; рабочая сборка ~30 MiB.
 
 ## Общий протокол итераторов и range (ADR 133)
 
@@ -664,11 +664,11 @@ build/compiler/new-lang jit examples/working/iteration.lang scalars 'aé😀'
 - Границы: нет автоматической реализации Iterable для встроенных коллекций при использовании generic constraints, borrowed/inout курсоров, вычисления длины диапазона, публичных iterator adapters. Подробность диагностики из core пока ограничена до появления межпроцедурной трассы вызовов. Типы core объявляются при подготовке Program, что создаёт небольшой постоянный overhead проверки интерфейсов даже без итерации; генерация неиспользуемого машинного кода не происходит.
 
 ~~~sh
-build/compiler/new-lang run examples/working/iterators.lang countdown 5
+build/compiler/syntrel run examples/working/iterators.lsyn countdown 5
 # 15
-build/compiler/new-lang jit examples/working/iterators.lang stepped 255 0 -100
+build/compiler/syntrel jit examples/working/iterators.lsyn stepped 255 0 -100
 # [255, 155, 55]
-build/compiler/new-lang jit examples/working/iterators.lang sum 5
+build/compiler/syntrel jit examples/working/iterators.lsyn sum 5
 # 10
 ~~~
 
@@ -684,11 +684,11 @@ build/compiler/new-lang jit examples/working/iterators.lang sum 5
 - Ограничения: current value semantics, не полный AMM, ещё нет escaping references, take/share, unique noncopyable types, async/suspend loans, region/ARC graph inference. Нет публичной системы эффектов; requires/ensures прямо запрещают inout, mode contract описывает доступ отдельно. Логическая передача неизменяемого корня без затрат не означает нулевую стоимость всех заимствованных проекций: например, обычный Project материализует owned leaf, а mutable slot в SSA может потребовать owned transport. Это точки для liveness и view-оптимизаций без изменения гарантий.
 
 ~~~sh
-build/compiler/new-lang run examples/working/access.lang report 5
+build/compiler/syntrel run examples/working/access.lsyn report 5
 # (11, 16)
-build/compiler/new-lang jit examples/working/access.lang update '[10,20]'
+build/compiler/syntrel jit examples/working/access.lsyn update '[10,20]'
 # ([41, 21], 0)
-build/compiler/new-lang jit examples/working/access.lang synchronized_pair 7
+build/compiler/syntrel jit examples/working/access.lsyn synchronized_pair 7
 # Pair(left = 8, right = 8)
 ~~~
 
@@ -703,15 +703,15 @@ build/compiler/new-lang jit examples/working/access.lang synchronized_pair 7
 - Critical failure не обещает произвольный пользовательский unwind. Текущая региональная runtime-очистка и первичный статус сохраняются; при критическом отказе из defer следующие действия не исполняются, выходной ABI buffer неизменен. Ошибочные Result из cleanup требуют явной обработки. Внешние ресурсы, with, обязательный unwind для определённых сбоев, отмена и first-class closures остаются отдельными последующими этапами.
 
 ~~~sh
-build/compiler/new-lang run examples/working/deferred_cleanup.lang scope_order
+build/compiler/syntrel run examples/working/deferred_cleanup.lsyn scope_order
 # 321
-build/compiler/new-lang jit examples/working/deferred_cleanup.lang visited
+build/compiler/syntrel jit examples/working/deferred_cleanup.lsyn visited
 # [10, 0, 11, 1, 2, 3]
-build/compiler/new-lang run examples/working/deferred_cleanup.lang report 5
+build/compiler/syntrel run examples/working/deferred_cleanup.lsyn report 5
 # (5, 15, Result[Unit, Bool].Err(error = true), 115)
 ~~~
 
-Проверки ADR 135: **105/105 CTest** на точной изолированной LLVM **23.1.7** Release. Exact: 191 768 AOT checks / 548 linked objects, 102 616 JIT checks / 548 programs; defer subset 100 AOT / 20 objects и 64 JIT / 20 programs. Frontend 615, query cache 2195; local 105/105 Release до последнего дополнения configurable cleanup bound, финальные targeted tests повторно прошли. **78/78 Linux AArch64/x86-64 cross runs**, включая комбинированный loan/range/defer/Result fixture с exact resource peaks. Первый запуск оборвался на старом x86-64 O0 Result fixture (Colima exit 255); полный повтор прошёл, с одним явным повтором transport/emulator error на старом O2 Array fixture. Оба reference parsers приняли deferred_cleanup.lang. Временные LLVM packages, cross, parser и диагностические artifacts удалены; рабочая сборка ~34 MiB.
+Проверки ADR 135: **105/105 CTest** на точной изолированной LLVM **23.1.7** Release. Exact: 191 768 AOT checks / 548 linked objects, 102 616 JIT checks / 548 programs; defer subset 100 AOT / 20 objects и 64 JIT / 20 programs. Frontend 615, query cache 2195; local 105/105 Release до последнего дополнения configurable cleanup bound, финальные targeted tests повторно прошли. **78/78 Linux AArch64/x86-64 cross runs**, включая комбинированный loan/range/defer/Result fixture с exact resource peaks. Первый запуск оборвался на старом x86-64 O0 Result fixture (Colima exit 255); полный повтор прошёл, с одним явным повтором transport/emulator error на старом O2 Array fixture. Оба reference parsers приняли deferred_cleanup.lsyn. Временные LLVM packages, cross, parser и диагностические artifacts удалены; рабочая сборка ~34 MiB.
 
 ## Явный take, анализ доступности и физическая передача владения (ADR 136)
 
@@ -722,15 +722,15 @@ build/compiler/new-lang run examples/working/deferred_cleanup.lang report 5
 - Граница: semantics всей привязки при take для уже реализованных copyable values. Partial-field/index moves, non-copyable user resources with mandatory destructor/drop flags and Shared identity, CFG-wide global transfer on nonterminal edges, liveness of arbitrary ordinary values and first-class functions remain open. Физическая копия допустима при другом живом alias или неподтверждённой безопасной передаче; пользовательская семантика take всегда запрещает дальнейшее чтение исходной привязки, даже если компилятор использовал копию.
 
 ~~~sh
-build/compiler/new-lang run examples/working/ownership.lang rebuild
+build/compiler/syntrel run examples/working/ownership.lsyn rebuild
 # "hello world"
-build/compiler/new-lang jit examples/working/ownership.lang pipeline
+build/compiler/syntrel jit examples/working/ownership.lsyn pipeline
 # "contents"
-build/compiler/new-lang run examples/working/ownership.lang snapshot
+build/compiler/syntrel run examples/working/ownership.lsyn snapshot
 # (5, "hello")
 ~~~
 
-Проверки ADR 136: **107/107 CTest** на точной изолированной LLVM **23.1.7** Release. Exact: 191 918 AOT checks / 574 linked objects и 102 724 JIT checks / 574 programs; take subset 150 AOT / 26 objects, 108 JIT / 26 programs. Core 2756, frontend 663, query cache 2201; local 107/107 Release до последнего direct terminal critical test, финальный target subset прошёл. ASan/UBSan Debug C++ compiler/interpreter core (2756 checks) и frontend (663 checks) — без ошибок. **78/78 Linux AArch64/x86-64 executions** без повторов runner, включая loan/range/defer/take composite fixture с mixed aggregate, block-local transfer и terminal global relay, exact resource peaks/failure atomicity. Оба reference parsers приняли ownership.lang. Временные cross, sanitized build, LLVM packages, parser dependencies и диагностические logs удалены; рабочая сборка ~33 MiB.
+Проверки ADR 136: **107/107 CTest** на точной изолированной LLVM **23.1.7** Release. Exact: 191 918 AOT checks / 574 linked objects и 102 724 JIT checks / 574 programs; take subset 150 AOT / 26 objects, 108 JIT / 26 programs. Core 2756, frontend 663, query cache 2201; local 107/107 Release до последнего direct terminal critical test, финальный target subset прошёл. ASan/UBSan Debug C++ compiler/interpreter core (2756 checks) и frontend (663 checks) — без ошибок. **78/78 Linux AArch64/x86-64 executions** без повторов runner, включая loan/range/defer/take composite fixture с mixed aggregate, block-local transfer и terminal global relay, exact resource peaks/failure atomicity. Оба reference parsers приняли ownership.lsyn. Временные cross, sanitized build, LLVM packages, parser dependencies и диагностические logs удалены; рабочая сборка ~33 MiB.
 
 
 ## Immutable Shared[T] и явное разделяемое владение (ADR 137)
@@ -741,17 +741,17 @@ build/compiler/new-lang run examples/working/ownership.lang snapshot
 - Independent critic tested identity, nested ownership, zero list budgets and O0/O2 resource parity, identified inaccessible share receiver; implementation now rejects that form, transparent share aliases accepted. No mutable identity, weak, tracing GC or user-observable refcount/drop timing introduced. Unique-payload logical accounting requires a graph-aware transaction, not a local change to reference counts.
 
 ~~~sh
-build/compiler/new-lang run examples/working/shared.lang report '[1, 2]'
-build/compiler/new-lang jit examples/working/shared.lang report '[1, 2]'
+build/compiler/syntrel run examples/working/shared.lsyn report '[1, 2]'
+build/compiler/syntrel jit examples/working/shared.lsyn report '[1, 2]'
 # (true, false, [1, 2], [1, 2, 99])
 ~~~
 
-Проверки ADR 137: **107/107 CTest на изолированной точной LLVM 23.1.7 Release**, а два добавленных после конфигурации CLI-теста Shared отдельно прошли на той же точной сборке (run/JIT), и оба зарегистрированных CTest — на рабочей сборке. Frontend 678, JIT lifetime/budgets 2927 и List runtime 214 checks, 0 failures. **78/78 Linux x86-64/AArch64 cross executions** O0/O2, включая Shared mixed aggregate ownership в access fixture, exact peaks/failure atomicity. ASan/UBSan portable runtime: BigInt 41102, Text/Bytes 85659, List/Shared 214 checks, 0 failures. Оба reference parsers приняли shared.lang. Исходные тесты native прошли 191918 checks/574 linked objects; Shared AOT был проверен отдельно в cross fixture. Временные LLVM packages, cross, sanitizer и parser artifacts удалены; рабочая сборка ~35 MiB.
+Проверки ADR 137: **107/107 CTest на изолированной точной LLVM 23.1.7 Release**, а два добавленных после конфигурации CLI-теста Shared отдельно прошли на той же точной сборке (run/JIT), и оба зарегистрированных CTest — на рабочей сборке. Frontend 678, JIT lifetime/budgets 2927 и List runtime 214 checks, 0 failures. **78/78 Linux x86-64/AArch64 cross executions** O0/O2, включая Shared mixed aggregate ownership в access fixture, exact peaks/failure atomicity. ASan/UBSan portable runtime: BigInt 41102, Text/Bytes 85659, List/Shared 214 checks, 0 failures. Оба reference parsers приняли shared.lsyn. Исходные тесты native прошли 191918 checks/574 linked objects; Shared AOT был проверен отдельно в cross fixture. Временные LLVM packages, cross, sanitizer и parser artifacts удалены; рабочая сборка ~35 MiB.
 
 
 ## Вывод и проверка эффектов функций (ADR 138)
 
-- Parser-independent Definition/Signature and parser preserve optional declared upper bound. Named finite vocabulary identity/mutate/io/suspend, duplicate/unknown names diagnosed, no annotation = infer (not empty). Expose checked module inferred_effects and published_effects separately; explicit upper is stable public promise, even when current body is narrower. CLI new-lang effects <file> [function] shows both without decoding/executing entries.
+- Parser-independent Definition/Signature and parser preserve optional declared upper bound. Named finite vocabulary identity/mutate/io/suspend, duplicate/unknown names diagnosed, no annotation = infer (not empty). Expose checked module inferred_effects and published_effects separately; explicit upper is stable public promise, even when current body is narrower. CLI syntrel effects <file> [function] shows both without decoding/executing entries.
 - Source inout capability carries separate MIR inout_parameters, verified against borrowed input and tuple writeback shape. It adds mutate to that function's outward contract; local inout calls do not propagate the caller's internal writes. This is a conservative permission, not per-formal path-sensitive actual write inference. SharedCreate adds identity; Share/Borrow/Take, identity-preserving get, local values and Result handling do not add identity. Future io/suspend vocabulary currently has no corresponding runtime ops.
 - Whole verified MIR graph recomputes effects per build, even for cache hits. Direct operations and explicitly published ambient bounds seed reverse worklist; each ambient bit propagates once per reverse edge, no recursion or iterative full scans. Work bound (VerifyLimits.effect_work, hard ceiling ten million) covers nodes, instructions, blocks, evidence and propagation. Diagnostics point to upper bound and bounded source call chain with originating allocation or advertised effect. No LLVM purity attributes, elimination/memoization claims, totality or no-allocation semantics.
 - Typed HIR contract clauses produce direct E_EFFECT for fresh identity and compact call evidence for transitive checks. Ordinary access check continues to forbid inout/take directly in contracts, local-mutation helper remains permitted. Evidence is retained in cached MIR Function; source contract guarantees rely on this typed frontend evidence (raw MIR Require/Ensure receiving arbitrary Bool has no source expression provenance).
@@ -759,13 +759,13 @@ build/compiler/new-lang jit examples/working/shared.lang report '[1, 2]'
 - Cache dependency identity includes declared bounds and interface contracts. Inferred body changes do not force needless re-lowering of callers; the complete effect graph is revalidated after every replay, including inferred effect shrinking and generic conformance demands. Rejected incremental compile does not publish invalid verified snapshot. Independent critic found partial generic impl cross-extend hole and tested contract/recursion/cleanup examples; regression addressed.
 
 ~~~sh
-build/compiler/new-lang effects examples/working/effects.lang report
+build/compiler/syntrel effects examples/working/effects.lsyn report
 # report: inferred [identity]; published [identity]
-build/compiler/new-lang jit examples/working/effects.lang report 9
+build/compiler/syntrel jit examples/working/effects.lsyn report 9
 # (10, true)
 ~~~
 
-Проверки ADR 138: **111/111 CTest на точной LLVM 23.1.7 Release** (native 191918 checks/574 linked objects, session 2212, frontend 709). Дополнительные два regression checks conditional generic-impl после конфигурации: локальный frontend 711/711, оба случая отдельно проверены на точном LLVM CLI (Box[Bool] accepted, Box[Int] E_EFFECT). ASan/UBSan Debug core/frontend/session — 2756/709/2212 checks, 0 failures. **78/78 Linux AArch64/x86-64 cross executions** без повторов; оба reference parsers приняли effects.lang. Локальный одноразовый эксперимент: цепочка 3000 функций, identity проходит до последней, анализ и полная CLI-компиляция ~0,03 s wall time; это ориентир, не гарантированный benchmark. Все временные артефакты удалены, рабочая сборка ~36 MiB.
+Проверки ADR 138: **111/111 CTest на точной LLVM 23.1.7 Release** (native 191918 checks/574 linked objects, session 2212, frontend 709). Дополнительные два regression checks conditional generic-impl после конфигурации: локальный frontend 711/711, оба случая отдельно проверены на точном LLVM CLI (Box[Bool] accepted, Box[Int] E_EFFECT). ASan/UBSan Debug core/frontend/session — 2756/709/2212 checks, 0 failures. **78/78 Linux AArch64/x86-64 cross executions** без повторов; оба reference parsers приняли effects.lsyn. Локальный одноразовый эксперимент: цепочка 3000 функций, identity проходит до последней, анализ и полная CLI-компиляция ~0,03 s wall time; это ориентир, не гарантированный benchmark. Все временные артефакты удалены, рабочая сборка ~36 MiB.
 
 
 ## Типизированные значения именованных функций (ADR 139)
@@ -778,13 +778,13 @@ build/compiler/new-lang jit examples/working/effects.lang report 9
 - Critic independently found three real issues: contextual FunctionWiden prevented pipe place flatten; unreachable inferred reference proof disappeared with DCE; symbolic generic callable widening failed without return-type context. All fixed with dedicated regression tests and second independent review. Additional tests exercise dynamic callback rebind in source index, actual selected callee budget diagnostics, cache effect body edits and method lookup, mixed resource List/Option callbacks, O0/O2 parity and exact budgets.
 
 ~~~sh
-build/compiler/new-lang run examples/working/callables.lang report true '[1, 2, 3]'
+build/compiler/syntrel run examples/working/callables.lsyn report true '[1, 2, 3]'
 # [2, 3, 4]
-build/compiler/new-lang jit examples/working/callables.lang report false '[1, 2, 3]'
+build/compiler/syntrel jit examples/working/callables.lsyn report false '[1, 2, 3]'
 # [0, 1, 2]
 ~~~
 
-Проверки ADR 139: **113/113 CTest на точной LLVM 23.1.7 Release** (native 191918 checks/574 linked objects, session 2218, frontend 742, JIT lifetime/budgets 3003). Дополнительные шесть raw MIR verifier regressions после конфигурации точной сборки: локальный frontend **748/748**. ASan/UBSan Debug core/frontend/session — 2756/742/2218 checks, 0 failures. **78/78 Linux AArch64/x86-64 cross executions** без повторов, включая O0/O2 mixed typed-slot callback list and selected borrowed function in access fixture, exact budget parity. Оба reference parsers приняли callables.lang. Temporary LLVM packages, cross, sanitizer и parser artifacts удалены, рабочая сборка ~37 MiB.
+Проверки ADR 139: **113/113 CTest на точной LLVM 23.1.7 Release** (native 191918 checks/574 linked objects, session 2218, frontend 742, JIT lifetime/budgets 3003). Дополнительные шесть raw MIR verifier regressions после конфигурации точной сборки: локальный frontend **748/748**. ASan/UBSan Debug core/frontend/session — 2756/742/2218 checks, 0 failures. **78/78 Linux AArch64/x86-64 cross executions** без повторов, включая O0/O2 mixed typed-slot callback list and selected borrowed function in access fixture, exact budget parity. Оба reference parsers приняли callables.lsyn. Temporary LLVM packages, cross, sanitizer и parser artifacts удалены, рабочая сборка ~37 MiB.
 
 
 ## Лямбды и escaping snapshot closure runtime (ADR 140)
@@ -797,22 +797,22 @@ build/compiler/new-lang jit examples/working/callables.lang report false '[1, 2,
 - Independent critic verified weighted chain limit, inout/borrow snapshot escape, nested capture forwarding, dynamic callee/lifetime resource parity, cache body-only effects and direct pipe source-before-capture semantics. Regression tests include closure capture of callback values, List/Shared/widening, result-local propagation, mutable/take rejection, effectful body vs creation and raw FunctionRef captured-target rejection.
 
 ~~~sh
-build/compiler/new-lang run examples/working/closures.lang report 10 '[1, 2, 3]'
+build/compiler/syntrel run examples/working/closures.lsyn report 10 '[1, 2, 3]'
 # [11, 12, 13]
-build/compiler/new-lang jit examples/working/closures.lang report -2 '[1, 2, 3]'
+build/compiler/syntrel jit examples/working/closures.lsyn report -2 '[1, 2, 3]'
 # [-1, 0, 1]
 ~~~
 
-Проверки ADR 140: **115/115 CTest на точной LLVM 23.1.7 Release** (native 191918 checks/574 linked objects, session 2224, frontend 771, JIT lifetime/budgets 3081, List runtime 301). ASan/UBSan Debug core/frontend/session — 2756/771/2224 checks и portable runtime — 41102/85659/301 checks, 0 failures. **78/78 Linux AArch64/x86-64 cross executions** без повторов, включая enclosing closure capturing mixed Shared/Int/Text/List payload in a callable list with indirect borrow and exact resource budgets. Оба reference parsers приняли closures.lang. Временные LLVM, cross, sanitizer, parser и диагностические артефакты удалены, рабочая сборка ~38 MiB.
+Проверки ADR 140: **115/115 CTest на точной LLVM 23.1.7 Release** (native 191918 checks/574 linked objects, session 2224, frontend 771, JIT lifetime/budgets 3081, List runtime 301). ASan/UBSan Debug core/frontend/session — 2756/771/2224 checks и portable runtime — 41102/85659/301 checks, 0 failures. **78/78 Linux AArch64/x86-64 cross executions** без повторов, включая enclosing closure capturing mixed Shared/Int/Text/List payload in a callable list with indirect borrow and exact resource budgets. Оба reference parsers приняли closures.lsyn. Временные LLVM, cross, sanitizer, parser и диагностические артефакты удалены, рабочая сборка ~38 MiB.
 
 ## Явный запуск программы и CLI-аргументы (ADR 141)
 
 `@entry` теперь исполняется в однофайловом прототипе, с выбором функции по метаданным, а не имени. `ExitStatus` является встроенным номинально отличным типом с представлением `UInt[8]`. Обычные вызовы помеченной функции не завершают процесс. Атрибут проверяется также при повторной компиляции через CompilerSession.
 
 ~~~sh
-build/compiler/new-lang start examples/working/entry.lang --help
-build/compiler/new-lang start-jit examples/working/entry.lang --help
-build/compiler/new-lang emit-entry examples/working/entry.lang entry.o
+build/compiler/syntrel start examples/working/entry.lsyn --help
+build/compiler/syntrel start-jit examples/working/entry.lsyn --help
+build/compiler/syntrel emit-entry examples/working/entry.lsyn entry.o
 ~~~
 
 Первые две команды завершаются со статусом 0, без аргументов — 2, с первым аргументом, отличным от `--help` — 7. Аргументы передаются как List[Text] без имени программы, без разбора синтаксиса литералов, с проверкой UTF-8 и бюджетов до создания списка. Функция без параметра не читает аргументы. `Result` с Err диагностируется по типу и активному варианту, без раскрытия произвольного payload, и завершается статусом 1.
@@ -835,18 +835,18 @@ function launch(args: List[Text]) -> Result[Unit, ConsoleError]:
 ~~~
 
 ~~~sh
-build/compiler/new-lang start examples/working/console.lang "Привет" world
-build/compiler/new-lang start-jit examples/working/console.lang "Привет" world
-build/compiler/new-lang emit-entry examples/working/console.lang console.o
+build/compiler/syntrel start examples/working/console.lsyn "Привет" world
+build/compiler/syntrel start-jit examples/working/console.lsyn "Привет" world
+build/compiler/syntrel emit-entry examples/working/console.lsyn console.o
 ~~~
 
-Более содержательный пример — `examples/working/text_cli.lang`: `start ... --reverse "aé💡"` и `start-jit ... --reverse "aé💡"` выдают `💡éa`; неизвестная команда возвращает статус 2.
+Более содержательный пример — `examples/working/text_cli.lsyn`: `start ... --reverse "aé💡"` и `start-jit ... --reverse "aé💡"` выдают `💡éa`; неизвестная команда возвращает статус 2.
 
-Оба режима запуска выдают `Привет` и `world` на отдельных строках, без отладочного печатания возвращаемого результата. Если stdout закрыт, программа возвращает Err(WriteFailed), диагностированный хостом. Встраивание через interpret / JitProgram::execute принимает необязательный C-compatible new_lang_console_sink; его отсутствие не подменяется глобальной stdout. Старые API-вызовы сохраняют прежнее поведение.
+Оба режима запуска выдают `Привет` и `world` на отдельных строках, без отладочного печатания возвращаемого результата. Если stdout закрыт, программа возвращает Err(WriteFailed), диагностированный хостом. Встраивание через interpret / JitProgram::execute принимает необязательный C-compatible syntrel_console_sink; его отсутствие не подменяется глобальной stdout. Старые API-вызовы сохраняют прежнее поведение.
 
 - HIR/MIR ConsoleWrite и ConsoleWriteLine проверяют точный Text и Result[Unit, ConsoleError], соблюдают must-use, выводят ambient io в том числе выше по графу и через косвенные вызовы, запрещаются в контрактах. Отрицательная зависимость core namespace учитывается в инкрементальной компиляции, затенение обычное.
 - Portable runtime `lang_console_runtime` не выделяет динамических объектов, не импортирует LLVM/операции ОС; контекст новой invocation находится на стеке. Одна реализация протокола callback для interpreter и native, см. [модель исполнения](execution-model.md#консольный-вывод-adr-142). LF отдельным фрагментом, без конкатенации и дополнительной Blob charge. Бюджет io_bytes по умолчанию 16 MiB на запуск; io_written_bytes измеряет подтверждённый байтовый префикс.
-- LLVM inventory выбирает новый `new_lang_entry_io` ABI только при достижимом ConsoleWrite/Line, включая адресуемые функции. Общий внутренний hidden context передаётся direct/indirect calls; старые символы и wire encoding неизменны. Неиспользуемые List/BigInt domains остаются необязательными. AOT-host связывает только требуемые portable runtime archives; standalone OS launcher пока отдельная работа.
+- LLVM inventory выбирает новый `syntrel_entry_io` ABI только при достижимом ConsoleWrite/Line, включая адресуемые функции. Общий внутренний hidden context передаётся direct/indirect calls; старые символы и wire encoding неизменны. Неиспользуемые List/BigInt domains остаются необязательными. AOT-host связывает только требуемые portable runtime archives; standalone OS launcher пока отдельная работа.
 - Критический E_IO_PROTOCOL при неверном callback, E_LIMIT при превышении лимита; обычная ошибка записи — типизированный Result.Err. Packed output atomicity не является транзакцией над внешней средой: частичные записи остаются даже при критическом отказе.
 
 Проверки ADR 142: **118/118 CTest на изолированной точной LLVM 23.1.7 Release** (native 192114 checks/586 linked objects, ORC 102736/586 programs, frontend 798, session 2235); специально выделенные console parity O0/O2 — 196 checks и portable runtime — 24. **82/82 Linux AArch64/x86-64 cross executions** (в т.ч. четыре новых console-with-capture артефакта, O0/O2). ASan/UBSan с halt_on_error: core/frontend/session 2756/798/2235, portable BigInt/Blob/Console/List 41102/85659/24/301; обнаруженная в промежуточной реализации typed unaligned output counter исправлена на явный void* byte storage и проверена. Действительный закрытый POSIX pipe в start/start-jit даёт ConsoleError.WriteFailed(written = 0), статус 1, без SIGPIPE. Критик повторно проверил ABI, lifetime, эффект/затенение/кеш и edge cases; закрыты проверки отсутствующего callback, ранней валидации, повторных invocation, счётчика и подтверждённых предыдущих chunks. Временные LLVM, cross, sanitizer и собственные тестовые артефакты удалены; рабочая сборка ~40 MiB.
@@ -857,13 +857,13 @@ build/compiler/new-lang emit-entry examples/working/console.lang console.o
 ## Самостоятельные AOT-исполняемые файлы (ADR 143)
 
 ~~~sh
-build/compiler/new-lang build examples/working/text_cli.lang ./text-tool
+build/compiler/syntrel build examples/working/text_cli.lsyn ./text-tool
 ./text-tool --reverse "aé💡"
 ~~~
 
-Программа печатает `💡éa` и завершает процесс со статусом 0. Для запуска больше не нужны исходник, new-lang, LLVM или архивы runtime. У артефакта остаются обычные системные C/C++ library dependencies; статическая линковка всей ОС не является обязательной. Из reachable inventory выбираются только необходимые BigInt, Blob, List и Console runtime, плюс небольшой общий launcher. Для чистой программы без соответствующих операций не связывается ни один из четырёх payload runtime.
+Программа печатает `💡éa` и завершает процесс со статусом 0. Для запуска больше не нужны исходник, syntrel, LLVM или архивы runtime. У артефакта остаются обычные системные C/C++ library dependencies; статическая линковка всей ОС не является обязательной. Из reachable inventory выбираются только необходимые BigInt, Blob, List и Console runtime, плюс небольшой общий launcher. Для чистой программы без соответствующих операций не связывается ни один из четырёх payload runtime.
 
-- Отдельный process ABI `new_lang_process_entry` принимает канонический packed argv и invocation console sink, а возвращает фиксированную 16-byte проекцию: kind, status/enum tag (не-enum Err — sentinel), подтверждённый written для ConsoleError.WriteFailed. NEW_LANG_OK включает обычный Result.Err. Критический статус хранится отдельно, с one-based diagnostic site, и не записывает outcome. Фактический языковой результат сохраняет свой type/layout для ownership accounting и уничтожения контекстов; никакого encoded_size, encode или распаковки произвольного Err. Обычные функции и все пять вариантов packed entry ABI не меняются. `emit-entry` по-прежнему создаёт объект для обычного embedding.
+- Отдельный process ABI `syntrel_process_entry` принимает канонический packed argv и invocation console sink, а возвращает фиксированную 16-byte проекцию: kind, status/enum tag (не-enum Err — sentinel), подтверждённый written для ConsoleError.WriteFailed. SYNTREL_OK включает обычный Result.Err. Критический статус хранится отдельно, с one-based diagnostic site, и не записывает outcome. Фактический языковой результат сохраняет свой type/layout для ownership accounting и уничтожения контекстов; никакого encoded_size, encode или распаковки произвольного Err. Обычные функции и все пять вариантов packed entry ABI не меняются. `emit-entry` по-прежнему создаёт объект для обычного embedding.
 - Обычный `start`, `start-jit` и самостоятельный binary используют один контракт аргументов/проекции ошибок/default resource limits; JIT process mode не резервирует большой host result buffer. `JitProgram::compile_process` и `execute_process` отделены от packed Value execute; в process JIT introspection entry().result остаётся исходным языковым типом, result_bytes=0 (не ordinary packed ABI).
 - `lang_process_launcher` — заранее собранный статический архив без LLVM. В объектном файле лежат компактные native-layout константы: флаги, имя Err type, таблица enum variant names и source-site metadata (byte offsets, line/column, arithmetic type, assertion text). Строки длина+указатель, диагностика выполняется без чтения исходника, в том числе после его удаления. Полный исходник и сниппеты строк не встраиваются. Native status descriptions общие с ordinary JIT/embedding ABI.
 - `build` вызывает настроенный CMake host C++ driver через argv subprocess, без shell, передаёт соответствующие flags и пути к optional archives. Временный объект и промежуточный executable находятся в уникальной private директории рядом с output; конечный файл публикуется атомарным rename только после успешной линковки. При обычной ошибке прежний output сохраняется; source/hardlink alias не может быть перезаписан. Временные файлы удаляются при нормальном завершении и исключениях. После принудительного SIGKILL процесса компиляции отдельная crash-recovery очистка пока не реализована.
@@ -879,9 +879,9 @@ console.write_line(message)?
 ~~~
 
 ~~~sh
-build/compiler/new-lang start examples/working/script.lang
-build/compiler/new-lang start-jit examples/working/script.lang
-build/compiler/new-lang build examples/working/script.lang ./hello
+build/compiler/syntrel start examples/working/script.lsyn
+build/compiler/syntrel start-jit examples/working/script.lsyn
+build/compiler/syntrel build examples/working/script.lsyn ./hello
 ./hello
 ~~~
 
@@ -904,7 +904,7 @@ for value in values:
 console.write_line(f"Count: {values.length()}, sum: {total}")?
 ~~~
 
-Пример `examples/working/formatted_text.lang` выводит `Count: 3, sum: 17` в интерпретаторе, JIT и самостоятельном бинарнике. Поле проходит через обычный парсер выражений с исходными байтовыми координатами и сохраняет контекст захватов, inout, эффектов и Result. Поддерживаются вложенные строки с теми же кавычками, тройные внешние кавычки, удвоенные фигурные скобки и общие правила escape. Физические переносы и комментарии внутри поля вызывают ошибку.
+Пример `examples/working/formatted_text.lsyn` выводит `Count: 3, sum: 17` в интерпретаторе, JIT и самостоятельном бинарнике. Поле проходит через обычный парсер выражений с исходными байтовыми координатами и сохраняет контекст захватов, inout, эффектов и Result. Поддерживаются вложенные строки с теми же кавычками, тройные внешние кавычки, удвоенные фигурные скобки и общие правила escape. Физические переносы и комментарии внутри поля вызывают ошибку.
 
 Поддерживаются Text, Char, Bool и целые типы. Для пользовательского представления можно вызвать функцию, возвращающую Text. Разобранные поля вычисляются слева направо. Для двух и более частей MIR проверяет размер итогового Text, пока входные значения живы, и копирует части в один выходной буфер. Одиночное поле переиспользует готовое значение Text. Десятичный вывод фиксированных типов использует Blob runtime. Форматирование произвольного Int использует также BigInt runtime с передачей готовых байтов через callback. Оба пути используют общий алгоритм десятичного преобразования, включая минимальные значения знаковых типов нечётной ширины.
 
@@ -914,7 +914,7 @@ console.write_line(f"Count: {values.length()}, sum: {total}")?
 
 ## Интерактивный интерпретатор (ADR 146)
 
-Запуск — `build/compiler/new-lang repl`. Завершённая однострочная ячейка выполняется по Enter. После заголовка блока, незакрытой группы или внешней тройной строки появляется приглашение для продолжения. Пустая строка отправляет завершённую многострочную ячейку, внутри ещё открытой тройной строки она остаётся частью текста. Команды `:type имя`, `:reset` и `:quit` доступны между ячейками. Последнее выражение выводит значение, кроме `Unit`.
+Запуск — `build/compiler/syntrel repl`. Завершённая однострочная ячейка выполняется по Enter. После заголовка блока, незакрытой группы или внешней тройной строки появляется приглашение для продолжения. Пустая строка отправляет завершённую многострочную ячейку, внутри ещё открытой тройной строки она остаётся частью текста. Команды `:type имя`, `:reset` и `:quit` доступны между ячейками. Последнее выражение выводит значение, кроме `Unit`.
 
 ~~~text
 >>> var total = 4
@@ -938,15 +938,15 @@ Int
 ## Исходные модули и гранулярная сборка (ADR 147)
 
 ~~~sh
-build/compiler/new-lang start examples/working/module_demo.lang 'ёж' 'abc'
-build/compiler/new-lang start-jit examples/working/module_demo.lang 'ёж' 'abc'
-build/compiler/new-lang build examples/working/module_demo.lang ./argument-report
+build/compiler/syntrel start examples/working/module_demo.lsyn 'ёж' 'abc'
+build/compiler/syntrel start-jit examples/working/module_demo.lsyn 'ёж' 'abc'
+build/compiler/syntrel build examples/working/module_demo.lsyn ./argument-report
 ./argument-report 'ёж' 'abc'
 ~~~
 
 Все три режима печатают `Arguments: 2, Unicode scalars: 5`. Приложение импортирует `count_scalars` из `text_tools.stats`.
 
-Расположение модуля задаётся относительно каталога корневого исходника. Например, `text_tools.stats` соответствует `text_tools/stats.lang`. Заголовок `module` может задать имя корневого исходника, включая имя для обратного импорта в декларативном цикле. В зависимостях явный заголовок сверяется с путём импорта. Для обычного локального проекта квоты на число файлов, импортов и объём исходников сняты в [ADR 341](#локальные-исходники-и-импорты-adr-341). Учитывается физическая идентичность файла. Символическая ссылка за пределы каталога корневого исходника отклоняется. Компилятор проверяет, что путь вывода отличается от каждого загруженного исходника.
+Расположение модуля задаётся относительно каталога корневого исходника. Например, `text_tools.stats` соответствует `text_tools/stats.lsyn`. Заголовок `module` может задать имя корневого исходника, включая имя для обратного импорта в декларативном цикле. В зависимостях явный заголовок сверяется с путём импорта. Для обычного локального проекта квоты на число файлов, импортов и объём исходников сняты в [ADR 341](#локальные-исходники-и-импорты-adr-341). Учитывается физическая идентичность файла. Символическая ссылка за пределы каталога корневого исходника отклоняется. Компилятор проверяет, что путь вывода отличается от каждого загруженного исходника.
 
 `import path [as alias]` открывает квалифицированный доступ к публичным декларациям. `from path import name [as alias]` привязывает отдельное имя. Список можно сгруппировать в скобках. Импорт действует по всему файлу и проверяется на конфликт с его объявлениями. Лексическая привязка в дочерней области может затенить импорт. Собственные имена и псевдонимы разрешаются в контексте исходного файла в вызовах, конвейерах, ссылках на функции, типах и образцах.
 
@@ -959,7 +959,7 @@ build/compiler/new-lang build examples/working/module_demo.lang ./argument-repor
 ## Инкрементальная проверка модулей (ADR 148)
 
 ~~~sh
-build/compiler/new-lang check --session examples/working/module_demo.lang
+build/compiler/syntrel check --session examples/working/module_demo.lsyn
 ~~~
 
 Команда проверяет проект сразу. После правки исходника нажмите Enter, чтобы проверить его в той же сессии. Отчёт показывает количество переиспользованных и повторно проверенных функций, объём кеша и причину каждого промаха. `:reset` очищает кеш и повторяет проверку. `:quit` завершает сессию. При ошибке можно исправить исходник и продолжить проверку. Код завершения сессии равен `1`, если в ней произошла ошибка.
@@ -975,7 +975,7 @@ build/compiler/new-lang check --session examples/working/module_demo.lang
 ## Переиспользование AOT-объекта в сессии сборки (ADR 149)
 
 ~~~sh
-build/compiler/new-lang build --session examples/working/module_demo.lang ./argument-report
+build/compiler/syntrel build --session examples/working/module_demo.lsyn ./argument-report
 ~~~
 
 После первой сборки Enter запускает следующую в той же сессии. Отчёт показывает, был ли переиспользован объект, и сколько памяти занимают кеши. `:reset` очищает оба кеша перед повторной сборкой. `:quit` завершает сессию.
@@ -991,14 +991,14 @@ build/compiler/new-lang build --session examples/working/module_demo.lang ./argu
 ## Загружаемые AOT-компоненты (ADR 150)
 
 ```sh
-tool=build/compiler/new-lang
-source=examples/working/text_tools/stats.lang
+tool=build/compiler/syntrel
+source=examples/working/text_tools/stats.lsyn
 "$tool" build-component "$source" count_scalars ./count_scalars.dylib
 "$tool" run-component "$source" count_scalars ./count_scalars.dylib '["aé","💡"]'
 "$tool" component-session "$source" count_scalars ./count_scalars.dylib cold=5000 '["aé","💡"]'
 ```
 
-Разовый вызов выводит `3`. На Linux принято расширение `.so`. Компилятор выбирает функцию в корневом файле, обходит её транзитивные MIR-зависимости и связывает нужные части рантайма. Динамическая библиотека содержит два экспорта — дескриптор `new_lang_component_v1` и упакованный вызов. Выходной файл публикуется атомарно. Временный объект и файлы линкера удаляются при завершении команды.
+Разовый вызов выводит `3`. На Linux принято расширение `.so`. Компилятор выбирает функцию в корневом файле, обходит её транзитивные MIR-зависимости и связывает нужные части рантайма. Динамическая библиотека содержит два экспорта — дескриптор `syntrel_component_v1` и упакованный вызов. Выходной файл публикуется атомарно. Временный объект и файлы линкера удаляются при завершении команды.
 
 При вызове CLI извлекает ожидаемую сигнатуру из указанного исходника. Хост проверяет имя, точные типы и режимы параметров, опубликованный набор эффектов и размеры упакованных представлений. Версия 1 использует существующий ABI JIT для значений, включая Text, Bytes, Int, List, структуры и перечисления. Связанные с кодом или общей идентичностью значения, включая функции и Shared, остаются внутри компонента. Ошибка исполнения показывает исходный файл и позицию из собранного артефакта. Совместимые по ABI библиотеки могут содержать разные тела, предусловия и постусловия. При изменении формата дескриптора, кодирования типов или packed ABI следует сменить версию.
 
@@ -1017,10 +1017,10 @@ source=examples/working/text_tools/stats.lang
 ## Пакет с выбором профиля при запуске (ADR 151)
 
 ```sh
-tool=build/compiler/new-lang
+tool=build/compiler/syntrel
 "$tool" build-bundle ./text-app \
-  text=examples/working/text_cli.lang \
-  hello=examples/working/script.lang
+  text=examples/working/text_cli.lsyn \
+  hello=examples/working/script.lsyn
 
 ./text-app/run text --reverse 'aé💡'
 ./text-app/run hello
@@ -1040,8 +1040,8 @@ tool=build/compiler/new-lang
 ## Выбор специализации под CPU (ADR 152)
 
 ```sh
-tool=build/compiler/new-lang
-"$tool" build-bundle --cpu-specialized ./text-cpu text=examples/working/text_cli.lang
+tool=build/compiler/syntrel
+"$tool" build-bundle --cpu-specialized ./text-cpu text=examples/working/text_cli.lsyn
 ./text-cpu/run text --reverse 'aé💡'
 ./text-cpu/run --portable text --reverse 'aé💡'
 ```
@@ -1057,9 +1057,9 @@ tool=build/compiler/new-lang
 ## Строгая арифметика Float (ADR 153)
 
 ```sh
-tool=build/compiler/new-lang
-"$tool" run examples/working/floating.lang average 12.5 3.5
-"$tool" jit examples/working/floating.lang ratio 1.0 -0.0
+tool=build/compiler/syntrel
+"$tool" run examples/working/floating.lsyn average 12.5 3.5
+"$tool" jit examples/working/floating.lsyn ratio 1.0 -0.0
 ```
 
 Команды выводят `8.0` и `-inf`. Поддерживаются `Float[32]` и `Float[64]`, дроби и десятичные экспоненты, `+`, `-`, `*`, `/`, составные присваивания и сравнения. Целочисленное деление записывается через `//`. Значения разных числовых типов требуют явного преобразования. `as` поддерживает точное расширение Float и доказуемо точное преобразование целого во Float. Самостоятельный дробный литерал без контекста получает `Float[64]`.
@@ -1076,9 +1076,9 @@ tool=build/compiler/new-lang
 ## Преобразование Float и Text (ADR 154)
 
 ```sh
-tool=build/compiler/new-lang
-"$tool" start-jit examples/working/average_cli.lang 12.5 3.5
-"$tool" build examples/working/average_cli.lang ./average
+tool=build/compiler/syntrel
+"$tool" start-jit examples/working/average_cli.lsyn 12.5 3.5
+"$tool" build examples/working/average_cli.lsyn ./average
 ./average 12.5 3.5
 ```
 
@@ -1095,9 +1095,9 @@ tool=build/compiler/new-lang
 ## Чтение и запись файлов (ADR 155)
 
 ```sh
-tool=build/compiler/new-lang
-"$tool" start examples/working/file_copy.lang input.txt output.txt --text
-"$tool" build examples/working/file_copy.lang ./file-copy
+tool=build/compiler/syntrel
+"$tool" start examples/working/file_copy.lsyn input.txt output.txt --text
+"$tool" build examples/working/file_copy.lsyn ./file-copy
 ./file-copy image.png copy.png
 ```
 
@@ -1114,13 +1114,13 @@ tool=build/compiler/new-lang
 ## Запуск внешних программ (ADR 156)
 
 ```sh
-tool=build/compiler/new-lang
-"$tool" start-jit examples/working/capture_log.lang out.log err.log /bin/echo "два слова"
-"$tool" build examples/working/capture_log.lang ./capture-log
+tool=build/compiler/syntrel
+"$tool" start-jit examples/working/capture_log.lsyn out.log err.log /bin/echo "два слова"
+"$tool" build examples/working/capture_log.lsyn ./capture-log
 ./capture-log out.log err.log /bin/echo "два слова"
 ```
 
-[Утилита](../examples/working/capture_log.lang) записывает stdout в первый файл, stderr во второй и возвращает код завершения программы. При завершении по сигналу утилита выбирает код 125. Файлы публикуются по очереди. Если запись второго завершится ошибкой, первый уже обновлён.
+[Утилита](../examples/working/capture_log.lsyn) записывает stdout в первый файл, stderr во второй и возвращает код завершения программы. При завершении по сигналу утилита выбирает код 125. Файлы публикуются по очереди. Если запись второго завершится ошибкой, первый уже обновлён.
 
 ```text
 function run(tool: Text, arguments: List[Text]) -> Result[ProcessOutput, ProcessError]:
@@ -1158,11 +1158,11 @@ function sort_lines(lines: Text) -> Result[ProcessOutput, ProcessError]:
     return process.capture("/usr/bin/sort", stdin = lines.encode_utf8())
 ```
 
-[Пример конвейера](../examples/working/process_pipeline.lang) запускает две программы последовательно. Первая получает аргументы после имени второй программы. При нулевом коде выхода первой её `stdout` целиком передаётся второй. Результат записывается только после успешного завершения обеих. Утилита возвращает код первой неудачной стадии или 125 при завершении по сигналу.
+[Пример конвейера](../examples/working/process_pipeline.lsyn) запускает две программы последовательно. Первая получает аргументы после имени второй программы. При нулевом коде выхода первой её `stdout` целиком передаётся второй. Результат записывается только после успешного завершения обеих. Утилита возвращает код первой неудачной стадии или 125 при завершении по сигналу.
 
 ```sh
-tool=build/compiler/new-lang
-"$tool" build examples/working/process_pipeline.lang ./pipeline
+tool=build/compiler/syntrel
+"$tool" build examples/working/process_pipeline.lsyn ./pipeline
 ./pipeline sorted.txt /usr/bin/printf /usr/bin/sort 'z\na\n'
 ```
 
@@ -1179,10 +1179,10 @@ function count_bytes(command: List[Text]) -> Result[ProcessPipelineOutput, Proce
     return process.pipeline([command, ["/usr/bin/wc", "-c"]])
 ```
 
-[Готовый пример](../examples/working/stream_count.lang) выводит 6, включая перевод строки после hello.
+[Готовый пример](../examples/working/stream_count.lsyn) выводит 6, включая перевод строки после hello.
 
 ```sh
-build/compiler/new-lang start-jit examples/working/stream_count.lang /bin/echo hello
+build/compiler/syntrel start-jit examples/working/stream_count.lsyn /bin/echo hello
 ```
 
 Параметр `timeout_ms` необязателен с ADR 335. Именованный аргумент `stdin` передаёт `Bytes` первой программе по правилам ADR 157. Без ввода она получает EOF. Каждая следующая программа читает stdout предыдущей через блокирующий канал ОС. Последний stdout и общий stderr всех стадий сохраняются в двух отдельных значениях `Bytes`.
@@ -1208,14 +1208,14 @@ build/compiler/new-lang start-jit examples/working/stream_count.lang /bin/echo h
 
 ## Исходные модули стандартной библиотеки (ADR 159)
 
-[Пример file_stats](../examples/working/file_stats.lang) принимает один или несколько путей, читает файлы по очереди и выводит количество измерений, сумму и среднее в виде пары «сумма/количество». Пустые строки и строки из одних пробельных символов пропускаются. Ошибка чтения даёт код выхода 1, ошибка аргументов или числа — 2. При неверном числе выводятся путь и номер строки с единицы.
+[Пример file_stats](../examples/working/file_stats.lsyn) принимает один или несколько путей, читает файлы по очереди и выводит количество измерений, сумму и среднее в виде пары «сумма/количество». Пустые строки и строки из одних пробельных символов пропускаются. Ошибка чтения даёт код выхода 1, ошибка аргументов или числа — 2. При неверном числе выводятся путь и номер строки с единицы.
 
 ```sh
-tool=build/compiler/new-lang
+tool=build/compiler/syntrel
 work=$(mktemp -d)
 printf '12\n' > "$work/left"
 printf '%s\n' '-4' > "$work/right"
-"$tool" start-jit examples/working/file_stats.lang "$work/left" "$work/right"
+"$tool" start-jit examples/working/file_stats.lsyn "$work/left" "$work/right"
 ```
 
 ```text
@@ -1228,9 +1228,9 @@ Mean: 8/2
 
 При сборке CLI CMake включает исходники из `stdlib/std` в исполняемый файл компилятора. Изменение исходника запускает обновление при следующей сборке. Загрузчик проекта разбирает каждый импортированный модуль один раз, включает его содержимое в зависимости сессии и использует имена `<std.text>` и `<std.numbers>` для диагностики. Программе после AOT-сборки эти файлы не нужны.
 
-* [text.lines(value)](../stdlib/std/text.lang) возвращает повторно итерируемое значение `Lines`. Разделителями служат LF, CR и CRLF. Терминатор в конце файла завершает текущую строку. Пустой текст даёт ноль строк, один LF даёт одну пустую строку. Итератор выделяет очередную строку при запросе. Сам `files.read_text` пока загружает весь файл в память.
+* [text.lines(value)](../stdlib/std/text.lsyn) возвращает повторно итерируемое значение `Lines`. Разделителями служат LF, CR и CRLF. Терминатор в конце файла завершает текущую строку. Пустой текст даёт ноль строк, один LF даёт одну пустую строку. Итератор выделяет очередную строку при запросе. Сам `files.read_text` пока загружает весь файл в память.
 * `text.trim(value)` удаляет с обоих краёв символы с кодами U+0009–000D, U+0020, U+0085, U+00A0, U+1680, U+2000–200A, U+2028, U+2029, U+202F, U+205F и U+3000. Внутренние пробелы сохраняются.
-* [numbers.parse_int(value)](../stdlib/std/numbers.lang) возвращает `Result[Int, IntParseError]`. Допускается один начальный знак `+` или `-`, затем от 1 до 4096 десятичных цифр ASCII, включая ведущие нули. Посторонний символ, пустой ввод или один знак дают `InvalidSyntax`. При встрече 4097-й цифры функция возвращает `TooLong`. Лимит относится к этому разбору текста. Тип `Int` сохраняет произвольную точность в пределах бюджета выполнения.
+* [numbers.parse_int(value)](../stdlib/std/numbers.lsyn) возвращает `Result[Int, IntParseError]`. Допускается один начальный знак `+` или `-`, затем от 1 до 4096 десятичных цифр ASCII, включая ведущие нули. Посторонний символ, пустой ввод или один знак дают `InvalidSyntax`. При встрече 4097-й цифры функция возвращает `TooLong`. Лимит относится к этому разбору текста. Тип `Int` сохраняет произвольную точность в пределах бюджета выполнения.
 
 ## Генерация JSON для структур (ADR 160)
 
@@ -1260,9 +1260,9 @@ function encode_message() -> Result[Text, json.JsonError]:
 | `List[T]`, `Array[T, N]` | Массив в порядке обхода |
 | Структура с `@derive(Serialize)` | Объект со всеми полями, включая вложенные структуры с тем же атрибутом |
 
-Компилятор проверяет конкретные типы при специализации. Для неподдерживаемого типа внутри структуры диагностика указывает на поле. Для обобщённой структуры проверка учитывает подставленные параметры. Генератор строит обычные выражения HIR. К ним применяются проверки типов, эффектов и лимитов специализации. Переименование ключа меняет тело кодировщика и учитывается при повторной сборке. [Исходники std.json](../stdlib/std/json.lang) входят в CLI по правилам ADR 159.
+Компилятор проверяет конкретные типы при специализации. Для неподдерживаемого типа внутри структуры диагностика указывает на поле. Для обобщённой структуры проверка учитывает подставленные параметры. Генератор строит обычные выражения HIR. К ним применяются проверки типов, эффектов и лимитов специализации. Переименование ключа меняет тело кодировщика и учитывается при повторной сборке. [Исходники std.json](../stdlib/std/json.lsyn) входят в CLI по правилам ADR 159.
 
-[Утилита file_stats](../examples/working/file_stats.lang) принимает `--json` перед путями. Для файлов из примера ADR 159 команда `"$tool" start-jit examples/working/file_stats.lang --json "$work/left" "$work/right"` выводит следующее.
+[Утилита file_stats](../examples/working/file_stats.lsyn) принимает `--json` перед путями. Для файлов из примера ADR 159 команда `"$tool" start-jit examples/working/file_stats.lsyn --json "$work/left" "$work/right"` выводит следующее.
 
 ```json
 {"count":2,"total":8,"mean":{"numerator":8,"denominator":2}}
@@ -1293,11 +1293,11 @@ function demo() -> Int:
 
 Компилятор формирует отдельную функцию с ограничением `effects []` для каждого выражения по умолчанию. Она получает заимствованные значения только тех предыдущих полей, к которым обращается. Изменение тела с сохранением сигнатуры позволяет сессии переиспользовать проверку вызывающего кода. Смена набора входных полей, даже одинакового типа, учитывается как изменение зависимости.
 
-В [file_stats](../examples/working/file_stats.lang) общий аккумулятор и аккумуляторы отдельных файлов создаются через `Stats()`. [Тесты конструкторов](../compiler/tests/cli_field_defaults.cmake) проверяют область видимости, порядок вычислений, замыкания, обобщения и инварианты.
+В [file_stats](../examples/working/file_stats.lsyn) общий аккумулятор и аккумуляторы отдельных файлов создаются через `Stats()`. [Тесты конструкторов](../compiler/tests/cli_field_defaults.cmake) проверяют область видимости, порядок вычислений, замыкания, обобщения и инварианты.
 
 ## Политика загрузки компонента в исходном коде (ADR 162)
 
-В [примере count_scalars](../examples/working/text_tools/stats.lang) функция задаёт период простоя в пять секунд.
+В [примере count_scalars](../examples/working/text_tools/stats.lsyn) функция задаёт период простоя в пять секунд.
 
 ```text
 @load(LoadPolicy.Cold(idle = Duration.seconds(5)))
@@ -1311,8 +1311,8 @@ public function count_scalars(values: List[Text]) -> UInt[64]:
 Сборка библиотеки и запуск интерактивного сеанса на macOS выполняются следующими командами.
 
 ```sh
-tool=build/compiler/new-lang
-source=examples/working/text_tools/stats.lang
+tool=build/compiler/syntrel
+source=examples/working/text_tools/stats.lsyn
 work=$(mktemp -d)
 "$tool" build-component "$source" count_scalars "$work/count.dylib"
 "$tool" component-session "$source" count_scalars "$work/count.dylib" declared '["aé","💡"]'
@@ -1332,7 +1332,7 @@ work=$(mktemp -d)
 
 ## Присваивание match полям и элементам коллекций (ADR 163)
 
-В [рабочей версии отчёта по двум файлам](../examples/working/telemetry_report.lang) очередное измерение обновляет поле `minimum: Option[Int]`.
+В [рабочей версии отчёта по двум файлам](../examples/working/telemetry_report.lsyn) очередное измерение обновляет поле `minimum: Option[Int]`.
 
 ```text
 stats.minimum = match stats.minimum:
@@ -1361,7 +1361,7 @@ values[next_index(inout cursor)] += match delta:
 
 ## Локальная обработка ошибок конвейера (ADR 164)
 
-В [примере обработки показаний](../examples/working/result_pipeline.lang) одна ошибка разбора или отрицательное число прерывают обработку текущего аргумента. Следующий аргумент по-прежнему участвует в расчёте. Сейчас пример использует [локальный блок](#локальный-возврат-из-do-adr-180). Эквивалентная запись через библиотечную функцию приведена ниже.
+В [примере обработки показаний](../examples/working/result_pipeline.lsyn) одна ошибка разбора или отрицательное число прерывают обработку текущего аргумента. Следующий аргумент по-прежнему участвует в расчёте. Сейчас пример использует [локальный блок](#локальный-возврат-из-do-adr-180). Эквивалентная запись через библиотечную функцию приведена ниже.
 
 ```text
 val outcome = result.run(() => Ok((
@@ -1376,7 +1376,7 @@ val outcome = result.run(() => Ok((
 Вызов `result.run` выполняет переданную функцию без аргументов один раз. При неудаче `?` возвращает `Err` из этой функции. Снаружи `outcome` остаётся обычным `Result`, который нужно обработать. При несовместимых типах распространяемых ошибок компилятор выдаёт `E_PROPAGATE`. Нарушения инвариантов и исчерпание бюджета выполнения сохраняют обычную семантику критической ошибки.
 
 ```sh
-build/compiler/new-lang start-jit examples/working/result_pipeline.lang ' 12 ' oops -4 5
+build/compiler/syntrel start-jit examples/working/result_pipeline.lsyn ' 12 ' oops -4 5
 ```
 
 ```text
@@ -1395,11 +1395,11 @@ Sum: 17, rejected: 2
 | `recover(fallback)` | `value` | `fallback(error)` типа `T` |
 | `or_else(fallback)` | `Ok(value)` | `fallback(error)` типа `Result[T, F]` |
 
-[Методы ядра](../stdlib/core/result.lang) доступны без импорта. Для вызова в конвейере можно подключить `from std import result`. [Функции модуля](../stdlib/std/result.lang) передают аргументы тем же методам. Все пять методов требуют `effects []` у обработчика. Методы `map` и `and_then` вызывают обработчик на ветке `Ok`, остальные три — на ветке `Err`. Для `result.run` допускается `io`. Если передать лямбду непосредственно в `run`, компилятор выводит её фактические эффекты и проверяет их верхнюю границу. При передаче готового функционального значения сохраняется консервативная граница `[io]`.
+[Методы ядра](../stdlib/core/result.lsyn) доступны без импорта. Для вызова в конвейере можно подключить `from std import result`. [Функции модуля](../stdlib/std/result.lsyn) передают аргументы тем же методам. Все пять методов требуют `effects []` у обработчика. Методы `map` и `and_then` вызывают обработчик на ветке `Ok`, остальные три — на ветке `Err`. Для `result.run` допускается `io`. Если передать лямбду непосредственно в `run`, компилятор выводит её фактические эффекты и проверяет их верхнюю границу. При передаче готового функционального значения сохраняется консервативная граница `[io]`.
 
 У обобщённых функций результат лямбды теперь может выводиться из её тела, если типы всех параметров и граница эффектов уже известны. Для `Ok(...?)` внутри лямбды с ожидаемым результатом `Result` тип ошибки определяется по локальному распространению. Если тип невозможно определить, нужно указать контекст результата.
 
-В [отчёте по файлам](../examples/working/telemetry_report.lang) метод `.map_error` добавляет к ошибке чтения путь, а к ошибке числа — путь, номер строки и исходный фрагмент после удаления пробелов. Метод `.is_empty()` доступен для `Text`, `Bytes`, `List` и `Array`.
+В [отчёте по файлам](../examples/working/telemetry_report.lsyn) метод `.map_error` добавляет к ошибке чтения путь, а к ошибке числа — путь, номер строки и исходный фрагмент после удаления пробелов. Метод `.is_empty()` доступен для `Text`, `Bytes`, `List` и `Array`.
 
 ## Параллельное чтение файлов (ADR 165)
 
@@ -1415,7 +1415,7 @@ function load_pair(a: Text, b: Text) -> Result[(Text, Bytes), FileError]:
     return Ok((x, y))
 ```
 
-Если нужны обе ошибки или путь к проблемному файлу, можно убрать оба `?`. Тогда `x` и `y` имеют типы `Result[Text, FileError]` и `Result[Bytes, FileError]`. Оба результата требуют обработки. В [отчёте по измерениям](../examples/working/telemetry_report.lang) функция `analyze` теперь запускает [две задачи чтения с разбором](#чтение-внутри-задачи-adr-172).
+Если нужны обе ошибки или путь к проблемному файлу, можно убрать оба `?`. Тогда `x` и `y` имеют типы `Result[Text, FileError]` и `Result[Bytes, FileError]`. Оба результата требуют обработки. В [отчёте по измерениям](../examples/working/telemetry_report.lsyn) функция `analyze` теперь запускает [две задачи чтения с разбором](#чтение-внутри-задачи-adr-172).
 
 ### Правила прототипа
 
@@ -1430,7 +1430,7 @@ function load_pair(a: Text, b: Text) -> Result[(Text, Bytes), FileError]:
 
 ## Вычислительные задачи (ADR 166)
 
-[Пример подсчёта простых чисел](../examples/working/parallel_primes.lang) делит полуинтервал от нуля до заданной границы на две части. Для каждой части запускается свой вызов `count_primes`. Обе задачи вызывают вспомогательную функцию `is_prime`.
+[Пример подсчёта простых чисел](../examples/working/parallel_primes.lsyn) делит полуинтервал от нуля до заданной границы на две части. Для каждой части запускается свой вызов `count_primes`. Обе задачи вызывают вспомогательную функцию `is_prime`.
 
 ```lang
 function parallel_count(limit: Int[32]) -> Result[Int[32], RangeError]:
@@ -1446,9 +1446,9 @@ function parallel_count(limit: Int[32]) -> Result[Int[32], RangeError]:
 Запуск из корня проекта после сборки компилятора
 
 ```sh
-build/compiler/new-lang start examples/working/parallel_primes.lang 1000
-build/compiler/new-lang start-jit examples/working/parallel_primes.lang 1000
-build/compiler/new-lang build examples/working/parallel_primes.lang build/primes
+build/compiler/syntrel start examples/working/parallel_primes.lsyn 1000
+build/compiler/syntrel start-jit examples/working/parallel_primes.lsyn 1000
+build/compiler/syntrel build examples/working/parallel_primes.lsyn build/primes
 build/primes 1000
 ```
 
@@ -1473,7 +1473,7 @@ build/primes 1000
 
 ## Память вычислительных задач (ADR 167)
 
-В вычислительную задачу и обратно можно передавать `Int` произвольной длины в пределах бюджета, `Text`, `Bytes`, `List` и их вложенные сочетания в структурах, кортежах, массивах и перечислениях. В [отчёте по измерениям](../examples/working/telemetry_report.lang) после чтения файлов выполняется вторая группа. Она преобразует текст в два значения `Batch[Int]` со списками измерений. Локальная лямбда в `map_error` формирует типизированную ошибку с путём, номером строки и её содержимым. Через границу группы нельзя передать функцию или `Shared`, в том числе внутри другого значения.
+В вычислительную задачу и обратно можно передавать `Int` произвольной длины в пределах бюджета, `Text`, `Bytes`, `List` и их вложенные сочетания в структурах, кортежах, массивах и перечислениях. В [отчёте по измерениям](../examples/working/telemetry_report.lsyn) после чтения файлов выполняется вторая группа. Она преобразует текст в два значения `Batch[Int]` со списками измерений. Локальная лямбда в `map_error` формирует типизированную ошибку с путём, номером строки и её содержимым. Через границу группы нельзя передать функцию или `Shared`, в том числе внутри другого значения.
 
 ```lang
 val (a, b) = with val group = tasks.scope():
@@ -1494,7 +1494,7 @@ val (a, b) = with val group = tasks.scope():
 В режиме `build --session` компилятор может сохранить уже опубликованный исполняемый файл. Запустите сессию и нажмите Enter без изменения программы.
 
 ~~~sh
-build/compiler/new-lang build --session examples/working/parallel_primes.lang build/primes
+build/compiler/syntrel build --session examples/working/parallel_primes.lsyn build/primes
 ~~~
 
 | Сообщение | Что произошло |
@@ -1523,7 +1523,7 @@ build/compiler/new-lang build --session examples/working/parallel_primes.lang bu
 
 ### Проверка
 
-На macOS AArch64 с LLVM 23.1.2 для [telemetry_report](../examples/working/telemetry_report.lang) два входных файла содержали по одному числу, 12 и −4. После изменения шага счётчика JSON совпал с результатом однократной сборки.
+На macOS AArch64 с LLVM 23.1.2 для [telemetry_report](../examples/working/telemetry_report.lsyn) два входных файла содержали по одному числу, 12 и −4. После изменения шага счётчика JSON совпал с результатом однократной сборки.
 
 | Изменение | Тел переиспользовано | Тел создано | Линковка | Поле sequence |
 |---|---:|---:|---|---:|
@@ -1549,7 +1549,7 @@ build/compiler/new-lang build --session examples/working/parallel_primes.lang bu
 ### Воспроизведение проверки
 
 ```sh
-python3 compiler/tests/session_edits.py build/compiler/new-lang
+python3 compiler/tests/session_edits.py build/compiler/syntrel
 build/compiler/tests/lang-native-tests --process-cache
 ```
 
@@ -1561,7 +1561,7 @@ build/compiler/tests/lang-native-tests --process-cache
 
 ## Ошибки отдельных задач (ADR 171)
 
-[show_note.lang](../examples/working/show_note.lang) читает заметку и подпись параллельно. Если заметка отсутствует, функция возвращает ошибку. Если отсутствует подпись, она возвращает заметку без подписи. Испорченный UTF-8 в любом файле остаётся ошибкой.
+[show_note.lsyn](../examples/working/show_note.lsyn) читает заметку и подпись параллельно. Если заметка отсутствует, функция возвращает ошибку. Если отсутствует подпись, она возвращает заметку без подписи. Испорченный UTF-8 в любом файле остаётся ошибкой.
 
 ```lang
 val (note, signature) = with val group = tasks.scope():
@@ -1584,7 +1584,7 @@ val (note, signature) = with val group = tasks.scope():
 
 ## Чтение внутри задачи (ADR 172)
 
-В [telemetry_report.lang](../examples/working/telemetry_report.lang) функция `read_batch` читает один файл и сразу разбирает числа. Оба вызова начинаются в одной группе. Первый файл с ошибкой в порядке аргументов определяет результат, включая ошибку разбора слева при отсутствии правого файла. Раньше ошибки чтения обоих файлов имели приоритет перед разбором.
+В [telemetry_report.lsyn](../examples/working/telemetry_report.lsyn) функция `read_batch` читает один файл и сразу разбирает числа. Оба вызова начинаются в одной группе. Первый файл с ошибкой в порядке аргументов определяет результат, включая ошибку разбора слева при отсутствии правого файла. Раньше ошибки чтения обоих файлов имели приоритет перед разбором.
 
 [Верификатор](../compiler/src/mir.cpp) проверяет достижимые вызовы, ссылки на функции и замыкания. Чтение даёт группе эффект `io` вместе с `suspend`. Запись, консоль и запуск процессов запрещены. При выполнении без доступа к файлам чтение возвращает `FileError.Unavailable`.
 
@@ -1612,7 +1612,7 @@ val (note, signature) = with val group = tasks.scope():
 ```sh
 cmake -S . -B build -DLANG_SESSION_LLD="$(brew --prefix lld)/bin/ld64.lld"
 cmake --build build -j 6
-build/compiler/new-lang build --session examples/working/telemetry_report.lang build/report
+build/compiler/syntrel build --session examples/working/telemetry_report.lsyn build/report
 ```
 
 Системный линковщик Apple требует отображаемый файл. Для него сохраняется резервный режим. При передаче через канал [проверка зависимостей](../compiler/src/link_snapshot.cpp) учитывает подтверждённые имена членов архивов LLD и состояние самих библиотек. Бинарник публикуется атомарно. В ADR 173 при изменениях записывались конечный файл и служебный отчёт линковщика. ADR 215 добавил передачу отчёта через канал для Mach-O LLD. Размер временной копии архива в памяти не входит в бюджет удерживаемого кеша.
@@ -1625,7 +1625,7 @@ build/compiler/new-lang build --session examples/working/telemetry_report.lang b
 
 ## Выражения в задачах (ADR 174)
 
-В [file_sizes.lang](../examples/working/file_sizes.lang) каждая задача читает файл, проверяет результат и возвращает число байтов. В родительскую функцию попадают только длины. Пример читает содержимое целиком и рассчитан на небольшие файлы в пределах лимитов чтения.
+В [file_sizes.lsyn](../examples/working/file_sizes.lsyn) каждая задача читает файл, проверяет результат и возвращает число байтов. В родительскую функцию попадают только длины. Пример читает содержимое целиком и рассчитан на небольшие файлы в пределах лимитов чтения.
 
 ```text
 val lengths = with val group = tasks.scope(deterministic = true):
@@ -1648,7 +1648,7 @@ val lengths = with val group = tasks.scope(deterministic = true):
 
 ## Образцы последовательностей (ADR 176)
 
-[Пример отчёта](../examples/working/telemetry_report.lang) разбирает командную строку одной конструкцией.
+[Пример отчёта](../examples/working/telemetry_report.lsyn) разбирает командную строку одной конструкцией.
 
 ```text
 val (left, right, as_json) = match args:
@@ -1673,7 +1673,7 @@ val (left, right, as_json) = match args:
 
 ## Заимствованный остаток последовательности (ADR 177)
 
-[Пример join_args](../examples/working/join_args.lang) принимает разделитель и один или несколько элементов. Первый элемент выводится отдельно. Цикл обходит оставшиеся аргументы без создания подсписка.
+[Пример join_args](../examples/working/join_args.lsyn) принимает разделитель и один или несколько элементов. Первый элемент выводится отдельно. Цикл обходит оставшиеся аргументы без создания подсписка.
 
 ```text
 case [separator, first, *rest]:
@@ -1686,7 +1686,7 @@ case [separator, first, *rest]:
 ```
 
 ```sh
-build/compiler/new-lang start examples/working/join_args.lang ' → ' один два три
+build/compiler/syntrel start examples/working/join_args.lsyn ' → ' один два три
 # один → два → три
 ```
 
@@ -1702,7 +1702,7 @@ build/compiler/new-lang start examples/working/join_args.lang ' → ' один �
 
 ## Вложенные образцы и срезы массивов (ADR 178)
 
-[week.lang](../examples/working/week.lang) разбирает команду и затем сопоставляет оставшиеся аргументы с отдельными образцами. Команда `build/compiler/new-lang start examples/working/week.lang weekend --reverse` печатает `Sun` и `Sat` на отдельных строках.
+[week.lsyn](../examples/working/week.lsyn) разбирает команду и затем сопоставляет оставшиеся аргументы с отдельными образцами. Команда `build/compiler/syntrel start examples/working/week.lsyn weekend --reverse` печатает `Sun` и `Sat` на отдельных строках.
 
 ```text
 match args:
@@ -1728,7 +1728,7 @@ match args:
 
 ## Блоки if и do со значением (ADR 179)
 
-В [scores.lang](../examples/working/scores.lang) вычисление среднего изолировано в `do`. Счётчик и сумма видны только в этом блоке. Ошибочный ввод завершает функцию через `return`. Категория определяется по среднему с округлением вниз.
+В [scores.lsyn](../examples/working/scores.lsyn) вычисление среднего изолировано в `do`. Счётчик и сумма видны только в этом блоке. Ошибочный ввод завершает функцию через `return`. Категория определяется по среднему с округлением вниз.
 
 ```text
 val category = if average >= 80:
@@ -1740,7 +1740,7 @@ else:
 ```
 
 ```sh
-build/compiler/new-lang start examples/working/scores.lang 90 60 40
+build/compiler/syntrel start examples/working/scores.lsyn 90 60 40
 # Average (rounded down): 63 (medium)
 ```
 
@@ -1756,7 +1756,7 @@ build/compiler/new-lang start examples/working/scores.lang 90 60 40
 
 ## Локальный возврат из do (ADR 180)
 
-В [программе суммирования показаний](../examples/working/result_pipeline.lang) один аргумент обрабатывается внутри цикла следующим образом.
+В [программе суммирования показаний](../examples/working/result_pipeline.lsyn) один аргумент обрабатывается внутри цикла следующим образом.
 
 ```text
 val outcome = do -> Result[Int, ReadingError]:
@@ -1782,7 +1782,7 @@ val outcome = do -> Result[Int, ReadingError]:
 
 ## Конвейеры над списками (ADR 181)
 
-[Модуль `std.list`](../stdlib/std/list.lang) реализован на самом языке. Для обычных вызовов и конвейеров действуют одни и те же сигнатуры. В [примере командной строки](../examples/working/list_pipeline.lang) `values` содержит уже разобранные целые числа.
+[Модуль `std.list`](../stdlib/std/list.lsyn) реализован на самом языке. Для обычных вызовов и конвейеров действуют одни и те же сигнатуры. В [примере командной строки](../examples/working/list_pipeline.lsyn) `values` содержит уже разобранные целые числа.
 
 ```text
 val total = (
@@ -1794,7 +1794,7 @@ val total = (
 ```
 
 ```sh
-build/compiler/new-lang start examples/working/list_pipeline.lang ' 3 ' -2 0 4
+build/compiler/syntrel start examples/working/list_pipeline.lsyn ' 3 ' -2 0 4
 # Sum of positive squares: 25
 ```
 
@@ -1814,7 +1814,7 @@ build/compiler/new-lang start examples/working/list_pipeline.lang ' 3 ' -2 0 4
 
 ## Рост списка при единоличном владении (ADR 182)
 
-В [стандартной библиотеке](../stdlib/std/list.lang) `map`, `filter` и `try_map` снова используют обычный цикл. То же правило действует в пользовательских программах.
+В [стандартной библиотеке](../stdlib/std/list.lsyn) `map`, `filter` и `try_map` снова используют обычный цикл. То же правило действует в пользовательских программах.
 
 ```text
 var squares: List[Int] = []
@@ -1841,10 +1841,10 @@ for n in range(0, 10000):
 
 ## Копирование списка при записи (ADR 183)
 
-В [примере плейлиста](../examples/working/playlist.lang) ключ `--save` запоминает текущий список, а `--restore` восстанавливает его. Сохранённое значение доступно и после восстановления.
+В [примере плейлиста](../examples/working/playlist.lsyn) ключ `--save` запоминает текущий список, а `--restore` восстанавливает его. Сохранённое значение доступно и после восстановления.
 
 ```sh
-build/compiler/new-lang start examples/working/playlist.lang Prelude --save Draft --restore Encore --restore Finale
+build/compiler/syntrel start examples/working/playlist.lsyn Prelude --save Draft --restore Encore --restore Finale
 ```
 
 Программа выводит две строки.
@@ -1884,10 +1884,10 @@ Finale
 
 ## Индексная запись и конкатенация списков (ADR 184)
 
-[Накопительная сумма](../examples/working/running_total.lang) читает целые числа из командной строки и печатает каждое изменение вместе с текущим итогом.
+[Накопительная сумма](../examples/working/running_total.lsyn) читает целые числа из командной строки и печатает каждое изменение вместе с текущим итогом.
 
 ```sh
-build/compiler/new-lang start examples/working/running_total.lang 12 -4 5
+build/compiler/syntrel start examples/working/running_total.lsyn 12 -4 5
 ```
 
 ```text
@@ -1922,7 +1922,7 @@ for i in range(1, totals.length()):
 
 ## Словари и множества (ADR 185)
 
-[std.collections](../stdlib/std/collections.lang) написан на самом языке. Для пустой коллекции указываем тип переменной. [Подсчёт частот](../examples/working/frequencies.lang) показывает обход словаря по возрастанию ключей.
+[std.collections](../stdlib/std/collections.lsyn) написан на самом языке. Для пустой коллекции указываем тип переменной. [Подсчёт частот](../examples/working/frequencies.lsyn) показывает обход словаря по возрастанию ключей.
 
 ```text
 from std.collections import Map, Set, try_from_entries, MapError
@@ -1952,7 +1952,7 @@ assert not names.add("oak")
 
 ## Литералы словарей (ADR 186)
 
-В [примере со статусами HTTP](../examples/working/status_codes.lang) компилятор выводит тип `Map[Text, Text]` из первой пары. Загрузчик исходного проекта подключает `std.collections` при разборе литерала. Его имена остаются за пределами пользовательской области видимости. Для явных аннотаций по-прежнему нужен импорт.
+В [примере со статусами HTTP](../examples/working/status_codes.lsyn) компилятор выводит тип `Map[Text, Text]` из первой пары. Загрузчик исходного проекта подключает `std.collections` при разборе литерала. Его имена остаются за пределами пользовательской области видимости. Для явных аннотаций по-прежнему нужен импорт.
 
 ```text
 from std.collections import Map, Set
@@ -1973,7 +1973,7 @@ assert ids.values() == [1, 3]
 
 ## Импорты и справка REPL (ADR 187)
 
-Запуск через `build/compiler/new-lang repl`. Пример интерактивного ввода без приглашений терминала можно вставить целиком.
+Запуск через `build/compiler/syntrel repl`. Пример интерактивного ввода без приглашений терминала можно вставить целиком.
 
 ```text
 var counts = {"pear": 2, "apple": 1}
@@ -2009,7 +2009,7 @@ from std import list
 
 ## LLVM JIT в REPL (ADR 188)
 
-Обычный `build/compiler/new-lang repl` начинает работу с интерпретатора. `build/compiler/new-lang repl --jit` выбирает LLVM ORC с профилем O0. Следующий сеанс можно выполнить в любом из режимов.
+Обычный `build/compiler/syntrel repl` начинает работу с интерпретатора. `build/compiler/syntrel repl --jit` выбирает LLVM ORC с профилем O0. Следующий сеанс можно выполнить в любом из режимов.
 
 ```text
 var count = 0
@@ -2039,7 +2039,7 @@ count
 
 ## Локальные модули и перезагрузка REPL (ADR 189)
 
-Запустите `build/compiler/new-lang repl --root examples/working --jit` из каталога проекта. Пример использует [модуль подсчёта символов](../examples/working/text_tools/stats.lang).
+Запустите `build/compiler/syntrel repl --root examples/working --jit` из каталога проекта. Пример использует [модуль подсчёта символов](../examples/working/text_tools/stats.lsyn).
 
 ```text
 from text_tools.stats import count_scalars
@@ -2080,12 +2080,12 @@ val values = [1, 2]
 
 ## Управляемый бюджет шагов (ADR 191)
 
-[Пример с миллионом слагаемых](../examples/working/million_sum.lang) вычисляет сумму целых от 0 до 999 999 включительно. Каждая команда запуска с указанным бюджетом печатает `499999500000`.
+[Пример с миллионом слагаемых](../examples/working/million_sum.lsyn) вычисляет сумму целых от 0 до 999 999 включительно. Каждая команда запуска с указанным бюджетом печатает `499999500000`.
 
 ```sh
-build/compiler/new-lang start --steps 100000000 examples/working/million_sum.lang
-build/compiler/new-lang start-jit --steps 100000000 examples/working/million_sum.lang
-build/compiler/new-lang build --steps 100000000 examples/working/million_sum.lang ./million-sum
+build/compiler/syntrel start --steps 100000000 examples/working/million_sum.lsyn
+build/compiler/syntrel start-jit --steps 100000000 examples/working/million_sum.lsyn
+build/compiler/syntrel build --steps 100000000 examples/working/million_sum.lsyn ./million-sum
 ./million-sum
 ```
 
@@ -2098,10 +2098,10 @@ build/compiler/new-lang build --steps 100000000 examples/working/million_sum.lan
 
 ## Лимиты списков и двоичных данных (ADR 192)
 
-[Пример с 70 000 элементами](../examples/working/large_list.lang) заполняет список, проверяет последний элемент и печатает длину.
+[Пример с 70 000 элементами](../examples/working/large_list.lsyn) заполняет список, проверяет последний элемент и печатает длину.
 
 ```sh
-build/compiler/new-lang start-jit examples/working/large_list.lang
+build/compiler/syntrel start-jit examples/working/large_list.lsyn
 ```
 
 | Параметр | Что ограничивает | До ADR 333 |
@@ -2126,7 +2126,7 @@ build/compiler/new-lang start-jit examples/working/large_list.lang
 
 При вызове функции с результатом `List[Text]` прежняя реализация выделяла буфер по верхней оценке размера данных. При `--list-live-bytes 134217728` даже возврат `["ok"]` завершался с `E_LIMIT`, поскольку оценка включала ещё и допустимый объём строк. Фактическое значение занимает 18 байт в формате обмена, включая два восьмибайтовых счётчика.
 
-Внутренняя точка входа LLVM ORC для результата переменной длины получает контекст конкретного вызова. Сгенерированный код вычисляет значение, измеряет активный вариант и содержимое, проверяет размер и через `new_lang_jit_result` запрашивает буфер ровно этой длины. Для списков используется сохранённый размер кодировки. Контекст принадлежит вызывающему потоку и действует до окончания вызова. Ошибка выделения памяти обрабатывается на стороне C++, а код LLVM освобождает ресурсы по обычному пути ошибки.
+Внутренняя точка входа LLVM ORC для результата переменной длины получает контекст конкретного вызова. Сгенерированный код вычисляет значение, измеряет активный вариант и содержимое, проверяет размер и через `syntrel_jit_result` запрашивает буфер ровно этой длины. Для списков используется сохранённый размер кодировки. Контекст принадлежит вызывающему потоку и действует до окончания вызова. Ошибка выделения памяти обрабатывается на стороне C++, а код LLVM освобождает ресурсы по обычному пути ошибки.
 
 * Встраивающее приложение может уменьшить лимит через `JitLimits::result_bytes`. Верхняя граница для одного упакованного результата составляет 128 МиБ. Ограничения на живые значения языка действуют независимо.
 * Для результата фиксированного размера или заведомо слишком большого минимального представления проверка возможна до вызова. Если превышение выявляется после вычисления, уже выполненный ввод-вывод сохраняется. Повторного исполнения функции нет.
@@ -2135,13 +2135,13 @@ build/compiler/new-lang start-jit examples/working/large_list.lang
 
 ## Подсчёт байтов и перенос полезной нагрузки (ADR 194)
 
-[Утилита wc](../examples/working/wc.lang) принимает путь к одному обычному файлу и печатает два числа через пробел. Первое — количество байтов LF, второе — длина файла в байтах. Конец файла без LF не добавляет строку. CRLF даёт одну строку, отдельный CR не учитывается. Допустимы нулевые байты и произвольные последовательности, включая некорректный UTF-8. Код завершения равен 0 при успехе, 1 при ошибке ввода-вывода и 2 при неверном числе аргументов.
+[Утилита wc](../examples/working/wc.lsyn) принимает путь к одному обычному файлу и печатает два числа через пробел. Первое — количество байтов LF, второе — длина файла в байтах. Конец файла без LF не добавляет строку. CRLF даёт одну строку, отдельный CR не учитывается. Допустимы нулевые байты и произвольные последовательности, включая некорректный UTF-8. Код завершения равен 0 при успехе, 1 при ошибке ввода-вывода и 2 при неверном числе аргументов.
 
 ```sh
-build/compiler/new-lang start examples/working/wc.lang README.md
-build/compiler/new-lang start-jit examples/working/wc.lang README.md
-build/compiler/new-lang build examples/working/wc.lang /tmp/new-lang-wc
-/tmp/new-lang-wc README.md
+build/compiler/syntrel start examples/working/wc.lsyn README.md
+build/compiler/syntrel start-jit examples/working/wc.lsyn README.md
+build/compiler/syntrel build examples/working/wc.lsyn /tmp/syntrel-wc
+/tmp/syntrel-wc README.md
 wc -lc < README.md
 ```
 
@@ -2161,7 +2161,7 @@ wc -lc < README.md
 
 ## Потоковое чтение файлов (ADR 195)
 
-[Пример wc](../examples/working/wc.lang) обрабатывает обычный файл по 64 КиБ за один проход. Такой цикл может прочитать файл, превышающий лимит одного значения Bytes.
+[Пример wc](../examples/working/wc.lsyn) обрабатывает обычный файл по 64 КиБ за один проход. Такой цикл может прочитать файл, превышающий лимит одного значения Bytes.
 
 ```text
 function counts(path: Text) -> Result[(UInt[64], UInt[64]), FileError]:
@@ -2178,7 +2178,7 @@ function counts(path: Text) -> Result[(UInt[64], UInt[64]), FileError]:
 * Элемент имеет тип `Result[Bytes, FileError]`. Успешный блок содержит от одного байта до запрошенного размера. Короткий блок возможен и до конца файла. Граница может попасть внутрь символа UTF-8. Конец файла завершает цикл без пустого блока. Ошибка открытия или чтения выдаёт один Err. После его обработки цикл завершается, включая путь через `continue`. Брошенный без обработки Result диагностируется при компиляции.
 * Явный нулевой размер приводит к `E_ARGUMENT`. Явный размер больше лимита отдельного значения даёт `FileError.TooLarge` при локальном доступе. Вызовы через `run`, `jit` и REPL сохраняют ограничение доступа и возвращают `FileError.Unavailable`. Чтение требует эффекта io.
 * Параметр `--file-io-bytes N` действует в `start`, `start-jit`, `build` и `build --session`. С ADR 333 суммарная квота добровольна. При точном исчерпании бюджета допускается проверка конца файла на один байт. Если ещё есть данные, программа получает `E_LIMIT`. Предыдущие действия программы сохраняют силу. Блоки учитываются в общем лимите живых значений Text/Bytes. Память цикла ограничена размером блока, пока программа не накапливает прочитанные значения.
-* Запуск на файле произвольной длины — `build/compiler/new-lang start-jit examples/working/wc.lang input.bin`.
+* Запуск на файле произвольной длины — `build/compiler/syntrel start-jit examples/working/wc.lsyn input.bin`.
 
 В MIR операции StreamBegin, StreamNext и StreamEnd управляют стеком открытых файлов. Верификатор проверяет соответствие областей на входящих рёбрах, наличие активного чтения и баланс к моменту возврата. Каждая задача имеет собственный стек. Исчерпание, break, return и распространение ошибки закрывают файл при выходе из области. При аварийном завершении исполнения владельцем оставшихся дескрипторов служит контекст запуска. Пользовательский код не получает числовых дескрипторов.
 
@@ -2188,7 +2188,7 @@ function counts(path: Text) -> Result[(UInt[64], UInt[64]), FileError]:
 
 ## Потоковое чтение UTF-8 (ADR 196)
 
-[Проверка текстового файла](../examples/working/utf8_check.lang) считает скалярные значения Unicode и байты. Смещение первой некорректной последовательности выводится в байтах от начала файла, начиная с нуля.
+[Проверка текстового файла](../examples/working/utf8_check.lsyn) считает скалярные значения Unicode и байты. Смещение первой некорректной последовательности выводится в байтах от начала файла, начиная с нуля.
 
 ```text
 for part in files.text_chunks(path):
@@ -2212,12 +2212,12 @@ for part in files.text_chunks(path):
 
 ## Стандартный ввод и конвейеры ОС (ADR 197)
 
-Стандартный ввод доступен в программах, запущенных через `start`, `start-jit` или собранных через `build`. На Unix программа читает терминал, канал или перенаправленный файл через дескриптор 0. Пример соединяет [фильтр UTF-8](../examples/working/utf8_filter.lang) и [счётчик строк и байтов](../examples/working/wc.lang).
+Стандартный ввод доступен в программах, запущенных через `start`, `start-jit` или собранных через `build`. На Unix программа читает терминал, канал или перенаправленный файл через дескриптор 0. Пример соединяет [фильтр UTF-8](../examples/working/utf8_filter.lsyn) и [счётчик строк и байтов](../examples/working/wc.lsyn).
 
 ```sh
-build/compiler/new-lang build examples/working/utf8_filter.lang /tmp/utf8-filter
-build/compiler/new-lang build examples/working/wc.lang /tmp/new-lang-wc
-printf 'Hello🌳\nмир\n' | /tmp/utf8-filter | /tmp/new-lang-wc
+build/compiler/syntrel build examples/working/utf8_filter.lsyn /tmp/utf8-filter
+build/compiler/syntrel build examples/working/wc.lsyn /tmp/syntrel-wc
+printf 'Hello🌳\nмир\n' | /tmp/utf8-filter | /tmp/syntrel-wc
 ```
 
 Счётчик выдаёт `2 17`. Без аргументов или с единственным аргументом `-` он читает стандартный ввод. Для обычного файла с именем `-` можно передать `./-`.
@@ -2234,20 +2234,20 @@ for part in stdin.chunks():
 * Поддержан один активный читатель стандартного ввода в пределах одного запуска. Вложенное чтение, чтение из рабочих задач и закрытый дескриптор дают `FileError.Unavailable`. Конец открытого пустого потока завершает цикл без ошибки. Изолированные `run`, `jit` и REPL не получают доступа к вводу процесса. При встраивании интерпретатора доступ предоставляется явно через `FileAccess::LocalWithStdin`.
 * Чтение блокирующее. Ожидание ввода не ограничено по времени. При точном исчерпании бюджета проверка конца потока может ждать закрытия канала. Фильтр передаёт корректный префикс в stdout и завершает процесс с кодом 2 на повреждённом UTF-8. Чтобы обнаружить ошибку промежуточного процесса в Bash, включите `set -o pipefail`.
 
-[Тест конвейеров](../compiler/tests/cli_stdin.py) проверяет передачу данных до EOF, разрыв UTF-8 между двумя записями, двоичные данные, перенаправление файла, закрытый ввод и лимиты. [Тест области чтения](../compiler/tests/fixtures/stdin_scope.lang) проверяет изоляцию задач, вложенный запрос и передачу неполного символа при выходе через break.
+[Тест конвейеров](../compiler/tests/cli_stdin.py) проверяет передачу данных до EOF, разрыв UTF-8 между двумя записями, двоичные данные, перенаправление файла, закрытый ввод и лимиты. [Тест области чтения](../compiler/tests/fixtures/stdin_scope.lsyn) проверяет изоляцию задач, вложенный запрос и передачу неполного символа при выходе через break.
 
 ## Раздельный и двоичный вывод (ADR 198)
 
-[Двоичный фильтр](../examples/working/byte_filter.lang) принимает произвольные байты, передаёт их следующему процессу и отдельно сообщает объём данных. Пример для Unix сохраняет три байта в файле и выводит `3 bytes` в терминал.
+[Двоичный фильтр](../examples/working/byte_filter.lsyn) принимает произвольные байты, передаёт их следующему процессу и отдельно сообщает объём данных. Пример для Unix сохраняет три байта в файле и выводит `3 bytes` в терминал.
 
 ```sh
-printf 'a\000b' | build/compiler/new-lang start examples/working/byte_filter.lang >copy.bin
+printf 'a\000b' | build/compiler/syntrel start examples/working/byte_filter.lsyn >copy.bin
 ```
 
 * У `stdout` и `stderr` одинаковый интерфейс. `write(text)` принимает Text, `write_line(text)` добавляет один LF, `write_bytes(data)` передаёт Bytes без декодирования и дополнительных байтов. Прежнее имя `console` сохраняет поведение stdout. Каждая операция возвращает `Result[Unit, ConsoleError]` и имеет эффект io.
 * В `start`, `start-jit` и `build` параметр `--output-bytes N` задаёт общий предел вывода за запуск. С ADR 333 он включается явно. Бюджет чтения `--file-io-bytes` задаётся отдельно. При сборке оба значения встраиваются в программу.
 * Перед записью резервируется весь размер операции, включая LF. При нехватке бюджета возникает E_LIMIT до передачи первого байта этой операции. Предыдущий вывод сохраняется. При частичной записи `ConsoleError.WriteFailed` сообщает число принятых байтов текущей операции. Повторная попытка расходует бюджет заново. Запись блокирующая, атомарность строки и общий порядок чтения двух дескрипторов не гарантируются.
-* При встраивании callback получает идентификатор 0 для stdout или 1 для stderr. Старый вызов C ABI `new_lang_console_write` по-прежнему направляет данные в stdout. Для новых программ обработчик должен различать потоки. При отсутствии обработчика непустая запись возвращает `ConsoleError.Unavailable`.
+* При встраивании callback получает идентификатор 0 для stdout или 1 для stderr. Старый вызов C ABI `syntrel_console_write` по-прежнему направляет данные в stdout. Для новых программ обработчик должен различать потоки. При отсутствии обработчика непустая запись возвращает `ConsoleError.Unavailable`.
 * [Проверки CLI](../compiler/tests/cli_stdin.py) сравнивают оба потока в трёх режимах. [Тесты runtime](../compiler/tests/console_runtime_tests.cpp) проверяют протокол, частичную запись, границы бюджета и обработку неверного идентификатора.
 
 ## Короткие чтения из каналов (ADR 199)
@@ -2260,7 +2260,7 @@ printf 'a\000b' | build/compiler/new-lang start examples/working/byte_filter.lan
 
 ## Таймаут стандартного ввода (ADR 200)
 
-[Фильтр с таймаутом](../examples/working/timed_filter.lang) передаёт полученные байты в stdout. Если следующая порция не поступила за секунду, программа пишет сообщение в stderr и выбирает код выхода 124.
+[Фильтр с таймаутом](../examples/working/timed_filter.lsyn) передаёт полученные байты в stdout. Если следующая порция не поступила за секунду, программа пишет сообщение в stderr и выбирает код выхода 124.
 
 ```text
 for part in stdin.chunks(timeout_ms = 1000):
@@ -2275,16 +2275,16 @@ for part in stdin.chunks(timeout_ms = 1000):
 
 * `timeout_ms` — необязательный именованный аргумент типа UInt[32] или Option[UInt[32]] у `stdin.chunks` и `stdin.text_chunks`. Размер блока можно пропустить. Выражения аргументов вычисляются при входе в цикл. Без параметра сохраняется прежнее поведение. Ноль проверяет текущую готовность. Уже доступные данные читаются, закрытый пустой канал даёт обычный конец потока.
 * Для каждого следующего блока действует отдельный срок ожидания по монотонным часам. Выполнение тела цикла в него не входит. Прерывания системных вызовов и дочитывание байтов одного символа используют оставшееся время. На Unix runtime ожидает готовности через poll. Режим дескриптора хоста сохраняется. Предполагается единственный читатель, в том числе со стороны хоста.
-* При истечении срока цикл получает один `Err(FileError.TimedOut)` и завершается после обработки ошибки. Следующий цикл может возобновить чтение. Неполный префикс UTF-8 сохраняется и повторно не расходует бюджет. [Пример повторного чтения](../compiler/tests/fixtures/stdin_resume.lang) проверен для всех трёх разрывов четырёхбайтового символа при точном бюджете.
+* При истечении срока цикл получает один `Err(FileError.TimedOut)` и завершается после обработки ошибки. Следующий цикл может возобновить чтение. Неполный префикс UTF-8 сохраняется и повторно не расходует бюджет. [Пример повторного чтения](../compiler/tests/fixtures/stdin_resume.lsyn) проверен для всех трёх разрывов четырёхбайтового символа при точном бюджете.
 * Таймаут ограничивает ожидание готовности канала или терминала. Чтение обычного файла, перенаправленного в stdin, остаётся синхронным. Срок не ограничивает задержки файловой системы, запись и полное время выполнения программы.
 * В FileError добавлен последний вариант TimedOut. Исчерпывающие сопоставления без запасной ветви требуют обновления. Старые номера вариантов и коды runtime сохранены. В REPL команда `:complete FileError.T` показывает TimedOut и TooLarge.
 
 ## Построчное чтение UTF-8 (ADR 201)
 
-[Нумератор строк](../examples/working/number_lines.lang) принимает путь или читает стандартный ввод. Пример запуска из корня проекта печатает три пронумерованные строки, включая пустую вторую.
+[Нумератор строк](../examples/working/number_lines.lsyn) принимает путь или читает стандартный ввод. Пример запуска из корня проекта печатает три пронумерованные строки, включая пустую вторую.
 
 ```sh
-printf 'первая\r\n\nтретья' | build/compiler/new-lang start examples/working/number_lines.lang
+printf 'первая\r\n\nтретья' | build/compiler/syntrel start examples/working/number_lines.lsyn
 ```
 
 * Выражения `files.lines(path)` и `stdin.lines()` доступны как источники цикла for. Каждый элемент имеет тип `Result[Text, FileError]`. Оба источника поддерживают выход через break, return и распространение ошибки. В REPL имя lines доступно в автодополнении обоих пространств имён. Доступ к стандартному вводу в REPL по-прежнему закрыт.
@@ -2292,15 +2292,15 @@ printf 'первая\r\n\nтретья' | build/compiler/new-lang start examples
 * Проверка UTF-8 выполняется на собранной строке. Ошибка InvalidUtf8 содержит смещение байта от начала чтения в данном цикле с учётом разделителей. Предыдущие строки уже доступны программе. Ошибочная строка не выдаётся частично. После элемента Err цикл заканчивается.
 * Максимальная длина содержимого строки в байтах ограничена параметром `--blob-bytes`. Превышение даёт FileError.TooLarge. Исчерпание общего бюджета живых значений или ввода даёт E_LIMIT. Runtime читает вперёд блоками до 16 КиБ и учитывает физически прочитанные байты один раз. В памяти хранятся текущая строка и буфер чтения. При выходе из цикла остаток stdin доступен следующему читателю в той же программе, включая двоичный.
 * `stdin.lines(timeout_ms = 1000)` ограничивает ожидание очередной строки по [правилам таймаута](#таймаут-стандартного-ввода-adr-200). Срок общий для чтений внутри одной строки. При таймауте незавершённый ввод сохраняется для следующего цикла. После TooLarge можно прочитать накопленные байты stdin через chunks.
-* [Проверки CLI](../compiler/tests/cli_lines.py) охватывают все три режима исполнения. [Тест возобновления](../compiler/tests/fixtures/line_resume.lang) переключает читателей после break, внутри многобайтового символа и после таймаута с точным бюджетом ввода.
+* [Проверки CLI](../compiler/tests/cli_lines.py) охватывают все три режима исполнения. [Тест возобновления](../compiler/tests/fixtures/line_resume.lsyn) переключает читателей после break, внутри многобайтового символа и после таймаута с точным бюджетом ввода.
 
 ## Сводка журналов JSON Lines (ADR 202)
 
-Первый пилот из [ROADMAP](../ROADMAP.md) — [log_summary](../examples/working/log_summary.lang). Утилита обрабатывает записи по одной, удерживает четыре счётчика UInt[64] и выводит сводку после успешного чтения всего входа.
+Первый пилот из [ROADMAP](../ROADMAP.md) — [log_summary](../examples/working/log_summary.lsyn). Утилита обрабатывает записи по одной, удерживает четыре счётчика UInt[64] и выводит сводку после успешного чтения всего входа.
 
 ```sh
 printf '%s\n' '{"level":"WARN","message":"disk busy"}' '{"message":"готово","level":"INFO"}' |
-    build/compiler/new-lang start examples/working/log_summary.lang
+    build/compiler/syntrel start examples/working/log_summary.lsyn
 ```
 
 Ожидаемый stdout содержит одну строку.
@@ -2313,13 +2313,13 @@ printf '%s\n' '{"level":"WARN","message":"disk busy"}' '{"message":"готово
 
 * Без аргументов программа читает stdin. Единственный аргумент обозначает путь к файлу. LF и CRLF разделяют записи. Последняя запись может завершаться концом ввода. Пустой поток даёт нулевую сводку. Пустая строка считается ошибкой.
 * Каждая строка содержит один объект JSON в UTF-8. Обязательны строковые поля `level` и `message`. Допускается пустое сообщение. Уровень принимает одно из значений DEBUG, INFO, WARN и ERROR с указанным регистром. Другие строковые поля проверяются и пропускаются.
-* Библиотечная функция [json.decode_string_object](../stdlib/std/json.lang) возвращает `Result[List[(Text, Text)], DecodeError]`. Она принимает ровно один плоский JSON-объект. Порядок ввода сохраняется. Ключи сравниваются после декодирования экранированных символов. Повторы, непарные суррогаты, управляющие символы без экранирования, лишние запятые, вложенные данные и любые нестроковые значения, включая числа, отклоняются. Декодер работает в пределах общих бюджетов языка.
+* Библиотечная функция [json.decode_string_object](../stdlib/std/json.lsyn) возвращает `Result[List[(Text, Text)], DecodeError]`. Она принимает ровно один плоский JSON-объект. Порядок ввода сохраняется. Ключи сравниваются после декодирования экранированных символов. Повторы, непарные суррогаты, управляющие символы без экранирования, лишние запятые, вложенные данные и любые нестроковые значения, включая числа, отклоняются. Декодер работает в пределах общих бюджетов языка.
 * Ошибка формата или UTF-8 останавливает обработку с кодом 2. В stderr указывается номер строки с единицы, для UTF-8 дополнительно смещение от начала потока в байтах с нуля. Содержимое записи не выводится. Ошибки чтения дают код 1, лишние аргументы — 64. При ошибке входа частичной сводки нет. Исчерпание ресурсов исполнения и ошибки вывода обрабатываются отдельно механизмами runtime.
 * В версии ADR 202 приложение проверяло длину после чтения всей строки. [ADR 205](#ограничение-длины-входной-строки-adr-205) перенёс проверку в читатель. Общие лимиты размера Text, живых данных, шагов и I/O действуют независимо. Для больших объёмов параметры нужно задать явно. В [ADR 206](#настраиваемый-таймаут-stdin-adr-206) добавлен необязательный таймаут stdin. Для выходных каналов см. [ADR 207](#ограничение-ожидания-вывода-adr-207).
 
 ### Проверка
 
-[Эталон на Python](../compiler/tests/log_reference.py) использует json.loads с проверкой исходных пар ключей. [Дифференциальный тест](../compiler/tests/cli_log_summary.py) сверяет stdout и stderr побайтно и проверяет код возврата. В корпус входят 47 наборов данных, включая воспроизводимые записи с seed 202, объекты с 258 полями, строки до 65 537 байт, повреждённый UTF-8 и повторяющиеся ключи. Для каждого набора проверяются файл и канал в интерпретаторе, JIT и AOT. Шесть дополнительных запусков проверяют аргументы и отсутствующий файл. Отдельная [проверка декодера](../compiler/tests/fixtures/json_strings.lang) возвращает сами значения строк для сверки с Python.
+[Эталон на Python](../compiler/tests/log_reference.py) использует json.loads с проверкой исходных пар ключей. [Дифференциальный тест](../compiler/tests/cli_log_summary.py) сверяет stdout и stderr побайтно и проверяет код возврата. В корпус входят 47 наборов данных, включая воспроизводимые записи с seed 202, объекты с 258 полями, строки до 65 537 байт, повреждённый UTF-8 и повторяющиеся ключи. Для каждого набора проверяются файл и канал в интерпретаторе, JIT и AOT. Шесть дополнительных запусков проверяют аргументы и отсутствующий файл. Отдельная [проверка декодера](../compiler/tests/fixtures/json_strings.lsyn) возвращает сами значения строк для сверки с Python.
 
 ```sh
 ctest --test-dir build -R '^cli_log_summary$' --output-on-failure
@@ -2355,7 +2355,7 @@ assert data.find_any(b",\n", 8) == None
 
 [Реализация](../compiler/include/lang/sequence.hpp) общая для интерпретатора и runtime. Для одного байта используется поиск в string_view, для нескольких строится таблица принадлежности на стеке. Поиск имеет линейную сложность по длине набора и просмотренной части входа. Промежуточный срез не создаётся. Одна инструкция MIR может просмотреть весь остаток Bytes, поэтому бюджет шагов не измеряет время процессора.
 
-[Декодер JSON](../stdlib/std/json.lang) ищет управляющий байт, кавычку или обратную косую черту. Обычная строка декодируется сразу. Список частей создаётся только для разбора экранирования. Набор разделителей занимает 34 байта и подчиняется лимитам Bytes. При задании очень маленьких бюджетов нужно учитывать также размер литералов библиотеки.
+[Декодер JSON](../stdlib/std/json.lsyn) ищет управляющий байт, кавычку или обратную косую черту. Обычная строка декодируется сразу. Список частей создаётся только для разбора экранирования. Набор разделителей занимает 34 байта и подчиняется лимитам Bytes. При задании очень маленьких бюджетов нужно учитывать также размер литералов библиотеки.
 
 [Проверки runtime](../compiler/tests/blob_runtime_tests.cpp) сравнивают смещения со стандартным поиском C++ для всех значений байта. [Проверки CLI](../compiler/tests/cli_wc.py) охватывают пустой ввод, NUL, старшие байты и начало поиска. [Корпус JSON](../compiler/tests/cli_log_summary.py) проверяет неэкранированные управляющие символы внутри строк, кроме LF, который завершает запись. [Замеры до и после изменения](benchmarks.md#поиск-разделителей-json).
 
@@ -2363,7 +2363,7 @@ assert data.find_any(b",\n", 8) == None
 
 У пилота из ADR 202 обнаружены две разные причины повышенной стоимости разбора. Измерения на 64 полях показали влияние повторного перебора предыдущих ключей. На строках с частым экранированием быстро расходовался суммарный бюджет операций со списками.
 
-[Декодер std.json](../stdlib/std/json.lang) по-прежнему написан на самом языке. Для первых четырёх полей проверка повторов выполняется прямым сравнением ключей. Перед пятым полем декодер строит маску UInt[128] по длине и последним трём байтам уже декодированных ключей. Если соответствующий бит свободен, ключ заведомо новый. При занятом бите декодер сравнивает ключи целиком. Порядок полей сохраняется. В худшем случае все ключи выбирают один бит, тогда первые 64 поля проверяются перебором. Для более широких объектов с ADR 333 дополнительно сортируются ключи.
+[Декодер std.json](../stdlib/std/json.lsyn) по-прежнему написан на самом языке. Для первых четырёх полей проверка повторов выполняется прямым сравнением ключей. Перед пятым полем декодер строит маску UInt[128] по длине и последним трём байтам уже декодированных ключей. Если соответствующий бит свободен, ключ заведомо новый. При занятом бите декодер сравнивает ключи целиком. Порядок полей сохраняется. В худшем случае все ключи выбирают один бит, тогда первые 64 поля проверяются перебором. Для более широких объектов с ADR 333 дополнительно сортируются ключи.
 
 В строках с экранированием декодер объединяет обычный фрагмент и следующую экранированную последовательность либо две соседние последовательности за одну операцию соединения. После достижения 128 байтов накопленный текст добавляется в список. Один длинный фрагмент может превышать этот порог. Обычная строка без экранирования по-прежнему декодируется одним срезом. Порог ограничивает повторное копирование при дописывании коротких фрагментов.
 
@@ -2371,7 +2371,7 @@ assert data.find_any(b",\n", 8) == None
 
 ## Ограничение длины входной строки (ADR 205)
 
-Приложение может ограничить размер одной записи прямо при чтении. В [анализаторе журнала](../examples/working/log_summary.lang) с ADR 333 обе ветви работают без этого параметра.
+Приложение может ограничить размер одной записи прямо при чтении. В [анализаторе журнала](../examples/working/log_summary.lsyn) с ADR 333 обе ветви работают без этого параметра.
 
 ```text
 stdin.lines(max_bytes = limit, timeout_ms = 3000)
@@ -2384,7 +2384,7 @@ files.lines(path, max_bytes = limit)
 * Как только превышение доказано, цикл выдаёт один `Err(FileError.TooLarge)` и заканчивается. Проверка размера предшествует проверке UTF-8. Если сразу за допустимым префиксом пришёл CR, нужно дождаться следующего байта или EOF, чтобы распознать CRLF.
 * Чтение блоками по 16 КиБ допускает опережение. Лимит записи не ограничивает размер блока или суммарный ввод. После TooLarge следующий читатель stdin может получить с начала отвергнутой строки все сохранённые байты через `stdin.chunks`. Физически прочитанные байты учитываются один раз. Повторный запуск с тем же лимитом на том же месте снова выдаст ошибку.
 
-В MIR операция StreamLineNext принимает необязательный операнд длины. Интерпретатор, JIT и AOT используют общий алгоритм выделения строк. Для вызова с ограничением добавлена точка входа `new_lang_stream_line_limited`. Сигнатура `new_lang_stream_line_next` сохранена.
+В MIR операция StreamLineNext принимает необязательный операнд длины. Интерпретатор, JIT и AOT используют общий алгоритм выделения строк. Для вызова с ограничением добавлена точка входа `syntrel_stream_line_limited`. Сигнатура `syntrel_stream_line_next` сохранена.
 
 [Тесты чтения](../compiler/tests/cli_lines.py) проверяют границы UTF-8 и CRLF, однократное вычисление лимита и восстановление stdin. [Тесты приложения](../compiler/tests/cli_log_summary.py) проверяют ранний выход при открытом канале и отсутствие частичного отчёта при ошибке в строке 1025 в AOT.
 
@@ -2406,10 +2406,10 @@ files.lines(path, max_bytes = limit)
 
 ```sh
 printf '%s\n' '{"level":"INFO","message":"ready"}' |
-    build/compiler/new-lang start examples/working/log_summary.lang --timeout-ms 500
+    build/compiler/syntrel start examples/working/log_summary.lsyn --timeout-ms 500
 ```
 
-[Анализатор](../examples/working/log_summary.lang) принимает `--timeout-ms MS` при чтении stdin. Значение проверяется через `numbers.parse_int` и преобразование в диапазон 0…4294967295. Ошибка аргументов даёт код 64. Одноимённый файл доступен через путь `./--timeout-ms`. При истечении срока программа возвращает 124, пишет в stderr номер ожидаемой строки и оставляет stdout пустым. Без параметров ожидание не ограничено.
+[Анализатор](../examples/working/log_summary.lsyn) принимает `--timeout-ms MS` при чтении stdin. Значение проверяется через `numbers.parse_int` и преобразование в диапазон 0…4294967295. Ошибка аргументов даёт код 64. Одноимённый файл доступен через путь `./--timeout-ms`. При истечении срока программа возвращает 124, пишет в stderr номер ожидаемой строки и оставляет stdout пустым. Без параметров ожидание не ограничено.
 
 [Тесты stdin](../compiler/tests/cli_stdin.py) проверяют однократное вычисление аргумента, продолжение после разрыва UTF-8 и оба варианта Option. [Тесты пилота](../compiler/tests/cli_log_summary.py) подают запись и начало следующей через открытый канал в интерпретатор, JIT, AOT и независимый [эталон](../compiler/tests/log_reference.py).
 
@@ -2421,7 +2421,7 @@ printf '%s\n' '{"level":"INFO","message":"ready"}' |
 
 ```sh
 printf '%s\n' '{"level":"INFO","message":"ready"}' |
-    build/compiler/new-lang start --output-timeout-ms 500 examples/working/log_summary.lang --timeout-ms 1000
+    build/compiler/syntrel start --output-timeout-ms 500 examples/working/log_summary.lsyn --timeout-ms 1000
 ```
 
 * Параметр драйвера `--output-timeout-ms N` доступен перед путём к исходнику в `start`, `start-jit` и `build`. Допустимы целые числа от 1 до 4294967295. При сборке значение сохраняется в метаданных исполняемого файла. Нулевое значение в ранее зарезервированном поле сохраняет поведение без таймаута. Ключ кеша учитывает эту настройку.
@@ -2435,9 +2435,9 @@ printf '%s\n' '{"level":"INFO","message":"ready"}' |
 ## Дедлайн выполнения программы (ADR 208)
 
 ```sh
-build/compiler/new-lang start --wall-ms 5000 examples/working/log_summary.lang
-build/compiler/new-lang start-jit --wall-ms 5000 examples/working/log_summary.lang
-build/compiler/new-lang build --wall-ms 5000 examples/working/log_summary.lang ./summary
+build/compiler/syntrel start --wall-ms 5000 examples/working/log_summary.lsyn
+build/compiler/syntrel start-jit --wall-ms 5000 examples/working/log_summary.lsyn
+build/compiler/syntrel build --wall-ms 5000 examples/working/log_summary.lsyn ./summary
 ```
 
 Параметр драйвера `--wall-ms N` задаёт общий предел времени выполнения в миллисекундах от 1 до 4294967295. По умолчанию дедлайн выключен. Для AOT предел встраивается в бинарник. В режиме `build --session` команды `:wall-ms 5000` и `:wall-ms off` меняют настройку для следующей сборки. Обёртка точки входа и выбор стартовой библиотеки зависят от настройки. Объекты неизменённых функций остаются пригодны для повторного использования.
@@ -2478,7 +2478,7 @@ function save(path: Text, data: Bytes) -> Result[ExitStatus, ConsoleError]:
 ### Проверки
 
 * [Тест runtime](../compiler/tests/file_publication.cpp) записывает три байта, воспроизводит EINTR, затем короткую запись с успешным продолжением, ENOSPC, EDQUOT, EIO, отсутствие прогресса или остановку до дедлайна. [Проверка результата](../compiler/tests/file_publication.py) выполняет каждый сценарий с существующим и отсутствующим назначением. Она сравнивает содержимое, номер inode прежнего файла и список оставшихся файлов. Эти проверки включены в запуск ASan и UBSan.
-* [Проверки CLI](../compiler/tests/cli_files.cmake) охватывают сопоставление и распространение NoSpace в трёх режимах. В отдельной временной сборке на macOS AArch64 через подмену функции записи в тестовом runtime проверены ENOSPC и дедлайн после трёх байтов в обоих режимах [file_copy](../examples/working/file_copy.lang) в интерпретаторе, JIT и AOT. Во всех 12 случаях прежнее содержимое сохранилось, временный каталог удалён. Реальный диск не заполнялся.
+* [Проверки CLI](../compiler/tests/cli_files.cmake) охватывают сопоставление и распространение NoSpace в трёх режимах. В отдельной временной сборке на macOS AArch64 через подмену функции записи в тестовом runtime проверены ENOSPC и дедлайн после трёх байтов в обоих режимах [file_copy](../examples/working/file_copy.lsyn) в интерпретаторе, JIT и AOT. Во всех 12 случаях прежнее содержимое сохранилось, временный каталог удалён. Реальный диск не заполнялся.
 
 ## Проверка временных файлов и ошибки очистки (ADR 210)
 
@@ -2515,9 +2515,9 @@ function save_report(path: Text, report: Text) -> Result[ExitStatus, ConsoleErro
 ## Бюджет кеша сессии (ADR 211)
 
 ```sh
-build/compiler/new-lang check --session --cache-bytes 65536 examples/working/file_copy.lang
-build/compiler/new-lang build --session --cache-bytes 8388608 examples/working/file_copy.lang ./copy
-build/compiler/new-lang build --session --cache-bytes 0 examples/working/file_copy.lang ./copy
+build/compiler/syntrel check --session --cache-bytes 65536 examples/working/file_copy.lsyn
+build/compiler/syntrel build --session --cache-bytes 8388608 examples/working/file_copy.lsyn ./copy
+build/compiler/syntrel build --session --cache-bytes 0 examples/working/file_copy.lsyn ./copy
 ```
 
 [Драйвер](../compiler/src/cli.cpp) принимает размер кеша в байтах перед путём к исходному файлу. В обеих командах Enter повторяет операцию, `:reset` очищает кеш и повторяет её, `:quit` завершает сессию. Значение по умолчанию составляет 8 МиБ.
@@ -2592,16 +2592,16 @@ build/compiler/new-lang build --session --cache-bytes 0 examples/working/file_co
 
 ## Переносимый SDK (ADR 216)
 
-[Сборка](../compiler/CMakeLists.txt) использует общий код CLI для двух целей. `new-lang` продолжает работать из рабочего дерева с инструментами и архивами выбранной конфигурации. У `new-lang-sdk` отдельно компилируется [драйвер AOT](../compiler/src/aot_build.cpp). Для этой цели CMake передаёт только имена архивов runtime. Компилятор находит каталог установки по реальному пути исполняемого файла, включая запуск через символьную ссылку. При отсутствии нужного архива возвращается E_TOOLCHAIN. Существующий бинарник сохраняется.
+[Сборка](../compiler/CMakeLists.txt) использует общий код CLI для двух целей. `syntrel` продолжает работать из рабочего дерева с инструментами и архивами выбранной конфигурации. У `syntrel-sdk` отдельно компилируется [драйвер AOT](../compiler/src/aot_build.cpp). Для этой цели CMake передаёт только имена архивов runtime. Компилятор находит каталог установки по реальному пути исполняемого файла, включая запуск через символьную ссылку. При отсутствии нужного архива возвращается E_TOOLCHAIN. Существующий бинарник сохраняется.
 
 ### Установка
 
 После настройки проекта CMake из корня репозитория выполните команды для установки в отдельный каталог. Выберите новый префикс для каждой версии.
 
 ```sh
-cmake --build build --target new-lang-sdk --parallel 4
+cmake --build build --target syntrel-sdk --parallel 4
 cmake --install build --component SDK --prefix "$PWD/build/local-sdk"
-build/local-sdk/bin/new-lang --version
+build/local-sdk/bin/syntrel --version
 ```
 
 Эта установка использует системные зависимости собранного CLI, включая внешнюю динамическую LLVM при соответствующей конфигурации. На macOS по умолчанию вызываются /usr/bin/clang++ и системный линковщик. Явно заданный SDKROOT должен быть абсолютным путём к каталогу. При отсутствии значения драйвер один раз при первой линковке запрашивает путь у xcrun. Ошибка выбора системного SDK не затрагивает интерпретацию. Для Linux предусмотрены установочные правила с драйвером C++ и линковщиком из конфигурации сборки. Перенос между машинами Linux в этой итерации не проверялся.
@@ -2619,14 +2619,14 @@ python3 compiler/package-sdk.py --verify build/sdk-macos-arm64
 
 | Путь в SDK | Содержимое |
 |---|---|
-| `bin/new-lang` | CLI, интерпретатор, JIT, REPL и компилятор |
-| `lib/new-lang/` | Архивы runtime, включая обычный, ограниченный по времени и модульный запуск |
-| `libexec/new-lang/` | В комплекте macOS находятся LLVM, её несистемные зависимости и при наличии LLD |
+| `bin/syntrel` | CLI, интерпретатор, JIT, REPL и компилятор |
+| `lib/syntrel/` | Архивы runtime, включая обычный, ограниченный по времени и модульный запуск |
+| `libexec/syntrel/` | В комплекте macOS находятся LLVM, её несистемные зависимости и при наличии LLD |
 | `include/lang/` | Экспериментальные заголовки ABI для C |
-| `share/new-lang/sdk.json` | Версия проекта, платформа, LLVM и статус ABI. В упакованном варианте также архитектуры, версия LLD и целевая версия macOS компилятора |
-| `share/new-lang/stdlib/` | Исходники стандартной библиотеки для чтения. Компилятор использует встроенную при сборке копию |
-| `share/new-lang/examples/log_summary.lang` | Пример обработки журнала из файла или stdin |
-| `share/new-lang/licenses/` | Уведомления для включённых внешних библиотек упакованного SDK |
+| `share/syntrel/sdk.json` | Версия проекта, платформа, LLVM и статус ABI. В упакованном варианте также архитектуры, версия LLD и целевая версия macOS компилятора |
+| `share/syntrel/stdlib/` | Исходники стандартной библиотеки для чтения. Компилятор использует встроенную при сборке копию |
+| `share/syntrel/examples/log_summary.lsyn` | Пример обработки журнала из файла или stdin |
+| `share/syntrel/licenses/` | Уведомления для включённых внешних библиотек упакованного SDK |
 | `manifest.json` | Манифест упакованного SDK со списком остальных файлов, их размерами, режимами доступа и SHA-256 |
 
 Проверка `--verify` сравнивает содержимое каталога с локальным манифестом и не запускает код из комплекта. Изменённый, добавленный или отсутствующий файл вызывает ошибку. У самого манифеста нет независимой подписи. Происхождение комплекта эта проверка не подтверждает. Храните результаты сборки своих программ за пределами каталога SDK.
@@ -2635,12 +2635,12 @@ python3 compiler/package-sdk.py --verify build/sdk-macos-arm64
 
 ```sh
 kit="$PWD/build/sdk-macos-arm64"
-src="$kit/share/new-lang/examples/log_summary.lang"
-"$kit/bin/new-lang" build "$src" ./log_summary
+src="$kit/share/syntrel/examples/log_summary.lsyn"
+"$kit/bin/syntrel" build "$src" ./log_summary
 printf '%s\n' '{"level":"INFO","message":"example"}' | ./log_summary
 ```
 
-Ожидаемый результат — `{"debug":0,"info":1,"warn":0,"error":0}`. Для интерактивного исследования выполните `"$kit/bin/new-lang" repl --jit`.
+Ожидаемый результат — `{"debug":0,"info":1,"warn":0,"error":0}`. Для интерактивного исследования выполните `"$kit/bin/syntrel" repl --jit`.
 
 ### Границы проверки
 
@@ -2663,7 +2663,7 @@ printf '%s\n' '{"level":"INFO","message":"example"}' | ./log_summary
 ```sh
 python3 compiler/package-sdk.py --activate build/selection build/sdk-macos-arm64
 python3 compiler/package-sdk.py --activate build/selection build/sdk-macos-arm64-r2
-build/selection/current/bin/new-lang --version
+build/selection/current/bin/syntrel --version
 python3 compiler/package-sdk.py --rollback build/selection
 readlink build/selection/current
 ```
@@ -2676,7 +2676,7 @@ readlink build/selection/current
 
 ## Нумерация элементов цикла (ADR 218)
 
-В [number_lines](../examples/working/number_lines.lang) и [log_summary](../examples/working/log_summary.lang) для двух источников приходилось вручную поддерживать один и тот же счётчик. Продолжение цикла до инкремента легко нарушало нумерацию. Теперь можно написать
+В [number_lines](../examples/working/number_lines.lsyn) и [log_summary](../examples/working/log_summary.lsyn) для двух источников приходилось вручную поддерживать один и тот же счётчик. Продолжение цикла до инкремента легко нарушало нумерацию. Теперь можно написать
 
 ```text
 for (number, item) in enumerate(stdin.lines(), start = 1):
@@ -2689,7 +2689,7 @@ for (number, item) in enumerate(stdin.lines(), start = 1):
 
 [Понижение в MIR](../compiler/src/lower.cpp) использует два дополнительных значения на обратном ребре цикла. Первое хранит индекс, второе равно нулю перед первым элементом и единице дальше. Проверяемое сложение выполняется после получения элемента перед созданием пары. Не требуется хранить промежуточный список, читать поток наперёд или вводить операцию LLVM. При пустом источнике start вычисляется. Для пользовательского Iterable сначала создаётся курсор. Для потоков сначала вычисляются параметры чтения и start, затем открывается поток.
 
-[Пример](../examples/working/enumerate.lang) и [тест cli_enumerate](../compiler/tests/cli_enumerate.py) проверяют снимок списка, Unicode, байты, фиксированный массив, вложенные циклы, пользовательский курсор, порядок эффектов, заимствованный остаток, затенение, переполнение и диагностику. Потоки проверяют cli_lines и cli_log_summary. Ограничение прототипа — встроенный enumerate доступен непосредственно в for. Для возвращаемого адаптера понадобится общее представление итераторов коллекций и потоков с управлением временем жизни ресурса.
+[Пример](../examples/working/enumerate.lsyn) и [тест cli_enumerate](../compiler/tests/cli_enumerate.py) проверяют снимок списка, Unicode, байты, фиксированный массив, вложенные циклы, пользовательский курсор, порядок эффектов, заимствованный остаток, затенение, переполнение и диагностику. Потоки проверяют cli_lines и cli_log_summary. Ограничение прототипа — встроенный enumerate доступен непосредственно в for. Для возвращаемого адаптера понадобится общее представление итераторов коллекций и потоков с управлением временем жизни ресурса.
 
 ### Обновление с 0.1.0 до 0.2.0
 
@@ -2702,7 +2702,7 @@ for (number, item) in enumerate(stdin.lines(), start = 1):
 
 ## Сохраняемая нумерация (ADR 219)
 
-После ADR 218 нумерация была свойством одного цикла. Теперь [пример с возвращаемым значением](../examples/working/enumerated_values.lang) собирается через `build/compiler/new-lang`. Ранее упакованный SDK 0.2.0 содержит реализацию ADR 218.
+После ADR 218 нумерация была свойством одного цикла. Теперь [пример с возвращаемым значением](../examples/working/enumerated_values.lsyn) собирается через `build/compiler/syntrel`. Ранее упакованный SDK 0.2.0 содержит реализацию ADR 218.
 
 ```text
 function numbered(words: List[Text]) -> Enumerated[List[Text]]:
@@ -2725,7 +2725,7 @@ for (i, word) in rows:
 
 ## Пошаговый обход (ADR 220)
 
-В [рабочем примере](../examples/working/cursors.lang) первый элемент читается вручную, остаток обходит обычный цикл. Запуск из рабочей сборки — `build/compiler/new-lang start examples/working/cursors.lang`.
+В [рабочем примере](../examples/working/cursors.lsyn) первый элемент читается вручную, остаток обходит обычный цикл. Запуск из рабочей сборки — `build/compiler/syntrel start examples/working/cursors.lsyn`.
 
 ```text
 val rows = enumerate(words, start = 1)
@@ -2780,7 +2780,7 @@ for x in cursor:
 
 Флаг `--trace` включает вывод до 32 ближайших мест вызова, начиная с места, которое вызвало аварийно завершившуюся функцию. Позиция самой ошибки выводится отдельно. Флаг доступен перед путём к исходнику у run, jit, start, start-jit и build, а также при запуске repl. При сборке режим фиксируется в исполняемом файле. Опция совместима с build --session и ограничением времени исполнения.
 
-Для воспроизведения запишите в trace.lang следующий пример.
+Для воспроизведения запишите в trace.lsyn следующий пример.
 
 ```text
 function divide(value: Int[32]) -> Int[32]:
@@ -2796,9 +2796,9 @@ function main() -> ExitStatus:
 ```
 
 ```sh
-build/compiler/new-lang start --trace trace.lang
-build/compiler/new-lang start-jit --trace trace.lang
-build/compiler/new-lang build --trace trace.lang build/trace
+build/compiler/syntrel start --trace trace.lsyn
+build/compiler/syntrel start-jit --trace trace.lsyn
+build/compiler/syntrel build --trace trace.lsyn build/trace
 build/trace
 ```
 
@@ -2819,21 +2819,21 @@ build/trace
 При загрузке библиотеки таблица мест вызова принадлежит библиотеке. Сам загрузчик и библиотека могут иметь разные экземпляры локального состояния потока. Чтобы ошибка пережила освобождение компонента, загрузчик предоставляет буфер на время вызова и копирует координаты в текст диагностики, пока библиотека ещё доступна.
 
 ```sh
-new-lang build-component --trace functions.lang calculate function.nlang
-new-lang run-component functions.lang calculate function.nlang 0
-new-lang build-bundle --trace reports report=report.lang
+syntrel build-component --trace functions.lsyn calculate function.nlang
+syntrel run-component functions.lsyn calculate function.nlang 0
+syntrel build-bundle --trace reports report=report.lsyn
 ./reports/run report
 ```
 
 Флаг задаётся при сборке. Он совместим с `--cpu-specialized` в любом порядке. В `component-session` каждая попытка начинает с пустой цепочки, включая повторные вызовы закреплённой библиотеки. Для группы задач действует правило выбора ошибки из ADR 222.
 
-Библиотека с трассировкой выставляет бит в дескрипторе и экспортирует `new_lang_trace_exchange_v1`. Функция устанавливает для текущего потока указатель на 33 слова UInt[32] и возвращает прежний указатель. Первое слово содержит число кадров, остальные хранят до 32 индексов. Загрузчик восстанавливает прежнее состояние до освобождения библиотеки. Обычная библиотека сохраняет два экспорта и прежнюю сигнатуру входа. Для библиотек с новым битом нужен обновлённый загрузчик. Нативные кадры стороннего кода и аварийное завершение процесса по сигналу остаются вне этой модели.
+Библиотека с трассировкой выставляет бит в дескрипторе и экспортирует `syntrel_trace_exchange_v1`. Функция устанавливает для текущего потока указатель на 33 слова UInt[32] и возвращает прежний указатель. Первое слово содержит число кадров, остальные хранят до 32 индексов. Загрузчик восстанавливает прежнее состояние до освобождения библиотеки. Обычная библиотека сохраняет два экспорта и прежнюю сигнатуру входа. Для библиотек с новым битом нужен обновлённый загрузчик. Нативные кадры стороннего кода и аварийное завершение процесса по сигналу остаются вне этой модели.
 
 [Проверка](../compiler/tests/cli_call_trace.py) сопоставляет кадры с обычной сборкой, проверяет повторные ошибки при политиках one-shot и pinned, функцию без вложенных вызовов и запуск группы задач после удаления исходника. Состояние released означает освобождение ссылки загрузчиком. Момент физического освобождения страниц определяет ОС.
 
 ## Пошаговое чтение потоков (ADR 224)
 
-Часто первую строку таблицы нужно разобрать отдельно, а остальные записи обработать в цикле. В [примере table_rows](../examples/working/table_rows.lang) обе операции используют один буфер и одну позицию ввода.
+Часто первую строку таблицы нужно разобрать отдельно, а остальные записи обработать в цикле. В [примере table_rows](../examples/working/table_rows.lsyn) обе операции используют один буфер и одну позицию ввода.
 
 ```text
 with val rows = stdin.lines(max_bytes = 65536):
@@ -2862,10 +2862,10 @@ with val rows = stdin.lines(max_bytes = 65536):
 
 При сравнении двух файлов важно сохранить позиции обоих читателей. В ADR 224 операции обращались к вершине стека, поэтому компилятор запрещал чтение внешнего потока во внутреннем блоке. Теперь каждый вызов `next()` и каждый `for` по имени читателя выбирает соответствующий открытый поток.
 
-[Пример compare_lines](../examples/working/compare_lines.lang) читает два файла по строкам и останавливается на первом различии. Для запуска из корня проекта после сборки компилятора выполните
+[Пример compare_lines](../examples/working/compare_lines.lsyn) читает два файла по строкам и останавливается на первом различии. Для запуска из корня проекта после сборки компилятора выполните
 
 ```sh
-build/compiler/new-lang start examples/working/compare_lines.lang left.txt right.txt
+build/compiler/syntrel start examples/working/compare_lines.lsyn left.txt right.txt
 ```
 
 Код выхода 0 означает совпадение строк, 1 — различие, 2 — неверные аргументы или ошибку чтения. Сравнение учитывает содержимое строк. Различия между LF и CRLF, а также отсутствие завершающего перевода строки после непустой строки допускаются. При раннем выходе оставшаяся часть файлов не проверяется.
@@ -2880,7 +2880,7 @@ build/compiler/new-lang start examples/working/compare_lines.lang left.txt right
 
 ## Заимствование читателя функцией (ADR 226)
 
-Утилита [table_rows](../examples/working/table_rows.lang) передаёт чтение заголовка отдельной функции. Последующий цикл в вызывающем коде начинается с первой строки данных.
+Утилита [table_rows](../examples/working/table_rows.lsyn) передаёт чтение заголовка отдельной функции. Последующий цикл в вызывающем коде начинается с первой строки данных.
 
 ```text
 function read_header(inout rows: Reader[Text]) -> Result[Option[Text], FileError]:
@@ -2906,7 +2906,7 @@ function read_header(inout rows: Reader[Text]) -> Result[Option[Text], FileError
 
 Функция с параметром `inout source: Reader[T]` принимает читателя строк, текстовых блоков или байтовых блоков. Вызов выводит T из переданного читателя. Для lines и text_chunks это Text, для chunks — Bytes. Специализация сохраняет режим доступа inout и правила времени жизни из ADR 226. Компилятор проверяет сигнатуру при объявлении шаблона, а тело — при конкретной специализации.
 
-[Модуль std.reader](../stdlib/std/reader.lang) реализован на самом языке. Все три операции оставляют поток открытым в блоке владельца.
+[Модуль std.reader](../stdlib/std/reader.lsyn) реализован на самом языке. Все три операции оставляют поток открытым в блоке владельца.
 
 | Вызов | Результат при успехе |
 |---|---|
@@ -2916,10 +2916,10 @@ function read_header(inout rows: Reader[Text]) -> Result[Option[Text], FileError
 
 Count измеряется в элементах выбранного потока. Нулевое значение не вызывает next. При достижении границы операции не запрашивают следующий элемент, хотя внутренний буфер может уже содержать следующие байты. Ошибка чтения возвращается как Err(FileError). Частичный список в этом случае не возвращается. Позиция потока не откатывается. Для обработки больших объёмов с ограниченной памятью выбирайте небольшие порции или прямой цикл for.
 
-[Утилита line_window](../examples/working/line_window.lang) выводит до COUNT строк после SKIP пропущенных. Без пути она читает stdin. Аргументы принимают целые значения от 0 до максимума UInt[64]. При COUNT равном нулю утилита не запрашивает элементы, поэтому ошибка открытия файла не наблюдается. Выбранные строки накапливаются перед выводом. При ошибке чтения код выхода равен 1, при неправильных аргументах — 64. Действуют обычные бюджеты памяти и исполнения.
+[Утилита line_window](../examples/working/line_window.lsyn) выводит до COUNT строк после SKIP пропущенных. Без пути она читает stdin. Аргументы принимают целые значения от 0 до максимума UInt[64]. При COUNT равном нулю утилита не запрашивает элементы, поэтому ошибка открытия файла не наблюдается. Выбранные строки накапливаются перед выводом. При ошибке чтения код выхода равен 1, при неправильных аргументах — 64. Действуют обычные бюджеты памяти и исполнения.
 
 ```sh
-printf 'name\nAda\nGrace\nLinus\n' | build/compiler/new-lang start examples/working/line_window.lang 1 2
+printf 'name\nAda\nGrace\nLinus\n' | build/compiler/syntrel start examples/working/line_window.lsyn 1 2
 ```
 
 Ответ содержит две строки, Ada и Grace. Пример включён в установку SDK вместе с исходниками std.reader. [Проверка SDK](../compiler/tests/cli_sdk.py) собирает и запускает его после переноса комплекта. [Тесты обобщённого чтения](../compiler/tests/cli_reader_generic.py) проверяют обе специализации в одном приложении, чтение из файла и stdin, исчерпание, ошибки UTF-8, неправильные типы и режимы передачи.
@@ -2960,16 +2960,16 @@ function relay[S: Input[T], T](inout source: S) -> Option[T]:
 
 Для пользовательского источника с изменяющим `next` цикл `for` требует именованную изменяемую переменную или параметр `inout`. Изменения видны после `break` и после вызова, вернувшего `None`. Переход через `continue` требует, чтобы источник оставался доступен для следующего вызова. Обход структуры, содержащей необработанный `Result`, пока запрещён. Нумерацию можно задать прямо в цикле через `for (i, item) in enumerate(source, start = 2)`. Сохранение такого адаптера для последующего обхода пока не поддерживается.
 
-Если пользовательский тип предоставляет и `iter()`, и изменяющий `next()`, цикл предпочитает `iter()`. Существующий протокол `Iterator` по-прежнему возвращает элемент вместе со следующим состоянием курсора. Для явного потребления самого источника [std.reader](../stdlib/std/reader.lang) вызывает `source.next()` напрямую.
+Если пользовательский тип предоставляет и `iter()`, и изменяющий `next()`, цикл предпочитает `iter()`. Существующий протокол `Iterator` по-прежнему возвращает элемент вместе со следующим состоянием курсора. Для явного потребления самого источника [std.reader](../stdlib/std/reader.lsyn) вызывает `source.next()` напрямую.
 
 - `reader.fold(inout source, initial, combine)` накапливает значение до первого `None`. Для пустого источника результат равен `initial`.
 - `reader.try_fold(inout source, initial, combine)` принимает `Input[Result[T, E]]` и возвращает `Result[A, E]`. При первом `Err` функция сразу возвращает ошибку, не вызывая `combine` для неё и не запрашивая следующий элемент.
 
-В обоих случаях функция объединения имеет сигнатуру `(A, T) -> A effects []`. В [input_summary](../examples/working/input_summary.lang) один алгоритм ищет самую длинную строку в тестовой выборке и в stdin. Длина измеряется в скалярных значениях Unicode. [Проверки CLI](../compiler/tests/cli_input.py) охватывают три режима выполнения, состояние источника, ошибки чтения и диагностику владения.
+В обоих случаях функция объединения имеет сигнатуру `(A, T) -> A effects []`. В [input_summary](../examples/working/input_summary.lsyn) один алгоритм ищет самую длинную строку в тестовой выборке и в stdin. Длина измеряется в скалярных значениях Unicode. [Проверки CLI](../compiler/tests/cli_input.py) охватывают три режима выполнения, состояние источника, ошибки чтения и диагностику владения.
 
 ## Чтение диапазона из Input и частичный вывод типов (ADR 230)
 
-[std.reader](../stdlib/std/reader.lang) принимает любой изменяемый источник `S: Input[Result[T, E]]` в функциях `read`, `skip`, `read_up_to` и `window`. Тип ошибки `E` сохраняется при возврате. Для открытого `Reader[Text]` он равен `FileError`. Пользовательский источник может сообщить, например, об ошибке разбора конкретной записи.
+[std.reader](../stdlib/std/reader.lsyn) принимает любой изменяемый источник `S: Input[Result[T, E]]` в функциях `read`, `skip`, `read_up_to` и `window`. Тип ошибки `E` сохраняется при возврате. Для открытого `Reader[Text]` он равен `FileError`. Пользовательский источник может сообщить, например, об ошибке разбора конкретной записи.
 
 ```text
 val batch = reader.window(inout rows, offset = 10, count = 5)?
@@ -2981,11 +2981,11 @@ val batch = reader.window(inout rows, offset = 10, count = 5)?
 
 У методов параметры владельца определяются отдельно. У ссылки на функцию недостающие параметры выводятся из конкретного ожидаемого функционального типа. Явная специализация конструктора требует полный набор аргументов типа. При недостатке данных для вывода функция получает диагностику `E_INFER`.
 
-[Утилита line_window](../examples/working/line_window.lang) теперь вызывает библиотечную операцию. [Тесты пользовательского источника](../compiler/tests/cli_input.py) проверяют количество вызовов, продолжение после ошибки, специализацию методов и ссылок на функции. [Тесты Reader](../compiler/tests/cli_reader_generic.py) охватывают stdin, файлы, границы порции и несовместимость типов.
+[Утилита line_window](../examples/working/line_window.lsyn) теперь вызывает библиотечную операцию. [Тесты пользовательского источника](../compiler/tests/cli_input.py) проверяют количество вызовов, продолжение после ошибки, специализацию методов и ссылок на функции. [Тесты Reader](../compiler/tests/cli_reader_generic.py) охватывают stdin, файлы, границы порции и несовместимость типов.
 
 ## Нумерация между циклами (ADR 231)
 
-В [numbered_rows](../examples/working/numbered_rows.lang) первый цикл ищет заголовок таблицы. Второй продолжает читать записи с сохранением исходных номеров строк. Пустые строки тоже учитываются.
+В [numbered_rows](../examples/working/numbered_rows.lsyn) первый цикл ищет заголовок таблицы. Второй продолжает читать записи с сохранением исходных номеров строк. Пустые строки тоже учитываются.
 
 ```text
 with val rows = stdin.lines():
@@ -3024,7 +3024,7 @@ with val rows = stdin.lines():
             ignore item
 ```
 
-Первый вызов потребляет не более одной строки. При наличии второй строки цикл получит номер 2. В [numbered_rows](../examples/working/numbered_rows.lang) функция `read_header` ищет заголовок и возвращает его вместе с номером. Цикл в вызывающей функции продолжает обход с сохранённой позиции. Для текстового читателя тип элемента равен `(UInt[64], Result[Text, FileError])`. Номер есть и у ошибки чтения. Компилятор по-прежнему проверяет обработку вложенного `Result`.
+Первый вызов потребляет не более одной строки. При наличии второй строки цикл получит номер 2. В [numbered_rows](../examples/working/numbered_rows.lsyn) функция `read_header` ищет заголовок и возвращает его вместе с номером. Цикл в вызывающей функции продолжает обход с сохранённой позиции. Для текстового читателя тип элемента равен `(UInt[64], Result[Text, FileError])`. Номер есть и у ошибки чтения. Компилятор по-прежнему проверяет обработку вложенного `Result`.
 
 Разрешены повторная передача в другую функцию с таким же ограничением и отдельное чтение через `numbered.next()`. Передача двух разных адаптеров за один вызов сохраняет порядок вычисления аргументов и привязку по именам. Два одновременных изменяющих доступа к одному адаптеру запрещены. Скопировать его, захватить или вернуть из функции, в том числе внутри `Option`, нельзя. Источник освобождается от заимствования при выходе из блока нумерации. Владение читателем остаётся у исходного блока.
 
@@ -3051,7 +3051,7 @@ with val rows = after_header():
         ignore item
 ```
 
-В примере результат первого чтения явно игнорируется, включая возможную ошибку. Для обработки ошибок заголовка подходит [numbered_rows](../examples/working/numbered_rows.lang). В [line_window](../examples/working/line_window.lang) функция `open_lines` выбирает файл или stdin. В обоих случаях основной код получает читатель и передаёт его в одну функцию обработки.
+В примере результат первого чтения явно игнорируется, включая возможную ошибку. Для обработки ошибок заголовка подходит [numbered_rows](../examples/working/numbered_rows.lsyn). В [line_window](../examples/working/line_window.lsyn) функция `open_lines` выбирает файл или stdin. В обоих случаях основной код получает читатель и передаёт его в одну функцию обработки.
 
 ### Порядок выполнения и ограничения
 
@@ -3074,7 +3074,7 @@ with val rows = after_header():
 
 Функция может вернуть один принадлежащий ей читатель с любой глубины вложенности. Выбор определяется именем в `return take`. В разных ветвях можно передать разные потоки одного типа. Правила [ADR 233](#передача-владения-читателем-при-возврате-adr-233) о приёме результата в `with val`, исключительном владении и запрете возврата параметра `inout` сохраняются.
 
-В [select_feed](../examples/working/select_feed.lang) первая строка нового файла служит признаком готовности. Если она равна `# ready`, программа выводит оставшиеся строки. Если файл пуст, первая строка недоступна или содержит другой текст, программа читает резервный файл с самого начала. Ошибка после выбора завершает программу с кодом 1. Уже выведенные данные не смешиваются с резервными.
+В [select_feed](../examples/working/select_feed.lsyn) первая строка нового файла служит признаком готовности. Если она равна `# ready`, программа выводит оставшиеся строки. Если файл пуст, первая строка недоступна или содержит другой текст, программа читает резервный файл с самого начала. Ошибка после выбора завершает программу с кодом 1. Уже выведенные данные не смешиваются с резервными.
 
 ```text
 function select_feed(candidate: Text, backup: Text) -> Reader[Text]:
@@ -3120,7 +3120,7 @@ function first_record(path: Text) -> Result[Option[Text], FileError]:
         return reader.read(inout rows)
 ```
 
-Этот пример пропускает первую строку, если она есть. Пустой файл и файл без записей после заголовка дают `Ok(None)`. Ошибка чтения заголовка закрывает поток до возврата из `after_header`. В [checked_feed](../examples/working/checked_feed.lang) заголовок дополнительно проверяется. Программа различает пустой файл, неверный заголовок и ошибку чтения. После успешной проверки она выводит оставшиеся строки с исходной позиции.
+Этот пример пропускает первую строку, если она есть. Пустой файл и файл без записей после заголовка дают `Ok(None)`. Ошибка чтения заголовка закрывает поток до возврата из `after_header`. В [checked_feed](../examples/working/checked_feed.lsyn) заголовок дополнительно проверяется. Программа различает пустой файл, неверный заголовок и ошибку чтения. После успешной проверки она выводит оставшиеся строки с исходной позиции.
 
 ### Где действует владение
 
@@ -3136,7 +3136,7 @@ function first_record(path: Text) -> Result[Option[Text], FileError]:
 
 ## Пользовательские контексты with (ADR 236)
 
-Для [примера Trace](../examples/working/context.lang) достаточно одного обобщённого контракта. Структура может объявить реализацию явно или удовлетворять ему по структуре.
+Для [примера Trace](../examples/working/context.lsyn) достаточно одного обобщённого контракта. Структура может объявить реализацию явно или удовлетворять ему по структуре.
 
 ~~~lang
 interface Context[Value]:
@@ -3154,7 +3154,7 @@ interface Context[Value]:
 
 ## Значение пользовательского блока with (ADR 237)
 
-Пользовательский контекст [ADR 236](#пользовательские-контексты-with-adr-236) теперь может возвращать значение в тех же позициях, что и блоки `if` и `match`. В [рабочем примере](../examples/working/context.lang) переменная `distance` получает результат сравнения двух чисел.
+Пользовательский контекст [ADR 236](#пользовательские-контексты-with-adr-236) теперь может возвращать значение в тех же позициях, что и блоки `if` и `match`. В [рабочем примере](../examples/working/context.lsyn) переменная `distance` получает результат сравнения двух чисел.
 
 ~~~lang
 val distance = with val (start, finish) = Trace("distance", (9, 4)):
@@ -3174,7 +3174,7 @@ val distance = with val (start, finish) = Trace("distance", (9, 4)):
 
 ## Результат блока чтения и нумерации (ADR 238)
 
-В [input_summary](../examples/working/input_summary.lang) вычисление длины отделено от вывода. Читатель закрывается до разбора результата.
+В [input_summary](../examples/working/input_summary.lsyn) вычисление длины отделено от вывода. Читатель закрывается до разбора результата.
 
 ~~~lang
 val result = with val lines = stdin.lines():
@@ -3194,7 +3194,7 @@ match result:
 
 ## Передача именованного значения в with (ADR 239)
 
-[Пример context](../examples/working/context.lang) передаёт ранее созданный контекст через локальную привязку и параметр функции. Владелец области вызывает `close` один раз на штатном выходе.
+[Пример context](../examples/working/context.lsyn) передаёт ранее созданный контекст через локальную привязку и параметр функции. Владелец области вызывает `close` один раз на штатном выходе.
 
 ~~~lang
 function complete(take trace: Trace[Text]) -> Text:
@@ -3217,7 +3217,7 @@ function handoff() -> Text:
 
 ## Некопируемые структуры (ADR 240)
 
-Атрибут `@noncopyable` помечает структуру с явным перемещением. Обобщённое объявление распространяет правило на все свои специализации. В [примере билета](../examples/working/noncopyable.lang) строка с названием копируема, а сам билет можно заимствовать или переместить.
+Атрибут `@noncopyable` помечает структуру с явным перемещением. Обобщённое объявление распространяет правило на все свои специализации. В [примере билета](../examples/working/noncopyable.lsyn) строка с названием копируема, а сам билет можно заимствовать или переместить.
 
 ~~~lang
 @noncopyable
@@ -3238,7 +3238,7 @@ function submit(take ticket: Ticket) -> Option[Envelope[Ticket]]:
 
 ## Обязательное завершение ресурса (ADR 241)
 
-Атрибут `@resource` включает запрет копирования [ADR 240](#некопируемые-структуры-adr-240) и добавляет обязанность закрытия или передачи. В [примере записи](../examples/working/resource.lang) фабрика возвращает `Result[Recording, Text]`, а вызывающая функция получает владельца через `?` и передаёт его в блок.
+Атрибут `@resource` включает запрет копирования [ADR 240](#некопируемые-структуры-adr-240) и добавляет обязанность закрытия или передачи. В [примере записи](../examples/working/resource.lsyn) фабрика возвращает `Result[Recording, Text]`, а вызывающая функция получает владельца через `?` и передаёт его в блок.
 
 ~~~lang
 val session = open_recording()?
@@ -3261,7 +3261,7 @@ with val name = take session:
 
 Для автоматического завершения с ошибкой введён протокол `FallibleContext[Value, E]`. Метод `provide(borrow self: Self) -> Value` сохраняет правила Context. Метод `close(take self: Self) -> Result[Unit, E]` может сообщить об одной ошибке. Проверяется явная или структурная реализация. Обычный Context с результатом Unit не требует списка ошибок.
 
-В [рабочем примере](../examples/working/fallible_context.lang) отказали запись и оба закрытия.
+В [рабочем примере](../examples/working/fallible_context.lsyn) отказали запись и оба закрытия.
 
 ~~~lang
 function write_report() -> Result[Unit, List[Text]]:
@@ -3290,7 +3290,7 @@ HIR хранит у синтетического действия заверше
 
 ## Сбор разнородных ошибок (ADR 243)
 
-При записи отчёта сама операция, сброс буфера и закрытие журнала могут сообщать о разных сбоях. [Пример heterogeneous_errors](../examples/working/heterogeneous_errors.lang) сохраняет три типа причин. Автор определяет публичный набор вариантов один раз.
+При записи отчёта сама операция, сброс буфера и закрытие журнала могут сообщать о разных сбоях. [Пример heterogeneous_errors](../examples/working/heterogeneous_errors.lsyn) сохраняет три типа причин. Автор определяет публичный набор вариантов один раз.
 
 ```text
 enum Failure:
@@ -3324,7 +3324,7 @@ function report() -> Result[Unit, List[Failure]]:
 
 ## Вывод объединения ошибок скрипта и REPL (ADR 244)
 
-[Копирование двоичного потока](../examples/working/copy_stdin.lang) требует обработать два независимых отказа. Чтение возвращает FileError, запись возвращает ConsoleError.
+[Копирование двоичного потока](../examples/working/copy_stdin.lsyn) требует обработать два независимых отказа. Чтение возвращает FileError, запись возвращает ConsoleError.
 
 ```text
 for part in stdin.chunks():
@@ -3353,7 +3353,7 @@ for part in stdin.chunks():
 
 ## Объединение ошибок задач (ADR 245)
 
-[Пример task_errors](../examples/working/task_errors.lang) связывает две задачи с тремя возможными причинами отказа. Первая задача получает и проверяет значение. Вторая обращается к другому источнику. В примере источники моделируются обычными функциями.
+[Пример task_errors](../examples/working/task_errors.lsyn) связывает две задачи с тремя возможными причинами отказа. Первая задача получает и проверяет значение. Вторая обращается к другому источнику. В примере источники моделируются обычными функциями.
 
 ```text
 enum Failure:
@@ -3385,7 +3385,7 @@ function compute(a: Bool, b: Bool, c: Bool) -> Result[Int, Failure]:
 
 ## Вывод ошибок именованных функций (ADR 246)
 
-[Утилита чтения заметки](../examples/working/inferred_errors.lang) объединяет ошибки файловой системы и собственную проверку содержимого. Функции разрешаются независимо от порядка их объявления.
+[Утилита чтения заметки](../examples/working/inferred_errors.lsyn) объединяет ошибки файловой системы и собственную проверку содержимого. Функции разрешаются независимо от порядка их объявления.
 
 ```text
 function read_note(path: Text) -> Result[Text]:
@@ -3414,7 +3414,7 @@ function read_utf8(path: Text) -> Result[Text]:
 
 ## Вывод ошибок методов и постусловия (ADR 247)
 
-В [примере с датчиком](../examples/working/method_errors.lang) метод Gauge.read возвращает результат Gauge.validate. Компилятор сначала выводит тип ошибки Text у validate, затем проверяет read и его постусловие. При выводе результата обычных функций и методов проверка ensures проходит в исходной области параметров с уже известным типом result. Локальные имена тела там недоступны.
+В [примере с датчиком](../examples/working/method_errors.lsyn) метод Gauge.read возвращает результат Gauge.validate. Компилятор сначала выводит тип ошибки Text у validate, затем проверяет read и его постусловие. При выводе результата обычных функций и методов проверка ensures проходит в исходной области параметров с уже известным типом result. Локальные имена тела там недоступны.
 
 Для необобщённой реализации интерфейса с явным Result[T, E] сокращение Result[T] берёт E из контракта после подстановки аргументов интерфейса. Это работает и для тела только с Ok. Тип успеха проверяется на соответствие контракту. Вне интерфейса при отсутствии причин ошибки и для разрыва циклической зависимости нужен явный E. Для обобщённых определений сохраняется полная запись.
 
@@ -3422,7 +3422,7 @@ function read_utf8(path: Text) -> Result[Text]:
 
 ## Тип ошибки из обобщённого интерфейса (ADR 248)
 
-В [примере с датчиком](../examples/working/generic_method_errors.lang) интерфейс Source наследует Fetch. Реализация для Sensor[T, E] объявляет read с результатом Result[T] и create с результатом Result[Self]. Обе сигнатуры получают тип ошибки E до проверки тел. Поэтому create может возвращать только Ok. При двух специализациях датчика тип ошибки меняется с Text на Int.
+В [примере с датчиком](../examples/working/generic_method_errors.lsyn) интерфейс Source наследует Fetch. Реализация для Sensor[T, E] объявляет read с результатом Result[T] и create с результатом Result[Self]. Обе сигнатуры получают тип ошибки E до проверки тел. Поэтому create может возвращать только Ok. При двух специализациях датчика тип ошибки меняется с Text на Int.
 
 Компилятор подставляет Self и аргументы интерфейса в тип результата требуемого метода. Подстановка может превратить сам параметр R в Result[T, E]. Затем компилятор проверяет форму Result, переносит E в объявление метода и сверяет полную сигнатуру с интерфейсом. Написанный автором тип успеха сохраняется для проверки. При расширении учитывается лимит узлов типов интерфейсов. Подстановка не копирует параметры и выражения контрактов ради чтения одного типа.
 
@@ -3432,7 +3432,7 @@ function read_utf8(path: Text) -> Result[Text]:
 
 ## Вывод ошибок при специализации (ADR 249)
 
-В [примере с показаниями](../examples/working/specialized_errors.lang) один и тот же метод Reading.read вызывается с разными типами данных. Для Reading[Int, Text] результатом будет Result[Int, Text], для Reading[Text, Int] получится Result[Text, Int]. В обоих случаях метод передаёт ошибку из обобщённой функции. Обязательный тип ошибки из контракта интерфейса по-прежнему имеет приоритет.
+В [примере с показаниями](../examples/working/specialized_errors.lsyn) один и тот же метод Reading.read вызывается с разными типами данных. Для Reading[Int, Text] результатом будет Result[Int, Text], для Reading[Text, Int] получится Result[Text, Int]. В обоих случаях метод передаёт ошибку из обобщённой функции. Обязательный тип ошибки из контракта интерфейса по-прежнему имеет приоритет.
 
 **Порядок проверки.** Сначала компилятор определяет аргументы шаблона по аргументам вызова, ожидаемому типу успеха и явным параметрам. Если ошибка неизвестна, компилятор регистрирует конкретную специализацию и проверяет её тело. После публикации результата он продолжает проверку вызывающей функции. Для ссылки на функцию действует тот же порядок. Аннотация вызывающего кода проверяется с полученным типом. Для цикла вывода нужен явный тип ошибки у одного из участников. Количество специализаций, объём развёрнутых типов и число попыток вывода ограничены.
 
@@ -3461,8 +3461,8 @@ function read_utf8(path: Text) -> Result[Text]:
 [Воспроизводимый тест](../compiler/benchmark-inference.py) измеряет пиковый RSS каждого дочернего процесса check через wait4 и печатает все наблюдения в JSON Lines. Первый вариант использует одну общую специализацию. Второй создаёт отдельную структуру причины для каждой функции и вызывает sample[T], возвращающую Err(value). Для явного результата используется Result[Int, T].
 
 ~~~sh
-python3 compiler/benchmark-inference.py build/compiler/new-lang
-python3 compiler/benchmark-inference.py build/compiler/new-lang --distinct
+python3 compiler/benchmark-inference.py build/compiler/syntrel
+python3 compiler/benchmark-inference.py build/compiler/syntrel --distinct
 ~~~
 
 Медианы трёх запусков на macOS AArch64 через wait4 в МиБ.
@@ -3495,8 +3495,8 @@ python3 compiler/benchmark-inference.py build/compiler/new-lang --distinct
 Воспроизведение через [benchmark-inference.py](../compiler/benchmark-inference.py) для каждого сравниваемого бинарника выполняется двумя командами.
 
 ~~~sh
-python3 compiler/benchmark-inference.py build/compiler/new-lang --distinct --counts 3000 --repeat 5
-python3 compiler/benchmark-inference.py build/compiler/new-lang --distinct --counts 3000 --repeat 5 --session
+python3 compiler/benchmark-inference.py build/compiler/syntrel --distinct --counts 3000 --repeat 5
+python3 compiler/benchmark-inference.py build/compiler/syntrel --distinct --counts 3000 --repeat 5 --session
 ~~~
 
 [Проверки сессии](../compiler/tests/session_tests.cpp) охватывают порядок функций и замыканий, вытеснение в очереди из двух записей и отказ при проверке эффектов. В серии из 1 000 правок меняются тип ошибки, значение и позиции в исходнике. После каждой правки проверяются бюджет и исполнение, после каждой пятидесятой итерации результат сравнивается с MIR чистой сборки. [Сквозной тест](../compiler/tests/cli_inferred_errors.py) дополнительно проверяет AOT. Из шести функций при повторной сборке переиспользуются шесть. После правки тела замыкания и ожидаемого значения переиспользуются четыре.
@@ -3506,10 +3506,10 @@ python3 compiler/benchmark-inference.py build/compiler/new-lang --distinct --cou
 Команда check-api принимает два исходных файла в порядке от опубликованной версии к предлагаемой. Каждая версия загружается со своими зависимостями и проходит обычную проверку компилятора. Код приложения при этом не выполняется. Для разных каталогов рекомендуется явно указать одно и то же имя модуля в обоих файлах.
 
 ~~~sh
-build/compiler/new-lang check-api examples/api/v1/sensor.lang examples/api/v2/sensor.lang
+build/compiler/syntrel check-api examples/api/v1/sensor.lsyn examples/api/v2/sensor.lsyn
 ~~~
 
-В [первой версии](../examples/api/v1/sensor.lang) read_count возвращает только текстовую причину ошибки. Во [второй](../examples/api/v2/sensor.lang) появилась ветка с целочисленной причиной. Хотя запись Result[Int] в объявлении сохранилась, изменился тип, который должен уметь обрабатывать клиент. Вывод проверки содержит обе строки.
+В [первой версии](../examples/api/v1/sensor.lsyn) read_count возвращает только текстовую причину ошибки. Во [второй](../examples/api/v2/sensor.lsyn) появилась ветка с целочисленной причиной. Хотя запись Result[Int] в объявлении сохранилась, изменился тип, который должен уметь обрабатывать клиент. Вывод проверки содержит обе строки.
 
 ~~~text
 BREAK sensor::read_count  result changed from Result[Int, Text] to Result[Int, Int | Text]
@@ -3537,10 +3537,10 @@ ADD sensor::maximum  function
 У обобщённой функции тип ошибки и эффекты могут зависеть от аргументов типа. Чтобы проверить конкретное использование библиотеки, можно передать исходный файл приложения в check-api. Компилятор проверяет его с обеими версиями библиотеки без запуска программы и без записи бинарников на диск.
 
 ~~~sh
-build/compiler/new-lang check-api examples/api/v1/batch.lang examples/api/v2/batch.lang --client examples/api/client.lang
+build/compiler/syntrel check-api examples/api/v1/batch.lsyn examples/api/v2/batch.lsyn --client examples/api/client.lsyn
 ~~~
 
-В [первой версии batch](../examples/api/v1/batch.lang) пустой список даёт текстовую ошибку. Во [второй](../examples/api/v2/batch.lang) превышение лимита возвращает длину списка. [Клиент](../examples/api/client.lang) вызывает first для Int и Text и распространяет ошибки через ?. Программа проходит проверку с обеими версиями. Команда всё равно возвращает код 3, так как изменился тип ошибки обеих специализаций.
+В [первой версии batch](../examples/api/v1/batch.lsyn) пустой список даёт текстовую ошибку. Во [второй](../examples/api/v2/batch.lsyn) превышение лимита возвращает длину списка. [Клиент](../examples/api/client.lsyn) вызывает first для Int и Text и распространяет ошибки через ?. Программа проходит проверку с обеими версиями. Команда всё равно возвращает код 3, так как изменился тип ошибки обеих специализаций.
 
 ~~~text
 BREAK batch::first::[Int]  result changed from Result[Int, Text] to Result[Int, Text | UInt[64]]
@@ -3561,11 +3561,11 @@ CLIENT checked 2 baseline specializations and 2 candidate specializations
 У команды check-api параметр --client можно указывать несколько раз. Каждая пара проверок использует исходники одного приложения. Совпадающие имена пользовательских типов из разных приложений сохраняют свои определения. В памяти одновременно нужны исходники двух версий библиотеки и текущей пары проверок клиента. После сравнения пары остаются отметки о проверенных шаблонах и общий результат.
 
 ~~~sh
-build/compiler/new-lang check-api examples/api/v1/batch.lang examples/api/v2/batch.lang \
-    --client examples/api/status_client.lang --client examples/api/client.lang
+build/compiler/syntrel check-api examples/api/v1/batch.lsyn examples/api/v2/batch.lsyn \
+    --client examples/api/status_client.lsyn --client examples/api/client.lsyn
 ~~~
 
-[Клиент статусов](../examples/api/status_client.lang) ожидает Result[Bool, Text]. С новой версией проверка этого присваивания завершается ошибкой. [Клиент измерений](../examples/api/client.lang) распространяет ошибку через ? и продолжает компилироваться. Команда показывает причину отказа первой программы и изменения обеих специализаций второй. Итоговый код равен 3.
+[Клиент статусов](../examples/api/status_client.lsyn) ожидает Result[Bool, Text]. С новой версией проверка этого присваивания завершается ошибкой. [Клиент измерений](../examples/api/client.lsyn) распространяет ошибку через ? и продолжает компилироваться. Команда показывает причину отказа первой программы и изменения обеих специализаций второй. Итоговый код равен 3.
 
 **Общий результат.** [Сравнение](../compiler/src/api_check.cpp) проверяет конкретные специализации внутри каждой пары. Декларации сравниваются один раз с учётом всех проверенных шаблонов. Если разные клиенты используют разные обобщённые функции, их покрытие суммируется. Шаблон с выводимыми эффектами или результатом без проверенных вызовов остаётся в REVIEW. Проверка остальных приложений продолжается после ошибки отдельного клиента. Неудачная проверка исходного клиента или конфликт исходников даёт код 1 с приоритетом над несовместимостью. При успешной проверке исходных программ действуют коды ADR 252.
 
@@ -3586,10 +3586,10 @@ build/compiler/new-lang check-api examples/api/v1/batch.lang examples/api/v2/bat
 Команда check-api с параметром --component строит для указанной функции контракты component v1 по двум версиям исходников. Сравнение не требует компоновки, загрузки библиотеки и вызова её кода. Можно повторить --component для нескольких точек входа. Проверка клиентских исходников через --client запускается отдельно.
 
 ~~~sh
-build/compiler/new-lang check-api examples/api/v1/sensor.lang examples/api/v2/sensor.lang --component read_count
+build/compiler/syntrel check-api examples/api/v1/sensor.lsyn examples/api/v2/sensor.lsyn --component read_count
 ~~~
 
-У [версии v1](../examples/api/v1/sensor.lang) возможна одна текстовая причина отказа. В [версии v2](../examples/api/v2/sensor.lang) появляется ещё целочисленная причина. Команда возвращает код 3 и показывает оба типа результата. Даже вызов с успешным значением 5 будет отклонён загрузчиком v1 до входа в функцию v2.
+У [версии v1](../examples/api/v1/sensor.lsyn) возможна одна текстовая причина отказа. В [версии v2](../examples/api/v2/sensor.lsyn) появляется ещё целочисленная причина. Команда возвращает код 3 и показывает оба типа результата. Даже вызов с успешным значением 5 будет отклонён загрузчиком v1 до входа в функцию v2.
 
 **Правила.** [Загрузчик и проверка исходников](../compiler/src/component.cpp) используют общий критерий совпадения размеров упакованных аргументов, размера результата и байтов описания контракта. Учитываются полное имя функции, опубликованные эффекты, режимы параметров, вложенные типы, имена и порядок полей, ограничения и варианты перечислений. Имена параметров в двоичное описание не входят. Сужение набора эффектов может быть допустимо при пересборке клиента из исходников, но загрузчик требует точного совпадения опубликованной границы. Выбирать можно и функции без public, доступные через build-component.
 
@@ -3604,14 +3604,14 @@ build/compiler/new-lang check-api examples/api/v1/sensor.lang examples/api/v2/se
 Когда поставщик передаёт только библиотеку, клиент может сверить её с локальным описанием функции. Для проверки достаточно исходников клиента и самого файла компонента. Например, соберём датчик v2 и проверим его для двух клиентов.
 
 ~~~sh
-build/compiler/new-lang build-component examples/api/v2/sensor.lang read_count /tmp/sensor.nlang
-build/compiler/new-lang check-component examples/api/v2/sensor.lang read_count /tmp/sensor.nlang
-build/compiler/new-lang check-component examples/api/v1/sensor.lang read_count /tmp/sensor.nlang
+build/compiler/syntrel build-component examples/api/v2/sensor.lsyn read_count /tmp/sensor.nlang
+build/compiler/syntrel check-component examples/api/v2/sensor.lsyn read_count /tmp/sensor.nlang
+build/compiler/syntrel check-component examples/api/v1/sensor.lsyn read_count /tmp/sensor.nlang
 ~~~
 
 Первая проверка возвращает 0. Вторая возвращает 1 с диагностикой `E_COMPONENT_ABI` на объявлении клиента v1. Расширенный набор ошибок изменил двоичный контракт. Чтобы увидеть разницу типов при наличии обоих исходников, используйте [check-api с флагом --component](#сравнение-контрактов-загружаемых-компонентов-adr-256).
 
-[Инспектор](../compiler/src/component_inspect.cpp) читает обычный файл до 256 МиБ в память и находит экспортированный дескриптор `new_lang_component_v1` через LLVM Object. Адреса в библиотеке переводятся в диапазоны байтов секций с учётом перемещений. Код библиотеки и её инициализаторы не запускаются. Поддержаны 64-битные little-endian библиотеки AArch64 и x86-64 в форматах Mach-O с таблицей экспортов и обычными либо цепочечными перемещениями и ELF с динамическими символами и RELA либо RELR. Универсальные файлы Mach-O с несколькими архитектурами нужно предварительно разделить.
+[Инспектор](../compiler/src/component_inspect.cpp) читает обычный файл до 256 МиБ в память и находит экспортированный дескриптор `syntrel_component_v1` через LLVM Object. Адреса в библиотеке переводятся в диапазоны байтов секций с учётом перемещений. Код библиотеки и её инициализаторы не запускаются. Поддержаны 64-битные little-endian библиотеки AArch64 и x86-64 в форматах Mach-O с таблицей экспортов и обычными либо цепочечными перемещениями и ELF с динамическими символами и RELA либо RELR. Универсальные файлы Mach-O с несколькими архитектурами нужно предварительно разделить.
 
 Критерии проверки заголовка, выбора точки входа и совпадения контракта общие с [загрузчиком](../compiler/src/component.cpp). Инспектор проверяет также диапазон таблицы мест вызова и наличие требуемых экспортов. Для работы с другой архитектурой можно сверить контракт локально. Возможность запуска на конкретной машине зависит также от ОС, архитектуры, зависимостей и версии runtime. Результат относится к прочитанной копии. При запуске загрузчик заново проверяет дескриптор. Проверка рассчитана на доверенные артефакты и не устанавливает подлинность библиотеки или корректность машинного кода.
 
@@ -3622,7 +3622,7 @@ build/compiler/new-lang check-component examples/api/v1/sensor.lang read_count /
 Пакет может публиковать сразу несколько модулей. Добавление функции в одном модуле и несовместимое изменение типа в другом требуют одной оценки для всего выпуска. Команда `check-release` читает два локальных манифеста, проверяет исходники и сопоставляет обнаруженные изменения с новой версией. Она не устанавливает зависимости и не публикует пакет.
 
 ~~~sh
-build/compiler/new-lang check-release examples/api/v1/package.nlpkg examples/api/v2/package.nlpkg --client batch examples/api/client.lang
+build/compiler/syntrel check-release examples/api/v1/package.nlpkg examples/api/v2/package.nlpkg --client batch examples/api/client.lsyn
 ~~~
 
 В [первой версии](../examples/api/v1/package.nlpkg) манифест выглядит так.
@@ -3643,7 +3643,7 @@ component sensor.read_count
 
 * `package` задаёт одно имя, одинаковое у обеих версий. Имена состоят из разделённых точками идентификаторов с латинскими буквами, цифрами и подчёркиванием. Первый символ идентификатора не может быть цифрой.
 * `version` задаёт версию выпуска вида `MAJOR.MINOR.PATCH`. Части записываются десятичными числами без ведущих нулей. Метаданные сборки после `+` не влияют на порядок. Правила для [предварительных версий](#предварительные-версии-пакетов-adr-263) описаны в ADR 263.
-* `module` объявляет публичный модуль. Для проверки выпуска нужен хотя бы один модуль с публичными объявлениями. Имя `io.sample` соответствует файлу `io/sample.lang` относительно каталога манифеста. Внутренние импорты разрешаются от того же корня. Через вспомогательные модули можно реализовать API, не публикуя их отдельно.
+* `module` объявляет публичный модуль. Для проверки выпуска нужен хотя бы один модуль с публичными объявлениями. Имя `io.sample` соответствует файлу `io/sample.lsyn` относительно каталога манифеста. Внутренние импорты разрешаются от того же корня. Через вспомогательные модули можно реализовать API, не публикуя их отдельно.
 * `component` дополнительно фиксирует контракт component v1 публичной функции из перечисленных модулей. Даже совместимое для исходных клиентов сужение эффектов меняет байты контракта. Удаление директивы снимает ранее заявленную двоичную гарантию и считается несовместимым изменением.
 
 Флаг `--client <модуль> <файл>` можно повторять. Для каждой пары используется [проверка специализаций по исходникам клиента](#проверка-нескольких-клиентов-и-общих-модулей-adr-254). Модуль должен присутствовать в обеих версиях. Клиент проверяется с графом выбранного модуля. Остальные его импорты разрешаются по правилам `check-api --client`. Успешные примеры дают сведения только о проверенных специализациях.
@@ -3664,7 +3664,7 @@ component sensor.read_count
 
 ## Локальные зависимости пакетов (ADR 259)
 
-Приложение может использовать исходники соседней библиотеки прямо из её каталога. [Пример monitor](../examples/packages/monitor/main.lang) импортирует функцию `maximum` из модуля `sensor`. [Манифест приложения](../examples/packages/monitor/package.nlpkg) указывает диапазон версий и расположение [пакета telemetry](../examples/api/v2/package.nlpkg).
+Приложение может использовать исходники соседней библиотеки прямо из её каталога. [Пример monitor](../examples/packages/monitor/main.lsyn) импортирует функцию `maximum` из модуля `sensor`. [Манифест приложения](../examples/packages/monitor/package.nlpkg) указывает диапазон версий и расположение [пакета telemetry](../examples/api/v2/package.nlpkg).
 
 ~~~text
 package monitor
@@ -3674,9 +3674,9 @@ dependency telemetry ^2.0.0 ../../api/v2/package.nlpkg
 
 ~~~sh
 app=examples/packages/monitor
-build/compiler/new-lang start --package "$app/package.nlpkg" "$app/main.lang"
-build/compiler/new-lang run --package "$app/package.nlpkg" "$app/main.lang" remaining 88
-build/compiler/new-lang build --package "$app/package.nlpkg" "$app/main.lang" /tmp/monitor
+build/compiler/syntrel start --package "$app/package.nlpkg" "$app/main.lsyn"
+build/compiler/syntrel run --package "$app/package.nlpkg" "$app/main.lsyn" remaining 88
+build/compiler/syntrel build --package "$app/package.nlpkg" "$app/main.lsyn" /tmp/monitor
 /tmp/monitor
 ~~~
 
@@ -3698,7 +3698,7 @@ build/compiler/new-lang build --package "$app/package.nlpkg" "$app/main.lang" /t
 
 ## Изоляция версий пакетов и одноимённых модулей (ADR 260)
 
-В [примере сравнения датчиков](../examples/packages/compare/main.lang) обе версии библиотеки обрабатывают одно показание. Чтобы подключить их напрямую, [манифест](../examples/packages/compare/package.nlpkg) задаёт два псевдонима.
+В [примере сравнения датчиков](../examples/packages/compare/main.lsyn) обе версии библиотеки обрабатывают одно показание. Чтобы подключить их напрямую, [манифест](../examples/packages/compare/package.nlpkg) задаёт два псевдонима.
 
 ~~~text
 package compare
@@ -3716,7 +3716,7 @@ import current.sensor as latest
 
 ~~~sh
 app=examples/packages/compare
-build/compiler/new-lang start --package "$app/package.nlpkg" "$app/main.lang"
+build/compiler/syntrel start --package "$app/package.nlpkg" "$app/main.lsyn"
 ~~~
 
 Программа выводит `v1 accepted 101` и `v2 rejected 101`. У каждой версии свой тип результата функции `read_count`. При миграции можно сравнить обе реализации в одном процессе.
@@ -3745,11 +3745,11 @@ build/compiler/new-lang start --package "$app/package.nlpkg" "$app/main.lang"
 
 ~~~sh
 app=examples/packages/monitor
-build/compiler/new-lang lock --check "$app/package.nlpkg"
-build/compiler/new-lang start --package "$app/package.nlpkg" --locked "$app/main.lang"
+build/compiler/syntrel lock --check "$app/package.nlpkg"
+build/compiler/syntrel start --package "$app/package.nlpkg" --locked "$app/main.lsyn"
 ~~~
 
-После намеренного обновления локальных зависимостей выполните `build/compiler/new-lang lock "$app/package.nlpkg"`, проверьте изменения файла `package.nlpkg.lock` и сохраните его вместе с манифестом. Повторный запуск с теми же данными сохраняет файл без перезаписи. Обновление выполняется через временный файл в том же каталоге. При ошибке анализа прежняя версия остаётся на месте.
+После намеренного обновления локальных зависимостей выполните `build/compiler/syntrel lock "$app/package.nlpkg"`, проверьте изменения файла `package.nlpkg.lock` и сохраните его вместе с манифестом. Повторный запуск с теми же данными сохраняет файл без перезаписи. Обновление выполняется через временный файл в том же каталоге. При ошибке анализа прежняя версия остаётся на месте.
 
 ### Версии
 
@@ -3781,7 +3781,7 @@ build/compiler/new-lang start --package "$app/package.nlpkg" --locked "$app/main
 
 ## Выбор версий из локального каталога (ADR 262)
 
-В [примере доставки](../examples/packages/catalog/main.lang) магазин создаёт предложение `Quote`, а склад принимает его для расчёта стоимости. Если они выберут разные версии библиотеки, типы предложений будут различаться. В [манифесте](../examples/packages/catalog/package.nlpkg) у обоих потребителей есть выбор.
+В [примере доставки](../examples/packages/catalog/main.lsyn) магазин создаёт предложение `Quote`, а склад принимает его для расчёта стоимости. Если они выберут разные версии библиотеки, типы предложений будут различаться. В [манифесте](../examples/packages/catalog/package.nlpkg) у обоих потребителей есть выбор.
 
 ~~~text
 dependency shop=rates ^1.0.0 rates
@@ -3792,11 +3792,11 @@ dependency warehouse=rates ~1.1.0 rates
 
 ~~~sh
 app=examples/packages/catalog
-build/compiler/new-lang lock --check "$app/package.nlpkg"
-build/compiler/new-lang start --package "$app/package.nlpkg" --locked "$app/main.lang"
+build/compiler/syntrel lock --check "$app/package.nlpkg"
+build/compiler/syntrel start --package "$app/package.nlpkg" --locked "$app/main.lsyn"
 ~~~
 
-Программа печатает `Shipping: 30`. Для пересмотра выбора после добавления версий выполните `build/compiler/new-lang lock "$app/package.nlpkg"`.
+Программа печатает `Shipping: 30`. Для пересмотра выбора после добавления версий выполните `build/compiler/syntrel lock "$app/package.nlpkg"`.
 
 ### Правила поиска
 
@@ -3815,7 +3815,7 @@ build/compiler/new-lang start --package "$app/package.nlpkg" --locked "$app/main
 
 ## Предварительные версии пакетов (ADR 263)
 
-В [демонстрационном приложении](../examples/packages/preview/main.lang) одна и та же доставка оценивается по действующему тарифу и по тарифу следующего выпуска. Оба расчёта используют [общий каталог](../examples/packages/catalog/rates). Выбор версий задан в [манифесте](../examples/packages/preview/package.nlpkg).
+В [демонстрационном приложении](../examples/packages/preview/main.lsyn) одна и та же доставка оценивается по действующему тарифу и по тарифу следующего выпуска. Оба расчёта используют [общий каталог](../examples/packages/catalog/rates). Выбор версий задан в [манифесте](../examples/packages/preview/package.nlpkg).
 
 ~~~text
 dependency stable=rates ~1.1.0 ../catalog/rates
@@ -3826,8 +3826,8 @@ dependency trial=rates >=1.1.1-rc.1,<1.1.1 ../catalog/rates
 
 ~~~sh
 app=examples/packages/preview
-build/compiler/new-lang lock --check "$app/package.nlpkg"
-build/compiler/new-lang start --package "$app/package.nlpkg" --locked "$app/main.lang"
+build/compiler/syntrel lock --check "$app/package.nlpkg"
+build/compiler/syntrel start --package "$app/package.nlpkg" --locked "$app/main.lsyn"
 ~~~
 
 Ожидаемый вывод — `Stable: 30, preview: 33, difference: 3`.
@@ -3868,19 +3868,19 @@ dependency telemetry ^2.0.0 git+https://example.org/team/telemetry.git#012345678
 ### Рабочий процесс
 
 ~~~sh
-new-lang fetch package.nlpkg
-new-lang lock package.nlpkg
-new-lang build --package package.nlpkg --locked main.lang monitor
+syntrel fetch package.nlpkg
+syntrel lock package.nlpkg
+syntrel build --package package.nlpkg --locked main.lsyn monitor
 ~~~
 
 * При первом подключении `fetch` загружает недостающие снимки. Команда `lock` фиксирует идентификаторы коммитов, манифесты, привязки и контрольные суммы исходников. В проекте следует сохранить манифест и файл `package.nlpkg.lock`.
 * В новой рабочей копии с готовой фиксацией достаточно `fetch`. Загрузчик проверяет выбранный граф и исходники по имеющейся фиксации до замены файла. Для полной автономной проверки есть `lock --check`.
-* При намеренной смене коммита исправьте манифест, выполните `new-lang fetch --update package.nlpkg`, затем `new-lang lock package.nlpkg` и проверьте изменения фиксации. Флаг `--update` разрешает заново выбрать граф, включая версии из локальных каталогов. До обновления фиксации сборка с прежним файлом может сообщать о расхождении.
+* При намеренной смене коммита исправьте манифест, выполните `syntrel fetch --update package.nlpkg`, затем `syntrel lock package.nlpkg` и проверьте изменения фиксации. Флаг `--update` разрешает заново выбрать граф, включая версии из локальных каталогов. До обновления фиксации сборка с прежним файлом может сообщать о расхождении.
 * Команды исполнения, сборки и проверки не вызывают Git и не скачивают отсутствующие зависимости. Диагностика `E_FETCH` указывает на проблему источника. При конфликте с файлом фиксации возникает `E_LOCK`.
 
 ### Хранение и ограничения
 
-[Загрузчик](../compiler/src/git_sources.cpp) вызывает системный Git с отдельными аргументами и временным пустым репозиторием. Он получает указанный коммит с глубиной 1 и проверяет его идентификатор. Исходники читаются из объектов Git без создания рабочего дерева. В файл `package.nlpkg.sources` входят корневой манифест и обычные файлы `.lang` с путями, соответствующими именам модулей. Символические ссылки вместо модулей отклоняются. История Git, исполняемые скрипты установки и произвольные файлы проекта не копируются в набор исходников.
+[Загрузчик](../compiler/src/git_sources.cpp) вызывает системный Git с отдельными аргументами и временным пустым репозиторием. Он получает указанный коммит с глубиной 1 и проверяет его идентификатор. Исходники читаются из объектов Git без создания рабочего дерева. В файл `package.nlpkg.sources` входят корневой манифест и обычные файлы `.lsyn` с путями, соответствующими именам модулей. Символические ссылки вместо модулей отклоняются. История Git, исполняемые скрипты установки и произвольные файлы проекта не копируются в набор исходников.
 
 Для каждого корневого манифеста существует один файл снимков. Повторный `fetch` использует имеющиеся данные и пропускает запись при совпадении содержимого. При успешном обновлении в новом файле остаются только снимки выбранного графа. Старая версия заменяется через временный файл. Файл содержит контрольную сумму для обнаружения повреждений. При повреждении команды останавливаются, сохраняя исходный файл. Его можно переместить в другое место и повторить `fetch` при наличии доступа к зафиксированным коммитам.
 
@@ -3895,10 +3895,10 @@ new-lang build --package package.nlpkg --locked main.lang monitor
 Для получения частного пакета пользователь указывает доверенную программу, которая выдаёт учётные данные по [протоколу помощников Git](https://git-scm.com/docs/gitcredentials). В манифесте остаётся обычная зависимость с полным идентификатором коммита. Пример для сервера со своим центром сертификации
 
 ```sh
-new-lang fetch --ca-file company-ca.pem \
+syntrel fetch --ca-file company-ca.pem \
     --credential-helper https://git.example.org/team/tools.git /opt/team/bin/git-reader \
     package.nlpkg
-new-lang lock package.nlpkg
+syntrel lock package.nlpkg
 ```
 
 [Загрузчик](../compiler/src/git_sources.cpp) сравнивает URL из команды с адресом зависимости после удаления префикса `git+` и части с коммитом. Совпадение должно быть точным. Другому репозиторию на том же сервере нужен отдельный параметр `--credential-helper`. Это относится и к транзитивным зависимостям. Выбор программы доступен только из командной строки. Нужен абсолютный путь к исполняемому файлу.
@@ -3927,17 +3927,17 @@ dependency wrapper ^2.0.0 registry
 
 Директива `registry` разрешена только в корневом манифесте. В последнем поле зависимости слово `registry` означает поиск по этому индексу. Для локального каталога с таким именем используйте `./registry`. Вложенный пакет может указать `dependency tools 1.0.0 registry`. Тогда [решатель](../compiler/src/package.cpp) предпочтёт общую версию 1.0.0, даже если для корневой зависимости доступна 1.1.0. Правила диапазонов, предварительных версий и изоляции совпадают с локальными каталогами.
 
-1. Выполните `new-lang fetch package.nlpkg`. Для закрытых репозиториев задайте [помощника для каждого URL](#закрытые-git-репозитории-по-https-adr-265), включая сам индекс.
-2. Выполните `new-lang lock package.nlpkg`. Файл фиксации содержит идентификатор снимка индекса, адреса с коммитами выбранных выпусков, граф, контрольные суммы манифестов и модулей.
-3. Проверьте автономный запуск командой `new-lang start --package package.nlpkg --locked main.lang`. На чистой машине с тем же манифестом и файлом фиксации предварительно выполните `fetch`.
-4. Для перехода на обновлённый индекс замените коммит в корневом манифесте, выполните `new-lang fetch --update package.nlpkg`, затем `new-lang lock package.nlpkg` и проверьте изменения.
+1. Выполните `syntrel fetch package.nlpkg`. Для закрытых репозиториев задайте [помощника для каждого URL](#закрытые-git-репозитории-по-https-adr-265), включая сам индекс.
+2. Выполните `syntrel lock package.nlpkg`. Файл фиксации содержит идентификатор снимка индекса, адреса с коммитами выбранных выпусков, граф, контрольные суммы манифестов и модулей.
+3. Проверьте автономный запуск командой `syntrel start --package package.nlpkg --locked main.lsyn`. На чистой машине с тем же манифестом и файлом фиксации предварительно выполните `fetch`.
+4. Для перехода на обновлённый индекс замените коммит в корневом манифесте, выполните `syntrel fetch --update package.nlpkg`, затем `syntrel lock package.nlpkg` и проверьте изменения.
 
 ### Формат индекса
 
 В корне репозитория нужен обычный файл `registry.nlindex`. После заголовка каждая запись содержит имя, точную версию и HTTPS-источник с полным коммитом. Пример с условными данными
 
 ```text
-new-lang-registry 1
+syntrel-registry 1
 tools 1.0.0 git+https://git.example.org/team/tools.git#2222222222222222222222222222222222222222
 tools 1.1.0 git+https://git.example.org/team/tools.git#3333333333333333333333333333333333333333
 wrapper 2.0.0 git+https://git.example.org/team/wrapper.git#4444444444444444444444444444444444444444
@@ -3962,7 +3962,7 @@ wrapper 2.0.0 git+https://git.example.org/team/wrapper.git#444444444444444444444
 Из каталога с локальной копией репозитория индекса выполните команду, заменив пример URL и коммита данными выпуска.
 
 ```sh
-new-lang registry-add registry.nlindex \
+syntrel registry-add registry.nlindex \
     'git+https://git.example.org/team/tools.git#2222222222222222222222222222222222222222'
 ```
 
@@ -3975,7 +3975,7 @@ new-lang registry-add registry.nlindex \
 Для CI возьмите индекс из доверенной базовой ревизии и сравните с предлагаемым файлом.
 
 ```sh
-new-lang check-registry previous.nlindex registry.nlindex
+syntrel check-registry previous.nlindex registry.nlindex
 ```
 
 Команда без сети проверяет формат и ограничения обоих файлов, сравнивает записи по имени и версии, выводит число добавленных выпусков. Удаление либо изменение существующей записи приводит к коду завершения 1. Перестановка строк и изменение комментариев разрешены. Содержимое удалённых репозиториев при этом не проверяется.
@@ -4005,7 +4005,7 @@ new-lang check-registry previous.nlindex registry.nlindex
 Команда `registry-add` продолжает проверку публичных модулей после MIR. По умолчанию LLVM генерирует объектный код для платформы запуска компилятора. Чтобы проверить один и тот же снимок для нескольких платформ, укажите каждую через `--target`. Явный список заменяет цель по умолчанию. Пример с условным источником
 
 ```sh
-new-lang registry-add \
+syntrel registry-add \
     --target arm64-apple-macosx15.0.0 \
     --target x86_64-unknown-linux-gnu \
     --target aarch64-unknown-linux-gnu \
@@ -4033,10 +4033,10 @@ val label = keep("samples")
 console.write_line(f"{label}: {count}")?
 ```
 
-Сохраните файл как `example.lang` в отдельном каталоге клиентских примеров. Подставьте адрес проверяемого пакета и полный коммит.
+Сохраните файл как `example.lsyn` в отдельном каталоге клиентских примеров. Подставьте адрес проверяемого пакета и полный коммит.
 
 ```sh
-new-lang registry-add --client clients/example.lang \
+syntrel registry-add --client clients/example.lsyn \
     --target host --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
     registry.nlindex 'git+https://git.example.org/team/tools.git#2222222222222222222222222222222222222222'
 ```
@@ -4051,11 +4051,11 @@ new-lang registry-add --client clients/example.lang \
 
 ## Тестовые функции и проверка выпуска (ADR 271)
 
-[Пример из учебника](../docs/tutorial/examples/stats_test.lang) проверяет расчёт среднего для пустой выборки, двух чисел разного знака и нуля.
+[Пример из учебника](../docs/tutorial/examples/stats_test.lsyn) проверяет расчёт среднего для пустой выборки, двух чисел разного знака и нуля.
 
 ```sh
-new-lang test docs/tutorial/examples/stats_test.lang
-new-lang test --package package.nlpkg --locked --steps 10000 --trace first.lang second.lang
+syntrel test docs/tutorial/examples/stats_test.lsyn
+syntrel test --package package.nlpkg --locked --steps 10000 --trace first.lsyn second.lsyn
 ```
 
 Атрибут `@test` допустим один раз перед обычной функцией верхнего уровня без параметров типа и аргументов. Результат должен быть `Unit`. Совмещение с `@entry` запрещено. При обычном запуске приложения атрибут не вызывает функцию.
@@ -4067,7 +4067,7 @@ new-lang test --package package.nlpkg --locked --steps 10000 --trace first.lang 
 ### Проверка перед добавлением выпуска
 
 ```sh
-new-lang registry-add --test-client clients/checks.lang --client clients/example.lang \
+syntrel registry-add --test-client clients/checks.lsyn --client clients/example.lsyn \
     registry.nlindex 'git+https://git.example.org/team/tools.git#2222222222222222222222222222222222222222'
 ```
 
@@ -4078,11 +4078,11 @@ new-lang registry-add --test-client clients/checks.lang --client clients/example
 ## Проверка тестов в двух режимах (ADR 272)
 
 ```sh
-new-lang test --jit docs/tutorial/examples/stats_test.lang
-new-lang test --both --trace --steps 10000 docs/tutorial/examples/stats_test.lang
+syntrel test --jit docs/tutorial/examples/stats_test.lsyn
+syntrel test --both --trace --steps 10000 docs/tutorial/examples/stats_test.lsyn
 ```
 
-Без флагов `new-lang test` использует интерпретатор. Параметр `--jit` выбирает LLVM JIT. Параметр `--both` запускает каждый тест сначала в интерпретаторе, затем через JIT. Оба режима получают один проверенный MIR, отдельное состояние и одинаковые полные лимиты. Режим выбирается один раз перед первым файлом, после параметров пакета. Для `registry-add --test-client` сохраняется интерпретатор.
+Без флагов `syntrel test` использует интерпретатор. Параметр `--jit` выбирает LLVM JIT. Параметр `--both` запускает каждый тест сначала в интерпретаторе, затем через JIT. Оба режима получают один проверенный MIR, отдельное состояние и одинаковые полные лимиты. Режим выбирается один раз перед первым файлом, после параметров пакета. Для `registry-add --test-client` сохраняется интерпретатор.
 
 [Исполнитель](../compiler/src/test_runner.hpp) проверяет ограничение на эффект ввода-вывода до выбора движка. В режиме сравнения он выполняет второй запуск даже после диагностируемой ошибки первого. Оба успешных запуска дают один пройденный тест. При совпадении кода ошибки и её исходного диапазона тест считается проваленным, печатается одна диагностика. При различии выдаётся `E_TEST_MISMATCH` с указанием исхода каждого запуска и доступными позициями ошибок. Сравнение не учитывает текст сообщений, трассы, время работы и промежуточные значения. Если целевая платформа JIT недоступна, успешный запуск интерпретатора не скрывает этот отказ.
 
@@ -4102,7 +4102,7 @@ python3 compiler/package-sdk.py --verify build/sdk-next
 
 Используйте новые каталоги назначения. Параметр `--reuse` не переключает активную установку. Для этого предусмотрена [отдельная команда](#локальное-обновление).
 
-[Упаковщик](../compiler/package-sdk.py) сверяет предыдущий комплект с его манифестом. Для каждой библиотеки и линковщика он сравнивает отпечаток исходного файла и аргументов изменения путей загрузки с записью в `share/new-lang/relocation.json`. Старый SDK без такой записи можно указать как источник. В этом случае все файлы подготавливаются заново и повторное использование станет доступно со следующей упаковки.
+[Упаковщик](../compiler/package-sdk.py) сверяет предыдущий комплект с его манифестом. Для каждой библиотеки и линковщика он сравнивает отпечаток исходного файла и аргументов изменения путей загрузки с записью в `share/syntrel/relocation.json`. Старый SDK без такой записи можно указать как источник. В этом случае все файлы подготавливаются заново и повторное использование станет доступно со следующей упаковки.
 
 При совпадении входных данных упаковщик клонирует уже подготовленный файл через `clonefile`. При отсутствии поддержки клонирования или разных файловых системах используется обычная копия. Ошибка нехватки места прерывает операцию. Копия сверяется с манифестом предыдущего комплекта. Для всех файлов Mach-O проверяются подпись и пути зависимостей. Компилятор, архивы среды выполнения и материалы учебника берутся из текущей сборки. Перед публикацией проверяется работа комплекта после перемещения.
 
@@ -4115,17 +4115,17 @@ python3 compiler/package-sdk.py --verify build/sdk-next
 На macOS из корня проекта соберите цель SDK и укажите каталог выбора версии. Для первой установки используйте отдельный каталог пользователя. При обновлении существующей установки в нём должны находиться ссылка `current` и журнал, созданные [командой активации](#локальное-обновление).
 
 ```sh
-home="$HOME/.local/opt/new-lang"
-cmake --build build --target new-lang-sdk --parallel 4
+home="$HOME/.local/opt/syntrel"
+cmake --build build --target syntrel-sdk --parallel 4
 python3 compiler/package-sdk.py --build build --update "$home"
-"$home/current/bin/new-lang" --version
+"$home/current/bin/syntrel" --version
 ```
 
 Команда упаковывает уже собранный SDK и автоматически использует текущий комплект для [повторного использования библиотек](#повторное-использование-библиотек-sdk-adr-273). Установка активируется после проверки манифеста, запуска компилятора, сборки и запуска контрольной программы. Одинаковый манифест сохраняет текущий путь и прежнюю точку отката. При наличии предыдущей версии переключиться обратно можно командой `python3 compiler/package-sdk.py --rollback "$home"`.
 
 ### Правила хранения
 
-* Установки, созданные через `--update`, размещаются в `.new-lang-managed` под именем контрольной суммы манифеста. В штатном состоянии сохраняются активная версия и одна предыдущая. Во время подготовки нового выпуска понадобится дополнительное место.
+* Установки, созданные через `--update`, размещаются в `.syntrel-managed` под именем контрольной суммы манифеста. В штатном состоянии сохраняются активная версия и одна предыдущая. Во время подготовки нового выпуска понадобится дополнительное место.
 * Очистка работает только при `--update`. Версии, установленные вручную через `--activate`, и комплекты из произвольных каталогов не удаляются. Указывать каталог SDK как каталог выбора версий нельзя.
 * Перед удалением старого комплекта проверяются служебная отметка, манифест, контрольные суммы, состав файлов и каталогов. Изменённые и посторонние комплекты могут занимать дополнительное место. Изменение файлов активного комплекта останавливает обновление до переключения.
 * Обновление и откат используют одну блокировку. При прерывании между записью журнала и заменой ссылки выбор определяет фактическое назначение `current`. Некорректный журнал останавливает операцию. После принудительного завершения процесса могут остаться временные каталоги. Автоматического удаления каталогов неизвестного происхождения нет.
@@ -4135,9 +4135,9 @@ python3 compiler/package-sdk.py --build build --update "$home"
 
 ## Нативный запуск тестов (ADR 275)
 
-`new-lang test --aot docs/tutorial/examples/stats_test.lang` проверяет нативный код на текущей машине. Для каждого явно указанного файла компилятор строит общий граф достижимости от его тестов и линкует один временный исполняемый файл. Общие функции попадают в него однократно. Скрипт, точка входа приложения и тесты зависимостей автоматически не запускаются. Тесты с выведенным эффектом ввода-вывода получают `E_TEST` и исключаются из таблицы вызовов.
+`syntrel test --aot docs/tutorial/examples/stats_test.lsyn` проверяет нативный код на текущей машине. Для каждого явно указанного файла компилятор строит общий граф достижимости от его тестов и линкует один временный исполняемый файл. Общие функции попадают в него однократно. Скрипт, точка входа приложения и тесты зависимостей автоматически не запускаются. Тесты с выведенным эффектом ввода-вывода получают `E_TEST` и исключаются из таблицы вызовов.
 
-Каждый тест запускается в новом процессе. Служебный флаг `NEW_LANG_PROCESS_TEST` включает разбор единственного номера теста. Обёртка проверяет размер аргумента и границы таблицы до выбора функции. У всех функций одна сигнатура без пользовательских аргументов с результатом Unit. Для обычных программ правила передачи аргументов сохраняются.
+Каждый тест запускается в новом процессе. Служебный флаг `SYNTREL_PROCESS_TEST` включает разбор единственного номера теста. Обёртка проверяет размер аргумента и границы таблицы до выбора функции. У всех функций одна сигнатура без пользовательских аргументов с результатом Unit. Для обычных программ правила передачи аргументов сохраняются.
 
 Лимиты исполнения применяются независимо к каждому тесту. `--wall-ms` ограничивает время дочернего процесса, до ADR 334 по умолчанию действовало ограничение в 30 000 мс. Сейчас таймаут задаётся явно. Компиляция и линковка в этот бюджет не входят. При таймауте родитель регистрирует `E_LIMIT` и переходит к следующей проверке. Диагностика нативного кода содержит координаты исходника, но может отличаться от интерпретатора оформлением. После обработки файла временный каталог удаляется при выходе из области владения.
 
@@ -4145,7 +4145,7 @@ python3 compiler/package-sdk.py --build build --update "$home"
 
 ## Устойчивая сортировка списков (ADR 276)
 
-В [std.list](../stdlib/std/list.lang) доступны три функции. Каждая возвращает список и сохраняет исходное значение. Внутри группы равных элементов сохраняется исходный порядок.
+В [std.list](../stdlib/std/list.lsyn) доступны три функции. Каждая возвращает список и сохраняет исходное значение. Внутри группы равных элементов сохраняется исходный порядок.
 
 | Вызов | Правило |
 |---|---|
@@ -4157,21 +4157,21 @@ python3 compiler/package-sdk.py --build build --update "$home"
 
 Итеративное слияние удваивает ширину отсортированных участков. При равенстве берём элемент слева. Последний участок может быть неполным. Границы вычисляются через оставшуюся длину, удвоение ширины происходит только при наличии следующего прохода. Число сравнений ограничено O(n log n), на одном проходе требуется O(n) дополнительных элементов. Для ключей используется временный список пар, поэтому сами значения могут не поддерживать сравнение.
 
-[Проверки](../compiler/tests/cli_sort.py) сравнивают результаты с Python в трёх режимах, проверяют неизменность входа и отказ для ключа с вводом-выводом. В [примере рейтинга](tutorial/examples/ranking.lang) при равенстве баллов сохраняется порядок регистрации.
+[Проверки](../compiler/tests/cli_sort.py) сравнивают результаты с Python в трёх режимах, проверяют неизменность входа и отказ для ключа с вводом-выводом. В [примере рейтинга](tutorial/examples/ranking.lsyn) при равенстве баллов сохраняется порядок регистрации.
 
 ## Потоковая свёртка по ключу (ADR 277)
 
-[std.reader](../stdlib/std/reader.lang) поддерживает два вида изменяемого источника. `fold_by(inout source, key, initial, combine)` принимает `Input[T]` и возвращает `Map[K, A]`. У `try_fold_by` вход имеет тип `Input[Result[T, E]]`, результат имеет тип `Result[Map[K, A], E]`. Пустой поток даёт пустой словарь. Первая ошибка входа передаётся вызывающему коду без вызова обработчиков для ошибочной строки и без запроса следующего элемента. При этом уже потреблённые элементы остаются потреблёнными.
+[std.reader](../stdlib/std/reader.lsyn) поддерживает два вида изменяемого источника. `fold_by(inout source, key, initial, combine)` принимает `Input[T]` и возвращает `Map[K, A]`. У `try_fold_by` вход имеет тип `Input[Result[T, E]]`, результат имеет тип `Result[Map[K, A], E]`. Пустой поток даёт пустой словарь. Первая ошибка входа передаётся вызывающему коду без вызова обработчиков для ошибочной строки и без запроса следующего элемента. При этом уже потреблённые элементы остаются потреблёнными.
 
 На каждом успешном шаге вычисляется ключ, затем `Map.accumulate(key, initial, item, combine)` применяет `combine` к текущему аккумулятору группы и исходному элементу. У новой группы первое вычисление получает `initial`. Семантика значений сохраняет независимость групп. Обе переданные функции требуют `effects []`. Порядок вычисления совпадает с порядком входа. Итерация по результату использует порядок ключей словаря.
 
-[Map](../stdlib/std/collections.lang) выполняет один двоичный поиск позиции на элемент. Закрытая функция `store_at` используется также при обычном `put`. Словарь хранит отсортированный список пар. При g группах поиск требует O(log(g + 1)) сравнений, вставка и копирование могут потребовать O(g) работы. Для аккумуляторов и ключей ограниченного размера объём хранимых данных пропорционален числу групп. Срок жизни открытого потока определяет вызывающий код.
+[Map](../stdlib/std/collections.lsyn) выполняет один двоичный поиск позиции на элемент. Закрытая функция `store_at` используется также при обычном `put`. Словарь хранит отсортированный список пар. При g группах поиск требует O(log(g + 1)) сравнений, вставка и копирование могут потребовать O(g) работы. Для аккумуляторов и ключей ограниченного размера объём хранимых данных пропорционален числу групп. Срок жизни открытого потока определяет вызывающий код.
 
 [Проверки источников](../compiler/tests/cli_input.py) охватывают состояние после ошибки, порядок свёртки, копии и ограничения эффектов. [Проверки учебника](../compiler/tests/cli_tutorial.py) обрабатывают 151 строку через файл и stdin при лимите два элемента на список, а также проверяют отказ без частичного вывода при неверном UTF-8 и превышении длины строки.
 
 ## Лимит групп и просмотр типов в REPL (ADR 278)
 
-Количество строк в потоке может значительно превышать число ключей. Если произвольный вход создаёт новую группу на каждом шаге, общее ограничение списков способно прервать выполнение до обработки ошибки приложением. В [примере частот](tutorial/examples/frequencies.lang) выбран прикладной лимит 128 групп. Функции `fold_by` и `try_fold_by` сохранили прежние типы. Для программ с явным бюджетом добавлены отдельные функции с обязательным аргументом `max_groups: UInt[64]`.
+Количество строк в потоке может значительно превышать число ключей. Если произвольный вход создаёт новую группу на каждом шаге, общее ограничение списков способно прервать выполнение до обработки ошибки приложением. В [примере частот](tutorial/examples/frequencies.lsyn) выбран прикладной лимит 128 групп. Функции `fold_by` и `try_fold_by` сохранили прежние типы. Для программ с явным бюджетом добавлены отдельные функции с обязательным аргументом `max_groups: UInt[64]`.
 
 | Вызов | Успех | Ошибка |
 |---|---|---|
@@ -4179,7 +4179,7 @@ python3 compiler/package-sdk.py --build build --update "$home"
 | `reader.fold_by_bounded` | `Map[K, A]` | `std.collections.GroupLimit` |
 | `reader.try_fold_by_bounded` | `Map[K, A]` | `reader.GroupError[E]` с вариантами `Read(reason: E)` и `Limit(reached: GroupLimit)` |
 
-На успешном элементе функция ключа вызывается ровно один раз. После одного двоичного поиска [словарь](../stdlib/std/collections.lang) допускает обновление существующего ключа независимо от лимита. Для нового ключа при заполненном бюджете словарь сохраняется без изменений, функция накопления не вызывается. При нулевом лимите пустой поток успешно возвращает пустой словарь. [Источник](../stdlib/std/reader.lang) уже выдал элемент с лишним ключом. Следующий элемент остаётся доступен вызывающему коду. Ошибка чтения передаётся до вычисления ключа, даже если группы заполнены. Частичная сводка при ошибке не возвращается. Лимит групп не резервирует память и не отменяет бюджеты списков, текста и шагов.
+На успешном элементе функция ключа вызывается ровно один раз. После одного двоичного поиска [словарь](../stdlib/std/collections.lsyn) допускает обновление существующего ключа независимо от лимита. Для нового ключа при заполненном бюджете словарь сохраняется без изменений, функция накопления не вызывается. При нулевом лимите пустой поток успешно возвращает пустой словарь. [Источник](../stdlib/std/reader.lsyn) уже выдал элемент с лишним ключом. Следующий элемент остаётся доступен вызывающему коду. Ошибка чтения передаётся до вычисления ключа, даже если группы заполнены. Частичная сводка при ошибке не возвращается. Лимит групп не резервирует память и не отменяет бюджеты списков, текста и шагов.
 
 В REPL команда `:help` показывает параметры типа и поля структур, варианты перечислений и их аргументы. Например, `:help reader.GroupError.Read` показывает форму отдельного варианта. Автодополнение вариантов и справка учитывают псевдонимы и видимость импортов. Поля уровня модуля скрыты. Это краткое описание формы типа без начальных значений и инвариантов.
 
@@ -4219,11 +4219,11 @@ python3 compiler/package-sdk.py --build build --update "$home"
 
 Сохранённые переменные передаются в ячейку как снимки значений. Новое состояние возвращается при успешном завершении. Поэтому анализ одних лишь параметров MIR не обнаружит изменение данных между ячейками. [Проверка доступа](../compiler/src/access.cpp) отмечает корневую привязку при присваивании и передаче через `inout`, в том числе в вызове метода и внутри выражения индекса. В REPL эти сведения добавляют эффект `mutate` для записи в сохранённую переменную. Это возможное изменение, даже когда функция фактически оставляет значение прежним.
 
-[Сценарии REPL](../compiler/tests/cli_repl.cmake) проверяют снимки, составные обращения, локальные изменения, объявленные эффекты и отсутствие выполнения. [Пример параллельного чтения](tutorial/examples/parallel.lang) проверяется в обоих режимах запросом `:effects measure("missing-a", "missing-b")`. Результат равен `[io, suspend]`.
+[Сценарии REPL](../compiler/tests/cli_repl.cmake) проверяют снимки, составные обращения, локальные изменения, объявленные эффекты и отсутствие выполнения. [Пример параллельного чтения](tutorial/examples/parallel.lsyn) проверяется в обоих режимах запросом `:effects measure("missing-a", "missing-b")`. Результат равен `[io, suspend]`.
 
 ## Подсказки для выражений REPL (ADR 283)
 
-При запросе через Tab или `:complete` лексер определяет выражение слева от точки. Обратный проход по токенам учитывает вложенные группы, вызовы, индексы, срезы, специализации и `?`. Скобки внутри строк не меняют границы выражения. Сохранённые имена и пути из полей используют уже известные типы. Для составного выражения REPL запрашивает тип у проверяющего кода ADR 281. Результат ограничен именами методов и видимых полей. Методы Result берутся из тех же [определений ядра](../stdlib/core/result.lang), которые использует разрешение вызовов.
+При запросе через Tab или `:complete` лексер определяет выражение слева от точки. Обратный проход по токенам учитывает вложенные группы, вызовы, индексы, срезы, специализации и `?`. Скобки внутри строк не меняют границы выражения. Сохранённые имена и пути из полей используют уже известные типы. Для составного выражения REPL запрашивает тип у проверяющего кода ADR 281. Результат ограничен именами методов и видимых полей. Методы Result берутся из тех же [определений ядра](../stdlib/core/result.lsyn), которые использует разрешение вызовов.
 
 Выражение не исполняется. В частности, можно запросить методы результата чтения отсутствующего файла или элемента списка по индексу за пределами длины. Запрос литерала словаря не оставляет автоматический импорт в сеансе. Ошибка проверки при наборе означает отсутствие подсказок. Когда тип зависит от локальных имён незавершённой ячейки, анализ составного выражения пропускается во избежание подстановки одноимённого сохранённого значения. Подсказка сообщает о члене типа. Проверка допустимости самого вызова, включая изменяемость, остаётся за компилятором.
 
@@ -4233,29 +4233,29 @@ python3 compiler/package-sdk.py --build build --update "$home"
 
 Команда `:help` принимает имя, однострочное выражение или выражение с именем метода после точки. В последнем случае лексер определяет границы получателя так же, как при автодополнении. REPL проверяет получателя через механизм ADR 281. Справка не выполняет вызовы, не читает данные из файлов и не меняет значения сеанса. Импортированные имена проходят обычную проверку видимости.
 
-Для объявлений из исходника отображаются сигнатура и непосредственно предшествующие комментарии `##`. [Ядро Result](../stdlib/core/result.lang) предоставляет один источник для проверки, автодополнения и справки. Для его методов дополнительно указываются конкретные типы успешного значения и ошибки. Встроенные операции показывают форму вызова и тип результата. Квадратные скобки вокруг дополнительного аргумента в справке означают, что его можно пропустить. У `List.append` отдельно отмечено требование изменяемого получателя.
+Для объявлений из исходника отображаются сигнатура и непосредственно предшествующие комментарии `##`. [Ядро Result](../stdlib/core/result.lsyn) предоставляет один источник для проверки, автодополнения и справки. Для его методов дополнительно указываются конкретные типы успешного значения и ошибки. Встроенные операции показывают форму вызова и тип результата. Квадратные скобки вокруг дополнительного аргумента в справке означают, что его можно пропустить. У `List.append` отдельно отмечено требование изменяемого получателя.
 
 [Тесты REPL](../compiler/tests/cli_repl.cmake) охватывают запросы к вызовам, недопустимое во время исполнения деление и индекс, типы полей, видимость и отсутствие вывода. [Тест терминала](../compiler/tests/cli_repl_tab.py) проверяет дополнение до `map_error` внутри `:help`.
 
 ## Обработка успешного Result (ADR 285)
 
-[Методы ядра](../stdlib/core/result.lang) реализованы на самом языке. Для `Result[T, E]` метод `map` вызывает функцию `(T) -> U effects []` и помещает ответ в `Ok`. Метод `and_then` вызывает функцию `(T) -> Result[U, E] effects []` и передаёт ответ без дополнительной упаковки. В ветви `Err` оба метода сохраняют ошибку и пропускают вызов обработчика. Вычисление аргументов вызова подчиняется обычным правилам языка. При разных типах ошибок вызывающий код может согласовать их через `map_error`.
+[Методы ядра](../stdlib/core/result.lsyn) реализованы на самом языке. Для `Result[T, E]` метод `map` вызывает функцию `(T) -> U effects []` и помещает ответ в `Ok`. Метод `and_then` вызывает функцию `(T) -> Result[U, E] effects []` и передаёт ответ без дополнительной упаковки. В ветви `Err` оба метода сохраняют ошибку и пропускают вызов обработчика. Вычисление аргументов вызова подчиняется обычным правилам языка. При разных типах ошибок вызывающий код может согласовать их через `map_error`.
 
-[Функции std.result](../stdlib/std/result.lang) делегируют работу методам. В конвейере это позволяет написать `value |> result.map(it, n => n + 1) |> result.and_then(it, check_value)`. Обязательство обработать результат сохраняется. [Проверки](../compiler/tests/cli_result_combinators.cmake) охватывают лямбды с захватом, именованные функции, сохранение исходной ошибки, ошибку второго шага, вложенный Result, эффекты и потерянный ответ. [Пример чтения числа](tutorial/examples/positive.lang) проверяется с разными файлами в интерпретаторе, JIT и AOT.
+[Функции std.result](../stdlib/std/result.lsyn) делегируют работу методам. В конвейере это позволяет написать `value |> result.map(it, n => n + 1) |> result.and_then(it, check_value)`. Обязательство обработать результат сохраняется. [Проверки](../compiler/tests/cli_result_combinators.cmake) охватывают лямбды с захватом, именованные функции, сохранение исходной ошибки, ошибку второго шага, вложенный Result, эффекты и потерянный ответ. [Пример чтения числа](tutorial/examples/positive.lsyn) проверяется с разными файлами в интерпретаторе, JIT и AOT.
 
 ## Преобразование Option (ADR 286)
 
-[Методы Option](../stdlib/core/option.lang) используют обычный `match`. Ядро разбирает их вместе с методами Result и специализирует по вызову. REPL выбирает группу методов по имени типа и берёт справку из того же исходного текста. [Модуль std.option](../stdlib/std/option.lang) предоставляет функции для конвейеров.
+[Методы Option](../stdlib/core/option.lsyn) используют обычный `match`. Ядро разбирает их вместе с методами Result и специализирует по вызову. REPL выбирает группу методов по имени типа и берёт справку из того же исходного текста. [Модуль std.option](../stdlib/std/option.lsyn) предоставляет функции для конвейеров.
 
 `map` сохраняет вложенность. Если поиск вернул `Some(row)`, а внутри строки элемента нет, то `map(row => row.get(0))` даёт `Some(None)`. Так можно отличить пустую строку от отсутствующей. Если для обеих ситуаций нужен один исход, `and_then` вернёт `None` в обоих случаях. При отсутствии значения `or_else` запускает новый поиск, а `value_or_else` вычисляет значение типа T. Ограничение обработчиков `effects []` совпадает с ограничением методов Result.
 
-[Проверки](../compiler/tests/cli_result_combinators.cmake) охватывают однократное вычисление получателя, пропуск обработчиков с делением на ноль, сохранение нуля и пустой строки, вложенность, типы и эффекты. [Учебный пример](tutorial/examples/pipeline.lang) обрабатывает заполненный и пустой списки.
+[Проверки](../compiler/tests/cli_result_combinators.cmake) охватывают однократное вычисление получателя, пропуск обработчиков с делением на ноль, сохранение нуля и пустой строки, вложенность, типы и эффекты. [Учебный пример](tutorial/examples/pipeline.lsyn) обрабатывает заполненный и пустой списки.
 
 ## Переход от Option к Result (ADR 287)
 
-Один и тот же поиск может быть необязательным в одной задаче и обязательным в другой. Причину ошибки выбирает вызывающий код. [Методы Option](../stdlib/core/option.lang) и обёртки [std.option](../stdlib/std/option.lang) сохраняют тип найденного значения T и выводят тип ошибки E из второго аргумента. Поэтому после вызова доступны стандартная проверка обязательной обработки Result и распространение через `?`. Сам оператор `?` по-прежнему требует Result.
+Один и тот же поиск может быть необязательным в одной задаче и обязательным в другой. Причину ошибки выбирает вызывающий код. [Методы Option](../stdlib/core/option.lsyn) и обёртки [std.option](../stdlib/std/option.lsyn) сохраняют тип найденного значения T и выводят тип ошибки E из второго аргумента. Поэтому после вызова доступны стандартная проверка обязательной обработки Result и распространение через `?`. Сам оператор `?` по-прежнему требует Result.
 
-`ok_or` подходит для готового значения ошибки. В [декодере JSON](../stdlib/std/json.lang) поиск разделителя в начале строки и после escape-последовательности возвращает `Option[UInt[64]]`. Если разделитель отсутствует, оба вызова передают `DecodeError.InvalidObject`. Для сообщения, зависящего от входа, [пример поиска порта](tutorial/examples/ports.lang) использует `ok_or_else` с замыканием. Ограничение `effects []` относится к вызову замыкания.
+`ok_or` подходит для готового значения ошибки. В [декодере JSON](../stdlib/std/json.lsyn) поиск разделителя в начале строки и после escape-последовательности возвращает `Option[UInt[64]]`. Если разделитель отсутствует, оба вызова передают `DecodeError.InvalidObject`. Для сообщения, зависящего от входа, [пример поиска порта](tutorial/examples/ports.lsyn) использует `ok_or_else` с замыканием. Ограничение `effects []` относится к вызову замыкания.
 
 [Тесты методов и конвейеров](../compiler/tests/cli_result_combinators.cmake) проверяют порядок вычисления по изменению счётчика, пропуск деления на ноль, передачу первой ошибки, несовместимость типов, эффекты и потерянный Result. [Проверки JSON](../compiler/tests/cli_log_summary.py) включают незакрытые строки с экранированием и без него.
 
@@ -4271,17 +4271,17 @@ python3 compiler/package-sdk.py --build build --update "$home"
 
 `Bytes.find` возвращает абсолютное смещение первого совпадения последовательности байтов. В [общей реализации](../compiler/include/lang/sequence.hpp) алгоритм Two-Way вычисляет критическое разбиение образца и период. Поиск требует O(n + m) времени для входа длины n и образца длины m, O(1) дополнительной памяти. Для одного байта используется тот же путь, что в `find_any`. Интерпретатор вызывает функцию напрямую. JIT и AOT вызывают её через ABI компонента blob. Внутренний маркер отсутствия UINT64_MAX преобразуется в None. Максимальное входное смещение проверяется до преобразования в размер платформы.
 
-[Функция split_once](../stdlib/std/text.lang) использует точный поиск UTF-8 непустого разделителя. Первый байт корректного разделителя не может быть байтом продолжения, и полное совпадение заканчивается на границе скаляра. Поэтому обе части можно декодировать независимо. Выделение результата может потребовать память для двух строк. Пустой разделитель даёт None, чтобы повторное разделение остатка всегда продвигалось.
+[Функция split_once](../stdlib/std/text.lsyn) использует точный поиск UTF-8 непустого разделителя. Первый байт корректного разделителя не может быть байтом продолжения, и полное совпадение заканчивается на границе скаляра. Поэтому обе части можно декодировать независимо. Выделение результата может потребовать память для двух строк. Пустой разделитель даёт None, чтобы повторное разделение остатка всегда продвигалось.
 
-[Проверки runtime](../compiler/tests/blob_runtime_tests.cpp) сравнивают ответ со std::string::find на всех словах длиной до десяти байтов из 0x00 и 0xff с образцами до шести байтов. [Проверки CLI](../compiler/tests/cli_wc.py) охватывают границы, многобайтовые разделители, перекрытия и отсутствие нормализации. [Пример настройки](tutorial/examples/setting.lang) совмещает разбор пары с обработкой отсутствующего разделителя.
+[Проверки runtime](../compiler/tests/blob_runtime_tests.cpp) сравнивают ответ со std::string::find на всех словах длиной до десяти байтов из 0x00 и 0xff с образцами до шести байтов. [Проверки CLI](../compiler/tests/cli_wc.py) охватывают границы, многобайтовые разделители, перекрытия и отсутствие нормализации. [Пример настройки](tutorial/examples/setting.lsyn) совмещает разбор пары с обработкой отсутствующего разделителя.
 
 ## Ленивое разделение текста (ADR 290)
 
-[Модуль std.text](../stdlib/std/text.lang) хранит в Split исходные байты UTF-8, байты разделителя и позицию следующего поля. `Some(length)` обозначает ещё не выданное пустое поле в конце. `None` обозначает завершённый обход. Отдельная проверка пустого разделителя предотвращает повторный поиск на той же позиции. Поиск через `Bytes.find` использует абсолютные смещения, курсор не создаёт список полей или срез оставшейся строки. Исходная строка остаётся в памяти на время обхода. С ADR 291 копии курсора в интерпретаторе используют один буфер исходной строки. Обход строк через Lines теперь использует `Bytes.find_any` для CR и LF с прежней обработкой CRLF.
+[Модуль std.text](../stdlib/std/text.lsyn) хранит в Split исходные байты UTF-8, байты разделителя и позицию следующего поля. `Some(length)` обозначает ещё не выданное пустое поле в конце. `None` обозначает завершённый обход. Отдельная проверка пустого разделителя предотвращает повторный поиск на той же позиции. Поиск через `Bytes.find` использует абсолютные смещения, курсор не создаёт список полей или срез оставшейся строки. Исходная строка остаётся в памяти на время обхода. С ADR 291 копии курсора в интерпретаторе используют один буфер исходной строки. Обход строк через Lines теперь использует `Bytes.find_any` для CR и LF с прежней обработкой CRLF.
 
 REPL учитывает видимость полей импортированных структур при вычислении бюджета вывода и форматировании вложенных значений. Закрытые поля заменяются многоточием. Для Map и Set сохраняется вывод логических элементов. Скрытые данные по-прежнему учитываются в лимите памяти сеанса. Внутреннее представление констант и сравнение значений не изменились.
 
-[Тесты библиотеки](../compiler/tests/cli_std_sources.cmake) проверяют пустые поля, повторный обход, работу с остатком, разделители Unicode и NUL, ранний выход и обход при лимите списка в один элемент. [Учебный пример](tutorial/examples/fields.lang) объединяет split с enumerate и распространением ошибок. [Тесты REPL](../compiler/tests/cli_repl.cmake) проверяют, что длинный закрытый остаток не вытесняет короткое поле из вывода.
+[Тесты библиотеки](../compiler/tests/cli_std_sources.cmake) проверяют пустые поля, повторный обход, работу с остатком, разделители Unicode и NUL, ранний выход и обход при лимите списка в один элемент. [Учебный пример](tutorial/examples/fields.lsyn) объединяет split с enumerate и распространением ошибок. [Тесты REPL](../compiler/tests/cli_repl.cmake) проверяют, что длинный закрытый остаток не вытесняет короткое поле из вывода.
 
 ## Неизменяемые буферы Text и Bytes (ADR 291)
 
@@ -4300,56 +4300,56 @@ REPL учитывает видимость полей импортированн
 Команда для воспроизведения с сохранённой предыдущей версией SDK
 
 ```sh
-python3 compiler/benchmark-split.py --baseline "$OLD_SDK/bin/new-lang" --cli build/compiler/sdk/bin/new-lang
+python3 compiler/benchmark-split.py --baseline "$OLD_SDK/bin/syntrel" --cli build/compiler/sdk/bin/syntrel
 ```
 
 ## Объединение текста и байтов (ADR 292)
 
-Операция JoinList получает разделитель Text или Bytes и список однотипных частей. Проверка MIR требует совпадения типа разделителя, элемента списка и результата. Метод задаёт контекст типа для пустого литерала списка. [Функция std.text.join](../stdlib/std/text.lang) делегирует работу методу. [Декодер JSON](../stdlib/std/json.lang) использует пустой разделитель для объединения фрагментов после обработки экранирования.
+Операция JoinList получает разделитель Text или Bytes и список однотипных частей. Проверка MIR требует совпадения типа разделителя, элемента списка и результата. Метод задаёт контекст типа для пустого литерала списка. [Функция std.text.join](../stdlib/std/text.lsyn) делегирует работу методу. [Декодер JSON](../stdlib/std/json.lsyn) использует пустой разделитель для объединения фрагментов после обработки экранирования.
 
 [Общие функции](../compiler/include/lang/sequence.hpp) сначала суммируют длины с проверкой остатка лимита перед сложением, затем заполняют заранее зарезервированный буфер. Те же функции обслуживают статический TextJoin для интерполяции. Число частей JoinList определяется лимитом списка. Обход требует O(k + n) времени для k частей и n выходных байтов. Дополнительного массива указателей на части нет.
 
 Интерпретатор читает элементы через Value::items. Нативный код передаёт в [компонент blob](../compiler/runtime/blob.cpp) длину списка и заимствованный адрес первого слота. Для пустого списка адрес может быть нулевым. Слоты указателей расположены подряд, чтение через memcpy допускает невыровненные адреса. Результат проходит проверку лимита живых байтов до заполнения буфера. Входные значения доступны после вызова.
 
-[Тесты библиотеки](../compiler/tests/cli_std_sources.cmake) охватывают 300 элементов, пустые поля, нулевые байты, произвольные Bytes, восстановление исходной строки после split и границы лимита результата. [Пример с тегами](tutorial/examples/tags.lang) проверяет связку map, filter и join в трёх режимах исполнения.
+[Тесты библиотеки](../compiler/tests/cli_std_sources.cmake) охватывают 300 элементов, пустые поля, нулевые байты, произвольные Bytes, восстановление исходной строки после split и границы лимита результата. [Пример с тегами](tutorial/examples/tags.lsyn) проверяет связку map, filter и join в трёх режимах исполнения.
 
 ## Сокращённые вызовы range (ADR 293)
 
 Вызовы `range(stop)` и `range(stop, step = stride)` задают начало 0. Два позиционных аргумента по-прежнему задают начало и конец. [Резолвер HIR](../compiler/src/hir.cpp) дополняет вызов стандартной функции до трёх аргументов перед обычным выводом типов. Ноль является контекстным литералом, а единица шага имеет тип UInt[1]. Поэтому даже граница типа Int[1] не требует представления положительной единицы в этом типе. Когда задан шаг, он сохраняет собственный тип и знак. Протокол Iterator и реализация продвижения в MIR не меняются.
 
-При разрешении имён локальная функция или привязка имеет приоритет над стандартной функцией. Порядок явно переданных аргументов сохраняется. Ошибки типа указывают на переданную границу или шаг. [Проверки фронтенда](../compiler/tests/frontend_tests.cpp) охватывают однократное вычисление, затенение, именованные аргументы и ранний выход. [Проверки расположения ошибок](../compiler/tests/cli_iteration_sites.py) фиксируют место вызова с нулевым шагом. [Пример степеней](tutorial/examples/powers.lang) проходит через интерпретатор, JIT и AOT.
+При разрешении имён локальная функция или привязка имеет приоритет над стандартной функцией. Порядок явно переданных аргументов сохраняется. Ошибки типа указывают на переданную границу или шаг. [Проверки фронтенда](../compiler/tests/frontend_tests.cpp) охватывают однократное вычисление, затенение, именованные аргументы и ранний выход. [Проверки расположения ошибок](../compiler/tests/cli_iteration_sites.py) фиксируют место вызова с нулевым шагом. [Пример степеней](tutorial/examples/powers.lsyn) проходит через интерпретатор, JIT и AOT.
 
 ## Сбор элементов в список (ADR 294)
 
-[Модуль std.list](../stdlib/std/list.lang) реализует collect и collect_up_to через обычный for и добавление в список. Компилятор выводит тип курсора C из ограничения Iterable[C] и тип элемента T из Iterator[T]. [Резолвер](../compiler/src/hir.cpp) разрешает iter для Range, SequenceCursor и NumberedCursor через существующий механизм встроенной итерации. Они возвращают очередную копию курсора в текущей позиции. Пользовательский источник реализует iter и возвращает курсор с методом next. В сообщениях о несовместимом интерфейсе теперь видны имена ещё не выведенных параметров типа из объявления функции.
+[Модуль std.list](../stdlib/std/list.lsyn) реализует collect и collect_up_to через обычный for и добавление в список. Компилятор выводит тип курсора C из ограничения Iterable[C] и тип элемента T из Iterator[T]. [Резолвер](../compiler/src/hir.cpp) разрешает iter для Range, SequenceCursor и NumberedCursor через существующий механизм встроенной итерации. Они возвращают очередную копию курсора в текущей позиции. Пользовательский источник реализует iter и возвращает курсор с методом next. В сообщениях о несовместимом интерфейсе теперь видны имена ещё не выведенных параметров типа из объявления функции.
 
 Для конечных источников collect сохраняет все элементы в порядке обхода. В collect_up_to проверка нуля предшествует циклу, а проверка заполнения списка сразу после append не допускает лишнего чтения. Лимит относится к числу элементов. Ограничения на память и шаги исполнения продолжают действовать. Правило обязательной обработки Result сохраняется. Например, ограниченный обход List[Result[T, E]] мог бы потерять необработанный хвост, поэтому такая специализация отклоняется.
 
-[Проверки курсоров](../compiler/tests/fixtures/collect.lang) охватывают Unicode, Bytes, массивы, сохранённый остаток курсора, огромную границу диапазона и пользовательский источник. Нумерация с максимального UInt[64] проверяет отсутствие второго чтения при лимите 1. [Учебный пример](tutorial/examples/preview.lang) связывает split, collect_up_to, map и join.
+[Проверки курсоров](../compiler/tests/fixtures/collect.lsyn) охватывают Unicode, Bytes, массивы, сохранённый остаток курсора, огромную границу диапазона и пользовательский источник. Нумерация с максимального UInt[64] проверяет отсутствие второго чтения при лимите 1. [Учебный пример](tutorial/examples/preview.lsyn) связывает split, collect_up_to, map и join.
 
 ## Ленивые преобразования итераторов (ADR 295)
 
-[Модуль std.iter](../stdlib/std/iter.lang) реализует map, filter и limit средствами языка. Каждое преобразование хранит источник отдельно от курсора конкретного обхода. Вызов iter создаёт исходный курсор только при начале обхода. Параметры S, C и T выводятся из интерфейсов Iterable и Iterator. Замыкания подчиняются обычным правилам захвата значений. Повторный обход снова вызывает методы источника, включая возможные эффекты его iter и next.
+[Модуль std.iter](../stdlib/std/iter.lsyn) реализует map, filter и limit средствами языка. Каждое преобразование хранит источник отдельно от курсора конкретного обхода. Вызов iter создаёт исходный курсор только при начале обхода. Параметры S, C и T выводятся из интерфейсов Iterable и Iterator. Замыкания подчиняются обычным правилам захвата значений. Повторный обход снова вызывает методы источника, включая возможные эффекты его iter и next.
 
 MapCursor вызывает функцию один раз на полученный элемент. FilterCursor ищет совпадение в цикле, поэтому длина пропуска не увеличивает глубину стека. В LimitCursor отсутствие внутреннего курсора обозначает исчерпанный лимит. При выдаче последнего элемента остаток больше не хранит курсор источника. Лимит ограничивает число элементов на входе конкретной стадии. Фильтр, расположенный раньше, может запросить больше исходных элементов или продолжать поиск бесконечно.
 
-[Проверки](../compiler/tests/fixtures/lazy_iter.lang) охватывают ранний выход, нулевой лимит, повторный обход и продолжение с остатка, снимки входного списка и захваченного значения, Unicode, порядок стадий и отсутствие лишнего чтения при максимальном индексе enumerate. [Учебный пример](tutorial/examples/lazy_squares.lang) обходит диапазон в миллиард чисел с лимитом списка в один элемент в интерпретаторе, JIT и AOT. Начиная с ADR 298, REPL сохраняет такие цепочки между ячейками.
+[Проверки](../compiler/tests/fixtures/lazy_iter.lsyn) охватывают ранний выход, нулевой лимит, повторный обход и продолжение с остатка, снимки входного списка и захваченного значения, Unicode, порядок стадий и отсутствие лишнего чтения при максимальном индексе enumerate. [Учебный пример](tutorial/examples/lazy_squares.lsyn) обходит диапазон в миллиард чисел с лимитом списка в один элемент в интерпретаторе, JIT и AOT. Начиная с ADR 298, REPL сохраняет такие цепочки между ячейками.
 
 ## Поиск и свёртка по итератору (ADR 296)
 
-[Функции std.iter](../stdlib/std/iter.lang) принимают Iterable[C] с курсором Iterator[T]. find, any и all возвращают ответ прямо из цикла. fold и try_fold обновляют аккумулятор типа A, который может отличаться от T. Для try_fold обработчик возвращает Result[A, E], а оператор `?` передаёт первую ошибку без чтения следующего элемента. reduce хранит Option[T]. Для одного элемента возвращается Some с исходным значением без вызова обработчика. Порядок свёртки фиксирован слева направо.
+[Функции std.iter](../stdlib/std/iter.lsyn) принимают Iterable[C] с курсором Iterator[T]. find, any и all возвращают ответ прямо из цикла. fold и try_fold обновляют аккумулятор типа A, который может отличаться от T. Для try_fold обработчик возвращает Result[A, E], а оператор `?` передаёт первую ошибку без чтения следующего элемента. reduce хранит Option[T]. Для одного элемента возвращается Some с исходным значением без вызова обработчика. Порядок свёртки фиксирован слева направо.
 
 Операции используют обычные циклы языка. Они не требуют списка для хранения входа. Память, которую занимают сам источник, замыкание и аккумулятор, зависит от их типов и значений. Для бесконечного источника без гарантированного раннего ответа нужно ограничить обход через iter.limit.
 
-[Проверки курсоров](../compiler/tests/fixtures/lazy_iter.lang) используют источник с аварийным следующим чтением, пустые последовательности и неассоциативное вычитание. [Пример разбора чисел](tutorial/examples/sum_squares.lang) проверяется в трёх режимах с лимитом списка в один элемент, включая строку из ста чисел и несколько некорректных полей.
+[Проверки курсоров](../compiler/tests/fixtures/lazy_iter.lsyn) используют источник с аварийным следующим чтением, пустые последовательности и неассоциативное вычитание. [Пример разбора чисел](tutorial/examples/sum_squares.lsyn) проверяется в трёх режимах с лимитом списка в один элемент, включая строку из ста чисел и несколько некорректных полей.
 
 ## Попарный обход источников (ADR 297)
 
-При обходе двух последовательностей разной длины иногда нужны только полные пары, а иногда важны оставшиеся элементы. Выбор меняет тип результата, поэтому [std.iter](../stdlib/std/iter.lang) предлагает две отдельные функции. Для zip элемент имеет тип (T, U), для zip_longest он имеет тип (Option[T], Option[U]). Обе функции используют стандартные интерфейсы Iterable и Iterator. Специальные операции компилятора не потребовались.
+При обходе двух последовательностей разной длины иногда нужны только полные пары, а иногда важны оставшиеся элементы. Выбор меняет тип результата, поэтому [std.iter](../stdlib/std/iter.lsyn) предлагает две отдельные функции. Для zip элемент имеет тип (T, U), для zip_longest он имеет тип (Option[T], Option[U]). Обе функции используют стандартные интерфейсы Iterable и Iterator. Специальные операции компилятора не потребовались.
 
 Курсор zip проверяет левую сторону первой. Когда справа уже нет элемента, последний запрос слева может вызвать пользовательский код или ошибку. Порядок нельзя менять на основании оценки длины. Если число нужных пар известно заранее, внешний iter.limit останавливает обход без завершающего запроса. Для zip_longest каждый курсор хранится в Option. После завершения соответствующий курсор освобождается, следующий шаг опрашивает только оставшуюся сторону. При бесконечном входе для полного сбора zip_longest нужен внешний предел.
 
-[Тесты на языке](../compiler/tests/fixtures/lazy_iter.lang) проверяют пустые источники, продолжение с остатка курсора, вложенный Option и ограничение чтения. [Проверка порядка](../compiler/tests/cli_cursors.py) использует переполнение счётчика enumerate на втором запросе слева при единственном элементе справа. Обратный случай проверяет Probe, который аварийно завершается при лишнем запросе справа.
+[Тесты на языке](../compiler/tests/fixtures/lazy_iter.lsyn) проверяют пустые источники, продолжение с остатка курсора, вложенный Option и ограничение чтения. [Проверка порядка](../compiler/tests/cli_cursors.py) использует переполнение счётчика enumerate на втором запросе слева при единственном элементе справа. Обратный случай проверяет Probe, который аварийно завершается при лишнем запросе справа.
 
 ## Замыкания между ячейками REPL (ADR 298)
 
@@ -4381,39 +4381,39 @@ MapCursor вызывает функцию один раз на полученн�
 
 ## Чтение массива строк JSON (ADR 301)
 
-[Модуль std.json](../stdlib/std/json.lang) принимает один JSON-массив строк с допустимыми пробельными символами вокруг элементов и документа. Пустые строки и дубликаты сохраняются. Вложенные массивы, числа, объекты, логические значения и null недопустимы. Декодеры объектов и массивов используют общий разбор строк, включая управляющие символы, экранирование и суррогатные пары.
+[Модуль std.json](../stdlib/std/json.lsyn) принимает один JSON-массив строк с допустимыми пробельными символами вокруг элементов и документа. Пустые строки и дубликаты сохраняются. Вложенные массивы, числа, объекты, логические значения и null недопустимы. Декодеры объектов и массивов используют общий разбор строк, включая управляющие символы, экранирование и суррогатные пары.
 
 После открывающей скобки и каждой запятой проверяется начало элемента. Когда очередная строка начинается за пределом max_items, возвращается TooManyItems до разбора её содержимого. Запятая перед закрывающей скобкой даёт InvalidArray даже при исчерпанном лимите. Смещение для повреждённой строки указывает на её открывающую кавычку. При отсутствии ожидаемого символа в конце входа смещение равно длине текста в байтах. Бюджеты среды выполнения действуют независимо от max_items.
 
-[Дифференциальный тест](../compiler/tests/cli_json_arrays.py) генерирует входы с фиксированным начальным числом, обрывает строки, удаляет и вставляет символы. Эталон Python проверяет типы элементов и исключает одиночные суррогаты. [Программа на языке](../compiler/tests/fixtures/json_arrays.lang) декодирует массив и снова кодирует его. Сравниваются значения с эталоном и выходные байты интерпретатора, JIT и AOT между собой. Для воспроизведения из корня проекта выполните `python3 compiler/tests/cli_json_arrays.py build/compiler/new-lang 301`. Начальное число можно заменить. [Учебный пример](tutorial/examples/json_tags.lang) проверяет прикладную ошибку при совпадении max_items с лимитом списка.
+[Дифференциальный тест](../compiler/tests/cli_json_arrays.py) генерирует входы с фиксированным начальным числом, обрывает строки, удаляет и вставляет символы. Эталон Python проверяет типы элементов и исключает одиночные суррогаты. [Программа на языке](../compiler/tests/fixtures/json_arrays.lsyn) декодирует массив и снова кодирует его. Сравниваются значения с эталоном и выходные байты интерпретатора, JIT и AOT между собой. Для воспроизведения из корня проекта выполните `python3 compiler/tests/cli_json_arrays.py build/compiler/syntrel 301`. Начальное число можно заменить. [Учебный пример](tutorial/examples/json_tags.lsyn) проверяет прикладную ошибку при совпадении max_items с лимитом списка.
 
 ## Вложенные документы JSON (ADR 302)
 
-[Декодер std.json](../stdlib/std/json.lang) принимает одно значение с окружающими пробельными символами JSON. Представление числа хранит исходный текст после проверки знака, целой и дробной частей и экспоненты. Разбор строк общий с декодерами ADR 202 и ADR 301. У объекта проверяется уникальность декодированных ключей. При закрытии объекта временный список пар ключа и позиции сортируется стабильно. Среди повторных вхождений выбирается самое раннее. Стоимость проверки для k полей составляет O(k log k) сравнений. Исходный порядок документа сохраняется.
+[Декодер std.json](../stdlib/std/json.lsyn) принимает одно значение с окружающими пробельными символами JSON. Представление числа хранит исходный текст после проверки знака, целой и дробной частей и экспоненты. Разбор строк общий с декодерами ADR 202 и ADR 301. У объекта проверяется уникальность декодированных ключей. При закрытии объекта временный список пар ключа и позиции сортируется стабильно. Среди повторных вхождений выбирается самое раннее. Стоимость проверки для k полей составляет O(k log k) сравнений. Исходный порядок документа сохраняется.
 
 Компилятор пока отвергает рекурсивное объявление через List. Декодер хранит узлы в одном списке в порядке прямого обхода дерева. Запись содержит ссылку на родителя в виде индекса и позицию за последним потомком. При закрытии контейнера декодер обновляет эту позицию и возвращается к родителю без рекурсии. Document хранит список и выбранный индекс. Сохранение дочернего узла удерживает весь документ. Поиск по имени и индексу линейный по числу просмотренных соседей. Цикл for посещает каждого непосредственного потомка один раз.
 
 Глубина скаляра в корне равна нулю, у пустого массива или объекта равна единице. Учитывается каждое значение, включая корень. Ключ отдельным узлом не считается. При исчерпании max_nodes проверка следующего узла прекращается до разбора ключа или значения. Ошибки Invalid, DuplicateKey, DepthLimit и NodeLimit содержат смещение в байтах UTF-8 от нуля. Для испорченной строки это начало строкового литерала. Ограничения на ввод, шаги, память и число элементов списка продолжают действовать независимо.
 
-[Сверка с Python](../compiler/tests/cli_json_document.py) проверяет полный обход через [тестовый сериализатор](../compiler/tests/fixtures/json_document.lang), включая точное написание чисел и порядок полей. Начальное число генератора можно передать вторым аргументом после пути к компилятору. [Проверка глубины](../compiler/tests/fixtures/json_deep.lang) обходит предел стека вызовов за счёт итеративного разбора. При max_depth = 1500 проверяются 1500 и 1501 уровень. [Учебная программа](tutorial/examples/json_names.lang) отдельно проверяет структуру записей.
+[Сверка с Python](../compiler/tests/cli_json_document.py) проверяет полный обход через [тестовый сериализатор](../compiler/tests/fixtures/json_document.lsyn), включая точное написание чисел и порядок полей. Начальное число генератора можно передать вторым аргументом после пути к компилятору. [Проверка глубины](../compiler/tests/fixtures/json_deep.lsyn) обходит предел стека вызовов за счёт итеративного разбора. При max_depth = 1500 проверяются 1500 и 1501 уровень. [Учебная программа](tutorial/examples/json_names.lsyn) отдельно проверяет структуру записей.
 
 ## Типизированное чтение JSON (ADR 303)
 
-[Стандартная библиотека](../stdlib/std/json.lang) разделяет разбор текста и преобразование узла документа в конкретный тип. Для deserialize сначала применяется decode с указанными пределами. Функция from_document принимает уже проверенный узел. Генерация разрешена только для шаблонов встроенного std.json. В [HIR](../compiler/src/hir.cpp) при конкретизации проверяется дерево типов и строятся обычные вызовы библиотечных функций. Эти выражения проходят общие проверки типов, эффектов, распространения ошибок и бюджета специализации.
+[Стандартная библиотека](../stdlib/std/json.lsyn) разделяет разбор текста и преобразование узла документа в конкретный тип. Для deserialize сначала применяется decode с указанными пределами. Функция from_document принимает уже проверенный узел. Генерация разрешена только для шаблонов встроенного std.json. В [HIR](../compiler/src/hir.cpp) при конкретизации проверяется дерево типов и строятся обычные вызовы библиотечных функций. Эти выражения проходят общие проверки типов, эффектов, распространения ошибок и бюджета специализации.
 
 Для структуры требуется явное согласие через Deserialize отдельно от Serialize. Компилятор подставляет ключи в порядке объявления полей и вызывает try_create в области объявления типа. Одноимённый тип Value внутри std.json не меняет выбор конструктора. Стандартные правила видимости полей сохраняются. Метаданные публичного интерфейса учитывают оба признака и имена ключей.
 
 Отсутствующие обязательные поля дают MissingField с именем ключа и смещением объекта. Option принимает пропуск поля или null. Поля с начальными значениями подчиняются тем же правилам. Дополнительные ключи проходят полный разбор и проверку уникальности. Ожидание другого вида значения даёт Expected. Целые принимают целочисленную запись без точки и экспоненты. Применяется предел parse_int в 4096 десятичных цифр и проверяемое преобразование, в том числе для Wrapping и Saturating. Выход за диапазон даёт OutOfRange. Нарушение инварианта возвращает Constraint с ConstructionError. Ошибки разбора и его прикладных лимитов оборачиваются в Syntax. Смещения значений хранятся отдельно от смещений ключей. Фиксированные массивы поддерживаются с ADR 304. Произвольные перечисления и Bytes пока не поддерживаются.
 
-[Проверки](../compiler/tests/fixtures/json_binding.lang) охватывают обобщённые структуры, вложенные списки, повторное чтение сериализованного значения, отсутствие поля, null, ограничения чисел и инварианты. [Интеграционный тест](../compiler/tests/cli_json_document.py) проверяет независимые разрешения чтения и записи, диагностику неподдерживаемых полей и смену ключа в REPL с прогретым JIT. [Учебная программа](tutorial/examples/json_users.lang) показывает обработку типизированных ошибок.
+[Проверки](../compiler/tests/fixtures/json_binding.lsyn) охватывают обобщённые структуры, вложенные списки, повторное чтение сериализованного значения, отсутствие поля, null, ограничения чисел и инварианты. [Интеграционный тест](../compiler/tests/cli_json_document.py) проверяет независимые разрешения чтения и записи, диагностику неподдерживаемых полей и смену ключа в REPL с прогретым JIT. [Учебная программа](tutorial/examples/json_users.lsyn) показывает обработку типизированных ошибок.
 
 ## Чтение JSON в фиксированные массивы (ADR 304)
 
-При конкретизации `json.from_document::[Array[T, N]]` [генератор HIR](../compiler/src/hir.cpp) вызывает [read_fixed_items](../stdlib/std/json.lang). После проверки вида узла функция считает непосредственных потомков, переходя за конец каждого поддерева. Если длина отличается, возвращается `BindError.LengthMismatch(expected, actual, offset)` со смещением открывающей скобки в байтах UTF-8. Ошибка длины имеет приоритет перед ошибками преобразования отдельных элементов. Синтаксис JSON и пределы документа проверяются раньше. Новую ветку необходимо учитывать в исчерпывающих match по BindError.
+При конкретизации `json.from_document::[Array[T, N]]` [генератор HIR](../compiler/src/hir.cpp) вызывает [read_fixed_items](../stdlib/std/json.lsyn). После проверки вида узла функция считает непосредственных потомков, переходя за конец каждого поддерева. Если длина отличается, возвращается `BindError.LengthMismatch(expected, actual, offset)` со смещением открывающей скобки в байтах UTF-8. Ошибка длины имеет приоритет перед ошибками преобразования отдельных элементов. Синтаксис JSON и пределы документа проверяются раньше. Новую ветку необходимо учитывать в исчерпывающих match по BindError.
 
 При совпадении длины элементы преобразуются по обычным правилам в промежуточный List[T]. Этот список занимает память до создания массива. Сначала генератор разворачивал N отдельных обращений по индексу. На примере Array[UInt[8], 256] такой вариант заметно увеличивал время компиляции. Теперь одна операция ListToArray передаёт все элементы. [Проверка MIR](../compiler/src/mir.cpp) требует ровно один список и точное совпадение типа элемента. [Интерпретатор](../compiler/src/interpreter.cpp) и [LLVM](../compiler/src/native.cpp) независимо проверяют фактическую длину перед чтением данных. Несогласованность внутри MIR даёт E_INDEX.
 
-В нативном коде смежные слоты списка имеют шаг размера размещения элемента LLVM. Массив загружается с выравниванием 1. Для пустого массива адрес не запрашивается. Вложенные управляемые значения получают собственные ссылки с проверкой бюджета. Выполнение не зависит от срока жизни временного списка. [Тесты MIR](../compiler/tests/core_tests.cpp) проверяют тип и число операндов, [нативные проверки](../compiler/tests/native_tests.cpp) сравнивают удержание вложенных данных и отказ при исчерпании памяти. [Тесты JSON](../compiler/tests/fixtures/json_binding.lang) охватывают матрицы, обобщённые поля, пустые структуры и массивы, обе ошибки длины и переполнение при правильной длине.
+В нативном коде смежные слоты списка имеют шаг размера размещения элемента LLVM. Массив загружается с выравниванием 1. Для пустого массива адрес не запрашивается. Вложенные управляемые значения получают собственные ссылки с проверкой бюджета. Выполнение не зависит от срока жизни временного списка. [Тесты MIR](../compiler/tests/core_tests.cpp) проверяют тип и число операндов, [нативные проверки](../compiler/tests/native_tests.cpp) сравнивают удержание вложенных данных и отказ при исчерпании памяти. [Тесты JSON](../compiler/tests/fixtures/json_binding.lsyn) охватывают матрицы, обобщённые поля, пустые структуры и массивы, обе ошибки длины и переполнение при правильной длине.
 
 ## Преобразование списка в массив (ADR 305)
 
@@ -4421,7 +4421,7 @@ MapCursor вызывает функцию один раз на полученн�
 
 В [HIR](../compiler/src/hir.cpp) проверка константной длины общая с `array.fill`. Внутренняя привязка получателя охватывает сравнение длины и обе ветви. Только при совпадении выполняется `ListToArray` из ADR 304. Внутренняя проверка MIR остаётся на случай некорректного кода генератора. Метод сохраняет семантику значений при последующей модификации списка.
 
-[Программа проверки](../compiler/tests/fixtures/collect.lang) считает вызовы источника в обеих ветвях, проверяет вложенные списки, изменение исходных данных и нулевую длину. [Драйвер](../compiler/tests/cli_cursors.py) запускает её через интерпретатор, JIT и AOT и проверяет диагностику недопустимых длин и потери Result.
+[Программа проверки](../compiler/tests/fixtures/collect.lsyn) считает вызовы источника в обеих ветвях, проверяет вложенные списки, изменение исходных данных и нулевую длину. [Драйвер](../compiler/tests/cli_cursors.py) запускает её через интерпретатор, JIT и AOT и проверяет диагностику недопустимых длин и потери Result.
 
 ## Байты и массивы (ADR 306)
 
@@ -4447,7 +4447,7 @@ MapCursor вызывает функцию один раз на полученн�
 
 Верификатор MIR принимает у ReadLE и ReadBE либо один операнд Bytes, либо Bytes и UInt[64]. Интерпретатор проверяет остаток буфера после смещения. Генератор LLVM проверяет достаточную длину буфера и сравнивает смещение с последним допустимым началом поля. Сложение смещения с длиной могло бы переполниться. Адрес вычисляется только на успешной ветви. Поле читается с выравниванием 1 без создания среза.
 
-[Проверки чисел](../compiler/tests/cli_integer_bytes.py) включают максимальное смещение, обрезанные данные, проверку порядка вычисления и сравнение с Python. [Нативные тесты](../compiler/tests/native_tests.cpp) ограничивают бюджет живых байтов длиной входного буфера. [Учебный пример](tutorial/examples/packet.lang) проверяет поля заголовка и размер полезной нагрузки.
+[Проверки чисел](../compiler/tests/cli_integer_bytes.py) включают максимальное смещение, обрезанные данные, проверку порядка вычисления и сравнение с Python. [Нативные тесты](../compiler/tests/native_tests.cpp) ограничивают бюджет живых байтов длиной входного буфера. [Учебный пример](tutorial/examples/packet.lsyn) проверяет поля заголовка и размер полезной нагрузки.
 
 ## Двоичное представление Float (ADR 309)
 
@@ -4475,7 +4475,7 @@ MapCursor вызывает функцию один раз на полученн�
 
 Когда передаётся существующее место через inout или borrow, его подготовка также должна идти первой. При перестановке теперь обновляются и ссылки на аргументы, используемые выражениями по умолчанию. Для `n |> update(3, inout it)` с параметрами `x, inout y, amount = x` величина приращения равна 3 при любом исходном n.
 
-[Тесты конвейеров](../compiler/tests/fixtures/pipe_defaults.lang) проверяют именованные позиции, зависимые значения, порядок побочных эффектов, числа, коллекции, кортежи, None, лямбды, вызовы через переменную и распространение ошибок. [Отрицательные тесты](../compiler/tests/cli_field_defaults.cmake) проверяют выход за диапазон и запрет неявного сужения переменной.
+[Тесты конвейеров](../compiler/tests/fixtures/pipe_defaults.lsyn) проверяют именованные позиции, зависимые значения, порядок побочных эффектов, числа, коллекции, кортежи, None, лямбды, вызовы через переменную и распространение ошибок. [Отрицательные тесты](../compiler/tests/cli_field_defaults.cmake) проверяют выход за диапазон и запрет неявного сужения переменной.
 
 ## Непрерывные срезы и проверка UTF-8 (ADR 312)
 
@@ -4490,12 +4490,12 @@ MapCursor вызывает функцию один раз на полученн�
 `emit-entry` выдаёт функцию с packed ABI. Для отдельной линковки целой программы добавлена команда `emit-process`. Она использует тот же генератор, что и `build`, включая диагностику по исходникам, аргументы процесса и заданные ограничения ресурсов. По умолчанию выбираются текущая платформа и O2.
 
 ~~~sh
-build/compiler/new-lang emit-process -O0 --steps 100000000 examples/working/log_summary.lang log.o aarch64-unknown-linux-musl
+build/compiler/syntrel emit-process -O0 --steps 100000000 examples/working/log_summary.lsyn log.o aarch64-unknown-linux-musl
 ~~~
 
-Объект экспортирует `new_lang_process_info` и `new_lang_process_entry`. Точку входа ОС предоставляет код запуска из той же версии проекта. Для `--wall-ms` требуется вариант запуска с таймером. Библиотеки целевой платформы и линковщик пока подбираются отдельно. Для обработчика журналов полный пример линковки есть в [скрипте проверки](../compiler/run-cross-check.sh).
+Объект экспортирует `syntrel_process_info` и `syntrel_process_entry`. Точку входа ОС предоставляет код запуска из той же версии проекта. Для `--wall-ms` требуется вариант запуска с таймером. Библиотеки целевой платформы и линковщик пока подбираются отдельно. Для обработчика журналов полный пример линковки есть в [скрипте проверки](../compiler/run-cross-check.sh).
 
-После сборки `new-lang` и `lang-native-tests` запустите `compiler/run-cross-check.sh build`. Требуются локальные компиляторы GCC и G++ для обеих целей musl, Python 3 и Docker с локальным образом BusyBox. Образ должен содержать sh, cat и cmp. Скрипт запрещает сеть, монтирует каталог с артефактами только для чтения и использует tmpfs для вывода. При явном выборе `LANG_X86_64_RUNNER` внешний исполнитель получает путь к программе и данные через stdin. В этом режиме для x86-64 проверяется только stdin.
+После сборки `syntrel` и `lang-native-tests` запустите `compiler/run-cross-check.sh build`. Требуются локальные компиляторы GCC и G++ для обеих целей musl, Python 3 и Docker с локальным образом BusyBox. Образ должен содержать sh, cat и cmp. Скрипт запрещает сеть, монтирует каталог с артефактами только для чтения и использует tmpfs для вывода. При явном выборе `LANG_X86_64_RUNNER` внешний исполнитель получает путь к программе и данные через stdin. В этом режиме для x86-64 проверяется только stdin.
 
 [Тест Linux](../compiler/tests/cross_log.py) использует [общие входы](../compiler/tests/log_corpus.py) с macOS и [независимый эталон на Python](../compiler/tests/log_reference.py). Для каждого входа сверяются код завершения и байты обоих потоков вывода. Дополнительный случай с 128 корректными записями и превышением лимита на строке 129 проверяет, что после ошибки программа не выдаёт частичный отчёт.
 
@@ -4526,7 +4526,7 @@ LANG_CROSS_QEMU_RESERVED_VA=4G compiler/run-cross-check.sh build
 
 Прежде `stdin.text_chunks` мог прочитать из канала больше данных, чем вернул программе. При ошибке декодирования терялись как повреждённые байты, так и следующие за ними данные из того же блока. Теперь граница передачи следующему читателю совпадает с концом последнего выданного текста. Это правило действует при раннем выходе после корректного префикса, при получении InvalidUtf8 и при незавершённом символе на конце потока. Если целый символ не помещается в допустимый размер Text, уже полученное начало символа также сохраняется.
 
-При наличии непрочитанного хвоста в буфере предыдущего `stdin.lines` runtime возвращает позицию к началу повреждённой последовательности. При чтении из дескриптора он разделяет блок, копируя меньшую из двух частей и используя существующий буфер для большей. Уже оплаченные байты доступны даже при исчерпанном бюджете ввода. Ограничения на размер результата и живую память сохраняются. Повторный запуск текстового чтения на тех же байтах снова вернёт ошибку. Для продвижения используйте [двоичный читатель](tutorial/examples/recover_input.lang).
+При наличии непрочитанного хвоста в буфере предыдущего `stdin.lines` runtime возвращает позицию к началу повреждённой последовательности. При чтении из дескриптора он разделяет блок, копируя меньшую из двух частей и используя существующий буфер для большей. Уже оплаченные байты доступны даже при исчерпанном бюджете ввода. Ограничения на размер результата и живую память сохраняются. Повторный запуск текстового чтения на тех же байтах снова вернёт ошибку. Для продвижения используйте [двоичный читатель](tutorial/examples/recover_input.lsyn).
 
 Изменение относится к передаче данных после `stdin.text_chunks`. Чтение строк по-прежнему потребляет запись целиком. Повторное открытие файла через `files.text_chunks` создаёт независимый читатель с начала файла.
 
@@ -4560,9 +4560,9 @@ CXX=g++ ./compiler/run-runtime-sanitizers.sh
 
 ## Поля текста и журналы CTest (ADR 317)
 
-Первый вариант разбора по одному символу исчерпывал стандартный бюджет в миллион шагов на журнале из 197 тестов. Теперь общий алгоритм `sequence::text_bounds` ищет границы в UTF-8 без промежуточного выделения текста. Интерпретатор исполняет операцию TextBounds напрямую. С ADR 337 JIT и AOT вызывают `new_lang_blob_text_bounds_wide` с двумя независимыми 64-битными смещениями.
+Первый вариант разбора по одному символу исчерпывал стандартный бюджет в миллион шагов на журнале из 197 тестов. Теперь общий алгоритм `sequence::text_bounds` ищет границы в UTF-8 без промежуточного выделения текста. Интерпретатор исполняет операцию TextBounds напрямую. С ADR 337 JIT и AOT вызывают `syntrel_blob_text_bounds_wide` с двумя независимыми 64-битными смещениями.
 
-В [std.text](../stdlib/std/text.lang) итератор SplitWhitespace хранит исходный Text и байтовое смещение. Он ищет одно поле за вызов и продвигает смещение до его конца. Пока жив итератор, он удерживает исходную строку. Для больших файлов [ctest_summary](../examples/working/ctest_summary.lang) использует stdin.lines() и извлекает до девяти полей за строку. Девятое позволяет отличить ожидаемые восемь полей от строки с лишними данными.
+В [std.text](../stdlib/std/text.lsyn) итератор SplitWhitespace хранит исходный Text и байтовое смещение. Он ищет одно поле за вызов и продвигает смещение до его конца. Пока жив итератор, он удерживает исходную строку. Для больших файлов [ctest_summary](../examples/working/ctest_summary.lsyn) использует stdin.lines() и извлекает до девяти полей за строку. Девятое позволяет отличить ожидаемые восемь полей от строки с лишними данными.
 
 Пример рассчитан на журналы проекта с однословными именами, точками выравнивания, статусом Passed, ***Failed, ***Timeout или ***Skipped и временем с двумя знаками после точки. Таймаут считается отказом. При равном времени сохраняется первый тест. Ошибка чтения завершает программу с кодом 1, неподдерживаемый статус или неверное время в распознанной записи — с кодом 2. Программа не печатает частичный JSON. Посторонние строки пропускаются. Для контроля успешности самой сборки сохраняйте код возврата CTest.
 
@@ -4600,14 +4600,14 @@ CXX=g++ ./compiler/run-runtime-sanitizers.sh
 
 ## Двоичный ввод JSON и проверка ABI (ADR 319)
 
-[Метод json.decode_bytes](../stdlib/std/json.lang) объединяет проверку UTF-8 и существующий разбор документа. Оба этапа сохраняют тип исходной ошибки в ByteDecodeError. Двоичный буфер проверяется целиком, даже если его начало уже нарушает синтаксис JSON. При корректной кодировке все правила [ADR 302](#вложенные-документы-json-adr-302) остаются в силе. Глубина и число узлов не ограничивают стоимость начальной проверки байтов. [Примеры в REPL](tutorial/README.md#как-отличить-ошибку-utf-8-от-ошибки-json)
+[Метод json.decode_bytes](../stdlib/std/json.lsyn) объединяет проверку UTF-8 и существующий разбор документа. Оба этапа сохраняют тип исходной ошибки в ByteDecodeError. Двоичный буфер проверяется целиком, даже если его начало уже нарушает синтаксис JSON. При корректной кодировке все правила [ADR 302](#вложенные-документы-json-adr-302) остаются в силе. Глубина и число узлов не ограничивают стоимость начальной проверки байтов. [Примеры в REPL](tutorial/README.md#как-отличить-ошибку-utf-8-от-ошибки-json)
 
-[Проверка двоичных входов](../compiler/tests/cli_json_bytes.py) передаёт независимые записи с двухбайтовой длиной в [тестовую программу](../compiler/tests/fixtures/json_document.lang). Это позволяет сохранять NUL, переводы строк и повреждённые байты. Такое обрамление используется только тестами. Проверяются совпадение вывода трёх режимов, смещения ошибок UTF-8, форма документа, порядок ключей и точная запись чисел. Для общих синтаксических ошибок сверяются категория и допустимость смещения. Для граничных примеров дополнительно проверяется точное смещение.
+[Проверка двоичных входов](../compiler/tests/cli_json_bytes.py) передаёт независимые записи с двухбайтовой длиной в [тестовую программу](../compiler/tests/fixtures/json_document.lsyn). Это позволяет сохранять NUL, переводы строк и повреждённые байты. Такое обрамление используется только тестами. Проверяются совпадение вывода трёх режимов, смещения ошибок UTF-8, форма документа, порядок ключей и точная запись чисел. Для общих синтаксических ошибок сверяются категория и допустимость смещения. Для граничных примеров дополнительно проверяется точное смещение.
 
 Стандартный тест cli_json_bytes включает 1 098 входов. Расширенный запуск из корня проекта
 
 ```sh
-python3 compiler/tests/cli_json_bytes.py build/compiler/new-lang --exhaustive --mutations 10000 --seed 319
+python3 compiler/tests/cli_json_bytes.py build/compiler/syntrel --exhaustive --mutations 10000 --seed 319
 ```
 
 На macOS AArch64 во всех трёх режимах совпали результаты для 75 878 входов, включая 48 287 ошибок кодировки. В режиме exhaustive перебираются все сочетания двух байтов между кавычками. Для последовательностей большей длины предусмотрены пограничные значения, обрывы и случайные изменения.
@@ -4651,11 +4651,11 @@ build-fuzz/compiler/tests/lang-fuzz-collections -runs=2000000 -seed=321 -max_len
 
 Если первая задача группы завершалась с ошибкой, другая могла ещё готовить аргументы. Проверка при входе в тело функции срабатывала только после полного копирования списка. Теперь [запуск задач](../compiler/runtime/tasks.cpp) проверяет отмену перед копированием очередного динамического аргумента, а [копирование списка](../compiler/runtime/list.cpp) проверяет её перед каждым блоком из 256 элементов, включая первый. Вложенные списки проходят те же проверки. Размер блока ограничивает число итераций между проверками на данном уровне. Стоимость одного элемента, выделение буфера и копирование отдельного большого значения могут занимать разное время.
 
-Отменённая задача возвращает внутренний статус NEW_LANG_TASK_LIMIT по существующему пути отказа копирования. После завершения потоков родитель освобождает её область целиком, включая незаконченный список и уже созданные дочерние значения. Исходная ошибка сохраняет приоритет в [порядке join](execution-model.md). Успешные результаты перед ней и результаты последующих задач не публикуются.
+Отменённая задача возвращает внутренний статус SYNTREL_TASK_LIMIT по существующему пути отказа копирования. После завершения потоков родитель освобождает её область целиком, включая незаконченный список и уже созданные дочерние значения. Исходная ошибка сохраняет приоритет в [порядке join](execution-model.md). Успешные результаты перед ней и результаты последующих задач не публикуются.
 
 В [регрессионном тесте](../compiler/tests/task_memory_tests.cpp) первая задача ждёт, пока вторая скопирует первую пару BigInt и Blob из 1 024, и сообщает об отказе. Вторая продолжает после сигнала отмены. Третья начинает копирование Blob только после этого сигнала. Проверяются прерывание обхода, отказ от нового копирования и сохранность родительских счётчиков. До исправления проверка прерывания не проходила. Ещё 60 групп из 2–16 задач проверяют все пары исходов Err и критического отказа. Задача с большим индексом сообщает о готовности ошибки первой. В родительскую область переходит только значение первого по порядку Err, если более раннего критического отказа нет.
 
-[Фаззер смешанных значений](../compiler/tests/fuzz_mixed.cpp) строит двоичную запись для `List[(Int, Text, Option[Bytes], Char)]`. Проверяются точные бюджеты, одиночные и одновременные нехватки по шести ограничениям, обрывы, избыточный знаковый бит, ошибочные UTF-8, тег варианта и код символа. Смещение при отказе сохраняется, а счётчики выделений остаются нулевыми. [Сквозной тест](../compiler/tests/fixtures/task_payloads.lang) сравнивает интерпретатор, JIT и AOT-компонент на четырёх сочетаниях успеха и ошибки двух задач с такими аргументами.
+[Фаззер смешанных значений](../compiler/tests/fuzz_mixed.cpp) строит двоичную запись для `List[(Int, Text, Option[Bytes], Char)]`. Проверяются точные бюджеты, одиночные и одновременные нехватки по шести ограничениям, обрывы, избыточный знаковый бит, ошибочные UTF-8, тег варианта и код символа. Смещение при отказе сохраняется, а счётчики выделений остаются нулевыми. [Сквозной тест](../compiler/tests/fixtures/task_payloads.lsyn) сравнивает интерпретатор, JIT и AOT-компонент на четырёх сочетаниях успеха и ошибки двух задач с такими аргументами.
 
 ### Запуск проверок с санитайзерами
 
@@ -4673,8 +4673,8 @@ build-fuzz/compiler/tests/lang-fuzz-mixed -runs=2000000 -seed=323 -max_len=4096 
 `build-bundle` принимает те же ограничения выполнения, что и `build`. Они действуют для каждого запуска выбранного профиля, включая базовый вариант `--portable` и вариант с инструкциями конкретного CPU. Укажите параметры до имени нового каталога. Например, из корня проекта выполните
 
 ```sh
-new-lang build-bundle --wall-ms 5000 --output-timeout-ms 500 --steps 100000000 \
-    build/filters copy=examples/working/byte_filter.lang logs=examples/working/log_summary.lang
+syntrel build-bundle --wall-ms 5000 --output-timeout-ms 500 --steps 100000000 \
+    build/filters copy=examples/working/byte_filter.lsyn logs=examples/working/log_summary.lsyn
 printf 'abc' | build/filters/run copy
 printf '%s\n' '{"level":"INFO","message":"ready"}' | build/filters/run --portable logs
 ```
@@ -4687,7 +4687,7 @@ printf '%s\n' '{"level":"INFO","message":"ready"}' | build/filters/run --portabl
 
 ### Таймер внутри профиля
 
-[Диспетчер](../compiler/runtime/bundle_main.cpp) и библиотека профиля загружаются как отдельные образы. Список активных дочерних процессов и временных каталогов находится в библиотеке. Поэтому при включённом дедлайне диспетчер вызывает [дополнительную точку входа](../compiler/runtime/process_runner.cpp) `new_lang_bundle_run_timed_v1` в этом же образе. Контрольный поток видит список ресурсов и останавливается до выгрузки профиля. При выключенном дедлайне диспетчер запускает программу прежним способом.
+[Диспетчер](../compiler/runtime/bundle_main.cpp) и библиотека профиля загружаются как отдельные образы. Список активных дочерних процессов и временных каталогов находится в библиотеке. Поэтому при включённом дедлайне диспетчер вызывает [дополнительную точку входа](../compiler/runtime/process_runner.cpp) `syntrel_bundle_run_timed_v1` в этом же образе. Контрольный поток видит список ресурсов и останавливается до выгрузки профиля. При выключенном дедлайне диспетчер запускает программу прежним способом.
 
 [Сборщик](../compiler/src/aot_build.cpp) записывает нестандартные настройки в контракт профиля. Замена библиотеки другой сборкой с той же сигнатурой и другими бюджетами приводит к E_COMPONENT_ABI. Таблица запуска отдельно хранит оба таймаута. Размер описателя профиля v2 сохранился. Проверка контракта выявляет несовместимые сборки, загружать по-прежнему следует только доверенные библиотеки.
 
@@ -4712,16 +4712,16 @@ files.write_text("report.txt", report, sync_data = true)?
 files.write_bytes("snapshot.bin", data, sync_data = true)?
 ```
 
-[Пример в учебнике](tutorial/README.md#как-проверить-запись-перед-заменой-файла) различает нехватку места и ошибку очистки после публикации. Для [утилиты копирования](../examples/working/file_copy.lang) доступны следующие команды
+[Пример в учебнике](tutorial/README.md#как-проверить-запись-перед-заменой-файла) различает нехватку места и ошибку очистки после публикации. Для [утилиты копирования](../examples/working/file_copy.lsyn) доступны следующие команды
 
 ```sh
-new-lang start examples/working/file_copy.lang input.txt output.txt --text --sync-data
-new-lang start-jit examples/working/file_copy.lang input.bin output.bin --sync-data
+syntrel start examples/working/file_copy.lsyn input.txt output.txt --text --sync-data
+syntrel start-jit examples/working/file_copy.lsyn input.bin output.bin --sync-data
 ```
 
 [Файловый runtime](../compiler/runtime/files.cpp) вызывает fsync на открытом временном файле после передачи всех байтов, включая случай пустого файла. При EINTR вызов повторяется. ENOSPC и EDQUOT дают `FileError.NoSpace`, EIO даёт `FileError.IoFailure`. При ошибке синхронизации замена пропускается, прежнее назначение сохраняется, а runtime пытается удалить временные объекты. Синхронизация проходит вне блокировки обработчика дедлайна. [Тест публикации](../compiler/tests/file_publication.cpp) проверяет ошибки, прерывание, повтор и остановку при зависании на этом этапе.
 
-При пропущенном аргументе или значении false отдельной синхронизации нет. Вызовы с двумя аргументами по-прежнему используют символ new_lang_files_write. Для третьего аргумента генератор кода передаёт флаг через new_lang_files_write_with_sync. Проверка MIR требует Bool, интерпретатор и нативный код вычисляют выражение один раз. [Сквозной тест](../compiler/tests/cli_files.cmake) проверяет однократное вычисление с записью маркера при точном бюджете в три байта.
+При пропущенном аргументе или значении false отдельной синхронизации нет. Вызовы с двумя аргументами по-прежнему используют символ syntrel_files_write. Для третьего аргумента генератор кода передаёт флаг через syntrel_files_write_with_sync. Проверка MIR требует Bool, интерпретатор и нативный код вычисляют выражение один раз. [Сквозной тест](../compiler/tests/cli_files.cmake) проверяет однократное вычисление с записью маркера при точном бюджете в три байта.
 
 Синхронизация может увеличить задержку записи. Её гарантия ограничена возможностями ОС и файловой системы. После renameat родительский каталог не синхронизируется. Сохранность имени после потери питания и согласованное обновление нескольких файлов остаются вне этого режима.
 
@@ -4751,7 +4751,7 @@ LANG_CROSS_QEMU_RESERVED_VA=4G compiler/run-cross-check.sh build
 При разработке удобно собирать проект без проходов оптимизатора и проверять оптимизированную сборку перед выпуском. Раньше для сравнения уровней через CLI приходилось отдельно получать объектные файлы командой `emit-process`. Теперь [драйвер](../compiler/src/cli.cpp) принимает один флаг `-O0` или `-O2` до пути к программе в командах `build` и `build --session`. По умолчанию действует `-O2`.
 
 ```sh
-build/compiler/new-lang build -O0 --session main.lang ./app
+build/compiler/syntrel build -O0 --session main.lsyn ./app
 ```
 
 Команда `:opt -O2` переключает уровень и запускает сборку. Следующий Enter использует тот же уровень. Вернуться можно командой `:opt -O0`. Ошибочный уровень выдаёт `E_ARGUMENT` без запроса сборки. Как и другие ошибки в сессии, он влияет на код выхода при завершении.
@@ -4787,23 +4787,23 @@ cmake -G Ninja -S . -B build-linux \
     -DLLVM_DIR="$(llvm-config-23 --cmakedir)" \
     -DCMAKE_CXX_COMPILER=/usr/bin/c++ -DCMAKE_BUILD_TYPE=Release \
     '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG'
-cmake --build build-linux --target new-lang-sdk --parallel 2
+cmake --build build-linux --target syntrel-sdk --parallel 2
 python3 compiler/package-sdk.py --build build-linux build-linux/sdk
 python3 compiler/package-sdk.py --verify build-linux/sdk
 ```
 
-Выберите свободное имя в существующем каталоге. Упаковщик определяет зависимости доверенного исполняемого файла через ldd в очищенном окружении. Для каждого включаемого файла dpkg-query определяет пакет и версию. В `share/new-lang/sdk.json` поле `host_packages` связывает пакеты с именами библиотек, а в `share/new-lang/licenses` сохраняются их уведомления. Отсутствующая библиотека, неоднозначное имя или неизвестный владелец файла останавливают упаковку.
+Выберите свободное имя в существующем каталоге. Упаковщик определяет зависимости доверенного исполняемого файла через ldd в очищенном окружении. Для каждого включаемого файла dpkg-query определяет пакет и версию. В `share/syntrel/sdk.json` поле `host_packages` связывает пакеты с именами библиотек, а в `share/syntrel/licenses` сохраняются их уведомления. Отсутствующая библиотека, неоднозначное имя или неизвестный владелец файла останавливают упаковку.
 
-В `libexec/new-lang` помещаются копии библиотек под именами, запрошенными загрузчиком. При линковке компилятора CMake задаёт DT_RPATH с первым каталогом `$ORIGIN/../libexec/new-lang`, чтобы тот же поиск работал для косвенных зависимостей. Вторым остаётся прежний путь `$ORIGIN/../lib/new-lang/host`. Включение итоговых путей при линковке исключает влияние длины пути к LLVM на размещение секций и идентификатор ELF. Собственный RUNPATH у libLLVM из Ubuntu препятствовал поиску пяти косвенных зависимостей внутри комплекта. При наличии RPATH или RUNPATH упаковщик заменяет его на `$ORIGIN` с помощью patchelf в частной копии. Остальные библиотеки копируются без изменений. Загрузчик, glibc, libgcc_s и libstdc++ берутся из системы. Нужны совместимые архитектура и системные библиотеки. После переноса в каталог с пробелами проверяются пути загрузки, интерпретация, JIT, AOT и запуск готового приложения при недоступном SDK. Контрольные суммы, размеры и режимы доступа записываются в `manifest.json`.
+В `libexec/syntrel` помещаются копии библиотек под именами, запрошенными загрузчиком. При линковке компилятора CMake задаёт DT_RPATH с первым каталогом `$ORIGIN/../libexec/syntrel`, чтобы тот же поиск работал для косвенных зависимостей. Вторым остаётся прежний путь `$ORIGIN/../lib/syntrel/host`. Включение итоговых путей при линковке исключает влияние длины пути к LLVM на размещение секций и идентификатор ELF. Собственный RUNPATH у libLLVM из Ubuntu препятствовал поиску пяти косвенных зависимостей внутри комплекта. При наличии RPATH или RUNPATH упаковщик заменяет его на `$ORIGIN` с помощью patchelf в частной копии. Остальные библиотеки копируются без изменений. Загрузчик, glibc, libgcc_s и libstdc++ берутся из системы. Нужны совместимые архитектура и системные библиотеки. После переноса в каталог с пробелами проверяются пути загрузки, интерпретация, JIT, AOT и запуск готового приложения при недоступном SDK. Контрольные суммы, размеры и режимы доступа записываются в `manifest.json`.
 
 ### Проверка в двух контейнерах
 
 Из корня проекта подготовьте образ с G++ и запустите [проверку переноса](../compiler/check-linux-sdk.py). Docker должен иметь доступ к каталогу SDK. Оба образа должны соответствовать архитектуре SDK. В тесте используются только локальные образы.
 
 ```sh
-docker build -t new-lang-developer:local - < compiler/tests/linux-sdk-developer.Dockerfile
+docker build -t syntrel-developer:local - < compiler/tests/linux-sdk-developer.Dockerfile
 python3 compiler/check-linux-sdk.py build-linux/sdk \
-    --developer-image new-lang-developer:local --runtime-image ubuntu:26.04 \
+    --developer-image syntrel-developer:local --runtime-image ubuntu:26.04 \
     --save-app build-linux/log-summary
 ```
 
@@ -4820,7 +4820,7 @@ python3 compiler/check-linux-sdk.py build-linux/sdk \
 Раньше поле `abi` сообщало только об экспериментальном статусе, а `--version` показывал версию LLVM. Для диагностики смешанных установок теперь доступен отчёт самого компилятора.
 
 ```sh
-new-lang --version --json
+syntrel --version --json
 python3 compiler/package-sdk.py --verify /path/to/sdk
 ```
 
@@ -4833,13 +4833,13 @@ python3 compiler/package-sdk.py --verify /path/to/sdk
 | `release.abi_versions.process` | 1 | Точка входа приложения, исход и метаданные запуска |
 | `release.abi_versions.component` | 1 | Дескриптор компонента |
 | `release.abi_versions.bundle_entry`, `bundle_info`, `bundle_timed` | 1, 2, 1 | Точка входа, метаданные и запуск с таймером в пакете профилей |
-| `release.formats.module` | `lang-source-utf8-1` | Исходный модуль .lang в UTF-8 |
+| `release.formats.module` | `lang-source-utf8-1` | Исходный модуль .lsyn в UTF-8 |
 | `release.formats.package_lock`, `registry` | 1, 1 | Версии заголовков файла фиксации и индекса реестра |
 | `release.interface_sha256` | 14 записей | SHA-256 трёх открытых заголовков C и одиннадцати модулей core и std |
 
 Номера native и process фиксируют первую учтённую ревизию существующих прототипов. Двоичное представление не менялось. ABI остаётся экспериментальным. Для модулей версионируется передача исходников, сериализация MIR между выпусками не предусмотрена. Совпадение контрольной суммы означает совпадение байтов файла. Даже изменение комментария меняет сумму.
 
-[Конфигурация сборки](../compiler/CMakeLists.txt) извлекает ревизии из заголовков C и формирует [единое описание](../compiler/src/sdk.json.in) для CLI и `share/new-lang/sdk.json`. Из него генерируются строки версии, используемые при чтении и записи lock-файла и реестра. При сборке компилятора статические проверки сопоставляют версии компонента и пакета профилей с именами экспортируемых символов.
+[Конфигурация сборки](../compiler/CMakeLists.txt) извлекает ревизии из заголовков C и формирует [единое описание](../compiler/src/sdk.json.in) для CLI и `share/syntrel/sdk.json`. Из него генерируются строки версии, используемые при чтении и записи lock-файла и реестра. При сборке компилятора статические проверки сопоставляют версии компонента и пакета профилей с именами экспортируемых символов.
 
 [Упаковщик](../compiler/package-sdk.py) записывает в `manifest.json` формата 2 описание выпуска и список файлов. Команда `--verify` без исполнения кода сверяет контрольные суммы, права, размеры, сведения о выпуске и точный состав заголовков и встроенных модулей. При упаковке и активации доверенного комплекта дополнительно сверяется отчёт исполняемого файла. Проверка целостности по локальному манифесту не удостоверяет происхождение комплекта.
 
@@ -4847,16 +4847,16 @@ python3 compiler/package-sdk.py --verify /path/to/sdk
 
 ## Архивы SDK и переход на 0.3.0 (ADR 328)
 
-0.3.0 — номер локальной экспериментальной сборки. [Журнал изменений](../CHANGELOG.md) входит в комплект по пути `share/new-lang/CHANGELOG.md`. Установочный тест сверяет номер в первой записи с версией из sdk.json. Промежуточные комплекты 0.2.0 могли содержать разные наборы возможностей. Для точного сравнения файлов используйте манифест конкретной сборки.
+0.3.0 — номер локальной экспериментальной сборки. [Журнал изменений](../CHANGELOG.md) входит в комплект по пути `share/syntrel/CHANGELOG.md`. Установочный тест сверяет номер в первой записи с версией из sdk.json. Промежуточные комплекты 0.2.0 могли содержать разные наборы возможностей. Для точного сравнения файлов используйте манифест конкретной сборки.
 
 ### Архив проверенного комплекта
 
 ```sh
 python3 compiler/package-sdk.py --verify /path/to/sdk
-python3 compiler/package-sdk.py --archive new-lang-sdk.tar.gz /path/to/sdk
+python3 compiler/package-sdk.py --archive syntrel-sdk.tar.gz /path/to/sdk
 ```
 
-[Упаковщик](../compiler/package-sdk.py) сверяет установленное дерево с манифестом и создаёт gzip-архив tar под временным именем рядом с результатом. Внутри используется единый корневой каталог `new-lang-sdk`. Файлы записываются в порядке имён, с правами из манифеста и нулевыми значениями uid, gid и времени. Путь к исходной установке и имя архива в gzip не попадают. Права самого манифеста в архиве равны 0644.
+[Упаковщик](../compiler/package-sdk.py) сверяет установленное дерево с манифестом и создаёт gzip-архив tar под временным именем рядом с результатом. Внутри используется единый корневой каталог `syntrel-sdk`. Файлы записываются в порядке имён, с правами из манифеста и нулевыми значениями uid, gid и времени. Путь к исходной установке и имя архива в gzip не попадают. Права самого манифеста в архиве равны 0644.
 
 Перед публикацией упаковщик перечитывает сжатые данные и сверяет имена, типы, режимы, размеры и SHA-256 всех файлов. Успешная проверка завершается созданием жёсткой ссылки по целевому пути. Для этого файловая система назначения должна поддерживать жёсткие ссылки. Существующий файл сохраняется. Публикация внутри исходного SDK запрещена. [Тесты](../compiler/tests/sdk_switch.py) проверяют повторяемость после изменения mtime, сохранность готового архива и изменение файла без изменения размера после начальной проверки.
 
@@ -4873,10 +4873,10 @@ python3 compiler/check-sdk-upgrade.py /path/to/old/sdk /path/to/new/sdk
 Для подготовки образов нужен доступ к сети. Dockerfile сборщика использует Ubuntu 26.04, GCC и ветку LLVM 23. Пакеты репозитория могут обновляться. Для повторной проверки с теми же инструментами сохраните идентификаторы локальных образов.
 
 ```sh
-docker build -t new-lang-builder:local - < compiler/tests/linux-sdk-builder.Dockerfile
-docker build -t new-lang-developer:local - < compiler/tests/linux-sdk-developer.Dockerfile
-python3 compiler/build-linux-sdk.py --builder-image new-lang-builder:local \
-    --developer-image new-lang-developer:local --runtime-image ubuntu:26.04 \
+docker build -t syntrel-builder:local - < compiler/tests/linux-sdk-builder.Dockerfile
+docker build -t syntrel-developer:local - < compiler/tests/linux-sdk-developer.Dockerfile
+python3 compiler/build-linux-sdk.py --builder-image syntrel-builder:local \
+    --developer-image syntrel-developer:local --runtime-image ubuntu:26.04 \
     --previous-sdk build/sdk-linux-aarch64 build/release-linux-0.3.0
 ```
 
@@ -4893,7 +4893,7 @@ python3 compiler/build-linux-sdk.py --builder-image new-lang-builder:local \
 
 ## Типизированный JSON в байтах (ADR 329)
 
-После ADR 319 входной файл можно было разобрать через `decode_bytes` и передать корень в `from_document::[T]`. При этом программа вручную объединяла ошибки двух этапов. Теперь [std.json](../stdlib/std/json.lang) предоставляет две операции с теми же правилами, что и у текстового интерфейса.
+После ADR 319 входной файл можно было разобрать через `decode_bytes` и передать корень в `from_document::[T]`. При этом программа вручную объединяла ошибки двух этапов. Теперь [std.json](../stdlib/std/json.lsyn) предоставляет две операции с теми же правилами, что и у текстового интерфейса.
 
 | Вызов | Результат |
 |---|---|
@@ -4909,7 +4909,7 @@ python3 compiler/build-linux-sdk.py --builder-image new-lang-builder:local \
 ### Воспроизведение проверки
 
 ```sh
-python3 compiler/tests/cli_json_byte_binding.py build/compiler/new-lang --count 2000 --seed 329
+python3 compiler/tests/cli_json_byte_binding.py build/compiler/syntrel --count 2000 --seed 329
 ```
 
 [Тест](../compiler/tests/cli_json_byte_binding.py) передаёт программе срезы одного файла с двухбайтовыми длинами. Для 2 000 записей он проверяет успешное преобразование, выход числа за диапазон и повреждение UTF-8. Ещё 15 случаев проверяют конкретные границы и порядок ошибок. Python сверяет поля результата, порядок ключей и позиции ошибок кодировки. Вывод интерпретатора, JIT и AOT с `-O0` и `-O2` побайтно совпал на всех 6 015 входах. Отдельная проверка в REPL меняет имя поля через `@wire_name` и повторяет чтение и запись после `:reload`.
@@ -4932,7 +4932,7 @@ python3 compiler/tests/cli_json_byte_binding.py build/compiler/new-lang --count 
 
 ### Компилятор и задачи
 
-HIR проверяет метку и тип второго аргумента, MIR допускает дополнительный операнд `UInt[64]`. Вызов сохраняет эффект `io`. Интерпретатор передаёт уменьшенный предел напрямую. JIT и AOT вызывают `new_lang_files_read_limited`. Старый символ `new_lang_files_read` сохранил сигнатуру и передаёт максимальное значение `UInt[64]`.
+HIR проверяет метку и тип второго аргумента, MIR допускает дополнительный операнд `UInt[64]`. Вызов сохраняет эффект `io`. Интерпретатор передаёт уменьшенный предел напрямую. JIT и AOT вызывают `syntrel_files_read_limited`. Старый символ `syntrel_files_read` сохранил сигнатуру и передаёт максимальное значение `UInt[64]`.
 
 Операция `ReadGroup` хранит только пути. Для чтения с локальным пределом компилятор оставляет вызов внутри функции задачи и использует `TaskGroup`. Это сохраняет вычисление параметров в соответствующей задаче. Оптимизация групп обычных чтений без локальных пределов сохраняется.
 
@@ -4942,7 +4942,7 @@ HIR проверяет метку и тип второго аргумента, M
 
 ### Отдельный бюджет шагов при разборе JSON
 
-В [примере](tutorial/examples/json_users.lang) предел чтения равен 65 536 байтам. Для корректного короткого документа с пробелами до длины 65 535 байт интерпретатор с обычными настройками завершил чтение и исчерпал бюджет шагов в `std.json.skip_space`. Чтобы проверить именно границу размера, при запуске и сборке задано `--steps 10000000`. Прошли 36 проверок на размерах 65 535, 65 536 и 65 537 байт в интерпретаторе, JIT и двух режимах AOT. Во всех трёх случаях содержимого (корректный JSON, неверный синтаксис и повреждённый UTF-8) сверхлимитный файл был отклонён до разбора. Изменять общий бюджет по умолчанию не потребовалось.
+В [примере](tutorial/examples/json_users.lsyn) предел чтения равен 65 536 байтам. Для корректного короткого документа с пробелами до длины 65 535 байт интерпретатор с обычными настройками завершил чтение и исчерпал бюджет шагов в `std.json.skip_space`. Чтобы проверить именно границу размера, при запуске и сборке задано `--steps 10000000`. Прошли 36 проверок на размерах 65 535, 65 536 и 65 537 байт в интерпретаторе, JIT и двух режимах AOT. Во всех трёх случаях содержимого (корректный JSON, неверный синтаксис и повреждённый UTF-8) сверхлимитный файл был отклонён до разбора. Изменять общий бюджет по умолчанию не потребовалось.
 
 ## Пропуск байтов из набора (ADR 331)
 
@@ -4957,25 +4957,25 @@ function skip_space(data: Bytes, start: UInt[64]) -> UInt[64]:
 
 ### Исполнение
 
-Операция `SkipAnyByte` в HIR и MIR имеет те же типы операндов, что и `FindAnyByte`. Отличается тип результата. Интерпретатор и функция среды исполнения `new_lang_blob_skip_any` используют [общий алгоритм](../compiler/include/lang/sequence.hpp). Для непустого набора и допустимого начального индекса он строит таблицу из 256 признаков на стеке. Затем линейно обходит пропускаемый участок, рассматривая байты как беззнаковые индексы. Операция не копирует остаток строки и не выделяет память в куче. Время зависит от длины набора и числа проверенных байтов. Как и для `find_any`, бюджет шагов учитывает вызов операции, а не каждое сравнение внутри неё.
+Операция `SkipAnyByte` в HIR и MIR имеет те же типы операндов, что и `FindAnyByte`. Отличается тип результата. Интерпретатор и функция среды исполнения `syntrel_blob_skip_any` используют [общий алгоритм](../compiler/include/lang/sequence.hpp). Для непустого набора и допустимого начального индекса он строит таблицу из 256 признаков на стеке. Затем линейно обходит пропускаемый участок, рассматривая байты как беззнаковые индексы. Операция не копирует остаток строки и не выделяет память в куче. Время зависит от длины набора и числа проверенных байтов. Как и для `find_any`, бюджет шагов учитывает вызов операции, а не каждое сравнение внутри неё.
 
-Множество допустимых разделителей задаёт [сам парсер](../stdlib/std/json.lang). Это важно для JSON, где вертикальная табуляция, перевод страницы и пробельные символы Unicode между значениями должны давать синтаксическую ошибку. Смещения после длинного участка проверяются также для повторного ключа и конца документа.
+Множество допустимых разделителей задаёт [сам парсер](../stdlib/std/json.lsyn). Это важно для JSON, где вертикальная табуляция, перевод страницы и пробельные символы Unicode между значениями должны давать синтаксическую ошибку. Смещения после длинного участка проверяются также для повторного ключа и конца документа.
 
 Тот же метод с набором `b"0123456789"` обходит цифры целой части числа, дроби и экспоненты. Начальный ноль, знаки и обязательная цифра после точки или показателя степени остаются под контролем грамматики. Парсер сохраняет исходную запись числа в `Value.Number`. Преобразование в числовой тип выполняется отдельно. Тесты сверяют точное написание чисел длиной более 64 000 байт и смещения для ведущих нулей, оборванных дробей и экспонент.
 
 ### Воспроизведение
 
 ```sh
-python3 compiler/tests/cli_json_bytes.py build/compiler/new-lang --exhaustive --mutations 10000
+python3 compiler/tests/cli_json_bytes.py build/compiler/syntrel --exhaustive --mutations 10000
 sh compiler/run-runtime-sanitizers.sh
-python3 compiler/benchmark-json-space.py "$OLD_SDK/bin/new-lang" "$NEW_SDK/bin/new-lang"
+python3 compiler/benchmark-json-space.py "$OLD_SDK/bin/syntrel" "$NEW_SDK/bin/syntrel"
 ```
 
 На macOS AArch64 тесты сравнили 75 900 входов в интерпретаторе, JIT и AOT с Python и явными ожиданиями для смещений. Набор включает все двухбайтовые комбинации. Под ASan и UBSan прошло 3 997 304 проверки Text/Bytes, включая сравнение со `std::string::find_first_not_of`. На Linux AArch64 прошли 11 выбранных тестов. Установленный SDK прошёл 36 проверок из ADR 330 на трёх размерах файлов в четырёх режимах с обычным бюджетом шагов.
 
 ### Время запуска и разбора
 
-[Сравнение](../compiler/benchmark-json-space.py) на macOS AArch64 использует один исходный файл `json_users.lang`, установленный SDK ADR 330 и компилятор из сборки ADR 331. Для обеих версий установлен лимит 10 000 000 шагов, чтобы предыдущая версия завершила работу на длинных входах. Время в миллисекундах включает запуск процесса, для `start` и `start-jit` также подготовку программы. Сборка AOT в замер не входит. После прогрева сделано семь запусков каждой версии с чередованием порядка. В таблице приведены медианы в формате «ADR 330 → ADR 331».
+[Сравнение](../compiler/benchmark-json-space.py) на macOS AArch64 использует один исходный файл `json_users.lsyn`, установленный SDK ADR 330 и компилятор из сборки ADR 331. Для обеих версий установлен лимит 10 000 000 шагов, чтобы предыдущая версия завершила работу на длинных входах. Время в миллисекундах включает запуск процесса, для `start` и `start-jit` также подготовку программы. Сборка AOT в замер не входит. После прогрева сделано семь запусков каждой версии с чередованием порядка. В таблице приведены медианы в формате «ADR 330 → ADR 331».
 
 | Вход | Байты | Интерпретатор | JIT | AOT -O2 |
 |---|---:|---:|---:|---:|
@@ -4997,28 +4997,28 @@ python3 compiler/benchmark-json-space.py "$OLD_SDK/bin/new-lang" "$NEW_SDK/bin/n
 
 ### Решение
 
-Две закрытые операции встроенного модуля [std.json](../stdlib/std/json.lang) отвечают за чтение одного строкового токена и запись текста в кавычках. Загрузчик распознаёт эти вызовы только в поставляемом модуле. На уровне HIR и MIR `JsonReadString` принимает `Bytes` и `UInt[64]`, возвращает `Option[(Text, UInt[64])]`. `JsonQuote` преобразует `Text` в `Text`. Публичные функции, типы ошибок, разбор объектов и контроль повторных ключей остаются в стандартной библиотеке.
+Две закрытые операции встроенного модуля [std.json](../stdlib/std/json.lsyn) отвечают за чтение одного строкового токена и запись текста в кавычках. Загрузчик распознаёт эти вызовы только в поставляемом модуле. На уровне HIR и MIR `JsonReadString` принимает `Bytes` и `UInt[64]`, возвращает `Option[(Text, UInt[64])]`. `JsonQuote` преобразует `Text` в `Text`. Публичные функции, типы ошибок, разбор объектов и контроль повторных ключей остаются в стандартной библиотеке.
 
 Интерпретатор и нативная среда используют [одну реализацию](../compiler/include/lang/json_string.hpp). Первый проход проверяет токен и вычисляет длину декодированного текста. После проверки лимита значения и живой памяти второй проход записывает результат в один буфер. Объём буфера зависит от фактического размера результата. При обратном преобразовании управляющие байты записываются шестью символами с четырьмя строчными шестнадцатеричными цифрами. Косая черта сохраняется, кавычка и обратная косая черта экранируются. Оба преобразования линейны по длине токена и учитываются как отдельные операции в бюджете шагов.
 
-Результат чтения содержит абсолютную позицию после закрывающей кавычки. При ошибке синтаксиса возвращается `None`. В нативном интерфейсе ему соответствуют нулевой указатель, нулевое смещение и статус `NEW_LANG_OK`. Ошибка выделения памяти имеет отдельный статус и доходит до пользователя как `E_LIMIT`. Положение ошибки некорректного экранирования по-прежнему указывает на открывающую кавычку. Для двоичного входа проверка UTF-8 всего документа предшествует синтаксическому разбору.
+Результат чтения содержит абсолютную позицию после закрывающей кавычки. При ошибке синтаксиса возвращается `None`. В нативном интерфейсе ему соответствуют нулевой указатель, нулевое смещение и статус `SYNTREL_OK`. Ошибка выделения памяти имеет отдельный статус и доходит до пользователя как `E_LIMIT`. Положение ошибки некорректного экранирования по-прежнему указывает на открывающую кавычку. Для двоичного входа проверка UTF-8 всего документа предшествует синтаксическому разбору.
 
 ### Проверки и измерения
 
 ```sh
-python3 compiler/tests/cli_json_strings.py build/compiler/new-lang
-python3 compiler/tests/cli_json_bytes.py build/compiler/new-lang --exhaustive --mutations 10000
+python3 compiler/tests/cli_json_strings.py build/compiler/syntrel
+python3 compiler/tests/cli_json_bytes.py build/compiler/syntrel --exhaustive --mutations 10000
 sh compiler/run-runtime-sanitizers.sh
 cmake --build build-fuzz --target lang-fuzz-blob
 build-fuzz/compiler/tests/lang-fuzz-blob -runs=1000000 -max_len=4096 -seed=332 -timeout=10
-python3 compiler/benchmark-json-space.py "$OLD_SDK/bin/new-lang" build/compiler/new-lang --strings --repeats 5
+python3 compiler/benchmark-json-space.py "$OLD_SDK/bin/syntrel" build/compiler/syntrel --strings --repeats 5
 ```
 
 Для цели `lang-fuzz-blob` нужна отдельная сборка Clang с `LANG_FUZZ_BLOB=ON`. Фаззер проверяет чтение произвольных байтов между кавычками, валидность результата через LLVM, повторную запись и чтение, точную позицию конца и освобождение памяти. Миллион итераций под ASan и UBSan завершился без ошибок.
 
 [Сверка с Python](../compiler/tests/cli_json_strings.py) охватывает все 1 112 064 скалярных значения Unicode, включая все пары суррогатов. Каждый из 2 048 одиночных суррогатов проверяется отдельно. 2 349 входов прошли в интерпретаторе, JIT и AOT с `-O0` и `-O2`. Проверяется точное содержимое выходных байтов. В отдельной серии проверены 75 900 входов в трёх режимах. Дополнительный тест macOS с лимитом значения 62 байта проверяет, что запись десяти переводов строки проходит ровно на границе, а одиннадцати даёт `E_LIMIT`.
 
-В таблице приведены медианы в миллисекундах для ADR 331 и ADR 332 на macOS AArch64. Измеряется запуск `json_users.lang` вместе с разбором файла. После прогрева выполнено по пять запусков с чередованием версий. Для сравнения установлен предел 100 миллионов шагов, чтобы предыдущая версия могла завершить разбор. В обычных тестах примера сохранён стандартный предел. Параллельно шли другие проверки, поэтому небольшие различия и время запуска JIT следует перепроверить на свободной машине.
+В таблице приведены медианы в миллисекундах для ADR 331 и ADR 332 на macOS AArch64. Измеряется запуск `json_users.lsyn` вместе с разбором файла. После прогрева выполнено по пять запусков с чередованием версий. Для сравнения установлен предел 100 миллионов шагов, чтобы предыдущая версия могла завершить разбор. В обычных тестах примера сохранён стандартный предел. Параллельно шли другие проверки, поэтому небольшие различия и время запуска JIT следует перепроверить на свободной машине.
 
 | Вход | Байты | Интерпретатор | JIT | AOT -O2 |
 |---|---:|---:|---:|---:|
@@ -5033,10 +5033,10 @@ python3 compiler/benchmark-json-space.py "$OLD_SDK/bin/new-lang" build/compiler/
 
 ### Как обработать журнал размером 2 ГиБ
 
-[Анализатор JSON Lines](../examples/working/log_summary.lang) использует `files.lines(path)` и хранит четыре счётчика. Он принимает плоские JSON-объекты со строковыми полями `level` и `message`. Допустимые уровни — DEBUG, INFO, WARN и ERROR.
+[Анализатор JSON Lines](../examples/working/log_summary.lsyn) использует `files.lines(path)` и хранит четыре счётчика. Он принимает плоские JSON-объекты со строковыми полями `level` и `message`. Допустимые уровни — DEBUG, INFO, WARN и ERROR.
 
 ```sh
-new-lang build examples/working/log_summary.lang log_summary
+syntrel build examples/working/log_summary.lsyn log_summary
 ./log_summary events.jsonl
 ```
 
@@ -5050,9 +5050,9 @@ new-lang build examples/working/log_summary.lang log_summary
 
 В `start`, `start-jit`, `build`, `build --session`, `build-bundle` и `emit-process` действует [политика приложений](../compiler/include/lang/execution_limits.hpp). Сняты прежние суммарные квоты шагов, файлового ввода-вывода, консольного вывода, работы со списками и попыток запуска процессов. У захваченных stdout и stderr больше нет общей квоты в 1 МиБ. Память выделяется по мере роста данных. Бесконечный цикл в таком приложении сам по числу шагов не остановится.
 
-При необходимости параметры задаются перед путём к исходнику. Например, `new-lang start --steps 10000 app.lang` останавливает программу по числу шагов. Сборка сохраняет выбранную политику в исполняемом файле. Переключение учёта шагов в сеансе сборки обновляет машинный код. Краткая справка доступна через `new-lang --help`, синтаксис отдельной команды через `new-lang --help build`, полный перечень через `new-lang --help all`.
+При необходимости параметры задаются перед путём к исходнику. Например, `syntrel start --steps 10000 app.lsyn` останавливает программу по числу шагов. Сборка сохраняет выбранную политику в исполняемом файле. Переключение учёта шагов в сеансе сборки обновляет машинный код. Краткая справка доступна через `syntrel --help`, синтаксис отдельной команды через `syntrel --help build`, полный перечень через `syntrel --help all`.
 
-[JSON](../stdlib/std/json.lang) можно разобрать вызовом `json.decode(text)`, `json.decode_bytes(data)`, `json.deserialize::[T](text)` или `json.deserialize_bytes::[T](data)`. Параметры `max_depth` и `max_nodes` независимы и необязательны. Для строковых массивов доступен `max_items`, для плоских строковых объектов — `max_fields`. После 64 полей декодер проверяет повторы сортировкой отдельного списка ключей. Порядок полей результата сохраняется.
+[JSON](../stdlib/std/json.lsyn) можно разобрать вызовом `json.decode(text)`, `json.decode_bytes(data)`, `json.deserialize::[T](text)` или `json.deserialize_bytes::[T](data)`. Параметры `max_depth` и `max_nodes` независимы и необязательны. Для строковых массивов доступен `max_items`, для плоских строковых объектов — `max_fields`. После 64 полей декодер проверяет повторы сортировкой отдельного списка ключей. Порядок полей результата сохраняется.
 
 В ADR 333 оставались пределы 64 МиБ для Text и Bytes и 1 048 576 элементов для List. Они сняты в [ADR 337](#размеры-значений-в-приложениях-adr-337). Предел BigInt в 16 777 216 бит пересмотрен в ADR 338. Сохраняются проверки глубины вызовов, выделения памяти, переполнения и корректности данных. В [ADR 334](#локальные-вычисления-и-тесты-adr-334) изменены настройки `run`, `jit`, REPL и тестов. У встроенного исполнения остаются прежние квоты. Эти пределы требуют отдельного пересмотра по R01.07.
 
@@ -5070,15 +5070,15 @@ python3 compiler/benchmark-log.py --file --modes aot --mib 16 2048 --record-byte
 
 В REPL `:steps` выводит `off`, если подсчёт шагов отключён. Команды `:steps 10000` и `:steps off` включают и отключают подсчёт. Аналогично `:limits list-elements 100` и `:limits list-elements off` задают предел и возвращают исходную настройку. Для размеров отдельных значений `:limits` показывает действующий технический максимум. Команды изменения лимитов также работают в `build --session`.
 
-В [JIT](../compiler/src/native.cpp) один и тот же скомпилированный код может исполняться с разными квотами. Значение `UINT64_MAX` сохраняется при выполнении инструкций, распределении шагов между задачами и возврате из группы. Обработанная ошибка первой задачи больше не уменьшает доступный ресурс при каждом повторении цикла. Конечный бюджет продолжает делиться между задачами. [Проверка](../compiler/tests/fixtures/local_limits.lang) проходит через 80 таких групп, затем строит список и подсчитывает сумму.
+В [JIT](../compiler/src/native.cpp) один и тот же скомпилированный код может исполняться с разными квотами. Значение `UINT64_MAX` сохраняется при выполнении инструкций, распределении шагов между задачами и возврате из группы. Обработанная ошибка первой задачи больше не уменьшает доступный ресурс при каждом повторении цикла. Конечный бюджет продолжает делиться между задачами. [Проверка](../compiler/tests/fixtures/local_limits.lsyn) проходит через 80 таких групп, затем строит список и подсчитывает сумму.
 
-У `test --aot` нет автоматического таймаута. Для прежнего ограничения укажите `new-lang test --aot --wall-ms 30000 suite.lang`. Нулевой таймаут, явно переданный в `process.capture`, по-прежнему даёт немедленный отказ. При отдельной проверке на macOS дочерний тест приостанавливали на 31 секунду, после возобновления он завершился с `PASS`. [Регрессионный тест](../compiler/tests/cli_test_runner.py) проверяет, что при явном таймауте зависший тест прерывается, а последующие выполняются.
+У `test --aot` нет автоматического таймаута. Для прежнего ограничения укажите `syntrel test --aot --wall-ms 30000 suite.lsyn`. Нулевой таймаут, явно переданный в `process.capture`, по-прежнему даёт немедленный отказ. При отдельной проверке на macOS дочерний тест приостанавливали на 31 секунду, после возобновления он завершился с `PASS`. [Регрессионный тест](../compiler/tests/cli_test_runner.py) проверяет, что при явном таймауте зависший тест прерывается, а последующие выполняются.
 
 При умножении произвольных целых на степень двойки [интерпретатор](../compiler/src/numeric.cpp) и [нативная библиотека](../compiler/runtime/bigint.cpp) используют сдвиг с учётом знака. Это устраняет квадратичный перебор слов для больших разреженных множителей такого вида. [Проверки](../compiler/tests/cli_power.py) сравнивают 128 произведений с Python и проверяют предел разрядности при возведении двойки в степень.
 
 ## Запуск процессов без обязательного таймаута (ADR 335)
 
-По [R01.07](requirements.md#r01--назначение-и-философия) у `process.capture` обязателен только путь, у `process.pipeline` — список команд. По умолчанию список аргументов у `capture` пуст, ввод сразу закрыт, время ожидания не ограничено. Вызов может ждать бесконечно, в том числе если потомок удерживает открытый канал вывода. [Пример сортировки](tutorial/examples/sort_lines.lang) передаёт только путь и байты для stdin.
+По [R01.07](requirements.md#r01--назначение-и-философия) у `process.capture` обязателен только путь, у `process.pipeline` — список команд. По умолчанию список аргументов у `capture` пуст, ввод сразу закрыт, время ожидания не ограничено. Вызов может ждать бесконечно, в том числе если потомок удерживает открытый канал вывода. [Пример сортировки](tutorial/examples/sort_lines.lsyn) передаёт только путь и байты для stdin.
 
 | Выражение | Поведение |
 |---|---|
@@ -5091,15 +5091,15 @@ python3 compiler/benchmark-log.py --file --modes aot --mib 16 2048 --record-byte
 
 [Анализатор](../compiler/src/hir.cpp) сопоставляет именованные аргументы по общим правилам вызова функций. Явные аргументы вычисляются по одному разу слева направо. Перед вызовом операнды размещаются в порядке параметров. [Нативный код](../compiler/src/native.cpp) передаёт признак наличия таймаута отдельно от его значения. В [библиотеке исполнения](../compiler/runtime/child_process.cpp) сохранены три прежние точки входа для компоновки старых объектов. Объект из SDK ADR 334 проверен с новой библиотекой на macOS AArch64. Для новых объектов нужна обновлённая библиотека.
 
-При наличии `_SC_ARG_MAX` система проверяет объём пути и аргументов с завершающими нулями для каждой команды до запуска первой стадии. Точные ограничения на отдельные строки и окружение проверяет ОС при запуске. Ошибка `E2BIG` преобразуется в `ArgumentsTooLarge`. Копии строк для `posix_spawn` создаются на время запуска одной стадии. [Проверка](../compiler/tests/fixtures/process_arguments.lang) передаёт девяти стадиям по 512 КиБ полезных данных и отдельно проверяет номер стадии с недопустимо длинным аргументом.
+При наличии `_SC_ARG_MAX` система проверяет объём пути и аргументов с завершающими нулями для каждой команды до запуска первой стадии. Точные ограничения на отдельные строки и окружение проверяет ОС при запуске. Ошибка `E2BIG` преобразуется в `ArgumentsTooLarge`. Копии строк для `posix_spawn` создаются на время запуска одной стадии. [Проверка](../compiler/tests/fixtures/process_arguments.lsyn) передаёт девяти стадиям по 512 КиБ полезных данных и отдельно проверяет номер стадии с недопустимо длинным аргументом.
 
-[Проверки параметров](../compiler/tests/fixtures/process_defaults.lang) охватывают порядок вычислений, двоичные данные, нулевой и максимальный таймауты. [Проверки дедлайна](../compiler/tests/cli_wall.py) отслеживают завершение обеих групп процессов конвейера без собственного таймаута.
+[Проверки параметров](../compiler/tests/fixtures/process_defaults.lsyn) охватывают порядок вычислений, двоичные данные, нулевой и максимальный таймауты. [Проверки дедлайна](../compiler/tests/cli_wall.py) отслеживают завершение обеих групп процессов конвейера без собственного таймаута.
 
 При проверке SDK все 24 перестановки четырёх именованных аргументов `capture` и шесть перестановок трёх аргументов `pipeline` дали одинаковый двоичный вывод в интерпретаторе, JIT и AOT. Библиотека запуска процессов под ASan и UBSan прошла обе проверки из ADR 335 и запуск объекта из ADR 334.
 
 ## Автоматический размер блока (ADR 336)
 
-В [счётчике строк](../examples/working/wc.lang) используются `files.chunks(path)` и `stdin.chunks()`. Варианты `files.text_chunks(path)` и `stdin.text_chunks()` проверяют UTF-8. Все четыре источника работают и в цикле, и в `with val`. Для stdin таймаут можно указать отдельно. Если переданы оба именованных аргумента, их выражения вычисляются однократно в порядке записи.
+В [счётчике строк](../examples/working/wc.lsyn) используются `files.chunks(path)` и `stdin.chunks()`. Варианты `files.text_chunks(path)` и `stdin.text_chunks()` проверяют UTF-8. Все четыре источника работают и в цикле, и в `with val`. Для stdin таймаут можно указать отдельно. Если переданы оба именованных аргумента, их выражения вычисляются однократно в порядке записи.
 
 [Среда исполнения](../compiler/include/lang/files.hpp) выбирает меньшую из двух величин — 64 КиБ и действующий предел одного значения Bytes или Text. Это целевой размер одного чтения. Фактический результат может быть короче из-за доступной памяти, остатка заданной квоты ввода или короткого чтения из канала. Текстовый читатель не разрезает скалярное значение Unicode. Если для него требуется больше байтов, чем допускает предел отдельного значения, результатом будет `FileError.TooLarge`. При ошибке stdin непрочитанный суффикс можно получить в следующем цикле по байтам.
 
@@ -5127,7 +5127,7 @@ python3 compiler/benchmark-pipe.py --mib 16 --runs 3
 [Сквозной тест](../compiler/tests/cli_large_values.py) проверяет файл и строку размером 64 МиБ плюс три байта, список из 1 048 577 элементов и явный отказ при меньшей квоте. Дополнительный режим требует свободной памяти для непрерывного буфера размером более 4 ГиБ.
 
 ```sh
-python3 compiler/tests/cli_large_values.py build/compiler/new-lang --wide
+python3 compiler/tests/cli_large_values.py build/compiler/syntrel --wide
 ```
 
 На macOS AArch64 интерпретатор, JIT и AOT из локального SDK вернули границы поля 4 294 967 297 и 4 294 967 301. Отдельная AOT-программа прочитала и записала целиком 2 147 483 651 байт. Результат совпал с исходным файлом при сравнении через `cmp`.
@@ -5145,9 +5145,9 @@ python3 compiler/tests/cli_large_values.py build/compiler/new-lang --wide
 [Проверка чисел](../compiler/tests/cli_bigint_values.py) сравнивает десятичную запись с Python. Режим `--million` дополнительно сравнивает вывод с исходным литералом из миллиона цифр. [Проверка порядка](../compiler/tests/cli_format_groups.py) использует 513 вызовов с изменяемым счётчиком, успешный проход и досрочный выход на поле 257. [Тесты степеней](../compiler/tests/cli_power.py) охватывают как основание-литерал, так и переменную, а также отрицательный показатель и выход за предел представления.
 
 ```sh
-python3 compiler/tests/cli_bigint_values.py build/compiler/new-lang --million --radices
-python3 compiler/tests/cli_format_groups.py build/compiler/new-lang
-python3 compiler/tests/cli_power.py build/compiler/new-lang
+python3 compiler/tests/cli_bigint_values.py build/compiler/syntrel --million --radices
+python3 compiler/tests/cli_format_groups.py build/compiler/syntrel
+python3 compiler/tests/cli_power.py build/compiler/syntrel
 ```
 
 ## Глубина вызовов и защита стека (ADR 339)
@@ -5160,7 +5160,7 @@ python3 compiler/tests/cli_power.py build/compiler/new-lang
 
 LLVM сообщает размеры машинных кадров после распределения регистров. При выпуске объекта компилятор записывает наибольший размер в выделенную секцию своего объекта до передачи линковщику или JIT. Сессионная сборка учитывает и повторно использованные функции. Входная обёртка проверяет место до перехода в основное тело. Перед прямым и косвенным вызовом сгенерированный код сравнивает указатель стека с вычисленной границей. Рабочий поток получает собственную границу.
 
-В запас входят крупнейший кадр и 64 КиБ на работу среды исполнения, выравнивание и возврат ошибки. При нехватке места или неизвестных границах возвращается `NEW_LANG_STACK_LIMIT` (40), пользователь видит `E_LIMIT` и место вызова. Оценка консервативна. Большой кадр другой функции может сократить доступную глубину. Запас не даёт гарантий для произвольного внешнего кода или изменения ресурсов ОС во время выполнения. Оптимизация хвостовой рекурсии не гарантируется.
+В запас входят крупнейший кадр и 64 КиБ на работу среды исполнения, выравнивание и возврат ошибки. При нехватке места или неизвестных границах возвращается `SYNTREL_STACK_LIMIT` (40), пользователь видит `E_LIMIT` и место вызова. Оценка консервативна. Большой кадр другой функции может сократить доступную глубину. Запас не даёт гарантий для произвольного внешнего кода или изменения ресурсов ОС во время выполнения. Оптимизация хвостовой рекурсии не гарантируется.
 
 ### Проверки
 
@@ -5208,7 +5208,7 @@ LLVM сообщает размеры машинных кадров после р
 
 ## Потоковая загрузка исходников из Git (ADR 343)
 
-`new-lang fetch` по-прежнему получает указанный коммит только по явной команде. Локальная сборка использует ранее сохранённые снимки. Сняты ограничения в 128 МиБ на общий объём исходников и файл хранилища, 256 снимков, 4 096 файлов на пакет и 4 МиБ на вывод `ls-tree`. Встроенный таймаут Git в 120 секунд снят. Если удалённая сторона перестала отвечать, операция может ждать до ошибки транспорта или прерывания пользователем.
+`syntrel fetch` по-прежнему получает указанный коммит только по явной команде. Локальная сборка использует ранее сохранённые снимки. Сняты ограничения в 128 МиБ на общий объём исходников и файл хранилища, 256 снимков, 4 096 файлов на пакет и 4 МиБ на вывод `ls-tree`. Встроенный таймаут Git в 120 секунд снят. Если удалённая сторона перестала отвечать, операция может ждать до ошибки транспорта или прерывания пользователем.
 
 ### Получение данных
 
@@ -5218,7 +5218,7 @@ LLVM сообщает размеры машинных кадров после р
 
 ### Совместимость и обновление
 
-Формат `new-lang-sources 1` сохранён. При открытии файла загрузчик последовательно проверяет контрольную сумму и строит индекс смещений, длин и хешей отдельных записей. При чтении данных по сохранённому дескриптору хеш записи проверяется повторно. Обновление записывает выбранные снимки блоками в соседний временный файл, заполняет поле общей контрольной суммы и заменяет прежний файл только после успешной записи. При неизменном наборе идентификаторов запись пропускается.
+Формат `syntrel-sources 1` сохранён. При открытии файла загрузчик последовательно проверяет контрольную сумму и строит индекс смещений, длин и хешей отдельных записей. При чтении данных по сохранённому дескриптору хеш записи проверяется повторно. Обновление записывает выбранные снимки блоками в соседний временный файл, заполняет поле общей контрольной суммы и заменяет прежний файл только после успешной записи. При неизменном наборе идентификаторов запись пропускается.
 
 Размер памяти зависит от числа путей, размера метаданных и обрабатываемых модулей. Для компиляции по-прежнему нужны их тексты. Временный репозиторий Git, полученные объекты и новый файл могут одновременно занимать место на диске. Одинаковые данные под разными именами записываются в итоговый файл для каждого пути согласно формату v1.
 
@@ -5226,7 +5226,7 @@ LLVM сообщает размеры машинных кадров после р
 
 [Интеграционный тест](../compiler/tests/cli_git_scale.py) читает независимо сформированное хранилище из 257 снимков. Затем он получает дерево, где одни только пропускаемые записи превышают 4 МиБ. Среди 4 101 сохраняемого файла есть пустой файл, двоичные данные, повторяющиеся объекты и отдельный объект на 129 МиБ. При искусственном ограничении размера выходного файла проверяются отказ и целостность предыдущего снимка. После успешного обновления проверяются контрольная сумма, повторный запуск без Git, автономная компиляция и обнаружение повреждения за прежним пределом 128 МиБ.
 
-На macOS AArch64 при получении тестового снимка больше 133 МиБ выборочные замеры RSS показали около 21 МиБ у `new-lang`. У обслуживающего локальный репозиторий `git pack-objects` наблюдалось около 140 МиБ. Память отдельных процессов Git зависит от версии Git и структуры репозитория.
+На macOS AArch64 при получении тестового снимка больше 133 МиБ выборочные замеры RSS показали около 21 МиБ у `syntrel`. У обслуживающего локальный репозиторий `git pack-objects` наблюдалось около 140 МиБ. Память отдельных процессов Git зависит от версии Git и структуры репозитория.
 
 ## Группировка и стек компилятора (ADR 344)
 

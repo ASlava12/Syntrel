@@ -1,6 +1,6 @@
 {
-  "program": "batch_sum.lang",
-  "status": "expected behavior fixtures; no new-language runtime execution yet",
+  "program": "batch_sum.lsyn",
+  "status": "expected behavior fixtures; no syntreluage runtime execution yet",
   "cases": [
     {
       "args": ["1,2,3", "4,-1", "8"],

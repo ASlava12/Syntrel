@@ -43,7 +43,7 @@ def timed(cmd, ms, **kwargs):
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    copy = examples / "byte_filter.lang"
+    copy = examples / "byte_filter.lsyn"
     for cmd in commands(copy, 250):
         p = subprocess.run(cmd, input=b"a\0b", capture_output=True, timeout=8)
         assert (p.returncode, p.stdout, p.stderr) == (0, b"a\0b", b"3 bytes\n"), p
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as work:
             timed(cmd, 250, input=b"x", stdout=writer, stderr=writer)
     if capture == "1":
         # Both independent process groups must be stopped before status 124.
-        pipeline = root / "groups.lang"
+        pipeline = root / "groups.lsyn"
         pipeline.write_text("""@entry
 function main(args: List[Text]) -> Result[ExitStatus, ProcessPipelineError]:
     val first = ["/bin/sh", "-c", args[0], "first", args[1]]
@@ -80,7 +80,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ProcessPipelineError]:
             for marker in (first, second):
                 gone(marker)
                 marker.unlink()
-        for cmd in commands(examples / "capture_log.lang", 500):
+        for cmd in commands(examples / "capture_log.lsyn", 500):
             marker = root / "leader"
             timed([*cmd, root / "out", root / "err", "/bin/sh", "-c", script, "capture", marker],
                   500, capture_output=True)
@@ -89,7 +89,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ProcessPipelineError]:
             assert not (root / "out").exists() and not (root / "err").exists()
     # Keep the step budget high enough to distinguish a hard deadline from
     # a MIR budget failure, even in a pure native computation.
-    spin = root / "spin.lang"
+    spin = root / "spin.lsyn"
     spin.write_text("""@entry
 function main() -> ExitStatus:
     var i: UInt[64] = 0

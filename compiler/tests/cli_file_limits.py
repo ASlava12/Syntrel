@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 cli = Path(sys.argv[1]).resolve()
-source = Path(__file__).parent / "fixtures/file_limits.lang"
+source = Path(__file__).parent / "fixtures/file_limits.lsyn"
 
 
 def run(*cmd, error=None):
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as work:
                     # limit even if fstat cannot predict the final length.
                     run(*cmd, "/proc/self/cmdline", "probe", "size", "unknown", error="FileError.TooLarge")
 
-    bad = root / "invalid.lang"
+    bad = root / "invalid.lsyn"
     for expr, code in (
         ("files.read_bytes(path, data = 1)", "E_ARGUMENT"),
         ("files.read_text(path, max_bytes = true)", "E_TYPE"),

@@ -8,7 +8,7 @@ import tempfile
 cli = Path(sys.argv[1]).resolve()
 
 with tempfile.TemporaryDirectory() as work:
-    source = Path(work) / "sort.lang"
+    source = Path(work) / "sort.lsyn"
     rng = random.Random(276)
     tests = ["""from std import list
 

@@ -1,4 +1,4 @@
-# Учимся программировать на new-lang
+# Учимся программировать на syntrel
 
 За девять уроков вы напишете утилиту, которая принимает измерения из аргументов или файла, вычисляет среднее и сообщает номер строки с ошибкой. В конце соберёте исполняемый файл, запустите две задачи параллельно и напишете автоматические тесты.
 
@@ -11,24 +11,24 @@
 В терминале проверьте установку.
 
 ```sh
-command -v new-lang
-new-lang --version
+command -v syntrel
+syntrel --version
 ```
 
 Первая команда должна показать путь к программе. Вторая выводит версию LLVM, с которой собран компилятор, и версию загруженной библиотеки LLVM. Это не номер версии языка.
 
-Для локальной установки в `~/.local/opt/new-lang` скопируйте примеры в новую рабочую папку. Так можно менять код и собирать бинарники, сохраняя исходный комплект в целости.
+Для локальной установки в `~/.local/opt/syntrel` скопируйте примеры в новую рабочую папку. Так можно менять код и собирать бинарники, сохраняя исходный комплект в целости.
 
 ```sh
-work=$(mktemp -d "$HOME/new-lang-course.XXXXXX")
-cp -R "$HOME/.local/opt/new-lang/current/share/new-lang/tutorial/examples/." "$work/"
+work=$(mktemp -d "$HOME/syntrel-course.XXXXXX")
+cp -R "$HOME/.local/opt/syntrel/current/share/syntrel/tutorial/examples/." "$work/"
 cd "$work"
 pwd
 ```
 
 Если открыли учебник в репозитории, вместо второй строки можно использовать `cp -R docs/tutorial/examples/. "$work/"` из корня проекта. Сохраните путь из `pwd`, чтобы вернуться к урокам в другом терминале. Все дальнейшие команды выполняются в рабочей папке.
 
-Откройте [hello.lang](examples/hello.lang).
+Откройте [hello.lsyn](examples/hello.lsyn).
 
 ```text
 val name = "Мир"
@@ -36,8 +36,8 @@ console.write_line(f"Привет, {name}!")?
 ```
 
 ```sh
-new-lang check hello.lang
-new-lang start hello.lang
+syntrel check hello.lsyn
+syntrel start hello.lsyn
 ```
 
 Ожидаемый вывод второй команды — `Привет, Мир!`. Замените `Мир` своим именем и запустите ещё раз.
@@ -51,9 +51,9 @@ new-lang start hello.lang
 **Три способа запустить одну программу**
 
 ```sh
-new-lang start hello.lang
-new-lang start-jit hello.lang
-new-lang build hello.lang hello
+syntrel start hello.lsyn
+syntrel start-jit hello.lsyn
+syntrel build hello.lsyn hello
 ./hello
 ```
 
@@ -61,7 +61,7 @@ new-lang build hello.lang hello
 
 ## 2. Эксперименты в REPL
 
-Выполните `new-lang repl`. Вводите по одной строке, без приглашения терминала.
+Выполните `syntrel repl`. Вводите по одной строке, без приглашения терминала.
 
 ```text
 val x = 6
@@ -148,7 +148,7 @@ shift(3)
 
 ### Как найти ошибку в сохранённой функции
 
-В новом сеансе `new-lang repl --trace` выполните три команды.
+В новом сеансе `syntrel repl --trace` выполните три команды.
 
 ```text
 var f: (Int) -> Int effects [] = x => x
@@ -170,7 +170,7 @@ error[E_DIVIDE_ZERO]: integer division by zero
 
 Метка `here` указывает на деление во второй ячейке. Строка `called from` показывает, откуда пришёл ноль. Сеанс можно продолжить. Введите `f(7)` и получите `6`.
 
-Для импортированного файла запись `calc.lang [<repl:2>]:2:15` означает, что выполнялась версия кода, сохранённая во второй ячейке. После `:reload` строка на диске уже может отличаться. В диагностике видна та версия, которая выполнялась.
+Для импортированного файла запись `calc.lsyn [<repl:2>]:2:15` означает, что выполнялась версия кода, сохранённая во второй ячейке. После `:reload` строка на диске уже может отличаться. В диагностике видна та версия, которая выполнялась.
 
 ### Как узнать тип без запуска
 
@@ -268,7 +268,7 @@ values
 
 ## 3. Функции, числа и контракты
 
-В файле [numbers.lang](examples/numbers.lang) собраны функции без точки входа. Одну из них можно вызвать по имени.
+В файле [numbers.lsyn](examples/numbers.lsyn) собраны функции без точки входа. Одну из них можно вызвать по имени.
 
 ```text
 function square(value: Int) -> Int:
@@ -277,14 +277,14 @@ function square(value: Int) -> Int:
 ```
 
 ```sh
-new-lang run numbers.lang square 12
-new-lang jit numbers.lang square 12
-new-lang effects numbers.lang square
+syntrel run numbers.lsyn square 12
+syntrel jit numbers.lsyn square 12
+syntrel effects numbers.lsyn square
 ```
 
 Оба вызова вернут `144`. После имени параметра указан его тип. Стрелка вводит тип результата. `effects []` запрещает функции эффекты вроде ввода-вывода. Если аннотация отсутствует, компилятор выводит эффекты. Команда `effects` показывает, что получилось.
 
-**Сколько байт занимает Int?** Фиксированного числа байт у `Int` нет. Это целое произвольной точности в пределах доступных ресурсов. Попробуйте `new-lang run numbers.lang square 12345678901234567890`.
+**Сколько байт занимает Int?** Фиксированного числа байт у `Int` нет. Это целое произвольной точности в пределах доступных ресурсов. Попробуйте `syntrel run numbers.lsyn square 12345678901234567890`.
 
 | Задача | Тип | Что учитывать |
 |---|---|---|
@@ -294,7 +294,7 @@ new-lang effects numbers.lang square
 | Циклический счётчик | `Wrapping[UInt[8]]` | После 255 при прибавлении единицы получается 0 |
 | Приближённые вычисления | `Float[64]` | Дроби могут округляться |
 
-В `next_byte` целочисленный литерал `1` получает тип из контекста. Политика циклического переполнения записана в типе. Проверьте границу командой `new-lang run numbers.lang next_byte 255`.
+В `next_byte` целочисленный литерал `1` получает тип из контекста. Политика циклического переполнения записана в типе. Проверьте границу командой `syntrel run numbers.lsyn next_byte 255`.
 
 **Разберите первую диагностику.** Функция `clamp` ограничивает число заданным интервалом.
 
@@ -311,8 +311,8 @@ function clamp(value: Int, low: Int, high: Int) -> Int:
 ```
 
 ```sh
-new-lang run numbers.lang clamp 18 0 10
-new-lang run numbers.lang clamp 18 10 0
+syntrel run numbers.lsyn clamp 18 0 10
+syntrel run numbers.lsyn clamp 18 10 0
 ```
 
 Первый вызов вернёт `10`. Во втором границы перевёрнуты, поэтому ожидается `E_PRECONDITION`. Указатель в диагностике ведёт к `requires`, условию для входных данных. `ensures` описывает обещание функции о результате. Имя `result` в этом условии обозначает возвращаемое значение.
@@ -387,7 +387,7 @@ n
 
 ## 4. Списки, цикл и отсутствие значения
 
-Запустите `new-lang start readings.lang`. В [readings.lang](examples/readings.lang) есть изменяемый список и накопительная сумма.
+Запустите `syntrel start readings.lsyn`. В [readings.lsyn](examples/readings.lsyn) есть изменяемый список и накопительная сумма.
 
 ```text
 var values: List[Int] = [12, -4]
@@ -442,7 +442,7 @@ assert snapshot[65536] == 0
 
 ### Как повторить действие несколько раз
 
-В [powers.lang](examples/powers.lang) цикл выводит первые шесть степеней двойки. Запустите `new-lang start powers.lang`.
+В [powers.lsyn](examples/powers.lsyn) цикл выводит первые шесть степеней двойки. Запустите `syntrel start powers.lsyn`.
 
 ```text
 for exponent in range(6):
@@ -465,7 +465,7 @@ for exponent in range(6):
 
 ## 5. Модуль статистики
 
-Откройте [stats.lang](examples/stats.lang) и [report.lang](examples/report.lang) рядом. Первый файл определяет, как считать среднее. Второй решает, откуда взять данные и что показать пользователю.
+Откройте [stats.lsyn](examples/stats.lsyn) и [report.lsyn](examples/report.lsyn) рядом. Первый файл определяет, как считать среднее. Второй решает, откуда взять данные и что показать пользователю.
 
 ```text
 module stats
@@ -513,7 +513,7 @@ return match mean(stats):
 
 ## 6. Приложение с аргументами и ошибками
 
-Проверьте [report.lang](examples/report.lang) целиком. Рядом должен лежать `stats.lang`.
+Проверьте [report.lsyn](examples/report.lsyn) целиком. Рядом должен лежать `stats.lsyn`.
 
 ```text
 from stats import describe
@@ -538,9 +538,9 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
 4. `Ok(ExitStatus(2))` означает, что приложение обработало неверный ввод и выбрало код завершения 2. Ошибка самой печати имеет тип `ConsoleError`. Оператор `?` извлекает успешное значение или досрочно передаёт ошибку из функции.
 
 ```sh
-new-lang start report.lang 12 -4
-new-lang start report.lang
-new-lang start report.lang 3 x
+syntrel start report.lsyn 12 -4
+syntrel start report.lsyn
+syntrel start report.lsyn 3 x
 echo $?
 ```
 
@@ -549,7 +549,7 @@ echo $?
 Соберите утилиту. Компилятор сам найдёт импортированный модуль.
 
 ```sh
-new-lang build report.lang report
+syntrel build report.lsyn report
 ./report 5 10 15
 ```
 
@@ -559,7 +559,7 @@ new-lang build report.lang report
 
 ### Как превратить отсутствие значения в ошибку
 
-В [ports.lang](examples/ports.lang) программа по имени сервиса находит порт. При запуске без аргументов она просит указать сервис. Для неизвестного имени показывает, что именно не удалось найти.
+В [ports.lsyn](examples/ports.lsyn) программа по имени сервиса находит порт. При запуске без аргументов она просит указать сервис. Для неизвестного имени показывает, что именно не удалось найти.
 
 ```text
 function endpoint(args: List[Text]) -> Result[Text, Text]:
@@ -576,19 +576,19 @@ function endpoint(args: List[Text]) -> Result[Text, Text]:
 Аргумент `ok_or` вычисляется всегда. Для сообщения с подстановкой имени используем `ok_or_else`. Функция `() => f"Неизвестный сервис: {service}"` создаёт строку только при неудаче поиска.
 
 ```sh
-new-lang start ports.lang https
-new-lang start ports.lang ssh
-new-lang start ports.lang
+syntrel start ports.lsyn https
+syntrel start ports.lsyn ssh
+syntrel start ports.lsyn
 ```
 
 Вы получите по очереди `localhost:443`, `Неизвестный сервис: ssh` и `Укажите сервис`. Попробуйте добавить `"ssh": 22` в словарь и повторите второй запуск.
 
 ### Как разобрать аргумент с разделителем
 
-В [setting.lang](examples/setting.lang) каждый аргумент задаёт одну настройку. Значение может содержать дополнительные знаки равенства.
+В [setting.lsyn](examples/setting.lsyn) каждый аргумент задаёт одну настройку. Значение может содержать дополнительные знаки равенства.
 
 ```sh
-new-lang start setting.lang " url =a=b" "имя=Дима" "пусто="
+syntrel start setting.lsyn " url =a=b" "имя=Дима" "пусто="
 ```
 
 ```text
@@ -676,7 +676,7 @@ b"\x0f\xfe".read_be::[Int[12]]()
 
 ### Как прочитать заголовок сообщения
 
-Программа [packet.lang](examples/packet.lang) разбирает учебный двоичный формат. Заголовок занимает пять байтов. За ним идут данные произвольного содержания.
+Программа [packet.lsyn](examples/packet.lsyn) разбирает учебный двоичный формат. Заголовок занимает пять байтов. За ним идут данные произвольного содержания.
 
 | Смещение в байтах | Тип | Значение в примере |
 |---|---|---|
@@ -688,7 +688,7 @@ b"\x0f\xfe".read_be::[Int[12]]()
 
 ```bash
 printf '\001\037\220\004\000test' > packet.bin
-new-lang start packet.lang packet.bin
+syntrel start packet.lsyn packet.bin
 ```
 
 Программа напечатает `Порт 8080, байтов данных 4`. Посмотрите в REPL, как читаются отдельные поля.
@@ -726,7 +726,7 @@ sample.read_be_at::[Float[32]](1).map(x => x.to_le_bytes())
 
 ### Как читать ошибку E_PROPAGATE
 
-В рабочей копии `ports.lang` замените первую строку тела `endpoint` на `val service = args.get(0)?` и выполните `new-lang check ports.lang`. Компилятор подчеркнёт `?` и покажет объявление функции. В сообщении важны два фрагмента.
+В рабочей копии `ports.lsyn` замените первую строку тела `endpoint` на `val service = args.get(0)?` и выполните `syntrel check ports.lsyn`. Компилятор подчеркнёт `?` и покажет объявление функции. В сообщении важны два фрагмента.
 
 - `postfix ? requires Result, not Option[Text]` означает, что поиск может вернуть `None`. В нём нет сообщения об ошибке, которое мог бы передать оператор `?`.
 - `enclosing function returns Result[Text, Text]` показывает, что вторая часть результата должна содержать текст ошибки. Верните `.ok_or("Укажите сервис")` перед `?`.
@@ -735,15 +735,15 @@ sample.read_be_at::[Float[32]](1).map(x => x.to_le_bytes())
 
 ### Как продолжить вычисление после успеха
 
-В [positive.lang](examples/positive.lang) программа читает файл с одним положительным целым числом. В рабочей папке с примерами выполните команды по очереди.
+В [positive.lsyn](examples/positive.lsyn) программа читает файл с одним положительным целым числом. В рабочей папке с примерами выполните команды по очереди.
 
 ```sh
 printf ' 42 \n' > reading.txt
-new-lang start positive.lang reading.txt
+syntrel start positive.lsyn reading.txt
 printf '0\n' > reading.txt
-new-lang start positive.lang reading.txt
+syntrel start positive.lsyn reading.txt
 printf 'abc\n' > reading.txt
-new-lang start positive.lang reading.txt
+syntrel start positive.lsyn reading.txt
 ```
 
 Первый запуск выведет `42`. Второй сообщит «Число должно быть положительным», третий — «Ожидалось целое число». Разберём функцию из этого примера.
@@ -774,7 +774,7 @@ function read_positive(path: Text) -> Result[Int, ReadingError]:
 
 ## 7. Конвейеры и обобщения
 
-В [pipeline.lang](examples/pipeline.lang) задача состоит из трёх шагов. Из `[3, -2, 4]` оставляем положительные числа, возводим их в квадрат и складываем.
+В [pipeline.lsyn](examples/pipeline.lsyn) задача состоит из трёх шагов. Из `[3, -2, 4]` оставляем положительные числа, возводим их в квадрат и складываем.
 
 ```text
 function positive_squares(values: List[Int]) -> Int:
@@ -836,18 +836,18 @@ rows.get(0).and_then(row => row.get(0)).value_or_else(() => -1)
 Запустите пример целиком.
 
 ```sh
-new-lang start-jit pipeline.lang
+syntrel start-jit pipeline.lsyn
 ```
 
 **Задание.** Замените вычисление суммы квадратов суммой положительных чисел. Для исходного списка должно получиться `7`. [Решение](exercises.md#сумма).
 
 ### Как перебрать все поля строки
 
-В [fields.lang](examples/fields.lang) программа складывает числа из одного аргумента. Передайте его в кавычках, чтобы оболочка сохранила пробелы.
+В [fields.lsyn](examples/fields.lsyn) программа складывает числа из одного аргумента. Передайте его в кавычках, чтобы оболочка сохранила пробелы.
 
 ```sh
-new-lang start fields.lang "12, -4, 7"
-new-lang start fields.lang "12,,7"
+syntrel start fields.lsyn "12, -4, 7"
+syntrel start fields.lsyn "12,,7"
 ```
 
 Первая команда выведет `Сумма: 15`. Вторая завершится с кодом 2 и сообщением `Поле 2: ожидалось целое число`. Две соседние запятые оставляют между собой пустое поле, поэтому третье число сохраняет свой номер.
@@ -894,7 +894,7 @@ function sum_fields(line: Text) -> Result[Int, Text]:
 
 ```sh
 ctest --test-dir build --output-on-failure > /tmp/ctest.log
-new-lang start ~/.local/opt/new-lang/current/share/new-lang/examples/ctest_summary.lang < /tmp/ctest.log
+syntrel start ~/.local/opt/syntrel/current/share/syntrel/examples/ctest_summary.lsyn < /tmp/ctest.log
 ```
 
 В JSON поле `slowest` содержит имя самого долгого теста, а `centiseconds` — время в сотых долях секунды. Число упавших тестов смотрите в `failed`. Код выхода программы показывает, удалось ли прочитать и разобрать журнал.
@@ -911,7 +911,7 @@ new-lang start ~/.local/opt/new-lang/current/share/new-lang/examples/ctest_summa
 
 Получатся `"чай, кофе, вода"`, `"a//b"` и `""`. Пустая строка внутри списка занимает отдельное место. Если её нужно пропустить, сначала отфильтруйте список.
 
-В [tags.lang](examples/tags.lang) каждый аргумент задаёт один тег. Функция убирает пробелы по краям, пропускает пустые теги и собирает строку. В конвейере удобно использовать `text.join`, где `it` обозначает список с предыдущего шага.
+В [tags.lsyn](examples/tags.lsyn) каждый аргумент задаёт один тег. Функция убирает пробелы по краям, пропускает пустые теги и собирает строку. В конвейере удобно использовать `text.join`, где `it` обозначает список с предыдущего шага.
 
 ```text
 from std import list, text
@@ -926,7 +926,7 @@ function format_tags(tags: List[Text]) -> Text:
 ```
 
 ```sh
-new-lang start tags.lang "  наука " "" "  " "код" "🍏"
+syntrel start tags.lsyn "  наука " "" "  " "код" "🍏"
 ```
 
 Результат — `наука, код, 🍏`. Для двоичных данных используйте разделитель и части типа `Bytes`. Например, `b"\x00".join([b"a", b"b"])` вставляет между двумя байтами нулевой байт. Метод принимает список. Если части поступают по одной и нужна только печать, их можно выводить прямо в цикле.
@@ -944,7 +944,7 @@ list.collect_up_to(range(1000000000), count = 3)
 
 Получатся `[6, 4, 2]`, `["чай", "кофе", ""]` и `[0, 1, 2]`. Функция `collect` проходит весь источник. Для длинного или бесконечного источника выбирайте `collect_up_to`. Она берёт не больше указанного числа элементов. Если их меньше, в результате будут только доступные элементы.
 
-В [preview.lang](examples/preview.lang) выберем первые три поля, уберём пробелы по краям и соединим результат.
+В [preview.lsyn](examples/preview.lsyn) выберем первые три поля, уберём пробелы по краям и соединим результат.
 
 ```text
 from std import list, text
@@ -959,14 +959,14 @@ function preview(line: Text) -> Text:
 ```
 
 ```sh
-new-lang start preview.lang " чай, кофе ,вода,сок"
+syntrel start preview.lsyn " чай, кофе ,вода,сок"
 ```
 
 Программа выведет `чай | кофе | вода`. Четвёртое поле в список не попадёт. Пустое поле тоже занимает место, поэтому для `"чай,,вода,сок"` получится `чай |  | вода`.
 
 ### Как обработать только нужные элементы
 
-В [lazy_squares.lang](examples/lazy_squares.lang) нужны квадраты первых четырёх чётных чисел. Модуль `std.iter` позволяет описать обработку по шагам и запускать её по мере обхода.
+В [lazy_squares.lsyn](examples/lazy_squares.lsyn) нужны квадраты первых четырёх чётных чисел. Модуль `std.iter` позволяет описать обработку по шагам и запускать её по мере обхода.
 
 ```text
 from std import iter
@@ -981,7 +981,7 @@ for square in squares:
     stdout.write_line(f"{square}")?
 ```
 
-Запустите `new-lang start --list-elements 1 lazy_squares.lang`. Программа напечатает `0`, `4`, `16` и `36` на отдельных строках. Цикл запрашивает по одному результату. Для четвёртого результата фильтр доходит до числа 6. Число 7 уже не потребуется. Промежуточные списки не создаются.
+Запустите `syntrel start --list-elements 1 lazy_squares.lsyn`. Программа напечатает `0`, `4`, `16` и `36` на отдельных строках. Цикл запрашивает по одному результату. Для четвёртого результата фильтр доходит до числа 6. Число 7 уже не потребуется. Промежуточные списки не создаются.
 
 **Где поставить ограничение?** Сравните два выражения в REPL.
 
@@ -1047,7 +1047,7 @@ iter.reduce(range(0), (a, b) => a + b)
 
 Первое выражение вычислит `10 + 0 + 1 + 2 + 3` и вернёт `16`. Второе вычислит `(10 - 4) - 3` и вернёт `Some(3)`. Третье вернёт `None`, поскольку у пустого диапазона нет первого элемента.
 
-**Если шаг может завершиться ошибкой**, используйте `try_fold`. В [sum_squares.lang](examples/sum_squares.lang) каждое поле нужно сначала преобразовать в число.
+**Если шаг может завершиться ошибкой**, используйте `try_fold`. В [sum_squares.lsyn](examples/sum_squares.lsyn) каждое поле нужно сначала преобразовать в число.
 
 ```text
 from std import iter, numbers, text
@@ -1066,15 +1066,15 @@ function sum_squares(line: Text) -> Result[Int, Text]:
 ```
 
 ```sh
-new-lang start sum_squares.lang " 3, -4, 5"
-new-lang start sum_squares.lang "3, x, y"
+syntrel start sum_squares.lsyn " 3, -4, 5"
+syntrel start sum_squares.lsyn "3, x, y"
 ```
 
 Первая команда напечатает `Сумма квадратов: 50`. Во втором запуске `add_square` вернёт ошибку на поле `x`. Функция `try_fold` сразу передаст её вызывающему коду. Поле `y` разбираться не будет.
 
 ### Сортировка по ключу
 
-В [ranking.lang](examples/ranking.lang) составим рейтинг по баллам. При равном счёте первым останется тот, кто зарегистрировался раньше.
+В [ranking.lsyn](examples/ranking.lsyn) составим рейтинг по баллам. При равном счёте первым останется тот, кто зарегистрировался раньше.
 
 ```text
 from std import list
@@ -1088,7 +1088,7 @@ for (name, score) in ranking:
 В паре `row[0]` хранит имя, а `row[1]` — баллы. Функция `sorted_by` вычисляет ключ один раз для каждого участника и сортирует по возрастанию ключа. Здесь баллы имеют тип `Int`. Ключ `-10` меньше `-9`, поэтому Анна идёт первой. Исходный список `scores` сохраняет порядок регистрации.
 
 ```sh
-new-lang start ranking.lang
+syntrel start ranking.lsyn
 ```
 
 ```text
@@ -1101,13 +1101,13 @@ new-lang start ranking.lang
 
 ## 8. Файлы, параллельность и JSON
 
-[files.lang](examples/files.lang) расширяет приложение из шестого урока. Аргумент теперь задаёт путь. `case [file]` подходит ровно одному аргументу. `files.read_text` читает текст, `text.lines` разбивает его на строки, `text.trim` убирает пробелы по краям. Номер строки увеличивается до пропуска пустых строк, поэтому он совпадает с номером в редакторе.
+[files.lsyn](examples/files.lsyn) расширяет приложение из шестого урока. Аргумент теперь задаёт путь. `case [file]` подходит ровно одному аргументу. `files.read_text` читает текст, `text.lines` разбивает его на строки, `text.trim` убирает пробелы по краям. Номер строки увеличивается до пропуска пустых строк, поэтому он совпадает с номером в редакторе.
 
 ```sh
 printf '12\n\n -4 \n' > values.txt
-new-lang start files.lang values.txt
+syntrel start files.lsyn values.txt
 printf '12\nошибка\n' > bad.txt
-new-lang start files.lang bad.txt
+syntrel start files.lsyn bad.txt
 ```
 
 Для первого файла результат — `Среднее: 8/2`. Для второго — `bad.txt:2: ожидалось целое число`. Пример читает файл целиком и подходит для небольших входных данных.
@@ -1127,10 +1127,10 @@ function load(path: Text) -> Result[Text, FileError]:
 
 ### Как читать большие журналы
 
-В цикле `for item in files.lines(path):` каждая итерация получает результат чтения одной строки. Обработайте его и переходите к следующей записи. Если хранить только счётчики, объём данных в памяти зависит от размера записи. Файл в 2 ГиБ можно обработать [готовым примером](../../examples/working/log_summary.lang) из корня проекта.
+В цикле `for item in files.lines(path):` каждая итерация получает результат чтения одной строки. Обработайте его и переходите к следующей записи. Если хранить только счётчики, объём данных в памяти зависит от размера записи. Файл в 2 ГиБ можно обработать [готовым примером](../../examples/working/log_summary.lsyn) из корня проекта.
 
 ```sh
-new-lang build examples/working/log_summary.lang log_summary
+syntrel build examples/working/log_summary.lsyn log_summary
 ./log_summary events.jsonl
 ```
 
@@ -1165,7 +1165,7 @@ function count_lf(path: Text) -> Result[UInt[64], FileError]:
 
 ### Как прочитать два файла параллельно
 
-[parallel.lang](examples/parallel.lang) читает два файла как `Bytes` и считает длину в байтах. Блок `with val` ограничивает время жизни группы задач.
+[parallel.lsyn](examples/parallel.lsyn) читает два файла как `Bytes` и считает длину в байтах. Блок `with val` ограничивает время жизни группы задач.
 
 ```text
 val (a, b) = with val group = tasks.scope(deterministic = true):
@@ -1181,7 +1181,7 @@ val (a, b) = with val group = tasks.scope(deterministic = true):
 ```sh
 printf 'abc' > a.txt
 printf 'Я' > b.txt
-new-lang build parallel.lang sizes
+syntrel build parallel.lsyn sizes
 ./sizes a.txt b.txt
 ```
 
@@ -1189,10 +1189,10 @@ new-lang build parallel.lang sizes
 
 ### Как проверить запись перед заменой файла
 
-[save_report.lang](examples/save_report.lang) принимает путь и текст отчёта. Выберите имя для пробного файла. Если такой файл уже есть, программа заменит его содержимое.
+[save_report.lsyn](examples/save_report.lsyn) принимает путь и текст отчёта. Выберите имя для пробного файла. Если такой файл уже есть, программа заменит его содержимое.
 
 ```sh
-new-lang start save_report.lang report.txt 'Обработано 42 строки'
+syntrel start save_report.lsyn report.txt 'Обработано 42 строки'
 cat report.txt
 ```
 
@@ -1202,10 +1202,10 @@ cat report.txt
 
 ### Как запустить внешнюю программу
 
-Пример [sort_lines.lang](examples/sort_lines.lang) передаёт две строки системной утилите сортировки. На macOS и Linux с поддержкой запуска процессов и установленной `/usr/bin/sort` попробуйте команду из каталога примеров.
+Пример [sort_lines.lsyn](examples/sort_lines.lsyn) передаёт две строки системной утилите сортировки. На macOS и Linux с поддержкой запуска процессов и установленной `/usr/bin/sort` попробуйте команду из каталога примеров.
 
 ```sh
-new-lang start sort_lines.lang
+syntrel start sort_lines.lsyn
 ```
 
 На экране появятся `apple` и `pear`, каждое слово на отдельной строке. Основная часть примера занимает две строки.
@@ -1223,10 +1223,10 @@ val result = process.capture("/usr/bin/sort", stdin = lines)?
 
 ### Как прочитать массив строк из JSON
 
-Допустим, один тег может содержать запятую. Если просто разделить строку по запятым, тег «чай, кофе» распадётся на два. В JSON границы строк заданы кавычками. Попробуйте [json_tags.lang](examples/json_tags.lang) в каталоге учебных примеров.
+Допустим, один тег может содержать запятую. Если просто разделить строку по запятым, тег «чай, кофе» распадётся на два. В JSON границы строк заданы кавычками. Попробуйте [json_tags.lsyn](examples/json_tags.lsyn) в каталоге учебных примеров.
 
 ```sh
-new-lang start json_tags.lang '["чай, кофе", "猫", "чай, кофе"]'
+syntrel start json_tags.lsyn '["чай, кофе", "猫", "чай, кофе"]'
 ```
 
 Команда напечатает `чай, кофе | 猫 | чай, кофе`. Порядок и повторы сохраняются. Внешние одинарные кавычки нужны оболочке, чтобы передать весь массив одним аргументом.
@@ -1239,8 +1239,8 @@ json.decode_string_array("[\"чай, кофе\", \"猫\"]", max_items = 3)
 В REPL результатом будет `Ok` со списком из двух строк. Внутренние кавычки в строковом литерале языка записываются как `\"`. При ошибке функция возвращает `Err` без частичного списка. Проверьте два разных отказа.
 
 ```sh
-new-lang start json_tags.lang '["猫", 42]'
-new-lang start json_tags.lang '["a", "b", "c", "d"]'
+syntrel start json_tags.lsyn '["猫", 42]'
+syntrel start json_tags.lsyn '["a", "b", "c", "d"]'
 ```
 
 В первом случае `InvalidArray(offset)` указывает на начало числа. Смещение равно восьми байтам от начала текста, поскольку символ `猫` занимает три байта UTF-8. Во втором случае `TooManyItems(limit)` сообщает, что лимит в три элемента исчерпан. Программа выводит сообщение в stderr и завершается с кодом 2.
@@ -1264,10 +1264,10 @@ json.encode("a\nb")
 
 ### Как разобрать вложенный JSON
 
-В [json_names.lang](examples/json_names.lang) программа читает объект с массивом пользователей и выводит их имена в исходном порядке.
+В [json_names.lsyn](examples/json_names.lsyn) программа читает объект с массивом пользователей и выводит их имена в исходном порядке.
 
 ```sh
-new-lang start json_names.lang '{"users":[{"name":"Ира","id":1},{"name":"Лев"}]}'
+syntrel start json_names.lsyn '{"users":[{"name":"Ира","id":1},{"name":"Лев"}]}'
 ```
 
 Результат — `Ира, Лев`. Программа проверяет все записи до вывода. Если у второго пользователя отсутствует имя, вы увидите сообщение об ошибке без частичного списка.
@@ -1320,7 +1320,7 @@ json.decode_bytes(b"[1]").map(doc => doc.value())
 
 ### Как прочитать JSON сразу в структуру
 
-Если формат входных данных известен заранее, опишите его типами. В [json_users.lang](examples/json_users.lang) у пользователя есть обязательные идентификатор и имя. Электронную почту можно пропустить.
+Если формат входных данных известен заранее, опишите его типами. В [json_users.lsyn](examples/json_users.lsyn) у пользователя есть обязательные идентификатор и имя. Электронную почту можно пропустить.
 
 ```text
 from std import json
@@ -1341,7 +1341,7 @@ struct Team:
 Аннотация `Deserialize` разрешает компилятору создать код чтения структуры. Для записи через `json.encode` добавьте `Serialize`. Аннотация `@wire_name` задаёт общее имя поля для обоих направлений. В программе пишем `user.id`, в JSON — `"user_id"`.
 
 ```sh
-new-lang start json_users.lang '{"users":[{"user_id":7,"name":"Ира"},{"user_id":8,"name":"Лев","email":"lev@example.org"}]}'
+syntrel start json_users.lsyn '{"users":[{"user_id":7,"name":"Ира"},{"user_id":8,"name":"Лев","email":"lev@example.org"}]}'
 ```
 
 Программа печатает две строки.
@@ -1359,11 +1359,11 @@ new-lang start json_users.lang '{"users":[{"user_id":7,"name":"Ира"},{"user_i
 
 ### Как разобрать файл сразу в структуру
 
-В каталоге примеров сохраните документ в файл и прочитайте его той же программой [json_users.lang](examples/json_users.lang).
+В каталоге примеров сохраните документ в файл и прочитайте его той же программой [json_users.lsyn](examples/json_users.lsyn).
 
 ```sh
 printf '%s' '{"users":[{"user_id":7,"name":"Ира"}]}' > team.json
-new-lang start json_users.lang --file team.json
+syntrel start json_users.lsyn --file team.json
 ```
 
 Программа печатает `7. Ира — нет почты`. Вызов `files.read_bytes(path, max_bytes = 65536)` принимает файл до 64 КиБ включительно. При превышении программа сообщает о размере файла и завершает работу до проверки UTF-8. Полученные байты можно передать прямо в `json.deserialize_bytes::[Team](data)`. Она возвращает `Result[Team, json.ByteBindError]`.
@@ -1400,16 +1400,16 @@ json.deserialize::[Array[UInt[8], 3]]("[255, 256, 0]", 1, 4)
 
 В матрице типа `Array[Array[Int, 2], 2]` отдельно проверяется длина каждой строки. Пустой массив `Array[Int, 0]` допускает только `[]`. Для переменного числа элементов используйте `List[T]`.
 
-**Итоговое задание.** Добавьте в `files.lang` подсчёт пропущенных пустых строк. Проверьте пустой файл, файл с пробелами и файл с ошибкой после пустой строки. [Подсказка и решение](exercises.md#пустые-строки).
+**Итоговое задание.** Добавьте в `files.lsyn` подсчёт пропущенных пустых строк. Проверьте пустой файл, файл с пробелами и файл с ошибкой после пустой строки. [Подсказка и решение](exercises.md#пустые-строки).
 
 ### Подсчёт по группам в потоке
 
-[frequencies.lang](examples/frequencies.lang) считает, сколько раз встретилась каждая строка. Без аргументов программа читает стандартный ввод. С одним аргументом она открывает файл. Попробуйте оба варианта.
+[frequencies.lsyn](examples/frequencies.lsyn) считает, сколько раз встретилась каждая строка. Без аргументов программа читает стандартный ввод. С одним аргументом она открывает файл. Попробуйте оба варианта.
 
 ```sh
-printf 'Зима\n Лето \nЗима\n' | new-lang start frequencies.lang
+printf 'Зима\n Лето \nЗима\n' | syntrel start frequencies.lsyn
 printf 'Зима\n Лето \nЗима\n' > seasons.txt
-new-lang start frequencies.lang seasons.txt
+syntrel start frequencies.lsyn seasons.txt
 ```
 
 В обоих случаях вы получите
@@ -1447,15 +1447,15 @@ from std import reader, collections
 Память для счётчиков зависит от числа разных ключей. Общий лимит длины списков `--list-elements` действует и на внутреннее хранилище словаря. Если он меньше `max_groups`, программа может остановиться с `E_LIMIT` до обработки прикладной ошибки. Следующая команда укладывается в оба ограничения благодаря двум уникальным ключам.
 
 ```sh
-printf 'a\nb\na\nb\na\n' | new-lang start --list-elements 2 frequencies.lang
+printf 'a\nb\na\nb\na\n' | syntrel start --list-elements 2 frequencies.lsyn
 ```
 
 ### Как сохранить ввод при ошибке UTF-8
 
-[Пример recover_input.lang](examples/recover_input.lang) копирует стандартный ввод в stdout и проверяет кодировку. Сначала программа читает `stdin.text_chunks()`. При ошибке она выводит смещение в stderr и выходит из цикла. Теперь можно открыть `stdin.chunks()` и дописать оставшиеся данные как байты, включая повреждённую последовательность.
+[Пример recover_input.lsyn](examples/recover_input.lsyn) копирует стандартный ввод в stdout и проверяет кодировку. Сначала программа читает `stdin.text_chunks()`. При ошибке она выводит смещение в stderr и выходит из цикла. Теперь можно открыть `stdin.chunks()` и дописать оставшиеся данные как байты, включая повреждённую последовательность.
 
 ~~~sh
-printf 'abc\377tail' | new-lang start recover_input.lang > copy.bin
+printf 'abc\377tail' | syntrel start recover_input.lsyn > copy.bin
 echo "$?"
 od -An -tx1 copy.bin
 ~~~
@@ -1466,7 +1466,7 @@ od -An -tx1 copy.bin
 
 ## 9. Автоматические тесты
 
-В [stats_test.lang](examples/stats_test.lang) находятся три проверки функции `describe` из пятого урока. Каждая проверка — отдельная функция без аргументов с атрибутом `@test`. Если результат не указан, функция возвращает `Unit`.
+В [stats_test.lsyn](examples/stats_test.lsyn) находятся три проверки функции `describe` из пятого урока. Каждая проверка — отдельная функция без аргументов с атрибутом `@test`. Если результат не указан, функция возвращает `Unit`.
 
 ```text
 from stats import describe
@@ -1479,7 +1479,7 @@ function mixed_readings():
 Запустите все три проверки из готового файла.
 
 ```sh
-new-lang test stats_test.lang
+syntrel test stats_test.lsyn
 ```
 
 Ожидаемая сводка — `3 passed, 0 failed, 0 invalid files`. Первый тест отличает пустой набор от нулевого измерения, второй проверяет представление среднего, третий сохраняет ноль в статистике.
@@ -1489,16 +1489,16 @@ new-lang test stats_test.lang
 Поменяйте ожидаемое значение `8/2` на `4/1` в рабочей копии. Дроби равны как числа, но функция обещает показать исходную сумму и количество измерений. Тест должен сообщить `E_ASSERT` и показать строку с ошибкой. Остальные проверки продолжатся. Верните правильную строку. Если хотите остановить вычисление после заданного числа шагов, укажите `--steps`. Счётчик начинается заново для каждого теста.
 
 ```sh
-new-lang test --trace --steps 10000 stats_test.lang
+syntrel test --trace --steps 10000 stats_test.lsyn
 ```
 
-Можно перечислить несколько файлов через пробел. Каждый файл должен содержать собственные тесты. Команда не запускает скрипт, точку входа приложения или тесты импортированных модулей. Для вычислений с вводом и выводом вынесите обработку данных в отдельную функцию, как в `stats.lang`. Тесты выполняются без доступа к консоли, файлам и внешним процессам.
+Можно перечислить несколько файлов через пробел. Каждый файл должен содержать собственные тесты. Команда не запускает скрипт, точку входа приложения или тесты импортированных модулей. Для вычислений с вводом и выводом вынесите обработку данных в отдельную функцию, как в `stats.lsyn`. Тесты выполняются без доступа к консоли, файлам и внешним процессам.
 
 По умолчанию работает интерпретатор. Попробуйте проверить те же функции через LLVM JIT и затем сравнить оба режима.
 
 ```sh
-new-lang test --jit stats_test.lang
-new-lang test --both stats_test.lang
+syntrel test --jit stats_test.lsyn
+syntrel test --both stats_test.lsyn
 ```
 
 С `--both` каждый тест выполняется дважды и учитывается в сводке один раз. Для успеха нужны два успешных запуска. Если оба движка остановились с одинаковым кодом ошибки на одном участке исходника, вы увидите одну ошибку. При расхождении появится `E_TEST_MISMATCH`. Программа сравнивает исход теста, поэтому используйте `assert` для каждого результата, который хотите проверить.
@@ -1506,8 +1506,8 @@ new-lang test --both stats_test.lang
 Чтобы проверить скомпилированный код, запустите тесты в нативном режиме. Для сборки понадобится линковщик. На macOS он доступен через инструменты разработчика Apple.
 
 ```sh
-new-lang test --aot stats_test.lang
-new-lang test --aot --wall-ms 2000 stats_test.lang
+syntrel test --aot stats_test.lsyn
+syntrel test --aot --wall-ms 2000 stats_test.lsyn
 ```
 
 Первая команда должна показать те же три строки `PASS`. Компилятор собирает один временный исполняемый файл и запускает каждый тест в отдельном процессе. По умолчанию тест выполняется до завершения. Вторая команда даёт каждому тесту две секунды. Если он не уложится в этот срок, вы увидите `E_LIMIT`, а остальные тесты продолжат работу. Время сборки в лимит не входит. Выбирайте один режим за запуск — `--jit`, `--both` или `--aot`.
@@ -1516,21 +1516,21 @@ new-lang test --aot --wall-ms 2000 stats_test.lang
 
 | Задача | Команда |
 |---|---|
-| Запустить тесты | `new-lang test stats_test.lang` |
-| Проверить исходник без запуска | `new-lang check report.lang` |
-| Запустить программу | `new-lang start report.lang 12 -4` |
-| Запустить программу через JIT | `new-lang start-jit report.lang 12 -4` |
-| Вызвать именованную функцию | `new-lang run numbers.lang square 12` |
-| Вызвать её через JIT | `new-lang jit numbers.lang square 12` |
-| Собрать бинарник | `new-lang build report.lang report` |
-| Получить объектный файл программы для Linux AArch64 | `new-lang emit-process -O2 report.lang report.o aarch64-unknown-linux-musl` |
-| Посмотреть эффекты функции | `new-lang effects numbers.lang square` |
-| Получить цепочку вызовов при сбое | `new-lang start --trace report.lang 12 -4` |
-| Открыть интерактивную среду | `new-lang repl` |
+| Запустить тесты | `syntrel test stats_test.lsyn` |
+| Проверить исходник без запуска | `syntrel check report.lsyn` |
+| Запустить программу | `syntrel start report.lsyn 12 -4` |
+| Запустить программу через JIT | `syntrel start-jit report.lsyn 12 -4` |
+| Вызвать именованную функцию | `syntrel run numbers.lsyn square 12` |
+| Вызвать её через JIT | `syntrel jit numbers.lsyn square 12` |
+| Собрать бинарник | `syntrel build report.lsyn report` |
+| Получить объектный файл программы для Linux AArch64 | `syntrel emit-process -O2 report.lsyn report.o aarch64-unknown-linux-musl` |
+| Посмотреть эффекты функции | `syntrel effects numbers.lsyn square` |
+| Получить цепочку вызовов при сбое | `syntrel start --trace report.lsyn 12 -4` |
+| Открыть интерактивную среду | `syntrel repl` |
 
 Для запуска на своей машине достаточно `build`. Команда `emit-process` нужна для отдельной линковки. К файлу `report.o` потребуется подключить код запуска и компоненты runtime, собранные для той же платформы. Для Linux x86-64 укажите `x86_64-unknown-linux-musl`. Без указания платформы компилятор выбирает текущую.
 
-Если `new-lang` не найден, проверьте `"$HOME/.local/opt/new-lang/current/bin/new-lang" --version`. Если это работает, выполните `export PATH="$HOME/.local/bin:$PATH"` в текущем терминале. При ошибке импорта проверьте, что `stats.lang` лежит рядом с `report.lang` и функция `describe` объявлена как `public`.
+Если `syntrel` не найден, проверьте `"$HOME/.local/opt/syntrel/current/bin/syntrel" --version`. Если это работает, выполните `export PATH="$HOME/.local/bin:$PATH"` в текущем терминале. При ошибке импорта проверьте, что `stats.lsyn` лежит рядом с `report.lsyn` и функция `describe` объявлена как `public`.
 
 Для самостоятельной практики есть [упражнения с решениями](exercises.md). В локальном SDK рядом с папкой `tutorial` расположены папки `examples` с утилитами и `stdlib` с исходниками стандартной библиотеки. Чтобы экспериментировать с файлами, сначала копируйте их из SDK в рабочий каталог.
 

@@ -8,7 +8,7 @@
 
 using namespace lang;
 namespace {
-const Span site{"numeric.lang",12,14};
+const Span site{"numeric.lsyn",12,14};
 std::size_t checks{};
 void check(bool ok,std::string_view message) {
     ++checks;

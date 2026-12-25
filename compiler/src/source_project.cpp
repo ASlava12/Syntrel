@@ -56,7 +56,7 @@ std::string read_source(const std::string& path,std::size_t max) {
 
 std::string module_file(std::string relative) {
     std::replace(relative.begin(),relative.end(),'.','/');
-    return relative+".lang";
+    return relative+".lsyn";
 }
 
 fs::path import_file(const fs::path& directory,const frontend::SourceName& module) {

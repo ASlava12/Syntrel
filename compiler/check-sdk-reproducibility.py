@@ -34,17 +34,17 @@ def main():
         subprocess.run(["cmake", "-S", source, "-B", tree, "-DCMAKE_BUILD_TYPE=Release",
                         f"-DCMAKE_CXX_COMPILER={args.cxx}", f"-DLLVM_DIR={llvm}",
                         f"-DLANG_REQUIRE_LLVM_VERSION={version}", *options], check=True)
-        subprocess.run(["cmake", "--build", tree, "--target", "new-lang-sdk",
+        subprocess.run(["cmake", "--build", tree, "--target", "syntrel-sdk",
                         "--parallel", str(args.jobs)], check=True)
         subprocess.run([sys.executable, package, "--build", tree, sdk], check=True)
         subprocess.run([sys.executable, package, "--verify", sdk], check=True)
         return (sdk / "manifest.json").read_bytes()
 
-    with tempfile.TemporaryDirectory(prefix="new-lang-repro-") as work:
+    with tempfile.TemporaryDirectory(prefix="syntrel-repro-") as work:
         first = build(Path(work) / "a")
         second = build(Path(work) / "second build")
         left, right = (json.loads(data)["files"] for data in (first, second))
-        if args.lld and "libexec/new-lang/ld64.lld" not in left:
+        if args.lld and "libexec/syntrel/ld64.lld" not in left:
             raise SystemExit("Requested linker was not packaged")
         if first != second:
             for name in sorted(left.keys() | right.keys()):

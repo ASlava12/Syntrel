@@ -24,7 +24,7 @@ def modes(program, cases):
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    source, app = root / "reader.lang", root / "app"
+    source, app = root / "reader.lsyn", root / "app"
     modes(Path(example).read_text(), [
         (b"name\r\n\nAda\n", 0, b"Columns: name\n1 \n2 Ada\n"),
         (b"", 2, b"", b"Missing header\n"),
@@ -194,7 +194,7 @@ function main() -> ExitStatus:
     return ExitStatus(0)
 ''', [(b"skip\nremaining\n",)])
 
-    compare = Path(example).with_name("compare_lines.lang")
+    compare = Path(example).with_name("compare_lines.lsyn")
     run([cli, "build", compare, app])
     left, right = root / "left", root / "right"
     for command in ([cli, "start", compare], [cli, "start-jit", compare], [app]):
@@ -351,7 +351,7 @@ with val rows = stdin.lines():
 
     # The public signature carries the inout mode across a module boundary.
     # Split AOT must use the same context as the code that opened the reader.
-    (root / "source.lang").write_text('''module source
+    (root / "source.lsyn").write_text('''module source
 
 public function next_value(inout reader: Reader[Text]) -> Option[Result[Text, FileError]]:
     return reader.next()
@@ -447,7 +447,7 @@ with val other = stdin.text_chunks(3):
 
     # A caller adopts a stream returned by another module, including in
     # per-function native builds where the entry and factory are separate.
-    (root / "source.lang").write_text('''module source
+    (root / "source.lsyn").write_text('''module source
 public function open_rows() -> Reader[Text]:
     with val rows = stdin.lines():
         ignore rows.next()
@@ -641,7 +641,7 @@ with val selected = first_file("{outer}"):
     # not mix the backup with the already emitted candidate data.
     candidate, backup = root / "candidate", root / "backup"
     backup.write_bytes(b"old\n")
-    feed = Path(example).with_name("select_feed.lang")
+    feed = Path(example).with_name("select_feed.lsyn")
     run([cli, "build", feed, app])
     for command in ([cli, "start", feed], [cli, "start-jit", feed], [app]):
         candidate.unlink(missing_ok=True)

@@ -69,7 +69,7 @@ def run(cmd, lines, seed):
 
 cli = sys.argv[1]
 seed = int(sys.argv[2]) if len(sys.argv) > 2 else 301
-source = Path(__file__).parent / "fixtures" / "json_arrays.lang"
+source = Path(__file__).parent / "fixtures" / "json_arrays.lsyn"
 lines = list(corpus(random.Random(seed)))
 options = ["--steps", "100000000"]
 with tempfile.TemporaryDirectory() as work:

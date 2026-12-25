@@ -9,7 +9,7 @@ function(run status output errors)
         message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-set(probe "${dir}/probe.lang")
+set(probe "${dir}/probe.lsyn")
 file(WRITE "${probe}" [=[from std.collections import Map, Set, try_from_entries, MapError
 
 @entry
@@ -92,7 +92,7 @@ foreach(statement "ignore m.pairs" "m.pairs = []" "m.pairs[0][1] = 4" "m.pairs.a
     file(WRITE "${probe}" "from std.collections import Map\nfunction bad(inout m: Map[Int, Int]):\n    ${statement}\n")
     run(1 "" "E_VISIBILITY.*pairs" "${CLI}" check "${probe}")
 endforeach()
-file(WRITE "${dir}/model.lang" [=[module model
+file(WRITE "${dir}/model.lsyn" [=[module model
 public struct Box:
     module secret: Int = 1
     public value: Int
@@ -159,7 +159,7 @@ function main():
     val nums = {trace(1): trace(11), trace(2): trace(22), trace(1): trace(33), trace(4): trace(44)}
     ignore nums
 ]=])
-set(duplicate "E_ASSERT.*duplicate key in Map literal.*probe[.]lang:7:")
+set(duplicate "E_ASSERT.*duplicate key in Map literal.*probe[.]lsyn:7:")
 foreach(mode start start-jit)
     run(1 "1\n11\n2\n22\n1\n" "${duplicate}" "${CLI}" "${mode}" "${probe}")
 endforeach()
@@ -188,6 +188,6 @@ val lost: Map[Int, Result[Int, Bool]] = {2: Ok(1), 1: Err(false)}
 run(1 "" "E_MUST_USE.*lost" "${CLI}" check "${probe}")
 get_filename_component(examples "${SOURCE}" DIRECTORY)
 foreach(mode start start-jit)
-    run(0 "404: Not Found\n200: OK\n500: Unknown\n" "^$" "${CLI}" "${mode}" "${examples}/status_codes.lang" 404 200 500)
+    run(0 "404: Not Found\n200: OK\n500: Unknown\n" "^$" "${CLI}" "${mode}" "${examples}/status_codes.lsyn" 404 200 500)
 endforeach()
 file(REMOVE_RECURSE "${dir}")

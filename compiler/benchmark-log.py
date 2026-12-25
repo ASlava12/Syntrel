@@ -87,7 +87,7 @@ def measure_work(cli, program, row):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     root = Path(__file__).resolve().parents[1]
-    parser.add_argument("--cli", type=Path, default=root / "build/compiler/new-lang")
+    parser.add_argument("--cli", type=Path, default=root / "build/compiler/syntrel")
     parser.add_argument("--file", action="store_true", help="read a temporary JSONL file instead of a pipe")
     parser.add_argument("--mib", type=int, nargs="+", default=[1])
     parser.add_argument("--runs", type=int, default=1)
@@ -107,7 +107,7 @@ def main():
         parser.error("positive MiB and runs required")
     if not (sys.platform == "darwin" or sys.platform.startswith("linux")):
         parser.error("unsupported ru_maxrss units on this platform")
-    program = root / "examples/working/log_summary.lang"
+    program = root / "examples/working/log_summary.lsyn"
     if not 2 <= args.fields <= args.record_bytes:
         parser.error("choose at least 2 fields that fit in a record")
     try:

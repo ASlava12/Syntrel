@@ -2,7 +2,7 @@
 # Build in a temporary directory; never install LLVM or retain a build cache.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-temp=$(mktemp -d "${TMPDIR:-/tmp}/new-lang-core.XXXXXXXX")
+temp=$(mktemp -d "${TMPDIR:-/tmp}/syntrel-core.XXXXXXXX")
 trap 'rm -rf -- "$temp"' 0
 trap 'exit 130' 2
 trap 'exit 143' 15

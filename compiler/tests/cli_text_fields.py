@@ -20,7 +20,7 @@ def run(cmd, data, expected, status=0, error=b""):
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    probe = root / "fields.lang"
+    probe = root / "fields.lsyn"
     probe.write_text(r'''from std import text, list
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:

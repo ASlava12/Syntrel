@@ -25,7 +25,7 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     root = Path(__file__).resolve().parents[1]
-    parser.add_argument("--cli", type=Path, default=root / "build/compiler/new-lang")
+    parser.add_argument("--cli", type=Path, default=root / "build/compiler/syntrel")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--runs", type=int, default=11)
     args = parser.parse_args()
@@ -35,7 +35,7 @@ def main():
     if args.baseline:
         commands.insert(0, ("baseline", args.baseline))
     with tempfile.TemporaryDirectory() as work:
-        source = Path(work) / "split.lang"
+        source = Path(work) / "split.lsyn"
         source.write_text(PROGRAM)
         data = Path(work) / "input.txt"
         for kib in (8, 512, 2048):

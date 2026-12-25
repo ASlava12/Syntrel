@@ -91,7 +91,7 @@ def run(parser, *, strict=False):
         if x==y: collisions.append([a,b])
     trees=[(f"syntax.md block {i}",parse_source(c,parser)) for i,c in
            enumerate(documentation_examples(),1)]
-    trees.extend((str(f.relative_to(ROOT)),parse_source(read_source(f),parser)) for f in sorted((ROOT/"examples").glob("*.lang")))
+    trees.extend((str(f.relative_to(ROOT)),parse_source(read_source(f),parser)) for f in sorted((ROOT/"examples").glob("*.lsyn")))
     report={"results":results,"counts":dict(Counter(r["status"] for r in results)),
             "operator_tree_collisions":collisions,"naming":naming_audit(trees)}
     (HERE/"pain-audit.json").write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n")

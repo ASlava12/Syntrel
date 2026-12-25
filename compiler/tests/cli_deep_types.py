@@ -23,7 +23,7 @@ def identity(ty):
 
 
 with tempfile.TemporaryDirectory() as work:
-    src = Path(work) / "deep.lang"
+    src = Path(work) / "deep.lsyn"
     binary = Path(work) / "deep"
     for start, end in [("List[", "]"), ("(", ", Int)"), ("(Int) -> ", " effects []")]:
         src.write_text(identity(start * 300 + "Int" + end * 300))

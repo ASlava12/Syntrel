@@ -120,7 +120,7 @@ def trace_session(level):
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    source, app = root / "example.lang", root / "app"
+    source, app = root / "example.lsyn", root / "app"
     for level in ("-O0", "-O2"):
         trace_session(level)
     modes(direct, ["2:15"], trace=False)
@@ -164,7 +164,7 @@ with tempfile.TemporaryDirectory() as work:
             for policy, status in (("one-shot", "released"), ("pinned", "retained")):
                 p = subprocess.run([cli, "component-session", *args, policy, "0"],
                                    input=":status\n\n:quit\n", text=True, capture_output=True, timeout=15)
-                if (p.returncode != 1 or p.stdout != status + "\n" or p.stderr.count("example.lang:2:15") != 2
+                if (p.returncode != 1 or p.stdout != status + "\n" or p.stderr.count("example.lsyn:2:15") != 2
                         or p.stderr.count("called from:") != 2 * int(trace)):
                     raise AssertionError((policy, p.stdout, p.stderr))
             bundle = root / f"bundle-{trace}"

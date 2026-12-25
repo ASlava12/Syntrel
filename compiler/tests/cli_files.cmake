@@ -1,5 +1,5 @@
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
-set(dir "${BUILD_ROOT}/new-lang-files-${id}")
+set(dir "${BUILD_ROOT}/syntrel-files-${id}")
 file(MAKE_DIRECTORY "${dir}/directory" "${dir}/write-search")
 function(fail detail)
     file(CHMOD "${dir}/write-search" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
@@ -83,7 +83,7 @@ function(copy_cases)
     run(1 "FileError.NotRegular" ${ARGN} "${utf8}" "${dir}/directory")
     run(0 "^$" ${ARGN} "${binary}" "${dir}/write-search/out")
     same("${binary}" "${dir}/write-search/out")
-    file(GLOB partial "${dir}/.new-lang-write-*")
+    file(GLOB partial "${dir}/.syntrel-write-*")
     if(partial)
         fail("failed rename left temporary files")
     endif()
@@ -96,7 +96,7 @@ copy_cases("${dir}/file-copy")
 run(0 "^$" "${CLI}" build-bundle --blob-bytes 67108864 "${dir}/bundle" "copy=${SOURCE}")
 copy_cases("${dir}/bundle/run" copy)
 
-set(sync_probe "${dir}/sync.lang")
+set(sync_probe "${dir}/sync.lsyn")
 foreach(bad IN ITEMS "sync_data = 1" "sync_data = \"yes\"")
     file(WRITE "${sync_probe}" "ignore files.write_text(\"p\", \"v\", ${bad})\n")
     run(1 "E_TYPE" "${CLI}" check "${sync_probe}")
@@ -136,7 +136,7 @@ run(0 "^$" "${CLI}" build-bundle --file-io-bytes 3 "${dir}/sync-bundle" "copy=${
 sync_case("${dir}/sync-bundle/run" copy)
 
 # Code can recover the UTF-8 byte position. Named execution has no file access.
-set(probe "${dir}/probe.lang")
+set(probe "${dir}/probe.lsyn")
 file(WRITE "${probe}" [=[function read(path: Text) -> Result[Text, FileError]:
     return files.read_text(path)
 
@@ -164,7 +164,7 @@ foreach(mode run jit)
 endforeach()
 run(0 "^$" "${CLI}" build-component "${probe}" read "${dir}/probe.lib")
 execute_process(COMMAND "${NM}" "${dir}/probe.lib" RESULT_VARIABLE symbols_status OUTPUT_VARIABLE symbols ERROR_VARIABLE symbols_err)
-if(NOT symbols_status STREQUAL "0" OR symbols MATCHES "new_lang_files_")
+if(NOT symbols_status STREQUAL "0" OR symbols MATCHES "syntrel_files_")
     fail("named component file runtime inventory failed [${symbols_err}]")
 endif()
 execute_process(COMMAND "${CLI}" run-component "${probe}" read "${dir}/probe.lib" "${utf8}"
@@ -173,7 +173,7 @@ if(NOT got STREQUAL "0" OR NOT out MATCHES "FileError.Unavailable" OR NOT err ST
     fail("named component returned ${got}, stdout [${out}], stderr [${err}]")
 endif()
 
-set(budget "${dir}/budget.lang")
+set(budget "${dir}/budget.lsyn")
 file(WRITE "${budget}" [=[function transfer(writer: (Text) -> Result[Unit, FileError] effects [io], destination: Text) -> Result[Unit, FileError]:
     return writer(destination)
 
@@ -203,7 +203,7 @@ budget_case("${dir}/file-budget")
 
 # Two readers use 8 MiB each. A pure sibling must not reserve file bytes.
 run(0 "^$" dd if=/dev/null "of=${dir}/chunk" bs=1 count=0 seek=524288 status=none)
-set(worker_budget "${dir}/worker-budget.lang")
+set(worker_budget "${dir}/worker-budget.lsyn")
 file(WRITE "${worker_budget}" [=[function measure(path: Text) -> Result[UInt[64], FileError]:
     val data = files.read_bytes(path)?
     return Ok(data.byte_length())
@@ -244,7 +244,7 @@ worker_budget_case("${dir}/worker-budget")
 
 # Verify that both write errors survive matching and propagation to the
 # process entry across all engines, distinct from IoFailure and TimedOut.
-set(full "${dir}/full.lang")
+set(full "${dir}/full.lsyn")
 file(WRITE "${full}" [=[function store(path: Text) -> Result[Unit, FileError]:
     if path == "published":
         return Err(FileError.PublishedWithCleanupError)
@@ -274,7 +274,7 @@ run(1 "FileError.PublishedWithCleanupError" "${dir}/full" "published")
 run(1 "FileError.NoSpace" "${dir}/full" "simulate-full")
 run(3 "^$" "${dir}/full" "${dir}/directory")
 
-set(pure "${dir}/pure.lang")
+set(pure "${dir}/pure.lsyn")
 file(WRITE "${pure}" [=[function pure(path: Text) -> Result[Text, FileError]:
     effects []
     return files.read_text(path)

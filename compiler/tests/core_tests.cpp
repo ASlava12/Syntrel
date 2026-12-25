@@ -10,7 +10,7 @@ namespace {
 const Type i8 = Type::integer(8);
 const Type u8 = Type::natural(8);
 const Type bool_t = Type::boolean();
-const Span site{"test.lang", 33, 35};
+const Span site{"test.lsyn", 33, 35};
 std::size_t checks = 0;
 void check(bool condition, std::string_view message) {
     ++checks;
@@ -670,7 +670,7 @@ void stream_verification() {
     auto read=op(10,item,Op::ReaderNext,{9});
     auto transfer=binding;
     transfer.result.id=11;
-    transfer.index=NEW_LANG_HANDOFF_BYTES;
+    transfer.index=SYNTREL_HANDOFF_BYTES;
     auto factory=f;
     factory.name="open";
     factory.result=Type::reader(true);

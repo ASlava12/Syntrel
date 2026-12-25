@@ -22,15 +22,15 @@ void read_group_masked(const std::string_view* paths,uint32_t count,uint32_t tex
             // Only observed jobs refund unused credit, even when a later
             // worker finished before the first propagated error.
             if (initial!=UINT64_MAX) remaining+=credits[i];
-            return ((checked & (1u<<i)) && results[i].status!=NEW_LANG_FILE_OK) || results[i].status>=NEW_LANG_FILE_BUDGET;
+            return ((checked & (1u<<i)) && results[i].status!=SYNTREL_FILE_OK) || results[i].status>=SYNTREL_FILE_BUDGET;
         },[&]{stop=true;});
     } catch (...) {
-        for (uint32_t i=0;i<count;++i) results[i]={NEW_LANG_FILE_MEMORY};
+        for (uint32_t i=0;i<count;++i) results[i]={SYNTREL_FILE_MEMORY};
     }
 }
 #else
 void read_group_masked(const std::string_view*,uint32_t count,uint32_t,uint32_t,uint64_t,uint64_t,uint64_t&,ReadResult* results) {
-    for (uint32_t i=0;i<count;++i) results[i]={NEW_LANG_FILE_UNAVAILABLE};
+    for (uint32_t i=0;i<count;++i) results[i]={SYNTREL_FILE_UNAVAILABLE};
 }
 #endif
 void read_group(const std::string_view* paths,uint32_t count,uint32_t text_mask,bool propagate,
@@ -43,35 +43,35 @@ std::string_view view(const uint8_t* data,uint64_t size) {
     return size?std::string_view(reinterpret_cast<const char*>(data),static_cast<std::size_t>(size)):std::string_view{};
 }
 }
-extern "C" uint32_t new_lang_files_group_masked(new_lang_blob_context* context,new_lang_blob* const* paths,uint32_t count,
+extern "C" uint32_t syntrel_files_group_masked(syntrel_blob_context* context,syntrel_blob* const* paths,uint32_t count,
                                          uint32_t mask,uint32_t checked,uint64_t* remaining,
-                                         new_lang_file_result* outcomes,new_lang_blob** values) {
-    if (count<2 || count>16) return NEW_LANG_FILE_MEMORY;
-    const auto* domain=new_lang_blob_domain(context);
+                                         syntrel_file_result* outcomes,syntrel_blob** values) {
+    if (count<2 || count>16) return SYNTREL_FILE_MEMORY;
+    const auto* domain=syntrel_blob_domain(context);
     std::string_view names[16];
     lang::files::ReadResult results[16]{};
     for (uint32_t i=0;i<count;++i) {
-        names[i]=view(new_lang_blob_data(paths[i]),new_lang_blob_byte_length(paths[i]));
+        names[i]=view(syntrel_blob_data(paths[i]),syntrel_blob_byte_length(paths[i]));
         values[i]=nullptr;
-        outcomes[i]={NEW_LANG_FILE_UNAVAILABLE,0,0};
+        outcomes[i]={SYNTREL_FILE_UNAVAILABLE,0,0};
     }
     lang::files::read_group_masked(names,count,mask,checked,domain->value_limit,
                             domain->account->limit-domain->account->live,*remaining,results);
     for (uint32_t i=0;i<count;++i) {
         auto code=results[i].status;
         outcomes[i]={code,0,results[i].offset};
-        if (code>=NEW_LANG_FILE_BUDGET) return code;
-        if ((checked & (1u<<i)) && code!=NEW_LANG_FILE_OK) return NEW_LANG_FILE_OK;
+        if (code>=SYNTREL_FILE_BUDGET) return code;
+        if ((checked & (1u<<i)) && code!=SYNTREL_FILE_OK) return SYNTREL_FILE_OK;
     }
-    for (uint32_t i=0;i<count;++i) if (results[i].status==NEW_LANG_FILE_OK) {
+    for (uint32_t i=0;i<count;++i) if (results[i].status==SYNTREL_FILE_OK) {
         values[i]=lang::detail::adopt_blob(context,std::move(results[i].bytes));
-        if (!values[i]) return NEW_LANG_FILE_MEMORY;
+        if (!values[i]) return SYNTREL_FILE_MEMORY;
     }
-    return NEW_LANG_FILE_OK;
+    return SYNTREL_FILE_OK;
 }
 
-extern "C" uint32_t new_lang_files_group(new_lang_blob_context* context,new_lang_blob* const* paths,uint32_t count,
+extern "C" uint32_t syntrel_files_group(syntrel_blob_context* context,syntrel_blob* const* paths,uint32_t count,
                                          uint32_t mask,int32_t propagate,uint64_t* remaining,
-                                         new_lang_file_result* outcomes,new_lang_blob** values) {
-    return new_lang_files_group_masked(context,paths,count,mask,propagate?0xffffu:0u,remaining,outcomes,values);
+                                         syntrel_file_result* outcomes,syntrel_blob** values) {
+    return syntrel_files_group_masked(context,paths,count,mask,propagate?0xffffu:0u,remaining,outcomes,values);
 }

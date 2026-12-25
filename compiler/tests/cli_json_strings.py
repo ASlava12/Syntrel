@@ -7,7 +7,7 @@ import tempfile
 
 
 def quoted(text):
-    # new-lang emits lowercase Unicode escapes even for named control escapes.
+    # syntrel emits lowercase Unicode escapes even for named control escapes.
     table = {i: f"\\u{i:04x}" for i in range(32)}
     table.update({34: '\\"', 92: '\\\\'})
     return b'"' + text.translate(table).encode() + b'"'
@@ -47,7 +47,7 @@ def check(batch):
 
 
 cli = Path(sys.argv[1]).resolve()
-source = Path(__file__).resolve().parent / "fixtures/json_document.lang"
+source = Path(__file__).resolve().parent / "fixtures/json_document.lsyn"
 with tempfile.TemporaryDirectory() as work:
     path = Path(work) / "frames"
     commands = [[cli, mode, source] for mode in ("start", "start-jit")]

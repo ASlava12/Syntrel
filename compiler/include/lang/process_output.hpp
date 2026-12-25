@@ -18,8 +18,8 @@ class ProcessOutput final : private std::streambuf {
     static int32_t write(void* user,uint32_t stream,const uint8_t* data,uint64_t size,uint64_t* written) {
         *written=0;
 #ifndef _WIN32
-        if (stream!=NEW_LANG_CONSOLE_STDOUT && stream!=NEW_LANG_CONSOLE_STDERR) return 1;
-        const int fd=stream==NEW_LANG_CONSOLE_STDERR?STDERR_FILENO:STDOUT_FILENO;
+        if (stream!=SYNTREL_CONSOLE_STDOUT && stream!=SYNTREL_CONSOLE_STDERR) return 1;
+        const int fd=stream==SYNTREL_CONSOLE_STDERR?STDERR_FILENO:STDOUT_FILENO;
         struct stat info{};
         while (::fstat(fd,&info)<0) if (errno!=EINTR) return 1;
         const bool socket=S_ISSOCK(info.st_mode);
@@ -66,7 +66,7 @@ class ProcessOutput final : private std::streambuf {
     std::streamsize xsputn(const char* data,std::streamsize size) override {
         if (size<=0) return 0;
         uint64_t count=0;
-        write(this,NEW_LANG_CONSOLE_STDERR,reinterpret_cast<const uint8_t*>(data),size,&count);
+        write(this,SYNTREL_CONSOLE_STDERR,reinterpret_cast<const uint8_t*>(data),size,&count);
         return static_cast<std::streamsize>(count);
     }
     int_type overflow(int_type ch) override {
@@ -83,8 +83,8 @@ public:
         timeout_=timeout;
         previous_=std::cerr.rdbuf(this);
     }
-    new_lang_console_sink sink() {
-        return timeout_?new_lang_console_sink{this,&write}:new_lang_console_sink{nullptr,&console_write};
+    syntrel_console_sink sink() {
+        return timeout_?syntrel_console_sink{this,&write}:syntrel_console_sink{nullptr,&console_write};
     }
     ~ProcessOutput() override {if (previous_) std::cerr.rdbuf(previous_);}
 };

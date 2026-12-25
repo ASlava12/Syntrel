@@ -9,7 +9,7 @@ function(run status output errors)
         message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-file(WRITE "${dir}/probe.lang" [=[struct Row:
+file(WRITE "${dir}/probe.lsyn" [=[struct Row:
     var values: List[UInt[8]]
     var updates: Int = 0
 
@@ -108,14 +108,14 @@ function(places)
     run(1 "" "E_INVARIANT" ${ARGN} invalid)
 endfunction()
 foreach(mode start start-jit)
-    places("${CLI}" "${mode}" probe.lang)
+    places("${CLI}" "${mode}" probe.lsyn)
 endforeach()
-run(0 "" "^$" "${CLI}" build probe.lang "${dir}/probe")
+run(0 "" "^$" "${CLI}" build probe.lsyn "${dir}/probe")
 places("${dir}/probe")
 
 function(reject message body)
-    file(WRITE "${dir}/reject.lang" "${body}\n")
-    run(1 "" "${message}" "${CLI}" check reject.lang)
+    file(WRITE "${dir}/reject.lsyn" "${body}\n")
+    run(1 "" "${message}" "${CLI}" check reject.lsyn)
 endfunction()
 reject("E_ACCESS" [=[function invalid():
     var xs = [1]

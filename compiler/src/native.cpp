@@ -97,7 +97,7 @@ void initialize_targets() {
     }();
     (void)initialized;
 }
-std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,new_lang_bundle_cpu specialization) {
+std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntrel_bundle_cpu specialization) {
     initialize_targets();
     llvm::Triple triple(llvm::Triple::normalize(options.target.empty()?llvm::sys::getDefaultTargetTriple():options.target));
     if ((triple.getArch()!=llvm::Triple::aarch64 && triple.getArch()!=llvm::Triple::x86_64)
@@ -109,13 +109,13 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,new_la
     const char* cpu="generic";
     const char* features="";
     switch (specialization) {
-    case NEW_LANG_BUNDLE_GENERIC: break;
-    case NEW_LANG_BUNDLE_X86_V3:
+    case SYNTREL_BUNDLE_GENERIC: break;
+    case SYNTREL_BUNDLE_X86_V3:
         if (!triple.isOSLinux() || triple.getArch()!=llvm::Triple::x86_64)
             throw Diagnostic("E_TARGET","x86-64-v3 bundle variant requires Linux x86-64");
         cpu="x86-64-v3";
         break;
-    case NEW_LANG_BUNDLE_ARM_CSSC:
+    case SYNTREL_BUNDLE_ARM_CSSC:
         if (triple.getArch()!=llvm::Triple::aarch64)
             throw Diagnostic("E_TARGET","CSSC bundle variant requires AArch64");
         features="+cssc";
@@ -411,10 +411,10 @@ class Generator {
         return slot;
     }
     llvm::Value* list_length(llvm::Value* list) {
-        return runtime("new_lang_list_length",i64(),{ptr()},{list});
+        return runtime("syntrel_list_length",i64(),{ptr()},{list});
     }
     llvm::Value* list_address(llvm::Value* list,llvm::Value* index) {
-        return runtime("new_lang_list_at",ptr(),{ptr(),i64()},{list,index});
+        return runtime("syntrel_list_at",ptr(),{ptr(),i64()},{list,index});
     }
     llvm::Value* load_slot(const Type& element,llvm::Value* address) {
         if (!module_.getDataLayout().getTypeAllocSize(ty(element)).getFixedValue()) return zero(element);
@@ -460,11 +460,11 @@ class Generator {
     void slot_leaves(const Type& t,uint64_t offset,std::vector<llvm::Constant*>& leaves,llvm::StructType* leaf_type) {
         if (t.is_callable()) {
             auto env=module_.getDataLayout().getStructLayout(llvm::cast<llvm::StructType>(ty(t)))->getElementOffset(2);
-            leaves.push_back(llvm::ConstantStruct::get(leaf_type,{b_.getInt64(offset+env),b_.getInt32(NEW_LANG_PAYLOAD_LIST)}));
+            leaves.push_back(llvm::ConstantStruct::get(leaf_type,{b_.getInt64(offset+env),b_.getInt32(SYNTREL_PAYLOAD_LIST)}));
             return;
         }
         if (t.is_big_integer() || t.is_blob() || t.is_heap_slots()) {
-            auto kind=t.is_big_integer()?NEW_LANG_PAYLOAD_BIG:t.is_blob()?NEW_LANG_PAYLOAD_BLOB:NEW_LANG_PAYLOAD_LIST;
+            auto kind=t.is_big_integer()?SYNTREL_PAYLOAD_BIG:t.is_blob()?SYNTREL_PAYLOAD_BLOB:SYNTREL_PAYLOAD_LIST;
             leaves.push_back(llvm::ConstantStruct::get(leaf_type,{b_.getInt64(offset),b_.getInt32(kind)}));
             return;
         }
@@ -519,23 +519,23 @@ class Generator {
         uint32_t kind;uint64_t extent=0,slot=0;
         std::vector<llvm::Constant*> children;
         if (variant) {
-            kind=NEW_LANG_WIRE_VARIANT;
+            kind=SYNTREL_WIRE_VARIANT;
             for (const auto& e:t.elements) children.push_back(wire_descriptor(e));
             extent=children.size();
-        } else if (t==Type::unit()) kind=NEW_LANG_WIRE_UNIT;
-        else if (t.is_char()) kind=NEW_LANG_WIRE_CHAR;
-        else if (t.is_big_integer()) kind=NEW_LANG_WIRE_BIG;
-        else if (t.is_blob()) kind=t.is_text()?NEW_LANG_WIRE_TEXT:NEW_LANG_WIRE_BYTES;
+        } else if (t==Type::unit()) kind=SYNTREL_WIRE_UNIT;
+        else if (t.is_char()) kind=SYNTREL_WIRE_CHAR;
+        else if (t.is_big_integer()) kind=SYNTREL_WIRE_BIG;
+        else if (t.is_blob()) kind=t.is_text()?SYNTREL_WIRE_TEXT:SYNTREL_WIRE_BYTES;
         else if (t.is_list() || t.is_array()) {
-            kind=t.is_list()?NEW_LANG_WIRE_LIST:NEW_LANG_WIRE_ARRAY;
+            kind=t.is_list()?SYNTREL_WIRE_LIST:SYNTREL_WIRE_ARRAY;
             extent=t.is_array()?t.extent:0;
             if (t.heap_sequence()) slot=list_base_charge(t.elements[0],1)-list_logical_header_charge;
             children.push_back(wire_descriptor(t.elements[0]));
         } else if (t.is_sum() || t.is_storage_product()) {
-            kind=t.is_sum()?NEW_LANG_WIRE_SUM:NEW_LANG_WIRE_PRODUCT;
+            kind=t.is_sum()?SYNTREL_WIRE_SUM:SYNTREL_WIRE_PRODUCT;
             for (const auto& e:t.elements) children.push_back(wire_descriptor(e,t.is_sum()));
             extent=children.size();
-        } else kind=NEW_LANG_WIRE_FIXED;
+        } else kind=SYNTREL_WIRE_FIXED;
         auto* descriptor=llvm::StructType::get(context_,{i32(),i32(),i64(),i64(),ptr()});
         auto* global=metadata(llvm::ConstantStruct::get(descriptor,{b_.getInt32(kind),b_.getInt32(t.bits),
             b_.getInt64(extent),b_.getInt64(slot),metadata_array(ptr(),children,"wire.children")}),"wire.descriptor");
@@ -565,7 +565,7 @@ class Generator {
             auto* init=llvm::ConstantDataArray::get(context_,bytes);
             data=new llvm::GlobalVariable(module_,init->getType(),true,llvm::GlobalValue::PrivateLinkage,init,"comparison.magnitude");
         }
-        return runtime("new_lang_big_compare_constant",i32(),{ptr(),i32(),i32(),ptr()},
+        return runtime("syntrel_big_compare_constant",i32(),{ptr(),i32(),i32(),ptr()},
                        {value,b_.getInt32(bits.isNegative()),b_.getInt32(bytes.size()),data});
     }
     llvm::Value* range_valid(const Type& t,llvm::Value* payload) {
@@ -591,7 +591,7 @@ class Generator {
             bool sign=t.elements[atom.left].is_signed();
             if (t.elements[atom.left].is_big_integer()) {
                 if (atom.right)
-                    a=runtime("new_lang_big_compare",i32(),{ptr(),ptr()},{a,b_.CreateExtractValue(value,{*atom.right})});
+                    a=runtime("syntrel_big_compare",i32(),{ptr(),ptr()},{a,b_.CreateExtractValue(value,{*atom.right})});
                 else a=compare_big_constant(a,*atom.constant);
                 rhs=b_.getInt32(0);
             } else rhs=atom.right?b_.CreateExtractValue(value,{*atom.right}):llvm::ConstantInt::get(context_,*atom.constant);
@@ -634,11 +634,11 @@ class Generator {
             },true);
         }
         if (t.is_blob()) {
-            auto* order=runtime("new_lang_blob_compare",i32(),{ptr(),ptr()},{a,b});
+            auto* order=runtime("syntrel_blob_compare",i32(),{ptr(),ptr()},{a,b});
             return b_.CreateICmpEQ(order,b_.getInt32(0));
         }
         if (t.is_big_integer()) {
-            auto* order=runtime("new_lang_big_compare",i32(),{ptr(),ptr()},{a,b});
+            auto* order=runtime("syntrel_big_compare",i32(),{ptr(),ptr()},{a,b});
             return b_.CreateICmpEQ(order,b_.getInt32(0));
         }
         if (t.is_sum()) {
@@ -682,10 +682,10 @@ class Generator {
         return b_.CreateCall(callee,args);
     }
     llvm::Value* runtime_status(llvm::Value* ctx) {
-        return runtime("new_lang_big_status",i32(),{ptr()},{ctx});
+        return runtime("syntrel_big_status",i32(),{ptr()},{ctx});
     }
     void runtime_destroy(llvm::Value* ctx) {
-        runtime("new_lang_big_context_destroy",b_.getVoidTy(),{ptr()},{ctx});
+        runtime("syntrel_big_context_destroy",b_.getVoidTy(),{ptr()},{ctx});
     }
 
     std::uint32_t site(const Span& span, const std::string& function, std::optional<Type> arithmetic={},std::string diagnostic={}) {
@@ -715,7 +715,7 @@ class Generator {
         b_.SetInsertPoint(bad);
         b_.CreateAlignedStore(location,steps_site_ptr,llvm::Align(1));
         if (child_trace)
-            runtime("new_lang_trace_join",b_.getVoidTy(),{ptr(),ptr(),i32()},
+            runtime("syntrel_trace_join",b_.getVoidTy(),{ptr(),ptr(),i32()},
                 {steps_site_ptr,child_trace,site_number(join_site)});
         b_.CreateRet(outcome(return_type,failure,zero(return_type)));
         b_.SetInsertPoint(ok);
@@ -758,7 +758,7 @@ class Generator {
                 b_.CreateStore(b_.getInt32(kind),b_.CreateStructGEP(ref_type(),ref,1));
             }
         };
-        append(values.big,NEW_LANG_PAYLOAD_BIG);append(values.blob,NEW_LANG_PAYLOAD_BLOB);append(values.list,NEW_LANG_PAYLOAD_LIST);
+        append(values.big,SYNTREL_PAYLOAD_BIG);append(values.blob,SYNTREL_PAYLOAD_BLOB);append(values.list,SYNTREL_PAYLOAD_LIST);
         return scratch;
     }
     void transfer_dynamic(const Handles& acquire,const Handles& release,
@@ -766,13 +766,13 @@ class Generator {
         if (entry_.list_runtime) {
             if (acquire.empty() && release.empty()) return;
             auto* a=pack_refs(acquire,acquire_scratch_);auto* r=pack_refs(release,release_scratch_);
-            auto* code=runtime("new_lang_list_transfer",i32(),{ptr(),ptr(),i64(),ptr(),i64()},
+            auto* code=runtime("syntrel_list_transfer",i32(),{ptr(),ptr(),i64(),ptr(),i64()},
                 {list_context_,a,b_.getInt64(acquire.size()),r,b_.getInt64(release.size())});
             guard_code_dynamic(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
             return;
         }
-        transfer_kind("new_lang_big_transfer",runtime_context_,acquire.big,release.big,error_site,location,result);
-        transfer_kind("new_lang_blob_transfer",blob_context_,acquire.blob,release.blob,error_site,location,result);
+        transfer_kind("syntrel_big_transfer",runtime_context_,acquire.big,release.big,error_site,location,result);
+        transfer_kind("syntrel_blob_transfer",blob_context_,acquire.blob,release.blob,error_site,location,result);
     }
     void transfer(const Handles& acquire,const Handles& release,llvm::Value* error_site,std::uint32_t location,Type result) {
         transfer_dynamic(acquire,release,error_site,failure_site(location),result);
@@ -780,18 +780,18 @@ class Generator {
     void compare_list_work(const Type& t,llvm::Value* a,llvm::Value* b,llvm::Value* error_site,uint32_t location,const Type& result) {
         if (!t.has_list_equality()) return;
         Handles refs;handles(t,a,refs);handles(t,b,refs);
-        auto* code=runtime("new_lang_list_compare_work",i32(),{ptr(),ptr(),i64()},
+        auto* code=runtime("syntrel_list_compare_work",i32(),{ptr(),ptr(),i64()},
             {list_context_,pack_refs(refs,acquire_scratch_),b_.getInt64(refs.size())});
         guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
     }
-    llvm::Value* list_status() {return runtime("new_lang_list_status",i32(),{ptr()},{list_context_});}
+    llvm::Value* list_status() {return runtime("syntrel_list_status",i32(),{ptr()},{list_context_});}
     llvm::Value* checked_list(llvm::Value* value,llvm::Value* error_site,uint32_t location,const Type& result) {
         guard_code(b_.CreateIsNotNull(value),error_site,location,list_status(),result);return value;
     }
     void checked_list_code(llvm::Value* code,llvm::Value* error_site,uint32_t location,const Type& result) {
         guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
     }
-    llvm::Value* blob_status() {return runtime("new_lang_blob_status",i32(),{ptr()},{blob_context_});}
+    llvm::Value* blob_status() {return runtime("syntrel_blob_status",i32(),{ptr()},{blob_context_});}
     llvm::Value* checked_blob(llvm::Value* value,llvm::Value* error_site,std::uint32_t location,Type result) {
         guard_code(b_.CreateIsNotNull(value),error_site,location,blob_status(),result);
         return value;
@@ -830,7 +830,7 @@ class Generator {
                     }
                 }
                 if (inst.op==Op::TextJoin) join=std::max(join,inst.operands.size());
-                if (inst.op==Op::FloatText) scratch=std::max(scratch,std::size_t(NEW_LANG_FLOAT_TEXT_CAPACITY));
+                if (inst.op==Op::FloatText) scratch=std::max(scratch,std::size_t(SYNTREL_FLOAT_TEXT_CAPACITY));
                 if (inst.op==Op::ParseFloat) parse_float=true;
                 if (inst.op==Op::IntegerText) {
                     const auto& source=types.at(inst.operands[0]);
@@ -871,7 +871,7 @@ class Generator {
     void consume(llvm::Value* steps,llvm::Value* error_site,std::uint32_t location,Type return_type) {
         if (process_ && process_limits_.steps==UINT64_MAX) return;
         auto* left=b_.CreateAlignedLoad(i64(),steps,llvm::Align(8),"steps.left");
-        guard(b_.CreateICmpNE(left,b_.getInt64(0)),error_site,location,NEW_LANG_STEP_LIMIT,return_type);
+        guard(b_.CreateICmpNE(left,b_.getInt64(0)),error_site,location,SYNTREL_STEP_LIMIT,return_type);
         // A cached JIT body can be called both with and without a budget.
         // Preserve the sentinel across instructions and checked task joins.
         auto* next=b_.CreateSub(left,b_.getInt64(1));
@@ -918,7 +918,7 @@ class Generator {
         }
         // The emitter fills this word after register allocation and spills.
         auto* frame=b_.CreateLoad(i64(),window,true,"stack.frame");
-        return runtime("new_lang_stack_floor",i64(),{i64()},{frame});
+        return runtime("syntrel_stack_floor",i64(),{i64()},{frame});
     }
     llvm::Value* room_for_call(llvm::Value* floor) {
         auto* save=llvm::Intrinsic::getOrInsertDeclaration(&module_,llvm::Intrinsic::stacksave,{ptr()});
@@ -938,9 +938,9 @@ class Generator {
         auto* floor=thread_floor();
         if (!jobs) {
             auto* site=outer->getArg(process_?3:outer->arg_size()-1);
-            wrapper_guard(b_.CreateIsNotNull(site),NEW_LANG_BAD_ARGUMENT);
+            wrapper_guard(b_.CreateIsNotNull(site),SYNTREL_BAD_ARGUMENT);
             b_.CreateAlignedStore(status(0),site,llvm::Align(1));
-            wrapper_guard(room_for_call(floor),NEW_LANG_STACK_LIMIT);
+            wrapper_guard(room_for_call(floor),SYNTREL_STACK_LIMIT);
         } else {
             auto* ready=llvm::BasicBlock::Create(context_,"stack.ok",outer);
             auto* failed=llvm::BasicBlock::Create(context_,"stack.failed",outer);
@@ -955,7 +955,7 @@ class Generator {
                 auto* slot=b_.CreateStructGEP(jobs,outer->getArg(0),3+3*i);
                 auto size=module_.getDataLayout().getTypeAllocSize(jobs->getElementType(3+3*i));
                 b_.CreateMemSet(slot,b_.getInt8(0),size.getFixedValue(),llvm::Align(1));
-                b_.CreateAlignedStore(status(NEW_LANG_STACK_LIMIT),slot,llvm::Align(1));
+                b_.CreateAlignedStore(status(SYNTREL_STACK_LIMIT),slot,llvm::Align(1));
                 b_.CreateBr(done);
             }
             b_.SetInsertPoint(done);
@@ -1033,7 +1033,7 @@ class Generator {
     llvm::Value* finish_overflow(Type t,llvm::Value* value,llvm::Value* overflow,llvm::Value* negative_result,
                                   llvm::Value* error_site,std::uint32_t location,Type return_type) {
         if (t.overflow==OverflowPolicy::Checked)
-            guard(b_.CreateNot(overflow),error_site,location,NEW_LANG_OVERFLOW,return_type);
+            guard(b_.CreateNot(overflow),error_site,location,SYNTREL_OVERFLOW,return_type);
         else if (t.overflow==OverflowPolicy::Saturating)
             return b_.CreateSelect(overflow,saturate(t,negative_result),value);
         return value;
@@ -1095,7 +1095,7 @@ class Generator {
     }
     llvm::Value* division(Op op,Type t,llvm::Value* a,llvm::Value* den,
                             llvm::Value* error_site,std::uint32_t location,Type return_type) {
-        guard(b_.CreateICmpNE(den,zero(t)),error_site,location,NEW_LANG_DIVIDE_ZERO,return_type);
+        guard(b_.CreateICmpNE(den,zero(t)),error_site,location,SYNTREL_DIVIDE_ZERO,return_type);
         if (!t.is_signed()) {
             auto [q,r]=unsigned_divrem(a,den,t.bits);
             return op==Op::FloorDiv?q:r;
@@ -1110,7 +1110,7 @@ class Generator {
         auto* overflow=b_.CreateAnd(b_.CreateICmpEQ(a,llvm::ConstantInt::get(context_,llvm::APInt::getSignedMinValue(t.bits))),
                                     b_.CreateICmpEQ(den,llvm::ConstantInt::get(context_,llvm::APInt::getAllOnes(t.bits))));
         if (op==Op::FloorDiv && t.overflow==OverflowPolicy::Checked)
-            guard(b_.CreateNot(overflow),error_site,location,NEW_LANG_OVERFLOW,return_type);
+            guard(b_.CreateNot(overflow),error_site,location,SYNTREL_OVERFLOW,return_type);
         auto [q,r]=unsigned_divrem(abs_a,abs_b,t.bits);
         auto* adjust=b_.CreateAnd(sign,b_.CreateICmpNE(r,zero(t)));
         if (op==Op::Mod) {
@@ -1126,7 +1126,7 @@ class Generator {
     llvm::Value* shift(Op op,Type t,llvm::Value* a,Type count_type,llvm::Value* count,
                          llvm::Value* error_site,std::uint32_t location,Type return_type) {
         if (count_type.is_signed())
-            guard(b_.CreateNot(negative(count,count_type)),error_site,location,NEW_LANG_NEGATIVE_SHIFT,return_type);
+            guard(b_.CreateNot(negative(count,count_type)),error_site,location,SYNTREL_NEGATIVE_SHIFT,return_type);
         unsigned comparison_bits=std::max(count_type.bits,static_cast<unsigned>(std::bit_width(t.bits)));
         auto* compare_ty=llvm::IntegerType::get(context_,comparison_bits);
         auto* wide=b_.CreateZExtOrTrunc(count,compare_ty);
@@ -1156,7 +1156,7 @@ class Generator {
         }
         auto* init=llvm::ConstantDataArray::get(context_,bytes);
         auto* data=new llvm::GlobalVariable(module_,init->getType(),true,llvm::GlobalValue::PrivateLinkage,init,"big.literal");
-        auto* value=runtime("new_lang_big_from_bits",ptr(),{ptr(),i32(),i32(),ptr()},
+        auto* value=runtime("syntrel_big_from_bits",ptr(),{ptr(),i32(),i32(),ptr()},
                             {runtime_context_,b_.getInt32(bits),b_.getInt32(1),data});
         return checked_big(value,site_ptr,location,result);
     }
@@ -1183,7 +1183,7 @@ class Generator {
                 auto* init=llvm::ConstantDataArray::getString(context_,llvm::StringRef(v.data.bytes()),false);
                 data=new llvm::GlobalVariable(module_,init->getType(),true,llvm::GlobalValue::PrivateLinkage,init,"blob.literal");
             }
-            auto* value=runtime("new_lang_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
+            auto* value=runtime("syntrel_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
                                 {blob_context_,data,b_.getInt64(v.data.size()),b_.getInt32(v.type.is_text())});
             return checked_blob(value,site_ptr,location,result);
         }
@@ -1209,7 +1209,7 @@ class Generator {
         auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(from)*8));
         auto* packed=b_.CreateZExtOrTrunc(arg,packed_type);
         b_.CreateAlignedStore(packed,fixed_scratch_,llvm::Align(1));
-        auto* value=runtime("new_lang_big_from_bits",ptr(),{ptr(),i32(),i32(),ptr()},
+        auto* value=runtime("syntrel_big_from_bits",ptr(),{ptr(),i32(),i32(),ptr()},
                             {runtime_context_,b_.getInt32(from.bits),b_.getInt32(from.is_signed()),fixed_scratch_});
         return checked_big(value,site_ptr,location,result);
     }
@@ -1246,9 +1246,9 @@ class Generator {
         auto* max=b_.getInt64(maximum);
         auto* min=b_.getInt64(static_cast<std::uint64_t>(-INT64_MAX));
         if (source.is_big_integer()) {
-            auto* magnitude=runtime("new_lang_big_count",i64(),{ptr()},{value});
+            auto* magnitude=runtime("syntrel_big_count",i64(),{ptr()},{value});
             auto* clamped=b_.CreateSelect(b_.CreateICmpUGT(magnitude,max),max,magnitude);
-            auto* sign=runtime("new_lang_big_negative",i32(),{ptr()},{value});
+            auto* sign=runtime("syntrel_big_negative",i32(),{ptr()},{value});
             return b_.CreateSelect(b_.CreateICmpNE(sign,b_.getInt32(0)),b_.CreateNeg(clamped),clamped);
         }
         auto* converted=source.is_signed()?b_.CreateSExtOrTrunc(value,i64()):b_.CreateZExtOrTrunc(value,i64());
@@ -1274,7 +1274,7 @@ class Generator {
         };
         llvm::Value* selected=nullptr;
         if (inst.op==Op::Index) {
-            guard(valid,error_site,location,NEW_LANG_INDEX,return_type);
+            guard(valid,error_site,location,SYNTREL_INDEX,return_type);
             selected=source.extent?read():zero(element);
         } else if (!source.extent) selected=zero(inst.result.type);
         else {
@@ -1303,7 +1303,7 @@ class Generator {
                              const std::vector<llvm::Value*>& args,llvm::Value* error_site,
                              std::uint32_t location,const Type& return_type) {
         auto* idx=normalized_index(args[1],count_type);
-        guard(b_.CreateICmpULT(idx,b_.getInt64(source.extent)),error_site,location,NEW_LANG_INDEX,return_type);
+        guard(b_.CreateICmpULT(idx,b_.getInt64(source.extent)),error_site,location,SYNTREL_INDEX,return_type);
         if (inst.op==Op::CheckIndex) return idx;
         llvm::Value* value=zero(source);
         if (source.extent) {
@@ -1323,9 +1323,9 @@ class Generator {
                             llvm::Value* error_site,uint32_t location,const Type& result) {
         auto* descriptor=list_descriptor(array.elements.front());
         auto* count=b_.getInt64(array.extent);
-        auto* value=repeat?runtime("new_lang_list_repeat",ptr(),{ptr(),ptr(),ptr(),i64()},
+        auto* value=repeat?runtime("syntrel_list_repeat",ptr(),{ptr(),ptr(),ptr(),i64()},
                                    {list_context_,descriptor,slots,count}):
-                           runtime("new_lang_list_create",ptr(),{ptr(),ptr(),ptr(),i64(),i32()},
+                           runtime("syntrel_list_create",ptr(),{ptr(),ptr(),ptr(),i64(),i32()},
                                    {list_context_,descriptor,slots,count,b_.getInt32(1)});
         return checked_list(value,error_site,location,result);
     }
@@ -1336,18 +1336,18 @@ class Generator {
         auto* charge=entry_alloca(charge_type(),"list.constructor.charge");
         b_.CreateStore(llvm::Constant::getNullValue(charge_type()),charge);
         for (auto* value:args) {
-            auto* code=runtime("new_lang_list_measure_slot",i32(),{ptr(),ptr(),ptr(),ptr()},
+            auto* code=runtime("syntrel_list_measure_slot",i32(),{ptr(),ptr(),ptr(),ptr()},
                 {list_context_,descriptor,element_slot(element,value),charge});
             checked_list_code(code,error_site,location,result);
         }
-        auto* builder=checked_list(runtime("new_lang_list_begin",ptr(),{ptr(),ptr(),i64(),ptr()},
+        auto* builder=checked_list(runtime("syntrel_list_begin",ptr(),{ptr(),ptr(),i64(),ptr()},
             {list_context_,descriptor,b_.getInt64(args.size()),charge}),error_site,location,result);
         for (auto* value:args) {
-            auto* code=runtime("new_lang_list_put",i32(),{ptr(),ptr(),ptr()},
+            auto* code=runtime("syntrel_list_put",i32(),{ptr(),ptr(),ptr()},
                 {list_context_,builder,element_slot(element,value)});
             checked_list_code(code,error_site,location,result);
         }
-        return checked_list(runtime("new_lang_list_finish",ptr(),{ptr(),ptr()},{list_context_,builder}),error_site,location,result);
+        return checked_list(runtime("syntrel_list_finish",ptr(),{ptr(),ptr()},{list_context_,builder}),error_site,location,result);
     }
     llvm::Value* byte_order(llvm::Value* packed,bool little) {
         auto bits=packed->getType()->getIntegerBitWidth();
@@ -1365,14 +1365,14 @@ class Generator {
         auto* start=b_.GetInsertBlock();
         auto* read=llvm::BasicBlock::Create(context_,"bytes.read",start->getParent());
         auto* done=llvm::BasicBlock::Create(context_,"bytes.done",start->getParent());
-        auto* size=runtime("new_lang_blob_byte_length",i64(),{ptr()},{source});
+        auto* size=runtime("syntrel_blob_byte_length",i64(),{ptr()},{source});
         // Avoid offset + count overflow. Only form a field address on the valid path.
         auto* valid=offset?b_.CreateAnd(b_.CreateICmpUGE(size,b_.getInt64(count)),
                                        b_.CreateICmpULE(offset,b_.CreateSub(size,b_.getInt64(count)))):
                            b_.CreateICmpEQ(size,b_.getInt64(count));
         b_.CreateCondBr(valid,read,done);
         b_.SetInsertPoint(read);
-        auto* data=runtime("new_lang_blob_data",ptr(),{ptr()},{source});
+        auto* data=runtime("syntrel_blob_data",ptr(),{ptr()},{source});
         if (offset) data=b_.CreateGEP(b_.getInt8Ty(),data,offset);
         auto* width=b_.getIntNTy(count*8);
         auto* packed=byte_order(b_.CreateAlignedLoad(width,data,llvm::Align(1)),little);
@@ -1397,7 +1397,7 @@ class Generator {
         case Op::ListLength:return list_length(list);
         case Op::ListToArray: {
             const auto& array=inst.result.type;
-            guard(b_.CreateICmpEQ(list_length(list),b_.getInt64(array.extent)),error_site,location,NEW_LANG_INDEX,result);
+            guard(b_.CreateICmpEQ(list_length(list),b_.getInt64(array.extent)),error_site,location,SYNTREL_INDEX,result);
             // List slots are contiguous with the target element allocation
             // stride. A zero-size aggregate needs no address, even for [].
             if (array.indirect_array())
@@ -1408,15 +1408,15 @@ class Generator {
             transfer(copied,{},error_site,location,result);
             return value;
         }
-        case Op::Add:return checked_list(runtime("new_lang_list_concat",ptr(),{ptr(),ptr(),ptr()},
+        case Op::Add:return checked_list(runtime("syntrel_list_concat",ptr(),{ptr(),ptr(),ptr()},
             {list_context_,list,args[1]}),error_site,location,result);
-        case Op::ListAppend:return checked_list(runtime(inst.transferred.empty()?"new_lang_list_append":"new_lang_list_append_owned",ptr(),{ptr(),ptr(),ptr()},
+        case Op::ListAppend:return checked_list(runtime(inst.transferred.empty()?"syntrel_list_append":"syntrel_list_append_owned",ptr(),{ptr(),ptr(),ptr()},
             {list_context_,list,element_slot(element,args[1])}),error_site,location,result);
         case Op::CheckIndex:case Op::ReplaceIndex: {
             auto* index=normalized_index(args[1],types.at(inst.operands[1]));
-            guard(b_.CreateICmpULT(index,list_length(list)),error_site,location,NEW_LANG_INDEX,result);
+            guard(b_.CreateICmpULT(index,list_length(list)),error_site,location,SYNTREL_INDEX,result);
             if (inst.op==Op::CheckIndex) return index;
-            return checked_list(runtime("new_lang_list_replace",ptr(),{ptr(),ptr(),i64(),ptr()},
+            return checked_list(runtime("syntrel_list_replace",ptr(),{ptr(),ptr(),i64(),ptr()},
                 {list_context_,list,index,element_slot(element,args[2])}),error_site,location,result);
         }
         case Op::Index:case Op::GetIndex: {
@@ -1425,7 +1425,7 @@ class Generator {
             auto* valid=b_.CreateIsNotNull(address);
             llvm::Value* selected;
             if (inst.op==Op::Index) {
-                guard(valid,error_site,location,NEW_LANG_INDEX,result);
+                guard(valid,error_site,location,SYNTREL_INDEX,result);
                 selected=load_slot(element,address);
             } else {
                 auto* fn=b_.GetInsertBlock()->getParent();
@@ -1452,11 +1452,11 @@ class Generator {
             llvm::Value* slice;
             if (source.is_array() && !source.indirect_array()) {
                 auto stride=module_.getDataLayout().getTypeAllocSize(ty(element)).getFixedValue();
-                slice=runtime("new_lang_array_slice",ptr(),{ptr(),ptr(),ptr(),i64(),i64(),i32(),i64(),i64(),i64()},
+                slice=runtime("syntrel_array_slice",ptr(),{ptr(),ptr(),ptr(),i64(),i64(),i32(),i64(),i64(),i64()},
                     {list_context_,list_descriptor(element),element_slot(source,args[0]),b_.getInt64(source.extent),
                      b_.getInt64(stride),b_.getInt32(*inst.index),bounds[0],bounds[1],bounds[2]});
             } else {
-                slice=runtime("new_lang_list_slice",ptr(),{ptr(),ptr(),i32(),i64(),i64(),i64()},
+                slice=runtime("syntrel_list_slice",ptr(),{ptr(),ptr(),i32(),i64(),i64(),i64()},
                     {list_context_,list,b_.getInt32(*inst.index),bounds[0],bounds[1],bounds[2]});
             }
             if (inst.op==Op::Slice) return checked_list(slice,error_site,location,result);
@@ -1466,8 +1466,8 @@ class Generator {
             auto* join=llvm::BasicBlock::Create(context_,"list.slice.join",fn);
             b_.CreateCondBr(b_.CreateIsNotNull(slice),good,bad);b_.SetInsertPoint(bad);
             auto* code=list_status();
-            auto* bounds_error=b_.CreateICmpEQ(code,status(NEW_LANG_SLICE_BOUNDS));
-            auto* step_error=b_.CreateICmpEQ(code,status(NEW_LANG_SLICE_STEP));
+            auto* bounds_error=b_.CreateICmpEQ(code,status(SYNTREL_SLICE_BOUNDS));
+            auto* step_error=b_.CreateICmpEQ(code,status(SYNTREL_SLICE_STEP));
             guard_code(b_.CreateOr(bounds_error,step_error),error_site,location,code,result);
             auto* err=result_error(inst.result.type,b_.CreateSelect(bounds_error,b_.getInt32(0),b_.getInt32(1)));
             auto* failure=b_.GetInsertBlock();b_.CreateBr(join);b_.SetInsertPoint(good);
@@ -1496,21 +1496,21 @@ class Generator {
         if (!entry_.capture_runtime) return result_error(result,status(0));
         auto* count=list_length(args[0]);
         auto* attempts=b_.CreateLoad(i64(),capture_remaining_);
-        guard(b_.CreateICmpULE(count,attempts),error_site,location,NEW_LANG_PROCESS_ATTEMPT_LIMIT,return_type);
+        guard(b_.CreateICmpULE(count,attempts),error_site,location,SYNTREL_PROCESS_ATTEMPT_LIMIT,return_type);
         b_.CreateStore(b_.CreateSub(attempts,count),capture_remaining_);
         auto* capture=llvm::StructType::get(context_,{i32(),i32(),i32(),i32(),i64(),ptr(),ptr()});
         auto* layout=llvm::StructType::get(context_,{capture,i64(),ptr()});
         auto* slot=entry_alloca(layout,"pipeline.outcome");
         auto* descriptor=list_descriptor(Type::process_status());
         auto [timed,ms]=process_timeout(args[1]);
-        auto* critical=runtime("new_lang_child_pipeline_optional",i32(),{ptr(),i32(),i32(),ptr(),ptr(),ptr(),ptr(),ptr()},
+        auto* critical=runtime("syntrel_child_pipeline_optional",i32(),{ptr(),i32(),i32(),ptr(),ptr(),ptr(),ptr(),ptr()},
             {args[0],timed,ms,args.size()==3?args[2]:null(),blob_context_,list_context_,descriptor,slot});
-        guard_code(b_.CreateICmpEQ(critical,status(NEW_LANG_OK)),error_site,location,critical,return_type);
+        guard_code(b_.CreateICmpEQ(critical,status(SYNTREL_OK)),error_site,location,critical,return_type);
         auto* outcome=b_.CreateLoad(layout,slot);
         auto* code=b_.CreateExtractValue(outcome,{0,0});
         auto* stage=b_.CreateExtractValue(outcome,{1});
         auto* cause=b_.CreateInsertValue(zero(Type::process_error()),b_.CreateSub(code,status(1)),{0});
-        cause=b_.CreateInsertValue(cause,b_.CreateExtractValue(outcome,{0,4}),{NEW_LANG_CHILD_INVALID_ARGUMENT,0});
+        cause=b_.CreateInsertValue(cause,b_.CreateExtractValue(outcome,{0,4}),{SYNTREL_CHILD_INVALID_ARGUMENT,0});
         const auto& error=result.type_arguments[1];
         auto* stage_error=b_.CreateInsertValue(zero(error),status(2),{0});
         stage_error=b_.CreateInsertValue(stage_error,stage,{3,0});
@@ -1518,34 +1518,34 @@ class Generator {
         auto* global_error=b_.CreateInsertValue(zero(error),status(3),{0});
         global_error=b_.CreateInsertValue(global_error,cause,{4,0});
         auto* failure=b_.CreateSelect(b_.CreateICmpEQ(stage,b_.getInt64(UINT64_MAX)),global_error,stage_error);
-        failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_CHILD_UNAVAILABLE)),zero(error),failure);
+        failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_CHILD_UNAVAILABLE)),zero(error),failure);
         failure=b_.CreateSelect(b_.CreateICmpEQ(count,b_.getInt64(0)),
             b_.CreateInsertValue(zero(error),status(1),{0}),failure);
         auto* output=b_.CreateInsertValue(zero(result.type_arguments[0]),b_.CreateExtractValue(outcome,{2}),{0});
         output=b_.CreateInsertValue(output,b_.CreateExtractValue(outcome,{0,5}),{1});
         output=b_.CreateInsertValue(output,b_.CreateExtractValue(outcome,{0,6}),{2});
-        return b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_CHILD_OK)),
+        return b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_CHILD_OK)),
             result_ok(result,output),result_error_value(result,failure));
     }
     llvm::Value* process_capture(const Instruction& inst,const std::vector<llvm::Value*>& args,
                                  llvm::Value* error_site,uint32_t location,const Type& return_type) {
         const auto& result=inst.result.type;
-        if (!entry_.capture_runtime) return result_error(result,status(NEW_LANG_CHILD_UNAVAILABLE-1));
+        if (!entry_.capture_runtime) return result_error(result,status(SYNTREL_CHILD_UNAVAILABLE-1));
         auto* attempts=b_.CreateLoad(i64(),capture_remaining_);
-        guard(b_.CreateICmpNE(attempts,b_.getInt64(0)),error_site,location,NEW_LANG_PROCESS_ATTEMPT_LIMIT,return_type);
+        guard(b_.CreateICmpNE(attempts,b_.getInt64(0)),error_site,location,SYNTREL_PROCESS_ATTEMPT_LIMIT,return_type);
         b_.CreateStore(b_.CreateSub(attempts,b_.getInt64(1)),capture_remaining_);
         auto* outcome_type=llvm::StructType::get(context_,{i32(),i32(),i32(),i32(),i64(),ptr(),ptr()});
         auto* outcome=entry_alloca(outcome_type,"child.outcome");
         auto [timed,ms]=process_timeout(args[2]);
-        runtime("new_lang_child_capture_optional",b_.getVoidTy(),{ptr(),ptr(),i32(),i32(),ptr(),ptr(),ptr()},
+        runtime("syntrel_child_capture_optional",b_.getVoidTy(),{ptr(),ptr(),i32(),i32(),ptr(),ptr(),ptr()},
             {args[0],args[1],timed,ms,args.size()==4?args[3]:null(),blob_context_,outcome});
         auto get=[&](unsigned index) {
             return b_.CreateLoad(outcome_type->getElementType(index),b_.CreateStructGEP(outcome_type,outcome,index));
         };
         auto* code=get(0);
-        guard(b_.CreateICmpULE(code,status(NEW_LANG_CHILD_OUTPUT_LIMIT)),error_site,location,NEW_LANG_BLOB_MEMORY,return_type);
+        guard(b_.CreateICmpULE(code,status(SYNTREL_CHILD_OUTPUT_LIMIT)),error_site,location,SYNTREL_BLOB_MEMORY,return_type);
         auto* error=b_.CreateInsertValue(zero(result.type_arguments[1]),b_.CreateSub(code,status(1)),{0});
-        error=b_.CreateInsertValue(error,get(4),{NEW_LANG_CHILD_INVALID_ARGUMENT,0});
+        error=b_.CreateInsertValue(error,get(4),{SYNTREL_CHILD_INVALID_ARGUMENT,0});
         auto* err=result_error_value(result,error);
         auto* signaled=get(1);
         auto* detail=get(2);
@@ -1556,13 +1556,13 @@ class Generator {
         auto* output=b_.CreateInsertValue(zero(output_type),termination,{0});
         output=b_.CreateInsertValue(output,get(5),{1});
         output=b_.CreateInsertValue(output,get(6),{2});
-        return b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_CHILD_OK)),result_ok(result,output),err);
+        return b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_CHILD_OK)),result_ok(result,output),err);
     }
     llvm::Value* task_input(llvm::Value* job,const Type& type,llvm::Value* value,bool borrow) {
         if (!owned_leaves(type)) return value;
         if (type.is_big_integer() || type.is_blob() || type.heap_sequence()) {
-            auto kind=type.is_big_integer()?NEW_LANG_PAYLOAD_BIG:type.is_blob()?NEW_LANG_PAYLOAD_BLOB:NEW_LANG_PAYLOAD_LIST;
-            return runtime("new_lang_task_copy",ptr(),{ptr(),i32(),ptr(),i32()},
+            auto kind=type.is_big_integer()?SYNTREL_PAYLOAD_BIG:type.is_blob()?SYNTREL_PAYLOAD_BLOB:SYNTREL_PAYLOAD_LIST;
+            return runtime("syntrel_task_copy",ptr(),{ptr(),i32(),ptr(),i32()},
                            {job,b_.getInt32(kind),value,b_.getInt32(borrow)});
         }
         // Inactive sum payloads have canonical null handles, which the
@@ -1577,7 +1577,7 @@ class Generator {
     llvm::Value* task_group(const Instruction& inst,const std::vector<llvm::Value*>& args,
                             llvm::Value* steps,llvm::Value* depth,llvm::Value* error_site,
                             unsigned location,const Type& return_type) {
-        guard(b_.CreateICmpUGT(depth,b_.getInt64(1)),error_site,location,NEW_LANG_DEPTH_LIMIT,return_type);
+        guard(b_.CreateICmpUGT(depth,b_.getInt64(1)),error_site,location,SYNTREL_DEPTH_LIMIT,return_type);
         const auto n=static_cast<unsigned>(inst.task_callees.size());
         // Each worker owns its counter, diagnostic site and result. Inputs
         // and remaining call depth are immutable until the join barrier.
@@ -1650,18 +1650,18 @@ class Generator {
                 auto* bad=llvm::BasicBlock::Create(context_,"stack.failed",worker);
                 b_.CreateCondBr(room_for_call(floor),ready,bad);
                 b_.SetInsertPoint(bad);
-                b_.CreateStore(outcome(callee.result,status(NEW_LANG_STACK_LIMIT),zero(callee.result)),field(data,3+3*i));
+                b_.CreateStore(outcome(callee.result,status(SYNTREL_STACK_LIMIT),zero(callee.result)),field(data,3+3*i));
                 b_.CreateRet(status(2));
                 b_.SetInsertPoint(ready);
                 params.push_back(floor);
             }
             auto* job=managed?worker->getArg(2):nullptr;
             auto context=[&](unsigned kind) {
-                return runtime("new_lang_task_context",ptr(),{ptr(),i32()},{job,b_.getInt32(kind)});
+                return runtime("syntrel_task_context",ptr(),{ptr(),i32()},{job,b_.getInt32(kind)});
             };
-            auto* big=entry_.bigint_runtime?context(NEW_LANG_PAYLOAD_BIG):nullptr;
-            auto* blob=entry_.blob_runtime?context(NEW_LANG_PAYLOAD_BLOB):nullptr;
-            auto* list=entry_.list_runtime?context(NEW_LANG_PAYLOAD_LIST):nullptr;
+            auto* big=entry_.bigint_runtime?context(SYNTREL_PAYLOAD_BIG):nullptr;
+            auto* blob=entry_.blob_runtime?context(SYNTREL_PAYLOAD_BLOB):nullptr;
+            auto* list=entry_.list_runtime?context(SYNTREL_PAYLOAD_LIST):nullptr;
             auto* files=reading && reads.enabled(i)?field(data,credits+reads.rank(i)):nullptr;
             if (partition_) params.push_back(make_context({big,blob,list,nullptr,files,nullptr}));
             else {
@@ -1678,7 +1678,7 @@ class Generator {
                 params.push_back(task_input(job,callee.parameters[j].type,input,callee.borrowed(j)));
             }
             if (managed) {
-                auto* copy_status=runtime("new_lang_task_copy_status",i32(),{ptr()},{job});
+                auto* copy_status=runtime("syntrel_task_copy_status",i32(),{ptr()},{job});
                 auto* ready=llvm::BasicBlock::Create(context_,"ready",worker);
                 auto* bad=llvm::BasicBlock::Create(context_,"copy.failed",worker);
                 b_.CreateCondBr(b_.CreateICmpEQ(copy_status,status(0)),ready,bad);
@@ -1689,16 +1689,16 @@ class Generator {
             }
             llvm::Value* prior=nullptr;
             if (process_limits_.trace_calls)
-                prior=runtime("new_lang_trace_exchange",ptr(),{ptr()},{field(data,traces+i)});
+                prior=runtime("syntrel_trace_exchange",ptr(),{ptr()},{field(data,traces+i)});
             auto* result=b_.CreateCall(target,params);
-            if (prior) runtime("new_lang_trace_exchange",ptr(),{ptr()},{prior});
+            if (prior) runtime("syntrel_trace_exchange",ptr(),{ptr()},{prior});
             b_.CreateStore(result,field(data,3+3*i));
             auto* code=b_.CreateExtractValue(result,{0});
             auto* tag=inst.joins.propagates(i)?b_.CreateExtractValue(result,{1,0}):status(0);
             b_.CreateRet(b_.CreateSelect(b_.CreateICmpEQ(code,status(0)),tag,status(2)));
         }
         b_.SetInsertPoint(end);
-        b_.CreateRet(status(NEW_LANG_BAD_ARGUMENT));
+        b_.CreateRet(status(SYNTREL_BAD_ARGUMENT));
         b_.restoreIP(parent);
 
         llvm::Value* launch;
@@ -1706,12 +1706,12 @@ class Generator {
             auto ops=[&](bool enabled,const char* name)->llvm::Value* {
                 return enabled?runtime(name,ptr(),{},{}):null();
             };
-            launch=runtime("new_lang_tasks_managed",i32(),{ptr(),ptr(),i32(),ptr(),ptr(),ptr(),ptr(),ptr(),ptr()},
+            launch=runtime("syntrel_tasks_managed",i32(),{ptr(),ptr(),i32(),ptr(),ptr(),ptr(),ptr(),ptr(),ptr()},
                 {callback,frame,b_.getInt32(n),
-                 entry_.bigint_runtime?runtime_context_:null(),ops(entry_.bigint_runtime,"new_lang_big_task_ops"),
-                 entry_.blob_runtime?blob_context_:null(),ops(entry_.blob_runtime,"new_lang_blob_task_ops"),
-                 entry_.list_runtime?list_context_:null(),ops(entry_.list_runtime,"new_lang_list_task_ops")});
-        } else launch=runtime("new_lang_tasks_run",i32(),{ptr(),ptr(),i32()},{callback,frame,b_.getInt32(n)});
+                 entry_.bigint_runtime?runtime_context_:null(),ops(entry_.bigint_runtime,"syntrel_big_task_ops"),
+                 entry_.blob_runtime?blob_context_:null(),ops(entry_.blob_runtime,"syntrel_blob_task_ops"),
+                 entry_.list_runtime?list_context_:null(),ops(entry_.list_runtime,"syntrel_list_task_ops")});
+        } else launch=runtime("syntrel_tasks_run",i32(),{ptr(),ptr(),i32()},{callback,frame,b_.getInt32(n)});
         guard_code(b_.CreateICmpEQ(launch,status(0)),error_site,location,launch,return_type);
         llvm::Value* aggregate=zero(tuple);
         llvm::Value* failed=b_.getFalse();
@@ -1772,9 +1772,9 @@ class Generator {
         const auto& tuple=propagate?result.type_arguments[0]:result;
         llvm::Value* aggregate=zero(tuple);
         if (!entry_.files_runtime) {
-            if (propagate) return result_error(result,status(NEW_LANG_FILE_UNAVAILABLE-1));
+            if (propagate) return result_error(result,status(SYNTREL_FILE_UNAVAILABLE-1));
             for (unsigned i=0;i<args.size();++i)
-                aggregate=b_.CreateInsertValue(aggregate,result_error(tuple.elements[i],status(NEW_LANG_FILE_UNAVAILABLE-1)),{i});
+                aggregate=b_.CreateInsertValue(aggregate,result_error(tuple.elements[i],status(SYNTREL_FILE_UNAVAILABLE-1)),{i});
             return aggregate;
         }
         auto* outcome=llvm::StructType::get(context_,{i32(),i32(),i64()});
@@ -1787,10 +1787,10 @@ class Generator {
             const auto& field=tuple.elements[i];
             if ((inst.joins.propagates(i)?field:field.type_arguments[0]).is_text()) mask|=1u<<i;
         }
-        auto* code=runtime("new_lang_files_group_masked",i32(),{ptr(),ptr(),i32(),i32(),i32(),ptr(),ptr(),ptr()},
+        auto* code=runtime("syntrel_files_group_masked",i32(),{ptr(),ptr(),i32(),i32(),i32(),ptr(),ptr(),ptr()},
             {blob_context_,paths,b_.getInt32(args.size()),b_.getInt32(mask),b_.getInt32(inst.joins.checked),files_remaining_,outcomes,values});
-        auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_FILE_BUDGET)),
-            status(NEW_LANG_FILE_IO_LIMIT),status(NEW_LANG_BLOB_MEMORY));
+        auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_FILE_BUDGET)),
+            status(SYNTREL_FILE_IO_LIMIT),status(SYNTREL_BLOB_MEMORY));
         guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,failure,return_type);
         llvm::Value* failed=b_.getFalse();
         llvm::Value* first=zero(Type::file_error());
@@ -1799,7 +1799,7 @@ class Generator {
             auto* tag=b_.CreateLoad(i32(),slot);
             auto* offset=b_.CreateLoad(i64(),b_.CreateStructGEP(outcome,slot,2));
             auto* error=b_.CreateInsertValue(zero(Type::file_error()),b_.CreateSub(tag,status(1)),{0});
-            error=b_.CreateInsertValue(error,offset,{NEW_LANG_FILE_INVALID_UTF8,0});
+            error=b_.CreateInsertValue(error,offset,{SYNTREL_FILE_INVALID_UTF8,0});
             auto* bad=b_.CreateICmpNE(tag,status(0));
             llvm::Value* value=b_.CreateLoad(ptr(),b_.CreateInBoundsGEP(ptr(),values,b_.getInt32(i)));
             if (inst.joins.propagates(i)) {
@@ -1820,18 +1820,18 @@ class Generator {
             const auto index=standard?0u:1u;
             const bool sized=args.size()>index && args[index]->getType()==i64();
             if (sized)
-                guard(b_.CreateIsNotNull(args[index]),error_site,location,NEW_LANG_CHUNK_SIZE,return_type);
+                guard(b_.CreateIsNotNull(args[index]),error_site,location,SYNTREL_CHUNK_SIZE,return_type);
             if (!entry_.files_runtime) return zero(Type::unit());
             // Look up the active value limit at run time, including after a
             // session rebuild that reuses the same compiled function body.
-            auto* size=sized?args[index]:runtime("new_lang_stream_default_size",i64(),{ptr()},{blob_context_});
+            auto* size=sized?args[index]:runtime("syntrel_stream_default_size",i64(),{ptr()},{blob_context_});
             if (standard) {
                 auto* wait=args.size()>std::size_t(sized)?args.back():nullptr;
                 auto open=[&](llvm::Value* timeout) {
                     auto* opened=timeout?
-                        runtime("new_lang_stdin_begin_timed",i32(),{ptr(),i64(),i32()},{blob_context_,size,timeout}):
-                        runtime("new_lang_stdin_begin",i32(),{ptr(),i64()},{blob_context_,size});
-                    guard(b_.CreateIsNotNull(opened),error_site,location,NEW_LANG_BLOB_MEMORY,return_type);
+                        runtime("syntrel_stdin_begin_timed",i32(),{ptr(),i64(),i32()},{blob_context_,size,timeout}):
+                        runtime("syntrel_stdin_begin",i32(),{ptr(),i64()},{blob_context_,size});
+                    guard(b_.CreateIsNotNull(opened),error_site,location,SYNTREL_BLOB_MEMORY,return_type);
                 };
                 if (wait && wait->getType()->isStructTy()) {
                     // Keep a single MIR resource identity. Only read the active payload.
@@ -1849,22 +1849,22 @@ class Generator {
                     b_.SetInsertPoint(ready);
                 } else open(wait);
             } else {
-                auto* path=runtime("new_lang_blob_data",ptr(),{ptr()},{args[0]});
-                auto* length=runtime("new_lang_blob_byte_length",i64(),{ptr()},{args[0]});
-                auto* opened=runtime("new_lang_stream_begin",i32(),{ptr(),ptr(),i64(),i64()},
+                auto* path=runtime("syntrel_blob_data",ptr(),{ptr()},{args[0]});
+                auto* length=runtime("syntrel_blob_byte_length",i64(),{ptr()},{args[0]});
+                auto* opened=runtime("syntrel_stream_begin",i32(),{ptr(),ptr(),i64(),i64()},
                                      {blob_context_,path,length,size});
-                guard(b_.CreateIsNotNull(opened),error_site,location,NEW_LANG_BLOB_MEMORY,return_type);
+                guard(b_.CreateIsNotNull(opened),error_site,location,SYNTREL_BLOB_MEMORY,return_type);
             }
             return zero(Type::unit());
         }
         if (inst.op==Op::StreamBind) {
             if (!entry_.files_runtime) return zero(inst.result.type);
-            auto* token=runtime("new_lang_stream_bind",i64(),{ptr(),i32(),i64()},
+            auto* token=runtime("syntrel_stream_bind",i64(),{ptr(),i32(),i64()},
                 {blob_context_,b_.getInt32(*inst.index),args.empty()?b_.getInt64(UINT64_MAX):args[0]});
             return b_.CreateInsertValue(zero(inst.result.type),token,{0});
         }
         if (inst.op==Op::StreamEnd || inst.op==Op::StreamEndParent) {
-            auto symbol=inst.op==Op::StreamEndParent?"new_lang_stream_end_parent":"new_lang_stream_end";
+            auto symbol=inst.op==Op::StreamEndParent?"syntrel_stream_end_parent":"syntrel_stream_end";
             if (entry_.files_runtime) runtime(symbol,b_.getVoidTy(),{ptr()},{blob_context_});
             return zero(Type::unit());
         }
@@ -1874,67 +1874,67 @@ class Generator {
             auto* tagged=b_.CreateInsertValue(zero(option),b_.getInt32(1),{0});
             return b_.CreateInsertValue(tagged,value,{2,0});
         };
-        if (!entry_.files_runtime) return some(result_error(item,status(NEW_LANG_FILE_UNAVAILABLE-1)));
+        if (!entry_.files_runtime) return some(result_error(item,status(SYNTREL_FILE_UNAVAILABLE-1)));
         bool text=item.type_arguments[0].is_text();
         auto* layout=llvm::StructType::get(context_,{i32(),i32(),i64()});
         auto* outcome=entry_alloca(layout,"stream.status");
-        auto mode=inst.op==Op::StreamLineNext?NEW_LANG_READ_LINE:text?NEW_LANG_READ_TEXT:NEW_LANG_READ_BYTES;
+        auto mode=inst.op==Op::StreamLineNext?SYNTREL_READ_LINE:text?SYNTREL_READ_TEXT:SYNTREL_READ_BYTES;
         auto* blob=inst.op==Op::ReaderNext?
-            runtime("new_lang_reader_next",ptr(),{ptr(),ptr(),ptr(),i64(),i32()},
+            runtime("syntrel_reader_next",ptr(),{ptr(),ptr(),ptr(),i64(),i32()},
                 {blob_context_,files_remaining_,outcome,b_.CreateExtractValue(args[0],{0}),b_.getInt32(text)}):
-            runtime("new_lang_stream_pull",ptr(),{ptr(),ptr(),ptr(),i32(),i32(),i64()},
+            runtime("syntrel_stream_pull",ptr(),{ptr(),ptr(),ptr(),i32(),i32(),i64()},
             {blob_context_,files_remaining_,outcome,b_.getInt32(inst.index.value_or(0)),b_.getInt32(mode),
              args.empty()?b_.getInt64(UINT64_MAX):args[0]});
         auto* code=b_.CreateLoad(i32(),outcome);
-        auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_FILE_BUDGET)),
-                                      status(NEW_LANG_FILE_IO_LIMIT),status(NEW_LANG_BLOB_MEMORY));
-        auto* timeout=b_.CreateICmpEQ(code,status(NEW_LANG_FILE_TIMED_OUT));
-        guard_code(b_.CreateOr(timeout,b_.CreateICmpULE(code,status(NEW_LANG_FILE_IO_FAILURE))),error_site,location,failure,return_type);
+        auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_FILE_BUDGET)),
+                                      status(SYNTREL_FILE_IO_LIMIT),status(SYNTREL_BLOB_MEMORY));
+        auto* timeout=b_.CreateICmpEQ(code,status(SYNTREL_FILE_TIMED_OUT));
+        guard_code(b_.CreateOr(timeout,b_.CreateICmpULE(code,status(SYNTREL_FILE_IO_FAILURE))),error_site,location,failure,return_type);
         auto* success=b_.CreateSelect(b_.CreateIsNull(blob),zero(option),some(result_ok(item,blob)));
-        auto* tag=b_.CreateSelect(timeout,status(NEW_LANG_FILE_TIMEOUT_TAG),b_.CreateSub(code,status(1)));
+        auto* tag=b_.CreateSelect(timeout,status(SYNTREL_FILE_TIMEOUT_TAG),b_.CreateSub(code,status(1)));
         auto* error=b_.CreateInsertValue(zero(item.type_arguments[1]),tag,{0});
         if (text) {
             auto* offset=b_.CreateLoad(i64(),b_.CreateStructGEP(layout,outcome,2));
-            error=b_.CreateInsertValue(error,offset,{NEW_LANG_FILE_INVALID_UTF8,0});
+            error=b_.CreateInsertValue(error,offset,{SYNTREL_FILE_INVALID_UTF8,0});
         }
         return b_.CreateSelect(b_.CreateIsNull(code),success,some(result_error_value(item,error)));
     }
     llvm::Value* file_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
                                 llvm::Value* error_site,uint32_t location,const Type& return_type) {
         const auto& result=inst.result.type;
-        if (!entry_.files_runtime) return result_error(result,status(NEW_LANG_FILE_UNAVAILABLE-1));
-        auto data=[&](llvm::Value* blob){return runtime("new_lang_blob_data",ptr(),{ptr()},{blob});};
-        auto size=[&](llvm::Value* blob){return runtime("new_lang_blob_byte_length",i64(),{ptr()},{blob});};
+        if (!entry_.files_runtime) return result_error(result,status(SYNTREL_FILE_UNAVAILABLE-1));
+        auto data=[&](llvm::Value* blob){return runtime("syntrel_blob_data",ptr(),{ptr()},{blob});};
+        auto size=[&](llvm::Value* blob){return runtime("syntrel_blob_byte_length",i64(),{ptr()},{blob});};
         auto* path=data(args[0]);
         auto* path_size=size(args[0]);
         auto check_status=[&](llvm::Value* code) {
-            auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_FILE_BUDGET)),
-                status(NEW_LANG_FILE_IO_LIMIT),status(NEW_LANG_BLOB_MEMORY));
-            guard_code(b_.CreateICmpULE(code,status(NEW_LANG_FILE_IO_FAILURE)),error_site,location,failure,return_type);
+            auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_FILE_BUDGET)),
+                status(SYNTREL_FILE_IO_LIMIT),status(SYNTREL_BLOB_MEMORY));
+            guard_code(b_.CreateICmpULE(code,status(SYNTREL_FILE_IO_FAILURE)),error_site,location,failure,return_type);
         };
         if (is_file_write(inst.op)) {
             auto* bytes=data(args[1]);
             auto* length=size(args[1]);
             auto* code=args.size()==3?
-                runtime("new_lang_files_write_with_sync",i32(),{ptr(),i64(),ptr(),i64(),ptr(),i32()},
+                runtime("syntrel_files_write_with_sync",i32(),{ptr(),i64(),ptr(),i64(),ptr(),i32()},
                     {path,path_size,bytes,length,files_remaining_,b_.CreateZExt(args[2],i32())}):
-                runtime("new_lang_files_write",i32(),{ptr(),i64(),ptr(),i64(),ptr()},
+                runtime("syntrel_files_write",i32(),{ptr(),i64(),ptr(),i64(),ptr()},
                     {path,path_size,bytes,length,files_remaining_});
-            auto* full=b_.CreateICmpEQ(code,status(NEW_LANG_FILE_NO_SPACE));
-            auto* published=b_.CreateICmpEQ(code,status(NEW_LANG_FILE_PUBLISHED_CLEANUP_ERROR));
-            check_status(b_.CreateSelect(b_.CreateOr(full,published),status(NEW_LANG_FILE_OK),code));
-            auto* tag=b_.CreateSelect(full,status(NEW_LANG_FILE_NO_SPACE_TAG),b_.CreateSub(code,status(1)));
-            tag=b_.CreateSelect(published,status(NEW_LANG_FILE_PUBLISHED_CLEANUP_TAG),tag);
-            return b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_FILE_OK)),result_ok(result,zero(Type::unit())),
+            auto* full=b_.CreateICmpEQ(code,status(SYNTREL_FILE_NO_SPACE));
+            auto* published=b_.CreateICmpEQ(code,status(SYNTREL_FILE_PUBLISHED_CLEANUP_ERROR));
+            check_status(b_.CreateSelect(b_.CreateOr(full,published),status(SYNTREL_FILE_OK),code));
+            auto* tag=b_.CreateSelect(full,status(SYNTREL_FILE_NO_SPACE_TAG),b_.CreateSub(code,status(1)));
+            tag=b_.CreateSelect(published,status(SYNTREL_FILE_PUBLISHED_CLEANUP_TAG),tag);
+            return b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_FILE_OK)),result_ok(result,zero(Type::unit())),
                 result_error(result,tag));
         }
         auto* outcome_type=llvm::StructType::get(context_,{i32(),i32(),i64()});
         auto* outcome=entry_alloca(outcome_type,"files.outcome");
         auto* text=b_.getInt32(inst.op==Op::FilesReadText);
         auto* value=args.size()==2?
-            runtime("new_lang_files_read_limited",ptr(),{ptr(),ptr(),i64(),ptr(),i32(),ptr(),i64()},
+            runtime("syntrel_files_read_limited",ptr(),{ptr(),ptr(),i64(),ptr(),i32(),ptr(),i64()},
                 {blob_context_,path,path_size,files_remaining_,text,outcome,args[1]}):
-            runtime("new_lang_files_read",ptr(),{ptr(),ptr(),i64(),ptr(),i32(),ptr()},
+            runtime("syntrel_files_read",ptr(),{ptr(),ptr(),i64(),ptr(),i32(),ptr()},
                 {blob_context_,path,path_size,files_remaining_,text,outcome});
         auto* code=b_.CreateAlignedLoad(i32(),outcome,llvm::Align(4));
         check_status(code);
@@ -1942,11 +1942,11 @@ class Generator {
         auto* good=llvm::BasicBlock::Create(context_,"files.ok",function);
         auto* bad=llvm::BasicBlock::Create(context_,"files.err",function);
         auto* join=llvm::BasicBlock::Create(context_,"files.join",function);
-        b_.CreateCondBr(b_.CreateICmpEQ(code,status(NEW_LANG_FILE_OK)),good,bad);
+        b_.CreateCondBr(b_.CreateICmpEQ(code,status(SYNTREL_FILE_OK)),good,bad);
         b_.SetInsertPoint(bad);
         auto* offset=b_.CreateAlignedLoad(i64(),b_.CreateStructGEP(outcome_type,outcome,2),llvm::Align(8));
         auto* error=b_.CreateInsertValue(zero(result.type_arguments[1]),b_.CreateSub(code,status(1)),{0});
-        error=b_.CreateInsertValue(error,offset,{NEW_LANG_FILE_INVALID_UTF8,0});
+        error=b_.CreateInsertValue(error,offset,{SYNTREL_FILE_INVALID_UTF8,0});
         auto* err=result_error_value(result,error);
         b_.CreateBr(join);
         b_.SetInsertPoint(good);
@@ -1965,26 +1965,26 @@ class Generator {
         case Op::JoinList: {
             auto* slots=list_address(args[1],b_.getInt64(0));
             auto* count=list_length(args[1]);
-            return checked_blob(runtime("new_lang_blob_join_list",ptr(),{ptr(),ptr(),ptr(),i64()},
+            return checked_blob(runtime("syntrel_blob_join_list",ptr(),{ptr(),ptr(),ptr(),i64()},
                                 {blob_context_,value,slots,count}),error_site,location,return_type);
         }
         case Op::TextJoin:
             for (std::size_t i=0;i<args.size();++i)
                 b_.CreateStore(args[i],b_.CreateGEP(ptr(),text_join_scratch_,b_.getInt64(i)));
-            return checked_blob(runtime("new_lang_blob_join",ptr(),{ptr(),ptr(),i64()},
+            return checked_blob(runtime("syntrel_blob_join",ptr(),{ptr(),ptr(),i64()},
                 {blob_context_,text_join_scratch_,b_.getInt64(args.size())}),error_site,location,return_type);
         case Op::Add:
-            return checked_blob(runtime("new_lang_blob_concat",ptr(),{ptr(),ptr(),ptr()},{blob_context_,value,args[1]}),
+            return checked_blob(runtime("syntrel_blob_concat",ptr(),{ptr(),ptr(),ptr()},{blob_context_,value,args[1]}),
                                 error_site,location,return_type);
         case Op::Index: case Op::GetIndex: {
             const auto& source=types.at(inst.operands[0]);
             auto* idx=normalized_index(args[1],types.at(inst.operands[1]));
-            auto* raw=runtime("new_lang_blob_index",i32(),{ptr(),i64(),i32()},{value,idx,b_.getInt32(source.is_text())});
+            auto* raw=runtime("syntrel_blob_index",i32(),{ptr(),i64(),i32()},{value,idx,b_.getInt32(source.is_text())});
             auto* valid=b_.CreateICmpNE(raw,b_.getInt32(UINT32_MAX));
             auto element=source.is_text()?Type::character():Type::natural(8);
             auto* data=b_.CreateTrunc(raw,ty(element));
             if (inst.op==Op::Index) {
-                guard(valid,error_site,location,NEW_LANG_INDEX,return_type);
+                guard(valid,error_site,location,SYNTREL_INDEX,return_type);
                 return data;
             }
             const auto& option=inst.result.type;
@@ -2001,7 +2001,7 @@ class Generator {
                 bounds[i]=normalized_index(args[arg],types.at(inst.operands[arg]));
                 ++arg;
             }
-            auto* slice=runtime("new_lang_blob_slice",ptr(),{ptr(),ptr(),i32(),i64(),i64(),i64(),i32()},
+            auto* slice=runtime("syntrel_blob_slice",ptr(),{ptr(),ptr(),i32(),i64(),i64(),i64(),i32()},
                 {blob_context_,value,b_.getInt32(*inst.index),bounds[0],bounds[1],bounds[2],b_.getInt32(source.is_text())});
             if (inst.op==Op::Slice) return checked_blob(slice,error_site,location,return_type);
             auto* f=b_.GetInsertBlock()->getParent();
@@ -2011,8 +2011,8 @@ class Generator {
             b_.CreateCondBr(b_.CreateIsNotNull(slice),good,bad);
             b_.SetInsertPoint(bad);
             auto* code=blob_status();
-            auto* is_bounds=b_.CreateICmpEQ(code,status(NEW_LANG_SLICE_BOUNDS));
-            auto* is_step=b_.CreateICmpEQ(code,status(NEW_LANG_SLICE_STEP));
+            auto* is_bounds=b_.CreateICmpEQ(code,status(SYNTREL_SLICE_BOUNDS));
+            auto* is_step=b_.CreateICmpEQ(code,status(SYNTREL_SLICE_STEP));
             guard_code(b_.CreateOr(is_bounds,is_step),error_site,location,code,return_type);
             auto* err=result_error(inst.result.type,b_.CreateSelect(is_bounds,b_.getInt32(0),b_.getInt32(1)));
             auto* failure=b_.GetInsertBlock();b_.CreateBr(join);
@@ -2025,7 +2025,7 @@ class Generator {
         case Op::TextBounds: {
             bool trim=args.size()==1;
             auto* stop=entry_alloca(i64(),"bounds.end");
-            auto* begin=runtime("new_lang_blob_text_bounds_wide",i64(),{ptr(),i64(),i32(),ptr()},
+            auto* begin=runtime("syntrel_blob_text_bounds_wide",i64(),{ptr(),i64(),i32(),ptr()},
                 {value,trim?b_.getInt64(0):args[1],b_.getInt32(trim),stop});
             auto* end=b_.CreateLoad(i64(),stop);
             auto* pair=b_.CreateInsertValue(zero(Type::tuple({Type::natural(64),Type::natural(64)})),begin,{0});
@@ -2037,27 +2037,27 @@ class Generator {
         }
         case Op::TextNext: {
             auto* stop=entry_alloca(i64(),"scalar.end");
-            auto* scalar=runtime("new_lang_blob_text_next_wide",i32(),{ptr(),i64(),ptr()},{value,args[1],stop});
-            guard(b_.CreateICmpNE(scalar,b_.getInt32(UINT32_MAX)),error_site,location,NEW_LANG_TEXT_CURSOR,return_type);
+            auto* scalar=runtime("syntrel_blob_text_next_wide",i32(),{ptr(),i64(),ptr()},{value,args[1],stop});
+            guard(b_.CreateICmpNE(scalar,b_.getInt32(UINT32_MAX)),error_site,location,SYNTREL_TEXT_CURSOR,return_type);
             auto* pair=b_.CreateInsertValue(zero(inst.result.type),b_.CreateTrunc(scalar,ty(Type::character())),{0});
             return b_.CreateInsertValue(pair,b_.CreateLoad(i64(),stop),{1});
         }
         case Op::FindBytes: case Op::FindAnyByte: {
             auto* start=args.size()==3?args[2]:b_.getInt64(0);
-            auto* hit=runtime(inst.op==Op::FindBytes?"new_lang_blob_find":"new_lang_blob_find_any",i64(),{ptr(),ptr(),i64()},{value,args[1],start});
+            auto* hit=runtime(inst.op==Op::FindBytes?"syntrel_blob_find":"syntrel_blob_find_any",i64(),{ptr(),ptr(),i64()},{value,args[1],start});
             auto* none=zero(inst.result.type);
             auto* some=b_.CreateInsertValue(b_.CreateInsertValue(none,b_.getInt32(1),{0}),hit,{2,0});
             return b_.CreateSelect(b_.CreateICmpEQ(hit,b_.getInt64(UINT64_MAX)),none,some);
         }
         case Op::JsonQuote:
-            return checked_blob(runtime("new_lang_blob_json_quote",ptr(),{ptr(),ptr()},{blob_context_,value}),
+            return checked_blob(runtime("syntrel_blob_json_quote",ptr(),{ptr(),ptr()},{blob_context_,value}),
                                 error_site,location,return_type);
         case Op::JsonReadString: {
             auto* next=entry_alloca(i64(),"json.next");
-            auto* text=runtime("new_lang_blob_json_read",ptr(),{ptr(),ptr(),i64(),ptr()},
+            auto* text=runtime("syntrel_blob_json_read",ptr(),{ptr(),ptr(),i64(),ptr()},
                                {blob_context_,value,args[1],next});
             auto* code=blob_status();
-            guard_code(b_.CreateICmpEQ(code,status(NEW_LANG_OK)),error_site,location,code,return_type);
+            guard_code(b_.CreateICmpEQ(code,status(SYNTREL_OK)),error_site,location,code,return_type);
             auto* none=zero(inst.result.type);
             auto* some=b_.CreateInsertValue(none,b_.getInt32(1),{0});
             some=b_.CreateInsertValue(some,text,{2,0,0});
@@ -2065,14 +2065,14 @@ class Generator {
             return b_.CreateSelect(b_.CreateIsNull(text),none,some);
         }
         case Op::SkipAnyByte:
-            return runtime("new_lang_blob_skip_any",i64(),{ptr(),ptr(),i64()},
+            return runtime("syntrel_blob_skip_any",i64(),{ptr(),ptr(),i64()},
                 {value,args[1],args.size()==3?args[2]:b_.getInt64(0)});
         case Op::CountByte:
-            return runtime("new_lang_blob_count_byte",i64(),{ptr(),i32()},{value,b_.CreateZExt(args[1],i32())});
+            return runtime("syntrel_blob_count_byte",i64(),{ptr(),i32()},{value,b_.CreateZExt(args[1],i32())});
         case Op::ByteLength:
-            return runtime("new_lang_blob_byte_length",i64(),{ptr()},{value});
+            return runtime("syntrel_blob_byte_length",i64(),{ptr()},{value});
         case Op::ScalarLength:
-            return runtime("new_lang_blob_scalar_length",i64(),{ptr()},{value});
+            return runtime("syntrel_blob_scalar_length",i64(),{ptr()},{value});
         case Op::EncodeUtf8:
             transfer(Handles{{},{value},{}},{},error_site,location,return_type);return value;
         case Op::ProcessCapture:
@@ -2081,20 +2081,20 @@ class Generator {
             return file_operation(inst,args,error_site,location,return_type);
         case Op::ConsoleWrite: case Op::ConsoleWriteLine: case Op::ConsoleWriteBytes:
         case Op::StderrWrite: case Op::StderrWriteLine: case Op::StderrWriteBytes: {
-            auto* bytes=runtime("new_lang_blob_data",ptr(),{ptr()},{value});
-            auto* size=runtime("new_lang_blob_byte_length",i64(),{ptr()},{value});
+            auto* bytes=runtime("syntrel_blob_data",ptr(),{ptr()},{value});
+            auto* size=runtime("syntrel_blob_byte_length",i64(),{ptr()},{value});
             auto* progress=entry_alloca(i64(),"console.progress");
-            auto* code=runtime("new_lang_console_write_to",i32(),{ptr(),i32(),ptr(),i64(),i32(),ptr()},
-                {console_context_,b_.getInt32(writes_stderr(inst.op)?NEW_LANG_CONSOLE_STDERR:NEW_LANG_CONSOLE_STDOUT),
+            auto* code=runtime("syntrel_console_write_to",i32(),{ptr(),i32(),ptr(),i64(),i32(),ptr()},
+                {console_context_,b_.getInt32(writes_stderr(inst.op)?SYNTREL_CONSOLE_STDERR:SYNTREL_CONSOLE_STDOUT),
                  bytes,size,b_.getInt32(writes_line(inst.op)),progress});
-            auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_CONSOLE_BUDGET)),
-                status(NEW_LANG_CONSOLE_LIMIT),status(NEW_LANG_CONSOLE_PROTOCOL));
-            guard_code(b_.CreateICmpULE(code,status(NEW_LANG_CONSOLE_FAILED)),error_site,location,failure,return_type);
+            auto* failure=b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_CONSOLE_BUDGET)),
+                status(SYNTREL_CONSOLE_LIMIT),status(SYNTREL_CONSOLE_PROTOCOL));
+            guard_code(b_.CreateICmpULE(code,status(SYNTREL_CONSOLE_FAILED)),error_site,location,failure,return_type);
             const auto& result=inst.result.type;
-            auto* failed=b_.CreateICmpEQ(code,status(NEW_LANG_CONSOLE_FAILED));
+            auto* failed=b_.CreateICmpEQ(code,status(SYNTREL_CONSOLE_FAILED));
             auto* err=b_.CreateInsertValue(zero(result.type_arguments[1]),b_.CreateZExt(failed,i32()),{0});
             err=b_.CreateInsertValue(err,b_.CreateAlignedLoad(i64(),progress,llvm::Align(8)),{2,0});
-            return b_.CreateSelect(b_.CreateICmpEQ(code,status(NEW_LANG_CONSOLE_OK)),
+            return b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_CONSOLE_OK)),
                 result_ok(result,zero(Type::unit())),result_error_value(result,err));
         }
         case Op::DecodeUtf8: {
@@ -2102,7 +2102,7 @@ class Generator {
             auto* good=llvm::BasicBlock::Create(context_,"utf8.ok",f);
             auto* bad=llvm::BasicBlock::Create(context_,"utf8.err",f);
             auto* join=llvm::BasicBlock::Create(context_,"utf8.join",f);
-            auto* offset=runtime("new_lang_blob_utf8_error_offset",i64(),{ptr()},{value});
+            auto* offset=runtime("syntrel_blob_utf8_error_offset",i64(),{ptr()},{value});
             b_.CreateCondBr(b_.CreateICmpEQ(offset,b_.getInt64(UINT64_MAX)),good,bad);
             b_.SetInsertPoint(bad);
             auto* error=b_.CreateInsertValue(zero(inst.result.type.type_arguments[1]),offset,{1,0});
@@ -2116,7 +2116,7 @@ class Generator {
             phi->addIncoming(ok,success);phi->addIncoming(err,bad);return phi;
         }
         case Op::Equal: case Op::NotEqual: case Op::Less: case Op::LessEqual: case Op::Greater: case Op::GreaterEqual: {
-            auto* order=runtime("new_lang_blob_compare",i32(),{ptr(),ptr()},{value,args[1]});
+            auto* order=runtime("syntrel_blob_compare",i32(),{ptr(),ptr()},{value,args[1]});
             auto predicate=inst.op==Op::Equal?llvm::CmpInst::ICMP_EQ:inst.op==Op::NotEqual?llvm::CmpInst::ICMP_NE:
                 inst.op==Op::Less?llvm::CmpInst::ICMP_SLT:inst.op==Op::LessEqual?llvm::CmpInst::ICMP_SLE:
                 inst.op==Op::Greater?llvm::CmpInst::ICMP_SGT:llvm::CmpInst::ICMP_SGE;
@@ -2192,7 +2192,7 @@ class Generator {
         llvm::Value* converted=nullptr;
         if (base.is_big_integer()) converted=big_convert(arg,source,site_ptr,location,return_type);
         else if (source.is_big_integer()) {
-            runtime("new_lang_big_write_fixed",b_.getVoidTy(),{ptr(),i32(),ptr()},
+            runtime("syntrel_big_write_fixed",b_.getVoidTy(),{ptr(),i32(),ptr()},
                     {arg,b_.getInt32(base.bits),fixed_scratch_});
             auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(base)*8));
             auto* packed=b_.CreateAlignedLoad(packed_type,fixed_scratch_,llvm::Align(1));
@@ -2210,11 +2210,11 @@ class Generator {
     }
     llvm::Value* count_value(llvm::Value* value,Type type,llvm::Value* error_site,std::uint32_t location,Type result) {
         if (type.is_big_integer()) {
-            auto* sign=runtime("new_lang_big_negative",i32(),{ptr()},{value});
-            guard(b_.CreateICmpEQ(sign,status(0)),error_site,location,NEW_LANG_NEGATIVE_SHIFT,result);
-            return runtime("new_lang_big_count",i64(),{ptr()},{value});
+            auto* sign=runtime("syntrel_big_negative",i32(),{ptr()},{value});
+            guard(b_.CreateICmpEQ(sign,status(0)),error_site,location,SYNTREL_NEGATIVE_SHIFT,result);
+            return runtime("syntrel_big_count",i64(),{ptr()},{value});
         }
-        if (type.is_signed()) guard(b_.CreateNot(negative(value,type)),error_site,location,NEW_LANG_NEGATIVE_SHIFT,result);
+        if (type.is_signed()) guard(b_.CreateNot(negative(value,type)),error_site,location,SYNTREL_NEGATIVE_SHIFT,result);
         auto* narrowed=b_.CreateZExtOrTrunc(value,i64());
         if (type.bits<=64) return narrowed;
         auto* max=llvm::ConstantInt::get(context_,llvm::APInt::getLowBitsSet(type.bits,64));
@@ -2223,16 +2223,16 @@ class Generator {
     }
     std::int32_t bigint_opcode(Op op) {
         switch (op) {
-        case Op::Add:return NEW_LANG_BIG_ADD;
-        case Op::Sub:return NEW_LANG_BIG_SUB;
-        case Op::Mul:return NEW_LANG_BIG_MUL;
-        case Op::FloorDiv:return NEW_LANG_BIG_DIV;
-        case Op::Mod:return NEW_LANG_BIG_MOD;
-        case Op::Neg:return NEW_LANG_BIG_NEG;
-        case Op::BitNot:return NEW_LANG_BIG_NOT;
-        case Op::BitAnd:return NEW_LANG_BIG_AND;
-        case Op::BitOr:return NEW_LANG_BIG_OR;
-        case Op::BitXor:return NEW_LANG_BIG_XOR;
+        case Op::Add:return SYNTREL_BIG_ADD;
+        case Op::Sub:return SYNTREL_BIG_SUB;
+        case Op::Mul:return SYNTREL_BIG_MUL;
+        case Op::FloorDiv:return SYNTREL_BIG_DIV;
+        case Op::Mod:return SYNTREL_BIG_MOD;
+        case Op::Neg:return SYNTREL_BIG_NEG;
+        case Op::BitNot:return SYNTREL_BIG_NOT;
+        case Op::BitAnd:return SYNTREL_BIG_AND;
+        case Op::BitOr:return SYNTREL_BIG_OR;
+        case Op::BitXor:return SYNTREL_BIG_XOR;
         default:codegen_error("unexpected arbitrary Int operation");
         }
     }
@@ -2252,7 +2252,7 @@ class Generator {
         };
         if (t.is_big_integer()) {
             bool dynamic=stride.is_big_integer();
-            auto* value=runtime("new_lang_big_range_advance",ptr(),{ptr(),ptr(),ptr(),ptr(),i32(),i32(),ptr()},
+            auto* value=runtime("syntrel_big_range_advance",ptr(),{ptr(),ptr(),ptr(),ptr(),i32(),i32(),ptr()},
                 {runtime_context_,args[0],args[1],dynamic?args[2]:null(),
                  b_.getInt32(dynamic?0:stride.bits),b_.getInt32(stride.is_signed()),
                  dynamic?null():pack(args[2],stride)});
@@ -2260,7 +2260,7 @@ class Generator {
         }
         if (stride.is_big_integer()) {
             auto* output=entry_alloca(packed_type(t),"range.output");
-            auto* code=runtime("new_lang_big_range_advance_fixed",i32(),{ptr(),i32(),i32(),ptr(),ptr(),ptr()},
+            auto* code=runtime("syntrel_big_range_advance_fixed",i32(),{ptr(),i32(),i32(),ptr(),ptr(),ptr()},
                 {args[2],b_.getInt32(t.bits),b_.getInt32(t.is_signed()),pack(args[0],t),pack(args[1],t),output});
             guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,return_type);
             return b_.CreateZExtOrTrunc(b_.CreateAlignedLoad(packed_type(t),output,llvm::Align(1)),ty(t));
@@ -2273,7 +2273,7 @@ class Generator {
         };
         auto* current=extend(args[0],t);auto* stop=extend(args[1],t);auto* step=extend(args[2],stride);
         auto* zero=llvm::ConstantInt::get(wide,0);
-        guard(b_.CreateICmpNE(step,zero),error_site,location,NEW_LANG_RANGE_STEP,return_type);
+        guard(b_.CreateICmpNE(step,zero),error_site,location,SYNTREL_RANGE_STEP,return_type);
         auto* descending=b_.CreateICmpSLT(step,zero);
         auto* candidate=b_.CreateAdd(current,step);
         auto* finished=b_.CreateSelect(descending,
@@ -2286,7 +2286,7 @@ class Generator {
                                std::uint32_t location,Type return_type) {
         switch (inst.op) {
         case Op::Equal:case Op::NotEqual:case Op::Less:case Op::LessEqual:case Op::Greater:case Op::GreaterEqual: {
-            auto* order=runtime("new_lang_big_compare",i32(),{ptr(),ptr()},{args[0],args[1]});
+            auto* order=runtime("syntrel_big_compare",i32(),{ptr(),ptr()},{args[0],args[1]});
             auto predicate=inst.op==Op::Equal?llvm::CmpInst::ICMP_EQ:
                 inst.op==Op::NotEqual?llvm::CmpInst::ICMP_NE:inst.op==Op::Less?llvm::CmpInst::ICMP_SLT:
                 inst.op==Op::LessEqual?llvm::CmpInst::ICMP_SLE:inst.op==Op::Greater?llvm::CmpInst::ICMP_SGT:llvm::CmpInst::ICMP_SGE;
@@ -2294,17 +2294,17 @@ class Generator {
         }
         case Op::Shl:case Op::Shr: {
             auto* count=count_value(args[1],types.at(inst.operands[1]),error_site,location,return_type);
-            auto* value=runtime("new_lang_big_shift",ptr(),{ptr(),i32(),ptr(),i64()},
+            auto* value=runtime("syntrel_big_shift",ptr(),{ptr(),i32(),ptr(),i64()},
                                 {runtime_context_,b_.getInt32(inst.op==Op::Shl),args[0],count});
             return checked_big(value,error_site,location,return_type);
         }
         case Op::Neg:case Op::BitNot: {
-            auto* value=runtime("new_lang_big_unary",ptr(),{ptr(),i32(),ptr()},
+            auto* value=runtime("syntrel_big_unary",ptr(),{ptr(),i32(),ptr()},
                                 {runtime_context_,b_.getInt32(bigint_opcode(inst.op)),args[0]});
             return checked_big(value,error_site,location,return_type);
         }
         default: {
-            auto* value=runtime("new_lang_big_binary",ptr(),{ptr(),i32(),ptr(),ptr()},
+            auto* value=runtime("syntrel_big_binary",ptr(),{ptr(),i32(),ptr(),ptr()},
                                 {runtime_context_,b_.getInt32(bigint_opcode(inst.op)),args[0],args[1]});
             return checked_big(value,error_site,location,return_type);
         }
@@ -2313,7 +2313,7 @@ class Generator {
     void trace_caller(const Function& f,llvm::Value* error_site,unsigned location,llvm::Value* synthetic) {
         if (!process_limits_.trace_calls || detail::iteration_core(f)) return;
         auto* primary=b_.CreateSelect(synthetic,error_site,null());
-        runtime("new_lang_trace_frame",b_.getVoidTy(),{ptr(),i32()},{primary,site_number(location)});
+        runtime("syntrel_trace_frame",b_.getVoidTy(),{ptr(),i32()},{primary,site_number(location)});
     }
     void function(const Function& f) {
         auto* native=target_function(f.name);
@@ -2405,7 +2405,7 @@ class Generator {
             // Only ClosureCreate can target a capturing function. The
             // environment is immutable, pinned by the suspended caller,
             // and its typed slot has exactly the verified capture shape.
-            auto* address=runtime("new_lang_shared_get",ptr(),{ptr()},{environment});
+            auto* address=runtime("syntrel_shared_get",ptr(),{ptr()},{environment});
             auto* tuple=load_slot(f.capture_type(),address);
             for (unsigned i=0;i<f.capture_count;++i)
                 regs.emplace(f.parameters[f.visible_parameter_count()+i].id,b_.CreateExtractValue(tuple,{i}));
@@ -2422,8 +2422,8 @@ class Generator {
             b_.SetInsertPoint(blocks[n]);
             const auto& block=f.blocks[n];
             if (code_.workers.contains(f.name)) {
-                auto* cancelled=runtime("new_lang_task_cancelled",i32(),{},{});
-                guard(b_.CreateICmpEQ(cancelled,status(0)),error_site,0,NEW_LANG_TASK_LIMIT,f.result);
+                auto* cancelled=runtime("syntrel_task_cancelled",i32(),{},{});
+                guard(b_.CreateICmpEQ(cancelled,status(0)),error_site,0,SYNTREL_TASK_LIMIT,f.result);
             }
             bool has_transfers=std::any_of(block.instructions.begin(),block.instructions.end(),
                 [](const Instruction& inst){return !inst.transferred.empty();});
@@ -2456,7 +2456,7 @@ class Generator {
                         auto capture=target.capture_type();
                         llvm::Value* tuple=zero(capture);
                         for (unsigned i=0;i<args.size();++i) tuple=b_.CreateInsertValue(tuple,args[i],{i});
-                        auto* box=checked_list(runtime("new_lang_shared_create",ptr(),{ptr(),ptr(),ptr()},
+                        auto* box=checked_list(runtime("syntrel_shared_create",ptr(),{ptr(),ptr(),ptr()},
                             {list_context_,list_descriptor(capture),element_slot(capture,tuple)}),error_site,location,f.result);
                         value=b_.CreateInsertValue(value,box,{2});
                     }
@@ -2469,11 +2469,11 @@ class Generator {
                     value=range_advance(inst,args,types,error_site,location,f.result);
                 else if (inst.op==Op::SharedCreate) {
                     const auto& payload=inst.result.type.elements[0];
-                    value=checked_list(runtime("new_lang_shared_create",ptr(),{ptr(),ptr(),ptr()},
+                    value=checked_list(runtime("syntrel_shared_create",ptr(),{ptr(),ptr(),ptr()},
                         {list_context_,list_descriptor(payload),element_slot(payload,args[0])}),error_site,location,f.result);
                 } else if (inst.op==Op::SharedGet) {
-                    auto* address=runtime("new_lang_shared_get",ptr(),{ptr()},{args[0]});
-                    guard(b_.CreateIsNotNull(address),error_site,location,NEW_LANG_INTERNAL,f.result);
+                    auto* address=runtime("syntrel_shared_get",ptr(),{ptr()},{args[0]});
+                    guard(b_.CreateIsNotNull(address),error_site,location,SYNTREL_INTERNAL,f.result);
                     value=load_slot(inst.result.type,address);
                     Handles copied;handles(inst.result.type,value,copied);
                     transfer(copied,{},error_site,location,f.result);
@@ -2499,18 +2499,18 @@ class Generator {
                 else if ((inst.op==Op::Slice || inst.op==Op::TrySlice) && types.at(inst.operands[0]).is_array())
                     value=list_operation(inst,args,types,error_site,location,f.result);
                 else if (inst.op==Op::Add && !inst.transferred.empty()) {
-                    value=checked_list(runtime("new_lang_list_concat_cow",ptr(),{ptr(),ptr(),ptr(),i32()},
+                    value=checked_list(runtime("syntrel_list_concat_cow",ptr(),{ptr(),ptr(),ptr(),i32()},
                         {list_context_,args[0],args[1],local_list(inst.operands[0])}),error_site,location,f.result);
                 }
                 else if (inst.op==Op::ReplaceIndex && !inst.transferred.empty()) {
                     auto* index=normalized_index(args[1],types.at(inst.operands[1]));
                     auto* slot=element_slot(inst.result.type.sequence_element(),args[2]);
-                    value=checked_list(runtime("new_lang_list_replace_cow",ptr(),{ptr(),ptr(),i64(),ptr(),i32()},
+                    value=checked_list(runtime("syntrel_list_replace_cow",ptr(),{ptr(),ptr(),i64(),ptr(),i32()},
                         {list_context_,args[0],index,slot,local_list(inst.operands[0])}),error_site,location,f.result);
                 }
                 else if (inst.op==Op::ListAppendCow) {
                     auto* slot=element_slot(inst.result.type.sequence_element(),args[1]);
-                    value=checked_list(runtime("new_lang_list_append_cow",ptr(),{ptr(),ptr(),ptr(),i32()},
+                    value=checked_list(runtime("syntrel_list_append_cow",ptr(),{ptr(),ptr(),ptr(),i32()},
                         {list_context_,args[0],slot,local_list(inst.operands[0])}),error_site,location,f.result);
                 }
                 else if (!inst.operands.empty() && types.at(inst.operands[0]).heap_sequence() &&
@@ -2535,21 +2535,21 @@ class Generator {
                     auto count=byte_count(source);
                     auto* packed=b_.CreateIntCast(args[0],b_.getIntNTy(count*8),source.is_signed());
                     auto* data=element_slot(Type::natural(count*8),byte_order(packed,inst.op==Op::WriteLE));
-                    value=checked_blob(runtime("new_lang_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
+                    value=checked_blob(runtime("syntrel_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
                         {blob_context_,data,b_.getInt64(count),b_.getInt32(0)}),error_site,location,f.result);
                 }
                 else if (inst.op==Op::BytesToArray) {
                     const auto& array=inst.result.type;
-                    auto* size=runtime("new_lang_blob_byte_length",i64(),{ptr()},{args[0]});
-                    guard(b_.CreateICmpEQ(size,b_.getInt64(array.extent)),error_site,location,NEW_LANG_INDEX,f.result);
-                    auto* data=runtime("new_lang_blob_data",ptr(),{ptr()},{args[0]});
+                    auto* size=runtime("syntrel_blob_byte_length",i64(),{ptr()},{args[0]});
+                    guard(b_.CreateICmpEQ(size,b_.getInt64(array.extent)),error_site,location,SYNTREL_INDEX,f.result);
+                    auto* data=runtime("syntrel_blob_data",ptr(),{ptr()},{args[0]});
                     value=array.indirect_array()?heap_array(array,data,false,error_site,location,f.result):
                           array.extent?load_slot(array,data):zero(array);
                 }
                 else if (inst.op==Op::ArrayToBytes) {
                     const auto& array=types.at(inst.operands[0]);
                     auto* data=array.indirect_array()?list_address(args[0],b_.getInt64(0)):element_slot(array,args[0]);
-                    value=checked_blob(runtime("new_lang_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
+                    value=checked_blob(runtime("syntrel_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
                         {blob_context_,data,b_.getInt64(array.extent),b_.getInt32(0)}),error_site,location,f.result);
                 }
                 else if (inst.op==Op::ArrayLength)
@@ -2564,23 +2564,23 @@ class Generator {
                     value=b_.CreateZExt(args[0],i32());
                 else if (inst.op==Op::FloatText) {
                     const auto width=types.at(inst.operands[0]).bits;
-                    auto* size=runtime("new_lang_float_format",i32(),{i64(),i32(),ptr()},
+                    auto* size=runtime("syntrel_float_format",i32(),{i64(),i32(),ptr()},
                         {b_.CreateZExtOrTrunc(args[0],i64()),b_.getInt32(width),fixed_scratch_});
-                    guard(b_.CreateICmpNE(size,b_.getInt32(0)),error_site,location,NEW_LANG_INTERNAL,f.result);
-                    value=checked_blob(runtime("new_lang_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
+                    guard(b_.CreateICmpNE(size,b_.getInt32(0)),error_site,location,SYNTREL_INTERNAL,f.result);
+                    value=checked_blob(runtime("syntrel_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
                         {blob_context_,fixed_scratch_,b_.CreateZExt(size,i64()),b_.getInt32(1)}),error_site,location,f.result);
                 }
                 else if (inst.op==Op::ParseFloat) {
                     const auto& result=inst.result.type;
                     const auto& target=result.type_arguments[0];
-                    auto* data=runtime("new_lang_blob_data",ptr(),{ptr()},{args[0]});
-                    auto* size=runtime("new_lang_blob_byte_length",i64(),{ptr()},{args[0]});
+                    auto* data=runtime("syntrel_blob_data",ptr(),{ptr()},{args[0]});
+                    auto* size=runtime("syntrel_blob_byte_length",i64(),{ptr()},{args[0]});
                     b_.CreateStore(b_.getInt64(0),float_parse_bits_);
-                    auto* code=runtime("new_lang_float_parse",i32(),{ptr(),i64(),i32(),ptr()},
+                    auto* code=runtime("syntrel_float_parse",i32(),{ptr(),i64(),i32(),ptr()},
                         {data,size,b_.getInt32(target.bits),float_parse_bits_});
-                    guard(b_.CreateICmpULE(code,b_.getInt32(NEW_LANG_FLOAT_TEXT_TOO_LONG)),
-                          error_site,location,NEW_LANG_INTERNAL,f.result);
-                    auto* ok=b_.CreateICmpEQ(code,b_.getInt32(NEW_LANG_FLOAT_TEXT_OK));
+                    guard(b_.CreateICmpULE(code,b_.getInt32(SYNTREL_FLOAT_TEXT_TOO_LONG)),
+                          error_site,location,SYNTREL_INTERNAL,f.result);
+                    auto* ok=b_.CreateICmpEQ(code,b_.getInt32(SYNTREL_FLOAT_TEXT_OK));
                     auto* bits=b_.CreateZExtOrTrunc(b_.CreateLoad(i64(),float_parse_bits_),ty(target));
                     auto* error=b_.CreateSelect(ok,b_.getInt32(0),b_.CreateSub(code,b_.getInt32(1)));
                     value=b_.CreateInsertValue(zero(result),b_.CreateZExt(b_.CreateNot(ok),i32()),{0});
@@ -2591,29 +2591,29 @@ class Generator {
                     const auto& from=types.at(inst.operands[0]);
                     llvm::Value* text;
                     if (from.is_big_integer()) {
-                        auto create=module_.getOrInsertFunction("new_lang_blob_from_bytes",
+                        auto create=module_.getOrInsertFunction("syntrel_blob_from_bytes",
                             llvm::FunctionType::get(ptr(),{ptr(),ptr(),i64(),i32()},false)).getCallee();
-                        text=runtime("new_lang_big_to_decimal",ptr(),{ptr(),ptr(),ptr(),ptr()},
+                        text=runtime("syntrel_big_to_decimal",ptr(),{ptr(),ptr(),ptr(),ptr()},
                             {args[0],blob_context_,create,decimal_status_});
                         auto* code=b_.CreateLoad(i32(),decimal_status_);
-                        guard_code(b_.CreateICmpEQ(code,status(NEW_LANG_OK)),error_site,location,code,f.result);
+                        guard_code(b_.CreateICmpEQ(code,status(SYNTREL_OK)),error_site,location,code,f.result);
                     } else {
                         auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(from)*8));
                         auto* packed=b_.CreateZExtOrTrunc(args[0],packed_type);
                         b_.CreateAlignedStore(packed,fixed_scratch_,llvm::Align(1));
-                        text=runtime("new_lang_blob_from_integer",ptr(),{ptr(),ptr(),i32(),i32()},
+                        text=runtime("syntrel_blob_from_integer",ptr(),{ptr(),ptr(),i32(),i32()},
                             {blob_context_,fixed_scratch_,b_.getInt32(from.bits),b_.getInt32(from.is_signed())});
                     }
                     value=checked_blob(text,error_site,location,f.result);
                 }
                 else if (inst.op==Op::CharText) {
-                    value=checked_blob(runtime("new_lang_blob_from_scalar",ptr(),{ptr(),i32()},
+                    value=checked_blob(runtime("syntrel_blob_from_scalar",ptr(),{ptr(),i32()},
                         {blob_context_,b_.CreateZExt(args[0],i32())}),error_site,location,f.result);
                 }
                 else if (inst.op==Op::WrapDistinct || inst.op==Op::UnwrapDistinct) {
                     if (inst.op==Op::WrapDistinct) {
                         if (inst.result.type.range)
-                            guard(range_valid(inst.result.type,args[0]),error_site,location,NEW_LANG_CONSTRAINT,f.result);
+                            guard(range_valid(inst.result.type,args[0]),error_site,location,SYNTREL_CONSTRAINT,f.result);
                         value=b_.CreateInsertValue(zero(inst.result.type),args[0],{0});
                     } else value=b_.CreateExtractValue(args[0],{0});
                     Handles copied;
@@ -2640,11 +2640,11 @@ class Generator {
                         value=b_.CreateInsertValue(value,payload,{tag+1});
                     } else {
                         guard(b_.CreateICmpEQ(b_.CreateExtractValue(args[0],{0}),b_.getInt32(*inst.variant)),
-                              error_site,location,NEW_LANG_VARIANT,f.result);
+                              error_site,location,SYNTREL_VARIANT,f.result);
                         value=b_.CreateExtractValue(args[0],{*inst.variant+1,*inst.index});
                     }
                     if ((inst.op==Op::Product || inst.op==Op::ReplaceField) && !inst.result.type.invariants.empty())
-                        guard(invariant_valid(inst.result.type,value),error_site,location,NEW_LANG_INVARIANT,f.result);
+                        guard(invariant_valid(inst.result.type,value),error_site,location,SYNTREL_INVARIANT,f.result);
                     // A consumed single-field variant passes its existing
                     // handles to the result. The block drops the old owner below.
                     if (inst.transferred.empty()) {
@@ -2670,8 +2670,8 @@ class Generator {
                 else switch (inst.op) {
                 case Op::Constant: value=llvm::ConstantInt::get(context_,inst.literal->bits); break;
                 case Op::Require: case Op::Ensure: case Op::Assert:
-                    guard(args[0],error_site,location,inst.op==Op::Require?NEW_LANG_PRECONDITION:
-                        inst.op==Op::Ensure?NEW_LANG_POSTCONDITION:NEW_LANG_ASSERTION,f.result);
+                    guard(args[0],error_site,location,inst.op==Op::Require?SYNTREL_PRECONDITION:
+                        inst.op==Op::Ensure?SYNTREL_POSTCONDITION:SYNTREL_ASSERTION,f.result);
                     value=zero(Type::unit());
                     break;
                 case Op::Not: case Op::BitNot: value=b_.CreateNot(args[0]); break;
@@ -2694,7 +2694,7 @@ class Generator {
                     break;
                 }
                 case Op::FloatPower: {
-                    auto* bits=runtime("new_lang_float_pow",i64(),{i64(),i64(),i32()},
+                    auto* bits=runtime("syntrel_float_pow",i64(),{i64(),i64(),i32()},
                         {b_.CreateZExtOrTrunc(args[0],i64()),b_.CreateZExtOrTrunc(args[1],i64()),
                          b_.getInt32(inst.result.type.bits)});
                     value=b_.CreateZExtOrTrunc(bits,args[0]->getType());
@@ -2737,8 +2737,8 @@ class Generator {
                     break;
                 case Op::CallIndirect: {
                     const auto& callable=types.at(inst.operands[0]);
-                    guard(b_.CreateICmpUGT(depth,b_.getInt64(1)),error_site,location,NEW_LANG_DEPTH_LIMIT,f.result);
-                    if (guarded_stack_) guard(room_for_call(stack_floor_),error_site,location,NEW_LANG_STACK_LIMIT,f.result);
+                    guard(b_.CreateICmpUGT(depth,b_.getInt64(1)),error_site,location,SYNTREL_DEPTH_LIMIT,f.result);
+                    if (guarded_stack_) guard(room_for_call(stack_floor_),error_site,location,SYNTREL_STACK_LIMIT,f.result);
                     auto* code_pointer=b_.CreateExtractValue(args[0],{0});
                     auto* callee_site=b_.CreateExtractValue(args[0],{1});
                     auto* inherited=b_.CreateSelect(b_.CreateIsNull(callee_site),failure_site(location),b_.getInt32(0));
@@ -2763,7 +2763,7 @@ class Generator {
                     auto* code=b_.CreateExtractValue(returned,{0});
                     auto* ok=llvm::BasicBlock::Create(context_,"indirect.ok",native);
                     auto* failed=llvm::BasicBlock::Create(context_,"indirect.failed",native);
-                    b_.CreateCondBr(b_.CreateICmpEQ(code,status(NEW_LANG_OK)),ok,failed);
+                    b_.CreateCondBr(b_.CreateICmpEQ(code,status(SYNTREL_OK)),ok,failed);
                     b_.SetInsertPoint(failed);
                     trace_caller(f,error_site,location,b_.CreateIsNull(callee_site));
                     b_.CreateRet(outcome(f.result,code,zero(f.result)));
@@ -2771,8 +2771,8 @@ class Generator {
                     break;
                 }
                 case Op::Call: {
-                    guard(b_.CreateICmpUGT(depth,b_.getInt64(1)),error_site,location,NEW_LANG_DEPTH_LIMIT,f.result);
-                    if (guarded_stack_) guard(room_for_call(stack_floor_),error_site,location,NEW_LANG_STACK_LIMIT,f.result);
+                    guard(b_.CreateICmpUGT(depth,b_.getInt64(1)),error_site,location,SYNTREL_DEPTH_LIMIT,f.result);
+                    if (guarded_stack_) guard(room_for_call(stack_floor_),error_site,location,SYNTREL_STACK_LIMIT,f.result);
                     std::vector<llvm::Value*> params={steps,error_site,b_.CreateSub(depth,b_.getInt64(1))};
                     forward_context(params);
                     params.push_back(null());
@@ -2805,7 +2805,7 @@ class Generator {
                     auto* code=b_.CreateExtractValue(returned,{0});
                     auto* ok=llvm::BasicBlock::Create(context_,"call.ok",native);
                     auto* failed=llvm::BasicBlock::Create(context_,"call.failed",native);
-                    b_.CreateCondBr(b_.CreateICmpEQ(code,status(NEW_LANG_OK)),ok,failed);
+                    b_.CreateCondBr(b_.CreateICmpEQ(code,status(SYNTREL_OK)),ok,failed);
                     b_.SetInsertPoint(failed);
                     trace_caller(f,error_site,location,b_.getInt1(detail::iteration_core(*code_.definitions.at(inst.callee))));
                     b_.CreateRet(outcome(f.result,code,zero(f.result)));
@@ -2828,7 +2828,7 @@ class Generator {
             consume(steps,error_site,location,f.result);
             if (exit.kind==ExitKind::MatchFailure) {
                 b_.CreateAlignedStore(site_number(location),error_site,llvm::Align(1));
-                b_.CreateRet(outcome(f.result,status(NEW_LANG_MATCH_FAILURE),zero(f.result)));
+                b_.CreateRet(outcome(f.result,status(SYNTREL_MATCH_FAILURE),zero(f.result)));
             } else if (exit.kind==ExitKind::Return) {
                 auto* returned=regs.at(*exit.value);
                 Handles acquired;
@@ -2837,7 +2837,7 @@ class Generator {
                 else for (const auto& [reg,owned]:parameter_registers)
                     if (!moved_inputs.contains(reg)) block_owned.append(owned);
                 transfer(acquired,block_owned,error_site,location,f.result);
-                b_.CreateRet(outcome(f.result,status(NEW_LANG_OK),returned));
+                b_.CreateRet(outcome(f.result,status(SYNTREL_OK),returned));
             } else {
                 // Distinguish parallel CFG edges, including two edges from
                 // one branch to the same target with different arguments.
@@ -2893,10 +2893,10 @@ class Generator {
         runtime(destroy_symbol,b_.getVoidTy(),{ptr()},{ctx});
     }
     void clean_context(llvm::Value* ctx,llvm::Value* peak) {
-        measure_one("new_lang_list_work",list_context_,wrapper_list_work_);
-        clean_one("new_lang_list_peak","new_lang_list_context_destroy",list_context_,wrapper_list_peak_);
-        clean_one("new_lang_big_peak","new_lang_big_context_destroy",ctx,peak);
-        clean_one("new_lang_blob_peak","new_lang_blob_context_destroy",blob_context_,wrapper_blob_peak_);
+        measure_one("syntrel_list_work",list_context_,wrapper_list_work_);
+        clean_one("syntrel_list_peak","syntrel_list_context_destroy",list_context_,wrapper_list_peak_);
+        clean_one("syntrel_big_peak","syntrel_big_context_destroy",ctx,peak);
+        clean_one("syntrel_blob_peak","syntrel_blob_context_destroy",blob_context_,wrapper_blob_peak_);
     }
     void big_wrapper_guard(llvm::Value* condition,llvm::Value* failure,llvm::Value* ctx,llvm::Value* peak) {
         auto* f=b_.GetInsertBlock()->getParent();
@@ -2940,27 +2940,27 @@ class Generator {
             if (!prescanned) {
                 auto* end=entry_alloca(i64(),"list.prescan.offset");
                 b_.CreateStore(b_.CreateLoad(i64(),offset),end);
-                auto* code=runtime("new_lang_list_prescan",i32(),{ptr(),ptr(),ptr(),i64(),ptr()},
+                auto* code=runtime("syntrel_list_prescan",i32(),{ptr(),ptr(),ptr(),i64(),ptr()},
                     {list_context_,wire_descriptor(t),args,args_size,end});
                 check(b_.CreateICmpEQ(code,status(0)),code);
             }
             auto* count=t.is_array()?b_.getInt64(t.extent):decode(Type::natural(64),args,args_size,offset,check,true);
-            auto* builder=runtime("new_lang_list_begin",ptr(),{ptr(),ptr(),i64(),ptr()},
+            auto* builder=runtime("syntrel_list_begin",ptr(),{ptr(),ptr(),i64(),ptr()},
                 {list_context_,list_descriptor(t.elements[0]),count,null()});
             check(b_.CreateIsNotNull(builder),list_status());
             fold(count,b_.getFalse(),[&](llvm::Value*,llvm::Value* state) {
                 auto* value=decode(t.elements[0],args,args_size,offset,check,true);
-                auto* code=runtime("new_lang_list_put",i32(),{ptr(),ptr(),ptr()},
+                auto* code=runtime("syntrel_list_put",i32(),{ptr(),ptr(),ptr()},
                     {list_context_,builder,element_slot(t.elements[0],value)});
                 check(b_.CreateICmpEQ(code,status(0)),code);return state;
             });
-            auto* value=runtime("new_lang_list_finish",ptr(),{ptr(),ptr()},{list_context_,builder});
+            auto* value=runtime("syntrel_list_finish",ptr(),{ptr(),ptr()},{list_context_,builder});
             check(b_.CreateIsNotNull(value),list_status());
             return value;
         }
         if (t.is_sum()) {
             auto* tag=decode(Type::natural(32),args,args_size,offset,check,prescanned);
-            check(b_.CreateICmpULT(tag,b_.getInt32(t.elements.size())),status(NEW_LANG_BAD_ARGUMENT));
+            check(b_.CreateICmpULT(tag,b_.getInt32(t.elements.size())),status(SYNTREL_BAD_ARGUMENT));
             return select_variant(tag,t.elements.size(),ty(t),[&](unsigned i)->llvm::Value* {
                 llvm::Value* payload=zero(t.elements[i]);
                 for (unsigned j=0;j<t.elements[i].elements.size();++j)
@@ -2974,48 +2974,48 @@ class Generator {
             for (unsigned i=0;i<t.storage_count();++i)
                 value=b_.CreateInsertValue(value,decode(t.storage_element(i),args,args_size,offset,check,prescanned),{i});
             if (t.is_distinct() && t.range)
-                check(range_valid(t,b_.CreateExtractValue(value,{0})),status(NEW_LANG_BAD_ARGUMENT));
-            if (!t.invariants.empty()) check(invariant_valid(t,value),status(NEW_LANG_BAD_ARGUMENT));
+                check(range_valid(t,b_.CreateExtractValue(value,{0})),status(SYNTREL_BAD_ARGUMENT));
+            if (!t.invariants.empty()) check(invariant_valid(t,value),status(SYNTREL_BAD_ARGUMENT));
             return value;
         }
         if (t.is_blob()) {
-            auto* value=runtime("new_lang_blob_decode",ptr(),{ptr(),ptr(),i64(),ptr(),i32()},
+            auto* value=runtime("syntrel_blob_decode",ptr(),{ptr(),ptr(),i64(),ptr(),i32()},
                                 {blob_context_,args,args_size,offset,b_.getInt32(t.is_text())});
             check(b_.CreateIsNotNull(value),blob_status());
             return value;
         }
         if (t.is_big_integer()) {
-            auto* value=runtime("new_lang_big_decode",ptr(),{ptr(),ptr(),i64(),ptr()},{runtime_context_,args,args_size,offset});
+            auto* value=runtime("syntrel_big_decode",ptr(),{ptr(),ptr(),i64(),ptr()},{runtime_context_,args,args_size,offset});
             check(b_.CreateIsNotNull(value),runtime_status(runtime_context_));
             return value;
         }
         auto count=byte_count(t);
         auto* at=b_.CreateAlignedLoad(i64(),offset,llvm::Align(8));
-        check(b_.CreateICmpULE(at,args_size),status(NEW_LANG_BAD_ARGUMENT));
-        check(b_.CreateICmpUGE(b_.CreateSub(args_size,at),b_.getInt64(count)),status(NEW_LANG_BAD_ARGUMENT));
+        check(b_.CreateICmpULE(at,args_size),status(SYNTREL_BAD_ARGUMENT));
+        check(b_.CreateICmpUGE(b_.CreateSub(args_size,at),b_.getInt64(count)),status(SYNTREL_BAD_ARGUMENT));
         auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(count*8));
         auto* address=b_.CreateGEP(b_.getInt8Ty(),args,at);
         auto* packed=b_.CreateAlignedLoad(packed_type,address,llvm::Align(1));
-        if (t==Type::unit() || t.is_storage_product()) check(b_.CreateICmpEQ(packed,llvm::ConstantInt::get(packed_type,0)),status(NEW_LANG_BAD_ARGUMENT));
+        if (t==Type::unit() || t.is_storage_product()) check(b_.CreateICmpEQ(packed,llvm::ConstantInt::get(packed_type,0)),status(SYNTREL_BAD_ARGUMENT));
         else if (width(t)!=count*8)
             check(b_.CreateICmpULE(packed,llvm::ConstantInt::get(packed_type,
-                  llvm::APInt::getLowBitsSet(packed_type->getBitWidth(),width(t)))),status(NEW_LANG_BAD_ARGUMENT));
+                  llvm::APInt::getLowBitsSet(packed_type->getBitWidth(),width(t)))),status(SYNTREL_BAD_ARGUMENT));
         b_.CreateAlignedStore(b_.CreateAdd(at,b_.getInt64(count)),offset,llvm::Align(8));
         if (t.is_storage_product()) return zero(t);
         auto* value=b_.CreateZExtOrTrunc(packed,ty(t));
-        if (t.is_char()) check(char_valid(value),status(NEW_LANG_BAD_ARGUMENT));
+        if (t.is_char()) check(char_valid(value),status(SYNTREL_BAD_ARGUMENT));
         return value;
     }
     llvm::Value* encoded_size(const Type& t,llvm::Value* v) {
         if (t.is_shared() || t.is_callable()) return b_.getInt64(UINT64_MAX);
         if (!t.variable_encoding()) return b_.getInt64(byte_count(t));
         if (t.heap_sequence()) {
-            auto* bytes=runtime("new_lang_list_encoded_size",i64(),{ptr()},{v});
+            auto* bytes=runtime("syntrel_list_encoded_size",i64(),{ptr()},{v});
             if (t.is_list()) return bytes;
             return b_.CreateSelect(b_.CreateICmpEQ(bytes,b_.getInt64(UINT64_MAX)),bytes,b_.CreateSub(bytes,b_.getInt64(8)));
         }
-        if (t.is_big_integer()) return runtime("new_lang_big_encoded_size",i64(),{ptr()},{v});
-        if (t.is_blob()) return runtime("new_lang_blob_encoded_size",i64(),{ptr()},{v});
+        if (t.is_big_integer()) return runtime("syntrel_big_encoded_size",i64(),{ptr()},{v});
+        if (t.is_blob()) return runtime("syntrel_blob_encoded_size",i64(),{ptr()},{v});
         if (t.is_sum()) {
             auto* tag=b_.CreateExtractValue(v,{0});
             auto* payload=select_variant(tag,t.elements.size(),i64(),[&](unsigned i)->llvm::Value* {
@@ -3068,10 +3068,10 @@ class Generator {
         auto* address=b_.CreateGEP(b_.getInt8Ty(),output,offset);
         auto* count=encoded_size(t,value);
         if (t.is_blob()) {
-            auto* code=runtime("new_lang_blob_encode",i32(),{ptr(),ptr(),i64()},{value,address,count});
+            auto* code=runtime("syntrel_blob_encode",i32(),{ptr(),ptr(),i64()},{value,address,count});
             big_wrapper_guard(b_.CreateICmpEQ(code,status(0)),code,ctx,peak);
         } else if (t.is_big_integer()) {
-            auto* code=runtime("new_lang_big_encode",i32(),{ptr(),ptr(),i64()},{value,address,count});
+            auto* code=runtime("syntrel_big_encode",i32(),{ptr(),ptr(),i64()},{value,address,count});
             big_wrapper_guard(b_.CreateICmpEQ(code,status(0)),code,ctx,peak);
         } else {
             auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(t)*8));
@@ -3083,7 +3083,7 @@ class Generator {
         const auto& type=root_.result;
         const Type* success_type=&type;
         llvm::Value* success=value;
-        llvm::Value* tag=b_.getInt32(NEW_LANG_PROCESS_SUCCESS);
+        llvm::Value* tag=b_.getInt32(SYNTREL_PROCESS_SUCCESS);
         llvm::Value* failure_detail=b_.getInt32(UINT32_MAX);
         llvm::Value* failure_written=b_.getInt64(0);
         if (type.is_result()) {
@@ -3116,7 +3116,7 @@ class Generator {
         llvm::Value* success_detail=b_.getInt32(0);
         if (*success_type!=Type::unit())
             success_detail=b_.CreateZExt(b_.CreateExtractValue(success,{0}),i32());
-        auto* failed=b_.CreateICmpEQ(tag,b_.getInt32(NEW_LANG_PROCESS_ERR));
+        auto* failed=b_.CreateICmpEQ(tag,b_.getInt32(SYNTREL_PROCESS_ERR));
         auto* detail=b_.CreateSelect(failed,failure_detail,success_detail);
         auto* written=b_.CreateSelect(failed,failure_written,b_.getInt64(0));
         // Current supported targets have the same C layout and byte order.
@@ -3167,25 +3167,25 @@ class Generator {
         }
         if (process_limits_.wall_ms)
             new llvm::GlobalVariable(module_,i32(),true,llvm::GlobalValue::ExternalLinkage,
-                b_.getInt32(process_limits_.wall_ms),"new_lang_process_wall_ms");
+                b_.getInt32(process_limits_.wall_ms),"syntrel_process_wall_ms");
         std::vector<llvm::Constant*> variants;
-        unsigned flags=entry_.parameters.empty()?0:NEW_LANG_PROCESS_ARGV;
-        if (!tests_.empty()) flags|=NEW_LANG_PROCESS_TEST;
-        if (entry_.io_runtime) flags|=NEW_LANG_PROCESS_CONSOLE;
-        if (process_limits_.trace_calls) flags|=NEW_LANG_PROCESS_TRACE;
+        unsigned flags=entry_.parameters.empty()?0:SYNTREL_PROCESS_ARGV;
+        if (!tests_.empty()) flags|=SYNTREL_PROCESS_TEST;
+        if (entry_.io_runtime) flags|=SYNTREL_PROCESS_CONSOLE;
+        if (process_limits_.trace_calls) flags|=SYNTREL_PROCESS_TRACE;
         std::string error_name;
         if (root_.result.is_result()) {
             const auto& error=root_.result.type_arguments[1];
             ProcessErrors layout(&error);
             error_name=layout.name;
             for (const auto& name:layout.variants) variants.push_back(text(name));
-            if (layout.console) flags|=NEW_LANG_PROCESS_CONSOLE_ERROR;
+            if (layout.console) flags|=SYNTREL_PROCESS_CONSOLE_ERROR;
         }
         auto* info_type=llvm::StructType::get(context_,{i32(),i32(),i32(),i32(),text_type,ptr(),ptr(),site_type});
         auto* info=llvm::ConstantStruct::get(info_type,{b_.getInt32(flags),b_.getInt32(variants.size()),
             b_.getInt32(sites.size()),b_.getInt32(process_limits_.output_timeout_ms),text(error_name),metadata_array(text_type,variants,"process.variants"),
             all_sites,entry_site});
-        new llvm::GlobalVariable(module_,info_type,true,llvm::GlobalValue::ExternalLinkage,info,"new_lang_process_info");
+        new llvm::GlobalVariable(module_,info_type,true,llvm::GlobalValue::ExternalLinkage,info,"syntrel_process_info");
     }
     // Only private ORC entries accept an opaque output context for a
     // variable result. The public packed ABI always takes a byte buffer.
@@ -3195,10 +3195,10 @@ class Generator {
         if (!entry_.result.variable_encoding()) return output;
         auto* size=encoded_size(entry_.result,value);
         check(b_.CreateAnd(b_.CreateICmpNE(size,b_.getInt64(UINT64_MAX)),b_.CreateICmpUGE(capacity,size)),
-              status(NEW_LANG_OUTPUT_SIZE));
+              status(SYNTREL_OUTPUT_SIZE));
         if (mode==detail::ResultBuffer::Caller) return output;
-        auto* bytes=runtime("new_lang_jit_result",ptr(),{ptr(),i64()},{output,size});
-        check(b_.CreateIsNotNull(bytes),status(NEW_LANG_OUTPUT_SIZE));
+        auto* bytes=runtime("syntrel_jit_result",ptr(),{ptr(),i64()},{output,size});
+        check(b_.CreateIsNotNull(bytes),status(SYNTREL_OUTPUT_SIZE));
         return bytes;
     }
     void big_wrapper(detail::ResultBuffer mode=detail::ResultBuffer::Caller) {
@@ -3217,7 +3217,7 @@ class Generator {
         if (process_) parameter_types={ptr(),i64(),ptr(),ptr(),ptr()};
         auto* signature=llvm::FunctionType::get(i32(),parameter_types,false);
         auto* wrapper=llvm::Function::Create(signature,llvm::GlobalValue::ExternalLinkage,
-            process_?"new_lang_process_entry":detail::native_entry_symbol(entry_),module_);
+            process_?"syntrel_process_entry":detail::native_entry_symbol(entry_),module_);
         wrapper=stack_entry(wrapper);
         auto arg=wrapper->arg_begin();
         llvm::Value* args=&*arg++;
@@ -3227,7 +3227,7 @@ class Generator {
         llvm::Value *peak=nullptr,*sink=nullptr,*io_limit=nullptr,*io_written=nullptr,*error_site;
         if (process_) {
             const auto& limits=process_limits_;
-            output_size=b_.getInt64(sizeof(new_lang_process_outcome));
+            output_size=b_.getInt64(sizeof(syntrel_process_outcome));
             budget=b_.getInt64(limits.steps);depth=b_.getInt64(limits.call_depth);
             bits=b_.getInt32(limits.bigint_bits);live=b_.getInt64(limits.bigint_live_bytes);
             blob_limit=b_.getInt64(limits.blob_bytes);blob_live=b_.getInt64(limits.blob_live_bytes);
@@ -3251,13 +3251,13 @@ class Generator {
             error_site=&*arg++;
         }
         b_.SetInsertPoint(llvm::BasicBlock::Create(context_,"entry",wrapper));
-        wrapper_guard(b_.CreateIsNotNull(error_site),NEW_LANG_BAD_ARGUMENT);
+        wrapper_guard(b_.CreateIsNotNull(error_site),SYNTREL_BAD_ARGUMENT);
         b_.CreateAlignedStore(status(0),error_site,llvm::Align(1));
         if (entry_.io_runtime) {
             // C context has the platform layout of {pointer, uint64, uint64, pointer}.
             auto* state=llvm::StructType::get(context_,{ptr(),i64(),i64(),ptr()});
             console_context_=entry_alloca(state,"console.context");
-            runtime("new_lang_console_init",b_.getVoidTy(),{ptr(),ptr(),i64(),ptr()},{console_context_,sink,io_limit,io_written});
+            runtime("syntrel_console_init",b_.getVoidTy(),{ptr(),ptr(),i64(),ptr()},{console_context_,sink,io_limit,io_written});
         }
         if (entry_.capture_runtime) {
             capture_remaining_=entry_alloca(i64(),"capture.remaining");
@@ -3270,44 +3270,44 @@ class Generator {
         llvm::Value* test_index=nullptr;
         if (!tests_.empty()) {
             wrapper_guard(b_.CreateAnd(b_.CreateIsNotNull(args),b_.CreateICmpEQ(args_size,b_.getInt64(4))),
-                          NEW_LANG_BAD_ARGUMENT);
+                          SYNTREL_BAD_ARGUMENT);
             test_index=b_.CreateAlignedLoad(i32(),args,llvm::Align(1));
-            wrapper_guard(b_.CreateICmpULT(test_index,b_.getInt32(tests_.size())),NEW_LANG_BAD_ARGUMENT);
+            wrapper_guard(b_.CreateICmpULT(test_index,b_.getInt32(tests_.size())),SYNTREL_BAD_ARGUMENT);
             args_size=b_.getInt64(0);
         }
         auto* valid_ptr=b_.CreateIsNotNull(output);
         if (entry_.args_bytes) valid_ptr=b_.CreateAnd(valid_ptr,b_.CreateIsNotNull(args));
-        wrapper_guard(valid_ptr,NEW_LANG_BAD_ARGUMENT);
-        wrapper_guard(b_.CreateICmpNE(depth,b_.getInt64(0)),NEW_LANG_DEPTH_LIMIT);
-        wrapper_guard(b_.CreateICmpULE(bits,b_.getInt32(maximum_bigint_bits)),NEW_LANG_BIGINT_CONFIGURATION);
-        wrapper_guard(b_.CreateICmpUGE(args_size,b_.getInt64(entry_.args_bytes)),NEW_LANG_BAD_ARGUMENT);
+        wrapper_guard(valid_ptr,SYNTREL_BAD_ARGUMENT);
+        wrapper_guard(b_.CreateICmpNE(depth,b_.getInt64(0)),SYNTREL_DEPTH_LIMIT);
+        wrapper_guard(b_.CreateICmpULE(bits,b_.getInt32(maximum_bigint_bits)),SYNTREL_BIGINT_CONFIGURATION);
+        wrapper_guard(b_.CreateICmpUGE(args_size,b_.getInt64(entry_.args_bytes)),SYNTREL_BAD_ARGUMENT);
         if (!process_) {
             if (entry_.result.variable_encoding())
-                wrapper_guard(b_.CreateICmpUGE(output_size,b_.getInt64(entry_.result_bytes)),NEW_LANG_OUTPUT_SIZE);
-            else wrapper_guard(b_.CreateICmpEQ(output_size,b_.getInt64(entry_.result_bytes)),NEW_LANG_BAD_ARGUMENT);
+                wrapper_guard(b_.CreateICmpUGE(output_size,b_.getInt64(entry_.result_bytes)),SYNTREL_OUTPUT_SIZE);
+            else wrapper_guard(b_.CreateICmpEQ(output_size,b_.getInt64(entry_.result_bytes)),SYNTREL_BAD_ARGUMENT);
         }
 
         if (blob_parameters)
-            wrapper_guard(b_.CreateICmpULE(blob_limit,b_.getInt64(maximum_blob_bytes)),NEW_LANG_BLOB_CONFIGURATION);
+            wrapper_guard(b_.CreateICmpULE(blob_limit,b_.getInt64(maximum_blob_bytes)),SYNTREL_BLOB_CONFIGURATION);
         if (entry_.list_runtime)
-            wrapper_guard(b_.CreateICmpULE(list_elements,b_.getInt64(maximum_list_elements)),NEW_LANG_LIST_CONFIGURATION);
+            wrapper_guard(b_.CreateICmpULE(list_elements,b_.getInt64(maximum_list_elements)),SYNTREL_LIST_CONFIGURATION);
         llvm::Value* ctx=nullptr;
         if (entry_.bigint_runtime) {
-            ctx=runtime("new_lang_big_context_create",ptr(),{i32(),i64()},{bits,live});
-            wrapper_guard(b_.CreateIsNotNull(ctx),NEW_LANG_BIGINT_MEMORY);
+            ctx=runtime("syntrel_big_context_create",ptr(),{i32(),i64()},{bits,live});
+            wrapper_guard(b_.CreateIsNotNull(ctx),SYNTREL_BIGINT_MEMORY);
             runtime_context_=ctx;
         }
         if (entry_.blob_runtime) {
-            auto* candidate=runtime("new_lang_blob_context_create",ptr(),{i64(),i64()},{blob_limit,blob_live});
-            big_wrapper_guard(b_.CreateIsNotNull(candidate),status(NEW_LANG_BLOB_MEMORY),ctx,peak);
+            auto* candidate=runtime("syntrel_blob_context_create",ptr(),{i64(),i64()},{blob_limit,blob_live});
+            big_wrapper_guard(b_.CreateIsNotNull(candidate),status(SYNTREL_BLOB_MEMORY),ctx,peak);
             blob_context_=candidate;
         }
         if (entry_.list_runtime) {
-            auto* big_domain=ctx?runtime("new_lang_big_domain",ptr(),{ptr()},{ctx}):null();
-            auto* blob_domain=blob_context_?runtime("new_lang_blob_domain",ptr(),{ptr()},{blob_context_}):null();
-            auto* candidate=runtime("new_lang_list_context_create",ptr(),{i64(),i64(),i64(),ptr(),ptr()},
+            auto* big_domain=ctx?runtime("syntrel_big_domain",ptr(),{ptr()},{ctx}):null();
+            auto* blob_domain=blob_context_?runtime("syntrel_blob_domain",ptr(),{ptr()},{blob_context_}):null();
+            auto* candidate=runtime("syntrel_list_context_create",ptr(),{i64(),i64(),i64(),ptr(),ptr()},
                 {list_elements,list_live,list_work,big_domain,blob_domain});
-            big_wrapper_guard(b_.CreateIsNotNull(candidate),status(NEW_LANG_LIST_MEMORY),ctx,peak);
+            big_wrapper_guard(b_.CreateIsNotNull(candidate),status(SYNTREL_LIST_MEMORY),ctx,peak);
             list_context_=candidate;
         }
         auto* offset=b_.CreateAlloca(i64(),nullptr,"args.offset");
@@ -3317,7 +3317,7 @@ class Generator {
         std::vector<llvm::Value*> params={steps,error_site,depth};
         if (guarded_stack_) {
             auto* floor=wrapper->getArg(wrapper->arg_size()-1);
-            big_wrapper_guard(room_for_call(floor),status(NEW_LANG_STACK_LIMIT),ctx,peak);
+            big_wrapper_guard(room_for_call(floor),status(SYNTREL_STACK_LIMIT),ctx,peak);
             params.push_back(floor);
         }
         if (partition_) params.push_back(make_context({ctx,blob_context_,list_context_,console_context_,files_remaining_,capture_remaining_}));
@@ -3340,7 +3340,7 @@ class Generator {
             params.push_back(value);
             if (root_.borrowed(i)) handles(t,value,borrowed_inputs);
         }
-        check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(NEW_LANG_BAD_ARGUMENT));
+        check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(SYNTREL_BAD_ARGUMENT));
         // Decoded owned inputs transfer into the root frame. A borrowed
         // input remains wrapper-owned until the callee acquired its result.
         auto* primary=target_function(root_.name);
@@ -3361,7 +3361,7 @@ class Generator {
         if (!borrowed_inputs.empty()) {
             if (entry_.list_runtime) {
                 auto* refs=b_.CreateAlloca(ref_type(),b_.getInt64(borrowed_inputs.size()),"root.borrowed");
-                auto* released=runtime("new_lang_list_transfer",i32(),{ptr(),ptr(),i64(),ptr(),i64()},
+                auto* released=runtime("syntrel_list_transfer",i32(),{ptr(),ptr(),i64(),ptr(),i64()},
                     {list_context_,null(),b_.getInt64(0),pack_refs(borrowed_inputs,refs),b_.getInt64(borrowed_inputs.size())});
                 check(b_.CreateICmpEQ(released,status(0)),released);
             } else {
@@ -3374,21 +3374,21 @@ class Generator {
                         {domain,null(),b_.getInt64(0),slots,b_.getInt64(refs.size())});
                     check(b_.CreateICmpEQ(released,status(0)),released);
                 };
-                release("new_lang_big_transfer",ctx,borrowed_inputs.big);
-                release("new_lang_blob_transfer",blob_context_,borrowed_inputs.blob);
+                release("syntrel_big_transfer",ctx,borrowed_inputs.big);
+                release("syntrel_blob_transfer",blob_context_,borrowed_inputs.blob);
             }
         }
         Handles result_handles;
         handles(entry_.result,value,result_handles);
         llvm::Value* expected_big=b_.getInt64(0),*expected_blob=b_.getInt64(0),*expected_list=b_.getInt64(0);
         for (auto* handle:result_handles.big)
-            expected_big=sat_add(expected_big,runtime("new_lang_big_payload",i64(),{ptr()},{handle}));
+            expected_big=sat_add(expected_big,runtime("syntrel_big_payload",i64(),{ptr()},{handle}));
         for (auto* handle:result_handles.blob)
-            expected_blob=sat_add(expected_blob,runtime("new_lang_blob_payload",i64(),{ptr()},{handle}));
+            expected_blob=sat_add(expected_blob,runtime("syntrel_blob_payload",i64(),{ptr()},{handle}));
         if (!result_handles.list.empty()) {
             auto* charge=entry_alloca(charge_type(),"result.charge");
             for (auto* handle:result_handles.list) {
-                runtime("new_lang_list_charge",b_.getVoidTy(),{ptr(),ptr()},{handle,charge});
+                runtime("syntrel_list_charge",b_.getVoidTy(),{ptr(),ptr()},{handle,charge});
                 auto* measured=b_.CreateLoad(charge_type(),charge);
                 expected_big=sat_add(expected_big,b_.CreateExtractValue(measured,{0}));
                 expected_blob=sat_add(expected_blob,b_.CreateExtractValue(measured,{1}));
@@ -3397,11 +3397,11 @@ class Generator {
         }
         auto verify_retained=[&](std::string_view symbol,llvm::Value* c,llvm::Value* expected) {
             if (!c) return;
-            check(b_.CreateICmpEQ(runtime(symbol,i64(),{ptr()},{c}),expected),status(NEW_LANG_INTERNAL));
+            check(b_.CreateICmpEQ(runtime(symbol,i64(),{ptr()},{c}),expected),status(SYNTREL_INTERNAL));
         };
-        verify_retained("new_lang_big_live",ctx,expected_big);
-        verify_retained("new_lang_blob_live",blob_context_,expected_blob);
-        verify_retained("new_lang_list_live",list_context_,expected_list);
+        verify_retained("syntrel_big_live",ctx,expected_big);
+        verify_retained("syntrel_blob_live",blob_context_,expected_blob);
+        verify_retained("syntrel_list_live",list_context_,expected_list);
         if (process_) project_process(value,output);
         else {
             output=result_storage(mode,output,output_size,value,check);
@@ -3413,7 +3413,7 @@ class Generator {
     void wrapper(detail::ResultBuffer mode) {
         runtime_context_=blob_context_=list_context_=nullptr;slot_scratch_.clear();
         auto* signature=llvm::FunctionType::get(i32(),{ptr(),i64(),ptr(),i64(),i64(),i64(),ptr()},false);
-        auto* wrapper=llvm::Function::Create(signature,llvm::GlobalValue::ExternalLinkage,"new_lang_entry",module_);
+        auto* wrapper=llvm::Function::Create(signature,llvm::GlobalValue::ExternalLinkage,"syntrel_entry",module_);
         wrapper=stack_entry(wrapper);
         auto arg=wrapper->arg_begin();
         llvm::Value* args=&*arg++;
@@ -3424,7 +3424,7 @@ class Generator {
         llvm::Value* depth=&*arg++;
         llvm::Value* error_site=&*arg++;
         b_.SetInsertPoint(llvm::BasicBlock::Create(context_,"entry",wrapper));
-        wrapper_guard(b_.CreateIsNotNull(error_site),NEW_LANG_BAD_ARGUMENT);
+        wrapper_guard(b_.CreateIsNotNull(error_site),SYNTREL_BAD_ARGUMENT);
         b_.CreateAlignedStore(status(0),error_site,llvm::Align(1));
         bool dynamic_args=std::any_of(entry_.parameters.begin(),entry_.parameters.end(),[](const Type& t){return t.variable_encoding();});
         auto* valid_args=dynamic_args?b_.CreateICmpUGE(args_size,b_.getInt64(entry_.args_bytes)):
@@ -3433,14 +3433,14 @@ class Generator {
             b_.CreateICmpEQ(output_size,b_.getInt64(entry_.result_bytes));
         auto* valid_ptr=b_.CreateIsNotNull(output);
         if (entry_.args_bytes) valid_ptr=b_.CreateAnd(valid_ptr,b_.CreateIsNotNull(args));
-        wrapper_guard(b_.CreateAnd(valid_ptr,valid_args),NEW_LANG_BAD_ARGUMENT);
-        wrapper_guard(valid_result,entry_.result.variable_encoding()?NEW_LANG_OUTPUT_SIZE:NEW_LANG_BAD_ARGUMENT);
+        wrapper_guard(b_.CreateAnd(valid_ptr,valid_args),SYNTREL_BAD_ARGUMENT);
+        wrapper_guard(valid_result,entry_.result.variable_encoding()?SYNTREL_OUTPUT_SIZE:SYNTREL_BAD_ARGUMENT);
         auto* steps=b_.CreateAlloca(i64(),nullptr,"steps");
         b_.CreateAlignedStore(budget,steps,llvm::Align(8));
         std::vector<llvm::Value*> params={steps,error_site,depth};
         if (guarded_stack_) {
             auto* floor=wrapper->getArg(wrapper->arg_size()-1);
-            wrapper_guard(room_for_call(floor),NEW_LANG_STACK_LIMIT);
+            wrapper_guard(room_for_call(floor),SYNTREL_STACK_LIMIT);
             params.push_back(floor);
         }
         params.push_back(null());
@@ -3449,8 +3449,8 @@ class Generator {
         auto check=[&](llvm::Value* condition,llvm::Value* failure) { wrapper_guard(condition,static_cast<int32_t>(llvm::cast<llvm::ConstantInt>(failure)->getZExtValue())); };
         for (const auto& t:entry_.parameters)
             params.push_back(decode(t,args,args_size,offset,check));
-        check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(NEW_LANG_BAD_ARGUMENT));
-        wrapper_guard(b_.CreateICmpNE(depth,b_.getInt64(0)),NEW_LANG_DEPTH_LIMIT);
+        check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(SYNTREL_BAD_ARGUMENT));
+        wrapper_guard(b_.CreateICmpNE(depth,b_.getInt64(0)),SYNTREL_DEPTH_LIMIT);
         auto* returned=b_.CreateCall(target_function(root_.name),params);
         auto* code=b_.CreateExtractValue(returned,{0});
         auto* success=llvm::BasicBlock::Create(context_,"success",wrapper);
@@ -3465,22 +3465,22 @@ class Generator {
         b_.CreateRet(status(0));
     }
     void float_wrapper() {
-        const auto* symbol=process_?"new_lang_process_entry":detail::native_entry_symbol(entry_);
+        const auto* symbol=process_?"syntrel_process_entry":detail::native_entry_symbol(entry_);
         auto* body=module_.getFunction(symbol);
-        body->setName("new_lang_float_body");
+        body->setName("syntrel_float_body");
         body->setLinkage(llvm::GlobalValue::InternalLinkage);
         body->addFnAttr(llvm::Attribute::NoInline);
         auto* wrapper=llvm::Function::Create(body->getFunctionType(),llvm::GlobalValue::ExternalLinkage,symbol,module_);
         b_.SetInsertPoint(llvm::BasicBlock::Create(context_,"entry",wrapper));
-        auto* scope=b_.CreateAlloca(llvm::ArrayType::get(i64(),sizeof(new_lang_float_scope)/sizeof(uint64_t)));
+        auto* scope=b_.CreateAlloca(llvm::ArrayType::get(i64(),sizeof(syntrel_float_scope)/sizeof(uint64_t)));
         std::vector<llvm::Value*> args;
         for (auto& arg:wrapper->args()) args.push_back(&arg);
         const auto sink_index=process_?4:entry_.io_runtime?args.size()-4:args.size();
-        auto* sink=runtime("new_lang_float_enter",ptr(),{ptr(),ptr()},{scope,
+        auto* sink=runtime("syntrel_float_enter",ptr(),{ptr(),ptr()},{scope,
             sink_index<args.size()?args[sink_index]:null()});
         if (sink_index<args.size()) args[sink_index]=sink;
         auto* outcome=b_.CreateCall(body,args);
-        runtime("new_lang_float_leave",b_.getVoidTy(),{ptr()},{scope});
+        runtime("syntrel_float_leave",b_.getVoidTy(),{ptr()},{scope});
         b_.CreateRet(outcome);
     }
 
@@ -3567,17 +3567,17 @@ public:
 } // namespace
 
 namespace {
-detail::PreparedNative new_module(const NativeOptions& options,new_lang_bundle_cpu cpu=NEW_LANG_BUNDLE_GENERIC) {
+detail::PreparedNative new_module(const NativeOptions& options,syntrel_bundle_cpu cpu=SYNTREL_BUNDLE_GENERIC) {
     detail::PreparedNative generated;
     generated.context=std::make_unique<llvm::LLVMContext>();
     generated.target=machine(options,cpu);
-    generated.module=std::make_unique<llvm::Module>("new_lang",*generated.context);
+    generated.module=std::make_unique<llvm::Module>("syntrel",*generated.context);
     generated.module->setTargetTriple(generated.target->getTargetTriple());
     generated.module->setDataLayout(generated.target->createDataLayout());
     return generated;
 }
 detail::PreparedNative prepare(const NativeGraph& code,const Function& root,const NativeOptions& options,
-                               bool process,std::optional<ProcessSource> source={},new_lang_bundle_cpu cpu=NEW_LANG_BUNDLE_GENERIC,
+                               bool process,std::optional<ProcessSource> source={},syntrel_bundle_cpu cpu=SYNTREL_BUNDLE_GENERIC,
                                detail::ResultBuffer mode=detail::ResultBuffer::Caller) {
     // A retry builds an entirely private LLVM module. No code has been
     // published or executed while generating the argument decoder.
@@ -3604,7 +3604,7 @@ struct FrameSizes final : llvm::DiagnosticHandler {
 };
 void fill_stack_window(llvm::SmallVectorImpl<char>& bytes,uint64_t size) {
     auto image=llvm::object::ObjectFile::createObjectFile(
-        llvm::MemoryBufferRef({bytes.data(),bytes.size()},"new_lang"));
+        llvm::MemoryBufferRef({bytes.data(),bytes.size()},"syntrel"));
     if (!image) codegen_error(llvm::toString(image.takeError()));
     for (auto section:(*image)->sections()) {
         auto name=section.getName();
@@ -3665,7 +3665,7 @@ NativeEntry detail::describe_native_entry(const Function& root,bool process) {
 }
 detail::PreparedNative detail::prepare_native(const VerifiedModule& input,std::string_view name,const NativeOptions& options,ResultBuffer mode) {
     const auto& root=input.function(name);
-    return prepare(native_graph(input,root),root,options,false,{},NEW_LANG_BUNDLE_GENERIC,mode);
+    return prepare(native_graph(input,root),root,options,false,{},SYNTREL_BUNDLE_GENERIC,mode);
 }
 detail::PreparedNative detail::prepare_process(const VerifiedModule& input,const NativeOptions& options,
                                                 std::optional<ProcessSource> metadata) {
@@ -3762,38 +3762,38 @@ public:
     }
 };
 }
-new_lang_bundle_cpu host_bundle_specialization() {
+syntrel_bundle_cpu host_bundle_specialization() {
     llvm::Triple target(llvm::Triple::normalize(llvm::sys::getDefaultTargetTriple()));
-    if (target.getArch()==llvm::Triple::aarch64) return NEW_LANG_BUNDLE_ARM_CSSC;
-    if (target.getArch()==llvm::Triple::x86_64 && target.isOSLinux()) return NEW_LANG_BUNDLE_X86_V3;
-    return NEW_LANG_BUNDLE_GENERIC;
+    if (target.getArch()==llvm::Triple::aarch64) return SYNTREL_BUNDLE_ARM_CSSC;
+    if (target.getArch()==llvm::Triple::x86_64 && target.isOSLinux()) return SYNTREL_BUNDLE_X86_V3;
+    return SYNTREL_BUNDLE_GENERIC;
 }
 ProcessObject emit_process_component(const VerifiedModule& verified,const ProcessProfile& profile,ProcessSource source,
-                                     new_lang_bundle_cpu cpu,bool trace) {
+                                     syntrel_bundle_cpu cpu,bool trace) {
     NativeOptions options;
     options.process_limits.trace_calls=trace;
     return emit_process_component(verified,profile,source,cpu,options);
 }
 ProcessObject emit_process_component(const VerifiedModule& verified,const ProcessProfile& profile,ProcessSource source,
-                                     new_lang_bundle_cpu cpu,const NativeOptions& options) {
+                                     syntrel_bundle_cpu cpu,const NativeOptions& options) {
     const auto& root=verified.entrypoint();
     auto generated=prepare(native_graph(verified,root),root,options,true,source,cpu);
     auto& module=*generated.module;
-    auto* entry=module.getFunction("new_lang_process_entry");
-    auto* metadata=module.getNamedGlobal("new_lang_process_info");
-    entry->setName(NEW_LANG_BUNDLE_ENTRY_SYMBOL);
+    auto* entry=module.getFunction("syntrel_process_entry");
+    auto* metadata=module.getNamedGlobal("syntrel_process_info");
+    entry->setName(SYNTREL_BUNDLE_ENTRY_SYMBOL);
     llvm::IRBuilder<> builder(*generated.context);
     ProfileConstants profiles(module);
     auto* type=llvm::StructType::get(*generated.context,{builder.getInt32Ty(),builder.getInt32Ty(),profiles.type,
                                                         metadata->getValueType()});
-    auto* value=llvm::ConstantStruct::get(type,{builder.getInt32(sizeof(new_lang_bundle_info)),builder.getInt32(cpu),
+    auto* value=llvm::ConstantStruct::get(type,{builder.getInt32(sizeof(syntrel_bundle_info)),builder.getInt32(cpu),
                                                profiles.profile(profile),metadata->getInitializer()});
-    new llvm::GlobalVariable(module,type,true,llvm::GlobalValue::ExternalLinkage,value,NEW_LANG_BUNDLE_INFO_SYMBOL);
+    new llvm::GlobalVariable(module,type,true,llvm::GlobalValue::ExternalLinkage,value,SYNTREL_BUNDLE_INFO_SYMBOL);
     metadata->eraseFromParent();
     verify_llvm(module);
     return process_artifact(generated);
 }
-ProcessObject emit_bundle_index(std::span<const ProcessProfile> profiles,new_lang_bundle_cpu cpu,const NativeOptions& options) {
+ProcessObject emit_bundle_index(std::span<const ProcessProfile> profiles,syntrel_bundle_cpu cpu,const NativeOptions& options) {
     auto generated=new_module(options);
     const auto& limits=options.process_limits;
     auto& module=*generated.module;
@@ -3807,10 +3807,10 @@ ProcessObject emit_bundle_index(std::span<const ProcessProfile> profiles,new_lan
                                          llvm::ConstantArray::get(array,values),"bundle.profiles");
     auto* type=llvm::StructType::get(*generated.context,{builder.getInt32Ty(),builder.getInt32Ty(),builder.getPtrTy()});
     auto* index=llvm::ConstantStruct::get(type,{builder.getInt32(values.size()),builder.getInt32(cpu),table});
-    new llvm::GlobalVariable(module,type,true,llvm::GlobalValue::ExternalLinkage,index,"new_lang_bundle_profiles_v2");
+    new llvm::GlobalVariable(module,type,true,llvm::GlobalValue::ExternalLinkage,index,"syntrel_bundle_profiles_v2");
     const uint32_t timeouts[]={limits.wall_ms,limits.output_timeout_ms};
     auto* policy=llvm::ConstantDataArray::get(*generated.context,timeouts);
-    new llvm::GlobalVariable(module,policy->getType(),true,llvm::GlobalValue::ExternalLinkage,policy,"new_lang_bundle_timeouts_v1");
+    new llvm::GlobalVariable(module,policy->getType(),true,llvm::GlobalValue::ExternalLinkage,policy,"syntrel_bundle_timeouts_v1");
     verify_llvm(module);
     return process_artifact(generated);
 }

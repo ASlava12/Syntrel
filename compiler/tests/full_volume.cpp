@@ -41,7 +41,7 @@ int main() {
         written=0;
         failure=0;
         auto code=lang::files::detail::write_using("report",payload,remaining,observe,::fsync);
-        if (code!=NEW_LANG_FILE_NO_SPACE || remaining || written!=expected ||
+        if (code!=SYNTREL_FILE_NO_SPACE || remaining || written!=expected ||
             failure!=(volume.f_favail<2?0:ENOSPC) || descriptors()!=initial) {
             std::fprintf(stderr,"attempt %u: status %d, bytes %zu, errno %d, remaining %llu, fds %d/%d\n",
                 attempt,code,written,failure,static_cast<unsigned long long>(remaining),descriptors(),initial);

@@ -18,7 +18,7 @@
 namespace lang {
 namespace {
 namespace fs=std::filesystem;
-constexpr std::string_view magic="new-lang-sources 1\n";
+constexpr std::string_view magic="syntrel-sources 1\n";
 [[noreturn]] void fail(std::string message) { throw Diagnostic("E_FETCH",std::move(message)); }
 
 void validate_https(std::string_view url) {
@@ -38,7 +38,7 @@ struct Repository {
         if (!executable) fail("Git executable not found");
         git=*executable;
         llvm::SmallString<256> temp;
-        if (auto ec=llvm::sys::fs::createUniqueDirectory("new-lang-fetch",temp))
+        if (auto ec=llvm::sys::fs::createUniqueDirectory("syntrel-fetch",temp))
             fail("cannot create temporary repository: "+ec.message());
         directory=temp.str().str();
     }
@@ -56,23 +56,23 @@ struct Repository {
         if (*command.begin()=="fetch") {
             if (!ca_file.empty()) args.insert(args.end(),{"-c","http.sslCAInfo="+ca_file});
             if (!helper.empty()) {
-                args.insert(args.begin()+1,"NEW_LANG_GIT_HELPER="+helper);
+                args.insert(args.begin()+1,"SYNTREL_GIT_HELPER="+helper);
                 // Git appends the operation to this fixed command. Only request credentials.
                 args.insert(args.end(),{"-c","credential.useHttpPath=true","-c",
-                    R"(credential.helper=!f() { if test "$1" = get; then exec "$NEW_LANG_GIT_HELPER" get; fi; }; f)"});
+                    R"(credential.helper=!f() { if test "$1" = get; then exec "$SYNTREL_GIT_HELPER" get; fi; }; f)"});
             }
         }
         args.insert(args.end(),command);
         auto result=child_process::stream({"/usr/bin/env",args.data(),args.size(),
             [](const void* input,std::size_t i)->std::string_view {return static_cast<const std::string*>(input)[i];}},input,output);
-        if (result.status!=NEW_LANG_CHILD_OK || result.signaled || result.detail)
+        if (result.status!=SYNTREL_CHILD_OK || result.signaled || result.detail)
             fail("Git "+*command.begin()+" failed while reading pinned package (check the URL, commit, TLS trust, credentials and Git installation)");
     }
 };
 
 bool source_name(std::string_view file) {
     if (file=="package.nlpkg") return true;
-    if (!file.ends_with(".lang")) return false;
+    if (!file.ends_with(".lsyn")) return false;
     file.remove_suffix(5);
     bool first=true;
     for (char c:file) {
@@ -318,7 +318,7 @@ std::string GitSources::acquire(const std::string& spec,bool transitive,bool ind
     const auto id=PackageGraph::digest(index?"registry:"+spec:spec);
     if (!packages_.contains(id)) {
         auto url=spec.substr(4,hash-4),commit=spec.substr(hash+1);
-        if (!fetch_) fail("missing Git snapshot for "+commit+"; run new-lang fetch <manifest>");
+        if (!fetch_) fail("missing Git snapshot for "+commit+"; run syntrel fetch <manifest>");
         insert(id,download(url,commit,index));
     }
     if (contains(id,"registry.nlindex")!=index) fail("incorrect Git snapshot kind");

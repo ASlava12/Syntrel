@@ -32,7 +32,7 @@ jobs:
             *-*) echo "Only -rc.N suffixes are supported: $tag" >&2; exit 1 ;;
             *) prerelease=false ;;
           esac
-          project=$(sed -n 's/^project(new_lang VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          project=$(sed -n 's/^project(syntrel VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           if [ "$base" != "$project" ]; then
             echo "Tag $tag does not match project version $project in CMakeLists.txt" >&2
             exit 1
@@ -109,7 +109,7 @@ jobs:
           set -eu
           python3 compiler/package-sdk.py --build build --config Release stage
           python3 compiler/package-sdk.py --verify stage
-          stage/bin/new-lang --version --json > sdk-version.json
+          stage/bin/syntrel --version --json > sdk-version.json
           python3 compiler/package-sdk.py \
             --archive "syntrel-sdk-${{ needs.meta.outputs.version }}-${{ matrix.target }}.tar.gz" stage
 

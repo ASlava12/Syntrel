@@ -40,7 +40,7 @@ def interrupt(action, existing):
             try:
                 assert select.select([child.stdout], [], [], 5)[0]
                 assert child.stdout.read(1) == b"!"
-                stage, = root.glob(".new-lang-write-*")
+                stage, = root.glob(".syntrel-write-*")
                 data = stage / "data"
                 assert data.read_bytes() == b"new"
                 if action == "kill":
@@ -106,7 +106,7 @@ def overlapping_writers(command, status):
             try:
                 assert select.select([early.stdout], [], [], 5)[0]
                 assert early.stdout.read(1) == b"!"
-                stage, = root.glob(".new-lang-write-*")
+                stage, = root.glob(".syntrel-write-*")
                 subprocess.run([sys.argv[1], "short", path], check=True, timeout=5)
                 assert path.read_bytes() == b"new\0bytes"
                 published = path.stat().st_ino

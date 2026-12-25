@@ -36,10 +36,10 @@ struct NativeEntry {
     std::uint64_t args_bytes{};
     std::uint64_t result_bytes{};
     std::vector<NativeSite> sites;
-    bool bigint_runtime{}; // selects new_lang_entry_big if no blob runtime
-    bool blob_runtime{}; // selects new_lang_entry_values if no List runtime
-    bool list_runtime{}; // selects new_lang_entry_lists if no console runtime
-    bool io_runtime{}; // selects new_lang_entry_io
+    bool bigint_runtime{}; // selects syntrel_entry_big if no blob runtime
+    bool blob_runtime{}; // selects syntrel_entry_values if no List runtime
+    bool list_runtime{}; // selects syntrel_entry_lists if no console runtime
+    bool io_runtime{}; // selects syntrel_entry_io
     bool float_runtime{},files_runtime{},capture_runtime{},task_runtime{};
     friend bool operator==(const NativeEntry&, const NativeEntry&) = default;
 };
@@ -92,12 +92,12 @@ ProcessObject emit_process_object(const VerifiedModule&,NativeOptions options={}
 
 struct ProcessProfile {std::string name,contract;};
 ProcessObject emit_process_component(const VerifiedModule&,const ProcessProfile&,ProcessSource,
-                                     new_lang_bundle_cpu cpu=NEW_LANG_BUNDLE_GENERIC,bool trace=false);
+                                     syntrel_bundle_cpu cpu=SYNTREL_BUNDLE_GENERIC,bool trace=false);
 ProcessObject emit_process_component(const VerifiedModule&,const ProcessProfile&,ProcessSource,
-                                     new_lang_bundle_cpu cpu,const NativeOptions& options);
-ProcessObject emit_bundle_index(std::span<const ProcessProfile>,new_lang_bundle_cpu cpu=NEW_LANG_BUNDLE_GENERIC,
+                                     syntrel_bundle_cpu cpu,const NativeOptions& options);
+ProcessObject emit_bundle_index(std::span<const ProcessProfile>,syntrel_bundle_cpu cpu=SYNTREL_BUNDLE_GENERIC,
                                 const NativeOptions& options={});
-new_lang_bundle_cpu host_bundle_specialization();
+syntrel_bundle_cpu host_bundle_specialization();
 
 struct ProcessObjectBuild {
     std::shared_ptr<const ProcessObject> artifact;

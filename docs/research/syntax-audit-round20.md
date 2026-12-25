@@ -40,8 +40,8 @@ function greet(
 CLI теперь позволяет получить информационное сопоставление одинаковым образом на обоих парсерах:
 
 ~~~sh
-./research/final_syntax/run-check.sh --doc-map examples/number_stats.lang
-./research/final_syntax/run-check.sh --engine deterministic --doc-map examples/number_stats.lang
+./research/final_syntax/run-check.sh --doc-map examples/number_stats.lsyn
+./research/final_syntax/run-check.sh --engine deterministic --doc-map examples/number_stats.lsyn
 ~~~
 
 Читается и проверяется та же версия исходника, из которой формируется JSON; файл не изменяется. Фактическая внешняя проверка на пробном файле с атрибутами, параметром и orphan-блоком дала одинаковое JSON-сопоставление. Текстовые подсказки не выдаются за предупреждения.

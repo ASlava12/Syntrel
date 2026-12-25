@@ -194,7 +194,7 @@ def physical_source_audit(engines,failures):
     # Verify the original read failure without inserting replacement data.
     invalid_bytes=0
     with tempfile.TemporaryDirectory(prefix="lang-coordinate-check-") as tmp:
-        path=Path(tmp)/"invalid.lang"
+        path=Path(tmp)/"invalid.lsyn"
         for prefix,tail in [
                 ("","ff"),("😀","c0af"),("имя\r\n# 😀 ","eda080"),
                 ("Aé\n","f4908080"),("val text = \"","e282"),

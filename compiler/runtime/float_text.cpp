@@ -28,19 +28,19 @@ struct NumericLocale {
 struct TextEnvironment {
     int caller_errno=errno;
     std::fenv_t caller{};
-    new_lang_float_scope scope{};
+    syntrel_float_scope scope{};
     bool saved=std::feholdexcept(&caller)==0;
     bool ready=false;
 
     TextEnvironment() {
         if (saved) {
-            new_lang_float_enter(&scope,nullptr);
+            syntrel_float_enter(&scope,nullptr);
             ready=std::fesetround(FE_TONEAREST)==0;
         }
     }
     ~TextEnvironment() {
         if (saved) {
-            new_lang_float_leave(&scope);
+            syntrel_float_leave(&scope);
             std::fesetenv(&caller);
         }
         errno=caller_errno;
@@ -81,33 +81,33 @@ const NumericLocale& numeric_locale() {
 }
 }
 
-int32_t new_lang_float_parse(const uint8_t* input,uint64_t size,uint32_t width,uint64_t* out) {
-    if (!out || (width!=32 && width!=64)) return NEW_LANG_FLOAT_TEXT_INTERNAL;
-    if (size>NEW_LANG_FLOAT_TEXT_MAX_INPUT) return NEW_LANG_FLOAT_TEXT_TOO_LONG;
-    if (!size || !input) return NEW_LANG_FLOAT_TEXT_INVALID;
+int32_t syntrel_float_parse(const uint8_t* input,uint64_t size,uint32_t width,uint64_t* out) {
+    if (!out || (width!=32 && width!=64)) return SYNTREL_FLOAT_TEXT_INTERNAL;
+    if (size>SYNTREL_FLOAT_TEXT_MAX_INPUT) return SYNTREL_FLOAT_TEXT_TOO_LONG;
+    if (!size || !input) return SYNTREL_FLOAT_TEXT_INVALID;
     const std::string_view text(reinterpret_cast<const char*>(input),static_cast<std::size_t>(size));
     if (text=="inf" || text=="+inf" || text=="-inf" || text=="nan") {
         const auto sign=magnitude_mask(width)+1;
         *out=text=="nan"?(width==32?0x7fc00000ull:0x7ff8000000000000ull):
                          infinity_bits(width)|(text=="-inf"?sign:0);
-        return NEW_LANG_FLOAT_TEXT_OK;
+        return SYNTREL_FLOAT_TEXT_OK;
     }
     using namespace lang::detail;
-    if (check_float_spelling(text)!=FloatSpelling::Valid) return NEW_LANG_FLOAT_TEXT_INVALID;
-    char spelling[NEW_LANG_FLOAT_TEXT_MAX_INPUT+1];
+    if (check_float_spelling(text)!=FloatSpelling::Valid) return SYNTREL_FLOAT_TEXT_INVALID;
+    char spelling[SYNTREL_FLOAT_TEXT_MAX_INPUT+1];
     std::size_t length=0;
     for (char c:text) if (c!='_') spelling[length++]=c;
     spelling[length]='\0';
     const TextEnvironment environment;
     const auto& locale=numeric_locale();
-    if (!environment.ready || !locale.value) return NEW_LANG_FLOAT_TEXT_INTERNAL;
+    if (!environment.ready || !locale.value) return SYNTREL_FLOAT_TEXT_INTERNAL;
     char* end=nullptr;
     auto bits=width==32?std::uint64_t(std::bit_cast<uint32_t>(direct_parse<float>(spelling,&end,locale))):
                        std::bit_cast<uint64_t>(direct_parse<double>(spelling,&end,locale));
-    if (end!=spelling+length) return NEW_LANG_FLOAT_TEXT_INTERNAL;
-    if ((bits&magnitude_mask(width))>=infinity_bits(width)) return NEW_LANG_FLOAT_TEXT_RANGE;
+    if (end!=spelling+length) return SYNTREL_FLOAT_TEXT_INTERNAL;
+    if ((bits&magnitude_mask(width))>=infinity_bits(width)) return SYNTREL_FLOAT_TEXT_RANGE;
     *out=bits;
-    return NEW_LANG_FLOAT_TEXT_OK;
+    return SYNTREL_FLOAT_TEXT_OK;
 }
 
 namespace {
@@ -115,7 +115,7 @@ template<class Float,class Bits> uint32_t format_finite(Bits bits,uint8_t* outpu
     const TextEnvironment environment;
     const auto& locale=numeric_locale();
     if (!environment.ready || !locale.value) return 0;
-    char spelling[NEW_LANG_FLOAT_TEXT_CAPACITY];
+    char spelling[SYNTREL_FLOAT_TEXT_CAPACITY];
     const auto value=std::bit_cast<Float>(bits);
     // Pick the first correctly rounded %g spelling whose direct parse
     // reproduces the input. max_digits10 bounds both the loop and the text.
@@ -137,7 +137,7 @@ template<class Float,class Bits> uint32_t format_finite(Bits bits,uint8_t* outpu
 }
 }
 
-uint32_t new_lang_float_format(uint64_t bits,uint32_t width,uint8_t* output) {
+uint32_t syntrel_float_format(uint64_t bits,uint32_t width,uint8_t* output) {
     if (!output || (width!=32 && width!=64)) return 0;
     const auto magnitude=bits&magnitude_mask(width);
     const auto negative=(bits&(magnitude_mask(width)+1))!=0;

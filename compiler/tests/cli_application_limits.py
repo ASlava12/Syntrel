@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 cli = Path(sys.argv[1]).resolve()
-source = Path(__file__).resolve().parent / "fixtures/application_limits.lang"
+source = Path(__file__).resolve().parent / "fixtures/application_limits.lsyn"
 
 
 def run(*cmd, error=None, stdin=b"", test_failure=False):
@@ -23,9 +23,9 @@ def run(*cmd, error=None, stdin=b"", test_failure=False):
 
 brief = run(cli, "--help")
 full = run(cli, "--help", "all")
-assert b"new-lang build" in brief and b"--help all" in brief and b"--steps" not in brief
+assert b"syntrel build" in brief and b"--help all" in brief and b"--steps" not in brief
 usage = run(cli, "--help", "build")
-assert b"new-lang build " in usage and b"check-release" not in usage
+assert b"syntrel build " in usage and b"check-release" not in usage
 for option in (b"--process-attempts", b"--steps", b"--file-io-bytes", b"--list-work-bytes", b"--output-bytes"):
     assert option in full
 
@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as work:
         stdin=b":steps off\n:limits list-elements off\n:quit\n")
     assert not run(app, data)
 
-local = source.with_name("local_limits.lang")
+local = source.with_name("local_limits.lsyn")
 for mode in ("run", "jit"):
     assert run(cli, mode, local, "wide") == b"16777216\n"
     run(cli, mode, "--blob-bytes", "4194304", local, "wide", error=b"value exceeds byte budget")

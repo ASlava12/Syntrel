@@ -13,7 +13,7 @@ constexpr uint64_t automatic_chunk_size(uint64_t maximum) {
     return maximum<target?maximum:target;
 }
 struct ReadResult {
-    new_lang_file_status status;
+    syntrel_file_status status;
     std::string bytes{};
     uint64_t offset{};
     bool empty_line{}; // An empty record is distinct from EOF.
@@ -37,5 +37,5 @@ void read_group_masked(const std::string_view* paths,uint32_t count,uint32_t tex
                        uint64_t maximum,uint64_t headroom,uint64_t& remaining,ReadResult* results);
 void read_group(const std::string_view* paths,uint32_t count,uint32_t text_mask,bool propagate,
                 uint64_t maximum,uint64_t headroom,uint64_t& remaining,ReadResult* results);
-new_lang_file_status write(std::string_view path,std::string_view bytes,uint64_t& remaining,bool sync_data=false);
+syntrel_file_status write(std::string_view path,std::string_view bytes,uint64_t& remaining,bool sync_data=false);
 }

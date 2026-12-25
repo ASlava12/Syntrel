@@ -18,7 +18,7 @@ def execute(path, cases):
 
 
 def reject(source, code):
-    path = root / "bad.lang"
+    path = root / "bad.lsyn"
     path.write_text(source)
     p = subprocess.run([cli, "check", path], capture_output=True, timeout=10)
     if p.returncode != 1 or f"error[{code}]".encode() not in p.stderr:
@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as work:
         ("🌳猫\r\nabc\n".encode(), 0, b"Longest line: 3 Unicode scalars\n", b""),
         (b"ok\n\xff\n", 1, b"", b"Cannot read UTF-8 input\n"),
     ])
-    program = root / "source.lang"
+    program = root / "source.lsyn"
     counter = '''struct Counter:
     var position: Int
     var calls: Int = 0
@@ -368,7 +368,7 @@ with val rows = stdin.lines():
             ignore i
 ''', "E_MUST_USE")
 
-    execute(Path(sample).with_name("numbered_rows.lang"), [
+    execute(Path(sample).with_name("numbered_rows.lsyn"), [
         (b"\nname\nAda\n\nLinus\n", 0, b"Header at 2: name\n3: Ada\n5: Linus\n", b""),
         (b"\n\n", 2, b"", b"Missing header\n"),
         (b"\nname\n\xff\n", 1, b"Header at 2: name\n", b"Cannot read line 3\n"),

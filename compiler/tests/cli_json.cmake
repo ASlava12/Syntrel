@@ -22,7 +22,7 @@ endforeach()
 run(0 "" "^$" "${CLI}" build "${SOURCE}" "${dir}/stats")
 stats("${dir}/stats")
 
-file(WRITE "${dir}/model.lang" [=[module model
+file(WRITE "${dir}/model.lsyn" [=[module model
 
 @derive(Serialize)
 public struct Envelope[T]:
@@ -32,7 +32,7 @@ public struct Envelope[T]:
     active: Bool
     sequence: Wrapping[UInt[8]]
 ]=])
-file(WRITE "${dir}/probe.lang" [=[import std.json as codec
+file(WRITE "${dir}/probe.lsyn" [=[import std.json as codec
 from model import Envelope
 
 @derive(Serialize)
@@ -74,13 +74,13 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
 set(expected [=[{"a\"b":"ёж\u000a\u0000\u0009\"\\🙂","payload":[[1,0,-340282366920938463463374607431768211456],null],"active":true,"sequence":255}
 ]=])
 foreach(mode start start-jit)
-    run(0 "${expected}" "^$" "${CLI}" "${mode}" probe.lang)
+    run(0 "${expected}" "^$" "${CLI}" "${mode}" probe.lsyn)
 endforeach()
-run(0 "" "^$" "${CLI}" build probe.lang "${dir}/probe")
+run(0 "" "^$" "${CLI}" build probe.lsyn "${dir}/probe")
 run(0 "${expected}" "^$" "${dir}/probe")
 function(reject message body)
-    file(WRITE "${dir}/reject.lang" "from std import json\n${body}\n")
-    run(1 "" "${message}" "${CLI}" check reject.lang)
+    file(WRITE "${dir}/reject.lsyn" "from std import json\n${body}\n")
+    run(1 "" "${message}" "${CLI}" check reject.lsyn)
 endfunction()
 reject("E_DERIVE.*duplicate" [=[@derive(Serialize)
 struct Bad:
@@ -94,7 +94,7 @@ reject("E_DERIVE.*requires @derive" [=[struct Secret:
     key: Int
 function leak(value: Secret) -> Result[Text, json.JsonError]:
     return json.encode(value)]=])
-reject("E_DERIVE.*Bytes.*reject.lang:4" [=[@derive(Serialize)
+reject("E_DERIVE.*Bytes.*reject.lsyn:4" [=[@derive(Serialize)
 struct Bad:
     raw: List[Option[Bytes]]
 function leak(value: Bad) -> Result[Text, json.JsonError]:

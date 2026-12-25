@@ -10,8 +10,8 @@ cli = sys.argv[1]
 bench = runpy.run_path(str(Path(__file__).resolve().parents[1] / "benchmark-session.py"))
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    main = root / "main.lang"
-    worker = root / "worker.lang"
+    main = root / "main.lsyn"
+    worker = root / "worker.lsyn"
     main.write_text(bench["MAIN"])
     worker.write_text(bench["WORKER"].format(1000))
 
@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as work:
     assert 0 < partial[1] < 3, partial
 
     # Crossing the initial allocation size cannot change program validity.
-    large = root / "large.lang"
+    large = root / "large.lsyn"
     base = b"function count() -> Int:\n    return 0\n#"
     large.write_bytes(base.ljust(4*1024*1024, b"a"))
     accepted = subprocess.run([cli, "check", "--session", "--cache-bytes", "0", large],
@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as work:
             compare(4)
             worker.write_text(wide.replace("    return", '    ignore stdout.write_line("changed")\n    return'))
             compare(4, b"changed\n")
-            extra = root / "extra.lang"
+            extra = root / "extra.lsyn"
             extra.write_text("module extra\npublic function delta() -> UInt[64]:\n    return 1002\n")
             worker.write_text(wide.replace("module worker", "module worker\nfrom extra import delta")
                              .replace("1001", "delta()"))

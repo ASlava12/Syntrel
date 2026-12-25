@@ -12,9 +12,9 @@
 
 namespace lang {
 inline bool supports_bundle_cpu(uint32_t cpu) {
-    if (cpu==NEW_LANG_BUNDLE_GENERIC) return true;
+    if (cpu==SYNTREL_BUNDLE_GENERIC) return true;
 #if defined(__linux__) && defined(__x86_64__)
-    if (cpu!=NEW_LANG_BUNDLE_X86_V3) return false;
+    if (cpu!=SYNTREL_BUNDLE_X86_V3) return false;
     unsigned eax,ebx,ecx,edx;
     // v2 and v3 features carried by basic CPUID leaf 1. OSXSAVE makes
     // XGETBV legal. The result still has to enable XMM and YMM state.
@@ -30,7 +30,7 @@ inline bool supports_bundle_cpu(uint32_t cpu) {
     constexpr unsigned xmm_ymm=0x6;
     return (eax&xmm_ymm)==xmm_ymm;
 #elif defined(__linux__) && defined(__aarch64__)
-    if (cpu!=NEW_LANG_BUNDLE_ARM_CSSC) return false;
+    if (cpu!=SYNTREL_BUNDLE_ARM_CSSC) return false;
     // Linux UAPI allocates AT_HWCAP2 bit 34 to CSSC. Older headers
     // may omit the spelling even when the running kernel reports the bit.
 #ifdef HWCAP2_CSSC
@@ -40,7 +40,7 @@ inline bool supports_bundle_cpu(uint32_t cpu) {
 #endif
     return (getauxval(AT_HWCAP2)&cssc)!=0;
 #elif defined(__APPLE__) && defined(__aarch64__)
-    if (cpu!=NEW_LANG_BUNDLE_ARM_CSSC) return false;
+    if (cpu!=SYNTREL_BUNDLE_ARM_CSSC) return false;
     int supported=0;
     size_t size=sizeof(supported);
     return sysctlbyname("hw.optional.arm.FEAT_CSSC",&supported,&size,nullptr,0)==0

@@ -57,7 +57,7 @@ match input:
 
 ~~~sh
 ./research/final_syntax/run-check.sh --scope
-./research/final_syntax/run-check.sh --scope-map examples/number_stats.lang
+./research/final_syntax/run-check.sh --scope-map examples/number_stats.lsyn
 ./research/final_syntax/run-check.sh --all
 ~~~
 

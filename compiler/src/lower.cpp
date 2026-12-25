@@ -553,7 +553,7 @@ private:
             remove(value);
             const auto& type=declared.is_reader()?declared:declared.type_arguments[0];
             value=operation(Op::StreamBind,type,{},span,{},type.type_arguments[0].is_text()?
-                NEW_LANG_HANDOFF_TEXT:NEW_LANG_HANDOFF_BYTES);
+                SYNTREL_HANDOFF_TEXT:SYNTREL_HANDOFF_BYTES);
             if (declared.is_reader_wrapper())
                 value=operation(Op::MakeVariant,declared,{value},span,{},declared.reader_tag());
         } else if (declared.is_reader_wrapper()) {

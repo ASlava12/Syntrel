@@ -51,7 +51,7 @@ RELEASE_KEYS = ("sdk_format", "name", "version", "system", "processor", "llvm", 
 
 def release_info(info):
     if (not isinstance(info, dict) or type(info.get("sdk_format")) is not int
-            or info["sdk_format"] != 1 or info.get("name") != "new-lang"
+            or info["sdk_format"] != 1 or info.get("name") != "syntrel"
             or any(key not in info for key in RELEASE_KEYS)):
         raise ValueError("unrecognized SDK release metadata")
     versions = info["abi_versions"]
@@ -68,10 +68,10 @@ def release_info(info):
 def check_release_files(info, files):
     hashes = info["interface_sha256"]
     expected = {name: item["sha256"] for name, item in files.items()
-                if name.startswith("include/lang/") or name.startswith("share/new-lang/stdlib/")}
+                if name.startswith("include/lang/") or name.startswith("share/syntrel/stdlib/")}
     if (not isinstance(hashes, dict) or hashes != expected
             or not {"include/lang/native_abi.h", "include/lang/process_abi.h", "include/lang/bundle_abi.h",
-                    "share/new-lang/stdlib/std/json.lang"} <= hashes.keys()):
+                    "share/syntrel/stdlib/std/json.lsyn"} <= hashes.keys()):
         raise ValueError("SDK ABI headers or standard modules differ from compiler inputs")
 
 
@@ -98,9 +98,9 @@ def verify(root, *, with_manifest=False):
     for name in sorted(set(actual) | set(expected)):
         if name not in actual or actual[name] != expected.get(name):
             raise ValueError(f"SDK file missing, modified or unexpected: {name}")
-    if not {"bin/new-lang", "share/new-lang/sdk.json", "lib/new-lang/liblang_process_launcher.a"} <= actual.keys():
+    if not {"bin/syntrel", "share/syntrel/sdk.json", "lib/syntrel/liblang_process_launcher.a"} <= actual.keys():
         raise ValueError("incomplete SDK")
-    info = json.loads((root / "share/new-lang/sdk.json").read_text())
+    info = json.loads((root / "share/syntrel/sdk.json").read_text())
     if not isinstance(info, dict):
         raise ValueError("invalid SDK metadata")
     if saved["format"] == 2:
@@ -130,7 +130,7 @@ def archive_sdk(root, destination):
                 filename="", mode="wb", fileobj=stream, mtime=0, compresslevel=6) as compressed, \
                 tarfile.open(fileobj=compressed, mode="w|", format=tarfile.PAX_FORMAT) as tar:
             for name, entry in sorted(files.items()):
-                member = tarfile.TarInfo("new-lang-sdk/" + name)
+                member = tarfile.TarInfo("syntrel-sdk/" + name)
                 member.mode = entry["mode"]
                 member.size = entry["bytes"]
                 with (root / name).open("rb") as source:
@@ -140,7 +140,7 @@ def archive_sdk(root, destination):
         with tarfile.open(staged, "r|gz") as tar:
             for name, entry in sorted(files.items()):
                 member = tar.next()
-                if (not member or not member.isfile() or member.name != "new-lang-sdk/" + name
+                if (not member or not member.isfile() or member.name != "syntrel-sdk/" + name
                         or member.mode != entry["mode"] or member.size != entry["bytes"]):
                     raise ValueError(f"incorrect SDK archive member: {name}")
                 with tar.extractfile(member) as source:
@@ -158,7 +158,7 @@ def archive_sdk(root, destination):
 
 def read_selection(home):
     current = home / "current"
-    journal = home / ".new-lang-selection.json"
+    journal = home / ".syntrel-selection.json"
     if not os.path.lexists(journal) and not os.path.lexists(current):
         return None, None
     if journal.is_symlink() or not journal.is_file():
@@ -194,21 +194,21 @@ def check_candidate(root, pinned, *, probe=True):
         raise ValueError("previously selected SDK has changed")
     if not probe:
         return pinned
-    info = json.loads((root / "share/new-lang/sdk.json").read_text())
-    if not (isinstance(info, dict) and info.get("name") == "new-lang"
+    info = json.loads((root / "share/syntrel/sdk.json").read_text())
+    if not (isinstance(info, dict) and info.get("name") == "syntrel"
             and info.get("system") == os.uname().sysname
             and isinstance(info.get("architectures"), list)
             and os.uname().machine in info["architectures"] and info.get("llvm")):
         raise ValueError("incompatible SDK metadata or host")
     # Probe only during activation, managed update or rollback.
-    cli = root / "bin/new-lang"
+    cli = root / "bin/syntrel"
     if "sdk_format" in info:
         probe_release(cli, info)
     elif "LLVM runtime: " + str(info["llvm"]) != output(cli, "--version").split("; ")[-1]:
         raise ValueError("SDK LLVM runtime mismatch")
     with tempfile.TemporaryDirectory() as tmp:
         pilot = Path(tmp) / "pilot"
-        subprocess.run([cli, "build", root / "share/new-lang/examples/log_summary.lang", pilot],
+        subprocess.run([cli, "build", root / "share/syntrel/examples/log_summary.lsyn", pilot],
                        cwd=tmp, check=True, timeout=60)
         result = subprocess.check_output([pilot], input=b'{"level":"INFO","message":"example"}\n',
                                          cwd=tmp, timeout=10)
@@ -261,7 +261,7 @@ def select_locked(home, candidate):
         journal.write_text(json.dumps(state, indent=2) + "\n")
         link = Path(tmp) / "current"
         link.symlink_to(candidate)
-        os.replace(journal, home / ".new-lang-selection.json")
+        os.replace(journal, home / ".syntrel-selection.json")
         os.replace(link, home / "current")
     print(f"Selected {candidate}")
 
@@ -274,7 +274,7 @@ def managed_kit(folder):
     root = folder / "sdk"
     if receipt.is_symlink() or not receipt.is_file() or root.is_symlink() or not root.is_dir():
         return None
-    if receipt.read_bytes() != ("new-lang-update 1 " + folder.name + "\n").encode():
+    if receipt.read_bytes() != ("syntrel-update 1 " + folder.name + "\n").encode():
         return None
     if set(folder.iterdir()) != {receipt, root}:
         return None
@@ -315,7 +315,7 @@ def update(home, build, config):
     home = home.resolve()
     home.mkdir(parents=True, exist_ok=True)
     with selection_lock(home):
-        if any(os.path.lexists(parent / "share/new-lang/sdk.json") for parent in (home, *home.parents)):
+        if any(os.path.lexists(parent / "share/syntrel/sdk.json") for parent in (home, *home.parents)):
             raise ValueError("selection directory must be outside the SDK")
         active, previous = read_selection(home)
         reuse = None
@@ -324,7 +324,7 @@ def update(home, build, config):
             if reuse.resolve(strict=True) != reuse:
                 raise ValueError("invalid active SDK path")
             check_candidate(reuse, active, probe=False)
-        store = home / ".new-lang-managed"
+        store = home / ".syntrel-managed"
         if store.is_symlink():
             raise ValueError("managed SDK directory cannot be a symlink")
         store.mkdir(mode=0o700, exist_ok=True)
@@ -347,7 +347,7 @@ def update(home, build, config):
             elif os.path.lexists(folder):
                 raise ValueError(f"managed SDK destination already exists: {folder}")
             else:
-                (incoming / "owner").write_text("new-lang-update 1 " + digest + "\n")
+                (incoming / "owner").write_text("syntrel-update 1 " + digest + "\n")
                 incoming.rename(folder)
             try:
                 select_locked(home, candidate)
@@ -380,7 +380,7 @@ def clone_or_copy(source, destination):
 
 
 class Relocation:
-    record = "share/new-lang/relocation.json"
+    record = "share/syntrel/relocation.json"
 
     def __init__(self, previous):
         self.previous = previous
@@ -398,7 +398,7 @@ class Relocation:
                     self.old = record["inputs"]
 
     def stage(self, source, target, changes):
-        name = "libexec/new-lang/" + target.name
+        name = "libexec/syntrel/" + target.name
         # Include every install_name_tool argument and the relocation recipe version.
         # Do not publish absolute build paths from the original Mach-O commands.
         digest = file_digest(source)
@@ -425,11 +425,11 @@ class Relocation:
 
 def stage_libraries(root, build, reuse=None):
     relocation = Relocation(reuse)
-    host = root / "libexec/new-lang"
-    licenses = root / "share/new-lang/licenses"
+    host = root / "libexec/syntrel"
+    licenses = root / "share/syntrel/licenses"
     host.mkdir(parents=True)
     licenses.mkdir()
-    program = root / "bin/new-lang"
+    program = root / "bin/syntrel"
     pending = [(program, program, False)]
     lld = (build / "compiler/sdk-lld.txt").read_text().strip()
     if lld:
@@ -516,9 +516,9 @@ def linux_dependencies(program):
 
 
 def stage_linux(root, reuse):
-    program = root / "bin/new-lang"
-    host = root / "libexec/new-lang"
-    licenses = root / "share/new-lang/licenses"
+    program = root / "bin/syntrel"
+    host = root / "libexec/syntrel"
+    licenses = root / "share/syntrel/licenses"
     host.mkdir(parents=True)
     licenses.mkdir()
     relocation = Relocation(reuse)
@@ -583,7 +583,7 @@ def package(build, destination, config, reuse=None):
             host_info = stage_linux(staging, reuse)
         else:
             stage_libraries(staging, build, reuse)
-        for archive in (staging / "lib/new-lang").glob("*.a"):
+        for archive in (staging / "lib/syntrel").glob("*.a"):
             normalize_archive(archive)
         for path in staging.rglob("*"):
             if path.is_file() and not path.is_symlink():
@@ -592,21 +592,21 @@ def package(build, destination, config, reuse=None):
         staging.rename(root)
         smoke = runpy.run_path(str(Path(__file__).parent / "tests/cli_sdk.py"))["smoke"]
         smoke(root, work)
-        metadata = root / "share/new-lang/sdk.json"
+        metadata = root / "share/syntrel/sdk.json"
         info = json.loads(metadata.read_text())
-        release = probe_release(root / "bin/new-lang", info)
-        info["host_libraries"] = "libexec/new-lang"
+        release = probe_release(root / "bin/syntrel", info)
+        info["host_libraries"] = "libexec/syntrel"
         if sys.platform == "linux":
             info.update(host_info)
-            if linux_dependencies(root / "bin/new-lang") != {
+            if linux_dependencies(root / "bin/syntrel") != {
                     name: root / info["host_libraries"] / name
                     for package in info["host_packages"].values() for name in package["libraries"]}:
                 raise ValueError("Linux SDK dependencies changed after relocation")
         else:
             lld = root / info["host_libraries"] / "ld64.lld"
             info["lld"] = output(lld, "--version") if lld.exists() else None
-            info["architectures"] = output("/usr/bin/lipo", "-archs", root / "bin/new-lang").split()
-            deployment = re.search(r"^\s*minos ([0-9.]+)$", output("/usr/bin/otool", "-l", root / "bin/new-lang"), re.M)
+            info["architectures"] = output("/usr/bin/lipo", "-archs", root / "bin/syntrel").split()
+            deployment = re.search(r"^\s*minos ([0-9.]+)$", output("/usr/bin/otool", "-l", root / "bin/syntrel"), re.M)
             if deployment:
                 info["compiler_deployment_target"] = deployment.group(1)
         metadata.write_text(json.dumps(info, indent=2)+"\n")

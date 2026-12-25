@@ -18,23 +18,23 @@ with tempfile.TemporaryDirectory() as work:
         return p
 
     # Inspect the actual task example without touching files or running its tasks.
-    task_code = (root / "parallel.lang").read_text().split("@entry")[0]
+    task_code = (root / "parallel.lsyn").read_text().split("@entry")[0]
     for mode in ([], ["--jit"]):
         query = task_code + '\n:effects measure("missing-a", "missing-b")\n'
         result = run(cli, "repl", *mode, stdin=query)
         assert result.stdout == "[io, suspend]\n" and not result.stderr, result
 
-    for source in root.glob("*.lang"):
+    for source in root.glob("*.lsyn"):
         run(cli, "check", source.name)
     for mode in ([], ["--jit"], ["--both"], ["--aot"]):
-        assert "3 passed, 0 failed" in run(cli, "test", *mode, "stats_test.lang").stdout
+        assert "3 passed, 0 failed" in run(cli, "test", *mode, "stats_test.lsyn").stdout
     repl = run(cli, "repl", stdin="val x = 6\nx * 7\n:type x\n:mode jit\nx * 7\n:quit\n")
     assert repl.stdout.splitlines() == ["42", "Int", "42"], repl
     for mode in ("run", "jit"):
         for args, result in [(("square", "12"), "144"), (("next_byte", "255"), "0"),
                              (("clamp", "18", "0", "10"), "10")]:
-            assert run(cli, mode, "numbers.lang", *args).stdout.strip() == result
-        failure = run(cli, mode, "numbers.lang", "clamp", "18", "10", "0", status=1)
+            assert run(cli, mode, "numbers.lsyn", *args).stdout.strip() == result
+        failure = run(cli, mode, "numbers.lsyn", "clamp", "18", "10", "0", status=1)
         assert "E_PRECONDITION" in failure.stderr, failure
 
     (root / "values.txt").write_text("12\n\n -4 \n")
@@ -60,14 +60,14 @@ with tempfile.TemporaryDirectory() as work:
     if sys.argv[3:] == ["1"] and Path("/usr/bin/sort").is_file():
         cases["sort_lines"] = [((), "apple\npear", 0)]
     for name, calls in cases.items():
-        source = name + ".lang"
+        source = name + ".lsyn"
         run(cli, "build", source, name)
         for args, expected, code in calls:
             for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / name,)):
                 p = run(*cmd, *args, status=code)
                 assert p.stdout == expected + "\n" and not p.stderr, p
 
-    source = "save_report.lang"
+    source = "save_report.lsyn"
     run(cli, "build", source, "save_report")
     for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "save_report",)):
         target = root / "отчёт.txt"
@@ -78,9 +78,9 @@ with tempfile.TemporaryDirectory() as work:
         assert not p.stdout and p.stderr == "Не удалось сохранить отчёт\n", p
         p = run(*cmd, status=2)
         assert not p.stdout and p.stderr == "Укажите путь и текст отчёта\n", p
-        assert not list(root.glob(".new-lang-write-*"))
+        assert not list(root.glob(".syntrel-write-*"))
 
-    source = "packet.lang"
+    source = "packet.lsyn"
     run(cli, "build", source, "packet")
     header = b"\x01\x1f\x90\x04\x00"
     for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "packet",)):
@@ -95,14 +95,14 @@ with tempfile.TemporaryDirectory() as work:
             assert not p.stdout and p.stderr == msg + "\n", p
 
     # Four outputs from a billion-element source with a one-element list budget.
-    source = "lazy_squares.lang"
+    source = "lazy_squares.lsyn"
     budget = ("--list-elements", "1")
     run(cli, "build", *budget, source, "lazy_squares")
     for cmd in ((cli, "start", *budget, source), (cli, "start-jit", *budget, source), (root / "lazy_squares",)):
         p = run(*cmd)
         assert p.stdout == "0\n4\n16\n36\n" and not p.stderr, p
 
-    source = "sum_squares.lang"
+    source = "sum_squares.lsyn"
     budget = ("--list-elements", "1")
     run(cli, "build", *budget, source, "sum_squares")
     for cmd in ((cli, "start", *budget, source), (cli, "start-jit", *budget, source), (root / "sum_squares",)):
@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory() as work:
             p = run(*cmd, fields, status=2)
             assert not p.stdout and p.stderr == f"Ожидалось число, получено «{rejected}»\n", p
 
-    source = "fields.lang"
+    source = "fields.lsyn"
     run(cli, "build", source, "fields")
     for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "fields",)):
         p = run(*cmd, " 12,-4, 7")
@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory() as work:
             p = run(*cmd, line, status=2)
             assert not p.stdout and p.stderr == f"Поле {index}: ожидалось целое число\n", p
 
-    source = "setting.lang"
+    source = "setting.lsyn"
     run(cli, "build", source, "setting")
     for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "setting",)):
         p = run(*cmd, " url =a=b", "имя=Дима", "пусто=", "ключ= значение ")
@@ -131,7 +131,7 @@ with tempfile.TemporaryDirectory() as work:
             p = run(*cmd, line, "unused=x", status=2)
             assert not p.stdout and p.stderr == message + "\n", p
 
-    source = "ports.lang"
+    source = "ports.lsyn"
     run(cli, "build", source, "ports")
     for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "ports",)):
         for name, port in (("http", 80), ("https", 443)):
@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory() as work:
             assert not p.stdout and p.stderr == message + "\n", p
 
     # A two-element list budget accommodates the distinct keys, not all lines.
-    source = "frequencies.lang"
+    source = "frequencies.lsyn"
     budget = ("--list-elements", "2")
     run(cli, "build", *budget, source, "frequencies")
     stream = "Зима\r\n Лето \nЗима\n" * 50 + "Лето"
@@ -171,7 +171,7 @@ with tempfile.TemporaryDirectory() as work:
         assert not failed.stdout and failed.stderr == "Превышен лимит групп: 128\n", failed
 
 
-    source = "positive.lang"
+    source = "positive.lsyn"
     run(cli, "build", source, "positive")
     for args, content, status, out, err in (
         ((), None, 64, "", "positive FILE\n"),
@@ -187,7 +187,7 @@ with tempfile.TemporaryDirectory() as work:
             result = run(*command, *args, status=status)
             assert result.stdout == out and result.stderr == err, result
 
-    source = "json_tags.lang"
+    source = "json_tags.lsyn"
     run(cli, "build", "--list-elements", "3", source, "json_tags")
     for args, status, out, err in (
         ((), 64, "", "Укажите JSON-массив строк\n"),
@@ -201,7 +201,7 @@ with tempfile.TemporaryDirectory() as work:
             result = run(*command, *args, status=status)
             assert result.stdout == out and result.stderr == err, result
 
-    source = "json_names.lang"
+    source = "json_names.lsyn"
     run(cli, "build", source, "json_names")
     for raw, status, out, err in (
         ('{"users":[{"name":"Ира","id":1},{"name":"Лев"}]}', 0, "Ира, Лев\n", ""),
@@ -215,7 +215,7 @@ with tempfile.TemporaryDirectory() as work:
             result = run(*command, raw, status=status)
             assert result.stdout == out and result.stderr == err, result
 
-    source = "json_users.lang"
+    source = "json_users.lsyn"
     run(cli, "build", source, "json_users")
     for raw, status, out, err in (
         ('{"users":[{"user_id":7,"name":"Ира"},{"user_id":8,"name":"Лев","email":"lev@example.org"}]}',
@@ -255,7 +255,7 @@ with tempfile.TemporaryDirectory() as work:
         result = run(*command, "--file", "missing.json", status=1)
         assert not result.stdout and result.stderr == "Не удалось прочитать файл\n", result
 
-    recovery = "recover_input.lang"
+    recovery = "recover_input.lsyn"
     run(cli, "build", recovery, "recover_input")
     for command in ([cli, "start", recovery], [cli, "start-jit", recovery], [root / "recover_input"]):
         for prefix, suffix in [(b"abc", b""), (b"", b"\xfftail"), (b"a"*4095, b"\xf0\x9fX\0tail"),

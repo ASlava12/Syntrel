@@ -1,5 +1,5 @@
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
-set(tmp "${BUILD_ROOT}/new-lang-script-${id}")
+set(tmp "${BUILD_ROOT}/syntrel-script-${id}")
 file(MAKE_DIRECTORY "${tmp}")
 function(fail message)
     file(REMOVE_RECURSE "${tmp}")
@@ -18,7 +18,7 @@ foreach(mode start start-jit)
 endforeach()
 run(0 "" "^$" "${CLI}" build "${SCRIPT}" "${out}")
 run(0 "Hello, world!\n" "^$" "${out}" "${invalid}")
-set(src "${tmp}/root.lang")
+set(src "${tmp}/root.lsyn")
 file(WRITE "${src}" [=[
 defer:
     ignore console.write_line("cleanup")

@@ -6,9 +6,9 @@ import tempfile
 
 
 def session(root, jit):
-    model = root / "pkg" / "model.lang"
+    model = root / "pkg" / "model.lsyn"
     model.parent.mkdir()
-    api = root / "api.lang"
+    api = root / "api.lsyn"
     original = """module pkg.model
 public struct Item[T]:
     value: T
@@ -30,10 +30,10 @@ from pkg.model import Item, score
 public function read(x: Item[Int]) -> Int:
     return score(x)
 """)
-    empty = root / "empty.lang"
+    empty = root / "empty.lsyn"
     empty.write_text("")
-    (root / "script.lang").write_text('ignore console.write_line("unexpected")\n')
-    (root / "extra.lang").write_text("module extra\nfrom pkg.model import Item\n")
+    (root / "script.lsyn").write_text('ignore console.write_line("unexpected")\n')
+    (root / "extra.lsyn").write_text("module extra\nfrom pkg.model import Item\n")
     args = [sys.argv[1], "repl", *jit]
     if jit:
         args += ["--root", str(root)]
@@ -79,7 +79,7 @@ public function read(x: Item[Int]) -> Int:
         send(":reload\ncurrent()", "17")
         send("import script\ncurrent()", "17")
         # A failed cell must not pin the sources of a newly imported module.
-        fresh = root / "fresh.lang"
+        fresh = root / "fresh.lsyn"
         fresh.write_text("public function read() -> Int:\n    return 3\n")
         send(':reset\nfrom fresh import (\n    read,\n)\nassert false, "rollback"\n\n42', "42")
         fresh.write_text("public function read() -> Int:\n    return 9\n")
@@ -93,7 +93,7 @@ public function read(x: Item[Int]) -> Int:
         if proc.returncode != 1 or out or err.count("error[") != 6:
             raise AssertionError((proc.returncode, out, err))
         for text in ("E_REPL_RELOAD", "binding 'items'", "binding 'vacant'", "unknown_variable",
-                     "model.lang:", "E_IMPORT", "E_MODULE", "E_ASSERT", "rollback"):
+                     "model.lsyn:", "E_IMPORT", "E_MODULE", "E_ASSERT", "rollback"):
             if text not in err:
                 raise AssertionError((text, err))
     finally:
@@ -110,7 +110,7 @@ for options in ([], ["--jit"]):
 # invalidate that code even when the exact same command follows.
 with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
     root = Path(work)
-    mod = root / "calc.lang"
+    mod = root / "calc.lsyn"
     mod.write_text("public function read() -> Int:\n    return 3\n")
     args = [sys.argv[1], "repl", "--root", str(root), "--jit"]
     with subprocess.Popen(args, cwd=root.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -133,7 +133,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
 # report the version that ran, even through a saved function after reload.
 for options in ([], ["--jit"]):
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
-        source = Path(work) / "calc.lang"
+        source = Path(work) / "calc.lsyn"
         source.write_text("public function div(x: Int) -> Int:\n    return 17 // x\n")
         args = [sys.argv[1], "repl", "--trace", "--root", work, *options]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -145,10 +145,10 @@ for options in ([], ["--jit"]):
             out, err = proc.communicate(":reload\nold(0)\ncalc.div(0)\n", timeout=10)
             parts = err.split("error[E_DIVIDE_ZERO]")
             if (proc.returncode != 1 or out or len(parts) != 3 or parts[0]
-                    or "calc.lang [<repl:2>]:2:15" not in parts[1]
+                    or "calc.lsyn [<repl:2>]:2:15" not in parts[1]
                     or "return 17 // x" not in parts[1] or "return 99 // x" in parts[1]
                     or "called from: <repl:5>:1:1" not in parts[1]
-                    or "calc.lang:2:15" not in parts[2] or "return 99 // x" not in parts[2]):
+                    or "calc.lsyn:2:15" not in parts[2] or "return 99 // x" not in parts[2]):
                 raise AssertionError((out, err))
 
 # More than 16 MiB of distinct assignments over time must fit when only the

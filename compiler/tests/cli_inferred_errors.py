@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as work:
         note.write_text("Привет")
         run([*command, note], out="Привет\n")
 
-    source = root / "program.lang"
+    source = root / "program.lsyn"
     source.write_text('''
 function a(i: Int) -> Result[Int]:
     if i == 0:
@@ -177,7 +177,7 @@ function main() -> Result[Unit]:
     assert "lambda uses local '?'" in reject(source, "E_INFER")
 
     # The read-only lookup of a public error goes through module aliases.
-    lib = root / "lib.lang"
+    lib = root / "lib.lsyn"
     lib.write_text('''module lib
 public struct Broken:
     code: Int
@@ -253,9 +253,9 @@ read_number(true)?
 # A receiver can depend on a later associated function. Its postcondition
 # sees the concrete result and parameters, without body-local bindings.
 with tempfile.TemporaryDirectory() as work:
-    source = Path(work) / "methods.lang"
+    source = Path(work) / "methods.lsyn"
     app = Path(work) / "methods"
-    methods = Path(example).with_name("method_errors.lang").read_text()
+    methods = Path(example).with_name("method_errors.lsyn").read_text()
     interface = '''
 interface Fetch[E]:
     function read(self: Self) -> Result[Int, E]
@@ -287,9 +287,9 @@ assert Sensor(42).read()? == 42
 # Contract substitution must precede inspecting the return type. R itself
 # can become a Result after substituting the interface arguments.
 with tempfile.TemporaryDirectory() as work:
-    source = Path(work) / "generic.lang"
+    source = Path(work) / "generic.lsyn"
     app = Path(work) / "generic"
-    generic = Path(example).with_name("generic_method_errors.lang").read_text()
+    generic = Path(example).with_name("generic_method_errors.lsyn").read_text()
     indirect = '''
 interface Value[R]:
     function read(self: Self) -> R
@@ -339,8 +339,8 @@ function main() -> Result[Unit]:
     ])
 
     # Substituted error types must obey the public owner's visibility.
-    lib = Path(work) / "lib.lang"
-    source = Path(work) / "program.lang"
+    lib = Path(work) / "lib.lsyn"
+    source = Path(work) / "program.lsyn"
     lib.write_text('''module lib
 public interface Fetch[T, E]:
     function read(self: Self) -> Result[T, E]
@@ -368,9 +368,9 @@ function main() -> Result[Unit]:
 # Errors are inferred independently per specialization, also for method
 # owners, higher-order calls, and unions built from multiple invocations.
 with tempfile.TemporaryDirectory() as work:
-    source = Path(work) / "specialized.lang"
+    source = Path(work) / "specialized.lsyn"
     app = Path(work) / "specialized"
-    example_program = Path(example).with_name("specialized_errors.lang").read_text()
+    example_program = Path(example).with_name("specialized_errors.lsyn").read_text()
     union = '''function require[T](ok: Bool, reason: T) -> Result[Int]:
     if not ok:
         return Err(reason)
@@ -456,8 +456,8 @@ bad(3)
 # A generic API may return a private type supplied by the caller, but it
 # must not reveal a private declaration from its own module.
 with tempfile.TemporaryDirectory() as work:
-    lib = Path(work) / "lib.lang"
-    source = Path(work) / "program.lang"
+    lib = Path(work) / "lib.lsyn"
+    source = Path(work) / "program.lsyn"
     lib.write_text('''module lib
 struct Secret:
     code: Int
@@ -481,7 +481,7 @@ function main() -> Result[Unit]:
 # When a later specialization is lowered early, keep its closure contiguous
 # with the owner in both the MIR cache and the AOT function list.
 with tempfile.TemporaryDirectory() as work:
-    source = Path(work) / "bundle.lang"
+    source = Path(work) / "bundle.lsyn"
     app = Path(work) / "bundle"
     original = '''function top() -> Result[Int]:
     return middle("offline", true)
@@ -533,7 +533,7 @@ for options in ([], ["--jit"]):
     ], cell
 
 with tempfile.TemporaryDirectory() as work:
-    source = Path(work) / "choice.lang"
+    source = Path(work) / "choice.lsyn"
     source.write_text(choice+"val value: Result[Int, Text] = choose(true)\nignore value\n")
     failed = subprocess.run([cli, "check", source], text=True, capture_output=True, timeout=15)
     assert failed.returncode == 1 and "found Result[Int, Int | Text]" in failed.stderr, failed

@@ -38,9 +38,9 @@ public:
     // Metadata remains available; execution afterwards is rejected.
     JitMemoryStats unload();
     Value execute(const std::vector<Value>& arguments={},ExecutionLimits limits={},
-                  ExecutionMetrics* metrics=nullptr,const new_lang_console_sink* sink=nullptr) const;
-    new_lang_process_outcome execute_process(std::span<const uint8_t> packed_args,
-                                            const new_lang_console_sink* sink=nullptr) const;
+                  ExecutionMetrics* metrics=nullptr,const syntrel_console_sink* sink=nullptr) const;
+    syntrel_process_outcome execute_process(std::span<const uint8_t> packed_args,
+                                            const syntrel_console_sink* sink=nullptr) const;
 private:
     static JitProgram compile_impl(const VerifiedModule&,std::string_view,NativeOptions,JitLimits,bool process);
     struct Impl;

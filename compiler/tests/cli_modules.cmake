@@ -1,5 +1,5 @@
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
-set(dir "${BUILD_ROOT}/new-lang-modules-${id}")
+set(dir "${BUILD_ROOT}/syntrel-modules-${id}")
 file(MAKE_DIRECTORY "${dir}/math" "${dir}/app")
 function(fail message)
     file(REMOVE_RECURSE "${dir}")
@@ -11,8 +11,8 @@ function(run expect expected_out expected_err)
         fail("${ARGN} returned ${status}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-set(root "${dir}/main.lang")
-set(numbers "${dir}/math/numbers.lang")
+set(root "${dir}/main.lsyn")
+set(numbers "${dir}/math/numbers.lsyn")
 set(out "${dir}/example")
 file(WRITE "${numbers}" [=[module math.numbers
 from math.extra import scale
@@ -40,14 +40,14 @@ public function unused(values: List[Text], huge: Int) -> Result[Int, ConsoleErro
     console.write_line("unused public function")?
     return Ok(huge)
 ]=])
-file(WRITE "${dir}/math/extra.lang" [=[import math.numbers as own_cycle
+file(WRITE "${dir}/math/extra.lsyn" [=[import math.numbers as own_cycle
 public function scale(value: Int[32]) -> Int[32]:
     return value * 2 + own_cycle.zero()
 @entry
 function other_launch():
     assert false, "dependency entry ran"
 ]=])
-file(WRITE "${dir}/app/internal.lang" [=[import math.extra as same
+file(WRITE "${dir}/app/internal.lsyn" [=[import math.extra as same
 public function inner() -> Int[32]:
     return same.scale(4)
 function invisible() -> Int[32]:
@@ -100,7 +100,7 @@ endforeach()
 run(0 "" "^$" "${CLI}" build "${root}" "${out}")
 run(7 "" "^$" "${out}")
 execute_process(COMMAND "${NM}" "${out}" RESULT_VARIABLE status OUTPUT_VARIABLE symbols ERROR_VARIABLE err)
-if(NOT status STREQUAL "0" OR symbols MATCHES "(^|\n)[0-9A-Fa-f \t]*[A-Za-z][ \t]+_?new_lang_(big|blob|list|console|float)_" OR NOT symbols MATCHES "new_lang_process_entry")
+if(NOT status STREQUAL "0" OR symbols MATCHES "(^|\n)[0-9A-Fa-f \t]*[A-Za-z][ \t]+_?syntrel_(big|blob|list|console|float)_" OR NOT symbols MATCHES "syntrel_process_entry")
     fail("unexpected runtime symbols in granular AOT output [${symbols}] [${err}]")
 endif()
 run(1 "" "E_IO.*output must differ from source path" "${CLI}" build "${root}" "${numbers}")
@@ -130,7 +130,7 @@ if(NOT status STREQUAL "0" OR NOT err STREQUAL "" OR NOT generated_count EQUAL 2
     fail("unexpected native build session [${builds}] [${err}]")
 endif()
 run(7 "" "^$" "${out}")
-file(GLOB leftovers "${dir}/.new-lang-link*")
+file(GLOB leftovers "${dir}/.syntrel-link*")
 if(leftovers)
     fail("build session left temporary objects [${leftovers}]")
 endif()
@@ -148,13 +148,13 @@ file(WRITE "${numbers}" "${original_numbers}")
 
 file(WRITE "${root}" "import math.numbers\nnumbers.invalid_when_called()\n")
 foreach(mode start start-jit)
-    run(1 "" "numbers.lang:18:5" "${CLI}" "${mode}" "${root}")
+    run(1 "" "numbers.lsyn:18:5" "${CLI}" "${mode}" "${root}")
 endforeach()
 run(0 "" "^$" "${CLI}" build "${root}" "${out}")
-run(1 "" "numbers.lang:18:5" "${out}")
+run(1 "" "numbers.lsyn:18:5" "${out}")
 
 file(WRITE "${root}" "import math.numbers\nnumbers.adjust(1)\n")
-run(1 "" "E_VISIBILITY.*adjust.*numbers.lang" "${CLI}" check "${root}")
+run(1 "" "E_VISIBILITY.*adjust.*numbers.lsyn" "${CLI}" check "${root}")
 file(WRITE "${root}" "from math.numbers import adjust\n")
 run(1 "" "E_VISIBILITY.*adjust" "${CLI}" check "${root}")
 file(WRITE "${root}" "import math.numbers as scores\nimport math.extra as scores\n")
@@ -178,26 +178,26 @@ public function read(x: Hidden) -> Unit:
 run(1 "" "E_VISIBILITY.*public declaration exposes nonpublic type" "${CLI}" check "${root}")
 
 if(UNIX)
-    set(alias "${dir}/number-alias.lang")
+    set(alias "${dir}/number-alias.lsyn")
     file(CREATE_LINK "${numbers}" "${alias}")
     file(WRITE "${root}" "import math.numbers\nimport number_alias\n")
-    file(RENAME "${alias}" "${dir}/number_alias.lang")
+    file(RENAME "${alias}" "${dir}/number_alias.lsyn")
     run(1 "" "E_MODULE.*one source file" "${CLI}" check "${root}")
 
     file(MAKE_DIRECTORY "${dir}/nested" "${dir}/a")
-    file(WRITE "${dir}/nested/root.lang" "import outside\n")
-    file(WRITE "${dir}/outside.lang" "public function f() -> Int:\n    return 3\n")
-    file(CREATE_LINK "${dir}/outside.lang" "${dir}/nested/outside.lang" SYMBOLIC)
-    run(1 "" "E_IMPORT.*outside the root source directory" "${CLI}" check "${dir}/nested/root.lang")
+    file(WRITE "${dir}/nested/root.lsyn" "import outside\n")
+    file(WRITE "${dir}/outside.lsyn" "public function f() -> Int:\n    return 3\n")
+    file(CREATE_LINK "${dir}/outside.lsyn" "${dir}/nested/outside.lsyn" SYMBOLIC)
+    run(1 "" "E_IMPORT.*outside the root source directory" "${CLI}" check "${dir}/nested/root.lsyn")
 
-    file(WRITE "${dir}/a::b.lang" "import a.b\nfunction f() -> Int:\n    return b.f() + 1\n")
-    file(WRITE "${dir}/a/b.lang" "public function f() -> Int:\n    return 2\n")
-    run(0 "3\n" "^$" "${CLI}" run "${dir}/a::b.lang" f)
+    file(WRITE "${dir}/a::b.lsyn" "import a.b\nfunction f() -> Int:\n    return b.f() + 1\n")
+    file(WRITE "${dir}/a/b.lsyn" "public function f() -> Int:\n    return 2\n")
+    run(0 "3\n" "^$" "${CLI}" run "${dir}/a::b.lsyn" f)
 endif()
 
 # A local project beyond the old byte, module and import budgets. Each
 # layer shares the leaf, with distinct aliases for the imported names.
-file(WRITE "${dir}/leaf.lang" "public function answer() -> Int[32]:\n    return 42\n")
+file(WRITE "${dir}/leaf.lsyn" "public function answer() -> Int[32]:\n    return 42\n")
 set(edges "")
 foreach(index RANGE 1 32)
     string(APPEND edges "import leaf as alias${index}\n")
@@ -206,7 +206,7 @@ set(entry "")
 string(REPEAT "x" 131072 padding)
 foreach(index RANGE 1 129)
     string(APPEND entry "import layer${index}\n")
-    file(WRITE "${dir}/layer${index}.lang" "${edges}#${padding}\npublic function value() -> Int[32]:\n    return alias32.answer()\n")
+    file(WRITE "${dir}/layer${index}.lsyn" "${edges}#${padding}\npublic function value() -> Int[32]:\n    return alias32.answer()\n")
 endforeach()
 file(WRITE "${root}" "${entry}function read() -> Int[32]:\n    return layer129.value()\n")
 run(0 "42\n" "^$" "${CLI}" run "${root}" read)

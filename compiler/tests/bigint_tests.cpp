@@ -11,7 +11,7 @@
 using namespace lang;
 namespace {
 const Type A=Type::big_integer(), B=Type::boolean(), U32=Type::natural(32);
-const Span site{"bigint.lang",10,18};
+const Span site{"bigint.lsyn",10,18};
 std::size_t checks{};
 void check(bool ok,std::string_view what) {
     ++checks;

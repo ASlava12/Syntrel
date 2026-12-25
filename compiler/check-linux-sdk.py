@@ -55,12 +55,12 @@ def main():
     sdk = args.sdk.resolve(strict=True)
     package = runpy.run_path(str(Path(__file__).with_name("package-sdk.py")))
     package["verify"](sdk)
-    info = json.loads((sdk / "share/new-lang/sdk.json").read_text())
+    info = json.loads((sdk / "share/syntrel/sdk.json").read_text())
     if info["system"] != "Linux":
         parser.error("expected a Linux SDK")
     point = "/opt/New Lang SDK"
-    cli = point + "/bin/new-lang"
-    source = point + "/share/new-lang/examples/log_summary.lang"
+    cli = point + "/bin/syntrel"
+    source = point + "/share/syntrel/examples/log_summary.lsyn"
     sample = b'{"level":"INFO","message":"example"}\n'
     expected = summarize(io.BytesIO(sample))
     with machine(args.developer_image, sdk) as run:
@@ -91,7 +91,7 @@ def main():
         app = run("cat", "/tmp/summary")
         print(version, flush=True)
     with machine(args.runtime_image) as run:
-        run("sh", "-ec", f'test ! -e "{point}"; for tool in g++ cc clang new-lang; do '
+        run("sh", "-ec", f'test ! -e "{point}"; for tool in g++ cc clang syntrel; do '
                          'if command -v "$tool"; then exit 1; fi; done')
         run("sh", "-ec", "cat > summary && chmod +x summary", data=app)
         links = run("ldd", "/tmp/summary").decode()

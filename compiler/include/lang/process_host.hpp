@@ -69,8 +69,8 @@ inline std::vector<uint8_t> pack_argv(int count,char* const* argv,const Argument
 }
 inline int32_t console_write(void*,uint32_t stream,const uint8_t* data,uint64_t size,uint64_t* written) {
     *written=0;
-    if (stream!=NEW_LANG_CONSOLE_STDOUT && stream!=NEW_LANG_CONSOLE_STDERR) return 1;
-    const int fd=stream==NEW_LANG_CONSOLE_STDERR?2:1;
+    if (stream!=SYNTREL_CONSOLE_STDOUT && stream!=SYNTREL_CONSOLE_STDERR) return 1;
+    const int fd=stream==SYNTREL_CONSOLE_STDERR?2:1;
     unsigned interrupted=0;
     while (*written<size) {
         auto count=std::min<uint64_t>(size-*written,64*1024);

@@ -2,16 +2,16 @@
 #include "lang/native.hpp"
 
 namespace lang::detail {
-inline constexpr char component_symbol[]="new_lang_component_v1";
+inline constexpr char component_symbol[]="syntrel_component_v1";
 inline constexpr std::size_t component_contract_limit=4*1024*1024;
 inline constexpr std::uint32_t component_site_limit=1024*1024;
 enum ComponentFlag : std::uint32_t { ComponentBigint=1, ComponentBlob=2, ComponentList=4, ComponentIO=8, ComponentFloat=16, ComponentTrace=32 };
 struct ComponentMetadata {
     std::uint32_t size,flags,site_count,reserved;
-    new_lang_process_text contract;
+    syntrel_process_text contract;
     std::uint64_t args_bytes,result_bytes;
-    const new_lang_process_site* sites;
-    new_lang_process_site entry;
+    const syntrel_process_site* sites;
+    syntrel_process_site entry;
 };
 static_assert(sizeof(void*)!=8 || (sizeof(ComponentMetadata)==128 && offsetof(ComponentMetadata,entry)==56));
 std::string component_contract(const Function&,bool process=false);

@@ -18,7 +18,7 @@ def run(*cmd, error=None):
 
 
 with tempfile.TemporaryDirectory() as work:
-    source = Path(work) / "numbers.lang"
+    source = Path(work) / "numbers.lsyn"
     app = Path(work) / "numbers"
     rng = random.Random(338)
     widths = (1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 65535, 65536, 65537, 131073)

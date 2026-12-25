@@ -297,18 +297,18 @@ std::vector<Value> entry_arguments(const Function& f,int count,char** argv) {
     for (int i=0;i<count;++i) args.push_back(Value::blob(Type::text(),std::string(argv[i])));
     return {Value::list(Type::list(Type::text()),std::move(args))};
 }
-int entry_status(const Type& type,new_lang_process_outcome result) {
+int entry_status(const Type& type,syntrel_process_outcome result) {
     const Type* error=type.is_result()?&type.type_arguments[1]:nullptr;
     ProcessErrors layout(error);
     if (!valid_process_outcome(result,error!=nullptr,layout.variants.size(),layout.console))
         throw Diagnostic("E_INTERNAL","invalid native process outcome");
-    if (result.kind==NEW_LANG_PROCESS_SUCCESS) return static_cast<int>(result.detail);
+    if (result.kind==SYNTREL_PROCESS_SUCCESS) return static_cast<int>(result.detail);
     std::cerr<<"error[E_ENTRY_ERR]: "<<process_host::err_message(layout.name,
         !layout.variants.empty()?std::string_view(layout.variants.at(result.detail)):std::string_view{},
         layout.console && result.detail==1,result.written)<<'\n';
     return 1;
 }
-new_lang_process_outcome entry_projection(const Value& result) {
+syntrel_process_outcome entry_projection(const Value& result) {
     const Value* status=&result;
     if (result.type.is_result()) {
         if (result.bits.getZExtValue()==1) {
@@ -317,12 +317,12 @@ new_lang_process_outcome entry_projection(const Value& result) {
             const auto& error=grouped?raw.elements.at(0):raw;
             auto tag=error.type.is_sum()?static_cast<uint32_t>(error.bits.getZExtValue()):UINT32_MAX;
             if (grouped) tag=ProcessErrors(&raw.type).offsets.at(raw.bits.getZExtValue())+(error.type.is_sum()?tag:0);
-            return {NEW_LANG_PROCESS_ERR,tag,error.type==Type::console_error() && tag==1?
+            return {SYNTREL_PROCESS_ERR,tag,error.type==Type::console_error() && tag==1?
                 error.elements.at(0).bits.getZExtValue():0};
         }
         status=&result.elements.at(0);
     }
-    return {NEW_LANG_PROCESS_SUCCESS,status->type==Type::unit()?0u:static_cast<uint32_t>(status->elements.at(0).bits.getZExtValue()),0};
+    return {SYNTREL_PROCESS_SUCCESS,status->type==Type::unit()?0u:static_cast<uint32_t>(status->elements.at(0).bits.getZExtValue()),0};
 }
 
 bool terminal_input() {
@@ -510,7 +510,7 @@ class Repl {
     }
 
     Value evaluate(const VerifiedModule& module,const std::vector<Value>& arguments,
-                   const new_lang_console_sink& sink,const std::string& file,
+                   const syntrel_console_sink& sink,const std::string& file,
                    const std::string& source,bool stable,std::uint32_t slot) {
         bool native=jit_;
         if (native) {
@@ -1185,7 +1185,7 @@ public:
             if ((fn.inferred_effects&effect_io) && !process_host::prepare_console())
                 throw Diagnostic("E_IO","cannot configure console pipe error handling",fn.span);
             if (fn.inferred_effects&effect_io) std::cout.flush();
-            const new_lang_console_sink sink{nullptr,&process_host::console_write};
+            const syntrel_console_sink sink{nullptr,&process_host::console_write};
             std::uint32_t slot=1;
             while (code_.modules.contains(slot)) {
                 if (slot==UINT32_MAX)
@@ -1626,16 +1626,16 @@ int check_api(int argc,char** argv,SourceProject& project) {
 }
 
 void help(std::ostream& out,bool full=false) {
-    out<<"new-lang\n";
+    out<<"syntrel\n";
     if (!full) {
         out
-       <<"  new-lang start <file> [arguments...]   Run a program\n"
-       <<"  new-lang build <file> <executable>     Build an executable\n"
-       <<"  new-lang check <file>                  Check a program\n"
-       <<"  new-lang test <file>...                Run tests\n"
-       <<"  new-lang repl                          Open the interactive prompt\n";
-        out<<"  new-lang --help <command>              Show command usage\n"
-           <<"  new-lang --help all                    Show all commands and options\n";
+       <<"  syntrel start <file> [arguments...]   Run a program\n"
+       <<"  syntrel build <file> <executable>     Build an executable\n"
+       <<"  syntrel check <file>                  Check a program\n"
+       <<"  syntrel test <file>...                Run tests\n"
+       <<"  syntrel repl                          Open the interactive prompt\n";
+        out<<"  syntrel --help <command>              Show command usage\n"
+           <<"  syntrel --help all                    Show all commands and options\n";
         return;
     }
     out<<"\nApplication limits are optional. Place options before the source path.\n"
@@ -1643,44 +1643,44 @@ void help(std::ostream& out,bool full=false) {
              <<"    --list-elements N --list-live-bytes N --list-work-bytes N --blob-bytes N --blob-live-bytes N\n"
              <<"  I/O for start, start-jit, build and build-bundle: --file-io-bytes N --output-bytes N --output-timeout-ms N\n"
              <<"  Optional application limits: --wall-ms N --process-attempts N\n"
-             <<"  new-lang --version [--json]\n"
+             <<"  syntrel --version [--json]\n"
              <<"  --trace on repl, test, run, jit, start, start-jit or build shows up to 32 callers on failure\n"
-             <<"  new-lang repl [--steps N] [--jit] [--root directory]\n"
-             <<"  new-lang fetch [--update] [--ca-file <pem>] [--credential-helper <https-url> <executable>]... <manifest>\n"
-             <<"  new-lang registry-add [--client <file>]... [--test-client <file>]... [--target <host|triple>]... [--ca-file <pem>] [--credential-helper <https-url> <executable>]... <registry.nlindex> <git+https-url#commit>\n"
-             <<"  new-lang check-registry <previous-index> <next-index>\n"
-             <<"  new-lang lock [--check] <manifest>\n"
+             <<"  syntrel repl [--steps N] [--jit] [--root directory]\n"
+             <<"  syntrel fetch [--update] [--ca-file <pem>] [--credential-helper <https-url> <executable>]... <manifest>\n"
+             <<"  syntrel registry-add [--client <file>]... [--test-client <file>]... [--target <host|triple>]... [--ca-file <pem>] [--credential-helper <https-url> <executable>]... <registry.nlindex> <git+https-url#commit>\n"
+             <<"  syntrel check-registry <previous-index> <next-index>\n"
+             <<"  syntrel lock [--check] <manifest>\n"
              <<"  Source commands accept --package <manifest> [--locked] immediately after the command (except check-api)\n"
-             <<"  new-lang check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
-             <<"  new-lang check-api <old-module> <new-module> [--client <file>]...\n"
-             <<"  new-lang test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] <file>...\n"
-             <<"  new-lang check <file>\n"
-             <<"  new-lang check --session [--cache-bytes N] <file>\n"
-             <<"  new-lang check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
-             <<"  new-lang effects <file> [function]\n"
-             <<"  new-lang run [--steps N] <file> <function> [typed arguments...]\n"
-             <<"  new-lang jit [--steps N] <file> <function> [typed arguments...]\n"
-             <<"  new-lang start [--steps N] <file> [arguments...]\n"
-             <<"  new-lang start-jit [--steps N] <file> [arguments...]\n"
-             <<"  new-lang build [-O0|-O2] [--steps N] <file> <executable>\n"
-             <<"  new-lang build [-O0|-O2] [--steps N] --session [--cache-bytes N] <file> <executable>\n"
+             <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
+             <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
+             <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] <file>...\n"
+             <<"  syntrel check <file>\n"
+             <<"  syntrel check --session [--cache-bytes N] <file>\n"
+             <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
+             <<"  syntrel effects <file> [function]\n"
+             <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
+             <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
+             <<"  syntrel start [--steps N] <file> [arguments...]\n"
+             <<"  syntrel start-jit [--steps N] <file> [arguments...]\n"
+             <<"  syntrel build [-O0|-O2] [--steps N] <file> <executable>\n"
+             <<"  syntrel build [-O0|-O2] [--steps N] --session [--cache-bytes N] <file> <executable>\n"
              <<"    In build --session, :opt -O0 or :opt -O2 changes optimization and rebuilds.\n"
              <<"    :trace on or :trace off rebuilds with or without caller locations.\n"
-             <<"  new-lang build-bundle [limits] [--trace] [--cpu-specialized] <new directory> <profile=source.lang>...\n"
-             <<"  new-lang build-component [--trace] <file> <function> <library>\n"
-             <<"  new-lang check-component <expected source> <function> <library>\n"
-             <<"  new-lang run-component <expected source> <function> <library> [typed arguments...]\n"
-             <<"  new-lang component-session <expected source> <function> <library> <declared|one-shot|pinned|cold=ms> [typed arguments...]\n"
-             <<"  new-lang emit-process [-O0|-O2] [limits] <file> <output> [target triple]\n"
-             <<"  new-lang emit-entry <file> <output> [target triple]\n"
-             <<"  new-lang emit-ir <file> <function>\n"
-             <<"  new-lang emit-object <file> <function> <output> [target triple]\n";
+             <<"  syntrel build-bundle [limits] [--trace] [--cpu-specialized] <new directory> <profile=source.lsyn>...\n"
+             <<"  syntrel build-component [--trace] <file> <function> <library>\n"
+             <<"  syntrel check-component <expected source> <function> <library>\n"
+             <<"  syntrel run-component <expected source> <function> <library> [typed arguments...]\n"
+             <<"  syntrel component-session <expected source> <function> <library> <declared|one-shot|pinned|cold=ms> [typed arguments...]\n"
+             <<"  syntrel emit-process [-O0|-O2] [limits] <file> <output> [target triple]\n"
+             <<"  syntrel emit-entry <file> <output> [target triple]\n"
+             <<"  syntrel emit-ir <file> <function>\n"
+             <<"  syntrel emit-object <file> <function> <output> [target triple]\n";
 }
 bool command_help(std::ostream& out,std::string_view command) {
     std::ostringstream all;
     help(all,true);
     std::istringstream lines(all.str());
-    const auto prefix="  new-lang "+std::string(command)+" ";
+    const auto prefix="  syntrel "+std::string(command)+" ";
     bool found=false;
     for (std::string line;std::getline(lines,line);) {
         if (!line.starts_with(prefix)) continue;
@@ -1715,9 +1715,9 @@ int main(int argc,char** argv) {
             std::string runtime=std::to_string(major)+"."+std::to_string(minor)+"."+std::to_string(patch);
             if (argc==3) {
                 static_assert(sdk::component==detail::component_symbol);
-                static_assert(sdk::bundle_entry==NEW_LANG_BUNDLE_ENTRY_SYMBOL);
-                static_assert(sdk::bundle_info==NEW_LANG_BUNDLE_INFO_SYMBOL);
-                static_assert(sdk::bundle_timed==NEW_LANG_BUNDLE_TIMED_SYMBOL);
+                static_assert(sdk::bundle_entry==SYNTREL_BUNDLE_ENTRY_SYMBOL);
+                static_assert(sdk::bundle_info==SYNTREL_BUNDLE_INFO_SYMBOL);
+                static_assert(sdk::bundle_timed==SYNTREL_BUNDLE_TIMED_SYMBOL);
                 std::cout<<"{\"llvm_runtime\":\""<<runtime<<"\",\"release\":"<<sdk::metadata<<"}\n";
             } else std::cout<<"LLVM headers: "<<LLVM_VERSION_STRING<<"; LLVM runtime: "<<runtime<<'\n';
             return runtime==std::to_string(LLVM_VERSION_MAJOR)+"."+std::to_string(LLVM_VERSION_MINOR)+"."+std::to_string(LLVM_VERSION_PATCH)?0:1;
@@ -1932,7 +1932,7 @@ int main(int argc,char** argv) {
         if (command=="build-bundle") {
             const int output=2;
             if (argc<=output+1) {usage(); return 2;}
-            if (argc-output-1>NEW_LANG_BUNDLE_MAX_PROFILES)
+            if (argc-output-1>SYNTREL_BUNDLE_MAX_PROFILES)
                 throw Diagnostic("E_ARGUMENT","too many bundle profiles");
             std::vector<std::string_view> profiles(argv+output+1,argv+argc);
             build_bundle(argv[output],profiles,project,packages?&*packages:nullptr,specialize,execution);

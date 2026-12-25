@@ -12,7 +12,7 @@ parser.add_argument("candidate", type=Path)
 parser.add_argument("--repeats", type=int, default=7)
 parser.add_argument("--strings", action="store_true", help="compare plain and escaped string payloads")
 args = parser.parse_args()
-source = Path(__file__).resolve().parents[1] / "docs/tutorial/examples/json_users.lang"
+source = Path(__file__).resolve().parents[1] / "docs/tutorial/examples/json_users.lsyn"
 options = ["--steps", "10000000"]
 small = b'{"users":[]}'
 row = b'{"user_id": 1, "name": "a"}'

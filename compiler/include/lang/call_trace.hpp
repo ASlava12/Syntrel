@@ -5,7 +5,7 @@
 
 namespace lang::detail {
 using TraceExchange=std::uint32_t* (*)(std::uint32_t*) noexcept;
-inline constexpr char trace_exchange_symbol[]="new_lang_trace_exchange_v1";
+inline constexpr char trace_exchange_symbol[]="syntrel_trace_exchange_v1";
 // One count followed by the nearest caller sites. A saturated count of
 // limit+1 records truncation. No allocation or source strings in the hot path.
 struct CallTrace {

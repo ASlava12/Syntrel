@@ -243,7 +243,7 @@ NativeComponent::NativeComponent(const Function& expected,std::string path,Compo
 }
 NativeComponent::~NativeComponent()=default;
 Value NativeComponent::execute(const std::vector<Value>& arguments,ExecutionLimits limits,
-                               ExecutionMetrics* metrics,const new_lang_console_sink* sink) {
+                               ExecutionMetrics* metrics,const syntrel_console_sink* sink) {
     if (metrics) *metrics={};
     struct Lease {
         Impl& owner;
@@ -277,7 +277,7 @@ NativeComponent::NativeComponent(const Function&,std::string,ComponentRetention,
     throw Diagnostic("E_TARGET","native components currently require macOS or Linux");
 }
 NativeComponent::~NativeComponent()=default;
-Value NativeComponent::execute(const std::vector<Value>&,ExecutionLimits,ExecutionMetrics*,const new_lang_console_sink*) {
+Value NativeComponent::execute(const std::vector<Value>&,ExecutionLimits,ExecutionMetrics*,const syntrel_console_sink*) {
     throw Diagnostic("E_TARGET","native components currently require macOS or Linux");
 }
 bool NativeComponent::collect_idle() {return false;}

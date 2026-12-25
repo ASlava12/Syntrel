@@ -44,7 +44,7 @@ def stalled(cmd, source, merged=False, use_socket=False):
 
 with tempfile.TemporaryDirectory() as work, tempfile.TemporaryFile() as source:
     binary = Path(work) / "copy"
-    program = Path(work) / "copy.lang"
+    program = Path(work) / "copy.lsyn"
     program.write_text("""@entry
 function main() -> Result[ExitStatus, ConsoleError]:
     for part in stdin.chunks(2097152):
@@ -108,7 +108,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
 
     # The script propagates both the input error and ConsoleError. Verify
     # actual byte counts after process projection in all three modes.
-    copy = Path(__file__).resolve().parents[2] / "examples/working/copy_stdin.lang"
+    copy = Path(__file__).resolve().parents[2] / "examples/working/copy_stdin.lsyn"
     subprocess.run([cli, "build", *policy, copy, binary], check=True, timeout=30)
     for cmd in [[cli, mode, *policy, copy] for mode in ("start", "start-jit")] + [[binary]]:
         source.seek(0)

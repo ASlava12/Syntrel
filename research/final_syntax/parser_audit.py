@@ -162,7 +162,7 @@ def depth_cases():
 
 def benchmark(reference,deterministic):
     # Modest generated modules with the actual common prefixes. Parser
-    # construction and package installation are excluded; no new-language
+    # construction and package installation are excluded; no syntreluage
     # program is run. Record wall-clock observations, not CI speed gates.
     template="""function measure_{index}(value: Int) -> Int:
     var current = value
@@ -203,7 +203,7 @@ def run(reference):
     samples=[]
     docs=documentation_examples()
     samples.extend(("documentation",source,True) for source in docs)
-    samples.extend(("example",read_source(f),True) for f in sorted((ROOT/"examples").glob("*.lang")))
+    samples.extend(("example",read_source(f),True) for f in sorted((ROOT/"examples").glob("*.lsyn")))
     fixtures=json.loads((HERE/"cases.json").read_text())
     for valid,key in ((True,"valid"),(False,"invalid")):
         samples.extend((f"fixture:{case['id']}",case["source"],valid) for case in fixtures[key])

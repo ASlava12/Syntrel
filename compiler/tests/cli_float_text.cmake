@@ -1,5 +1,5 @@
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
-set(dir "${BUILD_ROOT}/new-lang-float-text-${id}")
+set(dir "${BUILD_ROOT}/syntrel-float-text-${id}")
 file(MAKE_DIRECTORY "${dir}")
 function(run status output errors)
     execute_process(COMMAND ${ARGN} RESULT_VARIABLE got OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
@@ -25,7 +25,7 @@ expect_average("${dir}/average")
 run(0 "" "^$" "${CLI}" build-bundle "${dir}/bundle" "average=${SOURCE}")
 expect_average("${dir}/bundle/run" average)
 
-set(parser "${dir}/parser.lang")
+set(parser "${dir}/parser.lsyn")
 file(WRITE "${parser}" [=[function parse(text: Text) -> Result[Float[32], FloatParseError]:
     return text.parse_float()
 ]=])

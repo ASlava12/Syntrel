@@ -1,5 +1,5 @@
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
-set(dir "${BUILD_ROOT}/new-lang-components-${id}")
+set(dir "${BUILD_ROOT}/syntrel-components-${id}")
 file(MAKE_DIRECTORY "${dir}/math")
 function(fail message)
     file(REMOVE_RECURSE "${dir}")
@@ -11,9 +11,9 @@ function(run expect expected_out expected_err)
         fail("${ARGN} returned ${status}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-set(root "${dir}/functions.lang")
-set(expected "${dir}/contract.lang")
-set(math "${dir}/math/numbers.lang")
+set(root "${dir}/functions.lsyn")
+set(expected "${dir}/contract.lsyn")
+set(math "${dir}/math/numbers.lsyn")
 set(image "${dir}/function.nlang")
 file(WRITE "${math}" [=[module math.numbers
 
@@ -49,7 +49,7 @@ run(0 "${checked}" "^$" "${CLI}" check-component "${expected}" calculate "${dir}
 file(WRITE "${dir}/probe.cpp" [=[
 #include <cstdlib>
 __attribute__((constructor)) static void on_load() { std::_Exit(73); }
-extern "C" const unsigned char new_lang_component_v1[128] = {};
+extern "C" const unsigned char syntrel_component_v1[128] = {};
 ]=])
 if(HOST_APPLE)
     set(shared -dynamiclib)
@@ -60,7 +60,7 @@ run(0 "" "^$" "${CXX}" -std=c++20 -fPIC ${shared} "${dir}/probe.cpp" -o "${dir}/
 run(1 "" "E_COMPONENT_ABI.*descriptor" "${CLI}" check-component "${expected}" calculate "${dir}/probe.nlang")
 run(0 "OK: checked 1 component v1 contract\n" "^$" "${CLI}" check-api "${expected}" "${root}" --component calculate)
 run(0 "14\n" "^$" "${CLI}" run-component "${expected}" calculate "${image}" 4)
-run(1 "" "E_ASSERT.*negative input.*functions[.]lang:5:" "${CLI}" run-component "${expected}" calculate "${image}" -1)
+run(1 "" "E_ASSERT.*negative input.*functions[.]lsyn:5:" "${CLI}" run-component "${expected}" calculate "${image}" -1)
 run(1 "" "E_COMPONENT_LOAD" "${CLI}" run-component "${expected}" calculate "${dir}/missing" 4)
 run(1 "" "E_IO" "${CLI}" build-component "${root}" calculate "${math}")
 
@@ -73,7 +73,7 @@ execute_process(COMMAND "${NM}" ${nm_args} "${image}" RESULT_VARIABLE status OUT
 string(REGEX MATCHALL "[^\n]+" exported_lines "${exports}")
 list(LENGTH exported_lines export_count)
 if(NOT status STREQUAL "0" OR NOT export_count EQUAL 2
-   OR NOT exports MATCHES "new_lang_component_v1\n" OR NOT exports MATCHES "new_lang_entry\n")
+   OR NOT exports MATCHES "syntrel_component_v1\n" OR NOT exports MATCHES "syntrel_entry\n")
     fail("expected only the v1 descriptor and scalar entry, got [${exports}] [${err}]")
 endif()
 file(WRITE "${expected}" [=[module app
@@ -132,19 +132,19 @@ execute_process(COMMAND "${CLI}" component-session "${expected}" calculate "${im
 if(NOT status STREQUAL "0" OR NOT out STREQUAL "14\nreleased\nno idle component released\nreleased\n14\n" OR NOT err STREQUAL "")
     fail("explicit host policy did not override @load")
 endif()
-file(WRITE "${dir}/stacked.lang" "@entry\n@load(LoadPolicy.Hot)\nfunction launch() -> ExitStatus:\n    return ExitStatus(0)\n")
-run(0 "" "^$" "${CLI}" start "${dir}/stacked.lang")
-run(0 "" "^$" "${CLI}" start-jit "${dir}/stacked.lang")
+file(WRITE "${dir}/stacked.lsyn" "@entry\n@load(LoadPolicy.Hot)\nfunction launch() -> ExitStatus:\n    return ExitStatus(0)\n")
+run(0 "" "^$" "${CLI}" start "${dir}/stacked.lsyn")
+run(0 "" "^$" "${CLI}" start-jit "${dir}/stacked.lsyn")
 foreach(policy "Unknown" "Cold(idle = Duration.seconds(9223372036854776))" "Cold(idle = Duration.minutes(1))")
-    file(WRITE "${dir}/invalid.lang" "@load(LoadPolicy.${policy})\nfunction bad():\n    pass\n")
-    run(1 "" "E_LOAD" "${CLI}" check "${dir}/invalid.lang")
+    file(WRITE "${dir}/invalid.lsyn" "@load(LoadPolicy.${policy})\nfunction bad():\n    pass\n")
+    run(1 "" "E_LOAD" "${CLI}" check "${dir}/invalid.lsyn")
 endforeach()
-file(WRITE "${dir}/invalid.lang" "@load(LoadPolicy.Hot)\n@load(LoadPolicy.OneShot)\nfunction bad():\n    pass\n")
-run(1 "" "E_LOAD.*duplicate" "${CLI}" check "${dir}/invalid.lang")
-file(WRITE "${dir}/invalid.lang" "@load(LoadPolicy.Hot)\nstruct Bad:\n    pass\n")
-run(1 "" "E_LOAD" "${CLI}" check "${dir}/invalid.lang")
+file(WRITE "${dir}/invalid.lsyn" "@load(LoadPolicy.Hot)\n@load(LoadPolicy.OneShot)\nfunction bad():\n    pass\n")
+run(1 "" "E_LOAD.*duplicate" "${CLI}" check "${dir}/invalid.lsyn")
+file(WRITE "${dir}/invalid.lsyn" "@load(LoadPolicy.Hot)\nstruct Bad:\n    pass\n")
+run(1 "" "E_LOAD" "${CLI}" check "${dir}/invalid.lsyn")
 
-set(typed "${dir}/typed.lang")
+set(typed "${dir}/typed.lsyn")
 file(WRITE "${typed}" [=[struct Reading:
     first: Int[32]
     second: Int[32]
@@ -189,8 +189,8 @@ run(1 "" "E_COMPONENT_ABI.*signature" "${CLI}" run-component "${expected}" readi
 run(1 "" "E_COMPONENT_ABI.*signature" "${CLI}" check-component "${expected}" reading "${dir}/reading.nlang")
 # An inferred error set is part of the v1 contract even if the successful
 # invocation would return the same value in both versions.
-set(old_sensor "${CMAKE_CURRENT_LIST_DIR}/../../examples/api/v1/sensor.lang")
-set(new_sensor "${CMAKE_CURRENT_LIST_DIR}/../../examples/api/v2/sensor.lang")
+set(old_sensor "${CMAKE_CURRENT_LIST_DIR}/../../examples/api/v1/sensor.lsyn")
+set(new_sensor "${CMAKE_CURRENT_LIST_DIR}/../../examples/api/v2/sensor.lsyn")
 set(sensor_image "${dir}/sensor.nlang")
 run(3 "BREAK sensor::read_count  result changed from Result[Int, Text] to Result[Int, Int | Text]\n" "^$"
     "${CLI}" check-api "${old_sensor}" "${new_sensor}" --component read_count)
@@ -201,7 +201,7 @@ run(0 "Result[Int, Int | Text].Err(error = Int(101))\n" "^$"
 run(1 "" "E_COMPONENT_ABI.*signature"
     "${CLI}" run-component "${old_sensor}" read_count "${sensor_image}" 5)
 # Array wire stride is three bytes per UInt[24], independent of native alignment.
-set(rows "${dir}/rows.lang")
+set(rows "${dir}/rows.lsyn")
 set(rows_image "${dir}/rows.nlang")
 file(WRITE "${rows}" [=[function reverse(rows: List[Array[UInt[24], 3]]) -> List[Array[UInt[24], 3]]:
     return rows[::-1]
@@ -214,7 +214,7 @@ endforeach()
 run(0 "" "^$" "${CLI}" build-component "${rows}" reverse "${rows_image}")
 run(0 "${output}" "^$" "${CLI}" run-component "${rows}" reverse "${rows_image}" "${input}")
 # Competing task errors carry mixed dynamic values across the component boundary.
-set(tasks "${CMAKE_CURRENT_LIST_DIR}/fixtures/task_payloads.lang")
+set(tasks "${CMAKE_CURRENT_LIST_DIR}/fixtures/task_payloads.lsyn")
 set(task_image "${dir}/tasks.nlang")
 run(0 "" "^$" "${CLI}" build-component "${tasks}" collect "${task_image}")
 set(left [=[[(123456789012345678901234567890,"ёж",Some(hex:00ff),'🙂'),(-1,"",None,'я')]]=])

@@ -65,7 +65,7 @@
 - [Координаты исходника](../research/final_syntax/coordinate_audit.py) и [результаты](../research/final_syntax/coordinate-results.json): обратимые байтовые и скалярные позиции, редакторские кодировки, вложенные токенные spans и виртуальный EOF, физически запретные но декодируемые Unicode-скаляры, точные смещения malformed UTF-8 без фиктивной карты.
 - [REPL completeness](../research/final_syntax/repl_audit.py) и [результаты](../research/final_syntax/repl-results.json): проверка завершённости построчных префиксов всех допустимых исходников, приоритет ошибок завершённых top-level единиц перед неполным хвостом и сохранение обычных отказов файлового режима на двух парсерах.
 - [Примеры и отрицательные случаи](../research/final_syntax/cases.json).
-- [Демонстрационный CLI-исходник](../examples/number_stats.lang) и [ожидаемые результаты](../examples/number_stats.cases.json), синтаксис проверяется вместе с корпусом.
+- [Демонстрационный CLI-исходник](../examples/number_stats.lsyn) и [ожидаемые результаты](../examples/number_stats.cases.json), синтаксис проверяется вместе с корпусом.
 - [Результат прогона](../research/final_syntax/validation.json).
 - [Воспроизведение](../research/final_syntax/run-check.sh) с временной зависимостью (не часть компилятора и не накопляемый кеш).
 

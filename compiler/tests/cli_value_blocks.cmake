@@ -9,7 +9,7 @@ function(run status output errors)
         message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-set(probe "${dir}/blocks.lang")
+set(probe "${dir}/blocks.lsyn")
 file(WRITE "${probe}" [=[function choose(score: Int) -> Text:
     return if score >= 80:
         "high"
@@ -241,7 +241,7 @@ foreach(mode start start-jit)
 endforeach()
 run(0 "" "^$" "${CLI}" build "${probe}" "${dir}/bounds")
 run(1 "" "E_INDEX" "${dir}/bounds")
-set(scores "${CMAKE_CURRENT_LIST_DIR}/../../examples/working/scores.lang")
+set(scores "${CMAKE_CURRENT_LIST_DIR}/../../examples/working/scores.lsyn")
 function(check_scores)
     run(0 "Average (rounded down): 80 (high)\n" "^$" ${ARGN} 78 82)
     run(0 "Average (rounded down): 50 (medium)\n" "^$" ${ARGN} 0 100)

@@ -23,7 +23,7 @@ def modes(program, cases):
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    source, app = root / "reader.lang", root / "app"
+    source, app = root / "reader.lsyn", root / "app"
     modes('''function maybe(yes: Bool) -> Option[Reader[Text]]:
     with val lines = stdin.lines():
         if yes:

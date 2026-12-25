@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as work:
 
     # The summary deliberately discards message text. Check the decoder's
     # actual values, including surrogate pairs and each escaped control.
-    fixture = Path(__file__).parent / "fixtures" / "json_strings.lang"
+    fixture = Path(__file__).parent / "fixtures" / "json_strings.lsyn"
     subprocess.run([cli, "build", fixture, binary], check=True, timeout=40)
     values = ["", "café", "🌳", "🧪/\\\"", "".join(map(chr, range(32))),
               "a"*200 + "\n" + "中"*100, "\U0010ffff", "\ud7ff", "\ue000"]
@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory() as work:
 
     # Keep safety checks tied to a real application, including diagnostic codes.
     source_text = Path(source).read_text()
-    modified = Path(work) / "log_summary.lang"
+    modified = Path(work) / "log_summary.lsyn"
     for old, new, code in [
         ("consume(inout counts,", "consume(counts,", b"E_ACCESS"),
         ("stdout.write_line(summary)?", "stdout.write_line(summary)", b"E_MUST_USE"),

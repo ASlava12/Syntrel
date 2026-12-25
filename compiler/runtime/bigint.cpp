@@ -213,8 +213,8 @@ Number bitwise(const Number& a,const Number* b,int32_t op) {
     if (b) {
         auto other=twos(*b,width);
         for (std::size_t i=0;i<out.size();++i) {
-            if (op==NEW_LANG_BIG_AND) out[i]&=other[i];
-            else if (op==NEW_LANG_BIG_OR) out[i]|=other[i];
+            if (op==SYNTREL_BIG_AND) out[i]&=other[i];
+            else if (op==SYNTREL_BIG_OR) out[i]|=other[i];
             else out[i]^=other[i];
         }
     } else for (auto& w:out) w=~w;
@@ -236,111 +236,111 @@ uint64_t limited(const Magnitude& m) {
     return (m.empty()?0:static_cast<Wide>(m[0]))|(m.size()==2?static_cast<Wide>(m[1])<<32:0);
 }
 }
-struct new_lang_big {
+struct syntrel_big {
     Number number;
     uint32_t bits;
     uint64_t refs{1};
-    new_lang_big* prev{};
-    new_lang_big* next{};
+    syntrel_big* prev{};
+    syntrel_big* next{};
 };
-struct new_lang_big_context {
+struct syntrel_big_context {
     uint32_t bits;
-    new_lang_payload_account account;
-    new_lang_payload_domain domain{};
-    int32_t status{NEW_LANG_OK};
-    new_lang_big* head{};
+    syntrel_payload_account account;
+    syntrel_payload_domain domain{};
+    int32_t status{SYNTREL_OK};
+    syntrel_big* head{};
 };
 namespace {
-new_lang_big* fail(new_lang_big_context* ctx,int32_t status) { ctx->status=status; return nullptr; }
-void unlink(new_lang_big_context* ctx,new_lang_big* value) {
+syntrel_big* fail(syntrel_big_context* ctx,int32_t status) { ctx->status=status; return nullptr; }
+void unlink(syntrel_big_context* ctx,syntrel_big* value) {
     if (value->prev) value->prev->next=value->next;
     else ctx->head=value->next;
     if (value->next) value->next->prev=value->prev;
     delete value;
 }
-new_lang_big* make(new_lang_big_context* ctx,Number result) {
+syntrel_big* make(syntrel_big_context* ctx,Number result) {
     normalize(result);
     auto width=signed_bits(result);
-    if (width>ctx->bits) return fail(ctx,NEW_LANG_BIGINT_BITS);
+    if (width>ctx->bits) return fail(ctx,SYNTREL_BIGINT_BITS);
     auto bytes=payload(width);
-    if (bytes>ctx->account.limit-ctx->account.live) return fail(ctx,NEW_LANG_BIGINT_MEMORY);
+    if (bytes>ctx->account.limit-ctx->account.live) return fail(ctx,SYNTREL_BIGINT_MEMORY);
     // A cancellation/bitwise operation must not retain the capacity of a
     // much wider intermediate under a tiny logical charge.
     if (result.mag.capacity()>2*result.mag.size()) {
         Magnitude exact(result.mag.begin(),result.mag.end());
         result.mag.swap(exact);
     }
-    auto* value=new new_lang_big{std::move(result),width,1,nullptr,ctx->head};
+    auto* value=new syntrel_big{std::move(result),width,1,nullptr,ctx->head};
     if (ctx->head) ctx->head->prev=value;
     ctx->head=value;
     ctx->account.live+=bytes;
     ctx->account.peak=std::max(ctx->account.peak,ctx->account.live);
-    ctx->status=NEW_LANG_OK;
+    ctx->status=SYNTREL_OK;
     return value;
 }
-template<class F> new_lang_big* guarded(new_lang_big_context* ctx,F&& fn) noexcept {
+template<class F> syntrel_big* guarded(syntrel_big_context* ctx,F&& fn) noexcept {
     try { return fn(); }
-    catch (const std::bad_alloc&) { return fail(ctx,NEW_LANG_BIGINT_MEMORY); }
-    catch (const std::length_error&) { return fail(ctx,NEW_LANG_BIGINT_MEMORY); }
-    catch (...) { return fail(ctx,NEW_LANG_INTERNAL); }
+    catch (const std::bad_alloc&) { return fail(ctx,SYNTREL_BIGINT_MEMORY); }
+    catch (const std::length_error&) { return fail(ctx,SYNTREL_BIGINT_MEMORY); }
+    catch (...) { return fail(ctx,SYNTREL_INTERNAL); }
 }
 }
 extern "C" {
-new_lang_big_context* new_lang_big_context_create(uint32_t bit_limit,uint64_t live_limit) {
+syntrel_big_context* syntrel_big_context_create(uint32_t bit_limit,uint64_t live_limit) {
     if (bit_limit>maximum_bigint_bits) return nullptr;
-    auto* ctx=new(std::nothrow) new_lang_big_context{bit_limit,{live_limit,0,0}};
+    auto* ctx=new(std::nothrow) syntrel_big_context{bit_limit,{live_limit,0,0}};
     if (ctx) {
-        static const new_lang_payload_ops ops{
-            [](const void* v){return new_lang_big_payload(static_cast<const new_lang_big*>(v));},
-            [](void* v){++static_cast<new_lang_big*>(v)->refs;},
-            [](void* c,void* v){auto* p=static_cast<new_lang_big*>(v);if (--p->refs==0) unlink(static_cast<new_lang_big_context*>(c),p);}
+        static const syntrel_payload_ops ops{
+            [](const void* v){return syntrel_big_payload(static_cast<const syntrel_big*>(v));},
+            [](void* v){++static_cast<syntrel_big*>(v)->refs;},
+            [](void* c,void* v){auto* p=static_cast<syntrel_big*>(v);if (--p->refs==0) unlink(static_cast<syntrel_big_context*>(c),p);}
         };
         ctx->domain={ctx,&ctx->account,&ops,bit_limit};
     }
     return ctx;
 }
-void new_lang_big_context_destroy(new_lang_big_context* ctx) {
+void syntrel_big_context_destroy(syntrel_big_context* ctx) {
     if (!ctx) return;
     while (ctx->head) unlink(ctx,ctx->head);
     delete ctx;
 }
-const new_lang_payload_domain* new_lang_big_domain(new_lang_big_context* ctx) {return &ctx->domain;}
-int32_t new_lang_big_status(const new_lang_big_context* ctx) { return ctx->status; }
-uint64_t new_lang_big_live(const new_lang_big_context* ctx) { return ctx->account.live; }
-uint64_t new_lang_big_peak(const new_lang_big_context* ctx) { return ctx->account.peak; }
-uint64_t new_lang_big_payload(const new_lang_big* value) { return value?payload(value->bits):0; }
-uint64_t new_lang_big_encoded_size(const new_lang_big* value) { return 4+(static_cast<uint64_t>(value->bits)+7)/8; }
-new_lang_big* new_lang_big_from_bits(new_lang_big_context* ctx,uint32_t width,int32_t sign,const uint8_t* bytes) {
-    return guarded(ctx,[&]()->new_lang_big* {
-        if (!width || width>maximum_bigint_bits || !bytes || !valid_padding(width,bytes)) return fail(ctx,NEW_LANG_BAD_ARGUMENT);
+const syntrel_payload_domain* syntrel_big_domain(syntrel_big_context* ctx) {return &ctx->domain;}
+int32_t syntrel_big_status(const syntrel_big_context* ctx) { return ctx->status; }
+uint64_t syntrel_big_live(const syntrel_big_context* ctx) { return ctx->account.live; }
+uint64_t syntrel_big_peak(const syntrel_big_context* ctx) { return ctx->account.peak; }
+uint64_t syntrel_big_payload(const syntrel_big* value) { return value?payload(value->bits):0; }
+uint64_t syntrel_big_encoded_size(const syntrel_big* value) { return 4+(static_cast<uint64_t>(value->bits)+7)/8; }
+syntrel_big* syntrel_big_from_bits(syntrel_big_context* ctx,uint32_t width,int32_t sign,const uint8_t* bytes) {
+    return guarded(ctx,[&]()->syntrel_big* {
+        if (!width || width>maximum_bigint_bits || !bytes || !valid_padding(width,bytes)) return fail(ctx,SYNTREL_BAD_ARGUMENT);
         return make(ctx,from_bytes(width,sign!=0,bytes));
     });
 }
-new_lang_big* new_lang_big_decode(new_lang_big_context* ctx,const uint8_t* bytes,uint64_t size,uint64_t* offset) {
-    return guarded(ctx,[&]()->new_lang_big* {
-        if (!bytes || !offset || *offset>size || size-*offset<4) return fail(ctx,NEW_LANG_BAD_ARGUMENT);
+syntrel_big* syntrel_big_decode(syntrel_big_context* ctx,const uint8_t* bytes,uint64_t size,uint64_t* offset) {
+    return guarded(ctx,[&]()->syntrel_big* {
+        if (!bytes || !offset || *offset>size || size-*offset<4) return fail(ctx,SYNTREL_BAD_ARGUMENT);
         auto start=*offset;
         uint32_t width=0;
         for (unsigned i=0;i<4;++i) width|=static_cast<uint32_t>(bytes[start+i])<<(8*i);
         uint64_t count=(static_cast<uint64_t>(width)+7)/8;
-        if (!width || count>size-start-4) return fail(ctx,NEW_LANG_BAD_ARGUMENT);
+        if (!width || count>size-start-4) return fail(ctx,SYNTREL_BAD_ARGUMENT);
         auto* data=bytes+start+4;
-        if (!valid_padding(width,data) || (width>1 && bit(data,width-1)==bit(data,width-2))) return fail(ctx,NEW_LANG_BAD_ARGUMENT);
-        if (width>ctx->bits) return fail(ctx,NEW_LANG_BIGINT_BITS);
+        if (!valid_padding(width,data) || (width>1 && bit(data,width-1)==bit(data,width-2))) return fail(ctx,SYNTREL_BAD_ARGUMENT);
+        if (width>ctx->bits) return fail(ctx,SYNTREL_BIGINT_BITS);
         auto* value=make(ctx,from_bytes(width,true,data));
         if (value) *offset=start+4+count;
         return value;
     });
 }
-int32_t new_lang_big_encode(const new_lang_big* value,uint8_t* bytes,uint64_t capacity) {
+int32_t syntrel_big_encode(const syntrel_big* value,uint8_t* bytes,uint64_t capacity) {
     auto count=(static_cast<uint64_t>(value->bits)+7)/8;
-    if (!bytes || capacity<4+count) return NEW_LANG_OUTPUT_SIZE;
+    if (!bytes || capacity<4+count) return SYNTREL_OUTPUT_SIZE;
     auto width=value->bits;
     for (unsigned i=0;i<4;++i) bytes[i]=static_cast<uint8_t>(width>>(8*i));
-    new_lang_big_write_fixed(value,width,bytes+4);
-    return NEW_LANG_OK;
+    syntrel_big_write_fixed(value,width,bytes+4);
+    return SYNTREL_OK;
 }
-void new_lang_big_write_fixed(const new_lang_big* value,uint32_t width,uint8_t* bytes) {
+void syntrel_big_write_fixed(const syntrel_big* value,uint32_t width,uint8_t* bytes) {
     auto count=(static_cast<uint64_t>(width)+7)/8;
     const auto& n=value->number;
     unsigned carry=1;
@@ -352,75 +352,75 @@ void new_lang_big_write_fixed(const new_lang_big* value,uint32_t width,uint8_t* 
     }
 }
 
-new_lang_big* new_lang_big_unary(new_lang_big_context* ctx,int32_t op,const new_lang_big* a) {
-    return guarded(ctx,[&]()->new_lang_big* {
-        if (op==NEW_LANG_BIG_NEG) return make(ctx,Number{!a->number.neg,a->number.mag});
-        if (op==NEW_LANG_BIG_NOT) return make(ctx,bitwise(a->number,nullptr,op));
-        return fail(ctx,NEW_LANG_INTERNAL);
+syntrel_big* syntrel_big_unary(syntrel_big_context* ctx,int32_t op,const syntrel_big* a) {
+    return guarded(ctx,[&]()->syntrel_big* {
+        if (op==SYNTREL_BIG_NEG) return make(ctx,Number{!a->number.neg,a->number.mag});
+        if (op==SYNTREL_BIG_NOT) return make(ctx,bitwise(a->number,nullptr,op));
+        return fail(ctx,SYNTREL_INTERNAL);
     });
 }
-new_lang_big* new_lang_big_binary(new_lang_big_context* ctx,int32_t op,const new_lang_big* a,const new_lang_big* b) {
-    return guarded(ctx,[&]()->new_lang_big* {
+syntrel_big* syntrel_big_binary(syntrel_big_context* ctx,int32_t op,const syntrel_big* a,const syntrel_big* b) {
+    return guarded(ctx,[&]()->syntrel_big* {
         const auto& x=a->number; const auto& y=b->number;
         switch (op) {
-        case NEW_LANG_BIG_ADD: return make(ctx,add(x,y));
-        case NEW_LANG_BIG_SUB: return make(ctx,add(x,y,true));
-        case NEW_LANG_BIG_MUL:
+        case SYNTREL_BIG_ADD: return make(ctx,add(x,y));
+        case SYNTREL_BIG_SUB: return make(ctx,add(x,y,true));
+        case SYNTREL_BIG_MUL:
             if (!x.mag.empty() && !y.mag.empty() && static_cast<uint64_t>(a->bits)+b->bits>ctx->bits+3u)
-                return fail(ctx,NEW_LANG_BIGINT_BITS);
+                return fail(ctx,SYNTREL_BIGINT_BITS);
             return make(ctx,Number{x.neg!=y.neg,multiply_mag(x.mag,y.mag)});
-        case NEW_LANG_BIG_DIV: case NEW_LANG_BIG_MOD:
-            if (y.mag.empty()) return fail(ctx,NEW_LANG_DIVIDE_ZERO);
-            return make(ctx,divide(x,y,op==NEW_LANG_BIG_MOD));
-        case NEW_LANG_BIG_AND: case NEW_LANG_BIG_OR: case NEW_LANG_BIG_XOR:
+        case SYNTREL_BIG_DIV: case SYNTREL_BIG_MOD:
+            if (y.mag.empty()) return fail(ctx,SYNTREL_DIVIDE_ZERO);
+            return make(ctx,divide(x,y,op==SYNTREL_BIG_MOD));
+        case SYNTREL_BIG_AND: case SYNTREL_BIG_OR: case SYNTREL_BIG_XOR:
             return make(ctx,bitwise(x,&y,op));
-        default: return fail(ctx,NEW_LANG_INTERNAL);
+        default: return fail(ctx,SYNTREL_INTERNAL);
         }
     });
 }
-new_lang_big* new_lang_big_shift(new_lang_big_context* ctx,int32_t left,const new_lang_big* a,uint64_t count) {
-    return guarded(ctx,[&]()->new_lang_big* {
+syntrel_big* syntrel_big_shift(syntrel_big_context* ctx,int32_t left,const syntrel_big* a,uint64_t count) {
+    return guarded(ctx,[&]()->syntrel_big* {
         if (!left) return make(ctx,right(a->number,count));
         if (a->number.mag.empty()) return make(ctx,{});
-        if (a->bits>ctx->bits || count>ctx->bits-a->bits) return fail(ctx,NEW_LANG_BIGINT_BITS);
+        if (a->bits>ctx->bits || count>ctx->bits-a->bits) return fail(ctx,SYNTREL_BIGINT_BITS);
         // The signed width grows by exactly count bits for nonzero input.
         if (payload(a->bits+static_cast<uint32_t>(count))>ctx->account.limit-ctx->account.live)
-            return fail(ctx,NEW_LANG_BIGINT_MEMORY);
+            return fail(ctx,SYNTREL_BIGINT_MEMORY);
         return make(ctx,Number{a->number.neg,left_mag(a->number.mag,static_cast<uint32_t>(count))});
     });
 }
-new_lang_big* new_lang_big_range_advance(new_lang_big_context* ctx,const new_lang_big* current,
-    const new_lang_big* stop,const new_lang_big* step,uint32_t step_width,int32_t step_signed,const uint8_t* fixed_step) {
-    return guarded(ctx,[&]()->new_lang_big* {
+syntrel_big* syntrel_big_range_advance(syntrel_big_context* ctx,const syntrel_big* current,
+    const syntrel_big* stop,const syntrel_big* step,uint32_t step_width,int32_t step_signed,const uint8_t* fixed_step) {
+    return guarded(ctx,[&]()->syntrel_big* {
         if (!current || !stop || (!step && (!step_width || step_width>maximum_bigint_bits || !fixed_step ||
-            !valid_padding(step_width,fixed_step)))) return fail(ctx,NEW_LANG_BAD_ARGUMENT);
+            !valid_padding(step_width,fixed_step)))) return fail(ctx,SYNTREL_BAD_ARGUMENT);
         Number converted;
         if (!step) converted=from_bytes(step_width,step_signed!=0,fixed_step);
         const auto& stride=step?step->number:converted;
-        if (stride.mag.empty()) return fail(ctx,NEW_LANG_RANGE_STEP);
+        if (stride.mag.empty()) return fail(ctx,SYNTREL_RANGE_STEP);
         return make(ctx,range_advance(current->number,stop->number,stride));
     });
 }
-int32_t new_lang_big_range_advance_fixed(const new_lang_big* step,uint32_t width,int32_t sign,
+int32_t syntrel_big_range_advance_fixed(const syntrel_big* step,uint32_t width,int32_t sign,
     const uint8_t* current,const uint8_t* stop,uint8_t* output) {
     if (!step || !width || width>maximum_bigint_bits || !current || !stop || !output ||
-        !valid_padding(width,current) || !valid_padding(width,stop)) return NEW_LANG_BAD_ARGUMENT;
-    if (step->number.mag.empty()) return NEW_LANG_RANGE_STEP;
+        !valid_padding(width,current) || !valid_padding(width,stop)) return SYNTREL_BAD_ARGUMENT;
+    if (step->number.mag.empty()) return SYNTREL_RANGE_STEP;
     try {
         auto n=range_advance(from_bytes(width,sign!=0,current),from_bytes(width,sign!=0,stop),step->number);
         auto bits=signed_bits(n);
-        new_lang_big value{std::move(n),bits};
-        new_lang_big_write_fixed(&value,width,output);return NEW_LANG_OK;
-    } catch (const std::bad_alloc&) {return NEW_LANG_BIGINT_MEMORY;}
-      catch (const std::length_error&) {return NEW_LANG_BIGINT_MEMORY;}
-      catch (...) {return NEW_LANG_INTERNAL;}
+        syntrel_big value{std::move(n),bits};
+        syntrel_big_write_fixed(&value,width,output);return SYNTREL_OK;
+    } catch (const std::bad_alloc&) {return SYNTREL_BIGINT_MEMORY;}
+      catch (const std::length_error&) {return SYNTREL_BIGINT_MEMORY;}
+      catch (...) {return SYNTREL_INTERNAL;}
 }
-int32_t new_lang_big_compare(const new_lang_big* a,const new_lang_big* b) {
+int32_t syntrel_big_compare(const syntrel_big* a,const syntrel_big* b) {
     if (a->number.neg!=b->number.neg) return a->number.neg?-1:1;
     int order=compare_mag(a->number.mag,b->number.mag);
     return a->number.neg?-order:order;
 }
-int32_t new_lang_big_compare_constant(const new_lang_big* a,int32_t negative,uint32_t size,const uint8_t* magnitude) {
+int32_t syntrel_big_compare_constant(const syntrel_big* a,int32_t negative,uint32_t size,const uint8_t* magnitude) {
     const auto& n=a->number;
     bool neg=negative!=0;
     if (n.neg!=neg) return n.neg?-1:1;
@@ -434,68 +434,68 @@ int32_t new_lang_big_compare_constant(const new_lang_big* a,int32_t negative,uin
     }
     return neg?-order:order;
 }
-new_lang_blob* new_lang_big_to_decimal(const new_lang_big* value,new_lang_blob_context* blob,
-                                      new_lang_make_text_fn make_text,int32_t* status) {
+syntrel_blob* syntrel_big_to_decimal(const syntrel_big* value,syntrel_blob_context* blob,
+                                      syntrel_make_text_fn make_text,int32_t* status) {
     try {
         auto text=lang::decimal::magnitude(value->number.mag,value->number.neg);
-        *status=NEW_LANG_OK;
+        *status=SYNTREL_OK;
         return make_text(blob,reinterpret_cast<const uint8_t*>(text.data()),text.size(),1);
     } catch (const std::bad_alloc&) {
-        *status=NEW_LANG_BLOB_MEMORY;
+        *status=SYNTREL_BLOB_MEMORY;
         return nullptr;
     }
 }
-int32_t new_lang_big_negative(const new_lang_big* a) { return a->number.neg?1:0; }
-uint64_t new_lang_big_count(const new_lang_big* a) { return limited(a->number.mag); }
-int32_t new_lang_big_transfer(new_lang_big_context* ctx,new_lang_big* const* acquire,uint64_t n,
-                              new_lang_big* const* release,uint64_t m) {
+int32_t syntrel_big_negative(const syntrel_big* a) { return a->number.neg?1:0; }
+uint64_t syntrel_big_count(const syntrel_big* a) { return limited(a->number.mag); }
+int32_t syntrel_big_transfer(syntrel_big_context* ctx,syntrel_big* const* acquire,uint64_t n,
+                              syntrel_big* const* release,uint64_t m) {
     uint64_t post=ctx->account.live;
     for (uint64_t i=0;i<m;++i) {
         if (!release[i]) continue; // inactive leaf of a compiler-owned tagged value
         auto bytes=payload(release[i]->bits);
-        if (bytes>post) { ctx->status=NEW_LANG_INTERNAL; return ctx->status; }
+        if (bytes>post) { ctx->status=SYNTREL_INTERNAL; return ctx->status; }
         post-=bytes;
     }
     for (uint64_t i=0;i<n;++i) {
         if (!acquire[i]) continue;
         auto bytes=payload(acquire[i]->bits);
-        if (bytes>ctx->account.limit-post) { ctx->status=NEW_LANG_BIGINT_MEMORY; return ctx->status; }
+        if (bytes>ctx->account.limit-post) { ctx->status=SYNTREL_BIGINT_MEMORY; return ctx->status; }
         post+=bytes;
     }
     for (uint64_t i=0;i<n;++i) if (acquire[i]) ++acquire[i]->refs;
     for (uint64_t i=0;i<m;++i) if (release[i] && --release[i]->refs==0) unlink(ctx,release[i]);
     ctx->account.live=post;
     ctx->account.peak=std::max(ctx->account.peak,post);
-    ctx->status=NEW_LANG_OK;
+    ctx->status=SYNTREL_OK;
     return ctx->status;
 }
 }
 
-extern "C" const void* new_lang_big_task_ops() {
+extern "C" const void* syntrel_big_task_ops() {
     using namespace lang::tasks;
     static const Domain ops{
         [](void* p,Memory& m,unsigned i,unsigned n)->void* {
-            auto* parent=static_cast<new_lang_big_context*>(p);
-            auto* c=new_lang_big_context_create(parent->bits,credit(parent->account,i,n));
+            auto* parent=static_cast<syntrel_big_context*>(p);
+            auto* c=syntrel_big_context_create(parent->bits,credit(parent->account,i,n));
             if (c) m.leaves[0]=&c->domain;
             if (c) {m.parents[0]=&parent->account;m.accounts[0]=&c->account;}
             return c;
         },
         [](void* ctx,Memory& m,const void* input)->void* {
-            auto* c=static_cast<new_lang_big_context*>(ctx);
-            auto* source=static_cast<const new_lang_big*>(input);
+            auto* c=static_cast<syntrel_big_context*>(ctx);
+            auto* source=static_cast<const syntrel_big*>(input);
             auto* v=guarded(c,[&]{return make(c,source->number);});
             if (!v) m.status=c->status;
             return v;
         },
         [](void* ctx,void* value) {
-            auto* v=static_cast<new_lang_big*>(value);
-            new_lang_big_transfer(static_cast<new_lang_big_context*>(ctx),nullptr,0,&v,1);
+            auto* v=static_cast<syntrel_big*>(value);
+            syntrel_big_transfer(static_cast<syntrel_big_context*>(ctx),nullptr,0,&v,1);
         },
         [](void* p,void* ctx,bool publish,bool) {
-            auto* c=static_cast<new_lang_big_context*>(ctx);
-            if (publish) adopt(static_cast<new_lang_big_context*>(p),c,&new_lang_big::prev);
-            new_lang_big_context_destroy(c);
+            auto* c=static_cast<syntrel_big_context*>(ctx);
+            if (publish) adopt(static_cast<syntrel_big_context*>(p),c,&syntrel_big::prev);
+            syntrel_big_context_destroy(c);
         }
     };
     return &ops;

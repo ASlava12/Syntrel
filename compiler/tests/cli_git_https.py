@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as work:
 
     vcs("init", "--quiet", "--template=")
     (repo / "package.nlpkg").write_text("package tools\nversion 1.0.0\nmodule data\n")
-    (repo / "data.lang").write_text("module data\npublic function score() -> Int:\n    return 42\n")
+    (repo / "data.lsyn").write_text("module data\npublic function score() -> Int:\n    return 42\n")
     vcs("add", ".")
     vcs("commit", "-q", "-m", "fixture")
     commit = vcs("rev-parse", "HEAD")
@@ -164,13 +164,13 @@ print("password={token}")
         # tools version conflicts with the exact dependency of the wrapper.
         repo = repos / "public.git"
         (repo / "package.nlpkg").write_text("package tools\nversion 1.1.0\nmodule data\n")
-        (repo / "data.lang").write_text("module data\npublic function score() -> Int:\n    return 99\n")
+        (repo / "data.lsyn").write_text("module data\npublic function score() -> Int:\n    return 99\n")
         vcs("commit", "-qam", "newer")
         newer = vcs("rev-parse", "HEAD")
         (repo / "package.nlpkg").write_text("package wrapper\nversion 2.0.0\nmodule service\n"
                                             "dependency tools 1.0.0 registry\n")
-        (repo / "data.lang").unlink()
-        (repo / "service.lang").write_text("module service\nimport data\n"
+        (repo / "data.lsyn").unlink()
+        (repo / "service.lsyn").write_text("module service\nimport data\n"
                                           "public function value() -> Int:\n    return data.score()\n")
         vcs("add", ".")
         vcs("commit", "-qm", "wrapper")
@@ -185,7 +185,7 @@ print("password={token}")
         # A second public module must be checked even when the first never imports it.
         (repo / "package.nlpkg").write_text("package wrapper\nversion 3.2.0\nmodule service\n"
                                             "module zextra\ndependency tools 1.0.0 registry\n")
-        extra = repo / "zextra.lang"
+        extra = repo / "zextra.lsyn"
 
         def candidate(body):
             extra.write_text("module zextra\n" + body)
@@ -207,11 +207,11 @@ print("password={token}")
         manifest = app / "package.nlpkg"
         snapshot = app / "package.nlpkg.sources"
         lock = app / "package.nlpkg.lock"
-        main = app / "main.lang"
+        main = app / "main.lsyn"
         main.write_text('import service\nconsole.write_line(f"{service.value()}")?\n')
 
         def publish(entries):
-            index.write_text("new-lang-registry 1\n" + entries)
+            index.write_text("syntrel-registry 1\n" + entries)
             vcs("add", ".")
             vcs("commit", "-qm", "index")
             revision = vcs("rev-parse", "HEAD")
@@ -229,7 +229,7 @@ print("password={token}")
         # Prepare a local registry from the remote manifests without pushing.
         prepared = root / "registry.nlindex"
         baseline = root / "baseline"
-        baseline.write_text("new-lang-registry 1\n")
+        baseline.write_text("syntrel-registry 1\n")
 
         def registry(*args, error=None):
             p = subprocess.run([cli, *args], cwd=root, text=True, capture_output=True, timeout=30)
@@ -270,7 +270,7 @@ print("password={token}")
         assert "new releases: 3" in registry("check-registry", baseline, prepared)
         registry("check-registry", prepared, baseline, error="removed published release")
         reordered = root / "reordered"
-        reordered.write_text("new-lang-registry 1\n# reordered\n" + "\n".join(reversed(entries.splitlines())))
+        reordered.write_text("syntrel-registry 1\n# reordered\n" + "\n".join(reversed(entries.splitlines())))
         assert "new releases: 0" in registry("check-registry", prepared, reordered)
         reordered.write_text(prepared.read_text().replace(newer, wrapper))
         registry("check-registry", prepared, reordered, error="changed published release tools@1.1.0")
@@ -288,11 +288,11 @@ os.execv({str(helper)!r}, [{str(helper)!r}, "get"])
         assert "# concurrent writer" in prepared.read_text() and correct not in prepared.read_text()
         # Clients use two generic instantiations and a second module backed
         # by a private dependency. A failing assertion must never run here.
-        good = root / "example client.lang"
+        good = root / "example client.lsyn"
         good.write_text('from zextra import keep\nimport service\n'
                         'val n = keep(service.value())\nval word = keep("test")\n'
                         'assert n != 42\nconsole.write_line(word)?\n')
-        bad = root / "bad.lang"
+        bad = root / "bad.lsyn"
         source = f"git+{public}#{correct}"
         before_clients = prepared.read_bytes()
         bad.write_text('console.write_line("unrelated")?\n')
@@ -303,7 +303,7 @@ os.execv({str(helper)!r}, [{str(helper)!r}, "get"])
                  prepared, source, error="E_TYPE")
         registry("registry-add", *trust, *credentials, "--test-client", good,
                  prepared, source, error="no @test")
-        tests = root / "checks.lang"
+        tests = root / "checks.lsyn"
         tests.write_text("import service\n@test\nfunction result_check():\n    assert service.value() == 0\n")
         registry("registry-add", *trust, *credentials, "--test-client", tests,
                  prepared, source, error="E_ASSERT")

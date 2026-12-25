@@ -20,7 +20,7 @@ def run(*args, output=None, stdin="", error=None, small=False):
 
 
 with tempfile.TemporaryDirectory() as work:
-    src = Path(work) / "fold.lang"
+    src = Path(work) / "fold.lsyn"
     binary = Path(work) / "fold"
     src.write_text(f"""distinct type Small = UInt[8] where value >= 1 and value <= 57 + 3 - 10 and value > 0
 

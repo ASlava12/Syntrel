@@ -12,7 +12,7 @@ bench = runpy.run_path(str(Path(__file__).with_name("benchmark-session.py")))
 
 def graph(root, modules, width, shared):
     if shared:
-        (root / "common.lang").write_text("module common\npublic function bias() -> UInt[32]:\n    return 40\n")
+        (root / "common.lsyn").write_text("module common\npublic function bias() -> UInt[32]:\n    return 40\n")
     for i in range(modules):
         lines = [f"module node_{i}"]
         children = [2*i+1, 2*i+2]
@@ -28,8 +28,8 @@ def graph(root, modules, width, shared):
             terms.append(f"item_{j}()")
             lines.append(f"function item_{j}() -> UInt[32]:\n    return {1000+i*width+j}")
         lines.append("public function total() -> UInt[32]:\n    return " + " + ".join(terms))
-        (root / f"node_{i}.lang").write_text("\n\n".join(lines)+"\n")
-    main = root / "main.lang"
+        (root / f"node_{i}.lsyn").write_text("\n\n".join(lines)+"\n")
+    main = root / "main.lsyn"
     main.write_text(bench["MAIN"].replace("from worker import value", "from node_0 import total")
                     .replace("value(7)", "total()"))
     return main
@@ -85,7 +85,7 @@ def measure(cli, modules, width, budget, edits, require_partial, shared, require
                         else:
                             assert int(obj[5]) == misses, (label, obj[0])
                         assert int(sem[4]) > budget//2 and int(sem[3]) == misses, (label, sem[0])
-                    assert not list(root.glob(".new-lang-link*"))
+                    assert not list(root.glob(".syntrel-link*"))
                     print(label, elapsed, line.strip(), sem[0], flush=True)
                     if with_resources:
                         info = bench["resources"](proc)
@@ -97,7 +97,7 @@ def measure(cli, modules, width, budget, edits, require_partial, shared, require
                 build("initial")
                 for i in range(edits):
                     leaf = modules-1-i % ((modules+1)//2)
-                    path = root / f"node_{leaf}.lang"
+                    path = root / f"node_{leaf}.lsyn"
                     value = 1000+leaf*width
                     current = value+10*(i//((modules+1)//2))
                     text = path.read_text()
@@ -109,7 +109,7 @@ def measure(cli, modules, width, budget, edits, require_partial, shared, require
                     if require_partial:
                         assert 0 < int(edited[4]) < count-1 and edited[2] == "linked"
                 if shared:
-                    common = root / "common.lang"
+                    common = root / "common.lsyn"
                     common.write_text(common.read_text().replace("return 40", "return 41"))
                     expected += (modules+1)//2
                     build("shared-edit")
@@ -139,7 +139,7 @@ def measure(cli, modules, width, budget, edits, require_partial, shared, require
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cli", default="build/compiler/new-lang")
+    parser.add_argument("--cli", default="build/compiler/syntrel")
     parser.add_argument("--modules", type=int, default=63)
     parser.add_argument("--width", type=int, default=8)
     parser.add_argument("--edits", type=int, default=3)

@@ -57,7 +57,7 @@ def cases(seed):
 
 cli = sys.argv[1]
 seed = int(sys.argv[2]) if len(sys.argv) > 2 else 302
-fixture = Path(__file__).parent / "fixtures" / "json_document.lang"
+fixture = Path(__file__).parent / "fixtures" / "json_document.lsyn"
 special = {
     '{"a":1,"\\u0061":2}': 'duplicate 7',
     '{"z":{},"z":[],"a":1,"a":2}': 'duplicate 8',
@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as work:
     print(f"{len(lines)} documents x 3 modes, seed={seed}")
 
 # Depth exceeds the default language call stack. Only the iterative parser runs here.
-deep = fixture.with_name("json_deep.lang")
+deep = fixture.with_name("json_deep.lsyn")
 payload = b"".join(b"[" * n + b"0" + b"]" * n + b"\n" for n in (1500, 1501))
 with tempfile.TemporaryDirectory() as work:
     binary = Path(work) / "deep"
@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory() as work:
 
 # Forged offsets would make every navigation method unsafe.
 with tempfile.TemporaryDirectory() as work:
-    source = Path(work) / "invalid.lang"
+    source = Path(work) / "invalid.lsyn"
     for body, code in (
         ("return json.Document([], 0)", "E_VISIBILITY"),
         ("return json.Document(doc.nodes, 99)", "E_VISIBILITY"),
@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory() as work:
         assert p.returncode == 1 and code.encode() in p.stderr, p
 
 # Typed projection, round trips, checked construction and explicit opt-in.
-binding = fixture.with_name("json_binding.lang")
+binding = fixture.with_name("json_binding.lsyn")
 with tempfile.TemporaryDirectory() as work:
     binary = Path(work) / "binding"
     subprocess.run([cli, "build", binding, binary], check=True, timeout=40)
@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory() as work:
         p = subprocess.run(cmd, capture_output=True, timeout=40)
         assert not p.returncode and not p.stderr and not p.stdout, p
 
-    source = Path(work) / "reject.lang"
+    source = Path(work) / "reject.lsyn"
     for traits, payload, body, expected in (
         ("Serialize", "Text", "json.deserialize::[Item](raw, 1, 2)", "requires @derive(Deserialize)"),
         ("Deserialize", "Text", "json.encode(item)", "requires @derive(Serialize)"),
@@ -148,14 +148,14 @@ function test_item(raw: Text, item: Item):
 """)
         p = subprocess.run([cli, "check", source], capture_output=True, text=True, timeout=10)
         assert p.returncode == 1 and "E_DERIVE" in p.stderr and expected in p.stderr, p
-        assert "reject.lang:" in p.stderr, p
+        assert "reject.lsyn:" in p.stderr, p
         if "_bytes" in body:
-            assert f"reject.lang:{4 if payload == 'List[Bytes]' else 6}:" in p.stderr, p
+            assert f"reject.lsyn:{4 if payload == 'List[Bytes]' else 6}:" in p.stderr, p
 
 # Same schema shape and expression, different wire name. Reload must discard
 # both the specialized HIR and any cached JIT code for the old mapping.
 with tempfile.TemporaryDirectory() as work:
-    model = Path(work) / "model.lang"
+    model = Path(work) / "model.lsyn"
     schema = """module model
 @derive(Serialize, Deserialize)
 public struct Item:

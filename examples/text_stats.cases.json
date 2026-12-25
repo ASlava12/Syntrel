@@ -1,6 +1,6 @@
 {
-  "program": "text_stats.lang",
-  "status": "expected behavior fixtures; no new-language runtime execution yet",
+  "program": "text_stats.lsyn",
+  "status": "expected behavior fixtures; no syntreluage runtime execution yet",
   "cases": [
     {
       "args": ["sample.txt"],

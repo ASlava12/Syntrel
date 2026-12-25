@@ -61,13 +61,13 @@ def replay(binary, corpus, count, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path, nargs="+")
-    parser.add_argument("--cli", default="new-lang")
+    parser.add_argument("--cli", default="syntrel")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--runs", type=int, default=3)
     args = parser.parse_args()
     if args.repeat < 1 or args.runs < 1:
         parser.error("repeat and runs must be positive")
-    source = Path(__file__).resolve().parents[1] / "examples/working/ctest_summary.lang"
+    source = Path(__file__).resolve().parents[1] / "examples/working/ctest_summary.lsyn"
     chunks = [log.read_bytes() for log in args.logs]
     corpus = b"".join(chunk if chunk.endswith(b"\n") else chunk+b"\n" for chunk in chunks)
     size = len(corpus) * args.repeat

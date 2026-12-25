@@ -57,18 +57,18 @@ Value parse_float(std::string_view text,Type target,const Span& span) {
 }
 Value parse_float_text(std::string_view text,Type target,const Span& span) {
     std::uint64_t bits=0;
-    auto status=new_lang_float_parse(reinterpret_cast<const uint8_t*>(text.data()),text.size(),target.bits,&bits);
+    auto status=syntrel_float_parse(reinterpret_cast<const uint8_t*>(text.data()),text.size(),target.bits,&bits);
     auto result=Type::float_parse_result(target);
-    if (status==NEW_LANG_FLOAT_TEXT_OK)
+    if (status==SYNTREL_FLOAT_TEXT_OK)
         return Value::variant(std::move(result),0,{Value::floating(target,llvm::APInt(target.bits,bits))});
-    if (status>=NEW_LANG_FLOAT_TEXT_INVALID && status<=NEW_LANG_FLOAT_TEXT_TOO_LONG)
+    if (status>=SYNTREL_FLOAT_TEXT_INVALID && status<=SYNTREL_FLOAT_TEXT_TOO_LONG)
         return Value::variant(std::move(result),1,{Value::variant(Type::float_parse_error(),status-1,{})});
     throw Diagnostic("E_INTERNAL","Float text conversion failed",span);
 }
 
 std::string format_float(const Value& value,const Span& span) {
-    uint8_t text[NEW_LANG_FLOAT_TEXT_CAPACITY];
-    auto length=new_lang_float_format(value.bits.getZExtValue(),value.type.bits,text);
+    uint8_t text[SYNTREL_FLOAT_TEXT_CAPACITY];
+    auto length=syntrel_float_format(value.bits.getZExtValue(),value.type.bits,text);
     if (!length) throw Diagnostic("E_INTERNAL","Float formatting failed",span);
     return {reinterpret_cast<const char*>(text),length};
 }
@@ -423,7 +423,7 @@ Value evaluate(Op op,Type result,std::span<const Value* const> args,const Span& 
     }
     if (a.type.is_float()) {
         if (op==Op::FloatPower) {
-            auto bits=new_lang_float_pow(a.bits.getZExtValue(),args[1]->bits.getZExtValue(),result.bits);
+            auto bits=syntrel_float_pow(a.bits.getZExtValue(),args[1]->bits.getZExtValue(),result.bits);
             return Value::floating(result,llvm::APInt(result.bits,bits));
         }
         auto lhs=as_float(a);

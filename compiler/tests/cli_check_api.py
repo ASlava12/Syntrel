@@ -6,7 +6,7 @@ import tempfile
 
 cli = sys.argv[1]
 with tempfile.TemporaryDirectory() as work:
-    old, new = (Path(work) / side / "sensor.lang" for side in ("old", "new"))
+    old, new = (Path(work) / side / "sensor.lsyn" for side in ("old", "new"))
     for path in (old, new):
         path.parent.mkdir()
 
@@ -92,8 +92,8 @@ public function wrap() -> Result[Int]:
 public function read() -> Result[Int]:
     return Err("offline")
 '''
-    (old.parent / "source.lang").write_text(library)
-    (new.parent / "source.lang").write_text(library.replace('"offline"', 'false'))
+    (old.parent / "source.lsyn").write_text(library)
+    (new.parent / "source.lsyn").write_text(library.replace('"offline"', 'false'))
     compare(imported, imported, 3, "sensor::wrap", "Result[Int, Text] to Result[Int, Bool]")
     # A wider private implementation has no impact if it stays unreachable.
     compare(base, base+"function hidden() -> Int:\n    return Shared(1).get()\n", 0, "OK:")
@@ -113,10 +113,10 @@ public function read() -> Result[Int]:
         "read(self: Self) -> Result[Int]:", "read(self: Self) -> Result[Int, Text]:"),
         3, "removed public implementation")
 
-    client = Path(work) / "app" / "client.lang"
+    client = Path(work) / "app" / "client.lsyn"
     client.parent.mkdir()
     # A same-named local file should never replace the version being tested.
-    (client.parent / "sensor.lang").write_text("intentionally invalid\n")
+    (client.parent / "sensor.lsyn").write_text("intentionally invalid\n")
 
     def with_client(left, right, source, status, *messages):
         old.write_text(left)
@@ -164,7 +164,7 @@ extend[T] Meter[T]:
                 3, "Meter", "read::[Bool]", "read::[Int]")
     # Reach a template through a helper in the client graph. The library's
     # dependency named source must come from the corresponding library graph.
-    (client.parent / "helper.lang").write_text('''module helper
+    (client.parent / "helper.lsyn").write_text('''module helper
 from sensor import attempt
 public function probe():
     ignore attempt(42)
@@ -174,7 +174,7 @@ public function probe():
         "return Err(reason)", "return read()")
     with_client(transitive, transitive, source, 3, "sensor::attempt::[Int]", "Text] to Result[Int, Bool]")
     # A secondary module name owned by both graphs must not silently shadow.
-    (client.parent / "source.lang").write_text(library.replace("offline", "different"))
+    (client.parent / "source.lsyn").write_text(library.replace("offline", "different"))
     with_client(transitive, transitive, "import source\n"+uses, 1, "E_API_CONFLICT", "ambiguous")
     # The caller may obtain the specialization through a function value.
     reference = '''from sensor import attempt
@@ -202,17 +202,17 @@ ignore callback("failed")
     shared = "module source\nfrom detail import reason\npublic function read() -> Result[Int]:\n    return Err(reason())\n"
     detail = 'module detail\npublic function reason() -> Text:\n    return "lost"\n'
     for folder in (old.parent, new.parent, client.parent):
-        (folder / "source.lang").write_text(shared)
-        (folder / "detail.lang").write_text(detail)
+        (folder / "source.lsyn").write_text(shared)
+        (folder / "detail.lsyn").write_text(detail)
     for imports in ("import source\nimport sensor\n", "import sensor\nimport source\n"):
         with_client(transitive, transitive, imports+"ignore sensor.attempt(1)\n", 0, "OK:")
-    (client.parent / "bridge.lang").write_text("module bridge\nimport source\n")
+    (client.parent / "bridge.lsyn").write_text("module bridge\nimport source\n")
     indirect = "from sensor import attempt\nimport bridge\nignore attempt(1)\n"
     with_client(transitive, transitive, indirect, 0, "OK:")
-    (new.parent / "detail.lang").write_text(detail.replace("lost", "changed"))
+    (new.parent / "detail.lsyn").write_text(detail.replace("lost", "changed"))
     with_client(transitive, transitive, indirect, 1, "E_API_CONFLICT", "ambiguous", "detail",
-                str(client.parent / "detail.lang"), str(new.parent / "detail.lang"))
-    (client.parent / "detail.lang").write_text(detail.replace("lost", "local"))
+                str(client.parent / "detail.lsyn"), str(new.parent / "detail.lsyn"))
+    (client.parent / "detail.lsyn").write_text(detail.replace("lost", "local"))
     with_client(transitive, transitive, indirect, 1, "E_API_CONFLICT", "ambiguous", "detail")
 
     def group(left, right, sources, status):
@@ -220,7 +220,7 @@ ignore callback("failed")
         new.write_text(right)
         command = [cli, "check-api", old, new]
         for i, body in enumerate(sources):
-            file = Path(work) / f"consumer{i}" / "main.lang"
+            file = Path(work) / f"consumer{i}" / "main.lsyn"
             file.parent.mkdir(exist_ok=True)
             file.write_text(body)
             command.extend(["--client", file])

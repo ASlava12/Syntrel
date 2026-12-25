@@ -1,6 +1,6 @@
-#ifndef NEW_LANG_NATIVE_ABI_H
-#define NEW_LANG_NATIVE_ABI_H
-#define NEW_LANG_NATIVE_ABI_VERSION 1
+#ifndef SYNTREL_NATIVE_ABI_H
+#define SYNTREL_NATIVE_ABI_H
+#define SYNTREL_NATIVE_ABI_VERSION 1
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -28,55 +28,55 @@ extern "C" {
  * error_site is zero on success or a wrapper-level error, otherwise an index
  * into the artifact's source-site table (one based).
  */
-enum new_lang_status {
-    NEW_LANG_OK = 0,
-    NEW_LANG_OVERFLOW = 1,
-    NEW_LANG_STEP_LIMIT = 2,
-    NEW_LANG_DEPTH_LIMIT = 3,
-    NEW_LANG_BAD_ARGUMENT = 4,
-    NEW_LANG_DIVIDE_ZERO = 5,
-    NEW_LANG_NEGATIVE_SHIFT = 6,
-    NEW_LANG_BIGINT_BITS = 7,
-    NEW_LANG_BIGINT_MEMORY = 8,
-    NEW_LANG_OUTPUT_SIZE = 9,
-    NEW_LANG_INTERNAL = 10,
-    NEW_LANG_BIGINT_CONFIGURATION = 11,
-    NEW_LANG_VARIANT = 12,
-    NEW_LANG_MATCH_FAILURE = 13,
-    NEW_LANG_PRECONDITION = 14,
-    NEW_LANG_POSTCONDITION = 15,
-    NEW_LANG_ASSERTION = 16,
-    NEW_LANG_CONSTRAINT = 17,
-    NEW_LANG_INVARIANT = 18,
-    NEW_LANG_BLOB_BYTES = 19,
-    NEW_LANG_BLOB_MEMORY = 20,
-    NEW_LANG_BLOB_CONFIGURATION = 21,
-    NEW_LANG_INDEX = 22,
-    NEW_LANG_SLICE_STEP = 23,
-    NEW_LANG_SLICE_BOUNDS = 24,
-    NEW_LANG_LIST_ELEMENTS = 25,
-    NEW_LANG_LIST_MEMORY = 26,
-    NEW_LANG_LIST_WORK = 27,
-    NEW_LANG_LIST_CONFIGURATION = 28,
-    NEW_LANG_LIST_PHYSICAL = 29,
-    NEW_LANG_TEXT_CURSOR = 30,
-    NEW_LANG_RANGE_STEP = 31,
-    NEW_LANG_HEAP_DEPTH = 32,
-    NEW_LANG_CONSOLE_LIMIT = 33,
-    NEW_LANG_CONSOLE_PROTOCOL = 34,
-    NEW_LANG_DECIMAL_LIMIT = 35,
-    NEW_LANG_FILE_IO_LIMIT = 36,
-    NEW_LANG_PROCESS_ATTEMPT_LIMIT = 37,
-    NEW_LANG_TASK_LIMIT = 38,
-    NEW_LANG_CHUNK_SIZE = 39,
-    NEW_LANG_STACK_LIMIT = 40
+enum syntrel_status {
+    SYNTREL_OK = 0,
+    SYNTREL_OVERFLOW = 1,
+    SYNTREL_STEP_LIMIT = 2,
+    SYNTREL_DEPTH_LIMIT = 3,
+    SYNTREL_BAD_ARGUMENT = 4,
+    SYNTREL_DIVIDE_ZERO = 5,
+    SYNTREL_NEGATIVE_SHIFT = 6,
+    SYNTREL_BIGINT_BITS = 7,
+    SYNTREL_BIGINT_MEMORY = 8,
+    SYNTREL_OUTPUT_SIZE = 9,
+    SYNTREL_INTERNAL = 10,
+    SYNTREL_BIGINT_CONFIGURATION = 11,
+    SYNTREL_VARIANT = 12,
+    SYNTREL_MATCH_FAILURE = 13,
+    SYNTREL_PRECONDITION = 14,
+    SYNTREL_POSTCONDITION = 15,
+    SYNTREL_ASSERTION = 16,
+    SYNTREL_CONSTRAINT = 17,
+    SYNTREL_INVARIANT = 18,
+    SYNTREL_BLOB_BYTES = 19,
+    SYNTREL_BLOB_MEMORY = 20,
+    SYNTREL_BLOB_CONFIGURATION = 21,
+    SYNTREL_INDEX = 22,
+    SYNTREL_SLICE_STEP = 23,
+    SYNTREL_SLICE_BOUNDS = 24,
+    SYNTREL_LIST_ELEMENTS = 25,
+    SYNTREL_LIST_MEMORY = 26,
+    SYNTREL_LIST_WORK = 27,
+    SYNTREL_LIST_CONFIGURATION = 28,
+    SYNTREL_LIST_PHYSICAL = 29,
+    SYNTREL_TEXT_CURSOR = 30,
+    SYNTREL_RANGE_STEP = 31,
+    SYNTREL_HEAP_DEPTH = 32,
+    SYNTREL_CONSOLE_LIMIT = 33,
+    SYNTREL_CONSOLE_PROTOCOL = 34,
+    SYNTREL_DECIMAL_LIMIT = 35,
+    SYNTREL_FILE_IO_LIMIT = 36,
+    SYNTREL_PROCESS_ATTEMPT_LIMIT = 37,
+    SYNTREL_TASK_LIMIT = 38,
+    SYNTREL_CHUNK_SIZE = 39,
+    SYNTREL_STACK_LIMIT = 40
 };
-typedef int32_t (*new_lang_entry_fn)(
+typedef int32_t (*syntrel_entry_fn)(
     const uint8_t* args, uint64_t args_size,
     uint8_t* output, uint64_t output_size,
     uint64_t steps, uint64_t call_depth, uint32_t* error_site);
 
-int32_t new_lang_entry(
+int32_t syntrel_entry(
     const uint8_t* args, uint64_t args_size,
     uint8_t* output, uint64_t output_size,
     uint64_t steps, uint64_t call_depth, uint32_t* error_site);
@@ -90,11 +90,11 @@ int32_t new_lang_entry(
  * distinct from args, output, and error_site. Fixed arguments/results
  * retain the scalar layout; fixed output size is exact.
  */
-typedef int32_t (*new_lang_entry_big_fn)(
+typedef int32_t (*syntrel_entry_big_fn)(
     const uint8_t* args, uint64_t args_size, uint8_t* output, uint64_t output_size,
     uint64_t steps, uint64_t call_depth, uint32_t bigint_bits, uint64_t live_bytes,
     uint64_t* peak_bytes, uint32_t* error_site);
-int32_t new_lang_entry_big(
+int32_t syntrel_entry_big(
     const uint8_t* args, uint64_t args_size, uint8_t* output, uint64_t output_size,
     uint64_t steps, uint64_t call_depth, uint32_t bigint_bits, uint64_t live_bytes,
     uint64_t* peak_bytes, uint32_t* error_site);
@@ -108,12 +108,12 @@ int32_t new_lang_entry_big(
  * created; each non-null counter must be writable and distinct from all
  * other buffers. Result capacity and failure atomicity follow entry_big.
  */
-typedef int32_t (*new_lang_entry_values_fn)(
+typedef int32_t (*syntrel_entry_values_fn)(
     const uint8_t* args,uint64_t args_size,uint8_t* output,uint64_t output_size,
     uint64_t steps,uint64_t call_depth,uint32_t bigint_bits,uint64_t bigint_live_bytes,
     uint64_t blob_bytes,uint64_t blob_live_bytes,uint64_t* peak_bigint_bytes,
     uint64_t* peak_blob_bytes,uint32_t* error_site);
-int32_t new_lang_entry_values(
+int32_t syntrel_entry_values(
     const uint8_t* args,uint64_t args_size,uint8_t* output,uint64_t output_size,
     uint64_t steps,uint64_t call_depth,uint32_t bigint_bits,uint64_t bigint_live_bytes,
     uint64_t blob_bytes,uint64_t blob_live_bytes,uint64_t* peak_bigint_bytes,
@@ -124,13 +124,13 @@ int32_t new_lang_entry_values(
  * All result sizes containing List are capacities. Separate list limits and
  * metrics are appended in this new entry variant; existing symbols unchanged.
  */
-typedef int32_t (*new_lang_entry_lists_fn)(
+typedef int32_t (*syntrel_entry_lists_fn)(
     const uint8_t* args,uint64_t args_size,uint8_t* output,uint64_t output_size,
     uint64_t steps,uint64_t call_depth,uint32_t bigint_bits,uint64_t bigint_live_bytes,
     uint64_t blob_bytes,uint64_t blob_live_bytes,uint64_t list_elements,uint64_t list_live_bytes,
     uint64_t list_work_bytes,uint64_t* peak_bigint_bytes,uint64_t* peak_blob_bytes,
     uint64_t* peak_list_bytes,uint64_t* charged_list_work,uint32_t* error_site);
-int32_t new_lang_entry_lists(
+int32_t syntrel_entry_lists(
     const uint8_t* args,uint64_t args_size,uint8_t* output,uint64_t output_size,
     uint64_t steps,uint64_t call_depth,uint32_t bigint_bits,uint64_t bigint_live_bytes,
     uint64_t blob_bytes,uint64_t blob_live_bytes,uint64_t list_elements,uint64_t list_live_bytes,
@@ -145,11 +145,11 @@ int32_t new_lang_entry_lists(
  * sink/callback is a typed Unavailable for a nonempty operation. Empty
  * write succeeds even without a sink. The sink may accept bytes even if
  * the enclosing language invocation later fails critically. */
-typedef struct new_lang_console_sink {
+typedef struct syntrel_console_sink {
     void* user;
     int32_t (*write)(void* user,uint32_t stream,const uint8_t* data,uint64_t size,uint64_t* written);
-} new_lang_console_sink;
-enum { NEW_LANG_CONSOLE_STDOUT = 0, NEW_LANG_CONSOLE_STDERR = 1 };
+} syntrel_console_sink;
+enum { SYNTREL_CONSOLE_STDOUT = 0, SYNTREL_CONSOLE_STDERR = 1 };
 /* Only reachable console operations select this ABI. io_bytes bounds
  * cumulative requested bytes of operations with a sink (reserve the whole
  * write_line before either chunk, no refund on failure); optional io_written
@@ -160,19 +160,19 @@ enum { NEW_LANG_CONSOLE_STDOUT = 0, NEW_LANG_CONSOLE_STDERR = 1 };
  * is required (use memcpy to read from packed host storage).
  * Other ABI output-buffer guarantees are unchanged.
  * The sink and counters must be valid, distinct from all other buffers. */
-typedef int32_t (*new_lang_entry_io_fn)(
+typedef int32_t (*syntrel_entry_io_fn)(
     const uint8_t* args,uint64_t args_size,uint8_t* output,uint64_t output_size,
     uint64_t steps,uint64_t call_depth,uint32_t bigint_bits,uint64_t bigint_live_bytes,
     uint64_t blob_bytes,uint64_t blob_live_bytes,uint64_t list_elements,uint64_t list_live_bytes,
     uint64_t list_work_bytes,uint64_t* peak_bigint_bytes,uint64_t* peak_blob_bytes,
-    uint64_t* peak_list_bytes,uint64_t* charged_list_work,const new_lang_console_sink* sink,
+    uint64_t* peak_list_bytes,uint64_t* charged_list_work,const syntrel_console_sink* sink,
     uint64_t io_bytes,void* io_written,uint32_t* error_site);
-int32_t new_lang_entry_io(
+int32_t syntrel_entry_io(
     const uint8_t* args,uint64_t args_size,uint8_t* output,uint64_t output_size,
     uint64_t steps,uint64_t call_depth,uint32_t bigint_bits,uint64_t bigint_live_bytes,
     uint64_t blob_bytes,uint64_t blob_live_bytes,uint64_t list_elements,uint64_t list_live_bytes,
     uint64_t list_work_bytes,uint64_t* peak_bigint_bytes,uint64_t* peak_blob_bytes,
-    uint64_t* peak_list_bytes,uint64_t* charged_list_work,const new_lang_console_sink* sink,
+    uint64_t* peak_list_bytes,uint64_t* charged_list_work,const syntrel_console_sink* sink,
     uint64_t io_bytes,void* io_written,uint32_t* error_site);
 #ifdef __cplusplus
 }

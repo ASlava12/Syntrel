@@ -18,7 +18,7 @@ def execute(path, expected, error=None):
 
 
 def reject(source, code):
-    path = root / "bad.lang"
+    path = root / "bad.lsyn"
     path.write_text(source)
     p = subprocess.run([cli, "check", path], capture_output=True, timeout=10)
     if p.returncode != 1 or code not in p.stderr:
@@ -28,7 +28,7 @@ def reject(source, code):
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     execute(Path(sample), "2 apple\n3 pear\n0 🌳 1 猫\n".encode())
-    source = root / "cursors.lang"
+    source = root / "cursors.lsyn"
     source.write_text('''struct Countdown:
     n: Int
 impl Iterator[Int] for Countdown:
@@ -113,7 +113,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     return 0
 ''', b"E_MUST_USE")
 
-    source.write_text((Path(__file__).parent / "fixtures" / "collect.lang").read_text())
+    source.write_text((Path(__file__).parent / "fixtures" / "collect.lsyn").read_text())
     execute(source, b"")
     # Exercise every octet, including the UTF-8 invalid range, in wire order.
     payload = "".join(f"\\x{byte:02x}" for byte in range(256))
@@ -159,7 +159,7 @@ function bad():
     ignore list.collect(42)
 """, b"Iterable[C]")
 
-    source.write_text((Path(__file__).parent / "fixtures" / "lazy_iter.lang").read_text())
+    source.write_text((Path(__file__).parent / "fixtures" / "lazy_iter.lsyn").read_text())
     execute(source, b"")
     reject("""from std import iter, list
 function bad(paths: List[Text]):

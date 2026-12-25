@@ -11,14 +11,14 @@ function(run status output)
     endif()
 endfunction()
 
-set(arguments "${CMAKE_CURRENT_LIST_DIR}/fixtures/process_arguments.lang")
+set(arguments "${CMAKE_CURRENT_LIST_DIR}/fixtures/process_arguments.lsyn")
 foreach(mode start start-jit)
     run(0 "^$" "${CLI}" "${mode}" "${arguments}" "${FIXTURE}")
 endforeach()
 run(0 "^$" "${CLI}" build "${arguments}" "${dir}/arguments")
 run(0 "^$" "${dir}/arguments" "${FIXTURE}")
 
-set(probe "${dir}/probe.lang")
+set(probe "${dir}/probe.lsyn")
 file(WRITE "${probe}" [=[function pipeline(tool: Text) -> Result[ProcessPipelineOutput, ProcessPipelineError]:
     return process.pipeline([[tool]])
 

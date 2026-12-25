@@ -9,7 +9,7 @@ function(run status output errors)
         message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-set(probe "${dir}/memory.lang")
+set(probe "${dir}/memory.lsyn")
 file(WRITE "${probe}" [=[function small() -> List[Text]:
     return ["ok"]
 

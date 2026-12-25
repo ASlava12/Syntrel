@@ -18,12 +18,12 @@ def seal(root):
 
 
 def kit(root):
-    for subdir in ("bin", "share/new-lang", "lib/new-lang"):
+    for subdir in ("bin", "share/syntrel", "lib/syntrel"):
         (root / subdir).mkdir(parents=True)
-    (root / "lib/new-lang/liblang_process_launcher.a").write_bytes(b"fixture")
-    (root / "share/new-lang/sdk.json").write_text(json.dumps(dict(
-        name="new-lang", system=os.uname().sysname, architectures=[os.uname().machine], llvm="23")))
-    cli = root / "bin/new-lang"
+    (root / "lib/syntrel/liblang_process_launcher.a").write_bytes(b"fixture")
+    (root / "share/syntrel/sdk.json").write_text(json.dumps(dict(
+        name="syntrel", system=os.uname().sysname, architectures=[os.uname().machine], llvm="23")))
+    cli = root / "bin/syntrel"
     cli.write_text("""#!/bin/sh
 if [ "$1" = --version ]; then
     echo 'LLVM runtime: 23'
@@ -103,12 +103,12 @@ class TestSDK(unittest.TestCase):
         (second / "empty").mkdir()
         self.update("four")
         self.assertEqual((first / "notes").read_text(), "mine")
-        self.assertTrue((first / "bin/new-lang").is_file())
+        self.assertTrue((first / "bin/syntrel").is_file())
         self.assertTrue((second / "empty").is_dir())
-        self.assertTrue((second / "bin/new-lang").is_file())
-        self.assertTrue((untracked / "bin/new-lang").is_file())
+        self.assertTrue((second / "bin/syntrel").is_file())
+        self.assertTrue((untracked / "bin/syntrel").is_file())
         self.assertTrue(symlink.is_symlink())
-        self.assertTrue((self.a / "bin/new-lang").is_file())
+        self.assertTrue((self.a / "bin/syntrel").is_file())
 
     def test_preserve_modified_active(self):
         first = self.update("one")
@@ -121,11 +121,11 @@ class TestSDK(unittest.TestCase):
     def test_update_inside_sdk(self):
         with self.assertRaisesRegex(ValueError, "outside"):
             sdk["update"](self.a, self.root, "Release")
-        self.assertFalse((self.a / ".new-lang-managed").exists())
+        self.assertFalse((self.a / ".syntrel-managed").exists())
 
     def test_store_symlink(self):
         self.home.mkdir()
-        (self.home / ".new-lang-managed").symlink_to(self.a)
+        (self.home / ".syntrel-managed").symlink_to(self.a)
         with self.assertRaisesRegex(ValueError, "symlink"):
             self.update("one")
         self.assertFalse(self.current.exists())
@@ -165,7 +165,7 @@ class TestSDK(unittest.TestCase):
 
     def test_failed_probe(self):
         switch(self.home, self.a)
-        (self.b / "bin/new-lang").write_text("#!/bin/sh\necho wrong\n")
+        (self.b / "bin/syntrel").write_text("#!/bin/sh\necho wrong\n")
         seal(self.b)
         with self.assertRaisesRegex(ValueError, "mismatch"):
             switch(self.home, self.b)
@@ -173,7 +173,7 @@ class TestSDK(unittest.TestCase):
 
     def test_bad_pilot_and_missing_active(self):
         switch(self.home, self.a)
-        cli = self.b / "bin/new-lang"
+        cli = self.b / "bin/syntrel"
         original = cli.read_text()
         cli.write_text(original.replace('"info":1', '"info":0'))
         seal(self.b)
@@ -209,7 +209,7 @@ class TestSDK(unittest.TestCase):
         reuse = sdk["Relocation"]
         original = self.root / "source"
         original.write_bytes(b"input")
-        old = self.a / "libexec/new-lang/library"
+        old = self.a / "libexec/syntrel/library"
         old.parent.mkdir(parents=True)
         args = ["-change", "/private/build/input", "@loader_path/input"]
         first = reuse(None)
@@ -220,7 +220,7 @@ class TestSDK(unittest.TestCase):
         seal(self.a)
 
         second = reuse(self.a)
-        new = self.b / "libexec/new-lang/library"
+        new = self.b / "libexec/syntrel/library"
         new.parent.mkdir(parents=True)
         self.assertTrue(second.stage(original, new, args))
         self.assertEqual(second.reused, len(b"relocated"))
@@ -284,19 +284,19 @@ class TestSDK(unittest.TestCase):
         archive = sdk["archive_sdk"]
         one, two = self.root / "one.tar.gz", self.root / "two.tar.gz"
         archive(self.a, one)
-        os.utime(self.a / "bin/new-lang", (100, 100))
+        os.utime(self.a / "bin/syntrel", (100, 100))
         archive(self.a, two)
         self.assertEqual(one.read_bytes(), two.read_bytes())
         with tarfile.open(one) as tar:
             paths = [member.name for member in tar]
-            self.assertEqual(paths, sorted("new-lang-sdk/" + name
+            self.assertEqual(paths, sorted("syntrel-sdk/" + name
                                            for name in [*sdk["inventory"](self.a), "manifest.json"]))
             for member in tar.getmembers():
                 self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
                 self.assertTrue(member.isfile())
-                name = member.name.removeprefix("new-lang-sdk/")
+                name = member.name.removeprefix("syntrel-sdk/")
                 self.assertEqual(tar.extractfile(member).read(), (self.a / name).read_bytes())
-            self.assertEqual(tar.getmember("new-lang-sdk/bin/new-lang").mode, 0o755)
+            self.assertEqual(tar.getmember("syntrel-sdk/bin/syntrel").mode, 0o755)
         with self.assertRaisesRegex(ValueError, "already exists"):
             archive(self.b, one)
         self.assertEqual(one.read_bytes(), two.read_bytes())
@@ -310,7 +310,7 @@ class TestSDK(unittest.TestCase):
 
         def change(root, **kwargs):
             result = original(root, **kwargs)
-            path = root / "lib/new-lang/liblang_process_launcher.a"
+            path = root / "lib/syntrel/liblang_process_launcher.a"
             path.write_bytes(b"changed")
             return result
 

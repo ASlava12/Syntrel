@@ -9,7 +9,7 @@ function(run status errors)
         message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-file(WRITE "${dir}/model.lang" [=[module model
+file(WRITE "${dir}/model.lsyn" [=[module model
 
 function tag() -> Int:
     return 17
@@ -27,7 +27,7 @@ public struct Interval:
     stop: Int
     invariant start <= stop
 ]=])
-file(WRITE "${dir}/probe.lang" [=[from model import Batch, Interval, scaled
+file(WRITE "${dir}/probe.lsyn" [=[from model import Batch, Interval, scaled
 
 function tag() -> Int:
     return 99
@@ -113,11 +113,11 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     return Ok(ExitStatus(0))
 ]=])
 foreach(mode start start-jit)
-    run(0 "^$" "${CLI}" "${mode}" probe.lang)
+    run(0 "^$" "${CLI}" "${mode}" probe.lsyn)
 endforeach()
-run(0 "^$" "${CLI}" build probe.lang "${dir}/probe")
+run(0 "^$" "${CLI}" build probe.lsyn "${dir}/probe")
 run(0 "^$" "${dir}/probe")
-file(WRITE "${dir}/defaults.lang" [=[struct Tile[T]:
+file(WRITE "${dir}/defaults.lsyn" [=[struct Tile[T]:
     value: T
 extend[T] Tile[T]:
     function both(borrow self: Self, other: T = self.value) -> (T, T):
@@ -175,19 +175,19 @@ function main():
     assert check(1) == 1
 ]=])
 foreach(mode start start-jit)
-    run(0 "^$" "${CLI}" "${mode}" defaults.lang)
+    run(0 "^$" "${CLI}" "${mode}" defaults.lsyn)
 endforeach()
-run(0 "^$" "${CLI}" build defaults.lang "${dir}/defaults")
+run(0 "^$" "${CLI}" build defaults.lsyn "${dir}/defaults")
 run(0 "^$" "${dir}/defaults")
-file(COPY "${CMAKE_CURRENT_LIST_DIR}/fixtures/pipe_defaults.lang" DESTINATION "${dir}")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/fixtures/pipe_defaults.lsyn" DESTINATION "${dir}")
 foreach(mode start start-jit)
-    run(0 "^$" "${CLI}" "${mode}" pipe_defaults.lang)
+    run(0 "^$" "${CLI}" "${mode}" pipe_defaults.lsyn)
 endforeach()
-run(0 "^$" "${CLI}" build pipe_defaults.lang "${dir}/pipe_defaults")
+run(0 "^$" "${CLI}" build pipe_defaults.lsyn "${dir}/pipe_defaults")
 run(0 "^$" "${dir}/pipe_defaults")
 function(reject message body)
-    file(WRITE "${dir}/reject.lang" "${body}\n")
-    run(1 "${message}" "${CLI}" check reject.lang)
+    file(WRITE "${dir}/reject.lsyn" "${body}\n")
+    run(1 "${message}" "${CLI}" check reject.lsyn)
 endfunction()
 reject("E_LITERAL.*UInt" [=[function scale(x: UInt[8], factor: UInt[8] = 2) -> UInt[8]:
     return x * factor

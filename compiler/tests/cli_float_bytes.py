@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as work:
             expected = b''.join(v[::-1] for v in values)
             typ = f'Float[{width}]'
             number = literal(struct.pack(prefix + fmt, -13.625))
-            source = root / 'wire.lang'
+            source = root / 'wire.lsyn'
             source.write_text(f'''@entry
 function main() -> Result[ExitStatus, ConsoleError]:
     val n: {typ} = -13.625

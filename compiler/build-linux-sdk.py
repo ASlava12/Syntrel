@@ -65,13 +65,13 @@ def main():
             raise ValueError("expected Linux release manifest format 2")
         release = manifest["release"]
         suffix = f"linux-{release['processor']}-{release['version']}"
-        archive = stage / f"new-lang-sdk-{suffix}.tar.gz"
+        archive = stage / f"syntrel-sdk-{suffix}.tar.gz"
         app = stage / f"log-summary-{suffix}"
         package["archive_sdk"](sdk, archive)
         # Exercise the actual exported bytes in both clean images.
         with tarfile.open(archive, "r:gz") as tar:
             tar.extractall(stage, filter="data")
-        subprocess.run([sys.executable, here / "check-linux-sdk.py", stage / "new-lang-sdk",
+        subprocess.run([sys.executable, here / "check-linux-sdk.py", stage / "syntrel-sdk",
                         "--developer-image", args.developer_image, "--runtime-image", args.runtime_image,
                         "--save-app", app], check=True)
         (stage / "SHA256SUMS").write_text("".join(

@@ -7,12 +7,12 @@
 #include <atomic>
 
 #include "task_cancellation.hpp"
-extern "C" uint32_t new_lang_task_cancelled() {
+extern "C" uint32_t syntrel_task_cancelled() {
     return lang::tasks::cancelled();
 }
 
-extern "C" uint32_t new_lang_tasks_run(new_lang_task_callback worker,void* context,uint32_t count) {
-    if (!worker || !context || count<2 || count>16) return NEW_LANG_BAD_ARGUMENT;
+extern "C" uint32_t syntrel_tasks_run(syntrel_task_callback worker,void* context,uint32_t count) {
+    if (!worker || !context || count<2 || count>16) return SYNTREL_BAD_ARGUMENT;
     try {
         std::atomic<bool> stop{false};
         bool failed[16]{};
@@ -21,9 +21,9 @@ extern "C" uint32_t new_lang_tasks_run(new_lang_task_callback worker,void* conte
             failed[i]=worker(context,i)!=0;
             lang::tasks::cancellation=nullptr;
         },[&](unsigned i){return failed[i];},[&]{stop=true;});
-        return NEW_LANG_OK;
+        return SYNTREL_OK;
     } catch (...) {
-        return NEW_LANG_TASK_LIMIT;
+        return SYNTREL_TASK_LIMIT;
     }
 }
 
@@ -31,22 +31,22 @@ extern "C" uint32_t new_lang_tasks_run(new_lang_task_callback worker,void* conte
 namespace {
 struct Job {
     lang::tasks::Memory memory;
-    std::vector<new_lang_payload_ref> loans;
+    std::vector<syntrel_payload_ref> loans;
     uint32_t outcome{2}; // 0 success, 1 propagated Err, 2 runtime failure
 };
 struct Group {
-    new_lang_managed_callback worker;
+    syntrel_managed_callback worker;
     void* frame;
     Job jobs[16]{};
 };
 }
-extern "C" void* new_lang_task_context(void* job,uint32_t kind) {
+extern "C" void* syntrel_task_context(void* job,uint32_t kind) {
     return static_cast<Job*>(job)->memory.contexts[kind];
 }
-extern "C" void* new_lang_task_copy(void* job,uint32_t kind,void* source,uint32_t borrow) {
+extern "C" void* syntrel_task_copy(void* job,uint32_t kind,void* source,uint32_t borrow) {
     auto& j=*static_cast<Job*>(job);
     if (!j.memory.status && lang::tasks::cancelled()) {
-        j.memory.status=NEW_LANG_TASK_LIMIT;
+        j.memory.status=SYNTREL_TASK_LIMIT;
         return nullptr;
     }
     try {
@@ -54,30 +54,30 @@ extern "C" void* new_lang_task_copy(void* job,uint32_t kind,void* source,uint32_
         if (v && borrow) j.loans.push_back({v,kind});
         return v;
     } catch (...) {
-        j.memory.status=NEW_LANG_TASK_LIMIT;
+        j.memory.status=SYNTREL_TASK_LIMIT;
         return nullptr;
     }
 }
-extern "C" uint32_t new_lang_task_copy_status(void* job) {
+extern "C" uint32_t syntrel_task_copy_status(void* job) {
     return static_cast<Job*>(job)->memory.status;
 }
-extern "C" uint32_t new_lang_tasks_managed(new_lang_managed_callback worker,void* frame,uint32_t count,
+extern "C" uint32_t syntrel_tasks_managed(syntrel_managed_callback worker,void* frame,uint32_t count,
                                            void* big,const void* big_ops,void* blob,const void* blob_ops,
                                            void* list,const void* list_ops) {
-    if (!worker || !frame || count<2 || count>16) return NEW_LANG_BAD_ARGUMENT;
+    if (!worker || !frame || count<2 || count>16) return SYNTREL_BAD_ARGUMENT;
     void* parents[]={big,blob,list};
     const void* ops[]={big_ops,blob_ops,list_ops};
     Group group{worker,frame};
-    uint32_t status=NEW_LANG_OK;
+    uint32_t status=SYNTREL_OK;
     for (unsigned i=0;i<count && !status;++i) {
         auto& m=group.jobs[i].memory;
         for (unsigned k=0;k<3;++k) if (parents[k]) {
             m.ops[k]=static_cast<const lang::tasks::Domain*>(ops[k]);
             m.contexts[k]=m.ops[k]->fork(parents[k],m,i,count);
-            if (!m.contexts[k]) {status=NEW_LANG_TASK_LIMIT;break;}
+            if (!m.contexts[k]) {status=SYNTREL_TASK_LIMIT;break;}
         }
     }
-    if (!status) status=new_lang_tasks_run([](void* context,uint32_t i) {
+    if (!status) status=syntrel_tasks_run([](void* context,uint32_t i) {
         auto& g=*static_cast<Group*>(context);
         auto& job=g.jobs[i];
         job.outcome=g.worker(g.frame,i,&job);

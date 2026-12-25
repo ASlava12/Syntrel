@@ -23,7 +23,7 @@ void rejects(std::string_view code,const std::function<void()>& fn) {
     throw std::runtime_error("missing diagnostic "+std::string(code));
 }
 VerifiedModule compile(std::string_view text,frontend::Limits limits={}) {
-    return hir::compile(frontend::parse(text,"source.lang",limits),{limits.numeric,limits.nesting});
+    return hir::compile(frontend::parse(text,"source.lsyn",limits),{limits.numeric,limits.nesting});
 }
 Value integer(std::string_view text) { return numeric::parse_integer(text); }
 Value run(std::string_view text,std::vector<Value> args={}) {
@@ -570,10 +570,10 @@ function main() -> Int:
     } catch (const Diagnostic& d) {
         check(d.code=="E_TYPE" && !d.related.empty() && d.related.back().label=="instantiation of f::[Bool]","error includes specific instantiation call site");
     }
-    auto ast=frontend::parse(source,"generic-budget.lang");
+    auto ast=frontend::parse(source,"generic-budget.lsyn");
     hir::Limits small; small.specializations=1;
     rejects("E_LIMIT",[&]{hir::compile(ast,small);});
-    auto growing=frontend::parse("function grow[T](x: T):\n    grow((x, x))\nfunction main():\n    grow(1)\n","growing.lang");
+    auto growing=frontend::parse("function grow[T](x: T):\n    grow((x, x))\nfunction main():\n    grow(1)\n","growing.lsyn");
     small.specializations=4;
     rejects("E_LIMIT",[&]{hir::compile(growing,small);});
     small.specializations=4096; small.specialization_nodes=3;
@@ -617,7 +617,7 @@ function main(n: Int) -> ((Int, Bool), (Int, Bool), (Point, Bool)):
 )LANG";
     auto module=compile(shapes);
     hir::Limits tiny; tiny.interface_nodes=3;
-    auto parsed=frontend::parse(shapes,"interface-budget.lang");
+    auto parsed=frontend::parse(shapes,"interface-budget.lsyn");
     rejects("E_LIMIT",[&]{hir::compile(parsed,tiny);});
     tiny.interface_nodes=1000000; tiny.interface_checks=1;
     rejects("E_LIMIT",[&]{hir::compile(parsed,tiny);});
@@ -1280,7 +1280,7 @@ function grouped(s: Text) -> Char:
     for (auto [source,position]:std::vector<std::pair<std::string,int>>{
         {"''",1},{"'é😀'",3},{"'e\\u{301}'",2},{"'\\u{1f600}x'",10}}) {
         try {
-            frontend::parse_blob_literal(source,"char.lang");
+            frontend::parse_blob_literal(source,"char.lsyn");
             check(false,"expected exact Char literal diagnostic");
         } catch (const Diagnostic& error) {
             check(error.code=="E_LITERAL" && error.span.begin==static_cast<std::size_t>(position),
@@ -2319,8 +2319,8 @@ function stop(flag: Bool, inout trace: Int):
 )LANG");
     check(interpret(m,"lifo").str()=="321","defer LIFO reads late lexical values");
     hir::Limits tiny;tiny.cleanup_expansion=0;
-    rejects("E_LIMIT",[&]{hir::compile(frontend::parse("function f():\n    defer:\n        pass\n","defer-limit.lang"),tiny);});
-    check(interpret(hir::compile(frontend::parse("function f() -> Bool:\n    return true\n","ordinary.lang"),tiny),"f")==Value::boolean(true),
+    rejects("E_LIMIT",[&]{hir::compile(frontend::parse("function f():\n    defer:\n        pass\n","defer-limit.lsyn"),tiny);});
+    check(interpret(hir::compile(frontend::parse("function f() -> Bool:\n    return true\n","ordinary.lsyn"),tiny),"f")==Value::boolean(true),
           "zero cleanup expansion budget does not penalize ordinary code");
     check(interpret(m,"snapshots",{integer("5")}).str()=="(5, 15)","return value snapshot, final inout and postcondition after cleanup");
     auto early=interpret(m,"early",{integer("2")});
@@ -2784,7 +2784,7 @@ function main() -> Int:
     return use(7)
 )LANG");
     check(interpret(narrower,"main").str()=="7","inherited effect bounds intersect");
-    auto args=frontend::parse("function main():\n    pass\n","limit.lang");
+    auto args=frontend::parse("function main():\n    pass\n","limit.lsyn");
     hir::Limits limited;limited.mir.effect_work=0;
     rejects("E_LIMIT",[&]{hir::compile(args,limited);});
     auto verified=m.get();
@@ -3354,14 +3354,14 @@ first()?
     rejects("E_PROPAGATE",[]{compile("1?\n");});
     rejects("E_NAME",[]{compile("val local = 1\nfunction f() -> Int:\n    return local\n");});
     rejects("E_UNSUPPORTED",[]{compile("import thing\n");});
-    auto ast=frontend::parse("pass\n","script.lang");
+    auto ast=frontend::parse("pass\n","script.lsyn");
     check(ast.script_span && ast.script_body.empty(),"explicit pass presence in parser-independent AST");
     auto ready=hir::prepare(ast);
     check(!ready.signatures.contains(std::string(implicit_script_name)),"script does not have placeholder callable signature");
-    auto malformed=frontend::parse("val x = 1\n","raw.lang");
+    auto malformed=frontend::parse("val x = 1\n","raw.lsyn");
     malformed.script_span.reset();
     rejects("E_HIR",[&]{hir::compile(malformed);});
-    auto forge=frontend::parse("function f():\n    pass\n","raw.lang");
+    auto forge=frontend::parse("function f():\n    pass\n","raw.lsyn");
     forge.functions[0].name=std::string(implicit_script_name);
     rejects("E_NAME",[&]{hir::compile(forge);});
     Module raw=pass.get();
@@ -3397,11 +3397,11 @@ function ordinary() -> ExitStatus:
     rejects("E_NAME",[]{compile("type ExitStatus = Int\n");});
     rejects("E_LITERAL",[]{compile("@entry\nfunction launch() -> ExitStatus:\n    return ExitStatus(256)\n");});
     rejects("E_LITERAL",[]{compile("@entry\nfunction launch() -> ExitStatus:\n    return ExitStatus(-1)\n");});
-    auto annotated_method=frontend::parse("extend Int:\n    function launch():\n        pass\n","raw.lang");
-    annotated_method.method_groups[0].methods[0].entry_attribute=Span{"raw.lang",0,1};
+    auto annotated_method=frontend::parse("extend Int:\n    function launch():\n        pass\n","raw.lsyn");
+    annotated_method.method_groups[0].methods[0].entry_attribute=Span{"raw.lsyn",0,1};
     rejects("E_ENTRY",[&]{hir::compile(annotated_method);});
-    auto annotated_interface=frontend::parse("interface Launch:\n    function launch(self: Self)\n","raw.lang");
-    annotated_interface.interfaces[0].methods[0].entry_attribute=Span{"raw.lang",0,1};
+    auto annotated_interface=frontend::parse("interface Launch:\n    function launch(self: Self)\n","raw.lsyn");
+    annotated_interface.interfaces[0].methods[0].entry_attribute=Span{"raw.lsyn",0,1};
     rejects("E_ENTRY",[&]{hir::compile(annotated_interface);});
 
 }

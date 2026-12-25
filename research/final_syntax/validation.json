@@ -3,10 +3,10 @@
   "parser": "Earley + explicit ambiguity detection + exact layout",
   "documentation_blocks": 67,
   "example_programs": [
-    "examples/batch_sum.lang",
-    "examples/number_stats.lang",
-    "examples/telemetry_report.lang",
-    "examples/text_stats.lang"
+    "examples/batch_sum.lsyn",
+    "examples/number_stats.lsyn",
+    "examples/telemetry_report.lsyn",
+    "examples/text_stats.lsyn"
   ],
   "additional_positive": 463,
   "negative_rejected": 561,

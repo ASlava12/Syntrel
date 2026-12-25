@@ -49,7 +49,7 @@ def measure(binary, size):
 def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cli", type=Path, default=root / "build/compiler/new-lang")
+    parser.add_argument("--cli", type=Path, default=root / "build/compiler/syntrel")
     parser.add_argument("--runs", type=int, default=11)
     parser.add_argument("--mib", type=int, default=32)
     parser.add_argument("--baseline", type=Path, help="previous AOT filter with a 4 MiB read size")
@@ -59,7 +59,7 @@ def main():
     if not (sys.platform == "darwin" or sys.platform.startswith("linux")):
         parser.error("unsupported ru_maxrss units on this platform")
     size = args.mib * 1024**2
-    source = (root / "examples/working/byte_filter.lang").read_text()
+    source = (root / "examples/working/byte_filter.lsyn").read_text()
     if source.count("stdin.chunks()") != 1:
         raise RuntimeError("update chunk size selection for the current byte_filter example")
     with tempfile.TemporaryDirectory() as work:
@@ -68,7 +68,7 @@ def main():
             binaries["baseline"] = args.baseline.resolve()
         for kib in (None, 64, 4096):
             binary = Path(work) / f"filter{kib}"
-            program = binary.with_suffix(".lang")
+            program = binary.with_suffix(".lsyn")
             program.write_text(source if kib is None else source.replace(
                 "stdin.chunks()", f"stdin.chunks(size = {kib * 1024})"))
             subprocess.run([args.cli, "build", program, binary], check=True)

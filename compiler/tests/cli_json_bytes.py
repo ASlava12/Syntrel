@@ -114,7 +114,7 @@ parser.add_argument("--seed", type=int, default=319)
 parser.add_argument("--mutations", type=int, default=500)
 parser.add_argument("--exhaustive", action="store_true", help="include all 65536 two-byte combinations")
 args = parser.parse_args()
-fixture = Path(__file__).parent / "fixtures" / "json_document.lang"
+fixture = Path(__file__).parent / "fixtures" / "json_document.lsyn"
 options = ["--steps", "100000000"]
 inputs = list(cases(random.Random(args.seed), args.mutations, args.exhaustive))
 counts = Counter()

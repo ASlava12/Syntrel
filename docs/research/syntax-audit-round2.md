@@ -31,7 +31,7 @@
 ./research/final_syntax/run-check.sh
 ./research/final_syntax/run-check.sh --audit
 ./research/final_syntax/run-check.sh --stress
-./research/final_syntax/run-check.sh --lint-names examples/number_stats.lang
+./research/final_syntax/run-check.sh --lint-names examples/number_stats.lsyn
 ~~~
 
 | Проверка | Исходный аудит | После исправлений |

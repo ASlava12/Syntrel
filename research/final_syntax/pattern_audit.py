@@ -459,7 +459,7 @@ def run(reference):
         if plan.project(length)!=wanted:
             failures.append(dict(reason="large logical subsequence",kind=kind))
     cli_checks=0
-    example=ROOT/"examples/number_stats.lang"
+    example=ROOT/"examples/number_stats.lsyn"
     inputs=json.loads((ROOT/"examples/number_stats.cases.json").read_text())["cases"]
     for engine,parser in engines:
         tree=parse_source(read_source(example),parser)

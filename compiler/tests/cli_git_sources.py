@@ -45,12 +45,12 @@ with tempfile.TemporaryDirectory() as work:
     vcs("init", "--quiet", "--template=")
     library = repo / "package.nlpkg"
     library.write_text("#" * 65537 + "\npackage tools\nversion 1.0.0\nmodule data\n")
-    (repo / "data.lang").write_text("""module data
+    (repo / "data.lsyn").write_text("""module data
 from internal.calc import multiply
 public function score(n: Int) -> Int:
     return multiply(n)
 """)
-    helper = repo / "internal" / "calc.lang"
+    helper = repo / "internal" / "calc.lsyn"
     helper.parent.mkdir()
     helper.write_text("module internal.calc\npublic function multiply(n: Int) -> Int:\n    return n * 3\n")
     (repo / "README.md").write_text("non-source file must not be stored")
@@ -62,7 +62,7 @@ public function score(n: Int) -> Int:
     manifest = app / "package.nlpkg"
     lock = app / "package.nlpkg.lock"
     store = app / "package.nlpkg.sources"
-    main = app / "main.lang"
+    main = app / "main.lsyn"
     main.write_text("""import data
 val result = data.score(7)
 console.write_line(f"{result}")?
@@ -123,14 +123,14 @@ console.write_line(f"{result}")?
     run("fetch", "--update", manifest, error="cannot import host paths")
     assert store.read_bytes() == saved
     helper.unlink()
-    helper.symlink_to("../data.lang")
+    helper.symlink_to("../data.lsyn")
     configure(commit())
     run("fetch", "--update", manifest, error="ordinary Git files")
     assert store.read_bytes() == saved
 
     # A registry snapshot is independent of the package files in the tree.
     # Exercise both publication and offline reload past the old 4 MiB limit.
-    (repo / "registry.nlindex").write_text("new-lang-registry 1\n#" + "x" * (4 * 1024**2) + "\n")
+    (repo / "registry.nlindex").write_text("syntrel-registry 1\n#" + "x" * (4 * 1024**2) + "\n")
     catalog = app / "catalog.nlpkg"
     catalog.write_text(f"package client\nversion 0.1.0\nregistry {url}#{commit()}\n")
     run("fetch", catalog)

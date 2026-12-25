@@ -62,7 +62,7 @@ def run(reference):
                 failures.append(dict(id=ident,engine=engine,reason=str(exc)))
 
     corpus=[(f"doc:{i}",source) for i,source in enumerate(documentation_examples(),1)]
-    corpus.extend((str(f.relative_to(ROOT)),read_source(f)) for f in sorted((ROOT/"examples").glob("*.lang")))
+    corpus.extend((str(f.relative_to(ROOT)),read_source(f)) for f in sorted((ROOT/"examples").glob("*.lsyn")))
     fixtures=json.loads((HERE/"cases.json").read_text())
     corpus.extend(("positive:"+case["id"],case["source"]) for case in fixtures["valid"])
     # Add a deliberately noncanonical map and nested shape, so boundary

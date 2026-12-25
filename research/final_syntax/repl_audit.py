@@ -324,7 +324,7 @@ def run(reference):
                 failures.append(dict(id=ident,engine=engine,reason="ordinary file acceptance changed"))
     sealed_rejections,sealed_continuations=sealed_prefix_audit(engines,failures)
     sources=[(f"doc-{i}",src) for i,src in enumerate(documentation_examples(),1)]
-    sources.extend((str(p.relative_to(ROOT)),read_source(p)) for p in sorted((ROOT/"examples").glob("*.lang")))
+    sources.extend((str(p.relative_to(ROOT)),read_source(p)) for p in sorted((ROOT/"examples").glob("*.lsyn")))
     sources.extend((row["id"],row["source"]) for row in json.loads((HERE/"cases.json").read_text())["valid"])
     prefixes={}
     for ident,source in sources:

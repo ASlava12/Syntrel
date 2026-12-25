@@ -21,7 +21,7 @@ public:
     NativeComponent& operator=(const NativeComponent&)=delete;
 
     Value execute(const std::vector<Value>& arguments, ExecutionLimits limits={},
-                  ExecutionMetrics* metrics=nullptr, const new_lang_console_sink* sink=nullptr);
+                  ExecutionMetrics* metrics=nullptr, const syntrel_console_sink* sink=nullptr);
     // Releases an idle Cold image. A running invocation retains its own lease.
     bool collect_idle();
     bool loaded() const;

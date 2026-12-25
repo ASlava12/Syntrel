@@ -52,7 +52,7 @@ def main():
     parser.add_argument("--seed", type=int, default=329)
     parser.add_argument("--count", type=int, default=100)
     args = parser.parse_args()
-    source = Path(__file__).parent / "fixtures/json_byte_binding.lang"
+    source = Path(__file__).parent / "fixtures/json_byte_binding.lsyn"
     samples = list(cases(random.Random(args.seed), args.count))
     options = ["--steps", "100000000"]
     with tempfile.TemporaryDirectory() as work:

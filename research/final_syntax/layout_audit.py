@@ -194,7 +194,7 @@ def layout_precedence_audit(reference,failures):
 def run(parser):
     corpus=[(f"doc:{i}",source) for i,source in
            enumerate(documentation_examples(),1)]
-    corpus.extend((str(f.relative_to(ROOT)),read_source(f)) for f in sorted((ROOT/"examples").glob("*.lang")))
+    corpus.extend((str(f.relative_to(ROOT)),read_source(f)) for f in sorted((ROOT/"examples").glob("*.lsyn")))
     fixtures=json.loads((HERE/"cases.json").read_text())
     corpus.extend(("positive:"+case["id"],case["source"]) for case in fixtures["valid"])
     failures=[]
@@ -264,7 +264,7 @@ def run(parser):
     # Keep sample files in a temporary directory, never the worktree.
     encoding_cases=2
     with tempfile.TemporaryDirectory(prefix="lang-encoding-check-") as tmp:
-        path=Path(tmp)/"sample.lang"
+        path=Path(tmp)/"sample.lsyn"
         for label,raw,wanted,accepted in [
             ("valid_utf8",'# Кириллица\nval имя = 1'.encode("utf-8"),None,True),
             ("invalid_utf8",b"# comment\r\nval x = "+bytes([255]),(2,9),False),

@@ -43,7 +43,7 @@ def check_width(width, signed):
 
 
 with tempfile.TemporaryDirectory() as work:
-    source = Path(work) / 'wire.lang'
+    source = Path(work) / 'wire.lsyn'
     binary = Path(work) / 'wire'
 
     def execute():

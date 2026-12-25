@@ -11,21 +11,21 @@ void require(bool ok) {
 }
 
 // List[(Int, Text, Option[Bytes], Char)]. Only the active variant is on the wire.
-using Type=new_lang_wire_type;
-constexpr Type number{NEW_LANG_WIRE_BIG,0,0,0,nullptr};
-constexpr Type text{NEW_LANG_WIRE_TEXT,0,0,0,nullptr};
-constexpr Type bytes{NEW_LANG_WIRE_BYTES,0,0,0,nullptr};
-constexpr Type character{NEW_LANG_WIRE_CHAR,21,0,0,nullptr};
+using Type=syntrel_wire_type;
+constexpr Type number{SYNTREL_WIRE_BIG,0,0,0,nullptr};
+constexpr Type text{SYNTREL_WIRE_TEXT,0,0,0,nullptr};
+constexpr Type bytes{SYNTREL_WIRE_BYTES,0,0,0,nullptr};
+constexpr Type character{SYNTREL_WIRE_CHAR,21,0,0,nullptr};
 constexpr const Type* payload[]={&bytes};
-constexpr Type none{NEW_LANG_WIRE_VARIANT,0,0,0,nullptr};
-constexpr Type some{NEW_LANG_WIRE_VARIANT,0,1,0,payload};
+constexpr Type none{SYNTREL_WIRE_VARIANT,0,0,0,nullptr};
+constexpr Type some{SYNTREL_WIRE_VARIANT,0,1,0,payload};
 constexpr const Type* alternatives[]={&none,&some};
-constexpr Type option{NEW_LANG_WIRE_SUM,0,2,0,alternatives};
+constexpr Type option{SYNTREL_WIRE_SUM,0,2,0,alternatives};
 constexpr const Type* fields[]={&number,&text,&option,&character};
-constexpr Type row{NEW_LANG_WIRE_PRODUCT,0,4,0,fields};
+constexpr Type row{SYNTREL_WIRE_PRODUCT,0,4,0,fields};
 constexpr const Type* rows[]={&row};
 // Seven logical slots plus three bytes for Char (see emit-ir).
-constexpr Type list{NEW_LANG_WIRE_LIST,0,0,7*32+3,rows};
+constexpr Type list{SYNTREL_WIRE_LIST,0,0,7*32+3,rows};
 
 struct Record {
     std::vector<uint8_t> wire{0xaa};
@@ -87,23 +87,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data,size_t size) {
     // Exact budgets and independent shortages, including simultaneous shortages.
     unsigned flags=data[1]&63;
     auto short_by_one=[&](unsigned bit){return (flags>>bit)&1;};
-    auto* big=new_lang_big_context_create(r.bits-short_by_one(1),r.big_cost-short_by_one(3));
-    auto* blob=new_lang_blob_context_create(r.longest-short_by_one(2),r.blob_cost-short_by_one(4));
+    auto* big=syntrel_big_context_create(r.bits-short_by_one(1),r.big_cost-short_by_one(3));
+    auto* blob=syntrel_blob_context_create(r.longest-short_by_one(2),r.blob_cost-short_by_one(4));
     require(big && blob);
-    auto* c=new_lang_list_context_create(count-short_by_one(0),32+count*list.logical_slot-short_by_one(5),0,
-        new_lang_big_domain(big),new_lang_blob_domain(blob));
+    auto* c=syntrel_list_context_create(count-short_by_one(0),32+count*list.logical_slot-short_by_one(5),0,
+        syntrel_big_domain(big),syntrel_blob_domain(blob));
     require(c);
     auto scan=[&](size_t limit,int32_t expected) {
         uint64_t offset=1;
-        require(new_lang_list_prescan(c,&list,r.wire.data(),limit,&offset)==expected);
-        require(new_lang_list_status(c)==expected && offset==(expected?1:end));
-        require(!new_lang_list_live(c) && !new_lang_list_peak(c) && !new_lang_list_work(c) &&
-            !new_lang_list_physical(c) && !new_lang_blob_peak(blob) && !new_lang_big_peak(big));
+        require(syntrel_list_prescan(c,&list,r.wire.data(),limit,&offset)==expected);
+        require(syntrel_list_status(c)==expected && offset==(expected?1:end));
+        require(!syntrel_list_live(c) && !syntrel_list_peak(c) && !syntrel_list_work(c) &&
+            !syntrel_list_physical(c) && !syntrel_blob_peak(blob) && !syntrel_big_peak(big));
     };
-    scan(1+(data[2]+256u*data[3])%(end-1),NEW_LANG_BAD_ARGUMENT);
+    scan(1+(data[2]+256u*data[3])%(end-1),SYNTREL_BAD_ARGUMENT);
     auto corrupt=[&](size_t at,uint8_t value) {
         std::swap(value,r.wire[at]);
-        scan(end,NEW_LANG_BAD_ARGUMENT);
+        scan(end,SYNTREL_BAD_ARGUMENT);
         std::swap(value,r.wire[at]);
     };
     corrupt(r.width_at+3,255); // Truncated large integer.
@@ -115,11 +115,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data,size_t size) {
     corrupt(r.text_at,255);
     corrupt(r.tag_at,2);
     corrupt(r.char_at+2,17); // Above U+10FFFF.
-    scan(end+1,flags&1?NEW_LANG_LIST_ELEMENTS:flags&2?NEW_LANG_BIGINT_BITS:
-        flags&4?NEW_LANG_BLOB_BYTES:flags&8?NEW_LANG_BIGINT_MEMORY:
-        flags&16?NEW_LANG_BLOB_MEMORY:flags&32?NEW_LANG_LIST_MEMORY:NEW_LANG_OK);
-    new_lang_list_context_destroy(c);
-    new_lang_blob_context_destroy(blob);
-    new_lang_big_context_destroy(big);
+    scan(end+1,flags&1?SYNTREL_LIST_ELEMENTS:flags&2?SYNTREL_BIGINT_BITS:
+        flags&4?SYNTREL_BLOB_BYTES:flags&8?SYNTREL_BIGINT_MEMORY:
+        flags&16?SYNTREL_BLOB_MEMORY:flags&32?SYNTREL_LIST_MEMORY:SYNTREL_OK);
+    syntrel_list_context_destroy(c);
+    syntrel_blob_context_destroy(blob);
+    syntrel_big_context_destroy(big);
     return 0;
 }

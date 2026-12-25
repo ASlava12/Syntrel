@@ -47,18 +47,18 @@ with tempfile.TemporaryDirectory() as work:
     vcs("init", "--quiet", "--template=")
     manifest = root / "package.nlpkg"
     store = root / "package.nlpkg.sources"
-    main = root / "main.lang"
+    main = root / "main.lsyn"
     main.write_text("from data import read\nfunction value() -> Int:\n    return read()\n")
     library = b"package tools\nversion 1.0.0\nmodule data\n"
     source = b"public function read() -> Int:\n    return 17\n"
     # Read a store produced independently of the compiler, with more
     # snapshots than the former limit. Keep it intact on failed fetch.
-    magic = b"new-lang-sources 1\n"
+    magic = b"syntrel-sources 1\n"
     old = bytearray()
     for i in range(257):
         spec = "git+" + repo.as_uri() + f"#{i:040x}"
         old += digest(spec.encode()) + b"\n"
-        for name, payload in [(b"data.lang", source), (b"package.nlpkg", library)]:
+        for name, payload in [(b"data.lsyn", source), (b"package.nlpkg", library)]:
             old += name + b" " + str(len(payload)).encode() + b"\n" + payload + b"\n"
         old += b"\n"
     previous = magic + digest(old) + b"\n" + old
@@ -72,12 +72,12 @@ with tempfile.TemporaryDirectory() as work:
 
     # One large unused blob, shared binary blobs, empty files, and a tree
     # whose non-source records alone exceed the former 4 MiB listing cap.
-    big = repo / "unused.lang"
+    big = repo / "unused.lsyn"
     block = b"#" + b"x" * (mib - 2) + b"\n"
     with big.open("wb") as stream:
         for _ in range(129):
             stream.write(block)
-    large = vcs("hash-object", "-w", "unused.lang")
+    large = vcs("hash-object", "-w", "unused.lsyn")
     big.unlink()
 
     def blob(data):
@@ -85,9 +85,9 @@ with tempfile.TemporaryDirectory() as work:
 
     shared = blob(b"\x00\nab" * 256)
     empty = blob(b"")
-    files = {b"package.nlpkg": blob(library), b"data.lang": blob(source),
-             b"unused.lang": large, b"empty.lang": empty}
-    files.update({f"part{i}.lang".encode(): shared for i in range(4097)})
+    files = {b"package.nlpkg": blob(library), b"data.lsyn": blob(source),
+             b"unused.lsyn": large, b"empty.lsyn": empty}
+    files.update({f"part{i}.lsyn".encode(): shared for i in range(4097)})
     files.update({f"ignore{i}".encode() + b"x" * 205: empty for i in range(16384)})
     tree = vcs("mktree", data=b"".join(b"100644 blob " + oid + b"\t" + path + b"\n"
                                        for path, oid in sorted(files.items())))

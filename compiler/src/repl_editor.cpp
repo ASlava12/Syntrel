@@ -62,7 +62,7 @@ ReplEditor::ReplEditor(bool interactive,Complete complete) {
     std::setlocale(LC_CTYPE,"");
     auto state=std::make_unique<Impl>();
     state->complete=std::move(complete);
-    auto el=state->editor=el_init("new-lang",stdin,stdout,stderr);
+    auto el=state->editor=el_init("syntrel",stdin,stdout,stderr);
     if (!el || el_set(el,EL_CLIENTDATA,state.get())<0 ||
         el_set(el,EL_PROMPT,Impl::get_prompt)<0 || el_set(el,EL_EDITOR,"emacs")<0 ||
         el_set(el,EL_SIGNAL,1)<0 ||

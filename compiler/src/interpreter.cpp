@@ -262,9 +262,9 @@ void bind(Frame& frame,Reg reg,Value value,Budget& budget,const Span& span) {
 }
 
 static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& entry,
-                const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const new_lang_console_sink* sink,FileAccess file_access,ProcessAccess process_access,ExecutionLimits* unused=nullptr,const Arguments* task_inputs=nullptr) {
-    new_lang_console_context console;
-    new_lang_console_init(&console,sink,limits.io_bytes,metrics?&metrics->io_written_bytes:nullptr);
+                const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access,ExecutionLimits* unused=nullptr,const Arguments* task_inputs=nullptr) {
+    syntrel_console_context console;
+    syntrel_console_init(&console,sink,limits.io_bytes,metrics?&metrics->io_written_bytes:nullptr);
     if (!limits.call_depth) throw Diagnostic("E_LIMIT","call depth limit exceeded");
     if (limits.bigint_bits>maximum_bigint_bits)
         throw Diagnostic("E_LIMIT","arbitrary Int bit budget exceeds implementation ceiling");
@@ -290,7 +290,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     while (!stack.empty()) {
         Frame& frame=stack.back();
         const Block& block=frame.function->blocks[frame.block];
-        if (unused && !frame.pc && new_lang_task_cancelled())
+        if (unused && !frame.pc && syntrel_task_cancelled())
             throw Diagnostic("E_LIMIT","task cancelled",block.exit.span);
         if (frame.pc<block.instructions.size()) {
             const Instruction& inst=block.instructions[frame.pc++];
@@ -726,7 +726,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     } catch (...) {job.failure=std::current_exception();}
                     return uint32_t(job.failure || (job.propagate && !job.output->bits.isZero()));
                 };
-                if (new_lang_tasks_run(worker,jobs.data(),n)!=NEW_LANG_OK)
+                if (syntrel_tasks_run(worker,jobs.data(),n)!=SYNTREL_OK)
                     throw Diagnostic("E_LIMIT","cannot start scoped workers",inst.span);
                 const bool count_steps=limits.steps!=UINT64_MAX;
                 const bool count_files=reads.mask && file_remaining!=UINT64_MAX;
@@ -803,29 +803,29 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
             } else if (inst.op==Op::StreamNext || inst.op==Op::StreamLineNext || inst.op==Op::ReaderNext) {
                 const auto& payload_type=inst.result.type.type_arguments[0].type_arguments[0];
                 const auto space=budget.limit.blob-budget.used.blob;
-                auto mode=inst.op==Op::StreamLineNext?NEW_LANG_READ_LINE:
-                    payload_type.is_text()?NEW_LANG_READ_TEXT:NEW_LANG_READ_BYTES;
+                auto mode=inst.op==Op::StreamLineNext?SYNTREL_READ_LINE:
+                    payload_type.is_text()?SYNTREL_READ_TEXT:SYNTREL_READ_BYTES;
                 auto chunk=inst.op==Op::ReaderNext?
                     files::read_bound(streams,space,file_remaining,args[0]->elements[0].bits.getZExtValue(),payload_type.is_text()):
                     files::pull(streams,space,file_remaining,inst.index.value_or(0),mode,
                     args.empty()?UINT64_MAX:args[0]->bits.getZExtValue());
-                if (chunk.status==NEW_LANG_FILE_BUDGET)
+                if (chunk.status==SYNTREL_FILE_BUDGET)
                     throw Diagnostic("E_LIMIT","file I/O byte budget exhausted",inst.span);
-                if (chunk.status==NEW_LANG_FILE_MEMORY)
+                if (chunk.status==SYNTREL_FILE_MEMORY)
                     throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
                 const auto& option=inst.result.type;
                 const auto& item=option.type_arguments[0];
                 std::vector<Value> fields;
-                if (chunk.status!=NEW_LANG_FILE_OK || chunk.empty_line || !chunk.bytes.empty()) {
+                if (chunk.status!=SYNTREL_FILE_OK || chunk.empty_line || !chunk.bytes.empty()) {
                     std::vector<Value> payload;
-                    if (chunk.status==NEW_LANG_FILE_OK) payload.push_back(Value::blob(payload_type,std::move(chunk.bytes)));
+                    if (chunk.status==SYNTREL_FILE_OK) payload.push_back(Value::blob(payload_type,std::move(chunk.bytes)));
                     else {
                         std::vector<Value> detail;
-                        if (chunk.status==NEW_LANG_FILE_INVALID_UTF8)
+                        if (chunk.status==SYNTREL_FILE_INVALID_UTF8)
                             detail.push_back(Value::integer(Type::natural(64),llvm::APInt(64,chunk.offset)));
-                        payload.push_back(Value::variant(Type::file_error(),chunk.status==NEW_LANG_FILE_TIMED_OUT?NEW_LANG_FILE_TIMEOUT_TAG:chunk.status-1,std::move(detail)));
+                        payload.push_back(Value::variant(Type::file_error(),chunk.status==SYNTREL_FILE_TIMED_OUT?SYNTREL_FILE_TIMEOUT_TAG:chunk.status-1,std::move(detail)));
                     }
-                    fields.push_back(Value::variant(item,chunk.status==NEW_LANG_FILE_OK?0:1,std::move(payload)));
+                    fields.push_back(Value::variant(item,chunk.status==SYNTREL_FILE_OK?0:1,std::move(payload)));
                 }
                 auto tag=fields.empty()?0:1;
                 bind(frame,inst.result.id,Value::variant(option,tag,std::move(fields)),budget,inst.span);
@@ -840,7 +840,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     paths[i]=args[i]->data;
                     const auto& field=tuple.elements[i];
                     if ((inst.joins.propagates(i)?field:field.type_arguments[0]).is_text()) mask|=1u<<i;
-                    outcomes[i].status=NEW_LANG_FILE_UNAVAILABLE;
+                    outcomes[i].status=SYNTREL_FILE_UNAVAILABLE;
                 }
                 if (file_access!=FileAccess::Unavailable)
                     files::read_group_masked(paths,args.size(),mask,inst.joins.checked,budget.blob_bytes,
@@ -857,16 +857,16 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 for (unsigned i=0;i<args.size();++i) {
                     auto& outcome=outcomes[i];
                     const auto& field=tuple.elements[i];
-                    if (outcome.status>=NEW_LANG_FILE_BUDGET)
-                        throw Diagnostic("E_LIMIT",outcome.status==NEW_LANG_FILE_BUDGET?
+                    if (outcome.status>=SYNTREL_FILE_BUDGET)
+                        throw Diagnostic("E_LIMIT",outcome.status==SYNTREL_FILE_BUDGET?
                             "file I/O byte budget exhausted":"file task resources exhausted",inst.span);
-                    if (outcome.status==NEW_LANG_FILE_OK) {
+                    if (outcome.status==SYNTREL_FILE_OK) {
                         auto blob=Value::blob(inst.joins.propagates(i)?field:field.type_arguments[0],std::move(outcome.bytes));
                         if (inst.joins.propagates(i)) fields.push_back(std::move(blob));
                         else fields.push_back(wrap(field,0,std::move(blob)));
                     } else {
                         std::vector<Value> payload;
-                        if (outcome.status==NEW_LANG_FILE_INVALID_UTF8)
+                        if (outcome.status==SYNTREL_FILE_INVALID_UTF8)
                             payload.push_back(Value::integer(Type::natural(64),llvm::APInt(64,outcome.offset)));
                         auto error=Value::variant(Type::file_error(),outcome.status-1,std::move(payload));
                         if (inst.joins.propagates(i)) {
@@ -907,12 +907,12 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 auto outcome=child_process::pipeline(stages,timeout_value(*args[1]),
                     budget.blob_bytes,budget.limit.blob-budget.used.blob,
                     args.size()==3?std::string_view(args[2]->data):std::string_view{});
-                if (outcome.status==NEW_LANG_CHILD_MEMORY)
+                if (outcome.status==SYNTREL_CHILD_MEMORY)
                     throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
-                if (outcome.status==NEW_LANG_CHILD_UNAVAILABLE) {fail_pipeline(0);continue;}
-                if (outcome.status!=NEW_LANG_CHILD_OK) {
+                if (outcome.status==SYNTREL_CHILD_UNAVAILABLE) {fail_pipeline(0);continue;}
+                if (outcome.status!=SYNTREL_CHILD_OK) {
                     std::vector<Value> fields;
-                    if (outcome.status==NEW_LANG_CHILD_INVALID_ARGUMENT)
+                    if (outcome.status==SYNTREL_CHILD_INVALID_ARGUMENT)
                         fields.push_back(Value::integer(Type::natural(64),llvm::APInt(64,outcome.argument_index)));
                     auto cause=Value::variant(Type::process_error(),outcome.status-1,std::move(fields));
                     if (outcome.stage==UINT64_MAX) fail_pipeline(3,{std::move(cause)});
@@ -1082,18 +1082,18 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 case Op::ConsoleWrite: case Op::ConsoleWriteLine: case Op::ConsoleWriteBytes:
                 case Op::StderrWrite: case Op::StderrWriteLine: case Op::StderrWriteBytes: {
                     uint64_t written=0;
-                    auto code=new_lang_console_write_to(&console,writes_stderr(inst.op)?NEW_LANG_CONSOLE_STDERR:NEW_LANG_CONSOLE_STDOUT,
+                    auto code=syntrel_console_write_to(&console,writes_stderr(inst.op)?SYNTREL_CONSOLE_STDERR:SYNTREL_CONSOLE_STDOUT,
                         reinterpret_cast<const uint8_t*>(a.data.data()),
                         a.data.size(),writes_line(inst.op),&written);
                     Value value=Value::unit();
-                    if (code==NEW_LANG_CONSOLE_OK)
+                    if (code==SYNTREL_CONSOLE_OK)
                         value=Value::variant(inst.result.type,0,{Value::unit()});
-                    else if (code==NEW_LANG_CONSOLE_UNAVAILABLE)
+                    else if (code==SYNTREL_CONSOLE_UNAVAILABLE)
                         value=Value::variant(inst.result.type,1,{Value::variant(Type::console_error(),0,{})});
-                    else if (code==NEW_LANG_CONSOLE_FAILED)
+                    else if (code==SYNTREL_CONSOLE_FAILED)
                         value=Value::variant(inst.result.type,1,{Value::variant(Type::console_error(),1,{
                             Value::integer(Type::natural(64),llvm::APInt(64,written))})});
-                    else if (code==NEW_LANG_CONSOLE_BUDGET)
+                    else if (code==SYNTREL_CONSOLE_BUDGET)
                         throw Diagnostic("E_LIMIT","console I/O byte budget exhausted",inst.span);
                     else throw Diagnostic("E_IO_PROTOCOL","console sink violated the invocation contract",inst.span);
                     bind(frame,inst.result.id,std::move(value),budget,inst.span);
@@ -1113,10 +1113,10 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                             timeout_value(*args[2]),budget.blob_bytes,budget.limit.blob-budget.used.blob,
                             args.size()==4?std::string_view(args[3]->data):std::string_view{});
                     }
-                    if (outcome.status==NEW_LANG_CHILD_MEMORY)
+                    if (outcome.status==SYNTREL_CHILD_MEMORY)
                         throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
                     std::vector<Value> payload;
-                    const bool ok=outcome.status==NEW_LANG_CHILD_OK;
+                    const bool ok=outcome.status==SYNTREL_CHILD_OK;
                     if (ok) {
                         auto detail=outcome.signaled?32:8;
                         auto status=Value::variant(Type::process_status(),outcome.signaled,{
@@ -1128,7 +1128,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         payload.push_back(Value::product(Type::process_output(),std::move(fields)));
                     } else {
                         std::vector<Value> fields;
-                        if (outcome.status==NEW_LANG_CHILD_INVALID_ARGUMENT)
+                        if (outcome.status==SYNTREL_CHILD_INVALID_ARGUMENT)
                             fields.push_back(Value::integer(Type::natural(64),llvm::APInt(64,outcome.argument_index)));
                         payload.push_back(Value::variant(Type::process_error(),outcome.status-1,std::move(fields)));
                     }
@@ -1136,7 +1136,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     break;
                 }
                 case Op::FilesReadText: case Op::FilesReadBytes: case Op::FilesWriteText: case Op::FilesWriteBytes: {
-                    files::ReadResult outcome{NEW_LANG_FILE_UNAVAILABLE};
+                    files::ReadResult outcome{SYNTREL_FILE_UNAVAILABLE};
                     if (file_access!=FileAccess::Unavailable) {
                         if (is_file_read(inst.op))
                             outcome=files::read(a.data,args.size()==2?
@@ -1146,11 +1146,11 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         else outcome.status=files::write(a.data,args[1]->data,file_remaining,
                             args.size()==3 && !args[2]->bits.isZero());
                     }
-                    if (outcome.status==NEW_LANG_FILE_BUDGET)
+                    if (outcome.status==SYNTREL_FILE_BUDGET)
                         throw Diagnostic("E_LIMIT","file I/O byte budget exhausted",inst.span);
-                    if (outcome.status==NEW_LANG_FILE_MEMORY)
+                    if (outcome.status==SYNTREL_FILE_MEMORY)
                         throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
-                    if (outcome.status==NEW_LANG_FILE_OK) {
+                    if (outcome.status==SYNTREL_FILE_OK) {
                         auto value=is_file_read(inst.op)?
                             Value::blob(inst.result.type.type_arguments[0],std::move(outcome.bytes)):Value::unit();
                         std::vector<Value> payload;
@@ -1158,10 +1158,10 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         bind(frame,inst.result.id,Value::variant(inst.result.type,0,std::move(payload)),budget,inst.span);
                     } else {
                         std::vector<Value> payload;
-                        if (outcome.status==NEW_LANG_FILE_INVALID_UTF8)
+                        if (outcome.status==SYNTREL_FILE_INVALID_UTF8)
                             payload.push_back(Value::integer(Type::natural(64),llvm::APInt(64,outcome.offset)));
-                        auto tag=outcome.status==NEW_LANG_FILE_NO_SPACE?NEW_LANG_FILE_NO_SPACE_TAG:
-                            outcome.status==NEW_LANG_FILE_PUBLISHED_CLEANUP_ERROR?NEW_LANG_FILE_PUBLISHED_CLEANUP_TAG:outcome.status-1;
+                        auto tag=outcome.status==SYNTREL_FILE_NO_SPACE?SYNTREL_FILE_NO_SPACE_TAG:
+                            outcome.status==SYNTREL_FILE_PUBLISHED_CLEANUP_ERROR?SYNTREL_FILE_PUBLISHED_CLEANUP_TAG:outcome.status-1;
                         auto error=Value::variant(Type::file_error(),tag,std::move(payload));
                         bind(frame,inst.result.id,Value::variant(inst.result.type,1,{std::move(error)}),budget,inst.span);
                     }
@@ -1315,14 +1315,14 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     throw Diagnostic("E_INTERNAL","interpreter stack unexpectedly empty");
 }
 Value interpret(const VerifiedModule& module,std::string_view entry,const std::vector<Value>& arguments,
-                ExecutionLimits limits,ExecutionMetrics* metrics,const new_lang_console_sink* sink,FileAccess file_access,ProcessAccess process_access) {
+                ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access) {
     if (metrics) *metrics={};
     const auto& fn=module.function(entry);
     check_entry_identity(fn);
     return execute({&module,nullptr,0},0,fn,arguments,limits,metrics,sink,file_access,process_access);
 }
 Value interpret_cell(const VerifiedModule& module,const std::vector<Value>& bindings,
-                     ExecutionLimits limits,const new_lang_console_sink* sink,
+                     ExecutionLimits limits,const syntrel_console_sink* sink,
                      const CellModules* retained,std::uint32_t slot) {
     return execute({&module,retained,slot},slot,module.function(cell_function_name),bindings,limits,nullptr,sink,FileAccess::Unavailable,ProcessAccess::Unavailable);
 }

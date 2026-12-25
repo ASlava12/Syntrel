@@ -3,7 +3,7 @@
 # No package cache, no compiler dependency, no global installation.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-tmp=$(mktemp -d /tmp/new-lang-syntax-check.XXXXXXXX)
+tmp=$(mktemp -d /tmp/syntrel-syntax-check.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' 0
 trap 'exit 130' 2
 trap 'exit 143' 15

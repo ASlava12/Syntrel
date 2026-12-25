@@ -1,6 +1,6 @@
 {
-  "program": "number_stats.lang",
-  "status": "expected behavior fixtures; no new-language runtime execution yet",
+  "program": "number_stats.lsyn",
+  "status": "expected behavior fixtures; no syntreluage runtime execution yet",
   "cases": [
     {
       "args": [

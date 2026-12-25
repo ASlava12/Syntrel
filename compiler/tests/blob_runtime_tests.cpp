@@ -13,10 +13,10 @@
 namespace {
 std::size_t checks{};
 void check(bool ok,const char* message) {++checks;if (!ok) throw std::runtime_error(message);}
-using Context=std::unique_ptr<new_lang_blob_context,decltype(&new_lang_blob_context_destroy)>;
-Context context(uint64_t bytes,uint64_t live) {return {new_lang_blob_context_create(bytes,live),new_lang_blob_context_destroy};}
-new_lang_blob* make(new_lang_blob_context* c,std::string_view value,bool text=false) {
-    return new_lang_blob_from_bytes(c,reinterpret_cast<const uint8_t*>(value.data()),value.size(),text);
+using Context=std::unique_ptr<syntrel_blob_context,decltype(&syntrel_blob_context_destroy)>;
+Context context(uint64_t bytes,uint64_t live) {return {syntrel_blob_context_create(bytes,live),syntrel_blob_context_destroy};}
+syntrel_blob* make(syntrel_blob_context* c,std::string_view value,bool text=false) {
+    return syntrel_blob_from_bytes(c,reinterpret_cast<const uint8_t*>(value.data()),value.size(),text);
 }
 void unicode() {
     for (unsigned length=0;length<=64;++length) {
@@ -50,17 +50,17 @@ void unicode() {
         {"\xf0\x8f\xbf\xbf",false,0},{"\xf4\x90\x80\x80",false,0},{"\xf5\x80\x80\x80",false,0},{"\xe2\x82",false,0},
         {"\xe2\x28\xa1",false,0},{"\xfe",false,0},{"\xff",false,0}}) {
         auto* value=make(ctx.get(),data);
-        check(value && (new_lang_blob_is_utf8(value)!=0)==valid,"UTF-8 boundary oracle");
-        check(new_lang_blob_byte_length(value)==data.size(),"exact byte length");
+        check(value && (syntrel_blob_is_utf8(value)!=0)==valid,"UTF-8 boundary oracle");
+        check(syntrel_blob_byte_length(value)==data.size(),"exact byte length");
         uint64_t occurrences[256]{};
         for (unsigned char byte:data) ++occurrences[byte];
         for (unsigned byte=0;byte<256;++byte)
-            check(new_lang_blob_count_byte(value,byte)==occurrences[byte],"byte histogram oracle");
-        if (valid) check(new_lang_blob_scalar_length(value)==count,"Unicode scalar count");
+            check(syntrel_blob_count_byte(value,byte)==occurrences[byte],"byte histogram oracle");
+        if (valid) check(syntrel_blob_scalar_length(value)==count,"Unicode scalar count");
         auto* text=make(ctx.get(),data,true);
         check((text!=nullptr)==valid,"validation at Text boundary");
-        if (text) check(new_lang_blob_transfer(ctx.get(),nullptr,0,&text,1)==NEW_LANG_OK,"release Text");
-        check(new_lang_blob_transfer(ctx.get(),nullptr,0,&value,1)==NEW_LANG_OK && !new_lang_blob_live(ctx.get()),"release Bytes");
+        if (text) check(syntrel_blob_transfer(ctx.get(),nullptr,0,&text,1)==SYNTREL_OK,"release Text");
+        check(syntrel_blob_transfer(ctx.get(),nullptr,0,&value,1)==SYNTREL_OK && !syntrel_blob_live(ctx.get()),"release Bytes");
     }
 }
 void find_bytes() {
@@ -82,66 +82,66 @@ void find_bytes() {
             check(data!=nullptr,"substring input");
             for (std::size_t start=0;start<=source.size()+1;++start) {
                 auto expected=source.find(pattern,start);
-                auto actual=new_lang_blob_find(data,needle,start);
+                auto actual=syntrel_blob_find(data,needle,start);
                 check(actual==(expected==std::string::npos?UINT64_MAX:expected),"substring offset oracle");
             }
-            check(new_lang_blob_find(data,needle,UINT64_MAX)==UINT64_MAX,"substring large start");
-            check(new_lang_blob_transfer(ctx.get(),nullptr,0,&data,1)==NEW_LANG_OK,"release substring input");
+            check(syntrel_blob_find(data,needle,UINT64_MAX)==UINT64_MAX,"substring large start");
+            check(syntrel_blob_transfer(ctx.get(),nullptr,0,&data,1)==SYNTREL_OK,"release substring input");
         }
-        check(new_lang_blob_transfer(ctx.get(),nullptr,0,&needle,1)==NEW_LANG_OK,"release pattern");
+        check(syntrel_blob_transfer(ctx.get(),nullptr,0,&needle,1)==SYNTREL_OK,"release pattern");
     }
 }
 void json_strings() {
     auto ctx=context(1024,4096);
     auto* c=ctx.get();
-    auto release=[&](new_lang_blob* v) {
-        check(new_lang_blob_transfer(c,nullptr,0,&v,1)==NEW_LANG_OK,"release JSON value");
+    auto release=[&](syntrel_blob* v) {
+        check(syntrel_blob_transfer(c,nullptr,0,&v,1)==SYNTREL_OK,"release JSON value");
     };
-    auto bytes=[](new_lang_blob* v) {
-        return std::string_view(reinterpret_cast<const char*>(new_lang_blob_data(v)),new_lang_blob_byte_length(v));
+    auto bytes=[](syntrel_blob* v) {
+        return std::string_view(reinterpret_cast<const char*>(syntrel_blob_data(v)),syntrel_blob_byte_length(v));
     };
     uint64_t next=99;
     for (std::string value:{"","x","\"","\"\\","\"\\uD800\"","\"\\uDC00\"","\"\\ud800\\ud800\"",
                             "\"\\udbff\\u0000\"","\"\\u000g\"","\"\\x00\"","\"\n\"","\"\x80\"","\"\xed\xa0\x80\""}) {
         auto* raw=make(c,value);
         check(raw!=nullptr,"JSON invalid input allocation");
-        auto live=new_lang_blob_live(c);
+        auto live=syntrel_blob_live(c);
         for (auto start:{uint64_t(0),UINT64_MAX}) {
             next=99;
-            check(!new_lang_blob_json_read(c,raw,start,&next) && !next && new_lang_blob_status(c)==NEW_LANG_OK,
+            check(!syntrel_blob_json_read(c,raw,start,&next) && !next && syntrel_blob_status(c)==SYNTREL_OK,
                   "invalid JSON token has no payload");
-            check(live==new_lang_blob_live(c),"invalid JSON token consumes no memory");
+            check(live==syntrel_blob_live(c),"invalid JSON token consumes no memory");
         }
         release(raw);
     }
     const std::string input="xx\"a\\u0000\\n\\t\\b\\f\\r\\\"\\/\\\\\\uDBfF\\uDfFf\"tail";
     auto* raw=make(c,input);
-    auto* token=new_lang_blob_json_read(c,raw,2,&next);
+    auto* token=syntrel_blob_json_read(c,raw,2,&next);
     check(token && next==input.size()-4,"JSON token offset");
     check(bytes(token)==std::string("a\0",2)+"\n\t\b\f\r\"/\\\xf4\x8f\xbf\xbf","JSON scalar decoding");
     release(raw);
-    auto* quoted=new_lang_blob_json_quote(c,token);
+    auto* quoted=syntrel_blob_json_quote(c,token);
     check(quoted && bytes(quoted)=="\"a\\u0000\\u000a\\u0009\\u0008\\u000c\\u000d\\\"/\\\\\xf4\x8f\xbf\xbf\"",
           "JSON canonical escape spelling");
     release(token);
-    auto* back=new_lang_blob_json_read(c,quoted,0,&next);
+    auto* back=syntrel_blob_json_read(c,quoted,0,&next);
     check(back && next==bytes(quoted).size(),"JSON round trip");
     release(quoted);
     release(back);
-    check(!new_lang_blob_live(c),"no JSON handles left");
+    check(!syntrel_blob_live(c),"no JSON handles left");
     auto small=context(7,32);
     auto* control=make(small.get(),"\n",true);
-    check(!new_lang_blob_json_quote(small.get(),control) && new_lang_blob_status(small.get())==NEW_LANG_BLOB_BYTES,
+    check(!syntrel_blob_json_quote(small.get(),control) && syntrel_blob_status(small.get())==SYNTREL_BLOB_BYTES,
           "quote checks expansion before allocation");
     auto tight=context(8,8);
     auto* escaped=make(tight.get(),"\"\\u0000\"");
-    check(!new_lang_blob_json_read(tight.get(),escaped,0,&next) && !next &&
-          new_lang_blob_status(tight.get())==NEW_LANG_BLOB_MEMORY,"JSON live budget failure");
-    check(!new_lang_blob_json_read(tight.get(),escaped,1,&next) && new_lang_blob_status(tight.get())==NEW_LANG_OK,
+    check(!syntrel_blob_json_read(tight.get(),escaped,0,&next) && !next &&
+          syntrel_blob_status(tight.get())==SYNTREL_BLOB_MEMORY,"JSON live budget failure");
+    check(!syntrel_blob_json_read(tight.get(),escaped,1,&next) && syntrel_blob_status(tight.get())==SYNTREL_OK,
           "invalid token clears previous error");
     auto exact=context(8,9);
     auto* text=make(exact.get(),"\t",true);
-    check(new_lang_blob_json_quote(exact.get(),text) && new_lang_blob_live(exact.get())==9,"quote exact budget");
+    check(syntrel_blob_json_quote(exact.get(),text) && syntrel_blob_live(exact.get())==9,"quote exact budget");
 }
 void find_any() {
     auto ctx=context(1024,4096);
@@ -157,69 +157,69 @@ void find_any() {
         for (std::size_t start=0;start<=source.size()+1;++start) {
             auto expected=source.find_first_of(subset,start);
             auto stop=source.find_first_not_of(subset,start);
-            auto end=new_lang_blob_skip_any(blob,needles,start);
+            auto end=syntrel_blob_skip_any(blob,needles,start);
             check(end==(stop==std::string::npos?source.size():stop),"byte skip offset oracle");
-            auto actual=new_lang_blob_find_any(blob,needles,start);
+            auto actual=syntrel_blob_find_any(blob,needles,start);
             check(actual==(expected==std::string::npos?UINT64_MAX:expected),"byte search offset oracle");
         }
-        check(new_lang_blob_skip_any(blob,needles,UINT64_MAX)==source.size(),"byte skip large start");
-        check(new_lang_blob_find_any(blob,needles,UINT64_MAX)==UINT64_MAX,"byte search large start");
-        check(new_lang_blob_transfer(ctx.get(),nullptr,0,&needles,1)==NEW_LANG_OK,"release needles");
+        check(syntrel_blob_skip_any(blob,needles,UINT64_MAX)==source.size(),"byte skip large start");
+        check(syntrel_blob_find_any(blob,needles,UINT64_MAX)==UINT64_MAX,"byte search large start");
+        check(syntrel_blob_transfer(ctx.get(),nullptr,0,&needles,1)==SYNTREL_OK,"release needles");
     }
-    check(new_lang_blob_skip_any(blob,blob,0)==source.size(),"skip all 256 byte values");
-    check(new_lang_blob_find_any(blob,blob,511)==511,"identical receiver and needles");
-    check(new_lang_blob_transfer(ctx.get(),nullptr,0,&blob,1)==NEW_LANG_OK,"release input");
+    check(syntrel_blob_skip_any(blob,blob,0)==source.size(),"skip all 256 byte values");
+    check(syntrel_blob_find_any(blob,blob,511)==511,"identical receiver and needles");
+    check(syntrel_blob_transfer(ctx.get(),nullptr,0,&blob,1)==SYNTREL_OK,"release input");
 }
 void adopt() {
     auto ctx=context(8192,8192);
     std::string large(8193,'x');
     check(!lang::detail::adopt_blob(ctx.get(),std::move(large)) && large.size()==8193 &&
-          new_lang_blob_status(ctx.get())==NEW_LANG_BLOB_BYTES,"preflight before adoption");
+          syntrel_blob_status(ctx.get())==SYNTREL_BLOB_BYTES,"preflight before adoption");
     large.resize(8192);
     large[1]='\0';
     auto* blob=lang::detail::adopt_blob(ctx.get(),std::move(large));
-    check(blob && new_lang_blob_live(ctx.get())==8192 && new_lang_blob_peak(ctx.get())==8192,
+    check(blob && syntrel_blob_live(ctx.get())==8192 && syntrel_blob_peak(ctx.get())==8192,
           "adoption charges one payload");
     large.assign(8192,'y');
-    check(new_lang_blob_data(blob)[1]==0 && new_lang_blob_data(blob)[8191]=='x',"independent adopted data");
-    check(!lang::detail::adopt_blob(ctx.get(),"") && new_lang_blob_status(ctx.get())==NEW_LANG_BLOB_MEMORY,
+    check(syntrel_blob_data(blob)[1]==0 && syntrel_blob_data(blob)[8191]=='x',"independent adopted data");
+    check(!lang::detail::adopt_blob(ctx.get(),"") && syntrel_blob_status(ctx.get())==SYNTREL_BLOB_MEMORY,
           "empty adoption respects live limit");
-    check(new_lang_blob_transfer(ctx.get(),nullptr,0,&blob,1)==NEW_LANG_OK && !new_lang_blob_live(ctx.get()),
+    check(syntrel_blob_transfer(ctx.get(),nullptr,0,&blob,1)==SYNTREL_OK && !syntrel_blob_live(ctx.get()),
           "adopted payload released once");
 }
 void ownership() {
     auto ctx=context(4,8);
     auto* a=make(ctx.get(),"ab"),*b=make(ctx.get(),"cd");
-    check(a && b && new_lang_blob_live(ctx.get())==4,"initial references");
-    auto* c=new_lang_blob_concat(ctx.get(),a,b);
-    check(c && new_lang_blob_peak(ctx.get())==8 && new_lang_blob_byte_length(c)==4,"concat bounded");
-    check(!new_lang_blob_concat(ctx.get(),c,a) && new_lang_blob_status(ctx.get())==NEW_LANG_BLOB_BYTES,"preflight value size");
-    new_lang_blob* acquire[]={c,c};new_lang_blob* release[]={a,b,c};
-    check(new_lang_blob_transfer(ctx.get(),acquire,2,release,3)==NEW_LANG_OK && new_lang_blob_live(ctx.get())==8,"atomic retain before release");
-    check(new_lang_blob_transfer(ctx.get(),acquire,2,nullptr,0)==NEW_LANG_BLOB_MEMORY && new_lang_blob_live(ctx.get())==8,"failed transfer unchanged");
-    check(new_lang_blob_transfer(ctx.get(),nullptr,0,acquire,2)==NEW_LANG_OK && !new_lang_blob_live(ctx.get()),"aliases released");
+    check(a && b && syntrel_blob_live(ctx.get())==4,"initial references");
+    auto* c=syntrel_blob_concat(ctx.get(),a,b);
+    check(c && syntrel_blob_peak(ctx.get())==8 && syntrel_blob_byte_length(c)==4,"concat bounded");
+    check(!syntrel_blob_concat(ctx.get(),c,a) && syntrel_blob_status(ctx.get())==SYNTREL_BLOB_BYTES,"preflight value size");
+    syntrel_blob* acquire[]={c,c};syntrel_blob* release[]={a,b,c};
+    check(syntrel_blob_transfer(ctx.get(),acquire,2,release,3)==SYNTREL_OK && syntrel_blob_live(ctx.get())==8,"atomic retain before release");
+    check(syntrel_blob_transfer(ctx.get(),acquire,2,nullptr,0)==SYNTREL_BLOB_MEMORY && syntrel_blob_live(ctx.get())==8,"failed transfer unchanged");
+    check(syntrel_blob_transfer(ctx.get(),nullptr,0,acquire,2)==SYNTREL_OK && !syntrel_blob_live(ctx.get()),"aliases released");
     for (unsigned i=0;i<1000;++i) {
         auto* empty=make(ctx.get(),"");
-        check(empty && new_lang_blob_live(ctx.get())==1,"empty has nonzero charge");
-        check(new_lang_blob_transfer(ctx.get(),nullptr,0,&empty,1)==NEW_LANG_OK && !new_lang_blob_live(ctx.get()),"empty released");
+        check(empty && syntrel_blob_live(ctx.get())==1,"empty has nonzero charge");
+        check(syntrel_blob_transfer(ctx.get(),nullptr,0,&empty,1)==SYNTREL_OK && !syntrel_blob_live(ctx.get()),"empty released");
     }
 }
 void encoding() {
     auto ctx=context(8,32);
     const std::vector<uint8_t> input{3,0,0,0,0,0,0,0,0,255,1};
     uint64_t offset=0;
-    auto* value=new_lang_blob_decode(ctx.get(),input.data(),input.size(),&offset,0);
+    auto* value=syntrel_blob_decode(ctx.get(),input.data(),input.size(),&offset,0);
     check(value && offset==input.size(),"binary decode with NUL");
     std::vector<uint8_t> output(input.size(),0xa5),saved=output;
-    check(new_lang_blob_encode(value,output.data(),output.size()-1)==NEW_LANG_OUTPUT_SIZE && output==saved,"short output unchanged");
-    check(new_lang_blob_encode(value,output.data(),output.size())==NEW_LANG_OK && output==input,"exact wire roundtrip");
+    check(syntrel_blob_encode(value,output.data(),output.size()-1)==SYNTREL_OUTPUT_SIZE && output==saved,"short output unchanged");
+    check(syntrel_blob_encode(value,output.data(),output.size())==SYNTREL_OK && output==input,"exact wire roundtrip");
     offset=0;
-    check(!new_lang_blob_decode(ctx.get(),input.data(),input.size(),&offset,1) && !offset && new_lang_blob_status(ctx.get())==NEW_LANG_BAD_ARGUMENT,"invalid UTF-8 raw Text");
-    check(!new_lang_blob_decode(ctx.get(),input.data(),input.size()-1,&offset,0) && !offset,"truncated wire payload");
+    check(!syntrel_blob_decode(ctx.get(),input.data(),input.size(),&offset,1) && !offset && syntrel_blob_status(ctx.get())==SYNTREL_BAD_ARGUMENT,"invalid UTF-8 raw Text");
+    check(!syntrel_blob_decode(ctx.get(),input.data(),input.size()-1,&offset,0) && !offset,"truncated wire payload");
     auto* high=make(ctx.get(),"\xff"),*low=make(ctx.get(),"\x7f");
     auto* invalid=make(ctx.get(),"abc\xff");
-    check(new_lang_blob_utf8_error_offset(invalid)==3 && new_lang_blob_utf8_error_offset(low)==UINT64_MAX,"UTF-8 invalid sequence offset");
-    check(new_lang_blob_compare(high,low)>0 && new_lang_blob_compare(value,value)==0,"unsigned lexicographic compare");
+    check(syntrel_blob_utf8_error_offset(invalid)==3 && syntrel_blob_utf8_error_offset(low)==UINT64_MAX,"UTF-8 invalid sequence offset");
+    check(syntrel_blob_compare(high,low)>0 && syntrel_blob_compare(value,value)==0,"unsigned lexicographic compare");
 }
 void sequences() {
     auto ctx=context(128,256);
@@ -232,60 +232,60 @@ void sequences() {
         std::string data;
         for (int i=0;i<n;++i) data+=pieces[i];
         auto* input=make(ctx.get(),data,text);
-        auto live=new_lang_blob_live(ctx.get());
+        auto live=syntrel_blob_live(ctx.get());
         for (int i=-1;i<=n;++i)
-            check(new_lang_blob_index(input,i,text)==(i>=0&&i<n?codes[i]:UINT32_MAX),"index oracle");
-        check(new_lang_blob_index(input,INT64_MAX,text)==UINT32_MAX,"oversized index");
+            check(syntrel_blob_index(input,i,text)==(i>=0&&i<n?codes[i]:UINT32_MAX),"index oracle");
+        check(syntrel_blob_index(input,INT64_MAX,text)==UINT32_MAX,"oversized index");
         for (unsigned mask=0;mask<8;++mask)
         for (int a=-1;a<=n+1;++a) for (int b=-1;b<=n+1;++b)
         for (int64_t step:std::vector<int64_t>{-3,-1,0,1,2,INT64_MAX,INT64_MIN}) {
             auto stride=(mask&4)?step:1;
             int start=(mask&1)?a:(stride<0?n-1:0);
             int stop=(mask&2)?b:(stride<0?-1:n);
-            int status=NEW_LANG_OK;
-            if (!stride) status=NEW_LANG_SLICE_STEP;
+            int status=SYNTREL_OK;
+            if (!stride) status=SYNTREL_SLICE_STEP;
             else if (((mask&1)&&(a<0||a>n||(stride<0&&a==n)))||
-                     ((mask&2)&&(b<0||b>n))) status=NEW_LANG_SLICE_BOUNDS;
+                     ((mask&2)&&(b<0||b>n))) status=SYNTREL_SLICE_BOUNDS;
             std::string expected;
-            if (status==NEW_LANG_OK) {
+            if (status==SYNTREL_OK) {
                 // For the tiny oracle domain clamp a huge step beyond the
                 // length. This avoids signed overflow even at INT64_MIN.
                 auto delta=stride>n+1?n+1:stride<-(n+1)?-(n+1):stride;
                 for (int64_t i=start;stride>0?i<stop:i>stop;i+=delta) expected+=pieces.at(i);
             }
-            auto* result=new_lang_blob_slice(ctx.get(),input,mask,a,b,step,text);
-            if (status!=NEW_LANG_OK) {
-                check(!result && new_lang_blob_status(ctx.get())==status,"slice typed failure");
-                check(new_lang_blob_live(ctx.get())==live,"invalid slice does not allocate");
+            auto* result=syntrel_blob_slice(ctx.get(),input,mask,a,b,step,text);
+            if (status!=SYNTREL_OK) {
+                check(!result && syntrel_blob_status(ctx.get())==status,"slice typed failure");
+                check(syntrel_blob_live(ctx.get())==live,"invalid slice does not allocate");
                 continue;
             }
-            check(result && new_lang_blob_byte_length(result)==expected.size(),"slice oracle size");
+            check(result && syntrel_blob_byte_length(result)==expected.size(),"slice oracle size");
             std::vector<uint8_t> wire(8+expected.size());
-            check(new_lang_blob_encode(result,wire.data(),wire.size())==NEW_LANG_OK &&
+            check(syntrel_blob_encode(result,wire.data(),wire.size())==SYNTREL_OK &&
                 std::string(wire.begin()+8,wire.end())==expected,"slice oracle data");
-            check(new_lang_blob_transfer(ctx.get(),nullptr,0,&result,1)==NEW_LANG_OK &&
-                new_lang_blob_live(ctx.get())==live,"slice released");
+            check(syntrel_blob_transfer(ctx.get(),nullptr,0,&result,1)==SYNTREL_OK &&
+                syntrel_blob_live(ctx.get())==live,"slice released");
         }
-        check(new_lang_blob_transfer(ctx.get(),nullptr,0,&input,1)==NEW_LANG_OK &&
-            !new_lang_blob_live(ctx.get()),"input released");
+        check(syntrel_blob_transfer(ctx.get(),nullptr,0,&input,1)==SYNTREL_OK &&
+            !syntrel_blob_live(ctx.get()),"input released");
     }
     for (uint32_t c:{0u,0x7fu,0x80u,0x7ffu,0x800u,0xd7ffu,0xe000u,0x10ffffu}) {
-        auto* value=new_lang_blob_from_scalar(ctx.get(),c);
-        check(value && new_lang_blob_index(value,0,true)==c && new_lang_blob_scalar_length(value)==1,"scalar roundtrip");
-        check(new_lang_blob_transfer(ctx.get(),nullptr,0,&value,1)==NEW_LANG_OK,"scalar released");
+        auto* value=syntrel_blob_from_scalar(ctx.get(),c);
+        check(value && syntrel_blob_index(value,0,true)==c && syntrel_blob_scalar_length(value)==1,"scalar roundtrip");
+        check(syntrel_blob_transfer(ctx.get(),nullptr,0,&value,1)==SYNTREL_OK,"scalar released");
     }
     for (uint32_t c:{0xd800u,0xdfffu,0x110000u,UINT32_MAX})
-        check(!new_lang_blob_from_scalar(ctx.get(),c) && new_lang_blob_status(ctx.get())==NEW_LANG_INTERNAL,"invalid scalar rejected");
+        check(!syntrel_blob_from_scalar(ctx.get(),c) && syntrel_blob_status(ctx.get())==SYNTREL_INTERNAL,"invalid scalar rejected");
     auto* malformed=make(ctx.get(),"\xff");
-    check(!new_lang_blob_slice(ctx.get(),malformed,0,0,0,0,1) &&
-        new_lang_blob_status(ctx.get())==NEW_LANG_BAD_ARGUMENT,"invalid binary input rejected for Text slice");
+    check(!syntrel_blob_slice(ctx.get(),malformed,0,0,0,0,1) &&
+        syntrel_blob_status(ctx.get())==SYNTREL_BAD_ARGUMENT,"invalid binary input rejected for Text slice");
     auto small=context(4,4);
     auto* input=make(small.get(),"😀",true);
-    check(!new_lang_blob_slice(small.get(),input,0,0,0,0,1) &&
-        new_lang_blob_status(small.get())==NEW_LANG_BLOB_MEMORY,"slice preflights live charge");
+    check(!syntrel_blob_slice(small.get(),input,0,0,0,0,1) &&
+        syntrel_blob_status(small.get())==SYNTREL_BLOB_MEMORY,"slice preflights live charge");
     auto short_value=context(3,16);
-    check(!new_lang_blob_from_scalar(short_value.get(),0x1f600) &&
-        new_lang_blob_status(short_value.get())==NEW_LANG_BLOB_BYTES,"scalar preflights encoded size");
+    check(!syntrel_blob_from_scalar(short_value.get(),0x1f600) &&
+        syntrel_blob_status(short_value.get())==SYNTREL_BLOB_BYTES,"scalar preflights encoded size");
 }
 
 void fields() {
@@ -304,14 +304,14 @@ void fields() {
         auto* v=make(ctx.get(),data,true);
         const auto begin=space.size(),end=begin+first.size(),last=data.size()-begin;
         uint64_t stop=0;
-        check(new_lang_blob_text_bounds_wide(v,0,1,&stop)==begin && stop==last,"wide trim bounds");
+        check(syntrel_blob_text_bounds_wide(v,0,1,&stop)==begin && stop==last,"wide trim bounds");
         auto packed=[](uint64_t a,uint64_t b){return (a<<32)|b;};
-        check(new_lang_blob_text_bounds(v,0,1)==packed(begin,last),"trim bounds");
-        check(new_lang_blob_text_bounds(v,0,0)==packed(begin,end),"first field");
-        check(new_lang_blob_text_bounds(v,end,0)==packed(last-4,last),"next field");
+        check(syntrel_blob_text_bounds(v,0,1)==packed(begin,last),"trim bounds");
+        check(syntrel_blob_text_bounds(v,0,0)==packed(begin,end),"first field");
+        check(syntrel_blob_text_bounds(v,end,0)==packed(last-4,last),"next field");
         for (auto offset:{uint64_t(begin+1),uint64_t(last),uint64_t(data.size()),UINT64_MAX})
-            check(new_lang_blob_text_bounds(v,offset,0)==packed(data.size(),data.size()),"invalid boundary or no field");
-        check(new_lang_blob_live(ctx.get())==data.size() && new_lang_blob_peak(ctx.get())==data.size(),"zero payload allocation");
+            check(syntrel_blob_text_bounds(v,offset,0)==packed(data.size(),data.size()),"invalid boundary or no field");
+        check(syntrel_blob_live(ctx.get())==data.size() && syntrel_blob_peak(ctx.get())==data.size(),"zero payload allocation");
     }
 }
 void cursor() {
@@ -320,20 +320,20 @@ void cursor() {
     uint64_t offset=0;
     for (auto [scalar,next]:std::vector<std::pair<uint32_t,uint64_t>>{{'a',1},{0xe9,3},{0x1f600,7}}) {
         uint64_t stop=0;
-        check(new_lang_blob_text_next_wide(value,offset,&stop)==scalar && stop==next,"wide UTF-8 cursor");
-        auto packed=new_lang_blob_text_next(value,offset);
+        check(syntrel_blob_text_next_wide(value,offset,&stop)==scalar && stop==next,"wide UTF-8 cursor");
+        auto packed=syntrel_blob_text_next(value,offset);
         check((packed&((1u<<21)-1))==scalar && (packed>>21)==next,"UTF-8 byte cursor next");
         offset=next;
     }
     for (auto invalid:{uint64_t(2),uint64_t(4),uint64_t(6),uint64_t(7),UINT64_MAX})
-        check(new_lang_blob_text_next(value,invalid)==UINT64_MAX,"boundary and EOF checked");
+        check(syntrel_blob_text_next(value,invalid)==UINT64_MAX,"boundary and EOF checked");
     uint64_t unchanged=42;
-    check(new_lang_blob_text_next_wide(value,2,&unchanged)==UINT32_MAX && unchanged==42,"wide invalid cursor");
+    check(syntrel_blob_text_next_wide(value,2,&unchanged)==UINT32_MAX && unchanged==42,"wide invalid cursor");
     auto* malformed=make(ctx.get(),"\xf0\x9f",false);
-    check(new_lang_blob_text_next(malformed,0)==UINT64_MAX,"truncated raw bytes defensive cursor");
-    check(new_lang_blob_text_next(malformed,1)==UINT64_MAX,"continuation defensive cursor");
-    check(new_lang_blob_transfer(ctx.get(),nullptr,0,&value,1)==0,"release cursor source");
-    check(new_lang_blob_transfer(ctx.get(),nullptr,0,&malformed,1)==0,"release malformed cursor source");
+    check(syntrel_blob_text_next(malformed,0)==UINT64_MAX,"truncated raw bytes defensive cursor");
+    check(syntrel_blob_text_next(malformed,1)==UINT64_MAX,"continuation defensive cursor");
+    check(syntrel_blob_transfer(ctx.get(),nullptr,0,&value,1)==0,"release cursor source");
+    check(syntrel_blob_transfer(ctx.get(),nullptr,0,&malformed,1)==0,"release malformed cursor source");
 }
 
 }

@@ -161,7 +161,7 @@ void check_component(const Function& expected,const std::string& path) {
     const auto flags=read32le(data+offsetof(ComponentMetadata,flags));
     const auto count=read32le(data+offsetof(ComponentMetadata,site_count));
     constexpr auto contract=offsetof(ComponentMetadata,contract);
-    const auto size=read64le(data+contract+offsetof(new_lang_process_text,size));
+    const auto size=read64le(data+contract+offsetof(syntrel_process_text,size));
     if (!valid_component_header(read32le(data),flags,count,read32le(data+offsetof(ComponentMetadata,reserved)),size))
         invalid("invalid component v1 descriptor");
     const auto target=pointer_at(*image,address+contract,read64le(data+contract));
@@ -170,7 +170,7 @@ void check_component(const Function& expected,const std::string& path) {
         throw Diagnostic("E_COMPONENT_ABI","component signature does not match '"+abi.entry.name+"'",abi.entry.span);
     if (count) {
         constexpr auto sites=offsetof(ComponentMetadata,sites);
-        bytes_at(*image,pointer_at(*image,address+sites,read64le(data+sites)),count*sizeof(new_lang_process_site));
+        bytes_at(*image,pointer_at(*image,address+sites,read64le(data+sites)),count*sizeof(syntrel_process_site));
     }
     apply_component_flags(abi.entry,flags);
     exported(*image,native_entry_symbol(abi.entry));

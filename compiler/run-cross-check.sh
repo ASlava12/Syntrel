@@ -5,8 +5,8 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 build=${1:-"$here/build"}
 test_bin="$build/compiler/tests/lang-native-tests"
-if [ ! -x "$test_bin" ] || [ ! -x "$build/compiler/new-lang" ]; then
-    echo "Build new-lang and lang-native-tests first: $test_bin" >&2
+if [ ! -x "$test_bin" ] || [ ! -x "$build/compiler/syntrel" ]; then
+    echo "Build syntrel and lang-native-tests first: $test_bin" >&2
     exit 1
 fi
 build=$(CDPATH= cd -- "$build" && pwd)
@@ -34,7 +34,7 @@ if [ -z "$LANG_AARCH64_CC" ] || [ -z "$LANG_X86_64_CC" ] || [ -z "$LANG_AARCH64_
 fi
 image=${LANG_CROSS_IMAGE:-busybox:latest}
 docker image inspect "$image" >/dev/null
-tmp=$(mktemp -d "$build/new-lang-cross.XXXXXXXX")
+tmp=$(mktemp -d "$build/syntrel-cross.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' 0
 trap 'exit 130' 2
 trap 'exit 143' 15
@@ -183,7 +183,7 @@ for arch in aarch64 x86_64; do
         # musl may initially report only the mapped part of the main stack.
         for depth in 5000 10000000; do
             name="$label-stack-$depth"
-            cat >"$tmp/$name.lang" <<EOF
+            cat >"$tmp/$name.lsyn" <<EOF
 function depth(n: Int[32]) -> Int[32]:
     if n == 0:
         return 0
@@ -194,7 +194,7 @@ function main() -> ExitStatus:
     assert depth($depth) == $depth
     return ExitStatus(0)
 EOF
-            "$build/compiler/new-lang" emit-process "-$profile" "$tmp/$name.lang" \
+            "$build/compiler/syntrel" emit-process "-$profile" "$tmp/$name.lsyn" \
                 "$tmp/$name.o" "$arch-unknown-linux-musl"
             "$cxx" -static -pthread "$tmp/$name.o" "$tmp/$arch-process-launcher.o" \
                 "$tmp/$arch-process-runner.o" -o "$tmp/$name"
@@ -220,7 +220,7 @@ EOF
         run_cross "$arch" "$label-formatted"
         # The isolated tmpfs requires Docker execution, not a standalone emulator.
         if [ "$arch" != x86_64 ] || [ -z "${LANG_X86_64_RUNNER:-}" ]; then
-            "$build/compiler/new-lang" emit-process "-$profile" "$here/examples/working/file_copy.lang" \
+            "$build/compiler/syntrel" emit-process "-$profile" "$here/examples/working/file_copy.lsyn" \
                 "$tmp/$label-copy.o" "$arch-unknown-linux-musl"
             set -- "$tmp/$label-copy.o" "$tmp/$arch-process-launcher.o" "$tmp/$arch-process-runner.o" \
                 "$tmp/$arch-list-slots.o" "$tmp/$arch-list-wire.o" "$tmp/$arch-blob-runtime.o" \
@@ -229,7 +229,7 @@ EOF
             "$cxx" -static -pthread "$@" "$tmp/$arch-sync-failure.o" -Wl,--wrap=fsync -o "$tmp/$label-copy-sync-error"
             python3 -B "$here/compiler/tests/cross_file_space.py" "$tmp/$label-copy" "$tmp/$arch-full-volume" "$image"
         fi
-        "$build/compiler/new-lang" emit-process "-$profile" --steps 100000000 "$here/examples/working/log_summary.lang" \
+        "$build/compiler/syntrel" emit-process "-$profile" --steps 100000000 "$here/examples/working/log_summary.lsyn" \
             "$tmp/$label-log.o" "$arch-unknown-linux-musl"
         "$cxx" -static -pthread "$tmp/$label-log.o" "$tmp/$arch-process-launcher.o" "$tmp/$arch-process-runner.o" \
             "$tmp/$arch-list-slots.o" "$tmp/$arch-list-wire.o" "$tmp/$arch-blob-runtime.o" "$tmp/$arch-console-runtime.o" \

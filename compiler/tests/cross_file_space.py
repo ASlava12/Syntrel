@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
         test "$(stat -f -c %d .)" = 11
         check_preserved() {
             test "$(stat -f -c '%a %d' .)" = "$free"
-            test -z "$(find . -name '.new-lang-write-*')"
+            test -z "$(find . -name '.syntrel-write-*')"
             if test "$existing" = yes; then
                 test "$(stat -c %i report)" = "$inode"
                 cmp report "$inputs/prior"

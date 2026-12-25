@@ -18,7 +18,7 @@ def execute(source, expected):
 
 
 def reject(source, code):
-    path = root / "invalid.lang"
+    path = root / "invalid.lsyn"
     path.write_text(source)
     p = subprocess.run([cli, "check", path], capture_output=True, timeout=10)
     if p.returncode != 1 or code not in p.stderr:
@@ -28,7 +28,7 @@ def reject(source, code):
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     execute(Path(sample), "1 first\n2 second\n10 1 first\n11 2 second\n0 🌳\n1 a\n7 3\n8 2\n9 1\n".encode())
-    source = root / "saved.lang"
+    source = root / "saved.lsyn"
     source.write_text('''struct Countdown:
     n: Int
 

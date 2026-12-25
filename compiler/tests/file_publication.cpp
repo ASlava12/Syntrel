@@ -63,17 +63,17 @@ int main(int argc,char** argv) {
     auto result=lang::files::detail::write_using(argv[2],std::string_view("new\0bytes",9),remaining,partial_write,
         sync?flush:nullptr);
     if (calls!=3 || remaining || sync_calls!=(sync?2:0)) return 3;
-    if (sync_error) return result==(sync_error==EIO?NEW_LANG_FILE_IO_FAILURE:NEW_LANG_FILE_NO_SPACE)?0:4;
+    if (sync_error) return result==(sync_error==EIO?SYNTREL_FILE_IO_FAILURE:SYNTREL_FILE_NO_SPACE)?0:4;
     if (fault==Fault::Pause) {
         switch (result) {
-        case NEW_LANG_FILE_OK: return 0;
-        case NEW_LANG_FILE_PUBLISHED_CLEANUP_ERROR: return 40;
-        case NEW_LANG_FILE_IO_FAILURE: return 41;
-        case NEW_LANG_FILE_NO_SPACE: return 42;
+        case SYNTREL_FILE_OK: return 0;
+        case SYNTREL_FILE_PUBLISHED_CLEANUP_ERROR: return 40;
+        case SYNTREL_FILE_IO_FAILURE: return 41;
+        case SYNTREL_FILE_NO_SPACE: return 42;
         default: return 6;
         }
     }
-    auto expected=fault==Fault::Short?NEW_LANG_FILE_OK:
-        fault==Fault::Quota || fault==Fault::Full?NEW_LANG_FILE_NO_SPACE:NEW_LANG_FILE_IO_FAILURE;
+    auto expected=fault==Fault::Short?SYNTREL_FILE_OK:
+        fault==Fault::Quota || fault==Fault::Full?SYNTREL_FILE_NO_SPACE:SYNTREL_FILE_IO_FAILURE;
     return result==expected?0:4;
 }

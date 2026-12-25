@@ -14,7 +14,7 @@ def main():
     args = parser.parse_args()
     if args.edits < 1:
         parser.error("--edits must be positive")
-    example = Path(__file__).resolve().parents[2] / "examples/working/telemetry_report.lang"
+    example = Path(__file__).resolve().parents[2] / "examples/working/telemetry_report.lsyn"
     original = example.read_text()
     increment = "stats.sequence += 1"
     if original.count(increment) != 1:
@@ -62,7 +62,7 @@ def main():
                 report = json.loads(subprocess.check_output([output, left, right, "--json"], timeout=10))
                 if report["sequence"] != delta * 2 or report["mean"] != {"numerator": 8, "denominator": 2}:
                     raise AssertionError(report)
-                if list(root.glob(".new-lang-link*")):
+                if list(root.glob(".syntrel-link*")):
                     raise AssertionError("Temporary files survived linking")
         finally:
             process.communicate(":quit\n", timeout=10)

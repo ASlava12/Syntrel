@@ -38,7 +38,7 @@ def mixed_edit(root, i):
     option = "-O0" if 1 <= phase <= 5 else "-O2"
     source = WORKER.format(value)
     output = b""
-    extra = root / "extra.lang"
+    extra = root / "extra.lsyn"
     if 3 <= phase <= 8:
         source = source.replace("UInt[32]", "UInt[64]")
     if phase == 4:
@@ -52,7 +52,7 @@ def mixed_edit(root, i):
     elif phase == 8:
         extra.unlink()
     if phase not in (1, 6):
-        (root / "worker.lang").write_text(source)
+        (root / "worker.lsyn").write_text(source)
     return option, (value+7) % 251, output, 3 + int(5 <= phase <= 7)
 
 
@@ -90,7 +90,7 @@ def measure(cli, edits, budget, interval, repeats=1, require_skip=False, with_re
             mixed=False, reference_cli=None):
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
-        main, worker = root / "main.lang", root / "worker.lang"
+        main, worker = root / "main.lsyn", root / "worker.lsyn"
         binary, clean = root / "app", root / "clean"
         main.write_text(MAIN)
         worker.write_text(WORKER.format(1000))
@@ -137,7 +137,7 @@ def measure(cli, edits, budget, interval, repeats=1, require_skip=False, with_re
                             raise AssertionError(("optimization switch", command, obj, hits, misses))
                     if size + int(obj[2]) > budget or int(obj[2]) > budget//2:
                         raise AssertionError((budget, size, obj))
-                    if list(root.glob(".new-lang-link*")):
+                    if list(root.glob(".syntrel-link*")):
                         raise AssertionError("temporary linker data survived publication")
                     peak_semantic = max(peak_semantic, size)
                     peak_object = max(peak_object, int(obj[2]))
@@ -190,7 +190,7 @@ def measure(cli, edits, budget, interval, repeats=1, require_skip=False, with_re
                             clean.unlink(missing_ok=True)
                             subprocess.run([tool, "build", option, main, clean], check=True, timeout=30)
                             observe(clean, expected, output)
-                            if list(root.glob(".new-lang-link*")):
+                            if list(root.glob(".syntrel-link*")):
                                 raise AssertionError("temporary linker data survived clean build")
                         if reference_cli:
                             # Replace this session's own publication with the same
@@ -243,7 +243,7 @@ def measure(cli, edits, budget, interval, repeats=1, require_skip=False, with_re
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cli", default="build/compiler/new-lang")
+    parser.add_argument("--cli", default="build/compiler/syntrel")
     parser.add_argument("--edits", type=int, default=1000)
     parser.add_argument("--cache-bytes", type=int, default=8388608)
     parser.add_argument("--compare-every", type=int, default=100)

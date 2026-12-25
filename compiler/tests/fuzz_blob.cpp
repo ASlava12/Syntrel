@@ -50,26 +50,26 @@ bool unicode(const uint8_t* bytes, size_t size) {
 void json(const uint8_t* data,size_t size,bool valid) {
     // At most six output bytes per input byte (control escapes), plus quotes.
     const auto maximum=6*size+2;
-    std::unique_ptr<new_lang_blob_context,decltype(&new_lang_blob_context_destroy)>
-        context(new_lang_blob_context_create(maximum,4*maximum),new_lang_blob_context_destroy);
+    std::unique_ptr<syntrel_blob_context,decltype(&syntrel_blob_context_destroy)>
+        context(syntrel_blob_context_create(maximum,4*maximum),syntrel_blob_context_destroy);
     auto* ctx=context.get();
     require(ctx!=nullptr);
-    auto release=[&](new_lang_blob* value) {
-        require(new_lang_blob_transfer(ctx,nullptr,0,&value,1)==NEW_LANG_OK);
+    auto release=[&](syntrel_blob* value) {
+        require(syntrel_blob_transfer(ctx,nullptr,0,&value,1)==SYNTREL_OK);
     };
-    auto roundtrip=[&](new_lang_blob* value) {
-        auto* quoted=new_lang_blob_json_quote(ctx,value);
-        require(quoted && new_lang_blob_byte_length(quoted)<=maximum);
+    auto roundtrip=[&](syntrel_blob* value) {
+        auto* quoted=syntrel_blob_json_quote(ctx,value);
+        require(quoted && syntrel_blob_byte_length(quoted)<=maximum);
         uint64_t next=0;
-        auto* decoded=new_lang_blob_json_read(ctx,quoted,0,&next);
-        require(decoded && next==new_lang_blob_byte_length(quoted));
-        require(new_lang_blob_compare(value,decoded)==0);
+        auto* decoded=syntrel_blob_json_read(ctx,quoted,0,&next);
+        require(decoded && next==syntrel_blob_byte_length(quoted));
+        require(syntrel_blob_compare(value,decoded)==0);
         release(decoded);
         release(quoted);
         release(value);
     };
     if (valid) {
-        auto* value=new_lang_blob_from_bytes(ctx,data,size,1);
+        auto* value=syntrel_blob_from_bytes(ctx,data,size,1);
         require(value!=nullptr);
         roundtrip(value);
     }
@@ -77,26 +77,26 @@ void json(const uint8_t* data,size_t size,bool valid) {
     std::vector<uint8_t> input(size+3);
     input[1]=input.back()='"';
     std::copy_n(data,size,input.begin()+2);
-    auto* raw=new_lang_blob_from_bytes(ctx,input.data(),input.size(),0);
+    auto* raw=syntrel_blob_from_bytes(ctx,input.data(),input.size(),0);
     require(raw!=nullptr);
     uint64_t next=UINT64_MAX;
-    auto* token=new_lang_blob_json_read(ctx,raw,1,&next);
-    require(new_lang_blob_status(ctx)==NEW_LANG_OK);
+    auto* token=syntrel_blob_json_read(ctx,raw,1,&next);
+    require(syntrel_blob_status(ctx)==SYNTREL_OK);
     release(raw);
     if (token) {
         require(next>=3 && next<=input.size() && input[next-1]=='"');
-        require(new_lang_blob_byte_length(token)<=next-3);
-        require(unicode(new_lang_blob_data(token),new_lang_blob_byte_length(token)));
+        require(syntrel_blob_byte_length(token)<=next-3);
+        require(unicode(syntrel_blob_data(token),syntrel_blob_byte_length(token)));
         roundtrip(token);
     } else require(!next);
-    require(!new_lang_blob_live(ctx));
+    require(!syntrel_blob_live(ctx));
 }
 
 // A failed read must preserve the offset and payload account. A successful
 // one consumes exactly one length-prefixed value and must round-trip.
 void frame(const uint8_t* data, size_t size, uint64_t start, uint64_t limit, bool text) {
-    std::unique_ptr<new_lang_blob_context,decltype(&new_lang_blob_context_destroy)>
-        context(new_lang_blob_context_create(65536,limit),new_lang_blob_context_destroy);
+    std::unique_ptr<syntrel_blob_context,decltype(&syntrel_blob_context_destroy)>
+        context(syntrel_blob_context_create(65536,limit),syntrel_blob_context_destroy);
     auto* ctx=context.get();
     require(ctx!=nullptr);
     uint64_t length=0;
@@ -107,21 +107,21 @@ void frame(const uint8_t* data, size_t size, uint64_t start, uint64_t limit, boo
     }
     bool valid=complete && (!text || unicode(data+start+8,length));
     auto offset=start;
-    auto* value=new_lang_blob_decode(ctx,data,size,&offset,text);
+    auto* value=syntrel_blob_decode(ctx,data,size,&offset,text);
     const auto charge=std::max<uint64_t>(1,length);
     if (!valid || charge>limit) {
-        require(!value && offset==start && !new_lang_blob_live(ctx) && !new_lang_blob_peak(ctx));
-        require(new_lang_blob_status(ctx)==(valid ? NEW_LANG_BLOB_MEMORY : NEW_LANG_BAD_ARGUMENT));
+        require(!value && offset==start && !syntrel_blob_live(ctx) && !syntrel_blob_peak(ctx));
+        require(syntrel_blob_status(ctx)==(valid ? SYNTREL_BLOB_MEMORY : SYNTREL_BAD_ARGUMENT));
         return;
     }
-    require(value && offset==start+8+length && new_lang_blob_live(ctx)==charge);
-    require(new_lang_blob_encoded_size(value)==length+8);
+    require(value && offset==start+8+length && syntrel_blob_live(ctx)==charge);
+    require(syntrel_blob_encoded_size(value)==length+8);
     std::vector<uint8_t> output(length+8,0xa5);
-    require(new_lang_blob_encode(value,output.data(),output.size()-1)==NEW_LANG_OUTPUT_SIZE);
+    require(syntrel_blob_encode(value,output.data(),output.size()-1)==SYNTREL_OUTPUT_SIZE);
     require(std::all_of(output.begin(),output.end(),[](auto b){return b==0xa5;}));
-    require(new_lang_blob_encode(value,output.data(),output.size())==NEW_LANG_OK);
+    require(syntrel_blob_encode(value,output.data(),output.size())==SYNTREL_OK);
     require(std::equal(output.begin(),output.end(),data+start));
-    require(new_lang_blob_transfer(ctx,nullptr,0,&value,1)==NEW_LANG_OK && !new_lang_blob_live(ctx));
+    require(syntrel_blob_transfer(ctx,nullptr,0,&value,1)==SYNTREL_OK && !syntrel_blob_live(ctx));
 }
 }
 

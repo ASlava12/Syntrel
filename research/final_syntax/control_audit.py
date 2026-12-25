@@ -500,7 +500,7 @@ def run(reference):
     failures=[]
     destinations=0
     cases=CASES+[
-        ("batch_sum_program",read_source(ROOT/"examples/batch_sum.lang"),[
+        ("batch_sum_program",read_source(ROOT/"examples/batch_sum.lsyn"),[
             ("return_simple",19,"return","function_definition",16,"function"),
             ("return_simple",29,"return","typed_do_block",27,"do"),
             ("propagate_error",36,"?","typed_do_block",27,"do"),

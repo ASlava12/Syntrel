@@ -1,5 +1,5 @@
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
-set(dir "${BUILD_ROOT}/new-lang-bundle-${id}")
+set(dir "${BUILD_ROOT}/syntrel-bundle-${id}")
 file(MAKE_DIRECTORY "${dir}/outside" "${dir}/source")
 function(fail explanation)
     file(REMOVE_RECURSE "${dir}")
@@ -16,54 +16,54 @@ set(src "${dir}/source")
 set(original "${dir}/first bundle")
 set(bundle "${dir}/relocated bundle")
 set(failed "${dir}/failed bundle")
-file(WRITE "${src}/report.lang" [=[@entry
+file(WRITE "${src}/report.lsyn" [=[@entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     for value in args:
         console.write_line(value)?
     return Ok(ExitStatus(7))
 ]=])
-file(WRITE "${src}/script.lang" [=[val message = "profile stopped"
+file(WRITE "${src}/script.lsyn" [=[val message = "profile stopped"
 assert message.scalar_length() == 0, "intentional failure"
 ]=])
-file(WRITE "${src}/typed.lang" [=[enum Problem:
+file(WRITE "${src}/typed.lsyn" [=[enum Problem:
     Broken
 
 @entry
 function main() -> Result[Unit, Problem]:
     return Err(Problem.Broken)
 ]=])
-file(WRITE "${src}/invalid.lang" [=[function helper() -> Unit:
+file(WRITE "${src}/invalid.lsyn" [=[function helper() -> Unit:
     return ()
 ]=])
 
 run(1 "" "E_ARGUMENT.*duplicate" "${CLI}" build-bundle "${failed}"
-    "report=${src}/report.lang" "report=${src}/report.lang")
-run(1 "" "E_ARGUMENT.*profile name" "${CLI}" build-bundle "${failed}" "../bad=${src}/report.lang")
-run(1 "" "E_ENTRY" "${CLI}" build-bundle "${failed}" "report=${src}/report.lang" "broken=${src}/invalid.lang")
-file(GLOB staging LIST_DIRECTORIES true "${dir}/.new-lang-link*")
+    "report=${src}/report.lsyn" "report=${src}/report.lsyn")
+run(1 "" "E_ARGUMENT.*profile name" "${CLI}" build-bundle "${failed}" "../bad=${src}/report.lsyn")
+run(1 "" "E_ENTRY" "${CLI}" build-bundle "${failed}" "report=${src}/report.lsyn" "broken=${src}/invalid.lsyn")
+file(GLOB staging LIST_DIRECTORIES true "${dir}/.syntrel-link*")
 if(staging OR EXISTS "${failed}")
     fail("failed build published a partial bundle or left staging files: ${staging}")
 endif()
 run(0 "" "^$" "${CLI}" build-bundle "${original}"
-    "report=${src}/report.lang" "script=${src}/script.lang" "typed=${src}/typed.lang")
-run(1 "" "E_IO.*new directory" "${CLI}" build-bundle "${original}" "report=${src}/typed.lang")
-run(0 "" "^$" "${CLI}" build-bundle "${dir}/other" "report=${src}/typed.lang")
+    "report=${src}/report.lsyn" "script=${src}/script.lsyn" "typed=${src}/typed.lsyn")
+run(1 "" "E_IO.*new directory" "${CLI}" build-bundle "${original}" "report=${src}/typed.lsyn")
+run(0 "" "^$" "${CLI}" build-bundle "${dir}/other" "report=${src}/typed.lsyn")
 set(limited "${dir}/limited")
 foreach(option --process-attempts --wall-ms --output-timeout-ms --output-bytes --file-io-bytes --steps --list-elements)
-    run(1 "" "E_ARGUMENT" "${CLI}" build-bundle ${option} 1 ${option} 2 "${limited}" "report=${src}/report.lang")
+    run(1 "" "E_ARGUMENT" "${CLI}" build-bundle ${option} 1 ${option} 2 "${limited}" "report=${src}/report.lsyn")
 endforeach()
 foreach(option --wall-ms --output-timeout-ms)
     foreach(amount 0 4294967296)
-        run(1 "" "E_ARGUMENT" "${CLI}" build-bundle ${option} ${amount} "${limited}" "report=${src}/report.lang")
+        run(1 "" "E_ARGUMENT" "${CLI}" build-bundle ${option} ${amount} "${limited}" "report=${src}/report.lsyn")
     endforeach()
 endforeach()
 run(0 "" "^$" "${CLI}" build-bundle --list-elements 1 --wall-ms 5000 --output-bytes 3 "${limited}"
-    "report=${src}/report.lang" "typed=${src}/typed.lang")
+    "report=${src}/report.lsyn" "typed=${src}/typed.lsyn")
 run(7 "aa\n" "^$" "${limited}/run" report aa)
 run(1 "" "E_LIMIT.*List" "${limited}/run" report a b)
 run(1 "" "E_LIMIT.*console" "${limited}/run" report abc)
 run(1 "" "E_ENTRY_ERR.*Problem[.]Broken" "${limited}/run" typed)
-run(0 "" "^$" "${CLI}" build-bundle --steps 1 "${dir}/steps" "report=${src}/report.lang")
+run(0 "" "^$" "${CLI}" build-bundle --steps 1 "${dir}/steps" "report=${src}/report.lsyn")
 run(1 "" "E_LIMIT.*step" "${dir}/steps/run" report aa)
 file(REMOVE_RECURSE "${src}")
 file(RENAME "${original}" "${bundle}")
@@ -75,7 +75,7 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -E env "PATH=${dir}/outside:$ENV{PATH
 if(NOT status STREQUAL "7" OR NOT out STREQUAL "\nx\n" OR NOT err STREQUAL "")
     fail("PATH invocation lost empty argument or failed to resolve package: ${status} [${out}] [${err}]")
 endif()
-run(1 "" "E_ASSERT.*intentional failure.*script[.]lang:2:" "${bundle}/run" script)
+run(1 "" "E_ASSERT.*intentional failure.*script[.]lsyn:2:" "${bundle}/run" script)
 run(1 "" "E_ENTRY_ERR.*Problem[.]Broken" "${bundle}/run" typed)
 
 if(HOST_APPLE)
@@ -98,7 +98,7 @@ execute_process(COMMAND "${NM}" ${nm_args} "${bundle}/components/0.${extension}"
 string(REGEX MATCHALL "[^\n]+" exported_lines "${exports}")
 list(LENGTH exported_lines export_count)
 if(NOT status STREQUAL "0" OR NOT export_count EQUAL 2
-    OR NOT exports MATCHES "new_lang_bundle_entry_v1\n" OR NOT exports MATCHES "new_lang_bundle_info_v2\n")
+    OR NOT exports MATCHES "syntrel_bundle_entry_v1\n" OR NOT exports MATCHES "syntrel_bundle_info_v2\n")
     fail("process component has unexpected exports [${exports}] [${err}]")
 endif()
 
@@ -124,7 +124,7 @@ run(2 "" "E_PROFILE.*report, script, typed" "${bundle}/run" "../../outside/alias
 
 if(ARCH MATCHES "^(arm64|aarch64)$" OR (ARCH MATCHES "^(x86_64|AMD64)$" AND NOT HOST_APPLE))
     set(cpu_bundle "${dir}/cpu")
-    set(profile "${dir}/arithmetic.lang")
+    set(profile "${dir}/arithmetic.lsyn")
     file(WRITE "${profile}" [=[function byte(value: UInt[64]) -> Saturating[UInt[8]]:
     return match value.try_as::[Saturating[UInt[8]]]():
         case Ok(n):

@@ -31,8 +31,8 @@
 
 ~~~sh
 ./research/final_syntax/run-check.sh --repl-audit
-./research/final_syntax/run-check.sh --repl-status examples/number_stats.lang
-./research/final_syntax/run-check.sh --engine deterministic --repl-status examples/number_stats.lang
+./research/final_syntax/run-check.sh --repl-status examples/number_stats.lsyn
+./research/final_syntax/run-check.sh --engine deterministic --repl-status examples/number_stats.lsyn
 ~~~
 
 | Проверка | Результат |

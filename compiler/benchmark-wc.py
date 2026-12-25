@@ -24,7 +24,7 @@ def measure(command):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     root = Path(__file__).resolve().parents[1]
-    parser.add_argument("--cli", type=Path, default=root / "build/compiler/new-lang")
+    parser.add_argument("--cli", type=Path, default=root / "build/compiler/syntrel")
     parser.add_argument("--runs", type=int, default=11)
     parser.add_argument("--mib", type=int, default=4)
     args = parser.parse_args()
@@ -34,7 +34,7 @@ def main():
         parser.error("--runs must be positive")
     if sys.platform != "darwin" and not sys.platform.startswith("linux"):
         parser.error("unsupported ru_maxrss units on this platform")
-    source = root / "examples/working/wc.lang"
+    source = root / "examples/working/wc.lsyn"
     with tempfile.TemporaryDirectory() as work:
         data = Path(work) / "input.bin"
         block = bytes(range(256)) * 4096

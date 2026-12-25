@@ -55,7 +55,7 @@
 
 ~~~sh
 ./research/final_syntax/run-check.sh --parser-audit
-./research/final_syntax/run-check.sh --engine deterministic examples/number_stats.lang examples/text_stats.lang
+./research/final_syntax/run-check.sh --engine deterministic examples/number_stats.lsyn examples/text_stats.lsyn
 ./research/final_syntax/run-check.sh --all
 ~~~
 

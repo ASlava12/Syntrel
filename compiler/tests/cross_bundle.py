@@ -24,8 +24,8 @@ runner = bundle / "timed.o"
 subprocess.run([*base, "-fPIC", "-DLANG_TIMED_LAUNCHER", "-c", runtime / "process_runner.cpp",
                 "-o", runner], check=True)
 exports = bundle / "exports.map"
-exports.write_text("{ global: new_lang_bundle_entry_v1; new_lang_bundle_info_v2; "
-                   "new_lang_bundle_run_timed_v1; local: *; };\n")
+exports.write_text("{ global: syntrel_bundle_entry_v1; syntrel_bundle_info_v2; "
+                   "syntrel_bundle_run_timed_v1; local: *; };\n")
 for slot, profile in enumerate(("quick", "spin")):
     subprocess.run([*base, *link, "-shared", "-Wl,-z,defs", f"-Wl,--version-script={exports}",
                     work / f"{arch}-{profile}.o", runner, "-o", components / f"{slot}.so"], check=True)

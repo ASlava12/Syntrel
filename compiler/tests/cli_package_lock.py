@@ -28,16 +28,16 @@ with tempfile.TemporaryDirectory() as work:
         folder.mkdir()
     manifest = app / "package.nlpkg"
     lock = app / "package.nlpkg.lock"
-    source = app / "main.lang"
+    source = app / "main.lsyn"
     source.write_text("from sensor import read\nfunction value() -> Int:\n    return read()\n")
     dependency = lib / "package.nlpkg"
-    (lib / "sensor.lang").write_text("module sensor\nfrom helper import measure\npublic function read() -> Int:\n    return measure()\n")
-    (lib / "helper.lang").write_text("module helper\nfrom values import number\npublic function measure() -> Int:\n    return number()\n")
+    (lib / "sensor.lsyn").write_text("module sensor\nfrom helper import measure\npublic function read() -> Int:\n    return measure()\n")
+    (lib / "helper.lsyn").write_text("module helper\nfrom values import number\npublic function measure() -> Int:\n    return number()\n")
     (base / "package.nlpkg").write_text("package core\nversion 1.0.5\nmodule values\n")
-    values = base / "values.lang"
+    values = base / "values.lsyn"
     value_text = "module values\npublic function number() -> Int:\n    return 17\n"
     values.write_text(value_text)
-    unused = lib / "unused.lang"
+    unused = lib / "unused.lsyn"
     unused.write_text("module unused\npublic function other() -> Int:\n    return 3\n")
     args = ["--package", manifest]
     strict = [*args, "--locked", source]

@@ -1,5 +1,5 @@
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
-set(input "${BUILD_ROOT}/new-lang-repl-${id}.txt")
+set(input "${BUILD_ROOT}/syntrel-repl-${id}.txt")
 
 function(repl source expected_status expected_out)
     file(WRITE "${input}" "${source}")

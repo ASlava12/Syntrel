@@ -2,7 +2,7 @@
 # Check the portable runtime directly with host ASan/UBSan or TSan; no LLVM needed.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-temp=$(mktemp -d "${TMPDIR:-/tmp}/new-lang-runtime-sanitized.XXXXXXXX")
+temp=$(mktemp -d "${TMPDIR:-/tmp}/syntrel-runtime-sanitized.XXXXXXXX")
 trap 'rm -rf -- "$temp"' 0
 trap 'exit 130' 2
 trap 'exit 143' 15

@@ -20,7 +20,7 @@ def modes(source):
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    app, source, data = root / "app", root / "probe.lang", root / "data"
+    app, source, data = root / "app", root / "probe.lsyn", root / "data"
     data.write_bytes("a\r\n\n東京\nlast".encode())
     for command in modes(example):
         run([*command, "1", "2", data], output="\n東京\n".encode())

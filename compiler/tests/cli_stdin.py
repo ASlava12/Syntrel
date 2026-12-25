@@ -50,7 +50,7 @@ def interactive(command):
 cli, examples = sys.argv[1], Path(sys.argv[2])
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    wc = examples / "wc.lang"
+    wc = examples / "wc.lsyn"
     counters = commands(wc)
     data = bytes(range(256)) * 8192 + b"\x00\n\xff"
     counts = f"{data.count(bytes([10]))} {len(data)}\n".encode()
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as work:
             raise AssertionError(result)
         run(["sh", "-c", 'exec 0<&-; exec "$@"', "closed", *command], b"", b"", 1, b"FileError.Unavailable")
 
-    copier = examples / "byte_filter.lang"
+    copier = examples / "byte_filter.lsyn"
     large = b"x" * (16 * 1024**2 + 1)
     for command in commands(copier):
         for payload in (b"", data, large):
@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as work:
         run(command, b"abc", b"abc", 0, b"3 bytes\n")
         run(command, b"abcd", b"abcd", 1, b"E_LIMIT")
 
-    raw = root / "raw.lang"
+    raw = root / "raw.lsyn"
     raw.write_text("""@entry
 function main() -> Result[ExitStatus, ConsoleError]:
     stdout.write(text = "out")?
@@ -104,13 +104,13 @@ function main() -> Result[ExitStatus, ConsoleError]:
         if not result.returncode or code not in result.stderr:
             raise AssertionError(result)
 
-    large_text = root / "large_text.lang"
-    large_text.write_text((examples / "utf8_filter.lang").read_text().replace("stdin.text_chunks()", "stdin.text_chunks(4194304)"))
+    large_text = root / "large_text.lsyn"
+    large_text.write_text((examples / "utf8_filter.lsyn").read_text().replace("stdin.text_chunks()", "stdin.text_chunks(4194304)"))
     for command in commands(large_text):
         interactive(command)
         run(command, b"abc\xf0\x9f", b"abc", 2, b"Invalid UTF-8 at byte 3\n")
 
-    filters = commands(examples / "utf8_filter.lang")
+    filters = commands(examples / "utf8_filter.lsyn")
     valid = ("a\x00é漢🌳\n" * 100000).encode()
     for command in filters:
         interactive(command)
@@ -134,8 +134,8 @@ function main() -> Result[ExitStatus, ConsoleError]:
                 proc.kill()
                 proc.wait()
 
-    scope = Path(__file__).parent / "fixtures" / "stdin_scope.lang"
-    defaults = scope.with_name("chunk_defaults.lang")
+    scope = Path(__file__).parent / "fixtures" / "stdin_scope.lsyn"
+    defaults = scope.with_name("chunk_defaults.lsyn")
     boundary = root / "boundary.txt"
     for cap in (257, 65536):
         options = ["--blob-bytes", str(cap)] if cap < 65536 else []
@@ -163,7 +163,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
         run(command, "a🌳".encode(), b"")
     # A text error leaves the offending scalar and all subsequent bytes
     # for the next byte reader. Exercise both the OS and lines() read-ahead.
-    recover = scope.with_name("stdin_recover.lang")
+    recover = scope.with_name("stdin_recover.lsyn")
     for command in commands(recover, "--file-io-bytes", "32"):
         for mode in ("text", "line", "early"):
             header = b"header\n" if mode == "line" else b""
@@ -177,8 +177,8 @@ function main() -> Result[ExitStatus, ConsoleError]:
                 run([*command, mode], header + damaged, damaged,
                     error=b"" if mode == "early" else b"invalid at 3\n")
 
-    small = scope.with_name("stdin_small_scalar.lang")
-    auto_small = root / "auto_small.lang"
+    small = scope.with_name("stdin_small_scalar.lsyn")
+    auto_small = root / "auto_small.lsyn"
     auto_small.write_text(small.read_text().replace("chunks(3)", "chunks()"))
     for command in commands(small, "--blob-bytes", "3", "--file-io-bytes", "6") + commands(
             auto_small, "--blob-bytes", "3", "--file-io-bytes", "6"):
@@ -233,12 +233,12 @@ function main() -> Result[ExitStatus, ConsoleError]:
                     proc.kill()
                     proc.wait()
 
-    timed = examples / "timed_filter.lang"
+    timed = examples / "timed_filter.lsyn"
     for command in commands(timed):
         run(command, b"", b"")
         run(command, b"\xff\0data", b"\xff\0data")
         stalled(command, b"data")
-    immediate = root / "immediate.lang"
+    immediate = root / "immediate.lsyn"
     immediate.write_text(timed.read_text().replace("timeout_ms = 1000", "timeout_ms = 0"))
     for command in commands(immediate):
         stalled(command, b"")
@@ -256,7 +256,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
             result = subprocess.run(command, stdin=stream, capture_output=True, timeout=10)
         if result.returncode or result.stdout != data or result.stderr:
             raise AssertionError((command, result.returncode, result.stderr))
-    for command in commands(scope.with_name("stdin_dynamic_timeout.lang")):
+    for command in commands(scope.with_name("stdin_dynamic_timeout.lsyn")):
         interactive(command)
     for option in ("Some(0)", "None"):
         immediate.write_text(timed.read_text().replace("timeout_ms = 1000", f"timeout_ms = {option}"))
@@ -265,11 +265,11 @@ function main() -> Result[ExitStatus, ConsoleError]:
                 stalled(command, b"abc")
             else:
                 run(command, b"abc", b"abc")
-    immediate.write_text(scope.with_name("stdin_resume.lang").read_text()
+    immediate.write_text(scope.with_name("stdin_resume.lsyn").read_text()
         .replace("timeout_ms = 100", "timeout_ms = Some(100)").replace("timeout_ms = 3000", "timeout_ms = None"))
     for command in commands(immediate, "--file-io-bytes", "5"):
         stalled(command, b"a" + "🌳".encode()[:2], "🌳".encode()[2:])
-    for command in commands(scope.with_name("stdin_resume.lang"), "--file-io-bytes", "5"):
+    for command in commands(scope.with_name("stdin_resume.lsyn"), "--file-io-bytes", "5"):
         for split in (1, 2, 3):
             scalar = "🌳".encode()
             stalled(command, b"a" + scalar[:split], scalar[split:])

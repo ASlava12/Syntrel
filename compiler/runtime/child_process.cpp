@@ -157,17 +157,17 @@ struct Children {
     }
 };
 
-new_lang_child_status spawn_error(int error) {
+syntrel_child_status spawn_error(int error) {
     switch (error) {
-    case ENOENT: case ENOTDIR: return NEW_LANG_CHILD_NOT_FOUND;
-    case EACCES: case EPERM: return NEW_LANG_CHILD_PERMISSION_DENIED;
-    case ENAMETOOLONG: case ELOOP: return NEW_LANG_CHILD_INVALID_PATH;
-    case E2BIG: return NEW_LANG_CHILD_ARGUMENTS_TOO_LARGE;
-    case ENOMEM: return NEW_LANG_CHILD_MEMORY;
-    default: return NEW_LANG_CHILD_SPAWN_FAILED;
+    case ENOENT: case ENOTDIR: return SYNTREL_CHILD_NOT_FOUND;
+    case EACCES: case EPERM: return SYNTREL_CHILD_PERMISSION_DENIED;
+    case ENAMETOOLONG: case ELOOP: return SYNTREL_CHILD_INVALID_PATH;
+    case E2BIG: return SYNTREL_CHILD_ARGUMENTS_TOO_LARGE;
+    case ENOMEM: return SYNTREL_CHILD_MEMORY;
+    default: return SYNTREL_CHILD_SPAWN_FAILED;
     }
 }
-new_lang_child_status prepare(SpawnActions& actions,SpawnAttributes& attributes,const Pipe& in,const Pipe& out,const Pipe& err) {
+syntrel_child_status prepare(SpawnActions& actions,SpawnAttributes& attributes,const Pipe& in,const Pipe& out,const Pipe& err) {
     if (actions.error) return spawn_error(actions.error);
     if (attributes.error) return spawn_error(attributes.error);
     auto redirect=in.read.value>=0?
@@ -193,30 +193,30 @@ new_lang_child_status prepare(SpawnActions& actions,SpawnAttributes& attributes,
     if (auto code=::posix_spawnattr_setsigdefault(&attributes.attributes,&defaults)) return spawn_error(code);
     if (auto code=::posix_spawnattr_setpgroup(&attributes.attributes,0)) return spawn_error(code);
     if (auto code=::posix_spawnattr_setflags(&attributes.attributes,flags)) return spawn_error(code);
-    return NEW_LANG_CHILD_OK;
+    return SYNTREL_CHILD_OK;
 }
 
-new_lang_child_status collect(Fd& source,std::string& stream,const std::string& other,
+syntrel_child_status collect(Fd& source,std::string& stream,const std::string& other,
                               uint64_t maximum_blob,uint64_t headroom,const OutputSink* sink,bool discard=false) {
     char buffer[8192];
     auto got=::read(source.value,buffer,sizeof(buffer));
     if (got<0) return errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR?
-        NEW_LANG_CHILD_OK:NEW_LANG_CHILD_IO_FAILURE;
+        SYNTREL_CHILD_OK:SYNTREL_CHILD_IO_FAILURE;
     if (!got) {
         source.reset();
-        return NEW_LANG_CHILD_OK;
+        return SYNTREL_CHILD_OK;
     }
-    if (discard) return NEW_LANG_CHILD_OK;
+    if (discard) return SYNTREL_CHILD_OK;
     if (sink) {
         if (*sink) (*sink)({buffer,static_cast<std::size_t>(got)});
-        return NEW_LANG_CHILD_OK;
+        return SYNTREL_CHILD_OK;
     }
     auto size=stream.size()+static_cast<std::size_t>(got);
-    if (size>maximum_blob) return NEW_LANG_CHILD_OUTPUT_LIMIT;
+    if (size>maximum_blob) return SYNTREL_CHILD_OUTPUT_LIMIT;
     if (std::max<std::size_t>(1,size)+std::max<std::size_t>(1,other.size())>headroom)
-        return NEW_LANG_CHILD_MEMORY;
+        return SYNTREL_CHILD_MEMORY;
     stream.append(buffer,static_cast<std::size_t>(got));
-    return NEW_LANG_CHILD_OK;
+    return SYNTREL_CHILD_OK;
 }
 bool feed(Fd& destination,std::string_view& input) {
 #if defined(__APPLE__)
@@ -239,7 +239,7 @@ bool feed(Fd& destination,std::string_view& input) {
 }
 Capture read_child(Children& children,Pipe& in,std::string_view input,Pipe& out,Pipe& err,Clock::time_point deadline,
                    uint64_t maximum_blob,uint64_t headroom,const OutputSink* sink) {
-    Capture result{NEW_LANG_CHILD_OK};
+    Capture result{SYNTREL_CHILD_OK};
     result.statuses.reserve(children.pids.size());
     while (true) {
         auto remaining=deadline-Clock::now();
@@ -248,23 +248,23 @@ Capture read_child(Children& children,Pipe& in,std::string_view input,Pipe& out,
         if (in.write.value<0 && out.read.value<0 && err.read.value<0) {
             auto exited=children.poll_exit(result);
             if (exited>0) return result;
-            if (exited<0) return {NEW_LANG_CHILD_IO_FAILURE};
+            if (exited<0) return {SYNTREL_CHILD_IO_FAILURE};
             wait=std::min<int64_t>(wait,10);
         }
         // A child can close its streams before exiting. Check for completion
         // after the last timed sleep, even if it ended at the deadline.
-        if (remaining<=Clock::duration::zero()) return {NEW_LANG_CHILD_TIMED_OUT};
+        if (remaining<=Clock::duration::zero()) return {SYNTREL_CHILD_TIMED_OUT};
         auto ready=::poll(pollset.data(),pollset.size(),static_cast<int>(std::min<int64_t>(wait,INT32_MAX)));
-        if (ready<0 && errno!=EINTR) return {NEW_LANG_CHILD_IO_FAILURE};
+        if (ready<0 && errno!=EINTR) return {SYNTREL_CHILD_IO_FAILURE};
         if (ready<=0) continue;
-        if (pollset[2].revents && !feed(in.write,input)) return {NEW_LANG_CHILD_IO_FAILURE};
+        if (pollset[2].revents && !feed(in.write,input)) return {SYNTREL_CHILD_IO_FAILURE};
         if (pollset[0].revents) {
             auto code=collect(out.read,result.standard_output,result.standard_error,maximum_blob,headroom,sink);
-            if (code!=NEW_LANG_CHILD_OK) return {code};
+            if (code!=SYNTREL_CHILD_OK) return {code};
         }
         if (pollset[1].revents) {
             auto code=collect(err.read,result.standard_error,result.standard_output,maximum_blob,headroom,nullptr,sink!=nullptr);
-            if (code!=NEW_LANG_CHILD_OK) return {code};
+            if (code!=SYNTREL_CHILD_OK) return {code};
         }
     }
 }
@@ -272,13 +272,13 @@ Capture read_child(Children& children,Pipe& in,std::string_view input,Pipe& out,
 
 static Capture run_pipeline(std::span<const Command> commands,std::optional<uint32_t> timeout_ms,uint64_t maximum_blob,
                             uint64_t headroom,std::string_view input,const OutputSink* sink) {
-    auto stage_error=[](std::size_t index,new_lang_child_status status,uint64_t argument=0) {
+    auto stage_error=[](std::size_t index,syntrel_child_status status,uint64_t argument=0) {
         Capture result{status};
         result.stage=index;
         result.argument_index=argument;
         return result;
     };
-    if (commands.empty()) return {NEW_LANG_CHILD_INVALID_PATH};
+    if (commands.empty()) return {SYNTREL_CHILD_INVALID_PATH};
     try {
         // ARG_MAX applies to one exec, not to the sum across the pipeline.
         // Validate every stage before starting the first. The OS checks
@@ -288,27 +288,27 @@ static Capture run_pipeline(std::span<const Command> commands,std::optional<uint
             const auto& command=commands[i];
             auto executable=command.executable;
             if (executable.empty() || executable.find('\0')!=executable.npos)
-                return stage_error(i,NEW_LANG_CHILD_INVALID_PATH);
-            if (timeout_ms==0) return {NEW_LANG_CHILD_TIMED_OUT};
-            if (headroom<2) return {NEW_LANG_CHILD_MEMORY};
+                return stage_error(i,SYNTREL_CHILD_INVALID_PATH);
+            if (timeout_ms==0) return {SYNTREL_CHILD_TIMED_OUT};
+            if (headroom<2) return {SYNTREL_CHILD_MEMORY};
             auto budget=maximum>0?static_cast<std::size_t>(maximum):SIZE_MAX;
             if (executable.size()>=budget || command.count>budget-executable.size()-1)
-                return stage_error(i,NEW_LANG_CHILD_ARGUMENTS_TOO_LARGE);
+                return stage_error(i,SYNTREL_CHILD_ARGUMENTS_TOO_LARGE);
             budget-=executable.size()+1;
             for (std::size_t j=0;j<command.count;++j) {
                 auto value=command.argument_at(command.arguments,j);
-                if (value.find('\0')!=value.npos) return stage_error(i,NEW_LANG_CHILD_INVALID_ARGUMENT,j);
-                if (value.size()>=budget) return stage_error(i,NEW_LANG_CHILD_ARGUMENTS_TOO_LARGE);
+                if (value.find('\0')!=value.npos) return stage_error(i,SYNTREL_CHILD_INVALID_ARGUMENT,j);
+                if (value.size()>=budget) return stage_error(i,SYNTREL_CHILD_ARGUMENTS_TOO_LARGE);
                 budget-=value.size()+1;
             }
         }
         struct sigaction action{};
-        if (::sigaction(SIGCHLD,nullptr,&action)<0) return {NEW_LANG_CHILD_IO_FAILURE};
-        if (action.sa_handler!=SIG_DFL || (action.sa_flags&SA_NOCLDWAIT)) return {NEW_LANG_CHILD_UNAVAILABLE};
+        if (::sigaction(SIGCHLD,nullptr,&action)<0) return {SYNTREL_CHILD_IO_FAILURE};
+        if (action.sa_handler!=SIG_DFL || (action.sa_flags&SA_NOCLDWAIT)) return {SYNTREL_CHILD_UNAVAILABLE};
         Children children(commands.size());
         Pipe in,out,err;
-        if (!input.empty() && !in.open_input()) return {NEW_LANG_CHILD_IO_FAILURE};
-        if (!out.open() || !err.open()) return {NEW_LANG_CHILD_IO_FAILURE};
+        if (!input.empty() && !in.open_input()) return {SYNTREL_CHILD_IO_FAILURE};
+        if (!out.open() || !err.open()) return {SYNTREL_CHILD_IO_FAILURE};
         std::vector<Pipe> links(commands.size()-1);
 #if defined(__APPLE__)
         auto environment=*_NSGetEnviron();
@@ -319,10 +319,10 @@ static Capture run_pipeline(std::span<const Command> commands,std::optional<uint
         for (std::size_t i=0;i<commands.size();++i) {
             auto& source=i?links[i-1]:in;
             auto& destination=i<links.size()?links[i]:out;
-            if (i<links.size() && !destination.open(false)) return stage_error(i,NEW_LANG_CHILD_IO_FAILURE);
+            if (i<links.size() && !destination.open(false)) return stage_error(i,SYNTREL_CHILD_IO_FAILURE);
             SpawnActions actions;
             SpawnAttributes attributes;
-            if (auto status=prepare(actions,attributes,source,destination,err);status!=NEW_LANG_CHILD_OK)
+            if (auto status=prepare(actions,attributes,source,destination,err);status!=SYNTREL_CHILD_OK)
                 return stage_error(i,status);
             // Only this stage needs NUL-terminated copies for posix_spawn.
             const auto& command=commands[i];
@@ -335,14 +335,14 @@ static Capture run_pipeline(std::span<const Command> commands,std::optional<uint
             argv.reserve(strings.size()+1);
             for (auto& element:strings) argv.push_back(element.data());
             argv.push_back(nullptr);
-            if (Clock::now()>=deadline) return {NEW_LANG_CHILD_TIMED_OUT};
+            if (Clock::now()>=deadline) return {SYNTREL_CHILD_TIMED_OUT};
 #if defined(__linux__)
             // Some emulators return a child PID even for a missing executable.
             // Detect an absent path here. Never infer a launch error from exit 127.
             struct stat metadata{};
             if (::stat(argv[0],&metadata)<0 && (errno==ENOENT || errno==ENOTDIR))
-                return stage_error(i,NEW_LANG_CHILD_NOT_FOUND);
-            if (Clock::now()>=deadline) return {NEW_LANG_CHILD_TIMED_OUT};
+                return stage_error(i,SYNTREL_CHILD_NOT_FOUND);
+            if (Clock::now()>=deadline) return {SYNTREL_CHILD_TIMED_OUT};
 #endif
             auto held=process_host::DeadlineCleanup::guard();
             pid_t pid;
@@ -354,8 +354,8 @@ static Capture run_pipeline(std::span<const Command> commands,std::optional<uint
         }
         err.write.reset();
         return read_child(children,in,input,out,err,deadline,maximum_blob,headroom,sink);
-    } catch (const std::bad_alloc&) {return {NEW_LANG_CHILD_MEMORY};}
-      catch (const std::length_error&) {return {NEW_LANG_CHILD_MEMORY};}
+    } catch (const std::bad_alloc&) {return {SYNTREL_CHILD_MEMORY};}
+      catch (const std::length_error&) {return {SYNTREL_CHILD_MEMORY};}
 }
 #else
 static Capture run_pipeline(std::span<const Command>,std::optional<uint32_t>,uint64_t,uint64_t,std::string_view,const OutputSink*) {return {};}
@@ -367,7 +367,7 @@ Capture pipeline(std::span<const Command> commands,std::optional<uint32_t> timeo
 }
 
 static Capture single(Capture result) {
-    if (result.status==NEW_LANG_CHILD_OK) {
+    if (result.status==SYNTREL_CHILD_OK) {
         const auto& status=result.statuses.front();
         result.signaled=status.signaled;
         result.detail=status.signaled?status.signal:status.code;
@@ -387,77 +387,77 @@ Capture capture(std::string_view executable,const void* arguments,std::size_t co
 }
 
 namespace {
-std::string_view view(const new_lang_blob* blob) {
-    auto length=new_lang_blob_byte_length(blob);
-    return length?std::string_view(reinterpret_cast<const char*>(new_lang_blob_data(blob)),length):std::string_view{};
+std::string_view view(const syntrel_blob* blob) {
+    auto length=syntrel_blob_byte_length(blob);
+    return length?std::string_view(reinterpret_cast<const char*>(syntrel_blob_data(blob)),length):std::string_view{};
 }
 std::string_view argument(const void* opaque,std::size_t index) {
-    auto* list=static_cast<const new_lang_list*>(opaque);
-    const new_lang_blob* blob;
-    std::memcpy(&blob,new_lang_list_at(list,static_cast<int64_t>(index)),sizeof(blob));
+    auto* list=static_cast<const syntrel_list*>(opaque);
+    const syntrel_blob* blob;
+    std::memcpy(&blob,syntrel_list_at(list,static_cast<int64_t>(index)),sizeof(blob));
     return view(blob);
 }
-void publish(const lang::child_process::Capture& result,new_lang_blob_context* context,new_lang_child_outcome* outcome) {
+void publish(const lang::child_process::Capture& result,syntrel_blob_context* context,syntrel_child_outcome* outcome) {
     *outcome={result.status,result.signaled,result.detail,0,result.argument_index,nullptr,nullptr};
-    if (result.status!=NEW_LANG_CHILD_OK) return;
+    if (result.status!=SYNTREL_CHILD_OK) return;
     auto create=[&](const std::string& bytes) {
-        return new_lang_blob_from_bytes(context,reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size(),0);
+        return syntrel_blob_from_bytes(context,reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size(),0);
     };
     outcome->standard_output=create(result.standard_output);
     if (outcome->standard_output) outcome->standard_error=create(result.standard_error);
-    if (!outcome->standard_error) outcome->status=NEW_LANG_CHILD_MEMORY;
+    if (!outcome->standard_error) outcome->status=SYNTREL_CHILD_MEMORY;
 }
 }
-extern "C" void new_lang_child_capture(const new_lang_blob* executable,const new_lang_list* arguments,
-        uint32_t timeout_ms,new_lang_blob_context* context,new_lang_child_outcome* outcome) {
-    new_lang_child_capture_input(executable,arguments,timeout_ms,nullptr,context,outcome);
+extern "C" void syntrel_child_capture(const syntrel_blob* executable,const syntrel_list* arguments,
+        uint32_t timeout_ms,syntrel_blob_context* context,syntrel_child_outcome* outcome) {
+    syntrel_child_capture_input(executable,arguments,timeout_ms,nullptr,context,outcome);
 }
-extern "C" void new_lang_child_capture_input(const new_lang_blob* executable,const new_lang_list* arguments,
-        uint32_t timeout_ms,const new_lang_blob* input,new_lang_blob_context* context,new_lang_child_outcome* outcome) {
-    new_lang_child_capture_optional(executable,arguments,1,timeout_ms,input,context,outcome);
+extern "C" void syntrel_child_capture_input(const syntrel_blob* executable,const syntrel_list* arguments,
+        uint32_t timeout_ms,const syntrel_blob* input,syntrel_blob_context* context,syntrel_child_outcome* outcome) {
+    syntrel_child_capture_optional(executable,arguments,1,timeout_ms,input,context,outcome);
 }
-extern "C" void new_lang_child_capture_optional(const new_lang_blob* executable,const new_lang_list* arguments,
-        uint32_t has_timeout,uint32_t timeout_ms,const new_lang_blob* input,new_lang_blob_context* context,
-        new_lang_child_outcome* outcome) {
-    const auto* domain=new_lang_blob_domain(context);
+extern "C" void syntrel_child_capture_optional(const syntrel_blob* executable,const syntrel_list* arguments,
+        uint32_t has_timeout,uint32_t timeout_ms,const syntrel_blob* input,syntrel_blob_context* context,
+        syntrel_child_outcome* outcome) {
+    const auto* domain=syntrel_blob_domain(context);
     const auto timeout=has_timeout?std::optional{timeout_ms}:std::nullopt;
-    auto result=lang::child_process::capture(view(executable),arguments,new_lang_list_length(arguments),&argument,
+    auto result=lang::child_process::capture(view(executable),arguments,syntrel_list_length(arguments),&argument,
         timeout,domain->value_limit,domain->account->limit-domain->account->live,input?view(input):std::string_view{});
     publish(result,context,outcome);
 }
 
-extern "C" int32_t new_lang_child_pipeline(const new_lang_list* commands,uint32_t timeout_ms,const new_lang_blob* input,
-        new_lang_blob_context* context,new_lang_list_context* lists,const new_lang_list_descriptor* descriptor,
-        new_lang_pipeline_outcome* outcome) {
-    return new_lang_child_pipeline_optional(commands,1,timeout_ms,input,context,lists,descriptor,outcome);
+extern "C" int32_t syntrel_child_pipeline(const syntrel_list* commands,uint32_t timeout_ms,const syntrel_blob* input,
+        syntrel_blob_context* context,syntrel_list_context* lists,const syntrel_list_descriptor* descriptor,
+        syntrel_pipeline_outcome* outcome) {
+    return syntrel_child_pipeline_optional(commands,1,timeout_ms,input,context,lists,descriptor,outcome);
 }
-extern "C" int32_t new_lang_child_pipeline_optional(const new_lang_list* commands,uint32_t has_timeout,
-        uint32_t timeout_ms,const new_lang_blob* input,new_lang_blob_context* context,new_lang_list_context* lists,
-        const new_lang_list_descriptor* descriptor,new_lang_pipeline_outcome* outcome) {
+extern "C" int32_t syntrel_child_pipeline_optional(const syntrel_list* commands,uint32_t has_timeout,
+        uint32_t timeout_ms,const syntrel_blob* input,syntrel_blob_context* context,syntrel_list_context* lists,
+        const syntrel_list_descriptor* descriptor,syntrel_pipeline_outcome* outcome) {
     using namespace lang::child_process;
     const auto timeout=has_timeout?std::optional{timeout_ms}:std::nullopt;
     *outcome={};
-    if (descriptor->stride!=sizeof(Termination)) return NEW_LANG_INTERNAL;
+    if (descriptor->stride!=sizeof(Termination)) return SYNTREL_INTERNAL;
     try {
-        const auto count=new_lang_list_length(commands);
+        const auto count=syntrel_list_length(commands);
         std::vector<Command> stages;
         stages.reserve(count);
         for (uint64_t i=0;i<count;++i) {
-            const new_lang_list* words;
-            std::memcpy(&words,new_lang_list_at(commands,i),sizeof(words));
-            auto n=new_lang_list_length(words);
+            const syntrel_list* words;
+            std::memcpy(&words,syntrel_list_at(commands,i),sizeof(words));
+            auto n=syntrel_list_length(words);
             auto arg=[](const void* row,std::size_t j){return argument(row,j+1);};
             stages.push_back({n?argument(words,0):std::string_view{},words,n?n-1:0,arg});
         }
-        auto* domain=new_lang_blob_domain(context);
+        auto* domain=syntrel_blob_domain(context);
         auto result=pipeline(stages,timeout,domain->value_limit,domain->account->limit-domain->account->live,
             input?view(input):std::string_view{});
         outcome->stage=result.stage;
         publish(result,context,&outcome->capture);
-        if (outcome->capture.status==NEW_LANG_CHILD_MEMORY) return NEW_LANG_BLOB_MEMORY;
-        if (result.status!=NEW_LANG_CHILD_OK) return NEW_LANG_OK;
-        outcome->statuses=new_lang_list_create(lists,descriptor,
+        if (outcome->capture.status==SYNTREL_CHILD_MEMORY) return SYNTREL_BLOB_MEMORY;
+        if (result.status!=SYNTREL_CHILD_OK) return SYNTREL_OK;
+        outcome->statuses=syntrel_list_create(lists,descriptor,
             reinterpret_cast<const uint8_t*>(result.statuses.data()),count,1);
-        return outcome->statuses?NEW_LANG_OK:new_lang_list_status(lists);
-    } catch (const std::bad_alloc&) {return NEW_LANG_BLOB_MEMORY;}
+        return outcome->statuses?SYNTREL_OK:syntrel_list_status(lists);
+    } catch (const std::bad_alloc&) {return SYNTREL_BLOB_MEMORY;}
 }

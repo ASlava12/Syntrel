@@ -10,7 +10,7 @@ function(run status output errors)
     endif()
 endfunction()
 set(limit "E_LIMIT.*execution step budget exhausted")
-set(probe "${dir}/args.lang")
+set(probe "${dir}/args.lsyn")
 file(WRITE "${probe}" [=[function increment(n: Int) -> Int:
     return n + 1
 

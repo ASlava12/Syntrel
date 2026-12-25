@@ -9,7 +9,7 @@ function(run status output errors)
         message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-set(probe "${dir}/probe.lang")
+set(probe "${dir}/probe.lsyn")
 file(WRITE "${probe}" [=[from std import list
 
 function positive(n: Int) -> Bool:
@@ -210,9 +210,9 @@ function(running_total)
     run(2 "Usage: running_total CHANGE...\n" "^$" ${ARGN})
 endfunction()
 foreach(mode start start-jit)
-    running_total("${CLI}" "${mode}" "${examples}/running_total.lang")
+    running_total("${CLI}" "${mode}" "${examples}/running_total.lsyn")
 endforeach()
-run(0 "" "^$" "${CLI}" build "${examples}/running_total.lang" "${dir}/totals")
+run(0 "" "^$" "${CLI}" build "${examples}/running_total.lsyn" "${dir}/totals")
 running_total("${dir}/totals")
 
 function(playlist)
@@ -222,9 +222,9 @@ function(playlist)
     run(2 "No saved playlist\n" "^$" ${ARGN} A --restore)
 endfunction()
 foreach(mode start start-jit)
-    playlist("${CLI}" "${mode}" "${examples}/playlist.lang")
+    playlist("${CLI}" "${mode}" "${examples}/playlist.lsyn")
 endforeach()
-run(0 "" "^$" "${CLI}" build "${examples}/playlist.lang" "${dir}/playlist")
+run(0 "" "^$" "${CLI}" build "${examples}/playlist.lsyn" "${dir}/playlist")
 playlist("${dir}/playlist")
 
 # A single pass at the former default element limit. Keep the step budgets

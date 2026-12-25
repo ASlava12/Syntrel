@@ -9,7 +9,7 @@ function(run status errors)
         message(FATAL_ERROR "${ARGN} returned ${got}, stdout [${out}], stderr [${err}]")
     endif()
 endfunction()
-file(WRITE "${dir}/probe.lang" [=[from std import result, option
+file(WRITE "${dir}/probe.lsyn" [=[from std import result, option
 
 function input(flag: Bool) -> Result[Int, Bool]:
     if flag:
@@ -172,11 +172,11 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
 ]=])
 file(WRITE "${dir}/data" "present")
 foreach(mode start start-jit)
-    run(0 "^$" "${CLI}" "${mode}" probe.lang)
+    run(0 "^$" "${CLI}" "${mode}" probe.lsyn)
 endforeach()
-run(0 "^$" "${CLI}" build probe.lang "${dir}/probe")
+run(0 "^$" "${CLI}" build probe.lsyn "${dir}/probe")
 run(0 "^$" "${dir}/probe")
-run(0 "^$" "${CLI}" build-bundle "${dir}/bundle" "probe=probe.lang")
+run(0 "^$" "${CLI}" build-bundle "${dir}/bundle" "probe=probe.lsyn")
 run(0 "^$" "${dir}/bundle/run" probe)
 
 function(check_pipeline)
@@ -195,8 +195,8 @@ run(0 "^$" "${CLI}" build "${SOURCE}" "${dir}/readings")
 check_pipeline("${dir}/readings")
 
 function(reject message body)
-    file(WRITE "${dir}/reject.lang" "from std import result\n${body}\n")
-    run(1 "${message}" "${CLI}" check reject.lang)
+    file(WRITE "${dir}/reject.lsyn" "from std import result\n${body}\n")
+    run(1 "${message}" "${CLI}" check reject.lsyn)
 endfunction()
 reject("E_MUST_USE" [=[function invalid(item: Option[Int]):
     item.ok_or("lost")]=])

@@ -33,10 +33,10 @@ static bool text_streams() {
                 std::string prefix;
                 for (;;) {
                     auto block=lang::files::next_text(streams,12,remaining);
-                    if (block.status!=NEW_LANG_FILE_OK || block.bytes.empty()) {
+                    if (block.status!=SYNTREL_FILE_OK || block.bytes.empty()) {
                         if (expected) {
-                            if (block.status!=NEW_LANG_FILE_INVALID_UTF8 || block.offset!=*expected) return false;
-                        } else if (block.status!=NEW_LANG_FILE_OK || remaining) return false;
+                            if (block.status!=SYNTREL_FILE_INVALID_UTF8 || block.offset!=*expected) return false;
+                        } else if (block.status!=SYNTREL_FILE_OK || remaining) return false;
                         break;
                     }
                     if (!lang::utf8::valid(block.bytes) || block.bytes.size()>std::max(size,4u)) return false;
@@ -61,9 +61,9 @@ static bool text_streams() {
         auto error=lang::files::next_text(streams,block,remaining);
         auto end=lang::files::next_text(streams,block,remaining);
         lang::files::end(streams);
-        if (prefix.status!=NEW_LANG_FILE_OK || prefix.bytes!=source.substr(0,split) || remaining ||
-            error.status!=NEW_LANG_FILE_INVALID_UTF8 || error.offset!=split ||
-            end.status!=NEW_LANG_FILE_OK || !end.bytes.empty()) return false;
+        if (prefix.status!=SYNTREL_FILE_OK || prefix.bytes!=source.substr(0,split) || remaining ||
+            error.status!=SYNTREL_FILE_INVALID_UTF8 || error.offset!=split ||
+            end.status!=SYNTREL_FILE_OK || !end.bytes.empty()) return false;
         if (prefix.bytes.capacity()>std::max<std::size_t>(64,2*split)) {
             std::fprintf(stderr,"retained %zu bytes for %zu-byte prefix\n",prefix.bytes.capacity(),split);
             return false;
@@ -92,12 +92,12 @@ static bool standard_input() {
     lang::files::Streams streams;
     uint64_t remaining=source.size();
     if (!lang::files::begin_stdin(streams,3,4,false) ||
-        lang::files::next(streams,4,remaining).status!=NEW_LANG_FILE_UNAVAILABLE) return false;
+        lang::files::next(streams,4,remaining).status!=SYNTREL_FILE_UNAVAILABLE) return false;
     lang::files::end(streams);
     if (!lang::files::begin_stdin(streams,3,4,true) ||
         lang::files::next_text(streams,4,remaining).bytes!="a" || remaining!=3) return false;
     if (!lang::files::begin_stdin(streams,1,4,true) ||
-        lang::files::next(streams,4,remaining).status!=NEW_LANG_FILE_UNAVAILABLE) return false;
+        lang::files::next(streams,4,remaining).status!=SYNTREL_FILE_UNAVAILABLE) return false;
     lang::files::end(streams);
     lang::files::end(streams);
     if (!lang::files::begin_stdin(streams,1,4,true) ||
@@ -128,11 +128,11 @@ static bool standard_input() {
                 std::string valid;
                 for (;;) {
                     auto part=lang::files::next_text(streams,64,remaining);
-                    if (part.status==NEW_LANG_FILE_INVALID_UTF8) {
+                    if (part.status==SYNTREL_FILE_INVALID_UTF8) {
                         if (part.offset!=valid.size() || valid!=(attempt?"":"abc")) return false;
                         break;
                     }
-                    if (part.status!=NEW_LANG_FILE_OK || part.bytes.empty()) return false;
+                    if (part.status!=SYNTREL_FILE_OK || part.bytes.empty()) return false;
                     valid+=part.bytes;
                 }
                 lang::files::end(streams);
@@ -141,7 +141,7 @@ static bool standard_input() {
             std::string recovered;
             for (;;) {
                 auto part=lang::files::next(streams,64,remaining);
-                if (part.status!=NEW_LANG_FILE_OK) return false;
+                if (part.status!=SYNTREL_FILE_OK) return false;
                 if (part.bytes.empty()) break;
                 recovered+=part.bytes;
             }
@@ -162,11 +162,11 @@ static bool standard_input() {
     std::string first(512,'a');
     if (::write(writer.fd,first.data(),first.size())!=512) return false;
     auto held=lang::files::next(streams,128*1024,remaining);
-    if (held.status!=NEW_LANG_FILE_OK || held.bytes!=first) return false;
+    if (held.status!=SYNTREL_FILE_OK || held.bytes!=first) return false;
     for (uint64_t live:{size,size,size/2,uint64_t(2)}) {
         if (::write(writer.fd,"\0x",2)!=2) return false;
         auto chunk=lang::files::next(streams,live,remaining);
-        if (chunk.status!=NEW_LANG_FILE_OK || chunk.bytes!=std::string("\0x",2)) return false;
+        if (chunk.status!=SYNTREL_FILE_OK || chunk.bytes!=std::string("\0x",2)) return false;
     }
     lang::files::end(streams);
     if (held.bytes!=first || remaining!=size*2-512-8) return false;
@@ -176,7 +176,7 @@ static bool standard_input() {
     auto before=std::chrono::steady_clock::now();
     auto idle=lang::files::next(streams,16,remaining);
     auto elapsed=std::chrono::steady_clock::now()-before;
-    if (idle.status!=NEW_LANG_FILE_TIMED_OUT || !idle.bytes.empty() ||
+    if (idle.status!=SYNTREL_FILE_TIMED_OUT || !idle.bytes.empty() ||
         elapsed<std::chrono::milliseconds(30) || elapsed>std::chrono::seconds(3) ||
         remaining!=size*2-512-8) return false;
     lang::files::end(streams);
@@ -190,7 +190,7 @@ static bool standard_input() {
         !lang::files::begin_stdin(streams,1,4,true,100)) return false;
     if (!lang::files::next_line(streams,4,remaining).empty_line ||
         lang::files::next_line(streams,4,remaining).bytes!="1234" ||
-        lang::files::next_line(streams,4,remaining).status!=NEW_LANG_FILE_TOO_LARGE) return false;
+        lang::files::next_line(streams,4,remaining).status!=SYNTREL_FILE_TOO_LARGE) return false;
     lang::files::end(streams);
     if (!lang::files::begin_stdin(streams,6,6,true,100)) return false;
     return lang::files::next(streams,6,remaining).bytes=="12345\n" && remaining==0;
@@ -227,12 +227,12 @@ int main() {
             return p.running?1:0;
         }
         p.running=true;
-        while (!new_lang_task_cancelled() && std::chrono::steady_clock::now()<p.deadline)
+        while (!syntrel_task_cancelled() && std::chrono::steady_clock::now()<p.deadline)
             std::this_thread::yield();
-        p.stopped=new_lang_task_cancelled();
+        p.stopped=syntrel_task_cancelled();
         return 0;
     };
-    if (new_lang_tasks_run(worker,&probe,2) || !probe.stopped || new_lang_task_cancelled()) return 5;
+    if (syntrel_tasks_run(worker,&probe,2) || !probe.stopped || syntrel_task_cancelled()) return 5;
     char path[]="group-XXXXXX";
     int fd=mkstemp(path);
     if (fd<0) return 2;
@@ -241,31 +241,31 @@ int main() {
     if (written!=4) {unlink(path);return 3;}
     // A failed invocation may skip explicit closes. Opening a new
     // descriptor after teardown must reuse the lowest free slot.
-    auto* context=new_lang_blob_context_create(4,4);
+    auto* context=syntrel_blob_context_create(4,4);
     if (!context) return 6;
     auto* bytes=reinterpret_cast<const uint8_t*>(path);
-    if (!new_lang_stream_begin(context,bytes,std::string_view(path).size(),2)) return 70;
-    auto stale=new_lang_stream_bind(context,NEW_LANG_READ_BYTES,UINT64_MAX);
-    new_lang_stream_end(context);
-    if (!new_lang_stream_begin(context,bytes,std::string_view(path).size(),2)) return 71;
-    auto live=new_lang_stream_bind(context,NEW_LANG_READ_BYTES,UINT64_MAX);
-    if (new_lang_stream_bind(context,NEW_LANG_HANDOFF_BYTES,UINT64_MAX)!=live ||
-        new_lang_stream_bind(context,NEW_LANG_HANDOFF_TEXT,UINT64_MAX)) return 74;
+    if (!syntrel_stream_begin(context,bytes,std::string_view(path).size(),2)) return 70;
+    auto stale=syntrel_stream_bind(context,SYNTREL_READ_BYTES,UINT64_MAX);
+    syntrel_stream_end(context);
+    if (!syntrel_stream_begin(context,bytes,std::string_view(path).size(),2)) return 71;
+    auto live=syntrel_stream_bind(context,SYNTREL_READ_BYTES,UINT64_MAX);
+    if (syntrel_stream_bind(context,SYNTREL_HANDOFF_BYTES,UINT64_MAX)!=live ||
+        syntrel_stream_bind(context,SYNTREL_HANDOFF_TEXT,UINT64_MAX)) return 74;
     uint64_t bind_credit=4;
-    new_lang_file_result result{};
-    if (!stale || !live || stale==live || new_lang_reader_next(context,&bind_credit,&result,stale,0) ||
-        result.status!=NEW_LANG_FILE_UNAVAILABLE || bind_credit!=4) return 72;
-    if (new_lang_reader_next(context,&bind_credit,&result,live,1) ||
-        result.status!=NEW_LANG_FILE_UNAVAILABLE || bind_credit!=4) return 73;
-    new_lang_stream_end(context);
+    syntrel_file_result result{};
+    if (!stale || !live || stale==live || syntrel_reader_next(context,&bind_credit,&result,stale,0) ||
+        result.status!=SYNTREL_FILE_UNAVAILABLE || bind_credit!=4) return 72;
+    if (syntrel_reader_next(context,&bind_credit,&result,live,1) ||
+        result.status!=SYNTREL_FILE_UNAVAILABLE || bind_credit!=4) return 73;
+    syntrel_stream_end(context);
     for (unsigned i=0;i<2;++i) {
-        if (!new_lang_stream_begin(context,bytes,std::string_view(path).size(),2)) return 7;
+        if (!syntrel_stream_begin(context,bytes,std::string_view(path).size(),2)) return 7;
         uint64_t credit=2;
         uint32_t status=0;
-        auto* v=new_lang_stream_next(context,&credit,&status);
-        if (!v || credit || status || new_lang_blob_byte_length(v)!=2 || new_lang_blob_data(v)[0]!='1') return 8;
+        auto* v=syntrel_stream_next(context,&credit,&status);
+        if (!v || credit || status || syntrel_blob_byte_length(v)!=2 || syntrel_blob_data(v)[0]!='1') return 8;
     }
-    new_lang_blob_context_destroy(context);
+    syntrel_blob_context_destroy(context);
     int reopened=::open(path,O_RDONLY);
     if (reopened!=fd) return 9;
     ::close(reopened);
@@ -273,14 +273,14 @@ int main() {
     lang::files::ReadResult results[2]{};
     uint64_t remaining=7;
     lang::files::read_group(names,2,3,false,8,8,remaining,results);
-    bool limited=remaining==3 && results[0].bytes=="1234" && results[1].status==NEW_LANG_FILE_BUDGET;
+    bool limited=remaining==3 && results[0].bytes=="1234" && results[1].status==SYNTREL_FILE_BUDGET;
     remaining=10;
     lang::files::read_group(names,2,3,false,8,7,remaining,results);
-    limited=limited && remaining==6 && results[0].bytes=="1234" && results[1].status==NEW_LANG_FILE_MEMORY;
+    limited=limited && remaining==6 && results[0].bytes=="1234" && results[1].status==SYNTREL_FILE_MEMORY;
     std::string_view invalid[]={"",path};
     remaining=11;
     lang::files::read_group(invalid,2,3,true,8,8,remaining,results);
-    limited=limited && remaining==6 && results[0].status==NEW_LANG_FILE_INVALID_PATH;
+    limited=limited && remaining==6 && results[0].status==SYNTREL_FILE_INVALID_PATH;
     remaining=8;
     lang::files::read_group(names,2,3,false,8,8,remaining,results);
     unlink(path);

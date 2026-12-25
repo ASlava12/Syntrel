@@ -1817,7 +1817,7 @@ def main():
         return
     if args.lint_names:
         from naming import naming_audit
-        files=args.file or sorted((ROOT/"examples").glob("*.lang"))
+        files=args.file or sorted((ROOT/"examples").glob("*.lsyn"))
         report=naming_audit([(str(f),check_external_file(f,p)) for f in files],
                             include_shadowing=args.show_shadowing)
         for finding in report["exceptions"]:
@@ -1856,7 +1856,7 @@ def main():
         try:parse_source(c,p)
         except Exception as exc:
             raise AssertionError(f"documentation block {i}: {c.splitlines()[0]}\n{exc}") from exc
-    example_files=sorted((ROOT/"examples").glob("*.lang"))
+    example_files=sorted((ROOT/"examples").glob("*.lsyn"))
     assert example_files, "no example source programs"
     for example in example_files:
         parse_source(read_source(example),p)

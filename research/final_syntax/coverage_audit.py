@@ -26,7 +26,7 @@ def run(parser):
 
     corpus=[(f"doc:{i}",source) for i,source in enumerate(
         documentation_examples(),1)]
-    corpus.extend((str(path.relative_to(ROOT)),read_source(path)) for path in sorted((ROOT/"examples").glob("*.lang")))
+    corpus.extend((str(path.relative_to(ROOT)),read_source(path)) for path in sorted((ROOT/"examples").glob("*.lsyn")))
     fixtures=json.loads((HERE/"cases.json").read_text())
     corpus.extend(("positive:"+c["id"],c["source"]) for c in fixtures["valid"])
     observed_nodes=set()

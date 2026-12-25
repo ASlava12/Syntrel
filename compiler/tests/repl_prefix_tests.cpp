@@ -12,7 +12,7 @@ int main(int argc, char** argv) {
     if (argc != 2) return 2;
     std::size_t files=0, prefixes=0;
     for (const auto& entry:std::filesystem::directory_iterator(argv[1])) {
-        if (entry.path().extension()!=".lang" || !entry.is_regular_file()) continue;
+        if (entry.path().extension()!=".lsyn" || !entry.is_regular_file()) continue;
         std::ifstream input(entry.path(), std::ios::binary);
         if (!input) return 2;
         std::string source(std::istreambuf_iterator<char>(input), {});
@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
         for (std::size_t end=0;end<=source.size();++end) {
             std::string_view prefix(source.data(),end);
             try {
-                (void)frontend::parse_cell(prefix,"cell.lang");
+                (void)frontend::parse_cell(prefix,"cell.lsyn");
             } catch (const Diagnostic&) {
                 // Incomplete tokens can also be syntactically invalid.
             }

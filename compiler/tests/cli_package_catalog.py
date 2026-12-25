@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as work:
     app.mkdir()
     manifest = app / "package.nlpkg"
     lock = app / "package.nlpkg.lock"
-    source = app / "main.lang"
+    source = app / "main.lsyn"
     current = ["--package", manifest, source]
     strict = ["--package", manifest, "--locked", source]
 
@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as work:
     def candidate(package, version, result, deps="", module="data"):
         directory = root / package / version
         write(directory / "package.nlpkg", f"package {package}\nversion {version}\nmodule {module}\n" + deps)
-        write(directory / f"{module}.lang", f"module {module}\npublic function read() -> Int:\n    return {result}\n")
+        write(directory / f"{module}.lsyn", f"module {module}\npublic function read() -> Int:\n    return {result}\n")
         return directory
 
     def configure(deps):
@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as work:
 
     def adapter(name, version, requirement):
         directory = candidate(name, version, 0, f"dependency core {requirement} ../../core\n", name)
-        write(directory / f"{name}.lang",
+        write(directory / f"{name}.lsyn",
               f"module {name}\nimport data\npublic function number() -> Int:\n    return data.read()\n")
 
     adapter("alpha", "1.0.0", "^1.0.0")

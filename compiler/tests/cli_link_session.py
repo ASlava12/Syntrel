@@ -12,7 +12,7 @@ def main():
     cli = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
         root = Path(work).resolve()
-        source = root / "example.lang"
+        source = root / "example.lsyn"
         output = root / "program"
         source.write_text("""function code() -> ExitStatus:
     return ExitStatus(7)
@@ -70,7 +70,7 @@ function main() -> ExitStatus:
                 raise AssertionError(run.stderr)
             if output.is_symlink() or run.returncode != result:
                 raise AssertionError("Output was not restored")
-            if list(root.glob(".new-lang-link*")):
+            if list(root.glob(".syntrel-link*")):
                 raise AssertionError("Temporary link directory survived publication")
 
         def signature():
@@ -140,7 +140,7 @@ function main() -> ExitStatus:
             for body in [
                 'val values: List[Int] = [9]\n    assert values[0] == 9',
                 'val word = "hello"\n    assert word.byte_length() == 5',
-                'ignore files.read_text("absent.lang")',
+                'ignore files.read_text("absent.lsyn")',
                 'val measure = 2.5\n    assert measure + measure == 5.0',
             ]:
                 source.write_text(chain.replace("return ExitStatus(9)", body + "\n    return ExitStatus(9)"))
@@ -164,14 +164,14 @@ function main():
     check_values(left() + right())
 """
             source.write_text(sample)
-            build("generated, executable linked", result=1, counts=(0, 4), diagnostic="example.lang:8:5")
+            build("generated, executable linked", result=1, counts=(0, 4), diagnostic="example.lsyn:8:5")
             sample = "# shifted\n" + sample
             source.write_text(sample)
-            build("generated, executable linked", result=1, counts=(4, 0), diagnostic="example.lang:9:5")
+            build("generated, executable linked", result=1, counts=(4, 0), diagnostic="example.lsyn:9:5")
             # Change the number of sites in an earlier body.
             sample = sample.replace("return [1, 2]", "val first: Int = 1\n    return [first, first + 1]")
             source.write_text(sample)
-            build("generated, executable linked", result=1, counts=(3, 1), diagnostic="example.lang:10:5")
+            build("generated, executable linked", result=1, counts=(3, 1), diagnostic="example.lsyn:10:5")
             sample = sample.replace('"last"', '"tail"')
             source.write_text(sample)
             build("generated, executable linked", result=1, counts=(4, 0), diagnostic="assertion failed: tail")

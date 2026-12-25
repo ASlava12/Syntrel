@@ -24,9 +24,9 @@ void restore([[maybe_unused]] uint64_t control,[[maybe_unused]] uint64_t status)
 }
 
 struct CallbackEnvironment {
-    new_lang_float_scope& scope;
+    syntrel_float_scope& scope;
     uint64_t control{},status{};
-    explicit CallbackEnvironment(new_lang_float_scope& value):scope(value) {
+    explicit CallbackEnvironment(syntrel_float_scope& value):scope(value) {
         save(control,status);
         restore(scope.control,scope.status);
     }
@@ -36,13 +36,13 @@ struct CallbackEnvironment {
     }
 };
 int32_t relay_write(void* data,uint32_t stream,const uint8_t* bytes,uint64_t size,uint64_t* written) {
-    auto& scope=*static_cast<new_lang_float_scope*>(data);
+    auto& scope=*static_cast<syntrel_float_scope*>(data);
     const CallbackEnvironment caller(scope);
     return scope.caller_sink->write(scope.caller_sink->user,stream,bytes,size,written);
 }
 }
 
-const new_lang_console_sink* new_lang_float_enter(new_lang_float_scope* scope,const new_lang_console_sink* sink) {
+const syntrel_console_sink* syntrel_float_enter(syntrel_float_scope* scope,const syntrel_console_sink* sink) {
     save(scope->control,scope->status);
 #if (defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
     // Mask exceptions, select nearest-even, and enable gradual underflow.
@@ -56,6 +56,6 @@ const new_lang_console_sink* new_lang_float_enter(new_lang_float_scope* scope,co
     return &scope->relay;
 }
 
-void new_lang_float_leave(new_lang_float_scope* scope) {
+void syntrel_float_leave(syntrel_float_scope* scope) {
     restore(scope->control,scope->status);
 }

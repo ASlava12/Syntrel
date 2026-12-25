@@ -19,7 +19,7 @@ def execute(source, expected, diagnostic=None):
 
 
 def reject(source, code):
-    path = root / "invalid.lang"
+    path = root / "invalid.lsyn"
     path.write_text(source)
     p = subprocess.run([cli, "check", path], capture_output=True, timeout=10)
     if p.returncode != 1 or code not in p.stderr:
@@ -29,7 +29,7 @@ def reject(source, code):
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     execute(Path(sample), b"1 one\n2 two\n")
-    overflow = root / "overflow.lang"
+    overflow = root / "overflow.lsyn"
     overflow.write_text('''@entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     for (i, _) in enumerate("xy", 18446744073709551615):
@@ -37,7 +37,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     return Ok(ExitStatus(0))
 ''')
     execute(overflow, b"18446744073709551615\n", b"E_OVERFLOW")
-    shadow = root / "shadow.lang"
+    shadow = root / "shadow.lsyn"
     shadow.write_text('''function enumerate(n: Int) -> List[Int]:
     return [n]
 
@@ -61,7 +61,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ignore item
     return Ok(0)
 ''', b"E_MUST_USE")
-    custom = root / "custom.lang"
+    custom = root / "custom.lsyn"
     custom.write_text('''struct Counter:
     remaining: Int
 

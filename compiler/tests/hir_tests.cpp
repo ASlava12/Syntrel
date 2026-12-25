@@ -9,9 +9,9 @@ using namespace lang::hir;
 namespace {
 const Type I = Type::integer(16);
 const Type B = Type::boolean();
-const Span site{"hir.lang", 5, 15};
-const Span left_site{"hir.lang", 20, 25};
-const Span right_site{"hir.lang", 30, 35};
+const Span site{"hir.lsyn", 5, 15};
+const Span left_site{"hir.lsyn", 20, 25};
+const Span right_site{"hir.lsyn", 30, 35};
 std::size_t checks{};
 void check(bool cond, std::string_view message) {
     ++checks;

@@ -37,7 +37,7 @@ extend Handle:
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    source = root / "resource.lang"
+    source = root / "resource.lsyn"
     modes(example, "recording sample\nfinished sample\n")
     source.write_text(base + fallible + '''
 function finish(name: Text) -> Result[Unit, Text]:
@@ -161,7 +161,7 @@ match take box:
             print(program)
             raise
 
-    (root / "handles.lang").write_text('''module handles
+    (root / "handles.lsyn").write_text('''module handles
 @resource
 public struct File:
     name: Text
@@ -170,7 +170,7 @@ extend File:
     function close(take self: Self):
         ignore stdout.write_line(self.name)
 ''')
-    client = root / "client.lang"
+    client = root / "client.lsyn"
     good = '''module client
 from handles import File
 @entry

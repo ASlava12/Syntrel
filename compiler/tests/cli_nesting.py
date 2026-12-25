@@ -24,7 +24,7 @@ def group(text, count=1000):
 
 
 with tempfile.TemporaryDirectory() as work:
-    src = Path(work) / "nested.lang"
+    src = Path(work) / "nested.lsyn"
     binary = Path(work) / "nested"
     # The outermost pair can be the parameter list for a callable whose
     # only argument is a tuple. The innermost pair can itself be a tuple.
@@ -86,7 +86,7 @@ function main() -> ExitStatus:
     run("check", src, error="error[E_LIMIT]", stack=512)
 
     # Cover the parser's per-file import check independently of graph size.
-    (src.parent / "lib.lang").write_text("public function read() -> Int:\n    return 17\n")
+    (src.parent / "lib.lsyn").write_text("public function read() -> Int:\n    return 17\n")
     imports = "".join(f"import lib as item{i}\n" for i in range(4097))
     src.write_text(imports + prefix + "item4096.read()\n")
     run("run", src, "answer", output="17\n")
@@ -108,7 +108,7 @@ function main() -> ExitStatus:
         src.write_text(chain + final + "Missing\n")
         assert ":10001:1" in run("check", src, error="error[E_NAME]", stack=512).stderr
 
-    (src.parent / "lib.lang").write_text("public type Value = Int\n")
+    (src.parent / "lib.lsyn").write_text("public type Value = Int\n")
     src.write_text("""import lib as data
 type T = Text
 type Identity[T] = T

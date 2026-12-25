@@ -19,12 +19,12 @@ def check(old, new, status, *messages, args=()):
 old_example, new_example = (example / version / "package.nlpkg" for version in ("v1", "v2"))
 check(old_example, new_example, 4, "REVIEW batch::first", "minimum major", "REVIEW unresolved")
 check(old_example, new_example, 0, "CLIENT checked 2", "BREAK batch::first::[Int]", "ADD sensor::maximum",
-      "BREAK component sensor::read_count", "minimum major", args=("--client", "batch", example / "client.lang"))
+      "BREAK component sensor::read_count", "minimum major", args=("--client", "batch", example / "client.lsyn"))
 check(old_example, new_example, 0, "CLIENT checked 2", "BREAK candidate rejected the baseline client",
       "Result[Bool, Text | UInt[64]]", "minimum major",
-      args=("--client", "batch", example / "client.lang", "--client", "batch", example / "status_client.lang"))
-check(old_example, new_example, 1, "E_PACKAGE", args=("--client", "typo", example / "client.lang"))
-check(old_example, new_example, 1, "E_IMPORT", args=("--client", "sensor", example / "client.lang"))
+      args=("--client", "batch", example / "client.lsyn", "--client", "batch", example / "status_client.lsyn"))
+check(old_example, new_example, 1, "E_PACKAGE", args=("--client", "typo", example / "client.lsyn"))
+check(old_example, new_example, 1, "E_IMPORT", args=("--client", "sensor", example / "client.lsyn"))
 check(old_example, new_example, 2, "check-release", args=("--client", "batch"))
 
 with tempfile.TemporaryDirectory() as work:
@@ -37,13 +37,13 @@ public function read(n: Int) -> Int:
     extra = "public function default_value() -> Int:\n    return 0\n"
     for manifest in (old, new):
         manifest.parent.mkdir()
-        (manifest.parent / "meter.lang").write_text(base)
+        (manifest.parent / "meter.lsyn").write_text(base)
 
     def write(path, version, additional=""):
         path.write_text(f"# local library\npackage test.tools\nversion {version}\nmodule meter\n{additional}")
 
     def source(body):
-        (new.parent / "meter.lang").write_text(body)
+        (new.parent / "meter.lsyn").write_text(body)
 
     write(old, "1.9.9+linux")
     for version in ["1.9.10", "1.10.0", "2.0.0", "1234567890123456789012345.0.0+build.9"]:
@@ -76,7 +76,7 @@ public function read(n: Int) -> Int:
 
     # Source-compatible narrowing changes the exact component ABI.
     source(base)
-    (old.parent / "meter.lang").write_text(base.replace("return n", "return Shared(n).get()"))
+    (old.parent / "meter.lsyn").write_text(base.replace("return n", "return Shared(n).get()"))
     write(old, "1.0.0")
     write(new, "1.0.1")
     check(old, new, 0, "NARROW meter::read")
@@ -86,7 +86,7 @@ public function read(n: Int) -> Int:
     check(old, new, 3, "NARROW", "BREAK component meter::read", "minimum major")
     write(new, "1.1.0")
     check(old, new, 3, "BREAK removed component", "minimum major")
-    (old.parent / "meter.lang").write_text(base)
+    (old.parent / "meter.lsyn").write_text(base)
     write(old, "1.0.0")
     for directive in ["version 1.0.1", "module meter", "module ../outside", "module std.files",
                       "component unknown.read", "component meter.missing", "component meter.read\ncomponent meter.read",
@@ -104,7 +104,7 @@ public function read(n: Int) -> Int:
     check(old, new, 1, "duplicate module")
 
     # A nested module imports relative to the manifest. New modules are compiled, too.
-    nested = new.parent / "io" / "sample.lang"
+    nested = new.parent / "io" / "sample.lsyn"
     nested.parent.mkdir()
     write(new, "1.0.1", "module io.sample\n")
     check(old, new, 1, "E_IMPORT")
@@ -123,7 +123,7 @@ public function read(n: Int) -> Int:
     # A manifest uses the same root containment check as normal imports.
     if sys.platform != "win32":
         nested.unlink()
-        external = Path(work) / "external.lang"
+        external = Path(work) / "external.lsyn"
         external.write_text("module io.sample\n" + extra)
         nested.symlink_to(external)
         check(old, new, 1, "E_IMPORT", "outside the root source directory")

@@ -26,7 +26,7 @@ def modes(path, output, data=""):
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    source = root / "checks.lang"
+    source = root / "checks.lsyn"
     modes(example, "write report\nclose report\nclose log\n")
     source.write_text('''@resource
 struct Output:
@@ -247,7 +247,7 @@ match run():
             print(bad)
             raise
 
-    heterogeneous = Path(example).with_name("heterogeneous_errors.lang")
+    heterogeneous = Path(example).with_name("heterogeneous_errors.lsyn")
     modes(heterogeneous, "write report\nflush report\nclose audit\n")
     definitions = heterogeneous.read_text().split("function report")[0]
     source.write_text(definitions + '''
@@ -396,7 +396,7 @@ function invalid() -> Result[Unit, {target}]:
     check_reordered(heterogeneous.read_text(),
                     "    Write(error: WriteError)\n    Flush(error: FlushError)\n    Audit(error: AuditError)",
                     "write report\nflush report\nclose audit\n")
-    check_reordered(heterogeneous.with_name("task_errors.lang").read_text(),
+    check_reordered(heterogeneous.with_name("task_errors.lsyn").read_text(),
                     "    Network(error: Offline)\n    Input(error: Missing)\n    Data(error: Invalid)", "")
 
     # Keep a real file error (including its byte offset) ahead of the

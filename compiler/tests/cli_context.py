@@ -239,7 +239,7 @@ begin indexed
 end indexed
 """
 with tempfile.TemporaryDirectory() as work:
-    source, app = Path(work)/"scope.lang", Path(work)/"app"
+    source, app = Path(work)/"scope.lsyn", Path(work)/"app"
     source.write_text(program)
     for cmd in ([cli, "build", source, app], [cli, "start", source], [cli, "start-jit", source], [app]):
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=25)

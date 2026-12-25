@@ -1,5 +1,5 @@
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef id)
-set(dir "${BUILD_ROOT}/new-lang-capture-${id}")
+set(dir "${BUILD_ROOT}/syntrel-capture-${id}")
 file(MAKE_DIRECTORY "${dir}")
 function(fail detail)
     file(REMOVE_RECURSE "${dir}")
@@ -96,7 +96,7 @@ pipeline_cases("${dir}/pipeline")
 run(0 "^$" "${CLI}" build-bundle "${dir}/pipes" "pipe=${PIPELINE}")
 pipeline_cases("${dir}/pipes/run" pipe)
 
-set(defaults "${CMAKE_CURRENT_LIST_DIR}/fixtures/process_defaults.lang")
+set(defaults "${CMAKE_CURRENT_LIST_DIR}/fixtures/process_defaults.lsyn")
 foreach(mode start start-jit)
     run(0 "^$" "${CLI}" "${mode}" "${defaults}")
 endforeach()
@@ -107,7 +107,7 @@ endforeach()
 run(0 "^$" "${CLI}" build-bundle "${dir}/optional" "app=${defaults}")
 run(0 "^$" "${dir}/optional/run" app)
 
-set(probe "${dir}/probe.lang")
+set(probe "${dir}/probe.lsyn")
 file(WRITE "${probe}" [=[function unavailable(tool: Text) -> Result[ProcessOutput, ProcessError]:
     return process.capture(tool)
 
@@ -187,26 +187,26 @@ if(NOT got STREQUAL "0" OR NOT out MATCHES "ProcessError.Unavailable" OR NOT err
     fail("component returned ${got}, stdout [${out}], stderr [${err}]")
 endif()
 execute_process(COMMAND "${NM}" "${dir}/capture.lib" RESULT_VARIABLE symbols_status OUTPUT_VARIABLE symbols)
-if(NOT symbols_status STREQUAL "0" OR symbols MATCHES "new_lang_child_capture")
+if(NOT symbols_status STREQUAL "0" OR symbols MATCHES "syntrel_child_capture")
     fail("packed component linked the process runtime")
 endif()
 
 # A source module named process owns its own capture symbol.
-file(WRITE "${dir}/process.lang" [=[module process
+file(WRITE "${dir}/process.lsyn" [=[module process
 
 public function capture() -> UInt[8]:
     return 17
 ]=])
-file(WRITE "${dir}/shadow.lang" [=[import process
+file(WRITE "${dir}/shadow.lsyn" [=[import process
 
 @entry
 function main() -> ExitStatus:
     effects []
     return ExitStatus(process.capture())
 ]=])
-run(17 "^$" "${CLI}" start-jit "${dir}/shadow.lang")
+run(17 "^$" "${CLI}" start-jit "${dir}/shadow.lsyn")
 
-set(budget "${dir}/attempts.lang")
+set(budget "${dir}/attempts.lsyn")
 file(WRITE "${budget}" [=[function attempt(tool: Text) -> Bool:
     match process.capture(tool, [], 0):
         case Err(ProcessError.TimedOut):
@@ -246,7 +246,7 @@ endforeach()
 run(0 "^$" "${CLI}" build "${budget}" "${dir}/normal")
 run(0 "^$" "${dir}/normal" "${FIXTURE}" again)
 
-set(shared "${dir}/shared.lang")
+set(shared "${dir}/shared.lsyn")
 file(WRITE "${shared}" [=[@entry
 function main(args: List[Text]) -> Result[ExitStatus, ProcessPipelineError]:
     for _ in range(0, 127):
@@ -267,15 +267,15 @@ check_budget("${CLI}" start-jit --process-attempts 128 "${shared}")
 run(0 "^$" "${CLI}" build --process-attempts 128 "${shared}" "${dir}/shared")
 check_budget("${dir}/shared")
 
-set(pure "${dir}/pure.lang")
+set(pure "${dir}/pure.lsyn")
 file(WRITE "${pure}" [=[function pure(path: Text) -> Result[ProcessOutput, ProcessError]:
     effects []
     return process.capture(path)
 ]=])
 run(1 "E_EFFECT" "${CLI}" check "${pure}")
 function(reject diagnostic expression)
-    file(WRITE "${dir}/reject.lang" "${expression}\n")
-    run(1 "${diagnostic}" "${CLI}" check "${dir}/reject.lang")
+    file(WRITE "${dir}/reject.lsyn" "${expression}\n")
+    run(1 "${diagnostic}" "${CLI}" check "${dir}/reject.lsyn")
 endfunction()
 reject("E_MUST_USE" [=[process.capture("/bin/echo")]=])
 reject("E_MUST_USE" [=[process.pipeline([["/bin/cat"]])]=])

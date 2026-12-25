@@ -160,162 +160,162 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
     add("memset",&std::memset);
     add("memcmp",&std::memcmp);
     add("bzero",&zero_memory);
-    add("new_lang_trace_exchange",&detail::CallTrace::exchange);
-    add("new_lang_stack_floor",&detail::stack_floor);
-    add("new_lang_trace_join",&detail::CallTrace::join);
-    add("new_lang_trace_frame",&detail::CallTrace::record);
-    add("new_lang_jit_result",&detail::new_lang_jit_result);
+    add("syntrel_trace_exchange",&detail::CallTrace::exchange);
+    add("syntrel_stack_floor",&detail::stack_floor);
+    add("syntrel_trace_join",&detail::CallTrace::join);
+    add("syntrel_trace_frame",&detail::CallTrace::record);
+    add("syntrel_jit_result",&detail::syntrel_jit_result);
     if (bigint) {
 #define REGISTER(name) add(#name,&name)
-        REGISTER(new_lang_big_context_create);
-        REGISTER(new_lang_big_context_destroy);
-        REGISTER(new_lang_big_status);
-        REGISTER(new_lang_big_live);
-        REGISTER(new_lang_big_peak);
-        REGISTER(new_lang_big_payload);
-        REGISTER(new_lang_big_encoded_size);
-        REGISTER(new_lang_big_from_bits);
-        REGISTER(new_lang_big_decode);
-        REGISTER(new_lang_big_encode);
-        REGISTER(new_lang_big_unary);
-        REGISTER(new_lang_big_binary);
-        REGISTER(new_lang_big_shift);
-        REGISTER(new_lang_big_compare);
-        REGISTER(new_lang_big_compare_constant);
-        REGISTER(new_lang_big_write_fixed);
-        REGISTER(new_lang_big_range_advance);
-        REGISTER(new_lang_big_range_advance_fixed);
-        REGISTER(new_lang_big_negative);
-        REGISTER(new_lang_big_to_decimal);
-        REGISTER(new_lang_big_count);
-        REGISTER(new_lang_big_transfer);
-        if (list) REGISTER(new_lang_big_domain);
+        REGISTER(syntrel_big_context_create);
+        REGISTER(syntrel_big_context_destroy);
+        REGISTER(syntrel_big_status);
+        REGISTER(syntrel_big_live);
+        REGISTER(syntrel_big_peak);
+        REGISTER(syntrel_big_payload);
+        REGISTER(syntrel_big_encoded_size);
+        REGISTER(syntrel_big_from_bits);
+        REGISTER(syntrel_big_decode);
+        REGISTER(syntrel_big_encode);
+        REGISTER(syntrel_big_unary);
+        REGISTER(syntrel_big_binary);
+        REGISTER(syntrel_big_shift);
+        REGISTER(syntrel_big_compare);
+        REGISTER(syntrel_big_compare_constant);
+        REGISTER(syntrel_big_write_fixed);
+        REGISTER(syntrel_big_range_advance);
+        REGISTER(syntrel_big_range_advance_fixed);
+        REGISTER(syntrel_big_negative);
+        REGISTER(syntrel_big_to_decimal);
+        REGISTER(syntrel_big_count);
+        REGISTER(syntrel_big_transfer);
+        if (list) REGISTER(syntrel_big_domain);
 #undef REGISTER
     }
     if (blob) {
 #define REGISTER(name) add(#name,&name)
-        REGISTER(new_lang_blob_context_create);
-        REGISTER(new_lang_blob_context_destroy);
-        REGISTER(new_lang_blob_status);
-        REGISTER(new_lang_blob_live);
-        REGISTER(new_lang_blob_peak);
-        REGISTER(new_lang_blob_payload);
-        REGISTER(new_lang_blob_encoded_size);
-        REGISTER(new_lang_blob_from_bytes);
-        REGISTER(new_lang_blob_decode);
-        REGISTER(new_lang_blob_encode);
-        REGISTER(new_lang_blob_concat);
-        REGISTER(new_lang_blob_join_list);
-        REGISTER(new_lang_blob_join);
-        REGISTER(new_lang_blob_from_integer);
-        REGISTER(new_lang_blob_index);
-        REGISTER(new_lang_blob_slice);
-        REGISTER(new_lang_blob_from_scalar);
-        REGISTER(new_lang_blob_compare);
-        REGISTER(new_lang_blob_byte_length);
-        REGISTER(new_lang_blob_find);
-        REGISTER(new_lang_blob_find_any);
-        REGISTER(new_lang_blob_skip_any);
-        REGISTER(new_lang_blob_json_quote);
-        REGISTER(new_lang_blob_json_read);
-        REGISTER(new_lang_blob_count_byte);
-        REGISTER(new_lang_blob_data);
-        REGISTER(new_lang_blob_scalar_length);
-        REGISTER(new_lang_blob_text_next);
-        REGISTER(new_lang_blob_text_bounds);
-        REGISTER(new_lang_blob_text_bounds_wide);
-        REGISTER(new_lang_blob_text_next_wide);
-        REGISTER(new_lang_blob_is_utf8);
-        REGISTER(new_lang_blob_utf8_error_offset);
-        REGISTER(new_lang_blob_transfer);
-        if (list) REGISTER(new_lang_blob_domain);
+        REGISTER(syntrel_blob_context_create);
+        REGISTER(syntrel_blob_context_destroy);
+        REGISTER(syntrel_blob_status);
+        REGISTER(syntrel_blob_live);
+        REGISTER(syntrel_blob_peak);
+        REGISTER(syntrel_blob_payload);
+        REGISTER(syntrel_blob_encoded_size);
+        REGISTER(syntrel_blob_from_bytes);
+        REGISTER(syntrel_blob_decode);
+        REGISTER(syntrel_blob_encode);
+        REGISTER(syntrel_blob_concat);
+        REGISTER(syntrel_blob_join_list);
+        REGISTER(syntrel_blob_join);
+        REGISTER(syntrel_blob_from_integer);
+        REGISTER(syntrel_blob_index);
+        REGISTER(syntrel_blob_slice);
+        REGISTER(syntrel_blob_from_scalar);
+        REGISTER(syntrel_blob_compare);
+        REGISTER(syntrel_blob_byte_length);
+        REGISTER(syntrel_blob_find);
+        REGISTER(syntrel_blob_find_any);
+        REGISTER(syntrel_blob_skip_any);
+        REGISTER(syntrel_blob_json_quote);
+        REGISTER(syntrel_blob_json_read);
+        REGISTER(syntrel_blob_count_byte);
+        REGISTER(syntrel_blob_data);
+        REGISTER(syntrel_blob_scalar_length);
+        REGISTER(syntrel_blob_text_next);
+        REGISTER(syntrel_blob_text_bounds);
+        REGISTER(syntrel_blob_text_bounds_wide);
+        REGISTER(syntrel_blob_text_next_wide);
+        REGISTER(syntrel_blob_is_utf8);
+        REGISTER(syntrel_blob_utf8_error_offset);
+        REGISTER(syntrel_blob_transfer);
+        if (list) REGISTER(syntrel_blob_domain);
 #undef REGISTER
     }
     if (list) {
 #define REGISTER(name) add(#name,&name)
-        REGISTER(new_lang_list_context_create);
-        REGISTER(new_lang_list_context_destroy);
-        REGISTER(new_lang_list_status);
-        REGISTER(new_lang_list_live);
-        REGISTER(new_lang_list_peak);
-        REGISTER(new_lang_list_work);
-        REGISTER(new_lang_list_physical);
-        REGISTER(new_lang_list_length);
-        REGISTER(new_lang_list_encoded_size);
-        REGISTER(new_lang_list_charge);
-        REGISTER(new_lang_list_at);
-        REGISTER(new_lang_list_preflight_value);
-        REGISTER(new_lang_list_preflight);
-        REGISTER(new_lang_list_measure_slot);
-        REGISTER(new_lang_list_begin);
-        REGISTER(new_lang_list_put);
-        REGISTER(new_lang_list_finish);
-        REGISTER(new_lang_list_create);
-        REGISTER(new_lang_list_repeat);
-        REGISTER(new_lang_shared_create);
-        REGISTER(new_lang_shared_get);
-        REGISTER(new_lang_list_concat);
-        REGISTER(new_lang_list_append);
-        REGISTER(new_lang_list_append_owned);
-        REGISTER(new_lang_list_append_cow);
-        REGISTER(new_lang_list_concat_cow);
-        REGISTER(new_lang_list_replace_cow);
-        REGISTER(new_lang_list_replace);
-        REGISTER(new_lang_list_slice);
-        REGISTER(new_lang_array_slice);
-        REGISTER(new_lang_list_transfer);
-        REGISTER(new_lang_list_compare_work);
-        REGISTER(new_lang_list_prescan);
+        REGISTER(syntrel_list_context_create);
+        REGISTER(syntrel_list_context_destroy);
+        REGISTER(syntrel_list_status);
+        REGISTER(syntrel_list_live);
+        REGISTER(syntrel_list_peak);
+        REGISTER(syntrel_list_work);
+        REGISTER(syntrel_list_physical);
+        REGISTER(syntrel_list_length);
+        REGISTER(syntrel_list_encoded_size);
+        REGISTER(syntrel_list_charge);
+        REGISTER(syntrel_list_at);
+        REGISTER(syntrel_list_preflight_value);
+        REGISTER(syntrel_list_preflight);
+        REGISTER(syntrel_list_measure_slot);
+        REGISTER(syntrel_list_begin);
+        REGISTER(syntrel_list_put);
+        REGISTER(syntrel_list_finish);
+        REGISTER(syntrel_list_create);
+        REGISTER(syntrel_list_repeat);
+        REGISTER(syntrel_shared_create);
+        REGISTER(syntrel_shared_get);
+        REGISTER(syntrel_list_concat);
+        REGISTER(syntrel_list_append);
+        REGISTER(syntrel_list_append_owned);
+        REGISTER(syntrel_list_append_cow);
+        REGISTER(syntrel_list_concat_cow);
+        REGISTER(syntrel_list_replace_cow);
+        REGISTER(syntrel_list_replace);
+        REGISTER(syntrel_list_slice);
+        REGISTER(syntrel_array_slice);
+        REGISTER(syntrel_list_transfer);
+        REGISTER(syntrel_list_compare_work);
+        REGISTER(syntrel_list_prescan);
 #undef REGISTER
     }
     if (io) {
-        add("new_lang_console_init",&new_lang_console_init);
-        add("new_lang_console_write_to",&new_lang_console_write_to);
-        add("new_lang_console_write",&new_lang_console_write);
+        add("syntrel_console_init",&syntrel_console_init);
+        add("syntrel_console_write_to",&syntrel_console_write_to);
+        add("syntrel_console_write",&syntrel_console_write);
     }
     if (capture) {
-        add("new_lang_child_pipeline_optional",&new_lang_child_pipeline_optional);
-        add("new_lang_child_capture_optional",&new_lang_child_capture_optional);
-        add("new_lang_child_pipeline",&new_lang_child_pipeline);
-        add("new_lang_child_capture",&new_lang_child_capture);
-        add("new_lang_child_capture_input",&new_lang_child_capture_input);
+        add("syntrel_child_pipeline_optional",&syntrel_child_pipeline_optional);
+        add("syntrel_child_capture_optional",&syntrel_child_capture_optional);
+        add("syntrel_child_pipeline",&syntrel_child_pipeline);
+        add("syntrel_child_capture",&syntrel_child_capture);
+        add("syntrel_child_capture_input",&syntrel_child_capture_input);
     }
-    add("new_lang_task_cancelled",&new_lang_task_cancelled);
-    add("new_lang_tasks_managed",&new_lang_tasks_managed);
-    add("new_lang_task_context",&new_lang_task_context);
-    add("new_lang_task_copy",&new_lang_task_copy);
-    add("new_lang_task_copy_status",&new_lang_task_copy_status);
-    if (bigint) add("new_lang_big_task_ops",&new_lang_big_task_ops);
-    if (blob) add("new_lang_blob_task_ops",&new_lang_blob_task_ops);
-    if (list) add("new_lang_list_task_ops",&new_lang_list_task_ops);
-    add("new_lang_tasks_run",&new_lang_tasks_run);
+    add("syntrel_task_cancelled",&syntrel_task_cancelled);
+    add("syntrel_tasks_managed",&syntrel_tasks_managed);
+    add("syntrel_task_context",&syntrel_task_context);
+    add("syntrel_task_copy",&syntrel_task_copy);
+    add("syntrel_task_copy_status",&syntrel_task_copy_status);
+    if (bigint) add("syntrel_big_task_ops",&syntrel_big_task_ops);
+    if (blob) add("syntrel_blob_task_ops",&syntrel_blob_task_ops);
+    if (list) add("syntrel_list_task_ops",&syntrel_list_task_ops);
+    add("syntrel_tasks_run",&syntrel_tasks_run);
     if (files) {
-        add("new_lang_files_group_masked",&new_lang_files_group_masked);
-        add("new_lang_files_group",&new_lang_files_group);
-        add("new_lang_stream_default_size",&new_lang_stream_default_size);
-        add("new_lang_stdin_begin_timed",&new_lang_stdin_begin_timed);
-        add("new_lang_stdin_begin",&new_lang_stdin_begin);
-        add("new_lang_stream_bind",&new_lang_stream_bind);
-        add("new_lang_reader_next",&new_lang_reader_next);
-        add("new_lang_stream_pull",&new_lang_stream_pull);
-        add("new_lang_stream_begin",&new_lang_stream_begin);
-        add("new_lang_stream_line_limited",&new_lang_stream_line_limited);
-        add("new_lang_stream_line_next",&new_lang_stream_line_next);
-        add("new_lang_stream_text_next",&new_lang_stream_text_next);
-        add("new_lang_stream_next",&new_lang_stream_next);
-        add("new_lang_stream_end",&new_lang_stream_end);
-        add("new_lang_stream_end_parent",&new_lang_stream_end_parent);
-        add("new_lang_files_read",&new_lang_files_read);
-        add("new_lang_files_read_limited",&new_lang_files_read_limited);
-        add("new_lang_files_write",&new_lang_files_write);
-        add("new_lang_files_write_with_sync",&new_lang_files_write_with_sync);
+        add("syntrel_files_group_masked",&syntrel_files_group_masked);
+        add("syntrel_files_group",&syntrel_files_group);
+        add("syntrel_stream_default_size",&syntrel_stream_default_size);
+        add("syntrel_stdin_begin_timed",&syntrel_stdin_begin_timed);
+        add("syntrel_stdin_begin",&syntrel_stdin_begin);
+        add("syntrel_stream_bind",&syntrel_stream_bind);
+        add("syntrel_reader_next",&syntrel_reader_next);
+        add("syntrel_stream_pull",&syntrel_stream_pull);
+        add("syntrel_stream_begin",&syntrel_stream_begin);
+        add("syntrel_stream_line_limited",&syntrel_stream_line_limited);
+        add("syntrel_stream_line_next",&syntrel_stream_line_next);
+        add("syntrel_stream_text_next",&syntrel_stream_text_next);
+        add("syntrel_stream_next",&syntrel_stream_next);
+        add("syntrel_stream_end",&syntrel_stream_end);
+        add("syntrel_stream_end_parent",&syntrel_stream_end_parent);
+        add("syntrel_files_read",&syntrel_files_read);
+        add("syntrel_files_read_limited",&syntrel_files_read_limited);
+        add("syntrel_files_write",&syntrel_files_write);
+        add("syntrel_files_write_with_sync",&syntrel_files_write_with_sync);
     }
     if (floating) {
-        add("new_lang_float_enter",&new_lang_float_enter);
-        add("new_lang_float_leave",&new_lang_float_leave);
-        add("new_lang_float_pow",&new_lang_float_pow);
-        add("new_lang_float_parse",&new_lang_float_parse);
-        add("new_lang_float_format",&new_lang_float_format);
+        add("syntrel_float_enter",&syntrel_float_enter);
+        add("syntrel_float_leave",&syntrel_float_leave);
+        add("syntrel_float_pow",&syntrel_float_pow);
+        add("syntrel_float_parse",&syntrel_float_parse);
+        add("syntrel_float_format",&syntrel_float_format);
     }
     if (auto error=jit.getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols))))
         jit_error("register runtime symbols",std::move(error));
@@ -327,7 +327,7 @@ struct JitProgram::Impl {
     std::unique_ptr<llvm::orc::LLJIT> engine;
     NativeEntry entry;
     void* address{};
-    new_lang_process_entry_fn process{};
+    syntrel_process_entry_fn process{};
     std::uint64_t result_limit{};
 };
 
@@ -381,10 +381,10 @@ JitProgram JitProgram::compile_impl(const VerifiedModule& module,std::string_vie
     // Share final machine-frame accounting with AOT before ORC links the image.
     auto bytes=detail::native_object_bytes(prepared);
     auto object=llvm::MemoryBuffer::getMemBufferCopy(
-        {reinterpret_cast<const char*>(bytes.data()),bytes.size()},"new_lang");
+        {reinterpret_cast<const char*>(bytes.data()),bytes.size()},"syntrel");
     if (auto error=impl->engine->addObjectFile(std::move(object)))
         jit_error("add verified native object",std::move(error),impl->entry.span);
-    auto address=impl->engine->lookup(process?"new_lang_process_entry":detail::native_entry_symbol(impl->entry));
+    auto address=impl->engine->lookup(process?"syntrel_process_entry":detail::native_entry_symbol(impl->entry));
     if (!address) {
         auto message=llvm::toString(address.takeError());
         std::lock_guard lock(accounting->mutex);
@@ -395,7 +395,7 @@ JitProgram JitProgram::compile_impl(const VerifiedModule& module,std::string_vie
     if (!*address) throw Diagnostic("E_JIT","null native entry address",impl->entry.span);
     if (!accounting->snapshot().charged_bytes)
         throw Diagnostic("E_JIT","native entry bypassed JIT mapped segment accounting",impl->entry.span);
-    if (process) impl->process=address->toPtr<new_lang_process_entry_fn>();
+    if (process) impl->process=address->toPtr<syntrel_process_entry_fn>();
     else impl->address=address->toPtr<void*>();
     return JitProgram(std::move(impl));
 }
@@ -417,7 +417,7 @@ JitMemoryStats JitProgram::unload() {
         throw Diagnostic("E_JIT","JIT executable mappings were not fully released",impl_->entry.span);
     return stats;
 }
-Value JitProgram::execute(const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const new_lang_console_sink* sink) const {
+Value JitProgram::execute(const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink) const {
     if (metrics) *metrics={};
     const auto& info=entry();
     if (!impl_->engine) throw Diagnostic("E_JIT","JIT program has been unloaded",info.span);
@@ -425,16 +425,16 @@ Value JitProgram::execute(const std::vector<Value>& arguments,ExecutionLimits li
     return detail::execute_native(info,impl_->address,arguments,limits,metrics,sink,impl_->result_limit);
 }
 
-new_lang_process_outcome JitProgram::execute_process(std::span<const uint8_t> packed_args,
-                                                     const new_lang_console_sink* sink) const {
+syntrel_process_outcome JitProgram::execute_process(std::span<const uint8_t> packed_args,
+                                                     const syntrel_console_sink* sink) const {
     const auto& info=entry();
     if (!impl_->engine) throw Diagnostic("E_JIT","JIT program has been unloaded",info.span);
     if (!impl_->process) throw Diagnostic("E_JIT","ordinary JIT has no process entry",info.span);
     uint32_t site=0;
     detail::CallTrace trace;
-    new_lang_process_outcome outcome{};
+    syntrel_process_outcome outcome{};
     auto status=impl_->process(packed_args.data(),packed_args.size(),&outcome,&site,sink);
-    if (status!=NEW_LANG_OK) native_failure(info,status,site);
+    if (status!=SYNTREL_OK) native_failure(info,status,site);
     const Type* error=info.result.is_result()?&info.result.type_arguments[1]:nullptr;
     ProcessErrors layout(error);
     if (site || !valid_process_outcome(outcome,error!=nullptr,layout.variants.size(),layout.console))

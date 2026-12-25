@@ -259,27 +259,27 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
 }
 namespace detail {
 const char* native_entry_symbol(const NativeEntry& entry) {
-    if (entry.io_runtime) return "new_lang_entry_io";
-    if (entry.list_runtime) return "new_lang_entry_lists";
-    if (entry.blob_runtime) return "new_lang_entry_values";
-    if (entry.bigint_runtime) return "new_lang_entry_big";
-    return "new_lang_entry";
+    if (entry.io_runtime) return "syntrel_entry_io";
+    if (entry.list_runtime) return "syntrel_entry_lists";
+    if (entry.blob_runtime) return "syntrel_entry_values";
+    if (entry.bigint_runtime) return "syntrel_entry_big";
+    return "syntrel_entry";
 }
 
-static std::string_view artifact_text(const new_lang_process_text& text) {
+static std::string_view artifact_text(const syntrel_process_text& text) {
     if (!text.size) return {};
     if (!text.data || text.size>4*1024*1024)
         throw Diagnostic("E_COMPONENT_ABI","invalid component diagnostic text");
     return {text.data,static_cast<std::size_t>(text.size)};
 }
-[[noreturn]] static void artifact_failure(const new_lang_process_site& entry,
-        std::span<const new_lang_process_site> sites,std::int32_t status,std::uint32_t site) {
+[[noreturn]] static void artifact_failure(const syntrel_process_site& entry,
+        std::span<const syntrel_process_site> sites,std::int32_t status,std::uint32_t site) {
     if (site>sites.size()) throw Diagnostic("E_COMPONENT_ABI","invalid component diagnostic site");
     const auto* detail=site?&sites[site-1]:nullptr;
     auto text=native_status_text(status,detail?artifact_text(detail->arithmetic):std::string_view{},
         detail?artifact_text(detail->diagnostic):std::string_view{});
     if (text.location==NativeLocation::Entry || (text.location==NativeLocation::SiteOrEntry && !detail)) detail=&entry;
-    auto location=[&](const new_lang_process_site& frame,const char* prefix) {
+    auto location=[&](const syntrel_process_site& frame,const char* prefix) {
         if (!frame.file.size) return;
         text.message+=prefix;
         text.message+=artifact_text(frame.file);
@@ -300,7 +300,7 @@ struct JitResult {
     std::uint64_t limit;
     bool allocation_failed{};
 };
-extern "C" std::uint8_t* new_lang_jit_result(void* context,std::uint64_t size) noexcept {
+extern "C" std::uint8_t* syntrel_jit_result(void* context,std::uint64_t size) noexcept {
     auto& result=*static_cast<JitResult*>(context);
     if (!size || size>result.limit || size>result.bytes.max_size() || !result.bytes.empty()) return nullptr;
     try { result.bytes.resize(static_cast<std::size_t>(size)); }
@@ -308,9 +308,9 @@ extern "C" std::uint8_t* new_lang_jit_result(void* context,std::uint64_t size) n
     return result.bytes.data();
 }
 Value execute_native(const NativeEntry& info,void* address,const std::vector<Value>& arguments,
-                     ExecutionLimits limits,ExecutionMetrics* metrics,const new_lang_console_sink* sink,
+                     ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,
                      std::optional<std::uint64_t> jit_limit,
-                     const new_lang_process_site* artifact_entry,std::span<const new_lang_process_site> artifact_sites,
+                     const syntrel_process_site* artifact_entry,std::span<const syntrel_process_site> artifact_sites,
                      TraceExchange exchange) {
     if (metrics) *metrics={};
     if (!limits.call_depth) throw Diagnostic("E_LIMIT","call depth limit exceeded");
@@ -338,26 +338,26 @@ Value execute_native(const NativeEntry& info,void* address,const std::vector<Val
     std::uint64_t peak=0,blob_peak=0,list_peak=0,list_work=0,io_written=0;
     int32_t code;
     if (info.io_runtime)
-        code=reinterpret_cast<new_lang_entry_io_fn>(address)(input.data(),input.size(),destination,capacity,limits.steps,limits.call_depth,
+        code=reinterpret_cast<syntrel_entry_io_fn>(address)(input.data(),input.size(),destination,capacity,limits.steps,limits.call_depth,
                         limits.bigint_bits,limits.bigint_live_bytes,limits.blob_bytes,limits.blob_live_bytes,
                         limits.list_elements,limits.list_live_bytes,limits.list_work_bytes,
                         metrics?&peak:nullptr,metrics?&blob_peak:nullptr,metrics?&list_peak:nullptr,
                         metrics?&list_work:nullptr,sink,limits.io_bytes,metrics?&io_written:nullptr,&site);
     else if (info.list_runtime)
-        code=reinterpret_cast<new_lang_entry_lists_fn>(address)(input.data(),input.size(),destination,capacity,limits.steps,limits.call_depth,
+        code=reinterpret_cast<syntrel_entry_lists_fn>(address)(input.data(),input.size(),destination,capacity,limits.steps,limits.call_depth,
                            limits.bigint_bits,limits.bigint_live_bytes,limits.blob_bytes,limits.blob_live_bytes,
                            limits.list_elements,limits.list_live_bytes,limits.list_work_bytes,
                            metrics?&peak:nullptr,metrics?&blob_peak:nullptr,metrics?&list_peak:nullptr,
                            metrics?&list_work:nullptr,&site);
     else if (info.blob_runtime)
-        code=reinterpret_cast<new_lang_entry_values_fn>(address)(input.data(),input.size(),destination,capacity,limits.steps,limits.call_depth,
+        code=reinterpret_cast<syntrel_entry_values_fn>(address)(input.data(),input.size(),destination,capacity,limits.steps,limits.call_depth,
                            limits.bigint_bits,limits.bigint_live_bytes,limits.blob_bytes,limits.blob_live_bytes,
                            metrics?&peak:nullptr,metrics?&blob_peak:nullptr,&site);
     else if (info.bigint_runtime)
-        code=reinterpret_cast<new_lang_entry_big_fn>(address)(input.data(),input.size(),destination,capacity,limits.steps,limits.call_depth,
+        code=reinterpret_cast<syntrel_entry_big_fn>(address)(input.data(),input.size(),destination,capacity,limits.steps,limits.call_depth,
                            limits.bigint_bits,limits.bigint_live_bytes,metrics?&peak:nullptr,&site);
     else
-        code=reinterpret_cast<new_lang_entry_fn>(address)(input.data(),input.size(),destination,capacity,limits.steps,limits.call_depth,&site);
+        code=reinterpret_cast<syntrel_entry_fn>(address)(input.data(),input.size(),destination,capacity,limits.steps,limits.call_depth,&site);
     if (metrics) {
         metrics->peak_bigint_bytes=static_cast<std::size_t>(peak);
         metrics->peak_blob_bytes=static_cast<std::size_t>(blob_peak);
@@ -365,8 +365,8 @@ Value execute_native(const NativeEntry& info,void* address,const std::vector<Val
         metrics->list_work_bytes=static_cast<std::size_t>(list_work);
         metrics->io_written_bytes=io_written;
     }
-    if (code!=NEW_LANG_OK) {
-        if (deferred && code==NEW_LANG_OUTPUT_SIZE)
+    if (code!=SYNTREL_OK) {
+        if (deferred && code==SYNTREL_OUTPUT_SIZE)
             throw Diagnostic("E_LIMIT",result.allocation_failed?"cannot allocate native result wire buffer":
                              "native result wire buffer exceeds host capacity budget",info.span);
         if (artifact_entry) artifact_failure(*artifact_entry,artifact_sites,code,site);

@@ -39,7 +39,7 @@ def measure(cli, main, requests):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cli", default="build/compiler/new-lang")
+    parser.add_argument("--cli", default="build/compiler/syntrel")
     parser.add_argument("--reference")
     parser.add_argument("--requests", type=int, default=5)
     args = parser.parse_args()
@@ -47,11 +47,11 @@ if __name__ == "__main__":
         parser.error("requests must be positive")
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
-        main = root / "main.lang"
+        main = root / "main.lsyn"
         imports = "".join(f"from part{i} import f{i}\n" for i in range(4))
         main.write_text(f"module app\n{imports}function total() -> Int:\n    return f0()+f1()+f2()+f3()\n")
         for i in range(4):
-            (root / f"part{i}.lang").write_text(
+            (root / f"part{i}.lsyn").write_text(
                 f"module part{i}\npublic function f{i}() -> Int:\n    return {i}\n#" + "a"*(3750*1024))
         for tool in (args.reference, args.cli):
             if tool:

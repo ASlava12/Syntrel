@@ -1,6 +1,6 @@
 {
   "sdk_format": 1,
-  "name": "new-lang",
+  "name": "syntrel",
   "version": "@PROJECT_VERSION@",
   "system": "@CMAKE_SYSTEM_NAME@",
   "processor": "@CMAKE_SYSTEM_PROCESSOR@",
@@ -19,8 +19,8 @@
     "package_lock": 1,
     "registry": 1
   },
-  "runtime": "lib/new-lang",
-  "stdlib": "share/new-lang/stdlib",
+  "runtime": "lib/syntrel",
+  "stdlib": "share/syntrel/stdlib",
   "interface_sha256": {@sdk_hashes@
   }
 }

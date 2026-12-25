@@ -1,4 +1,4 @@
-new-lang-lock 1
+syntrel-lock 1
 root monitor@0.1.0
 manifest monitor@0.1.0 E1F6AB7366BA76776367226AA10515799345A018F310DFA2164EFB9D66EE8DE6
 dependency monitor@0.1.0 telemetry telemetry@2.0.0

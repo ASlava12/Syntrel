@@ -44,7 +44,7 @@ class TemporaryLink {
 public:
     explicit TemporaryLink(const fs::path& parent) {
         llvm::SmallString<256> directory;
-        if (auto ec=llvm::sys::fs::createUniqueDirectory((parent/".new-lang-link").string(),directory))
+        if (auto ec=llvm::sys::fs::createUniqueDirectory((parent/".syntrel-link").string(),directory))
             throw Diagnostic("E_IO","cannot create temporary link directory: "+ec.message());
         directory_=directory.str().str();
     }
@@ -69,7 +69,7 @@ const std::string& apple_sdk() {
             auto sdk=child_process::capture("/usr/bin/xcrun",args,std::size(args),
                 [](const void* input,std::size_t i){return static_cast<const std::string_view*>(input)[i];},
                 15000,16384,32768);
-            if (sdk.status!=NEW_LANG_CHILD_OK || sdk.signaled || sdk.detail)
+            if (sdk.status!=SYNTREL_CHILD_OK || sdk.signaled || sdk.detail)
                 throw Diagnostic("E_TOOLCHAIN","cannot locate macOS SDK using xcrun. Install Command Line Tools or set SDKROOT");
             path=std::move(sdk.standard_output);
             while (!path.empty() && (path.back()=='\n' || path.back()=='\r')) path.pop_back();
@@ -86,9 +86,9 @@ const fs::path& sdk_root() {
     static const auto root=[] {
         static int anchor;
         std::error_code ec;
-        auto path=fs::canonical(llvm::sys::fs::getMainExecutable("new-lang",&anchor),ec);
+        auto path=fs::canonical(llvm::sys::fs::getMainExecutable("syntrel",&anchor),ec);
         if (ec || path.parent_path().filename()!="bin")
-            throw Diagnostic("E_TOOLCHAIN","cannot locate SDK relative to bin/new-lang");
+            throw Diagnostic("E_TOOLCHAIN","cannot locate SDK relative to bin/syntrel");
         return path.parent_path().parent_path();
     }();
     return root;
@@ -210,7 +210,7 @@ void link_artifact(const ProcessObject& artifact,const fs::path& output,
     const bool timed_image=shared && std::string_view(launcher)==LANG_TIMED_LAUNCHER;
     // Bundle entries may also reference the per-thread stack query.
     archives.emplace_back(launcher);
-    if (timed_image) symbols.push_back(NEW_LANG_BUNDLE_TIMED_SYMBOL);
+    if (timed_image) symbols.push_back(SYNTREL_BUNDLE_TIMED_SYMBOL);
     if (trace_image) symbols.push_back(detail::trace_exchange_symbol);
     if (artifact.capture_runtime) archives.emplace_back(LANG_PROCESS_CAPTURE);
     if (artifact.list_runtime) archives.emplace_back(LANG_PROCESS_LIST);
@@ -221,7 +221,7 @@ void link_artifact(const ProcessObject& artifact,const fs::path& output,
     if (artifact.io_runtime) archives.emplace_back(LANG_PROCESS_CONSOLE);
     if (artifact.float_runtime) archives.emplace_back(LANG_PROCESS_FLOAT);
 #ifdef LANG_INSTALLED_SDK
-    for (auto& name:archives) name=(sdk_root()/"lib"/"new-lang"/name).string();
+    for (auto& name:archives) name=(sdk_root()/"lib"/"syntrel"/name).string();
 #endif
     require_file(driver);
     for (const auto& archive:archives) require_file(archive);
@@ -233,7 +233,7 @@ void link_artifact(const ProcessObject& artifact,const fs::path& output,
 #ifdef LANG_SESSION_LLD
     llvm::SmallVector<char,0> archive;
 #ifdef LANG_INSTALLED_SDK
-    const auto lld=(sdk_root()/"libexec"/"new-lang"/LANG_SESSION_LLD).string();
+    const auto lld=(sdk_root()/"libexec"/"syntrel"/LANG_SESSION_LLD).string();
     std::error_code probe;
     const bool piped=split && fs::is_regular_file(lld,probe);
 #else
@@ -256,7 +256,7 @@ void link_artifact(const ProcessObject& artifact,const fs::path& output,
 #endif
         {
 #if defined(__linux__) && defined(SYS_memfd_create) && defined(MFD_CLOEXEC)
-            memory.fd=static_cast<int>(::syscall(SYS_memfd_create,"new-lang-session",MFD_CLOEXEC));
+            memory.fd=static_cast<int>(::syscall(SYS_memfd_create,"syntrel-session",MFD_CLOEXEC));
             if (memory.fd>=0) {
                 auto path=fs::path("/proc")/std::to_string(::getpid())/"fd"/std::to_string(memory.fd);
                 if (::access(path.c_str(),R_OK)==0) {
@@ -321,7 +321,7 @@ void link_artifact(const ProcessObject& artifact,const fs::path& output,
         arguments.insert(arguments.end(),{"-Xlinker","-u","-Xlinker",symbol});
     };
     if (trace_image) force_symbol(detail::trace_exchange_symbol);
-    if (timed_image) force_symbol(NEW_LANG_BUNDLE_TIMED_SYMBOL);
+    if (timed_image) force_symbol(SYNTREL_BUNDLE_TIMED_SYMBOL);
     if (shared) {
 #ifdef __APPLE__
         arguments.emplace_back("-dynamiclib");
@@ -523,8 +523,8 @@ NativeTestSuite build_native_tests(const VerifiedModule& module,std::span<const 
         auto result=child_process::capture(scratch->path("suite").string(),&index,1,
             [](const void* input,std::size_t)->std::string_view {return *static_cast<const std::string*>(input);},
             timeout,65536,131072);
-        if (result.status==NEW_LANG_CHILD_TIMED_OUT) return "error[E_LIMIT]: native test timed out\n";
-        if (result.status!=NEW_LANG_CHILD_OK)
+        if (result.status==SYNTREL_CHILD_TIMED_OUT) return "error[E_LIMIT]: native test timed out\n";
+        if (result.status!=SYNTREL_CHILD_OK)
             return "error[E_TEST]: native test process failed, status "+std::to_string(result.status)+"\n";
         if (result.signaled)
             return "error[E_TEST]: native test terminated by signal "+std::to_string(result.detail)+"\n";
@@ -554,21 +554,21 @@ void build_component(const VerifiedModule& module,std::string_view name,ProcessS
 void build_bundle(const std::string& destination,std::span<const std::string_view> specifications,SourceProject& project,
                   const PackageGraph* packages,bool specialize,ExecutionLimits limits) {
 #ifdef LANG_BUNDLE_LAUNCHER
-    const auto specialization=specialize?host_bundle_specialization():NEW_LANG_BUNDLE_GENERIC;
-    if (specialize && specialization==NEW_LANG_BUNDLE_GENERIC)
+    const auto specialization=specialize?host_bundle_specialization():SYNTREL_BUNDLE_GENERIC;
+    if (specialize && specialization==SYNTREL_BUNDLE_GENERIC)
         throw Diagnostic("E_TARGET","this platform has no specialized bundle CPU profile");
-    if (specifications.empty() || specifications.size()>NEW_LANG_BUNDLE_MAX_PROFILES)
-        throw Diagnostic("E_ARGUMENT","a bundle needs one to "+std::to_string(NEW_LANG_BUNDLE_MAX_PROFILES)+" profiles");
+    if (specifications.empty() || specifications.size()>SYNTREL_BUNDLE_MAX_PROFILES)
+        throw Diagnostic("E_ARGUMENT","a bundle needs one to "+std::to_string(SYNTREL_BUNDLE_MAX_PROFILES)+" profiles");
     // Parse the list before building or creating temporary files.
     std::set<std::string_view> names;
     std::vector<std::pair<std::string_view,std::string_view>> sources;
     for (auto specification:specifications) {
         auto divider=specification.find('=');
         if (divider==specification.npos || divider+1==specification.size())
-            throw Diagnostic("E_ARGUMENT","use profile=source.lang for each bundle profile");
+            throw Diagnostic("E_ARGUMENT","use profile=source.lsyn for each bundle profile");
         auto name=specification.substr(0,divider);
         constexpr std::string_view alphanumeric="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-        if (name.empty() || name.size()>NEW_LANG_BUNDLE_MAX_NAME
+        if (name.empty() || name.size()>SYNTREL_BUNDLE_MAX_NAME
             || alphanumeric.find(name.front())==alphanumeric.npos
             || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=name.npos)
             throw Diagnostic("E_ARGUMENT","profile name must start with an ASCII letter or digit and use at most 64 letters, digits, underscores or hyphens");
@@ -613,7 +613,7 @@ void build_bundle(const std::string& destination,std::span<const std::string_vie
                  limits.process_attempts,limits.output_timeout_ms,limits.wall_ms,limits.trace_calls})
                 contract+=" "+std::to_string(value);
         }
-        if (contract.size()>NEW_LANG_BUNDLE_MAX_CONTRACT-contract_bytes)
+        if (contract.size()>SYNTREL_BUNDLE_MAX_CONTRACT-contract_bytes)
             throw Diagnostic("E_LIMIT","bundle profile table exceeds contract metadata budget",verified.entrypoint().span);
         contract_bytes+=contract.size();
         profiles.push_back({std::string(name),std::move(contract)});
@@ -621,13 +621,13 @@ void build_bundle(const std::string& destination,std::span<const std::string_vie
         for (const auto& [file,text]:project.sources()) if (file!=path) dependencies.push_back({file,text});
         const ProcessSource location{path,project.source(path),dependencies};
         const auto slot=std::to_string(profiles.size()-1);
-        auto link_variant=[&](new_lang_bundle_cpu cpu) {
+        auto link_variant=[&](syntrel_bundle_cpu cpu) {
             auto image=emit_process_component(verified,profiles.back(),location,cpu,options);
             link_artifact(image,components/(slot+bundle_cpu_suffix(cpu)+suffix),
-                          {NEW_LANG_BUNDLE_INFO_SYMBOL,NEW_LANG_BUNDLE_ENTRY_SYMBOL},
+                          {SYNTREL_BUNDLE_INFO_SYMBOL,SYNTREL_BUNDLE_ENTRY_SYMBOL},
                           limits.wall_ms?LANG_TIMED_LAUNCHER:LANG_PROCESS_LAUNCHER,nullptr,limits.trace_calls);
         };
-        link_variant(NEW_LANG_BUNDLE_GENERIC);
+        link_variant(SYNTREL_BUNDLE_GENERIC);
         if (specialize) link_variant(specialization);
     }
     link_artifact(emit_bundle_index(profiles,specialization,options),bundle/"run",{},LANG_BUNDLE_LAUNCHER);

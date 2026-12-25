@@ -23,13 +23,13 @@ void reject(std::string_view code,const std::function<void()>& fn,std::string_vi
     throw std::runtime_error("missing diagnostic "+std::string(code));
 }
 VerifiedModule program(std::string_view body) {
-    return hir::compile(frontend::parse(body,"jit.lang"));
+    return hir::compile(frontend::parse(body,"jit.lsyn"));
 }
 Value big(std::string_view value) { return numeric::parse_integer(value); }
 void test_outcomes() {
-    const Span site{"checks.lang",10,16};
+    const Span site{"checks.lsyn",10,16};
     const Diagnostic failed("E_ASSERT","unexpected result",site);
-    const Diagnostic other("E_ASSERT","unexpected result",{"checks.lang",20,26});
+    const Diagnostic other("E_ASSERT","unexpected result",{"checks.lsyn",20,26});
     const Diagnostic limit("E_LIMIT","steps exhausted",site);
     compare_test_outcomes(site,{},{});
     reject("E_ASSERT",[&]{compare_test_outcomes(site,failed,failed);});
@@ -65,7 +65,7 @@ function identity(flag: Bool) -> Bool:
     generous.list_elements=maximum_list_elements;
     auto text=[](std::string value) {return Value::blob(Type::text(),std::move(value));};
     std::string writes;
-    new_lang_console_sink sink{&writes,[](void* context,uint32_t,const uint8_t* data,uint64_t size,uint64_t* written)->int32_t {
+    syntrel_console_sink sink{&writes,[](void* context,uint32_t,const uint8_t* data,uint64_t size,uint64_t* written)->int32_t {
         static_cast<std::string*>(context)->append(reinterpret_cast<const char*>(data),size);
         *written=size;
         return 0;
@@ -268,10 +268,10 @@ void errors_and_snapshots() {
            "arbitrary Int live payload budget exhausted");
     check(jit.execute({big("-5"),big("2")})==big("-3"),"critical failures do not poison JIT session");
     CompilerSession session;
-    auto first=frontend::parse("function f() -> Int:\n    return 7\n","edit.lang");
+    auto first=frontend::parse("function f() -> Int:\n    return 7\n","edit.lsyn");
     auto original=session.compile(first);
     auto before=JitProgram::compile(original.module,"f");
-    auto edited=frontend::parse("function f() -> Int:\n    return 8\n","edit.lang");
+    auto edited=frontend::parse("function f() -> Int:\n    return 8\n","edit.lsyn");
     auto next=session.compile(edited);
     auto after=JitProgram::compile(next.module,"f");
     check(before.execute()==big("7") && after.execute()==big("8"),"old and new compilation snapshots independent");

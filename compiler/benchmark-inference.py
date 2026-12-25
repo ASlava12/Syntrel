@@ -50,7 +50,7 @@ def main():
     if min(args.counts) < 1 or args.repeat < 1:
         parser.error("counts and repeat must be positive")
     with tempfile.TemporaryDirectory() as work:
-        source = Path(work) / "bench.lang"
+        source = Path(work) / "bench.lsyn"
         for count in args.counts:
             for inferred in (False, True):
                 source.write_text("".join(program(count, inferred, args.distinct)))

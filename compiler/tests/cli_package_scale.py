@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as work:
     app.mkdir()
     manifest = app / "package.nlpkg"
     lock = app / "package.nlpkg.lock"
-    source = app / "main.lang"
+    source = app / "main.lsyn"
     strict = ["--package", manifest, "--locked", source]
     source.write_text("from data import read\nfunction value() -> Int:\n    return read()\n")
     header = "package client\nversion 1.0.0\n"
@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as work:
         folder.mkdir()
         (folder / "package.nlpkg").write_text(
             f"package lib\nversion {n}.0.0\nmodule data\n" + (edge(n + 1) if n < count else ""))
-        (folder / "data.lang").write_text("public function read() -> Int:\n    return 17\n")
+        (folder / "data.lsyn").write_text("public function read() -> Int:\n    return 17\n")
     run("lock", manifest)
     assert lock.read_text().count("\nsource ") == count
     run("lock", "--check", manifest)
@@ -61,10 +61,10 @@ with tempfile.TemporaryDirectory() as work:
         name = f"unit{i}"
         modules += f"module {name}\n"
         imports += f"import {name}\n"
-        (library / f"{name}.lang").write_text(edges + "#" + "x" * 100000 + "\n")
-    (library / "leaf.lang").write_text("public function read() -> Int:\n    return 19\n")
+        (library / f"{name}.lsyn").write_text(edges + "#" + "x" * 100000 + "\n")
+    (library / "leaf.lsyn").write_text("public function read() -> Int:\n    return 19\n")
     (library / "package.nlpkg").write_text("package lib\nversion 1.0.0\n" + modules)
-    data = library / "data.lang"
+    data = library / "data.lsyn"
     data.write_text(imports + "#" + "x" * 4194305 + "\npublic function read() -> Int:\n    return 23\n")
     run("lock", manifest)
     saved = lock.read_bytes()

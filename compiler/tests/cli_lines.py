@@ -64,11 +64,11 @@ with tempfile.TemporaryDirectory() as work:
     for command in commands(example, "--blob-bytes", "64"):
         check(command, b"x"*64+b"\r\n", b"1 "+b"x"*64+b"\n")
         check(command, b"x"*65+b"\n", b"", 1, b"Line 1 is too long\n")
-    fixture = Path(__file__).parent / "fixtures" / "line_resume.lang"
+    fixture = Path(__file__).parent / "fixtures" / "line_resume.lsyn"
     budget = len("header\na🌳\r\npartial\n".encode())
     for command in commands(fixture, "--file-io-bytes", str(budget)):
         resume(command)
-    broken = root / "bad.lang"
+    broken = root / "bad.lsyn"
     for expr in ['stdin.lines(1)', 'stdin.lines(size = 1)', 'files.lines()', 'files.lines("a", 1)']:
         broken.write_text(f'function test() -> Int:\n    for item in {expr}:\n        ignore item\n    return 0\n')
         p = subprocess.run([cli, "check", broken], capture_output=True, timeout=10)
@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as work:
 
     # The per-reader limit counts UTF-8 bytes before the terminator. It can
     # be stricter than the global blob budget and can also allow empty lines only.
-    limit_source = root / "limited.lang"
+    limit_source = root / "limited.lsyn"
     def limited(limit):
         limit_source.write_text(example.read_text()
             .replace("stdin.lines()", f"stdin.lines(max_bytes = {limit}, timeout_ms = 3000)")
@@ -102,12 +102,12 @@ with tempfile.TemporaryDirectory() as work:
         check(command, b"tail", b"1 tail\n")
 
     data = "a\r\n🌳\n12345\r\nafter".encode()
-    for command in commands(fixture.with_name("line_limit.lang"), "--file-io-bytes", str(len(data))):
+    for command in commands(fixture.with_name("line_limit.lsyn"), "--file-io-bytes", str(len(data))):
         check(command, data, data.replace(b"a\r\n", b"a\n", 1))
 
     # Split CRLF at a 16 KiB block boundary, then recover a rejected
     # record including the CR and the unread suffix without charging twice.
-    limit_source.write_text(fixture.with_name("line_limit.lang").read_text()
+    limit_source.write_text(fixture.with_name("line_limit.lsyn").read_text()
         .replace("return 4", "return 16383").replace("chunks(3)", "chunks(65536)"))
     first = b"a"*16383
     for tail in (b"b"*16383+b"\rX\nmore", b"b"*16383+b"\r"):
