@@ -726,6 +726,15 @@ function main() -> Result[ExitStatus, FileError]:
     probe.write_text(r'''from std import text, list, iter
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
+    val limited: text.SplitN = text.split_n("🍏⇒x🍏⇒🍏⇒ё🍏⇒", "🍏⇒", count = 3)
+    if case Some(("", rest)) = limited.next():
+        assert list.collect(rest) == ["x", "🍏⇒ё🍏⇒"]
+        assert list.collect(rest) == ["x", "🍏⇒ё🍏⇒"]
+    else:
+        assert false
+    assert list.collect(text.split_n("", "", 0)).is_empty()
+    assert list.collect(text.rsplit_n("a:b", ":", 0)).is_empty()
+    assert list.collect(text.rsplit_n("aaa", "aa", ~0)) == ["", "a"]
     val parts: text.RSplit = text.rsplit("🍏⇒x🍏⇒🍏⇒ё🍏⇒", "🍏⇒")
     assert list.collect(parts) == ["", "ё", "", "x", ""]
     assert list.collect(parts) == ["", "ё", "", "x", ""]
@@ -758,6 +767,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
                                     stdout.write_line(left + "|" + right)?
                                 case None:
                                     stdout.write_line("-")?
+                        for n in [1 as UInt[64], 2, 3]:
+                            stdout.write_line("|".join(list.collect(text.split_n(input, separator, n))))?
+                            stdout.write_line("|".join(list.collect(text.rsplit_n(input, separator, n))))?
                         stdout.write_line("|".join(list.collect(text.split(input, separator))))?
                         stdout.write_line("|".join(list.collect(text.rsplit(input, separator))))?
                     case None:
@@ -778,10 +790,14 @@ function main() -> Result[ExitStatus, ConsoleError]:
         checks = f"{int(prefix)}\n{int(suffix)}\n{int(sep in line)}\n"
         checks += ("+" + line.removeprefix(sep) if prefix else "-") + "\n"
         checks += ("+" + line.removesuffix(sep) if suffix else "-") + "\n"
+        limited = ""
+        for cuts in range(3):
+            limited += "|".join(line.split(sep, cuts) if sep else [line]) + "\n"
+            limited += "|".join(reversed(line.rsplit(sep, cuts)) if sep else [line]) + "\n"
         if not sep or sep not in line:
-            return checks + "-\n-\n" + (line + "\n") * 2
+            return checks + "-\n-\n" + limited + (line + "\n") * 2
         return checks + ("|".join(line.split(sep, 1)) + "\n" + "|".join(line.rsplit(sep, 1)) + "\n"
-                + "|".join(line.split(sep)) + "\n" + "|".join(reversed(line.rsplit(sep))) + "\n")
+                + limited + "|".join(line.split(sep)) + "\n" + "|".join(reversed(line.rsplit(sep))) + "\n")
     expected = "".join(expected_row(sep, line) for sep, line in cases).encode()
     for cmd in commands(probe):
         run(cmd, data, expected)

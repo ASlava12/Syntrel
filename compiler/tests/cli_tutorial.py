@@ -146,6 +146,13 @@ with tempfile.TemporaryDirectory() as work:
     # A list of pending Results must be consumed within the same REPL cell.
     guide = (examples.parent / "README.md").read_text(encoding="utf-8")
     blocks = re.findall(r"^```text\n(.*?)^```", guide, re.M | re.S)
+    split_fields, = [block for block in blocks if "val fields = text.split_n(line," in block]
+    with (root / "log_fields.lsyn").open("x", encoding="utf-8") as script:
+        script.write(split_fields)
+    run(cli, "build", "log_fields.lsyn", "log_fields")
+    for cmd in ((cli, "start", "log_fields.lsyn"), (cli, "start-jit", "log_fields.lsyn"), (root / "log_fields",)):
+        result = run(*cmd)
+        assert not result.stdout and not result.stderr, result
     numbered, = [block for block in blocks if "reader.find_map_numbered(inout numbered" in block]
     (root / "two_numbers.lsyn").write_text(numbered, encoding="utf-8")
     run(cli, "build", "two_numbers.lsyn", "two_numbers")

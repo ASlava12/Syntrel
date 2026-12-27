@@ -53,6 +53,52 @@ public function rsplit(value: Bytes, separator: Bytes) -> RSplit:
     effects []
     return RSplit(value, separator, Some(value.byte_length()))
 
+## At most count fields. The final field includes all remaining separators.
+public struct SplitN:
+    module data: Bytes
+    module separator: Bytes
+    module boundary: UInt[64]
+    module remaining: UInt[64]
+    module reverse: Bool
+
+impl Iterator[Bytes] for SplitN:
+    function next(self: Self) -> Option[(Bytes, Self)]:
+        if self.remaining == 0:
+            return None
+        val edge = self.boundary
+        if self.remaining > 1 and not self.separator.is_empty():
+            if self.reverse:
+                if case Some(pos) = self.data.rfind(self.separator, edge):
+                    val start = pos + self.separator.byte_length()
+                    val field = self.data[start:edge]
+                    return Some((field, SplitN(self.data, self.separator, pos, self.remaining - 1, true)))
+            else:
+                if case Some(pos) = self.data.find(self.separator, edge):
+                    val after = pos + self.separator.byte_length()
+                    val field = self.data[edge:pos]
+                    return Some((field, SplitN(self.data, self.separator, after, self.remaining - 1, false)))
+        val done = SplitN(self.data, self.separator, edge, 0, self.reverse)
+        if self.reverse:
+            return Some((self.data[:edge], done))
+        return Some((self.data[edge:], done))
+
+impl Iterable[SplitN] for SplitN:
+    function iter(self: Self) -> SplitN:
+        return self
+
+## Yield at most count fields from the left, keeping the unsplit tail in the last field.
+## Zero yields no fields. One yields the entire input.
+public function split_n(value: Bytes, separator: Bytes, count: UInt[64]) -> SplitN:
+    effects []
+    return SplitN(value, separator, 0, count, false)
+
+## Yield at most count fields from the right, keeping the unsplit prefix in the last field.
+## Zero yields no fields. One yields the entire input.
+public function rsplit_n(value: Bytes, separator: Bytes, count: UInt[64]) -> SplitN:
+    effects []
+    return SplitN(value, separator, value.byte_length(), count, true)
+
+
 ## Incremental Adler-32 over a sequence of byte chunks.
 public struct Adler32:
     module var a: UInt[64] = 1

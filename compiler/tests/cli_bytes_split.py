@@ -35,12 +35,26 @@ with tempfile.TemporaryDirectory() as work:
     program = [r'''from std import bytes, list, iter
 from std.bytes import rsplit as reverse
 
-function verify(data: Bytes, sep: Bytes, forward: List[Bytes], backward: List[Bytes]):
+function verify(data: Bytes, sep: Bytes, forward: List[Bytes], backward: List[Bytes], left: List[Bytes], right: List[Bytes]):
     assert list.collect(bytes.split(data, sep)) == forward
     assert list.collect(reverse(data, sep)) == backward
+    assert list.collect(bytes.split_n(data, sep, 1)) == [data]
+    assert list.collect(bytes.rsplit_n(data, sep, 1)) == [data]
+    assert list.collect(bytes.split_n(data, sep, 2)) == left
+    assert list.collect(bytes.rsplit_n(data, sep, 2)) == right
 
 @entry
 function main():
+    val limited: bytes.SplitN = bytes.rsplit_n(b":a:b:", b":", count = 3)
+    if case Some((item, rest)) = limited.next():
+        assert item.is_empty()
+        assert list.collect(rest) == [b"b", b":a"]
+        assert list.collect(rest) == [b"b", b":a"]
+    else:
+        assert false
+    assert list.collect(bytes.split_n(b"", b"", 0)).is_empty()
+    assert list.collect(bytes.rsplit_n(b"x", b":", 0)).is_empty()
+    assert list.collect(bytes.split_n(b":a:", b":", ~0)) == [b"", b"a", b""]
     val fields = bytes.split(b"a\x00b\x00", b"\x00")
     assert list.collect(iter.limit(fields, 1)) == [b"a"]
     assert list.collect(fields) == [b"a", b"b", b""]
@@ -67,7 +81,10 @@ function main():
     for data, sep in itertools.product(samples, patterns):
         left = data.split(sep) if sep else [data]
         right = data.rsplit(sep)[::-1] if sep else [data]
-        program.append(f"    verify({literal(data)}, {literal(sep)}, {fields(left)}, {fields(right)})")
+        head = data.split(sep, 1) if sep else [data]
+        tail = data.rsplit(sep, 1)[::-1] if sep else [data]
+        program.append(f"    verify({literal(data)}, {literal(sep)}, {fields(left)}, {fields(right)}, "
+                       f"{fields(head)}, {fields(tail)})")
     exercise("\n".join(program))
 
     # A full traversal would exceed both the step budget and a one-element list.
@@ -87,7 +104,13 @@ function main():
         assert field == b"R"
         seen += 1
         break
-    assert seen == 2
+    for field in bytes.split_n(data, b":", 1):
+        assert field == data
+        seen += 1
+    for field in bytes.rsplit_n(data, b":", 1):
+        assert field == data
+        seen += 1
+    assert seen == 4
 ''', "--list-elements", "1", "--steps", "2000")
 
     # Independent reference, including the deferred reduction boundary,

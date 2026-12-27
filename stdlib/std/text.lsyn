@@ -129,6 +129,52 @@ public function rsplit(value: Text, separator: Text) -> RSplit:
     effects []
     return RSplit(value, separator, Some(value.byte_length()))
 
+## At most count fields. The final field includes all remaining separators.
+public struct SplitN:
+    module data: Text
+    module separator: Text
+    module boundary: UInt[64]
+    module remaining: UInt[64]
+    module reverse: Bool
+
+impl Iterator[Text] for SplitN:
+    function next(self: Self) -> Option[(Text, Self)]:
+        if self.remaining == 0:
+            return None
+        val edge = self.boundary
+        if self.remaining > 1 and not self.separator.is_empty():
+            if self.reverse:
+                if case Some(pos) = self.data.rfind_byte_offset(self.separator, edge):
+                    val start = pos + self.separator.byte_length()
+                    val field = self.data.slice_bytes(start, edge)?
+                    return Some((field, SplitN(self.data, self.separator, pos, self.remaining - 1, true)))
+            else:
+                if case Some(pos) = self.data.find_byte_offset(self.separator, edge):
+                    val after = pos + self.separator.byte_length()
+                    val field = self.data.slice_bytes(edge, pos)?
+                    return Some((field, SplitN(self.data, self.separator, after, self.remaining - 1, false)))
+        val done = SplitN(self.data, self.separator, edge, 0, self.reverse)
+        if self.reverse:
+            return Some((self.data.slice_bytes(0, edge)?, done))
+        return Some((self.data.slice_bytes(edge, self.data.byte_length())?, done))
+
+impl Iterable[SplitN] for SplitN:
+    function iter(self: Self) -> SplitN:
+        return self
+
+## Yield at most count fields from the left, keeping the unsplit tail in the last field.
+## Zero yields no fields. One yields the entire input.
+public function split_n(value: Text, separator: Text, count: UInt[64]) -> SplitN:
+    effects []
+    return SplitN(value, separator, 0, count, false)
+
+## Yield at most count fields from the right, keeping the unsplit prefix in the last field.
+## Zero yields no fields. One yields the entire input.
+public function rsplit_n(value: Text, separator: Text, count: UInt[64]) -> SplitN:
+    effects []
+    return SplitN(value, separator, value.byte_length(), count, true)
+
+
 ## Join all fields in order, inserting the separator only between fields.
 public function join(borrow parts: List[Text], separator: Text) -> Text:
     return separator.join(parts)
