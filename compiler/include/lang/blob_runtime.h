@@ -67,6 +67,7 @@ uint64_t syntrel_blob_byte_length(const syntrel_blob*);
 /* Full byte offsets. Next returns UINT32_MAX on invalid cursor (end unchanged).
  * Bounds returns start and writes stop. Validated Text only. */
 uint32_t syntrel_blob_text_next_wide(const syntrel_blob*,uint64_t offset,uint64_t* end);
+uint64_t syntrel_blob_previous_field(const syntrel_blob*,uint64_t end,uint64_t* stop);
 uint64_t syntrel_blob_text_bounds_wide(const syntrel_blob*,uint64_t offset,uint32_t trim,uint64_t* end);
 /* Legacy packed results. UINT64_MAX on offset overflow or invalid next cursor.
  * Next packs (next offset << 21) | scalar. */

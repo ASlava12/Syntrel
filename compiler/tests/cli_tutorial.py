@@ -147,6 +147,7 @@ with tempfile.TemporaryDirectory() as work:
     guide = (examples.parent / "README.md").read_text(encoding="utf-8")
     blocks = re.findall(r"^```text\n(.*?)^```", guide, re.M | re.S)
     for name, marker in (("log_fields", "val fields = text.split_n(line,"),
+                         ("result_fields", "val fields = text.rsplit_whitespace_n(line,"),
                          ("command_fields", "val fields = text.split_whitespace_n(command,")):
         snippet, = [block for block in blocks if marker in block]
         source = name + ".lsyn"

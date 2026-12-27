@@ -223,3 +223,35 @@ impl Iterable[SplitWhitespaceN] for SplitWhitespaceN:
 public function split_whitespace_n(value: Text, count: UInt[64]) -> SplitWhitespaceN:
     effects []
     return SplitWhitespaceN(value, 0, count)
+
+## Read fields from right to left without buffering previous words.
+public struct RSplitWhitespace:
+    module value: Text
+    module end: UInt[64]
+    module remaining: UInt[64]
+
+impl Iterator[Text] for RSplitWhitespace:
+    function next(self: Self) -> Option[(Text, Self)]:
+        if self.remaining == 0:
+            return None
+        val (start, stop) = self.value.prev_field_byte_range(self.end)?
+        if self.remaining == 1:
+            val head = self.value.slice_bytes(0, stop)?
+            return Some((head, RSplitWhitespace("", 0, 0)))
+        val field = self.value.slice_bytes(start, stop)?
+        return Some((field, RSplitWhitespace(self.value, start, self.remaining - 1)))
+
+impl Iterable[RSplitWhitespace] for RSplitWhitespace:
+    function iter(self: Self) -> RSplitWhitespace:
+        return self
+
+## Yield nonempty fields from right to left, skipping runs of Unicode whitespace.
+public function rsplit_whitespace(value: Text) -> RSplitWhitespace:
+    effects []
+    return RSplitWhitespace(value, value.byte_length(), ~0)
+
+## Yield at most count fields from the right. At the limit preserve the
+## remaining prefix, including its leading and internal whitespace.
+public function rsplit_whitespace_n(value: Text, count: UInt[64]) -> RSplitWhitespace:
+    effects []
+    return RSplitWhitespace(value, value.byte_length(), count)

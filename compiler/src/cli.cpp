@@ -1229,6 +1229,7 @@ public:
         if (member=="rfind_byte_offset") return "(pattern: Text[, stop: UInt[64]]) -> Option[UInt[64]]\nLast UTF-8 byte offset of a match entirely before stop. Invalid boundaries give None.";
         if (member=="slice_bytes") return "(start: UInt[64], stop: UInt[64]) -> Option[Text]\nHalf-open UTF-8 byte range. Returns None for invalid bounds or incomplete scalars.";
         if (member=="trim_byte_range") return "() -> (UInt[64], UInt[64])\nHalf-open UTF-8 byte range after trimming Unicode whitespace.";
+        if (member=="prev_field_byte_range") return "(end: UInt[64]) -> Option[(UInt[64], UInt[64])]\nSkip Unicode whitespace backwards before end and return the previous half-open UTF-8 byte range. None if no field or invalid boundary.";
         if (member=="next_field_byte_range") return "(start: UInt[64]) -> Option[(UInt[64], UInt[64])]\nSkip Unicode whitespace and return the next half-open UTF-8 byte range. None at end or inside a scalar.";
         if (member=="encode_utf8") return "() -> Bytes";
         if (member=="decode_utf8") return "() -> "+Type::decode_result().display();

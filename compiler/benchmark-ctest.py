@@ -11,7 +11,7 @@ import tempfile
 import time
 
 # Independent grammar for the CTest result rows emitted by this project.
-ROW = re.compile(r"\s*\d+/\d+\s+Test\s+#\d+:\s+(\S+)\s+\.+\s*"
+ROW = re.compile(r"\s*\d+/\d+\s+Test\s+#\d+:\s+(\S(?:.*\S)?)\s+\.+\s*"
                  r"(Passed|\*\*\*(?:Timeout|Failed|Skipped))\s+(\d+)\.(\d{2})\s+sec\s*")
 
 

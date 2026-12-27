@@ -1250,7 +1250,8 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         arity(3);expect(args[0],Type::text(),s);
         expect(args[1],Type::natural(64),s);expect(args[2],Type::natural(64),s);
         expect(inst.result.type,Type::option(Type::text()),s);break;
-    case Op::TextBounds: {
+    case Op::PreviousField: case Op::TextBounds: {
+        if (inst.op==Op::PreviousField) arity(2);
         const auto u64=Type::natural(64);
         const auto pair=Type::tuple({u64,u64});
         if (args.size()==2) expect(args[1],u64,s);

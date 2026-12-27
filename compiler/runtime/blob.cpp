@@ -370,6 +370,11 @@ uint32_t syntrel_blob_text_next_wide(const syntrel_blob* v,uint64_t offset,uint6
     *end=next->next;
     return next->scalar;
 }
+uint64_t syntrel_blob_previous_field(const syntrel_blob* v,uint64_t end,uint64_t* stop) {
+    const auto range=lang::sequence::previous_field(v->data,end);
+    *stop=range.second;
+    return range.first;
+}
 uint64_t syntrel_blob_text_bounds_wide(const syntrel_blob* v,uint64_t offset,uint32_t trim,uint64_t* end) {
     const auto [start,stop]=lang::sequence::text_bounds(v->data,offset,trim!=0);
     *end=stop;

@@ -495,6 +495,7 @@ private:
         case ExprKind::TrimText: return Op::TrimText;
         case ExprKind::AsciiLower: return Op::AsciiLower;
         case ExprKind::EqIgnoreAsciiCase: return Op::EqIgnoreAsciiCase;
+        case ExprKind::PreviousField: return Op::PreviousField;
         case ExprKind::TextBounds: return Op::TextBounds;
         case ExprKind::TextNext: return Op::TextNext;
         case ExprKind::RangeAdvance: return Op::RangeAdvance;

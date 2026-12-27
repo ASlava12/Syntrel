@@ -473,6 +473,10 @@ void fields() {
         const auto begin=space.size(),end=begin+first.size(),last=data.size()-begin;
         uint64_t stop=0;
         check(syntrel_blob_text_bounds_wide(v,0,1,&stop)==begin && stop==last,"wide trim bounds");
+        check(syntrel_blob_previous_field(v,data.size(),&stop)==last-4 && stop==last,"last field");
+        check(syntrel_blob_previous_field(v,last-4,&stop)==begin && stop==end,"previous field");
+        for (auto offset:{uint64_t(0),uint64_t(begin),uint64_t(begin+1),uint64_t(last-1),UINT64_MAX})
+            check(syntrel_blob_previous_field(v,offset,&stop)==0 && stop==0,"invalid boundary or no previous field");
         auto packed=[](uint64_t a,uint64_t b){return (a<<32)|b;};
         check(syntrel_blob_text_bounds(v,0,1)==packed(begin,last),"trim bounds");
         check(syntrel_blob_text_bounds(v,0,0)==packed(begin,end),"first field");

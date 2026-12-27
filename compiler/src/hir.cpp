@@ -2321,7 +2321,7 @@ class TypeResolver {
                     fail("E_INTERFACE","integer try_as is a core exact-conversion method and cannot be overridden",method.span);
                 if (method.receiver && target.is_blob() &&
                     (name=="byte_length" || name=="join" || name=="get" || name=="try_slice" ||
-                     (target.is_text() && (name=="scalar_length" || name=="ascii_lower" || name=="eq_ignore_ascii_case" || name=="trim_byte_range" || name=="next_field_byte_range" || name=="encode_utf8" || name=="parse_int" || name=="parse_float")) ||
+                     (target.is_text() && (name=="scalar_length" || name=="ascii_lower" || name=="eq_ignore_ascii_case" || name=="trim_byte_range" || name=="next_field_byte_range" || name=="prev_field_byte_range" || name=="encode_utf8" || name=="parse_int" || name=="parse_float")) ||
                      (!target.is_text() && (name=="decode_utf8" || name=="count_byte" || name=="find" || name=="find_any" || name=="skip_any" || name=="to_array" || name=="read_le" || name=="read_be" || name=="read_le_at" || name=="read_be_at"))))
                     fail("E_INTERFACE","core Text/Bytes operation cannot be overridden",method.span);
                 if (method.receiver && target.is_shared() && name=="get")
@@ -6189,15 +6189,16 @@ private:
             }
             return out;
         }
-        if (!method && receiver.type.is_text() && (input.name=="trim_byte_range" || input.name=="next_field_byte_range")) {
+        if (!method && receiver.type.is_text() && (input.name=="trim_byte_range" || input.name=="next_field_byte_range" || input.name=="prev_field_byte_range")) {
             bool trim=input.name=="trim_byte_range";
             if (input.args.size()!=(trim?1u:2u) || !input.labels.empty() || !input.specialization.empty() ||
                 !input.owner_specialization.empty() || (!trim && input.args[1].argument_mode!=ParameterMode::Value))
                 fail("E_ARGUMENT",trim?"Text.trim_byte_range takes no arguments":
-                    "Text.next_field_byte_range takes one positional UInt[64] byte offset",input.span);
+                    "Text."+input.name+" takes one positional UInt[64] byte offset",input.span);
             auto u64=Type::natural(64);
             auto pair=Type::tuple({u64,u64});
-            Expression out{ExprKind::TextBounds,trim?pair:Type::option(pair),{std::move(receiver)},{},{},{},input.span};
+            auto kind=input.name=="prev_field_byte_range"?ExprKind::PreviousField:ExprKind::TextBounds;
+            Expression out{kind,trim?pair:Type::option(pair),{std::move(receiver)},{},{},{},input.span};
             if (!trim) {
                 auto start=expr(input.args[1],nesting+1,&u64);
                 expect(start.type,u64,start.span);

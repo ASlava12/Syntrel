@@ -289,6 +289,22 @@ inline std::optional<std::uint64_t> find_text_offset(std::string_view text,std::
     if (!text_byte_range(text,bound,bound)) return std::nullopt;
     return reverse?rfind_bytes(text,pattern,bound):find_bytes(text,pattern,bound);
 }
+// Scan only the final field in the prefix ending at a UTF-8 boundary.
+inline std::pair<std::size_t,std::size_t> previous_field(std::string_view text,std::uint64_t end) {
+    if (!text_byte_range(text,end,end)) return {0,0};
+    auto stop=static_cast<std::size_t>(end);
+    auto start=stop;
+    while (start>0) {
+        auto at=utf8::previous(text,start);
+        if (utf8::width(text,at)!=start-at) return {0,0};
+        if (whitespace(utf8::decode_scalar(text,at))) {
+            if (start!=stop) break;
+            stop=at;
+        }
+        start=at;
+    }
+    return {start,stop};
+}
 inline std::pair<std::size_t,std::size_t> text_bounds(std::string_view text,std::uint64_t offset,bool trim) {
     auto limit=text.size();
     if (offset>=limit || (static_cast<unsigned char>(text[offset])&0xc0)==0x80) return {limit,limit};

@@ -195,6 +195,14 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert s.next_field_byte_range(5) == Some((8 as UInt[64], 12 as UInt[64]))
     assert s.next_field_byte_range(12) == None
     assert s.next_field_byte_range(18446744073709551615) == None
+    assert s.prev_field_byte_range(0) == None
+    assert s.prev_field_byte_range(2) == None
+    assert s.prev_field_byte_range(4) == None
+    assert s.prev_field_byte_range(8) == Some((2 as UInt[64], 5 as UInt[64]))
+    assert s.prev_field_byte_range(10) == None
+    assert s.prev_field_byte_range(s.byte_length()) == Some((8 as UInt[64], 12 as UInt[64]))
+    assert s.prev_field_byte_range(~0) == None
+    assert "foo".prev_field_byte_range(2) == Some((0 as UInt[64], 2 as UInt[64]))
     assert text.trim(s) == "猫　🌳"
     assert s.trim() == text.trim(s)
     assert "".trim() == ""
@@ -215,8 +223,25 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert list.collect(text.split_whitespace_n(s, 2)) == ["猫", "🌳 "]
     assert list.collect(text.split_whitespace_n(s, 3)) == ["猫", "🌳"]
     assert list.collect(text.split_whitespace_n(s, ~0)) == list.collect(words)
+    assert list.collect(text.rsplit_whitespace_n(s, 0)).is_empty()
+    assert list.collect(text.rsplit_whitespace_n("", 1)).is_empty()
+    assert list.collect(text.rsplit_whitespace_n(padding, 1)).is_empty()
+    assert list.collect(text.rsplit_whitespace_n(s, 1)) == [s.slice_bytes(0, 12).value_or("")]
+    assert list.collect(text.rsplit_whitespace_n(s, 2)) == ["🌳", s.slice_bytes(0, 5).value_or("")]
+    assert list.collect(text.rsplit_whitespace_n(s, 3)) == ["🌳", "猫"]
+    assert list.collect(text.rsplit_whitespace(s)) == ["🌳", "猫"]
     val raw = padding + "cat" + padding + "🌳\0\u{200b}" + padding + "tail" + padding
     val limited: text.SplitWhitespaceN = text.split_whitespace_n(raw, count = 2)
+    val backward: text.RSplitWhitespace = text.rsplit_whitespace_n(raw, count = 2)
+    if case Some(("tail", rest)) = backward.next():
+        val head = padding + "cat" + padding + "🌳\0\u{200b}"
+        assert list.collect(rest) == [head]
+        if case Some((field, done)) = rest.next():
+            assert field == head and done.next().is_none()
+        else:
+            assert false
+    else:
+        assert false
     if case Some(("cat", rest)) = limited.next():
         val tail = "🌳\0\u{200b}" + padding + "tail" + padding
         assert list.collect(rest) == [tail]
@@ -234,13 +259,30 @@ function main() -> Result[ExitStatus, ConsoleError]:
             case Ok(line):
                 for part in text.split_whitespace(line):
                     stdout.write_line(part)?
+                for part in text.rsplit_whitespace(line):
+                    stdout.write_line(part)?
+                for part in text.split_whitespace_n(line, 3):
+                    stdout.write_line(part)?
+                for part in text.rsplit_whitespace_n(line, 3):
+                    stdout.write_line(part)?
             case Err(_):
                 return Ok(ExitStatus(1))
     return Ok(ExitStatus(0))
 '''.replace('PADDING', literal))
-    payload = "".join("猫" + chr(c)*2 + "🌳\0\u200b" + chr(c) for c in spaces).encode()
+    # LF also frames input records. Keep embedded CR and NUL in the corpus.
+    mixed_spaces = "".join("猫" + chr(c)*2 + "🌳\0\u200b" + chr(c) for c in spaces)
+    rows = mixed_spaces.split("\n")
+    rows += [f"  猫{chr(c)*2}🌳\0\u200b{chr(c)}test  x  " for c in spaces if c != 10]
+    rows += ["", "  ", "one", " one  two ", "three four five "]
+    payload = "\n".join(rows).encode()
+    expected = []
+    for line in rows:
+        expected.extend(line.split())
+        expected.extend(line.split()[::-1])
+        expected.extend(line.split(None, 2))
+        expected.extend(line.rsplit(None, 2)[::-1])
     for cmd in commands(probe):
-        run(cmd, payload, ("猫\n🌳\0\u200b\n"*25).encode())
+        run(cmd, payload, ("\n".join(expected) + "\n").encode())
     probe.write_text(r'''@entry
 function main() -> Result[ExitStatus, ConsoleError]:
     val frames = b"x\r\n\r\n\r\n"
@@ -738,6 +780,8 @@ function main() -> Result[ExitStatus, FileError]:
         assert list.collect_up_to(text.split_whitespace(line), 1) == ["first"]
         assert list.collect_up_to(text.split_whitespace_n(line, 3), 1) == ["first"]
         assert list.collect(text.split_whitespace_n(line, 1)) == [line]
+        assert list.collect_up_to(text.rsplit_whitespace(line), 1) == ["tail"]
+        assert list.collect_up_to(text.rsplit_whitespace_n(line, 3), 1) == ["tail"]
     return Ok(ExitStatus(0))
 ''')
     for cmd in commands(probe, "--steps", "2000", "--list-elements", "1"):
@@ -868,6 +912,11 @@ function main() -> Result[ExitStatus, FileError]:
         run(cmd, b"", b'{"passed":0,"failed":0,"skipped":0,"slowest":"","centiseconds":0}\n')
         run(cmd, rows.replace(b"10.02", b"xx"), b"", 2, b"Invalid test result on line 4\n")
         run(cmd, rows + b"\xff", b"", 1, b"Cannot read line 7\n")
+        name = "тест  ***Failed 🌳".encode()
+        for result in (b".....***Failed", b"..... ***Timeout"):
+            run(cmd, b" 1/1 Test #1: " + name + b" " + result + b" 0.21 sec\r\n",
+                b'{"passed":0,"failed":1,"skipped":0,"slowest":"' + name + b'","centiseconds":21}\n')
+        run(cmd, b" 1/1 Test #1: ..... Passed 0.01 sec\n", b"", 2, b"Invalid test result on line 1\n")
 
     for expression, code in [
         ('b"a".strip_prefix("a")', b"E_TYPE"),
@@ -902,6 +951,8 @@ function main() -> Result[ExitStatus, FileError]:
         ('"a".eq_ignore_ascii_case(b"a")', b"E_TYPE"),
         ('"ab".next_field_byte_range(0 as UInt[8])', b"E_TYPE"),
         ('"ab".next_field_byte_range()', b"E_ARGUMENT"),
+        ('"ab".prev_field_byte_range()', b"E_ARGUMENT"),
+        ('"ab".prev_field_byte_range(0 as UInt[8])', b"E_TYPE"),
         ('"ab".trim_byte_range(0)', b"E_ARGUMENT"),
         ('b"ab".trim_byte_range()', b"E_NAME"),
     ]:

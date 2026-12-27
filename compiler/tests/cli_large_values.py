@@ -30,6 +30,7 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
         val data = line?
         assert data.byte_length() == 67108867
         assert data.next_field_byte_range(67108863) == Some((67108863 as UInt[64], 67108867 as UInt[64]))
+        assert data.prev_field_byte_range(data.byte_length()) == Some((0 as UInt[64], 67108867 as UInt[64]))
         records += 1
     assert records == 1
     var items: List[UInt[8]] = [7]
@@ -57,6 +58,7 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     val data = files.read_text(args[0])?
     assert data.byte_length() == 4294967302
     assert data.next_field_byte_range(4294967296) == Some((4294967297 as UInt[64], 4294967301 as UInt[64]))
+    assert data.prev_field_byte_range(data.byte_length()) == Some((4294967297 as UInt[64], 4294967301 as UInt[64]))
     assert data.trim_byte_range() == (0 as UInt[64], 4294967301 as UInt[64])
     return Ok(ExitStatus(0))
 """)

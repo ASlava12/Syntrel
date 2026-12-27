@@ -2273,10 +2273,12 @@ class Generator {
             if (inst.literal) return compare_ascii_literal(value,inst.literal->data.bytes());
             return b_.CreateICmpNE(runtime("syntrel_blob_eq_ignore_ascii_case",i32(),{ptr(),ptr()},
                                            {value,args[1]}),b_.getInt32(0));
-        case Op::TextBounds: {
+        case Op::PreviousField: case Op::TextBounds: {
             bool trim=args.size()==1;
             auto* stop=entry_alloca(i64(),"bounds.end");
-            auto* begin=runtime("syntrel_blob_text_bounds_wide",i64(),{ptr(),i64(),i32(),ptr()},
+            auto* begin=inst.op==Op::PreviousField?
+                runtime("syntrel_blob_previous_field",i64(),{ptr(),i64(),ptr()},{value,args[1],stop}):
+                runtime("syntrel_blob_text_bounds_wide",i64(),{ptr(),i64(),i32(),ptr()},
                 {value,trim?b_.getInt64(0):args[1],b_.getInt32(trim),stop});
             auto* end=b_.CreateLoad(i64(),stop);
             auto* pair=b_.CreateInsertValue(zero(Type::tuple({Type::natural(64),Type::natural(64)})),begin,{0});

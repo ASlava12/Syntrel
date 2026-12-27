@@ -1295,9 +1295,11 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     bind(frame,inst.result.id,Value::boolean(sequence::eq_ignore_ascii_case(
                         a.data,inst.literal?inst.literal->data:args[1]->data)),budget,inst.span);
                     break;
-                case Op::TextBounds: {
+                case Op::PreviousField: case Op::TextBounds: {
                     bool trim=args.size()==1;
-                    auto [start,stop]=sequence::text_bounds(a.data,trim?0:args[1]->bits.getZExtValue(),trim);
+                    auto offset=trim?0:args[1]->bits.getZExtValue();
+                    auto [start,stop]=inst.op==Op::PreviousField?sequence::previous_field(a.data,offset):
+                        sequence::text_bounds(a.data,offset,trim);
                     auto index=[](auto n){return Value::integer(Type::natural(64),llvm::APInt(64,n));};
                     auto pair=Value::tuple({index(start),index(stop)});
                     if (!trim) pair=start==stop?Value::variant(inst.result.type,0,{}):

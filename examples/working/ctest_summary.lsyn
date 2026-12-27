@@ -1,4 +1,4 @@
-# Summarize CTest result rows with single-token test names and times in seconds.
+# Summarize CTest result rows with multi-word test names and times in seconds.
 from std import text, list, numbers, json
 
 @derive(Serialize)
@@ -29,44 +29,55 @@ function duration(value: Text) -> Option[Int]:
             pass
     return None
 
+function result_fields(tail: Text) -> Option[(Text, Text, Int)]:
+    val (unit, before_unit) = text.rsplit_whitespace_n(tail, 4).next()?
+    if unit != "sec":
+        return None
+    val (elapsed, before_time) = before_unit.next()?
+    val time = duration(elapsed)?
+    val (marker, before_marker) = before_time.next()?
+    val (prefix, _) = before_marker.next()?
+    # CTest can attach a failure marker directly to the padding dots.
+    if marker.starts_with("."):
+        val (_, reason) = marker.split_once("***")?
+        return Some((prefix, "***" + reason, time))
+    val (dots, before_dots) = text.rsplit_whitespace_n(prefix, 2).next()?
+    if not dots.starts_with("."):
+        return None
+    val (name, _) = before_dots.next()?
+    return Some((name, marker, time))
+
 function record_test(inout stats: Summary, line: Text) -> Bool:
-    val data = line.encode_utf8()
-    if data.find(b"Test") == None or data.find(b"#") == None:
+    if not line.contains("Test") or not line.contains("#"):
         return true
-    # CTest can attach the failure marker directly to the padding dots.
-    val row = match text.split_once(line, "***"):
-        case Some((left, right)):
-            left + " ***" + right
-        case None:
-            line
-    match list.collect_up_to(text.split_whitespace(row), 9):
-        case [progress, "Test", number, name, dots, status, elapsed, "sec"]:
-            if text.split_once(progress, "/") == None or number[0] != '#':
+    val tail = match list.collect(text.split_whitespace_n(line, 4)):
+        case [progress, "Test", number, rest]:
+            if not progress.contains("/") or not number.starts_with("#"):
                 return true
-            val time = match duration(elapsed):
-                case Some(n):
-                    n
-                case None:
-                    return false
-            match status:
-                case "Passed":
-                    stats.passed += 1
-                case "***Skipped":
-                    stats.skipped += 1
-                case "***Failed":
-                    stats.failed += 1
-                case "***Timeout":
-                    stats.failed += 1
-                case _:
-                    return false
-            if stats.slowest.is_empty() or time > stats.centiseconds:
-                stats.slowest = name
-                stats.centiseconds = time
-        case [progress, "Test", number, *rest]:
-            if text.split_once(progress, "/") != None and number[0] == '#':
-                return false
+            rest
+        case [progress, "Test", number]:
+            return not (progress.contains("/") and number.starts_with("#"))
         case _:
-            pass
+            return true
+    val (name, status, time) = match result_fields(tail):
+        case Some(fields):
+            fields
+        case None:
+            return false
+    match status:
+        case "Passed":
+            stats.passed += 1
+        case "***Skipped":
+            stats.skipped += 1
+        case "***Failed":
+            stats.failed += 1
+        case "***Timeout":
+            stats.failed += 1
+        case _:
+            return false
+    if stats.slowest.is_empty() or time > stats.centiseconds:
+        stats.slowest = name
+        stats.centiseconds = time
     return true
 
 @entry

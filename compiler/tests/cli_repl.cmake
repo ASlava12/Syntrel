@@ -1796,6 +1796,15 @@ Remove leading and trailing Unicode whitespace.
 "abc"
 ]=])
 
+repl([=[:complete "abc".prev_f
+:help "abc".prev_field_byte_range
+"猫 🌳".prev_field_byte_range(8)
+]=] 0 [=[prev_field_byte_range
+Text.prev_field_byte_range(end: UInt[64]) -> Option[(UInt[64], UInt[64])]
+Skip Unicode whitespace backwards before end and return the previous half-open UTF-8 byte range. None if no field or invalid boundary.
+Option[(UInt[64], UInt[64])].Some(value = (4, 8))
+]=])
+
 repl([=[:complete "abc".slice_b
 :help "abc".slice_bytes
 "猫".slice_bytes(0, 1)
