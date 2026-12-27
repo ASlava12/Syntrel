@@ -187,6 +187,40 @@ public function reduce[S: Iterable[C], C: Iterator[T], T](source: S, combine: (T
                 result = Some(combine(previous, item))
     return result
 
+public struct Chained[L, R, C, D, T]:
+    module left: L
+    module right: R
+
+public enum ChainCursor[C, R, D, T]:
+    First(cursor: C, pending: R)
+    Second(cursor: D)
+
+impl[L, R, C, D, T] Iterable[ChainCursor[C, R, D, T]] for Chained[L, R, C, D, T]:
+    function iter(self: Self) -> ChainCursor[C, R, D, T]:
+        return ChainCursor.First(self.left.iter(), self.right)
+
+impl[C, R, D, T] Iterator[T] for ChainCursor[C, R, D, T]:
+    function next(self: Self) -> Option[(T, Self)]:
+        match self:
+            case ChainCursor.First(cursor, pending):
+                match cursor.next():
+                    case Some((item, rest)):
+                        return Some((item, ChainCursor.First(rest, pending)))
+                    case None:
+                        val (item, rest) = pending.iter().next()?
+                        return Some((item, ChainCursor.Second(rest)))
+            case ChainCursor.Second(cursor):
+                val (item, rest) = cursor.next()?
+                return Some((item, ChainCursor.Second(rest)))
+
+impl[C, R, D, T] Iterable[ChainCursor[C, R, D, T]] for ChainCursor[C, R, D, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Traverse left then right. Start the right cursor only when left ends.
+public function chain[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[T], T](left: L, right: R) -> Chained[L, R, C, D, T]:
+    return Chained::[L, R, C, D, T](left, right)
+
 public struct Zipped[L, R, C, D, T, U]:
     module left: L
     module right: R

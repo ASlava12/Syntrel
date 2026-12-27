@@ -140,6 +140,19 @@ jit=0 interpret=0 identity_fallbacks=0 peak_mapped_bytes=0 hits=0 cached_bytes=0
 ]=])
 
 repl([=[from std import iter, list
+:complete iter.ch
+:help iter.chain
+val joined = iter.chain([1, 2], range(3, 6))
+list.collect_up_to(joined, 3)
+list.collect(joined)
+]=] 0 [=[chain
+function chain[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[T], T](left: L, right: R) -> Chained[L, R, C, D, T]:
+Traverse left then right. Start the right cursor only when left ends.
+[1, 2, 3]
+[1, 2, 3, 4, 5]
+]=])
+
+repl([=[from std import iter, list
 :complete iter.z
 val rows = iter.zip(["a", "b"], range(1, 4))
 list.collect(rows)

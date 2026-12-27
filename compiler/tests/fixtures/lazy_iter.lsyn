@@ -126,6 +126,37 @@ function terminals():
     val source = range(1000) |> iter.filter(it, even) |> iter.map(it, n => n ** 2)
     assert iter.find(source, n => n > threshold) == Some(16)
 
+const CHAINED = list.collect(iter.chain(range(2), [2, 3]))
+
+function chained():
+    assert CHAINED == [0, 1, 2, 3]
+    assert list.collect(iter.chain([], [1])) == [1]
+    assert list.collect(iter.chain([1], [])) == [1]
+    assert list.collect(iter.chain(Array(1, 1), [1])) == [1, 1, 1]
+    assert list.collect(iter.chain("ёж", "猫")) == ['ё', 'ж', '猫']
+    assert list.collect(iter.chain(b"ab", [99])) == [97, 98, 99]
+    assert list.collect(iter.chain(text.lines("a\nb"), ["c"])) == ["a", "b", "c"]
+    assert list.collect(iter.chain(iter.chain([1], [2]), [3])) == [1, 2, 3]
+    # Probe(0) rejects even iter(). Stopping exactly at the boundary
+    # must leave the right cursor unstarted.
+    assert list.collect_up_to(iter.chain(Probe(0), Probe(0)), 0).is_empty()
+    assert list.collect_up_to(iter.chain([1, 2], Probe(0)), 2) == [1, 2]
+    assert iter.find(iter.chain(range(1000000000), Probe(0)), n => n == 4) == Some(4)
+    assert list.collect_up_to(iter.chain([0], Probe(2)), 3) == [0, 2, 1]
+    val series = iter.chain([1, 2], range(3, 5))
+    match series.iter().next():
+        case Some((1, more)):
+            assert list.collect(more) == [2, 3, 4]
+            assert list.collect(more) == [2, 3, 4]
+        case _:
+            assert false
+    match iter.chain(range(0), [3, 4]).iter().next():
+        case Some((3, more)):
+            assert list.collect(more) == [4]
+        case _:
+            assert false
+    assert list.collect(series) == [1, 2, 3, 4]
+
 function pairs():
     val rows = text.split("a,猫,🌳", ",") |> iter.zip(it, range(1, 1000000000))
     assert list.collect(rows) == [("a", 1), ("猫", 2), ("🌳", 3)]
@@ -163,6 +194,14 @@ function check_pair_lengths():
     for m in range(13):
         for n in range(13):
             var i = 0
+            for value in iter.chain(range(m), range(100, 100 + n)):
+                if i < m:
+                    assert value == i
+                else:
+                    assert value == 100 + i - m
+                i += 1
+            assert i == m + n
+            i = 0
             for (a, b) in iter.zip(range(m), range(100, 100 + n)):
                 assert a == i
                 assert b == i + 100
@@ -185,6 +224,7 @@ function check_pair_lengths():
 function main() -> Result[ExitStatus, ConsoleError]:
     verify()
     terminals()
+    chained()
     pairs()
     longest()
     check_pair_lengths()

@@ -325,6 +325,13 @@ function noisy(n: Int) -> Bool:
 function bad():
     ignore iter.any(range(2), noisy)
 """, b"E_EFFECT")
+    reject('from std import iter\nignore iter.chain([1], ["x"])\n', b"E_TYPE")
+    reject("from std import iter\nignore iter.chain(1, [1])\n", b"Iterable[C]")
+    reject("from std import iter\nignore iter.chain([1], 42)\n", b"Iterable[D]")
+    reject("""from std import iter
+function bad(items: List[Result[Int, Text]]):
+    val chain = iter.chain([Ok(1)], items)
+""", b"E_MUST_USE")
     reject("""from std import iter
 function bad():
     ignore iter.zip(range(1), 42)
@@ -453,6 +460,11 @@ assert list.filter_map(transform = positive, values = source) == list.collect(it
     # source order. A Result inside either payload still needs handling.
     source.write_text("""\
 from std import iter, numbers, text, result
+val left: List[Result[Int, Text]] = [Ok(1), Err("a")]
+val right: List[Result[Int, Text]] = [Err("b"), Ok(2)]
+val (good, bad) = result.partition(iter.chain(left, right))
+assert good == [1, 2]
+assert bad == ["a", "b"]
 val ready: List[Result[Int, Text]] = [Ok(2), Err("bad"), Ok(1), Err("last")]
 val (values, errors) = result.partition(ready)
 assert values == [2, 1]
