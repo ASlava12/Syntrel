@@ -104,6 +104,19 @@ void repl_input() {
           "completed parameter type collapses");
     rejects("E_SYNTAX",[&]{local(opens+"\n42]\n");});
     rejects("E_LIMIT",[&]{parse(opens+"\n");});
+    {
+        auto cell=parse("val f = (a, _, b) => (a => a + b, a, b, retained)\n");
+        check(cell.complete && cell.indexed && cell.identifiers.contains("f") &&
+              cell.identifiers.contains("retained") && !cell.identifiers.contains("a") &&
+              !cell.identifiers.contains("b"),"nested lambda does not end outer parameter scope");
+        const std::string source="val x = (1 |> (x => x)) + x + (2 |> (x => x))\n";
+        cell=parse(source);
+        check(cell.identifiers.at("x")==source.find("+ x +")+2,
+              "last free use between two shadowing lambdas");
+        cell=parse("val fn = n => f\"{n} {outside}\"\n");
+        check(!cell.identifiers.contains("n") && cell.identifiers.contains("outside"),
+              "lambda scope includes interpolation expressions");
+    }
     check(!parse("val x = 1\n    |>\n").complete,"leading pipe expects a stage");
     check(parse("val x = 1\n    |> inc\n").complete,"complete leading stage");
     rejects("E_SYNTAX",[&]{parse("val x = 1\n|> inc\n");});

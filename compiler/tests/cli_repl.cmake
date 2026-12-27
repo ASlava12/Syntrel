@@ -254,6 +254,52 @@ x
 x
 ]=] 0 "(5, \"abc\")\n10\n")
 
+# Bound lambda parameters are not reads of an old REPL value. Free
+# occurrences before and after the lambda still refer to that value.
+repl([=[val x = "hello"
+:limits blob-live-bytes 7
+:replace x = 1 |> (x => "abc")
+:limits blob-live-bytes off
+x
+:replace x = "hello"
+:limits blob-live-bytes 7
+:replace x = 1 |> (x => 2 |> (x => "abc"))
+:limits blob-live-bytes off
+x
+:replace x = 10
+:replace x = (1 |> (x => x + 1)) + x
+x
+:replace x = x + (2 |> (x => x + 1))
+x
+:replace x = 2 |> (y => 1 |> (z => x + y + z))
+x
+:replace x = 2 |> (x => (1 |> (x => x + 1)) + x)
+x
+]=] 0 [=["abc"
+"abc"
+12
+15
+18
+4
+]=])
+
+# Test ordinary evaluation, a parameter list and sibling lambdas.
+repl([=[val x = "hello"
+:limits blob-live-bytes 7
+1 |> (x => 2 |> (x => x + 1) |> (z => "abc"))
+:limits blob-live-bytes off
+x
+from std import iter
+:replace x = iter.fold(range(3), 0, (x, y) => x + y)
+x
+:replace x = (1 |> (x => x)) + (2 |> (y => x + y))
+x
+]=] 0 [=["abc"
+"hello"
+3
+6
+]=])
+
 # Only the final values count towards the retained snapshot. A failed
 # replacement due to an unmentioned value keeps both original bindings.
 repl([=[val title = "abc"

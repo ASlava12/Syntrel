@@ -485,6 +485,10 @@ class Parser {
     std::string file_;
     Limits limits_;
     std::vector<Token> tokens_;
+    // Interactive only. Token intervals are recorded in parameter order,
+    // with an exclusive end just past the lambda body.
+    struct ParameterScope { std::size_t start,end; };
+    std::vector<ParameterScope> lambda_scopes_;
     std::size_t pos_{},depth_{};
     std::size_t type_capacity_=compiler_stack::type_capacity();
     bool interactive_{};
@@ -761,6 +765,7 @@ class Parser {
     }
     Parsed lambda(bool grouped) {
         auto start=peek();
+        const auto first_scope=lambda_scopes_.size();
         if (grouped) require("(");
         std::vector<std::string> params;std::vector<Span> spans;
         std::map<std::string,Span> seen;
@@ -771,12 +776,15 @@ class Parser {
                 auto [previous,added]=seen.emplace(std::string(token.text),span(token));
                 if (!added) throw Diagnostic("E_NAME","duplicate lambda parameter '"+std::string(token.text)+"'",span(token),{{"first parameter",previous->second}});
             }
+            if (interactive_ && token.text!="_") lambda_scopes_.push_back({pos_-1,0});
             params.emplace_back(token.text);spans.push_back(span(token));
             if (!grouped || !take(",")) break;
         } while (!at(")"));
         if (grouped) require(")");
         require("=>");
+        const auto own_end=lambda_scopes_.size();
         auto body=expression();
+        for (auto i=first_scope;i<own_end;++i) lambda_scopes_[i].end=pos_;
         auto end=tokens_[pos_-1].end;
         Expr out{ExprKind::Lambda,{std::move(body.expression)},{},{},{file_,start.begin,end}};
         out.lambda_parameters=std::move(params);out.lambda_parameter_spans=std::move(spans);
@@ -1937,11 +1945,21 @@ public:
     Parser(std::string_view source,std::string file,Limits limits,bool interactive=false)
         :file_(std::move(file)),limits_(limits),tokens_(lex(source,file_,limits,interactive)),interactive_(interactive) {}
     void index_names(CellInput& cell) const {
-        bool selector=false;
-        for (const auto& token:tokens_) {
-            if (token.kind==Kind::Name && !selector)
-                cell.identifiers.insert_or_assign(std::string(token.text),token.begin);
-            selector=token.kind==Kind::Symbol && token.text==".";
+        auto scope=lambda_scopes_.begin();
+        std::map<std::string_view,std::size_t> hidden_until;
+        for (std::size_t i=0;i<tokens_.size();++i) {
+            const auto& token=tokens_[i];
+            if (scope!=lambda_scopes_.end() && scope->start==i) {
+                // A nested parameter must not shorten its outer namesake's scope.
+                auto& end=hidden_until[token.text];
+                end=std::max(end,scope->end);
+                ++scope;
+            }
+            if (token.kind!=Kind::Name) continue;
+            if (i && tokens_[i-1].kind==Kind::Symbol && tokens_[i-1].text==".") continue;
+            auto hidden=hidden_until.find(token.text);
+            if (hidden!=hidden_until.end() && i<hidden->second) continue;
+            cell.identifiers.insert_or_assign(std::string(token.text),token.begin);
         }
         cell.indexed=true;
     }
