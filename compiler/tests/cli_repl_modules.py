@@ -372,13 +372,13 @@ with tempfile.TemporaryFile(mode="w+") as commands:
 # Every suggested method on the core generic types must have a help page.
 # Specializations are grouped separately in the type overview.
 for options in ([], ["--jit"]):
-    for owner, nested in (("Option", "Option[Result[T, E]]"), ("Result", "Result[Option[T], E]")):
-        def query(text):
-            result = subprocess.run([sys.argv[1], "repl", *options], input=text, text=True,
-                                    capture_output=True, timeout=10)
-            assert result.returncode == 0 and not result.stderr, result
-            return result.stdout.splitlines()
+    def query(text):
+        result = subprocess.run([sys.argv[1], "repl", *options], input=text, text=True,
+                                capture_output=True, timeout=10)
+        assert result.returncode == 0 and not result.stderr, result
+        return result.stdout.splitlines()
 
+    for owner, nested in (("Option", "Option[Result[T, E]]"), ("Result", "Result[Option[T], E]")):
         overview = query(f":help {owner}\n")
         assert overview[overview.index(nested) + 1] == "  transpose", overview
         names = query(f":complete :help {owner}.\n")
@@ -387,3 +387,22 @@ for options in ([], ["--jit"]):
         signatures = [line.split()[1].split("(")[0].split("[")[0]
                       for line in pages if line.startswith("function ")]
         assert signatures == names, pages
+
+    # The generic index must agree with concrete receivers, including methods
+    # that exist only on byte arrays or fixed-width integers.
+    for owner, expressions in (
+            ("Range", ["range(3)"]), ("Enumerated", ["enumerate([1])"]),
+            ("SequenceCursor", ["[1].iter()"]), ("NumberedCursor", ["enumerate([1]).iter()"]),
+            ("List", ["[1]"]), ("Shared", ["Shared(1)"]), ("Text", ['"abc"']),
+            ("Char", ['"abc"[0]']), ("Bytes", ['b"abc"']), ("Float", ["(1.0)"]),
+            ("Array", ["array.fill(1, 2)", "array.fill(1 as UInt[8], 2)"]),
+            ("Int", ["(1)", "(1 as Int[8])"]), ("UInt", ["(1 as UInt[8])"])):
+        overview = query(f":help {owner}\n")
+        names = query(f":complete :help {owner}.\n")
+        assert names and names == sorted(line.strip() for line in overview if line.startswith("  ")), overview
+        concrete = query("".join(f":help {expr}\n" for expr in expressions))
+        assert names == sorted({line.strip() for line in concrete if line.startswith("  ")}), concrete
+        pages = query("".join(f":help {owner}.{name}\n" for name in names))
+        assert not any("(builtin)" in line for line in pages), pages
+        for name in names:
+            assert any(f".{name}(" in line or f".{name}::" in line for line in pages), (owner, name, pages)

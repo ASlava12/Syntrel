@@ -797,12 +797,26 @@ public:
         return !method.parameters.empty() && method.parameters.front().name=="self";
     }
     template<class Visit>
+    void primitive_methods(Visit visit) const {
+        for (const auto& group:declarations_.method_groups) for (const auto& method:group.methods) {
+            auto found=primitive_receivers_.find({method.span.file,method.span.begin});
+            if (found!=primitive_receivers_.end()) visit(method,found->second);
+        }
+    }
+    static std::string primitive_owner(const Type& type) {
+        auto label=type.display();
+        return label.substr(0,label.find('['));
+    }
+    template<class Visit>
     void type_methods(std::string_view owner,Visit visit) const {
         // Type help includes specialized extensions. Concrete values still
         // use core_receiver to reject methods on incompatible nested types.
         for (const auto& group:hir::core_methods_program().method_groups)
             if (group.target.nominal==owner)
                 for (const auto& method:group.methods) visit(method,group.target);
+        primitive_methods([&](const auto& method,const Type& type) {
+            if (primitive_owner(type)==owner) visit(method,type);
+        });
         named_methods(owner,library_,visit);
     }
     Methods methods(const Type& type,const hir::Program& library) const {
@@ -816,11 +830,9 @@ public:
             for (const auto& method:group.methods) result.emplace(method.name,&method);
         }
         if (hir::local_extension_target(type)) {
-            for (const auto& group:declarations_.method_groups) for (const auto& method:group.methods) {
-                auto found=primitive_receivers_.find({method.span.file,method.span.begin});
-                if (found!=primitive_receivers_.end() && found->second==type)
-                    result[method.name]=&method;
-            }
+            primitive_methods([&](const auto& method,const Type& target) {
+                if (target==type) result[method.name]=&method;
+            });
         } else {
             named_methods(type.nominal,library,[&](const auto& method,const Type&) {
                 if (instance_method(method)) result[method.name]=&method;
@@ -854,6 +866,39 @@ public:
             // Incomplete or ill-typed input is normal while editing.
             pending_project_.reset();
         }
+    }
+    struct BuiltinHelp {
+        std::string_view label;
+        Type type;
+        std::set<std::string,std::less<>> members{};
+        std::string_view owner() const {return label.substr(0,label.find('['));}
+    };
+    static const std::vector<BuiltinHelp>& builtin_help() {
+        // The shapes select the same methods as concrete receivers. Only the
+        // labels expose widths and lengths, which are symbolic in type help.
+        static const auto groups=[] {
+            auto item=Type::named("T");
+            std::vector<BuiltinHelp> result{
+                {"Text",Type::text()}, {"Bytes",Type::bytes()}, {"Char",Type::character()},
+                {"List[T]",Type::list(item)}, {"Shared[T]",Type::shared(item)},
+                {"Array[T, N]",Type::array(item,0)}, {"Array[UInt[8], N]",Type::array(Type::natural(8),0)},
+                {"Int",Type::big_integer()}, {"Int[N]",Type::integer(64)},
+                {"UInt[N]",Type::natural(64)}, {"Float[N]",Type::floating(64)},
+                {"Range[T, S]",Type::named("Range")}, {"Enumerated[S]",Type::named("Enumerated")},
+                {"SequenceCursor[S, T]",Type::named("SequenceCursor")},
+                {"NumberedCursor[C, T]",Type::named("NumberedCursor")}
+            };
+            // More specific shapes contribute only their additional methods.
+            std::map<std::string_view,std::set<std::string_view>> seen;
+            for (auto& group:result) {
+                auto& known=seen[group.owner()];
+                hir::builtin_method_names(group.type,[&](std::initializer_list<const char*> names) {
+                    for (auto name:names) if (known.insert(name).second) group.members.emplace(name);
+                });
+            }
+            return result;
+        }();
+        return groups;
     }
     Suggestions complete(std::string_view line) {
         constexpr std::string_view letters="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
@@ -991,6 +1036,8 @@ public:
             if (!path.empty()) {
                 try {
                     auto name=spaces?spaces->lookup(path,{"<repl>",0,0}):std::string(path);
+                    if (help) for (const auto& group:builtin_help()) if (group.owner()==name)
+                        for (const auto& member:group.members) add(member);
                     type_methods(name,[&](const auto& method,const Type&) {
                         if (help || !instance_method(method)) add(method.name);
                     });
@@ -1010,6 +1057,8 @@ public:
         for (const auto& d:declarations_.structures) add(d.name);
         for (const auto& d:declarations_.enums) add(d.name);
         if (help) {
+            primitive_methods([&](const auto&,const Type& type) {add(primitive_owner(type));});
+            for (const auto& group:builtin_help()) add(group.owner());
             for (const auto& group:hir::core_methods_program().method_groups) add(group.target.nominal);
         } else {
             for (const auto& type:builtin_sums) add(type.nominal);
@@ -1213,6 +1262,17 @@ public:
             }
             if (dot==query.npos) {
                 bool found=false;
+                std::map<std::string,std::set<std::string,std::less<>>> groups;
+                for (const auto& group:builtin_help()) if (group.owner()==name)
+                    groups.emplace(group.label,group.members);
+                primitive_methods([&](const auto& method,const Type& type) {
+                    if (primitive_owner(type)==name) groups[type.display()].insert(method.name);
+                });
+                for (const auto& [label,members]:groups) {
+                    std::cout<<label<<'\n';
+                    for (const auto& member:members) std::cout<<"  "<<member<<'\n';
+                    found=true;
+                }
                 for (const auto& group:hir::core_methods_program().method_groups) {
                     if (group.target.nominal!=name) continue;
                     std::cout<<group.target.display()<<'\n';
@@ -1226,10 +1286,14 @@ public:
                     auto owner=std::string_view(name).substr(0,split);
                     auto member=std::string_view(name).substr(split+1);
                     bool found=false;
+                    for (const auto& group:builtin_help()) if (group.owner()==owner && group.members.contains(member)) {
+                        std::cout<<group.label<<"."<<member<<builtin_usage(group.type,member)<<'\n';
+                        return;
+                    }
                     type_methods(owner,[&](const auto& method,const Type& target) {
                         if (method.name!=member) return;
                         describe(method);
-                        if (!target.type_arguments.empty())
+                        if (!target.type_arguments.empty() || hir::local_extension_target(target))
                             std::cout<<"Self = "<<target.display()<<'\n';
                         found=true;
                     });

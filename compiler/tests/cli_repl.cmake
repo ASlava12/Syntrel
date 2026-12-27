@@ -1886,3 +1886,25 @@ function map_error[F](self: Self, transform: (E) -> F effects []) -> Result[T, F
 Transform only the error. A successful value passes through unchanged.
 Self = Result[T, E]
 ]=])
+
+repl([=[:complete :help Lis
+:complete List.
+:help List.get
+:help List.try_slice
+:help Shared.get
+:help Array.to_bytes
+:help Text.get
+:help Bytes.get
+:help Int.to_le_bytes
+:help Float.to_text
+:help Text.append
+]=] 1 [=[List
+List[T].get(index) -> Option[T]
+List[T].try_slice(start, stop[, step]) -> Result[List[T], SequenceError]
+Shared[T].get() -> T
+Array[UInt[8], N].to_bytes() -> Bytes
+Text.get(index) -> Option[Char]
+Bytes.get(index) -> Option[UInt[8]]
+Int[N].to_le_bytes() -> Bytes
+Float[N].to_text() -> Text
+]=] "E_NAME.*Text.append")

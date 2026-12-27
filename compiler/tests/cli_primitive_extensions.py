@@ -72,13 +72,18 @@ assert v{i}.tag() == "{kind}"
 
     for flags in ([], ["--jit"]):
         run(cli, "repl", *flags, stdin=imports + method + '''
+:complete :help UInt.ta
+:help UInt.tag
 :help b"x"[0].tag
 :complete b"x"[0].ta
 :complete (1 as UInt[16]).ta
 b"x"[0].tag()
 first(b"x")
 second(b"x")
-''', output='''function tag(self: Self) -> Text:
+''', output='''tag
+function tag(self: Self) -> Text:
+Self = UInt[8]
+function tag(self: Self) -> Text:
 tag
 "byte"
 "alpha"
