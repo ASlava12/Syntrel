@@ -8,7 +8,10 @@ import sys
 import time
 import termios
 
+enable = b"\x1b[?2004h"
+disable = b"\x1b[?2004l"
 master, slave = pty.openpty()
+original = termios.tcgetattr(slave)
 proc = subprocess.Popen([sys.argv[1], "repl"], stdin=slave, stdout=slave, stderr=slave,
                         env=dict(os.environ, TERM="xterm-256color"))
 os.close(slave)
@@ -53,8 +56,10 @@ def expect(end, *parts):
             if not data:
                 break
             out += data
-    if not complete() or any(part not in out and part not in rendered(out) for part in parts):
+    visible = out.replace(enable, b"").replace(disable, b"")
+    if not complete() or any(part not in visible and part not in rendered(visible) for part in parts):
         raise AssertionError((out, end, parts))
+    return out
 
 
 def send(data):
@@ -74,7 +79,7 @@ def command(text, *parts):
 
 
 try:
-    expect(b">>> ")
+    assert enable in expect(b">>> ")
     command('21 + 5', b'\n26\r\n')
     command('17 + 3', b'\n20\r\n')
     command('\x1b[A\x1b[A', b'\n26\r\n')
@@ -122,6 +127,27 @@ try:
         send(b'\t\tignore ' + reader + b'.ne\t()\n')
         expect(b'... ', reader + b'.next()')
     command('')
+    # Paste stays editable. Input markers may cross read boundaries, and a
+    # trailing newline in the clipboard must not submit any part of the cell.
+    for mode in ("interpret", "jit"):
+        command(":mode " + mode)
+        command("\x1b[200~[1, 2, 3]\n    |> (xs => xs.length())\x1b[201~", b"\n3\r\n")
+    command("from std import iter")
+    send(b"\x1b[200~range(10)\r\n    |> iter.nth(it, 5)\x1b[20")
+    send(b"1~")
+    assert disable not in expect(b"5)")
+    send(b"\r")
+    assert disable in expect(b">>> ", b"Some(value = 5)")
+    command("\x1b[A", b"Some(value = 5)")
+    command("\x1b[200~1 +\x1b[201~ 9", b"\n10\r\n")
+    command('\x1b[200~"""a\r\nb\rc\n\nd"""\x1b[201~', b'"a\\nb\\nc\\n\\nd"')
+    send('\x1b[200~val title = "ёж猫"\n\ntitle\n\x1b[201~'.encode())
+    send(b"\n")
+    result = expect(b">>> ", '"ёж猫"'.encode())
+    assert result.count(disable) == 1
+    command("title", '"ёж猫"'.encode())
+    command("\x1b[200~val invalid = 1\ninvalid + true\x1b[201~", b"error[E_TYPE]")
+    command("invalid", b"error[E_NAME]")
     command('val scratch = 7')
     command(':va\t', b'val scratch: Int')
     command(':dr\t scr\t')
@@ -129,9 +155,11 @@ try:
     command('scratch', b'\n"reused"\r\n')
     send(b':qui\t\n')
     # Drain terminal echo before libedit restores the tty in drain mode.
-    expect(b":quit\r\n")
+    expect(disable, b":quit\r\n")
     if proc.wait(timeout=5) != 0:
         raise AssertionError("unexpected REPL failure")
+    restored = termios.tcgetattr(master)
+    assert restored[0] == original[0] and restored[3] == original[3], (original, restored)
 finally:
     if proc.poll() is None:
         proc.kill()
