@@ -232,6 +232,33 @@ public function reduce[S: Iterable[C], C: Iterator[T], T](source: S, combine: (T
                 result = Some(combine(previous, item))
     return result
 
+public struct Remainder[C, T]:
+    module first: Option[T]
+    module cursor: Option[C]
+
+impl[C, T] Iterable[Remainder[C, T]] for Remainder[C, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+impl[C: Iterator[T], T] Iterator[T] for Remainder[C, T]:
+    function next(self: Self) -> Option[(T, Self)]:
+        if case Some(item) = self.first:
+            return Some((item, Remainder::[C, T](None, self.cursor)))
+        val cursor = self.cursor?
+        val (item, rest) = cursor.next()?
+        return Some((item, Remainder::[C, T](None, Some(rest))))
+
+## Collect the matching prefix. Keep the first nonmatch at the head of the lazy remainder.
+public function span[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T) -> Bool effects []) -> (List[T], Remainder[C, T]):
+    var prefix: List[T] = []
+    var cursor = source.iter()
+    while case Some((item, rest)) = cursor.next():
+        if not predicate(item):
+            return (prefix, Remainder::[C, T](Some(item), Some(rest)))
+        prefix.append(item)
+        cursor = rest
+    return (prefix, Remainder::[C, T](None, None))
+
 public struct Chained[L, R, C, D, T]:
     module left: L
     module right: R

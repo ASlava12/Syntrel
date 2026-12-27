@@ -123,6 +123,40 @@ function positions():
             else:
                 assert item == None
 
+const PARTS = range(5) |> iter.span(it, n => n < 2)
+
+function below_two(n: Int) -> Bool:
+    effects []
+    assert n <= 2, "predicate ran past boundary"
+    return n < 2
+
+function spans():
+    val (front, tail) = PARTS
+    assert front == [0, 1]
+    assert list.collect(tail) == [2, 3, 4]
+    # The source fails on another next(), even if no predicate runs.
+    val (before, boundary) = iter.span(Probe(3), n => n > 1)
+    assert before == [3, 2]
+    assert iter.nth(boundary, 0) == Some(1)
+    assert iter.nth(boundary, 0) == Some(1)
+    val (early, late) = iter.span(range(1000000000), below_two)
+    assert early == [0, 1]
+    assert list.collect_up_to(late, 3) == [2, 3, 4]
+    val values: List[Option[Int]] = [Some(1), None, Some(2)]
+    val (present, missing) = iter.span(values, x => x != None)
+    assert present == [Some(1)]
+    assert list.collect(missing) == [None, Some(2)]
+    val lines = text.lines("# settings\n# local\nport=80\n# note\nworkers=4")
+    val (comments, rest) = iter.span(lines, line => line.starts_with("#"))
+    assert comments == ["# settings", "# local"]
+    assert list.collect(rest) == ["port=80", "# note", "workers=4"]
+    assert list.collect(rest) == ["port=80", "# note", "workers=4"]
+    for size in range(10):
+        for stop in range(12):
+            val (prefix, suffix) = iter.span(range(size), n => n < stop)
+            assert prefix == list.collect(iter.filter(range(size), n => n < stop))
+            assert list.collect(iter.chain(prefix, suffix)) == list.collect(range(size))
+
 function check_positive(total: Int, n: Int) -> Result[Int, Text]:
     effects []
     if n == 1:
@@ -287,6 +321,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
     verify()
     skipped()
     positions()
+    spans()
     terminals()
     chained()
     pairs()

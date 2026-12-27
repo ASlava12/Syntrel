@@ -472,6 +472,15 @@ assert list.collect(piped) == [2, 4]
 """)
     execute(source, b"")
 
+    reject("from std import iter\nignore iter.span(range(3), n => n + 1)\n", b"E_TYPE")
+    reject("from std import iter\nignore iter.span(42, n => true)\n", b"Iterable[C]")
+    reject("""from std import iter
+function noisy(n: Int) -> Bool:
+    ignore stdout.write_line(f"{n}")
+    return true
+ignore iter.span(range(3), noisy)
+""", b"E_EFFECT")
+
     # The first outer Some is final, even for Some(None) or Some(Err).
     source.write_text("""\
 from std import iter, numbers, text
