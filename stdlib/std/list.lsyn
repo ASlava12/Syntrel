@@ -31,6 +31,17 @@ public function filter[T](values: List[T], predicate: (T) -> Bool effects []) ->
             output.append(value)
     return output
 
+## Transform each item once in traversal order. Collect Some values and skip None.
+public function filter_map[T, U, S: Iterable[C], C: Iterator[T]](values: S, transform: (T) -> Option[U] effects []) -> List[U]:
+    var output: List[U] = []
+    for value in values:
+        match transform(value):
+            case Some(item):
+                output.append(item)
+            case None:
+                pass
+    return output
+
 public function fold[T, A](values: List[T], initial: A, combine: (A, T) -> A effects []) -> A:
     var accumulator = initial
     for value in values:

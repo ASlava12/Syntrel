@@ -385,6 +385,40 @@ assert list.collect(piped) == [2, 4]
 """)
     execute(source, b"")
 
+    # Eager filter_map accepts any finite iterable and unwraps one layer.
+    source.write_text("""\
+from std import iter, list, numbers, result, text
+function positive(n: Int) -> Option[Text]:
+    if n > 1:
+        return Some(f"n={n}")
+    return None
+assert list.filter_map([], positive).is_empty()
+assert list.filter_map([1, 0, -1], positive).is_empty()
+assert list.filter_map(Array(2, 0, 3, 2), positive) == ["n=2", "n=3", "n=2"]
+assert list.filter_map(range(4), positive) == ["n=2", "n=3"]
+val xs: List[Option[Int]] = [Some(1), None, Some(3)]
+val offset = 4
+assert list.filter_map(xs, x => Some(x? + offset)) == [5, 7]
+assert list.filter_map(xs, x => Some(x)) == xs
+const KEPT = [Some(1), None, Some(3)] |> list.filter_map(it, x => Some(x? + 1))
+assert KEPT == [2, 4]
+val fields = text.split("1,x,2,1", ",")
+assert list.filter_map(fields, x => numbers.parse_int(x).ok()) == [1, 2, 1]
+val parsed = list.filter_map(fields, x => Some(numbers.parse_int(x)))
+val (values, errors) = result.partition(parsed)
+assert values == [1, 2, 1]
+assert errors == [numbers.IntParseError.InvalidSyntax]
+val saved = list.filter_map::[Int, Text]
+assert saved([2], positive) == ["n=2"]
+assert saved(range(4), positive) == ["n=2", "n=3"]
+val source = iter.map(range(6), x => x - 1)
+assert list.filter_map(transform = positive, values = source) == list.collect(iter.filter_map(source, positive))
+""")
+    execute(source, b"")
+    reject("from std import list\nval xs = list.filter_map([1], x => x + 1)\n", b"E_TYPE")
+    reject('from std import list, numbers\nval xs = list.filter_map(["1"], x => Some(numbers.parse_int(x)))\n',
+           b"E_MUST_USE")
+
     # Partition handles each outer Result and preserves both lists in
     # source order. A Result inside either payload still needs handling.
     source.write_text("""\

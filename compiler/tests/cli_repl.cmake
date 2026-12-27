@@ -190,6 +190,8 @@ repl([=[from std import iter, list
 :help iter.filter_map
 range(3) |> iter.filter_map(it, n => Some(n + 1)) |> list.collect
 [Some(1), None, Some(3)] |> iter.filter_map(it, x => Some(x? + 1)) |> list.collect
+:help list.filter_map
+[Some(1), None, Some(3)] |> list.filter_map(it, x => Some(x? + 1))
 :complete iter.li
 :help iter.limit
 range(8) |> iter.filter(it, n => n > 3) |> iter.map(it, n => n * n) |> list.collect
@@ -197,6 +199,9 @@ range(1000000000) |> iter.limit(it, count = 3) |> list.collect
 ]=] 0 [=[function filter_map[S: Iterable[C], C: Iterator[T], T, U](source: S, transform: (T) -> Option[U] effects []) -> FilterMapped[S, C, T, U]:
 Transform on demand, skipping only None. Some(Err(error)) keeps the error.
 [1, 2, 3]
+[2, 4]
+function filter_map[T, U, S: Iterable[C], C: Iterator[T]](values: S, transform: (T) -> Option[U] effects []) -> List[U]:
+Transform each item once in traversal order. Collect Some values and skip None.
 [2, 4]
 limit
 function limit[S: Iterable[C], C: Iterator[T], T](source: S, count: UInt[64]) -> Limited[S, C, T]:
@@ -480,6 +485,7 @@ collect
 collect_up_to
 contains
 filter
+filter_map
 find
 fold
 index_of

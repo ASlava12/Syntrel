@@ -88,6 +88,10 @@ function total(items: List[Int]) -> Int:
         read = f'from std import numbers as n\nval xs = {values}\nignore xs.try_map(n.parse_int)\n'
         repair(read, "xs.try_map(n.parse_int)", "list.try_map(xs, n.parse_int)", "from std import list")
         repair("from std import list as seq\n" + read, "xs.try_map(n.parse_int)", "seq.try_map(xs, n.parse_int)")
+    for values in ("[1, 2]", "Array(1, 2)"):
+        collect = ("function keep(n: Int) -> Option[Int]:\n    return Some(n)\n"
+                   f"val xs = {values}\nignore xs.filter_map(keep)\n")
+        repair(collect, "xs.filter_map(keep)", "list.filter_map(xs, keep)", "from std import list")
     assert "list.map" not in check("val xs = Array(1, 2)\nignore xs.map(n => n + 1)\n")
 
     groups = 'val outcomes: List[Result[Int, Text]] = [Ok(2)]\nval groups = outcomes.partition()\n'
