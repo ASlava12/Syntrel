@@ -4,6 +4,28 @@
 #include <algorithm>
 
 namespace lang::hir {
+void require_writable(const Local& local,const Place& p) {
+    if (!local.mutable_binding)
+        throw Diagnostic("E_MUTABILITY","inout requires a mutable binding",p.span,{{"immutable binding declared here",local.span}});
+    const Type* type=&local.type;
+    for (const auto& step:p.path) {
+        if (step.field) {
+            if (type->kind!=TypeKind::Struct || !type->mutable_fields.at(*step.field))
+                throw Diagnostic("E_MUTABILITY","inout cannot write through an immutable field",step.span);
+            type=&type->elements.at(*step.field);
+        } else {
+            if (!type->is_collection())
+                throw Diagnostic("E_MUTABILITY","inout index requires an Array or List",step.span);
+            type=&type->elements.at(0);
+        }
+    }
+    // Result-bearing collections carry one indivisible obligation.
+    // The whole collection can be lent, but not an individual
+    // Result-bearing indexed element until per-element tracking exists.
+    if (type->contains_result() && std::any_of(p.path.begin(),p.path.end(),[](const auto& step){return step.index!=nullptr;}))
+        throw Diagnostic("E_MUST_USE","inout of a Result-bearing indexed subplace requires per-element obligation tracking",p.span);
+}
+
 namespace {
 using Mode=ParameterMode;
 class Checker {
@@ -141,28 +163,6 @@ class Checker {
         throw Diagnostic("E_ACCESS","exclusive access or ownership transfer overlaps a reserved place; use disjoint locations or separate the operations",
             p.span,{{"conflicting place reserved here",old.place.span}});
     }
-    void writable(const Place& p) {
-        const auto& local=fn_.locals.at(p.root);
-        if (!local.mutable_binding)
-            throw Diagnostic("E_MUTABILITY","inout requires a mutable binding",p.span,{{"immutable binding declared here",local.span}});
-        const Type* type=&local.type;
-        for (const auto& step:p.path) {
-            if (step.field) {
-                if (type->kind!=TypeKind::Struct || !type->mutable_fields.at(*step.field))
-                    throw Diagnostic("E_MUTABILITY","inout cannot write through an immutable field",step.span);
-                type=&type->elements.at(*step.field);
-            } else {
-                if (!type->is_collection())
-                    throw Diagnostic("E_MUTABILITY","inout index requires an Array or List",step.span);
-                type=&type->elements.at(0);
-            }
-        }
-        // Result-bearing collections carry one indivisible obligation.
-        // The whole collection can be lent, but not an individual
-        // Result-bearing indexed element until per-element tracking exists.
-        if (type->contains_result() && std::any_of(p.path.begin(),p.path.end(),[](const auto& step){return step.index!=nullptr;}))
-            throw Diagnostic("E_MUST_USE","inout of a Result-bearing indexed subplace requires per-element obligation tracking",p.span);
-    }
     void note_write(const Place& p) {
         // Cell parameters are value snapshots, not ABI inout arguments.
         // Changes to them are visible in the editor after a successful cell.
@@ -172,7 +172,7 @@ class Checker {
     void reserve(Place p,Mode mode,std::size_t call_start) {
         if (mode==Mode::Inout) {
             if (contract_) throw Diagnostic("E_CONTRACT","contracts cannot mutate an argument through inout",p.span);
-            writable(p);
+            require_writable(fn_.locals.at(p.root),p);
             note_write(p);
             check_conflict(p);
         } else {

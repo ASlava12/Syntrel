@@ -315,8 +315,44 @@ val token = Shared(3)
     assert "immutable binding declared here" in immutable and "Use 'inout frozen'" not in immutable
     temporary = rejected(modes + "change(1)\n", "E_ACCESS", "Pass a mutable variable")
     assert "Use 'inout 1'" not in temporary
-    pipeline = rejected(modes + "x |> change\n", "E_ACCESS", "requires explicit inout")
-    assert "<pipe:" not in pipeline
+    places = modes + """struct Counter:
+    var count: Int
+    fixed: Int
+var c = Counter(0, 0)
+var values = [1, 2]
+function step(inout n: Int) -> Int:
+    n += 1
+    return n
+function add(delta: Int, inout target: Int):
+    target += delta
+"""
+    for call, old, edit in (
+            ("x |> change", "|> change", "|> inout change"),
+            ("x |> add((c.count |> step), inout it)", "|> step", "|> inout step"),
+            ("x |> change(it)", "it", "inout it"),
+            ("x |> change(n = it)", "it", "inout it"),
+            ("x |> add(3, it)", "it", "inout it"),
+            ("values[0] |> f", "|> f", "|> inout f"),
+            ("c.count |> f(it)", "it", "inout it"),
+            ("ignore frozen |> eat", "|> eat", "|> take eat"),
+            ("ignore x |> h(it)", "it", "take it"),
+            ("ignore token |> g", "|> g", "|> share g"),
+            ("ignore token |> keep(it)", "it", "share it"),
+            ("x |> borrow change", "borrow", "inout"),
+            ("x |> f(borrow it)", "borrow", "inout")):
+        hint = f"Replace '{old}' with '{edit}'" if old == "borrow" else f"Use '{edit}'"
+        pipeline = rejected(places + call + "\n", "E_ACCESS", hint)
+        assert "<pipe:" not in pipeline, pipeline
+        src.write_text(places + call.replace(old, edit) + "\n")
+        subprocess.run([cli, "check", src], capture_output=True, check=True, timeout=10)
+    for call, reason in (
+            ("frozen |> change", "'frozen' is immutable"),
+            ("c.fixed |> change", "immutable field"),
+            ("ignore c.count |> eat", "whole binding"),
+            ("(x + 1) |> change", "mutable variable"),
+            ("x |> eat(take it) |> change", "mutable variable")):
+        pipeline = rejected(places + call + "\n", "E_ACCESS", reason)
+        assert "Use '" not in pipeline and "<pipe:" not in pipeline, pipeline
     mismatch = rejected(modes + 'var text = "abc"\nf(text)\n', "E_ACCESS", "requires explicit inout")
     assert "Use 'inout text'" not in mismatch
     loan = rejected("""function eat(take n: Int) -> Int:

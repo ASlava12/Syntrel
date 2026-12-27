@@ -5710,6 +5710,15 @@ private:
         else if (arg.argument_mode==ParameterMode::Inout) message+=". This parameter cannot update the caller's binding";
         fail("E_ACCESS",message,mode_site(arg));
     }
+    // A pipeline substitutes a hidden binding for its input. Retain the
+    // original place and call spelling only while resolving that stage.
+    struct PipeArgument {
+        LocalId marker;
+        const Expression& source;
+        const Expr& call;
+        bool explicit_it;
+    };
+    const PipeArgument* pipe_argument_{};
     [[noreturn]] void required_mode(const Expr& arg,ParameterMode mode,const Type& expected,std::string subject) const {
         const std::string keyword(mode_keyword(mode));
         const auto site=mode_site(arg);
@@ -5717,11 +5726,30 @@ private:
         auto found=bindings_.find(arg.name);
         if (arg.kind==ExprKind::Name && found!=bindings_.end() && arg.specialization.empty()) {
             auto id=found->second.back();
+            const auto* pipe=pipe_argument_ && pipe_argument_->marker==id?pipe_argument_:nullptr;
+            if (pipe) {
+                auto place=expression_place(pipe->source);
+                if (!place) {
+                    if (mode==ParameterMode::Inout) message+=". Pass a mutable variable, field or indexed element";
+                    fail("E_ACCESS",message,site);
+                }
+                id=place->root;
+                if (!place->path.empty()) {
+                    if (mode==ParameterMode::Take)
+                        fail("E_ACCESS",message+". Transfer a whole binding, not a field or indexed element",site);
+                    if (mode==ParameterMode::Inout && output_.locals[id].mutable_binding) {
+                        try { require_writable(output_.locals[id],*place); }
+                        catch (const Diagnostic& problem) {
+                            fail("E_ACCESS",message,site,{{problem.what(),problem.span}});
+                        }
+                    }
+                }
+            }
             const auto& local=output_.locals[id];
             if (local.temporary || local.view || aliases_.contains(id) || numbered_sources_.contains(id) ||
-                arg.name.starts_with("<")) fail("E_ACCESS",message,site);
+                local.name.starts_with("<")) fail("E_ACCESS",message,site);
             if (mode==ParameterMode::Inout && !local.mutable_binding)
-                fail("E_ACCESS",message+". '"+arg.name+"' is immutable. Pass a mutable binding instead",
+                fail("E_ACCESS",message+". '"+local.name+"' is immutable. Pass a mutable binding instead",
                      site,{{"immutable binding declared here",local.span}});
             if (mode==ParameterMode::Take) {
                 auto param=id<output_.signature.parameters.size()?output_.signature.mode(id):ParameterMode::Value;
@@ -5730,9 +5758,15 @@ private:
                     fail("E_ACCESS",message+". Pass an owned value",site);
             }
             // Only print an edit for a source-level name of a compatible type.
-            if (!symbolic(expected) && expected!=local.type) fail("E_ACCESS",message,site);
-            if (mode!=ParameterMode::Share || local.type.is_shared()) {
-                message+=". Use '"+keyword+" "+arg.name+"'";
+            const auto& actual=pipe?pipe->source.type:local.type;
+            if (!symbolic(expected) && expected!=actual) fail("E_ACCESS",message,site);
+            if (mode!=ParameterMode::Share || actual.is_shared()) {
+                if (pipe && arg.argument_mode!=ParameterMode::Value)
+                    message+=". Replace '"+std::string(mode_keyword(arg.argument_mode))+"' with '"+keyword+"'";
+                else if (pipe && !pipe->explicit_it)
+                    message+=". Use '|> "+keyword+" "+pipe->call.name+"'";
+                else
+                    message+=". Use '"+keyword+" "+(pipe?"it":local.name)+"'";
                 if (mode==ParameterMode::Take) message+=" to transfer ownership";
             }
         } else if (mode==ParameterMode::Inout) {
@@ -8440,6 +8474,8 @@ private:
             auto local=bind(name,value.type,writable,s);
             output_.locals[local].temporary=true;
             auto invoked=[&] {
+                const PipeArgument pipe{local,value,*call,marker->span.begin!=call->span.begin};
+                llvm::SaveAndRestore<const PipeArgument*> scope(pipe_argument_,&pipe);
                 try { return expr(stage,nesting+1,expected); }
                 catch (...) {pop_scope();throw;}
             }();
