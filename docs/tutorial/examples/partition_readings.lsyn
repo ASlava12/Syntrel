@@ -12,3 +12,22 @@ function readings(line: Text) -> (List[Int], List[Text]):
 
 assert readings("12,bad, 3 ,bad,-4") == ([12, 3, -4], ["bad", "bad"])
 assert readings("1,,x") == ([1], ["", "x"])
+
+function numbered(line: Text) -> (List[(UInt[64], Int)], List[(UInt[64], Text)]):
+    return (
+        text.split(line, ",")
+        |> iter.map(it, parse)
+        |> result.partition_indexed(it, start = 1)
+    )
+
+val (values, errors) = numbered("12,bad, 3 ,bad,-4")
+assert values == [(1, 12), (3, 3), (5, -4)]
+assert errors == [(2, "bad"), (4, "bad")]
+assert numbered("1,,x") == ([(1, 1)], [(2, ""), (3, "x")])
+
+# Skip the header and keep the original line numbers.
+val rows = text.lines("amount\n12\nbad\n3\nbad")
+    |> iter.skip(it, 1)
+    |> iter.map(it, parse)
+    |> result.partition_indexed(it, start = 2)
+assert rows == ([(2, 12), (4, 3)], [(3, "bad"), (5, "bad")])

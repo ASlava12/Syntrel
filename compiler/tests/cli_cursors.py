@@ -667,6 +667,18 @@ val (words, reasons) = result.partition(recursive)
 assert words == ["done"]
 assert result.partition(reasons) == ([7],["inner"])
 assert result.partition([Ok(5), Err(5), Err(1), Ok(5)]) == ([5,5],[5,1])
+const NUMBERED = result.partition_indexed([Ok(2), Err("bad"), Ok(1), Err("bad")])
+assert NUMBERED == ([(0, 2), (2, 1)], [(1, "bad"), (3, "bad")])
+val empty_indexed: (List[(UInt[64], Int)], List[(UInt[64], Text)]) = result.partition_indexed([])
+assert empty_indexed == ([], [])
+val array_indexed = result.partition_indexed(Array(Err("fail"), Ok(1), Err("fail")), start = 1)
+assert array_indexed == ([(2, 1)], [(1, "fail"), (3, "fail")])
+val max: UInt[64] = 18446744073709551615
+val single: List[Result[Int, Text]] = [Err("last")]
+val (no_items, final_errors) = result.partition_indexed(single, max)
+assert no_items.is_empty() and final_errors == [(max, "last")]
+val checked = text.split("1,x,2", ",") |> iter.map(it, numbers.parse_int) |> result.partition_indexed
+assert checked == ([(0, 1), (2, 2)], [(1, numbers.IntParseError.InvalidSyntax)])
 function split(n: Int) -> Result[Int, Int]:
     if n % 2 == 0:
         return Ok(n)
@@ -676,6 +688,7 @@ match cursor.next():
     case Some((head, rest)):
         assert head == Ok(0)
         assert result.partition(rest) == ([2,4],[1,3,5])
+        assert result.partition_indexed(rest, 1) == ([(2,2),(4,4)], [(1,1),(3,3),(5,5)])
     case None:
         assert false
 """)
@@ -694,6 +707,22 @@ assert values == []
     reject("""from std import result
 val groups = result.partition([1, 2])
 """, b"E_INTERFACE")
+
+    # The maximum index is legal until a second item is actually produced.
+    source.write_text("""from std import result
+val max: UInt[64] = 18446744073709551615
+val both = result.partition_indexed([Ok(2), Err("bad")], max)
+""")
+    execute(source, b"", b"E_OVERFLOW")
+    reject('from std import result\nignore result.partition_indexed([Ok(2), Err("x")], -1)\n', b"E_LITERAL")
+    reject("from std import result\nignore result.partition_indexed([1, 2])\n", b"E_INTERFACE")
+    for item_type, item, unused in (("Result[Result[Int, Text], Bool]", "Ok(Ok(1))", "errors"),
+                                    ("Result[Int, Result[Int, Text]]", "Err(Ok(1))", "values")):
+        reject(f"""from std import result
+val xs: List[{item_type}] = [{item}]
+val (values, errors) = result.partition_indexed(xs)
+assert {unused}.is_empty()
+""", b"E_MUST_USE")
 
     # try_map pulls just enough input. Both the lazy source and the
     # transform guard against an extra call after the first failure.

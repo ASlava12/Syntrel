@@ -1423,6 +1423,14 @@ Split a finite iterable of results into (values, errors), preserving order withi
 ([2, 3], [std::numbers::IntParseError.InvalidSyntax])
 ]=])
 
+repl([=[from std import result
+:help result.partition_indexed
+result.partition_indexed([Ok(2), Err("x"), Ok(5), Err("x")], start = 1)
+]=] 0 [=[function partition_indexed[S: Iterable[C], C: Iterator[Result[T, E]], T, E](source: S, start: UInt[64] = 0) -> (List[(UInt[64], T)], List[(UInt[64], E)]):
+Keep the original position of each Ok and Err. Use start = 1 for line numbers.
+([(1, 2), (3, 5)], [(2, "x"), (4, "x")])
+]=])
+
 repl([=[function maybe() -> Option[Result[Int, Text]]:
     return Some(Ok(3))
 
