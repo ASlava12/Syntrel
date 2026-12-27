@@ -116,8 +116,8 @@ Compilation CompilerSession::compile(const std::vector<hir::Definition>& definit
     return compile_resolved({definitions,std::move(signatures)});
 }
 Compilation CompilerSession::compile(const hir::Program& program,std::span<const hir::Parameter> retained,
-                                     PrimitiveReceivers* receivers,hir::ResolvedAliases* aliases) {
-    auto ready=hir::prepare(program,limits_.semantic,retained,aliases);
+                                     PrimitiveReceivers* receivers,hir::ReplTypes* repl) {
+    auto ready=hir::prepare(program,limits_.semantic,retained,repl);
     if (!receivers) return compile_resolved(std::move(ready));
     PrimitiveReceivers owners;
     auto record=[&](const hir::Definition& def) {

@@ -113,11 +113,21 @@ with tempfile.TemporaryDirectory() as work:
     assert repl.stdout.splitlines() == ["42", "Int", "42"], repl
     # A list of pending Results must be consumed within the same REPL cell.
     guide = (examples.parent / "README.md").read_text(encoding="utf-8")
-    search, = [block for block in re.findall(r"^```text\n(.*?)^```", guide, re.M | re.S)
-               if "list.find(values, n => n > 3)" in block]
+    blocks = re.findall(r"^```text\n(.*?)^```", guide, re.M | re.S)
+    search, = [block for block in blocks if "list.find(values, n => n > 3)" in block]
+    builtin, = [block for block in blocks if ":help Iterator.next" in block]
+    inherited, = [block for block in blocks if ":help Pages.get" in block]
     for mode in ([], ["--jit"]):
         repl = run(cli, "repl", *mode, stdin=search + ":quit\n")
         assert not repl.stderr and repl.stdout.splitlines() == ["Option[Int].Some(value = 5)", "1"], repl
+        repl = run(cli, "repl", *mode, stdin=builtin + inherited + ":quit\n")
+        assert not repl.stderr and repl.stdout.splitlines() == [
+            "interface Input[Item]:",
+            "  function next(inout self: Self) -> Option[Item]",
+            "function next(self: Self) -> Option[(Item, Self)]",
+            "get", "remaining",
+            "function get(inout self: Self) -> Option[List[Item]]",
+        ], repl
     for mode in ("run", "jit"):
         for args, result in [(("square", "12"), "144"), (("next_byte", "255"), "0"),
                              (("clamp", "18", "0", "10"), "10")]:

@@ -2159,8 +2159,8 @@ private:
 };
 } // namespace
 
-static std::string documented_source(std::string_view source,std::size_t begin,std::size_t end) {
-    std::string result(source.substr(begin,end-begin));
+std::string documentation(std::string_view source,std::size_t begin) {
+    std::string result;
     std::vector<std::string_view> comments;
     auto line=source.rfind('\n',begin);
     while (line!=source.npos && line>0) {
@@ -2175,7 +2175,17 @@ static std::string documented_source(std::string_view source,std::size_t begin,s
         comments.push_back(comment);
         line=previous;
     }
-    for (auto it=comments.rbegin();it!=comments.rend();++it) {result+='\n';result+=*it;}
+    for (auto it=comments.rbegin();it!=comments.rend();++it) {
+        if (it!=comments.rbegin()) result+='\n';
+        result+=*it;
+    }
+    return result;
+}
+
+static std::string documented_source(std::string_view source,std::size_t begin,std::size_t end) {
+    std::string result(source.substr(begin,end-begin));
+    auto docs=documentation(source,begin);
+    if (!docs.empty()) result+='\n'+docs;
     return result;
 }
 

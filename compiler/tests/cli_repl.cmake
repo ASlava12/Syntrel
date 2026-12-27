@@ -1964,3 +1964,63 @@ repl([=[distinct type Port = UInt[16] where value > 0
 type Row[Element] = List[Element]
 :help Row.apend
 ]=] 1 "" "E_NAME.*Did you mean 'try_create'" "no REPL documentation for 'Port.to_le_bytes'" "Did you mean 'append'")
+
+# The diamond has one read method and the stricter inherited effect bound.
+repl([=[:help Input
+:help Iterator
+:help Context
+:help FallibleContext.close
+:help Iterable.iter
+:complete :help Input.n
+:complete Input.
+## Read one item.
+interface Read[T]:
+    ## Return one item.
+    function read(self: Self) -> T:
+        effects [identity]
+
+interface Left[T] extends Read[T]:
+    function read(self: Self) -> T:
+        effects []
+
+interface Right[T] extends Read[T]:
+    function ready(borrow self: Self) -> Bool
+
+## Both branches.
+interface Both[Value] extends Left[List[Value]], Right[List[Value]]:
+    function reset(inout self: Self)
+
+:help Read
+:help Both
+:help Both.read
+:complete :help Both.re
+:complete :help Bo
+:reset
+:help Input.next
+:complete :help Both.
+]=] 0 [=[interface Input[Item]:
+  function next(inout self: Self) -> Option[Item]
+interface Iterator[Item]:
+  function next(self: Self) -> Option[(Item, Self)]
+interface Context[Value]:
+  function provide(borrow self: Self) -> Value
+  function close(take self: Self) -> Unit
+function close(take self: Self) -> Result[Unit, Error]
+function iter(self: Self) -> Cursor
+next
+interface Read[T]:
+  function read(self: Self) -> T effects [identity]
+Read one item.
+interface Both[Value]:
+  function read(self: Self) -> List[Value] effects []
+  function ready(borrow self: Self) -> Bool
+  function reset(inout self: Self) -> Unit
+Both branches.
+function read(self: Self) -> List[Value] effects []
+Return one item.
+read
+ready
+reset
+Both
+function next(inout self: Self) -> Option[Item]
+]=])

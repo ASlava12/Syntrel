@@ -600,6 +600,37 @@ Port.try_create(0)
 
 В первом случае вы получите `Ok` с портом 80. Во втором — `Err` с причиной `ConstructionError.ConstraintViolation`. Команда `:help Port` напомнит условие `value > 0`.
 
+### Как узнать требования интерфейса
+
+Запустите `syntrel repl` и сравните два способа получить следующий элемент.
+
+```text
+:help Input
+:help Iterator.next
+```
+
+У `Input` метод `next(inout self: Self)` меняет сам источник и возвращает
+`Option[Item]`. У `Iterator` результат имеет тип `Option[(Item, Self)]`.
+Если пришёл `Some`, возьмите из пары элемент и новый итератор для следующего шага.
+
+Теперь опишите источник, который отдаёт по целой странице элементов.
+После каждого объявления оставьте пустую строку, чтобы REPL его принял.
+
+```text
+interface Source[T]:
+    function get(inout self: Self) -> Option[T]
+
+interface Pages[Item] extends Source[List[Item]]:
+    function remaining(self: Self) -> UInt[64]
+
+:complete :help Pages.
+:help Pages.get
+```
+
+В списке появятся `get` и `remaining`. Первый метод унаследован от `Source`.
+Посмотрите на его результат в справке. Вместо параметра `T` подставлен
+`List[Item]`, поэтому `get` возвращает `Option[List[Item]]`.
+
 ### Если забыли точное имя
 
 Попробуйте `:help List.apend`. В конце сообщения об ошибке появится `Did you mean 'append'?`. Повторите запрос с исправлением.

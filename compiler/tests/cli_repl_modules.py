@@ -13,6 +13,9 @@ def session(root, jit):
 ## First constant
 public const MAGIC = 1
 public type Payload = Bytes
+public interface Fetch[T]:
+    ## First reader
+    function fetch(self: Self) -> T
 struct Hidden:
     code: Int
 
@@ -74,6 +77,7 @@ public function read(x: Item[Int]) -> Int:
         send("function current() -> Int:\n    return api.read(Item(12))\n\ncurrent()", "13")
         send('from pkg.model import card\n{"x": card()}', '{"x": pkg::model::Card(label = "visible", ...)}')
         send(":help model.MAGIC", "const MAGIC = 1", "First constant")
+        send(":help model.Fetch.fetch\n42", "function fetch(self: Self) -> T", "First reader", "42")
         send(":help model.Payload\n:complete :help model.Payload.dec\n42", "type Payload = Bytes", "decode_utf8", "42")
         send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
@@ -87,6 +91,7 @@ public function read(x: Item[Int]) -> Int:
         send("import empty\nimport api\nfrom pkg.model import Item, score\napi.read(items[0])", "13")
         send("import extra\nfrom std import list\napi.read(items[0])", "13")
         send(":help model.MAGIC", "const MAGIC = 1", "First constant")
+        send(":help model.Fetch.fetch\n42", "function fetch(self: Self) -> T", "First reader", "42")
         send(":help model.Payload\n:complete :help model.Payload.dec\n42", "type Payload = Bytes", "decode_utf8", "42")
         send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
@@ -94,6 +99,7 @@ public function read(x: Item[Int]) -> Int:
         empty.write_text("")
         send(":reload\napi.read(items[0])\ncurrent()\nalias == token\nother", "14", "14", "true", "{1: 2}")
         send(":help model.MAGIC", "const MAGIC = 1", "Second constant")
+        send(":help model.Fetch.fetch\n42", "function fetch(self: Self) -> T", "Second reader", "42")
         send(":help model.Payload\n:complete :help model.Payload.enc\n42", "type Payload = Text", "encode_utf8", "42")
         send(":help score", "function score(x: Item[Int]) -> Int:", "Second version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
@@ -106,6 +112,7 @@ public function read(x: Item[Int]) -> Int:
         model.unlink()
         send("from std import numbers\n:reload\ncurrent()", "14")
         send(":help model.MAGIC", "const MAGIC = 1", "Second constant")
+        send(":help model.Fetch.fetch\n42", "function fetch(self: Self) -> T", "Second reader", "42")
         send(":help model.Payload\n:complete :help model.Payload.enc\n42", "type Payload = Text", "encode_utf8", "42")
         send(":help score", "function score(x: Item[Int]) -> Int:", "Second version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
@@ -458,4 +465,44 @@ Service.try_create(value: UInt[16]) -> Result[Service, ConstructionError]
 Returns Err(ConstructionError.ConstraintViolation) if the constraint fails.
 UInt[8].to_le_bytes() -> Bytes
 type Byte = UInt[8]
+""", result
+
+# A renamed generic parent is resolved in the declaring module, even when
+# the child itself is imported through a second alias.
+with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
+    (Path(work) / "model.lsyn").write_text("""module model
+interface Hidden:
+    function secret(self: Self) -> Int
+public interface Source[T]:
+    ## Fetch one value.
+    function get(inout self: Self) -> Option[T]
+""")
+    (Path(work) / "api.lsyn").write_text("""module api
+from model import Source as InputSource
+## A page of results.
+public interface Pages[T] extends InputSource[List[T]]:
+    function remaining(self: Self) -> UInt[64]
+""")
+    for options in ([], ["--jit"]):
+        result = subprocess.run([sys.argv[1], "repl", "--root", work, *options], input="""import api
+import model
+from api import Pages as Feed
+:complete :help Feed.
+:complete :help model.Hidden.
+:complete :help Hidden.
+:help api.Pages
+:help Feed.get
+:help Feed.gte
+:help model.Hidden.secret
+""", text=True, capture_output=True, timeout=10)
+        assert result.returncode == 1 and result.stderr.count("error[") == 2, result
+        assert "Did you mean 'get'?" in result.stderr and "error[E_VISIBILITY]" in result.stderr, result
+        assert result.stdout == """get
+remaining
+interface api.Pages[T]:
+  function get(inout self: Self) -> Option[List[T]]
+  function remaining(self: Self) -> UInt[64]
+A page of results.
+function get(inout self: Self) -> Option[List[T]]
+Fetch one value.
 """, result

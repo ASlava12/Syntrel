@@ -595,9 +595,19 @@ Signatures collect_signatures(const std::vector<Definition>& definitions, Limits
 void validate_cell_prefix(const Program& prefix,std::map<std::string,Span> bindings);
 // Optional REPL metadata. Alias chains share the resolver's immutable types.
 Type alias_help_type(const Type& resolved,const AliasDefinition& alias);
-using ResolvedAliases=std::map<std::string,std::shared_ptr<const Type>,std::less<>>;
+struct ReplTypes {
+    std::map<std::string,std::shared_ptr<const Type>,std::less<>> aliases;
+    struct Requirement {
+        std::shared_ptr<const Signature> schema;
+        std::optional<EffectMask> effects;
+        Span site;
+    };
+    using Requirements=std::map<std::string,Requirement,std::less<>>;
+    std::map<std::string,Requirements,std::less<>> interfaces;
+};
+std::string interface_help_type(const Type& type,const InterfaceDefinition& owner);
 PreparedProgram prepare(const Program& program,Limits limits={},std::span<const Parameter> retained={},
-                        ResolvedAliases* aliases=nullptr);
+                        ReplTypes* repl=nullptr);
 ResolvedFunction resolve(const Definition& definition, const Signatures& signatures, Limits limits = {});
 ResolvedFunction resolve_instance(const PreparedProgram& program,std::size_t index,Limits limits={});
 // Internal compiler stage: input is the result of resolve(), not arbitrary

@@ -1,6 +1,7 @@
 #include "symbol_display.hpp"
 #include "spelling_hint.hpp"
 #include "method_hints.hpp"
+#include "core_iteration.hpp"
 #include "compiler_stack.hpp"
 #include "sdk_metadata.hpp"
 #include "inferred_errors.hpp"
@@ -542,7 +543,7 @@ class Repl {
     CompilerSession compiler_;
     hir::Program declarations_;
     PrimitiveReceivers primitive_receivers_;
-    hir::ResolvedAliases resolved_aliases_;
+    hir::ReplTypes repl_types_;
     frontend::SourceUnit imports_;
     hir::Program library_;
     const std::string import_root_;
@@ -705,7 +706,7 @@ public:
         compiler_.clear_cache();
         declarations_={};
         primitive_receivers_.clear();
-        resolved_aliases_.clear();
+        repl_types_={};
         imports_={};
         library_={};
         project_={};
@@ -908,6 +909,7 @@ public:
             for (const auto& f:program.functions) emit(f.name);
             for (const auto& d:program.constants) emit(d.name);
             for (const auto& d:program.aliases) emit(d.name);
+            for (const auto& d:program.interfaces) emit(d.name);
             for (const auto& d:program.structures) emit(d.name);
             for (const auto& d:program.enums) emit(d.name);
         };
@@ -927,6 +929,7 @@ public:
         }
         if (help) {
             add("range");
+            for (const auto& def:hir::core_iteration_program().interfaces) add(def.name);
             primitive_methods([&](const auto&,const Type& type) {add(primitive_owner(type));});
             for (const auto& group:builtin_help()) add(group.owner());
             for (const auto& group:hir::core_methods_program().method_groups) add(group.target.nominal);
@@ -937,10 +940,23 @@ public:
             for (const auto& decl:program->aliases) if (decl.name==name) return &decl;
         return nullptr;
     }
+    const hir::InterfaceDefinition* interface_decl(std::string_view name) const {
+        for (const auto* program:{&declarations_,&library_,&hir::core_iteration_program()})
+            for (const auto& def:program->interfaces) if (def.name==name) return &def;
+        return nullptr;
+    }
     void type_member_names(std::string_view name,bool help,const MemberSink& add) const {
         if (auto decl=type_alias(name);decl && decl->distinct) add("try_create");
         if (help) {
-            if (auto alias=resolved_aliases_.find(name);alias!=resolved_aliases_.end()) {
+            if (auto def=interface_decl(name)) {
+                if (auto it=repl_types_.interfaces.find(name);it!=repl_types_.interfaces.end()) {
+                    for (const auto& [member,_]:it->second) add(member);
+                } else {
+                    for (const auto& method:def->methods) add(method.name);
+                }
+                return;
+            }
+            if (auto alias=repl_types_.aliases.find(name);alias!=repl_types_.aliases.end()) {
                 for (const auto& [member,_]:methods(*alias->second,library_)) add(member);
                 return;
             }
@@ -1138,7 +1154,6 @@ public:
         root_names(help,add);
         if (!help) {
             for (const auto& type:builtin_sums) add(type.nominal);
-            for (const auto& d:declarations_.interfaces) add(d.name);
             many({"val","var","function","return","if","else","elif","while","for","in","match","case",
                   "do","with","defer","assert","ignore","struct","enum","interface","extend","impl","type",
                   "from","import","as","true","false","and","or","not","pass","break","continue",
@@ -1251,6 +1266,52 @@ public:
             if (hint.accepts(field) && visible_field(type,field)) hint.consider(field);
         throw Diagnostic("E_NAME","no public member '"+std::string(member)+"' on "+type.display()+hint.suffix());
     }
+    bool describe_requirements(const hir::InterfaceDefinition& def,std::string_view member={}) const {
+        bool found=false;
+        auto show=[&](std::string_view name,const hir::Signature& sig,std::optional<EffectMask> effects,const Span* site) {
+            if (!member.empty() && member!=name) return;
+            found=true;
+            auto display=[&](const Type& type) {return hir::interface_help_type(type,def);};
+            std::string line=member.empty()?"  function ":"function ";
+            line+=name;
+            line+='(';
+            for (std::size_t i=0;i<sig.parameters.size();++i) {
+                if (i) line+=", ";
+                switch (sig.mode(i)) {
+                case ParameterMode::Value:break;
+                case ParameterMode::Borrow:line+="borrow ";break;
+                case ParameterMode::Inout:line+="inout ";break;
+                case ParameterMode::Take:line+="take ";break;
+                case ParameterMode::Share:line+="share ";break;
+                }
+                line+=sig.names.at(i)+": "+display(sig.parameters[i]);
+            }
+            line+=") -> "+display(sig.result);
+            if (effects) line+=" effects "+effects_str(*effects);
+            std::cout<<line<<'\n';
+            if (site && !member.empty()) {
+                auto docs=frontend::documentation(declaration_source(*site),site->begin);
+                if (!docs.empty()) std::cout<<docs<<'\n';
+            }
+        };
+        if (auto it=repl_types_.interfaces.find(def.name);it!=repl_types_.interfaces.end()) {
+            for (const auto& [name,requirement]:it->second)
+                show(name,*requirement.schema,requirement.effects,&requirement.site);
+        } else {
+            // Core interfaces are available before the first compiled cell.
+            for (const auto& method:def.methods) {
+                hir::Signature sig;
+                sig.result=method.result;
+                for (const auto& param:method.parameters) {
+                    sig.parameters.push_back(param.type);
+                    sig.names.push_back(param.name);
+                    sig.modes.push_back(param.mode);
+                }
+                show(method.name,sig,method.effect_upper,nullptr);
+            }
+        }
+        return found;
+    }
     void help(std::string_view query,const std::string& file,std::string& source) {
         constexpr std::string_view letters="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
         if (query.empty() || (query.find("::")!=query.npos &&
@@ -1318,6 +1379,15 @@ public:
                 if (!item.fields.empty()) std::cout<<")";
                 std::cout<<'\n';
             };
+            if (auto def=interface_decl(name)) {
+                header("interface",*def);
+                describe_requirements(*def);
+                if (repl_types_.interfaces.contains(name)) {
+                    auto docs=frontend::documentation(declaration_source(def->span),def->span.begin);
+                    if (!docs.empty()) std::cout<<docs<<'\n';
+                }
+                return;
+            }
             if (auto alias=type_alias(name)) {
                 std::cout<<frontend::describe_alias(declaration_source(alias->span),*alias)<<'\n';
                 return;
@@ -1375,7 +1445,9 @@ public:
                     auto owner=std::string_view(name).substr(0,split);
                     auto member=std::string_view(name).substr(split+1);
                     bool found=false;
-                    if (auto alias=resolved_aliases_.find(owner);alias!=resolved_aliases_.end() && !member.empty()) {
+                    if (auto def=interface_decl(owner);def && !member.empty() && describe_requirements(*def,member))
+                        return;
+                    if (auto alias=repl_types_.aliases.find(owner);alias!=repl_types_.aliases.end() && !member.empty()) {
                         auto decl=type_alias(owner);
                         if (decl && !decl->generic_parameters.empty())
                             return describe_value(hir::alias_help_type(*alias->second,*decl),library_,member);
@@ -1538,10 +1610,10 @@ public:
             candidate.functions.push_back(std::move(cell));
         }
         PrimitiveReceivers owners;
-        hir::ResolvedAliases type_aliases;
+        hir::ReplTypes next_types;
         auto* record=new_declarations || changed?&owners:nullptr;
         auto compile=[&] {
-            if (!library.namespaces) return compiler_.compile(candidate,{},record,record?&type_aliases:nullptr);
+            if (!library.namespaces) return compiler_.compile(candidate,{},record,record?&next_types:nullptr);
             auto combined=candidate;
             auto include=[](auto& target,const auto& additions) {
                 target.insert(target.end(),additions.begin(),additions.end());
@@ -1560,7 +1632,7 @@ public:
                         retained.push_back({binding.name,type,binding.span});
                 } else retained.push_back({binding.name,binding.value.type,binding.span});
             }
-            return compiler_.compile(combined,retained,record,record?&type_aliases:nullptr);
+            return compiler_.compile(combined,retained,record,record?&next_types:nullptr);
         };
         auto compiled=[&] {
             try {
@@ -1693,7 +1765,7 @@ public:
         }
         if (record) {
             primitive_receivers_=std::move(owners);
-            resolved_aliases_=std::move(type_aliases);
+            repl_types_=std::move(next_types);
         }
         if (!display.empty()) std::cout<<display<<'\n';
     }
@@ -1736,7 +1808,7 @@ int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
                 continue;
             }
             if (source.empty() && !command.starts_with("const ") && !command.starts_with("function ") &&
-                !command.starts_with("type ") && !command.starts_with("distinct "))
+                !command.starts_with("type ") && !command.starts_with("distinct ") && !command.starts_with("interface "))
                 documentation.clear();
             if (source.empty() && command.starts_with(':')) {
                 if (command==":quit") break;

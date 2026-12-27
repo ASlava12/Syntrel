@@ -17,6 +17,7 @@ inline constexpr Limits local_input{.source_bytes=SIZE_MAX,.tokens=SIZE_MAX,.ite
 
 // First production-language subset: ASCII functions, product/sum types and control flow.
 // Unsupported Syntax 1.0 constructs are diagnosed, not assigned new meanings.
+std::string documentation(std::string_view source,std::size_t begin);
 // Reads a parsed declaration's original signature and preceding ## comments.
 std::string describe_function(std::string_view source,const hir::Definition& function);
 std::string describe_alias(std::string_view source,const hir::AliasDefinition& alias);

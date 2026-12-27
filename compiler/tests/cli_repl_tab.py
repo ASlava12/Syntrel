@@ -92,6 +92,7 @@ try:
     command('val word = "ёж"')
     command('wor\t.sca\t()', b"\n2\r\n")
     command('from std import reader')
+    command(':help Inp\t.ne\t', b'function next(inout self: Self) -> Option[Item]')
     command(':help Lis\t.ge\t', b'List[T].get(index) -> Option[T]')
     command(':help reader.Lookahead.read_w\t', b'Collect up to count matching items.')
     command(':help files.read_text("missing").map_e\t', b'T = Text, E = FileError')

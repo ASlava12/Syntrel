@@ -2718,7 +2718,7 @@ public:
             }
         }
     }
-    PreparedProgram run(const Program& program,std::span<const Parameter> retained={},ResolvedAliases* aliases=nullptr) {
+    PreparedProgram run(const Program& program,std::span<const Parameter> retained={},ReplTypes* repl=nullptr) {
         index_variants();
         for (const auto& decl:program.constants) {
             if (decl.name.empty() || decl.name=="_" || declarations_.contains(decl.name) || aliases_.contains(decl.name) ||
@@ -2733,13 +2733,20 @@ public:
         for (const auto& [name,decl]:declarations_) resolve_declaration(name,decl->span);
         for (const auto& [name,decl]:enums_) resolve_declaration(name,decl->span);
         for (const auto& [name,decl]:aliases_) resolve_declaration(name,decl->span);
-        if (aliases) for (const auto& decl:program.aliases)
+        if (repl) for (const auto& decl:program.aliases)
             if (!decl.distinct)
-                aliases->emplace(decl.name,resolved_.at(decl.name));
+                repl->aliases.emplace(decl.name,resolved_.at(decl.name));
         for (const auto& binding:retained) check_retained(binding,binding.type);
         PreparedProgram out;
         out.namespaces=program.namespaces;
         for (const auto& [name,decl]:interfaces_) (void)interface_shape({name,decl->span});
+        // Retain the checked shape, including substituted parent arguments
+        // and the intersection of inherited effects. Never retain parent pointers.
+        if (repl) for (const auto& decl:program.interfaces) {
+            auto& members=repl->interfaces[decl.name];
+            for (const auto& [name,contract]:interface_shapes_.at(decl.name).methods)
+                members.emplace(name,ReplTypes::Requirement{contract.schema,contract.upper,contract.span});
+        }
         auto normalized=program.functions;
         for (const auto& decl:program.structures) {
             std::map<std::string_view,std::size_t> indices;
@@ -11023,6 +11030,12 @@ VerifiedModule compile(const std::vector<Definition>& definitions, Limits limits
     }
     return compile_prepared({definitions,collect_signatures(definitions,limits)},limits);
 }
+std::string interface_help_type(const Type& type,const InterfaceDefinition& owner) {
+    Signature labels;
+    labels.type_parameters.push_back("Self");
+    for (const auto& param:owner.generic_parameters) labels.type_parameters.push_back(param.name);
+    return display_pattern(type,&labels,owner.span);
+}
 Type alias_help_type(const Type& resolved,const AliasDefinition& alias) {
     // Restore the source parameter names only for display. A help query
     // must not specialize a program or impose extra work on normal builds.
@@ -11031,11 +11044,11 @@ Type alias_help_type(const Type& resolved,const AliasDefinition& alias) {
     std::size_t nodes=0;
     return substitute(resolved,labels,1,nodes,alias.span);
 }
-PreparedProgram prepare(const Program& program,Limits limits,std::span<const Parameter> retained,ResolvedAliases* aliases) {
+PreparedProgram prepare(const Program& program,Limits limits,std::span<const Parameter> retained,ReplTypes* repl) {
     const auto capacity=compiler_stack::type_capacity();
     return compiler_stack::run([&]{
         compiler_stack::TypeScope scope(capacity);
-        return TypeResolver(program,limits).run(program,retained,aliases);
+        return TypeResolver(program,limits).run(program,retained,repl);
     });
 }
 InspectedModule inspect_module(const Program& program,std::string module,Limits limits,std::set<std::string> client_modules) {
