@@ -734,6 +734,7 @@ class Parser {
                 auto before=pos_;
                 auto arg=expression();
                 arg.expression.argument_mode=mode;
+                if (mode!=hir::ParameterMode::Value) arg.expression.argument_mode_begin=tokens_[before-1].begin;
                 if (stage && pos_==before+1 && tokens_[before].text=="it" && arg.expression.kind==ExprKind::Name) {
                     arg.expression.kind=ExprKind::PipeInput;arg.expression.name.clear();
                 }
@@ -952,6 +953,7 @@ class Parser {
                     left={{ExprKind::Pipe,{std::move(left.expression),std::move(stage.expression)},{},{},span(marker)},Root::Pipeline,deep};
                     continue;
                 }
+                const auto mode_begin=peek().begin;
                 auto mode=hir::ParameterMode::Value;
                 if (take("borrow")) mode=hir::ParameterMode::Borrow;
                 else if (take("inout")) mode=hir::ParameterMode::Inout;
@@ -985,6 +987,7 @@ class Parser {
                         if (arg.argument_mode!=hir::ParameterMode::Value)
                             fail("E_ARGUMENT","pipeline input mode specified twice",target);
                         arg.argument_mode=mode;
+                        arg.argument_mode_begin=mode_begin;
                     }
                 }
                 stage.expression.callee_begin=member.begin;

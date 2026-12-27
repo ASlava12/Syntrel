@@ -145,6 +145,7 @@ Expr contract_identity(const Expr& source) {
     auto strip=[&](auto&& self,Expr& e)->void {
         e.span={};
         e.label_spans.clear();e.lambda_parameter_spans.clear();
+        e.argument_mode_begin=UINT64_MAX;
         for (auto& step:e.steps) step.span={};
         for (auto& child:e.args) self(self,child);
     };
@@ -5688,26 +5689,48 @@ private:
         }
         return {ExprKind::FunctionRef,std::move(type),{}, {},std::move(target),{},span};
     }
+    static std::string_view mode_keyword(ParameterMode mode) {
+        switch (mode) {
+        case ParameterMode::Inout:return "inout";
+        case ParameterMode::Take:return "take";
+        case ParameterMode::Share:return "share";
+        case ParameterMode::Borrow:return "borrow";
+        case ParameterMode::Value:return {};
+        }
+        return {};
+    }
+    static Span mode_site(const Expr& arg) {
+        if (arg.argument_mode_begin==UINT64_MAX || arg.argument_mode==ParameterMode::Value) return arg.span;
+        return {arg.span.file,arg.argument_mode_begin,arg.argument_mode_begin+mode_keyword(arg.argument_mode).size()};
+    }
+    [[noreturn]] static void unexpected_mode(const Expr& arg,ParameterMode required,std::string subject) {
+        auto message=subject+(required==ParameterMode::Borrow?" borrows its argument":" takes its argument by value");
+        message+=". Remove '"+std::string(mode_keyword(arg.argument_mode))+"'";
+        if (arg.argument_mode==ParameterMode::Take) message+=". This parameter does not request an ownership transfer";
+        else if (arg.argument_mode==ParameterMode::Inout) message+=". This parameter cannot update the caller's binding";
+        fail("E_ACCESS",message,mode_site(arg));
+    }
     [[noreturn]] void required_mode(const Expr& arg,ParameterMode mode,const Type& expected,std::string subject) const {
-        const std::string keyword=mode==ParameterMode::Inout?"inout":mode==ParameterMode::Take?"take":"share";
+        const std::string keyword(mode_keyword(mode));
+        const auto site=mode_site(arg);
         auto message=subject+" requires explicit "+keyword;
         auto found=bindings_.find(arg.name);
         if (arg.kind==ExprKind::Name && found!=bindings_.end() && arg.specialization.empty()) {
             auto id=found->second.back();
             const auto& local=output_.locals[id];
             if (local.temporary || local.view || aliases_.contains(id) || numbered_sources_.contains(id) ||
-                arg.name.starts_with("<")) fail("E_ACCESS",message,arg.span);
+                arg.name.starts_with("<")) fail("E_ACCESS",message,site);
             if (mode==ParameterMode::Inout && !local.mutable_binding)
                 fail("E_ACCESS",message+". '"+arg.name+"' is immutable. Pass a mutable binding instead",
-                     arg.span,{{"immutable binding declared here",local.span}});
+                     site,{{"immutable binding declared here",local.span}});
             if (mode==ParameterMode::Take) {
                 auto param=id<output_.signature.parameters.size()?output_.signature.mode(id):ParameterMode::Value;
                 if (param==ParameterMode::Borrow || param==ParameterMode::Inout || scoped_input(local.type) ||
                     readers_.contains(id) || numbering_.contains(id))
-                    fail("E_ACCESS",message+". Pass an owned value",arg.span);
+                    fail("E_ACCESS",message+". Pass an owned value",site);
             }
             // Only print an edit for a source-level name of a compatible type.
-            if (!symbolic(expected) && expected!=local.type) fail("E_ACCESS",message,arg.span);
+            if (!symbolic(expected) && expected!=local.type) fail("E_ACCESS",message,site);
             if (mode!=ParameterMode::Share || local.type.is_shared()) {
                 message+=". Use '"+keyword+" "+arg.name+"'";
                 if (mode==ParameterMode::Take) message+=" to transfer ownership";
@@ -5715,7 +5738,7 @@ private:
         } else if (mode==ParameterMode::Inout) {
             message+=". Pass a mutable variable, field or indexed element";
         }
-        fail("E_ACCESS",message,arg.span);
+        fail("E_ACCESS",message,site);
     }
     Expression resolve_indirect(const Expr& input,std::size_t nesting,std::optional<Expression> target={}) {
         auto span=input.span;
@@ -5742,7 +5765,7 @@ private:
             if ((required==ParameterMode::Inout || required==ParameterMode::Take || required==ParameterMode::Share) && supplied!=required)
                 required_mode(arg,required,type.elements[i],"argument "+std::to_string(i+1)+" of the function value");
             if (supplied!=ParameterMode::Value && supplied!=required)
-                fail("E_ACCESS","argument mode does not match function type",arg.span);
+                unexpected_mode(arg,required,"parameter "+std::to_string(i+1)+" of the function value");
             auto value=call_argument(arg,nesting+1,&type.elements[i]);
             if (value.type!=type.elements[i]) argument_mismatch(value,type.elements[i],i);
             out.argument_modes.push_back(required);
@@ -7108,11 +7131,12 @@ private:
         for (std::size_t i=0;i<input.args.size();++i) {
             auto required=sig.mode(positions[i]);
             auto supplied=input.args[i].argument_mode;
-            if (required==ParameterMode::Inout && supplied!=ParameterMode::Inout && !(i==0 && receiver))
+            if (required==ParameterMode::Inout && supplied!=ParameterMode::Inout &&
+                !(i==0 && receiver && supplied==ParameterMode::Value))
                 required_mode(input.args[i],required,sig.parameters.at(positions[i]),"mutating argument '"+sig.names.at(positions[i])+"'");
             if (required==ParameterMode::Take && supplied!=ParameterMode::Take) {
                 if (i==0 && receiver)
-                    fail("E_ACCESS","consuming receiver requires an explicit qualified call Type.method(take object, ...)",input.args[i].span);
+                    fail("E_ACCESS","consuming receiver requires an explicit qualified call Type.method(take object, ...)",mode_site(input.args[i]));
                 required_mode(input.args[i],required,sig.parameters.at(positions[i]),"consuming argument '"+sig.names.at(positions[i])+"'");
             }
             if (required==ParameterMode::Share && supplied!=ParameterMode::Share)
@@ -7123,7 +7147,7 @@ private:
                 supplied=ParameterMode::Value; // mark the operand after inference
             }
             if (supplied!=ParameterMode::Value && supplied!=required)
-                fail("E_ACCESS","explicit argument mode does not match parameter contract",input.args[i].span);
+                unexpected_mode(input.args[i],required,"parameter '"+sig.names.at(positions[i])+"'");
             out.argument_modes.push_back(required);
         }
         if (std::all_of(out.argument_modes.begin(),out.argument_modes.end(),[](auto m){return m==ParameterMode::Value;}))
@@ -8393,8 +8417,10 @@ private:
                 }
                 if (direct || indirect) {
                     auto mode=marker->argument_mode;
+                    const auto mode_begin=marker->argument_mode_begin;
                     *marker=source;
                     marker->argument_mode=mode;
+                    marker->argument_mode_begin=mode_begin;
                     auto invoked=expr(stage,nesting+1,expected);
                     auto* target=pipe_invocation(invoked);
                     if (index>=target->args.size()) fail("E_HIR","missing typed pipeline argument",s);

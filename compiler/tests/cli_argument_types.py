@@ -327,6 +327,36 @@ function relay(borrow n: Int) -> Int:
     assert "Use 'take n'" not in loan
     rejected(modes + "change(inout frozen)\n", "E_MUTABILITY", "requires a mutable binding")
 
+    # Point at the keyword, including when a pipeline rewrites its input.
+    passing = """function plain(n: Int) -> Int:
+    return n
+function peek(borrow n: Int) -> Int:
+    return n
+val p: (Int) -> Int effects [] = plain
+val b: (borrow Int) -> Int effects [] = peek
+var x = 1
+"""
+    for expression, keyword, subject in (
+            ("plain(n = inout x)", "inout", "parameter 'n' takes its argument by value"),
+            ("peek(take x)", "take", "parameter 'n' borrows its argument"),
+            ("p(borrow x)", "borrow", "parameter 1 of the function value"),
+            ("b(share x)", "share", "parameter 1 of the function value"),
+            ("x |> inout plain", "inout", "parameter 'n'"),
+            ("x |> plain(take it)", "take", "parameter 'n'"),
+            ("1 |> borrow plain", "borrow", "parameter 'n'"),
+            ("x |> share p", "share", "parameter 1 of the function value"),
+            ("plain(\n    n = borrow   x\n)", "borrow", "parameter 'n'")):
+        source = passing + "ignore " + expression + "\n"
+        prefix = source[:source.rindex(keyword)]
+        line = prefix.count("\n") + 1
+        column = len(prefix.rsplit("\n", 1)[-1]) + 1
+        error = rejected(source, "E_ACCESS", subject, f"{line}:{column}")
+        assert f"Remove '{keyword}'" in error and "<pipe:" not in error, error
+        assert error.splitlines()[-1].strip().endswith("|" + " " * column + "^" * len(keyword)), error
+        src.write_text(passing + "ignore " + expression.replace(keyword + " ", "") + "\n")
+        subprocess.run([cli, "check", src], capture_output=True, check=True, timeout=10)
+    rejected(modes + "change(borrow x)\n", "E_ACCESS", "Use 'inout x'", "13:8")
+
     # The source of a contextual type can follow the failing value.
     # Check the two locations independently of the order of evaluation.
     origin_note = "expected type inferred from this value"

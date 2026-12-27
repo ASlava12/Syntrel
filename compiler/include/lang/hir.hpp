@@ -85,6 +85,8 @@ struct Expr {
     // A pipeline flattens m.Type.method into one path. Lookup checks Type
     // before resolving method, and whitespace around dots is significant here.
     std::uint64_t module_member_begin{UINT64_MAX};
+    // Explicit argument keyword, including a mode before a pipeline stage.
+    std::uint64_t argument_mode_begin{UINT64_MAX};
     Span module_member_span() const {
         if (module_member_begin==UINT64_MAX) return callee_span();
         const auto first=name.find('.');

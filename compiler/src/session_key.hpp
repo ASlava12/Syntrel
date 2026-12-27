@@ -167,11 +167,13 @@ class QueryKeyWriter {
         table.emplace(std::move(storage),std::move(copy));
     }
     void write(const hir::Expr& expr) {
-        const auto& [kind,args,name,literal,span,target,labels,sites,types,owners,mask,mode,params,param_sites,joins,steps,callee_begin,module_member_begin]=expr;
+        const auto& [kind,args,name,literal,span,target,labels,sites,types,owners,mask,mode,params,param_sites,joins,steps,callee_begin,module_member_begin,argument_mode_begin]=expr;
         fields(kind,args,name,literal,span,target,labels,sites,types,owners,mask,mode,params,param_sites,joins,steps);
         // Keep identifiers relative to the call so relocating the entire
         // definition remains a hit. Mark absent tokens separately.
-        number((callee_begin!=UINT64_MAX?1:0) | (module_member_begin!=UINT64_MAX?2:0));
+        number((callee_begin!=UINT64_MAX?1:0) | (module_member_begin!=UINT64_MAX?2:0) |
+               (argument_mode_begin!=UINT64_MAX?4:0));
+        if (argument_mode_begin!=UINT64_MAX) number(span.begin-argument_mode_begin);
         if (callee_begin!=UINT64_MAX) number(callee_begin-span.begin);
         if (module_member_begin!=UINT64_MAX) number(module_member_begin-span.begin);
     }
