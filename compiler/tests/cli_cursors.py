@@ -289,6 +289,8 @@ function skip_test():
     for i in range(15):
         bytes = bytes + bytes
         items = items + items
+    assert iter.nth(bytes, 1048575) == Some(53)
+    assert iter.nth(items, 131071) == Some(4)
     assert list.collect(iter.skip(bytes, 1048574)) == [52, 53]
     assert list.collect(iter.skip(items, 131070)) == [3, 4]
     assert list.collect(iter.skip(items, 131072)).is_empty()
@@ -309,6 +311,7 @@ skip_test()
 from std import iter, list
 const LAST = list.collect(iter.skip(range(1000000000), 999999998))
 function check_ranges(max: UInt[64]):
+    assert iter.nth(range(1000000000), 999999999) == Some(999999999)
     assert LAST == [999999998, 999999999]
     assert list.collect(iter.skip(range(1000000000), 999999998)) == LAST
     val negative: Int = -3
@@ -369,6 +372,12 @@ function bad(items: List[Result[Int, Text]]):
 function bad():
     ignore iter.filter(range(3), n => n + 1)
 """, b"E_TYPE")
+    reject("from std import iter\nignore iter.nth(range(3), -1)\n", b"E_LITERAL")
+    reject("from std import iter\nignore iter.nth(42, 1)\n", b"Iterable[C]")
+    reject("""from std import iter
+val data: List[Result[Int, Text]] = [Err("bad"), Ok(1)]
+ignore iter.nth(data, 1)
+""", b"E_MUST_USE")
     reject("from std import iter\nignore iter.skip(range(3), -1)\n", b"E_LITERAL")
     reject("from std import iter\nignore iter.skip(42, 1)\n", b"Iterable[C]")
     reject("""from std import iter, result

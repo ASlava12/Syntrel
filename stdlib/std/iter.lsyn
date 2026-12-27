@@ -156,6 +156,12 @@ impl[C, T] Iterable[LimitCursor[C, T]] for LimitCursor[C, T]:
 public function limit[S: Iterable[C], C: Iterator[T], T](source: S, count: UInt[64]) -> Limited[S, C, T]:
     return Limited::[S, C, T](source, count)
 
+## Return the item at a zero-based index, or None if the source ends first.
+public function nth[S: Iterable[C], C: Iterator[T], T](source: S, index: UInt[64]) -> Option[T]:
+    for item in skip(source, index):
+        return Some(item)
+    return None
+
 ## Return the zero-based position of the first equal item in traversal order.
 public function index_of[S: Iterable[C], C: Iterator[T], T](source: S, target: T) -> Option[UInt[64]]:
     for (i, item) in enumerate(source):

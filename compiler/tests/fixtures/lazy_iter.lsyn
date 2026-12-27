@@ -92,6 +92,37 @@ function skipped():
                 index += 1
             assert index >= size and (index == count or index == size)
 
+const LAST_ITEM = range(1000000000) |> iter.nth(it, index = 999999999)
+
+function positions():
+    assert LAST_ITEM == Some(999999999)
+    assert iter.nth(Probe(1), 0) == Some(1)
+    assert iter.nth(Probe(3), 2) == Some(1)
+    assert iter.nth(iter.limit(Probe(0), 0), 0) == None
+    assert iter.nth(iter.filter(Probe(4), even), 1) == Some(2)
+    assert iter.nth("ёж猫", 2) == Some('猫')
+    assert iter.nth("ёж猫", 3) == None
+    assert iter.nth(b"abc", 1) == Some(98)
+    assert iter.nth(Array(4, 5), 1) == Some(5)
+    assert iter.nth(iter.chain([1, 2], range(3, 6)), 2) == Some(3)
+    val fields = text.split("name,price,stock", ",")
+    assert iter.nth(fields, 1) == Some("price")
+    assert iter.nth(fields, 0) == Some("name")
+    val values: List[Option[Int]] = [None, Some(7)]
+    assert iter.nth(values, 0) == Some(None)
+    assert iter.nth(values, 1) == Some(Some(7))
+    assert iter.nth(values, 2) == None
+    val max: UInt[64] = 18446744073709551615
+    assert iter.nth(values, max) == None
+    assert iter.nth(range(18446744073709551616), max) == Some(18446744073709551615)
+    for size in range(0 as UInt[64], 10):
+        for index in range(0 as UInt[64], 12):
+            val item = iter.nth(range(size), index)
+            if index < size:
+                assert item == Some(index)
+            else:
+                assert item == None
+
 function check_positive(total: Int, n: Int) -> Result[Int, Text]:
     effects []
     if n == 1:
@@ -255,6 +286,7 @@ function check_pair_lengths():
 function main() -> Result[ExitStatus, ConsoleError]:
     verify()
     skipped()
+    positions()
     terminals()
     chained()
     pairs()
