@@ -1,0 +1,41 @@
+function step(inout n: Int, limit: Int, bad: Int) -> Result[Option[Int], Int]:
+    n += 1
+    if n == bad:
+        return Err(n)
+    if n > limit:
+        return Ok(None)
+    return Ok(Some(n))
+
+function run_loop(inout n: Int, limit: Int, bad: Int, stop: Int) -> Result[Int, Int]:
+    var total = 0
+    while case Some(i) = step(inout n, limit, bad)?:
+        if i == stop:
+            break
+        if i == 2:
+            continue
+        total += i
+    return Ok(total)
+
+function reference(inout n: Int, limit: Int, bad: Int, stop: Int) -> Result[Int, Int]:
+    var total = 0
+    while true:
+        match step(inout n, limit, bad)?:
+            case Some(i):
+                if i == stop:
+                    break
+                if i == 2:
+                    continue
+                total += i
+            case None:
+                break
+    return Ok(total)
+
+for limit in range(0, 7):
+    for bad in range(0, 9):
+        for stop in range(0, 9):
+            var a = 0
+            var b = 0
+            val got = run_loop(inout a, limit, bad, stop)
+            val want = reference(inout b, limit, bad, stop)
+            assert got == want
+            assert a == b

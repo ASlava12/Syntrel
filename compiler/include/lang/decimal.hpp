@@ -131,6 +131,48 @@ inline std::vector<std::uint32_t> binary(std::string_view digits) {
     return detail::Converter<detail::decimal_base,detail::binary_base>::convert(chunks,powers);
 }
 
+// Parse signed decimal text into a fixed-width little-endian bit pattern.
+// 0 = success, 1 = invalid syntax, 2 = out of range. Syntax takes priority.
+// The output is zero on failure (inactive payload in the native Result).
+inline unsigned parse_fixed(std::string_view text,std::uint32_t width,bool signed_type,std::uint8_t* out) {
+    auto count=(static_cast<std::size_t>(width)+7)/8;
+    std::fill_n(out,count,0);
+    bool negative=text.starts_with('-');
+    if (negative || text.starts_with('+')) text.remove_prefix(1);
+    if (text.empty()) return 1;
+    auto first=text.find_first_not_of('0');
+    if (first==text.npos) return 0;
+    text.remove_prefix(first);
+    for (char c:text) if (c<'0' || c>'9') return 1;
+    if ((negative && !signed_type) || text.size()>width) return 2;
+    const auto magnitude_bits=width-static_cast<unsigned>(signed_type);
+    if (width<=64) {
+        std::uint64_t n=0;
+        if (std::from_chars(text.data(),text.data()+text.size(),n).ec!=std::errc{}) return 2;
+        if (magnitude_bits<64) {
+            auto bound=std::uint64_t{1}<<magnitude_bits;
+            if (n>bound || (n==bound && !negative)) return 2;
+        }
+        if (negative) n=0-n;
+        for (std::size_t i=0;i<count;++i) out[i]=static_cast<std::uint8_t>(n>>(8*i));
+    } else {
+        const auto words=binary(text);
+        // A signed minimum is the sole allowed magnitude with an extra bit.
+        auto bits=(words.size()-1)*32+std::bit_width(words.back());
+        if (bits>magnitude_bits && (!negative || bits!=width || !std::has_single_bit(words.back()) ||
+            std::any_of(words.begin(),words.end()-1,[](auto x){return x!=0;}))) return 2;
+        unsigned carry=negative;
+        for (std::size_t i=0;i<count;++i) {
+            auto byte=i/4<words.size()?(words[i/4]>>(8*(i%4)))&255u:0u;
+            auto value=negative?(255-byte)+carry:byte;
+            out[i]=static_cast<std::uint8_t>(value);
+            carry=value>>8;
+        }
+    }
+    if (width%8) out[count-1]&=(1u<<(width%8))-1;
+    return 0;
+}
+
 inline std::string magnitude(const std::vector<std::uint32_t>& words,bool negative) {
     std::vector<detail::Digits> powers;
     auto chunks=detail::Converter<detail::binary_base,detail::decimal_base>::convert(words,powers);

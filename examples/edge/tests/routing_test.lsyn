@@ -1,0 +1,91 @@
+from routing import provision, publish, dispatch, serve, Problem, Route, Response, Snapshot
+
+function initial() -> Result[Snapshot, Problem]:
+    return provision([("a.test", "alice"), ("b.test", "bob")])
+
+@test
+function grant_validation():
+    assert provision([("a.test", "alice"), ("a.test", "bob")]) == Err(Problem.DuplicateHost)
+    assert provision([("a.test", "")]) == Err(Problem.InvalidGrant)
+
+@test
+function isolation():
+    var table = match initial():
+        case Ok(snapshot):
+            snapshot
+        case Err(_):
+            assert false
+            return
+    assert publish(inout table, "bob", "b.test", 0, [Route("/", "B")]) == Ok(1)
+    assert publish(inout table, "alice", "b.test", 1, []) == Err(Problem.Forbidden)
+    assert publish(inout table, "alice", "c.test", 0, []) == Err(Problem.Forbidden)
+    assert dispatch(table, "b.test", "b.test", "/") == Response.Reply("B")
+    assert dispatch(table, "a.test", "b.test", "/") == Response.Misdirected
+    assert dispatch(table, "c.test", "c.test", "/") == Response.Misdirected
+    assert dispatch(table, "a.test", "a.test", "/") == Response.Missing
+
+@test
+function reload():
+    var table = match initial():
+        case Ok(snapshot):
+            snapshot
+        case Err(_):
+            assert false
+            return
+    assert publish(inout table, "alice", "a.test", 0, [Route("/", "first")]) == Ok(1)
+    val old = table
+    assert publish(inout table, "alice", "a.test", 1, [Route("/", "bad"), Route("bad", "x")]) == Err(Problem.InvalidPath)
+    assert publish(inout table, "alice", "a.test", 1, [Route("/", "1"), Route("/", "2")]) == Err(Problem.DuplicatePath)
+    assert dispatch(table, "a.test", "a.test", "/") == Response.Reply("first")
+    assert publish(inout table, "alice", "a.test", 1, [Route("/new", "second")]) == Ok(2)
+    assert publish(inout table, "alice", "a.test", 1, []) == Err(Problem.StaleRevision)
+    assert publish(inout table, "bob", "b.test", 0, [Route("/", "other")]) == Ok(1)
+    assert dispatch(table, "a.test", "a.test", "/new") == Response.Reply("second")
+    assert dispatch(table, "a.test", "a.test", "/") == Response.Missing
+    assert dispatch(old, "a.test", "a.test", "/") == Response.Reply("first")
+    assert dispatch(old, "a.test", "a.test", "/new") == Response.Missing
+
+function unexpected(body: Text) -> Text:
+    effects []
+    assert false
+    return body
+
+@test
+function handler_scope():
+    var table = match initial():
+        case Ok(snapshot):
+            snapshot
+        case Err(_):
+            assert false
+            return
+    assert publish(inout table, "alice", "a.test", 0, [Route("/", "A")]) == Ok(1)
+    assert serve(table, "b.test", "a.test", "/", unexpected) == Response.Misdirected
+    assert serve(table, "a.test", "a.test", "/other", unexpected) == Response.Missing
+    assert serve(table, "a.test", "a.test", "/", x => x + "!") == Response.Reply("A!")
+
+@test
+function mixed_keys():
+    var grants: List[(Text, Text)] = []
+    var entries: List[Route] = []
+    for i in range(0, 137):
+        val key = (i * 43) % 137
+        grants.append((f"h{key}.test", f"user{key}"))
+        entries.append(Route(f"/{key}", f"value{key}"))
+    var table = match provision(grants):
+        case Ok(value):
+            value
+        case Err(_):
+            assert false
+            return
+    assert publish(inout table, "user75", "h75.test", 0, entries) == Ok(1)
+    val old = table
+    for i in range(0, 137):
+        assert dispatch(table, "h75.test", "h75.test", f"/{i}") == Response.Reply(f"value{i}")
+    assert publish(inout table, "user75", "h76.test", 0, entries) == Err(Problem.Forbidden)
+    entries.append(Route("/43", "late"))
+    assert publish(inout table, "user75", "h75.test", 1, entries) == Err(Problem.DuplicatePath)
+    assert dispatch(table, "h75.test", "h75.test", "/43") == Response.Reply("value43")
+    assert publish(inout table, "user75", "h75.test", 1, [Route("/43", "new")]) == Ok(2)
+    assert dispatch(old, "h75.test", "h75.test", "/43") == Response.Reply("value43")
+    assert dispatch(table, "h75.test", "h75.test", "/43") == Response.Reply("new")
+    assert dispatch(table, "h76.test", "h76.test", "/43") == Response.Missing

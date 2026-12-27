@@ -74,6 +74,32 @@ with tempfile.TemporaryDirectory() as work:
     # decoding raw data, including bytes negative on signed-char hosts.
     path.write_bytes(bytes(range(256)) + b"\xff\xff")
     probe = directory / "probe.lsyn"
+    # Absolute offsets, including overlaps and strict out-of-range bounds.
+    probe.write_text(r'''@entry
+function main() -> Result[Unit]:
+    val raw = b"\xffababa\x00abab"
+    for pattern in [b"", b"\xff", b"ab", b"aba", b"abab", b"\x00ab", raw]:
+        for start in range(0 as UInt[64], 13):
+            for stop in range(0 as UInt[64], 13):
+                val first = raw.find(pattern, start, stop).value_or(99)
+                val last = raw.rfind(pattern, start, stop).value_or(99)
+                stdout.write_line(f"{first} {last}")?
+    assert raw.find(b"aba", 2, 6) == Some(3 as UInt[64])
+    assert raw.rfind(b"aba", 2, 5) == None
+    assert raw.rfind(b"", 0, ~0) == None
+    assert raw.find(b"", ~0, ~0) == None
+    return Ok(())
+''')
+    raw = b"\xffababa\x00abab"
+    expected = []
+    for pattern in (b"", b"\xff", b"ab", b"aba", b"abab", b"\x00ab", raw):
+        for start in range(13):
+            for stop in range(13):
+                hits = [search(pattern, start, stop) if start <= stop <= len(raw) else -1
+                        for search in (raw.find, raw.rfind)]
+                expected.append(" ".join(str(i if i >= 0 else 99) for i in hits) + "\n")
+    for command in modes(probe, directory):
+        run(command, stdout="".join(expected).encode())
     probe.write_text("""@entry
 function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     val raw = files.read_bytes(args[0])?
@@ -100,6 +126,18 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     assert raw.find(b"", 258) == Some(258 as UInt[64])
     assert raw.find(b"", 259) == None
     assert raw.find(b"", 18446744073709551615) == None
+    assert raw.rfind(b"\\xff") == Some(257 as UInt[64])
+    assert raw.rfind(b"\\xff\\xff") == Some(256 as UInt[64])
+    assert raw.rfind(b"\\xff\\xff", 257) == Some(255 as UInt[64])
+    assert raw.rfind(b"\\xff\\xff", 256) == None
+    assert raw.rfind(b"\\x00\\x01", 2) == Some(0 as UInt[64])
+    assert raw.rfind(raw) == Some(0 as UInt[64])
+    assert raw.rfind(b"") == Some(258 as UInt[64])
+    assert raw.rfind(b"", 0) == Some(0 as UInt[64])
+    assert raw.rfind(b"", 259) == None
+    assert raw.rfind(b"", 18446744073709551615) == None
+    assert raw.rfind(raw, 0) == None
+    assert raw[0:0].rfind(b"") == Some(0 as UInt[64])
     assert raw.count_byte(target) == 3
     assert raw.count_byte(0) == 1
     assert raw.count_byte(128) == 1
@@ -109,10 +147,77 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     for command in modes(probe, directory):
         run([*command, path])
 
+    # Compare literal tables with the dynamic set implementation at every
+    # offset. Both probes see high bytes, embedded NUL and duplicate values.
+    probe.write_text(r'''function compare(raw: Bytes, alphabet: Bytes):
+    for start in range(0 as UInt[64], raw.byte_length() + 2):
+        assert raw.find_any(b"\x00\x01\x80\xff\xff", start) == raw.find_any(alphabet, start)
+        assert raw.skip_any(b"\x00\x01\x80\xff\xff", start) == raw.skip_any(alphabet, start)
+    assert raw.skip_any(b"\x00\xff", 18446744073709551615) == raw.byte_length()
+    assert raw.find_any(b"\x00\xff", 18446744073709551615) == None
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, FileError]:
+    val raw = files.read_bytes(args[0])?
+    compare(raw, b"\x00\x01\x80\xff\xff")
+    compare(b"", b"\x00\x01\x80\xff\xff")
+    assert raw.skip_any(b"\xff\x00", 255) == 258
+    assert raw.find_any(b"\x00\xff", 1) == Some(255 as UInt[64])
+    return Ok(ExitStatus(0))
+''')
+    for command in modes(probe, directory):
+        run([*command, path])
+
+    # The table is part of the instruction, not a second live Bytes value.
+    probe.write_text('''val raw = b"x"
+assert raw.skip_any(b"xyz") == 1
+assert raw.find_any(b"xyz") == Some(0 as UInt[64])
+''')
+    for command in modes(probe, directory, "--blob-bytes", "1", "--blob-live-bytes", "1"):
+        run(command)
+
     probe.write_text(r"""from std import text
 
 @entry
 function main() -> Result[ExitStatus, FileError]:
+    assert text.starts_with("привет🌳", "привет")
+    assert text.starts_with("", "")
+    assert not text.starts_with("a", "🌳")
+    assert not text.starts_with("🌳", "🌲")
+    assert text.strip_prefix("привет🌳привет", "привет") == Some("🌳привет")
+    assert text.strip_prefix("abc", "abc") == Some("")
+    assert text.strip_prefix("abc", "") == Some("abc")
+    assert text.ends_with("отчёт.🌳", ".🌳")
+    assert text.ends_with("", "")
+    assert not text.ends_with("a", "🌳")
+    assert not text.ends_with("🌲", "🌳")
+    assert not text.ends_with("é", "e\u{301}")
+    assert text.strip_suffix("имя.🌳.🌳", ".🌳") == Some("имя.🌳")
+    assert text.strip_suffix("🌳", "🌳") == Some("")
+    assert text.strip_suffix("🌳", "") == Some("🌳")
+    assert text.strip_suffix("", "") == Some("")
+    assert text.strip_suffix("a\0б", "\0б") == Some("a")
+    assert text.strip_suffix("e\u{301}", "\u{301}") == Some("e")
+    assert text.strip_suffix("abc", "bcde") == None
+    assert text.strip_suffix("abc", "ab") == None
+    assert text.strip_suffix("abc", "BC") == None
+    assert text.strip_prefix("abc", "b") == None
+    assert text.contains("a\0б", "\0б")
+    assert text.contains("", "")
+    assert not text.contains("e\u{301}", "é")
+    assert text.rsplit_once("", "=") == None
+    assert text.rsplit_once("", "") == None
+    assert text.rsplit_once("日本語🌸", "") == None
+    assert text.rsplit_once("abc", "") == None
+    assert text.rsplit_once("abc", "x") == None
+    assert text.rsplit_once("=", "=") == Some(("", ""))
+    assert text.rsplit_once(".env", ".") == Some(("", "env"))
+    assert text.rsplit_once("archive.tar.gz", ".") == Some(("archive.tar", "gz"))
+    assert text.rsplit_once("аб🌳⇒в🌳⇒г", "🌳⇒") == Some(("аб🌳⇒в", "г"))
+    assert text.rsplit_once("ababa", "aba") == Some(("ab", ""))
+    assert text.rsplit_once("аааа", "ааа") == Some(("а", ""))
+    assert text.rsplit_once("a\0б\0в", "\0") == Some(("a\0б", "в"))
+    assert text.rsplit_once("e\u{301}", "é") == None
     assert text.split_once("", "=") == None
     assert text.split_once("abc", "") == None
     assert text.split_once("=", "=") == Some(("", ""))

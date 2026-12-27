@@ -1,0 +1,4 @@
+platform_arm64,epochs,batches,rotations_observed,observer_reads,incomplete_connections,seconds
+macOS,4,1048576,2045,221415,6922,95.386
+macOS,1,1048576,2045,225399,7044,112.263
+Linux,3,98304,192,18944,593,9.479

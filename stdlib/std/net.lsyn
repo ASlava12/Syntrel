@@ -1,0 +1,313 @@
+module std.net
+
+public enum Error:
+    Unavailable
+    IoFailure
+    AddressInUse
+    Closed
+    Busy
+
+@resource
+public struct Listener:
+    module token: UInt[64]
+
+@resource
+public struct Connection:
+    module token: UInt[64]
+
+# Private bridge to the execution-local registry. No system descriptor crosses it.
+function exchange(data: Bytes, operation: UInt[64], token: UInt[64]) -> (UInt[64], UInt[64], Bytes):
+    effects [io]
+    return tcp_exchange(data, operation, token)
+
+function exchange_pair(first: Bytes, operation: UInt[64], token: UInt[64], second: Bytes) -> (UInt[64], UInt[64], Bytes):
+    effects [io]
+    return tcp_exchange(first, operation, token, second)
+
+function exchange_range(path: Bytes, operation: UInt[64], token: UInt[64], offset: UInt[64], count: UInt[64]) -> (UInt[64], UInt[64], Bytes):
+    effects [io]
+    return tcp_exchange(path, operation, token, offset, count)
+
+function exchange_blocks(path: Bytes, operation: UInt[64], token: UInt[64], size: UInt[64], prefix: Bytes, blocks: List[Bytes]) -> (UInt[64], UInt[64], Bytes):
+    effects [io]
+    return tcp_exchange(path, operation, token, size, prefix, blocks)
+
+function check_status(status: UInt[64]) -> Result[Unit, Error]:
+    if status == 0:
+        return Ok(())
+    if status == 1:
+        return Err(Error.Unavailable)
+    if status == 3:
+        return Err(Error.AddressInUse)
+    if status == 4:
+        return Err(Error.Closed)
+    if status == 5:
+        return Err(Error.Busy)
+    return Err(Error.IoFailure)
+
+## Bind 127.0.0.1. Port zero requests an available port from the OS.
+public function listen_local(port: UInt[16] = 0) -> Result[Listener, Error]:
+    val (status, token, _) = exchange("".encode_utf8(), 0, port as UInt[64])
+    check_status(status)?
+    return Ok(Listener(token))
+
+extend Listener:
+    function port(borrow self: Self) -> Result[UInt[16], Error]:
+        return local_port(self.token)
+
+    function accept(borrow self: Self) -> Result[Connection, Error]:
+        val (status, token, _) = exchange("".encode_utf8(), 2, self.token)
+        check_status(status)?
+        return Ok(Connection(token))
+
+    function close(take self: Self):
+        ignore exchange("".encode_utf8(), 5, self.token)
+
+extend Connection:
+    ## Block until data arrives. None denotes EOF on the read side.
+    function read(borrow self: Self) -> Result[Option[Bytes], Error]:
+        val (status, _, data) = exchange("".encode_utf8(), 3, self.token)
+        check_status(status)?
+        if data.byte_length() == 0:
+            return Ok(None)
+        return Ok(Some(data))
+
+    ## Send all bytes. A failure may follow a partial write.
+    function write_all(borrow self: Self, data: Bytes) -> Result[Unit, Error]:
+        val (status, _, _) = exchange(data, 4, self.token)
+        return check_status(status)
+
+    function close(take self: Self):
+        ignore exchange("".encode_utf8(), 5, self.token)
+
+function local_port(token: UInt[64]) -> Result[UInt[16], Error]:
+    val (status, number, _) = exchange("".encode_utf8(), 1, token)
+    check_status(status)?
+    match number.try_as::[UInt[16]]():
+        case Ok(port):
+            return Ok(port)
+        case Err(_):
+            return Err(Error.IoFailure)
+
+## A server owns its listener and all nonblocking connections.
+@resource
+public struct Server:
+    module token: UInt[64]
+
+public struct Peer:
+    module owner: UInt[64]
+    module token: UInt[64]
+
+extend Peer:
+    function id(borrow self: Self) -> UInt[64]:
+        return self.token
+
+public enum Event:
+    Data(peer: Peer, chunk: Bytes)
+    Sent(peer: Peer)
+    Closed(peer: Peer)
+    TimedOut(peer: Peer)
+
+## Only wait_read produces file completions. Existing Event matches stay exhaustive.
+public enum ReadEvent:
+    Network(event: Event)
+    Loaded(data: Bytes)
+    Failed(error: FileError)
+
+public enum AppendEvent:
+    Network(event: Event)
+    Committed
+    Conflict
+    Failed(error: FileError)
+
+public enum ReplaceEvent:
+    Network(event: Event)
+    Committed
+    Conflict
+    Failed(error: FileError)
+
+function file_failure(code: UInt[64]) -> FileError:
+    match code:
+        case 1:
+            return FileError.Unavailable
+        case 2:
+            return FileError.InvalidPath
+        case 3:
+            return FileError.NotFound
+        case 4:
+            return FileError.PermissionDenied
+        case 5:
+            return FileError.NotRegular
+        case 6:
+            return FileError.TooLarge
+        case 12:
+            return FileError.NoSpace
+        case 13:
+            return FileError.PublishedWithCleanupError
+        case _:
+            return FileError.IoFailure
+
+## Optional deadline per read phase and write phase. Zero disables it.
+public function serve_local(port: UInt[16] = 0, timeout_ms: UInt[32] = 0) -> Result[Server, Error]:
+    val settings = ((timeout_ms as UInt[64]) << 16) + (port as UInt[64])
+    val (status, token, _) = exchange(b"", 6, settings)
+    check_status(status)?
+    return Ok(Server(token))
+
+function event(owner: UInt[64], status: UInt[64], id: UInt[64], bytes: Bytes) -> Result[Event, Error]:
+    val peer = Peer(owner, id)
+    if status == 10:
+        return Ok(Event.Data(peer, bytes))
+    if status == 11:
+        return Ok(Event.Sent(peer))
+    if status == 12:
+        return Ok(Event.Closed(peer))
+    if status == 13:
+        return Ok(Event.TimedOut(peer))
+    check_status(status)?
+    return Err(Error.IoFailure)
+
+extend Server:
+    function port(borrow self: Self) -> Result[UInt[16], Error]:
+        return local_port(self.token)
+
+    ## Wait for any client. A slow peer cannot block reads on another connection.
+    function wait(borrow self: Self) -> Result[Event, Error]:
+        val (status, id, bytes) = exchange(b"", 7, self.token)
+        return event(self.token, status, id, bytes)
+
+    ## None signals the caller's deadline. Existing connections are unaffected.
+    function wait_for(borrow self: Self, timeout_ms: UInt[32]) -> Result[Option[Event], Error]:
+        val op = ((timeout_ms as UInt[64]) << 8) + 13
+        val (status, id, bytes) = exchange(b"", op, self.token)
+        if status == 14:
+            return Ok(None)
+        return Ok(Some(event(self.token, status, id, bytes)?))
+
+    ## Start one background regular-file read. Use wait_read until Loaded or Failed.
+    function start_read(borrow self: Self, path: Text) -> Result[Unit, Error]:
+        val (status, _, _) = exchange(path.encode_utf8(), 15, self.token)
+        return check_status(status)
+
+    ## Read at most count bytes from offset. EOF yields an empty block.
+    ## Use wait_read until Loaded or Failed, just as for start_read.
+    function start_read_at(borrow self: Self, path: Text, offset: UInt[64], count: UInt[64]) -> Result[Unit, Error]:
+        val (status, _, _) = exchange_range(path.encode_utf8(), 25, self.token, offset, count)
+        return check_status(status)
+
+    ## Continue servicing network events during open and read.
+    function wait_read(borrow self: Self) -> Result[ReadEvent, Error]:
+        val (status, id, bytes) = exchange(b"", 16, self.token)
+        if status == 15:
+            return Ok(ReadEvent.Loaded(bytes))
+        if status == 16:
+            return Ok(ReadEvent.Failed(file_failure(id)))
+        return Ok(ReadEvent.Network(event(self.token, status, id, bytes)?))
+
+    ## Queue one conditional append. Completion follows fsync. The file slot
+    ## is shared with start_read. An error may follow a partial write.
+    function start_append(borrow self: Self, path: Text, data: Bytes, expected_size: UInt[64], expected_prefix: Bytes = b"") -> Result[Unit, Error]:
+        return self.start_append_blocks(path, [data], expected_size, expected_prefix)
+
+    function start_append_blocks(borrow self: Self, path: Text, data: List[Bytes], expected_size: UInt[64], expected_prefix: Bytes = b"") -> Result[Unit, Error]:
+        val (status, _, _) = exchange_blocks(path.encode_utf8(), 20, self.token, expected_size, expected_prefix, data)
+        return check_status(status)
+
+    ## Publish a staged file under the same guard as files.replace_bytes.
+    function start_replace(borrow self: Self, path: Text, data: List[Bytes], expected_size: UInt[64], expected_prefix: Bytes) -> Result[Unit, Error]:
+        val (status, _, _) = exchange_blocks(path.encode_utf8(), 23, self.token, expected_size, expected_prefix, data)
+        return check_status(status)
+
+    function wait_append(borrow self: Self) -> Result[AppendEvent, Error]:
+        val (status, id, bytes) = exchange(b"", 21, self.token)
+        if status == 19:
+            if id == 1:
+                return Ok(AppendEvent.Committed)
+            return Ok(AppendEvent.Conflict)
+        if status == 16:
+            return Ok(AppendEvent.Failed(file_failure(id)))
+        return Ok(AppendEvent.Network(event(self.token, status, id, bytes)?))
+
+    function wait_replace(borrow self: Self) -> Result[ReplaceEvent, Error]:
+        val (status, id, bytes) = exchange(b"", 24, self.token)
+        if status == 19:
+            if id == 1:
+                return Ok(ReplaceEvent.Committed)
+            return Ok(ReplaceEvent.Conflict)
+        if status == 16:
+            return Ok(ReplaceEvent.Failed(file_failure(id)))
+        return Ok(ReplaceEvent.Network(event(self.token, status, id, bytes)?))
+
+    ## Stop reading until the next send. The connection deadline still applies.
+    function pause_read(borrow self: Self, peer: Peer) -> Result[Unit, Error]:
+        if peer.owner != self.token:
+            return Err(Error.Closed)
+        val (status, _, _) = exchange(b"", 22, peer.token)
+        return check_status(status)
+
+    ## Watch one path per server, including replacement by rename.
+    function watch_file(borrow self: Self, path: Text) -> Result[Unit, Error]:
+        val (status, _, _) = exchange(path.encode_utf8(), 10, self.token)
+        return check_status(status)
+
+    ## None reports a change since watch_file or the previous notification.
+    function wait_or_change(borrow self: Self) -> Result[Option[Event], Error]:
+        val (status, id, bytes) = exchange(b"", 11, self.token)
+        if status == 14:
+            return Ok(None)
+        return Ok(Some(event(self.token, status, id, bytes)?))
+
+    ## Check without consuming the next notification.
+    function file_changed(borrow self: Self) -> Result[Bool, Error]:
+        val (status, changed, _) = exchange(b"", 12, self.token)
+        check_status(status)?
+        return Ok(changed != 0)
+
+    ## Close the listener permanently, keeping accepted connections alive.
+    ## Safe to repeat. Once drained, wait returns Error.Closed.
+    function stop_accepting(borrow self: Self) -> Result[Unit, Error]:
+        val (status, _, _) = exchange(b"", 19, self.token)
+        return check_status(status)
+
+    ## Accepted peers, including idle connections and pending writes.
+    function active_connections(borrow self: Self) -> Result[UInt[64], Error]:
+        val (status, count, _) = exchange(b"", 17, self.token)
+        check_status(status)?
+        return Ok(count)
+
+    ## Pause acceptance at this many active peers. Zero restores the default
+    ## unlimited mode. Lowering the limit never disconnects existing peers.
+    function set_connection_limit(borrow self: Self, limit: UInt[32]) -> Result[Unit, Error]:
+        val operation = ((limit as UInt[64]) << 8) + 18
+        val (status, _, _) = exchange(b"", operation, self.token)
+        return check_status(status)
+
+    ## Full payload length of pending writes, including partially sent buffers.
+    ## Each peer counts separately, even when immutable storage is shared.
+    function queued_bytes(borrow self: Self) -> Result[UInt[64], Error]:
+        val (status, size, _) = exchange(b"", 14, self.token)
+        check_status(status)?
+        return Ok(size)
+
+    ## One outstanding write per peer. Wait for Sent before sending again.
+    function send(borrow self: Self, peer: Peer, data: Bytes, finish: Bool = false) -> Result[Unit, Error]:
+        if peer.owner != self.token:
+            return Err(Error.Closed)
+        if finish:
+            val (status, _, _) = exchange(data, 9, peer.token)
+            return check_status(status)
+        val (status, _, _) = exchange(data, 8, peer.token)
+        return check_status(status)
+
+    function close(take self: Self):
+        ignore exchange(b"", 5, self.token)
+
+    ## Queue two buffers in order, with a single deadline and completion event.
+    function send_pair(borrow self: Self, peer: Peer, first: Bytes, second: Bytes, finish: Bool = false) -> Result[Unit, Error]:
+        if peer.owner != self.token:
+            return Err(Error.Closed)
+        if finish:
+            val (status, _, _) = exchange_pair(first, 9, peer.token, second)
+            return check_status(status)
+        val (status, _, _) = exchange_pair(first, 8, peer.token, second)
+        return check_status(status)

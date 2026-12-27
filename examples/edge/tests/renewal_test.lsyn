@@ -1,0 +1,29 @@
+from renewal import Decision, State, due, plan
+
+@test
+function fallback_window():
+    assert due(100, 200) == 150
+    assert due(0, 10 * 86400) == 576000
+    assert due(0, 90 * 86400) == 60 * 86400
+    assert due(0, 101) == 51
+
+@test
+function reconcile():
+    val nodes = ["b", "c", "a"]
+    val current = Some(State("a.test", 3, "issued", 100, 200))
+    assert plan("a.test", nodes, None, [], 100) == Some(Decision("order", 1, []))
+    assert plan("a.test", nodes, current, ["b"], 149) == Some(Decision("deploy", 3, ["a", "c"]))
+    assert plan("a.test", nodes, current, nodes, 149) == Some(Decision("wait", 3, []))
+    assert plan("a.test", nodes, current, nodes, 150) == Some(Decision("order", 4, []))
+    assert plan("a.test", nodes, current, [], 201) == Some(Decision("order", 4, []))
+    val pending = Some(State("a.test", 4, "pending", 0, 0))
+    assert plan("a.test", nodes, pending, [], 201) == Some(Decision("resume", 4, []))
+
+@test
+function refuse_ambiguous_state():
+    val current = Some(State("a.test", 3, "issued", 100, 200))
+    assert plan("a.test", ["b"], current, ["x"], 120) == None
+    assert plan("b.test", ["b"], current, [], 120) == None
+    assert plan("a.test", ["b"], current, [], 99) == None
+    assert plan("a.test", ["b"], None, ["b"], 100) == None
+    assert plan("a.test", ["b"], Some(State("a.test", 4, "creating", 0, 0)), [], 150) == None

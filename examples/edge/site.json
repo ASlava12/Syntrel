@@ -1,0 +1,4 @@
+[
+  {"path": "/", "body": "Syntrel"},
+  {"path": "/status", "body": "ready"}
+]

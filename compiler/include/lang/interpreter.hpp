@@ -26,6 +26,8 @@ Value interpret(const VerifiedModule& module, std::string_view entry,
                 const std::vector<Value>& arguments = {}, ExecutionLimits limits = {},
                 ExecutionMetrics* metrics = nullptr,const syntrel_console_sink* sink=nullptr,
                 FileAccess files=FileAccess::Unavailable,ProcessAccess processes=ProcessAccess::Unavailable);
+// Evaluate a checked, pure initializer with compiler resource accounting.
+Value interpret_constant(const VerifiedModule& module,std::string_view entry,unsigned bit_limit);
 // The private REPL entry transports interpreter Values directly. Shared
 // identities never enter the packed external ABI.
 // High 32 bits of interpreter callable IDs select a retained REPL module.

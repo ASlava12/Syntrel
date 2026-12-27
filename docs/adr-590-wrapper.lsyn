@@ -1,0 +1,13 @@
+struct Buffer:
+    var items: List[(Text, Text)]
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val count = args[0].parse_int::[UInt[64]]().value_or(0)
+    var buffer = Buffer([])
+    for i in range(0 as UInt[64], count):
+        val key = f"k{100000 + i}"
+        buffer.items.append((key, key))
+    assert buffer.items[count - 1][0] == f"k{99999 + count}"
+    stdout.write_line(f"{buffer.items.length()}")?
+    return Ok(())

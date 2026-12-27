@@ -1,5 +1,25 @@
 module std.result
 
+## Test for Ok without inspecting the payload.
+public function is_ok[T, E](outcome: Result[T, E]) -> Bool:
+    return outcome.is_ok()
+
+## Test for Err without inspecting the payload.
+public function is_err[T, E](outcome: Result[T, E]) -> Bool:
+    return outcome.is_err()
+
+## Keep Ok as Some and discard the error on Err.
+public function ok[T, E](outcome: Result[T, E]) -> Option[T]:
+    return outcome.ok()
+
+## Keep Err as Some and discard the successful value on Ok.
+public function err[T, E](outcome: Result[T, E]) -> Option[E]:
+    return outcome.err()
+
+## Return the value in Ok or the already evaluated fallback. Discards the error.
+public function value_or[T, E](outcome: Result[T, E], fallback: T) -> T:
+    return outcome.value_or(fallback)
+
 public function map_error[T, E, F](outcome: Result[T, E], transform: (E) -> F effects []) -> Result[T, F]:
     return outcome.map_error(transform)
 
@@ -19,3 +39,19 @@ public function map[T, E, U](outcome: Result[T, E], transform: (T) -> U effects 
 ## Continue with a fallible operation only on success.
 public function and_then[T, E, U](outcome: Result[T, E], next: (T) -> Result[U, E] effects []) -> Result[U, E]:
     return outcome.and_then(next)
+
+## Split a finite iterable of results into (values, errors), preserving order within each list.
+public function partition[S: Iterable[C], C: Iterator[Result[T, E]], T, E](source: S) -> (List[T], List[E]):
+    var values: List[T] = []
+    var errors: List[E] = []
+    for item in source:
+        match item:
+            case Ok(value):
+                values.append(value)
+            case Err(reason):
+                errors.append(reason)
+    return (values, errors)
+
+## Move Option outside Result. Ok(None) becomes None, and Err(e) becomes Some(Err(e)).
+public function transpose[T, E](outcome: Result[Option[T], E]) -> Option[Result[T, E]]:
+    return outcome.transpose()

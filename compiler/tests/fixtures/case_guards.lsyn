@@ -1,0 +1,94 @@
+function probe(inout trace: Int, n: Int) -> Bool:
+    trace = trace * 10 + n
+    return n % 2 == 0
+
+function choose(inout trace: Int, first: Option[Int], second: Option[Int]) -> Int:
+    return if case Some(n) = first if probe(inout trace, n):
+        n
+    elif case Some(n) = second if probe(inout trace, n):
+        n
+    else:
+        -1
+
+function next(inout reads: Int) -> Option[Int]:
+    reads += 1
+    if reads == 4:
+        return None
+    return Some(reads)
+
+function check(n: Int) -> Result[Bool, Int]:
+    if n < 0:
+        return Err(n)
+    return Ok(n > 0)
+
+function guarded(value: Result[Option[Int], Int]) -> Result[Int, Int]:
+    if case Some(n) = value? if check(n)?:
+        return Ok(n)
+    return Ok(0)
+
+function total(items: List[Option[Int]]) -> Result[Int, Int]:
+    var sum = 0
+    for case Some(n) in items if check(n)?:
+        sum += n
+    return Ok(sum)
+
+const POSITIVE = if case Some(n) = Some(3) if n > 0:
+    n
+else:
+    0
+assert POSITIVE == 3
+
+var trace = 0
+assert choose(inout trace, None, Some(2)) == 2
+assert trace == 2
+trace = 0
+assert choose(inout trace, Some(1), Some(4)) == 4
+assert trace == 14
+trace = 0
+assert choose(inout trace, Some(2), Some(4)) == 2
+assert trace == 2
+trace = 0
+assert choose(inout trace, Some(3), Some(5)) == -1
+assert trace == 35
+
+trace = 0
+var accepted: List[Int] = []
+for case Some(n) in [None, Some(1), Some(2), None, Some(4)] if probe(inout trace, n):
+    accepted.append(n)
+assert trace == 124 and accepted == [2, 4]
+
+var reads = 0
+trace = 0
+while case Some(n) = next(inout reads) if not probe(inout trace, n):
+    assert n == 1
+assert trace == 12 and reads == 2
+while case Some(n) = next(inout reads) if not probe(inout trace, n):
+    assert n == 3
+assert trace == 123 and reads == 4
+
+assert guarded(Err(-7)) == Err(-7)
+assert guarded(Ok(None)) == Ok(0)
+assert guarded(Ok(Some(-9))) == Err(-9)
+assert guarded(Ok(Some(0))) == Ok(0)
+assert guarded(Ok(Some(5))) == Ok(5)
+assert total([None, Some(0), Some(7)]) == Ok(7)
+assert total([Some(5), Some(-3), Some(-1)]) == Err(-3)
+
+trace = 0
+if case (x, 2) | (1, x) = (1, 2) if probe(inout trace, x):
+    assert false
+assert trace == 1
+
+# A failed guard ends the loop even when the pattern itself always matches.
+function until(inout reads: Int, limit: Int) -> Result[Int, Int]:
+    var count = 0
+    while case n = next(inout reads).value_or(0) if check(limit - n)?:
+        count += 1
+    return Ok(count)
+
+reads = 0
+assert until(inout reads, 3) == Ok(2)
+assert reads == 3
+reads = 0
+assert until(inout reads, 0) == Err(-1)
+assert reads == 1

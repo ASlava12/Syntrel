@@ -1,0 +1,18 @@
+from std import json
+from readiness import Challenge, Observation, ready
+
+@derive(StrictDeserialize)
+struct Check:
+    expected: Challenge
+    reports: List[Observation]
+
+@entry
+function main(nodes: List[Text]) -> ExitStatus:
+    with val rows = stdin.lines():
+        match json.read_line::[Check](inout rows):
+            case Ok(Some(check)):
+                if ready(nodes, check.expected, check.reports):
+                    return ExitStatus(0)
+                return ExitStatus(1)
+            case _:
+                return ExitStatus(2)

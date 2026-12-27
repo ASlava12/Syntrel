@@ -1,5 +1,7 @@
 """Feed fixed-size JSON Lines through a pipe or a temporary file."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import math
 import os
@@ -11,27 +13,75 @@ import tempfile
 import time
 
 
-def measure(command, block, mib, expected, path):
+def capture(stream):
+    # Drain even unexpected output so a full pipe cannot block the reader.
+    # Retain only a diagnostic prefix. A valid summary is a single short line.
+    prefix = stream.read(4096)
+    while stream.read(65536):
+        pass
+    return prefix
+
+
+def build_meter(work):
+    if not sys.platform.startswith("linux"):
+        return None
+    meter = Path(work) / "benchmark-wait"
+    subprocess.run(["cc", "-O2", Path(__file__).with_name("benchmark-wait.c"), "-o", meter], check=True)
+    return meter
+
+
+def measure(command, block, mib, expected, path, meter=None):
     if path is not None:
         command = [*command, path]
     started = time.monotonic()
-    with subprocess.Popen(command, stdin=subprocess.PIPE if path is None else subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
-        if p.stdin is not None:
-            try:
-                for _ in range(mib):
-                    p.stdin.write(block)
-                p.stdin.close()
-            except BrokenPipeError:
-                pass
-        _, status, usage = os.wait4(p.pid, 0)
-        p.returncode = os.waitstatus_to_exitcode(status)
-        elapsed = time.monotonic() - started
-        out, err = p.stdout.read(), p.stderr.read()
-        if p.returncode or err or out != expected:
-            raise RuntimeError((command, p.returncode, out, err))
-    rss = usage.ru_maxrss / (1024**2 if sys.platform == "darwin" else 1024)
-    return elapsed * 1000, rss, usage.ru_oublock
+    with ThreadPoolExecutor(max_workers=2) as readers, ExitStack() as stack:
+        launch = command
+        keep = ()
+        if meter:
+            # Keep the measurement separate from the application's output.
+            r, w = os.pipe()
+            report = stack.enter_context(os.fdopen(r, "rb"))
+            sender = stack.enter_context(os.fdopen(w, "wb"))
+            keep = (w,)
+            launch = [meter, str(w), *command]
+        p = stack.enter_context(subprocess.Popen(
+            launch, stdin=subprocess.PIPE if path is None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=keep))
+        if meter:
+            sender.close()
+        try:
+            stdout = readers.submit(capture, p.stdout)
+            stderr = readers.submit(capture, p.stderr)
+            broken = False
+            if p.stdin is not None:
+                try:
+                    with p.stdin:
+                        for _ in range(mib):
+                            p.stdin.write(block)
+                except BrokenPipeError:
+                    broken = True
+            # communicate()/wait() would reap the child before wait4 could
+            # collect its own peak RSS, independent of previous samples.
+            _, status, usage = os.wait4(p.pid, 0)
+            p.returncode = os.waitstatus_to_exitcode(status)
+            elapsed = time.monotonic() - started
+            out, err = stdout.result(), stderr.result()
+        except BaseException:
+            if p.returncode is None:
+                p.kill()
+                p.wait()
+            raise
+        status, peak, writes = p.returncode, usage.ru_maxrss, usage.ru_oublock
+        if meter:
+            data = report.read().split()
+            if status or len(data) != 3:
+                raise RuntimeError(("benchmark-wait failed", status, data, err))
+            child_status, peak, writes = map(int, data)
+            status = os.waitstatus_to_exitcode(child_status)
+        if broken or status or err or out != expected:
+            raise RuntimeError((command, status, out, err, "early close" if broken else ""))
+    rss = peak / (1024**2 if sys.platform == "darwin" else 1024)
+    return elapsed * 1000, rss, writes
 
 
 TOKENS = {
@@ -91,6 +141,7 @@ def main():
     parser.add_argument("--file", action="store_true", help="read a temporary JSONL file instead of a pipe")
     parser.add_argument("--mib", type=int, nargs="+", default=[1])
     parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--samples", action="store_true", help="print each measurement in CSV format instead of the summary")
     parser.add_argument("--measure-work", action="store_true",
                         help="report the minimum list work budget for one INFO row instead of timing")
     parser.add_argument("--warmup", action="store_true", help="check one untimed sample per mode before the series")
@@ -126,6 +177,7 @@ def main():
                "--list-work-bytes", str(max(512 * 1024**2, max(args.mib) * repeats * 4 * work)),
                "--file-io-bytes", str(max(args.mib) * len(block))]
     with tempfile.TemporaryDirectory() as work:
+        meter = build_meter(work)
         binary = Path(work) / "summary"
         if "aot" in args.modes:
             subprocess.run([args.cli, "build", program, binary], check=True)
@@ -143,8 +195,12 @@ def main():
                 commands[mode] = [sys.executable, root / "compiler/tests/log_reference.py"]
             else:
                 commands[mode] = [args.cli, mode, program]
-        print(f"warmup={args.warmup}, {args.profile}, {args.fields} fields, {args.runs} runs, {args.record_bytes} bytes per record including LF")
-        print("mode          MiB   median_ms      p95_ms   max_RSS_MiB    total_block_outputs")
+        source = "file" if args.file else "pipe"
+        if args.samples:
+            print("input,profile,record_bytes,fields,mode,MiB,run,ms,peak_RSS_MiB,block_outputs,binary_bytes")
+        else:
+            print(f"input={source}, warmup={args.warmup}, {args.profile}, {args.fields} fields, {args.runs} runs, {args.record_bytes} bytes per record including LF")
+            print("mode          MiB   median_ms      p95_ms   max_RSS_MiB    total_block_outputs       MiB/s")
         for mib in args.mib:
             path = None
             if args.file:
@@ -156,17 +212,27 @@ def main():
             samples = {mode: [] for mode in commands}
             if args.warmup:
                 for command in commands.values():
-                    measure(command, block, mib, expected, path)
+                    measure(command, block, mib, expected, path, meter)
             order = list(commands)
             for i in range(args.runs):
                 for mode in order:
-                    samples[mode].append(measure(commands[mode], block, mib, expected, path))
+                    sample = measure(commands[mode], block, mib, expected, path, meter)
+                    if args.samples:
+                        ms, rss, writes = sample
+                        size = Path(commands[mode][0]).stat().st_size if mode in ("aot", "baseline") else ""
+                        print(f"{source},{args.profile},{args.record_bytes},{args.fields},{mode},{mib},"
+                              f"{i+1},{ms:.3f},{rss:.4f},{writes},{size}", flush=True)
+                    else:
+                        samples[mode].append(sample)
                 order = order[1:] + order[:1]
+            if args.samples:
+                continue
             for mode, rows in samples.items():
                 times, rss, writes = zip(*rows)
                 p95 = sorted(times)[math.ceil(len(times) * .95)-1]
-                print(f"{mode:10} {mib:6} {statistics.median(times):11.2f} {p95:11.2f} "
-                      f"{max(rss):13.2f} {sum(writes):22}", flush=True)
+                median = statistics.median(times)
+                print(f"{mode:10} {mib:6} {median:11.2f} {p95:11.2f} "
+                      f"{max(rss):13.2f} {sum(writes):22} {1000*mib/median:11.2f}", flush=True)
 
 
 if __name__ == "__main__":

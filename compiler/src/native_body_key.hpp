@@ -40,8 +40,8 @@ class NativeBodyKey {
         fields(low,high);
     }
     void put(const FieldInvariant& atom) {
-        const auto& [left,right,constant,relation]=atom;
-        fields(left,right,constant,relation);
+        const auto& [left,right,constant,relation,left_measure,right_measure]=atom;
+        fields(left,right,constant,relation,left_measure,right_measure);
     }
     void put(const Type& type) {
         const auto& [kind,bits,policy,children,names,nominal,mutability,variants,args,
@@ -102,7 +102,7 @@ public:
         put(fn.blocks.size());
         put(reached);
         for (std::size_t n=0;n<fn.blocks.size();++n) if (reached[n]) {
-            const auto& [params,instructions,exit]=fn.blocks[n];
+            const auto& [params,instructions,exit,releases]=fn.blocks[n];
             fields(params,instructions.size());
             for (const auto& [result,op,args,literal,callee,span,index,variant,message,moved,tasks,joins]:instructions) {
                 literal_span_=&span;

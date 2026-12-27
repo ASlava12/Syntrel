@@ -1,0 +1,41 @@
+struct Payload:
+    rows: List[Text]
+    number: Int
+    data: Bytes
+
+enum Message:
+    Data(payload: Payload, text: Text)
+    Empty
+
+function keep(p: Payload) -> List[Text]:
+    return p.rows
+
+function quantity(p: Payload) -> Int:
+    return p.number
+
+function field(p: Payload) -> Bytes:
+    return p.data
+
+function unwrap(m: Message) -> List[Text]:
+    match m:
+        case Message.Data(p, _):
+            return p.rows
+        case Message.Empty:
+            return []
+
+function twice(p: Payload) -> (Bytes, Bytes):
+    return (p.data, p.data)
+
+function read_later(p: Payload) -> () -> Text effects []:
+    return () => p.rows[1]
+
+for i in range(0, 100):
+    val p = Payload(["abc", "def"], i, b"xyz")
+    assert keep(p) == ["abc", "def"]
+    assert quantity(p) == i
+    assert field(p) == b"xyz"
+    assert unwrap(Message.Data(p, "note")) == ["abc", "def"]
+    assert twice(p) == (b"xyz", b"xyz")
+    val f = read_later(p)
+    assert f() == "def"
+    assert f() == "def"

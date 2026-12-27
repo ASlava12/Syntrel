@@ -22,6 +22,8 @@ function explain(error: json.BindError) -> Text:
             return f"Смещение {offset}. Число вне диапазона"
         case json.BindError.Constraint(_, offset):
             return f"Смещение {offset}. Идентификатор должен быть положительным"
+        case json.BindError.UnknownField(key, offset):
+            return f"Смещение {offset}. Неизвестное поле {key}"
         case json.BindError.LengthMismatch(expected, actual, offset):
             return f"Смещение {offset}. Ожидалось элементов: {expected}, получено: {actual}"
         case json.BindError.Syntax(_):
@@ -43,21 +45,18 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 case Err(error):
                     stderr.write_line(explain(error))?
         case ["--file", path]:
-            val data = match files.read_bytes(path, max_bytes = 65536):
-                case Ok(bytes):
-                    bytes
-                case Err(FileError.TooLarge):
-                    stderr.write_line("Размер файла превышает 65536 байт")?
-                    return Ok(ExitStatus(1))
-                case Err(_):
-                    stderr.write_line("Не удалось прочитать файл")?
-                    return Ok(ExitStatus(1))
-            match json.deserialize_bytes::[Team](data):
+            match json.read_file::[Team](path, max_bytes = 65536):
                 case Ok(team):
                     return show(team)
-                case Err(json.ByteBindError.Encoding(EncodingError.InvalidUtf8(offset))):
+                case Err(json.ReadError.File(FileError.TooLarge)):
+                    stderr.write_line("Размер файла превышает 65536 байт")?
+                    return Ok(ExitStatus(1))
+                case Err(json.ReadError.File(FileError.InvalidUtf8(offset))):
                     stderr.write_line(f"Ошибка UTF-8 в байте {offset}")?
-                case Err(json.ByteBindError.Binding(error)):
+                case Err(json.ReadError.File(_)):
+                    stderr.write_line("Не удалось прочитать файл")?
+                    return Ok(ExitStatus(1))
+                case Err(json.ReadError.Binding(error)):
                     stderr.write_line(explain(error))?
         case _:
             stderr.write_line("Укажите один документ JSON или --file и путь")?

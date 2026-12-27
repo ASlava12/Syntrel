@@ -1,0 +1,79 @@
+from std import iter
+
+function source(inout calls: Int) -> List[Option[Int]]:
+    calls += 1
+    return [None, Some(1), Some(2), None, Some(3), Some(4), Some(5)]
+
+function guarded(n: Int) -> Option[Int]:
+    assert n <= 4
+    if n % 2 == 0:
+        return Some(n)
+    return None
+
+function pick() -> Int:
+    var total = 0
+    for case 1 | 3 | 5 in range(7):
+        total += 1
+    return total
+
+const SELECTED = pick()
+assert SELECTED == 3
+var calls = 0
+var trace = 0
+var cleanups = 0
+val item = 77
+for case Some(item) in source(inout calls):
+    defer:
+        cleanups += 1
+    if item == 2:
+        continue
+    if item == 4:
+        break
+    trace = trace * 10 + item
+assert calls == 1 and trace == 13 and cleanups == 4
+assert item == 77
+
+var positions: List[UInt[64]] = []
+for case (index, Some(_)) in enumerate(source(inout calls), start = 10):
+    positions.append(index)
+assert positions == [11, 12, 14, 15, 16]
+assert calls == 2
+
+var selected: List[Int] = []
+for case Some(n) in iter.map(range(1000), guarded):
+    selected.append(n)
+    if n == 4:
+        break
+assert selected == [0, 2, 4]
+
+var nested = 0
+for case Some(x) in [Some(1), None, Some(2)]:
+    for case [x, 0] in [[3, 0], [1], [4, 0]]:
+        nested += x
+    nested += x
+assert nested == 17
+
+var chars = 0
+for case '猫' in "a猫b猫":
+    chars += 1
+assert chars == 2
+for case _ in [1, 2]:
+    chars += 1
+assert chars == 4
+
+val entries: List[Option[Result[Int, Text]]] = [None, Some(Ok(7)), Some(Err("bad")), None]
+var successes: List[UInt[64]] = []
+var failures: List[UInt[64]] = []
+for case (index, Some(result)) in enumerate(entries, start = 1):
+    if result.is_ok():
+        successes.append(index)
+    else:
+        failures.append(index)
+assert successes == [2] and failures == [3]
+
+function unwrap(item: (Int, Option[Option[Result[Int, Text]]])) -> Result[Int, Text]:
+    while case (_, Some(Some(result))) = item:
+        return Ok(result?)
+    return Ok(0)
+assert unwrap((0, Some(Some(Err("bad"))))) == Err("bad")
+assert unwrap((1, Some(None))) == Ok(0)

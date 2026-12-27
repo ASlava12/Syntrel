@@ -1,0 +1,338 @@
+module journal
+import snapshot
+from integrity import checksum
+from std import json, reader
+from std.collections import Index, Set
+from std.reader import RecordError
+
+@derive(Serialize, StrictDeserialize)
+struct Entry:
+    seq: UInt[64]
+    op: Text
+    key: Text
+    value: Text
+
+@derive(Serialize, StrictDeserialize)
+public struct Change:
+    op: Text
+    key: Text
+    value: Option[Text]
+
+@derive(StrictDeserialize)
+struct BatchHeader:
+    seq: UInt[64]
+
+@derive(Serialize)
+struct Batch:
+    seq: UInt[64]
+    changes: List[Change]
+
+public struct Store:
+    module var data: Index[Text, Text]
+    module var count: UInt[64] = 0
+    module var size: UInt[64] = 0
+    module var deleted: Set[Text] = Set()
+    module base: Option[snapshot.Directory] = None
+    module var incomplete: Bool = false
+    module var origin: UInt[64] = 0
+    module var generation: UInt[64] = 0
+    module var rotating: Bool = false
+    module var cache: snapshot.Cache = snapshot.empty_cache()
+
+public enum CommitError:
+    File(reason: FileError)
+    Snapshot(problem: snapshot.Fault)
+
+public function empty() -> Store:
+    return Store(Index())
+
+public function encode_entry(seq: UInt[64], key: Text, value: Option[Text]) -> Option[Bytes]:
+    val entry = match value:
+        case Some(text):
+            Entry(seq, "put", key, text)
+        case None:
+            Entry(seq, "delete", key, "")
+    val body = json.encode_bytes(entry).ok()?
+    return Some(frame(body))
+
+function frame(body: Bytes) -> Bytes:
+    val sum = checksum(body)
+    return f"{sum}\t".encode_utf8() + body + b"\n"
+
+# Keys first encountered as deletions must exist in the checkpoint.
+# Collect them during pure replay and check them together before publication.
+function verify_deletes(borrow base: Option[snapshot.Directory], inout cache: snapshot.Cache, keys: List[Text]) -> Result[Bool, snapshot.Fault]:
+    if keys.is_empty():
+        return Ok(true)
+    if case Some(directory) = base:
+        return snapshot.contains_all(directory, inout cache, keys)
+    return Ok(false)
+
+# Later puts take precedence over a tombstone. A subsequent delete
+# removes that put but must never expose the original page again.
+function erase(inout draft: Index[Text, Text], inout deleted: Set[Text], overlay: Bool, inout needed: List[Text], key: Text) -> Bool:
+    val present = draft.remove(key).is_some()
+    if not overlay:
+        return present
+    if not present:
+        if deleted.contains(key):
+            return false
+        needed.append(key)
+    ignore deleted.add(key)
+    return true
+
+function apply_change(inout draft: Index[Text, Text], inout deleted: Set[Text], overlay: Bool, inout needed: List[Text], change: Change) -> Bool:
+    if change.op == "put":
+        if case Some(value) = change.value:
+            ignore draft.put(change.key, value)
+            return true
+    elif change.op == "delete" and change.value.is_none():
+        return erase(inout draft, inout deleted, overlay, inout needed, change.key)
+    return false
+
+# Validate in order against a private copy. Publish only after the last
+# change succeeds, even when one key occurs several times.
+function staged(borrow store: Store, borrow changes: List[Change]) -> Option[List[Text]]:
+    var needed: List[Text] = []
+    if changes.length() == 0:
+        return None
+    var draft = store.data
+    var deleted = store.deleted
+    for change in changes:
+        if not apply_change(inout draft, inout deleted, store.base.is_some(), inout needed, change):
+            return None
+    return Some(needed)
+
+# The sequence number may follow the array. Keep all edits private until End.
+function replay_batch(borrow store: Store, payload: Bytes, inout needed: List[Text]) -> Option[(Index[Text, Text], Set[Text])]:
+    var reader = json.object_reader_bytes(payload, "changes").ok()?
+    var draft = store.data
+    var deleted = store.deleted
+    var changed = false
+    while true:
+        match json.read_group::[BatchHeader, Change](inout reader).ok()??:
+            case json.Group.Item(change):
+                if not apply_change(inout draft, inout deleted, store.base.is_some(), inout needed, change):
+                    return None
+                changed = true
+            case json.Group.End(header, present):
+                if not present or not changed or header.seq != store.count + 1:
+                    return None
+                return Some((draft, deleted))
+    return None
+
+extend Store:
+    function length(borrow self: Self) -> UInt[64]:
+        return self.count
+
+    function byte_length(borrow self: Self) -> UInt[64]:
+        return self.size
+
+    function due(borrow self: Self) -> Bool:
+        return self.generation < 18446744073709551615 and (self.count >= 512 or self.size - self.origin >= 1048576)
+
+    function has_tail(borrow self: Self) -> Bool:
+        return self.incomplete
+
+    function key_count(borrow self: Self) -> UInt[64]:
+        assert self.base.is_none()
+        return self.data.length()
+
+    function get(borrow self: Self, key: Text) -> Option[Text]:
+        assert self.base.is_none()
+        return self.data.get(key)
+
+    function entries(borrow self: Self) -> List[(Text, Text)]:
+        assert self.base.is_none()
+        return self.data.entries()
+
+    function lookup(inout self: Self, keys: List[Text]) -> Result[List[Option[Text]], snapshot.Fault]:
+        var values: List[Option[Text]] = []
+        var missing: List[Text] = []
+        var positions: List[UInt[64]] = []
+        for key in keys:
+            match self.data.get(key):
+                case Some(value):
+                    values.append(Some(value))
+                case None:
+                    if self.base.is_some() and not self.deleted.contains(key):
+                        positions.append(values.length())
+                        missing.append(key)
+                    values.append(None)
+        if case Some(directory) = self.base if missing.length() > 0:
+            val found = snapshot.resolve(directory, inout self.cache, missing)?
+            for i in range(0 as UInt[64], positions.length()):
+                values[positions[i]] = found[i]
+        return Ok(values)
+
+    function encode_batch(inout self: Self, changes: List[Change]) -> Result[Option[Bytes], snapshot.Fault]:
+        match staged(self, changes):
+            case None:
+                return Ok(None)
+            case Some(needed):
+                if not verify_deletes(self.base, inout self.cache, needed)?:
+                    return Ok(None)
+        match json.encode_bytes(Batch(self.count + 1, changes)):
+            case Ok(body):
+                return Ok(Some(frame(b"B1:" + body)))
+            case Err(_):
+                return Ok(None)
+
+    function replay(inout self: Self, line: Bytes) -> Bool:
+        assert self.base.is_none()
+        var needed: List[Text] = []
+        return apply_record(inout self, line, inout needed)
+
+    # Apply an already typed single edit to a private, fully loaded draft.
+    # A missing delete never changes the draft or consumes a sequence.
+    function stage_entry(inout self: Self, key: Text, value: Option[Text]) -> Option[Bytes]:
+        assert self.base.is_none()
+        val row = encode_entry(self.count + 1, key, value)?
+        match value:
+            case Some(text):
+                ignore self.data.put(key, text)
+            case None:
+                if self.data.remove(key).is_none():
+                    return None
+        self.count += 1
+        self.size += row.byte_length()
+        return Some(row)
+
+    # After successful replacement the draft already holds every value.
+    # Only the journal coordinates change.
+    function rotated(inout self: Self, size: UInt[64]):
+        assert self.base.is_none() and self.due()
+        self.generation += 1
+        self.origin = size
+        self.size = size
+        self.count = 0
+
+    function commit(borrow self: Self, path: Text, prefix: Bytes, row: Bytes) -> Result[Bool, CommitError]:
+        if not prefix.starts_with(snapshot.CHECKPOINT):
+            return files.append_bytes(path, row, expected_size = self.size).map_error(reason => CommitError.File(reason))
+        if not self.rotating:
+            if case Some(directory) = self.base:
+                snapshot.verify_blocks(directory, self.cache).map_error(problem => CommitError.Snapshot(problem))?
+            return files.append_bytes(path, row, expected_size = self.size, expected_prefix = prefix).map_error(reason => CommitError.File(reason))
+        match prepare_rotation(self, row):
+            case Some(data):
+                return files.replace_bytes(path, data, expected_size = self.size, expected_prefix = prefix).map_error(reason => CommitError.File(reason))
+            case None:
+                # A concurrent rotation can invalidate page offsets while
+                # packing. Only classify conflicts before attempting publication.
+                if files.read_at(path, 0, snapshot.HEADER).map_error(reason => CommitError.File(reason))? != prefix:
+                    return Ok(false)
+                return Err(CommitError.File(FileError.IoFailure))
+
+    function compact(borrow self: Self) -> Option[List[Bytes]]:
+        var rows: List[Bytes] = []
+        var seq: UInt[64] = 0
+        for (key, value) in self.entries():
+            seq += 1
+            rows.append(encode_entry(seq, key, Some(value))?)
+        return Some(rows)
+
+function prepare_rotation(borrow store: Store, row: Bytes) -> Option[List[Bytes]]:
+    return snapshot.rotate(plan_rotation(store, row)?)
+
+public function plan_rotation(borrow store: Store, row: Bytes) -> Option[snapshot.Rotation]:
+    val directory = store.base?
+    var draft = store
+    var needed: List[Text] = []
+    if not apply_record(inout draft, row[:row.byte_length() - 1], inout needed):
+        return None
+    if not verify_deletes(store.base, inout draft.cache, needed).ok()?:
+        return None
+    return Some(snapshot.rotation(directory, draft.cache, draft.data.entries(), draft.deleted))
+
+function apply_record(inout store: Store, line: Bytes, inout needed: List[Text]) -> Bool:
+    match line.split_once(b"\t"):
+        case Some((tag, body)):
+            val sum = checksum(body)
+            if tag != f"{sum}".encode_utf8():
+                return false
+            if case Some(payload) = body.strip_prefix(b"B1:"):
+                match replay_batch(store, payload, inout needed):
+                    case Some((draft, deleted)):
+                        store.data = draft
+                        store.deleted = deleted
+                    case None:
+                        return false
+                store.count += 1
+                store.size += line.byte_length() + 1
+                return true
+            val entry = match json.deserialize_bytes::[Entry](body):
+                case Ok(value):
+                    value
+                case Err(_):
+                    return false
+            if entry.seq != store.count + 1:
+                return false
+            if entry.op == "put":
+                ignore store.data.put(entry.key, entry.value)
+            elif entry.op == "delete" and entry.value == "":
+                if not erase(inout store.data, inout store.deleted, store.base.is_some(), inout needed, entry.key):
+                    return false
+            else:
+                return false
+            store.count += 1
+            store.size += line.byte_length() + 1
+            return true
+        case None:
+            return false
+    return false
+
+public enum LoadError:
+    Read(reason: FileError)
+    Invalid(offset: UInt[64])
+    Snapshot(problem: snapshot.Fault)
+
+function replay_from[S: Input[Result[Bytes, FileError]]](inout src: S, inout store: Store) -> Result[Unit, LoadError]:
+    var rows = match reader.records(b"\n", require_separator = true):
+        case Ok(value):
+            value
+        case Err(_):
+            return Err(LoadError.Invalid(store.size))
+    while true:
+        match rows.read(inout src):
+            case Ok(Some(line)):
+                val offset = store.size
+                var needed: List[Text] = []
+                if not apply_record(inout store, line, inout needed):
+                    return Err(LoadError.Invalid(offset))
+                if not needed.is_empty():
+                    val valid = verify_deletes(store.base, inout store.cache, needed).map_error(problem => LoadError.Snapshot(problem))?
+                    if not valid:
+                        return Err(LoadError.Invalid(offset))
+            case Ok(None):
+                return Ok(())
+            case Err(RecordError.Incomplete):
+                store.incomplete = true
+                return Ok(())
+            case Err(RecordError.Read(reason)):
+                return Err(LoadError.Read(reason))
+            case Err(_):
+                return Err(LoadError.Invalid(store.size))
+    return Ok(())
+
+public function load(path: Text, prefix: Bytes, full: Bool, writing: Bool) -> Result[Store, LoadError]:
+    if prefix.starts_with(snapshot.CHECKPOINT):
+        return load_checkpoint(path, prefix, full, writing)
+    var store = empty()
+    with val src = files.chunks(path):
+        replay_from(inout src, inout store)?
+    return Ok(store)
+
+function load_checkpoint(path: Text, prefix: Bytes, full: Bool, writing: Bool) -> Result[Store, LoadError]:
+    val directory = snapshot.open_checkpoint(path, prefix).map_error(problem => LoadError.Snapshot(problem))?
+    var store = Store(Index(), size = directory.tail, base = Some(directory), origin = directory.tail, generation = directory.generation)
+    if full:
+        store = Store(Index(), size = directory.tail, origin = directory.tail, generation = directory.generation)
+        val pairs = snapshot.entries(directory).map_error(problem => LoadError.Snapshot(problem))?
+        for (key, value) in pairs:
+            ignore store.data.put(key, value)
+    var src = reader.chunks_from(directory.path, directory.tail)
+    replay_from(inout src, inout store)?
+    if writing and not full:
+        store.rotating = not store.incomplete and store.due()
+    return Ok(store)

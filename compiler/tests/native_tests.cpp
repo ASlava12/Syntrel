@@ -378,7 +378,7 @@ function relay(a: Float[32], b: Float[32]) -> Result[Float[32], ConsoleError]:
     parity(parse_text,{text("-1e-90")},Value::variant(parsed32,0,{bits(f32,0x80000000)}));
     parity(parse_text,{text("0_1.0")},Value::variant(parsed32,1,{Value::variant(Type::float_parse_error(),0,{})}));
     parity(parse_text,{text("3.5e38")},Value::variant(parsed32,1,{Value::variant(Type::float_parse_error(),1,{})}));
-    parity(parse_text,{text(std::string(4097,'9'))},Value::variant(parsed32,1,{Value::variant(Type::float_parse_error(),2,{})}));
+    parity(parse_text,{text(std::string(4097,'9'))},Value::variant(parsed32,1,{Value::variant(Type::float_parse_error(),1,{})}));
 
     Loaded format_text(verified,"format_text",optimization);
     parity(format_text,{bits(f64,0x3fb999999999999a)},text("0.1"));
@@ -1867,6 +1867,11 @@ struct Checked:
     low: Int
     high: Int
     invariant low <= high
+struct NonEmptyLabel:
+    value: Text
+    invariant not value.is_empty() and value.scalar_length() <= 1
+function accept_label(label: NonEmptyLabel) -> Text:
+    return label.value
 function greet(name: Text) -> Text:
     return "Привет, " + name + " 🌍"
 function inspect(value: Text) -> (UInt[64], UInt[64], Bytes):
@@ -1907,7 +1912,7 @@ function classify(value: Text) -> UInt[8]:
         case _:
             0 as UInt[8]
 )LANG");
-    Loaded greet(m,"greet",optimization),inspect(m,"inspect",optimization),decode(m,"decode",optimization),
+    Loaded accept_label(m,"accept_label",optimization),greet(m,"greet",optimization),inspect(m,"inspect",optimization),decode(m,"decode",optimization),
         order(m,"order",optimization),literals(m,"literals",optimization),repeated(m,"repeated",optimization),
         mixed(m,"mixed",optimization),echo(m,"echo",optimization),checked(m,"checked",optimization),
         select(m,"select",optimization),classify(m,"classify",optimization),make(m,"make",optimization);
@@ -1973,6 +1978,18 @@ function classify(value: Text) -> UInt[8]:
         return fn.invoke_values(packed.data(),packed.size(),out.data(),out.size(),100,20,128,512,128,512,
                                 &big_peak,&blob_peak,&site_id);
     };
+    std::vector<std::uint8_t> empty_label(8,0);
+    check(invoke(accept_label,empty_label)==SYNTREL_BAD_ARGUMENT && out==saved,"empty Text violates raw input invariant");
+    check(invoke(accept_label,invalid)==SYNTREL_BAD_ARGUMENT && out==saved,"invalid UTF-8 rejected before emptiness check");
+    const std::vector<std::uint8_t> two_ascii{2,0,0,0,0,0,0,0,'a','b'};
+    const std::vector<std::uint8_t> one_scalar{2,0,0,0,0,0,0,0,0xc3,0xa9};
+    check(invoke(accept_label,two_ascii)==SYNTREL_BAD_ARGUMENT && out==saved,"two scalars violate the raw input bound");
+    check(invoke(accept_label,one_scalar)==SYNTREL_OK && out[0]==2,"one scalar in two UTF-8 bytes");
+    out=saved;
+    auto nul_label=invalid;
+    nul_label.back()=0;
+    check(invoke(accept_label,nul_label)==SYNTREL_OK && out[0]==1 && out[8]==0,"single NUL is nonempty Text");
+    out=saved;
     check(invoke(greet,invalid)==SYNTREL_BAD_ARGUMENT && out==saved,"raw invalid Text rejected");
     check(invoke(decode,invalid)==SYNTREL_OK && !site_id && out[0]==1,"same bytes are data, decode Err");
     out=saved;invalid[0]=2;
@@ -3212,6 +3229,26 @@ function preserve_data(take data: List[(Text,Int)]) -> List[(Text,Int)]:
 function aggregate_return() -> List[(Text,Int)]:
     val data = [("aé😀", 123456789012345678901234567890)]
     return preserve_data(take data)
+function repeated(flag: Bool) -> (List[Text],List[Text],Text,Text,Int,Int):
+    val text = "aé😀"
+    val number = 123456789012345678901234567890
+    val data = [text]
+    var other = data
+    if flag:
+        other.append(text)
+    return (data,other,text,text,number,number)
+function carry(take item: (List[Text],Option[Text],Int), flag: Bool) -> (List[Text],Option[Text],Int):
+    if flag:
+        return item
+    val (items, _, count) = item
+    return (items,None,count)
+function branches(flag: Bool) -> ((List[Text],Option[Text],Int),(List[Text],Option[Text],Int)):
+    val input: (List[Text],Option[Text],Int) = (["one"],Some("two"),123456789012345678901234567890)
+    val first = carry(take input, flag)
+    var second = first
+    if flag:
+        second = carry(take second, false)
+    return (first,second)
 )LANG");
     Loaded local(m,"local",optimization),length(m,"length",optimization),alias(m,"aliases",optimization),
         two(m,"two",optimization),duplicate(m,"duplicated",optimization),block(m,"block",optimization),
@@ -3252,6 +3289,22 @@ function aggregate_return() -> List[(Text,Int)]:
     Loaded critical(direct,"terminal_failure",optimization);
     exact={};exact.blob_live_bytes=7;
     compare(direct,critical,{payload},exact);
+    Loaded repeated(m,"repeated",optimization),branches(m,"branches",optimization);
+    for (auto* entry:{&repeated,&branches}) for (bool flag:{false,true}) {
+        std::vector<Value> args{Value::boolean(flag)};
+        ExecutionMetrics measured;
+        interpret(m,entry->object.entry.name,args,{},&measured);
+        exact={};
+        exact.bigint_live_bytes=measured.peak_bigint_bytes;
+        exact.blob_live_bytes=measured.peak_blob_bytes;
+        exact.list_live_bytes=measured.peak_list_bytes;
+        compare(m,*entry,args,exact);
+        for (auto* limit:{&exact.bigint_live_bytes,&exact.blob_live_bytes,&exact.list_live_bytes}) {
+            --*limit;
+            compare(m,*entry,args,exact);
+            ++*limit;
+        }
+    }
     for (auto* entry:{&aggregate,&aggregate_return}) {
         ExecutionMetrics measured;
         auto expected=interpret(m,entry->object.entry.name,{}, {},&measured);

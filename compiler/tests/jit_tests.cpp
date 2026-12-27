@@ -38,6 +38,32 @@ void test_outcomes() {
     reject("E_TEST_MISMATCH",[&]{compare_test_outcomes(site,failed,other);});
     reject("E_TEST_MISMATCH",[&]{compare_test_outcomes(site,failed,limit);});
 }
+void local_releases() {
+    auto m=program(R"LANG(function factorial(n: Int) -> Int:
+    var result = 1
+    var remaining = n
+    while remaining > 1:
+        result *= remaining
+        remaining -= 1
+    return result
+)LANG");
+    ExecutionLimits limit;
+    limit.bigint_live_bytes=56;
+    ExecutionMetrics usage;
+    auto answer=interpret(m,"factorial",{big("30")},limit,&usage);
+    check(answer.str()=="265252859812191058636308480000000" && usage.peak_bigint_bytes==56,
+          "factorial exact result and reduced interpreter peak");
+    auto tight=limit;
+    tight.bigint_live_bytes=55;
+    reject("E_LIMIT",[&]{interpret(m,"factorial",{big("30")},tight);});
+    for (auto opt:{NativeOptimization::O0,NativeOptimization::O2}) {
+        auto jit=JitProgram::compile(m,"factorial",NativeOptions{{},opt});
+        ExecutionMetrics native;
+        check(jit.execute({big("30")},limit,&native)==answer && native.peak_bigint_bytes==56,
+              "factorial JIT releases match interpreter");
+        reject("E_LIMIT",[&]{jit.execute({big("30")},tight);});
+    }
+}
 void exact_results() {
     auto m=program(R"LANG(
 function echo(text: Text) -> List[Text]:
@@ -795,7 +821,7 @@ function chain(n: Int) -> Int:
 }
 int main() {
     try {
-        test_outcomes(); lifecycle(); exact_results(); managed_tasks(); budgets(); errors_and_snapshots(); dynamic_lists(); shared_identity(); callable_values(); closures();
+        test_outcomes(); lifecycle(); local_releases(); exact_results(); managed_tasks(); budgets(); errors_and_snapshots(); dynamic_lists(); shared_identity(); callable_values(); closures();
         std::cout<<"JIT lifetime and budgets: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

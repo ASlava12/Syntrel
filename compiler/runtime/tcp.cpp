@@ -1,0 +1,799 @@
+#include "lang/tcp.hpp"
+#include "lang/files.hpp"
+#include "task_cancellation.hpp"
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <cstring>
+#include "lang/file_runtime.h"
+#include "blob_storage.hpp"
+#include <map>
+#include <chrono>
+#include <climits>
+#include <set>
+#include <algorithm>
+#include <cerrno>
+#include <utility>
+#if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include "tcp_ready.hpp"
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace lang::tcp {
+#if defined(__unix__) || defined(__APPLE__)
+namespace {
+using Clock=std::chrono::steady_clock;
+#ifdef MSG_NOSIGNAL
+constexpr int send_flags=MSG_NOSIGNAL;
+#else
+constexpr int send_flags=0;
+#endif
+
+struct Descriptor {
+    int fd;
+    explicit Descriptor(int fd):fd(fd) {}
+    Descriptor(Descriptor&& other) noexcept:fd(std::exchange(other.fd,-1)) {}
+    ~Descriptor() { if (fd>=0) ::close(fd); }
+};
+// Observe the path, not an open descriptor: rename replaces its inode.
+struct FileMark {
+    dev_t device{};
+    ino_t inode{};
+    off_t size{};
+    time_t modified{}, changed{};
+    long modified_ns{}, changed_ns{};
+    int error{};
+    bool operator==(const FileMark&) const = default;
+};
+FileMark mark(const std::string& path) {
+    struct stat info{};
+    int result;
+    do { result=::stat(path.c_str(),&info); } while (result<0 && errno==EINTR);
+    if (result<0) {
+        FileMark missing;
+        missing.error=errno;
+        return missing;
+    }
+#ifdef __APPLE__
+    const auto m=info.st_mtimespec, c=info.st_ctimespec;
+#else
+    const auto m=info.st_mtim, c=info.st_ctim;
+#endif
+    return {info.st_dev,info.st_ino,info.st_size,m.tv_sec,c.tv_sec,m.tv_nsec,c.tv_nsec,0};
+}
+// At most one file operation per reactor. Only a read needs a size handshake.
+// Reuse the wake pipe and thread for consecutive writes. Input stays
+// pinned until completion under mutex, or until join on cancellation.
+struct FileJob {
+    Descriptor receive{-1}, notify{-1};
+    std::mutex mutex;
+    std::condition_variable decision;
+    std::atomic<bool> stop=false;
+    bool approved=false, writing=false;
+    uint64_t size=0;
+    uint64_t credits=UINT64_MAX;
+    files::ReadResult result{SYNTREL_FILE_UNAVAILABLE};
+    std::shared_ptr<void> reservation;
+    std::shared_ptr<const char> input_owner;
+    std::thread worker;
+    Commit next;
+    std::optional<ReadRange> range;
+    bool delivered=false;
+    bool replacing=false;
+    size_t input_size=0;
+    bool submitted=false, complete=false;
+
+    ~FileJob() { finish(nullptr); }
+    void finish(uint64_t* remaining) {
+        if (worker.joinable()) {
+            {
+                std::lock_guard lock(mutex);
+                stop=true;
+            }
+            decision.notify_one();
+            worker.join();
+        }
+        refund(remaining);
+    }
+    void refund(uint64_t* remaining) {
+        if (approved && remaining && *remaining!=UINT64_MAX) *remaining+=credits;
+        approved=false;
+    }
+    void wake(char phase) {
+        while (::write(notify.fd,&phase,1)<0 && errno==EINTR) {}
+    }
+    static bool permit(void* state,uint64_t size) {
+        auto& self=*static_cast<FileJob*>(state);
+        std::unique_lock lock(self.mutex);
+        if (self.stop) return false;
+        self.size=size;
+        self.wake('s');
+        self.decision.wait(lock,[&]{return self.approved || self.stop;});
+        return self.approved && !self.stop;
+    }
+    void run() {
+        tasks::cancellation=&stop;
+        std::unique_lock lock(mutex);
+        for (;;) {
+            decision.wait(lock,[&]{return submitted || stop;});
+            if (stop) break;
+            submitted=false;
+            const std::string_view input(input_owner.get(),input_size);
+            lock.unlock();
+            if (writing) {
+                files::Blocks payload{next.blocks.data(),next.blocks.size(),[](const void* src,size_t i) {
+                    return static_cast<const std::string_view*>(src)[i];
+                }};
+                result.status=files::commit_blocks(input,payload,credits,next.expected,next.prefix,replacing);
+            } else if (range) {
+                result=files::read_at(input,range->offset,range->count,UINT64_MAX,UINT64_MAX,credits,{this,permit});
+            } else {
+                result=files::read(input,UINT64_MAX,UINT64_MAX,credits,false,{this,permit});
+            }
+            lock.lock();
+            complete=true;
+            wake('d');
+        }
+        tasks::cancellation=nullptr;
+    }
+    bool submit(std::string_view input,WriteSource source,Commit* commit,bool replace,uint64_t cost,const ReadRange* slice) {
+        std::lock_guard lock(mutex);
+        if (source.retain) {
+            input_owner=source.retain(source.state);
+            if (!input_owner) return false;
+        } else {
+            auto copy=std::make_shared<const std::string>(input);
+            input_owner={copy,copy->data()};
+        }
+        input_size=input.size();
+        range=slice?std::optional<ReadRange>(*slice):std::nullopt;
+        delivered=false;
+        if (commit) next=std::move(*commit);
+        credits=cost;
+        replacing=replace;
+        approved=writing=commit!=nullptr;
+        complete=false;
+        submitted=true;
+        decision.notify_one();
+        return true;
+    }
+    bool start(ReadyQueue& ready) {
+        int fds[2];
+#ifdef __linux__
+        if (::pipe2(fds,O_CLOEXEC)<0) return false;
+#else
+        if (::pipe(fds)<0) return false;
+#endif
+        receive.fd=fds[0];
+        notify.fd=fds[1];
+#ifndef __linux__
+        if (fcntl(receive.fd,F_SETFD,FD_CLOEXEC)<0 || fcntl(notify.fd,F_SETFD,FD_CLOEXEC)<0) return false;
+#endif
+        // Keep closed standard streams closed, including when a caller
+        // starts a read after closing stdin.
+        for (auto* end:{&receive,&notify}) if (end->fd<=STDERR_FILENO) {
+            int copy=fcntl(end->fd,F_DUPFD_CLOEXEC,3);
+            if (copy<0) return false;
+            ::close(end->fd);
+            end->fd=copy;
+        }
+        // Zero is reserved for this reactor's file wake. Peer ids start at one.
+        if (!ready.listen(receive.fd,0)) return false;
+        try {
+            worker=std::thread([this] {run();});
+        } catch (const std::system_error&) {
+            ready.forget(0);
+            return false;
+        }
+        return true;
+    }
+    // nullopt resumes network waiting while the authorized read runs.
+    std::optional<Reply> progress(ReadBudget budget) {
+        char phase;
+        ssize_t got;
+        do { got=::read(receive.fd,&phase,1); } while (got<0 && errno==EINTR);
+        if (got!=1) return Reply{2};
+        if (phase=='s') {
+            std::lock_guard lock(mutex);
+            if (size>budget.maximum) return Reply{16,SYNTREL_FILE_TOO_LARGE};
+            if (size>*budget.remaining) return Reply{17};
+            try {
+                reservation=budget.reserve(budget.state,std::max<uint64_t>(1,size));
+            } catch (const std::bad_alloc&) {
+                return Reply{18};
+            }
+            if (!reservation) return Reply{18};
+            if (*budget.remaining!=UINT64_MAX) *budget.remaining-=size;
+            credits=size;
+            approved=true;
+            decision.notify_one();
+            return std::nullopt;
+        }
+        std::lock_guard lock(mutex);
+        if (!complete) return Reply{2};
+        delivered=true;
+        refund(budget.remaining);
+        next={};
+        input_owner.reset();
+        reservation.reset();
+        if (result.status==SYNTREL_FILE_MEMORY) return Reply{18};
+        if (result.status==SYNTREL_FILE_BUDGET) return Reply{17};
+        if (writing && (result.status==SYNTREL_FILE_OK || result.status==SYNTREL_FILE_SIZE_CHANGED))
+            return Reply{19,result.status==SYNTREL_FILE_OK};
+        if (result.status!=SYNTREL_FILE_OK) return Reply{16,result.status};
+        return Reply{15,0,std::move(result.bytes)};
+    }
+};
+struct Reactor {
+    std::unique_ptr<FileJob> file, idle;
+    std::string path;
+    FileMark observed;
+    Clock::time_point probe{};
+    void remember(FileMark value) {
+        observed=value;
+        probe=Clock::now()+std::chrono::milliseconds(250);
+    }
+    // Retained payload length, including the prefix of a partial write.
+    uint64_t queued=0;
+    uint64_t active=0,connection_limit=0;
+    bool accepting=true;
+    ReadyQueue ready;
+    // One deferred first attempt covers the usual read -> reply -> wait loop.
+    // Concurrent extra writes go through the normal writable queue, without
+    // allocating another queue or limiting the number of active peers.
+    uint64_t first_write=0;
+    bool prefer_ready=false;
+    std::set<std::pair<Clock::time_point,uint64_t>> timers;
+    Clock::time_point retry=Clock::time_point::max();
+};
+struct Socket:Descriptor {
+    bool listener;
+    uint64_t owner=0;
+    std::unique_ptr<Reactor> reactor;
+    std::chrono::milliseconds timeout{};
+    Clock::time_point deadline=Clock::time_point::max();
+    std::shared_ptr<const char> output;
+    // output owns both immutable spans through one lifetime and charge.
+    std::string_view tail;
+    size_t length=0, written=0;
+    bool sending=false, finish=false, paused=false, detached=false;
+    Socket(int fd,bool listener):Descriptor(fd),listener(listener) {}
+    void release_write(Reactor& r) {
+        if (!sending) return;
+        r.queued-=length;
+        sending=false;
+        tail={};
+        output.reset();
+    }
+    void arm(Socket& server,uint64_t id) {
+        if (!server.timeout.count()) return;
+        auto& timers=server.reactor->timers;
+        if (deadline!=Clock::time_point::max()) timers.erase({deadline,id});
+        deadline=Clock::now()+server.timeout;
+        timers.emplace(deadline,id);
+    }
+};
+
+bool nonblocking(int fd) {
+    int flags=fcntl(fd,F_GETFL);
+    return flags>=0 && fcntl(fd,F_SETFL,flags|O_NONBLOCK)>=0;
+}
+
+Socket accept_client(int fd,bool async) {
+#ifdef __APPLE__
+    // On Darwin accept can dequeue and reset a client before reporting EMFILE.
+    // Probe for an available slot before touching the listener queue.
+    if (async) {
+        Descriptor slot(fcntl(fd,F_DUPFD_CLOEXEC,0));
+        if (slot.fd<0) return Socket(-1,false);
+    }
+#endif
+    int client;
+    do {
+#ifdef __linux__
+        client=::accept4(fd,nullptr,nullptr,SOCK_CLOEXEC|(async?SOCK_NONBLOCK:0));
+#else
+        client=::accept(fd,nullptr,nullptr);
+#endif
+    } while (client<0 && errno==EINTR);
+    Socket s(client,false);
+    if (client<0) return s;
+#ifndef __linux__
+    if (fcntl(client,F_SETFD,FD_CLOEXEC)<0 || (async && !nonblocking(client))) return Socket(-1,false);
+#endif
+#ifdef SO_NOSIGPIPE
+    int yes=1;
+    if (setsockopt(client,SOL_SOCKET,SO_NOSIGPIPE,&yes,sizeof(yes))<0) {
+        // Darwin can return EINVAL for a peer reset while it was queued.
+        // Only classify it as a disconnect when the socket confirms it.
+        int failure=errno,pending=0;
+        socklen_t length=sizeof(pending);
+        if (getsockopt(client,SOL_SOCKET,SO_ERROR,&pending,&length)==0 &&
+            (pending==ECONNRESET || pending==ECONNABORTED)) failure=pending;
+        ::close(std::exchange(s.fd,-1));
+        errno=failure;
+        return s;
+    }
+#endif
+    return s;
+}
+}
+struct Registry {
+    std::map<uint64_t,Socket> sockets;
+    uint64_t next=1;
+    // One scratch buffer per execution, shared by blocking and reactor reads.
+    // Small replies own just their prefix. Large replies take the allocation.
+    std::string input;
+    ssize_t receive(int fd) {
+        input.resize(16384);
+        return ::recv(fd,input.data(),input.size(),0);
+    }
+    std::string received(size_t n) {
+        if (n<input.size()/2) return std::string(input.data(),n);
+        input.resize(n);
+        return std::move(input);
+    }
+    Reply insert(Socket&& socket) {
+        if (!next) return {2};
+        const auto token=next++;
+        sockets.emplace(token,std::move(socket));
+        return {0,token};
+    }
+    Reply drop(Reactor& r,uint64_t id,uint64_t reason=12) {
+        auto it=sockets.find(id);
+        if (it->second.deadline!=Clock::time_point::max())
+            r.timers.erase({it->second.deadline,id});
+        if (r.first_write==id) r.first_write=0;
+        it->second.release_write(r);
+        r.ready.forget(id);
+        sockets.erase(it);
+        --r.active;
+        return {reason,id};
+    }
+    Reply wait(uint64_t owner,Socket& server,bool watch=false,
+               Clock::time_point until=Clock::time_point::max(),ReadBudget budget={}) {
+        auto& r=*server.reactor;
+        if (r.file && !budget.remaining) return {5};
+        if (server.fd<0 && !r.active && !r.file) return {4};
+        if (watch && r.path.empty()) return {2};
+        bool attempted=false;
+        for (;;) {
+            auto now=Clock::now();
+            if (r.retry<=now) r.retry=Clock::time_point::max();
+            const bool accept=server.fd>=0 && r.retry==Clock::time_point::max() &&
+                              (!r.connection_limit || r.active<r.connection_limit);
+            if (accept!=r.accepting) {
+                if (!r.ready.listen(server.fd,owner,accept)) return {2};
+                r.accepting=accept;
+            }
+            auto limit=std::min(r.retry,until);
+            if (watch) {
+                if (now>=r.probe) {
+                    auto current=mark(r.path);
+                    bool changed=current!=r.observed;
+                    r.remember(current);
+                    if (changed) return {14};
+                }
+                limit=std::min(limit,r.probe);
+            }
+            if (!r.timers.empty()) {
+                auto [deadline,id]=*r.timers.begin();
+                if (now>=deadline) return drop(r,id,13);
+                limit=std::min(limit,deadline);
+            }
+            if (attempted && now>=until) return {14};
+            attempted=true;
+            int ms=-1;
+            if (limit!=Clock::time_point::max()) {
+                auto delay=std::chrono::ceil<std::chrono::milliseconds>(limit-now).count();
+                ms=static_cast<int>(std::clamp<decltype(delay)>(delay,0,INT_MAX));
+            }
+            uint64_t id=r.first_write;
+            // A chain of writes submitted from Sent must yield to other ready
+            // peers, the listener and file jobs. Never block with work pending.
+            if (!id || r.prefer_ready) {
+                int result=r.ready.next(id?0:ms,id);
+                if (result<0) return {2};
+                if (!result) {
+                    if (!r.first_write) continue;
+                    id=r.first_write;
+                }
+            }
+            // A queued read for this peer can also trigger its first write.
+            // Read readiness is level-triggered and the data stays in the socket.
+            const bool first=id && id==r.first_write;
+            if (first) r.first_write=0;
+            r.prefer_ready=first;
+            if (!id && r.file) {
+                auto reply=r.file->progress(budget);
+                if (!reply) continue;
+                if (r.file->delivered) {
+                    r.idle=std::move(r.file);
+                } else {
+                    r.ready.forget(0);
+                    r.file.reset();
+                }
+                return std::move(*reply);
+            }
+            // A timer may have retired an id still present in this batch.
+            auto it=sockets.find(id);
+            if (it==sockets.end()) continue;
+            auto& s=it->second;
+            if (Clock::now()>=s.deadline) return drop(r,id,13);
+            if (id==owner) {
+                // A previous batch may still contain listener readiness.
+                if (!r.accepting) continue;
+                auto peer=accept_client(server.fd,true);
+                if (peer.fd<0) {
+                    if (errno==EAGAIN || errno==EWOULDBLOCK || errno==ECONNABORTED || errno==ECONNRESET) continue;
+                    // A pending connection keeps the listener readable even
+                    // when no descriptor is available. Service existing peers.
+                    if (errno==EMFILE || errno==ENFILE || errno==ENOBUFS || errno==ENOMEM) {
+                        r.retry=Clock::now()+std::chrono::milliseconds(50);
+                        continue;
+                    }
+                    return {2};
+                }
+                peer.owner=owner;
+                auto added=insert(std::move(peer));
+                if (added.status) return added;
+                auto& accepted=sockets.at(added.value);
+                if (!r.ready.listen(accepted.fd,added.value)) {
+                    sockets.erase(added.value);
+                    return {2};
+                }
+                ++r.active;
+                accepted.arm(server,added.value);
+                continue;
+            }
+            if (s.sending) {
+                if (s.written<s.length) {
+                    const auto split=s.length-s.tail.size();
+                    ssize_t n;
+                    if (s.written>=split) {
+                        n=::send(s.fd,s.tail.data()+(s.written-split),s.length-s.written,send_flags);
+                    } else if (s.tail.empty()) {
+                        n=::send(s.fd,s.output.get()+s.written,s.length-s.written,send_flags);
+                    } else {
+                        iovec parts[]={{const_cast<char*>(s.output.get()+s.written),split-s.written},
+                                       {const_cast<char*>(s.tail.data()),s.tail.size()}};
+                        msghdr message{};
+                        message.msg_iov=parts;
+                        message.msg_iovlen=2;
+                        n=::sendmsg(s.fd,&message,send_flags);
+                    }
+                    if (n>0) s.written+=static_cast<size_t>(n);
+                    else if (!n || (errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)) return drop(r,id);
+                    if (s.written<s.length) {
+                        if (first && !r.ready.writing(s.fd,id,true)) return drop(r,id);
+                        continue;
+                    }
+                }
+                if (s.finish) return drop(r,id);
+                s.release_write(r);
+                if (!first && !r.ready.writing(s.fd,id,false)) return drop(r,id);
+                s.arm(server,id);
+                return {11,id};
+            }
+            if (s.paused) {
+                // Most clients wait for the reply. Remove the kernel watch
+                // only when pipelined input or EOF would keep waking us.
+                if (!s.detached && !r.ready.listen(s.fd,id,false)) return drop(r,id);
+                s.detached=true;
+                continue;
+            }
+            auto n=receive(s.fd);
+            if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) continue;
+            if (n<=0) return drop(r,id);
+            return {10,id,received(static_cast<size_t>(n))};
+        }
+    }
+};
+#endif
+
+// Only std.net generates these operations. Each execution owns its registry.
+Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,WriteSource source,std::string_view tail,ReadBudget budget,Commit* commit) {
+#if defined(__unix__) || defined(__APPLE__)
+    if ((op==25)!=(budget.range!=nullptr)) return {2};
+    if ((op==20 || op==23)!=(commit!=nullptr) || (commit && !source.retain)) return {2};
+    if (op==0 || op==6) {
+        const auto timeout=op==6?token>>16:0;
+        if (op==6) token&=65535;
+        if (token>65535) return {2};
+#ifdef __linux__
+        Socket s(::socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0),true);
+#else
+        Socket s(::socket(AF_INET,SOCK_STREAM,0),true);
+        if (s.fd>=0 && fcntl(s.fd,F_SETFD,FD_CLOEXEC)<0) return {2};
+#endif
+        if (s.fd<0) return {2};
+        if (op==6) {
+            if (!nonblocking(s.fd)) return {2};
+            // A replacement may bind after stop_accepting while accepted
+            // connections still drain. Never share a live listening socket.
+            int reuse=1;
+            if (::setsockopt(s.fd,SOL_SOCKET,SO_REUSEADDR,&reuse,sizeof(reuse))<0) return {2};
+            s.timeout=std::chrono::milliseconds(timeout);
+        }
+        sockaddr_in addr{};
+        addr.sin_family=AF_INET;
+        addr.sin_port=htons(static_cast<uint16_t>(token));
+        addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        if (::bind(s.fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))<0)
+            return {errno==EADDRINUSE?3u:2u};
+        if (::listen(s.fd,SOMAXCONN)<0) return {2};
+        if (!ctx) ctx=std::make_shared<Registry>();
+        if (op==6) {
+            s.reactor=std::make_unique<Reactor>();
+            if (!s.reactor->ready.listen(s.fd,ctx->next)) return {2};
+        }
+        return ctx->insert(std::move(s));
+    }
+    if (!ctx) return {4};
+    auto it=ctx->sockets.find(token);
+    if (it==ctx->sockets.end()) return {4};
+    const int fd=it->second.fd;
+    if (op==5) {
+        if (it->second.owner) {
+            ctx->drop(*ctx->sockets.at(it->second.owner).reactor,token);
+            return {0};
+        }
+        if (auto& reactor=it->second.reactor; reactor && reactor->file)
+            reactor->file->finish(budget.remaining);
+        if (it->second.listener)
+            std::erase_if(ctx->sockets,[token](const auto& pair){return pair.second.owner==token;});
+        ctx->sockets.erase(it);
+        return {0};
+    }
+    if (it->second.listener) {
+        if (op==1) {
+            if (fd<0) return {4};
+            sockaddr_in addr{};
+            socklen_t len=sizeof(addr);
+            if (::getsockname(fd,reinterpret_cast<sockaddr*>(&addr),&len)<0) return {2};
+            return {0,ntohs(addr.sin_port)};
+        }
+        if (it->second.reactor) {
+            auto& r=*it->second.reactor;
+            if (op==7) return ctx->wait(token,it->second);
+            if (op==14) return {0,r.queued};
+            if (op==17) return {0,r.active};
+            if (op==19) {
+                if (fd>=0) {
+                    r.ready.forget(token);
+                    r.accepting=false;
+                    r.retry=Clock::time_point::max();
+                    ::close(std::exchange(it->second.fd,-1));
+                }
+                return {0};
+            }
+            if ((op&255)==18 && (op>>8)<=UINT32_MAX) {
+                if (fd<0) return {4};
+                r.connection_limit=op>>8;
+                return {0};
+            }
+            if (op==15 || op==16 || op==20 || op==21 || op==23 || op==24 || op==25) {
+                if (!budget.remaining || (!commit && !budget.reserve)) return {1};
+                if (op==15 || op==25 || commit) {
+                    if (r.file) return {5};
+                    uint64_t cost=UINT64_MAX;
+                    if (commit) {
+                        cost=commit->prefix.size();
+                        if (cost>*budget.remaining) return {17};
+                        for (auto part:commit->blocks) {
+                            if (part.size()>*budget.remaining-cost) return {17};
+                            cost+=part.size();
+                        }
+                    }
+                    if (!r.idle) {
+                        auto job=std::make_unique<FileJob>();
+                        if (!job->start(r.ready)) return {2};
+                        r.idle=std::move(job);
+                    }
+                    if (!r.idle->submit(bytes,source,commit,op==23,*budget.remaining==UINT64_MAX?UINT64_MAX:cost,budget.range)) return {2};
+                    if (commit && *budget.remaining!=UINT64_MAX) *budget.remaining-=cost;
+                    r.file=std::move(r.idle);
+                    return {0};
+                }
+                if (!r.file) return {2};
+                if (r.file->writing!=(op!=16) || r.file->replacing!=(op==24)) return {5};
+                return ctx->wait(token,it->second,false,Clock::time_point::max(),budget);
+            }
+            if (op==10) {
+                if (bytes.empty() || bytes.find('\0')!=std::string_view::npos) return {2};
+                r.path.assign(bytes);
+                r.remember(mark(r.path));
+                return {0};
+            }
+            if (op==11) return ctx->wait(token,it->second,true);
+            if (op==12) {
+                if (r.path.empty()) return {2};
+                return {0,mark(r.path)!=r.observed};
+            }
+            // Upper bits carry a UInt[32] duration, including zero for polling.
+            if ((op&255)==13 && (op>>8)<=UINT32_MAX)
+                return ctx->wait(token,it->second,false,Clock::now()+std::chrono::milliseconds(op>>8));
+        }
+        if (op!=2 || fd<0) return {4};
+        auto client=accept_client(fd,false);
+        if (client.fd<0) return {2};
+        return ctx->insert(std::move(client));
+    }
+    if (it->second.owner) {
+        auto& peer=it->second;
+        if (op==22) {
+            if (peer.sending) return {5};
+            peer.paused=true;
+            return {0};
+        }
+        if (op!=8 && op!=9) return {4};
+        if (peer.sending) return {5};
+        auto& server=ctx->sockets.at(peer.owner);
+        if (tail.size()>SIZE_MAX-bytes.size()) return {2};
+        const auto length=bytes.size()+tail.size();
+        if (length>UINT64_MAX-server.reactor->queued) return {2};
+        std::shared_ptr<const char> output;
+        if (source.retain) {
+            output=source.retain(source.state);
+            if (!output) return {2};
+        } else {
+            // Standalone runtime callers may only have a temporary string_view.
+            auto copy=std::make_shared<std::string>(bytes);
+            copy->append(tail);
+            tail={};
+            output=std::shared_ptr<const char>(copy,copy->data());
+        }
+        auto& r=*server.reactor;
+        if (peer.paused) {
+            if (peer.detached && !r.ready.listen(fd,token)) return {2};
+            peer.detached=false;
+            peer.paused=false;
+        }
+        if (!r.first_write) r.first_write=token;
+        else if (!r.ready.writing(fd,token,true)) {
+            ctx->drop(r,token);
+            return {2};
+        }
+        peer.output=std::move(output);
+        peer.tail=tail;
+        peer.length=length;
+        server.reactor->queued+=peer.length;
+        peer.written=0;
+        peer.sending=true;
+        peer.finish=op==9;
+        peer.arm(server,token);
+        return {0};
+    }
+    if (op==3) {
+        ssize_t n;
+        do { n=ctx->receive(fd); } while (n<0 && errno==EINTR);
+        if (n<0) return {2};
+        return {0,0,ctx->received(static_cast<size_t>(n))};
+    }
+    if (op==4) {
+        while (!bytes.empty()) {
+            auto n=::send(fd,bytes.data(),bytes.size(),send_flags);
+            if (n<0 && errno==EINTR) continue;
+            if (n<=0) return {2};
+            bytes.remove_prefix(static_cast<size_t>(n));
+        }
+        return {0};
+    }
+    return {4};
+#else
+    return {};
+#endif
+}
+}
+
+static syntrel_blob* tcp_call(syntrel_blob_context* c,syntrel_blob* data,syntrel_blob* tail,
+    uint64_t op,uint64_t token,uint64_t* status,uint64_t* value,uint64_t* remaining,const lang::tcp::ReadRange* range=nullptr) {
+    lang::tcp::Reply reply;
+    try {
+        auto bytes=std::string_view(reinterpret_cast<const char*>(syntrel_blob_data(data)),syntrel_blob_byte_length(data));
+        struct Input {
+            syntrel_blob_context* context;
+            syntrel_blob* blobs[2];
+            bool failed=false;
+        } input{c,{data,tail}};
+        auto pin=[](void* state) -> std::shared_ptr<const char> {
+            auto& in=*static_cast<Input*>(state);
+            const auto count=in.blobs[1]?2:1;
+            if (syntrel_blob_transfer(in.context,in.blobs,count,nullptr,0)!=0) {
+                in.failed=true;
+                return {};
+            }
+            return {reinterpret_cast<const char*>(syntrel_blob_data(in.blobs[0])),
+                [in,count](const char*) {
+                    syntrel_blob_transfer(in.context,nullptr,0,in.blobs,count);
+                }};
+        };
+        std::string_view suffix;
+        if (tail) suffix={reinterpret_cast<const char*>(syntrel_blob_data(tail)),syntrel_blob_byte_length(tail)};
+        auto reserve=[](void* state,uint64_t size) -> std::shared_ptr<void> {
+            auto* account=static_cast<syntrel_payload_account*>(state);
+            if (size>account->limit-account->live) return {};
+            account->live+=size;
+            account->peak=std::max(account->peak,account->live);
+            return {account,[size](syntrel_payload_account* owner){owner->live-=size;}};
+        };
+        auto* domain=syntrel_blob_domain(c);
+        lang::tcp::ReadBudget read{domain->value_limit,remaining,domain->account,reserve,range};
+        reply=lang::tcp::exchange(lang::detail::sockets(c),bytes,op,token,{&input,pin},suffix,read);
+        if (reply.status==17) return lang::detail::fail_blob(c,SYNTREL_FILE_IO_LIMIT);
+        if (reply.status==18) return lang::detail::fail_blob(c,SYNTREL_BLOB_MEMORY);
+        // Leave the failed transfer's status intact for checked_blob.
+        if (input.failed) return nullptr;
+    } catch (const std::bad_alloc&) { reply.status=2; }
+    *status=reply.status;
+    *value=reply.value;
+    return lang::detail::adopt_blob(c,std::move(reply.bytes));
+}
+
+extern "C" syntrel_blob* syntrel_tcp_range(syntrel_blob_context* c,syntrel_blob* path,
+    uint64_t op,uint64_t token,uint64_t offset,uint64_t count,uint64_t* status,uint64_t* value,uint64_t* remaining) {
+    const lang::tcp::ReadRange range{offset,count};
+    return tcp_call(c,path,nullptr,op,token,status,value,remaining,&range);
+}
+extern "C" syntrel_blob* syntrel_tcp_io(syntrel_blob_context* c,syntrel_blob* data,
+    uint64_t op,uint64_t token,uint64_t* status,uint64_t* value,uint64_t* remaining) {
+    return tcp_call(c,data,nullptr,op,token,status,value,remaining);
+}
+extern "C" syntrel_blob* syntrel_tcp_pair(syntrel_blob_context* c,syntrel_blob* data,syntrel_blob* tail,
+    uint64_t op,uint64_t token,uint64_t* status,uint64_t* value) {
+    return tcp_call(c,data,tail,op,token,status,value,nullptr);
+}
+extern "C" syntrel_blob* syntrel_tcp_exchange(syntrel_blob_context* c,syntrel_blob* data,
+    uint64_t op,uint64_t token,uint64_t* status,uint64_t* value) {
+    return syntrel_tcp_pair(c,data,nullptr,op,token,status,value);
+}
+
+extern "C" syntrel_blob* syntrel_tcp_blocks(syntrel_blob_context* c,syntrel_blob* path,
+    uint64_t op,uint64_t token,uint64_t expected,syntrel_blob* prefix,const uint8_t* slots,uint64_t count,
+    uint64_t* status,uint64_t* value,uint64_t* remaining) {
+    lang::tcp::Reply reply{2};
+    try {
+        struct Input {
+            syntrel_blob_context* context;
+            std::vector<syntrel_blob*> blobs;
+            bool failed=false;
+        } input{c,{path,prefix}};
+        auto view=[](syntrel_blob* blob) {
+            return std::string_view(reinterpret_cast<const char*>(syntrel_blob_data(blob)),syntrel_blob_byte_length(blob));
+        };
+        if ((count && !slots) || count>SIZE_MAX/sizeof(std::string_view)-2)
+            return lang::detail::fail_blob(c,SYNTREL_BLOB_MEMORY);
+        lang::tcp::Commit commit{expected,view(prefix),{}};
+        commit.blocks.reserve(count);
+        input.blobs.resize(count+2);
+        if (count) std::memcpy(input.blobs.data()+2,slots,count*sizeof(path));
+        for (size_t i=0;i<count;++i) commit.blocks.push_back(view(input.blobs[i+2]));
+        auto pin=[](void* state)->std::shared_ptr<const char> {
+            auto& in=*static_cast<Input*>(state);
+            if (syntrel_blob_transfer(in.context,in.blobs.data(),in.blobs.size(),nullptr,0)!=0) {
+                in.failed=true;
+                return {};
+            }
+            auto* name=reinterpret_cast<const char*>(syntrel_blob_data(in.blobs.front()));
+            return {name,[ctx=in.context,refs=std::move(in.blobs)](const char*) {
+                syntrel_blob_transfer(ctx,nullptr,0,refs.data(),refs.size());
+            }};
+        };
+        reply=lang::tcp::exchange(lang::detail::sockets(c),view(path),op,token,{&input,pin},{},
+                                  {0,remaining,nullptr,nullptr},&commit);
+        if (input.failed) return nullptr;
+        if (reply.status==17) return lang::detail::fail_blob(c,SYNTREL_FILE_IO_LIMIT);
+    } catch (const std::bad_alloc&) {
+        return lang::detail::fail_blob(c,SYNTREL_BLOB_MEMORY);
+    } catch (const std::length_error&) {
+        return lang::detail::fail_blob(c,SYNTREL_BLOB_MEMORY);
+    }
+    *status=reply.status;
+    *value=reply.value;
+    return lang::detail::adopt_blob(c,{});
+}

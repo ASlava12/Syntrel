@@ -1,0 +1,42 @@
+from std import net
+
+# The same immutable file is queued for eight clients before any send can drain.
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val server = net.serve_local()?
+    defer:
+        net.Server.close(take server)
+    val port = server.port()?
+    stdout.write_line(f"{port}")?
+    var peers: List[net.Peer] = []
+    while peers.length() < 8:
+        match server.wait()?:
+            case net.Event.Data(peer, _):
+                peers.append(peer)
+            case _:
+                assert false
+    val data = files.read_bytes(args[0])?
+    var queued: UInt[64] = 0
+    assert server.queued_bytes()? == queued
+    for peer in peers:
+        server.send_pair(peer, b"", data, true)?
+        queued += data.byte_length()
+        assert server.queued_bytes()? == queued
+    server.stop_accepting()?
+    server.stop_accepting()?
+    assert server.port() == Err(net.Error.Closed)
+    assert server.set_connection_limit(0) == Err(net.Error.Closed)
+    assert server.active_connections()? == 8
+    var done = 0
+    while done < 8:
+        match server.wait()?:
+            case net.Event.Closed(_):
+                done += 1
+                queued -= data.byte_length()
+                assert server.queued_bytes()? == queued
+            case _:
+                assert false
+    assert server.active_connections()? == 0
+    assert server.wait() == Err(net.Error.Closed)
+    assert server.wait_for(0) == Err(net.Error.Closed)
+    return Ok(())

@@ -80,6 +80,18 @@ jobs:
           ctest --test-dir build --output-on-failure --no-tests=error \
             --output-junit ctest-results.xml
 
+      - name: Runtime ASan and UBSan
+        id: asan
+        continue-on-error: true
+        timeout-minutes: 10
+        run: compiler/run-runtime-sanitizers.sh
+
+      - name: Runtime TSan
+        id: tsan
+        continue-on-error: true
+        timeout-minutes: 10
+        run: compiler/run-runtime-sanitizers.sh --thread
+
       - name: Summarise
         if: always()
         run: |
@@ -88,6 +100,8 @@ jobs:
             echo ""
             echo "Build: ${{ job.status }}"
             echo "Tests: ${{ steps.tests.outcome }} (non-blocking)"
+            echo "Runtime ASan and UBSan: ${{ steps.asan.outcome }} (non-blocking)"
+            echo "Runtime TSan: ${{ steps.tsan.outcome }} (non-blocking)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test log

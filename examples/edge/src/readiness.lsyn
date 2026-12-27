@@ -1,0 +1,37 @@
+module readiness
+from std.collections import Set
+
+@derive(StrictDeserialize)
+public struct Challenge:
+    host: Text
+    token: Text
+    answer: Text
+
+@derive(StrictDeserialize)
+public struct Observation:
+    node: Text
+    host: Text
+    token: Text
+    status: Int
+    body: Text
+
+# Compare with the membership captured before probing. Repeated replies from
+# one node cannot take the place of a missing node.
+public function ready(nodes: List[Text], expected: Challenge, reports: List[Observation]) -> Bool:
+    effects []
+    if nodes.is_empty() or nodes.length() != reports.length():
+        return false
+    if expected.host.is_empty() or expected.token.is_empty() or expected.answer.is_empty():
+        return false
+    var pending: Set[Text] = Set()
+    for node in nodes:
+        if node.is_empty() or not pending.add(node):
+            return false
+    for report in reports:
+        if report.host != expected.host or report.token != expected.token:
+            return false
+        if report.status != 200 or report.body != expected.answer:
+            return false
+        if not pending.remove(report.node):
+            return false
+    return pending.is_empty()

@@ -1,0 +1,8 @@
+from std import numbers
+
+function count(args: List[Text]) -> Result[Option[Int], numbers.IntParseError]:
+    return args.get(0).map(numbers.parse_int).transpose()
+
+assert count([]) == Ok(None)
+assert count(["12"]) == Ok(Some(12))
+assert count(["x"]) == Err(numbers.IntParseError.InvalidSyntax)

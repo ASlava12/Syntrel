@@ -3,10 +3,20 @@
 #include <algorithm>
 #include <utility>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 #include <optional>
 
 namespace lang::sequence {
+// These operations leave all UTF-8 lead and continuation bytes untouched.
+inline char ascii_lower(char c) {
+    return c>='A' && c<='Z'?static_cast<char>(c+('a'-'A')):c;
+}
+inline bool eq_ignore_ascii_case(std::string_view left,std::string_view right) {
+    return left.size()==right.size() && std::equal(left.begin(),left.end(),right.begin(),
+        [](char a,char b){return ascii_lower(a)==ascii_lower(b);});
+}
+
 // Check the complete output before allocating it, including separators between empty parts.
 template<class Part>
 inline std::optional<std::size_t> join_size(std::size_t count,std::string_view separator,
@@ -65,11 +75,10 @@ inline std::uint64_t skip_any_byte(std::string_view data,std::string_view values
 
 // Two-Way substring search. The critical cut and period let us skip already
 // matched bytes without allocating a table proportional to the pattern.
-inline std::optional<std::uint64_t> find_bytes(std::string_view data,std::string_view pattern,std::uint64_t start) {
-    const auto n=data.size(),m=pattern.size();
-    if (start>n || m>n-start) return std::nullopt;
-    if (!m) return start;
-    if (m==1) return find_any_byte(data,pattern,start);
+// The caller chooses forward or reverse iterators and handles lengths 0
+// and 1. Both ranges must satisfy 2 <= m <= n.
+template<class Iterator>
+inline std::optional<std::size_t> two_way(Iterator data,std::size_t n,Iterator pattern,std::size_t m) {
     // Compare suffixes in each lexical order. Store the start of the maximal
     // suffix, so even the leftmost possible cut has a nonnegative index.
     auto maximal_suffix=[&](bool reverse) {
@@ -93,11 +102,11 @@ inline std::optional<std::uint64_t> find_bytes(std::string_view data,std::string
     };
     auto [cut,period]=std::max(maximal_suffix(false),maximal_suffix(true));
     std::size_t overlap=0;
-    if (pattern.substr(0,cut)==pattern.substr(period,cut)) overlap=m-period;
+    if (period<=m-cut && std::equal(pattern,pattern+cut,pattern+period)) overlap=m-period;
     else period=std::max(cut,m-cut+1);
 
     std::size_t known=0;
-    for (auto pos=static_cast<std::size_t>(start);pos<=n-m;) {
+    for (std::size_t pos=0;pos<=n-m;) {
         auto i=std::max(cut,known);
         while (i<m && pattern[i]==data[pos+i]) ++i;
         if (i<m) {
@@ -114,6 +123,82 @@ inline std::optional<std::uint64_t> find_bytes(std::string_view data,std::string
         known=overlap;
     }
     return std::nullopt;
+}
+
+// The caller has checked that a whole word fits. memcpy permits unaligned
+// positions, and both words use the same byte order. No sentinel is read.
+template<class Word,bool Reverse>
+inline std::optional<std::uint64_t> find_word(std::string_view data,std::string_view pattern,
+                                               std::size_t first,std::size_t stop) {
+    constexpr auto width=sizeof(Word);
+    Word needle;
+    std::memcpy(&needle,pattern.data(),width);
+    auto last=stop-width;
+    if constexpr (!Reverse) {
+        // Skip a long prefix in one library call. Repeated first bytes
+        // then cost one comparison per position, even on dense input.
+        first=data.find(pattern.front(),first);
+        if (first>last) return std::nullopt;
+    }
+    for (;;) {
+        auto pos=Reverse?last:first;
+        Word candidate;
+        std::memcpy(&candidate,data.data()+pos,width);
+        if (candidate==needle) return pos;
+        if (first==last) return std::nullopt;
+        if constexpr (Reverse) --last;
+        else ++first;
+    }
+}
+
+inline std::optional<std::uint64_t> find_bytes(std::string_view data,std::string_view pattern,std::uint64_t start) {
+    if (start>data.size() || pattern.size()>data.size()-start) return std::nullopt;
+    if (pattern.empty()) return start;
+    if (pattern.size()==1) return find_any_byte(data,pattern,start);
+    if (pattern.size()==2) return find_word<std::uint16_t,false>(data,pattern,start,data.size());
+    if (pattern.size()==4) return find_word<std::uint32_t,false>(data,pattern,start,data.size());
+    auto tail=data.substr(start);
+    auto hit=two_way(tail.begin(),tail.size(),pattern.begin(),pattern.size());
+    if (!hit) return std::nullopt;
+    return start+*hit;
+}
+
+// Search the prefix [0, stop). Reversing both views preserves overlapping
+// matches. The returned offset is always in the original byte sequence.
+inline std::optional<std::uint64_t> rfind_bytes(std::string_view data,std::string_view pattern,std::uint64_t stop) {
+    if (stop>data.size() || pattern.size()>stop) return std::nullopt;
+    if (pattern.empty()) return stop;
+    if (pattern.size()==2) return find_word<std::uint16_t,true>(data,pattern,0,stop);
+    if (pattern.size()==4) return find_word<std::uint32_t,true>(data,pattern,0,stop);
+    auto prefix=data.substr(0,stop);
+    if (pattern.size()==1) {
+        auto hit=prefix.rfind(pattern.front());
+        if (hit==std::string_view::npos) return std::nullopt;
+        return hit;
+    }
+    auto hit=two_way(prefix.rbegin(),prefix.size(),pattern.rbegin(),pattern.size());
+    if (!hit) return std::nullopt;
+    return stop-pattern.size()-*hit;
+}
+
+inline std::optional<std::uint64_t> find_range(std::string_view data,std::string_view pattern,
+                                               std::uint64_t start,std::uint64_t stop,bool reverse) {
+    if (start>stop || stop>data.size()) return std::nullopt;
+    auto window=data.substr(start,stop-start);
+    auto hit=reverse?rfind_bytes(window,pattern,window.size()):find_bytes(window,pattern,0);
+    if (!hit) return std::nullopt;
+    return start+*hit;
+}
+
+inline bool matches_edge(std::string_view text,std::string_view part,bool suffix) {
+    return suffix?text.ends_with(part):text.starts_with(part);
+}
+
+// Bytes may contain any octets. For Text both inputs are valid UTF-8,
+// so a nonempty match always starts and ends at scalar boundaries.
+inline std::optional<std::uint64_t> split_once(std::string_view text,std::string_view sep,bool last) {
+    if (sep.empty()) return std::nullopt;
+    return last?rfind_bytes(text,sep,text.size()):find_bytes(text,sep,0);
 }
 
 enum class Error { None, Bounds, ZeroStep };
@@ -189,6 +274,20 @@ inline std::optional<TextNext> text_next(std::string_view text,std::uint64_t off
 inline bool whitespace(std::uint32_t c) {
     return (c>=9 && c<=13) || c==32 || c==133 || c==160 || c==5760 ||
         (c>=8192 && c<=8202) || c==8232 || c==8233 || c==8239 || c==8287 || c==12288;
+}
+// Text is already valid UTF-8. Only the two endpoints need checking.
+inline bool text_byte_range(std::string_view text,std::uint64_t start,std::uint64_t stop) {
+    auto boundary=[&](std::uint64_t i) {
+        return i==text.size() || (static_cast<unsigned char>(text[i])&0xc0)!=0x80;
+    };
+    return start<=stop && stop<=text.size() && boundary(start) && boundary(stop);
+}
+// Only accept scalar boundaries, even for an empty pattern. A nonempty
+// UTF-8 pattern can never begin or end inside another scalar.
+inline std::optional<std::uint64_t> find_text_offset(std::string_view text,std::string_view pattern,
+                                                      std::uint64_t bound,bool reverse) {
+    if (!text_byte_range(text,bound,bound)) return std::nullopt;
+    return reverse?rfind_bytes(text,pattern,bound):find_bytes(text,pattern,bound);
 }
 inline std::pair<std::size_t,std::size_t> text_bounds(std::string_view text,std::uint64_t offset,bool trim) {
     auto limit=text.size();

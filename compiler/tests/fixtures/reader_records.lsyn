@@ -1,0 +1,92 @@
+from std import reader
+from std.reader import RecordError, FrameError
+
+struct Feed:
+    chunks: List[Bytes]
+    fail_at: Int = -1
+    var calls: Int = 0
+    var index: UInt[64] = 0
+
+extend Feed:
+    function next(inout self: Self) -> Option[Result[Bytes, Text]]:
+        self.calls += 1
+        if self.calls == self.fail_at:
+            return Some(Err("again"))
+        if self.index == self.chunks.length():
+            return None
+        val item = self.chunks[self.index]
+        self.index += 1
+        return Some(Ok(item))
+
+function check_boundaries() -> Result[Unit]:
+    effects []
+    val data = b"abab\xffabababab\x00aba"
+    for i in range(0 as UInt[64], data.byte_length() + 1):
+        for j in range(i, data.byte_length() + 1):
+            var src = Feed([data[:i], data[i:j], data[j:]])
+            var items = reader.records(b"abab", max_bytes = 5)?
+            assert items.read(inout src)? == Some(b"")
+            assert items.read(inout src)? == Some(b"\xff")
+            assert items.read(inout src)? == Some(b"")
+            assert items.read(inout src)? == Some(b"\x00aba")
+            assert items.read(inout src)? == None
+            assert items.read(inout src)? == None
+            assert src.calls == 4
+    return Ok(())
+
+@entry
+function main() -> Result[Unit]:
+    check_boundaries()?
+    assert reader.records(b"") == Err(FrameError.EmptySeparator)
+    assert reader.records(b"::", max_bytes = 1) == Err(FrameError.TooLong)
+    var src = Feed([b"one\r", b"\ntwo\r\n\r\n", b"tail"], fail_at = 2)
+    var items = reader.records(b"\r\n", max_bytes = 5)?
+    assert items.read(inout src) == Err(RecordError::[Text].Read("again"))
+    assert src.calls == 2
+    assert items.read(inout src)? == Some(b"one")
+    assert items.read(inout src)? == Some(b"two")
+    assert items.read(inout src)? == Some(b"")
+    assert src.calls == 3
+    assert items.read(inout src)? == Some(b"tail")
+    assert items.read(inout src)? == None
+    assert src.calls == 5
+    var strict = reader.records(b"\r\n", require_separator = true)?
+    var short = Feed([b"a\r\nb\r"])
+    assert strict.read(inout short)? == Some(b"a")
+    assert strict.read(inout short) == Err(RecordError::[Text].Incomplete)
+    assert strict.read(inout short) == Err(RecordError::[Text].Incomplete)
+    assert short.calls == 2
+    assert strict.take_buffered() == b"b\r"
+    assert strict.read(inout short)? == None
+    assert short.calls == 2
+    for chunks in [[b"1234"], [b"1", b"234"], [b"1234", b""]]:
+        var exact = Feed(chunks)
+        var limited = reader.records(b":", max_bytes = 4)?
+        assert limited.read(inout exact)? == Some(b"1234")
+        assert limited.read(inout exact)? == None
+    for chunks in [[b"1234:rest"], [b"12", b"34:rest"], [b"1234", b":rest"]]:
+        var big = Feed(chunks)
+        var limited = reader.records(b":", max_bytes = 4)?
+        assert limited.read(inout big) == Err(RecordError::[Text].TooLong)
+        val calls = big.calls
+        assert limited.read(inout big) == Err(RecordError::[Text].TooLong)
+        assert big.calls == calls
+        assert limited.take_buffered() == b"1234:rest"
+        assert limited.take_buffered() == b""
+    # Nonzero offset, one exact match and one delimiter straddling the limit.
+    var window = Feed([b"x::ab::abc::rest", b"ok::"])
+    var bounded = reader.records(b"::", max_bytes = 4)?
+    assert bounded.read(inout window)? == Some(b"x")
+    assert bounded.read(inout window)? == Some(b"ab")
+    assert bounded.read(inout window) == Err(RecordError::[Text].TooLong)
+    assert window.calls == 1
+    assert bounded.take_buffered() == b"abc::rest"
+    assert bounded.read(inout window)? == Some(b"ok")
+    var shared = Feed([b"x:rest:", b"next:"])
+    var rows = reader.records(b":")?
+    assert rows.read(inout shared)? == Some(b"x")
+    assert shared.calls == 1
+    assert rows.take_buffered() == b"rest:"
+    assert rows.read(inout shared)? == Some(b"next")
+    assert rows.read(inout shared)? == None
+    return Ok(())

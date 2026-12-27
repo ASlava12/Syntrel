@@ -15,7 +15,7 @@ struct IncompleteInput {};
 struct OpenLiteral { std::size_t begin; };
 struct Token {
     Kind kind;
-    bool wraps_group{};
+    bool wraps_group{},pending_group{};
     std::string_view text;
     std::size_t begin,end;
     Token(Kind k,std::string_view value,std::size_t from,std::size_t to)
@@ -32,7 +32,7 @@ const std::unordered_set<std::string_view> reserved{
     "where","comptime","lazy","and","or","not","true","false","_"
 };
 const std::unordered_set<std::string_view> builtin_types{
-    "Int","UInt","Bool","Unit","Wrapping","Saturating","Text","Bytes","Float","Char","Option","Result","ConversionError","ConstructionError","EncodingError","SequenceError","ConsoleError","FloatParseError","FileError","ProcessError","ProcessOutput","ProcessStatus","ProcessPipelineOutput","ProcessPipelineError",
+    "Int","UInt","Bool","Unit","Wrapping","Saturating","Text","Bytes","Float","Char","Option","Result","ConversionError","ConstructionError","EncodingError","SequenceError","ConsoleError","IntegerParseError","FloatParseError","FileError","ProcessError","ProcessOutput","ProcessStatus","ProcessPipelineOutput","ProcessPipelineError",
     "List","Array","Overflowing","Shared","ExitStatus"
 };
 // Consume a complete escape, including its delimiters, before interpreting
@@ -85,6 +85,15 @@ std::uint32_t decode_escape(std::string_view text,std::size_t& pos,std::size_t e
         return 0; // The diagnostic callback always throws.
     }
 }
+bool continues_expression(const Token& token);
+bool can_receive_member(const Token& token) {
+    if (token.kind==Kind::Name)
+        return !reserved.contains(token.text) || token.text=="true" || token.text=="false";
+    if (token.kind==Kind::Symbol)
+        return token.text==")" || token.text=="]" || token.text=="}";
+    return token.kind==Kind::Number || token.kind==Kind::FloatNumber || token.kind==Kind::Text ||
+           token.kind==Kind::Bytes || token.kind==Kind::Char || token.kind==Kind::FormatEnd;
+}
 class Lexer {
     compiler_stack::Guard stack_;
     std::string_view source_;
@@ -101,6 +110,9 @@ class Lexer {
     }
     void emit(Kind kind,std::size_t begin,std::size_t end) {
         if (tokens_.size()>=limits_.tokens) fail("E_LIMIT","source token budget exhausted",begin,end);
+        if (kind==Kind::Pending && interactive_ && limits_.iterative_groups)
+            for (auto index:groups_)
+                if (tokens_[index].text=="(") tokens_[index].pending_group=true;
         tokens_.push_back({kind,source_.substr(begin,end-begin),begin,end});
     }
     void newline() {
@@ -111,7 +123,10 @@ class Lexer {
             ++pos_;
         }
         ++pos_;
-        if (groups_.empty() && logical_) { emit(Kind::Newline,begin,pos_); logical_=false; }
+        if (groups_.empty() && logical_ && !continues_expression(tokens_.back())) {
+            emit(Kind::Newline,begin,pos_);
+            logical_=false;
+        }
         start_=true;
     }
     void layout() {
@@ -121,6 +136,19 @@ class Lexer {
         start_=false;
         if (!groups_.empty()) return;
         auto spaces=pos_-begin;
+        // A continuation never changes the enclosing suite's indentation.
+        // Blank lines and comments have already been skipped.
+        if (logical_) {
+            if (spaces<=indent_)
+                fail("E_SYNTAX","indent the continuation of the expression",begin,pos_+1);
+            return;
+        }
+        if (spaces>indent_ && source_[pos_]=='.' && pos_+1<source_.size() &&
+            ascii_name_start(source_[pos_+1]) && tokens_.size()>=2 &&
+            tokens_.back().kind==Kind::Newline && can_receive_member(tokens_[tokens_.size()-2])) {
+            tokens_.pop_back();
+            return;
+        }
         if ((spaces%4)!=0 || spaces>indent_+4)
             fail("E_SYNTAX","block indentation must use steps of four ASCII spaces",begin,pos_);
         if (spaces>indent_) { emit(Kind::Indent,begin,pos_); indent_=spaces; }
@@ -378,6 +406,10 @@ public:
             auto p=tokens_[groups_.back()];
             fail("E_SYNTAX","unclosed delimiter",pos_,pos_,{{"opened here",{file_,p.begin,p.end}}});
         }
+        if (logical_ && interactive_ && continues_expression(tokens_.back())) {
+            emit(Kind::Pending,pos_,pos_);
+            return std::move(tokens_);
+        }
         if (logical_) emit(Kind::Newline,pos_,pos_);
         while (indent_) { indent_-=4; emit(Kind::Dedent,pos_,pos_); }
         emit(Kind::End,pos_,pos_);
@@ -391,7 +423,7 @@ using hir::Expr;
 using hir::ExprKind;
 using hir::Stmt;
 using hir::StmtKind;
-enum class Root { Atom, Arithmetic, Shift, AndBits, XorBits, OrBits, Compare, Logic, Cast, Group, Propagated, Pipeline };
+enum class Root { Atom, Arithmetic, Shift, AndBits, XorBits, OrBits, Compare, Logic, Cast, Group, Pipeline };
 struct Parsed { Expr expression; Root root; std::size_t height{1}; };
 struct Binary { int priority; ExprKind kind; Root root; };
 std::optional<Binary> binary(std::string_view text) {
@@ -439,6 +471,11 @@ std::optional<StmtKind> assignment(std::string_view s) {
     if (s==">>=") return StmtKind::ShrAssign;
     return {};
 }
+bool continues_expression(const Token& token) {
+    if (token.kind!=Kind::Symbol && token.kind!=Kind::Name) return false;
+    return token.text=="." || token.text=="|>" || token.text=="as" ||
+           binary(token.text).has_value() || assignment(token.text).has_value();
+}
 class Parser {
     compiler_stack::Guard stack_;
     std::optional<Span> map_literal_;
@@ -448,18 +485,26 @@ class Parser {
     std::size_t pos_{},depth_{};
     std::size_t type_capacity_=compiler_stack::type_capacity();
     bool interactive_{};
+    std::size_t expression_capacity() const {
+        return limits_.iterative_groups && limits_.nesting==Limits{}.nesting
+            ?std::max(limits_.nesting,type_capacity_):limits_.nesting;
+    }
+    enum class Tree { Statement, Type, Expression };
     struct Depth {
         Parser& p;
-        explicit Depth(Parser& parser,bool type=false):p(parser) {
+        explicit Depth(Parser& parser,Tree tree=Tree::Statement):p(parser) {
             p.stack_.check();
-            const bool local_type=type && p.limits_.iterative_groups && p.limits_.nesting==Limits{}.nesting;
-            if (++p.depth_>(local_type?p.type_capacity_:p.limits_.nesting)) {
+            const bool local_type=tree==Tree::Type && p.limits_.iterative_groups && p.limits_.nesting==Limits{}.nesting;
+            const auto capacity=tree==Tree::Expression?p.expression_capacity():p.limits_.nesting;
+            // Closing tokens on a later REPL line may collapse this whole
+            // run into one group. Only defer an actually unmatched opener.
+            const auto limit=local_type?p.type_capacity_:capacity;
+            if (p.depth_>=std::min(limit,p.limits_.nesting) && p.peek().pending_group)
+                throw IncompleteInput{};
+            if (++p.depth_>limit) {
+                if (tree==Tree::Expression && capacity>p.limits_.nesting)
+                    p.fail("E_LIMIT","insufficient stack for nested expression operations",p.peek());
                 if (local_type) p.fail("E_LIMIT","insufficient stack for recursive type operations",p.peek());
-                // In the REPL the closing tokens that identify a group
-                // may arrive on the next line. Reparse the complete cell.
-                if (p.interactive_ && p.limits_.iterative_groups &&
-                    p.tokens_.back().kind==Kind::Pending && p.at("("))
-                    throw IncompleteInput{};
                 p.fail("E_LIMIT","parser nesting budget exhausted",p.peek());
             }
         }
@@ -559,7 +604,7 @@ class Parser {
         for (std::size_t i=0;i<count;++i) require(")");
     }
     Type type() {
-        Depth guard(*this,true);
+        Depth guard(*this,Tree::Type);
         if (take("(")) {
             auto start=tokens_[pos_-1];
             const auto wrappers=skip_wrappers(start);
@@ -645,7 +690,7 @@ class Parser {
             t.overflow=token.text=="Wrapping"?OverflowPolicy::Wrapping:OverflowPolicy::Saturating;
             return t;
         }
-        if (builtin_types.contains(token.text) && token.text!="Option" && token.text!="Result" && token.text!="ConversionError" && token.text!="ConstructionError" && token.text!="EncodingError" && token.text!="SequenceError" && token.text!="ConsoleError" && token.text!="FileError" && token.text!="ProcessError" && token.text!="ProcessOutput" && token.text!="ProcessStatus" && token.text!="ProcessPipelineOutput" && token.text!="ProcessPipelineError" && token.text!="FloatParseError" && token.text!="ExitStatus")
+        if (builtin_types.contains(token.text) && token.text!="Option" && token.text!="Result" && token.text!="ConversionError" && token.text!="ConstructionError" && token.text!="EncodingError" && token.text!="SequenceError" && token.text!="ConsoleError" && token.text!="FileError" && token.text!="ProcessError" && token.text!="ProcessOutput" && token.text!="ProcessStatus" && token.text!="ProcessPipelineOutput" && token.text!="ProcessPipelineError" && token.text!="IntegerParseError" && token.text!="FloatParseError" && token.text!="ExitStatus")
             fail("E_UNSUPPORTED","type '"+std::string(token.text)+"' is not implemented in the current frontend",token);
         auto qualified=path(token);
         std::vector<Type> args;
@@ -656,7 +701,7 @@ class Parser {
         return Type::named(std::move(qualified.text),std::move(args));
     }
     std::size_t height(std::size_t child,Token site) const {
-        if (child>=limits_.nesting) fail("E_LIMIT","expression tree depth budget exhausted",site);
+        if (child>=expression_capacity()) fail("E_LIMIT","expression tree depth budget exhausted",site);
         return child+1;
     }
     Parsed call(Token token,bool record,bool stage=false) {
@@ -773,20 +818,28 @@ class Parser {
             get();
             return {{ExprKind::Literal,{},{},blob_literal(token),span(token)},Root::Atom};
         }
-        if (take("not")) {
-            if (min>3) fail("E_SYNTAX","logical not needs grouping in this position",token);
-            auto arg=expression(3);
-            std::vector<Expr> args;
-            args.push_back(std::move(arg.expression));
-            return {{ExprKind::Not,std::move(args),{},{},span(token)},Root::Atom,height(arg.height,token)};
-        }
-        if (at("-") || at("~") || at("+")) {
-            get();
-            auto arg=expression(12);
-            auto unary=token.text=="-"?ExprKind::Neg:token.text=="+"?ExprKind::Pos:ExprKind::BitNot;
-            std::vector<Expr> args;
-            args.push_back(std::move(arg.expression));
-            return {{unary,std::move(args),{},{},span(token)},arg.root==Root::Arithmetic?Root::Arithmetic:Root::Atom,height(arg.height,token)};
+        const bool logical=at("not");
+        if (logical || at("-") || at("~") || at("+")) {
+            if (logical && min>3) fail("E_SYNTAX","logical not needs grouping in this position",token);
+            const auto first=pos_;
+            do { get(); } while (limits_.iterative_groups &&
+                (logical?at("not"):(at("-") || at("~") || at("+"))));
+            const auto end=pos_;
+            auto arg=expression(logical?3:12);
+            const auto root=!logical && arg.root==Root::Arithmetic?Root::Arithmetic:Root::Atom;
+            auto kind=[](Token op) {
+                return op.text=="not"?ExprKind::Not:op.text=="-"?ExprKind::Neg:
+                    op.text=="+"?ExprKind::Pos:ExprKind::BitNot;
+            };
+            Expr out{kind(token),{},{},{},span(token)};
+            out.args.push_back(std::move(arg.expression));
+            if (end-first>1) {
+                out.kind=ExprKind::PrefixChain;
+                out.steps.reserve(end-first);
+                for (auto i=end;i>first;--i)
+                    out.steps.push_back({kind(tokens_[i-1]),span(tokens_[i-1])});
+            }
+            return {std::move(out),root,height(arg.height,token)};
         }
         if (take("{")) {
             if (!map_literal_) map_literal_=span(token);
@@ -867,7 +920,7 @@ class Parser {
         return {{ExprKind::Name,{},std::string(token.text),{},span(token)},Root::Atom};
     }
     Parsed expression(int min=1) {
-        Depth guard(*this);
+        Depth guard(*this,Tree::Expression);
         auto left=prefix(min);
         while (true) {
             if (min<=1 && take("|>")) {
@@ -927,13 +980,21 @@ class Parser {
                 continue;
             }
             if (left.root==Root::Pipeline) break; // group before a different postfix/operator
-            if (left.root==Root::Propagated && (at(".") || at("[") || at("(") || at("?") || at("::")))
-                fail("E_SYNTAX","postfix ? ends the chain; group the expression before another postfix",peek());
             if (take("?")) {
+                // Continue on the success value exactly as for (expression?).
+                // Keep one propagation node and diagnostic span per marker.
                 auto marker=tokens_[pos_-1];
+                if (left.expression.kind==ExprKind::Propagate) {
+                    const auto kind=peek().kind;
+                    if (kind==Kind::Number || kind==Kind::FloatNumber || kind==Kind::Text ||
+                        kind==Kind::Bytes || kind==Kind::Char || kind==Kind::FormatStart ||
+                        (kind==Kind::Name && (!reserved.contains(peek().text) || at("true") || at("false"))))
+                        fail("E_SYNTAX","two ? operators propagate twice. For a fallback use item.value_or(value). For lazy evaluation use "
+                             "option.value_or_else(() => value) or result.recover(_ => value)",marker);
+                }
                 auto deep=height(left.height,marker);
                 std::vector<Expr> args; args.push_back(std::move(left.expression));
-                left={{ExprKind::Propagate,std::move(args),{},{},span(marker)},Root::Propagated,deep};
+                left={{ExprKind::Propagate,std::move(args),{},{},span(marker)},Root::Atom,deep};
                 continue;
             }
             if (at("::") && !(peek(1).text=="[" && peek(1).begin==peek().end)) break;
@@ -949,9 +1010,9 @@ class Parser {
                 if (left.expression.kind==ExprKind::Name) path=left.expression.name;
                 else if (left.expression.kind==ExprKind::Field && left.expression.args.size()==1) {
                     const auto& base=left.expression.args[0];
-                    if (base.kind==ExprKind::Name) {
+                    if (base.kind==ExprKind::Name && base.name!="None") {
                         path=base.name+"."+left.expression.name;
-                        owner=base.specialization;
+                        owner=base.specialization.values();
                     } else {
                         path=left.expression.name;
                         receiver=std::move(left.expression.args[0]);
@@ -994,7 +1055,9 @@ class Parser {
                 if (take("(")) {
                     auto receiver=std::move(left);
                     left=call(field,false);
-                    if (receiver.expression.kind==ExprKind::Name) {
+                    // None is a nullary value. Keep its specialization and
+                    // let the method result supply missing payload types.
+                    if (receiver.expression.kind==ExprKind::Name && receiver.expression.name!="None") {
                         left.expression.name=receiver.expression.name+"."+left.expression.name;
                         left.expression.span.begin=receiver.expression.span.begin;
                         left.expression.owner_specialization=std::move(receiver.expression.specialization);
@@ -1141,7 +1204,7 @@ class Parser {
             out.kind=K::Literal; out.literal=std::move(value); out.span.end=token.end; return out;
         }
         if (take("(")) {
-            if (take(")")) { out.kind=K::Literal; out.literal=Value::unit(); return out; }
+            if (take(")")) { out.kind=K::Literal; out.literal=Value::unit(); out.span.end=tokens_[pos_-1].end; return out; }
             auto first=pattern();
             if (!take(",")) { require(")"); return first; }
             out.kind=K::Tuple; out.children.push_back(std::move(first));
@@ -1169,7 +1232,11 @@ class Parser {
         if (record) out.kind=K::Record;
         else {
             auto id=name(); out.kind=K::Constructor; out.name=std::string(id.text);
-            while (take(".")) { out.name+="."+std::string(name().text); }
+            while (take(".")) {
+                auto member=name();
+                out.name+="."+std::string(member.text);
+                out.span.end=member.end;
+            }
             if (!at("(") && out.name.find('.')==std::string::npos && !(id.text.front()>='A' && id.text.front()<='Z')) {
                 out.kind=K::Capture;out.span=span(id);return out;
             }
@@ -1205,6 +1272,10 @@ class Parser {
         out.span.end=out.children.back().span.end;
         return out;
     }
+    std::optional<Expr> case_guard() {
+        if (take("if")) return expression().expression;
+        return {};
+    }
     Stmt match_statement(Token start,hir::MatchMode mode) {
         Depth guard(*this);
         auto subject=transfer_or_expression();
@@ -1214,9 +1285,7 @@ class Parser {
         while (peek().kind!=Kind::Dedent && peek().kind!=Kind::End) {
             auto marker=require("case");
             auto p=pattern();
-            std::optional<Expr> condition;
-            if (take("if")) condition=expression().expression;
-            result.cases.push_back({std::move(p),std::move(condition),suite(),span(marker)});
+            result.cases.push_back({std::move(p),case_guard(),suite(),span(marker)});
         }
         if (result.cases.empty()) fail("E_SYNTAX","match requires at least one case",peek());
         require(Kind::Dedent,"expected end of match");
@@ -1241,13 +1310,40 @@ class Parser {
         require(Kind::Dedent,"expected end of block");
         return out;
     }
+    Stmt loop_match(hir::MatchPattern test,Expr subject,StmtKind on_miss,const Span& site) {
+        Stmt branch{StmtKind::Match,{},{},{std::move(subject)},{},{},site};
+        branch.cases.push_back({std::move(test),case_guard(),suite(),site});
+        hir::MatchPattern any{hir::PatternKind::Wildcard,{},{},{},{},{},false,false,site};
+        Stmt fallback{on_miss,{},{},{},{},{},site};
+        branch.cases.push_back({std::move(any),{},{std::move(fallback)},site,true});
+        return branch;
+    }
     Stmt if_statement(Token start) {
         Depth guard(*this);
-        auto condition=expression().expression;
+        std::optional<hir::MatchPattern> test;
+        if (take("case")) {
+            test=pattern();
+            require("=");
+        }
+        auto condition=test?transfer_or_expression():expression().expression;
+        auto predicate=test?case_guard():std::nullopt;
         auto yes=suite();
         std::vector<Stmt> alternate;
+        auto otherwise=peek();
         if (at("elif")) alternate.push_back(if_statement(get()));
         else if (take("else")) alternate=suite();
+        if (test) {
+            // Keep the fallback lazy. An omitted else must stay absent so
+            // coverage, must-use and resource checks see the unmatched path.
+            Stmt branch{StmtKind::Match,{},{},{std::move(condition)},{},{},span(start)};
+            branch.cases.push_back({std::move(*test),std::move(predicate),std::move(yes),span(start)});
+            if (!alternate.empty()) {
+                auto at=span(otherwise);
+                hir::MatchPattern any{hir::PatternKind::Wildcard,{},{},{},{},{},false,false,at};
+                branch.cases.push_back({std::move(any),{},std::move(alternate),at});
+            }
+            return branch;
+        }
         return {StmtKind::If,{},{},{std::move(condition)},std::move(yes),std::move(alternate),span(start)};
     }
     Expr transfer_or_expression() {
@@ -1467,6 +1563,7 @@ class Parser {
         if (take("with")) return with_statement(start);
         if (take("pass")) { end_line(); return {}; }
         if (take("assert")) {
+            if (starts_value_block()) return value_block(start,hir::MatchMode::Assert);
             Stmt out{StmtKind::Assert,{},{},{expression().expression},{},{},span(start)};
             if (take(",")) {
                 if (peek().kind!=Kind::Text) fail("E_UNSUPPORTED","dynamic assertion messages require runtime Text",peek());
@@ -1480,10 +1577,34 @@ class Parser {
         if (take("match")) return match_statement(start,hir::MatchMode::Statement);
         if (take("if")) return if_statement(start);
         if (take("while")) {
+            if (take("case")) {
+                auto test=pattern();
+                require("=");
+                auto subject=transfer_or_expression();
+                auto site=span(start);
+                auto branch=loop_match(std::move(test),std::move(subject),StmtKind::Break,site);
+                Expr repeat{ExprKind::Literal,{},{},Value::boolean(true),site};
+                Stmt loop{StmtKind::While,{},{},{std::move(repeat)},{},{},site};
+                loop.body.push_back(std::move(branch));
+                return loop;
+            }
             auto cond=expression().expression;
             return Stmt{StmtKind::While,{},{},{std::move(cond)},suite(),{},span(start)};
         }
         if (take("for")) {
+            if (take("case")) {
+                auto test=pattern();
+                require("in");
+                auto source=expression().expression;
+                auto site=span(start);
+                // The item is local to this loop and cannot be named by source code.
+                hir::BindingPattern item{"<for case item>",{},site};
+                Expr subject{ExprKind::Name,{},item.name,{},site};
+                Stmt loop{StmtKind::For,{},{},{std::move(source)},{},{},site};
+                loop.pattern=std::move(item);
+                loop.body.push_back(loop_match(std::move(test),std::move(subject),StmtKind::Continue,site));
+                return loop;
+            }
             auto pattern=binding_pattern();
             require("in");
             auto source=expression().expression;
@@ -1792,8 +1913,9 @@ class Parser {
         hir::MethodGroup out{type(),std::move(interface),{},span(marker),std::move(generics)};
         require(":"); end_line(); require(Kind::Indent,"expected method declarations");
         while (peek().kind!=Kind::Dedent && peek().kind!=Kind::End) {
-            if (!impl) (void)take("public"); // module-local prototype; no extra visibility layer
+            const bool marked=!impl && take("public");
             out.methods.push_back(function());
+            out.methods.back().explicitly_public=marked;
         }
         if (out.methods.empty()) fail("E_SYNTAX","method group requires a method declaration",peek());
         require(Kind::Dedent,"expected end of method declarations");
@@ -1857,7 +1979,7 @@ public:
             }
             std::optional<Span> entry;
             bool test=false;
-            bool serialize=false,deserialize=false,noncopyable=false,resource=false;
+            bool serialize=false,deserialize=false,strict_deserialize=false,noncopyable=false,resource=false;
             std::optional<hir::LoadPolicy> load;
             auto begin=peek().begin;
             while (take("@")) {
@@ -1876,10 +1998,13 @@ public:
                     require("(");
                     do {
                         auto trait=name();
-                        if (trait.text!="Serialize" && trait.text!="Deserialize")
+                        if (trait.text!="Serialize" && trait.text!="Deserialize" && trait.text!="StrictDeserialize")
                             fail("E_UNSUPPORTED","unsupported derivation",trait);
                         auto& enabled=trait.text=="Serialize"?serialize:deserialize;
+                        if (trait.text!="Serialize" && deserialize && strict_deserialize!=(trait.text=="StrictDeserialize"))
+                            fail("E_DERIVE","choose either Deserialize or StrictDeserialize for this structure",trait);
                         if (enabled) fail("E_DERIVE","duplicate @derive trait",trait);
+                        if (trait.text=="StrictDeserialize") strict_deserialize=true;
                         enabled=true;
                     } while (take(","));
                     require(")");
@@ -1911,8 +2036,25 @@ public:
             if ((serialize || deserialize) && !at("struct")) fail("E_DERIVE","@derive requires a structure",peek());
             if (resource && !at("struct")) fail("E_ATTRIBUTE","@resource requires a structure",peek());
             if (noncopyable && !at("struct")) fail("E_ATTRIBUTE","@noncopyable requires a structure",peek());
-            if (at("struct")) {
+            if (at("const") && peek(1).kind==Kind::Name && !reserved.contains(peek(1).text)) {
+                get();
+                auto id=name();
+                std::optional<Type> annotation;
+                if (take(":")) annotation=type();
+                require("=");
+                hir::Constant decl{std::string(id.text),std::move(annotation),{},span(id)};
+                if (starts_value_block()) {
+                    decl.block=value_block(id,hir::MatchMode::Val);
+                    decl.block->name="<constant result>";
+                } else {
+                    decl.initializer=expression().expression;
+                    end_line();
+                }
+                append(out.constants,std::move(decl));
+            }
+            else if (at("struct")) {
                 auto decl=structure(serialize,deserialize);
+                decl.strict_deserialize=strict_deserialize;
                 decl.noncopyable=noncopyable || resource;
                 decl.resource=resource;
                 append(out.structures,std::move(decl));

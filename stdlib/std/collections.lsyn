@@ -19,6 +19,17 @@ function locate[K, V](borrow pairs: List[(K, V)], key: K) -> UInt[64]:
             high = middle
     return low
 
+# Borrow the pairs so membership never takes ownership of result-bearing values.
+function has_key[K, V](borrow pairs: List[(K, V)], key: K) -> Bool:
+    val i = locate(pairs, key)
+    return i < pairs.length() and pairs[i][0] == key
+
+function value_at_key[K, V](borrow pairs: List[(K, V)], key: K) -> Option[V]:
+    val i = locate(pairs, key)
+    if i < pairs.length() and pairs[i][0] == key:
+        return Some(pairs[i][1])
+    return None
+
 # Only call with the insertion position returned by locate on these pairs.
 function store_at[K, V](inout pairs: List[(K, V)], i: UInt[64], key: K, value: V) -> Option[V]:
     if i == pairs.length():
@@ -31,7 +42,7 @@ function store_at[K, V](inout pairs: List[(K, V)], i: UInt[64], key: K, value: V
         return Some(old)
     else:
         ignore pairs
-        pairs = pairs[:i] + [(key, value)] + pairs[i:]
+        pairs.insert(i, (key, value))
     return None
 
 public struct GroupLimit:
@@ -78,15 +89,11 @@ extend[K, V] Map[K, V]:
         return result
 
     function contains(borrow self: Self, key: K) -> Bool:
-        val i = locate(self.pairs, key)
-        return i < self.pairs.length() and self.pairs[i][0] == key
+        return has_key(self.pairs, key)
 
     ## Returns the stored value or None if the key is absent.
     function get(borrow self: Self, key: K) -> Option[V]:
-        val i = locate(self.pairs, key)
-        if i < self.pairs.length() and self.pairs[i][0] == key:
-            return Some(self.pairs[i][1])
-        return None
+        return value_at_key(self.pairs, key)
 
     ## Inserts or replaces a value and returns the previous value if present.
     function put(inout self: Self, key: K, value: V) -> Option[V]:
@@ -108,17 +115,20 @@ extend[K, V] Map[K, V]:
         val i = locate(self.pairs, key)
         if i == self.pairs.length() or self.pairs[i][0] != key:
             return None
-        val old = self.pairs[i][1]
-        ignore self.pairs
-        self.pairs = self.pairs[:i] + self.pairs[i + 1:]
+        val (_, old) = self.pairs.remove_at(i)
         return Some(old)
 
 public function try_from_entries[K, V](entries: List[(K, V)]) -> Result[Map[K, V], MapError]:
     var result: Map[K, V] = Map()
     for (key, value) in entries:
-        if result.contains(key):
+        val i = locate(result.pairs, key)
+        # Keep the growing list in this frame on ordered input.
+        if i == result.pairs.length():
+            result.pairs.append((key, value))
+        elif result.pairs[i][0] == key:
             return Err(MapError.DuplicateKey)
-        ignore result.put(key, value)
+        else:
+            ignore store_at(inout result.pairs, i, key, value)
     return Ok(result)
 
 public struct Set[T]:
@@ -182,3 +192,146 @@ function literal_put[K, V](pending: (Map[K, V], K), value: V) -> Map[K, V]:
     var result = pending[0]
     ignore result.put(pending[1], value)
     return result
+
+# Split before a page grows beyond this size. The index has no page count limit.
+const PAGE_SIZE: UInt[64] = 64
+
+## Exact lookup with unique keys. Each sorted page covers a disjoint range.
+public struct Index[K, V]:
+    module var pages: List[List[(K, V)]] = []
+    module var size: UInt[64] = 0
+
+function page_length[K, V](borrow pages: List[List[(K, V)]], pos: UInt[64]) -> UInt[64]:
+    val page = pages[pos]
+    val count = page.length()
+    ignore page
+    return count
+
+# Find the first page whose last key is >= key, or the final page.
+function page_for[K, V](borrow pages: List[List[(K, V)]], key: K) -> UInt[64]:
+    var low: UInt[64] = 0
+    var high = pages.length() - 1
+    while low < high:
+        val middle = low + (high - low) // 2
+        val page = pages[middle]
+        ignore page
+        val last = page.length() - 1
+        if page[last][0] < key:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+# Both insertion modes use one directory search and one page search.
+function write_index[K, V](inout index: Index[K, V], key: K, value: V, overwrite: Bool) -> Option[V]:
+    assert key == key, "Index keys must compare equal to themselves"
+    if index.size == 0:
+        index.pages.append([(key, value)])
+        index.size = 1
+        return None
+    val pos = page_for(index.pages, key)
+    var page = index.pages[pos]
+    # The directory retains every untouched value. The old value at i is
+    # returned on replacement, and an insertion transfers the full page.
+    ignore index.pages
+    ignore page
+    val i = locate(page, key)
+    if i < page.length() and page[i][0] == key:
+        # On conflict insert only needs the presence flag. Return the
+        # rejected input so it follows the same ownership path as put.
+        if not overwrite:
+            return Some(value)
+        val old = page[i][1]
+        page[i] = (key, value)
+        index.pages[pos] = page
+        return Some(old)
+    # Ascending input can begin a fresh page without splitting the last.
+    if i == PAGE_SIZE:
+        index.pages.append([(key, value)])
+        index.size += 1
+        return None
+    ignore store_at(inout page, i, key, value)
+    if page.length() <= PAGE_SIZE:
+        index.pages[pos] = page
+    else:
+        ignore page
+        val half = page.length() // 2
+        index.pages[pos] = page[:half]
+        index.pages.insert(pos + 1, page[half:])
+    index.size += 1
+    return None
+
+extend[K, V] Index[K, V]:
+    function length(borrow self: Self) -> UInt[64]:
+        return self.size
+
+    ## Insert a new entry. An existing key retains its value and returns false.
+    function insert(inout self: Self, key: K, value: V) -> Bool:
+        return write_index(inout self, key, value, false).is_none()
+
+    ## Insert or replace, returning the previous value if present.
+    function put(inout self: Self, key: K, value: V) -> Option[V]:
+        return write_index(inout self, key, value, true)
+
+    ## Return an ascending snapshot, independent of later changes.
+    function entries(borrow self: Self) -> List[(K, V)]:
+        var result: List[(K, V)] = []
+        for page in self.pages:
+            for pair in page:
+                result.append(pair)
+        return result
+
+    ## Remove a key and return its previous value, or None if absent.
+    function remove(inout self: Self, key: K) -> Option[V]:
+        assert key == key, "Index keys must compare equal to themselves"
+        if self.size == 0:
+            return None
+        val pos = page_for(self.pages, key)
+        var page = self.pages[pos]
+        val i = locate(page, key)
+        if i == page.length() or page[i][0] != key:
+            ignore page
+            return None
+        val (_, old) = page.remove_at(i)
+        ignore self.pages
+        if page.is_empty():
+            ignore page
+            ignore self.pages.remove_at(pos)
+        elif pos + 1 < self.pages.length() and page.length() + page_length(self.pages, pos + 1) <= PAGE_SIZE:
+            # Merge right first. Only the directory tail needs to move.
+            self.pages[pos] = page + self.pages[pos + 1]
+            ignore self.pages.remove_at(pos + 1)
+        elif pos > 0 and page_length(self.pages, pos - 1) + page.length() <= PAGE_SIZE:
+            self.pages[pos - 1] = self.pages[pos - 1] + page
+            ignore self.pages.remove_at(pos)
+        else:
+            self.pages[pos] = page
+        self.size -= 1
+        return Some(old)
+
+    ## Tests key membership without returning the associated value.
+    function contains(borrow self: Self, key: K) -> Bool:
+        assert key == key, "Index keys must compare equal to themselves"
+        if self.size == 0:
+            return false
+        return has_key(self.pages[page_for(self.pages, key)], key)
+
+    function get(borrow self: Self, key: K) -> Option[V]:
+        assert key == key, "Index keys must compare equal to themselves"
+        if self.size == 0:
+            return None
+        return value_at_key(self.pages[page_for(self.pages, key)], key)
+
+    ## Replace only an existing entry. Missing keys leave the index unchanged.
+    function replace(inout self: Self, key: K, value: V) -> Bool:
+        assert key == key, "Index keys must compare equal to themselves"
+        if self.size == 0:
+            return false
+        val pos = page_for(self.pages, key)
+        var page = self.pages[pos]
+        val i = locate(page, key)
+        if i == page.length() or page[i][0] != key:
+            return false
+        page[i] = (key, value)
+        self.pages[pos] = page
+        return true

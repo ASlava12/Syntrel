@@ -1,0 +1,8 @@
+module weather
+
+public function frost_days(temperatures: List[Int]) -> Int:
+    var count = 0
+    for temperature in temperatures:
+        if temperature < 0:
+            count += 1
+    return count

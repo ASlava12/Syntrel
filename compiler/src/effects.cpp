@@ -1,4 +1,5 @@
 #include "lang/mir.hpp"
+#include "symbol_display.hpp"
 #include <algorithm>
 #include <array>
 #include <deque>
@@ -103,7 +104,7 @@ void verify_effects(Module& module,std::size_t work_limit) {
                     add(i,effect_io,{&inst.span,{},false});
                     add(i,effect_suspend,{&inst.span,{},false});
                 }
-                if (is_console_write(inst.op) || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op) || inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline) add(i,effect_io,{&inst.span,{},false});
+                if (inst.op==Op::Tcp || is_console_write(inst.op) || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op) || inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline) add(i,effect_io,{&inst.span,{},false});
                 if (inst.op==Op::SharedCreate) add(i,effect_identity,{&inst.span,{},false});
                 if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) references.push_back({find(inst.callee,inst.span),&inst});
                 if (inst.op==Op::CallIndirect) {
@@ -153,7 +154,9 @@ void verify_effects(Module& module,std::size_t work_limit) {
                     bit==effect_mutate?"caller-visible inout permission declared here":bit==effect_io?"I/O performed here":bit==effect_suspend?"task group waits here":"fresh identity created here",*cause->span});
                 break;
             }
-            related.push_back({"call to '"+functions[*cause->callee].name+"'",*cause->span});
+            const auto& name=functions[*cause->callee].name;
+            related.push_back({name.starts_with("<lambda:")?"lambda called here":
+                "call to '"+display_symbol(name)+"'",*cause->span});
             fn=*cause->callee;advertised=cause->advertised;
         }
         return related;
@@ -164,7 +167,11 @@ void verify_effects(Module& module,std::size_t work_limit) {
             auto excess=static_cast<EffectMask>(f.inferred_effects&~*f.effect_upper);
             if (auto bit=first_effect(excess)) {
                 auto subject="function '"+f.name+"' declares effects "+effects_str(*f.effect_upper);
-                if (f.name.starts_with("<default:"))
+                constexpr std::string_view prefix="<constant ";
+                if (f.name.starts_with(prefix) && f.name.ends_with('>'))
+                    subject="constant '"+display_symbol(f.name.substr(prefix.size(),f.name.size()-prefix.size()-1))+
+                        "' requires a pure expression";
+                else if (f.name.starts_with("<default:"))
                     subject="default for field '"+f.name.substr(9,f.name.find('>')-9)+"' requires effects []";
                 throw Diagnostic("E_EFFECT",subject+" but may have effect '"+effect_name(bit)+"'",
                     f.effect_span.file.empty()?f.span:f.effect_span,witness(i,bit));

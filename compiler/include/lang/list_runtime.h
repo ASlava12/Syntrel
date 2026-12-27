@@ -88,7 +88,11 @@ const uint8_t* syntrel_shared_get(const syntrel_list*);
 syntrel_list* syntrel_list_concat(syntrel_list_context*,const syntrel_list*,const syntrel_list*);
 /* Consumes one exclusive local list on success. Failure leaves it intact. */
 syntrel_list* syntrel_list_append_owned(syntrel_list_context*,syntrel_list*,const uint8_t* slot);
+syntrel_list* syntrel_list_remove_at(syntrel_list_context*,const syntrel_list*,int64_t index);
+syntrel_list* syntrel_list_insert(syntrel_list_context*,const syntrel_list*,int64_t index,const uint8_t* slot);
 /* Consumes one owned occurrence, detaching from any remaining owners. */
+syntrel_list* syntrel_list_remove_at_cow(syntrel_list_context*,syntrel_list*,int64_t index,uint32_t local);
+syntrel_list* syntrel_list_insert_cow(syntrel_list_context*,syntrel_list*,int64_t index,const uint8_t* slot,uint32_t local);
 syntrel_list* syntrel_list_append_cow(syntrel_list_context*,syntrel_list*,const uint8_t* slot,uint32_t local);
 syntrel_list* syntrel_list_concat_cow(syntrel_list_context*,syntrel_list*,const syntrel_list*,uint32_t local);
 syntrel_list* syntrel_list_replace_cow(syntrel_list_context*,syntrel_list*,int64_t index,const uint8_t* slot,uint32_t local);
@@ -102,6 +106,21 @@ syntrel_list* syntrel_list_slice(syntrel_list_context*,const syntrel_list*,uint3
 /* One transaction across all dynamic kinds: no transient double-charge on
  * edges or calls, even when the same object moves between a list and a direct
  * register. Preflight all accounts before pinning or releasing anything. */
+/* One-way batches of list handles. Cached charges still cover all three domains. */
+int32_t syntrel_list_retain_one(syntrel_list_context*,syntrel_list*);
+int32_t syntrel_list_release_one(syntrel_list_context*,syntrel_list*);
+int32_t syntrel_list_retain_pair(syntrel_list_context*,syntrel_list*,syntrel_list*);
+int32_t syntrel_list_release_pair(syntrel_list_context*,syntrel_list*,syntrel_list*);
+int32_t syntrel_list_retain_triple(syntrel_list_context*,syntrel_list*,syntrel_list*,syntrel_list*);
+int32_t syntrel_list_release_triple(syntrel_list_context*,syntrel_list*,syntrel_list*,syntrel_list*);
+/* Up to one reference per domain in each direction, acquired before release. */
+int32_t syntrel_list_exchange(syntrel_list_context*,void* big_in,void* blob_in,syntrel_list* list_in,
+    void* big_out,void* blob_out,syntrel_list* list_out);
+/* Fixed positions replace tags in small one-way mixed batches. Nulls are inactive. */
+int32_t syntrel_list_retain_mixed(syntrel_list_context*,void* big,void* blob1,void* blob2,
+    syntrel_list* list1,syntrel_list* list2);
+int32_t syntrel_list_release_mixed(syntrel_list_context*,void* big,void* blob1,void* blob2,
+    syntrel_list* list1,syntrel_list* list2);
 int32_t syntrel_list_transfer(syntrel_list_context*,const syntrel_payload_ref* acquire,uint64_t n,
     const syntrel_payload_ref* release,uint64_t m);
 /* Equality uses generated typed comparison, never memcmp of slot bytes.

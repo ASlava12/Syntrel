@@ -1,0 +1,202 @@
+import service
+import snapshot
+from journal import Store, Change, LoadError, CommitError, load, empty, encode_entry
+from std import json
+
+function fail(message: Text, status: ExitStatus) -> ExitStatus:
+    ignore stderr.write_line(message)
+    return status
+
+function changed(path: Text, prefix: Bytes) -> Bool:
+    if not prefix.starts_with(snapshot.CHECKPOINT):
+        return false
+    match files.read_at(path, 0, snapshot.HEADER):
+        case Ok(current):
+            return current != prefix
+        case Err(_):
+            return true
+
+function save(path: Text, row: Option[Bytes], borrow store: Store, prefix: Bytes) -> ExitStatus:
+    match row:
+        case None:
+            return fail("cannot encode journal", ExitStatus(1))
+        case Some(data):
+            match store.commit(path, prefix, data):
+                case Ok(success):
+                    return saved(Ok(success))
+                case Err(CommitError.File(reason)):
+                    return saved(Err(reason))
+                case Err(CommitError.Snapshot(problem)):
+                    if changed(path, prefix):
+                        return fail("checkpoint changed", ExitStatus(3))
+                    return snapshot_error(problem)
+
+function export_blocks(path: Text, blocks: Option[List[Bytes]]) -> ExitStatus:
+    match blocks:
+        case None:
+            return fail("cannot encode destination", ExitStatus(1))
+        case Some(data):
+            return saved(files.append_bytes(path, data, expected_size = 0))
+
+function saved(result: Result[Bool, FileError]) -> ExitStatus:
+    match result:
+        case Ok(true):
+            return ExitStatus(0)
+        case Ok(false):
+            return fail("journal changed or destination is not empty", ExitStatus(3))
+        case Err(_):
+            return fail("write failed, check journal before retrying", ExitStatus(1))
+
+function output(values: List[Option[Text]], single: Bool) -> ExitStatus:
+    if single:
+        match values[0]:
+            case Some(text):
+                if stdout.write_line(text).is_err():
+                    return ExitStatus(1)
+            case None:
+                return ExitStatus(2)
+    elif json.write_line(values).is_err():
+        return ExitStatus(1)
+    return ExitStatus(0)
+
+function snapshot_error(problem: snapshot.Fault) -> ExitStatus:
+    return fail(f"invalid or unreadable snapshot at byte {problem.offset}: {problem.reason}", ExitStatus(1))
+
+@entry
+function main(args: List[Text]) -> ExitStatus:
+    return execute(args, true)
+
+function execute(args: List[Text], retry: Bool) -> ExitStatus:
+    if args.length() < 2:
+        return fail("usage: kv FILE put KEY VALUE | get KEY | get-many KEY... | delete KEY | batch | check | recover DEST | snapshot DEST | checkpoint DEST | serve [PORT]", ExitStatus(64))
+    val path = args[0]
+    val op = args[1]
+    if op == "serve" and args.length() <= 3:
+        var port: UInt[16] = 0
+        if args.length() == 3:
+            match args[2].parse_int::[UInt[16]]():
+                case Ok(number):
+                    port = number
+                case Err(_):
+                    return fail("invalid port", ExitStatus(64))
+        match service.run(path, port):
+            case Ok(status):
+                return status
+            case Err(_):
+                return fail("local server failed", ExitStatus(1))
+    val valid = match op:
+        case "put":
+            args.length() == 4
+        case "batch" | "check":
+            args.length() == 2
+        case "get-many":
+            args.length() >= 3
+        case "get" | "delete" | "recover" | "snapshot" | "checkpoint":
+            args.length() == 3
+        case _:
+            false
+    if not valid:
+        return fail("invalid command or argument count", ExitStatus(64))
+    val reading = op == "get" or op == "get-many"
+    val prefix = match files.read_at(path, 0, snapshot.HEADER):
+        case Ok(data):
+            data
+        case Err(FileError.NotFound) if op == "put" or op == "batch":
+            b""
+        case Err(_):
+            return fail("cannot read file", ExitStatus(1))
+    if prefix.starts_with(snapshot.MAGIC) and (reading or op == "check"):
+        if op == "check":
+            match snapshot.check(path, prefix):
+                case Ok(count):
+                    if stdout.write_line(f"{count} keys").is_err():
+                        return ExitStatus(1)
+                    return ExitStatus(0)
+                case Err(problem):
+                    return snapshot_error(problem)
+        match snapshot.lookup(path, prefix, args[2:]):
+            case Ok(values):
+                return output(values, op == "get")
+            case Err(problem):
+                return snapshot_error(problem)
+    val checkpoint = prefix.starts_with(snapshot.CHECKPOINT)
+    val full = op == "snapshot" or op == "recover" or op == "checkpoint" or op == "check"
+    val loaded = load(path, prefix, full, writing = not reading and not full)
+    if (full or loaded.is_err()) and changed(path, prefix):
+        ignore loaded
+        if reading and retry:
+            return execute(args, false)
+        return fail("checkpoint changed", ExitStatus(3))
+    var store = match loaded:
+        case Err(LoadError.Snapshot(problem)):
+            return snapshot_error(problem)
+        case Ok(value):
+            value
+        case Err(LoadError.Read(FileError.NotFound)) if prefix.byte_length() == 0 and (op == "put" or op == "batch"):
+            empty()
+        case Err(LoadError.Read(_)):
+            return fail("cannot read journal", ExitStatus(1))
+        case Err(LoadError.Invalid(offset)):
+            return fail(f"invalid record at byte {offset}", ExitStatus(1))
+    if op == "recover":
+        if path == args[2]:
+            return fail("use a separate destination", ExitStatus(64))
+        return export_blocks(args[2], store.compact())
+    if store.has_tail():
+        if not reading:
+            return fail(f"incomplete record at byte {store.byte_length()}, use recover", ExitStatus(4))
+    if op == "snapshot" or op == "checkpoint":
+        if path == args[2]:
+            return fail("use a separate destination", ExitStatus(64))
+        return export_blocks(args[2], snapshot.encode(store.entries(), writable = op == "checkpoint"))
+    if op == "check":
+        if checkpoint:
+            ignore stdout.write_line(f"{store.key_count()} keys, {store.length()} tail records, {store.byte_length()} bytes")
+        else:
+            ignore stdout.write_line(f"{store.length()} records, {store.byte_length()} bytes")
+        return ExitStatus(0)
+    if op == "batch":
+        val changes = match json.read_array_stdin::[Change]():
+            case Ok(items):
+                items
+            case Err(_):
+                return fail("expected a JSON array of changes on stdin", ExitStatus(64))
+        val batch = store.encode_batch(changes)
+        if changed(path, prefix):
+            ignore batch
+            return fail("checkpoint changed", ExitStatus(3))
+        match batch:
+            case Err(problem):
+                return snapshot_error(problem)
+            case Ok(None):
+                return fail("invalid batch or missing key for delete", ExitStatus(64))
+            case Ok(Some(row)):
+                return save(path, Some(row), store, prefix)
+    if reading:
+        val result = store.lookup(args[2:])
+        if changed(path, prefix):
+            ignore result
+            if retry:
+                return execute(args, false)
+            return fail("checkpoint changed", ExitStatus(3))
+        if store.has_tail():
+            ignore stderr.write_line(f"ignoring incomplete record at byte {store.byte_length()}")
+        match result:
+            case Ok(values):
+                return output(values, op == "get")
+            case Err(problem):
+                return snapshot_error(problem)
+    val key = args[2]
+    if op == "put":
+        return save(path, encode_entry(store.length() + 1, key, Some(args[3])), store, prefix)
+    val result = store.lookup([key])
+    if changed(path, prefix):
+        ignore result
+        return fail("checkpoint changed", ExitStatus(3))
+    match result:
+        case Err(problem):
+            return snapshot_error(problem)
+        case Ok(values):
+            if values[0].is_none():
+                return ExitStatus(2)
+    return save(path, encode_entry(store.length() + 1, key, None), store, prefix)

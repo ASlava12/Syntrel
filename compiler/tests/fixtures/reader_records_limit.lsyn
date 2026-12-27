@@ -1,0 +1,13 @@
+from std import reader
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    var items = reader.records(b"\r\n", max_bytes = 1024, require_separator = true)?
+    var count: UInt[64] = 0
+    with val src = files.chunks(args[0], 1023):
+        while case Some(item) = items.read(inout src)?:
+            assert item.byte_length() == 1022
+            assert item[0] == 255 and item[1021] == 0
+            count += 1
+    assert count == 1024
+    stdout.write_line(f"{count}")?
+    return Ok(())

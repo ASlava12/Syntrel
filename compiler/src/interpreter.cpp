@@ -1,10 +1,14 @@
+#include "lang/decimal.hpp"
+#include "lang/tcp.hpp"
 #include "inferred_errors.hpp"
 #include "lang/call_trace.hpp"
 #include "iteration_site.hpp"
 #include "lang/interpreter.hpp"
+#include "lang/native_status.hpp"
 #include "task_reads.hpp"
 #include "lang/files.hpp"
 #include "lang/task_runtime.h"
+#include <tuple>
 #include <exception>
 #include "lang/child_process.hpp"
 #include "lang/console_runtime.h"
@@ -29,6 +33,12 @@ public:
             throw Diagnostic("E_INTERNAL","exclusive list update has shared backing");
         return const_cast<ListStorage&>(*list.list_storage);
     }
+    static bool written(const Value& list,const std::shared_ptr<const void>& domain) {
+        return list.list_storage->write_domain_==domain;
+    }
+    static void mark_written(Value& list,const std::shared_ptr<const void>& domain) {
+        unique(list).write_domain_=domain;
+    }
     static void extend(Value& list,std::span<const Value> items,std::size_t slot) {
         auto& storage=unique(list);
         auto& values=storage.values_;
@@ -40,6 +50,34 @@ public:
             total+=child;
         }
         total.max_list=std::max(total.max_list,values.size());
+    }
+    static void insert(Value& list,std::size_t index,const Value& item,std::size_t slot) {
+        auto& storage=unique(list);
+        auto& values=storage.values_;
+        values.insert(values.begin()+index,item);
+        auto child=item.resources();
+        child.list+=slot;
+        storage.resources_+=child;
+        storage.resources_.max_list=std::max(storage.resources_.max_list,values.size());
+        storage.summary_.indexed=std::min(storage.summary_.indexed,index);
+    }
+    static void erase(Value& list,std::size_t index) {
+        auto& storage=unique(list);
+        auto& values=storage.values_;
+        const auto count=values.size();
+        values.erase(values.begin()+index);
+        auto& summary=storage.summary_;
+        summary.indexed=std::min(summary.indexed,index);
+        // Repair the old extent with an empty last slot, including when
+        // removal empties a chunk. Future appends start at the new length.
+        auto& total=storage.resources_;
+        total=summary.replace(count,index,[&](auto i){
+            return i<values.size()?values[i].resources():ValueResources{};
+        });
+        summary.indexed=values.size();
+        total.list+=list_base_charge(storage.element_,values.size());
+        total.max_list=std::max(total.max_list,values.size());
+        ValueResources header{};header.wire_bytes=8;total+=header;
     }
     static void replace(Value& list,std::size_t index,const Value& item) {
         auto& storage=unique(list);
@@ -87,6 +125,7 @@ struct CodeContext {
     const VerifiedModule* current;
     const CellModules* retained;
     std::uint32_t slot;
+    bool constant{};
     const VerifiedModule& resolve(std::uint32_t id) const {
         if (id==slot) return *current;
         if (retained) {
@@ -104,6 +143,7 @@ struct Frame {
     std::optional<Reg> destination;
     Charge retained{};
     std::uint32_t slot{};
+    std::size_t release_index{};
     Charge root_loans{}; // host-owned inputs kept alive through root return
 };
 Charge charge(const Value& value) {
@@ -198,10 +238,12 @@ Frame make_frame(const Function& f,std::span<const Value* const> args,std::optio
     if (args.size()!=f.parameters.size()) throw Diagnostic("E_ARGUMENT","wrong argument count for "+f.name,f.span);
     Frame frame{&f,0,0,{},dest,{}};
     if (caller) frame.slot=caller->slot;
+    const auto offset=call?call_argument_offset(call->op):0u;
     std::vector<bool> transferred;
     if (call && !call->transferred.empty()) {
+        // Appended captures are always loans, outside the visible argument range.
         transferred.resize(args.size());
-        for (auto position:call->transferred) transferred.at(position)=true;
+        for (auto position:call->transferred) transferred.at(position-offset)=true;
     }
     auto moves=[&](std::size_t i){return !transferred.empty() && transferred[i];};
     if (dest) {
@@ -218,9 +260,9 @@ Frame make_frame(const Function& f,std::span<const Value* const> args,std::optio
             // The verified register is owned and has no
             // further uses. Transfer its existing charge and storage;
             // no temporary duplicate Value or account increment.
-            auto moved=caller->locals.extract(call->operands[i]);
+            auto moved=caller->locals.extract(call->operands[i+offset]);
             if (moved.empty() || moved.mapped().loan)
-                throw Diagnostic("E_INTERNAL","invalid verified take register transfer",call->span);
+                throw Diagnostic("E_INTERNAL","invalid verified call register transfer",call->span);
             moved.mapped().local_list=false;
             auto bytes=moved.mapped().charge;
             caller->retained-=bytes;frame.retained+=bytes;
@@ -261,6 +303,30 @@ void bind(Frame& frame,Reg reg,Value value,Budget& budget,const Span& span) {
 }
 }
 
+// Estimate wide arithmetic in blocks of eight 64-bit limbs. The normal
+// instruction step already pays for the first block. Account for pairs
+// before invoking APInt on two wide operands, including lowered powers.
+static std::uint64_t extra_integer_steps(Op op,const Arguments& args) {
+    auto blocks=[](const Value& v) -> std::uint64_t {
+        return v.type.is_big_integer()?1+(v.bits.getBitWidth()-1)/512:1;
+    };
+    auto left=blocks(*args[0]);
+    auto right=args.size()>1?blocks(*args[1]):1;
+    if (op==Op::Shl && !args[0]->bits.isZero()) {
+        // A short shift expression can produce a very wide result. Let
+        // numeric::evaluate diagnose negative and unrepresentable counts.
+        const auto& count=*args[1];
+        auto n=count.bits.getLimitedValue(maximum_bigint_bits+1ULL);
+        if (n<=maximum_bigint_bits && !(count.type.is_signed() && count.bits.isNegative()))
+            left=1+(args[0]->bits.getBitWidth()-1+n)/512;
+    }
+    if (op==Op::FloorDiv || op==Op::Mod) return left*right-1;
+    if (op==Op::Mul && left>1 && right>1 &&
+        !args[0]->bits.isPowerOf2() && !args[1]->bits.isPowerOf2())
+        return left*right-1;
+    return std::max(left,right)-1;
+}
+
 static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& entry,
                 const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access,ExecutionLimits* unused=nullptr,const Arguments* task_inputs=nullptr) {
     syntrel_console_context console;
@@ -272,7 +338,10 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
         throw Diagnostic("E_LIMIT","Text/Bytes byte budget exceeds implementation ceiling");
     if (limits.list_elements>maximum_list_elements) throw Diagnostic("E_LIMIT","List element budget exceeds implementation ceiling");
     Budget budget{limits.bigint_bits,limits.blob_bytes,limits.list_elements,limits.list_work_bytes,{limits.bigint_live_bytes,limits.blob_live_bytes,limits.list_live_bytes},{},metrics};
+    // A new execution never treats a retained host value as local storage.
+    const std::shared_ptr<const void> write_domain=std::make_shared<char>();
     auto file_remaining=limits.file_io_bytes;
+    tcp::Context sockets;
     files::Streams streams;
     Arguments initial;
     initial.reserve(arguments.size());
@@ -293,6 +362,13 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
         if (unused && !frame.pc && syntrel_task_cancelled())
             throw Diagnostic("E_LIMIT","task cancelled",block.exit.span);
         if (frame.pc<block.instructions.size()) {
+            // The caller resumes here only after a borrowed argument is no longer in use.
+            while (frame.release_index<block.releases.size() && block.releases[frame.release_index].first==frame.pc) {
+                auto r=block.releases[frame.release_index++].second;
+                auto owned=frame.locals.extract(r);
+                frame.retained-=owned.mapped().charge;
+                budget.used-=owned.mapped().charge;
+            }
             const Instruction& inst=block.instructions[frame.pc++];
             consume(inst.span);
             if (inst.op==Op::Constant) {
@@ -305,6 +381,8 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
             // Borrow the operands for scalar computation; do not clone wide
             // values just to read them. Value-mode calls own copies; loan parameters retain their caller backing.
             auto args=read(frame,inst.operands);
+            const bool local_source=forwards_local_list(inst.op,inst.result.type) &&
+                frame.locals.at(inst.operands[0]).local_list;
             auto array_budget=[&](Charge total) {
                 const auto& type=inst.result.type;
                 if (type.indirect_array()) {
@@ -346,24 +424,8 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     Arguments actual(args.begin()+1,args.end());
                     if (target.capture_count)
                         for (const auto& field:callback->elements[0].shared_value().elements) actual.push_back(&field);
-                    stack.push_back(make_frame(target,actual,inst.result.id,budget,&frame,nullptr));
+                    stack.push_back(make_frame(target,actual,inst.result.id,budget,&frame,&inst));
                     stack.back().slot=slot;
-                }
-            } else if (inst.op==Op::TryConstruct) {
-                const auto& target=inst.result.type.type_arguments[0];
-                bool valid=target.is_distinct()?target.accepts_range(args[0]->bits):invariants_hold(target,args);
-                if (valid) {
-                    Charge total;
-                    for (auto arg:args) total+=charge(*arg);
-                    budget.ensure(total,budget.used,inst.span);
-                    std::vector<Value> fields;
-                    fields.reserve(args.size());
-                    for (auto arg:args) fields.push_back(*arg);
-                    auto value=target.is_distinct()?Value::distinct(target,std::move(fields[0])):Value::product(target,std::move(fields));
-                    bind(frame,inst.result.id,Value::variant(inst.result.type,0,{std::move(value)}),budget,inst.span);
-                } else {
-                    auto error=Value::variant(Type::construction_error(),target.is_distinct()?0u:1u,{});
-                    bind(frame,inst.result.id,Value::variant(inst.result.type,1,{std::move(error)}),budget,inst.span);
                 }
             } else if (inst.op==Op::TryConvert) {
                 const auto& target=inst.result.type.type_arguments[0];
@@ -385,52 +447,99 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     auto value=target.is_distinct()?Value::distinct(target,std::move(*converted)):std::move(*converted);
                     bind(frame,inst.result.id,Value::variant(inst.result.type,0,{std::move(value)}),budget,inst.span);
                 } else bind(frame,inst.result.id,Value::variant(inst.result.type,1,{Value::variant(Type::conversion_error(),error,{})}),budget,inst.span);
-            } else if (inst.op==Op::WrapDistinct) {
-                if (!inst.result.type.accepts_range(args[0]->bits))
+            } else if (inst.op==Op::WrapDistinct || inst.op==Op::UnwrapDistinct) {
+                const bool wrap=inst.op==Op::WrapDistinct;
+                if (wrap && !inst.result.type.accepts_range(args[0]->bits))
                     throw Diagnostic("E_CONSTRAINT","value violates distinct type constraint",inst.span);
-                budget.ensure(charge(*args[0]),budget.used,inst.span);
-                bind(frame,inst.result.id,Value::distinct(inst.result.type,*args[0]),budget,inst.span);
-            } else if (inst.op==Op::UnwrapDistinct) {
-                const auto& value=args[0]->elements[0];
-                budget.ensure(charge(value),budget.used,inst.span);
-                bind(frame,inst.result.id,value,budget,inst.span);
+                if (inst.transferred.empty()) {
+                    const auto& value=wrap?*args[0]:args[0]->elements[0];
+                    budget.ensure(charge(value),budget.used,inst.span);
+                    bind(frame,inst.result.id,wrap?Value::distinct(inst.result.type,value):value,budget,inst.span);
+                } else {
+                    auto node=frame.locals.extract(inst.operands[0]);
+                    auto& owned=node.mapped();
+                    Value payload=wrap?std::move(owned.value):std::move(owned.value.elements[0]);
+                    owned.value=wrap?Value::distinct(inst.result.type,std::move(payload)):std::move(payload);
+                    owned.local_list=false;
+                    node.key()=inst.result.id;
+                    frame.locals.insert(std::move(node));
+                }
             } else if (inst.op==Op::Require || inst.op==Op::Ensure || inst.op==Op::Assert) {
                 if (args[0]->bits.isZero()) contract_failure(inst.op,inst.span,inst.diagnostic);
                 bind(frame,inst.result.id,Value::unit(),budget,inst.span);
-            } else if (inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::Array || inst.op==Op::MakeVariant) {
-                if (!invariants_hold(inst.result.type,args))
-                    throw Diagnostic("E_INVARIANT","structure invariant failed",inst.span);
-                Charge total;
-                for (auto v:args) total+=charge(*v);
-                if (inst.op==Op::Array) array_budget(total);
-                else budget.ensure(total,budget.used,inst.span);
+            } else if (inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::Array || inst.op==Op::MakeVariant || inst.op==Op::TryConstruct) {
+                const bool checked=inst.op==Op::TryConstruct;
+                const auto& target=checked?inst.result.type.type_arguments[0]:inst.result.type;
+                const bool valid=target.is_distinct()?target.accepts_range(args[0]->bits):invariants_hold(target,args);
+                if (!valid) {
+                    if (!checked) throw Diagnostic("E_INVARIANT","structure invariant failed",inst.span);
+                    for (auto i:inst.transferred) {
+                        auto source=frame.locals.extract(inst.operands[i]);
+                        frame.retained-=source.mapped().charge;
+                        budget.used-=source.mapped().charge;
+                    }
+                    auto error=Value::variant(Type::construction_error(),target.is_distinct()?0u:1u,{});
+                    bind(frame,inst.result.id,Value::variant(inst.result.type,1,{std::move(error)}),budget,inst.span);
+                    continue;
+                }
+                // Moved fields keep their existing frame charge. Preflight
+                // only the remaining copies before consuming any register.
+                Charge copied,moved;
+                auto next=inst.transferred.begin();
+                for (std::size_t i=0;i<args.size();++i) {
+                    if (next!=inst.transferred.end() && *next==i) {
+                        moved+=frame.locals.at(inst.operands[i]).charge;
+                        ++next;
+                    } else copied+=charge(*args[i]);
+                }
+                if (inst.op==Op::Array) array_budget(copied);
+                else budget.ensure(copied,budget.used,inst.span);
                 std::vector<Value> elements;
                 elements.reserve(args.size());
-                for (auto v:args) elements.push_back(*v);
+                next=inst.transferred.begin();
+                for (std::size_t i=0;i<args.size();++i) {
+                    if (next!=inst.transferred.end() && *next==i) {
+                        auto source=frame.locals.extract(inst.operands[i]);
+                        elements.push_back(std::move(source.mapped().value));
+                        ++next;
+                    } else elements.push_back(*args[i]);
+                }
                 auto value=inst.op==Op::MakeVariant?Value::variant(inst.result.type,*inst.index,std::move(elements)):
-                    inst.op==Op::Array?Value::array(inst.result.type,std::move(elements)):Value::product(inst.result.type,std::move(elements));
-                bind(frame,inst.result.id,std::move(value),budget,inst.span);
+                    inst.op==Op::Array?Value::array(target,std::move(elements)):
+                    target.is_distinct()?Value::distinct(target,std::move(elements[0])):Value::product(target,std::move(elements));
+                if (checked) {
+                    std::vector<Value> payload;
+                    payload.push_back(std::move(value));
+                    value=Value::variant(inst.result.type,0,std::move(payload));
+                }
+                if (inst.transferred.empty()) bind(frame,inst.result.id,std::move(value),budget,inst.span);
+                else {
+                    budget.add(copied,inst.span);
+                    frame.retained+=copied;
+                    moved+=copied;
+                    frame.locals.emplace(inst.result.id,RegisterValue{std::move(value),moved});
+                }
             } else if (inst.op==Op::IsVariant) {
                 bind(frame,inst.result.id,Value::boolean(args[0]->bits.getZExtValue()==*inst.index),budget,inst.span);
-            } else if (inst.op==Op::VariantProject) {
-                if (args[0]->bits.getZExtValue()!=*inst.variant)
+            } else if (inst.op==Op::VariantProject || inst.op==Op::Project) {
+                if (inst.op==Op::VariantProject && args[0]->bits.getZExtValue()!=*inst.variant)
                     throw Diagnostic("E_VARIANT","enum payload does not belong to the active variant",inst.span);
                 if (!inst.transferred.empty()) {
                     auto source=frame.locals.extract(inst.operands[0]);
                     auto& owned=source.mapped();
-                    // The tag carries no charge. Move the only field while
-                    // preserving both the frame and invocation accounting.
+                    // Aggregate shells and tags are uncharged. Only the
+                    // selected field stays in the frame after this instruction.
                     Value payload=std::move(owned.value.elements[*inst.index]);
-                    frame.locals.emplace(inst.result.id,RegisterValue{std::move(payload),owned.charge});
+                    auto kept=owned.value.elements.size()==1?owned.charge:charge(payload);
+                    auto released=owned.charge-kept;
+                    frame.retained-=released;
+                    budget.used-=released;
+                    frame.locals.emplace(inst.result.id,RegisterValue{std::move(payload),kept});
                 } else {
                     auto& v=args[0]->elements[*inst.index];
                     budget.ensure(charge(v),budget.used,inst.span);
                     bind(frame,inst.result.id,v,budget,inst.span);
                 }
-            } else if (inst.op==Op::Project) {
-                const auto& value=args[0]->elements[*inst.index];
-                budget.ensure(charge(value),budget.used,inst.span);
-                bind(frame,inst.result.id,value,budget,inst.span);
             } else if (inst.op==Op::ReplaceField) {
                 const auto& product=*args[0];
                 if (!inst.result.type.invariants.empty()) {
@@ -440,15 +549,41 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     if (!invariants_hold(inst.result.type,fields))
                         throw Diagnostic("E_INVARIANT","structure invariant failed",inst.span);
                 }
-                Charge total;
-                for (std::size_t i=0;i<product.elements.size();++i)
-                    total+=charge(i==*inst.index?*args[1]:product.elements[i]);
-                budget.ensure(total,budget.used,inst.span);
+                const auto field=*inst.index;
+                const bool move_base=!inst.transferred.empty() && inst.transferred.front()==0;
+                const bool move_field=!inst.transferred.empty() && inst.transferred.back()==1;
+                Charge copied,kept,released;
+                if (move_base) {
+                    released=charge(product.elements[field]);
+                    kept=frame.locals.at(inst.operands[0]).charge-released;
+                } else {
+                    for (std::size_t i=0;i<product.elements.size();++i)
+                        if (i!=field) copied+=charge(product.elements[i]);
+                }
+                if (move_field) kept+=frame.locals.at(inst.operands[1]).charge;
+                else copied+=charge(*args[1]);
+                // Replace a single owner transactionally, even when the new
+                // value and the displaced field share the same storage.
+                budget.ensure(copied,budget.used-released,inst.span);
+                Value replacement=move_field?std::move(frame.locals.at(inst.operands[1]).value):*args[1];
                 std::vector<Value> elements;
-                elements.reserve(product.elements.size());
-                for (std::size_t i=0;i<product.elements.size();++i)
-                    elements.push_back(i==*inst.index?*args[1]:product.elements[i]);
-                bind(frame,inst.result.id,Value::product(inst.result.type,std::move(elements)),budget,inst.span);
+                if (move_base) {
+                    elements=std::move(frame.locals.at(inst.operands[0]).value.elements);
+                    elements[field]=std::move(replacement);
+                } else {
+                    elements.reserve(product.elements.size());
+                    for (std::size_t i=0;i<product.elements.size();++i)
+                        if (i==field) elements.push_back(std::move(replacement));
+                        else elements.push_back(product.elements[i]);
+                }
+                for (auto index:inst.transferred) frame.locals.erase(inst.operands[index]);
+                budget.used-=released;
+                budget.add(copied,inst.span);
+                frame.retained-=released;
+                frame.retained+=copied;
+                kept+=copied;
+                auto result=Value::product(inst.result.type,std::move(elements));
+                frame.locals.emplace(inst.result.id,RegisterValue{std::move(result),kept});
             } else if (inst.op==Op::SharedCreate) {
                 auto total=charge(*args[0]);total+=Charge{0,0,list_base_charge(args[0]->type,1)};
                 budget.ensure(total,budget.used,inst.span);
@@ -457,60 +592,111 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 const auto& value=args[0]->shared_value();
                 budget.ensure(charge(value),budget.used,inst.span);
                 bind(frame,inst.result.id,value,budget,inst.span);
+            } else if ((inst.op==Op::EncodeUtf8 || inst.op==Op::DecodeUtf8) && !inst.transferred.empty()) {
+                // Both representations own the same bytes. Only failed
+                // decoding drops the payload, after recording its offset.
+                auto node=frame.locals.extract(inst.operands[0]);
+                auto& owned=node.mapped();
+                if (inst.op==Op::EncodeUtf8) owned.value.type=Type::bytes();
+                else if (auto offset=owned.value.data.scan().error) {
+                    auto at=Value::integer(Type::natural(64),llvm::APInt(64,*offset));
+                    auto error=Value::variant(Type::encoding_error(),0,{std::move(at)});
+                    owned.value=Value::variant(inst.result.type,1,{std::move(error)});
+                    frame.retained-=owned.charge;
+                    budget.used-=owned.charge;
+                    owned.charge={};
+                } else {
+                    owned.value.type=Type::text();
+                    std::vector<Value> fields;
+                    fields.push_back(std::move(owned.value));
+                    owned.value=Value::variant(inst.result.type,0,std::move(fields));
+                }
+                node.key()=inst.result.id;
+                frame.locals.insert(std::move(node));
             } else if (inst.op!=Op::Call && !inst.transferred.empty()) {
                 const bool replace=inst.op==Op::ReplaceIndex;
+                const bool insert=inst.op==Op::ListInsert;
+                const bool erase=inst.op==Op::ListRemove;
                 const auto source=args[0]->items();
                 const auto slot=list_base_charge(inst.result.type.sequence_element(),1)-list_logical_header_charge;
-                auto added=inst.op==Op::Add?args[1]->items():std::span<const Value>(args.back(),1);
+                auto added=inst.op==Op::Add?args[1]->items():std::span<const Value>(args.back(),erase?0:1);
                 std::size_t index=0;
                 Charge acquire{},release{};
-                if (replace) {
+                if (replace || insert || erase) {
                     auto offset=normalized_index(*args[1]);
-                    if (offset<0 || static_cast<std::uint64_t>(offset)>=source.size())
+                    if (offset<0 || static_cast<std::uint64_t>(offset)>source.size() ||
+                        (!insert && static_cast<std::uint64_t>(offset)==source.size()))
                         throw Diagnostic("E_INDEX","sequence index is out of bounds",inst.span);
                     index=static_cast<std::size_t>(offset);
-                    release=charge(source[index]);
-                } else if (added.size()>budget.list_elements-source.size())
+                    if (replace || erase) release=charge(source[index]);
+                    if (erase) release+=Charge{0,0,slot};
+                }
+                if (!replace && !erase && added.size()>budget.list_elements-source.size())
                     throw Diagnostic("E_LIMIT","List exceeds element budget",inst.span);
                 if (inst.op==Op::Add) {
                     acquire=charge(*args[1]);
                     acquire.list-=list_logical_header_charge;
-                } else {
+                } else if (!erase) {
                     acquire=charge(added.front());
                     if (!replace) acquire+=Charge{0,0,slot};
                 }
                 budget.ensure(acquire,budget.used-release,inst.span);
                 auto& input=frame.locals.at(inst.operands[0]);
-                bool detach=inst.op!=Op::ListAppend && (!input.local_list || args[0]->list_storage.use_count()!=1);
+                const bool local=input.local_list || detail::ListWriter::written(*args[0],write_domain);
+                bool detach=inst.op!=Op::ListAppend && (!local || args[0]->list_storage.use_count()!=1);
                 auto work=acquire;
                 if (detach) work+=input.charge-release;
                 else if (replace) work+=Charge{0,0,slot};
+                else if (insert || erase) work+=Charge{0,0,slot*(source.size()-index)};
                 budget.spend_list(work,inst.span);
                 auto node=frame.locals.extract(inst.operands[0]);
                 auto& owned=node.mapped();
                 if (detach) {
                     std::vector<Value> items;
-                    items.reserve(source.size()+(replace?0:added.size()));
-                    items.insert(items.end(),source.begin(),source.end());
-                    if (replace) items[index]=added.front();
-                    else items.insert(items.end(),added.begin(),added.end());
+                    items.reserve(erase?source.size()-1:source.size()+(replace?0:added.size()));
+                    if (insert || erase) {
+                        items.insert(items.end(),source.begin(),source.begin()+index);
+                        if (insert) items.push_back(added.front());
+                        items.insert(items.end(),source.begin()+index+erase,source.end());
+                    } else {
+                        items.insert(items.end(),source.begin(),source.end());
+                        if (replace) items[index]=added.front();
+                        else items.insert(items.end(),added.begin(),added.end());
+                    }
                     owned.value=Value::list(inst.result.type,std::move(items));
                 } else if (replace) detail::ListWriter::replace(owned.value,index,added.front());
+                else if (erase) detail::ListWriter::erase(owned.value,index);
+                else if (insert) detail::ListWriter::insert(owned.value,index,added.front(),slot);
                 else detail::ListWriter::extend(owned.value,added,slot);
+                detail::ListWriter::mark_written(owned.value,write_domain);
                 owned.charge-=release;owned.charge+=acquire;
                 frame.retained-=release;frame.retained+=acquire;
                 budget.used-=release;
                 budget.add(acquire,inst.span);
                 node.key()=inst.result.id;
                 frame.locals.insert(std::move(node));
-            } else if (inst.op==Op::List || inst.op==Op::ListAppend ||
+            } else if (inst.op==Op::List || inst.op==Op::ListAppend || inst.op==Op::ListInsert || inst.op==Op::ListRemove ||
                        (inst.op==Op::Add && inst.result.type.is_list())) {
-                std::size_t count=inst.op==Op::List?args.size():args[0]->items().size()+
-                    (inst.op==Op::ListAppend?1:args[1]->items().size());
+                std::size_t position=0;
+                const bool erase=inst.op==Op::ListRemove;
+                if (inst.op==Op::ListInsert || erase) {
+                    auto offset=normalized_index(*args[1]);
+                    if (offset<0 || static_cast<std::uint64_t>(offset)>args[0]->items().size() ||
+                        (erase && static_cast<std::uint64_t>(offset)==args[0]->items().size()))
+                        throw Diagnostic("E_INDEX","sequence index is out of bounds",inst.span);
+                    position=static_cast<std::size_t>(offset);
+                }
+                std::size_t count=inst.op==Op::List?args.size():erase?args[0]->items().size()-1:args[0]->items().size()+
+                    (inst.op==Op::Add?args[1]->items().size():1);
                 if (count>budget.list_elements) throw Diagnostic("E_LIMIT","List exceeds element budget",inst.span);
                 auto visit=[&](auto&& f) {
                     if (inst.op==Op::List) {for (auto v:args) f(*v);}
-                    else {for (const auto& v:args[0]->items()) f(v);
+                    else if (inst.op==Op::ListInsert || erase) {
+                        auto items=args[0]->items();
+                        for (const auto& v:items.first(position)) f(v);
+                        if (!erase) f(*args[2]);
+                        for (const auto& v:items.subspan(position+erase)) f(v);
+                    } else {for (const auto& v:args[0]->items()) f(v);
                         if (inst.op==Op::ListAppend) f(*args[1]);
                         else for (const auto& v:args[1]->items()) f(v);}
                 };
@@ -649,6 +835,25 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 }
             } else if (inst.op==Op::CodePoint) {
                 bind(frame,inst.result.id,Value::integer(Type::natural(32),args[0]->bits.zext(32)),budget,inst.span);
+            } else if (inst.op==Op::ParseInt) {
+                const auto& result=inst.result.type;
+                const auto& target=result.type_arguments[0];
+                try {
+                    const unsigned count=(target.bits+7)/8;
+                    std::vector<std::uint8_t> bytes(count);
+                    auto code=decimal::parse_fixed(args[0]->data,target.bits,target.is_signed(),bytes.data());
+                    if (code) {
+                        auto error=Value::variant(result.type_arguments[1],code-1,{});
+                        bind(frame,inst.result.id,Value::variant(result,1,{std::move(error)}),budget,inst.span);
+                    } else {
+                        llvm::APInt bits(count*8,0);
+                        for (unsigned i=0;i<count;++i) bits.insertBits(bytes[i],i*8,8);
+                        auto n=Value::integer(target,bits.zextOrTrunc(target.bits));
+                        bind(frame,inst.result.id,Value::variant(result,0,{std::move(n)}),budget,inst.span);
+                    }
+                } catch (const std::bad_alloc&) {
+                    throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
+                }
             } else if (inst.op==Op::ParseFloat) {
                 auto value=numeric::parse_float_text(args[0]->data,inst.result.type.type_arguments[0],inst.span);
                 bind(frame,inst.result.id,std::move(value),budget,inst.span);
@@ -674,6 +879,11 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
                 budget.ensure({0,text.size()},budget.used,inst.span);
                 bind(frame,inst.result.id,Value::blob(Type::text(),std::move(text)),budget,inst.span);
+            } else if (inst.op==Op::VariantText) {
+                const auto& name=args[0]->type.fields.at(args[0]->bits.getZExtValue());
+                if (name.size()>budget.blob_bytes) throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                budget.ensure({0,name.size()},budget.used,inst.span);
+                bind(frame,inst.result.id,Value::blob(Type::text(),name),budget,inst.span);
             } else if (inst.op==Op::CharText) {
                 auto scalar=static_cast<std::uint32_t>(args[0]->bits.getZExtValue());
                 auto size=scalar<0x80?1u:scalar<0x800?2u:scalar<0x10000?3u:4u;
@@ -970,7 +1180,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 case Op::Index: case Op::GetIndex: {
                     auto element=sequence::index(a.data,a.type.is_text(),normalized_index(*args[1]));
                     if (!element) {
-                        if (inst.op==Op::Index) throw Diagnostic("E_INDEX","sequence index is out of bounds",inst.span);
+                        if (inst.op==Op::Index) throw Diagnostic("E_INDEX",sequence_bounds_message(false,a.type.is_text()),inst.span);
                         bind(frame,inst.result.id,Value::variant(inst.result.type,0,{}),budget,inst.span);
                     } else {
                         auto value=a.type.is_text()?Value::character(*element):Value::integer(Type::natural(8),llvm::APInt(8,*element));
@@ -988,7 +1198,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     if (p.error!=sequence::Error::None) {
                         bool bounds_error=p.error==sequence::Error::Bounds;
                         if (inst.op==Op::Slice) throw Diagnostic(bounds_error?"E_INDEX":"E_SLICE",
-                            bounds_error?"slice bound is out of bounds":"slice step must not be zero",inst.span);
+                            bounds_error?sequence_bounds_message(true,a.type.is_text()):"slice step must not be zero",inst.span);
                         auto error=Value::variant(Type::sequence_error(),bounds_error?0:1,{});
                         bind(frame,inst.result.id,Value::variant(inst.result.type,1,{std::move(error)}),budget,inst.span);
                     } else {
@@ -1003,6 +1213,88 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     }
                     break;
                 }
+                case Op::StartsWith: case Op::EndsWith: case Op::ContainsText: {
+                    const auto& part=inst.literal?inst.literal->data:args[1]->data;
+                    bool found=inst.op==Op::ContainsText?
+                        sequence::find_bytes(a.data,part,0).has_value():
+                        sequence::matches_edge(a.data,part,inst.op==Op::EndsWith);
+                    bind(frame,inst.result.id,Value::boolean(found),budget,inst.span);
+                    break;
+                }
+                case Op::StripPrefix: case Op::StripSuffix: {
+                    const bool suffix=inst.op==Op::StripSuffix;
+                    const auto& part=inst.literal?inst.literal->data:args[1]->data;
+                    if (!sequence::matches_edge(a.data,part,suffix)) {
+                        bind(frame,inst.result.id,Value::variant(inst.result.type,0,{}),budget,inst.span);
+                        break;
+                    }
+                    const auto length=a.data.size()-part.size();
+                    budget.ensure({0,std::max<std::size_t>(1,length)},budget.used,inst.span);
+                    try {
+                        auto data=part.empty()?a.data:BlobData(a.data.bytes().substr(suffix?0:part.size(),length));
+                        auto rest=Value::blob(a.type,std::move(data));
+                        bind(frame,inst.result.id,Value::variant(inst.result.type,1,{std::move(rest)}),budget,inst.span);
+                    } catch (const std::bad_alloc&) {
+                        throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
+                    }
+                    break;
+                }
+                case Op::SplitOnce: case Op::RSplitOnce: {
+                    const auto& sep=inst.literal?inst.literal->data:args[1]->data;
+                    auto hit=sequence::split_once(a.data,sep,inst.op==Op::RSplitOnce);
+                    if (!hit) {
+                        bind(frame,inst.result.id,Value::variant(inst.result.type,0,{}),budget,inst.span);
+                        break;
+                    }
+                    const auto after=*hit+sep.size();
+                    budget.ensure({0,std::max<std::size_t>(1,*hit)+std::max<std::size_t>(1,a.data.size()-after)},
+                                  budget.used,inst.span);
+                    try {
+                        auto pair=Value::tuple({Value::blob(a.type,a.data.bytes().substr(0,*hit)),
+                                                Value::blob(a.type,a.data.bytes().substr(after))});
+                        bind(frame,inst.result.id,Value::variant(inst.result.type,1,{std::move(pair)}),budget,inst.span);
+                    } catch (const std::bad_alloc&) {
+                        throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
+                    }
+                    break;
+                }
+                case Op::TextByteSlice: case Op::TrimText: {
+                    bool slice=inst.op==Op::TextByteSlice;
+                    std::uint64_t start,stop;
+                    if (slice) {
+                        start=args[1]->bits.getZExtValue();
+                        stop=args[2]->bits.getZExtValue();
+                        if (!sequence::text_byte_range(a.data,start,stop)) {
+                            bind(frame,inst.result.id,Value::variant(inst.result.type,0,{}),budget,inst.span);
+                            break;
+                        }
+                    } else std::tie(start,stop)=sequence::text_bounds(a.data,0,true);
+                    budget.ensure({0,std::max<std::size_t>(1,stop-start)},budget.used,inst.span);
+                    try {
+                        auto data=stop-start==a.data.size()?a.data:BlobData(a.data.bytes().substr(start,stop-start));
+                        auto field=Value::blob(Type::text(),std::move(data));
+                        if (slice) field=Value::variant(inst.result.type,1,{std::move(field)});
+                        bind(frame,inst.result.id,std::move(field),budget,inst.span);
+                    } catch (const std::bad_alloc&) {
+                        throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
+                    }
+                    break;
+                }
+                case Op::AsciiLower: {
+                    budget.ensure({0,std::max<std::size_t>(1,a.data.size())},budget.used,inst.span);
+                    std::string output;
+                    try {output=a.data;}
+                    catch (const std::bad_alloc&) {
+                        throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
+                    }
+                    for (auto& ch:output) ch=sequence::ascii_lower(ch);
+                    bind(frame,inst.result.id,Value::blob(Type::text(),std::move(output)),budget,inst.span);
+                    break;
+                }
+                case Op::EqIgnoreAsciiCase:
+                    bind(frame,inst.result.id,Value::boolean(sequence::eq_ignore_ascii_case(
+                        a.data,inst.literal?inst.literal->data:args[1]->data)),budget,inst.span);
+                    break;
                 case Op::TextBounds: {
                     bool trim=args.size()==1;
                     auto [start,stop]=sequence::text_bounds(a.data,trim?0:args[1]->bits.getZExtValue(),trim);
@@ -1020,10 +1312,39 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         Value::integer(Type::natural(64),llvm::APInt(64,next->next))}),budget,inst.span);
                     break;
                 }
-                case Op::FindBytes: case Op::FindAnyByte: {
-                    auto start=args.size()==3?args[2]->bits.getZExtValue():0;
-                    auto search=inst.op==Op::FindBytes?sequence::find_bytes:sequence::find_any_byte;
-                    auto hit=search(a.data,args[1]->data,start);
+                case Op::SkipAnyByte:
+                case Op::FindAnyByte:
+                    if (inst.literal) {
+                        auto start=args.size()==2?args[1]->bits.getZExtValue():0;
+                        auto offset=std::min<std::uint64_t>(start,a.data.size());
+                        const auto& table=inst.literal->data.bytes();
+                        const bool skip=inst.op==Op::SkipAnyByte;
+                        const auto& bytes=a.data.bytes();
+                        while (offset<bytes.size() && table[static_cast<unsigned char>(bytes[offset])]==skip)
+                            ++offset;
+                        auto index=Value::integer(Type::natural(64),llvm::APInt(64,offset));
+                        if (skip) bind(frame,inst.result.id,std::move(index),budget,inst.span);
+                        else bind(frame,inst.result.id,offset==a.data.size()?Value::variant(inst.result.type,0,{}):
+                                  Value::variant(inst.result.type,1,{std::move(index)}),budget,inst.span);
+                        break;
+                    }
+                    if (inst.op==Op::SkipAnyByte) {
+                        auto start=args.size()==3?args[2]->bits.getZExtValue():0;
+                        auto end=sequence::skip_any_byte(a.data,args[1]->data,start);
+                        bind(frame,inst.result.id,Value::integer(inst.result.type,llvm::APInt(64,end)),budget,inst.span);
+                        break;
+                    }
+                    [[fallthrough]];
+                case Op::FindBytes: case Op::RFindBytes: {
+                    const bool reverse=inst.op==Op::RFindBytes;
+                    const auto& pattern=inst.literal?inst.literal->data:args[1]->data;
+                    const auto pos=inst.literal?1u:2u;
+                    auto bound=args.size()>pos?args[pos]->bits.getZExtValue():(reverse?a.data.size():0);
+                    auto search=reverse?sequence::rfind_bytes:inst.op==Op::FindBytes?sequence::find_bytes:sequence::find_any_byte;
+                    auto hit=args.size()==pos+2?
+                        sequence::find_range(a.data,pattern,bound,args[pos+1]->bits.getZExtValue(),reverse):
+                        a.type.is_text()?sequence::find_text_offset(a.data,pattern,bound,reverse):
+                                              search(a.data,pattern,bound);
                     auto result=hit?Value::variant(inst.result.type,1,{Value::integer(Type::natural(64),llvm::APInt(64,*hit))}):
                                     Value::variant(inst.result.type,0,{});
                     bind(frame,inst.result.id,std::move(result),budget,inst.span);
@@ -1058,12 +1379,6 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         result=Value::variant(inst.result.type,1,std::move(payload));
                     }
                     bind(frame,inst.result.id,std::move(result),budget,inst.span);
-                    break;
-                }
-                case Op::SkipAnyByte: {
-                    auto start=args.size()==3?args[2]->bits.getZExtValue():0;
-                    auto end=sequence::skip_any_byte(a.data,args[1]->data,start);
-                    bind(frame,inst.result.id,Value::integer(inst.result.type,llvm::APInt(64,end)),budget,inst.span);
                     break;
                 }
                 case Op::CountByte: {
@@ -1135,14 +1450,106 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     bind(frame,inst.result.id,Value::variant(inst.result.type,ok?0:1,std::move(payload)),budget,inst.span);
                     break;
                 }
-                case Op::FilesReadText: case Op::FilesReadBytes: case Op::FilesWriteText: case Op::FilesWriteBytes: {
+                case Op::Tcp: {
+                    tcp::Reply reply;
+                    if (process_access==ProcessAccess::Local) {
+                        struct Input {
+                            Budget& budget;
+                            const Value& value;
+                            const Span& span;
+                            const Value* tail;
+                        } input{budget,a,inst.span,args.size()==4?args[3]:nullptr};
+                        auto pin=[](void* state) -> std::shared_ptr<const char> {
+                            auto& in=*static_cast<Input*>(state);
+                            auto bytes=charge(in.value);
+                            if (in.tail) bytes+=charge(*in.tail);
+                            in.budget.add(bytes,in.span);
+                            // The execution-local socket registry dies before budget.
+                            return {in.value.data.data(),[data=in.value.data,tail=in.tail?in.tail->data:in.value.data,&budget=in.budget,bytes](const char*) {
+                                (void)data;
+                                (void)tail;
+                                budget.used-=bytes;
+                            }};
+                        };
+                        auto reserve=[](void* state,uint64_t size) -> std::shared_ptr<void> {
+                            auto& in=*static_cast<Input*>(state);
+                            in.budget.add({0,static_cast<size_t>(size),0},in.span);
+                            return {&in.budget,[size](Budget* budget){budget->used.blob-=size;}};
+                        };
+                        tcp::ReadBudget read{budget.blob_bytes,file_access==FileAccess::Unavailable?nullptr:&file_remaining,
+                                             &input,reserve};
+                        if (args.size()==6) {
+                            using Blob=decltype(a.data);
+                            struct Write {
+                                Budget& budget;
+                                const Span& span;
+                                std::vector<Blob> blobs;
+                                Charge charge{};
+                            } write{budget,inst.span,{}};
+                            tcp::Commit commit;
+                            commit.expected=args[3]->bits.getZExtValue();
+                            auto retain=[&](const Value& part) {
+                                write.blobs.push_back(part.data);
+                                write.charge+=charge(part);
+                            };
+                            retain(a);
+                            retain(*args[4]);
+                            for (const auto& item:args[5]->items()) retain(item);
+                            commit.prefix=write.blobs[1].bytes();
+                            for (size_t i=2;i<write.blobs.size();++i) commit.blocks.push_back(write.blobs[i].bytes());
+                            auto own=[](void* state)->std::shared_ptr<const char> {
+                                auto& w=*static_cast<Write*>(state);
+                                w.budget.add(w.charge,w.span);
+                                const auto* path=w.blobs.front().data();
+                                return {path,[blobs=std::move(w.blobs),&budget=w.budget,bytes=w.charge](const char*) {
+                                    (void)blobs;
+                                    budget.used-=bytes;
+                                }};
+                            };
+                            reply=tcp::exchange(sockets,a.data.bytes(),args[1]->bits.getZExtValue(),
+                                                args[2]->bits.getZExtValue(),{&write,own},{},read,&commit);
+                        } else {
+                            tcp::ReadRange range{};
+                            if (args.size()==5) {
+                                range={args[3]->bits.getZExtValue(),args[4]->bits.getZExtValue()};
+                                read.range=&range;
+                            }
+                            reply=tcp::exchange(sockets,a.data.bytes(),args[1]->bits.getZExtValue(),
+                                                args[2]->bits.getZExtValue(),{&input,pin},
+                                                input.tail?input.tail->data.bytes():std::string_view{},read);
+                        }
+                        if (reply.status==17) throw Diagnostic("E_LIMIT","file I/O byte budget exhausted",inst.span);
+                        if (reply.status==18) throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
+                    }
+                    auto number=[](uint64_t n){return Value::integer(Type::natural(64),llvm::APInt(64,n));};
+                    bind(frame,inst.result.id,Value::tuple({number(reply.status),number(reply.value),
+                        Value::blob(Type::bytes(),std::move(reply.bytes))}),budget,inst.span);
+                    break;
+                }
+                case Op::FilesReadText: case Op::FilesReadBytes: case Op::FilesReadAt: case Op::FilesWriteText: case Op::FilesWriteBytes: case Op::FilesReplaceBytes: case Op::FilesAppendBytes: {
                     files::ReadResult outcome{SYNTREL_FILE_UNAVAILABLE};
                     if (file_access!=FileAccess::Unavailable) {
-                        if (is_file_read(inst.op))
+                        if (inst.op==Op::FilesReadAt)
+                            outcome=files::read_at(a.data,args[1]->bits.getZExtValue(),args[2]->bits.getZExtValue(),
+                                budget.blob_bytes,budget.limit.blob-budget.used.blob,file_remaining);
+                        else if (is_file_read(inst.op))
                             outcome=files::read(a.data,args.size()==2?
                                 std::min<uint64_t>(budget.blob_bytes,args[1]->bits.getZExtValue()):budget.blob_bytes,
                                 budget.limit.blob-budget.used.blob,
                                 file_remaining,inst.op==Op::FilesReadText);
+                        else if (args[1]->type.is_list()) {
+                            auto items=args[1]->items();
+                            files::Blocks blocks{items.data(),items.size(),[](const void* src,std::size_t i)->std::string_view {
+                                return static_cast<const Value*>(src)[i].data;
+                            }};
+                            if (inst.op==Op::FilesWriteBytes)
+                                outcome.status=files::write_blocks(a.data,blocks,file_remaining,args.size()==3 && !args[2]->bits.isZero());
+                            else
+                                outcome.status=files::commit_blocks(a.data,blocks,file_remaining,args[2]->bits.getZExtValue(),
+                                    args.size()==4?std::string_view(args[3]->data):std::string_view{},inst.op==Op::FilesReplaceBytes);
+                        } else if (inst.op==Op::FilesAppendBytes || inst.op==Op::FilesReplaceBytes)
+                            outcome.status=files::append(a.data,args[1]->data,file_remaining,args[2]->bits.getZExtValue(),
+                                args.size()==4?std::string_view(args[3]->data):std::string_view{},inst.op==Op::FilesReplaceBytes);
                         else outcome.status=files::write(a.data,args[1]->data,file_remaining,
                             args.size()==3 && !args[2]->bits.isZero());
                     }
@@ -1150,8 +1557,8 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         throw Diagnostic("E_LIMIT","file I/O byte budget exhausted",inst.span);
                     if (outcome.status==SYNTREL_FILE_MEMORY)
                         throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
-                    if (outcome.status==SYNTREL_FILE_OK) {
-                        auto value=is_file_read(inst.op)?
+                    if (outcome.status==SYNTREL_FILE_OK || outcome.status==SYNTREL_FILE_SIZE_CHANGED) {
+                        auto value=(inst.op==Op::FilesAppendBytes || inst.op==Op::FilesReplaceBytes)?Value::boolean(outcome.status==SYNTREL_FILE_OK):is_file_read(inst.op)?
                             Value::blob(inst.result.type.type_arguments[0],std::move(outcome.bytes)):Value::unit();
                         std::vector<Value> payload;
                         payload.push_back(std::move(value));
@@ -1193,10 +1600,16 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 bool equal=language_equal(*args[0],*args[1]);
                 bind(frame,inst.result.id,Value::boolean(inst.op==Op::Equal?equal:!equal),budget,inst.span);
             } else {
+                if (code.constant && args[0]->type.is_big_integer()) {
+                    auto extra=extra_integer_steps(inst.op,args);
+                    if (extra>limits.steps)
+                        throw Diagnostic("E_LIMIT","execution step budget exhausted by wide Int arithmetic",inst.span);
+                    limits.steps-=extra;
+                }
                 bind(frame,inst.result.id,numeric::evaluate(inst.op,inst.result.type,args,inst.span,budget.bits,
                     budget.limit.bigint-budget.used.bigint),budget,inst.span);
             }
-            if (creates_local_list(inst.op) && inst.result.type.is_list())
+            if (local_source || (creates_local_list(inst.op) && inst.result.type.is_list()))
                 frame.locals.at(inst.result.id).local_list=true;
             continue;
         }
@@ -1226,7 +1639,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
             const Edge& edge=exit.edges[exit.kind==ExitKind::Branch && frame.locals.at(*exit.value).get().bits.isZero()?1:0];
             // Calculate the post-edge retained payload before copying. Edge
             // arguments are simultaneous, including repeated arguments and
-            // permutations; function arguments remain in the frame.
+            // permutations. Only permanent parameters stay in the frame.
             Charge release;
             // Departing registers may be moved on their final outgoing
             // occurrence. Earlier duplicate occurrences and permanent
@@ -1238,6 +1651,8 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 release+=value->second.charge;
                 last.emplace(reg,SIZE_MAX);
             };
+            if (frame.block==0) for (std::size_t i=0;i<frame.function->parameters.size();++i)
+                if (frame.function->entry_local(i)) departing(frame.function->parameters[i].id);
             for (auto p:block.parameters) departing(p.id);
             for (const auto& inst:block.instructions) departing(inst.result.id);
             Charge acquire;
@@ -1268,12 +1683,11 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     else values.push_back(value);
                 }
             }
-            for (auto p : block.parameters) frame.locals.erase(p.id);
-            for (const auto& inst : block.instructions) frame.locals.erase(inst.result.id);
+            for (const auto& [reg,_]:last) frame.locals.erase(reg);
             budget.used-=release;
             frame.retained-=release;
             frame.block=edge.target;
-            frame.pc=0;
+            frame.pc=0;frame.release_index=0;
             const auto& params=frame.function->blocks[edge.target].parameters;
             for (std::size_t i=0;i<params.size();++i)
                 bind_register(frame,params[i].id,std::move(values[i]),budget,exit.span);
@@ -1320,6 +1734,19 @@ Value interpret(const VerifiedModule& module,std::string_view entry,const std::v
     const auto& fn=module.function(entry);
     check_entry_identity(fn);
     return execute({&module,nullptr,0},0,fn,arguments,limits,metrics,sink,file_access,process_access);
+}
+Value interpret_constant(const VerifiedModule& module,std::string_view entry,unsigned bit_limit) {
+    const auto& fn=module.function(entry);
+    check_entry_identity(fn);
+    ExecutionLimits limits;
+    limits.trace_calls=true;
+    // A single value cannot exceed the available live payload. Keep the
+    // caller's explicit verification limit and the representation ceiling.
+    limits.bigint_bits=std::min(bit_limit,maximum_bigint_bits);
+    if (limits.bigint_live_bytes<(limits.bigint_bits+7ULL)/8)
+        limits.bigint_bits=static_cast<unsigned>(limits.bigint_live_bytes*8);
+    return execute({&module,nullptr,0,true},0,fn,{},limits,nullptr,nullptr,
+                   FileAccess::Unavailable,ProcessAccess::Unavailable);
 }
 Value interpret_cell(const VerifiedModule& module,const std::vector<Value>& bindings,
                      ExecutionLimits limits,const syntrel_console_sink* sink,

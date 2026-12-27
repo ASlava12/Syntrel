@@ -1,0 +1,53 @@
+function take_at[T](inout xs: List[T], i: UInt[64]) -> T:
+    return xs.remove_at(i)
+
+function next_index(inout count: UInt[64]) -> UInt[64]:
+    count += 1
+    return count
+
+var calls: UInt[64] = 0
+var words = ["a", "b", "c", "d"]
+val old = words
+assert words.remove_at(next_index(inout calls)) == "b"
+assert calls == 1 and words == ["a", "c", "d"]
+assert take_at(inout words, 2) == "d"
+assert words.remove_at(0) == "a"
+assert words.remove_at(0) == "c" and words.is_empty()
+words.append("again")
+assert old == ["a", "b", "c", "d"] and words == ["again"]
+
+struct Buffer:
+    var items: List[List[Text]]
+    var revision: UInt[64]
+
+var buf = Buffer([], 7)
+for i in range(0, 65):
+    buf.items.append([f"row{i}"])
+buf.items[32] = ["longest", "row", "here"]
+val snapshot = buf
+var removed = buf.items.remove_at(32)
+removed.append("more")
+assert snapshot.items[32] == ["longest", "row", "here"]
+assert buf.items[32] == ["row33"] and buf.revision == 7
+assert buf.items[31].remove_at(0) == "row31"
+assert buf.items[31].is_empty() and snapshot.items[31] == ["row31"]
+assert buf.items.remove_at(31) == []
+buf.items.insert(31, removed)
+buf.items[32] = ["replacement"]
+assert buf.items.length() == 64 and buf.items[31].length() == 4
+
+var data: List[Text] = []
+for i in range(0, 1024):
+    data.append(f"k{i}")
+val saved = data
+for i in range(0, 1024):
+    assert take_at(inout data, data.length() - 1) == f"k{1023 - i}"
+assert data.is_empty() and saved.length() == 1024
+
+var xs: List[Result[Int, Bool]] = [Ok(3), Err(true)]
+match xs.remove_at(1):
+    case Err(true):
+        pass
+    case _:
+        assert false
+ignore xs

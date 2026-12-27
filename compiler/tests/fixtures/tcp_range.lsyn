@@ -1,0 +1,28 @@
+from std import net
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val server = net.serve_local()?
+    defer:
+        net.Server.close(take server)
+    val huge: UInt[64] = ~0
+    server.start_read_at("payload", 32766, huge)?
+    assert server.start_read("payload") == Err(net.Error.Busy)
+    assert server.start_read_at("payload", 0, 1) == Err(net.Error.Busy)
+    assert server.start_append("log", b"x", 0) == Err(net.Error.Busy)
+    assert server.wait_for(0) == Err(net.Error.Busy)
+    assert server.wait_read()? == net.ReadEvent.Loaded(b"cd")
+    server.start_read_at("payload", huge, huge)?
+    assert server.wait_read()? == net.ReadEvent.Loaded(b"")
+    server.start_read_at("payload", 4, 0)?
+    assert server.wait_read()? == net.ReadEvent.Loaded(b"")
+    server.start_read_at("missing", 0, 0)?
+    assert server.wait_read()? == net.ReadEvent.Failed(FileError.NotFound)
+    server.start_read_at("payload", 0, huge)?
+    assert server.wait_read()? == net.ReadEvent.Failed(FileError.TooLarge)
+    server.start_read_at("payload", 3, 5)?
+    assert server.wait_read()? == net.ReadEvent.Loaded(b"dabcd")
+    if args.length() > 0:
+        server.start_read_at("payload", 0, 1)?
+        ignore server.wait_read()?
+    return Ok(())

@@ -8,6 +8,7 @@
 #include <memory>
 #include <stdexcept>
 #include <vector>
+#include <tuple>
 
 namespace {
 std::size_t checks;
@@ -96,13 +97,117 @@ void cow_append() {
         } else {
             check(b && b!=a && load<uint32_t>(b,1)==7 && syntrel_list_encoded_size(b)==16,"detach shared list");
             check(syntrel_list_live(c.get())==172 && syntrel_list_work(c.get())==172,"charge one copy");
-            check(syntrel_list_append_cow(c.get(),b,bytes(next),1)==b,"second write reuses detached buffer");
+            check(syntrel_list_append_cow(c.get(),b,bytes(next),0)==b,"second write across a call reuses detached buffer");
             check(syntrel_list_work(c.get())==208 && syntrel_list_peak(c.get())==208,"linear work and no double billing");
             release(c.get(),ref(b));
         }
         release(c.get(),r);
         check(!syntrel_list_live(c.get()) && !syntrel_list_physical(c.get()),"release both COW owners");
     }
+}
+void cow_remove() {
+    const syntrel_list_descriptor d{4,36,0,nullptr,[](const uint8_t*)->uint64_t{return 4;}};
+    uint32_t data[]{1,2,3};
+    for (auto work:{211u,212u}) {
+        auto c=context(5,1024,work);
+        auto* a=syntrel_list_create(c.get(),&d,bytes(data),3,1);
+        for (auto i:{-1,3})
+            check(!syntrel_list_remove_at_cow(c.get(),a,i,1) && syntrel_list_status(c.get())==SYNTREL_INDEX,
+                  "remove requires an existing position");
+        auto* out=syntrel_list_remove_at_cow(c.get(),a,1,1);
+        if (work==211) {
+            check(!out && syntrel_list_status(c.get())==SYNTREL_LIST_WORK &&
+                  syntrel_list_length(a)==3 && load<uint32_t>(a,1)==2 && syntrel_list_work(c.get())==140 &&
+                  syntrel_list_live(c.get())==140,"failed removal preserves contents and counters");
+        } else {
+            check(out==a && syntrel_list_length(a)==2 && load<uint32_t>(a,0)==1 &&
+                  load<uint32_t>(a,1)==3 && syntrel_list_live(c.get())==104 &&
+                  syntrel_list_work(c.get())==212,"remove and shift only the suffix");
+        }
+        release(c.get(),ref(a));
+    }
+    auto c=context(128,65536,65536);
+    auto* a=syntrel_list_create(c.get(),&d,bytes(data),3,1);
+    auto r=ref(a);
+    check(syntrel_list_transfer(c.get(),&r,1,nullptr,0)==0,"snapshot before removal");
+    auto* b=syntrel_list_remove_at_cow(c.get(),a,0,1);
+    check(b && b!=a && load<uint32_t>(b,0)==2 && load<uint32_t>(a,0)==1 &&
+          syntrel_list_work(c.get())==244,"detach for shared removal");
+    auto* copy=syntrel_list_remove_at(c.get(),b,1);
+    check(copy && syntrel_list_length(copy)==1 && syntrel_list_length(b)==2,"non-consuming removal");
+    check(syntrel_list_remove_at_cow(c.get(),b,1,0)==b && syntrel_list_remove_at_cow(c.get(),b,0,0)==b &&
+          syntrel_list_length(b)==0 && syntrel_list_encoded_size(b)==8,"remove through empty list");
+    check(!syntrel_list_remove_at_cow(c.get(),b,0,1) && syntrel_list_status(c.get())==SYNTREL_INDEX,
+          "reject empty removal");
+    release(c.get(),ref(copy));release(c.get(),ref(b));release(c.get(),r);
+    const syntrel_list_descriptor wire{1,33,0,nullptr,[](const uint8_t* v)->uint64_t{return *v==255?UINT64_MAX:*v;}};
+    std::vector<uint8_t> slots(65,1);
+    slots[64]=255;
+    auto* seq=syntrel_list_create(c.get(),&wire,slots.data(),slots.size(),1);
+    check(syntrel_list_replace_cow(c.get(),seq,0,slots.data(),1)==seq,"initialize saturated summary");
+    check(syntrel_list_remove_at_cow(c.get(),seq,64,0)==seq && syntrel_list_encoded_size(seq)==72,
+          "removing a saturated final chunk restores exact size");
+    check(syntrel_list_replace_cow(c.get(),seq,31,&slots[64],0)==seq &&
+          syntrel_list_remove_at_cow(c.get(),seq,0,0)==seq &&
+          syntrel_list_replace_cow(c.get(),seq,30,slots.data(),0)==seq &&
+          syntrel_list_encoded_size(seq)==71,"summary survives removal and replacement");
+    release(c.get(),ref(seq));
+    check(!syntrel_list_physical(c.get()) && !syntrel_list_live(c.get()),"release removed lists");
+}
+void cow_insert() {
+    const syntrel_list_descriptor d{4,36,0,nullptr,[](const uint8_t*)->uint64_t{return 4;}};
+    uint32_t data[]{1,2,3},item=9;
+    for (auto work:{247u,248u}) {
+        auto c=context(5,1024,work);
+        auto* a=syntrel_list_create(c.get(),&d,bytes(data),3,1);
+        for (auto pos:{-1,4})
+            check(!syntrel_list_insert_cow(c.get(),a,pos,bytes(item),1) &&
+                  syntrel_list_status(c.get())==SYNTREL_INDEX,"reject invalid insertion index");
+        auto* out=syntrel_list_insert_cow(c.get(),a,1,syntrel_list_at(a,2),1);
+        if (work==247) {
+            check(!out && syntrel_list_status(c.get())==SYNTREL_LIST_WORK &&
+                  syntrel_list_length(a)==3 && load<uint32_t>(a,1)==2 && syntrel_list_work(c.get())==140 &&
+                  syntrel_list_physical(c.get())==12,"failed shift preserves original and counters");
+        } else {
+            check(out==a && syntrel_list_length(a)==4 && load<uint32_t>(a,0)==1 &&
+                  load<uint32_t>(a,1)==3 && load<uint32_t>(a,2)==2 && load<uint32_t>(a,3)==3 &&
+                  syntrel_list_work(c.get())==248,"charge inserted slot and shifted tail, preserve aliased slot");
+        }
+        release(c.get(),ref(a));
+    }
+    auto c=context(128,65536,65536);
+    auto* a=syntrel_list_create(c.get(),&d,bytes(data),3,1);
+    auto r=ref(a);
+    check(syntrel_list_transfer(c.get(),&r,1,nullptr,0)==0,"keep original across insert");
+    auto* b=syntrel_list_insert_cow(c.get(),a,0,bytes(item),1);
+    check(b && b!=a && load<uint32_t>(b,0)==9 && load<uint32_t>(a,0)==1 &&
+          syntrel_list_length(a)==3 && syntrel_list_work(c.get())==316,"detach once with final order");
+    auto* copy=syntrel_list_insert(c.get(),b,4,bytes(item));
+    check(copy && load<uint32_t>(copy,4)==9 && syntrel_list_length(b)==4,"non-consuming insert at end");
+    release(c.get(),ref(copy));release(c.get(),ref(b));release(c.get(),r);
+
+    // Slots wider than the stack scratch space take the rotation path.
+    const syntrel_list_descriptor wide{257,289,0,nullptr,[](const uint8_t*)->uint64_t{return 257;}};
+    std::array<uint8_t,514> pair{};
+    pair[0]=1;pair[256]=2;pair[257]=3;pair[513]=4;
+    auto* large=syntrel_list_create(c.get(),&wide,pair.data(),2,1);
+    check(syntrel_list_insert_cow(c.get(),large,0,syntrel_list_at(large,1),1)==large &&
+          !std::memcmp(syntrel_list_at(large,0),pair.data()+257,257) &&
+          !std::memcmp(syntrel_list_at(large,1),pair.data(),257) &&
+          !std::memcmp(syntrel_list_at(large,2),pair.data()+257,257),"rotate full-width slots");
+    release(c.get(),ref(large));
+
+    // Shift a saturated slot across a summary chunk boundary, then remove it.
+    const syntrel_list_descriptor wire{1,33,0,nullptr,[](const uint8_t* v)->uint64_t{return *v==255?UINT64_MAX:*v;}};
+    std::vector<uint8_t> slots(65,1);
+    slots[31]=255;
+    auto* seq=syntrel_list_create(c.get(),&wire,slots.data(),slots.size(),1);
+    check(syntrel_list_replace_cow(c.get(),seq,0,slots.data(),1)==seq,"initialize summary");
+    check(syntrel_list_insert_cow(c.get(),seq,0,slots.data(),0)==seq &&
+          syntrel_list_replace_cow(c.get(),seq,32,slots.data(),0)==seq &&
+          syntrel_list_encoded_size(seq)==74,"repair all shifted summary chunks");
+    release(c.get(),ref(seq));
+    check(!syntrel_list_physical(c.get()) && !syntrel_list_live(c.get()),"release inserted lists");
 }
 void cow_updates() {
     const syntrel_list_descriptor d{1,33,0,nullptr,[](const uint8_t* v)->uint64_t{return *v==255?UINT64_MAX:*v;}};
@@ -121,7 +226,7 @@ void cow_updates() {
           "rebuild summary after concatenation");
     auto r=ref(a);
     check(syntrel_list_transfer(c.get(),&r,1,nullptr,0)==0,"keep snapshot");
-    auto* changed=syntrel_list_replace_cow(c.get(),a,0,&two,1);
+    auto* changed=syntrel_list_replace_cow(c.get(),a,0,&two,0);
     check(changed && changed!=a && load<uint8_t>(a,0)==1 && load<uint8_t>(changed,0)==2,"detach indexed write");
     check(syntrel_list_transfer(c.get(),&r,1,nullptr,0)==0,"retain second snapshot");
     auto* joined=syntrel_list_concat_cow(c.get(),a,a,1);
@@ -129,6 +234,18 @@ void cow_updates() {
           syntrel_list_encoded_size(joined)==270,"detach equal operands");
     release(c.get(),r);release(c.get(),ref(changed));release(c.get(),ref(joined));release(c.get(),ref(b));
     check(!syntrel_list_live(c.get()) && !syntrel_list_physical(c.get()),"reclaim summary storage");
+    // First external replacement pays for a full copy. The next one only
+    // pays for a slot, even when both calls have lost local provenance.
+    auto writes=context(4,1000,163);
+    auto* original=syntrel_list_create(writes.get(),&d,&one,1,1);
+    auto* updated=syntrel_list_replace_cow(writes.get(),original,0,&two,0);
+    check(updated && syntrel_list_work(writes.get())==130,"first external replacement detaches");
+    check(syntrel_list_replace_cow(writes.get(),updated,0,&one,0)==updated &&
+          syntrel_list_work(writes.get())==163,"replacement reuses detached buffer across calls");
+    check(!syntrel_list_replace_cow(writes.get(),updated,0,&two,0) &&
+          syntrel_list_status(writes.get())==SYNTREL_LIST_WORK && load<uint8_t>(updated,0)==1 &&
+          syntrel_list_work(writes.get())==163,"failed repeat replacement preserves storage");
+    release(writes.get(),ref(updated));
     auto tight=context(4,1000,97);
     auto* item=syntrel_list_create(tight.get(),&d,&one,1,1);
     check(!syntrel_list_replace_cow(tight.get(),item,0,&two,1) && syntrel_list_status(tight.get())==SYNTREL_LIST_WORK,
@@ -244,6 +361,13 @@ void mixed() {
     check(syntrel_list_encoded_size(outer)==8+2*syntrel_list_encoded_size(inner),"cached nested wire without graph traversal");
     check(syntrel_big_live(big.get())==24 && syntrel_blob_live(blob.get())==18 &&
         syntrel_list_live(c.get())==768,"nested logical copies");
+    check(!syntrel_list_retain_pair(c.get(),outer,inner) && syntrel_list_live(c.get())==1536 &&
+          syntrel_big_live(big.get())==48 && syntrel_blob_live(blob.get())==36,
+          "parent and child aliases include every nested occurrence");
+    check(!syntrel_list_release_pair(c.get(),inner,outer),"drop nested aliases in reverse order");
+    check(!syntrel_list_retain_triple(c.get(),inner,inner,inner) && syntrel_list_live(c.get())==1440 &&
+          syntrel_big_live(big.get())==48 && syntrel_blob_live(blob.get())==36 &&
+          !syntrel_list_release_triple(c.get(),inner,inner,inner),"triple charges every occurrence");
     release(c.get(),ref(inner));
     auto* borrowed=load<syntrel_list*>(outer,1);
     auto leaf=load<Slot>(borrowed,0);
@@ -288,7 +412,93 @@ void array_repeat() {
     check(!syntrel_list_live(c.get()) && !syntrel_blob_live(blob.get()) &&
           !syntrel_list_physical(c.get()),"array.fill releases all occurrences");
 }
+void direct_transfers() {
+    struct Slot {syntrel_big* n;syntrel_blob* b;};
+    const syntrel_list_leaf leaves[]{{offsetof(Slot,n),SYNTREL_PAYLOAD_BIG},{offsetof(Slot,b),SYNTREL_PAYLOAD_BLOB}};
+    const syntrel_list_descriptor d{sizeof(Slot),96,2,leaves,[](const uint8_t*)->uint64_t{return 10;}};
+    // A one-element list charges 8/1/128. In each failing case one additional
+    // occurrence fits, but two do not. Include simultaneous failures for priority.
+    for (bool mixed:{false,true}) for (unsigned mask=0;mask<8;++mask) {
+        auto run=[&](bool direct) {
+            Big big(syntrel_big_context_create(128,(mixed?32:24)-(mask&1)),syntrel_big_context_destroy);
+            Blob blob(syntrel_blob_context_create(128,(mixed?5:3)-((mask>>1)&1)),syntrel_blob_context_destroy);
+            auto ctx=context(2,mask&4?383:384,1024,syntrel_big_domain(big.get()),syntrel_blob_domain(blob.get()));
+            auto* c=ctx.get();
+            uint8_t x=1;
+            Slot slot{syntrel_big_from_bits(big.get(),8,0,&x),syntrel_blob_from_bytes(blob.get(),&x,1,0)};
+            auto* a=syntrel_list_create(c,&d,bytes(slot),1,0);
+            check(a && slot.n && slot.b,"create mixed list");
+            release(c,ref(slot.n));release(c,ref(slot.b));
+            Ref batch[]{ref(slot.n),ref(slot.b),ref(slot.b),ref(a),ref(a)};
+            auto status=direct?
+                (mixed?syntrel_list_retain_mixed(c,slot.n,slot.b,slot.b,a,a):syntrel_list_retain_pair(c,a,a)):
+                syntrel_list_transfer(c,mixed?batch:batch+3,mixed?5:2,nullptr,0);
+            auto result=std::tuple{status,syntrel_list_status(c),syntrel_list_live(c),syntrel_list_peak(c),
+                syntrel_big_live(big.get()),syntrel_big_peak(big.get()),syntrel_blob_live(blob.get()),
+                syntrel_blob_peak(blob.get()),syntrel_list_work(c),syntrel_list_physical(c)};
+            check(status==(!(mask)?SYNTREL_OK:mask&1?SYNTREL_BIGINT_MEMORY:mask&2?SYNTREL_BLOB_MEMORY:SYNTREL_LIST_MEMORY),
+                  "preflight all domains before committing either reference");
+            if (!status) check(!(mixed?syntrel_list_release_mixed(c,slot.n,slot.b,slot.b,a,a):
+                                        syntrel_list_release_pair(c,a,a)),"release repeated references");
+            check(!syntrel_list_retain_mixed(c,nullptr,nullptr,nullptr,nullptr,nullptr) &&
+                  !syntrel_list_status(c),"inactive batch clears previous status");
+            if (mixed) {
+                check(!syntrel_list_retain_mixed(c,nullptr,nullptr,slot.b,nullptr,a) &&
+                      syntrel_blob_live(blob.get())==3 && syntrel_big_live(big.get())==16 &&
+                      !syntrel_list_release_mixed(c,nullptr,slot.b,nullptr,a,nullptr),
+                      "sparse mixed batch uses second positions");
+            }
+            check(!syntrel_list_retain_pair(c,nullptr,a) && !syntrel_list_release_pair(c,a,nullptr),
+                  "empty positions do not affect accounting");
+            check(!syntrel_list_retain_one(c,a) && !syntrel_list_release_one(c,a) &&
+                  !syntrel_list_release_one(c,a) && !syntrel_list_physical(c) && !syntrel_list_live(c) &&
+                  !syntrel_blob_live(blob.get()) && !syntrel_big_live(big.get()),"final release drops nested payloads");
+            return result;
+        };
+        check(run(true)==run(false),"direct batch agrees with tagged transaction");
+    }
+    auto bare=context(2,128,1024);
+    uint8_t x=1;
+    check(syntrel_list_retain_mixed(bare.get(),&x,nullptr,nullptr,nullptr,nullptr)==SYNTREL_INTERNAL &&
+          syntrel_list_release_mixed(bare.get(),nullptr,nullptr,&x,nullptr,nullptr)==SYNTREL_INTERNAL,
+          "reject active leaves without their domains");
+}
+void direct_exchange() {
+    struct Slot {syntrel_big* n;syntrel_blob* b;};
+    const syntrel_list_leaf leaves[]{{offsetof(Slot,n),SYNTREL_PAYLOAD_BIG},{offsetof(Slot,b),SYNTREL_PAYLOAD_BLOB}};
+    const syntrel_list_descriptor d{sizeof(Slot),96,2,leaves,[](const uint8_t*)->uint64_t{return 10;}};
+    for (unsigned limits=0;limits<8;++limits) for (unsigned mask=0;mask<64;++mask) {
+        auto run=[&](bool direct) {
+            Big big(syntrel_big_context_create(128,limits&1?16:32),syntrel_big_context_destroy);
+            Blob blob(syntrel_blob_context_create(128,limits&2?2:4),syntrel_blob_context_destroy);
+            auto ctx=context(2,limits&4?128:256,1024,syntrel_big_domain(big.get()),syntrel_blob_domain(blob.get()));
+            auto* c=ctx.get();
+            uint8_t x=7;
+            Slot s{syntrel_big_from_bits(big.get(),8,0,&x),syntrel_blob_from_bytes(blob.get(),&x,1,0)};
+            auto* a=syntrel_list_create(c,&d,bytes(s),1,0);
+            check(a && s.n && s.b,"create exchange roots");
+            auto refs=[&](unsigned bits) {
+                return std::array<Ref,3>{ref(bits&1?s.n:nullptr),ref(bits&2?s.b:nullptr),ref(bits&4?a:nullptr)};
+            };
+            const auto in=refs(mask),out=refs(mask>>3);
+            auto status=direct?syntrel_list_exchange(c,in[0].value,in[1].value,mask&4?a:nullptr,
+                                                       out[0].value,out[1].value,mask&32?a:nullptr):
+                               syntrel_list_transfer(c,in.data(),3,out.data(),3);
+            auto result=std::tuple{status,syntrel_list_status(c),syntrel_list_live(c),syntrel_list_peak(c),
+                syntrel_big_live(big.get()),syntrel_big_peak(big.get()),syntrel_blob_live(blob.get()),
+                syntrel_blob_peak(blob.get()),syntrel_list_work(c),syntrel_list_physical(c)};
+            if (!status) check(!syntrel_list_transfer(c,nullptr,0,in.data(),3),"release incoming owners");
+            auto remaining=refs(status?7:~(mask>>3));
+            check(!syntrel_list_transfer(c,nullptr,0,remaining.data(),3) && !syntrel_list_live(c) &&
+                  !syntrel_list_physical(c) && !syntrel_big_live(big.get()) && !syntrel_blob_live(blob.get()),
+                  "exchange leaves exact ownership");
+            return result;
+        };
+        check(run(true)==run(false),"direct exchange agrees with tagged transaction");
+    }
+}
 void atomic_cross_kind() {
+    direct_exchange();
     Big big(syntrel_big_context_create(128,16),syntrel_big_context_destroy);
     Blob blob(syntrel_blob_context_create(128,2),syntrel_blob_context_destroy);
     auto c=context(10,256,1024,syntrel_big_domain(big.get()),syntrel_blob_domain(blob.get()));
@@ -309,8 +519,15 @@ void atomic_cross_kind() {
     Ref drop[]{ref(b)};
     check(syntrel_list_transfer(c.get(),acquire,2,drop,1)==0 && syntrel_big_live(big.get())==16 &&
         syntrel_blob_live(blob.get())==2,"same-kind logical cancellation across list and direct values");
-    Ref release_all[]{ref(n),ref(n),ref(list),ref(list)};
-    check(syntrel_list_transfer(c.get(),nullptr,0,release_all,4)==0 && !syntrel_big_live(big.get()) &&
+    release(c.get(),ref(list));
+    check(syntrel_list_retain_triple(c.get(),list,nullptr,list)==SYNTREL_BLOB_MEMORY &&
+          syntrel_blob_live(blob.get())==1,"failed triple leaves nested charge intact");
+    check(!syntrel_list_retain_triple(c.get(),nullptr,nullptr,list) &&
+          !syntrel_list_release_triple(c.get(),nullptr,list,nullptr),"sparse triple");
+    check(!syntrel_list_exchange(c.get(),nullptr,b,nullptr,nullptr,nullptr,list) &&
+          !syntrel_list_physical(c.get()) && syntrel_blob_data(b)[0]==x,"extract sole remaining leaf before dropping list");
+    Ref release_all[]{ref(n),ref(n),ref(b)};
+    check(syntrel_list_transfer(c.get(),nullptr,0,release_all,3)==0 && !syntrel_big_live(big.get()) &&
         !syntrel_blob_live(blob.get()) && !syntrel_list_live(c.get()),"all references released");
 }
 void builders() {
@@ -560,6 +777,6 @@ void shared_slots() {
 
 }
 int main() {
-    try {cow_updates();cow_append();owned_append();array_repeat();array_slices();fixed();limits();mixed();atomic_cross_kind();builders();prescan();shared_slots();deep_release();std::cout<<"List runtime: "<<checks<<" checks, 0 failures\n";}
+    try {cow_remove();cow_insert();cow_updates();cow_append();owned_append();array_repeat();array_slices();fixed();limits();mixed();direct_transfers();atomic_cross_kind();builders();prescan();shared_slots();deep_release();std::cout<<"List runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }

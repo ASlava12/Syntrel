@@ -1,0 +1,28 @@
+from std.collections import Map
+
+function put[T](inout xs: List[T], i: UInt[64], value: T):
+    xs.insert(i, value)
+
+var words: List[Text] = []
+words.insert(0, "b")
+words.insert(0, "a")
+words.insert(words.length(), "d")
+val old = words
+put(inout words, 2, "c")
+assert words == ["a", "b", "c", "d"] and old == ["a", "b", "d"]
+words.insert(1, words[3])
+assert words == ["a", "d", "b", "c", "d"]
+
+var nested = [["a", "c"], ["b"]]
+val saved = nested
+nested[0].insert(1, "b")
+nested.insert(1, nested[0])
+nested[1][0] = "changed"
+assert nested == [["a", "b", "c"], ["changed", "b", "c"], ["b"]]
+assert saved == [["a", "c"], ["b"]]
+
+var table: Map[Int, Text] = Map()
+for i in range(0, 128):
+    assert table.put(i * 37 % 128, f"v{i}") == None
+for i in range(0, 128):
+    assert table.get(i * 37 % 128) == Some(f"v{i}")

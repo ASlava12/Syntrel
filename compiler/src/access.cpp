@@ -1,11 +1,13 @@
 #include <llvm/ADT/SmallVector.h>
 #include "access.hpp"
+#include "compiler_stack.hpp"
 #include <algorithm>
 
 namespace lang::hir {
 namespace {
 using Mode=ParameterMode;
 class Checker {
+    compiler_stack::Guard stack_;
     ResolvedFunction& fn_;
     const Signatures& signatures_;
     Signatures& dependencies_;
@@ -14,10 +16,92 @@ class Checker {
     // argument and RHS evaluation. Ordinary reads can snapshot the value.
     std::vector<Loan> reserved_;
     bool contract_{};
-    std::size_t work_{};
-    void tick(const Span& s,std::size_t count=1) {
-        if (count>2000000-work_) throw Diagnostic("E_LIMIT","place access analysis budget exhausted",s);
-        work_+=count;
+    // A dynamic index aliases every continuation of its array prefix.
+    // For a fixed root and prefix the type determines whether the next
+    // component is a field or an index, so their numbers share one key.
+    static std::optional<std::uint64_t> component(const PlaceStep& step) {
+        if (step.field) return *step.field;
+        return literal_index(*step.index);
+    }
+    struct Positions {
+        llvm::SmallVector<std::size_t,1> all,writes;
+        void push(std::size_t id,Mode mode) {
+            all.push_back(id);
+            if (mode==Mode::Inout) writes.push_back(id);
+        }
+        void pop(Mode mode) {
+            all.pop_back();
+            if (mode==Mode::Inout) writes.pop_back();
+        }
+        std::size_t first(bool writes_only,std::size_t start) const {
+            const auto& ids=writes_only?writes:all;
+            auto it=std::lower_bound(ids.begin(),ids.end(),start);
+            return it==ids.end()?SIZE_MAX:*it;
+        }
+    };
+    struct Node {
+        Positions here,subtree;
+        std::map<std::uint64_t,Node> children;
+    };
+    std::map<LocalId,Node> roots_;
+    void push(Place p,Mode mode,bool reinit=false) {
+        auto id=reserved_.size();
+        auto* node=&roots_[p.root];
+        node->subtree.push(id,mode);
+        for (const auto& step:p.path) {
+            auto key=component(step);
+            if (!key) break;
+            node=&node->children[*key];
+            node->subtree.push(id,mode);
+        }
+        node->here.push(id,mode);
+        reserved_.push_back({std::move(p),mode,reinit});
+    }
+    void release(std::size_t mark) {
+        while (reserved_.size()>mark) {
+            const auto& p=reserved_.back().place;
+            auto mode=reserved_.back().mode;
+            auto* node=&roots_.at(p.root);
+            node->subtree.pop(mode);
+            if (node->subtree.all.empty()) roots_.erase(p.root);
+            else {
+                for (const auto& step:p.path) {
+                    auto key=component(step);
+                    if (!key) break;
+                    auto* child=&node->children.at(*key);
+                    child->subtree.pop(mode);
+                    if (child->subtree.all.empty()) {
+                        node->children.erase(*key);
+                        node=nullptr;
+                        break;
+                    }
+                    node=child;
+                }
+                if (node) node->here.pop(mode);
+            }
+            reserved_.pop_back();
+        }
+    }
+    // Ancestor reservations and the final subtree are exactly the
+    // overlapping places. Preserve the earliest conflicting source site.
+    void check_conflict(const Place& p,Mode mode=Mode::Inout,std::size_t start=0) {
+        const bool writes_only=mode==Mode::Borrow;
+        auto root=roots_.find(p.root);
+        if (root==roots_.end()) return;
+        auto* node=&root->second;
+        if (mode==Mode::Take && reserved_[node->subtree.all.front()].root_reinit)
+            start=node->subtree.all.front()+1;
+        std::size_t first=SIZE_MAX;
+        for (const auto& step:p.path) {
+            auto key=component(step);
+            if (!key) break;
+            first=std::min(first,node->here.first(writes_only,start));
+            auto child=node->children.find(*key);
+            if (child==node->children.end()) {node=nullptr;break;}
+            node=&child->second;
+        }
+        if (node) first=std::min(first,node->subtree.first(writes_only,start));
+        if (first!=SIZE_MAX) conflict(p,reserved_[first]);
     }
     bool marked(const std::string& name) {
         // Absence is a dependency too. A later annotation can invalidate a
@@ -40,7 +124,6 @@ class Checker {
         bool restricted=false;
         while (!fields.empty()) {
             auto [current,inside]=fields.pop_back_val();
-            tick(at);
             // Callable signatures and phantom parameters are not stored
             // values. Check captures at closure construction.
             if (current->is_callable()) continue;
@@ -53,10 +136,6 @@ class Checker {
                 fields.push_back({&*it,inside});
         }
         return restricted;
-    }
-    bool overlaps(const Place& a,const Place& b) {
-        tick(a.span,1+std::min(a.path.size(),b.path.size()));
-        return overlap(a,b);
     }
     [[noreturn]] void conflict(const Place& p,const Loan& old) {
         throw Diagnostic("E_ACCESS","exclusive access or ownership transfer overlaps a reserved place; use disjoint locations or separate the operations",
@@ -95,23 +174,20 @@ class Checker {
             if (contract_) throw Diagnostic("E_CONTRACT","contracts cannot mutate an argument through inout",p.span);
             writable(p);
             note_write(p);
-            for (const auto& old:reserved_) if (overlaps(p,old.place)) conflict(p,old);
+            check_conflict(p);
         } else {
             // A nested read-only call may inspect an outer prepared write
             // before the exclusive call begins. But two overlapping
             // simultaneous argument loans (one exclusive) are forbidden.
-            for (std::size_t i=call_start;i<reserved_.size();++i) {
-                tick(p.span);
-                if (reserved_[i].mode==Mode::Inout && overlaps(p,reserved_[i].place)) conflict(p,reserved_[i]);
-            }
+            check_conflict(p,Mode::Borrow,call_start);
         }
-        reserved_.push_back({std::move(p),mode});
+        push(std::move(p),mode);
     }
     void indices(const Place& p) {
         for (const auto& step:p.path) if (step.index) expression(*step.index);
     }
     void expression(const Expression& e,bool projection_base=false) {
-        tick(e.span);
+        stack_.check();
         const bool restricted=noncopyable(e.type,e.span);
         if (!projection_base && restricted && (e.kind==ExprKind::Name || e.kind==ExprKind::Project)) {
             if (auto p=expression_place(e); p && !fn_.locals.at(p->root).temporary) {
@@ -127,9 +203,9 @@ class Checker {
         }
         if (e.kind==ExprKind::StreamPull || e.kind==ExprKind::StreamLinePull) {
             Place reader{*e.local,{},e.span};
-            for (const auto& old:reserved_) if (overlaps(reader,old.place)) conflict(reader,old);
+            check_conflict(reader);
         }
-        if (e.kind==ExprKind::Call || e.kind==ExprKind::IndirectCall || e.kind==ExprKind::ListAppendInout ||
+        if (e.kind==ExprKind::Call || e.kind==ExprKind::IndirectCall || e.kind==ExprKind::ListAppendInout || e.kind==ExprKind::ListInsertInout || e.kind==ExprKind::ListRemoveInout ||
             (e.kind==ExprKind::IdentityValue && e.mode(0)==Mode::Take)) {
             auto mark=reserved_.size();
             for (std::size_t i=0;i<e.args.size();++i) {
@@ -146,8 +222,7 @@ class Checker {
                     if (parameter==Mode::Borrow || parameter==Mode::Inout)
                         throw Diagnostic("E_MOVE","cannot take a caller-owned borrow/inout parameter",arg.span,
                             {{"loan declared here",fn_.locals[p->root].span}});
-                    for (const auto& old:reserved_)
-                        if (overlaps(*p,old.place) && !old.root_reinit) conflict(*p,old);
+                    check_conflict(*p,Mode::Take);
                     // Move is an immediate state transition, not a loan
                     // held until invocation. Availability analysis checks
                     // all later uses, including later argument evaluation.
@@ -161,13 +236,12 @@ class Checker {
                 reserve(*p,mode,mark);
                 indices(*p);
             }
-            reserved_.resize(mark);
+            release(mark);
             return;
         }
         for (const auto& arg:e.args) expression(arg);
     }
     void statement(const Statement& s) {
-        tick(s.span);
         auto mark=reserved_.size();
         if (s.kind==StmtKind::Assign || compound_operation(s.kind) ||
             (s.kind==StmtKind::Match && s.match_mode==MatchMode::Assign)) {
@@ -175,10 +249,10 @@ class Checker {
             note_write(p);
             // Assignment itself accepts existing Result-bearing places:
             // must_use verifies overwrite obligations separately.
-            for (const auto& old:reserved_) if (overlaps(p,old.place)) conflict(p,old);
+            check_conflict(p);
             bool reinit=p.path.empty() && !s.match_compound && (s.kind==StmtKind::Assign ||
                 (s.kind==StmtKind::Match && s.match_mode==MatchMode::Assign));
-            reserved_.push_back({p,Mode::Inout,reinit});
+            push(p,Mode::Inout,reinit);
             indices(p);
             for (const auto& e:s.expressions) expression(e);
         } else {
@@ -196,7 +270,7 @@ class Checker {
             if (arm.value) expression(*arm.value);
         }
         if (s.iterator_next) expression(*s.iterator_next);
-        reserved_.resize(mark);
+        release(mark);
     }
 public:
     Checker(ResolvedFunction& fn,const Signatures& signatures,Signatures& dependencies)

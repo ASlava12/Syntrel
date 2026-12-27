@@ -1,0 +1,41 @@
+from std.collections import try_from_entries, MapError
+
+struct Buffer:
+    var items: List[(Text, Text)]
+
+function external(items: List[(Text, Text)]) -> Buffer:
+    return Buffer(items)
+
+function grow(use_input: Bool, initial: Buffer):
+    var buffer = Buffer([])
+    if use_input:
+        buffer = initial
+    val saved = buffer
+    for i in range(0, 1024):
+        val key = f"k{100000 + i}"
+        buffer.items.append((key, key))
+    assert buffer.items[buffer.items.length() - 1] == ("k101023", "k101023")
+    if use_input:
+        assert saved == initial and saved.items.length() == 1
+        assert buffer.items.length() == 1025
+    else:
+        assert saved.items == [] and buffer.items.length() == 1024
+    val copy = buffer
+    buffer.items[0] = ("changed", "first")
+    buffer.items += [("end", "end")]
+    assert copy.items.length() + 1 == buffer.items.length()
+    assert copy.items[0] != buffer.items[0]
+    assert initial.items == [("old", "old")]
+
+val input = external([("old", "old")])
+grow(true, input)
+grow(false, input)
+var pairs: List[(Text, Text)] = []
+for i in range(0, 1024):
+    val key = f"k{100000 + i}"
+    pairs.append((key, key))
+val table = try_from_entries(pairs)?
+assert table.entries() == pairs
+assert try_from_entries(pairs + [pairs[0]]) == Err(MapError.DuplicateKey)
+val mixed = try_from_entries([(2, "b"), (1, "a"), (4, "d"), (3, "c")])?
+assert mixed.entries() == [(1, "a"), (2, "b"), (3, "c"), (4, "d")]

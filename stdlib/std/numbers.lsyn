@@ -4,26 +4,54 @@ public enum IntParseError:
     InvalidSyntax
     TooLong
 
+## Parse ASCII decimal digits with an optional leading + or -.
 public function parse_int(value: Text) -> Result[Int, IntParseError]:
-    var first = true
-    var negative = false
-    var digits: UInt[32] = 0
-    var number = 0
-    for scalar in value:
-        val code = scalar.code_point()
-        if first:
-            first = false
-            if code == 45 or code == 43:
-                negative = code == 45
-                continue
+    return parse_int_limited(value, value.byte_length())
+
+## Count digits including leading zeros, excluding the sign. Stop at the first excess digit.
+public function parse_int_limited(value: Text, max_digits: UInt[64]) -> Result[Int, IntParseError]:
+    val data = value.encode_utf8()
+    val end = data.byte_length()
+    if end == 0:
+        return Err(IntParseError.InvalidSyntax)
+    val negative = data[0] == 45
+    var start: UInt[64] = 0
+    if negative or data[0] == 43:
+        start = 1
+    if start == end:
+        return Err(IntParseError.InvalidSyntax)
+
+    # Validate before building a large integer. Do not count the sign or
+    # construct a power of ten for leading zeros.
+    var first = end
+    var i = start
+    while i < end:
+        val code = data[i]
         if code < 48 or code > 57:
             return Err(IntParseError.InvalidSyntax)
-        if digits == 4096:
+        if i - start == max_digits:
             return Err(IntParseError.TooLong)
-        number = number * 10 + ((code - 48) as Int)
-        digits += 1
-    if digits == 0:
-        return Err(IntParseError.InvalidSyntax)
+        if first == end and code != 48:
+            first = i
+        i += 1
+    val number = decimal(data, first, end)
     if negative:
         return Ok(-number)
     return Ok(number)
+
+# Prevalidated digits. Every 19-digit magnitude fits in a UInt[64].
+function decimal(data: Bytes, start: UInt[64], end: UInt[64]) -> Int:
+    val width = end - start
+    if width <= 19:
+        var part: UInt[64] = 0
+        var i = start
+        while i < end:
+            part = part * 10 + ((data[i] - 48) as UInt[64])
+            i += 1
+        return part as Int
+    val middle = start + width // 2
+    val high = decimal(data, start, middle)
+    val low = decimal(data, middle, end)
+    if high == 0:
+        return low
+    return high * (10 ** (end - middle)) + low

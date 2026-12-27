@@ -1,0 +1,491 @@
+module snapshot
+from std import json, list
+from std.collections import Index, Set
+from integrity import checksum
+
+# One directory entry per sorted page. Offsets are relative to the data area.
+@derive(Serialize, StrictDeserialize)
+public struct Page:
+    first: Text
+    start: UInt[64]
+    size: UInt[64]
+    sum: UInt[64]
+
+@derive(Serialize, StrictDeserialize)
+public struct Item:
+    key: Text
+    value: Text
+
+public const MAGIC: Bytes = b"KVI1:"
+public const CHECKPOINT: Bytes = b"KVC1:"
+public const HEADER: UInt[64] = 64
+const PAGE_SIZE: UInt[64] = 64
+const END: Bytes = b"KVI1-END\n"
+
+const BOUNDARY: Bytes = b"KVC1-END\n"
+
+function header(size: UInt[64], sum: UInt[64], writable: Bool, generation: UInt[64], flexible: Bool) -> Bytes:
+    val magic = if writable:
+        CHECKPOINT
+    else:
+        MAGIC
+    val suffix = if writable and flexible and generation > 0:
+        f":p:{generation}"
+    elif writable and generation > 0:
+        f":{generation}"
+    else:
+        ""
+    val tag = magic + f"{size}:{sum}{suffix}\n".encode_utf8()
+    val padding = b"                                                                "
+    return tag + padding[:HEADER - tag.byte_length()]
+
+# JSON permits trailing spaces. Bound slack so a large deletion still compacts.
+function fit(data: Bytes, target: UInt[64]) -> Bytes:
+    if data.byte_length() >= target:
+        return data
+    val gap = target - data.byte_length()
+    if gap > 4096 or gap > data.byte_length():
+        return data
+    var spaces = b" "
+    while spaces.byte_length() < gap:
+        spaces = spaces + spaces
+    return data + spaces[:gap]
+
+public struct Builder:
+    module var pages: List[Page] = []
+    module var blocks: List[Bytes] = []
+    module var offset: UInt[64] = 0
+
+extend Builder:
+    function add(inout self: Self, first: Text, data: Bytes, sum: UInt[64]) -> Unit:
+        self.pages.append(Page(first, self.offset, data.byte_length(), sum))
+        self.offset += data.byte_length()
+        self.blocks.append(data)
+
+    function pack(inout self: Self, borrow items: List[Item], balance: Bool, target: UInt[64] = 0) -> Bool:
+        var i: UInt[64] = 0
+        while i < items.length():
+            val remaining = items.length() - i
+            var width = PAGE_SIZE
+            if remaining <= PAGE_SIZE:
+                width = remaining
+            elif balance and remaining < PAGE_SIZE * 2:
+                width = remaining // 2
+            match json.encode_bytes(items[i:i + width]):
+                case Ok(raw):
+                    val data = if width == items.length():
+                        fit(raw, target)
+                    else:
+                        raw
+                    self.add(items[i].key, data, checksum(data))
+                case Err(_):
+                    return false
+            i += width
+        return true
+
+    function finish(borrow self: Self, writable: Bool, generation: UInt[64], target: UInt[64] = 0) -> Option[List[Bytes]]:
+        val directory = fit(json.encode_bytes(self.pages).ok()?, target)
+        val prefix = header(directory.byte_length(), checksum(directory), writable, generation, generation > 0)
+        val marker = if writable:
+            BOUNDARY
+        else:
+            END
+        return Some([prefix, directory] + self.blocks + [marker])
+
+public function encode(entries: List[(Text, Text)], writable: Bool = false) -> Option[List[Bytes]]:
+    var output = Builder()
+    var i: UInt[64] = 0
+    while i < entries.length():
+        var items: List[Item] = []
+        while i < entries.length() and items.length() < PAGE_SIZE:
+            items.append(Item(entries[i][0], entries[i][1]))
+            i += 1
+        if not output.pack(items, false):
+            return None
+    return output.finish(writable, 0)
+
+# Both input lists are sorted. A later put wins even when a tombstone
+# remains for that key. Each original page owns keys up to the next fence.
+function merge_page(borrow prior: List[Item], borrow puts: List[(Text, Text)], borrow deleted: Set[Text]) -> List[Item]:
+    var result: List[Item] = []
+    var i: UInt[64] = 0
+    for item in prior:
+        while i < puts.length() and puts[i][0] < item.key:
+            result.append(Item(puts[i][0], puts[i][1]))
+            i += 1
+        if i < puts.length() and puts[i][0] == item.key:
+            result.append(Item(item.key, puts[i][1]))
+            i += 1
+        elif not deleted.contains(item.key):
+            result.append(item)
+    while i < puts.length():
+        result.append(Item(puts[i][0], puts[i][1]))
+        i += 1
+    return result
+
+# Both the CLI and the server use the same fence keys and page encoder.
+# The CLI can reuse verified cache entries. The server supplies checked
+# ranges from the reactor, without reopening the file for each page.
+public struct Rotation:
+    module directory: Directory
+    module cache: Cache
+    module puts: List[(Text, Text)]
+    module deleted: Set[Text]
+    module removed: List[Text]
+    module var output: Builder = Builder()
+    module var index: UInt[64] = 0
+    module var p: UInt[64] = 0
+    module var d: UInt[64] = 0
+
+public function rotation(directory: Directory, cache: Cache, puts: List[(Text, Text)], deleted: Set[Text]) -> Rotation:
+    return Rotation(directory, cache, puts, deleted, deleted.values())
+
+extend Rotation:
+    # Never split an individual page. A zero target requests exactly one.
+    function next_range(borrow self: Self, target: UInt[64]) -> Option[(UInt[64], UInt[64])]:
+        if self.index >= self.directory.pages.length():
+            return None
+        val first = self.directory.pages[self.index]
+        var length = first.size
+        var i = self.index + 1
+        while i < self.directory.pages.length() and length < target:
+            val size = self.directory.pages[i].size
+            if size > target - length:
+                break
+            length += size
+            i += 1
+        return Some((self.directory.base + first.start, length))
+
+    function consume(inout self: Self, data: Bytes) -> Bool:
+        var start: UInt[64] = 0
+        while start < data.byte_length():
+            if self.index >= self.directory.pages.length():
+                return false
+            val page = self.directory.pages[self.index]
+            if page.size > data.byte_length() - start:
+                return false
+            val block = data[start:start + page.size]
+            if checksum(block) != page.sum or not advance_page(inout self, Some(block)):
+                return false
+            start += page.size
+        return start > 0
+
+    function finish(inout self: Self) -> Option[List[Bytes]]:
+        if self.index != self.directory.pages.length():
+            return None
+        if self.directory.pages.is_empty():
+            if not self.output.pack(merge_page([], self.puts, self.deleted), true):
+                return None
+        return self.output.finish(true, self.directory.generation + 1, self.directory.base - HEADER)
+
+function advance_page(inout state: Rotation, data: Option[Bytes]) -> Bool:
+    val i = state.index
+    val start = state.p
+    val before = state.d
+    val last = i + 1 == state.directory.pages.length()
+    while state.p < state.puts.length() and (last or state.puts[state.p][0] < state.directory.pages[i + 1].first):
+        state.p += 1
+    while state.d < state.removed.length() and (last or state.removed[state.d] < state.directory.pages[i + 1].first):
+        state.d += 1
+    val page = state.directory.pages[i]
+    if state.p == start and state.d == before:
+        val block = match data:
+            case Some(raw):
+                raw
+            case None:
+                match read_block(state.directory, i):
+                    case Ok(raw):
+                        raw
+                    case Err(_):
+                        return false
+        state.output.add(page.first, block, page.sum)
+    else:
+        val prior = match data:
+            case Some(raw):
+                parse_page(state.directory, i, raw).ok()
+            case None:
+                prior_items(state.directory, state.cache, i, state.deleted)
+        match prior:
+            case Some(items):
+                val merged = merge_page(items, state.puts[start:state.p], state.deleted)
+                if not state.output.pack(merged, true, page.size):
+                    return false
+            case None:
+                return false
+    state.index += 1
+    return true
+
+public function rotate(plan: Rotation) -> Option[List[Bytes]]:
+    var state = plan
+    while state.index < state.directory.pages.length():
+        if not advance_page(inout state, None):
+            return None
+    return state.finish()
+
+# The page with the greatest first key <= key, if any.
+function locate(borrow pages: List[Page], key: Text) -> Option[UInt[64]]:
+    val stop = list.upper_bound_by(pages, key, page => page.first)
+    if stop == 0:
+        return None
+    return Some(stop - 1)
+
+public struct Fault:
+    offset: UInt[64]
+    reason: Text
+
+public struct Directory:
+    path: Text
+    module base: UInt[64]
+    module pages: List[Page]
+    tail: UInt[64]
+    generation: UInt[64] = 0
+    module flexible: Bool = false
+
+function read_block(borrow directory: Directory, index: UInt[64]) -> Result[Bytes, Fault]:
+    val page = directory.pages[index]
+    val offset = directory.base + page.start
+    val data = files.read_at(directory.path, offset, page.size).map_error(_ => Fault(offset, "cannot read page"))?
+    if data.byte_length() != page.size or checksum(data) != page.sum:
+        return Err(Fault(offset, "page checksum mismatch"))
+    return Ok(data)
+
+# A cache belongs to one open checkpoint and never survives a command.
+# Only fully parsed and verified pages enter it. A checksum-only scan does
+# not retain the rest of the file.
+public struct Cache:
+    module var pages: Index[UInt[64], List[Item]] = Index()
+    module var keys: Index[UInt[64], List[Text]] = Index()
+    module var full_left: UInt[64] = 131072
+    module var keys_left: UInt[64] = 262144
+    module var marks: Index[UInt[64], (UInt[64], UInt[64])] = Index()
+
+public function empty_cache() -> Cache:
+    return Cache()
+
+# When neither tier can retain a page, remember only that its checksum
+# passed. A collision replaces the entire word, including its group tag.
+function mark_verified(inout cache: Cache, index: UInt[64]):
+    val group = index // 64
+    val slot = group % 128
+    var mask = (1 as UInt[64]) << (index % 64)
+    if case Some((tag, bits)) = cache.marks.get(slot) if tag == group:
+        mask |= bits
+    ignore cache.marks.put(slot, (group, mask))
+
+function verified(borrow cache: Cache, index: UInt[64]) -> Bool:
+    if cache.pages.contains(index) or cache.keys.contains(index):
+        return true
+    val group = index // 64
+    if case Some((tag, bits)) = cache.marks.get(group % 128) if tag == group:
+        return (bits & ((1 as UInt[64]) << (index % 64))) != 0
+    return false
+
+public function verify_blocks(borrow directory: Directory, borrow cache: Cache) -> Result[Unit, Fault]:
+    for i in range(0 as UInt[64], directory.pages.length()):
+        if not verified(cache, i):
+            ignore read_block(directory, i)?
+    return Ok(())
+
+function read_page(borrow directory: Directory, index: UInt[64]) -> Result[List[Item], Fault]:
+    return parse_page(directory, index, read_block(directory, index)?)
+
+function parse_page(borrow directory: Directory, index: UInt[64], data: Bytes) -> Result[List[Item], Fault]:
+    val page = directory.pages[index]
+    val offset = directory.base + page.start
+    val items = json.read_array_bytes::[Item](data).map_error(_ => Fault(offset, "invalid page JSON"))?
+    val more = index + 1 < directory.pages.length()
+    if items.length() == 0 or items.length() > PAGE_SIZE or (more and not directory.flexible and items.length() != PAGE_SIZE):
+        return Err(Fault(offset, "invalid page length"))
+    if items[0].key != page.first:
+        return Err(Fault(offset, "first key differs from directory"))
+    var previous = page.first
+    for i in range(1 as UInt[64], items.length()):
+        val current = items[i].key
+        if not (previous < current):
+            return Err(Fault(offset, "keys out of order or duplicated"))
+        previous = current
+    if more and not (previous < directory.pages[index + 1].first):
+        return Err(Fault(offset, "overlapping page ranges"))
+    return Ok(items)
+
+function find_value(borrow items: List[Item], key: Text) -> Option[Text]:
+    val i = list.binary_search_by(items, key, item => item.key)?
+    return Some(items[i].value)
+
+function parse_header(prefix: Bytes, writable: Bool) -> Option[(UInt[64], UInt[64], UInt[64], Bool)]:
+    val magic = if writable:
+        CHECKPOINT
+    else:
+        MAGIC
+    val line = prefix.strip_prefix(magic)?.split_once(b"\n")?
+    val fields = line[0].split_once(b":")?
+    val size = fields[0].decode_utf8().ok()?.parse_int::[UInt[64]]().ok()?
+    var raw = fields[1]
+    var generation: UInt[64] = 0
+    var flexible = false
+    if case Some(pair) = raw.split_once(b":"):
+        raw = pair[0]
+        var number = pair[1]
+        if case Some(rest) = number.strip_prefix(b"p:"):
+            flexible = true
+            number = rest
+        generation = number.decode_utf8().ok()?.parse_int::[UInt[64]]().ok()?
+    val sum = raw.decode_utf8().ok()?.parse_int::[UInt[64]]().ok()?
+    if sum > 4294967295 or header(size, sum, writable, generation, flexible) != prefix:
+        return None
+    return Some((size, sum, generation, flexible))
+
+function read_directory(path: Text, prefix: Bytes, writable: Bool = false) -> Result[Directory, Fault]:
+    val (size, sum, generation, flexible) = parse_header(prefix, writable).ok_or(Fault(0, "invalid header"))?
+    val data = files.read_at(path, HEADER, size).map_error(_ => Fault(HEADER, "cannot read directory"))?
+    if data.byte_length() != size or checksum(data) != sum:
+        return Err(Fault(HEADER, "directory checksum mismatch"))
+    val pages = json.read_array_bytes::[Page](data).map_error(_ => Fault(HEADER, "invalid directory JSON"))?
+    val base = HEADER + size
+    var total: UInt[64] = 0
+    var previous = ""
+    for page in pages:
+        if page.start != total or page.size == 0 or page.size > (~base) - total:
+            return Err(Fault(HEADER, "invalid page offsets"))
+        if total > 0 and not (previous < page.first):
+            return Err(Fault(HEADER, "directory keys out of order"))
+        total += page.size
+        previous = page.first
+    val end_offset = base + total
+    if end_offset > ~BOUNDARY.byte_length():
+        return Err(Fault(HEADER, "invalid page offsets"))
+    if writable:
+        val marker = files.read_at(path, end_offset, BOUNDARY.byte_length()).map_error(_ => Fault(end_offset, "cannot read checkpoint boundary"))?
+        if marker != BOUNDARY:
+            return Err(Fault(end_offset, "invalid checkpoint boundary"))
+        return Ok(Directory(path, base, pages, end_offset + BOUNDARY.byte_length(), generation, flexible))
+    val marker = files.read_at(path, end_offset, END.byte_length() + 1).map_error(_ => Fault(end_offset, "cannot read footer"))?
+    if marker != END:
+        return Err(Fault(end_offset, "invalid footer or trailing bytes"))
+    return Ok(Directory(path, base, pages, end_offset + END.byte_length()))
+
+public function open_checkpoint(path: Text, prefix: Bytes) -> Result[Directory, Fault]:
+    return read_directory(path, prefix, true)
+
+public function entries(borrow directory: Directory) -> Result[List[(Text, Text)], Fault]:
+    var result: List[(Text, Text)] = []
+    for i in range(0 as UInt[64], directory.pages.length()):
+        val page = read_page(directory, i)?
+        for item in page:
+            result.append((item.key, item.value))
+    return Ok(result)
+
+public function check(path: Text, prefix: Bytes) -> Result[UInt[64], Fault]:
+    val directory = read_directory(path, prefix)?
+    var count: UInt[64] = 0
+    for i in range(0 as UInt[64], directory.pages.length()):
+        val page = read_page(directory, i)?
+        count += page.length()
+    return Ok(count)
+
+public function lookup(path: Text, prefix: Bytes, keys: List[Text]) -> Result[List[Option[Text]], Fault]:
+    val directory = read_directory(path, prefix)?
+    var cache = empty_cache()
+    return resolve(directory, inout cache, keys)
+
+# The budgets are admission estimates. A large page is always readable.
+# The same entry is never retained in both tiers.
+function cached_page(borrow directory: Directory, inout cache: Cache, index: UInt[64]) -> Result[List[Item], Fault]:
+    if case Some(page) = cache.pages.get(index):
+        return Ok(page)
+    val loaded = read_page(directory, index)?
+    if cache.keys.contains(index):
+        return Ok(loaded)
+    val size = directory.pages[index].size
+    val overhead = 128 + loaded.length() * 128
+    if overhead <= cache.full_left and size <= cache.full_left - overhead:
+        cache.full_left -= overhead + size
+        ignore cache.pages.put(index, loaded)
+    else:
+        var cost: UInt[64] = 128
+        var keys: List[Text] = []
+        for item in loaded:
+            cost += 80 + item.key.byte_length()
+            if cost > cache.keys_left:
+                mark_verified(inout cache, index)
+                return Ok(loaded)
+            keys.append(item.key)
+        cache.keys_left -= cost
+        ignore cache.keys.put(index, keys)
+    return Ok(loaded)
+
+# A key-only entry suffices for rotation when no original value survives.
+function prior_items(borrow directory: Directory, borrow cache: Cache, index: UInt[64], borrow deleted: Set[Text]) -> Option[List[Item]]:
+    if case Some(page) = cache.pages.get(index):
+        return Some(page)
+    if case Some(keys) = cache.keys.get(index):
+        for key in keys:
+            if not deleted.contains(key):
+                return read_page(directory, index).ok()
+        return Some([])
+    return read_page(directory, index).ok()
+
+# Group requests by page. Links point back to earlier input positions.
+# Each group needs at most one read, even when both cache tiers are full.
+struct Requests:
+    groups: List[(UInt[64], UInt[64])]
+    links: List[UInt[64]]
+    missing: Bool
+
+function group_requests(borrow directory: Directory, borrow keys: List[Text]) -> Requests:
+    var heads: Index[UInt[64], UInt[64]] = Index()
+    var links: List[UInt[64]] = []
+    var missing = false
+    for key in keys:
+        val pos = links.length()
+        match locate(directory.pages, key):
+            case None:
+                missing = true
+                links.append(keys.length())
+            case Some(index):
+                links.append(heads.put(index, pos).value_or(keys.length()))
+    return Requests(heads.entries(), links, missing)
+
+public function contains_all(borrow directory: Directory, inout cache: Cache, borrow keys: List[Text]) -> Result[Bool, Fault]:
+    val requests = group_requests(directory, keys)
+    if requests.missing:
+        return Ok(false)
+    for (index, head) in requests.groups:
+        var pos = head
+        if case Some(names) = cache.keys.get(index):
+            while pos < keys.length():
+                if list.binary_search(names, keys[pos]).is_none():
+                    return Ok(false)
+                pos = requests.links[pos]
+        else:
+            val page = cached_page(directory, inout cache, index)?
+            while pos < keys.length():
+                if list.binary_search_by(page, keys[pos], item => item.key).is_none():
+                    return Ok(false)
+                pos = requests.links[pos]
+    return Ok(true)
+
+public function resolve(borrow directory: Directory, inout cache: Cache, keys: List[Text]) -> Result[List[Option[Text]], Fault]:
+    if keys.length() == 1:
+        match locate(directory.pages, keys[0]):
+            case None:
+                return Ok([None])
+            case Some(index):
+                val page = cached_page(directory, inout cache, index)?
+                return Ok([find_value(page, keys[0])])
+    val requests = group_requests(directory, keys)
+    var result: List[Option[Text]] = []
+    for key in keys:
+        result.append(None)
+    for (index, head) in requests.groups:
+        # This group consumes all requests for this page before moving on.
+        val page = match cache.pages.get(index):
+            case Some(items):
+                items
+            case None:
+                read_page(directory, index)?
+        var pos = head
+        while pos < keys.length():
+            result[pos] = find_value(page, keys[pos])
+            pos = requests.links[pos]
+    return Ok(result)

@@ -1,3 +1,4 @@
+#include <array>
 #include "lang/file_runtime.h"
 #include "lang/interpreter.hpp"
 #include "../src/mir_charge.hpp"
@@ -181,6 +182,39 @@ void named_product_verification() {
     rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
     bad=update; bad.parameters[0].type=Type::named("Point");
     rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    auto text=Type::text();
+    auto row=Type::structure("Row",{"key","data"},{text,text},{true,false});
+    auto data=Value::blob(text,"12345");
+    auto old=Value::product(row,{Value::blob(text,"x"),data});
+    auto key=Value::blob(text,"new");
+    auto replace=Instruction{{2,row},Op::ReplaceField,{0,1},{},{},site,0};
+    Function edit{"edit",{},row,{{{},{constant(0,old),constant(1,key),replace},ret(2)}},site};
+    // Original row costs 6 and the new key 3. Moving the row releases
+    // the old key, moving the key avoids a second charge for its 3 bytes.
+    for (unsigned mask=0;mask<4;++mask) {
+        auto test=edit;
+        auto& moves=test.blocks[0].instructions[2].transferred;
+        if (mask&1) moves.push_back(0);
+        if (mask&2) moves.push_back(1);
+        ExecutionLimits limits;
+        limits.blob_live_bytes=std::array<std::size_t,4>{17,11,14,9}[mask];
+        ExecutionMetrics metrics;
+        auto vm=VerifiedModule::verify({{test}});
+        check(interpret(vm,"edit",{},limits,&metrics)==Value::product(row,{key,data}) &&
+              metrics.peak_blob_bytes==limits.blob_live_bytes,"independent field replacement transfers");
+        --limits.blob_live_bytes;
+        rejects("E_LIMIT",[&]{interpret(vm,"edit",{},limits);},site);
+    }
+    for (auto index:{0u,1u}) {
+        auto invalid=edit;
+        invalid.blocks[0].instructions[2].transferred={index};
+        invalid.blocks[0].instructions.push_back(op(3,index?Type::natural(64):text,index?Op::ByteLength:Op::Project,{index}));
+        if (!index) invalid.blocks[0].instructions.back().index=0;
+        rejects("E_MIR",[&]{VerifiedModule::verify({{invalid}});},site);
+        auto parameter=update;
+        parameter.blocks[0].instructions[0].transferred={index};
+        rejects("E_MIR",[&]{VerifiedModule::verify({{parameter}});},site);
+    }
     auto conflicting=Type::structure("Point",{"x"},{u8});
     Function identity{"identity",{{0,conflicting}},conflicting,{{{},{},ret(0)}},site};
     rejects("E_MIR",[&]{VerifiedModule::verify({{update,identity}});},site);
@@ -224,9 +258,70 @@ void sum_verification() {
     rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
     bad=move;bad.blocks[0].instructions.push_back(Instruction{{2,bool_t},Op::IsVariant,{0},{},{},site,1});
     rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    Instruction wrap{{1,option},Op::MakeVariant,{0},{},{},site,1};
+    wrap.transferred={0};
+    Function pack{"pack",{},option,{{{},{constant(0,data),wrap},ret(1)}},site};
+    check(interpret(VerifiedModule::verify({{pack}}),"pack",{},tight)==wrapped,
+          "constructor retains one payload charge");
+    bad=pack;bad.blocks[0].instructions.back().transferred.clear();
+    rejects("E_LIMIT",[&]{interpret(VerifiedModule::verify({{bad}}),"pack",{},tight);});
+    bad=pack;bad.blocks[0].instructions.back().transferred={1};
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    bad=pack;bad.blocks[0].instructions.back().transferred={0,0};
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    bad=pack;bad.blocks[0].instructions.push_back(op(2,Type::natural(64),Op::ByteLength,{0}));
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    bad=pack;bad.parameters={{0,bytes}};bad.blocks[0].instructions.erase(bad.blocks[0].instructions.begin());
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    bad=pack;bad.blocks[0].instructions.back().index=0;bad.blocks[0].instructions.back().operands.clear();
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
     auto pair=Type::sum("Pair",{"Both"},{{"left","right"}},{{bytes,bytes}});
-    bad=move;bad.blocks[0].instructions[0]=constant(0,Value::variant(pair,0,{data,data}));
-    bad.blocks[0].instructions.back().variant=0;
+    bad=pack;bad.result=pair;
+    bad.blocks[0].instructions.back().result.type=pair;
+    bad.blocks[0].instructions.back().index=0;
+    bad.blocks[0].instructions.back().operands={0,0};
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    auto both=move;
+    both.blocks[0].instructions[0]=constant(0,Value::variant(pair,0,{data,data}));
+    both.blocks[0].instructions.back().variant=0;
+    both.blocks[0].instructions.back().index=1;
+    both.blocks[0].instructions.push_back(constant(2,data));
+    tight.blob_live_bytes=8;
+    check(interpret(VerifiedModule::verify({{both}}),"move",{},tight)==data,
+          "variant projection releases the other occurrence before the next allocation");
+    bad=both;bad.blocks[0].instructions[1].transferred.clear();
+    rejects("E_LIMIT",[&]{interpret(VerifiedModule::verify({{bad}}),"move",{},tight);});
+    bad=both;bad.blocks[0].instructions[1].index=2;
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    auto tuple=both;
+    tuple.blocks[0].instructions[0]=constant(0,Value::tuple({data,data}));
+    auto& projection=tuple.blocks[0].instructions[1];
+    projection.op=Op::Project;
+    projection.variant.reset();
+    check(interpret(VerifiedModule::verify({{tuple}}),"move",{},tight)==data,
+          "tuple projection releases the other occurrence before the next allocation");
+    bad=tuple;bad.blocks[0].instructions[1].transferred={1};
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    bad=tuple;bad.blocks[0].instructions[1].transferred={0,0};
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    bad=tuple;bad.blocks[0].instructions.push_back(Instruction{{3,bytes},Op::Project,{0},{},{},site,0});
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    auto parameter=tuple;parameter.parameters={{0,Type::tuple({bytes,bytes})}};
+    parameter.blocks[0].instructions.erase(parameter.blocks[0].instructions.begin());
+    check(interpret(VerifiedModule::verify({{parameter}}),"move",{Value::tuple({data,data})},tight)==data,
+          "terminal input projection transfers the selected occurrence");
+    bad=parameter;bad.borrowed_parameters={true};
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    bad=parameter;bad.blocks[0].exit=jump(1,{1});
+    bad.blocks.push_back({{{3,bytes}},{},ret(3)});
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    bad=parameter;bad.blocks[0].instructions.push_back(Instruction{{3,bytes},Op::Project,{0},{},{},site,0});
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    auto tagged=both;tagged.parameters={{0,pair}};
+    tagged.blocks[0].instructions.erase(tagged.blocks[0].instructions.begin());
+    check(interpret(VerifiedModule::verify({{tagged}}),"move",{Value::variant(pair,0,{data,data})},tight)==data,
+          "terminal variant input releases unselected fields once");
+    bad=tagged;bad.borrowed_parameters={true};
     rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
     auto len=Type::natural(64);
     Function count{"count",{{0,bytes},{1,u8}},len,{{{},{op(2,len,Op::CountByte,{0,1})},ret(2)}},site};
@@ -297,6 +392,37 @@ void refinement_verification() {
     rejects("E_INVARIANT",[&]{interpret(updated,"update",{v,number(u8,41)});},site);
     s.invariants[0].right=99;
     check(!s.well_formed(),"reject out-of-bounds invariant reference");
+    auto label=Type::structure("Label",{"name"},{Type::text()});
+    label.invariants.push_back({0,{},{},Relation::NonEmpty});
+    check(label.well_formed(),"nonempty Text predicate");
+    label.invariants[0].right=0;
+    check(!label.well_formed(),"unary invariant cannot take a second field");
+    label.invariants[0].right.reset();
+    label.invariants[0].constant=llvm::APInt(1,0);
+    check(!label.well_formed(),"unary invariant cannot take a constant");
+    label.invariants[0].constant.reset();
+    label.elements[0]=Type::boolean();
+    check(!label.well_formed(),"emptiness requires a blob");
+    label.elements[0]=Type::text();
+    auto& measured=label.invariants[0];
+    measured.left_measure=FieldMeasure::ScalarLength;
+    check(!label.well_formed(),"emptiness cannot be applied to a measured integer");
+    measured.relation=Relation::LessEqual;
+    measured.constant=llvm::APInt(64,1);
+    check(label.well_formed(),"scalar length has UInt[64] type");
+    auto byte_label=label;
+    byte_label.invariants[0].left_measure=FieldMeasure::ByteLength;
+    check(byte_label!=label,"different invariant length units affect type identity");
+    measured.right_measure=FieldMeasure::ByteLength;
+    check(!label.well_formed(),"cannot measure the right constant");
+    measured.right_measure=FieldMeasure::Value;
+    measured.constant=llvm::APInt(8,1);
+    check(!label.well_formed(),"wrong invariant length width");
+    measured.constant=llvm::APInt(64,1);
+    label.elements[0]=Type::bytes();
+    check(!label.well_formed(),"scalar length rejects Bytes");
+    measured.left_measure=static_cast<FieldMeasure>(99);
+    check(!label.well_formed(),"unknown invariant measure");
     auto malformed=Type::structure("Malformed",{"value"},{Type::big_integer()});
     malformed.invariants.push_back({0,{},llvm::APInt::getZeroWidth(),Relation::Equal});
     check(!malformed.well_formed(),"reject zero-width arbitrary Int invariant constant");
@@ -392,6 +518,26 @@ void blob_verification() {
     Function f{"concat",{{0,text},{1,text}},text,{{{},{op(2,text,Op::Add,{0,1})},ret(2)}},site};
     auto m=VerifiedModule::verify({{f}});
     auto a=Value::blob(text,"é"),b=Value::blob(text,"😀");
+    {
+        auto u64=Type::natural(64);
+        Function reuse{"reuse",{},text,{{{},{constant(0,b),op(1,u64,Op::ByteLength,{0}),constant(2,b)},ret(2)}},site};
+        // Never trust a stale plan from a previously verified and edited block.
+        reuse.blocks[0].releases={{0,2}};
+        auto vm=VerifiedModule::verify({{reuse}});
+        ExecutionLimits limits;limits.blob_live_bytes=4;
+        ExecutionMetrics metrics;
+        check(interpret(vm,"reuse",{},limits,&metrics)==b && metrics.peak_blob_bytes==4,
+              "last local use frees its charge before the next allocation");
+        Function select{"select",{{0,Type::boolean()}},text,{
+            {{},{constant(1,b),op(2,u64,Op::ByteLength,{1}),constant(3,a)},branch(0,{1,{1}},{2,{3}})},
+            {{{4,text}},{},ret(4)},{{{5,text}},{},ret(5)}},site};
+        auto branches=VerifiedModule::verify({{select}});
+        check(branches.function("select").blocks[0].releases.empty(),"either successor keeps a register live");
+        rejects("E_LIMIT",[&]{interpret(branches,"select",{Value::boolean(false)},limits);},site);
+        limits.blob_live_bytes=6;
+        for (bool flag:{true,false})
+            check(interpret(branches,"select",{Value::boolean(flag)},limits)==(flag?b:a),"live edge owner survives");
+    }
     check(interpret(m,"concat",{a,b})==Value::blob(text,"é😀"),"verified Text concat");
     auto bad=f;bad.parameters[1].type=bytes;
     rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
@@ -445,6 +591,53 @@ void blob_verification() {
     auto other=malformed;
     check(malformed.data.scan().error==2 && other.data.scan().missing==2,"shared scan retains malformed suffix");
     rejects("E_VALUE",[&]{Value::blob(text,other.data);});
+    auto to_bytes=op(1,bytes,Op::EncodeUtf8,{0});
+    auto to_text=op(2,result,Op::DecodeUtf8,{1});
+    to_bytes.transferred={0};
+    to_text.transferred={0};
+    Function roundtrip{"roundtrip",{},result,{{{},{constant(0,large),to_bytes,to_text},ret(2)}},site};
+    execution.blob_bytes=execution.blob_live_bytes=payload.size();
+    ExecutionMetrics once;
+    auto restored=interpret(VerifiedModule::verify({{roundtrip}}),"roundtrip",{},execution,&once);
+    check(restored==decoded && restored.elements[0].data.data()==large.data.data() &&
+          once.peak_blob_bytes==payload.size(),"UTF-8 round trip keeps a single owner and charge");
+    for (auto index:{1u,2u}) {
+        wrong=roundtrip;wrong.blocks[0].instructions[index].transferred.clear();
+        rejects("E_LIMIT",[&]{interpret(VerifiedModule::verify({{wrong}}),"roundtrip",{},execution);},site);
+        wrong=roundtrip;wrong.blocks[0].instructions[index].transferred={1};
+        rejects("E_MIR",[&]{VerifiedModule::verify({{wrong}});},site);
+        wrong=roundtrip;wrong.blocks[0].instructions.push_back(op(3,Type::natural(64),Op::ByteLength,{index-1}));
+        rejects("E_MIR",[&]{VerifiedModule::verify({{wrong}});},site);
+    }
+    for (auto fn:{encode,decode}) {
+        fn.blocks[0].instructions[0].transferred={0};
+        rejects("E_MIR",[&]{VerifiedModule::verify({{fn}});},site);
+    }
+    auto label=Type::distinct("Label",text);
+    auto wrap=op(1,label,Op::WrapDistinct,{0});
+    auto unwrap=op(2,text,Op::UnwrapDistinct,{1});
+    auto created=Type::result(label,Type::construction_error());
+    auto checked=op(3,created,Op::TryConstruct,{2});
+    wrap.transferred=unwrap.transferred=checked.transferred={0};
+    Function labels{"labels",{},created,{{{},{constant(0,large),wrap,unwrap,checked},ret(3)}},site};
+    ExecutionMetrics label_metrics;
+    auto made=interpret(VerifiedModule::verify({{labels}}),"labels",{},execution,&label_metrics);
+    check(made.elements[0]==Value::distinct(label,large) && label_metrics.peak_blob_bytes==payload.size(),
+          "distinct round trip and checked constructor keep one payload charge");
+    for (auto index:{1u,2u,3u}) {
+        wrong=labels;wrong.blocks[0].instructions[index].transferred.clear();
+        rejects("E_LIMIT",[&]{interpret(VerifiedModule::verify({{wrong}}),"labels",{},execution);},site);
+        wrong=labels;wrong.blocks[0].instructions[index].transferred={1};
+        rejects("E_MIR",[&]{VerifiedModule::verify({{wrong}});},site);
+        wrong=labels;wrong.blocks[0].instructions.push_back(op(4,Type::natural(64),Op::ByteLength,{index-1}));
+        if (index==2) wrong.blocks[0].instructions.back()=op(4,text,Op::UnwrapDistinct,{1});
+        rejects("E_MIR",[&]{VerifiedModule::verify({{wrong}});},site);
+    }
+    Function invalid_decode{"invalid",{},result,{{{},{constant(1,malformed),to_text,constant(3,malformed)},ret(2)}},site};
+    execution.blob_live_bytes=4;
+    auto failure=interpret(VerifiedModule::verify({{invalid_decode}}),"invalid",{},execution);
+    check(failure==interpret(d,"decode",{malformed},execution) &&
+          failure.elements[0].elements[0].bits.getZExtValue()==2,"invalid input released after recording byte offset");
     execution.blob_bytes=payload.size();
     execution.blob_live_bytes=2*payload.size()-1;
     rejects("E_LIMIT",[&]{interpret(e,"encode",{large},execution);},site);
@@ -458,6 +651,72 @@ void blob_verification() {
 
 void sequence_verification() {
     auto c=Type::character(),t=Type::text();
+    {
+        auto compare=op(1,Type::boolean(),Op::EqIgnoreAsciiCase,{0});
+        compare.literal=Value::blob(t,"HoST");
+        Function f{"compare",{{0,t}},Type::boolean(),{{{},{compare},ret(1)}},site};
+        auto module=VerifiedModule::verify({{f}});
+        check(interpret(module,"compare",{Value::blob(t,"host")})==Value::boolean(true),"static ASCII key");
+        auto limits=VerifyLimits{};
+        limits.blob_bytes=3;
+        rejects("E_LIMIT",[&]{VerifiedModule::verify({{f}},limits);},site);
+        auto& inst=f.blocks[0].instructions[0];
+        inst.operands={0,0};
+        rejects("E_MIR",[&]{VerifiedModule::verify({{f}});},site);
+        inst.operands={0};
+        inst.literal=Value::blob(Type::bytes(),"Host");
+        rejects("E_MIR",[&]{VerifiedModule::verify({{f}});},site);
+        inst.literal.reset();
+        rejects("E_MIR",[&]{VerifiedModule::verify({{f}});},site);
+    }
+    for (auto search:{Op::FindBytes,Op::RFindBytes}) {
+        auto offset=Type::natural(64),result=Type::option(offset);
+        Function find{"find",{{0,t},{1,t},{2,offset}},result,
+                      {{{},{op(3,result,search,{0,1,2})},ret(3)}},site};
+        for (auto type:{t,Type::bytes()}) {
+            find.parameters[0].type=find.parameters[1].type=type;
+            auto module=VerifiedModule::verify({{find}});
+            auto hit=interpret(module,"find",{Value::blob(type,"猫"),Value::blob(type,""),number(offset,1)});
+            check(hit.bits.isZero()==type.is_text(),"only Text rejects a bound inside a scalar");
+            auto fixed=find;
+            auto& search_inst=fixed.blocks[0].instructions[0];
+            search_inst.operands={0,2};
+            search_inst.literal=Value::blob(type,"");
+            auto compiled=VerifiedModule::verify({{fixed}});
+            check(interpret(compiled,"find",{Value::blob(type,"猫"),Value::blob(type,"unused"),number(offset,1)})==hit,
+                  "constant pattern respects the receiver's byte boundaries");
+            search_inst.literal=Value::blob(type.is_text()?Type::bytes():t,"");
+            rejects("E_MIR",[&]{VerifiedModule::verify({{fixed}});},site);
+            auto mixed=find;
+            mixed.parameters[1].type=type.is_text()?Type::bytes():t;
+            rejects("E_MIR",[&]{VerifiedModule::verify({{mixed}});},site);
+        }
+        find.parameters[0].type=find.parameters[1].type=t;
+        find.blocks[0].instructions[0].op=Op::FindAnyByte;
+        rejects("E_MIR",[&]{VerifiedModule::verify({{find}});},site);
+    }
+    for (auto search:{Op::FindAnyByte,Op::SkipAnyByte}) {
+        auto bytes=Type::bytes(),offset=Type::natural(64);
+        auto result=search==Op::SkipAnyByte?offset:Type::option(offset);
+        auto scan=op(2,result,search,{0,1});
+        std::string table(256,0);
+        table[255]=1;
+        scan.literal=Value::blob(bytes,table);
+        Function f{"scan",{{0,bytes},{1,offset}},result,{{{},{scan},ret(2)}},site};
+        auto module=VerifiedModule::verify({{f}});
+        auto hit=interpret(module,"scan",{Value::blob(bytes,"x\xff!"),number(offset,1)});
+        check(search==Op::SkipAnyByte?hit==number(offset,2):hit==Value::variant(result,1,{number(offset,1)}),
+              "static membership table handles high bytes");
+        for (auto invalid:{Value::blob(bytes,table.substr(1)),Value::blob(bytes,table+"x"),
+                          Value::blob(bytes,std::string(256,2)),Value::blob(t,std::string(256,0))}) {
+            auto bad=f;
+            bad.blocks[0].instructions[0].literal=invalid;
+            rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+        }
+        auto bad=f;
+        bad.blocks[0].instructions[0].operands={0,0};
+        rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    }
     check(Value::character(0x10ffff).well_formed() && Value::character(0).well_formed(),"Char boundary");
     for (unsigned n:{0xd800u,0xdfffu,0x110000u,0x200000u})
         rejects("E_VALUE",[&]{Value::character(n);});
@@ -485,6 +744,17 @@ void sequence_verification() {
     bad=index;bad.blocks[0].instructions[0].op=Op::GetIndex;
     rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
     Function encode{"encode",{{0,c}},t,{{{},{op(1,t,Op::CharText,{0})},ret(1)}},site};
+    auto choice=Type::sum("Choice",{"Empty","Value"},{{},{"data"}},{{},{u8}});
+    Function tag{"tag",{{0,choice}},t,{{{},{op(1,t,Op::VariantText,{0})},ret(1)}},site};
+    auto tags=VerifiedModule::verify({{tag}});
+    auto active=Value::variant(choice,1,{number(u8,42)});
+    check(interpret(tags,"tag",{active}).data=="Value","enum interpolation omits payload");
+    ExecutionLimits small;small.blob_bytes=4;
+    rejects("E_LIMIT",[&]{interpret(tags,"tag",{active},small);},site);
+    bad=tag;bad.parameters[0].type=c;
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
+    bad=tag;bad.parameters[0].type.fields[1]="\xff";
+    rejects("E_MIR",[&]{VerifiedModule::verify({{bad}});},site);
     auto converter=VerifiedModule::verify({{encode}});
     ExecutionLimits limits;limits.blob_bytes=3;
     rejects("E_LIMIT",[&]{interpret(converter,"encode",{Value::character(0x1f600)},limits);},site);
@@ -770,6 +1040,36 @@ void transfer_verification() {
     append.transferred={0};
     Function grow{"grow",{},list,{{{},{op(0,list,Op::List,{})},jump(1,{0})},
         {{{1,list}},{constant(2,number(u8,5)),append},ret(3)}},site};
+    {
+        const auto result=Type::tuple({u8,list});
+        auto cow=append;
+        cow.op=Op::ListAppendCow;
+        Function push{"push",{{0,list}},result,{{{},{},jump(1,{0})},
+            {{{1,list}},{constant(2,number(u8,5)),cow,op(4,result,Op::Tuple,{2,3})},ret(4)}},site};
+        push.inout_parameters={true};
+        auto verified=VerifiedModule::verify({{push}});
+        auto original=Value::list(list,{number(u8,1)});
+        auto once=interpret(verified,"push",{original}).elements[1];
+        ExecutionMetrics metrics;
+        auto twice=interpret(verified,"push",{once},{},&metrics);
+        check(original.items().size()==1 && once.items().size()==2 && twice.elements[1].items().size()==3 &&
+              metrics.list_work_bytes==list_base_charge(u8,3),"re-entered list pays for detaching from host storage");
+        auto invalid=push;
+        invalid.borrowed_parameters={true};
+        rejects("E_MIR",[&]{VerifiedModule::verify({{invalid}});},site);
+        invalid=push;invalid.take_parameters={true};
+        rejects("E_MIR",[&]{VerifiedModule::verify({{invalid}});},site);
+        invalid=push;invalid.blocks[1].instructions.back().operands[1]=0;
+        rejects("E_MIR",[&]{VerifiedModule::verify({{invalid}});},site);
+        invalid=push;invalid.blocks[1].exit=jump(0,{});
+        rejects("E_MIR",[&]{VerifiedModule::verify({{invalid}});},site);
+        auto call=op(1,result,Op::Call,{0},"push");call.transferred={0};
+        Function invoke{"invoke",{},result,{{{},{op(0,list,Op::List,{}),call},ret(1)}},site};
+        check(interpret(VerifiedModule::verify({{push,invoke}}),"invoke",{}).elements[1].items().size()==1,
+              "last local list can transfer to inout");
+        invoke.blocks[0].instructions.push_back(op(2,Type::natural(64),Op::ListLength,{0}));
+        rejects("E_MIR",[&]{VerifiedModule::verify({{push,invoke}});},site);
+    }
     auto self=op(1,list,Op::Add,{0,0});self.transferred={0};
     Function duplicate_list{"duplicate_list",{},list,{{{},{op(0,list,Op::List,{}),self},ret(1)}},site};
     rejects("E_MIR",[&]{VerifiedModule::verify({{duplicate_list}});},site);
@@ -826,7 +1126,26 @@ void transfer_verification() {
     bad=caller;bad.blocks[0].instructions[0].transferred={0};
     rejects("E_MIR",[&]{VerifiedModule::verify({{sink,bad}});},site);
     auto ordinary=sink;ordinary.take_parameters.clear();
-    rejects("E_MIR",[&]{VerifiedModule::verify({{ordinary,caller}});},site);
+    auto moved_value=VerifiedModule::verify({{ordinary,caller}});
+    {
+        auto ft=Type::callable({text},len,{},0);
+        auto ref=op(0,ft,Op::FunctionRef,{},"sink");
+        auto call=op(2,len,Op::CallIndirect,{0,1});
+        call.transferred={1};
+        Function indirect{"indirect",{},len,{{{},{ref,constant(1,Value::blob(text,"abc")),call},ret(2)}},site};
+        auto vm=VerifiedModule::verify({{ordinary,indirect}});
+        check(interpret(vm,"indirect",{},budget).str()=="3","indirect call transfers visible input");
+        for (auto positions:{std::vector<std::uint32_t>{0},{2},{1,1}}) {
+            auto invalid=indirect;
+            invalid.blocks[0].instructions[2].transferred=positions;
+            rejects("E_MIR",[&]{VerifiedModule::verify({{ordinary,invalid}});},site);
+        }
+        indirect.blocks[0].instructions.push_back(op(3,len,Op::ByteLength,{1}));
+        rejects("E_MIR",[&]{VerifiedModule::verify({{ordinary,indirect}});},site);
+    }
+    check(interpret(moved_value,"caller",{},budget).str()=="3","ordinary parameter can receive a dead owner");
+    auto borrowed=ordinary;borrowed.borrowed_parameters={true};
+    rejects("E_MIR",[&]{VerifiedModule::verify({{borrowed,caller}});},site);
     auto loan=sink;loan.borrowed_parameters={true};
     rejects("E_MIR",[&]{VerifiedModule::verify({{loan,caller}});},site);
     auto global=caller;global.parameters={{0,text}};

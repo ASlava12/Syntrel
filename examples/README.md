@@ -1,5 +1,7 @@
 # Демонстрационные программы Syntax 1.0
 
+[KV](kv/README.md) хранит текстовые пары ключ–значение в журнале. [Edge](edge/README.md) обслуживает несколько доменов через HTTP.
+
 ## Работающие исходники (прототип C++)
 
 В отличие от остальных проектных примеров, [working/factorial.lsyn](working/factorial.lsyn), [working/gcd.lsyn](working/gcd.lsyn), [working/fixed_add.lsyn](working/fixed_add.lsyn), [working/divmod.lsyn](working/divmod.lsyn), [working/geometry.lsyn](working/geometry.lsyn), [working/division.lsyn](working/division.lsyn), [working/result.lsyn](working/result.lsyn), [working/generic_functions.lsyn](working/generic_functions.lsyn), [working/interfaces.lsyn](working/interfaces.lsyn), [working/generic_interfaces.lsyn](working/generic_interfaces.lsyn) и [working/contracts.lsyn](working/contracts.lsyn) уже выполняются через C++ frontend → HIR → MIR. После [сборки](../docs/implementation.md):

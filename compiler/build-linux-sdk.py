@@ -6,8 +6,30 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
-import tarfile
+import shutil
 import tempfile
+
+
+def stage_release(sdk, stage, package, developer_image, runtime_image, previous=None):
+    here = Path(__file__).resolve().parent
+    package["verify"](sdk)
+    manifest = json.loads((sdk / "manifest.json").read_text())
+    if manifest["format"] != 2 or manifest["release"]["system"] != "Linux":
+        raise ValueError("expected Linux release manifest format 2")
+    release = manifest["release"]
+    suffix = f"linux-{release['processor']}-{release['version']}"
+    archive = stage / f"syntrel-sdk-{suffix}.tar.gz"
+    app = stage / f"log-summary-{suffix}"
+    package["archive_sdk"](sdk, archive)
+    # Test the exported bytes without mounting the build tree.
+    installer = stage / "package-sdk.py"
+    shutil.copyfile(here / "package-sdk.py", installer)
+    subprocess.run([sys.executable, here / "check-linux-sdk.py", archive,
+                    "--developer-image", developer_image, "--runtime-image", runtime_image,
+                    "--save-app", app, *(["--previous-sdk", previous] if previous else [])], check=True)
+    sdk.rename(stage / "syntrel-sdk")
+    (stage / "SHA256SUMS").write_text("".join(
+        f"{package['file_digest'](path)}  {path.name}\n" for path in (archive, installer, app)))
 
 
 def main():
@@ -15,7 +37,7 @@ def main():
     parser.add_argument("--builder-image", required=True)
     parser.add_argument("--developer-image", required=True)
     parser.add_argument("--runtime-image", default="ubuntu:26.04")
-    parser.add_argument("--previous-sdk", type=Path, help="also check a trusted older SDK and rollback")
+    parser.add_argument("--previous-sdk", type=Path, help="also check a trusted older SDK directory or archive and rollback")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("destination", type=Path, help="new directory for the tested release")
     args = parser.parse_args()
@@ -28,15 +50,14 @@ def main():
     for image in (args.builder_image, args.developer_image, args.runtime_image):
         subprocess.run(["docker", "image", "inspect", image], check=True, stdout=subprocess.DEVNULL)
     mounts = ["--mount", f"type=bind,src={here.parent},dst=/src,readonly"]
-    if args.previous_sdk:
-        previous = args.previous_sdk.resolve(strict=True)
-        package["verify"](previous)
-        mounts += ["--mount", f"type=bind,src={previous},dst=/previous,readonly"]
-
+    previous = args.previous_sdk.resolve(strict=True) if args.previous_sdk else None
     with tempfile.TemporaryDirectory(dir=args.destination.parent.resolve()) as tmp:
         work = Path(tmp)
         stage = work / "staging"
         stage.mkdir()
+        if previous and previous.is_dir():
+            package["archive_sdk"](previous, work / "previous.tar.gz")
+            previous = work / "previous.tar.gz"
         cid = subprocess.check_output(["docker", "run", "--rm", "-d", "--pull=never",
                                        "--network=none", *mounts, args.builder_image, "sleep", "infinity"],
                                       text=True, timeout=60).strip()
@@ -52,30 +73,11 @@ def main():
             execute("ctest", "--test-dir", "build", "--parallel", jobs, "--output-on-failure",
                     "--no-tests=error")
             execute("python3", "/src/compiler/package-sdk.py", "--build", "build", "sdk")
-            if args.previous_sdk:
-                execute("python3", "/src/compiler/check-sdk-upgrade.py", "/previous", "sdk")
             subprocess.run(["docker", "cp", cid + ":/home/ubuntu/sdk", work / "sdk"], check=True)
         finally:
             subprocess.run(["docker", "stop", "-t", "1", cid], check=True, stdout=subprocess.DEVNULL, timeout=30)
 
-        sdk = work / "sdk"
-        package["verify"](sdk)
-        manifest = json.loads((sdk / "manifest.json").read_text())
-        if manifest["format"] != 2 or manifest["release"]["system"] != "Linux":
-            raise ValueError("expected Linux release manifest format 2")
-        release = manifest["release"]
-        suffix = f"linux-{release['processor']}-{release['version']}"
-        archive = stage / f"syntrel-sdk-{suffix}.tar.gz"
-        app = stage / f"log-summary-{suffix}"
-        package["archive_sdk"](sdk, archive)
-        # Exercise the actual exported bytes in both clean images.
-        with tarfile.open(archive, "r:gz") as tar:
-            tar.extractall(stage, filter="data")
-        subprocess.run([sys.executable, here / "check-linux-sdk.py", stage / "syntrel-sdk",
-                        "--developer-image", args.developer_image, "--runtime-image", args.runtime_image,
-                        "--save-app", app], check=True)
-        (stage / "SHA256SUMS").write_text("".join(
-            f"{package['file_digest'](path)}  {path.name}\n" for path in (archive, app)))
+        stage_release(work / "sdk", stage, package, args.developer_image, args.runtime_image, previous)
         if os.path.lexists(args.destination):
             raise FileExistsError(args.destination)
         stage.rename(args.destination)

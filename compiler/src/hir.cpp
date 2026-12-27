@@ -1,25 +1,50 @@
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/SaveAndRestore.h>
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/SHA256.h>
 #include "compiler_stack.hpp"
 #include "return_inference.hpp"
 #include "public_api.hpp"
 #include "inferred_errors.hpp"
 #include "iteration_site.hpp"
 #include "lang/hir.hpp"
+#include "lang/interpreter.hpp"
+#include "lang/call_trace.hpp"
+#include "symbol_display.hpp"
 #include "lang/frontend.hpp"
 #include "core_iteration.hpp"
+#include "method_hints.hpp"
 #include "access.hpp"
 #include "lang/numeric.hpp"
 #include <algorithm>
 #include <bit>
+#include <deque>
 #include <exception>
 #include <functional>
 #include <limits>
+#include <list>
 #include <numeric>
 #include <set>
 #include <unordered_set>
 #include <unordered_map>
 
 namespace lang::hir {
+bool local_extension_target(const Type& target) {
+    return target.is_blob() || target.is_integer() || target.is_float() || target.is_char() ||
+           target.kind==TypeKind::Bool || target.kind==TypeKind::Unit;
+}
+std::optional<ExprKind> binary_blob_method(std::string_view name) {
+    if (name=="starts_with") return ExprKind::StartsWith;
+    if (name=="ends_with") return ExprKind::EndsWith;
+    if (name=="contains") return ExprKind::ContainsText;
+    if (name=="strip_prefix") return ExprKind::StripPrefix;
+    if (name=="strip_suffix") return ExprKind::StripSuffix;
+    if (name=="split_once") return ExprKind::SplitOnce;
+    if (name=="rsplit_once") return ExprKind::RSplitOnce;
+    if (name=="eq_ignore_ascii_case") return ExprKind::EqIgnoreAsciiCase;
+    return {};
+}
+
 std::string_view core_methods_source() {
     return
 #include "core_methods.inc"
@@ -125,7 +150,14 @@ Expr contract_identity(const Expr& source) {
     strip(strip,result);
     return result;
 }
+// Returned expression trees must remain safe to copy and destroy on
+// the caller stack, even when resolution retries on a larger worker.
+std::size_t expression_capacity(const Limits& limits) {
+    return limits.nesting==Limits{}.nesting
+        ?std::max(limits.nesting,compiler_stack::type_capacity()):limits.nesting;
+}
 void contract_metadata(const Definition& def,Signature& sig,Limits limits) {
+    if (def.preconditions.empty() && def.postconditions.empty()) return;
     if (!def.postconditions.empty()) {
         const auto& origin=def.postconditions.front().span;
         for (const auto& p:def.parameters)
@@ -134,9 +166,11 @@ void contract_metadata(const Definition& def,Signature& sig,Limits limits) {
             if (p.name=="result") fail("E_NAME","generic parameter 'result' conflicts with the ensures result binding",p.span,{{"ensures declared here",origin}});
     }
     std::size_t nodes=0;
+    const auto capacity=expression_capacity(limits);
     auto validate=[&](auto&& self,const Expr& e,std::size_t nesting,bool result_binding)->void {
-        if (nesting>limits.nesting || ++nodes>limits.specialization_nodes)
+        if (nesting>capacity || nodes>=limits.specialization_nodes || e.steps.size()>=limits.specialization_nodes-nodes)
             fail("E_LIMIT","contract expression budget exceeded",e.span);
+        nodes+=1+e.steps.size();
         if (e.kind==ExprKind::Propagate) fail("E_CONTRACT","propagation '?' cannot exit a requires/ensures clause",e.span);
         if (!def.contract_domain.empty() && (e.kind==ExprKind::Call || e.kind==ExprKind::Name)) {
             auto root=std::string_view(e.name).substr(0,e.name.find('.'));
@@ -196,7 +230,6 @@ Signature signature(const Definition& def, Limits limits) {
 // Type templates are resolved once into a finite symbolic shape. Instantiation
 // substitutes numbered parameters, preserves the nominal argument identity,
 // and checks the expanded tree before it reaches MIR. No persistent cache.
-constexpr std::size_t maximum_interface_depth=64;
 void type_budget(std::size_t depth,std::size_t& nodes,const Span& span) {
     if (depth>Limits{}.nesting && depth>compiler_stack::type_capacity())
         fail("E_LIMIT","insufficient stack for expanded type operations",span);
@@ -228,7 +261,15 @@ struct LocalArguments {
         return values[index];
     }
 };
-void measure_substitution(const Type& pattern,const std::vector<Type>& arguments,std::size_t depth,
+// Interface schemas number Self first. Both inputs remain alive for
+// the synchronous substitution, and no borrowed type escapes it.
+struct ContractArguments {
+    const Type& self;
+    const std::vector<Type>& parameters;
+    std::size_t size() const { return parameters.size()+1; }
+    const Type& operator[](std::size_t index) const { return index?parameters[index-1]:self; }
+};
+void measure_substitution(const Type& pattern,const auto& arguments,std::size_t depth,
                           std::size_t& nodes,const Span& span,LocalArguments* local=nullptr) {
     struct Visit {const Type* type;std::size_t depth;};
     llvm::SmallVector<Visit,16> pending{{&pattern,depth}};
@@ -250,7 +291,27 @@ void measure_substitution(const Type& pattern,const std::vector<Type>& arguments
             pending.push_back({&*it,level+1});
     }
 }
-Type substitute(const Type& pattern,const std::vector<Type>& arguments,std::size_t depth,std::size_t& nodes,const Span& span,
+// A slot lives only while resolving a call or function reference. Its
+// explicit type belongs to the input expression, which outlives inference.
+class InferenceSlot {
+    std::optional<Type> owned_;
+    const Type* explicit_{};
+public:
+    void bind(const Type& t) { explicit_=&t; }
+    void operator=(const Type& t) { owned_=t; explicit_=nullptr; }
+    bool has_value() const { return explicit_ || owned_.has_value(); }
+    explicit operator bool() const { return has_value(); }
+    const Type& operator*() const { return explicit_?*explicit_:*owned_; }
+    const Type* operator->() const { return &**this; }
+    Type take() { return explicit_?*explicit_:std::move(*owned_); }
+};
+
+const Type* substitution_value(const Type& type) { return &type; }
+const Type* substitution_value(const InferenceSlot& slot) { return slot?&*slot:nullptr; }
+
+// Read only referenced arguments. A hint owns its replacements before
+// checking the next expression can change the inference slots.
+Type substitute(const Type& pattern,const auto& arguments,std::size_t depth,std::size_t& nodes,const Span& span,
                 LocalArguments* measured=nullptr) {
     struct Visit {const Type* source;Type* target;std::size_t depth;};
     Type result;
@@ -261,10 +322,14 @@ Type substitute(const Type& pattern,const std::vector<Type>& arguments,std::size
             const auto index=source->bits;
             if (index>=arguments.size()) fail("E_HIR","unbound generic type parameter",span);
             if (measured) *target=measured->take(index);
-            else {
-                measure_type(arguments[index],level,nodes,span);
+            else if (const auto* replacement=substitution_value(arguments[index])) {
+                measure_type(*replacement,level,nodes,span);
                 check_substitution_size(nodes,span);
-                *target=arguments[index];
+                *target=*replacement;
+            } else {
+                type_budget(level,nodes,span);
+                check_substitution_size(nodes,span);
+                *target=Type::generic_parameter(index);
             }
             continue; // never substitute again inside a replacement
         }
@@ -298,7 +363,7 @@ bool symbolic(const Type& type) {
     for (const auto& arg:type.type_arguments) if (symbolic(arg)) return true;
     return false;
 }
-Type concrete_type(const Type& pattern,const std::vector<Type>& arguments,Limits limits,const Span& span,bool representative=false) {
+Type concrete_type(const Type& pattern,const auto& arguments,Limits limits,const Span& span,bool representative=false) {
     std::size_t nodes=0;
     auto result=substitute(pattern,arguments,1,nodes,span);
     check_type(result,limits,span,!representative);
@@ -312,15 +377,39 @@ Type instantiate_interface(const Type& ref,const std::vector<Type>& arguments,Li
     for (const auto& arg:ref.type_arguments) resolved.push_back(concrete_type(arg,arguments,limits,span));
     return Type::named(ref.nominal,std::move(resolved));
 }
-Signature substitute_contract(const Signature& schema,const std::vector<Type>& arguments,const Span& span) {
+// Intern fully checked results inside one normalization or substitution pass.
+class TypeArgumentPool {
+    std::unordered_multimap<std::size_t,TypeArguments> entries_;
+public:
+    template<class Convert>
+    void rewrite(TypeArguments& args,Convert convert) {
+        if (args.empty()) return;
+        std::vector<Type> result;
+        result.reserve(args.size());
+        for (const auto& t:args) result.push_back(convert(t));
+        std::size_t hash=0;
+        for (const auto& t:result) hash=hash*31+std::hash<std::string>{}(t.str());
+        auto [first,last]=entries_.equal_range(hash);
+        for (auto it=first;it!=last;++it) {
+            if (it->second.values()==result) {
+                args=it->second;
+                return;
+            }
+        }
+        args=std::move(result);
+        entries_.emplace(hash,args);
+    }
+};
+Signature substitute_contract(const Signature& schema,const auto& arguments,const Span& span) {
+    TypeArgumentPool pool;
     auto result=schema;
     auto replace=[&](const Type& t){std::size_t nodes=0;return substitute(t,arguments,1,nodes,span);};
     result.result=replace(schema.result);
     for (std::size_t i=0;i<schema.parameters.size();++i) result.parameters[i]=replace(schema.parameters[i]);
     auto expression=[&](auto&& self,Expr& e)->void {
         if (e.target) e.target=replace(*e.target);
-        for (auto& arg:e.specialization) arg=replace(arg);
-        for (auto& arg:e.owner_specialization) arg=replace(arg);
+        pool.rewrite(e.specialization,replace);
+        pool.rewrite(e.owner_specialization,replace);
         for (auto& child:e.args) self(self,child);
     };
     for (auto& clause:result.preconditions) expression(expression,clause);
@@ -388,34 +477,111 @@ Signature template_signature(const Definition& def,Limits limits) {
     }
     return sig;
 }
-std::string specialization_name(const std::string& name,const std::vector<Type>& arguments,const Span& span) {
-    std::string result=name+"::[";
-    for (std::size_t i=0;i<arguments.size();++i) {
-        if (i) result+=", ";
-        result+=arguments[i].str();
-        if (result.size()>65536) fail("E_LIMIT","generic function specialization name exceeds implementation budget",span);
-    }
-    return result+"]";
+// Keep ordinary symbols readable and stable. Beyond the old name budget
+// switch representation, preserving the prefix used by the growth proof.
+constexpr std::size_t readable_symbol_bytes=65536;
+std::string symbol_digest(std::string_view text) {
+    llvm::SHA256 hash;
+    hash.update(llvm::StringRef(text));
+    return llvm::toHex(hash.final());
 }
-bool infer_type(const Type& pattern,const Type& actual,std::vector<std::optional<Type>>& inferred) {
+std::string specialization_prefix(const std::string& name) {
+    constexpr auto suffix_bytes=std::string_view("::[#]").size()+64; // SHA-256 in hexadecimal
+    if (name.size()>readable_symbol_bytes-suffix_bytes) return "<function#"+symbol_digest(name)+">::[";
+    return name+"::[";
+}
+std::string specialization_name(const std::string& name,const std::vector<Type>& arguments) {
+    auto result=specialization_prefix(name);
+    std::optional<llvm::SHA256> digest;
+    auto append=[&](std::string_view text) {
+        if (!digest && text.size()>readable_symbol_bytes-result.size()) {
+            digest.emplace();
+            digest->update(llvm::StringRef(result));
+            result=specialization_prefix(name);
+        }
+        if (digest) digest->update(llvm::StringRef(text));
+        else result+=text;
+    };
+    for (std::size_t i=0;i<arguments.size();++i) {
+        if (i) append(", ");
+        append(arguments[i].str());
+    }
+    // '#' cannot begin a source type. The full request remains available
+    // for consistency checks even when the linkage name is compact.
+    if (digest) result+="#"+llvm::toHex(digest->final());
+    result+=']';
+    return result;
+}
+std::string instance_label(const std::string& key) {
+    auto compact=key.find("::[#");
+    if (compact==std::string::npos) return key;
+    return key.substr(0,compact)+"::[…]";
+}
+// Record only bindings established by actual arguments. Contextual and
+// explicit type arguments have no source argument to point back to.
+struct ArgumentInference {
+    std::vector<const Span*> origins;
+    const Expression* current{};
+    std::optional<unsigned> conflict{};
+};
+TypeArguments finish_arguments(const Expr& input,std::vector<InferenceSlot>& slots) {
+    if (slots.size()==input.specialization.size()) return input.specialization;
+    std::vector<Type> result;
+    result.reserve(slots.size());
+    for (auto& slot:slots) result.push_back(slot.take());
+    return result;
+}
+// A callback's type parameters and holes in its caller have independent
+// indices. Use concrete subtrees as evidence, never bind a caller's hole
+// as the type of the referenced function.
+template<bool partial_context=false>
+bool infer_type(const Type& pattern,const Type& actual,std::vector<InferenceSlot>& inferred,
+                ArgumentInference* evidence=nullptr,const Expression* source=nullptr) {
+    if constexpr (partial_context)
+        if (actual.kind==TypeKind::GenericParam) return true;
     if (pattern.kind==TypeKind::GenericParam) {
+        if constexpr (partial_context)
+            if (symbolic(actual)) return true;
         if (pattern.bits>=inferred.size()) return false;
         auto& slot=inferred[pattern.bits];
-        if (slot) return *slot==actual;
+        if (slot) {
+            if (*slot==actual) return true;
+            if (evidence) evidence->conflict=pattern.bits;
+            return false;
+        }
+        if (evidence && evidence->current) evidence->origins[pattern.bits]=&evidence->current->span;
         slot=actual; return true;
     }
     if (pattern.kind!=actual.kind || pattern.bits!=actual.bits || pattern.extent!=actual.extent || pattern.overflow!=actual.overflow ||
         pattern.fields!=actual.fields || pattern.nominal!=actual.nominal || pattern.mutable_fields!=actual.mutable_fields ||
         pattern.variant_fields!=actual.variant_fields || pattern.range!=actual.range || pattern.invariants!=actual.invariants || pattern.elements.size()!=actual.elements.size() ||
         pattern.type_arguments.size()!=actual.type_arguments.size() || pattern.callable_modes!=actual.callable_modes || pattern.callable_effects!=actual.callable_effects) return false;
-    for (std::size_t i=0;i<pattern.elements.size();++i)
-        if (!infer_type(pattern.elements[i],actual.elements[i],inferred)) return false;
+    // Only literal products have a source expression for each element.
+    // Records store types in field order and expressions in source order.
+    for (std::size_t i=0;i<pattern.elements.size();++i) {
+        const Expression* child=nullptr;
+        if (source && source->kind==ExprKind::Tuple && i<source->args.size())
+            child=&source->args[i];
+        else if (source && actual.kind==TypeKind::Record && source->kind==ExprKind::Construct &&
+                 i<source->order.size() && source->order[i]<source->args.size())
+            child=&source->args[source->order[i]];
+        if (child) evidence->current=child;
+        // Keep the mismatching element on failure.
+        if (!infer_type<partial_context>(pattern.elements[i],actual.elements[i],inferred,evidence,child)) return false;
+        if (child) evidence->current=source;
+    }
     for (std::size_t i=0;i<pattern.type_arguments.size();++i)
-        if (!infer_type(pattern.type_arguments[i],actual.type_arguments[i],inferred)) return false;
+        if (!infer_type<partial_context>(pattern.type_arguments[i],actual.type_arguments[i],inferred,evidence)) return false;
     return true;
 }
 
-std::string member_key(const Type& target,const std::string& member) { return "<method:"+target.str()+"."+member+">"; }
+// A primitive extension belongs to its declaring module. Keep standalone and
+// interactive keys stable when a REPL cell adds its first import.
+std::string member_key(const Type& target,const std::string& member,std::string_view module={}) {
+    if (!module.empty() && local_extension_target(target))
+        return "<method:"+module_identity(module,"@"+target.str())+"."+member+">";
+    return "<method:"+target.str()+"."+member+">";
+}
 std::string associated_key(const Type& target,const std::string& member) { return target.str()+"."+member; }
 std::string conformance_key(const Type& target,const std::string& interface) { return "<implements:"+target.str()+":"+interface+">"; }
 std::string interface_key(const std::string& interface) { return "<interface:"+interface+">"; }
@@ -448,8 +614,9 @@ struct BoundMethod {
 template<class Consult>
 std::optional<BoundMethod> find_method(const Signatures& signatures,const Type& target,const std::string& member,
                                        const Span& span,Consult consult,bool receiver=true,
-                                       std::size_t* work=nullptr,std::size_t limit=200000) {
-    auto key=receiver?member_key(target,member):associated_key(target,member);
+                                       std::size_t* work=nullptr,std::size_t limit=SIZE_MAX,bool contextual=false,
+                                       std::string_view module={}) {
+    auto key=receiver?member_key(target,member,module):associated_key(target,member);
     auto found=signatures.find(key);
     if (found!=signatures.end() && !found->second.constructor && found->second.receiver==receiver &&
         !found->second.owner_parameters)
@@ -477,12 +644,20 @@ std::optional<BoundMethod> find_method(const Signatures& signatures,const Type& 
             *work+=nodes;
         }
         if (sig.receiver!=receiver) continue;
-        std::vector<std::optional<Type>> inferred(sig.owner_parameters);
+        std::vector<InferenceSlot> inferred(sig.owner_parameters);
+        if (contextual) {
+            // The caller only needs a unique schema for backward inference.
+            // Concrete dispatch will still check every owner argument.
+            if (!infer_type<true>(*sig.owner_target,target,inferred)) continue;
+            if (result) return {};
+            result=BoundMethod{candidate,&sig,{}};
+            continue;
+        }
         if (!infer_type(*sig.owner_target,target,inferred)) continue;
         std::vector<Type> args;
         for (auto& arg:inferred) {
             if (!arg) fail("E_HIR","generic method owner parameter was not inferred",span);
-            args.push_back(std::move(*arg));
+            args.push_back(arg.take());
         }
         if (result) fail("E_INTERFACE","ambiguous receiver method '"+member+"' for "+target.display(),span);
         result=BoundMethod{candidate,&sig,std::move(args)};
@@ -569,6 +744,7 @@ bool method_contract_compatible(Signature actual,Signature expected) {
     actual.effect_upper.reset();expected.effect_upper.reset();
     return actual==expected;
 }
+using MethodLoader=std::function<void(const Type&,const std::string&)>;
 using EffectProofSink=std::function<void(const BoundMethod&,EffectMask,const Span&)>;
 void add_effect_requirement(EffectRequirements& requirements,std::string name,EffectMask upper,const Span& span,const Limits& limits) {
     auto key=std::pair(std::move(name),upper);
@@ -583,21 +759,50 @@ void record_effect_proof(const BoundMethod& method,EffectMask upper,const Span& 
     if (!method.owner_arguments.empty()) {
         if (std::any_of(method.owner_arguments.begin(),method.owner_arguments.end(),symbolic))
             fail("E_HIR","effect evidence requires concrete method arguments",span);
-        name=specialization_name(method.key,method.owner_arguments,span);
+        name=specialization_name(method.key,method.owner_arguments);
         if (!demands.contains(name) && demands.size()>=limits.specializations)
             fail("E_LIMIT","effect conformance specializations exceed budget",span);
-        demands.try_emplace(name,SpecializationRequest{method.key,method.owner_arguments,span});
+        auto [it,added]=demands.try_emplace(name,SpecializationRequest{method.key,method.owner_arguments,span});
+        if (!added && (it->second.function!=method.key || it->second.arguments.values()!=method.owner_arguments))
+            fail("E_HIR","inconsistent specialization identity",span);
     }
     add_effect_requirement(requirements,std::move(name),upper,span,limits);
 }
+// A proof owns its dependency recorder and effect sink only for one call
+// site. Retain canonical identities across branches, but release the storage
+// charge for each expanded type pair as soon as it leaves the queue.
+struct ProofQueue {
+    struct Entry { Type owner,required; std::size_t nodes; };
+    std::vector<Entry> pending;
+    std::set<std::string> scheduled;
+    std::size_t retained{};
+
+    void enqueue(const Type& owner,Type required,const Limits& limits,std::size_t work,const Span& span) {
+        auto key=conformance_key(owner,required.str());
+        if (scheduled.contains(key)) return;
+        if (work>=limits.interface_checks || pending.size()>=limits.interface_checks-work)
+            fail("E_LIMIT","interface conformance check budget exceeded",span);
+        std::size_t nodes=0;
+        measure_type(owner,1,nodes,span);
+        measure_type(required,1,nodes,span);
+        // Account the retained key in units of Type storage.
+        auto identity=1+key.size()/sizeof(Type);
+        if (retained>limits.interface_nodes || identity>limits.interface_nodes-retained ||
+            nodes>limits.interface_nodes-retained-identity)
+            fail("E_LIMIT","interface proof storage exceeds implementation budget",span);
+        retained+=identity+nodes;
+        scheduled.insert(std::move(key));
+        pending.push_back({owner,std::move(required),nodes});
+    }
+};
+
 // Explicit conformance is verified at declaration time; otherwise infer
 // structural conformance from the complete inherited method contract.
 // Every fact used by a successful proof is recorded by the caller.
 template<class Consult>
-void require_conformance(const Signatures& signatures,const Type& target,const Type& interface,
-                         Limits limits,const Span& span,std::size_t& work,Consult consult,std::size_t depth=0,
-                         const EffectProofSink& effect_proof={}) {
-    if (depth>=maximum_interface_depth) fail("E_LIMIT","interface proof depth exceeds implementation budget",span);
+void check_conformance_step(const Signatures& signatures,const Type& target,const Type& interface,
+                         Limits limits,const Span& span,std::size_t& work,Consult& consult,
+                         const EffectProofSink& effect_proof,ProofQueue& queue,const MethodLoader* load) {
     auto charge=[&](std::size_t nodes) {
         if (work>limits.interface_checks || nodes>limits.interface_checks-work)
             fail("E_LIMIT","interface conformance check budget exceeded",span);
@@ -626,8 +831,7 @@ void require_conformance(const Signatures& signatures,const Type& target,const T
         if (requirement==signatures.end() || !requirement->second.constructor)
             fail("E_HIR","missing interface method contract",span);
         consult(contract,requirement->second);
-        std::vector<Type> arguments{target};
-        arguments.insert(arguments.end(),interface.type_arguments.begin(),interface.type_arguments.end());
+        ContractArguments arguments{target,interface.type_arguments};
         auto expand=[&](const Type& schema) {
             std::size_t nodes=0; measure_substitution(schema,arguments,1,nodes,span); charge(nodes);
             return concrete_type(schema,arguments,limits,span);
@@ -636,6 +840,7 @@ void require_conformance(const Signatures& signatures,const Type& target,const T
         expected.constructor=false;
         expected.result=expand(expected.result);
         for (auto& p:expected.parameters) p=expand(p);
+        if (load && *load) (*load)(target,method);
         auto actual=find_method(signatures,target,method,span,consult,expected.receiver,&work,limits.interface_checks);
         if (!actual && scoped_input(target) && interface.nominal=="Input" && method=="next") {
             if (expected.result!=scoped_next_type(target))
@@ -655,13 +860,29 @@ void require_conformance(const Signatures& signatures,const Type& target,const T
         if (expected.effect_upper && effect_proof) effect_proof(*actual,*expected.effect_upper,span);
         for (std::size_t i=0;i<actual->signature->constraints.size();++i) {
             if (i>=actual->owner_arguments.size()) fail("E_HIR","invalid generic owner constraint",span);
-            for (const auto& constraint:actual->signature->constraints[i])
-                require_conformance(signatures,actual->owner_arguments[i],
-                    instantiate_interface(constraint,actual->owner_arguments,limits,span),limits,span,work,consult,depth+1,effect_proof);
+            for (const auto& constraint:actual->signature->constraints[i]) {
+                // Check each method and its effects even when several methods
+                // require the same bound on an owner argument.
+                queue.enqueue(actual->owner_arguments[i],
+                    instantiate_interface(constraint,actual->owner_arguments,limits,span),limits,work,span);
+            }
         }
     }
 }
 
+template<class Consult>
+void require_conformance(const Signatures& signatures,const Type& target,const Type& interface,
+                         Limits limits,const Span& span,std::size_t& work,Consult consult,
+                         const EffectProofSink& effect_proof={},const MethodLoader* load=nullptr) {
+    ProofQueue queue;
+    check_conformance_step(signatures,target,interface,limits,span,work,consult,effect_proof,queue,load);
+    while (!queue.pending.empty()) {
+        auto entry=std::move(queue.pending.back());
+        queue.pending.pop_back();
+        queue.retained-=entry.nodes;
+        check_conformance_step(signatures,entry.owner,entry.required,limits,span,work,consult,effect_proof,queue,load);
+    }
+}
 
 // Limit compile-time proofs independently of execution. A bit budget
 // bounds growing products but not a huge exponent with base 1.
@@ -688,7 +909,19 @@ std::optional<Value> constant_power(Value base,const Value& exponent,unsigned li
 }
 
 template<class Node,class Evaluate>
-std::optional<Value> constant_chain(const Node& e,unsigned limit,bool bits,Evaluate evaluate) {
+std::optional<Value> constant_chain(const Node& e,unsigned limit,Evaluate evaluate) {
+    if (e.kind==ExprKind::PrefixChain) {
+        if (e.args.size()!=1 || e.steps.empty()) return {};
+        auto value=evaluate(e.args.front());
+        for (const auto& step:e.steps) {
+            if (!value) return {};
+            if (step.kind==ExprKind::Pos) continue;
+            if (step.kind!=ExprKind::Neg && step.kind!=ExprKind::BitNot) return {};
+            const Value* args[]={&*value};
+            value=numeric::evaluate(step.kind==ExprKind::Neg?Op::Neg:Op::BitNot,value->type,args,step.span,limit);
+        }
+        return value;
+    }
     if (e.steps.empty() || e.steps.size()!=e.args.size()-1) return {};
     auto value=evaluate(e.args.front());
     for (std::size_t i=0;value && i<e.steps.size();++i) {
@@ -700,11 +933,11 @@ std::optional<Value> constant_chain(const Node& e,unsigned limit,bool bits,Evalu
         case ExprKind::Mul: op=Op::Mul;break;
         case ExprKind::FloorDiv: op=Op::FloorDiv;break;
         case ExprKind::Mod: op=Op::Mod;break;
-        case ExprKind::BitAnd: if (!bits) return {}; op=Op::BitAnd;break;
-        case ExprKind::BitOr: if (!bits) return {}; op=Op::BitOr;break;
-        case ExprKind::BitXor: if (!bits) return {}; op=Op::BitXor;break;
-        case ExprKind::Shl: if (!bits) return {}; op=Op::Shl;break;
-        case ExprKind::Shr: if (!bits) return {}; op=Op::Shr;break;
+        case ExprKind::BitAnd: op=Op::BitAnd;break;
+        case ExprKind::BitOr: op=Op::BitOr;break;
+        case ExprKind::BitXor: op=Op::BitXor;break;
+        case ExprKind::Shl: op=Op::Shl;break;
+        case ExprKind::Shr: op=Op::Shr;break;
         default: return {};
         }
         auto right=evaluate(e.args[i+1]);
@@ -717,10 +950,12 @@ std::optional<Value> constant_chain(const Node& e,unsigned limit,bool bits,Evalu
 // The first where refinement is an exact mathematical interval over a
 // fixed integer representation. Every value boundary can validate it
 // without executing arbitrary code or trusting a caller's proof.
-std::optional<Value> range_constant(const Expr& e,unsigned limit,std::size_t depth=1) {
-    if (depth>256) fail("E_LIMIT","constraint constant expression is too deep",e.span);
-    if (e.kind==ExprKind::Chain)
-        return constant_chain(e,limit,false,[&](const Expr& child){return range_constant(child,limit,depth+1);});
+std::optional<Value> range_constant(const Expr& e,unsigned limit,const compiler_stack::Guard& stack,
+                                    std::size_t capacity,std::size_t depth) {
+    stack.check();
+    if (depth>capacity) fail("E_LIMIT","constraint constant expression is too deep",e.span);
+    if (e.kind==ExprKind::Chain || e.kind==ExprKind::PrefixChain)
+        return constant_chain(e,limit,[&](const Expr& child){return range_constant(child,limit,stack,capacity,depth+1);});
     if (e.kind==ExprKind::Literal && e.literal && e.literal->type.is_integer()) {
         auto result=numeric::convert_exact(*e.literal,Type::big_integer(),e.span);
         if (result.bits.getBitWidth()>limit) fail("E_LIMIT","constraint constant exceeds arbitrary Int bit budget",e.span);
@@ -730,13 +965,13 @@ std::optional<Value> range_constant(const Expr& e,unsigned limit,std::size_t dep
     switch (e.kind) {
     case ExprKind::Power: {
         if (e.args.size()!=2) return {};
-        auto base=range_constant(e.args[0],limit,depth+1);
-        auto exponent=range_constant(e.args[1],limit,depth+1);
+        auto base=range_constant(e.args[0],limit,stack,capacity,depth+1);
+        auto exponent=range_constant(e.args[1],limit,stack,capacity,depth+1);
         if (!base || !exponent) return {};
         return constant_power(*base,*exponent,limit,e.span);
     }
     case ExprKind::Pos:
-        if (e.args.size()==1) return range_constant(e.args[0],limit,depth+1);
+        if (e.args.size()==1) return range_constant(e.args[0],limit,stack,capacity,depth+1);
         return {};
     case ExprKind::Neg: op=Op::Neg;break;
     case ExprKind::Add: op=Op::Add;break;
@@ -744,12 +979,18 @@ std::optional<Value> range_constant(const Expr& e,unsigned limit,std::size_t dep
     case ExprKind::Mul: op=Op::Mul;break;
     case ExprKind::FloorDiv: op=Op::FloorDiv;break;
     case ExprKind::Mod: op=Op::Mod;break;
+    case ExprKind::BitNot: op=Op::BitNot;break;
+    case ExprKind::BitAnd: op=Op::BitAnd;break;
+    case ExprKind::BitOr: op=Op::BitOr;break;
+    case ExprKind::BitXor: op=Op::BitXor;break;
+    case ExprKind::Shl: op=Op::Shl;break;
+    case ExprKind::Shr: op=Op::Shr;break;
     default:return {};
     }
-    if (e.args.size()!=(e.kind==ExprKind::Neg?1u:2u)) return {};
+    if (e.args.size()!=((e.kind==ExprKind::Neg || e.kind==ExprKind::BitNot)?1u:2u)) return {};
     std::vector<Value> values;
     for (const auto& child:e.args) {
-        auto v=range_constant(child,limit,depth+1);
+        auto v=range_constant(child,limit,stack,capacity,depth+1);
         if (!v) return {};
         values.push_back(std::move(*v));
     }
@@ -774,8 +1015,11 @@ std::optional<IntegerRange> interval(const Type& underlying,const Expr& constrai
     }
     auto lower=[&](const llvm::APInt& bound){if (!low || signed_less(*low,bound)) low=bound;};
     auto upper=[&](const llvm::APInt& bound){if (!high || signed_less(bound,*high)) high=bound;};
+    const auto capacity=expression_capacity(limits);
+    compiler_stack::Guard stack;
     auto visit=[&](auto&& self,const Expr& expr,std::size_t depth)->void {
-        if (depth>limits.nesting) fail("E_LIMIT","constraint nesting budget exceeded",expr.span);
+        stack.check();
+        if (depth>capacity) fail("E_LIMIT","constraint nesting budget exceeded",expr.span);
         if (expr.kind==ExprKind::Chain && !expr.steps.empty() && expr.steps.front().kind==ExprKind::And) {
             for (const auto& term:expr.args) self(self,term,depth+1);
             return;
@@ -800,7 +1044,7 @@ std::optional<IntegerRange> interval(const Type& underlying,const Expr& constrai
             else if (kind==ExprKind::Greater) kind=ExprKind::Less;
             else if (kind==ExprKind::GreaterEqual) kind=ExprKind::LessEqual;
         }
-        auto constant=range_constant(expr.args[left?1:0],limits.mir.bigint_bits);
+        auto constant=range_constant(expr.args[left?1:0],limits.mir.bigint_bits,stack,capacity,depth+1);
         if (!constant) fail("E_UNSUPPORTED","where bound must be a compile-time integer constant",expr.span);
         auto bound=constant->bits;
         if (kind==ExprKind::Less || kind==ExprKind::Greater) {
@@ -830,12 +1074,32 @@ std::vector<FieldInvariant> field_invariants(const Type& structure,const std::ve
         if (found==structure.fields.end()) fail("E_NAME","unknown invariant field '"+e.name+"'",e.span);
         return static_cast<std::uint32_t>(found-structure.fields.begin());
     };
+    auto operand=[&](const Expr& e,FieldMeasure& measure)->std::optional<std::uint32_t> {
+        if (e.kind!=ExprKind::Call) return field(e);
+        const auto dot=e.name.rfind('.');
+        if (dot==std::string::npos) return {};
+        auto method=e.name.substr(dot+1);
+        if (method=="byte_length") measure=FieldMeasure::ByteLength;
+        else if (method=="scalar_length") measure=FieldMeasure::ScalarLength;
+        else return {};
+        if (!e.args.empty() || !e.specialization.empty() || !e.owner_specialization.empty())
+            fail("E_ARGUMENT",method+" takes no arguments or specialization",e.span);
+        auto index=field(Expr{ExprKind::Name,{},e.name.substr(0,dot),{},e.span});
+        if (!index || !structure.elements[*index].is_blob() ||
+            (measure==FieldMeasure::ScalarLength && !structure.elements[*index].is_text()))
+            fail("E_TYPE",method+" in an invariant requires a "+
+                 (measure==FieldMeasure::ScalarLength?"Text field":"Text or Bytes field"),e.span);
+        return index;
+    };
     auto append=[&](FieldInvariant atom,const Span& span) {
         if (result.size()>=UINT32_MAX) fail("E_LIMIT","too many structure invariant atoms",span);
         result.push_back(std::move(atom));
     };
+    const auto capacity=expression_capacity(limits);
+    compiler_stack::Guard stack;
     auto visit=[&](auto&& self,const Expr& e,std::size_t depth)->void {
-        if (depth>limits.nesting) fail("E_LIMIT","structure invariant nesting exceeds implementation budget",e.span);
+        stack.check();
+        if (depth>capacity) fail("E_LIMIT","structure invariant nesting exceeds implementation budget",e.span);
         if (e.kind==ExprKind::Chain && !e.steps.empty() && e.steps.front().kind==ExprKind::And) {
             for (const auto& term:e.args) self(self,term,depth+1);
             return;
@@ -843,6 +1107,21 @@ std::vector<FieldInvariant> field_invariants(const Type& structure,const std::ve
         if (e.kind==ExprKind::And && e.args.size()==2) {self(self,e.args[0],depth+1);self(self,e.args[1],depth+1);return;}
         if (e.kind==ExprKind::Literal && e.literal && e.literal->type==Type::boolean()) {
             if (e.literal->bits.isZero()) fail("E_INVARIANT","structure invariant is always false",e.span);
+            return;
+        }
+        // A direct field.method() is parsed as a qualified call. Only this
+        // intrinsic predicate is permitted here, never a user-defined method.
+        const bool negate=e.kind==ExprKind::Not && e.args.size()==1;
+        const auto& predicate=negate?e.args.front():e;
+        constexpr std::string_view suffix=".is_empty";
+        if (predicate.kind==ExprKind::Call && predicate.name.ends_with(suffix)) {
+            if (!predicate.args.empty() || !predicate.specialization.empty() || !predicate.owner_specialization.empty())
+                fail("E_ARGUMENT","is_empty takes no arguments or specialization",predicate.span);
+            auto name=predicate.name.substr(0,predicate.name.size()-suffix.size());
+            auto index=field(Expr{ExprKind::Name,{},std::move(name),{},predicate.span});
+            if (!index || !structure.elements[*index].is_blob())
+                fail("E_TYPE","is_empty in an invariant requires a Text or Bytes field",predicate.span);
+            append({*index,{},{},negate?Relation::NonEmpty:Relation::Empty},predicate.span);
             return;
         }
         // Bare Bool field (or not field) as an equality against a literal.
@@ -864,8 +1143,9 @@ std::vector<FieldInvariant> field_invariants(const Type& structure,const std::ve
         default:break;
         }
         if (!relation || e.args.size()!=2)
-            fail("E_UNSUPPORTED","invariants currently support conjunctions of integer or Bool field relations",e.span);
-        const auto a=field(e.args[0]),b=field(e.args[1]);
+            fail("E_UNSUPPORTED","invariants support conjunctions of integer or Bool relations and Text or Bytes length and emptiness checks",e.span);
+        auto lhs=FieldMeasure::Value,rhs_measure=FieldMeasure::Value;
+        const auto a=operand(e.args[0],lhs),b=operand(e.args[1],rhs_measure);
         if (!a && !b) fail("E_UNSUPPORTED","invariant relation must mention a field",e.span);
         if (!a) {
             switch (*relation) {
@@ -877,14 +1157,18 @@ std::vector<FieldInvariant> field_invariants(const Type& structure,const std::ve
             }
         }
         const auto left=a?*a:*b;
-        const auto& type=structure.elements[left];
+        if (!a) std::swap(lhs,rhs_measure);
+        const auto size=Type::natural(64);
+        const auto& type=lhs==FieldMeasure::Value?structure.elements[left]:size;
         if (!type.is_integer() && type!=Type::boolean())
             fail("E_UNSUPPORTED","invariant relation currently requires an integer or Bool field",e.span);
         if (type==Type::boolean() && *relation!=Relation::Equal && *relation!=Relation::NotEqual)
             fail("E_TYPE","Bool fields support only equality relations",e.span);
         if (a && b) {
-            if (structure.elements[*b]!=type) fail("E_TYPE","invariant fields must have the same type",e.span);
-            append({left,*b,{},*relation},e.span);return;
+            const auto& other=rhs_measure==FieldMeasure::Value?structure.elements[*b]:size;
+            if (other!=type) fail("E_TYPE","invariant operands must have the same type, found "+
+                                 type.display()+" and "+other.display(),e.span);
+            append({left,*b,{},*relation,lhs,rhs_measure},e.span);return;
         }
         const auto& rhs=e.args[a?1:0];
         if (type==Type::boolean()) {
@@ -892,7 +1176,7 @@ std::vector<FieldInvariant> field_invariants(const Type& structure,const std::ve
                 fail("E_TYPE","Bool invariant relation requires a Bool constant",rhs.span);
             append({left,{},rhs.literal->bits,*relation},e.span);return;
         }
-        auto constant=range_constant(rhs,limits.mir.bigint_bits);
+        auto constant=range_constant(rhs,limits.mir.bigint_bits,stack,capacity,depth+1);
         if (!constant) fail("E_UNSUPPORTED","invariant constant must be a compile-time integer",rhs.span);
         if (type.is_big_integer()) {
             append({left,{},constant->bits,*relation},e.span);return;
@@ -909,7 +1193,11 @@ std::vector<FieldInvariant> field_invariants(const Type& structure,const std::ve
             if (!always) fail("E_INVARIANT","structure invariant is impossible for field type "+type.display(),e.span);
             return;
         }
-        append({left,{},numeric::convert_exact(*constant,type,rhs.span).bits,*relation},e.span);
+        auto bits=numeric::convert_exact(*constant,type,rhs.span).bits;
+        if (lhs!=FieldMeasure::Value && ((*relation==Relation::Less && bits.isZero()) ||
+                                           (*relation==Relation::Greater && bits.isAllOnes())))
+            fail("E_INVARIANT","structure invariant is impossible for a length",e.span);
+        append({left,{},std::move(bits),*relation,lhs},e.span);
     };
     for (const auto& clause:clauses) visit(visit,clause.condition,1);
     return result;
@@ -927,24 +1215,162 @@ std::string module_field_key(const std::string& owner,const std::string& field) 
     return "<module-field:"+owner+"."+field+">";
 }
 
+std::string constant_key(const std::string& name) {return "<const:"+name+">";}
+// Dependencies reached inside a function are only known after ordinary
+// lexical resolution (a local binding may shadow a module constant).
+struct RequiredDeclaration { std::string key; Span site; };
+struct ConstantCalls {
+    Signatures& signatures;
+    const std::map<std::string,Constant>& constants;
+    std::function<void(const std::string&,const Span&)> request;
+    std::deque<Definition> functions;
+    std::vector<const Definition*> pending;
+    struct DefaultBody { Definition definition; bool normalized; };
+    std::map<std::string,DefaultBody> defaults;
+    PreparedProgram program;
+    PreparedProgram* ready;
+    const std::map<std::string,const Definition*>& bodies;
+    std::map<std::string,Definition> early_methods;
+    MethodLoader prepare_method;
+    std::function<void(const std::string&,const Type*,const Span&)> prepare_variant;
+    std::set<std::string> scheduled;
+    std::vector<std::string> schemas;
+    // Temporarily lend the constant environment to the same specialization
+    // worklist used for runtime code. Restore it even on a dependency retry.
+    ConstantCalls(Signatures& values,const std::map<std::string,Constant>& declarations,
+                  PreparedProgram* prepared,const std::map<std::string,const Definition*>& definitions)
+        :signatures(values),constants(declarations),ready(prepared),bodies(definitions) {
+        program.signatures.swap(signatures);
+        if (ready) exchange_templates();
+    }
+    void exchange_templates() {
+        program.templates.swap(ready->templates);
+        program.generic_effect_requirements.swap(ready->generic_effect_requirements);
+        program.serialized_fields.swap(ready->serialized_fields);
+        program.deserialized_fields.swap(ready->deserialized_fields);
+    }
+    // Include concrete bodies only when referenced. A module can contain
+    // unrelated effectful functions or functions reading this very constant.
+    void enqueue(Definition&& definition) {
+        functions.push_back(std::move(definition));
+        pending.push_back(&functions.back());
+    }
+    void include(const std::string& name) {
+        if (ready) {
+            auto f=bodies.find(name);
+            if (f!=bodies.end() && scheduled.insert(name).second) pending.push_back(f->second);
+        } else if (auto f=early_methods.find(name);f!=early_methods.end() && scheduled.insert(name).second)
+            pending.push_back(&f->second);
+    }
+    void include(const Function& function) {
+        if (!ready && early_methods.empty()) return;
+        for (const auto& block:function.blocks) for (const auto& inst:block.instructions) {
+            if (!inst.callee.empty()) include(inst.callee);
+            for (const auto& name:inst.task_callees) include(name);
+        }
+        for (const auto& call:function.contract_effect_calls) include(call.function);
+        for (const auto& ref:function.reference_effects) include(ref.function);
+    }
+    bool next(std::size_t index) {
+        // An interface can promise effects on a method even if the body
+        // does not invoke it. Verify the concrete method before folding.
+        if (index==pending.size())
+            for (const auto& [key,span]:program.effect_requirements) include(key.first);
+        return index<pending.size();
+    }
+    ConstantCalls(const ConstantCalls&)=delete;
+    ~ConstantCalls() {
+        for (const auto& name:schemas) program.signatures.erase(name);
+        if (ready) exchange_templates();
+        for (const auto& f:functions) program.signatures.erase(f.name);
+        for (const auto& [name,_]:program.templates) program.signatures.erase(name);
+        program.signatures.swap(signatures);
+    }
+    void specialize(const Specializations& requests,const Limits& limits) {
+        if (requests.empty()) return;
+        program.request(requests,limits);
+        for (auto& f:program.functions) enqueue(std::move(f));
+        program.functions.clear();
+    }
+};
 class TypeResolver {
+    TypeArgumentPool explicit_arguments_;
+    std::map<std::string,const Definition*> constant_functions_;
+    bool preparing_constant_=false;
+    // Index spellings before types are complete. An empty alias denotes
+    // ambiguity, which an expected enum type can resolve at the call site.
+    struct VariantRef { std::string owner; std::uint32_t index; };
+    std::map<std::string,std::optional<VariantRef>> variants_;
+    std::set<std::string> variant_names_;
+    PreparedProgram* prepared_constants_=nullptr;
+    std::map<std::string,Constant> constants_;
+    Signatures constant_values_;
+    const Program& source_program_;
+    void finish_constant(Constant& decl);
+    // An empty entry denotes multiple direct readers. Never guess from a
+    // similar name or a shared return type.
+    std::map<std::string,std::string> field_readers_;
+    void note_field_reader(const Type& target,const Definition& method) {
+        if (!method.explicitly_public || !method.receiver || target.kind!=TypeKind::Struct ||
+            method.parameters.size()!=1 || method.parameters.front().mode!=ParameterMode::Borrow ||
+            !method.preconditions.empty() || method.owner_parameters!=method.generic_parameters.size() ||
+            method.owner_parameters!=target.type_arguments.size() ||
+            method.body.size()!=1 || method.body.front().kind!=StmtKind::Return ||
+            method.body.front().expressions.size()!=1) return;
+        // A family-wide suggestion must work for every specialization.
+        for (std::size_t i=0;i<method.owner_parameters;++i)
+            if (target.type_arguments[i].kind!=TypeKind::GenericParam || target.type_arguments[i].bits!=i ||
+                !method.generic_parameters[i].constraints.empty()) return;
+        const auto& value=method.body.front().expressions.front();
+        if (value.kind!=ExprKind::Field || value.args.size()!=1 || value.args[0].kind!=ExprKind::Name ||
+            value.args[0].name!=method.parameters.front().name) return;
+        auto [entry,unique]=field_readers_.emplace(module_field_key(target.nominal,value.name),method.name);
+        if (!unique) entry->second.clear();
+    }
     compiler_stack::Guard stack_;
-    // Track explicit source size separately from the copies created by
-    // nominal expansion. A wide dependency contributes its source width
-    // once, even when a template repeats it exponentially.
+    // Keep only direct edges between declarations. Materializing a closure
+    // for every alias would make a long chain of scalar aliases quadratic.
+    struct TypeSource {
+        std::size_t width{};
+        std::vector<const TypeSource*> dependencies;
+    };
+    std::map<std::string,TypeSource> type_sources_; // stable addresses
     struct Expansion {
-        std::size_t nodes{},direct{},dependency{};
-        void check(const Span& span) const {
-            // Exempt small trees and explicit fields. Apply the work
-            // budget only to additional copies made by expansion.
+        std::size_t nodes{},direct{};
+        std::vector<const TypeSource*> dependencies{};
+        std::size_t scanned{},indirect{};
+        std::set<const TypeSource*> counted{};
+
+        void include(Expansion& args,const TypeSource& source) {
+            direct+=args.direct;
+            if (dependencies.empty()) dependencies=std::move(args.dependencies);
+            else dependencies.insert(dependencies.end(),args.dependencies.begin(),args.dependencies.end());
+            dependencies.push_back(&source);
+        }
+        void check(const Span& span) {
             constexpr std::size_t small_tree=4096, amplification=64;
-            const auto source=direct+dependency;
-            if (nodes>source && (nodes-source>Limits{}.specialization_nodes ||
-                (nodes>small_tree && (nodes-1)/amplification>=source)))
-                fail("E_LIMIT","excessive by-value type expansion",span);
+            auto excessive=[&] {
+                const auto source=direct+indirect;
+                return nodes>source && (nodes-source>Limits{}.specialization_nodes ||
+                    (nodes>small_tree && (nodes-1)/amplification>=source));
+            };
+            // Only walk dependencies when the explicit syntax alone cannot
+            // explain the tree. Credit each declaration once, even in diamonds.
+            if (!excessive()) return;
+            std::vector<const TypeSource*> pending;
+            while (scanned<dependencies.size() && excessive()) {
+                pending.push_back(dependencies[scanned++]);
+                while (!pending.empty()) {
+                    auto source=pending.back();
+                    pending.pop_back();
+                    if (!counted.insert(source).second) continue;
+                    indirect+=source->width;
+                    pending.insert(pending.end(),source->dependencies.begin(),source->dependencies.end());
+                }
+            }
+            if (excessive()) fail("E_LIMIT","excessive by-value type expansion",span);
         }
     };
-    std::map<std::string,std::size_t> source_width_;
     PublicApi* api_;
     Limits limits_;
     const SourceNamespaces* namespaces_;
@@ -962,7 +1388,19 @@ class TypeResolver {
     std::map<std::string,const EnumDefinition*> enums_;
     std::map<std::string,const AliasDefinition*> aliases_;
     std::map<std::string,const InterfaceDefinition*> interfaces_;
-    struct Contract { Signature signature; Span span; };
+    // Unchanged inheritance shares the immutable method schema. Each
+    // interface owns its effect promise, including intersections at joins.
+    struct Contract {
+        std::shared_ptr<const Signature> schema;
+        Span span;
+        std::optional<EffectMask> upper;
+        const InterfaceRef* via{}; // direct parent in the current declaration
+        Signature signature() const {
+            auto result=*schema;
+            result.effect_upper=upper;
+            return result;
+        }
+    };
     struct InterfaceShape {
         std::map<std::string,Contract> methods;
         std::map<std::string,Type> ancestors;
@@ -989,44 +1427,223 @@ class TypeResolver {
     }
     std::size_t interface_nodes_{};
     const Type* self_{};
-    std::map<std::string,Type> resolved_;
+    // Transparent aliases of an already checked concrete declaration share
+    // its immutable shape. The table owns the shapes for this resolver only.
+    std::map<std::string,std::shared_ptr<const Type>> resolved_;
+    std::size_t type_arity(const std::string& name,const Type& shape) const {
+        if (auto alias=aliases_.find(name);alias!=aliases_.end())
+            return alias->second->generic_parameters.size();
+        return shape.type_arguments.size();
+    }
     using Parameters=std::map<std::string,unsigned>;
-    // Visit type declarations in dependency order. A long alias path can
-    // denote a single scalar, so only measure the resulting expanded shape.
-    void nominal(const std::string& root,const Span& site) {
-        if (resolved_.contains(root)) return;
-        struct Visit { std::string name; const Span* at; bool finish; };
-        std::vector<Visit> pending{{root,&site,false}};
-        std::set<std::string> active;
+    // Contract expressions see the fields of the current structure (or
+    // contextual value) before module names. Qualified imports retain the
+    // same visibility rules as in ordinary expressions.
+    template<class Node,class Use>
+    void contract_names(Node& root,const StructureDefinition* owner,Use use) const {
+        if (constants_.empty()) return;
+        std::vector<Node*> todo{&root};
+        while (!todo.empty()) {
+            auto& e=*todo.back();
+            todo.pop_back();
+            if (e.kind==ExprKind::Name || e.kind==ExprKind::Field) {
+                if (!e.specialization.empty() || !e.owner_specialization.empty()) continue;
+                auto path=e.name;
+                if (e.kind==ExprKind::Field) {
+                    if (e.args.size()!=1 || e.args[0].kind!=ExprKind::Name || !e.args[0].specialization.empty()) continue;
+                    path=e.args[0].name+"."+path;
+                } else if (owner?std::ranges::any_of(owner->fields,[&](const auto& f){return f.name==path;}):path=="value")
+                    continue;
+                auto key=constant_key(namespaces_?namespaces_->lookup(path,e.span):path);
+                if (constants_.contains(key)) use(e,key);
+                continue;
+            }
+            for (auto& child:e.args) todo.push_back(&child);
+        }
+    }
+    void bind_contract(Expr& root,const StructureDefinition* owner) const {
+        contract_names(root,owner,[&](Expr& e,const std::string& key) {
+            const auto& value=*constant_values_.at(key).constant;
+            if (!value.type.is_integer() && value.type!=Type::boolean())
+                fail("E_TYPE","contract constant must be an integer or Bool, found "+value.type.display(),e.span);
+            e=Expr{ExprKind::Literal,{},{},value,e.span};
+        });
+    }
+    struct DeclarationVisit { std::string name; const Span* at; bool finish; };
+    bool constant_callable(const std::string& name) const {
+        return name=="array.fill" || constant_functions_.contains(name) || declarations_.contains(name) ||
+            (aliases_.contains(name) && aliases_.at(name)->distinct);
+    }
+    void constant_dependencies(Constant& constant,std::vector<DeclarationVisit>& pending,auto& references) {
+        const auto& origin=constant.span;
+        if (constant.annotation) references(*constant.annotation,origin);
+        // Block-local patterns and bindings shadow constants. Discover
+        // dependencies through ordinary lexical resolution in that case.
+        if (constant.block) return;
+        std::vector<Expr*> expressions{&constant.initializer};
+        while (!expressions.empty()) {
+            auto& e=*expressions.back();
+            expressions.pop_back();
+            if (e.target) references(*e.target,e.span);
+            // Lambda parameters, like pattern captures, create a lexical scope.
+            if (e.kind==ExprKind::Lambda) continue;
+            if (e.kind==ExprKind::MemberCall || e.kind==ExprKind::Call) {
+                const auto name=e.kind==ExprKind::Call && namespaces_?namespaces_->lookup(e.name,e.span):e.name;
+                const auto dot=name.find('.');
+                const auto root=name.substr(0,dot);
+                const auto receiver=constant_key(root);
+                if (e.kind==ExprKind::MemberCall || constant_callable(name) || variant_names_.contains(name) ||
+                    (dot!=std::string::npos && (constants_.contains(receiver) || declarations_.contains(root) || aliases_.contains(root) || enums_.contains(root) ||
+                     root=="Int" || root=="Bool" || root=="Unit"))) {
+                    if (e.kind==ExprKind::Call && constants_.contains(receiver))
+                        pending.push_back({receiver,&e.span,false});
+                    for (const auto& t:e.specialization) references(t,e.span);
+                    for (const auto& t:e.owner_specialization) references(t,e.span);
+                    for (auto& arg:e.args) expressions.push_back(&arg);
+                    continue;
+                }
+            }
+            if (e.kind==ExprKind::Name || e.kind==ExprKind::Field) {
+                const bool function=e.kind==ExprKind::Name && constant_functions_.contains(
+                    namespaces_?namespaces_->lookup(e.name,e.span):e.name);
+                if (function || (variant_names_.contains(e.name) &&
+                    (e.kind==ExprKind::Field || !constants_.contains(constant_key(e.name))))) {
+                    for (const auto& t:e.specialization) references(t,e.span);
+                    continue;
+                }
+            }
+            if (!e.specialization.empty() || !e.owner_specialization.empty())
+                fail("E_CONST","constants cannot be specialized",e.span);
+            if (e.kind==ExprKind::Call)
+                fail("E_CONST","expected a constant expression or a call to a pure function",e.span);
+            if (e.kind==ExprKind::Name || e.kind==ExprKind::Field) {
+                auto path=e.name;
+                if (e.kind==ExprKind::Field) {
+                    if (e.args.size()!=1) fail("E_CONST","expected a field receiver",e.span);
+                    if (e.args[0].kind!=ExprKind::Name || !e.args[0].specialization.empty()) {
+                        expressions.push_back(&e.args[0]);
+                        continue;
+                    }
+                    path=e.args[0].name+"."+path;
+                }
+                auto name=namespaces_?namespaces_->lookup(path,e.span):path;
+                // In module.Enum.Variant(payload) the parser passes
+                // module.Enum as the receiver of a member call.
+                if (enums_.contains(name) || constant_functions_.contains(name)) continue;
+                auto key=constant_key(name);
+                if (!constants_.contains(key) && e.kind==ExprKind::Field) {
+                    expressions.push_back(&e.args[0]);
+                    continue;
+                }
+                if (!constants_.contains(key)) fail("E_CONST","expected a constant, found '"+path+"'",e.span);
+                pending.push_back({std::move(key),&e.span,false});
+                continue;
+            }
+            switch (e.kind) {
+            // Visit the source and stage just like a nested call. The
+            // pipeline marker is a placeholder, never a dependency on "it".
+            case ExprKind::Pipe: case ExprKind::PipeInput:
+            case ExprKind::Tuple: case ExprKind::Record: case ExprKind::Array: case ExprKind::List:
+            case ExprKind::MemberCall: case ExprKind::Project: case ExprKind::Slice:
+            case ExprKind::Literal: case ExprKind::FloatLiteral: case ExprKind::Chain: case ExprKind::PrefixChain:
+            case ExprKind::Add: case ExprKind::Sub: case ExprKind::Mul: case ExprKind::Power:
+            case ExprKind::FloatDiv: case ExprKind::FloorDiv: case ExprKind::Mod:
+            case ExprKind::BitAnd: case ExprKind::BitOr: case ExprKind::BitXor:
+            case ExprKind::Shl: case ExprKind::Shr: case ExprKind::BitNot:
+            case ExprKind::Equal: case ExprKind::NotEqual: case ExprKind::Less:
+            case ExprKind::LessEqual: case ExprKind::Greater: case ExprKind::GreaterEqual:
+            case ExprKind::Not: case ExprKind::And: case ExprKind::Or:
+            case ExprKind::Neg: case ExprKind::Pos: case ExprKind::Cast: case ExprKind::TextJoin:
+                break;
+            case ExprKind::Propagate:
+                fail("E_CONST","'?' cannot return from a constant initializer; handle the value with match or keep the Option or Result",e.span);
+            default: fail("E_CONST","expected a constant expression or a call to a pure function",e.span);
+            }
+            for (auto& arg:e.args) expressions.push_back(&arg);
+        }
+    }
+    // One iterative dependency walk covers types, constants, and edges
+    // between them (constant annotations, casts, invariants and where).
+    void resolve_declaration(const std::string& root,const Span& site) {
+        if (resolved_.contains(root) || constant_values_.contains(root)) return;
+        std::vector<DeclarationVisit> pending{{root,&site,false}};
+        std::deque<Span> deferred_sites;
+        std::map<std::string,std::size_t> active;
+        struct ActiveDeclaration { std::string key; const Span* origin; const Span* use; };
+        std::vector<ActiveDeclaration> path;
         std::vector<const Type*> todo;
         while (!pending.empty()) {
             auto visit=std::move(pending.back());
             pending.pop_back();
             const auto& name=visit.name;
-            if (resolved_.contains(name)) continue;
+            if (resolved_.contains(name) || constant_values_.contains(name)) continue;
             const StructureDefinition* decl=nullptr;
             const EnumDefinition* enumeration=nullptr;
             const AliasDefinition* alias=nullptr;
+            Constant* constant=nullptr;
             if (auto i=declarations_.find(name);i!=declarations_.end()) decl=i->second;
             else if (auto i=enums_.find(name);i!=enums_.end()) enumeration=i->second;
             else if (auto i=aliases_.find(name);i!=aliases_.end()) alias=i->second;
+            else if (auto i=constants_.find(name);i!=constants_.end()) constant=&i->second;
             else fail("E_NAME","unknown type '"+name+"'",*visit.at);
-            const auto& origin=decl?decl->span:enumeration?enumeration->span:alias->span;
-            const auto& generics=decl?decl->generic_parameters:
-                enumeration?enumeration->generic_parameters:alias->generic_parameters;
+            const auto& origin=constant?constant->span:decl?decl->span:enumeration?enumeration->span:alias->span;
+            const auto* generics=constant?nullptr:decl?&decl->generic_parameters:
+                enumeration?&enumeration->generic_parameters:&alias->generic_parameters;
             if (visit.finish) {
-                finish_nominal(name,origin,generics,decl,enumeration,alias);
+                if (constant) {
+                    try {
+                        preparing_constant_=true;
+                        finish_constant(*constant);
+                        preparing_constant_=false;
+                    } catch (RequiredDeclaration& needed) {
+                        preparing_constant_=false;
+                        deferred_sites.push_back(std::move(needed.site));
+                        pending.push_back(std::move(visit));
+                        pending.push_back({std::move(needed.key),&deferred_sites.back(),false});
+                        continue;
+                    } catch (const Diagnostic& failure) {
+                        preparing_constant_=false;
+                        if (path.size()==1) throw;
+                        auto related=failure.related;
+                        // These are static dependencies, not suspended calls.
+                        // Preserve the outermost use even on very long paths.
+                        for (std::size_t i=path.size()-1;i;i--) {
+                            const bool skip=path.size()-i==detail::CallTrace::limit && i>1;
+                            if (skip) i=1;
+                            const auto& key=path[i-1].key;
+                            auto parent=constants_.find(key);
+                            auto description=parent==constants_.end()?"type '"+display_symbol(key)+"'":
+                                "constant '"+display_symbol(parent->second.name)+"'";
+                            related.push_back({"required by "+description+(skip?" (intermediate dependencies omitted)":""),
+                                               *path[i].use,RelatedSpan::Kind::ConstantDependency});
+                        }
+                        throw Diagnostic(failure.code,failure.what(),failure.span,std::move(related));
+                    }
+                } else finish_nominal(name,origin,*generics,decl,enumeration,alias);
                 active.erase(name);
+                path.pop_back();
                 continue;
             }
-            if (!active.insert(name).second)
+            if (auto [cycle,added]=active.emplace(name,path.size());!added) {
+                std::vector<RelatedSpan> sites;
+                bool has_constant=false;
+                for (auto i=cycle->second;i<path.size();++i) {
+                    const auto& [key,at,use]=path[i];
+                    auto entry=constants_.find(key);
+                    if (entry!=constants_.end()) {
+                        has_constant=true;
+                        sites.push_back({"constant '"+entry->second.name+"' declared here",*at});
+                    } else sites.push_back({"type '"+key+"' declared here",*at});
+                }
+                if (has_constant) fail("E_CONST_CYCLE","cyclic constant initializer involving '"+
+                    (constant?constant->name:name)+"'",*visit.at,std::move(sites));
                 fail("E_TYPE","recursive by-value nominal type '"+name+"' has no finite representation",*visit.at,
                      {{"type declared here",origin}});
+            }
+            path.push_back({name,&origin,visit.at});
             pending.push_back({name,visit.at,true});
             std::set<std::string_view> parameters;
-            for (const auto& param:generics) parameters.insert(param.name);
-            // Push in reverse evaluation order. The field and alias spans
-            // belong to the immutable declarations and outlive the worklist.
+            if (generics) for (const auto& param:*generics) parameters.insert(param.name);
             auto references=[&](const Type& raw,const Span& at) {
                 todo.push_back(&raw);
                 while (!todo.empty()) {
@@ -1041,6 +1658,13 @@ class TypeResolver {
                     for (const auto& arg:t.type_arguments) todo.push_back(&arg);
                 }
             };
+            if (constant) {
+                constant_dependencies(*constant,pending,references);
+                continue;
+            }
+            auto dependency=[&](const Expr& e,const std::string& key){pending.push_back({key,&e.span,false});};
+            if (alias && alias->constraint) contract_names(*alias->constraint,nullptr,dependency);
+            if (decl) for (const auto& clause:decl->invariants) contract_names(clause.condition,decl,dependency);
             auto fields=[&](const auto& list) {
                 for (auto i=list.rbegin();i!=list.rend();++i) references(i->type,i->span);
             };
@@ -1051,6 +1675,19 @@ class TypeResolver {
     }
     void finish_nominal(const std::string& name,const Span& origin,const std::vector<GenericParameter>& generics,
                         const StructureDefinition* decl,const EnumDefinition* enumeration,const AliasDefinition* alias) {
+        if (alias && !alias->distinct && !alias->constraint && generics.empty()) {
+            const auto& raw=alias->underlying;
+            if (raw.kind==TypeKind::Named && !raw.nominal.empty() && raw==Type::named(raw.nominal)) {
+                auto target=namespaces_?namespaces_->lookup(raw.nominal,origin):raw.nominal;
+                auto it=resolved_.find(target);
+                if (it!=resolved_.end() && !type_arity(target,*it->second)) {
+                    if (exported(name)) exposed_type(*it->second,origin);
+                    resolved_.emplace(name,it->second);
+                    type_sources_[name]={2,{&type_sources_.at(target)}};
+                    return;
+                }
+            }
+        }
         Expansion expansion{1,1};
         auto& nodes=expansion.nodes;
         Parameters parameters;
@@ -1092,7 +1729,9 @@ class TypeResolver {
                             {{"where declared here",definition.constraint_span}});
                     if (symbolic(base)) fail("E_UNSUPPORTED","where interval constraints require a concrete integer underlying type",definition.constraint_span);
                     check_type(base,limits_,definition.span);
-                    bounds=interval(base,*definition.constraint,limits_,definition.constraint_span);
+                    auto constraint=*definition.constraint;
+                    bind_contract(constraint,nullptr);
+                    bounds=interval(base,constraint,limits_,definition.constraint_span);
                 }
                 shape=Type::distinct(name,std::move(base),std::move(bounds));
             } else {
@@ -1105,7 +1744,9 @@ class TypeResolver {
             std::vector<bool> mut;
             fields_of(decl->fields,fields,types,&mut,2);
             shape=Type::structure(name,std::move(fields),std::move(types),std::move(mut));
-            shape.invariants=field_invariants(shape,decl->invariants,limits_);
+            auto clauses=decl->invariants;
+            for (auto& clause:clauses) bind_contract(clause.condition,decl);
+            shape.invariants=field_invariants(shape,clauses,limits_);
         } else {
             std::vector<std::string> variants;
             std::vector<std::vector<std::string>> fields;
@@ -1128,8 +1769,8 @@ class TypeResolver {
         // substitution; actual specializations are individually checked.
         if (generics.empty()) check_type(shape,limits_,origin);
         else (void)concrete_type(shape,std::vector<Type>(generics.size(),Type::unit()),limits_,origin,true);
-        source_width_[name]=std::max(expansion.direct,expansion.dependency);
-        resolved_.emplace(name,std::move(shape));
+        type_sources_[name]={expansion.direct,std::move(expansion.dependencies)};
+        resolved_.emplace(name,std::make_shared<const Type>(std::move(shape)));
     }
     Type type(const Type& raw,const Span& span,std::size_t depth,Expansion& expansion,const Parameters& params) {
         stack_.check();
@@ -1155,14 +1796,15 @@ class TypeResolver {
             for (const auto& arg:raw.type_arguments) args.push_back(type(arg,span,depth+1,arguments,params));
             auto identity=namespaces_?namespaces_->lookup(raw.nominal,span):raw.nominal;
             auto found=resolved_.find(identity);
+            if (found==resolved_.end() && preparing_constant_ &&
+                (declarations_.contains(identity) || aliases_.contains(identity) || enums_.contains(identity)))
+                throw RequiredDeclaration{identity,span};
             if (found==resolved_.end()) fail("E_NAME","unknown type '"+identity+"'",span);
-            const auto& shape=found->second;
-            auto arity=shape.type_arguments.size();
-            if (auto alias=aliases_.find(identity);alias!=aliases_.end()) arity=alias->second->generic_parameters.size();
+            const auto& shape=*found->second;
+            const auto arity=type_arity(identity,shape);
             if (args.size()!=arity)
                 fail("E_TYPE","type "+raw.nominal+" expects "+std::to_string(arity)+" generic arguments",span);
-            expansion.direct+=arguments.direct;
-            expansion.dependency=std::max({expansion.dependency,arguments.dependency,source_width_[identity]});
+            expansion.include(arguments,type_sources_[identity]);
             if (args.empty()) {
                 measure_type(shape,depth,nodes,span);
                 expansion.check(span);
@@ -1196,11 +1838,95 @@ class TypeResolver {
         else (void)concrete_type(result,std::vector<Type>(params.size(),Type::unit()),limits_,span,true);
         return result;
     }
+    // Only whole explicit argument lists start with a fresh Expansion for
+    // each type. Never memoize a subtree of a larger expansion: that would
+    // lose its contribution to the parent's amplification check.
+    struct ArgumentResolution { TypeArguments key,checked; };
+    using ArgumentIndex=std::unordered_multimap<std::size_t,ArgumentResolution>;
+    using ArgumentScopes=std::map<Parameters,ArgumentIndex>;
+    ArgumentScopes global_arguments_,method_arguments_;
+    // Canonicalize only the spelling of named references. Look up every
+    // occurrence in its own file (including the REPL cell's import prefix).
+    // Keep the remaining syntax intact, including phantom type arguments.
+    std::optional<std::size_t> argument_key(TypeArguments& key,const Span& at,const Parameters& params) {
+        std::size_t hash=key.size();
+        struct Visit { const Type* type; std::size_t depth; };
+        llvm::SmallVector<Visit,16> pending;
+        llvm::SmallVector<std::string,4> names;
+        for (const auto& t:key) pending.push_back({&t,1});
+        while (!pending.empty()) {
+            auto [node,depth]=pending.pop_back_val();
+            if (depth>Limits{}.nesting && depth>compiler_stack::type_capacity()) return {};
+            const auto& t=*node;
+            hash=hash*31+static_cast<unsigned>(t.kind);
+            hash=hash*31+t.bits;
+            hash=hash*31+t.extent;
+            if (namespaces_ && t.kind==TypeKind::Named) {
+                if (t.nominal.empty()) return {};
+                const bool local=(self_ && t.nominal=="Self") || params.contains(t.nominal);
+                auto& name=names.emplace_back(local?t.nominal:namespaces_->lookup(t.nominal,at));
+                // An imported declaration may have the same identity as a
+                // local parameter. Distinguish the two even in synthetic HIR.
+                name.insert(0,1,local?'P':'D');
+                hash=hash*31+std::hash<std::string>{}(name);
+            } else hash=hash*31+std::hash<std::string>{}(t.nominal);
+            for (const auto& name:t.fields) hash=hash*31+std::hash<std::string>{}(name);
+            for (const auto& child:t.elements) pending.push_back({&child,depth+1});
+            for (const auto& child:t.type_arguments) pending.push_back({&child,depth+1});
+        }
+        if (!names.empty()) {
+            auto canonical=key.values();
+            llvm::SmallVector<Type*,16> nodes;
+            for (auto& t:canonical) nodes.push_back(&t);
+            auto next=names.begin();
+            while (!nodes.empty()) {
+                auto* t=nodes.pop_back_val();
+                if (t->kind==TypeKind::Named) t->nominal=std::move(*next++);
+                for (auto& child:t->elements) nodes.push_back(&child);
+                for (auto& child:t->type_arguments) nodes.push_back(&child);
+            }
+            key=std::move(canonical);
+        }
+        return hash;
+    }
+    void resolve_arguments(TypeArguments& args,const Span& at,const Parameters& params) {
+        if (args.empty()) return;
+        auto resolve=[&](const Type& arg){ return type(arg,at,params); };
+        if (preparing_constant_) {
+            explicit_arguments_.rewrite(args,resolve);
+            return;
+        }
+        auto key=args;
+        std::optional<std::size_t> hash;
+        try {
+            hash=argument_key(key,at,params);
+        } catch (const Diagnostic&) {
+            // A later import error must not mask an earlier invalid type.
+            // Let normal resolution diagnose the first error in source order.
+        }
+        if (!hash) {
+            explicit_arguments_.rewrite(args,resolve);
+            return;
+        }
+        auto& scopes=self_?method_arguments_:global_arguments_;
+        auto& index=scopes[params];
+        auto [first,last]=index.equal_range(*hash);
+        for (auto it=first;it!=last;++it) {
+            if (it->second.key==key) {
+                args=it->second.checked;
+                return;
+            }
+        }
+        explicit_arguments_.rewrite(args,resolve);
+        index.emplace(*hash,ArgumentResolution{std::move(key),args});
+    }
+    const std::size_t expression_capacity_=expression_capacity(limits_);
     void expression(Expr& e,std::size_t nesting,const Parameters& params) {
-        if (nesting>limits_.nesting) fail("E_LIMIT","HIR nesting budget exceeded",e.span);
+        stack_.check();
+        if (nesting>expression_capacity_) fail("E_LIMIT","HIR nesting budget exceeded",e.span);
         if (e.target) e.target=type(*e.target,e.span,params);
-        for (auto& arg:e.specialization) arg=type(arg,e.span,params);
-        for (auto& arg:e.owner_specialization) arg=type(arg,e.span,params);
+        resolve_arguments(e.specialization,e.span,params);
+        resolve_arguments(e.owner_specialization,e.span,params);
         for (auto& child:e.args) expression(child,nesting+1,params);
     }
     void statement(Stmt& s,std::size_t nesting,const Parameters& params) {
@@ -1282,25 +2008,25 @@ class TypeResolver {
         const auto& decl=interface_decl(ref);
         if (std::find(active_interfaces_.begin(),active_interfaces_.end(),ref.name)!=active_interfaces_.end())
             fail("E_INTERFACE","cyclic interface inheritance involving '"+ref.name+"'",ref.span,{{"interface declared here",decl.span}});
-        if (active_interfaces_.size()>=maximum_interface_depth) fail("E_LIMIT","interface inheritance exceeds depth budget",ref.span);
+        stack_.check();
         active_interfaces_.push_back(ref.name);
         if (decl.methods.empty()) fail("E_INTERFACE","interface requires at least one method signature",decl.span);
         InterfaceShape result;
-        auto merge=[&](const std::string& name,const Contract& contract) {
+        auto merge=[&](const std::string& name,Contract contract) {
             interface_tick(contract.span);
-            if (auto old=result.methods.find(name);old!=result.methods.end()) {
-                auto first=old->second.signature,second=contract.signature;
-                first.effect_upper.reset();second.effect_upper.reset();
-                if (first!=second)
-                    fail("E_INTERFACE","conflicting inherited contracts for method '"+name+"'",contract.span,{{"other contract",old->second.span}});
-                if (contract.signature.effect_upper) {
-                    auto& bound=old->second.signature.effect_upper;
-                    bound=bound?static_cast<EffectMask>(*bound&*contract.signature.effect_upper):*contract.signature.effect_upper;
-                }
-            } else {
-                interface_charge(contract.signature,contract.span);
-                result.methods.emplace(name,contract);
+            auto [entry,added]=result.methods.try_emplace(name,std::move(contract));
+            if (added) return true;
+            auto& prior=entry->second;
+            if (prior.schema!=contract.schema && *prior.schema!=*contract.schema) {
+                auto message="conflicting inherited contracts for method '"+name+"'";
+                if (prior.span==contract.span && prior.via && contract.via)
+                    fail("E_INTERFACE",message,contract.via->span,
+                         {{"other inheritance path",prior.via->span},{"shared method declared here",contract.span}});
+                fail("E_INTERFACE",message,contract.span,{{"other contract",prior.span}});
             }
+            if (contract.upper)
+                prior.upper=prior.upper?static_cast<EffectMask>(*prior.upper&*contract.upper):*contract.upper;
+            return false;
         };
         Parameters params{{"Self",0}};
         std::map<std::string,Span> generic_origins;
@@ -1314,16 +2040,22 @@ class TypeResolver {
         }
         if (params.size()>UINT32_MAX) fail("E_LIMIT","too many interface generic parameters",decl.span);
         std::map<std::string,Span> parents;
-        auto ancestor=[&](Type ref,const Span& span) {
+        auto ancestor=[&](Type ref,const Span& span)->const Type& {
             interface_tick(span);
             auto key=ref.str();
-            if (!result.ancestors.contains(key)) {
-                // Account type arguments before retaining inherited identities.
-                Signature shape{{},ref};
-                interface_charge(shape,span);
-                result.ancestors.emplace(std::move(key),std::move(ref));
-            }
+            if (auto old=result.ancestors.find(key);old!=result.ancestors.end()) return old->second;
+            // Account type arguments before retaining inherited identities.
+            Signature shape{{},ref};
+            interface_charge(shape,span);
+            return result.ancestors.emplace(std::move(key),std::move(ref)).first->second;
         };
+        // At most one entry per retained method in this child. Argument
+        // vectors live in the stable ancestor map. Self is always slot 0.
+        struct Instantiation {
+            const std::vector<Type>* arguments;
+            std::shared_ptr<const Signature> schema;
+        };
+        std::unordered_map<const Signature*,Instantiation> instantiated;
         for (const auto& raw_parent:decl.parents) {
             auto parent=normalize_ref(raw_parent,params);
             auto ref=interface_type(parent);
@@ -1333,15 +2065,39 @@ class TypeResolver {
             const auto& shape=interface_shape(parent);
             std::vector<Type> substitutions{Type::generic_parameter(0)};
             substitutions.insert(substitutions.end(),parent.arguments.begin(),parent.arguments.end());
-            ancestor(std::move(ref),parent.span);
+            const auto& arguments=ancestor(std::move(ref),parent.span).type_arguments;
             for (const auto& [key,base]:shape.ancestors) {
                 (void)key;
                 std::size_t nodes=0;
                 ancestor(substitute(base,substitutions,1,nodes,parent.span),parent.span);
             }
+            bool identity=true;
+            for (std::size_t i=0;i<substitutions.size();++i)
+                if (substitutions[i]!=Type::generic_parameter(i)) { identity=false; break; }
             for (const auto& [name,contract]:shape.methods) {
-                interface_charge(contract.signature,contract.span,&substitutions);
-                merge(name,{substitute_contract(contract.signature,substitutions,contract.span),contract.span});
+                if (identity) {
+                    if (merge(name,{contract.schema,contract.span,contract.upper,&raw_parent})) {
+                        // Only the entry is new. The parent owns the schema.
+                        if (interface_nodes_>=limits_.interface_nodes)
+                            fail("E_LIMIT","interface contract storage/expansion exceeds implementation budget",contract.span);
+                        ++interface_nodes_;
+                    }
+                    continue;
+                }
+                if (auto old=instantiated.find(contract.schema.get());
+                    old!=instantiated.end() && *old->second.arguments==parent.arguments) {
+                    merge(name,{old->second.schema,contract.span,contract.upper,&raw_parent});
+                    continue;
+                }
+                // Preflight even a temporary substitution. Keep its charge
+                // only when this interface actually retains the result.
+                const auto before=interface_nodes_;
+                interface_charge(*contract.schema,contract.span,&substitutions);
+                auto schema=std::make_shared<const Signature>(
+                    substitute_contract(*contract.schema,substitutions,contract.span));
+                if (!merge(name,{schema,contract.span,contract.upper,&raw_parent})) interface_nodes_=before;
+                else if (arguments==parent.arguments)
+                    instantiated.emplace(contract.schema.get(),Instantiation{&arguments,std::move(schema)});
             }
         }
         std::map<std::string,Span> own;
@@ -1354,7 +2110,6 @@ class TypeResolver {
             Signature sig;
             sig.receiver=receiver(method);
             parameter_modes(sig,method.parameters);
-            sig.effect_upper=method.effect_upper;
             validate_effect_contract(method);
             sig.result=type(method.result,method.span,params);
             std::map<std::string,Span> names;
@@ -1381,7 +2136,10 @@ class TypeResolver {
                      {{"ensures declared here",contract.postconditions.front().span}});
             if (namespaces_) if (auto* scope=namespaces_->file(contract.span.file)) contract.contract_domain=scope->module;
             contract_metadata(contract,sig,limits_);
-            merge(method.name,{std::move(sig),method.span});
+            const auto before=interface_nodes_;
+            interface_charge(sig,method.span);
+            if (!merge(method.name,{std::make_shared<const Signature>(std::move(sig)),method.span,method.effect_upper}))
+                interface_nodes_=before;
         }
         active_interfaces_.pop_back();
         return interface_shapes_.emplace(ref.name,std::move(result)).first->second;
@@ -1445,7 +2203,8 @@ class TypeResolver {
     struct Impl { Type target; InterfaceRef interface; Span span; std::vector<GenericParameter> generics{}; };
     using MethodFamilies=std::map<std::string,std::vector<std::string>>;
     void methods(const Program& program,std::vector<Definition>& normalized,std::vector<Impl>& implementations,
-                 MethodFamilies& families,std::set<std::string>& exported_inference) {
+                 MethodFamilies& families,std::set<std::string>& exported_inference,
+                 const Type* needed=nullptr,std::string_view member={}) {
         struct Member { Type target; Span span; };
         std::map<std::string,std::vector<Member>> members;
         std::map<std::string,Span> impls;
@@ -1455,6 +2214,13 @@ class TypeResolver {
         for (const auto& group:program.method_groups) groups.push_back(&group);
         for (const auto* group_ptr:groups) {
             const auto& group=*group_ptr;
+            if (needed) {
+                if (std::ranges::none_of(group.methods,[&](const auto& m){return m.name==member;})) continue;
+                if (group.target.kind==TypeKind::Named) {
+                    auto name=namespaces_?namespaces_->lookup(group.target.nominal,group.span):group.target.nominal;
+                    if (name!=needed->nominal && (!aliases_.contains(name) || aliases_.at(name)->distinct)) continue;
+                }
+            }
             if (group.methods.empty()) fail("E_INTERFACE","method group requires a method declaration",group.span);
             Parameters parameters;
             for (const auto& p:group.generic_parameters) {
@@ -1465,11 +2231,16 @@ class TypeResolver {
             }
             if (parameters.size()>UINT32_MAX) fail("E_LIMIT","too many owner generic parameters",group.span);
             auto target=type(group.target,group.span,parameters);
+            if (needed && (nominal_family(target)?target.nominal!=needed->nominal:target!=*needed)) continue;
+            std::string_view extension_module;
             if (namespaces_) if (const auto* scope=namespaces_->file(group.span.file)) {
-                auto prefix=scope->module.empty()?std::string{}:module_identity(scope->module,"");
-                if (!nominal_family(target) || !target.nominal.starts_with(prefix) ||
-                    target.nominal.find("::",prefix.size())!=std::string::npos)
-                    fail("E_MODULE","method groups in a module must target a nominal type declared in that module",group.span);
+                if (local_extension_target(target) && !group.interface) extension_module=scope->module;
+                else {
+                    auto prefix=scope->module.empty()?std::string{}:module_identity(scope->module,"");
+                    if (!nominal_family(target) || !target.nominal.starts_with(prefix) ||
+                        target.nominal.find("::",prefix.size())!=std::string::npos)
+                        fail("E_MODULE","method groups in a module must target a nominal type declared in that module",group.span);
+                }
             }
             if (!parameters.empty()) {
                 if (!nominal_family(target) || target.type_arguments.empty())
@@ -1484,6 +2255,7 @@ class TypeResolver {
                 for (std::size_t i=0;i<inferable.size();++i)
                     if (!inferable[i]) fail("E_INFER","owner parameter '"+group.generic_parameters[i].name+"' cannot be inferred from receiver type",group.generic_parameters[i].span);
             }
+            method_arguments_.clear(); // Self now denotes this implementation's target.
             self_=&target;
             auto owner_generics=group.generic_parameters;
             for (auto& generic:owner_generics)
@@ -1492,7 +2264,11 @@ class TypeResolver {
             std::vector<Type> contract_arguments;
             if (group.interface) {
                 auto ref=normalize_ref(*group.interface,parameters);
+                // An early contract may be the first reference to this
+                // interface. Its Self is abstract, independent of the impl.
+                self_=nullptr;
                 contract=&interface_shape(ref);
+                self_=&target;
                 contract_arguments.push_back(target);
                 contract_arguments.insert(contract_arguments.end(),ref.arguments.begin(),ref.arguments.end());
                 auto [prior,added]=impls.emplace(conformance_key(target,interface_type(ref).str()),group.span);
@@ -1510,9 +2286,10 @@ class TypeResolver {
                 implementations.push_back({target,std::move(ref),group.span,owner_generics});
             }
             for (auto method:group.methods) {
+                if (needed && method.name!=member) continue;
                 if (method.entry_attribute || method.implicit_script) fail("E_ENTRY","entry cannot decorate a method",method.entry_attribute.value_or(method.span));
                 const auto name=method.name;
-                auto family=nominal_family(target)?family_method_key(target,name):member_key(target,name);
+                auto family=nominal_family(target)?family_method_key(target,name):member_key(target,name,extension_module);
                 auto& candidates=members[family];
                 for (const auto& prior:candidates) {
                     interface_tick(method.span);
@@ -1525,8 +2302,8 @@ class TypeResolver {
                     fail("E_INTERFACE","method '"+name+"' is not in the implemented interface",method.span);
                 if (contract) {
                     const auto& required=contract->methods.at(name);
-                    if (required.signature.effect_upper) {
-                        auto bound=*required.signature.effect_upper;
+                    if (required.upper) {
+                        auto bound=*required.upper;
                         if (method.effect_upper && (*method.effect_upper&~bound))
                             fail("E_INTERFACE","method '"+name+"' declares a broader effect bound than its interface",method.effect_span,
                                 {{"required method",required.span}});
@@ -1534,18 +2311,20 @@ class TypeResolver {
                     }
                 }
                 method.receiver=receiver(method);
+                if (!extension_module.empty() && (!method.receiver || method.explicitly_public))
+                    fail("E_MODULE","a local "+target.display()+" extension requires a non-public receiver method",method.span);
                 if (method.receiver && target.is_fixed_number() && (name=="to_le_bytes" || name=="to_be_bytes"))
                     fail("E_INTERFACE","core numeric byte conversion cannot be overridden",method.span);
                 if (method.receiver && target.is_integer() && name=="try_as")
                     fail("E_INTERFACE","integer try_as is a core exact-conversion method and cannot be overridden",method.span);
                 if (method.receiver && target.is_blob() &&
                     (name=="byte_length" || name=="join" || name=="get" || name=="try_slice" ||
-                     (target.is_text() && (name=="scalar_length" || name=="trim_byte_range" || name=="next_field_byte_range" || name=="encode_utf8" || name=="parse_float")) ||
+                     (target.is_text() && (name=="scalar_length" || name=="ascii_lower" || name=="eq_ignore_ascii_case" || name=="trim_byte_range" || name=="next_field_byte_range" || name=="encode_utf8" || name=="parse_int" || name=="parse_float")) ||
                      (!target.is_text() && (name=="decode_utf8" || name=="count_byte" || name=="find" || name=="find_any" || name=="skip_any" || name=="to_array" || name=="read_le" || name=="read_be" || name=="read_le_at" || name=="read_be_at"))))
                     fail("E_INTERFACE","core Text/Bytes operation cannot be overridden",method.span);
                 if (method.receiver && target.is_shared() && name=="get")
                     fail("E_INTERFACE","core Shared.get cannot be overridden",method.span);
-                if (method.receiver && target.is_collection() && (name=="get" || name=="length" || name=="try_slice" || (target.is_list() && (name=="append" || name=="to_array")) ||
+                if (method.receiver && target.is_collection() && (name=="get" || name=="length" || name=="try_slice" || (target.is_list() && (name=="append" || name=="insert" || name=="remove_at" || name=="to_array")) ||
                     (target.is_array() && target.sequence_element()==Type::natural(8) && name=="to_bytes")))
                     fail("E_INTERFACE","core Array operation cannot be overridden",method.span);
                 if (method.receiver && target.is_float() && name=="to_text")
@@ -1559,7 +2338,7 @@ class TypeResolver {
                 std::optional<Type> contract_error;
                 if (contract && short_result(method.result)) {
                     const auto& required=contract->methods.at(name);
-                    const auto& schema=required.signature.result;
+                    const auto& schema=required.schema->result;
                     interface_charge(Signature{{},schema},required.span,&contract_arguments);
                     std::size_t nodes=0;
                     auto result=substitute(schema,contract_arguments,1,nodes,required.span);
@@ -1583,7 +2362,8 @@ class TypeResolver {
                         fail("E_RESOURCE","resource close requires (take self: Self) -> Unit or Result[Unit, E]",method.span);
                     method.resource_close=true;
                 }
-                method.name=method.receiver?member_key(target,name):associated_key(target,name);
+                note_field_reader(target,method);
+                method.name=method.receiver?member_key(target,name,extension_module):associated_key(target,name);
                 if (api_ && api_->exports.contains(target.nominal))
                     api_->items[method.name].kind=method.receiver?"method":"associated function";
                 if (pending_result(method.result) && exported(target.nominal)) exported_inference.insert(method.name);
@@ -1594,6 +2374,25 @@ class TypeResolver {
                 normalized.push_back(std::move(method));
             }
             self_=nullptr;
+        }
+    }
+    void method_metadata(Signatures& signatures,MethodFamilies& families) {
+        for (auto& [key,members]:families) {
+            std::sort(members.begin(),members.end());
+            signatures.emplace(key,Signature{{},Type::unit(),std::move(members),true});
+        }
+        for (const auto& [name,shape]:interface_shapes_) {
+            if (signatures.contains(interface_key(name))) continue;
+            Signature declaration{{},Type::unit(),{},true};
+            declaration.type_parameters=names(interfaces_.at(name)->generic_parameters);
+            for (const auto& [member,contract]:shape.methods) {
+                declaration.names.push_back(member);
+                interface_charge(*contract.schema,contract.span);
+                auto metadata=contract.signature();
+                metadata.constructor=true; // contract metadata is not callable
+                signatures.emplace(contract_key(name,member),std::move(metadata));
+            }
+            signatures.emplace(interface_key(name),std::move(declaration));
         }
     }
     void verify_implementations(const std::vector<Impl>& implementations,Signatures& signatures,
@@ -1609,8 +2408,9 @@ class TypeResolver {
             substitutions.insert(substitutions.end(),impl.interface.arguments.begin(),impl.interface.arguments.end());
             for (const auto& [name,contract]:shape.methods) {
                 interface_tick(impl.span);
-                interface_charge(contract.signature,contract.span,&substitutions);
-                auto expected=substitute_contract(contract.signature,substitutions,contract.span);
+                interface_charge(*contract.schema,contract.span,&substitutions);
+                auto expected=substitute_contract(*contract.schema,substitutions,contract.span);
+                expected.effect_upper=contract.upper;
                 auto actual=find_method(signatures,impl.target,name,impl.span,[](const auto&,const auto&){},expected.receiver,&proof_work,limits_.interface_checks);
                 if (!actual)
                     fail("E_INTERFACE","implementation of '"+interface_type(impl.interface).display()+"' for "+impl.target.display()+" is missing method '"+name+"'",impl.span,{{"required method",contract.span}});
@@ -1654,7 +2454,7 @@ class TypeResolver {
                         auto& target=actual->owner_arguments.at(i);
                         if (impl.generics.empty()) {
                             auto required=instantiate_interface(constraint,actual->owner_arguments,limits_,impl.span);
-                            require_conformance(signatures,target,required,limits_,impl.span,proof_work,[](const auto&,const auto&){},0,effect_proof);
+                            require_conformance(signatures,target,required,limits_,impl.span,proof_work,[](const auto&,const auto&){},effect_proof);
                         } else {
                             std::size_t nodes=0;
                             auto required=substitute(constraint,actual->owner_arguments,1,nodes,impl.span);
@@ -1690,6 +2490,7 @@ public:
             {"ConstructionError",{{"ConstraintViolation",{},core},{"InvariantViolation",{},core}},core,{}},
             {"EncodingError",{{"InvalidUtf8",{{"offset",Type::natural(64),false,core}},core}},core,{}},
             {"SequenceError",{{"OutOfBounds",{},core},{"ZeroStep",{},core}},core,{}},
+            {"IntegerParseError",{{"InvalidSyntax",{},core},{"OutOfRange",{},core},{"TooLong",{},core}},core,{}},
             {"FloatParseError",{{"InvalidSyntax",{},core},{"OutOfRange",{},core},{"TooLong",{},core}},core,{}},
             {"ProcessPipelineError",{{"Unavailable",{},core},{"Empty",{},core},
                 {"Stage",{{"index",Type::natural(64),false,core},{"cause",Type::named("ProcessError"),false,core}},core},
@@ -1707,7 +2508,7 @@ public:
         };
         return definitions;
     }
-    explicit TypeResolver(const Program& program,Limits limits,PublicApi* api=nullptr):api_(api),limits_(limits),namespaces_(program.namespaces.get()) {
+    explicit TypeResolver(const Program& program,Limits limits,PublicApi* api=nullptr):source_program_(program),api_(api),limits_(limits),namespaces_(program.namespaces.get()) {
         if (namespaces_) for (const auto& [_,members]:namespaces_->modules)
             for (const auto& [name,symbol]:members) symbols_.emplace(symbol.identity,&symbol);
         declarations_.emplace(pipeline_output_.name,&pipeline_output_);
@@ -1745,10 +2546,10 @@ public:
         // parameter may carry a nominal type with no runtime payload.
         if (nominal_family(type)) {
             auto current=resolved_.find(type.nominal);
-            if (current==resolved_.end() || current->second.type_arguments.size()!=type.type_arguments.size() ||
-                concrete_type(current->second,type.type_arguments,limits_,binding.span)!=type)
+            if (current==resolved_.end() || current->second->type_arguments.size()!=type.type_arguments.size() ||
+                concrete_type(*current->second,type.type_arguments,limits_,binding.span)!=type)
                 fail("E_REPL_RELOAD","incompatible type '"+type.nominal+"' in retained binding '"+binding.name+
-                     "'; restore its definition or use :reset",binding.span);
+                     "'; restore its definition or use :drop "+binding.name+" before :reload",binding.span);
         }
         for (const auto& child:type.elements) check_retained(binding,child);
         for (const auto& arg:type.type_arguments) check_retained(binding,arg);
@@ -1759,10 +2560,15 @@ public:
             if (api.exports.contains(f.name)) api.items[f.name].kind="function";
         for (auto& [key,item]:api.items)
             if (item.kind!="implementation") item.signature=ready.signatures.at(key);
+        for (const auto& decl:program.constants) if (api.exports.contains(decl.name)) {
+            auto& item=api.items[decl.name];
+            item.kind="constant";
+            item.signature=ready.signatures.at(constant_key(decl.name));
+        }
         auto nominal_item=[&](const auto& declaration,std::string kind)->PublicApi::Item& {
             auto& item=api.items[declaration.name];
             item.kind=std::move(kind);
-            item.signature.result=resolved_.at(declaration.name);
+            item.signature.result=*resolved_.at(declaration.name);
             item.signature.type_parameters=names(declaration.generic_parameters);
             return item;
         };
@@ -1771,7 +2577,7 @@ public:
             if (decl.noncopyable) item.attributes.push_back("noncopyable");
             if (decl.resource) item.attributes.push_back("resource");
             if (decl.serialize) item.attributes.push_back("serialize");
-            if (decl.deserialize) item.attributes.push_back("deserialize");
+            if (decl.deserialize) item.attributes.push_back(decl.strict_deserialize?"strict_deserialize":"deserialize");
             for (const auto& field:decl.fields) {
                 if (field.module_only) item.attributes.push_back("private "+field.name);
                 if (decl.serialize || decl.deserialize) item.attributes.push_back("wire "+field.wire_name.value_or(field.name));
@@ -1789,7 +2595,7 @@ public:
             const auto& shape=interface_shapes_.at(decl.name);
             item.parents=shape.ancestors;
             for (const auto& [name,contract]:shape.methods)
-                api.items[decl.name+"."+name]={"requirement",contract.signature};
+                api.items[decl.name+"."+name]={"requirement",contract.signature()};
         }
     }
     template<class Fields>
@@ -1802,7 +2608,7 @@ public:
         std::set<std::size_t> inputs;
         std::vector<std::string_view> shadowed;
         auto scan=[&](auto&& self,const Expr& e,std::size_t depth)->void {
-            if (depth>limits_.nesting) fail("E_LIMIT","default expression nesting budget exceeded",e.span);
+            if (depth>expression_capacity_) fail("E_LIMIT","default expression nesting budget exceeded",e.span);
             if (e.kind==ExprKind::Propagate && kind=="parameter")
                 fail("E_CONTRACT","a parameter default cannot propagate an error with '?'",e.span);
             if (e.kind==ExprKind::Name || e.kind==ExprKind::Call) {
@@ -1830,6 +2636,42 @@ public:
         init.effect_span=expr.span;
         return init;
     }
+    // Retain a single owner schema for checked construction. Do not
+    // eagerly expand Result[Owner, ConstructionError] for unused types.
+    void constructors(Signatures& signatures,const auto& decl,const Type& t,std::vector<std::string> labels) {
+        auto owner=decl.name;
+        Signature normal{t.elements,t,std::move(labels),true};
+        if (!decl.generic_parameters.empty()) {
+            owner="<type:"+decl.name+">";
+            signatures.emplace(owner,Signature{{},t,{},true,{}, {},names(decl.generic_parameters)});
+            normal=Signature{{},Type::unit(),{},true,{},owner};
+        }
+        Signature checked{{},Type::unit(),{},true,{},owner};
+        checked.fallible_constructor=true;
+        if (!signatures.emplace(decl.name+".try_create",std::move(checked)).second)
+            fail("E_NAME","try_create conflicts with a declaration",decl.span);
+        if (!signatures.emplace(decl.name,std::move(normal)).second)
+            fail("E_NAME","constructor name conflicts with a function '"+decl.name+"'",decl.span);
+    }
+    void structure_schema(Signatures& signatures,const StructureDefinition* decl,const Type& type) {
+        const auto& name=decl->name;
+        constructors(signatures,*decl,type,type.fields);
+        if (decl->noncopyable || decl->resource) {
+            Signature marker;
+            marker.constructor=true;
+            marker.resource_marker=decl->resource;
+            signatures.emplace(noncopyable_key(name),std::move(marker));
+        }
+        for (const auto& field:decl->fields) if (field.module_only) {
+            Signature restriction;
+            restriction.constructor=true;
+            restriction.contract_domain=decl->span.file;
+            auto key=module_field_key(name,field.name);
+            if (auto reader=field_readers_.find(key);reader!=field_readers_.end())
+                restriction.field_reader=reader->second;
+            signatures.emplace(std::move(key),std::move(restriction));
+        }
+    }
     void parameter_initializers(std::vector<Definition>& functions) {
         std::vector<Definition> helpers;
         for (auto& f:functions) {
@@ -1844,7 +2686,7 @@ public:
                 if ((i==0 && f.receiver) || param.mode==ParameterMode::Inout)
                     fail("E_ARGUMENT","a receiver or inout parameter cannot have a default",param.span);
                 if (param.name=="_") fail("E_ARGUMENT","a default requires a named parameter",param.span);
-                if (api_ && (api_->exports.contains(f.name) || api_->items.contains(f.name)))
+                if (!preparing_constant_ && api_ && (api_->exports.contains(f.name) || api_->items.contains(f.name)))
                     api_->items[f.name].defaults.emplace(param.name,contract_identity(expr));
                 helpers.push_back(make_default(parameter_key(f.name,i),f.parameters,i,expr,f.generic_parameters,"parameter",indices));
             }
@@ -1852,10 +2694,44 @@ public:
         }
         functions.insert(functions.end(),std::make_move_iterator(helpers.begin()),std::make_move_iterator(helpers.end()));
     }
+    void enum_schema(Signatures& signatures,const std::string& name) const {
+        signatures.emplace("<enum:"+name+">",Signature{{},*resolved_.at(name),{},true,{}, {},
+                           names(enums_.at(name)->generic_parameters)});
+    }
+    static Signature variant_signature(const VariantRef& ref) {
+        return Signature{{},Type::unit(),{},true,ref.index,"<enum:"+ref.owner+">"};
+    }
+    void index_variants() {
+        for (const auto& [name,decl]:enums_) {
+            for (std::size_t i=0;i<decl->variants.size();++i) {
+                const auto& member=decl->variants[i].name;
+                VariantRef ref{name,static_cast<std::uint32_t>(i)};
+                variants_.emplace(name+"."+member,ref);
+                variant_names_.insert(member);
+                // Keep common error tags qualified by default.
+                if (name=="ConversionError" || name=="ConstructionError" || name=="EncodingError" || name=="SequenceError" || name=="ConsoleError" || name=="FileError" || name=="ProcessError" || name=="ProcessStatus" || name=="ProcessPipelineError" || name=="IntegerParseError" || name=="FloatParseError") continue;
+                const auto* scope=namespaces_?namespaces_->file(decl->span.file):nullptr;
+                auto alias=scope && !scope->module.empty()?variant_alias(scope->module,member):member;
+                auto [entry,added]=variants_.emplace(std::move(alias),ref);
+                if (!added) entry->second.reset();
+            }
+        }
+    }
     PreparedProgram run(const Program& program,std::span<const Parameter> retained={}) {
-        for (const auto& [name,decl]:declarations_) nominal(name,decl->span);
-        for (const auto& [name,decl]:enums_) nominal(name,decl->span);
-        for (const auto& [name,decl]:aliases_) nominal(name,decl->span);
+        index_variants();
+        for (const auto& decl:program.constants) {
+            if (decl.name.empty() || decl.name=="_" || declarations_.contains(decl.name) || aliases_.contains(decl.name) ||
+                enums_.contains(decl.name) || interfaces_.contains(decl.name))
+                fail("E_NAME","constant conflicts with another declaration '"+decl.name+"'",decl.span);
+            auto [prior,added]=constants_.emplace(constant_key(decl.name),decl);
+            if (!added) fail("E_NAME","duplicate constant '"+decl.name+"'",decl.span,
+                             {{"previous declaration",prior->second.span}});
+        }
+        if (!constants_.empty()) for (const auto& f:program.functions)
+            constant_functions_.emplace(f.name,&f);
+        for (const auto& [name,decl]:declarations_) resolve_declaration(name,decl->span);
+        for (const auto& [name,decl]:enums_) resolve_declaration(name,decl->span);
+        for (const auto& [name,decl]:aliases_) resolve_declaration(name,decl->span);
         for (const auto& binding:retained) check_retained(binding,binding.type);
         PreparedProgram out;
         out.namespaces=program.namespaces;
@@ -1889,93 +2765,51 @@ public:
         methods(program,normalized,implementations,families,out.exported_inference);
         parameter_initializers(normalized);
         out.signatures=collect_signatures(normalized,limits_);
-        for (auto& [key,members]:families) {
-            std::sort(members.begin(),members.end());
-            out.signatures.emplace(key,Signature{{},Type::unit(),std::move(members),true});
-        }
-        for (const auto& [name,shape]:interface_shapes_) {
-            Signature declaration{{},Type::unit(),{},true};
-            declaration.type_parameters=names(interfaces_.at(name)->generic_parameters);
-            for (const auto& [member,contract]:shape.methods) {
-                declaration.names.push_back(member);
-                interface_charge(contract.signature,contract.span);
-                auto metadata=contract.signature;
-                metadata.constructor=true; // contract metadata is not callable
-                out.signatures.emplace(contract_key(name,member),std::move(metadata));
-            }
-            out.signatures.emplace(interface_key(name),std::move(declaration));
-        }
+        method_metadata(out.signatures,families);
         Specializations effect_demands;
         verify_implementations(implementations,out.signatures,out.effect_requirements,effect_demands,out.generic_effect_requirements);
         for (auto& f:normalized) {
             if (f.generic_parameters.empty()) out.functions.push_back(std::move(f));
             else { auto name=f.name; out.templates.emplace(std::move(name),std::move(f)); }
         }
-        // Retain a single owner schema for checked construction. Do not
-        // eagerly expand Result[Owner, ConstructionError] for unused types.
-        auto constructors=[&](const auto& decl,const Type& t,std::vector<std::string> labels) {
-            auto owner=decl.name;
-            Signature normal{t.elements,t,std::move(labels),true};
-            if (!decl.generic_parameters.empty()) {
-                owner="<type:"+decl.name+">";
-                out.signatures.emplace(owner,Signature{{},t,{},true,{}, {},names(decl.generic_parameters)});
-                normal=Signature{{},Type::unit(),{},true,{},owner};
-            }
-            Signature checked{{},Type::unit(),{},true,{},owner};
-            checked.fallible_constructor=true;
-            if (!out.signatures.emplace(decl.name+".try_create",std::move(checked)).second)
-                fail("E_NAME","try_create conflicts with a declaration",decl.span);
-            if (!out.signatures.emplace(decl.name,std::move(normal)).second)
-                fail("E_NAME","constructor name conflicts with a function '"+decl.name+"'",decl.span);
-        };
         for (const auto& [name,decl]:declarations_) {
-            const auto& type=resolved_.at(name);
-            constructors(*decl,type,type.fields);
-            if (decl->noncopyable || decl->resource) {
-                Signature marker;
-                marker.constructor=true;
-                marker.resource_marker=decl->resource;
-                out.signatures.emplace(noncopyable_key(name),std::move(marker));
-            }
-            for (const auto& field:decl->fields) if (field.module_only) {
-                Signature restriction;
-                restriction.constructor=true;
-                restriction.contract_domain=decl->span.file;
-                out.signatures.emplace(module_field_key(name,field.name),std::move(restriction));
-            }
+            const auto& type=*resolved_.at(name);
+            structure_schema(out.signatures,decl,type);
             auto register_schema=[&](SerializationSchemas& schemas) {
                 auto& schema=schemas[name];
                 schema.declaration=decl->span;
                 for (const auto& field:decl->fields)
                     schema.fields.push_back({field.wire_name.value_or(field.name),field.span});
             };
-            if (decl->deserialize) register_schema(out.deserialized_fields);
+            if (decl->deserialize) {
+                register_schema(out.deserialized_fields);
+                out.deserialized_fields.at(name).strict=decl->strict_deserialize;
+            }
             if (decl->serialize) register_schema(out.serialized_fields);
         }
-        constructors(exit_status_,resolved_.at(exit_status_.name),{"value"});
+        constructors(out.signatures,exit_status_,*resolved_.at(exit_status_.name),{"value"});
         for (const auto& decl:program.aliases) if (decl.distinct)
-            constructors(decl,resolved_.at(decl.name),{"value"});
-        std::map<std::string,std::optional<Signature>> aliases;
-        for (const auto& [name,decl]:enums_) {
-            const auto& t=resolved_.at(name);
-            auto owner="<enum:"+name+">";
-            out.signatures.emplace(owner,Signature{{},t,{},true,{}, {},names(decl->generic_parameters)});
-            for (std::uint32_t i=0;i<t.fields.size();++i) {
-                Signature signature{{},Type::unit(),{},true,i,owner};
-                auto qualified=name+"."+t.fields[i];
-                if (!out.signatures.emplace(qualified,signature).second)
-                    fail("E_NAME","duplicate constructor '"+qualified+"'",decl->span);
-                // Core conversion errors are qualified by default, so
-                // common user variants such as OutOfRange stay unambiguous.
-                if (name=="ConversionError" || name=="ConstructionError" || name=="EncodingError" || name=="SequenceError" || name=="ConsoleError" || name=="FileError" || name=="ProcessError" || name=="ProcessStatus" || name=="ProcessPipelineError" || name=="FloatParseError") continue;
-                const auto* scope=namespaces_?namespaces_->file(decl->span.file):nullptr;
-                auto alias=scope && !scope->module.empty()?variant_alias(scope->module,t.fields[i]):t.fields[i];
-                auto [entry,added]=aliases.emplace(std::move(alias),signature);
-                if (!added) entry->second.reset();
-            }
+            constructors(out.signatures,decl,*resolved_.at(decl.name),{"value"});
+        for (const auto& [name,decl]:enums_) enum_schema(out.signatures,name);
+        for (const auto& [key,ref]:variants_) if (ref) {
+            if (!out.signatures.emplace(key,variant_signature(*ref)).second && key.starts_with(ref->owner+"."))
+                fail("E_NAME","duplicate constructor '"+key+"'",enums_.at(ref->owner)->span);
         }
-        for (auto& [name,signature]:aliases)
-            if (signature && !out.signatures.contains(name)) out.signatures.emplace(name,std::move(*signature));
+        for (const auto& decl:program.constants) if (out.signatures.contains(decl.name))
+            fail("E_NAME","constant conflicts with another declaration '"+decl.name+"'",decl.span);
+        if (!constants_.empty()) {
+            // Type contracts already forced any constants they need. The
+            // remaining initializers can use the complete method table.
+            constant_functions_.clear();
+            for (const auto& f:out.functions) constant_functions_.emplace(f.name,&f);
+            for (const auto& [name,f]:out.templates) constant_functions_.emplace(name,&f);
+            prepared_constants_=&out;
+            out.signatures.merge(constant_values_);
+            constant_values_.swap(out.signatures);
+            for (const auto& decl:program.constants) resolve_declaration(constant_key(decl.name),decl.span);
+            constant_values_.swap(out.signatures);
+            prepared_constants_=nullptr;
+        }
         out.request(effect_demands,limits_);
         if (api_) capture_api(program,out);
         return out;
@@ -1984,6 +2818,7 @@ public:
 // Bound the aggregate expanded size of discovered instances.
 // Each type is independently bounded by the ordinary finite-shape limit.
 class InstanceExpansion {
+    TypeArgumentPool explicit_arguments_;
     const std::vector<Type>& arguments_;
     Limits limits_;
     std::size_t& used_;
@@ -2007,7 +2842,7 @@ class InstanceExpansion {
         for (const auto& child:v.elements) measure_value(child,span);
     }
     void measure(const Expr& e) {
-        charge(1);charge(e.lambda_parameters.size());
+        charge(1);charge(e.lambda_parameters.size());charge(e.steps.size());
         if (e.target) measure(*e.target,e.span);
         if (e.literal) measure_value(*e.literal,e.span);
         for (const auto& arg:e.specialization) measure(arg,e.span);
@@ -2037,19 +2872,22 @@ class InstanceExpansion {
             for (const auto& child:arm.body) measure(child);
         }
     }
-    void type(Type& t,const Span& span,bool allow_input=false) {
-        t=concrete_type(t,arguments_,limits_,span);
+    Type expanded(const Type& raw,const Span& span,bool allow_input=false) {
+        auto t=concrete_type(raw,arguments_,limits_,span);
         if (contains_input_loan(t) && !(allow_input && scoped_input(t)))
             fail("E_ACCESS","a scoped input can only specialize a direct inout parameter",span,
                  {{"specialization requested here",request_}});
+        return t;
     }
+    void type(Type& t,const Span& span,bool allow_input=false) { t=expanded(t,span,allow_input); }
     void expression(Expr& e) {
         if (e.target) type(*e.target,e.span);
         // Explicit forwarding of S to another Input-constrained function
         // is checked against that callee's parameter modes during resolution.
-        for (auto& arg:e.specialization)
-            type(arg,e.span,e.kind==ExprKind::Call || e.kind==ExprKind::MemberCall);
-        for (auto& arg:e.owner_specialization) type(arg,e.span);
+        explicit_arguments_.rewrite(e.specialization,[&](const Type& arg){
+            return expanded(arg,e.span,e.kind==ExprKind::Call || e.kind==ExprKind::MemberCall);
+        });
+        explicit_arguments_.rewrite(e.owner_specialization,[&](const Type& arg){ return expanded(arg,e.span); });
         for (auto& child:e.args) expression(child);
     }
     void statement(Stmt& s) {
@@ -2113,8 +2951,123 @@ public:
     }
 };
 
-void expect(Type actual, Type wanted, const Span& span) {
-    if (actual != wanted) fail("E_TYPE", "expected " + wanted.display() + ", found " + actual.display(), span);
+std::vector<RelatedSpan> inferred_from(const Span* origin,const Span& at) {
+    if (!origin || origin->file.empty() || *origin==at) return {};
+    return {{"expected type inferred from this value",*origin}};
+}
+bool is_option(const Type& type) {
+    return type.is_sum() && type.nominal=="Option" && type.type_arguments.size()==1;
+}
+bool transposed_types(const Type& option,const Type& result) {
+    if (!is_option(option) || !result.is_result()) return false;
+    const auto& inner=option.type_arguments[0];
+    const auto& success=result.type_arguments[0];
+    return inner.is_result() && is_option(success) &&
+           inner.type_arguments[0]==success.type_arguments[0] &&
+           inner.type_arguments[1]==result.type_arguments[1];
+}
+std::string transpose_hint(const Type& actual,const Type& wanted) {
+    if (transposed_types(actual,wanted) || transposed_types(wanted,actual))
+        return ". Use .transpose() to keep both absence and errors";
+    return {};
+}
+void expect(const Type& actual,const Type& wanted,const Span& span,const Span* origin=nullptr) {
+    if (actual!=wanted)
+        fail("E_TYPE","expected "+wanted.display()+", found "+actual.display()+transpose_hint(actual,wanted),span,inferred_from(origin,span));
+}
+std::string display_pattern(const Type& hint,const Signature* signature,const Span& at) {
+    if (!signature || !symbolic(hint)) return hint.display();
+    // Keep unresolved names local to diagnostics, outside type identity.
+    std::vector<Type> names;
+    for (const auto& name:signature->type_parameters) names.push_back(Type::named(name));
+    std::size_t nodes=0;
+    return substitute(hint,names,1,nodes,at).display();
+}
+// Reconstruct the two requirements only on a failed reference. Prefer
+// public type arguments over the duplicated storage fields of a nominal
+// type. The caller's unresolved variables are never concrete evidence.
+[[noreturn]] void reference_mismatch(const Expr& input,const Signature& sig,const Type& expected,
+                                    std::size_t failed,const ArgumentInference& evidence,std::vector<RelatedSpan> related) {
+    auto parameter=[&](std::size_t i) {
+        if (i==sig.parameters.size()) return std::string("result");
+        return i<sig.names.size() && !sig.names[i].empty()
+            ? "parameter '"+sig.names[i]+"'" : "parameter "+std::to_string(i+1);
+    };
+    const auto name="function '"+input.name+"'";
+    if (evidence.conflict) {
+        const auto slot=*evidence.conflict;
+        const Type* first=nullptr;
+        std::string origin;
+        if (slot<input.specialization.size()) {
+            first=&input.specialization[slot];
+            origin="the explicit type argument";
+        }
+        std::vector<std::string> steps;
+        auto path=[&] {
+            std::string result;
+            for (auto i=steps.rbegin();i!=steps.rend();++i) {
+                if (!result.empty()) result+=" of ";
+                result+=*i;
+            }
+            return result;
+        };
+        auto visit=[&](auto& self,const Type& pattern,const Type& context)->void {
+            if (context.kind==TypeKind::GenericParam) return;
+            if (pattern.kind==TypeKind::GenericParam) {
+                if (pattern.bits!=slot || symbolic(context)) return;
+                if (!first) {first=&context;origin=path();}
+                else if (*first!=context)
+                    fail("E_TYPE",name+" needs one type for '"+sig.type_parameters.at(slot)+
+                        "', but "+origin+" requires "+first->display()+" and "+path()+" requires "+context.display(),input.span,std::move(related));
+                return;
+            }
+            if (pattern.kind!=context.kind || pattern.nominal!=context.nominal) return;
+            const bool nominal=!pattern.type_arguments.empty();
+            const auto& parts=nominal?pattern.type_arguments:pattern.elements;
+            const auto& actual=nominal?context.type_arguments:context.elements;
+            if (parts.size()!=actual.size()) return;
+            for (std::size_t i=0;i<parts.size();++i) {
+                if (nominal) steps.push_back("type argument "+std::to_string(i+1));
+                else if (pattern.is_tuple()) steps.push_back("tuple item "+std::to_string(i+1));
+                else if (pattern.kind==TypeKind::Record && i<pattern.fields.size())
+                    steps.push_back("field '"+pattern.fields[i]+"'");
+                else if (pattern.is_callable())
+                    steps.push_back(i==pattern.parameter_count()?"result":"input "+std::to_string(i+1));
+                else steps.push_back("element");
+                self(self,parts[i],actual[i]);
+                steps.pop_back();
+            }
+        };
+        for (std::size_t i=0;i<=failed;++i) {
+            steps.assign(1,parameter(i));
+            const auto& pattern=i==sig.parameters.size()?sig.result:sig.parameters[i];
+            visit(visit,pattern,expected.elements[i]);
+        }
+    }
+    const auto& pattern=failed==sig.parameters.size()?sig.result:sig.parameters[failed];
+    const auto& wanted=expected.elements[failed];
+    std::string message=name+" has an incompatible "+parameter(failed);
+    if (!symbolic(wanted)) {
+        message+=", expected "+wanted.display();
+        if (!pending_result(pattern)) message+=", found "+display_pattern(pattern,&sig,input.span);
+    }
+    fail("E_TYPE",std::move(message),input.span);
+}
+[[noreturn]] void argument_mismatch(const Expression& actual,const Type& hint,std::size_t position,
+                                    const Signature* signature=nullptr,const ArgumentInference* evidence=nullptr,
+                                    std::vector<RelatedSpan> related={}) {
+    auto label=signature && position<signature->names.size() && !signature->names[position].empty()
+        ? "'"+signature->names[position]+"'" : std::to_string(position+1);
+    const auto expected=display_pattern(hint,signature,actual.span);
+    const auto& site=evidence?evidence->current->span:actual.span;
+    if (signature && evidence && evidence->conflict) {
+        auto slot=*evidence->conflict;
+        auto origin=evidence->origins[slot];
+        if (origin && *origin!=site)
+            related.push_back({"inferred '"+signature->type_parameters[slot]+"' from this argument",*origin});
+    }
+    fail("E_TYPE","argument "+label+" expected "+expected+", found "+actual.type.display()+
+         transpose_hint(actual.type,hint),site,std::move(related));
 }
 void check_literal(const Value& value, Limits limits, const Span& span) {
     check_type(value.type, limits, span);
@@ -2133,8 +3086,8 @@ void check_literal(const Value& value, Limits limits, const Span& span) {
 std::optional<Value> constant_index(const Expression& e,unsigned limit) {
     if (e.kind==ExprKind::Literal) return e.literal;
     if (!e.type.is_integer()) return {};
-    if (e.kind==ExprKind::Chain)
-        return constant_chain(e,limit,true,[&](const Expression& child){return constant_index(child,limit);});
+    if (e.kind==ExprKind::Chain || e.kind==ExprKind::PrefixChain)
+        return constant_chain(e,limit,[&](const Expression& child){return constant_index(child,limit);});
     std::optional<Op> op;
     switch (e.kind) {
     case ExprKind::Power: {
@@ -2174,23 +3127,584 @@ std::optional<Value> constant_index(const Expression& e,unsigned limit) {
 // Bounded pattern-matrix usefulness. Null pattern pointers denote wildcard
 // columns created during specialization. Only unguarded rows contribute to
 // coverage; finite sum/product/Bool/Unit constructors are explored by shape.
-using PatternRow=std::vector<const TypedPattern*>;
+struct PatternRow {
+    std::vector<const TypedPattern*> cells;
+    // Index in the original matrix of unguarded cases or alternatives.
+    // Specialization may replace every cell, including the first one.
+    std::size_t origin{};
+};
 using PatternMatrix=std::vector<PatternRow>;
 using PatternTypes=std::vector<const Type*>;
+// Successful specialization leaves fields followed by the other columns.
+// Keep them in reverse order so restoring a constructor consumes only its
+// own fields. A fresh leaf replaces any speculative integer default row.
+class CoverageExample {
+    static constexpr std::size_t display_limit=160;
+    std::vector<std::string> row_;
+    bool printable_=false;
+public:
+    static bool fits(std::size_t width) { return width<=display_limit; }
+    void begin(std::size_t width) {
+        row_.clear();
+        printable_=fits(width);
+        if (printable_) row_.resize(width,"_");
+    }
+    void omit() { printable_=false; }
+    void push(std::string text) {
+        if (text.empty() || text.size()>display_limit || row_.size()>=display_limit) omit();
+        if (printable_) row_.push_back(std::move(text));
+    }
+    void group(std::string_view name,std::size_t width,const Type* product=nullptr,bool sequence=false) {
+        if (!printable_ || name.size()>display_limit || width>row_.size()) return omit();
+        std::string text(name);
+        if (!width && !sequence && !product) return push(std::move(text));
+        text+=sequence?'[':'(';
+        for (std::size_t i=0;i<width;++i) {
+            if (i) text+=", ";
+            if (product && product->kind==TypeKind::Record) {
+                if (product->fields[i].size()>display_limit) return omit();
+                text+=product->fields[i]+" = ";
+            }
+            text+=row_.back();
+            row_.pop_back();
+            if (text.size()>display_limit) return omit();
+        }
+        if (product && product->is_tuple() && width==1) text+=',';
+        text+=sequence?']':')';
+        push(std::move(text));
+    }
+    void sequence(std::size_t width,std::optional<std::size_t> gap) {
+        if (!printable_ || width>row_.size()) return omit();
+        // The middle of a large Array was compressed during specialization.
+        // Restore a rest pattern between the observed prefix and suffix.
+        if (gap) {
+            row_.insert(row_.end()-*gap,"*_");
+            ++width;
+        }
+        group("",width,nullptr,true);
+    }
+    void remaining(const Type& type,const PatternMatrix& matrix) {
+        if (!printable_) return;
+        // A wildcard could include explicitly tested literals. Choose a
+        // short unused literal without enumerating the subject's domain.
+        if (type.is_blob()) {
+            std::set<std::string_view> seen;
+            for (const auto& row:matrix) {
+                auto* p=row.cells.front();
+                if (p && p->kind==PatternKind::Literal) seen.insert(p->literal->data);
+            }
+            std::string value;
+            for (std::size_t i=0;seen.contains(value);++i) value=std::to_string(i);
+            return push(Value::blob(type,std::move(value)).str());
+        }
+        if (type.is_char()) {
+            std::set<std::uint32_t> seen;
+            for (const auto& row:matrix) {
+                auto* p=row.cells.front();
+                if (p && p->kind==PatternKind::Literal) seen.insert(p->literal->bits.getZExtValue());
+            }
+            for (char c='a';c<='z';++c)
+                if (!seen.contains(c)) return push(Value::character(c).str());
+            return omit();
+        }
+        std::set<std::int64_t> seen;
+        for (const auto& row:matrix) {
+            auto* p=row.cells.front();
+            if (!p || p->kind!=PatternKind::Literal) continue;
+            if (!type.is_integer()) return omit();
+            const auto& bits=p->literal->bits;
+            if (type.is_signed()) {
+                if (bits.isSignedIntN(32)) seen.insert(bits.getSExtValue());
+            } else if (bits.isIntN(32)) seen.insert(bits.getZExtValue());
+        }
+        if (!type.is_integer()) return push("_");
+        std::int64_t value=0;
+        while (seen.contains(value)) ++value;
+        if (type.is_fixed_integer() && type.bits<=32 && value>=(std::int64_t{1}<<(type.bits-type.is_signed()))) {
+            if (!type.is_signed()) return omit();
+            value=-1;
+            while (seen.contains(value)) --value;
+            if (value<-(std::int64_t{1}<<(type.bits-1))) return omit();
+        }
+        push(std::to_string(value));
+    }
+    std::string pattern() const {
+        return printable_ && row_.size()==1 && row_.back()!="_" ? row_.back() : std::string{};
+    }
+};
+
 class Coverage {
+    CoverageExample* example_{};
+    std::vector<std::size_t> covering_;
     std::size_t budget_{200000};
-    std::size_t depth_{};
+    compiler_stack::Guard stack_;
     Span span_;
     void tick() { if (!budget_--) fail("E_LIMIT","pattern coverage analysis budget exhausted",span_); }
+    static bool unrestricted(const TypedPattern& p) {
+        return p.kind==PatternKind::Wildcard || p.kind==PatternKind::Capture;
+    }
+    // A common set of finite literal fields partitions a product into
+    // disjoint slices. All other fields must be unrestricted. The order
+    // in the source is independent of the declaration order.
+    static bool complete_product(const std::vector<TypedPattern>& choices) {
+        if (!std::has_single_bit(choices.size())) return false;
+        std::vector<std::uint32_t> projection,fields;
+        for (const auto& choice:choices) {
+            if (choice.kind!=PatternKind::Product) return false;
+            fields.clear();
+            auto remaining=static_cast<unsigned>(std::countr_zero(choices.size()));
+            for (std::size_t i=0;i<choice.children.size();++i) {
+                const auto& cell=choice.children[i];
+                if (unrestricted(cell)) continue;
+                if (cell.kind!=PatternKind::Literal ||
+                    (cell.type.kind!=TypeKind::Bool && !cell.type.is_fixed_integer()) ||
+                    cell.type.bits>remaining) return false;
+                remaining-=cell.type.bits;
+                fields.push_back(choice.indices[i]);
+            }
+            if (remaining) return false;
+            std::sort(fields.begin(),fields.end());
+            if (projection.empty()) projection=fields;
+            else if (projection!=fields) return false;
+        }
+        return true;
+    }
     static bool any(const TypedPattern* p) {
-        return !p || p->kind==PatternKind::Wildcard || p->kind==PatternKind::Capture;
+        if (!p || unrestricted(*p)) return true;
+        if (p->kind!=PatternKind::Alternative) return false;
+        if (p->exhaustive_choices) return true;
+        // typed_pattern has already rejected unreachable alternatives.
+        // Thus a list of literals has no duplicates, as does a list of
+        // tags whose payload fields are all unconstrained. Count only
+        // these complete heads; two partial arms can share the same tag.
+        const auto& choices=p->children;
+        if (unrestricted(choices.back())) return true;
+        const auto& type=p->type;
+        if (type.is_product()) return complete_product(choices);
+        if (type.is_sum() && choices.size()==type.elements.size()) {
+            return std::all_of(choices.begin(),choices.end(),[](const TypedPattern& child) {
+                return child.kind==PatternKind::Constructor &&
+                       std::all_of(child.children.begin(),child.children.end(),unrestricted);
+            });
+        }
+        if (type.kind!=TypeKind::Bool && !type.is_fixed_integer()) return false;
+        return type.bits<64 && choices.size()==(std::uint64_t{1}<<type.bits) &&
+            std::all_of(choices.begin(),choices.end(),[](const TypedPattern& child) {
+                return child.kind==PatternKind::Literal;
+            });
+    }
+    // Each Coverage instance sees one append-only matrix of unguarded
+    // top-level rows. Literal values have already been converted to the
+    // subject type. Compare the same bits and bytes as Value::operator==.
+    std::size_t indexed_{};
+    struct LiteralOrder {
+        bool operator()(const Value* a,const Value* b) const {
+            auto width=a->bits.getBitWidth(),other=b->bits.getBitWidth();
+            if (width!=other) return width<other;
+            if (a->bits!=b->bits) return a->bits.ult(b->bits);
+            return a->data.bytes()<b->data.bytes();
+        }
+    };
+    // A row with no literal at this path must participate in every
+    // group. Store runs of indexed positions so sparse paths don't need
+    // a separate copy of every wildcard, alternative and omitted field.
+    struct LiteralGroups {
+        using Positions=std::vector<std::size_t>;
+        std::map<const Value*,Positions,LiteralOrder> groups;
+        std::vector<std::pair<std::size_t,std::size_t>> runs;
+        std::size_t count{};
+        void add(std::size_t index,const Value* value) {
+            auto& positions=groups[value];
+            if (positions.empty() || positions.back()!=index) positions.push_back(index);
+            // Multiple literals in one alternative group still index one row.
+            if (!runs.empty() && runs.back().second==index+1) return;
+            if (runs.empty() || runs.back().second!=index) runs.emplace_back(index,index+1);
+            else ++runs.back().second;
+            ++count;
+        }
+        bool allows(std::size_t index,const Positions& hits) const {
+            auto it=std::upper_bound(runs.begin(),runs.end(),index,
+                [](std::size_t i,const auto& run){ return i<run.second; });
+            return it==runs.end() || index<it->first || std::binary_search(hits.begin(),hits.end(),index);
+        }
+        PatternMatrix select(const PatternMatrix& rows,const Positions& hits) const {
+            PatternMatrix result;
+            result.reserve(rows.size()-count+hits.size());
+            auto hit=hits.begin();
+            std::size_t start=0;
+            for (auto [first,last]:runs) {
+                for (;start<first;++start) result.push_back(rows[start]);
+                while (hit!=hits.end() && *hit<last) result.push_back(rows[*hit++]);
+                start=last;
+            }
+            for (;start<rows.size();++start) result.push_back(rows[start]);
+            return result;
+        }
+    };
+    // A list suffix is relative to the end. Keep it separate from
+    // positions counted from the front, even if they coincide at one length.
+    using FieldPath=std::vector<std::pair<bool,std::size_t>>;
+    std::map<FieldPath,LiteralGroups> fields_;
+    // Field numbers are canonical even for reordered or partial named
+    // patterns. Different parent variants are already disjoint, so sharing
+    // their field numbers can only retain extra rows. A disjunction
+    // constrains only paths present in every child. These sets prove
+    // disjointness only; useful() checks correlations on the original rows.
+    using FieldValues=std::map<FieldPath,std::set<const Value*,LiteralOrder>>;
+    static FieldValues field_literals(const TypedPattern& root) {
+        struct Frame {
+            const TypedPattern* node;
+            std::size_t next{};
+            FieldValues common{};
+        };
+        FieldPath path;
+        std::vector<Frame> stack{{&root}};
+        std::vector<FieldValues> scopes(1);
+        while (!stack.empty()) {
+            auto& [p,i,common]=stack.back();
+            if (p->kind==PatternKind::Alternative) {
+                if (i) {
+                    auto part=std::move(scopes.back());
+                    scopes.pop_back();
+                    if (i==1) common=std::move(part);
+                    else for (auto it=common.begin();it!=common.end();) {
+                        auto found=part.find(it->first);
+                        if (found==part.end()) it=common.erase(it);
+                        else {
+                            it->second.merge(found->second);
+                            ++it;
+                        }
+                    }
+                }
+                if (i<p->children.size() && (!i || !common.empty())) {
+                    scopes.emplace_back();
+                    stack.push_back({&p->children[i++]});
+                    continue;
+                }
+                scopes.back().merge(common);
+            } else if ((p->kind==PatternKind::Product || p->kind==PatternKind::Constructor ||
+                        p->kind==PatternKind::Sequence) && i<p->children.size()) {
+                if (p->kind==PatternKind::Sequence) {
+                    const bool suffix=p->gap && i>=*p->gap;
+                    path.emplace_back(suffix,suffix?p->children.size()-i:i);
+                } else path.emplace_back(false,p->indices[i]);
+                stack.push_back({&p->children[i++]});
+                continue;
+            } else if (p->kind==PatternKind::Literal &&
+                       (p->type.is_integer() || p->type.is_char() || p->type.is_blob()))
+                scopes.back()[path].insert(&*p->literal);
+            stack.pop_back();
+            if (!stack.empty() && stack.back().node->kind!=PatternKind::Alternative) path.pop_back();
+        }
+        return std::move(scopes.front());
+    }
+    std::optional<PatternMatrix> matching_fields(const PatternMatrix& rows,const TypedPattern& pattern) {
+        for (;indexed_<rows.size();++indexed_) {
+            const auto* prior=rows[indexed_].cells.front();
+            if (pattern.type.is_list()) lengths_.add(indexed_,prior);
+            for (const auto& [path,values]:field_literals(*prior)) {
+                auto& group=fields_[path];
+                for (auto* value:values) group.add(indexed_,value);
+            }
+        }
+        struct Filter {
+            const LiteralGroups& group;
+            const LiteralGroups::Positions& hits;
+            std::size_t excluded() const { return group.count-hits.size(); }
+        };
+        std::vector<Filter> filters;
+        const LiteralGroups::Positions empty;
+        std::deque<LiteralGroups::Positions> unions;
+        for (const auto& [path,values]:field_literals(pattern)) {
+            auto pos=fields_.find(path);
+            if (pos==fields_.end()) continue;
+            const auto& group=pos->second;
+            const auto* matched=&empty;
+            LiteralGroups::Positions* combined=nullptr;
+            for (auto* value:values) {
+                auto found=group.groups.find(value);
+                if (found==group.groups.end()) continue;
+                if (matched==&empty) matched=&found->second;
+                else {
+                    if (!combined) combined=&unions.emplace_back(*matched);
+                    combined->insert(combined->end(),found->second.begin(),found->second.end());
+                }
+            }
+            if (combined) {
+                std::sort(combined->begin(),combined->end());
+                combined->erase(std::unique(combined->begin(),combined->end()),combined->end());
+                matched=combined;
+            }
+            if (matched->size()!=group.count) filters.push_back({group,*matched});
+        }
+        const bool exact=pattern.type.is_list() && pattern.kind==PatternKind::Sequence && !pattern.gap;
+        if (filters.empty()) {
+            if (!exact) return {};
+            PatternMatrix possible;
+            lengths_.each(rows,pattern.children.size(),[&](const PatternRow& row) {
+                possible.push_back(row);
+            });
+            return possible;
+        }
+        // Materialize the smallest set, then intersect in source order.
+        // At the root each origin is the index in the unguarded matrix.
+        auto best=std::max_element(filters.begin(),filters.end(),
+            [](const Filter& a,const Filter& b){ return a.excluded()<b.excluded(); });
+        auto selected=best->group.select(rows,best->hits);
+        for (const auto& filter:filters) {
+            if (selected.empty()) break;
+            if (&filter==&*best) continue;
+            std::erase_if(selected,[&](const PatternRow& row) {
+                return !filter.group.allows(row.origin,filter.hits);
+            });
+        }
+        if (exact) std::erase_if(selected,[&](const PatternRow& row) {
+            const auto* p=row.cells.front();
+            return p->kind==PatternKind::Sequence && !accepts_length(*p,pattern.children.size());
+        });
+        return selected;
+    }
+    std::map<const Value*,std::size_t,LiteralOrder> literals_;
+    std::optional<std::size_t> fallback_;
+    bool literal_useful(const PatternMatrix& rows,const TypedPattern* candidate,const Type& type) {
+        std::vector<const TypedPattern*> pending;
+        auto visit=[&](const TypedPattern* p,auto leaf) {
+            pending.push_back(p);
+            while (!pending.empty()) {
+                auto* cell=pending.back();
+                pending.pop_back();
+                if (cell && cell->kind==PatternKind::Alternative) {
+                    for (const auto& child:cell->children) pending.push_back(&child);
+                } else if (leaf(cell)) return true;
+            }
+            return false;
+        };
+        for (;indexed_<rows.size();++indexed_) {
+            const auto& row=rows[indexed_];
+            visit(row.cells.front(),[&](const TypedPattern* p) {
+                if (any(p)) fallback_=row.origin;
+                else if (p->kind==PatternKind::Literal) literals_.try_emplace(&*p->literal,row.origin);
+                // A runtime value test never proves static coverage.
+                return false;
+            });
+        }
+        if (fallback_) {
+            covering_.push_back(*fallback_);
+            return false;
+        }
+        const bool full=type.is_fixed_integer() && type.bits<64 &&
+                        literals_.size()==(std::uint64_t{1}<<type.bits);
+        // Keep the existing choice of example for a missing scalar.
+        if (example_) return !full && useful(rows,{{candidate}},{&type});
+        return visit(candidate,[&](const TypedPattern* p) {
+            if (p && p->kind==PatternKind::Literal) {
+                auto found=literals_.find(&*p->literal);
+                if (found==literals_.end()) return true;
+                covering_.push_back(found->second);
+                return false;
+            }
+            if (!full) return true;
+            for (const auto& entry:literals_) covering_.push_back(entry.second);
+            return false;
+        });
     }
     void expand(PatternMatrix& out,PatternRow row) {
         tick();
-        if (!row.empty() && row[0] && row[0]->kind==PatternKind::Alternative) {
-            auto* alt=row[0];
-            for (const auto& child:alt->children) { row[0]=&child; expand(out,row); }
+        if (!row.cells.empty() && !any(row.cells[0]) && row.cells[0]->kind==PatternKind::Alternative) {
+            auto* alt=row.cells[0];
+            for (const auto& child:alt->children) { row.cells[0]=&child; expand(out,row); }
         } else out.push_back(std::move(row));
+    }
+    // Decide only complete containment or disjointness. Partial overlaps,
+    // nested alternatives still use ordinary specialization.
+    enum class Relation { Covers, Disjoint, Unknown };
+    using PatternPair=std::pair<const TypedPattern*,const TypedPattern*>;
+    static bool accepts_length(const TypedPattern& p,std::size_t n) {
+        return p.gap?n>=p.children.size():n==p.children.size();
+    }
+    // Keep exact lengths separate from rows that may match several
+    // lengths. Merge by local position so diagnostic origins keep their
+    // source order even when exact and variable rows are interleaved.
+    struct LengthIndex {
+        std::map<std::size_t,std::vector<std::size_t>> exact;
+        std::vector<std::size_t> other;
+
+        void add(std::size_t index,const TypedPattern* p) {
+            if (p && p->kind==PatternKind::Sequence && !p->gap)
+                exact[p->children.size()].push_back(index);
+            else other.push_back(index);
+        }
+        template<class Visit>
+        void each(const PatternMatrix& rows,std::size_t n,Visit visit) const {
+            auto next=other.begin();
+            auto variable=[&](std::size_t end) {
+                while (next!=other.end() && *next<end) {
+                    const auto& row=rows[*next++];
+                    auto* p=row.cells.front();
+                    if (!p || p->kind!=PatternKind::Sequence || accepts_length(*p,n)) visit(row);
+                }
+            };
+            if (auto found=exact.find(n);found!=exact.end()) {
+                for (auto index:found->second) {
+                    variable(index);
+                    visit(rows[index]);
+                }
+            }
+            variable(rows.size());
+        }
+    };
+    LengthIndex lengths_;
+    // Return the length relation and enqueue the element comparisons
+    // needed to prove it. Never materialize the unobserved middle.
+    static Relation align_sequences(const TypedPattern& a,const TypedPattern& b,
+                                    std::vector<PatternPair>& pending) {
+        const auto na=a.children.size(),nb=b.children.size();
+        if (!a.type.is_array() && a.gap && b.gap) {
+            // At variable lengths only positions anchored to the same
+            // end always coincide. An opposite-end constraint may meet
+            // this one at a short length but cannot prove disjointness.
+            for (std::size_t i=0;i<na;++i) {
+                if (any(&a.children[i])) continue;
+                const TypedPattern* cell=nullptr;
+                if (i<*a.gap) {
+                    if (i<*b.gap) cell=&b.children[i];
+                } else if (na-i<=nb-*b.gap) cell=&b.children[nb-(na-i)];
+                pending.emplace_back(&a.children[i],cell);
+            }
+            return na<=nb?Relation::Covers:Relation::Unknown;
+        }
+        // A fixed array or an exact pattern leaves at most one common
+        // length. At that length even opposite ends can be compared.
+        const auto n=a.type.is_array()?a.type.extent:!a.gap?na:nb;
+        if (!accepts_length(a,n) || !accepts_length(b,n)) return Relation::Disjoint;
+        for (std::size_t i=0;i<na;++i) {
+            if (any(&a.children[i])) continue;
+            const auto pos=a.gap && i>=*a.gap?n-(na-i):i;
+            const TypedPattern* cell=nullptr;
+            if (!b.gap || pos<*b.gap) cell=&b.children[pos];
+            else if (n-pos<=nb-*b.gap) cell=&b.children[nb-(n-pos)];
+            pending.emplace_back(&a.children[i],cell);
+        }
+        return !a.type.is_array() && b.gap?Relation::Unknown:Relation::Covers;
+    }
+    Relation compare_cells(const TypedPattern* prior,const TypedPattern* wanted,
+                           std::vector<PatternPair>& pending) {
+        // An unknown field does not prevent a sibling from proving that
+        // the two products are disjoint. Check every remaining pair.
+        auto relation=Relation::Covers;
+        pending.clear();
+        pending.emplace_back(prior,wanted);
+        while (!pending.empty()) {
+            auto [a,b]=pending.back();
+            pending.pop_back();
+            if (any(a)) continue;
+            if (any(b) || a->kind!=b->kind) {
+                relation=Relation::Unknown;
+                continue;
+            }
+            if (a->kind==PatternKind::Literal) {
+                if (*a->literal!=*b->literal) return Relation::Disjoint;
+                continue;
+            }
+            if (a->kind==PatternKind::Sequence) {
+                const auto aligned=align_sequences(*a,*b,pending);
+                if (aligned==Relation::Disjoint) return aligned;
+                if (aligned==Relation::Unknown) relation=aligned;
+                continue;
+            }
+            if (a->kind!=PatternKind::Constructor && a->kind!=PatternKind::Product) {
+                relation=Relation::Unknown;
+                continue;
+            }
+            if (a->variant!=b->variant) return Relation::Disjoint;
+            if (a->indices==b->indices) {
+                for (std::size_t i=0;i<a->children.size();++i)
+                    pending.emplace_back(&a->children[i],&b->children[i]);
+                continue;
+            }
+            // Named fields can be reordered or omitted via a rest pattern.
+            // Only fields constrained by the prior row need comparison.
+            std::map<std::uint32_t,const TypedPattern*> fields;
+            for (std::size_t i=0;i<b->children.size();++i)
+                fields.emplace(b->indices[i],&b->children[i]);
+            for (std::size_t i=0;i<a->children.size();++i) {
+                auto it=fields.find(a->indices[i]);
+                pending.emplace_back(&a->children[i],it==fields.end()?nullptr:it->second);
+            }
+        }
+        return relation;
+    }
+    // Drop a deterministic prefix in one pass over indices. Copying the
+    // tail at every column keeps quadratically many pointers alive.
+    std::optional<bool> flat_prefix(const PatternMatrix& source,const PatternRow& candidate,
+                                    const PatternTypes& types) {
+        const bool compact=CoverageExample::fits(types.size());
+        if (compact && (types.size()==1 || !any(source.front().cells.front()))) return {};
+        std::vector<const PatternRow*> rows,next;
+        std::vector<PatternPair> pending;
+        for (const auto& row:source) rows.push_back(&row);
+        std::size_t offset=0;
+        for (;offset<types.size();++offset) {
+            auto* p=candidate.cells[offset];
+            const auto& type=*types[offset];
+            const TypedPattern* seen=nullptr;
+            bool branch=false;
+            next.clear();
+            for (auto* row:rows) {
+                auto* cell=row->cells[offset];
+                if (any(cell)) {
+                    next.push_back(row);
+                    continue;
+                }
+                // For short examples consume only columns that every
+                // previous row ignores. A wildcard then describes the
+                // entire missing slice without choosing an arbitrary head.
+                if (compact) {
+                    branch=true;
+                    break;
+                }
+                // If just one Bool value or one of several tags occurs,
+                // another head tests exactly the wildcard rows. If these
+                // cover the tail, they also cover the mentioned head.
+                if (any(p)) {
+                    if (type.kind==TypeKind::Bool && cell->kind==PatternKind::Literal &&
+                        (!seen || *seen->literal==*cell->literal)) {
+                        seen=cell;
+                        continue;
+                    }
+                    if (type.is_sum() && type.elements.size()>1 && cell->kind==PatternKind::Constructor &&
+                        (!seen || seen->variant==cell->variant)) {
+                        seen=cell;
+                        continue;
+                    }
+                    branch=true;
+                    break;
+                }
+                auto relation=compare_cells(cell,p,pending);
+                if (relation==Relation::Unknown) {
+                    branch=true;
+                    break;
+                }
+                if (relation==Relation::Covers) next.push_back(row);
+            }
+            if (branch) break;
+            if (next.empty()) return true;
+            rows.swap(next);
+        }
+        if (!offset) return {};
+        if (offset==types.size()) {
+            if (!example_) covering_.push_back(rows.front()->origin);
+            return false;
+        }
+        auto tail=[offset](const PatternRow& row) {
+            return PatternRow{{row.cells.begin()+offset,row.cells.end()},row.origin};
+        };
+        PatternMatrix matrix;
+        for (auto* row:rows) matrix.push_back(tail(*row));
+        if (!useful(matrix,tail(candidate),{types.begin()+offset,types.end()})) return false;
+        if (example_ && compact)
+            for (std::size_t i=0;i<offset;++i) example_->push("_");
+        return true;
     }
     struct Head {
         enum Kind { Product, Variant, Literal, Default } kind;
@@ -2200,9 +3714,9 @@ class Coverage {
     };
     std::optional<PatternRow> specialize(const PatternRow& row,const Head& head) {
         tick();
-        auto* p=row[0];
+        auto* p=row.cells[0];
         const auto n=head.fields?head.fields->size():0;
-        PatternRow result(n,nullptr);
+        PatternRow result{std::vector<const TypedPattern*>(n),row.origin};
         if (!any(p)) {
             // Runtime value tests do not statically cover any particular
             // constructor; they can never establish exhaustiveness.
@@ -2213,10 +3727,10 @@ class Coverage {
                 if (head.kind==Head::Variant) {
                     if (p->kind!=PatternKind::Constructor || p->variant!=head.tag) return {};
                 } else if (p->kind!=PatternKind::Product) return {};
-                for (std::size_t i=0;i<p->children.size();++i) result[p->indices[i]]=&p->children[i];
+                for (std::size_t i=0;i<p->children.size();++i) result.cells[p->indices[i]]=&p->children[i];
             }
         }
-        result.insert(result.end(),row.begin()+1,row.end());
+        result.cells.insert(result.cells.end(),row.cells.begin()+1,row.cells.end());
         return result;
     }
     bool head_useful(const PatternMatrix& matrix,const PatternRow& candidate,const PatternTypes& types,const Head& head) {
@@ -2227,88 +3741,369 @@ class Coverage {
         PatternTypes columns;
         if (head.fields) for (const auto& field:*head.fields) columns.push_back(&field);
         columns.insert(columns.end(),types.begin()+1,types.end());
-        return useful(specialized,*selected,columns);
+        if (!useful(specialized,*selected,columns)) return false;
+        if (example_) {
+            const auto& type=*types.front();
+            switch (head.kind) {
+            case Head::Variant: {
+                const auto& name=type.fields[head.tag];
+                if (inferred_errors(type) || (head.fields->empty() && (name.empty() || name.front()<'A' || name.front()>'Z')))
+                    example_->omit();
+                else example_->group(name,head.fields->size());
+                break;
+            }
+            case Head::Product:
+                if (type.is_tuple() || type.kind==TypeKind::Record)
+                    example_->group(type.is_tuple()?"":"record",head.fields->size(),&type);
+                else example_->omit(); // a struct may have inaccessible fields
+                break;
+            case Head::Literal:
+                example_->push(head.literal->str());
+                break;
+            case Head::Default:
+                example_->remaining(type,matrix);
+                break;
+            }
+        }
+        return true;
+    }
+    // Within this column two literals have identical remaining checks
+    // when they select the same rows before expansion. Wildcard rows are
+    // shared by every group. Use local positions rather than arm origins:
+    // different choices of one earlier arm can have different tails.
+    bool literal_branches(const PatternMatrix& matrix,const PatternRow& candidate,
+                          const PatternTypes& types,const std::vector<std::size_t>& parents,
+                          const TypedPattern* alternatives=nullptr) {
+        LiteralGroups literals;
+        for (std::size_t i=0;i<matrix.size();++i) {
+            auto* cell=matrix[i].cells.front();
+            if (cell && cell->kind==PatternKind::Literal) literals.add(i,&*cell->literal);
+        }
+        std::set<LiteralGroups::Positions> checked;
+        auto visit=[&](const PatternRow& row,const Value* literal) {
+            const auto& hits=literals.groups[literal];
+            // Without expansion each nonempty group has distinct rows.
+            // Several absent literals can still share the empty group.
+            if (hits.empty() || !parents.empty()) {
+                LiteralGroups::Positions signature;
+                for (auto index:hits) signature.push_back(parents[index]);
+                if (!checked.insert(std::move(signature)).second) return false;
+            }
+            auto group=literals.select(matrix,hits);
+            return head_useful(group,row,types,{Head::Literal,0,literal});
+        };
+        if (alternatives) {
+            auto row=candidate;
+            for (const auto& choice:alternatives->children) {
+                row.cells.front()=&choice;
+                if (visit(row,&*choice.literal)) return true;
+            }
+            return false;
+        }
+        if (literals.groups.size()<(std::uint64_t{1}<<types.front()->bits)) return true;
+        // Preserve the choice of the first printable missing example.
+        std::map<std::string,const Value*> ordered;
+        for (const auto& entry:literals.groups) ordered.emplace(entry.first->str(),entry.first);
+        for (const auto& entry:ordered) if (visit(candidate,entry.second)) return true;
+        return false;
+    }
+    // An alternative containing constructors may also have equivalent
+    // tails. Drop its head only if each earlier pattern covers this whole
+    // choice or is disjoint. A partial overlap needs payload specialization.
+    bool composite_branches(const PatternMatrix& source,const PatternMatrix& matrix,
+                            const PatternRow& candidate,const PatternTypes& types,
+                            const std::vector<std::size_t>& parents) {
+        std::set<std::vector<std::size_t>> checked;
+        std::vector<PatternPair> pending;
+        PatternTypes remaining(types.begin()+1,types.end());
+        PatternRow tail{{candidate.cells.begin()+1,candidate.cells.end()},candidate.origin};
+        for (const auto& choice:candidate.cells.front()->children) {
+            std::vector<std::size_t> matches;
+            bool partial=false;
+            for (std::size_t i=0;i<matrix.size();) {
+                // All expansions of a single cell have the same tail.
+                // One covering choice suffices even if another overlaps
+                // only partially (for example a suffix and a prefix).
+                const auto first=i;
+                const auto index=parents.empty()?i:parents[i];
+                auto relation=Relation::Disjoint;
+                do {
+                    if (relation!=Relation::Covers) {
+                        tick();
+                        auto part=compare_cells(matrix[i].cells.front(),&choice,pending);
+                        if (part!=Relation::Disjoint) relation=part;
+                    }
+                    ++i;
+                } while (!parents.empty() && i<matrix.size() && parents[i]==index);
+                // Several choices of the same original row can cover
+                // this head jointly. Test their union in isolation, then
+                // discard its evidence: only a complete tail proves that
+                // this row contributes to an unreachable case.
+                if (relation==Relation::Unknown && i-first>1 && types.size()>1) {
+                    const auto before=covering_.size();
+                    if (!useful({{{source[index].cells.front()},source[index].origin}},
+                                {{&choice}},{types.front()}))
+                        relation=Relation::Covers;
+                    covering_.resize(before);
+                }
+                if (relation==Relation::Unknown) {
+                    partial=true;
+                    break;
+                }
+                if (relation==Relation::Covers) matches.push_back(index);
+            }
+            if (partial) {
+                auto row=candidate;
+                row.cells.front()=&choice;
+                if (useful(matrix,row,types)) return true;
+                continue;
+            }
+            if (!checked.insert(matches).second) continue;
+            PatternMatrix rows;
+            for (auto index:matches) {
+                const auto& row=source[index];
+                rows.push_back({{row.cells.begin()+1,row.cells.end()},row.origin});
+            }
+            if (useful(rows,tail,remaining)) return true;
+        }
+        return false;
     }
     bool sequence_useful(const PatternMatrix& matrix,const PatternRow& candidate,const PatternTypes& types) {
         // Once the widest prefix and suffix no longer overlap, all greater
         // lengths have the same constraints, except for exact-length rows.
-        std::size_t prefix=0,suffix=0,after_exact=0;
+        std::size_t prefix=0,suffix=0,after_exact=0,latest_gap=0;
         auto inspect=[&](const TypedPattern* p) {
             if (!p || p->kind!=PatternKind::Sequence) return;
             if (p->gap) {
+                latest_gap=std::max(latest_gap,p->children.size());
                 prefix=std::max(prefix,*p->gap);
                 suffix=std::max(suffix,p->children.size()-*p->gap);
             } else after_exact=std::max(after_exact,p->children.size()+1);
         };
-        inspect(candidate.front());
-        for (const auto& row:matrix) inspect(row.front());
+        inspect(candidate.cells.front());
+        for (const auto& row:matrix) inspect(row.cells.front());
         const auto& type=*types.front();
         auto first=std::size_t{0},last=std::max(prefix+suffix,after_exact);
         if (type.is_array()) first=last=type.extent;
-        else if (!any(candidate.front())) {
-            first=candidate.front()->children.size();
-            if (!candidate.front()->gap) last=first;
+        else if (!any(candidate.cells.front())) {
+            first=candidate.cells.front()->children.size();
+            if (!candidate.cells.front()->gap) last=first;
         }
+        LengthIndex lengths;
+        if (first<last && after_exact)
+            for (std::size_t i=0;i<matrix.size();++i) lengths.add(i,matrix[i].cells.front());
         for (auto n=first;n<=last;++n) {
-            // Compress the uninspected middle, including for large Arrays.
-            auto width=std::min(n,std::max(prefix+suffix,after_exact));
-            auto project=[&](const PatternRow& row)->std::optional<PatternRow> {
+            // Once all gap rows apply, the separated ends at the final
+            // length represent the whole remaining interval. Copy both
+            // ends of any shorter list into those independent columns
+            // (duplicating overlapping cells). A covering gap row still
+            // matches the original list. Exact rows can only add coverage.
+            // Keep checking short lengths first for diagnostic examples.
+            const bool show_length=example_ && !type.is_array() && CoverageExample::fits(n);
+            if (n<last && n>=latest_gap && !show_length) n=last;
+            // A long exact row should not force us to materialize its
+            // entire length after it has expired.
+            auto width=n>=after_exact && !show_length?std::min(n,prefix+suffix):n;
+            std::size_t active_prefix=0,active_suffix=0;
+            bool exact=false;
+            auto applies=[&](const PatternRow& row) {
                 tick();
-                const auto* p=row.front();
-                if (!any(p) && (p->kind!=PatternKind::Sequence ||
-                    (p->gap?n<p->children.size():n!=p->children.size()))) return {};
+                const auto* p=row.cells.front();
+                return any(p) || (p->kind==PatternKind::Sequence && accepts_length(*p,n));
+            };
+            if (!applies(candidate)) continue;
+            const PatternRow* covered=nullptr;
+            std::vector<const PatternRow*> active;
+            auto include=[&](const PatternRow& row) {
+                if (covered || !applies(row)) return;
+                const auto* p=row.cells.front();
+                // A length-only row can discharge the whole projection,
+                // but only if it places no conditions on sibling columns.
+                if (std::all_of(row.cells.begin()+1,row.cells.end(),any) &&
+                    (any(p) || std::all_of(p->children.begin(),p->children.end(),
+                        [](const TypedPattern& child){ return any(&child); })))
+                    covered=&row;
+                else active.push_back(&row);
+            };
+            if (lengths.exact.empty()) {
+                for (const auto& row:matrix) include(row);
+            } else lengths.each(matrix,n,include);
+            if (covered) {
+                if (!example_) covering_.push_back(covered->origin);
+                const auto* p=covered->cells.front();
+                if (any(p) || p->gap) return false;
+                continue;
+            }
+            if (active.empty() && !example_) return true;
+            auto project=[&](const PatternRow& row) {
+                const auto* p=row.cells.front();
+                if (!any(p)) {
+                    if (!p->gap) exact=true;
+                    else {
+                        active_prefix=std::max(active_prefix,*p->gap);
+                        active_suffix=std::max(active_suffix,p->children.size()-*p->gap);
+                    }
+                }
                 if (width>budget_) fail("E_LIMIT","sequence coverage budget exhausted",span_);
                 budget_-=width;
-                PatternRow result(width,nullptr);
+                PatternRow result{std::vector<const TypedPattern*>(width),row.origin};
                 if (!any(p)) for (std::size_t i=0;i<p->children.size();++i) {
                     auto index=p->gap && i>=*p->gap?width-(p->children.size()-i):i;
-                    result[index]=&p->children[i];
+                    result.cells[index]=&p->children[i];
                 }
-                result.insert(result.end(),row.begin()+1,row.end());
+                result.cells.insert(result.cells.end(),row.cells.begin()+1,row.cells.end());
                 return result;
             };
             auto selected=project(candidate);
-            if (!selected) continue;
             PatternMatrix rows;
-            for (const auto& row:matrix) if (auto match=project(row)) rows.push_back(std::move(*match));
+            for (auto* row:active) rows.push_back(project(*row));
             PatternTypes columns(width,&type.elements.front());
             columns.insert(columns.end(),types.begin()+1,types.end());
-            if (useful(rows,*selected,columns)) return true;
+            if (useful(rows,selected,columns)) {
+                if (example_) {
+                    // A rest marker in a List would include shorter lengths
+                    // where exact rows or overlapping ends can cover it.
+                    if (width<n && !type.is_array()) example_->omit();
+                    else example_->sequence(width,width==n?std::nullopt:std::optional(prefix));
+                }
+                return true;
+            }
+            // The rows that just proved coverage work at every greater
+            // length if none expires and their ends no longer overlap.
+            // Inactive longer patterns can only add coverage.
+            if (!exact && active_prefix+active_suffix<=n) break;
         }
         return false;
     }
 public:
     explicit Coverage(Span span):span_(std::move(span)) {}
+    // A loop may skip only values with no Result obligations. Probe each
+    // path to a Result independently with unrestricted siblings, e.g.
+    // (_, Some(_)) for enumerate(Option[Result[T,E]]). No cross product
+    // of sibling tags is needed. Collections stay opaque and conservative.
+    bool skips_result(const PatternMatrix& rows,const Type& type,const ViewBounds* view) {
+        TypedPattern root{PatternKind::Wildcard,type,{},{},{},{},{},{},span_};
+        auto visit=[&](auto&& self,TypedPattern& node) -> bool {
+            stack_.check();
+            tick();
+            const auto& current=node.type;
+            if (current.is_result() || (!current.is_product() && !current.is_sum()))
+                return subject_useful(rows,&root,type,view);
+            auto fields=[&](const Type& payload) {
+                for (std::uint32_t i=0;i<payload.elements.size();++i) {
+                    const auto& field=payload.elements[i];
+                    if (!field.contains_result()) continue;
+                    node.indices.push_back(i);
+                    node.children.push_back({PatternKind::Wildcard,field,{},{},{},{},{},{},span_});
+                    if (self(self,node.children.back())) return true;
+                    node.children.pop_back();
+                    node.indices.pop_back();
+                }
+                return false;
+            };
+            if (current.is_product()) {
+                node.kind=PatternKind::Product;
+                return fields(current);
+            }
+            node.kind=PatternKind::Constructor;
+            for (std::uint32_t tag=0;tag<current.elements.size();++tag) {
+                node.variant=tag;
+                if (fields(current.elements[tag])) return true;
+            }
+            return false;
+        };
+        return visit(visit,root);
+    }
+    void require_reachable(const PatternMatrix& rows,const TypedPattern& pattern,const Type& type,
+                           const ViewBounds* view,bool alternative=false) {
+        if (subject_useful(rows,&pattern,type,view)) return;
+        // A single arm can cover many subtrees or sequence lengths. Show
+        // it once, in source order, regardless of traversal order.
+        std::sort(covering_.begin(),covering_.end());
+        covering_.erase(std::unique(covering_.begin(),covering_.end()),covering_.end());
+        std::string message=alternative?"unreachable alternative pattern":"unreachable case";
+        std::string noun=alternative?"alternative":"case";
+        if (covering_.size()>1)
+            message+=". "+std::to_string(covering_.size())+" earlier "+noun+"s together cover this pattern";
+        std::vector<RelatedSpan> related;
+        for (auto index:covering_) {
+            auto label=covering_.size()==1?"this earlier "+noun+" covers the entire pattern":"covering "+noun;
+            related.push_back({std::move(label),rows[index].cells.front()->span,RelatedSpan::Kind::PatternCoverage});
+        }
+        fail("E_PATTERN",std::move(message),pattern.span,std::move(related));
+    }
     bool subject_useful(const PatternMatrix& rows,const TypedPattern* pattern,const Type& type,
-                        const ViewBounds* view) {
-        if (!view || !type.is_array()) return useful(rows,{pattern},{&type});
+                        const ViewBounds* view,std::optional<std::uint32_t>* uncovered=nullptr,
+                        CoverageExample* example=nullptr) {
+        example_=example;
+        covering_.clear();
+        if (type.is_integer() || type.is_char() || type.is_blob())
+            return literal_useful(rows,pattern,type);
+        if (pattern && !rows.empty() && (!view || !type.is_array()) &&
+            (type.is_product() || type.is_sum() || type.is_collection())) {
+            if (auto filtered=matching_fields(rows,*pattern))
+                return useful(*filtered,{{pattern}},{&type},uncovered);
+        }
+        if (!view || !type.is_array()) return useful(rows,{{pattern}},{&type},uncovered);
         auto logical=type;
         for (auto extent:view->extents) {
             logical.extent=extent;
-            if (useful(rows,{pattern},{&logical})) return true;
+            if (useful(rows,{{pattern}},{&logical})) return true;
         }
         return false;
     }
-    bool useful(const PatternMatrix& source,const PatternRow& candidate,const PatternTypes& types) {
+    bool useful(const PatternMatrix& source,const PatternRow& candidate,const PatternTypes& types,
+                std::optional<std::uint32_t>* uncovered=nullptr) {
+        // Only the final top-level query requests a witness. Recursive
+        // payload checks must never replace it with an inner variant.
         tick();
-        struct Guard { std::size_t& depth; ~Guard(){--depth;} } guard{depth_};
-        if (++depth_>1024) fail("E_LIMIT","pattern coverage column depth exceeded",span_);
-        if (source.empty()) return true;
-        if (candidate.empty()) return false;
-        for (const auto& row:source) if (std::all_of(row.begin(),row.end(),any)) return false;
-        PatternMatrix matrix;
-        for (const auto& row:source) expand(matrix,row);
-        auto* p=candidate[0];
-        if (p && p->kind==PatternKind::Value) {
-            auto possible=candidate; possible[0]=nullptr;
-            return useful(matrix,possible,types);
+        stack_.check();
+        if (source.empty()) {
+            if (example_) example_->begin(types.size());
+            // All cases may have guards, so no row guarantees coverage.
+            if (uncovered && !types.empty() && types[0]->is_sum() && !types[0]->fields.empty()) *uncovered=0;
+            return true;
         }
-        if (p && p->kind==PatternKind::Alternative) {
-            auto row=candidate;
-            for (const auto& child:p->children) { row[0]=&child; if (useful(matrix,row,types)) return true; }
+        // An empty row also covers the whole remaining product.
+        for (const auto& row:source) if (std::all_of(row.cells.begin(),row.cells.end(),any)) {
+            if (!example_) covering_.push_back(row.origin);
             return false;
         }
+        if (auto result=flat_prefix(source,candidate,types)) {
+            if (*result && example_ && !CoverageExample::fits(types.size())) example_->omit();
+            return *result;
+        }
+        auto* p=candidate.cells[0];
         const auto& type=*types[0];
+        const bool alternative=p && p->kind==PatternKind::Alternative && !any(p);
+        // A borrowed range can have a different extent from its backing
+        // array. Keep those queries on the logical-length path.
+        const bool composite=alternative && !example_ && (type.is_sum() || type.is_product() ||
+            (type.is_collection() && types.size()>1));
+        const bool choices=alternative &&
+            (type.is_integer() || type.is_char() || type.is_blob()) &&
+            std::all_of(p->children.begin(),p->children.end(),[](const TypedPattern& child) {
+                return child.kind==PatternKind::Literal;
+            });
+        PatternMatrix matrix;
+        const bool track_parents=composite || choices || (type.is_fixed_integer() && any(p));
+        std::vector<std::size_t> parents;
+        for (std::size_t i=0;i<source.size();++i) {
+            expand(matrix,source[i]);
+            if (track_parents) parents.resize(matrix.size(),i);
+        }
+        if (matrix.size()==source.size()) parents.clear();
+        if (choices) return literal_branches(matrix,candidate,types,parents,p);
+        if (composite) return composite_branches(source,matrix,candidate,types,parents);
+        if (p && p->kind==PatternKind::Value) {
+            auto possible=candidate; possible.cells[0]=nullptr;
+            return useful(matrix,possible,types);
+        }
+        if (alternative) {
+            auto row=candidate;
+            for (const auto& child:p->children) { row.cells[0]=&child; if (useful(matrix,row,types)) return true; }
+            return false;
+        }
         if (type.is_collection()) return sequence_useful(matrix,candidate,types);
         if (!any(p)) {
             if (p->kind==PatternKind::Literal) return head_useful(matrix,candidate,types,{Head::Literal,0,&*p->literal});
@@ -2318,7 +4113,10 @@ public:
         }
         if (type.is_sum()) {
             for (std::uint32_t i=0;i<type.elements.size();++i)
-                if (head_useful(matrix,candidate,types,{Head::Variant,i,nullptr,&type.elements[i].elements})) return true;
+                if (head_useful(matrix,candidate,types,{Head::Variant,i,nullptr,&type.elements[i].elements})) {
+                    if (uncovered) *uncovered=i;
+                    return true;
+                }
             return false;
         }
         if (type.is_product()) return head_useful(matrix,candidate,types,{Head::Product,0,nullptr,&type.elements});
@@ -2331,19 +4129,35 @@ public:
         // Integer domains: wildcard rows cover the unseen values. If all
         // finite bit patterns have been explicitly mentioned, check those
         // heads instead (no large-domain enumeration).
+        const auto before_default=covering_.size();
         if (!head_useful(matrix,candidate,types,{Head::Default})) return false;
         if (!type.is_fixed_integer() || type.bits>=63) return true;
-        std::map<std::string,const Value*> literals;
-        for (const auto& row:matrix) if (!any(row[0]) && row[0]->kind==PatternKind::Literal)
-            literals.emplace(row[0]->literal->str(),&*row[0]->literal);
-        if (literals.size()<(std::uint64_t(1)<<type.bits)) return true;
-        for (auto [name,literal]:literals) { (void)name; if (head_useful(matrix,candidate,types,{Head::Literal,0,literal})) return true; }
-        return false;
+        if (matrix.size()<(std::uint64_t{1}<<type.bits)) return true;
+        // Never reuse a proof from the speculative default branch.
+        covering_.resize(before_default);
+        return literal_branches(matrix,candidate,types,parents);
     }
 };
 
 class Resolver {
     compiler_stack::Guard stack_;
+    std::optional<RelatedSpan> return_gap_;
+    static std::string uncovered_case(const Type& type,std::optional<std::uint32_t> index,
+                                      const CoverageExample& example) {
+        if (index && inferred_errors(type))
+            return "match does not cover every error of type "+type.type_arguments.at(*index).display();
+        auto pattern=example.pattern();
+        if (index) {
+            const auto& variant=type.fields.at(*index);
+            auto text="match may miss values of variant '"+variant+"'";
+            if (!pattern.empty() && pattern!=variant && pattern!=variant+"(_)")
+                text+=" (example pattern: "+pattern+")";
+            return text;
+        }
+        return pattern.empty()?std::string{}:"match does not guarantee coverage of pattern "+pattern;
+    }
+    ConstantCalls* constant_calls_{};
+    bool constant_initializer_=false;
     Limits limits_;
     const Signatures& signatures_;
     const SourceNamespaces* namespaces_;
@@ -2351,6 +4165,82 @@ class Resolver {
     Signatures& dependencies_;
     NameLookups& name_lookups_;
     std::unordered_map<std::string, std::vector<LocalId>> bindings_;
+    // A named generic function has no runtime environment. Bind its resolved
+    // identity once, but specialize independently at each use. The LocalId
+    // participates in lexical shadowing only, never in value reads or captures.
+    struct GenericAlias {
+        std::string target;
+        TypeArguments prefix;
+        Span declaration;
+        std::string spelling;
+        TypeArguments arguments(const Expr& use) const {
+            if (prefix.empty()) return use.specialization;
+            if (use.specialization.empty()) return prefix;
+            auto types=prefix.values();
+            const auto& rest=use.specialization.values();
+            types.insert(types.end(),rest.begin(),rest.end());
+            return TypeArguments(std::move(types));
+        }
+    };
+    std::map<LocalId,GenericAlias> aliases_;
+    const GenericAlias* generic_alias(const std::string& name) const {
+        if (aliases_.empty()) return nullptr;
+        auto binding=bindings_.find(name);
+        if (binding==bindings_.end()) return nullptr;
+        auto alias=aliases_.find(binding->second.back());
+        return alias==aliases_.end()?nullptr:&alias->second;
+    }
+    // Only a failed comparison with a slot fixed by this binding is
+    // evidence. A shape mismatch or a type added at the call site is not.
+    std::vector<RelatedSpan> binding_origin(const Expr& input,const Signature& sig,
+                                            const std::string& target,const ArgumentInference& evidence) const {
+        if (!evidence.conflict || input.specialization.empty()) return {};
+        const auto* alias=generic_alias(input.name);
+        auto slot=*evidence.conflict;
+        if (!alias || alias->target!=target || slot>=alias->prefix.size()) return {};
+        return {{"binding '"+input.name+"' fixes '"+sig.type_parameters.at(slot)+
+                 "' to "+alias->prefix[slot].display(),alias->declaration}};
+    }
+    void bind_alias(const std::string& name,GenericAlias alias) {
+        auto id=bind(name,Type::unit(),false,alias.declaration);
+        aliases_.emplace(id,std::move(alias));
+    }
+    bool generic_binding(const Stmt& statement) {
+        const auto& value=statement.expressions.front();
+        if (value.argument_mode!=ParameterMode::Value || !value.owner_specialization.empty() ||
+            value.literal || value.target || value.slice_mask || value.joins.checked ||
+            !value.labels.empty() || !value.label_spans.empty() || !value.lambda_parameters.empty() ||
+            !value.lambda_parameter_spans.empty() || !value.steps.empty()) return false;
+        std::string target,spelling=value.name;
+        TypeArguments prefix=value.specialization;
+        if (value.kind==ExprKind::Name && value.args.empty()) {
+            if (auto prior=generic_alias(value.name)) {
+                target=prior->target;
+                spelling=prior->spelling;
+                prefix=prior->arguments(value);
+            } else {
+                if (bindings_.contains(value.name)) return false;
+                target=visible_name(value.name,value.span);
+            }
+        } else if (value.kind==ExprKind::Field) {
+            auto path=namespace_path(value);
+            if (!path) return false;
+            spelling=*path;
+            target=visible_name(*path,value.span);
+            if (target==*path) return false;
+        } else return false;
+        auto found=signatures_.find(target);
+        if (found==signatures_.end()) return false;
+        const auto& sig=found->second;
+        if (sig.constructor || sig.receiver || sig.owner_parameters || sig.missing ||
+            sig.result.returns_reader() || prefix.size()>=sig.type_parameters.size()) return false;
+        for (const auto& type:prefix.values()) check_type(type,limits_,value.span);
+        consult(found->first,sig,false);
+        if (output_.cell_output && scopes_.size()==1)
+            output_.cell_output->aliases.push_back({statement.name,found->first,spelling,prefix,statement.span,sig.type_parameters});
+        bind_alias(statement.name,{found->first,std::move(prefix),statement.span,std::move(spelling)});
+        return true;
+    }
     // Named reads use a stable token, even when a nested reader survives
     // the cleanup of its enclosing scope.
     struct ReaderBinding { ExprKind kind; bool owned; };
@@ -2376,23 +4266,30 @@ class Resolver {
         return Type::result(binary_chunks(kind)?Type::bytes():Type::text(),Type::file_error());
     }
     std::vector<std::vector<LocalId>> scopes_{1};
-    std::size_t loop_depth_{};
+    std::optional<bool> loop_has_break_; // disengaged outside a loop
     std::size_t defer_depth_{};
     // Failed inference probes still observe inputs that may change the next
     // resolution. Roll back their products, including specialization requests.
     std::vector<std::string> speculative_specializations_;
     std::size_t speculative_{};
-    std::size_t inference_work_{};
     std::size_t requested_nodes_{};
+    ArgumentMemo* argument_memo_{};
+    ArgumentFacts* shared_facts(const TypeArguments& args) {
+        if (!argument_memo_ || args.empty()) return nullptr;
+        auto owner=args.storage();
+        if (owner.use_count()<2) return nullptr;
+        return &(*argument_memo_)[owner];
+    }
     std::size_t conformance_work_{};
     class Attempt {
         Resolver& owner_;
-        std::size_t start_,locals_,references_,nested_,nested_count_;
-        bool done_{};
+        std::size_t start_,locals_,references_,nested_,nested_count_,origins_;
+        bool had_lambda_exit_,done_{};
     public:
         explicit Attempt(Resolver& owner):owner_(owner),start_(owner.speculative_specializations_.size()),locals_(owner.output_.locals.size()),
             references_(owner.output_.reference_effects.size()),nested_(owner.output_.nested.size()),
-            nested_count_(owner.output_.nested_count) { ++owner_.speculative_; }
+            nested_count_(owner.output_.nested_count),origins_(owner.origin_nodes_.size()),
+            had_lambda_exit_(owner.lambda_exit_.has_value()) { ++owner_.speculative_; }
         Attempt(const Attempt&)=delete;
         void commit() {
             done_=true;
@@ -2403,7 +4300,11 @@ class Resolver {
             auto& requests=owner_.speculative_specializations_;
             for (auto i=requests.size();i>start_;--i) owner_.output_.specializations.erase(requests[i-1]);
             requests.resize(start_);
+            owner_.aliases_.erase(owner_.aliases_.lower_bound(locals_),owner_.aliases_.end());
             owner_.output_.locals.erase(owner_.output_.locals.begin()+locals_,owner_.output_.locals.end());
+            owner_.origin_nodes_.resize(origins_);
+            if (!had_lambda_exit_) owner_.lambda_exit_.reset();
+            if (owner_.local_origins_.size()>locals_) owner_.local_origins_.resize(locals_);
             owner_.output_.reference_effects.resize(references_);
             owner_.output_.nested.resize(nested_);owner_.output_.nested_count=nested_count_;
             --owner_.speculative_;
@@ -2411,11 +4312,12 @@ class Resolver {
     };
 public:
     Resolver(const Definition& def,const Signatures& signatures,Limits limits,const SourceNamespaces* namespaces=nullptr,
-             Resolver* parent=nullptr)
+             Resolver* parent=nullptr,ArgumentMemo* memo=nullptr)
         : limits_(limits), signatures_(signatures),namespaces_(namespaces),
           output_{def.name, signature(def, limits), {}, {}, {}, def.span},
           dependencies_(parent?parent->dependencies_:output_.dependencies),
           name_lookups_(parent?parent->name_lookups_:output_.name_lookups) {
+        argument_memo_=parent?parent->argument_memo_:memo;
         output_.effect_span=def.effect_span;
         output_.entry_attribute=def.entry_attribute;
         output_.implicit_script=def.implicit_script;
@@ -2429,6 +4331,16 @@ public:
                 readers_.emplace(id,ReaderBinding{!p.type.type_arguments[0].is_text()?ExprKind::FilesChunks:ExprKind::FilesTextChunks,false});
             }
         }
+        for (const auto& alias:def.cell_aliases) {
+            if (!def.cell_mutability) fail("E_HIR","generic cell binding outside REPL",def.span);
+            auto found=signatures_.find(alias.target);
+            if (found==signatures_.end() || found->second.constructor || found->second.receiver ||
+                found->second.owner_parameters || found->second.result.returns_reader() ||
+                alias.prefix.size()>=found->second.type_parameters.size() ||
+                (alias.spelling!=alias.target && (!namespaces_ || namespaces_->lookup(alias.spelling,def.span)!=alias.target)))
+                fail("E_REPL_RELOAD","incompatible generic function for '"+alias.name+"'; restore it or use :drop "+alias.name,alias.span);
+            bind_alias(alias.name,{alias.target,alias.prefix,alias.span,alias.spelling});
+        }
         for (const auto& [index,binding]:def.numbered_parameters) {
             auto source=static_cast<LocalId>(binding.first);
             numbering_.emplace(index,Numbering{source,source+1,binding.second});
@@ -2436,6 +4348,69 @@ public:
         }
     }
 
+    Value fold_constant(const Constant& decl,ConstantCalls& calls) {
+        constant_calls_=&calls;
+        constant_initializer_=true;
+        auto result=[&]() -> Expression {
+            if (!decl.block) return expr(decl.initializer,1,decl.annotation?&*decl.annotation:nullptr);
+            if (decl.block->kind!=StmtKind::Match || decl.block->match_mode!=MatchMode::Val)
+                fail("E_HIR","invalid constant value block",decl.span);
+            auto [block,falls]=match(*decl.block,1);
+            if (!falls || !block.local) fail("E_CONST","constant block must produce a value",decl.span);
+            auto value=local_value(*block.local,decl.span);
+            output_.body.push_back(std::move(block));
+            return value;
+        }();
+        if (decl.annotation) expect(result.type,*decl.annotation,result.span);
+        const auto& t=result.type;
+        if (t==Type::unit() || t.contains_callable() || t.contains_shared() || t.contains_reader())
+            fail("E_CONST","constant requires a value without identities, callables or readers",decl.span);
+        if (result.kind==ExprKind::Literal) return *result.literal;
+        // Use the ordinary checked MIR operations and short-circuit semantics.
+        // Verify the whole reachable graph before executing any instruction.
+        // The synthetic root has an empty effect bound, including on paths
+        // skipped at run time by a conditional or short circuit.
+        output_.signature.result=t;
+        output_.signature.effect_upper=EffectMask{};
+        output_.body.push_back({StmtKind::Return,{},{std::move(result)},{},{},decl.span});
+        Module module;
+        auto emit=[&](ResolvedFunction& function,bool close) {
+            calls.specialize(function.specializations,limits_);
+            check_access(function,signatures_,function.dependencies);
+            check_must_use(function,function.dependencies,close);
+            const auto first=module.functions.size();
+            lower_bundle(function,module.functions,limits_.cleanup_expansion);
+            for (auto i=first;i<module.functions.size();++i) calls.include(module.functions[i]);
+        };
+        emit(output_,false);
+        for (std::size_t i=0;calls.next(i);++i) {
+            const auto& def=*calls.pending[i];
+            Resolver body(def,signatures_,limits_,namespaces_);
+            body.constant_calls_=&calls;
+            auto function=body.run(def);
+            emit(function,def.resource_close);
+        }
+        module.effect_requirements=calls.program.take_effect_requirements();
+        auto verified=VerifiedModule::verify(std::move(module),limits_.mir);
+        try {
+            return interpret_constant(verified,output_.name,limits_.mir.bigint_bits);
+        } catch (const Diagnostic& failure) {
+            auto related=failure.related;
+            for (auto& note:related)
+                if (note.label==detail::CallTrace::label(false) || note.label==detail::CallTrace::label(true))
+                    note.kind=RelatedSpan::Kind::ConstantCall;
+            auto context="while evaluating constant '"+display_symbol(decl.name)+"'";
+            if (!related.empty() && related.back().kind==RelatedSpan::Kind::ConstantCall &&
+                related.back().label==detail::CallTrace::label(false)) {
+                // The outermost call is the initializer itself. Show it once.
+                related.back().label=std::move(context);
+                related.back().kind=RelatedSpan::Kind::Note;
+            } else if (related.empty() || related.back().kind!=RelatedSpan::Kind::ConstantCall) {
+                throw Diagnostic(failure.code,failure.what()+std::string(" ")+context,failure.span,std::move(related));
+            } else related.push_back({std::move(context),decl.span});
+            throw Diagnostic(failure.code,failure.what(),failure.span,std::move(related));
+        }
+    }
     ResolvedFunction run(const Definition& def) {
         auto resolve_clauses=[&](const std::vector<ContractClause>& clauses,std::vector<ResolvedContract>& out) {
             auto boolean=Type::boolean();
@@ -2462,7 +4437,10 @@ public:
         if (falls && output_.signature.result != Type::unit()) {
             const auto& result=output_.signature.result;
             auto expected=pending_result(result)?"Result["+result.type_arguments[0].display()+"]":result.display();
-            fail("E_RETURN","not all normal paths return "+expected,def.span);
+            std::vector<RelatedSpan> related;
+            if (return_gap_ && !body.empty() && body.back().kind==StmtKind::Match && body.back().span==return_gap_->span)
+                related.push_back(std::move(*return_gap_));
+            fail("E_RETURN","not all normal paths return "+expected,def.span,std::move(related));
         }
         if (output_.cell_output) {
             auto& cell=*output_.cell_output;
@@ -2471,6 +4449,8 @@ public:
                 body.pop_back();
             }
             cell.bindings=std::move(scopes_.front());
+            if (!aliases_.empty())
+                std::erase_if(cell.bindings,[&](LocalId id){return aliases_.contains(id);});
             std::vector<Type> fields{cell.display?cell.display->type:Type::unit()};
             for (auto id:cell.bindings) {
                 const auto& local=output_.locals[id];
@@ -2489,50 +4469,129 @@ public:
         }
         return std::move(output_);
     }
-    enum class LambdaUse { Ordinary, Task, CollectErrors };
+    enum class LambdaUse { Ordinary, Task, CollectErrors, PropagatedStage };
     ResolvedFunction inferred_lambda_body(const Expr& body,const Type* hint,LambdaUse use) {
         task_boundary_=use==LambdaUse::Task;
         if (hint && hint->is_result()) callback_result_hint_=hint;
         // A pipeline stage or generic callback can have fully known inputs
         // while its result must still be inferred from its body.
         inferring_lambda_=true;
-        auto value=expr(body,1,use==LambdaUse::CollectErrors?hint:nullptr);
+        // A propagated stage knows its success type before its wrapper.
+        // Allow both Result and Option until the body establishes one.
+        if (use==LambdaUse::PropagatedStage) lambda_return_=LambdaReturn::Open;
+        else if (use==LambdaUse::Ordinary) {
+            if (!hint || hint->kind==TypeKind::GenericParam) lambda_return_=LambdaReturn::Open;
+            else if (is_option(*hint)) lambda_return_=LambdaReturn::Option;
+        }
+        if (use==LambdaUse::PropagatedStage) propagation_hint_=hint;
+        auto value=expr(body,1,use==LambdaUse::CollectErrors || use==LambdaUse::PropagatedStage?hint:nullptr);
+        if (lambda_exit_ && lambda_exit_->result && !value.type.is_result())
+            fail("E_INFER","lambda uses local '?' on Result but returns "+value.type.display()+
+                 ". Return Ok(value) on success or handle the error with match",lambda_exit_->site,
+                 {{"lambda result inferred here",value.span}});
+        if (lambda_exit_ && !lambda_exit_->result && !is_option(value.type))
+            fail("E_PROPAGATE","local ? on Option requires the lambda to return Option, found "+value.type.display()+
+                 ". Return Some(value) on success or handle None with match",lambda_exit_->site,
+                 {{"lambda result inferred here",value.span}});
         output_.signature.result=value.type;
         output_.body.push_back({StmtKind::Return,{}, {std::move(value)}, {},{},body.span});
-        if (inferred_boundary()) infer_boundary_result();
+        if (inferred_boundary() || (lambda_exit_ && lambda_exit_->result)) infer_boundary_result();
         return std::move(output_);
     }
 private:
     const Type* callback_result_hint_{};
+    // Only the immediate operand of '?' has a convertible error channel.
+    const Type* propagation_hint_{};
     bool task_boundary_{};
     bool inferring_lambda_{};
+    enum class LambdaReturn { Unavailable, Open, Option };
+    LambdaReturn lambda_return_{LambdaReturn::Unavailable};
+    struct LambdaExit { bool result; Span site; };
+    std::optional<LambdaExit> lambda_exit_;
+    bool open_lambda() const { return !local_block_ && lambda_return_==LambdaReturn::Open; }
     const Stmt* local_block_{};
     const Type& return_type() const {return local_block_?*local_block_->annotation:output_.signature.result;}
     RelatedSpan propagation_target() const {
         return {std::string(local_block_?"nearest do block":"enclosing function")+" returns "+return_type().display(),
                 local_block_?local_block_->span:output_.span};
     }
-    void check_propagation_operand(const Type& operand,const Span& at) const {
+    bool accepts_transposed_error(const Type& cause,const Span& at) {
+        if (inferred_boundary()) {
+            if (!callback_result_hint_) return true;
+            const auto& hint=callback_result_hint_->type_arguments[1];
+            if (symbolic(hint)) return hint.kind==TypeKind::GenericParam;
+        }
+        const auto& target=callback_result_hint_ && !local_block_?*callback_result_hint_:return_type();
+        if (!target.is_result()) return false;
+        // A hint must obey the same enum/list conversions as a real '?'.
+        // An ambiguous variant still requires a user decision.
+        bool missing=false;
+        try { adapt_error(cause,target.type_arguments[1],at,&missing); }
+        catch (const Diagnostic& d) {
+            if (d.code!="E_PROPAGATE") throw;
+            return false;
+        }
+        return !missing;
+    }
+    void check_propagation_operand(const Type& operand,const Span& at,const Type* expected) {
+        if (open_lambda()) {
+            if (!is_option(operand) && !operand.is_result())
+                fail("E_PROPAGATE","postfix ? requires Option or Result, found "+operand.display(),at);
+            if (!lambda_exit_) lambda_exit_=LambdaExit{operand.is_result(),at};
+            else if (lambda_exit_->result!=operand.is_result())
+                fail("E_PROPAGATE","cannot propagate both Option and Result from one lambda. Choose an error for None with .ok_or(error)? or use match",
+                     at,{{"other propagation in this lambda",lambda_exit_->site}});
+            return;
+        }
+        if (option_boundary()) {
+            const bool inferred=!local_block_ && lambda_return_==LambdaReturn::Option;
+            if (is_option(operand)) {
+                if (inferred && !lambda_exit_) lambda_exit_=LambdaExit{false,at};
+                return;
+            }
+            auto message="postfix ? requires Option, not "+operand.display();
+            if (operand.is_result() && is_option(operand.type_arguments[0]) &&
+                expected && expected->is_result() &&
+                expected->type_arguments[0]==operand.type_arguments[0].type_arguments[0] &&
+                expected->type_arguments[1]==operand.type_arguments[1])
+                message+=". Use .transpose()? to return None and keep the inner Result for handling";
+            else if (operand.is_result()) message+=". Handle Ok and Err with match to preserve the error, or use .ok()? to discard it";
+            auto target=inferred?RelatedSpan{"lambda must return Option",output_.span}:propagation_target();
+            fail("E_PROPAGATE",std::move(message),at,{std::move(target)});
+        }
         if (operand.is_result()) return;
         auto message="postfix ? requires Result, not "+operand.display();
         std::vector<RelatedSpan> related;
-        if (operand.is_sum() && operand.nominal=="Option") {
+        if (is_option(operand)) {
             if (inferred_boundary() || return_type().is_result()) {
-                message+=". Choose an error for None with .ok_or(error)? or .ok_or_else(() => error)?";
+                const auto& inner=operand.type_arguments[0];
+                if (inner.is_result() && expected && is_option(*expected) &&
+                    expected->type_arguments[0]==inner.type_arguments[0] &&
+                    accepts_transposed_error(inner.type_arguments[1],at))
+                    message+=". Use .transpose()? to propagate Err and keep None as an optional value";
+                else if (inner.is_result() && (!expected || inner!=*expected))
+                    message+=". Handle None and the inner Result with match";
+                else message+=". Choose an error for None with .ok_or(error)? or .ok_or_else(() => error)?";
                 if (!inferred_boundary()) related.push_back(propagation_target());
             } else {
-                message+=". Handle Some and None with match or use .value_or_else(() => default_value)";
+                message+=". Handle Some and None with match or use .value_or(default_value) or .value_or_else(() => default_value)";
                 if (!inferring_lambda_ || local_block_) related.push_back(propagation_target());
             }
         }
         fail("E_PROPAGATE",std::move(message),at,std::move(related));
     }
+    bool option_boundary() const {
+        return (!local_block_ && lambda_return_!=LambdaReturn::Unavailable) ||
+               (!inferred_boundary() && is_option(return_type()));
+    }
+    [[noreturn]] static void missing_lambda_error(const Span& span) {
+        fail("E_INFER","lambda uses local '?'. Provide a result context that establishes its Result error type",span);
+    }
     void check_propagation_target(const Span& span) const {
-        if (inferred_boundary() || return_type().is_result()) return;
+        if (inferred_boundary() || return_type().is_result() || option_boundary()) return;
         if (local_block_)
             fail("E_PROPAGATE","postfix ? targets the nearest do block, which returns "+return_type().display()+" instead of Result",span,{propagation_target()});
-        if (inferring_lambda_)
-            fail("E_INFER","lambda uses local '?'. Provide a result context that establishes its Result error type",span);
+        if (inferring_lambda_) missing_lambda_error(span);
         fail("E_PROPAGATE","postfix ? requires an enclosing Result-returning function. Handle Ok and Err with match or return a Result",span,{propagation_target()});
     }
     // One canonical set for script cells, workers and checked joins.
@@ -2568,26 +4627,33 @@ private:
         }
     };
     // The enum is already specialized, so duplicate payloads must be checked here.
-    std::optional<std::uint32_t> collected_error(const Type& actual,const Type& element,const Span& at,bool closing) {
+    std::optional<std::uint32_t> collected_error(const Type& actual,const Type& element,const Span& at,bool closing,bool* missing=nullptr) {
         if (actual==element) return {};
         const auto code=closing?"E_INTERFACE":"E_PROPAGATE";
         const auto& builtin=TypeResolver::builtin_enums();
         std::optional<std::uint32_t> tag;
         if (element.is_sum() && std::none_of(builtin.begin(),builtin.end(),[&](const auto& decl){return decl.name==element.nominal;})) {
             observe_signature("<enum:"+element.nominal+">");
+            std::vector<std::uint32_t> matches;
             for (std::uint32_t i=0;i<element.elements.size();++i) {
                 const auto& fields=element.elements[i].elements;
-                if (fields.size()!=1 || fields.front()!=actual) continue;
-                if (tag) {
-                    auto message="ambiguous error "+actual.display()+" in "+element.display()+" because both "+
-                        element.fields[*tag]+" and "+element.fields[i]+" match. Select a variant explicitly";
-                    if (closing) fail(code,std::move(message),at);
-                    fail(code,std::move(message),at,{propagation_target()});
-                }
-                tag=i;
+                if (fields.size()==1 && fields.front()==actual) matches.push_back(i);
             }
+            if (matches.size()>1) {
+                auto message="ambiguous error "+actual.display()+" in "+element.display()+" because ";
+                if (matches.size()==2) message+="both ";
+                for (std::size_t n=0;n<matches.size();++n) {
+                    if (n) message+=n+1==matches.size()?" and ":", ";
+                    message+=element.fields[matches[n]];
+                }
+                message+=" match. Select a variant explicitly";
+                if (closing) fail(code,std::move(message),at);
+                fail(code,message+" with .map_error(...) before ?",at,{propagation_target()});
+            }
+            if (!matches.empty()) tag=matches.front();
         }
         if (!tag) {
+            if (missing) { *missing=true;return {}; }
             auto message="cannot propagate error type "+actual.display()+" into "+element.display()+
                 ". Expected an exact match or a unique single-field error variant";
             if (closing) fail(code,std::move(message),at);
@@ -2596,25 +4662,25 @@ private:
         }
         return tag;
     }
-    std::optional<std::uint32_t> adapt_error(const Type& actual,const Type& target,const Span& at) {
+    std::optional<std::uint32_t> adapt_error(const Type& actual,const Type& target,const Span& at,bool* missing=nullptr) {
         if (actual==target) return {};
         const auto& element=target.is_list()?target.elements[0]:target;
         if (inferred_errors(actual)) {
             for (const auto& cause:actual.type_arguments)
-                if (cause!=target) collected_error(cause,element,at,false);
+                if (cause!=target) collected_error(cause,element,at,false,missing);
             return {};
         }
-        return collected_error(actual,element,at,false);
+        return collected_error(actual,element,at,false,missing);
     }
     std::optional<std::uint32_t> propagated_error(const Type& actual,const Span& at) {
-        if (inferred_boundary()) return {};
+        if (inferred_boundary() || open_lambda()) return {};
         return adapt_error(actual,return_type().type_arguments[1],at);
     }
     bool inferred_boundary() const {
         return !local_block_ && (pending_result(output_.signature.result) || task_boundary_ || callback_result_hint_ || output_.implicit_script || output_.cell_output.has_value());
     }
-    void expect_return(const Type& value,const Type& target,const Span& at) {
-        if (!pending_result(target)) return expect(value,target,at);
+    void expect_return(const Type& value,const Type& target,const Span& at,const Span* origin=nullptr) {
+        if (!pending_result(target)) return expect(value,target,at,origin);
         if (!value.is_result()) fail("E_TYPE","expected Result["+target.type_arguments[0].display()+
             "], found "+value.display()+"; return Ok(value), Err(cause) or another Result",at);
         expect(value.type_arguments[0],target.type_arguments[0],at);
@@ -2627,6 +4693,13 @@ private:
         std::vector<Expression*> uses,returns;
         std::vector<Type*> matches;
         const bool named=pending_result(output_.signature.result);
+        // Only a free error slot can combine the tail call with earlier
+        // exits. An explicit constructor or callback error stays binding.
+        const bool open_error=open_lambda() || (callback_result_hint_ &&
+            callback_result_hint_->type_arguments[1].kind==TypeKind::GenericParam);
+        const bool infer_tail=open_error && output_.signature.result.is_result() &&
+            output_.body.front().expressions.front().kind!=ExprKind::VariantConstruct;
+        bool missing=false;
         auto returned=[&](Expression& value) {
             if (!pending_result(value.type)) errors.add(value.type.type_arguments.at(1),value.span);
             else if (value.kind!=ExprKind::VariantConstruct || value.index!=0)
@@ -2635,21 +4708,28 @@ private:
         };
         auto expression=[&](auto&& self,Expression& e)->void {
             for (auto& arg:e.args) self(self,arg);
-            if (e.kind!=ExprKind::Propagate) return;
+            if (e.kind!=ExprKind::Propagate || !e.args.at(0).type.is_result()) return;
             const auto& candidate=e.args.at(0).type.type_arguments.at(1);
             const auto& result=output_.signature.result;
-            if (callback_result_hint_ || (task_boundary_ && result.is_result() && result.type_arguments[1].is_list())) {
+            if (callback_result_hint_ || open_lambda() || (task_boundary_ && result.is_result() && result.type_arguments[1].is_list())) {
                 if (!result.is_result()) fail("E_PROPAGATE","lambda must return Result to propagate errors",e.span);
-                e.index=adapt_error(candidate,result.type_arguments[1],e.span);
+                e.index=adapt_error(candidate,result.type_arguments[1],e.span,infer_tail?&missing:nullptr);
+                if (infer_tail) uses.push_back(&e);
                 return;
             }
             if (uses.empty()) origin=e.span;
             errors.add(candidate,e.span);
             uses.push_back(&e);
         };
-        auto statements=[&](auto&& self,std::vector<Statement>& body)->void {
+        const Expression* unused_call=nullptr;
+        auto statements=[&](auto&& self,std::vector<Statement>& body,bool in_defer)->void {
             for (auto& stmt:body) {
                 if (stmt.kind==StmtKind::LocalBlock) continue;
+                if (named && !in_defer && !unused_call && stmt.kind==StmtKind::Evaluate) {
+                    const auto& value=stmt.expressions.at(0);
+                    if (value.type.is_result() && value.type.type_arguments[0]==Type::unit() &&
+                        !pending_result(value.type)) unused_call=&value;
+                }
                 if (named && stmt.kind==StmtKind::Return) returned(stmt.expressions.at(0));
                 if (named && stmt.match_result && pending_result(*stmt.match_result)) {
                     if (stmt.match_mode!=MatchMode::Return)
@@ -2660,19 +4740,36 @@ private:
                 for (auto& access:stmt.target_path) if (access.index) expression(expression,*access.index);
                 for (auto& e:stmt.expressions) expression(expression,e);
                 if (stmt.iterator_next) expression(expression,*stmt.iterator_next);
-                self(self,stmt.body);self(self,stmt.alternate);
+                self(self,stmt.body,in_defer || stmt.kind==StmtKind::Defer);self(self,stmt.alternate,in_defer);
                 for (auto& arm:stmt.cases) {
                     if (arm.guard) expression(expression,*arm.guard);
-                    self(self,arm.body);
+                    self(self,arm.body,in_defer);
                     if (arm.value) expression(expression,*arm.value);
                 }
             }
         };
-        statements(statements,output_.body);
+        statements(statements,output_.body,false);
         if (output_.cell_output && output_.cell_output->display)
             expression(expression,*output_.cell_output->display);
-        if (named && errors.members.empty())
+        if (infer_tail) {
+            // Preserve a compatible enum or list, including its existing
+            // conversion tags. Otherwise recompute all tags for the union.
+            if (!missing) return;
+            returned(output_.body.front().expressions.front());
+            for (auto* use:uses) {
+                use->index.reset();
+                errors.add(use->args[0].type.type_arguments[1],use->span);
+            }
+        }
+        if (named && errors.members.empty()) {
+            // A discarded Result is never implicit evidence for inference.
+            // Point out the omitted propagation before the generic advice.
+            if (unused_call)
+                fail("E_INFER","no error type to infer. Append ? to propagate errors of type "+
+                     unused_call->type.type_arguments[1].display()+". If handled locally, specify Result[T, E] or return T directly",
+                     unused_call->span,{{"this function needs an error type for Result[T]",output_.span}});
             fail("E_INFER","no error type to infer; return the success type directly or specify Result[T, E]",output_.span);
+        }
         if (!uses.empty() || named) {
             // The final operation may itself be fallible. Its Err is a peer
             // of earlier ? exits, never an extra Result in the success type.
@@ -2683,7 +4780,7 @@ private:
                 const auto& source=use->args[0].type.type_arguments[1];
                 if (source!=error && !inferred_errors(source)) use->index=error_tag(error,source).value();
             }
-            if (named) {
+            if (named || infer_tail) {
                 auto contract=Type::result(output_.signature.result.type_arguments[0],std::move(error));
                 check_type(contract,limits_,output_.span);
                 for (auto* type:matches) *type=contract;
@@ -2726,12 +4823,16 @@ private:
             }
         }
     }
+    const std::size_t expression_capacity_=expression_capacity(limits_);
     void depth(std::size_t value, const Span& span) const {
         stack_.check();
         if (value > limits_.nesting) fail("E_LIMIT", "HIR nesting budget exceeded", span);
     }
     LocalId bind(const std::string& name, Type type, bool mut, const Span& span) {
         if (name.empty() || name == "_") fail("E_NAME", "binding requires a name in this fragment", span);
+        if ((output_.implicit_script || output_.cell_output) && scopes_.size()==1 &&
+            signatures_.contains(constant_key(visible_name(name,span))))
+            fail("E_NAME","binding conflicts with constant '"+name+"'",span);
         auto& stack = bindings_[name];
         if (!stack.empty() && !scopes_.back().empty() && stack.back() >= scopes_.back().front())
             duplicate_binding(name,span,output_.locals[stack.back()].span);
@@ -2754,6 +4855,8 @@ private:
         return {ExprKind::Name,output_.locals[id].type,{},id,{},{},at};
     }
     void require_owned_binding(LocalId id,const Span& at) const {
+        if (aliases_.contains(id))
+            fail("E_INFER","generic function '"+output_.locals[id].name+"' needs a concrete function type here",at);
         check_source_available(id,at);
         if (numbering_.contains(id))
             fail("E_ACCESS","a scoped enumeration requires next(), for or an inout Input parameter",at);
@@ -2795,21 +4898,43 @@ private:
         for (auto part=suffix.rbegin();part!=suffix.rend();++part) {name+='.';name+=*part;}
         return name;
     }
+    std::optional<Expression> constant_value(const std::string& name,const Expr& input) {
+        auto found=signatures_.find(constant_key(name));
+        if (found==signatures_.end() && constant_calls_ && constant_calls_->constants.contains(constant_key(name)))
+            throw RequiredDeclaration{constant_key(name),input.span};
+        if (found==signatures_.end()) return {};
+        if (!input.specialization.empty() || !input.owner_specialization.empty())
+            fail("E_CONST","constants cannot be specialized",input.span);
+        consult(found->first,found->second,false);
+        return Expression{ExprKind::Literal,found->second.result,{},{},{},found->second.constant,input.span};
+    }
     Signatures::const_iterator observe_signature(const std::string& name) {
         auto found=signatures_.find(name);
         if (found!=signatures_.end()) consult(name,found->second,false);
         else {Signature missing;missing.missing=true;dependency(name,std::move(missing));}
         return found;
     }
-    void field_access(const Type& owner,const std::string& name,const Span& at) {
-        if (owner.kind!=TypeKind::Struct) return;
+    const Signature* field_restriction(const Type& owner,const std::string& name,const Span& at) {
+        if (owner.kind!=TypeKind::Struct) return nullptr;
         // Record absence as well, so making a field module-only invalidates
         // readers in an existing compiler session.
+        if (constant_calls_ && !signatures_.contains(owner.nominal))
+            constant_calls_->request(owner.nominal,at);
         auto rule=observe_signature(module_field_key(owner.nominal,name));
-        if (rule!=signatures_.end() && rule->second.contract_domain!=at.file)
-            fail("E_VISIBILITY","field '"+name+"' of "+owner.nominal+" is only accessible inside its module",at);
+        if (rule==signatures_.end() || rule->second.contract_domain==at.file) return nullptr;
+        return &rule->second;
+    }
+    void field_access(const Type& owner,const std::string& name,const Span& at,bool read=false) {
+        if (auto rule=field_restriction(owner,name,at)) {
+            auto message="field '"+name+"' of "+owner.nominal+" is only accessible inside its module";
+            if (read && !rule->field_reader.empty())
+                message+=". Use ."+rule->field_reader+"() to read it";
+            fail("E_VISIBILITY",std::move(message),at);
+        }
     }
     Signatures::const_iterator callable(const std::string& name,const Type* expected,const Span& at) {
+        if (constant_calls_ && constant_calls_->prepare_variant)
+            constant_calls_->prepare_variant(name,expected,at);
         auto found=observe_signature(name);
         if (namespaces_ && (found==signatures_.end() || found->second.variant))
             if (const auto* scope=namespaces_->file(at.file)) {
@@ -2850,23 +4975,153 @@ private:
         auto [found,inserted]=dependencies_.try_emplace(name,std::move(value));
         if (!inserted && named) found->second.names=std::move(value.names);
     }
-    std::string demand_specialization(const std::string& name,std::vector<Type> arguments,const Span& span) {
-        auto key=specialization_name(name,arguments,span);
+    std::string demand_specialization(const std::string& name,TypeArguments arguments,const Span& span) {
+        auto* facts=shared_facts(arguments);
+        const bool known=facts && !facts->key.empty() && facts->function==name;
+        auto key=known?facts->key:specialization_name(name,arguments.values());
         auto existing=output_.specializations.find(key);
         if (existing==output_.specializations.end()) {
             if (output_.specializations.size()>=limits_.specializations)
                 fail("E_LIMIT","generic function specialization count exceeds implementation budget",span);
-            for (const auto& arg:arguments) {
-                std::size_t nodes=0;measure_type(arg,1,nodes,span);
+            auto charge=[&](std::size_t nodes) {
                 if (requested_nodes_>limits_.specialization_nodes || nodes>limits_.specialization_nodes-requested_nodes_)
                     fail("E_LIMIT","generic specialization request arguments exceed implementation budget",span);
                 requested_nodes_+=nodes;
+            };
+            if (facts && facts->nodes) charge(*facts->nodes);
+            else {
+                const auto before=requested_nodes_;
+                for (const auto& arg:arguments) {
+                    std::size_t nodes=0;
+                    measure_type(arg,1,nodes,span);
+                    charge(nodes);
+                }
+                if (facts) facts->nodes=requested_nodes_-before;
+            }
+            if (facts && !known) {
+                facts->function=name;
+                facts->key=key;
             }
             if (speculative_) speculative_specializations_.push_back(key);
             output_.specializations.emplace(key,SpecializationRequest{name,std::move(arguments),span});
-        } else if (existing->second.arguments!=arguments)
+        } else if (existing->second.function!=name || existing->second.arguments!=arguments)
             fail("E_HIR","inconsistent specialization identity",span);
         return key;
+    }
+    // Track type containment, not values. A var keeps its inferred type
+    // across assignments. Local aliases share an origin, never a copy of
+    // the initializer tree. Parameter IDs precede all constructor nodes.
+    using Origin=std::size_t;
+    static constexpr Origin unknown_origin=SIZE_MAX;
+    struct OriginNode {
+        std::vector<Origin> children;
+        Span span;
+    };
+    std::vector<OriginNode> origin_nodes_;
+    std::vector<Origin> local_origins_;
+    Origin component(Origin origin,std::size_t index) const {
+        auto parameters=output_.signature.parameters.size();
+        if (origin==unknown_origin || origin<parameters) return unknown_origin;
+        const auto& children=origin_nodes_[origin-parameters].children;
+        return index<children.size()?children[index]:unknown_origin;
+    }
+    Origin type_origin(const Expression& expression) {
+        struct Frame {
+            const Expression* expr;
+            std::vector<Origin> children{};
+        };
+        auto parameters=output_.signature.parameters.size();
+        std::vector<Frame> stack{{&expression}};
+        while (!stack.empty()) {
+            auto& [value,children]=stack.back();
+            auto kind=value->kind;
+            bool tuple_field=kind==ExprKind::Project && value->index && value->args.size()==1 &&
+                             value->args.front().type.is_tuple();
+            bool constructor=kind==ExprKind::List || kind==ExprKind::Tuple || kind==ExprKind::Array;
+            if ((constructor || tuple_field) && children.size()<value->args.size()) {
+                stack.push_back({&value->args[children.size()]});
+                continue;
+            }
+            Origin result=unknown_origin;
+            if (kind==ExprKind::Name && value->local) {
+                auto id=*value->local;
+                if (id<parameters) result=id;
+                else if (id<local_origins_.size()) result=local_origins_[id];
+            } else if (tuple_field) result=component(children.front(),*value->index);
+            else if (constructor && std::ranges::any_of(children,[](Origin o){return o!=unknown_origin;})) {
+                result=parameters+origin_nodes_.size();
+                origin_nodes_.push_back({std::move(children),value->span});
+            }
+            stack.pop_back();
+            if (stack.empty()) return result;
+            stack.back().children.push_back(result);
+        }
+        return unknown_origin;
+    }
+    void remember_origin(const Statement& binding,bool annotated) {
+        if (output_.name.find("::[")==std::string::npos) return;
+        // An annotated local is a leaf. Consult the template annotation
+        // later, even when the initializer happens to have the same type.
+        Origin root;
+        if (annotated) {
+            root=output_.signature.parameters.size()+origin_nodes_.size();
+            origin_nodes_.push_back({{},binding.span});
+        } else root=type_origin(binding.expressions.front());
+        if (root==unknown_origin) return;
+        local_origins_.resize(output_.locals.size(),unknown_origin);
+        if (binding.local) local_origins_[*binding.local]=root;
+        if (!binding.pattern) return;
+        std::vector<std::pair<const ResolvedPattern*,Origin>> pending{{&*binding.pattern,root}};
+        while (!pending.empty()) {
+            auto [pattern,origin]=pending.back();
+            pending.pop_back();
+            if (origin==unknown_origin) continue;
+            if (pattern->local) local_origins_[*pattern->local]=origin;
+            for (std::size_t i=0;i<pattern->elements.size();++i)
+                pending.emplace_back(&pattern->elements[i],component(origin,i));
+        }
+    }
+    std::shared_ptr<const std::string> caller_key_;
+    void argument_flows(const Expression& call,const Expr& input,const Signature& signature) {
+        if (output_.name.find("::[")==std::string::npos || signature.owner_parameters ||
+            input.kind!=ExprKind::Call || !input.owner_specialization.empty()) return;
+        auto& request=output_.specializations.at(call.callee);
+        if (request.span!=call.span || request.caller) return;
+        request.explicit_types=!input.specialization.empty();
+        if (!request.explicit_types) {
+            for (std::size_t i=0;i<signature.parameters.size();++i) {
+                if (signature.parameters[i].kind!=TypeKind::GenericParam) continue;
+                auto position=call.order.empty()?i:call.order[i];
+                if (position>=call.args.size()) continue;
+                // Nodes created solely for this argument are temporary.
+                auto before=origin_nodes_.size();
+                auto root=type_origin(call.args[position]);
+                llvm::SmallVector<std::pair<Origin,const Span*>,8> pending{{root,nullptr}};
+                std::unordered_set<Origin> seen;
+                auto parameters=output_.signature.parameters.size();
+                while (!pending.empty()) {
+                    auto [origin,initializer]=pending.pop_back_val();
+                    if (origin==unknown_origin || !seen.insert(origin).second) continue;
+                    if (origin<parameters) {
+                        auto& flow=request.flows.emplace_back(static_cast<LocalId>(origin),i,origin!=root);
+                        if (initializer) flow.initializer=*initializer;
+                    } else {
+                        const auto& node=origin_nodes_[origin-parameters];
+                        if (node.children.empty()) {
+                            request.flows.push_back({{},i,origin!=root,node.span});
+                            continue;
+                        }
+                        if (origin-parameters<before) initializer=&node.span;
+                        for (auto child:node.children) pending.emplace_back(child,initializer);
+                    }
+                }
+                origin_nodes_.resize(before);
+            }
+        }
+        if (request.explicit_types || !request.flows.empty()) {
+            if (!caller_key_) caller_key_=std::make_shared<const std::string>(output_.name);
+            request.caller=caller_key_;
+        }
     }
     void consult(const std::string& name,const Signature& raw,bool named) {
         if (raw.type_parameters.empty() && pending_result(raw.result)) throw NeedResult{name};
@@ -2887,10 +5142,109 @@ private:
         consult(key,found->second,false);
         return found->second.result;
     }
-    void infer_interface_arguments(const Signature& signature,std::vector<std::optional<Type>>& inferred,const Span& span) {
+    // Per resolver only: the first successful proof has already recorded
+    // all method, contract and negative lookups in this body's dependencies.
+    // Store owned types, never pointers into a preceding call's slots.
+    struct InterfaceInference {
+        Type receiver,pattern;
+        std::vector<Type> solutions;
+    };
+    struct CheckedInterface {
+        TypeArguments arguments;
+        std::size_t receiver;
+        Type requirement;
+    };
+    // Number holes by first occurrence, retaining repeated occurrences.
+    // The local slot numbers are used only to transfer a complete solution.
+    static bool number_holes(Type& pattern,const std::vector<InferenceSlot>& slots,
+                             std::vector<unsigned>& positions) {
+        std::vector<unsigned> numbers(slots.size(),UINT_MAX);
+        auto visit=[&](auto& self,Type& t)->bool {
+            if (t.kind==TypeKind::GenericParam) {
+                if (t.bits>=slots.size() || slots[t.bits]) return false;
+                auto& number=numbers[t.bits];
+                if (number==UINT_MAX) {
+                    number=static_cast<unsigned>(positions.size());
+                    positions.push_back(t.bits);
+                }
+                t.bits=number;
+                return true;
+            }
+            for (auto& child:t.elements) if (!self(self,child)) return false;
+            for (auto& child:t.type_arguments) if (!self(self,child)) return false;
+            return true;
+        };
+        return visit(visit,pattern);
+    }
+    // Bound retention per body even if every call uses a unique type.
+    // Eviction only causes a fresh proof, never a rejection.
+    template<class Proof> class RecentProofs {
+        std::list<Proof> entries_;
+    public:
+        template<class Matches>
+        bool reuse(Matches matches) {
+            for (auto it=entries_.begin();it!=entries_.end();++it) {
+                if (!matches(*it)) continue;
+                entries_.splice(entries_.begin(),entries_,it);
+                return true;
+            }
+            return false;
+        }
+        void remember(Proof proof) {
+            constexpr std::size_t capacity=8;
+            if (entries_.size()==capacity) entries_.pop_back();
+            entries_.push_front(std::move(proof));
+        }
+    };
+    struct InferredCall {
+        const Signature* declaration;
+        std::vector<std::optional<Type>> types;
+        std::vector<bool> supplied;
+        bool apply(const Signature& sig,std::vector<InferenceSlot>& slots) const {
+            if (declaration!=&sig || types.size()!=slots.size()) return false;
+            for (std::size_t i=0;i<slots.size();++i)
+                if (supplied[i]!=slots[i].has_value() || (supplied[i] && *types[i]!=*slots[i])) return false;
+            for (std::size_t i=0;i<slots.size();++i)
+                if (!supplied[i] && types[i]) slots[i]=*types[i];
+            return true;
+        }
+    };
+    RecentProofs<InferredCall> inferred_calls_;
+    RecentProofs<InterfaceInference> inferred_interfaces_;
+    RecentProofs<CheckedInterface> checked_interfaces_;
+    // Keep the whole-call shortcut for wide arguments and declarations
+    // whose bounds would evict one another from the individual proof cache.
+    struct CheckedCall { const Signature* declaration; TypeArguments arguments; };
+    RecentProofs<CheckedCall> checked_calls_;
+    bool reuse_interfaces() const {
+        return !constant_calls_ && !speculative_ && limits_.interface_checks==SIZE_MAX;
+    }
+    void infer_interface_arguments(const Signature& signature,std::vector<InferenceSlot>& inferred,const Span& span) {
+        if (signature.constraints.empty() ||
+            std::ranges::all_of(inferred,[](const auto& t){return t.has_value();})) return;
+        bool applicable=false;
+        for (std::size_t i=0;i<std::min(signature.constraints.size(),inferred.size());++i)
+            if (inferred[i] && !signature.constraints[i].empty()) { applicable=true; break; }
+        if (!applicable) return;
+        if (!reuse_interfaces()) return solve_interface_arguments(signature,inferred,span);
+        if (inferred_calls_.reuse([&](const InferredCall& prior){return prior.apply(signature,inferred);})) return;
+        InferredCall result{&signature,{},{}};
+        for (const auto& slot:inferred) result.supplied.push_back(slot.has_value());
+        solve_interface_arguments(signature,inferred,span);
+        result.types.resize(inferred.size());
+        for (std::size_t i=0;i<inferred.size();++i)
+            if (inferred[i]) result.types[i]=*inferred[i];
+        inferred_calls_.remember(std::move(result));
+    }
+    void solve_interface_arguments(const Signature& signature,std::vector<InferenceSlot>& inferred,const Span& span) {
         // Interfaces can determine a result type that is not present in
         // any ordinary parameter, from exact method contract equations.
         // No overload choice or inference through opaque method bodies.
+        auto charge=[&] {
+            if (conformance_work_>=limits_.interface_checks)
+                fail("E_LIMIT","generic interface inference budget exceeded",span);
+            ++conformance_work_;
+        };
         auto known=[&]{return std::count_if(inferred.begin(),inferred.end(),[](const auto& t){return t.has_value();});};
         for (;;) {
             auto before=known();
@@ -2898,18 +5252,29 @@ private:
             for (std::size_t i=0;i<signature.constraints.size();++i) {
                 if (i>=inferred.size() || !inferred[i]) continue;
                 for (const auto& schema:signature.constraints[i]) {
-                    if (++inference_work_>200000) fail("E_LIMIT","generic interface inference budget exceeded",span);
-                    std::vector<Type> replacements;
-                    for (unsigned j=0;j<inferred.size();++j)
-                        replacements.push_back(inferred[j].value_or(Type::generic_parameter(j)));
+                    charge();
                     std::size_t nodes=0;
-                    auto ref=substitute(schema,replacements,1,nodes,span);
+                    auto ref=substitute(schema,inferred,1,nodes,span);
                     if (!symbolic(ref)) continue;
+                    std::vector<unsigned> positions;
+                    Type pattern;
+                    const bool cache=reuse_interfaces() && !symbolic(*inferred[i]) &&
+                        number_holes(pattern=ref,inferred,positions);
+                    if (cache && inferred_interfaces_.reuse([&](const InterfaceInference& proof) {
+                        if (proof.receiver!=*inferred[i] || proof.pattern!=pattern) return false;
+                        for (std::size_t j=0;j<positions.size();++j)
+                            inferred[positions[j]]=proof.solutions[j];
+                        return true;
+                    })) continue;
+                    // Later members can fail after earlier ones have bound a
+                    // slot. Preserve the names in the original equation.
+                    llvm::SmallVector<bool,8> supplied;
+                    for (const auto& slot:inferred) supplied.push_back(slot.has_value());
                     auto describe=[&](const Type& pattern) {
-                        auto names=replacements;
-                        for (unsigned j=0;j<names.size();++j)
-                            if (names[j].kind==TypeKind::GenericParam)
-                                names[j]=Type::named(signature.type_parameters.at(j));
+                        std::vector<Type> names;
+                        for (unsigned j=0;j<inferred.size();++j)
+                            names.push_back(supplied[j] && inferred[j]->kind!=TypeKind::GenericParam
+                                ? *inferred[j] : Type::named(signature.type_parameters.at(j)));
                         std::size_t printed=0;
                         return substitute(pattern,names,1,printed,span).display();
                     };
@@ -2917,16 +5282,17 @@ private:
                     auto declaration=signatures_.find(key);
                     if (declaration==signatures_.end()) fail("E_HIR","missing interface declaration",span);
                     consult(key,declaration->second,true);
-                    std::vector<Type> arguments{*inferred[i]};
-                    arguments.insert(arguments.end(),ref.type_arguments.begin(),ref.type_arguments.end());
+                    ContractArguments arguments{*inferred[i],ref.type_arguments};
                     for (const auto& member:declaration->second.names) {
-                        if (++inference_work_>200000) fail("E_LIMIT","generic interface inference budget exceeded",span);
+                        charge();
                         auto contract=contract_key(ref.nominal,member);
                         const auto& requirement=signatures_.at(contract);
                         consult(contract,requirement,true);
                         auto expected=substitute_contract(requirement,arguments,span);
+                        if (constant_calls_ && constant_calls_->prepare_method)
+                            constant_calls_->prepare_method(*inferred[i],member);
                         auto actual=find_method(signatures_,*inferred[i],member,span,
-                            [&](const auto& name,const auto& sig){consult(name,sig,true);},expected.receiver,&inference_work_,200000);
+                            [&](const auto& name,const auto& sig){consult(name,sig,true);},expected.receiver,&conformance_work_,limits_.interface_checks);
                         if (!actual && scoped_input(*inferred[i]) && ref.nominal=="Input" && member=="next") {
                             const auto result=scoped_next_type(*inferred[i]);
                             if (!infer_type(expected.result,result,inferred)) {
@@ -2936,7 +5302,7 @@ private:
                             continue;
                         }
                         if (!actual && ref.nominal=="Iterable" && member=="iter" && builtin_iterable(*inferred[i])) {
-                            auto cursor=builtin_cursor_type(signatures_,*inferred[i],limits_,span,inference_work_,
+                            auto cursor=builtin_cursor_type(signatures_,*inferred[i],limits_,span,conformance_work_,
                                 [&](const auto& name,const auto& sig){consult(name,sig,true);});
                             if (!infer_type(expected.result,cursor,inferred))
                                 fail("E_INTERFACE","iter() conflicts with the inferred cursor type",span);
@@ -2952,6 +5318,13 @@ private:
                             compatible=infer_type(expected.parameters[j],concrete.parameters[j],inferred);
                         if (!compatible)
                             fail("E_INTERFACE","method '"+member+"' of "+inferred[i]->display()+" conflicts with inferred interface "+describe(ref),span);
+                    }
+                    if (cache && std::ranges::all_of(positions,[&](unsigned j){
+                            return inferred[j] && !symbolic(*inferred[j]);
+                        })) {
+                        InterfaceInference proof{*inferred[i],std::move(pattern),{}};
+                        for (auto j:positions) proof.solutions.push_back(*inferred[j]);
+                        inferred_interfaces_.remember(std::move(proof));
                     }
                 }
             }
@@ -2991,7 +5364,7 @@ private:
             for (std::size_t i=0;i<expected->parameter_count();++i)
                 if (symbolic(expected->elements[i]))
                     fail("E_INFER","cannot infer lambda parameter type yet",span);
-        const bool infer_result=direct?!expected:symbolic(expected->callable_result());
+        const bool infer_result=direct?(!expected || use==LambdaUse::PropagatedStage):symbolic(expected->callable_result());
         if (input.lambda_parameters.size()!=(task?0:immediate?1:expected->parameter_count()))
             fail("E_ARGUMENT","lambda parameter count does not match expected type",span);
         // Expression-only syntax has no declaration-bearing expression
@@ -3001,7 +5374,8 @@ private:
         std::map<std::string,Span> declared;
         Definition child;
         child.name="<lambda:"+output_.name+":"+std::to_string(output_.nested.size())+">";
-        if (child.name.size()>65536) fail("E_LIMIT","lifted function identity exceeds budget",span);
+        if (child.name.size()>readable_symbol_bytes)
+            child.name="<lambda:#"+symbol_digest(child.name)+">";
         child.span=span;
         child.result=infer_result?Type::unit():(direct?*expected:expected->callable_result());
         if (!direct) {child.effect_upper=expected->callable_effects;child.effect_span=span;}
@@ -3019,11 +5393,16 @@ private:
         }
         std::vector<Expression> captures;
         std::set<LocalId> captured;
+        std::map<std::string,GenericAlias> static_names;
         auto capture=[&](const std::string& name,const Span& site) {
             if (excluded.contains(name)) return;
             auto local=bindings_.find(name);
             if (local==bindings_.end()) return;
             auto id=local->second.back();
+            if (auto alias=aliases_.find(id);alias!=aliases_.end()) {
+                static_names.emplace(name,alias->second);
+                return;
+            }
             require_owned_binding(id,site);
             if (!captured.insert(id).second) return;
             const auto& type=output_.locals[id].type;
@@ -3056,6 +5435,8 @@ private:
         }
         child.body.push_back({StmtKind::Return,{},{},{input.args[0]},{},{},span});
         auto resolver=Resolver(child,signatures_,limits_,namespaces_,this);
+        for (auto& [name,alias]:static_names) resolver.bind_alias(name,std::move(alias));
+        resolver.constant_calls_=constant_calls_;
         // The outer ? collects the stage error. Supplying a success type
         // should help infer Ok(...), without forcing the stage to return a list.
         auto resolved=infer_result || use==LambdaUse::CollectErrors
@@ -3113,18 +5494,44 @@ private:
     }
     // Bind only the function's own parameters. Method owners are already
     // resolved, and explicit constructor specializations still name a full type.
-    bool bind_type_prefix(const Expr& input,const Signature& sig,std::vector<std::optional<Type>>& inferred) {
+    bool bind_type_prefix(const Expr& input,const Signature& sig,std::vector<InferenceSlot>& inferred) {
         const auto supplied=input.specialization.size();
         if (!supplied) return !inferred.empty();
         const auto arity=inferred.size()-sig.owner_parameters;
         const bool exact=sig.constructor || sig.variant || sig.fallible_constructor;
         if (supplied>arity || (exact && supplied!=arity))
             fail("E_INFER","'"+input.name+"' expects "+(exact?"":"at most ")+std::to_string(arity)+" generic arguments",input.span);
-        for (std::size_t i=0;i<supplied;++i) {
-            check_type(input.specialization[i],limits_,input.span);
-            inferred[sig.owner_parameters+i]=input.specialization[i];
+        auto* facts=shared_facts(input.specialization);
+        if (!facts || !facts->checked) {
+            for (const auto& type:input.specialization) check_type(type,limits_,input.span);
+            if (facts) facts->checked=true;
         }
+        for (std::size_t i=0;i<supplied;++i)
+            inferred[sig.owner_parameters+i].bind(input.specialization[i]);
         return supplied<arity;
+    }
+    void check_call_interfaces(const Signature& declaration,const TypeArguments& types,const Span& site,
+                               const MethodLoader* load=nullptr) {
+        if (declaration.constraints.empty() ||
+            std::ranges::all_of(declaration.constraints,[](const auto& bounds){return bounds.empty();})) return;
+        const bool reuse=reuse_interfaces() && !load;
+        if (reuse && checked_calls_.reuse([&](const CheckedCall& prior){
+                return prior.declaration==&declaration && prior.arguments==types;
+            })) return;
+        const auto& arguments=types.values();
+        for (std::size_t i=0;i<declaration.constraints.size();++i) {
+            if (i>=arguments.size()) fail("E_HIR","malformed generic constraint metadata",site);
+            for (const auto& constraint:declaration.constraints[i]) {
+                auto required=instantiate_interface(constraint,arguments,limits_,site);
+                if (reuse && checked_interfaces_.reuse([&](const CheckedInterface& prior){
+                        return prior.arguments.values()[prior.receiver]==arguments[i] && prior.requirement==required;
+                    })) continue;
+                require_conformance(signatures_,arguments[i],required,limits_,site,conformance_work_,
+                    [&](const std::string& key,const Signature& proof){consult(key,proof,true);},{},load);
+                if (reuse) checked_interfaces_.remember({types,i,std::move(required)});
+            }
+        }
+        if (reuse) checked_calls_.remember({&declaration,types});
     }
     Expression function_reference(const Expr& input,const Type* expected,const Signature& sig,const std::string& resolved_name) {
         const auto& span=input.span;
@@ -3137,27 +5544,37 @@ private:
         const bool exact_context=expected && !symbolic(*expected);
         if (!expected && !sig.effect_upper)
             fail("E_INFER","function value '"+input.name+"' needs a known effect bound; annotate its function type or declaration",span);
-        std::vector<std::optional<Type>> inferred(sig.type_parameters.size());
-        if (bind_type_prefix(input,sig,inferred) && exact_context) {
-            if (expected->parameter_count()!=sig.parameters.size()) fail("E_TYPE","function reference parameter count differs from expected type",span);
+        std::vector<InferenceSlot> inferred(sig.type_parameters.size());
+        if (bind_type_prefix(input,sig,inferred) && expected) {
+            if (expected->parameter_count()!=sig.parameters.size())
+                fail("E_TYPE","function '"+input.name+"' has "+std::to_string(sig.parameters.size())+
+                     (sig.parameters.size()==1?" parameter, expected ":" parameters, expected ")+
+                     std::to_string(expected->parameter_count()),span);
+            ArgumentInference evidence;
+            auto mismatch=[&](std::size_t position) {
+                reference_mismatch(input,sig,*expected,position,evidence,
+                                   binding_origin(input,sig,resolved_name,evidence));
+            };
+            auto match=[&](const Type& pattern,const Type& context) {
+                return exact_context?infer_type(pattern,context,inferred,&evidence)
+                                    :infer_type<true>(pattern,context,inferred,&evidence);
+            };
             for (std::size_t i=0;i<sig.parameters.size();++i)
-                if (!infer_type(sig.parameters[i],expected->elements[i],inferred))
-                    fail("E_TYPE","function reference parameter type conflicts with expected type",span);
+                if (!match(sig.parameters[i],expected->elements[i]))
+                    mismatch(i);
             const auto& wanted=expected->callable_result();
-            if (pending_result(sig.result)
-                ? !wanted.is_result() || !infer_type(sig.result.type_arguments[0],wanted.type_arguments[0],inferred)
-                : !infer_type(sig.result,wanted,inferred))
-                fail("E_TYPE","function reference result type conflicts with expected type",span);
+            if (wanted.kind!=TypeKind::GenericParam && (pending_result(sig.result)
+                ? !wanted.is_result() || !match(sig.result.type_arguments[0],wanted.type_arguments[0])
+                : !match(sig.result,wanted)))
+                mismatch(sig.parameters.size());
         }
-        std::vector<Type> arguments;
-        for (const auto& arg:inferred) {
-            if (!arg) fail("E_INFER","generic function reference requires ::[types] or a concrete expected function type",span);
-            arguments.push_back(*arg);
-        }
-        for (std::size_t i=0;i<sig.constraints.size();++i)
-            for (const auto& constraint:sig.constraints[i])
-                require_conformance(signatures_,arguments.at(i),instantiate_interface(constraint,arguments,limits_,span),limits_,span,conformance_work_,
-                    [&](const std::string& key,const Signature& proof){consult(key,proof,true);});
+        infer_interface_arguments(sig,inferred,span);
+        for (std::size_t i=0;i<inferred.size();++i)
+            if (!inferred[i]) fail("E_INFER","cannot infer generic parameter '"+sig.type_parameters[i]+
+                "' of function reference '"+input.name+"'; provide an expected type or ::[...]",span);
+        auto types=finish_arguments(input,inferred);
+        const auto& arguments=types.values();
+        check_call_interfaces(sig,types,span);
         auto params=sig.parameters;
         auto result=sig.result;
         if (!arguments.empty()) {
@@ -3168,7 +5585,7 @@ private:
         if (sig.effect_upper && (*sig.effect_upper&~bound))
             fail("E_EFFECT","function '"+input.name+"' publishes effects "+effects_str(*sig.effect_upper)+
                 ", outside expected callable bound "+effects_str(bound),span);
-        auto target=arguments.empty()?resolved_name:demand_specialization(resolved_name,std::move(arguments),span);
+        auto target=arguments.empty()?resolved_name:demand_specialization(resolved_name,std::move(types),span);
         if (pending_result(result)) result=instance_result(target);
         auto type=Type::callable(std::move(params),std::move(result),sig.modes,bound);
         check_type(type,limits_,span);
@@ -3205,7 +5622,7 @@ private:
             if (supplied!=ParameterMode::Value && supplied!=required)
                 fail("E_ACCESS","argument mode does not match function type",arg.span);
             auto value=call_argument(arg,nesting+1,&type.elements[i]);
-            expect(value.type,type.elements[i],value.span);
+            if (value.type!=type.elements[i]) argument_mismatch(value,type.elements[i],i);
             out.argument_modes.push_back(required);
             out.args.push_back(std::move(value));
         }
@@ -3220,6 +5637,95 @@ private:
         auto element=owner.type.sequence_element();
         return {optional?ExprKind::GetIndex:ExprKind::Index,optional?Type::option(element):element,
                 {std::move(owner),std::move(offset)},{},{},{},at};
+    }
+    // A receiver can be missing a type supplied by the result of a later
+    // method. Keep the path on the resolver stack, without retrying calls.
+    struct ReceiverContext {
+        const Expr& call;
+        std::size_t depth;
+        const Type* expected;
+        const ReceiverContext* outer;
+    };
+    const ReceiverContext* receiver_context_{};
+    const ReceiverContext* receiver_context(const Expr& input,std::size_t nesting) const {
+        auto* path=receiver_context_;
+        return path && path->depth==nesting && path->call.args.front().span==input.span?path:nullptr;
+    }
+    void infer_receiver(const ReceiverContext& path,const Type& produced,
+                        std::vector<InferenceSlot>& inferred) {
+        const Type* result=&produced;
+        const Type* expected=nullptr;
+        llvm::SmallVector<const Signature*,4> methods;
+        // Walk only known nominal families. Never select an owner by its
+        // method name or by guessing a type for an unknown result.
+        for (auto* link=&path;link;link=link->outer) {
+            if (!nominal_family(*result) || !symbolic(*result)) return;
+            const auto& call=link->call;
+            if (constant_calls_ && constant_calls_->prepare_method)
+                constant_calls_->prepare_method(*result,call.name);
+            auto bound=find_method(signatures_,*result,call.name,call.span,
+                [&](const auto& key,const auto& sig){consult(key,sig,true);},true,
+                &conformance_work_,limits_.interface_checks,true);
+            if (!bound || !bound->signature->owner_target || !bound->signature->owner_parameters) return;
+            methods.push_back(bound->signature);
+            result=&bound->signature->result;
+            if (link->expected) {
+                expected=link->expected;
+                break;
+            }
+        }
+        // With no outer result constraint, a method (Self, T) -> T
+        // can expose an owner slot through its argument. Only inspect
+        // already available types, never resolve or evaluate the argument here.
+        Type argument;
+        if (!expected) {
+            if (methods.empty()) return;
+            const auto& method=*methods.back();
+            auto* last=&path;
+            while (last->outer) last=last->outer;
+            if (method.parameters.size()!=2 || last->call.args.size()!=2 ||
+                method.result.kind!=TypeKind::GenericParam || method.result.bits>=method.owner_parameters ||
+                method.parameters[1]!=method.result) return;
+            const auto& arg=last->call.args[1];
+            if (arg.kind==ExprKind::Literal && arg.literal) argument=arg.literal->type;
+            else if (integer_literal_shape(arg)) argument=Type::big_integer();
+            else if (float_literal_shape(arg,false)) argument=Type::floating(64);
+            else if (arg.kind==ExprKind::Name) {
+                auto found=bindings_.find(arg.name);
+                if (found==bindings_.end() || found->second.empty()) return;
+                argument=output_.locals[found->second.back()].type;
+            } else return;
+            expected=&argument;
+        }
+        // Method-local generic slots have independent numbering. Unknown
+        // arguments in one schema must never bind slots in the next.
+        Type owner;
+        for (auto it=methods.rbegin();it!=methods.rend();++it) {
+            const auto& method=**it;
+            std::vector<InferenceSlot> slots(method.type_parameters.size());
+            if (pending_result(*expected) || pending_result(method.result)) {
+                if (!expected->is_result() || !method.result.is_result() ||
+                    !infer_type<true>(method.result.type_arguments[0],expected->type_arguments[0],slots)) return;
+            } else if (!infer_type<true>(method.result,*expected,slots)) return;
+            std::size_t nodes=0;
+            owner=substitute(*method.owner_target,slots,1,nodes,path.call.span);
+            expected=&owner;
+        }
+        auto candidate=inferred;
+        if (infer_type<true>(produced,owner,candidate)) inferred=std::move(candidate);
+    }
+    std::optional<Type> conversion_target(const Expr& input,std::size_t nesting,const Type* expected,
+                                          Type (*schema)(Type)) {
+        if (input.specialization.size()==1) return input.specialization[0];
+        if (!input.specialization.empty()) return {};
+        if (expected && expected->is_result() && !symbolic(expected->type_arguments[0]))
+            return expected->type_arguments[0];
+        if (auto* path=receiver_context(input,nesting)) {
+            std::vector<InferenceSlot> slots(1);
+            infer_receiver(*path,schema(Type::generic_parameter(0)),slots);
+            if (slots[0]) return slots[0].take();
+        }
+        return {};
     }
     Expression resolve_member(const Expr& input,std::size_t nesting,const Type* expected,bool acquire=false) {
         if (input.args.empty()) fail("E_HIR","member call requires a receiver",input.span);
@@ -3252,7 +5758,7 @@ private:
             check_type(result,limits_,input.span);
             return {line_stream(kind)?ExprKind::StreamLinePull:ExprKind::StreamPull,result,{},id,{},{},input.span};
         }
-        if (auto base=namespace_path(input.args[0])) {
+        if (auto base=namespace_path(input.args[0]); base) {
             auto path=*base+"."+input.name;
             if (visible_name(path,input.span)!=path) {
                 auto call=input;
@@ -3288,9 +5794,18 @@ private:
             }
             return view_index(*id,input.args[1],nesting,input.span,true);
         }
-        auto receiver=expr(input.args[0],nesting+1);
+        auto receiver=[&] {
+            auto* outer=receiver_context(input,nesting);
+            const ReceiverContext path{input,nesting+1,expected,outer};
+            llvm::SaveAndRestore<const ReceiverContext*> scope(receiver_context_,expected || outer || input.args.size()==2?&path:nullptr);
+            return expr(input.args[0],nesting+1);
+        }();
+        if (constant_calls_ && constant_calls_->prepare_method)
+            constant_calls_->prepare_method(receiver.type,input.name);
+        const auto* scope=namespaces_ && local_extension_target(receiver.type)?namespaces_->file(input.span.file):nullptr;
         auto method=find_method(signatures_,receiver.type,input.name,input.span,
-            [&](const auto& key,const auto& sig){consult(key,sig,true);},true,&conformance_work_,limits_.interface_checks);
+            [&](const auto& key,const auto& sig){consult(key,sig,true);},true,&conformance_work_,limits_.interface_checks,
+            false,scope?std::string_view(scope->module):std::string_view{});
         if (!method && input.name=="iter" && builtin_iterable(receiver.type)) {
             if (input.args.size()!=1 || !input.specialization.empty() || !input.owner_specialization.empty())
                 fail("E_ARGUMENT","iter takes no arguments or type parameters",input.span);
@@ -3354,6 +5869,25 @@ private:
             Expression checked{ExprKind::If,result,{std::move(equal),std::move(some),std::move(none)},{},{},{},at};
             return {ExprKind::Pipe,result,{std::move(receiver),std::move(checked)},id,{},{},at};
         }
+        if (!method && receiver.type.is_list() && input.name=="remove_at") {
+            if (input.args.size()!=2 || !input.labels.empty() || !input.specialization.empty())
+                fail("E_ARGUMENT","List.remove_at takes one positional index",input.span);
+            auto index=expr(input.args[1],nesting+1);
+            if (!index.type.is_integer()) fail("E_TYPE","sequence index must be integer",index.span);
+            Expression out{ExprKind::ListRemoveInout,receiver.type.sequence_element(),
+                           {std::move(receiver),std::move(index)}, {},{}, {},input.span};
+            out.argument_modes={ParameterMode::Inout,ParameterMode::Value};return out;
+        }
+        if (!method && receiver.type.is_list() && input.name=="insert") {
+            if (input.args.size()!=3 || !input.labels.empty() || !input.specialization.empty())
+                fail("E_ARGUMENT","List.insert takes a positional index and element",input.span);
+            auto index=expr(input.args[1],nesting+1);
+            if (!index.type.is_integer()) fail("E_TYPE","sequence index must be integer",index.span);
+            auto value=expr(input.args[2],nesting+1,&receiver.type.elements[0]);
+            expect(value.type,receiver.type.elements[0],value.span);
+            Expression out{ExprKind::ListInsertInout,Type::unit(),{std::move(receiver),std::move(index),std::move(value)}, {},{}, {},input.span};
+            out.argument_modes={ParameterMode::Inout,ParameterMode::Value,ParameterMode::Value};return out;
+        }
         if (!method && receiver.type.is_list() && input.name=="append") {
             if (input.args.size()!=2 || !input.labels.empty() || !input.specialization.empty())
                 fail("E_ARGUMENT","List.append takes one positional element",input.span);
@@ -3405,6 +5939,44 @@ private:
             expect(parts.type,type,parts.span);
             return {ExprKind::JoinList,receiver.type,{std::move(receiver),std::move(parts)}, {},{}, {},input.span};
         }
+        if (!method && receiver.type.is_text()) {
+            if (input.name=="ascii_lower" || input.name=="trim") {
+                if (input.args.size()!=1 || !input.labels.empty() || !input.specialization.empty() ||
+                    !input.owner_specialization.empty())
+                    fail("E_ARGUMENT","Text."+input.name+" takes no arguments",input.span);
+                return {input.name=="trim"?ExprKind::TrimText:ExprKind::AsciiLower,Type::text(),{std::move(receiver)},{},{},{},input.span};
+            }
+        }
+        if (!method && receiver.type.is_blob()) {
+            if (auto kind=binary_blob_method(input.name)) {
+                if (input.args.size()!=2 || !input.labels.empty() || !input.specialization.empty() ||
+                    !input.owner_specialization.empty() || input.args[1].argument_mode!=ParameterMode::Value)
+                    fail("E_ARGUMENT",receiver.type.display()+"."+input.name+" takes one positional "+receiver.type.display(),input.span);
+                auto type=receiver.type;
+                auto other=expr(input.args[1],nesting+1,&type);
+                expect(other.type,type,other.span);
+                auto result=Type::boolean();
+                if (*kind==ExprKind::SplitOnce || *kind==ExprKind::RSplitOnce)
+                    result=Type::option(Type::tuple({type,type}));
+                else if (*kind==ExprKind::StripPrefix || *kind==ExprKind::StripSuffix)
+                    result=Type::option(type);
+                return {*kind,result,{std::move(receiver),std::move(other)},{},{},{},input.span};
+            }
+        }
+        if (!method && receiver.type.is_text() && input.name=="slice_bytes") {
+            if (input.args.size()!=3 || !input.labels.empty() || !input.specialization.empty() ||
+                !input.owner_specialization.empty() || input.args[1].argument_mode!=ParameterMode::Value ||
+                input.args[2].argument_mode!=ParameterMode::Value)
+                fail("E_ARGUMENT","Text.slice_bytes takes two positional UInt[64] byte offsets",input.span);
+            auto u64=Type::natural(64);
+            Expression out{ExprKind::TextByteSlice,Type::option(Type::text()),{std::move(receiver)},{},{},{},input.span};
+            for (std::size_t i=1;i<3;++i) {
+                auto offset=expr(input.args[i],nesting+1,&u64);
+                expect(offset.type,u64,offset.span);
+                out.args.push_back(std::move(offset));
+            }
+            return out;
+        }
         if (!method && receiver.type.is_text() && (input.name=="trim_byte_range" || input.name=="next_field_byte_range")) {
             bool trim=input.name=="trim_byte_range";
             if (input.args.size()!=(trim?1u:2u) || !input.labels.empty() || !input.specialization.empty() ||
@@ -3421,22 +5993,30 @@ private:
             }
             return out;
         }
-        if (!method && receiver.type==Type::bytes() && (input.name=="find" || input.name=="find_any" || input.name=="skip_any")) {
-            if ((input.args.size()!=2 && input.args.size()!=3) || !input.labels.empty() ||
+        if (!method && ((receiver.type.is_text() && (input.name=="find_byte_offset" || input.name=="rfind_byte_offset")) ||
+                        (receiver.type==Type::bytes() && (input.name=="find" || input.name=="rfind" ||
+                                                          input.name=="find_any" || input.name=="skip_any")))) {
+            const bool reverse=input.name=="rfind" || input.name=="rfind_byte_offset";
+            const auto pattern=receiver.type;
+            auto name=pattern.display()+"."+input.name;
+            const bool range=input.name=="find" || input.name=="rfind";
+            if (input.args.size()<2 || input.args.size()>(range?4u:3u) || !input.labels.empty() ||
                 !input.specialization.empty() || !input.owner_specialization.empty())
-                fail("E_ARGUMENT","Bytes."+input.name+" takes positional Bytes and optional UInt[64] start",input.span);
+                fail("E_ARGUMENT",name+" takes positional "+pattern.display()+" and optional UInt[64] "+(reverse?"stop":"start")+
+                     (range?" or UInt[64] start and stop":""),input.span);
             std::vector<Expression> args;
             args.push_back(std::move(receiver));
             for (std::size_t i=1;i<input.args.size();++i) {
                 if (input.args[i].argument_mode!=ParameterMode::Value)
-                    fail("E_ARGUMENT","Bytes."+input.name+" requires ordinary arguments",input.span);
-                auto type=i==1?Type::bytes():Type::natural(64);
+                    fail("E_ARGUMENT",name+" requires ordinary arguments",input.span);
+                auto type=i==1?pattern:Type::natural(64);
                 args.push_back(expr(input.args[i],nesting+1,&type));
                 expect(args.back().type,type,args.back().span);
             }
             if (input.name=="skip_any")
                 return {ExprKind::SkipAnyByte,Type::natural(64),std::move(args), {},{}, {},input.span};
-            return {input.name=="find"?ExprKind::FindBytes:ExprKind::FindAnyByte,Type::option(Type::natural(64)),std::move(args), {},{}, {},input.span};
+            auto kind=reverse?ExprKind::RFindBytes:input.name=="find_any"?ExprKind::FindAnyByte:ExprKind::FindBytes;
+            return {kind,Type::option(Type::natural(64)),std::move(args), {},{}, {},input.span};
         }
         if (!method && receiver.type==Type::bytes() && input.name=="count_byte") {
             if (input.args.size()!=2 || !input.labels.empty() || !input.specialization.empty())
@@ -3459,16 +6039,33 @@ private:
                 return {*kind,std::move(result),{std::move(receiver)}, {},{}, {},input.span};
             }
         }
-        if (!method && input.name=="parse_float" && receiver.type.is_text()) {
-            if (input.args.size()!=1) fail("E_ARGUMENT","parse_float takes no runtime arguments",input.span);
-            const Type* target=nullptr;
-            if (input.specialization.size()==1) target=&input.specialization[0];
-            else if (input.specialization.empty() && expected && expected->is_result())
-                target=&expected->type_arguments[0];
+        auto library_hint=[&] {
+            return method_hint(receiver.type,input,namespaces_,[&](const std::string& name) {
+                return bindings_.contains(name) || signatures_.contains(name) || signatures_.contains(constant_key(name));
+            });
+        };
+        if (!method && (input.name=="parse_float" || input.name=="parse_int") && receiver.type.is_text()) {
+            const bool integer=input.name=="parse_int";
+            if (input.args.size()>2 || (input.args.size()==2 &&
+                (input.args[1].argument_mode!=ParameterMode::Value ||
+                 (!input.labels.empty() && !input.labels[1].empty() && input.labels[1]!="max_bytes"))))
+                fail("E_ARGUMENT",input.name+" accepts an optional UInt[64] max_bytes",input.span);
+            auto result=integer?Type::integer_parse_result:Type::float_parse_result;
+            auto target=conversion_target(input,nesting,expected,result);
+            if (!target && integer)
+                fail("E_INFER","parse_int requires a fixed integer type, e.g. parse_int::[UInt[64]](), or an expected Result type"+
+                     library_hint(),input.span);
             if (!target) fail("E_INFER","parse_float requires a Float type argument or an expected Result type",input.span);
             check_type(*target,limits_,input.span);
-            if (!target->is_float()) fail("E_TYPE","parse_float expects Float[32] or Float[64]",input.span);
-            return {ExprKind::ParseFloat,Type::float_parse_result(*target),{std::move(receiver)}, {},{}, {},input.span};
+            if (integer && !target->is_fixed_integer()) fail("E_TYPE","parse_int expects Int[N] or UInt[N]",input.span);
+            if (!integer && !target->is_float()) fail("E_TYPE","parse_float expects Float[32] or Float[64]",input.span);
+            Expression out{integer?ExprKind::ParseInt:ExprKind::ParseFloat,result(*target),{std::move(receiver)}, {},{}, {},input.span};
+            if (input.args.size()==2) {
+                auto size=Type::natural(64);
+                out.args.push_back(expr(input.args[1],nesting+1,&size));
+                expect(out.args.back().type,size,out.args.back().span);
+            }
+            return out;
         }
         if (!method && input.name=="to_text" && receiver.type.is_float()) {
             if (input.args.size()!=1) fail("E_ARGUMENT","Float.to_text takes no runtime arguments",input.span);
@@ -3504,8 +6101,9 @@ private:
         }
         if (!method && input.name=="try_as" && receiver.type.is_integer()) {
             if (input.args.size()!=1) fail("E_ARGUMENT","try_as takes no runtime arguments",input.span);
-            if (input.specialization.size()!=1) fail("E_INFER","try_as requires exactly one explicit target type",input.span);
-            const auto& target=input.specialization[0];
+            auto conversion=conversion_target(input,nesting,expected,Type::conversion_result);
+            if (!conversion) fail("E_INFER","try_as requires a target type or an expected Result type",input.span);
+            const auto& target=*conversion;
             check_type(target,limits_,input.span);
             const auto& base=target.is_distinct()?target.elements[0]:target;
             if (!base.is_integer() && !target.is_char()) fail("E_TYPE","integer try_as requires an integer, integer distinct or Char target",input.span);
@@ -3513,7 +6111,20 @@ private:
             check_type(result,limits_,input.span);
             return {ExprKind::TryConvert,std::move(result),{std::move(receiver)}, {},{}, {},input.span};
         }
-        if (!method) fail("E_NAME","type "+receiver.type.display()+" has no receiver method '"+input.name+"'",input.span);
+        if (!method) {
+            auto message="type "+receiver.type.display()+" has no receiver method '"+input.name+"'";
+            if (input.name=="length" || input.name=="len" || input.name=="scalar_length" || input.name=="byte_length") {
+                if (receiver.type.is_text())
+                    message+=". Use scalar_length() for Unicode scalars or byte_length() for UTF-8 bytes";
+                else if (receiver.type.is_blob())
+                    message+=". Use byte_length() to count bytes";
+                else if (receiver.type.is_collection())
+                    message+=". Use length() to count elements";
+            } else {
+                message+=library_hint();
+            }
+            fail("E_NAME",std::move(message),input.span);
+        }
         auto call=input;
         call.kind=ExprKind::Call;
         call.name=method->key;
@@ -3530,8 +6141,122 @@ private:
             fail("E_MOVE","take requires a whole local binding",e.span);
         return transfer_value(local_value(lookup(e.name,e.span),e.span));
     }
-    Expression call_argument(const Expr& arg,std::size_t nesting,const Type* expected=nullptr) {
-        if (arg.argument_mode==ParameterMode::Value) return expr(arg,nesting,expected);
+    // A literal product can use known children before the rest of the
+    // enclosing generic call is solved. Do not feed a caller's holes into
+    // ordinary nested calls or use them as concrete collection types.
+    static bool partial_context(const Expr& value,const Type& hint) {
+        return hint.is_callable() || hint.is_reader() ||
+            (value.kind==ExprKind::Tuple && hint.is_tuple() && value.args.size()==hint.elements.size()) ||
+            (value.kind==ExprKind::Record && hint.kind==TypeKind::Record) ||
+            (!value.target && !value.args.empty() &&
+             ((value.kind==ExprKind::List && hint.is_list()) ||
+              (value.kind==ExprKind::Array && hint.is_array() && value.args.size()==hint.extent)));
+    }
+    static const Type* product_hint(const Expr& value,const Type& hint) {
+        if (!symbolic(hint)) return &hint;
+        if (hint.is_callable() && value.kind!=ExprKind::Name && value.kind!=ExprKind::Field &&
+            value.kind!=ExprKind::Lambda) return nullptr;
+        return partial_context(value,hint)?&hint:nullptr;
+    }
+    static const Type* product_element(const Expr& value,const Type& hint,std::size_t i) {
+        if (value.kind==ExprKind::Tuple && hint.is_tuple() && value.args.size()==hint.elements.size())
+            return &hint.elements[i];
+        if (value.kind!=ExprKind::Record || hint.kind!=TypeKind::Record || i>=value.labels.size()) return nullptr;
+        // Record fields are canonicalized by name, expressions stay in source order.
+        const auto& label=value.labels[i];
+        auto field=std::lower_bound(hint.fields.begin(),hint.fields.end(),label);
+        if (field==hint.fields.end() || *field!=label) return nullptr;
+        return &hint.elements[field-hint.fields.begin()];
+    }
+    // Keep the checked product while other arguments settle. A numeric
+    // literal can wait for its own slot without hiding a typed sibling.
+    // Retype numeric operands only. Calls in independent counts stay intact.
+    bool infer_product(const Expr& raw,Expression& value,const Type& pattern,
+                       std::vector<InferenceSlot>& slots,ArgumentInference& evidence,
+                       bool defaults,bool& waiting,std::size_t nesting) {
+        evidence.current=&value;
+        const bool tuple=raw.kind==ExprKind::Tuple && value.kind==ExprKind::Tuple && pattern.is_tuple();
+        const bool record=raw.kind==ExprKind::Record && value.kind==ExprKind::Construct &&
+            pattern.kind==TypeKind::Record && value.type.fields==pattern.fields;
+        if ((tuple || record) && pattern.elements.size()==value.args.size()) {
+            for (std::size_t i=0;i<pattern.elements.size();++i) {
+                auto pos=record?value.order.at(i):i;
+                auto& child=value.args.at(pos);
+                if (!infer_product(raw.args.at(pos),child,pattern.elements[i],slots,evidence,
+                                   defaults,waiting,nesting+1)) return false;
+                if (value.type.elements[i]!=child.type) value.type.elements[i]=child.type;
+            }
+            return true;
+        }
+        if (pattern.kind==TypeKind::GenericParam && pattern.bits<slots.size() &&
+            (integer_expression_shape(raw) || float_literal_shape(raw))) {
+            const auto& slot=slots[pattern.bits];
+            if (!slot && !defaults) {
+                waiting=true;
+                return true;
+            }
+            if (slot && *slot!=value.type) {
+                if (slot->is_fixed_integer() && integer_expression_shape(raw))
+                    value=contextual_integer(std::move(value),*slot);
+                else if (slot->is_float() && float_literal_shape(raw))
+                    value=expr(raw,nesting,&*slot);
+            }
+        }
+        return infer_type(pattern,value.type,slots,&evidence,&value);
+    }
+    // A structural item may have independent evidence for each field.
+    // These keys borrow nodes of the argument hint only while checking it.
+    using ItemOrigins=std::unordered_map<const Type*,const Span*>;
+    const ItemOrigins* item_origins_{};
+    const Span* item_origin_for(const Type* hint) const {
+        if (!hint || !item_origins_) return nullptr;
+        auto found=item_origins_->find(hint);
+        return found==item_origins_->end()?nullptr:found->second;
+    }
+    // Literal syntax fixes the collection family. For S: Iterable[C],
+    // C: Iterator[T], a known T can guide the elements without guessing S
+    // for a named value or bypassing the normal conformance proof.
+    const Span* iterable_literal_hint(const Expr& arg,const Signature& sig,Type& hint,
+                                      const std::vector<InferenceSlot>& slots,
+                                      const ArgumentInference& evidence,ItemOrigins& origins) {
+        if (hint.kind!=TypeKind::GenericParam || hint.bits>=sig.constraints.size() ||
+            arg.target || (arg.kind!=ExprKind::List && arg.kind!=ExprKind::Array) ||
+            arg.args.size()>UINT32_MAX) return nullptr;
+        for (const auto& source:sig.constraints[hint.bits]) {
+            if (source.nominal!="Iterable" || source.type_arguments.size()!=1) continue;
+            const auto& cursor=source.type_arguments.front();
+            if (cursor.kind!=TypeKind::GenericParam || cursor.bits>=sig.constraints.size()) continue;
+            for (const auto& contract:sig.constraints[cursor.bits]) {
+                if (contract.nominal!="Iterator" || contract.type_arguments.size()!=1) continue;
+                const auto& pattern=contract.type_arguments.front();
+                std::size_t nodes=0;
+                auto item=substitute(pattern,slots,1,nodes,arg.span);
+                // Open products still constrain individual fields. Only
+                // structural literals can resolve their remaining holes.
+                if (symbolic(item) && (arg.args.empty() ||
+                    !(item.is_tuple() || item.kind==TypeKind::Record || item.is_list() || item.is_array())))
+                    continue;
+                hint=arg.kind==ExprKind::List?Type::list(std::move(item)):
+                    Type::array(std::move(item),static_cast<std::uint32_t>(arg.args.size()));
+                if (pattern.kind==TypeKind::GenericParam) return evidence.origins.at(pattern.bits);
+                llvm::SmallVector<std::pair<const Type*,const Type*>,8> pending{{&pattern,&hint.elements[0]}};
+                while (!pending.empty()) {
+                    auto [field,resolved]=pending.pop_back_val();
+                    if (field->kind==TypeKind::GenericParam) {
+                        if (auto* site=evidence.origins.at(field->bits)) origins.emplace(resolved,site);
+                    } else if (field->kind==resolved->kind && field->elements.size()==resolved->elements.size() &&
+                               (field->is_tuple() || field->kind==TypeKind::Record || field->is_list() || field->is_array())) {
+                        for (std::size_t i=0;i<field->elements.size();++i)
+                            pending.emplace_back(&field->elements[i],&resolved->elements[i]);
+                    }
+                }
+                return nullptr;
+            }
+        }
+        return nullptr;
+    }
+    Expression call_argument(const Expr& arg,std::size_t nesting,const Type* expected=nullptr,const Span* origin=nullptr) {
+        if (arg.argument_mode==ParameterMode::Value) return expr(arg,nesting,expected,false,origin);
         auto ordinary=arg;ordinary.argument_mode=ParameterMode::Value;
         if (arg.argument_mode==ParameterMode::Inout && expected && expected->is_reader()) {
             auto id=reader_id(ordinary);
@@ -3650,9 +6375,48 @@ private:
     Expression resolve_call(const Expr& input,std::size_t nesting,const Type* expected,bool bare=false,
                             std::optional<Expression> receiver={},std::vector<Type> owner_arguments={},bool acquire=false) {
         const auto& s=input.span;
+        if (!receiver && !bare) if (auto alias=generic_alias(input.name)) {
+            if (!input.owner_specialization.empty()) fail("E_INFER","a function has no owner type arguments",s);
+            auto found=signatures_.find(alias->target);
+            if (alias->prefix.empty())
+                return named_call(input,nesting,expected,false,{}, {},acquire,found,alias->target);
+            auto call=input;
+            call.specialization=alias->arguments(input);
+            return named_call(call,nesting,expected,false,{}, {},acquire,found,alias->target);
+        }
         auto name=receiver?input.name:visible_name(input.name,s);
         auto dot=name.find('.');
         auto root=name.substr(0,dot);
+        // The parser preserves simple X.method() as a qualified call. A
+        // constant receiver must follow the same method path as a literal.
+        if (constant_calls_ && !receiver && !bindings_.contains(root) && !signatures_.contains(constant_key(root)) &&
+            constant_calls_->constants.contains(constant_key(root)))
+            throw RequiredDeclaration{constant_key(root),s};
+        if (!receiver && !bindings_.contains(root) && signatures_.contains(constant_key(root))) {
+            if (dot==std::string::npos) fail("E_TYPE","a constant is not callable",s);
+            auto member=input;
+            member.kind=ExprKind::MemberCall;
+            member.name=name.substr(dot+1);
+            // Explicit type arguments belong to the method, not its receiver.
+            auto value=constant_value(root,Expr{ExprKind::Name,{},root,{},s});
+            member.args.insert(member.args.begin(),Expr{ExprKind::Literal,{},{},value->literal,s});
+            if (!member.labels.empty()) {
+                member.labels.insert(member.labels.begin(),"");
+                member.label_spans.insert(member.label_spans.begin(),s);
+            }
+            return resolve_member(member,nesting,expected);
+        }
+        if (constant_calls_ && constant_calls_->prepare_method && !receiver &&
+            dot!=std::string::npos && !bindings_.contains(root)) {
+            if (!signatures_.contains(root)) constant_calls_->request(root,s);
+            auto owner=signatures_.find(root);
+            auto member=name.substr(dot+1);
+            if (owner!=signatures_.end() && owner->second.constructor)
+                constant_calls_->prepare_method(expand(owner->second,s).result,member);
+            else if (root=="Int") constant_calls_->prepare_method(Type::big_integer(),member);
+            else if (root=="Bool") constant_calls_->prepare_method(Type::boolean(),member);
+            else if (root=="Unit") constant_calls_->prepare_method(Type::unit(),member);
+        }
         // Consuming receiver calls deliberately use a qualified form:
         // Type.method(take object, ...). Ordinary obj.method() never
         // silently consumes self. Generic owner arguments may be inferred
@@ -3674,7 +6438,7 @@ private:
                 std::optional<Expression> object;
                 std::optional<Type> target;
                 if (!input.owner_specialization.empty())
-                    target=instantiate(owner->second.result,input.owner_specialization,limits_,s);
+                    target=instantiate(owner->second.result,input.owner_specialization.values(),limits_,s);
                 else if (owner->second.type_parameters.empty()) target=owner->second.result;
                 else {
                     object=call_argument(input.args[0],nesting+1);
@@ -3701,10 +6465,12 @@ private:
         if (!input.owner_specialization.empty()) {
             if (receiver || dot==std::string::npos || bindings_.contains(root))
                 fail("E_INFER","explicit owner specialization requires a type namespace",s);
+            if (constant_calls_ && constant_calls_->prepare_variant)
+                constant_calls_->prepare_variant(name,expected,s);
             auto owner=observe_signature("<type:"+root+">");
             if (owner==signatures_.end()) owner=observe_signature("<enum:"+root+">");
             if (owner==signatures_.end()) fail("E_NAME","unknown generic type namespace '"+root+"'",s);
-            auto target=instantiate(owner->second.result,input.owner_specialization,limits_,s);
+            auto target=instantiate(owner->second.result,input.owner_specialization.values(),limits_,s);
             consult(owner->first,owner->second,true);
             auto method=find_method(signatures_,target,name.substr(dot+1),s,
                 [&](const auto& key,const auto& sig){consult(key,sig,true);},false,&conformance_work_,limits_.interface_checks);
@@ -3768,32 +6534,6 @@ private:
             }
             return resolve_call(factory,nesting,expected);
         }
-        const bool core_range=name=="range" && !receiver && !bare && signatures_.contains("range") &&
-            signatures_.at("range").type_parameters.size()==2 && signatures_.at("range").result.nominal=="Range";
-        if (core_range && input.args.size()<3) {
-            auto call=input;
-            auto named=[&](std::string_view label) {
-                return std::find(input.labels.begin(),input.labels.end(),label)!=input.labels.end();
-            };
-            const bool step=named("step");
-            if (input.args.empty() || (input.args.size()==1 && (step || named("start"))) ||
-                (step && named("start")))
-                fail("E_ARGUMENT","range requires a stop bound. Use range(stop), range(start, stop) or range(start, stop, step)",s);
-            if (implicit_range_start(input)) {
-                // Insert a contextual literal. The supplied bound must determine
-                // the endpoint type, including signed one-bit and wrapping types.
-                call.args.insert(call.args.begin(),Expr{ExprKind::Literal,{},{},Value::big_integer(llvm::APInt(1,0)),s});
-                if (!call.labels.empty()) call.labels.insert(call.labels.begin(),"");
-                if (!call.label_spans.empty()) call.label_spans.insert(call.label_spans.begin(),s);
-            }
-            if (!step) {
-                call.args.push_back({ExprKind::Literal,{},{},Value::integer(Type::natural(1),llvm::APInt(1,1)),s});
-                if (!call.labels.empty()) call.labels.push_back("step");
-                if (!call.label_spans.empty()) call.label_spans.push_back(s);
-                if (call.specialization.size()==1) call.specialization.push_back(Type::natural(1));
-            }
-            return resolve_call(call,nesting,expected);
-        }
         if ((name=="<core:read>" || name=="<core:length>") && !receiver && !bare) {
             const bool read=name=="<core:read>";
             if (input.args.size()!=(read?2u:1u) || s.file!=detail::iteration_file)
@@ -3849,6 +6589,34 @@ private:
             Signature missing; missing.missing=true; dependency(name,std::move(missing));
             return process_call(input,nesting,name=="process.pipeline");
         }
+        if ((name=="files.append_bytes" || name=="files.replace_bytes" || name=="files.read_at") && !receiver && !bare && !signatures_.contains(name)) {
+            Signature missing; missing.missing=true; dependency(name,std::move(missing));
+            const bool read_at=name=="files.read_at";
+            const bool replace=name=="files.replace_bytes";
+            const auto signature=read_at?" expects path, offset and count":
+                replace?" expects path, data, expected_size and expected_prefix":
+                        " expects path, data, expected_size and optional expected_prefix";
+            if ((input.args.size()!=3 || replace) && (input.args.size()!=4 || read_at))
+                fail("E_ARGUMENT",name+signature,s);
+            if (!input.specialization.empty())
+                fail("E_ARGUMENT",name+signature,s);
+            const Type types[]={Type::text(),read_at?Type::natural(64):Type::bytes(),Type::natural(64),Type::bytes()};
+            const char* labels[]={"path",read_at?"offset":"data",read_at?"count":"expected_size","expected_prefix"};
+            std::vector<Expression> args;
+            for (std::size_t i=0;i<input.args.size();++i) {
+                if (input.args[i].argument_mode!=ParameterMode::Value ||
+                    (i<input.labels.size() && !input.labels[i].empty() && input.labels[i]!=labels[i]))
+                    fail("E_ARGUMENT",name+signature,s);
+                const bool data=!read_at && i==1;
+                auto hint=data && input.args[i].kind==ExprKind::List?Type::list(Type::bytes()):types[i];
+                args.push_back(expr(input.args[i],nesting+1,&hint));
+                if (!data || args.back().type!=Type::list(Type::bytes()))
+                    expect(args.back().type,hint,args.back().span);
+            }
+            if (read_at)
+                return {ExprKind::FilesReadAt,Type::result(Type::bytes(),Type::file_error()),std::move(args),{},{},{},s};
+            return {replace?ExprKind::FilesReplaceBytes:ExprKind::FilesAppendBytes,Type::result(Type::boolean(),Type::file_error()),std::move(args),{},{},{},s};
+        }
         const bool read_file=name=="files.read_text" || name=="files.read_bytes";
         const bool write_file=name=="files.write_text" || name=="files.write_bytes";
         if ((read_file || write_file) && !receiver && !bare && !signatures_.contains(name)) {
@@ -3872,8 +6640,10 @@ private:
                 expect(args[1].type,limit,args[1].span);
             }
             if (write_file) {
+                if (!text_file && input.args[1].kind==ExprKind::List) payload=Type::list(Type::bytes());
                 args.push_back(expr(input.args[1],nesting+1,&payload));
-                expect(args[1].type,payload,args[1].span);
+                if (text_file || args[1].type!=Type::list(Type::bytes()))
+                    expect(args[1].type,payload,args[1].span);
                 if (input.args.size()==3) {
                     const auto boolean=Type::boolean();
                     args.push_back(expr(input.args[2],nesting+1,&boolean));
@@ -3897,35 +6667,197 @@ private:
             check_type(result,limits_,s);
             return {ExprKind::ArrayFill,std::move(result),{std::move(value)}, {},{}, {},s};
         }
+        if (constant_calls_ && !signatures_.contains(name)) constant_calls_->request(name,s);
         auto found=callable(name,expected,s);
         if (found==signatures_.end()) fail("E_NAME","unknown or ambiguous function/constructor '"+input.name+"'",s);
+        return named_call(input,nesting,expected,bare,std::move(receiver),std::move(owner_arguments),acquire,found,name);
+    }
+    static bool constructor_candidate(const Expr& arg) {
+        const bool qualified=arg.kind==ExprKind::Field && arg.args.size()==1 &&
+            arg.args[0].kind==ExprKind::Name && arg.args[0].specialization.empty();
+        return (arg.kind==ExprKind::Call || arg.kind==ExprKind::Name || qualified) &&
+            arg.argument_mode==ParameterMode::Value && !arg.target &&
+            arg.specialization.empty() && arg.owner_specialization.empty();
+    }
+    // Repeated value parameters can contribute different positions of
+    // the same product. Keep indices in source order, even for named calls.
+    using ArgumentRows=std::vector<std::vector<std::size_t>>;
+    static ArgumentRows argument_rows(const Expr& input,const Signature& sig,
+                                      const std::vector<std::size_t>& positions) {
+        ArgumentRows groups;
+        if (input.args.size()<2) return groups;
+        std::map<std::pair<ExprKind,std::string>,std::size_t> index;
+        for (std::size_t i=sig.receiver?1:0;i<input.args.size();++i) {
+            const auto& arg=input.args[i];
+            if ((!branch_literal(arg.kind) && !constructor_candidate(arg)) ||
+                arg.target || arg.argument_mode!=ParameterMode::Value) continue;
+            const auto& pattern=sig.parameters[positions[i]];
+            if (!symbolic(pattern)) continue;
+            auto kind=constructor_candidate(arg)?ExprKind::VariantConstruct:arg.kind;
+            auto [entry,added]=index.emplace(std::pair(kind,pattern.str()),groups.size());
+            if (added) groups.emplace_back();
+            auto& group=groups[entry->second];
+            if (group.empty() || pattern==sig.parameters[positions[group.front()]]) group.push_back(i);
+        }
+        std::erase_if(groups,[](const auto& group){return group.size()<2;});
+        return groups;
+    }
+    void prepare_argument_rows(const Expr& input,const Signature& sig,const std::vector<std::size_t>& positions,
+                               const ArgumentRows& groups,const std::vector<InferenceSlot>& inferred,
+                               std::vector<std::optional<Expression>>& typed,std::vector<bool>& delayed,
+                               bool defaults,bool& waiting,std::exception_ptr& missing,std::size_t nesting) {
+        for (const auto& group:groups) {
+            if (std::any_of(group.begin(),group.end(),[&](auto i){return typed[i].has_value();})) continue;
+            const auto i=group.front();
+            std::size_t nodes=0;
+            auto hint=substitute(sig.parameters[positions[i]],inferred,1,nodes,input.args[i].span);
+            if (!symbolic(hint)) continue;
+            // For a product pattern, infer_product defers individual
+            // numbers while binding typed siblings to the same slot.
+            // Delaying the entire product would hide that evidence.
+            if (!defaults && branch_literal(input.args[i].kind) && !hint.is_tuple() && hint.kind!=TypeKind::Record &&
+                std::any_of(group.begin(),group.end(),[&](auto pos){
+                    return needs_numeric_context(input.args[pos]);
+                })) {
+                waiting=true;
+                for (auto pos:group) delayed[pos]=true;
+                continue;
+            }
+            std::vector<Expression> values(group.size());
+            Rows rows;
+            for (auto pos:group) rows.push_back({&input.args[pos],&values[rows.size()]});
+            Attempt attempt(*this);
+            try {
+                if (!resolve_shared_shape(rows,&hint,nesting)) continue;
+                attempt.commit();
+                for (std::size_t j=0;j<group.size();++j) typed[group[j]]=std::move(values[j]);
+            } catch (const Diagnostic& error) {
+                if (error.code!="E_INFER" && error.code!="E_NAME") throw;
+                if (!missing) missing=std::current_exception();
+                for (auto pos:group) delayed[pos]=true;
+            }
+        }
+    }
+    // Render only the public type arguments, never the substituted
+    // storage fields. Unknowns use their declared names, not solver IDs.
+    [[noreturn]] static void missing_constructor_type(const Signature& schema,
+            const std::vector<InferenceSlot>& slots,const Expr& source,bool checked,
+            const Expr* empty=nullptr,std::optional<std::size_t> collection_slot={}) {
+        const auto& type=schema.fallible_constructor?schema.result.type_arguments.at(0):schema.result;
+        auto name=type.kind==TypeKind::Struct?source.name:display_symbol(type.nominal);
+        constexpr std::string_view suffix=".try_create";
+        if (checked && name.ends_with(suffix)) name.resize(name.size()-suffix.size());
+        std::string pattern=name+"[",missing;
+        std::size_t count=0;
+        for (std::size_t i=0;i<slots.size();++i) {
+            if (i) pattern+=", ";
+            if (slots[i]) pattern+=slots[i]->display();
+            else {
+                const auto& parameter=schema.type_parameters.at(i);
+                if (collection_slot==i) pattern+=empty->kind==ExprKind::List?"List[...]":"Array[..., 0]";
+                else pattern+=parameter;
+                if (count++) missing+=", ";
+                missing+="'"+parameter+"'";
+            }
+        }
+        pattern+="]";
+        if (checked) pattern="Result["+pattern+", ConstructionError]";
+        std::string message="cannot infer ";
+        if (empty) {
+            auto kind=empty->kind==ExprKind::List?"List":"Array";
+            message="empty "+std::string(kind)+" requires an element type to infer ";
+        }
+        message+=count==1?"generic parameter ":"generic parameters ";
+        message+=missing+" of "+name;
+        if (type.is_result() && count==1 && slots.size()==2)
+            message+=slots[0]?" (error type)":" (success type)";
+        message+=". Provide an expected type matching "+pattern;
+        fail("E_INFER",std::move(message),empty?empty->span:source.span);
+    }
+    struct PreparedFields {
+        std::vector<std::size_t> positions;
+        std::vector<std::uint32_t> order;
+        std::vector<Expression> args;
+    };
+    // Check access and omitted defaults before inspecting field values,
+    // whether inference is local to this call or shared with its siblings.
+    std::vector<std::size_t> checked_positions(const Expr& input,const std::vector<std::string>& names,
+                                               std::size_t count,const Type* constructed,
+                                               const std::string& callee,Expression& out) {
+        const auto& s=input.span;
+        auto positions=argument_positions(input,names,count,out);
+        if (constructed && constructed->kind==TypeKind::Struct)
+            for (std::size_t i=0;i<positions.size();++i)
+                field_access(*constructed,names.at(positions[i]),input.args[i].span);
+        if (input.args.size()<count) {
+            if (out.order.empty()) {
+                out.order.resize(count,UINT32_MAX);
+                std::iota(out.order.begin(),out.order.begin()+input.args.size(),0);
+            }
+            for (std::size_t i=0;i<out.order.size();++i) {
+                if (out.order[i]!=UINT32_MAX) continue;
+                if (names.size()!=count) fail("E_ARGUMENT","wrong number of arguments for '"+input.name+"'",s);
+                auto key=constructed?initializer_key(constructed->nominal,names[i]):parameter_key(callee,i);
+                if (constant_calls_ && !signatures_.contains(key)) constant_calls_->request(key,s);
+                if (observe_signature(key)==signatures_.end())
+                    fail("E_ARGUMENT",std::string("missing required ")+(constructed?"field":"parameter")+" '"+names[i]+"' of '"+input.name+"'",s);
+            }
+        }
+        return positions;
+    }
+    Expression named_call(const Expr& input,std::size_t nesting,const Type* expected,bool bare,
+                          std::optional<Expression> receiver,std::vector<Type> owner_arguments,bool acquire,
+                          Signatures::const_iterator found,const std::string& name,
+                          PreparedFields* payload=nullptr) {
+        const auto& s=input.span;
+        const bool core_range=name=="range" && !receiver && !bare && signatures_.contains("range") &&
+            signatures_.at("range").type_parameters.size()==2 && signatures_.at("range").result.nominal=="Range";
+        if (core_range && input.args.size()<3) {
+            auto call=input;
+            auto named=[&](std::string_view label) {
+                return std::find(input.labels.begin(),input.labels.end(),label)!=input.labels.end();
+            };
+            const bool step=named("step");
+            if (input.args.empty() || (input.args.size()==1 && (step || named("start"))) ||
+                (step && named("start")))
+                fail("E_ARGUMENT","range requires a stop bound. Use range(stop), range(start, stop) or range(start, stop, step)",s);
+            if (implicit_range_start(input)) {
+                // Insert a contextual literal. The supplied bound must determine
+                // the endpoint type, including signed one-bit and wrapping types.
+                call.args.insert(call.args.begin(),Expr{ExprKind::Literal,{},{},Value::big_integer(llvm::APInt(1,0)),s});
+                if (!call.labels.empty()) call.labels.insert(call.labels.begin(),"");
+                if (!call.label_spans.empty()) call.label_spans.insert(call.label_spans.begin(),s);
+            }
+            if (!step) {
+                call.args.push_back({ExprKind::Literal,{},{},Value::integer(Type::natural(1),llvm::APInt(1,1)),s});
+                if (!call.labels.empty()) call.labels.push_back("step");
+                if (!call.label_spans.empty()) call.label_spans.push_back(s);
+                if (call.specialization.size()==1) call.specialization={call.specialization.front(),Type::natural(1)};
+            }
+            return named_call(call,nesting,expected,false,{}, {},acquire,found,name);
+        }
         auto sig=expand(found->second,s);
         if (sig.receiver!=receiver.has_value()) fail("E_ARGUMENT","receiver method requires a bound receiver",s);
-        if (bare && (!sig.variant || !sig.parameters.empty())) fail("E_ARGUMENT","enum variant '"+input.name+"' requires a payload",s);
+        auto call_label=[&] {
+            auto dot=input.name.rfind('.');
+            if (sig.receiver && input.name.starts_with("<method:") && dot!=std::string::npos && input.name.ends_with(">"))
+                return input.name.substr(dot+1,input.name.size()-dot-2);
+            return input.name;
+        };
+        if (bare && (!sig.variant || !sig.parameters.empty())) fail("E_ARGUMENT","enum variant '"+call_label()+"' requires a payload",s);
         if (!bare && sig.variant && sig.parameters.empty()) fail("E_ARGUMENT","nullary enum variant is written without parentheses",s);
         const bool omitted=input.args.size()<sig.parameters.size();
         const auto& constructed=sig.fallible_constructor?sig.result.type_arguments.at(0):sig.result;
         if (input.args.size()>sig.parameters.size() ||
             (omitted && sig.constructor && (sig.variant || constructed.kind!=TypeKind::Struct)))
-            fail("E_ARGUMENT","wrong number of arguments for '"+input.name+"'",s);
+            fail("E_ARGUMENT","wrong number of arguments for '"+call_label()+"'",s);
         Expression out{ExprKind::Call,Type::unit(),{}, {},{}, {},s};
-        auto positions=argument_positions(input,sig.names,sig.parameters.size(),out);
-        if (sig.constructor && constructed.kind==TypeKind::Struct)
-            for (std::size_t i=0;i<positions.size();++i)
-                field_access(constructed,sig.names.at(positions[i]),input.args[i].span);
-        if (omitted) {
-            if (out.order.empty()) {
-                out.order.resize(sig.parameters.size(),UINT32_MAX);
-                std::iota(out.order.begin(),out.order.begin()+input.args.size(),0);
-            }
-            for (std::size_t i=0;i<out.order.size();++i) {
-                if (out.order[i]!=UINT32_MAX) continue;
-                if (sig.names.size()!=sig.parameters.size()) fail("E_ARGUMENT","wrong number of arguments for '"+input.name+"'",s);
-                auto key=sig.constructor?initializer_key(constructed.nominal,sig.names[i]):parameter_key(found->first,i);
-                if (observe_signature(key)==signatures_.end())
-                    fail("E_ARGUMENT",std::string("missing required ")+(sig.constructor?"field":"parameter")+" '"+sig.names[i]+"' of '"+input.name+"'",s);
-            }
-        }
+        std::vector<std::size_t> positions;
+        if (payload) {
+            positions=std::move(payload->positions);
+            out.order=std::move(payload->order);
+        } else positions=checked_positions(input,sig.names,sig.parameters.size(),
+                                          sig.constructor?&constructed:nullptr,found->first,out);
         for (std::size_t i=0;i<input.args.size();++i) {
             auto required=sig.mode(positions[i]);
             auto supplied=input.args[i].argument_mode;
@@ -3948,110 +6880,181 @@ private:
         }
         if (std::all_of(out.argument_modes.begin(),out.argument_modes.end(),[](auto m){return m==ParameterMode::Value;}))
             out.argument_modes.clear();
-        std::vector<std::optional<Type>> inferred(sig.type_parameters.size());
+        std::vector<InferenceSlot> inferred(sig.type_parameters.size());
         if (owner_arguments.size()!=sig.owner_parameters || owner_arguments.size()>inferred.size())
             fail("E_HIR","generic method owner argument mismatch",s);
         for (std::size_t i=0;i<owner_arguments.size();++i) inferred[i]=owner_arguments[i];
-        if (bind_type_prefix(input,sig,inferred) && expected) {
-            if (pending_result(*expected) || (pending_result(sig.result) && expected->is_result())) {
+        const bool propagate=expected && expected==propagation_hint_ && sig.result.is_result() &&
+            (expected->is_result() || open_lambda());
+        if (!propagate && expected && expected==propagation_hint_ && !expected->is_result() && sig.result.is_result())
+            expected=nullptr;
+        if (expected && expected==propagation_hint_ && !propagate && symbolic(*expected)) expected=nullptr;
+        // Opposite wrappers cannot unify. Infer the actual payload from
+        // the arguments before reporting a possible transpose, e.g. map.
+        if (expected && expected==propagation_hint_ && expected->is_result() && is_option(sig.result))
+            expected=nullptr;
+        const bool match_expected=bind_type_prefix(input,sig,inferred) && expected;
+        const bool opposite=match_expected && !propagate && !sig.constructor &&
+            !symbolic(*expected) && !pending_result(*expected) &&
+            ((expected->is_result() && is_option(expected->type_arguments[0]) && is_option(sig.result)) ||
+             (is_option(*expected) && expected->type_arguments[0].is_result() && sig.result.is_result()));
+        if (match_expected && !opposite) {
+            auto match_result=[&](const Type& pattern,const Type& wanted,bool success) {
+                ArgumentInference evidence;
+                if (infer_type(pattern,wanted,inferred,&evidence)) return;
+                auto related=binding_origin(input,sig,found->first,evidence);
+                if (evidence.conflict && !sig.owner_parameters && *evidence.conflict<input.specialization.size() &&
+                    !symbolic(wanted) && !pending_result(pattern)) {
+                    std::size_t nodes=0;
+                    auto actual=substitute(pattern,inferred,1,nodes,s);
+                    fail("E_TYPE",std::string(success?"success type":"result")+" of '"+call_label()+
+                         "' expected "+wanted.display()+", found "+display_pattern(actual,&sig,s),s,std::move(related));
+                }
+                if (success) fail("E_TYPE","incompatible success type for '"+call_label()+"'",s,std::move(related));
+                fail("E_TYPE","result of '"+call_label()+"' cannot have expected type "+expected->display(),s,std::move(related));
+            };
+            if (propagate) {
+                if (!symbolic(expected->type_arguments[0]))
+                    match_result(sig.result.type_arguments[0],expected->type_arguments[0],true);
+            } else if (pending_result(*expected) || (pending_result(sig.result) && expected->is_result())) {
                 // A missing error argument is not a type argument to pass
                 // to arbitrary generic callees. Only Ok needs a temporary
                 // payload-free result until the body has been checked.
                 if (sig.result.is_result()) {
-                    if (!infer_type(sig.result.type_arguments[0],expected->type_arguments[0],inferred))
-                        fail("E_TYPE","incompatible success type for '"+input.name+"'",s);
+                    match_result(sig.result.type_arguments[0],expected->type_arguments[0],true);
                     if (sig.variant==0 && inferred.size()==2) inferred[1]=expected->type_arguments[1];
                 }
-            } else if (!infer_type(sig.result,*expected,inferred))
-                fail("E_TYPE","result of '"+input.name+"' cannot have expected type "+expected->display(),s);
+            } else match_result(sig.result,*expected,false);
         }
         // Preserve known halves of a contextual Result even when the other
         // type argument still depends on the callback body.
-        const bool callback_variant=callback_result_hint_ && nesting==1 && sig.variant &&
+        const bool callback_variant=(callback_result_hint_ || open_lambda()) && nesting==1 && sig.variant &&
             sig.result.is_result() && inferred.size()==2;
-        if (callback_variant)
+        if (callback_variant && callback_result_hint_)
             for (std::size_t i=0;i<2;++i) {
                 const auto& hint=callback_result_hint_->type_arguments[i];
                 if (!inferred[i] && !symbolic(hint)) inferred[i]=hint;
             }
-        if (!inferred.empty()) infer_interface_arguments(sig,inferred,s);
+        if (!sig.constraints.empty()) infer_interface_arguments(found->second,inferred,s);
+        auto* path=receiver_context(input,nesting);
+        // A declared outer error can fill a hole (e.g. Ok(value)?), but
+        // cannot override an explicit type, a receiver or an argument.
+        const Type* fallback=propagate && expected->is_result() && !symbolic(expected->type_arguments[1])?
+            &expected->type_arguments[1]:nullptr;
+        auto complete_context=[&] {
+            if ((!path && !fallback) || std::all_of(inferred.begin(),inferred.end(),[](const auto& slot){return bool(slot);})) return;
+            if (path) infer_receiver(*path,sig.result,inferred);
+            if (fallback) {
+                auto candidate=inferred;
+                if (infer_type(sig.result.type_arguments[1],*fallback,candidate))
+                    inferred=std::move(candidate);
+            }
+            path=nullptr;
+            fallback=nullptr;
+        };
         if (inferred.empty()) {
             // Ordinary calls do not need speculative argument inference.
             for (std::size_t i=0;i<input.args.size();++i) {
                 const auto& parameter=sig.parameters[positions[i]];
                 auto actual=i==0 && receiver?std::move(*receiver):call_argument(input.args[i],nesting+1,&parameter);
                 contextual_distinct_literal(actual,parameter,sig);
-                expect(actual.type,parameter,actual.span);
+                if (actual.type!=parameter) argument_mismatch(actual,parameter,positions[i],&sig);
                 out.args.push_back(std::move(actual));
             }
         } else {
             std::vector<std::optional<Expression>> typed(input.args.size());
+            if (payload) for (std::size_t i=0;i<typed.size();++i)
+                typed[i]=std::move(payload->args.at(i));
+            ArgumentInference evidence{std::vector<const Span*>(inferred.size())};
             std::vector<std::size_t> pending(input.args.size());
             std::iota(pending.begin(),pending.end(),0);
             bool allow_literal_defaults=false;
+            const auto groups=argument_rows(input,sig,positions);
+            // Each retry must bind another parameter or enable literal
+            // defaults once. Unrelated calls do not share a retry budget.
             while (!pending.empty()) {
                 auto known=std::count_if(inferred.begin(),inferred.end(),[](const auto& t){return t.has_value();});
                 std::vector<std::size_t> deferred;
                 std::exception_ptr first_error;
+                bool waiting_for_default=false;
+                std::optional<std::size_t> empty_field;
+                std::vector<bool> delayed;
+                if (!groups.empty()) {
+                    delayed.resize(input.args.size());
+                    prepare_argument_rows(input,sig,positions,groups,inferred,typed,delayed,allow_literal_defaults,
+                                          waiting_for_default,first_error,nesting+1);
+                }
                 for (auto i:pending) {
-                    const auto& parameter=sig.parameters[positions[i]];
-                    Type hint=parameter;
-                    {
-                        if (++inference_work_>200000)
-                            fail("E_LIMIT","generic type inference work exceeds implementation budget",s);
-                        std::vector<Type> args;
-                        for (unsigned j=0;j<inferred.size();++j) args.push_back(inferred[j].value_or(Type::generic_parameter(j)));
-                        std::size_t nodes=0;
-                        hint=substitute(parameter,args,1,nodes,input.args[i].span);
+                    if (!delayed.empty() && delayed[i]) {
+                        deferred.push_back(i);
+                        continue;
                     }
+                    const auto& parameter=sig.parameters[positions[i]];
+                    std::size_t nodes=0;
+                    auto hint=substitute(parameter,inferred,1,nodes,input.args[i].span);
                     const bool input_loan=parameter.kind==TypeKind::GenericParam &&
                         parameter.bits<sig.constraints.size() && sig.mode(positions[i])==ParameterMode::Inout &&
                         std::any_of(sig.constraints[parameter.bits].begin(),sig.constraints[parameter.bits].end(),
                             [](const Type& ref){return ref.nominal=="Input";});
                     if (scoped_input(hint) && !parameter.is_reader() && !input_loan)
                         fail("E_ACCESS","a generic scoped input requires an inout parameter constrained by Input",input.args[i].span);
-                    if (i==0 && receiver) typed[i]=std::move(*receiver);
-                    else if (input_loan && input.args[i].kind==ExprKind::Name &&
-                             bindings_.contains(input.args[i].name) &&
-                             numbering_.contains(bindings_.at(input.args[i].name).back())) {
-                        const auto& arg=input.args[i];
-                        if (!arg.specialization.empty() || !arg.args.empty())
-                            fail("E_ACCESS","expected the scoped enumeration name",arg.span);
-                        const auto index=bindings_.at(arg.name).back();
-                        typed[i]=local_value(index,arg.span);
-                        typed[i]->type=numbering_.at(index).logical;
-                    } else if (input_loan && input.args[i].kind==ExprKind::Name &&
-                             bindings_.contains(input.args[i].name) &&
-                             readers_.contains(bindings_.at(input.args[i].name).back())) {
-                        // Only a direct, explicitly exclusive Input argument
-                        // may reveal a scoped reader to generic inference.
-                        auto arg=input.args[i];
-                        arg.argument_mode=ParameterMode::Value;
-                        typed[i]=local_value(*reader_id(arg),arg.span);
-                    } else if (symbolic(hint)) {
-                        // A typed argument can anchor a literal before its default applies.
-                        if (!allow_literal_defaults && (integer_literal_shape(input.args[i]) || float_literal_shape(input.args[i]))) {
-                            deferred.push_back(i);
-                            continue;
-                        }
-                        Attempt attempt(*this);
-                        try {
-                            // A symbolic callable shape may already
-                            // specify its effect bound. A concrete named
-                            // function can infer the remaining types.
-                            typed[i]=call_argument(input.args[i],nesting+1,
-                                (hint.is_callable() || hint.is_reader())?&hint:nullptr);
-                            attempt.commit();
-                        } catch (const Diagnostic& d) {
-                            // A nested constructor/call may require a context,
-                            // including ambiguous short names of enum variants.
-                            if (d.code!="E_INFER" && d.code!="E_NAME") throw;
-                            typed[i].reset();
-                            deferred.push_back(i);
-                            if (!first_error) first_error=std::current_exception();
-                            continue;
-                        }
-                    } else typed[i]=call_argument(input.args[i],nesting+1,&hint);
+                    const bool retained=typed[i].has_value();
+                    ItemOrigins origins;
+                    const Span* item_origin=retained?nullptr:
+                        iterable_literal_hint(input.args[i],sig,hint,inferred,evidence,origins);
+                    llvm::SaveAndRestore<const ItemOrigins*> sites(item_origins_,origins.empty()?nullptr:&origins);
+                    const bool open=symbolic(hint);
+                    // Reuse already checked siblings of a pending numeric literal.
+                    if (!retained) {
+                        if (i==0 && receiver) typed[i]=std::move(*receiver);
+                        else if (input_loan && input.args[i].kind==ExprKind::Name &&
+                                 bindings_.contains(input.args[i].name) &&
+                                 numbering_.contains(bindings_.at(input.args[i].name).back())) {
+                            const auto& arg=input.args[i];
+                            if (!arg.specialization.empty() || !arg.args.empty())
+                                fail("E_ACCESS","expected the scoped enumeration name",arg.span);
+                            const auto index=bindings_.at(arg.name).back();
+                            typed[i]=local_value(index,arg.span);
+                            typed[i]->type=numbering_.at(index).logical;
+                        } else if (input_loan && input.args[i].kind==ExprKind::Name &&
+                                 bindings_.contains(input.args[i].name) &&
+                                 readers_.contains(bindings_.at(input.args[i].name).back())) {
+                            // Only a direct, explicitly exclusive Input argument
+                            // may reveal a scoped reader to generic inference.
+                            auto arg=input.args[i];
+                            arg.argument_mode=ParameterMode::Value;
+                            typed[i]=local_value(*reader_id(arg),arg.span);
+                        } else if (open) {
+                            // A typed argument can anchor a literal before its default applies.
+                            if (!allow_literal_defaults && (integer_expression_shape(input.args[i]) || float_literal_shape(input.args[i]) ||
+                                (input.args.size()>1 && (parameter.kind==TypeKind::GenericParam || parameter.is_list() ||
+                                  parameter.is_array()) && needs_numeric_context(input.args[i])))) {
+                                waiting_for_default=true;
+                                deferred.push_back(i);
+                                continue;
+                            }
+                            Attempt attempt(*this);
+                            try {
+                                typed[i]=call_argument(input.args[i],nesting+1,
+                                    partial_context(input.args[i],hint)?&hint:nullptr);
+                                attempt.commit();
+                            } catch (const Diagnostic& d) {
+                                // A nested constructor/call may require a context,
+                                // including ambiguous short names of enum variants.
+                                if (d.code!="E_INFER" && d.code!="E_NAME") throw;
+                                typed[i].reset();
+                                deferred.push_back(i);
+                                if (!first_error) {
+                                    first_error=std::current_exception();
+                                    const auto& arg=input.args[i];
+                                    if (sig.constructor && d.code=="E_INFER" && d.span==arg.span &&
+                                        arg.args.empty() && (arg.kind==ExprKind::List || arg.kind==ExprKind::Array))
+                                        empty_field=i;
+                                }
+                                continue;
+                            }
+                        } else typed[i]=call_argument(input.args[i],nesting+1,&hint,item_origin);
+                    }
                     auto& actual=*typed[i];
                     contextual_distinct_literal(actual,hint,sig);
                     if (core_range && !actual.type.is_integer())
@@ -4070,17 +7073,42 @@ private:
                         auto site=actual.span;
                         actual={ExprKind::FunctionWiden,std::move(wider),{std::move(actual)}, {},{}, {},std::move(site)};
                     }
-                    if (!infer_type(parameter,actual.type,inferred))
-                        fail("E_TYPE","argument type "+actual.type.display()+" conflicts with generic parameter type "+hint.display(),actual.span);
-                    infer_interface_arguments(sig,inferred,s);
+                    evidence.current=&actual;
+                    bool waiting=false;
+                    auto kind=input.args[i].kind;
+                    const bool product=(kind==ExprKind::Tuple || kind==ExprKind::Record) && (retained || open);
+                    bool matches=product
+                        ?infer_product(input.args[i],actual,parameter,inferred,evidence,allow_literal_defaults,waiting,nesting+1)
+                        :infer_type(parameter,actual.type,inferred,&evidence,&actual);
+                    if (!matches)
+                        argument_mismatch(actual,hint,positions[i],&sig,&evidence,
+                                          binding_origin(input,sig,found->first,evidence));
+                    if (waiting) {
+                        waiting_for_default=true;
+                        deferred.push_back(i);
+                    }
+                    if (!sig.constraints.empty()) infer_interface_arguments(found->second,inferred,s);
                 }
                 if (deferred.empty()) break;
+                if ((path || fallback) && std::count_if(inferred.begin(),inferred.end(),[](const auto& t){return t.has_value();})==known) {
+                    // A numeric cause can be wrapped by '?' but is never
+                    // itself an enum or list. Let its own type settle first.
+                    if (waiting_for_default && fallback && (fallback->is_sum() || fallback->is_list()) &&
+                        std::any_of(deferred.begin(),deferred.end(),[&](auto i) {
+                            return sig.parameters[positions[i]]==sig.result.type_arguments[1] &&
+                                (integer_expression_shape(input.args[i]) || float_literal_shape(input.args[i]));
+                        })) fallback=nullptr;
+                    complete_context();
+                }
                 if (std::count_if(inferred.begin(),inferred.end(),[](const auto& t){return t.has_value();})==known) {
-                    if (!allow_literal_defaults && std::any_of(deferred.begin(),deferred.end(),
-                            [&](auto i){return integer_literal_shape(input.args[i]) || float_literal_shape(input.args[i]);}))
-                        allow_literal_defaults=true;
-                    else if (first_error) std::rethrow_exception(first_error);
-                    else fail("E_INFER","cannot infer generic arguments for "+input.name,s);
+                    if (waiting_for_default) allow_literal_defaults=true;
+                    else if (empty_field) {
+                        auto i=*empty_field;
+                        const auto& field=sig.parameters[positions[i]];
+                        auto slot=field.kind==TypeKind::GenericParam?std::optional<std::size_t>(field.bits):std::nullopt;
+                        missing_constructor_type(sig,inferred,input,sig.fallible_constructor,&input.args[i],slot);
+                    } else if (first_error) std::rethrow_exception(first_error);
+                    else fail("E_INFER","cannot infer generic arguments for "+call_label(),s);
                 } else allow_literal_defaults=false;
                 pending=std::move(deferred);
             }
@@ -4091,35 +7119,41 @@ private:
         if (callback_variant && !inferred[1]) {
             // Ok(payload) can infer E from a local '?' in the payload. Scan
             // only accepted expressions, excluding separately lifted lambdas.
-            auto find_error=[&](auto&& self,const Expression& value)->void {
-                if (inferred[1]) return;
-                if (value.kind==ExprKind::Propagate) inferred[1]=value.args.at(0).type.type_arguments.at(1);
-                for (const auto& child:value.args) self(self,child);
-            };
-            for (const auto& arg:out.args) find_error(find_error,arg);
+            ErrorSet causes;
+            llvm::SmallVector<const Expression*,16> pending;
+            for (const auto& arg:out.args) pending.push_back(&arg);
+            while (!pending.empty()) {
+                const auto& value=*pending.pop_back_val();
+                if (value.kind==ExprKind::Propagate && value.args.at(0).type.is_result())
+                    causes.add(value.args[0].type.type_arguments.at(1),value.span);
+                for (const auto& child:value.args) pending.push_back(&child);
+            }
+            if (!causes.members.empty()) inferred[1]=causes.finish();
         }
-        std::vector<Type> default_types;
+        complete_context();
+        TypeArguments default_types;
         if (!inferred.empty()) {
-            std::vector<Type> arguments;
             for (std::size_t i=0;i<inferred.size();++i) {
-                if (!inferred[i]) fail("E_INFER","cannot infer generic parameter '"+sig.type_parameters[i]+"' of "+input.name+"; provide an expected type or ::[...]",s);
-                arguments.push_back(std::move(*inferred[i]));
+                if (inferred[i]) continue;
+                if (sig.constructor && (sig.variant || constructed.kind==TypeKind::Struct))
+                    missing_constructor_type(sig,inferred,input,sig.fallible_constructor);
+                fail("E_INFER","cannot infer generic parameter '"+sig.type_parameters[i]+"' of "+call_label()+"; provide an expected type or ::[...]",s);
             }
-            for (std::size_t i=0;i<sig.constraints.size();++i) {
-                if (i>=arguments.size()) fail("E_HIR","malformed generic constraint metadata",s);
-                for (const auto& interface:sig.constraints[i])
-                    require_conformance(signatures_,arguments[i],instantiate_interface(interface,arguments,limits_,s),limits_,s,conformance_work_,
-                        [&](const std::string& key,const Signature& proof){consult(key,proof,true);});
-            }
+            auto types=finish_arguments(input,inferred);
+            const auto& arguments=types.values();
+            if (!sig.constraints.empty())
+                check_call_interfaces(found->second,types,s,constant_calls_?&constant_calls_->prepare_method:nullptr);
             out.type=concrete_type(sig.result,arguments,limits_,s);
             if (contains_input_loan(out.type) && !sig.result.returns_reader())
                 fail("E_ACCESS","a function cannot return a scoped reader or enumeration, including inside another value",s);
             if (!sig.constructor) {
-                if (omitted) default_types=arguments;
-                out.callee=demand_specialization(found->first,std::move(arguments),s);
+                if (omitted) default_types=types;
+                out.callee=demand_specialization(found->first,std::move(types),s);
+                if (!receiver) argument_flows(out,input,sig);
                 if (pending_result(out.type)) out.type=instance_result(out.callee);
             }
         } else out.type=sig.result;
+        if (opposite) expect(out.type,*expected,s);
         if (sig.constructor) for (std::size_t i=0;i<input.args.size();++i)
             if (input.args[i].argument_mode==ParameterMode::Take) {
                 if (out.args.at(i).kind!=ExprKind::Name || !out.args[i].local)
@@ -4137,7 +7171,7 @@ private:
                 auto key=sig.constructor?initializer_key(target.nominal,target.fields.at(i)):parameter_key(found->first,i);
                 const auto& init=signatures_.at(key);
                 consult(key,init,true);
-                const auto& types=sig.constructor?target.type_arguments:default_types;
+                const auto& types=sig.constructor?target.type_arguments:default_types.values();
                 if (!types.empty()) key=demand_specialization(key,types,s);
                 auto type=types.empty()?init.result:concrete_type(init.result,types,limits_,s);
                 Expression value{ExprKind::Call,std::move(type),{},{},std::move(key),{},s};
@@ -4249,10 +7283,65 @@ private:
         return (e.kind==ExprKind::Neg || e.kind==ExprKind::Pos) && e.args.size()==1 &&
             e.args[0].kind==ExprKind::Literal && e.args[0].literal && e.args[0].literal->type.is_big_integer();
     }
+    static bool integer_operation(ExprKind kind) {
+        switch (kind) {
+        case ExprKind::Add: case ExprKind::Sub: case ExprKind::Mul:
+        case ExprKind::FloorDiv: case ExprKind::Mod:
+        case ExprKind::BitAnd: case ExprKind::BitOr: case ExprKind::BitXor: return true;
+        default: return false;
+        }
+    }
+    static bool integer_base_operation(ExprKind kind) {
+        return kind==ExprKind::Shl || kind==ExprKind::Shr || kind==ExprKind::Power;
+    }
+    static bool integer_tree(ExprKind kind) {
+        return integer_operation(kind) || integer_base_operation(kind) || kind==ExprKind::Chain ||
+               kind==ExprKind::BitNot || kind==ExprKind::PrefixChain;
+    }
+    // A shift count or exponent has its own type. Visit only operands
+    // whose type must agree with the result, including in a flat chain.
+    template<class Node>
+    static Node* integer_children(Node& node,std::vector<Node*>& pending) {
+        const bool base_only=integer_base_operation(node.kind) ||
+            (node.kind==ExprKind::Chain && integer_base_operation(node.args.front().kind));
+        if (!base_only)
+            for (std::size_t i=node.args.size();i>1;--i) pending.push_back(&node.args[i-1]);
+        return &node.args.front();
+    }
+    static bool integer_expression_shape(const Expr& root) {
+        std::vector<const Expr*> pending;
+        const Expr* node=&root;
+        for (;;) {
+            if (node->kind==ExprKind::Chain) {
+                if (node->steps.empty() || node->args.size()!=node->steps.size()+1) return false;
+                const auto family=chain_family(node->args.front().kind);
+                if (family!=ExprKind::Shl && !integer_operation(family)) return false;
+                for (const auto& step:node->steps)
+                    if (chain_family(step.kind)!=family ||
+                        (!integer_operation(step.kind) && !integer_base_operation(step.kind))) return false;
+            } else if (node->kind==ExprKind::BitNot || node->kind==ExprKind::PrefixChain) {
+                if (node->args.size()!=1) return false;
+                for (const auto& step:node->steps) if (step.kind!=ExprKind::BitNot) return false;
+            } else if (integer_operation(node->kind) || integer_base_operation(node->kind)) {
+                if (node->args.size()!=2) return false;
+            } else if (!integer_literal_shape(*node)) return false;
+            else {
+                if (pending.empty()) return true;
+                node=pending.back();
+                pending.pop_back();
+                continue;
+            }
+            node=integer_children(*node,pending);
+        }
+    }
     static bool float_literal_shape(const Expr& e,bool arithmetic=true) {
         if (e.kind==ExprKind::FloatLiteral) return true;
         if ((e.kind==ExprKind::Neg || e.kind==ExprKind::Pos) && e.args.size()==1)
             return float_literal_shape(e.args[0],arithmetic);
+        if (e.kind==ExprKind::PrefixChain && e.args.size()==1)
+            return std::all_of(e.steps.begin(),e.steps.end(),[](const auto& step) {
+                return step.kind==ExprKind::Pos || step.kind==ExprKind::Neg;
+            }) && float_literal_shape(e.args.front(),arithmetic);
         if (arithmetic && e.kind==ExprKind::Chain)
             return std::all_of(e.steps.begin(),e.steps.end(),[](const auto& step) {
                 return step.kind==ExprKind::Add || step.kind==ExprKind::Sub ||
@@ -4264,12 +7353,28 @@ private:
         return (e.kind==ExprKind::Add || e.kind==ExprKind::Sub || e.kind==ExprKind::Mul || e.kind==ExprKind::FloatDiv) &&
             float_literal_shape(e.args[0]) && float_literal_shape(e.args[1]);
     }
-    Expression contextual_integer(Expression value,const Type& target) {
-        auto known=known_integer(value);
-        if (!known || !known->type.is_big_integer() || !target.is_fixed_integer()) return value;
-        if (!numeric::representable(*known,target))
-            fail("E_LITERAL","integer literal is outside the representable range of "+target.display(),value.span);
-        return {ExprKind::Literal,target,{}, {},{},numeric::convert_exact(*known,target,value.span),value.span};
+    Expression contextual_integer(Expression value,const Type& target,const Span* origin=nullptr) {
+        if (!value.type.is_big_integer() || !target.is_fixed_integer()) return value;
+        // The source has passed integer_expression_shape. Preserve the checked
+        // tree, including operator spans, and convert only signed leaves.
+        std::vector<Expression*> pending;
+        Expression* node=&value;
+        for (;;) {
+            if (integer_tree(node->kind)) {
+                node->type=target;
+                node=integer_children(*node,pending);
+                continue;
+            }
+            auto known=known_integer(*node);
+            if (!known || !known->type.is_big_integer()) fail("E_HIR","expected an integer literal",node->span);
+            if (!numeric::representable(*known,target))
+                fail("E_LITERAL","integer literal is outside the representable range of "+target.display(),node->span,
+                     inferred_from(origin,node->span));
+            *node={ExprKind::Literal,target,{}, {},{},numeric::convert_exact(*known,target,node->span),node->span};
+            if (pending.empty()) return value;
+            node=pending.back();
+            pending.pop_back();
+        }
     }
     static void check_exponent(const Type& base,const Type& exponent,const Span& at) {
         if (exponent.is_integer()) return;
@@ -4288,8 +7393,15 @@ private:
         default:return false;
         }
     }
-    Expression expr(const Expr& input,std::size_t nesting,const Type* expected=nullptr,bool acquire=false) {
-        auto value=expr_impl(input,nesting,expected,acquire);
+    Expression expr(const Expr& input,std::size_t nesting,const Type* expected=nullptr,bool acquire=false,
+                    const Span* origin=nullptr) {
+        if (!origin) origin=item_origin_for(expected);
+        // Resolve the tree once in Int, then apply its external context
+        // without repeating a shape check at every level of parentheses.
+        if (expected && expected->is_fixed_integer() &&
+            integer_tree(input.kind) && integer_expression_shape(input))
+            return contextual_integer(expr_impl(input,nesting,nullptr,acquire),*expected,origin);
+        auto value=expr_impl(input,nesting,expected,acquire,nullptr,origin);
         if (expected && value.type!=*expected && value.type.callable_widens_to(*expected))
             return {ExprKind::FunctionWiden,*expected,{std::move(value)}, {},{}, {},input.span};
         return value;
@@ -4311,6 +7423,19 @@ private:
             if (!left.is_integer() || !right.type.is_integer()) fail("E_TYPE","shift requires integer operands",s);
             return;
         }
+        if (!left.is_integer() || !right.type.is_integer()) {
+            const char* op=nullptr;
+            switch (kind) {
+            case ExprKind::FloorDiv: op="//"; break;
+            case ExprKind::Mod: op="%"; break;
+            case ExprKind::BitAnd: op="&"; break;
+            case ExprKind::BitOr: op="|"; break;
+            case ExprKind::BitXor: op="^"; break;
+            default: break;
+            }
+            if (op) fail("E_TYPE",std::string("operator '")+op+"' requires integer operands, found "+
+                         left.display()+" and "+right.type.display(),s);
+        }
         bool ordering=kind==ExprKind::Less || kind==ExprKind::LessEqual ||
             kind==ExprKind::Greater || kind==ExprKind::GreaterEqual;
         const bool accepts_float=ordering || kind==ExprKind::Add || kind==ExprKind::Sub ||
@@ -4322,14 +7447,20 @@ private:
             fail("E_TYPE","operation requires compatible operands",s);
         expect(right.type, left, right.span);
     }
-    Expression chain(const Expr& input,std::size_t nesting,const Type* expected) {
+    Expression chain(const Expr& input,std::size_t nesting,const Type* expected,const Span* origin) {
         const auto family=chain_family(input.args.front().kind);
         if (family==ExprKind::Literal || input.args.front().args.size()!=2)
             fail("E_HIR","invalid first operation in chain",input.span);
         const bool contextual=contextual_binary(family);
-        // Only floating context passes through a binary left operand.
-        const Type* hint=contextual && expected && expected->is_float()?expected:nullptr;
-        auto first=expr(input.args.front(),nesting+1,hint);
+        const auto& pair=input.args.front().args;
+        const bool fixed_prefix=contextual && expected && expected->is_fixed_integer() &&
+            integer_expression_shape(input.args.front());
+        const Type* hint=contextual && expected && (expected->is_float() || fixed_prefix)?expected:nullptr;
+        auto first=expr(input.args.front(),nesting+1,hint,false,origin);
+        const Span* integer_origin=nullptr;
+        if (first.type.is_fixed_integer()) {
+            integer_origin=fixed_prefix?origin:&pair[integer_expression_shape(pair[0])?1:0].span;
+        }
         Expression out{ExprKind::Chain,first.type,{}, {},{}, {},input.span};
         out.steps=input.steps;
         out.args.reserve(input.args.size());
@@ -4342,14 +7473,23 @@ private:
             const bool floating=float_literal_shape(term);
             const Type* target=nullptr;
             if (contextual) {
-                if ((out.type.is_fixed_integer() && integer_literal_shape(term)) ||
+                if ((out.type.is_fixed_integer() && integer_expression_shape(term)) ||
                     (out.type.is_float() && floating) ||
                     (out.type.is_list() && term.kind==ExprKind::List && step.kind==ExprKind::Add))
                     target=&out.type;
                 else if (expected && expected->is_float()) target=expected;
-                else if (expected && expected->is_fixed_integer() && integer_literal_shape(term)) target=expected;
+                else if (expected && expected->is_fixed_integer() && integer_expression_shape(term)) target=expected;
             }
-            auto right=expr(term,nesting+1,target);
+            auto right=expr(term,nesting+1,target,false,target==&out.type?integer_origin:nullptr);
+            // Retype the literal leaves once. Keep every operator and its
+            // original span so intermediate overflows still occur in order.
+            if (contextual && out.type.is_big_integer() && right.type.is_fixed_integer() &&
+                std::all_of(input.args.begin(),input.args.begin()+i,integer_expression_shape)) {
+                integer_origin=&term.span;
+                out.type=right.type;
+                for (std::size_t j=0;j<i;++j)
+                    out.args[j]=contextual_integer(std::move(out.args[j]),out.type,integer_origin);
+            }
             // A later typed Float may set the precision of the entire
             // literal prefix. Only pure literal expressions can be revisited.
             if (contextual && literals && right.type.is_float() && right.type!=out.type) {
@@ -4363,8 +7503,461 @@ private:
         }
         return out;
     }
-    Expression expr_impl(const Expr& input, std::size_t nesting,const Type* expected,bool acquire) {
-        depth(nesting, input.span);
+    // Related literal positions share a type, not an evaluation order.
+    // Allocate each row in source order and write checked children directly
+    // into their final slots. Never retry a whole product to learn its fields.
+    struct Row {
+        const Expr* source;
+        Expression* result;
+        const std::vector<LocalId>* locals{};
+        std::size_t extra_depth{};
+    };
+    // A branch retains LocalIds, never pointers into output_.locals. Enter
+    // its scope only while checking a leaf or finishing its own container.
+    class RowScope {
+        Resolver& owner_;
+        const std::vector<LocalId>* active_{};
+    public:
+        explicit RowScope(Resolver& owner):owner_(owner) {}
+        RowScope(const RowScope&)=delete;
+        // Consecutive items of the same list share one restored scope.
+        // Reinstalling all local names for every item would be quadratic.
+        void select(const std::vector<LocalId>* locals) {
+            if (active_==locals) return;
+            if (active_) owner_.pop_scope();
+            active_=locals;
+            if (!active_) return;
+            owner_.scopes_.push_back(*active_);
+            for (auto id:*active_)
+                owner_.bindings_[owner_.output_.locals.at(id).name].push_back(id);
+        }
+        ~RowScope() { if (active_) owner_.pop_scope(); }
+    };
+    using Rows=std::vector<Row>;
+    struct ConstructorField { const Type* pattern; Row row; };
+    // Split only literal containers whose source shape matches the declared
+    // field. A variable or call stays intact and can supply several slots.
+    struct ConstructorFields {
+        std::vector<Rows> columns;
+        struct Group {
+            const Type* pattern;
+            Rows rows;
+            std::optional<Type> tried;
+            std::exception_ptr error;
+        };
+        std::map<std::string,std::size_t> index;
+        std::vector<Group> whole;
+        std::vector<ConstructorField> containers;
+        void add(ConstructorField field) {
+            auto [entry,added]=index.emplace(field.pattern->str(),whole.size());
+            if (added || *whole[entry->second].pattern!=*field.pattern) {
+                whole.push_back({field.pattern,{field.row},{},{}});
+            } else whole[entry->second].rows.push_back(field.row);
+        }
+    };
+    bool collect_constructor_fields(ConstructorFields& plan,ConstructorField root,std::size_t nesting) {
+        std::vector<ConstructorField> pending{root};
+        while (!pending.empty()) {
+            auto field=pending.back();
+            pending.pop_back();
+            const auto& pattern=*field.pattern;
+            auto [source,result,locals,extra]=field.row;
+            if (source->argument_mode!=ParameterMode::Value) return false;
+            if (nesting+extra>expression_capacity_)
+                fail("E_LIMIT","HIR expression nesting budget exceeded",source->span);
+            if (pattern.kind==TypeKind::GenericParam) {
+                plan.columns.at(pattern.bits).push_back(field.row);
+                continue;
+            }
+            const auto kind=source->kind;
+            const auto count=source->args.size();
+            const bool sequence=(kind==ExprKind::List && pattern.is_list()) ||
+                                (kind==ExprKind::Array && pattern.is_array() && count==pattern.extent);
+            const bool product=count==pattern.elements.size() &&
+                ((kind==ExprKind::Tuple && pattern.is_tuple()) ||
+                 (kind==ExprKind::Record && pattern.kind==TypeKind::Record && source->labels.size()==count));
+            if (source->target || (!sequence && !product)) {
+                plan.add(field);
+                continue;
+            }
+            if (kind==ExprKind::List && count>limits_.mir.list_elements)
+                fail("E_LIMIT","List constructor exceeds element budget",source->span);
+            plan.containers.push_back(field);
+            result->args.resize(count);
+            for (auto i=count;i>0;--i) {
+                auto pos=i-1;
+                auto child=sequence?&pattern.elements[0]:product_element(*source,pattern,pos);
+                if (!child) return false;
+                pending.push_back({child,{&source->args[pos],&result->args[pos],locals,extra+1}});
+            }
+        }
+        return true;
+    }
+    // Resolve opaque expressions once their required slots are available.
+    // Retry an incomplete expression only after another slot is bound.
+    void resolve_constructor_fields(ConstructorFields& plan,std::vector<InferenceSlot>& slots,
+                                const Type* hint,std::size_t nesting,const Signature& schema,
+                                const Expr& first,bool checked) {
+        std::vector<std::size_t> columns, empty;
+        for (std::size_t i=0;i<slots.size();++i) {
+            const auto& rows=plan.columns[i];
+            if (rows.empty()) continue;
+            // An empty literal contributes no element type. Keep its span
+            // while other fields settle, including a possible hint for it.
+            auto kind=rows.front().source->kind;
+            if (!slots[i] && (kind==ExprKind::List || kind==ExprKind::Array) &&
+                std::all_of(rows.begin(),rows.end(),[&](const Row& row) {
+                    return row.source->kind==kind && !row.source->target && row.source->args.empty();
+                })) empty.push_back(i);
+            else columns.push_back(i);
+        }
+        std::vector<std::exception_ptr> omissions(slots.size());
+        auto count=[&] {return std::count_if(slots.begin(),slots.end(),[](auto& x){return x.has_value();});};
+        bool defaults=false;
+        while (!plan.whole.empty() || !columns.empty()) {
+            auto known=count();
+            std::exception_ptr missing;
+            bool waiting=false;
+            std::vector<ConstructorFields::Group> deferred;
+            for (auto& group:plan.whole) {
+                const auto& span=group.rows.front().source->span;
+                std::size_t nodes=0;
+                auto expected=substitute(*group.pattern,slots,1,nodes,span);
+                const bool open=symbolic(expected);
+                if (group.tried && *group.tried==expected) {
+                    if (!missing) missing=group.error;
+                    deferred.push_back(std::move(group));
+                    continue;
+                }
+                if (open && !defaults) {
+                    RowScope scope(*this);
+                    if (std::all_of(group.rows.begin(),group.rows.end(),
+                        [&](const Row& row){return needs_numeric_context(row,scope);})) {
+                        deferred.push_back(std::move(group));
+                        waiting=true;
+                        continue;
+                    }
+                }
+                Attempt attempt(*this);
+                try {
+                    resolve_rows(group.rows,&expected,nesting);
+                    attempt.commit();
+                } catch (const Diagnostic& error) {
+                    if (!open || (error.code!="E_INFER" && error.code!="E_NAME")) throw;
+                    // A change to an unrelated slot cannot help this group.
+                    group.tried=std::move(expected);
+                    group.error=std::current_exception();
+                    if (!missing) missing=group.error;
+                    deferred.push_back(std::move(group));
+                    continue;
+                }
+                const auto& actual=group.rows.front().result->type;
+                if (!infer_type(*group.pattern,actual,slots)) expect(actual,expected,span);
+            }
+            plan.whole=std::move(deferred);
+            std::vector<std::size_t> pending;
+            for (auto i:columns) {
+                const auto* expected=slots[i]?&*slots[i]:hint?&hint->type_arguments[i]:nullptr;
+                auto& column=plan.columns[i];
+                if (omissions[i] && !slots[i]) {
+                    if (!missing) missing=omissions[i];
+                    pending.push_back(i);
+                    continue;
+                }
+                if (plan.whole.empty() || slots[i]) {
+                    resolve_rows(column,expected,nesting);
+                } else {
+                    Attempt attempt(*this);
+                    try {
+                        resolve_rows(column,expected,nesting);
+                        attempt.commit();
+                    } catch (const Diagnostic& error) {
+                        if (error.code!="E_INFER" && error.code!="E_NAME") throw;
+                        omissions[i]=std::current_exception();
+                        if (!missing) missing=omissions[i];
+                        pending.push_back(i);
+                        continue;
+                    }
+                }
+                if (!slots[i]) slots[i]=column.front().result->type;
+            }
+            columns=std::move(pending);
+            if (known!=count()) defaults=false;
+            else if (waiting) defaults=true;
+            else if (missing) std::rethrow_exception(missing);
+        }
+        for (auto i:empty) {
+            if (!slots[i]) missing_constructor_type(schema,slots,first,checked,plan.columns[i].front().source,i);
+            resolve_rows(plan.columns[i],&*slots[i],nesting);
+        }
+        if (std::any_of(slots.begin(),slots.end(),[](const auto& slot){return !slot;})) {
+            for (const auto& field:plan.containers) {
+                const auto& source=*field.row.source;
+                if (!source.args.empty() || (source.kind!=ExprKind::List && source.kind!=ExprKind::Array)) continue;
+                const auto& item=field.pattern->elements[0];
+                if (item.kind==TypeKind::GenericParam && !slots[item.bits])
+                    missing_constructor_type(schema,slots,first,checked,&source);
+            }
+            missing_constructor_type(schema,slots,first,checked);
+        }
+        // Children were allocated in source order. Finish inside out so
+        // moving a completed container never invalidates a pending child.
+        RowScope scope(*this);
+        for (auto it=plan.containers.rbegin();it!=plan.containers.rend();++it) {
+            auto [source,result,locals,extra]=it->row;
+            scope.select(locals);
+            auto type=concrete_type(*it->pattern,slots,limits_,source->span);
+            auto children=std::move(result->args);
+            *result=expr_impl(*source,nesting+extra,&type,false,&children);
+        }
+    }
+    bool resolve_constructor_rows(const Rows& rows,const Type* hint,std::size_t nesting) {
+        const Signature* schema=nullptr;
+        bool checked=false;
+        std::vector<Signatures::const_iterator> constructors;
+        ConstructorFields plan;
+        std::vector<PreparedFields> payloads(rows.size());
+        {
+            RowScope scope(*this);
+            for (const auto& row:rows) {
+                const auto& source=*row.source;
+                if (!constructor_candidate(source) || source.name.empty()) return false;
+                scope.select(row.locals);
+                const bool qualified=source.kind==ExprKind::Field;
+                auto spelling=qualified?source.args[0].name+"."+source.name:source.name;
+                auto root=spelling.substr(0,spelling.find('.'));
+                if (bindings_.contains(root) || signatures_.contains(constant_key(root)) ||
+                    (constant_calls_ && constant_calls_->constants.contains(constant_key(root)))) return false;
+                auto name=visible_name(spelling,source.span);
+                if (signatures_.contains(constant_key(name))) return false;
+                auto found=callable(name,nullptr,source.span);
+                if (found==signatures_.end() || !found->second.constructor || found->second.enum_owner.empty())
+                    return false;
+                const auto& sig=found->second;
+                const auto& owner=signatures_.at(sig.enum_owner);
+                if (!sig.variant && (owner.result.kind!=TypeKind::Struct || source.kind!=ExprKind::Call))
+                    return false;
+                if (!schema) {
+                    if (owner.type_parameters.empty()) return false;
+                    schema=&owner;
+                    checked=sig.fallible_constructor;
+                    plan.columns.resize(owner.type_parameters.size());
+                } else if (schema!=&owner || checked!=sig.fallible_constructor) return false;
+                const auto& type=owner.result;
+                const auto& fields=sig.variant?type.elements.at(*sig.variant).elements:type.elements;
+                const auto& names=sig.variant?type.variant_fields.at(*sig.variant):type.fields;
+                const auto count=qualified?0:source.args.size();
+                if (count>fields.size() || (sig.variant && (fields.size()!=count ||
+                    fields.empty()!=(source.kind!=ExprKind::Call))) ||
+                    (!source.labels.empty() && source.labels.size()!=count) ||
+                    (!source.label_spans.empty() && source.label_spans.size()!=count)) return false;
+                if (source.kind==ExprKind::Call) {
+                    auto& payload=payloads[constructors.size()];
+                    Expression order{};
+                    payload.positions=checked_positions(source,names,fields.size(),&type,found->first,order);
+                    payload.order=std::move(order.order);
+                    payload.args.resize(count);
+                    for (std::size_t i=0;i<count;++i) {
+                        const auto& field=fields[payload.positions[i]];
+                        Row child{&source.args[i],&payload.args[i],row.locals,row.extra_depth};
+                        if (!collect_constructor_fields(plan,{&field,child},nesting+1)) return false;
+                    }
+                }
+                constructors.push_back(found);
+            }
+        }
+        if (checked && hint) hint=hint->is_result()?&hint->type_arguments[0]:nullptr;
+        const bool related=hint && hint->kind==schema->result.kind && hint->nominal==schema->result.nominal &&
+            hint->type_arguments.size()==plan.columns.size();
+        std::vector<InferenceSlot> slots(plan.columns.size());
+        for (std::size_t i=0;i<slots.size();++i) {
+            if (related && !symbolic(hint->type_arguments[i])) slots[i].bind(hint->type_arguments[i]);
+        }
+        resolve_constructor_fields(plan,slots,related?hint:nullptr,nesting+1,*schema,*rows.front().source,checked);
+        const auto& at=rows.front().source->span;
+        auto common=checked?concrete_type(expand(constructors.front()->second,at).result,slots,limits_,at)
+                           :concrete_type(schema->result,slots,limits_,at);
+        RowScope scope(*this);
+        for (std::size_t i=0;i<rows.size();++i) {
+            const auto& row=rows[i];
+            scope.select(row.locals);
+            if (row.source->kind!=ExprKind::Call) *row.result=expr(*row.source,nesting+row.extra_depth,&common);
+            else *row.result=named_call(*row.source,nesting+row.extra_depth,&common,false,
+                                        {},{},false,constructors[i],constructors[i]->first,&payloads[i]);
+        }
+        return true;
+    }
+    bool resolve_shared_shape(const Rows& rows,const Type* hint,std::size_t nesting) {
+        const auto& first=*rows.front().source;
+        if (constructor_candidate(first)) return resolve_constructor_rows(rows,hint,nesting);
+        const auto kind=first.kind;
+        const bool array=kind==ExprKind::Array,record=kind==ExprKind::Record;
+        const bool sequence=array || kind==ExprKind::List;
+        if (!sequence && !record && kind!=ExprKind::Tuple) return false;
+        std::map<std::string,std::size_t> positions;
+        if (record) for (std::size_t i=0;i<first.labels.size();++i)
+            if (!positions.emplace(first.labels[i],i).second) return false;
+        for (auto [source,result,locals,extra]:rows) {
+            if (source->kind!=kind || source->target || source->argument_mode!=ParameterMode::Value ||
+                (kind!=ExprKind::List && source->args.size()!=first.args.size())) return false;
+            if (kind==ExprKind::List && source->args.size()>limits_.mir.list_elements)
+                fail("E_LIMIT","List constructor exceeds element budget",source->span);
+            if (array && source->args.size()>UINT32_MAX)
+                fail("E_LIMIT","Array length exceeds UInt32 representation",source->span);
+            if (record) {
+                if (source->labels.size()!=source->args.size()) return false;
+                for (const auto& label:source->labels) if (!positions.contains(label)) return false;
+            }
+        }
+        // Lists can differ in length, but all their elements share one
+        // context. Records use the first row's field order for inference.
+        std::vector<Rows> columns(sequence?1:first.args.size());
+        for (auto [source,result,locals,extra]:rows) {
+            result->args.resize(source->args.size());
+            for (std::size_t i=0;i<source->args.size();++i) {
+                auto pos=sequence?0:record?positions.at(source->labels[i]):i;
+                columns[pos].push_back({&source->args[i],&result->args[i],locals,extra});
+            }
+        }
+        std::optional<Type> complete;
+        for (std::size_t i=0;i<columns.size();++i) {
+            auto& column=columns[i];
+            if (column.empty()) return false;
+            const Type* child=nullptr;
+            if (hint && sequence && (array?hint->is_array():hint->is_list())) child=&hint->elements[0];
+            if (hint && !sequence) child=product_element(first,*hint,i);
+            resolve_rows(column,child,nesting+1);
+            if (sequence) {
+                const auto& item=column.front().result->type;
+                complete=array?Type::array(item,static_cast<std::uint32_t>(first.args.size())):Type::list(item);
+                check_type(*complete,limits_,first.span);
+            }
+        }
+        RowScope scope(*this);
+        for (auto [source,result,locals,extra]:rows) {
+            scope.select(locals);
+            auto children=std::move(result->args);
+            *result=expr_impl(*source,nesting+extra,complete?&*complete:nullptr,false,&children);
+        }
+        return true;
+    }
+    // A type hint can reach a number through a product, collection or
+    // inferred call. Stop at explicit specializations and conversions.
+    static bool numeric_context(const Expr& root,Resolver* context=nullptr) {
+        const Expr* current=&root;
+        std::vector<const Expr*> pending;
+        for (;;) {
+            if (integer_expression_shape(*current) || float_literal_shape(*current)) return true;
+            if (!current->target && current->specialization.empty() &&
+                (branch_literal(current->kind) || current->kind==ExprKind::Call) &&
+                (!context || !context->supplies_numeric_type(*current)))
+                for (const auto& child:current->args) pending.push_back(&child);
+            if (pending.empty()) return false;
+            current=pending.back();
+            pending.pop_back();
+        }
+    }
+    bool supplies_numeric_type(const Expr& source) {
+        // A homogeneous collection can get its element type locally,
+        // even inside a generic call. A tuple's positions are independent.
+        if (source.kind==ExprKind::List || source.kind==ExprKind::Array)
+            return std::any_of(source.args.begin(),source.args.end(),[&](const Expr& item) {
+                return item.kind==ExprKind::Name && bindings_.contains(item.name) && !generic_alias(item.name);
+            });
+        if (source.kind!=ExprKind::Call || bindings_.contains(source.name.substr(0,source.name.find('.'))))
+            return false;
+        auto found=observe_signature(visible_name(source.name,source.span));
+        return found!=signatures_.end() && found->second.type_parameters.empty();
+    }
+    bool needs_numeric_context(const Expr& source) {
+        return numeric_context(source) && numeric_context(source,this);
+    }
+    bool needs_numeric_context(const Row& row,RowScope& scope) {
+        if (!numeric_context(*row.source)) return false;
+        scope.select(row.locals);
+        return numeric_context(*row.source,this);
+    }
+    // Borrow the site of the expression that actually supplied the type.
+    // A type assembled from several columns has no single such site.
+    const Span* resolve_rows(const Rows& rows,const Type* hint,std::size_t nesting,const Span* origin=nullptr) {
+        stack_.check();
+        for (const auto& row:rows) if (nesting+row.extra_depth>expression_capacity_)
+            fail("E_LIMIT","HIR expression nesting budget exceeded",row.source->span);
+        if (!origin) origin=item_origin_for(hint);
+        const Type* element=hint && !symbolic(*hint)?hint:nullptr;
+        Expression* anchor=nullptr;
+        RowScope scope(*this);
+        if (!element && rows.size()>1) {
+            if (resolve_shared_shape(rows,hint,nesting)) return nullptr;
+            std::exception_ptr missing;
+            // Look for concrete evidence before defaulting a numeric
+            // literal. Keep the original result slots and evaluation order.
+            auto try_anchor=[&](const Row& row) {
+                auto [source,result,locals,extra]=row;
+                scope.select(locals);
+                Attempt attempt(*this);
+                try {
+                    *result=expr(*source,nesting+extra,hint?product_hint(*source,*hint):nullptr);
+                    attempt.commit();
+                    anchor=result;
+                    element=&result->type;
+                    origin=&source->span;
+                } catch (const Diagnostic& error) {
+                    if (error.code!="E_INFER") throw;
+                    if (!missing) missing=std::current_exception();
+                }
+            };
+            std::vector<const Row*> deferred;
+            const Row* fallback=nullptr;
+            for (const auto& row:rows) {
+                if (integer_expression_shape(*row.source) || float_literal_shape(*row.source)) {
+                    if (!fallback) fallback=&row;
+                    continue;
+                }
+                if (needs_numeric_context(row,scope)) deferred.push_back(&row);
+                else try_anchor(row);
+                if (anchor) break;
+            }
+            if (!anchor) for (auto row:deferred) {
+                try_anchor(*row);
+                if (anchor) break;
+            }
+            // A generic call may itself require the default type of a
+            // literal, even if the call precedes it in source order.
+            if (!anchor && missing && fallback) try_anchor(*fallback);
+            if (!anchor && missing) std::rethrow_exception(missing);
+        }
+        for (auto [source,result,locals,extra]:rows) {
+            if (result==anchor) continue;
+            scope.select(locals);
+            *result=expr(*source,nesting+extra,!element && hint?product_hint(*source,*hint):element,false,origin);
+            if (element) expect(result->type,*element,result->span,origin);
+            else {element=&result->type;origin=&source->span;}
+        }
+        return origin;
+    }
+    void collection_items(const Expr& input,Expression& out,const Type* target,const Type* partial,
+                          std::size_t nesting,std::vector<Expression>* prepared,const Span* origin) {
+        if (prepared) {out.args=std::move(*prepared);return;}
+        if (target) {
+            const auto& element=target->elements[0];
+            for (const auto& item:input.args) {
+                auto value=expr(item,nesting,&element,false,origin);
+                expect(value.type,element,value.span,origin);
+                out.args.push_back(std::move(value));
+            }
+            return;
+        }
+        out.args.resize(input.args.size());
+        Rows rows;
+        rows.reserve(input.args.size());
+        for (std::size_t i=0;i<input.args.size();++i) rows.push_back({&input.args[i],&out.args[i]});
+        resolve_rows(rows,partial,nesting);
+    }
+    Expression expr_impl(const Expr& input, std::size_t nesting,const Type* expected,bool acquire,
+                         std::vector<Expression>* prepared=nullptr,const Span* origin=nullptr) {
+        stack_.check();
+        if (nesting>expression_capacity_) fail("E_LIMIT","HIR expression nesting budget exceeded",input.span);
         const auto& s = input.span;
         if (defer_depth_ && input.kind==ExprKind::Propagate)
             fail("E_CONTROL","propagation '?' cannot leave a defer block; handle the Result inside it",s);
@@ -4392,12 +7985,41 @@ private:
             fail("E_HIR","invalid argument label metadata",s);
         if (!input.owner_specialization.empty() && input.kind!=ExprKind::Call)
             fail("E_HIR","unexpected owner type specialization",s);
+        if (input.kind==ExprKind::PrefixChain) {
+            arity(1);
+            if (input.steps.empty() || !input.specialization.empty()) fail("E_HIR","invalid prefix chain",s);
+            const auto* hint=expected && expected->is_float() && float_literal_shape(input)?expected:nullptr;
+            out.args.push_back(expr(input.args[0],nesting+1,hint));
+            out.type=out.args.front().type;
+            out.steps=input.steps;
+            for (const auto& step:out.steps) {
+                if (step.kind==ExprKind::Not) expect(out.type,Type::boolean(),step.span);
+                else if (step.kind==ExprKind::Pos || step.kind==ExprKind::Neg || step.kind==ExprKind::BitNot) {
+                    if (!out.type.is_integer() && !(step.kind!=ExprKind::BitNot && out.type.is_float()))
+                        fail("E_TYPE","operation requires a numeric operand of the appropriate kind",step.span);
+                } else fail("E_HIR","invalid prefix operator",step.span);
+            }
+            return out;
+        }
         if (input.kind==ExprKind::Chain) {
             if (input.steps.empty() || input.args.size()!=input.steps.size()+1)
                 fail("E_HIR","wrong operator count in chain",s);
-            return chain(input,nesting,expected);
+            return chain(input,nesting,expected,origin);
         }
         if (!input.steps.empty()) fail("E_HIR","unexpected operator sequence",s);
+        if (input.kind==ExprKind::Tcp) {
+            const bool blocks=input.args.size()==6;
+            if (!blocks && input.args.size()!=5 && input.args.size()!=4) arity(3);
+            const auto u64=Type::natural(64);
+            for (std::size_t i=0;i<input.args.size();++i) {
+                auto type=i==5?Type::list(Type::bytes()):
+                    (i==0 || (i==4 && blocks) || (i==3 && input.args.size()==4))?Type::bytes():u64;
+                out.args.push_back(expr(input.args[i],nesting+1,&type));
+                expect(out.args.back().type,type,out.args.back().span);
+            }
+            out.type=Type::tuple({u64,u64,Type::bytes()});
+            return out;
+        }
         if (input.kind==ExprKind::JsonQuote || input.kind==ExprKind::JsonReadString) {
             const bool quote=input.kind==ExprKind::JsonQuote;
             arity(quote?1:2);
@@ -4483,14 +8105,15 @@ private:
                     if (defer_depth_) fail("E_CONTROL","propagation '?' cannot leave a defer block",stage.span);
                     check_propagation_target(stage.span);
                     if (!inferred_boundary() && expected && !symbolic(*expected))
-                        result_hint=Type::result(*expected,return_type().type_arguments[1]);
+                        result_hint=option_boundary()?Type::option(*expected):Type::result(*expected,return_type().type_arguments[1]);
                 } else if (expected && !symbolic(*expected)) result_hint=*expected;
-                auto use=propagate && result_hint && (result_hint->type_arguments[1].is_list() || result_hint->type_arguments[1].is_sum())
+                auto use=propagate && result_hint && result_hint->is_result() && (result_hint->type_arguments[1].is_list() || result_hint->type_arguments[1].is_sum())
                     ?LambdaUse::CollectErrors:LambdaUse::Ordinary;
+                if (propagate && result_hint && open_lambda()) use=LambdaUse::PropagatedStage;
                 auto invoked=resolve_lambda(*call,nesting+1,result_hint?&*result_hint:nullptr,std::move(source),use);
                 if (!propagate) return invoked;
-                check_propagation_operand(invoked.type,stage.span);
-                auto tag=propagated_error(invoked.type.type_arguments[1],stage.span);
+                check_propagation_operand(invoked.type,stage.span,expected);
+                auto tag=invoked.type.is_result()?propagated_error(invoked.type.type_arguments[1],stage.span):std::nullopt;
                 auto success=invoked.type.type_arguments[0];
                 return {ExprKind::Propagate,std::move(success),{std::move(invoked)}, {},{}, {},stage.span,tag};
             }
@@ -4506,7 +8129,7 @@ private:
             // Pull the typed input out again so it still runs before all other args.
             if ((marker->argument_mode==ParameterMode::Value || marker->argument_mode==ParameterMode::Borrow) &&
                 source.argument_mode==ParameterMode::Value &&
-                (integer_literal_shape(source) || float_literal_shape(source) || source.kind==ExprKind::Lambda ||
+                (integer_expression_shape(source) || float_literal_shape(source) || source.kind==ExprKind::Lambda ||
                  source.kind==ExprKind::List || source.kind==ExprKind::Array || source.kind==ExprKind::MapLiteral ||
                  source.kind==ExprKind::Tuple ||
                  (source.kind==ExprKind::Name && source.name=="None" && !bindings_.contains(source.name)))) {
@@ -4599,21 +8222,17 @@ private:
             }
             if (input.target && bindings_.contains("List")) fail("E_TYPE","local binding 'List' is not callable",s);
             const Type* target=input.target?&*input.target:(expected && expected->is_list()?expected:nullptr);
+            // The first independently typed element resolves the holes.
+            // Never install the partial hint as a runtime collection type.
+            const Type* partial=nullptr;
+            if (target && !input.target && symbolic(*target)) {
+                partial=&target->elements[0];
+                target=nullptr;
+            }
             if (target) {check_type(*target,limits_,s);if (!target->is_list()) fail("E_HIR","invalid List target",s);}
             if (!target && input.args.empty()) fail("E_INFER","empty List requires an explicit or contextual type",s);
             if (input.args.size()>limits_.mir.list_elements) fail("E_LIMIT","List constructor exceeds element budget",s);
-            std::optional<Expression> anchor;
-            std::size_t anchor_index=0;
-            if (!target) {
-                while (anchor_index<input.args.size() && (integer_literal_shape(input.args[anchor_index]) || float_literal_shape(input.args[anchor_index]))) ++anchor_index;
-                if (anchor_index<input.args.size()) anchor=expr(input.args[anchor_index],nesting+1);
-            }
-            for (std::size_t i=0;i<input.args.size();++i) {
-                const Type* hint=target?&target->elements[0]:anchor?&anchor->type:out.args.empty()?nullptr:&out.args[0].type;
-                auto value=anchor && i==anchor_index?*anchor:expr(input.args[i],nesting+1,hint);
-                if (hint) expect(value.type,*hint,value.span);
-                out.args.push_back(std::move(value));
-            }
+            collection_items(input,out,target,partial,nesting+1,prepared,target==expected?origin:nullptr);
             out.type=target?*target:Type::list(out.args[0].type);
             check_type(out.type,limits_,s);return out;
         }
@@ -4622,6 +8241,11 @@ private:
             if (!input.specialization.empty() || !input.labels.empty())
                 fail("E_ARGUMENT","Array constructor takes only positional elements",s);
             const Type* target=input.target?&*input.target:(expected && expected->is_array()?expected:nullptr);
+            const Type* partial=nullptr;
+            if (target && !input.target && symbolic(*target)) {
+                partial=&target->elements[0];
+                target=nullptr;
+            }
             if (target) {
                 check_type(*target,limits_,s);
                 if (!target->is_array()) fail("E_HIR","invalid Array constructor target",s);
@@ -4629,12 +8253,7 @@ private:
                 out.type=*target;
             } else if (input.args.empty()) fail("E_INFER","empty Array requires an explicit or contextual type",s);
             if (input.args.size()>UINT32_MAX) fail("E_LIMIT","Array length exceeds UInt32 representation",s);
-            for (const auto& arg:input.args) {
-                const Type* hint=target?&target->elements[0]:out.args.empty()?nullptr:&out.args[0].type;
-                auto value=expr(arg,nesting+1,hint);
-                if (hint) expect(value.type,*hint,value.span);
-                out.args.push_back(std::move(value));
-            }
+            collection_items(input,out,target,partial,nesting+1,prepared,target==expected?origin:nullptr);
             if (!target) out.type=Type::array(out.args[0].type,static_cast<std::uint32_t>(out.args.size()));
             check_type(out.type,limits_,s);
             return out;
@@ -4642,25 +8261,39 @@ private:
         if (input.kind==ExprKind::Call) return resolve_call(input,nesting,expected,false,{},{},acquire);
         if (input.kind==ExprKind::IndirectCall) return resolve_indirect(input,nesting);
         if (input.kind==ExprKind::MemberCall) return resolve_member(input,nesting,expected,acquire);
+        if (input.kind==ExprKind::Name && input.args.empty()) if (auto alias=generic_alias(input.name)) {
+            const auto& sig=signatures_.at(alias->target);
+            if ((!expected || !expected->is_callable()) && !sig.effect_upper)
+                fail("E_INFER","use '"+input.name+"' in a call or provide an expected function type",s,
+                     {{"generic function bound here",alias->declaration}});
+            if (alias->prefix.empty()) return function_reference(input,expected,sig,alias->target);
+            auto reference=input;
+            reference.specialization=alias->arguments(input);
+            return function_reference(reference,expected,sig,alias->target);
+        }
         if (input.kind==ExprKind::Name && input.args.empty() && !bindings_.contains(input.name)) {
             auto name=visible_name(input.name,s);
+            if (auto value=constant_value(name,input)) return std::move(*value);
+            if (constant_calls_ && !signatures_.contains(name)) constant_calls_->request(name,s);
             if (auto found=observe_signature(name);found!=signatures_.end() && !found->second.constructor && !found->second.missing)
                 return function_reference(input,expected,found->second,found->first);
-            if (auto variant=nullary_variant(input.name,s,expected,input.specialization,nesting)) return std::move(*variant);
+            if (auto variant=nullary_variant(input.name,s,expected,input.specialization.values(),nesting)) return std::move(*variant);
         }
         if (input.kind==ExprKind::Field) if (auto path=namespace_path(input,true)) {
             auto name=visible_name(*path,s);
+            if (auto value=constant_value(name,input)) return std::move(*value);
             if (name!=*path) {
+                if (constant_calls_ && !signatures_.contains(name)) constant_calls_->request(name,s);
                 if (auto found=observe_signature(name);found!=signatures_.end() && !found->second.constructor && !found->second.missing)
                     return function_reference(input,expected,found->second,found->first);
                 const auto& specialization=input.specialization.empty()?input.args[0].specialization:input.specialization;
-                if (auto variant=nullary_variant(name,s,expected,specialization,nesting)) return std::move(*variant);
+                if (auto variant=nullary_variant(name,s,expected,specialization.values(),nesting)) return std::move(*variant);
             }
         }
         if (input.kind==ExprKind::Field && input.args.size()==1 && input.args[0].kind==ExprKind::Name
             && !bindings_.contains(input.args[0].name)) {
             const auto& specialization=input.specialization.empty()?input.args[0].specialization:input.specialization;
-            if (auto variant=nullary_variant(input.args[0].name+"."+input.name,s,expected,specialization,nesting)) return std::move(*variant);
+            if (auto variant=nullary_variant(input.args[0].name+"."+input.name,s,expected,specialization.values(),nesting)) return std::move(*variant);
         }
         if (!input.specialization.empty()) fail("E_INFER","explicit specialization requires a generic call or constructor",s);
         if (input.kind==ExprKind::TextJoin) {
@@ -4669,7 +8302,9 @@ private:
             for (const auto& arg:input.args) {
                 auto value=expr(arg,nesting+1);
                 auto field=value.span;
-                if (value.type.is_char())
+                if (value.type.is_sum() && !inferred_errors(value.type))
+                    value={ExprKind::VariantText,text,{std::move(value)},{},{},{},field};
+                else if (value.type.is_char())
                     value={ExprKind::CharText,text,{std::move(value)},{},{},{},field};
                 else if (value.type.is_integer())
                     value={ExprKind::IntegerText,text,{std::move(value)},{},{},{},field};
@@ -4753,18 +8388,29 @@ private:
         }
         if (input.kind==ExprKind::Project && input.args.size()==2)
             if (auto id=view_id(input.args.front())) return view_index(*id,input.args[1],nesting,s,false);
-        std::optional<Expression> list_anchor;
+        std::optional<Expression> right_anchor;
         bool list_context_binary=input.kind==ExprKind::Add || input.kind==ExprKind::Equal || input.kind==ExprKind::NotEqual;
         if (list_context_binary && input.args.size()==2 && input.args[0].kind==ExprKind::List && !input.args[0].target &&
             (input.args[1].kind!=ExprKind::List || input.args[1].target) && !(input.kind==ExprKind::Add && expected && expected->is_list()))
-            list_anchor=expr(input.args[1],nesting+1);
-        for (std::size_t i=0;i<input.args.size();++i) {
-            const Type* hint=nullptr;
+            right_anchor=expr(input.args[1],nesting+1);
+        // A bare Ok or Err needs the opposite operand for its missing type.
+        // Resolve that operand once, preserving runtime source order in args.
+        if ((input.kind==ExprKind::Equal || input.kind==ExprKind::NotEqual) && input.args.size()==2) {
+            const auto& left=input.args[0];
+            if (left.kind==ExprKind::Call && (left.name=="Ok" || left.name=="Err") &&
+                left.specialization.empty() && left.owner_specialization.empty())
+                right_anchor=expr(input.args[1],nesting+1);
+        }
+        if (prepared) out.args=std::move(*prepared);
+        for (std::size_t i=0;!prepared && i<input.args.size();++i) {
+            const Type* hint=i==0 && right_anchor && right_anchor->type.is_result()?&right_anchor->type:nullptr;
             if (input.kind==ExprKind::Power && i==0 && expected && (expected->is_fixed_integer() || expected->is_float()))
                 hint=expected;
             if (input.kind==ExprKind::Power && i==1 && out.args[0].type.is_float() && float_literal_shape(input.args[i]))
                 hint=&out.args[0].type;
-            if (contextual_binary(input.kind) && integer_literal_shape(input.args[i])) {
+            if (contextual_binary(input.kind) &&
+                ((i==1 && out.args[0].type.is_fixed_integer()) || (expected && expected->is_fixed_integer())) &&
+                integer_expression_shape(input.args[i])) {
                 if (i==1 && out.args[0].type.is_fixed_integer()) hint=&out.args[0].type;
                 else if (expected && expected->is_fixed_integer()) hint=expected;
             }
@@ -4779,32 +8425,51 @@ private:
             if (list_context_binary && input.args[i].kind==ExprKind::List) {
                 if (input.kind==ExprKind::Add && expected && expected->is_list()) hint=expected;
                 else if (i==1 && out.args[0].type.is_list()) hint=&out.args[0].type;
-                else if (i==0 && list_anchor && list_anchor->type.is_list()) hint=&list_anchor->type;
+                else if (i==0 && right_anchor && right_anchor->type.is_list()) hint=&right_anchor->type;
             }
-            if (expected && input.kind==ExprKind::Tuple && expected->is_tuple() && expected->elements.size()==input.args.size())
-                hint=&expected->elements[i];
-            else if (expected && input.kind==ExprKind::Record && expected->kind==TypeKind::Record && !input.labels.empty()) {
-                auto found=std::find(expected->fields.begin(),expected->fields.end(),input.labels[i]);
-                if (found!=expected->fields.end()) hint=&expected->elements[found-expected->fields.begin()];
+            if (expected && (input.kind==ExprKind::Tuple || input.kind==ExprKind::Record)) {
+                if (auto child=product_element(input,*expected,i)) hint=product_hint(input.args[i],*child);
             } else if (input.kind==ExprKind::If && i>0) hint=expected?expected:(i==2?&out.args[1].type:nullptr);
             else if (!hint && (input.kind==ExprKind::Equal || input.kind==ExprKind::NotEqual) && i==1) hint=&out.args[0].type;
-            std::optional<Type> propagation_type;
-            if (input.kind==ExprKind::Propagate && expected && return_type().is_result() && !pending_result(return_type())) {
-                auto owner=signatures_.find("<enum:Result>");
-                if (owner!=signatures_.end()) {
-                    propagation_type=instantiate(owner->second.result,{*expected,return_type().type_arguments[1]},limits_,s);
-                    hint=&*propagation_type;
+            if (input.kind==ExprKind::Propagate) {
+                std::optional<Type> propagation_type;
+                const bool direct=input.args[i].kind==ExprKind::Call || input.args[i].kind==ExprKind::MemberCall;
+                const auto* success=expected && !symbolic(*expected)?expected:nullptr;
+                const auto* error=return_type().is_result() && !pending_result(return_type())?
+                    &return_type().type_arguments[1]:nullptr;
+                if (success && option_boundary()) {
+                    propagation_type=Type::option(*success);
+                } else if (success && error) {
+                    auto owner=signatures_.find("<enum:Result>");
+                    if (owner!=signatures_.end())
+                        propagation_type=instantiate(owner->second.result,{*success,*error},limits_,s);
+                } else if (direct && (error || (success && inferred_boundary()))) {
+                    // Only one half is known. A contextual hole must never
+                    // become a concrete call argument.
+                    propagation_type=Type::result(success?*success:Type::generic_parameter(0),
+                                                  error?*error:Type::generic_parameter(1));
+                }
+                if (propagation_type) {
+                    llvm::SaveAndRestore<const Type*> scope(propagation_hint_,&*propagation_type);
+                    out.args.push_back(expr(input.args[i],nesting+1,&*propagation_type,acquire));
+                    continue;
                 }
             }
-            out.args.push_back(i==1 && list_anchor?std::move(*list_anchor):expr(input.args[i],nesting+1,hint,acquire && input.kind==ExprKind::Propagate));
+            const bool product=input.kind==ExprKind::Tuple || input.kind==ExprKind::Record;
+            const Span* source=hint && (product || hint==expected)?origin:nullptr;
+            if (i==1 && contextual_binary(input.kind) && hint==&out.args[0].type && hint->is_fixed_integer())
+                source=integer_expression_shape(input.args[0])?origin:&input.args[0].span;
+            out.args.push_back(i==1 && right_anchor?std::move(*right_anchor):
+                expr(input.args[i],nesting+1,hint,acquire && input.kind==ExprKind::Propagate,
+                     source));
         }
         // Infer a literal from the other operand in both directions, without
         // changing source evaluation order or converting existing variables.
         if (contextual_binary(input.kind) && out.args.size()==2) {
             for (unsigned i=0;i<2;++i)
-                if (integer_literal_shape(input.args[i]) && out.args[i].type.is_big_integer() &&
-                    out.args[1-i].type.is_fixed_integer())
-                    out.args[i]=contextual_integer(std::move(out.args[i]),out.args[1-i].type);
+                if (out.args[i].type.is_big_integer() && out.args[1-i].type.is_fixed_integer() &&
+                    integer_expression_shape(input.args[i]))
+                    out.args[i]=contextual_integer(std::move(out.args[i]),out.args[1-i].type,&input.args[1-i].span);
         }
         if ((contextual_binary(input.kind) || input.kind==ExprKind::Power) && out.args.size()==2) {
             for (unsigned i=0;i<2;++i)
@@ -4842,10 +8507,14 @@ private:
         case ExprKind::Field: {
             arity(1);
             const auto& type=out.args[0].type;
-            if (!type.is_named_product()) fail("E_TYPE","named field access requires a structure or record",s);
+            if (!type.is_named_product()) {
+                auto hint=payload_hint(type,input.name);
+                if (!hint.empty()) fail("E_TYPE",type.display()+" has no field '"+input.name+"'"+hint,s);
+                fail("E_TYPE","named field access requires a structure or record",s);
+            }
             auto field=std::find(type.fields.begin(),type.fields.end(),input.name);
             if (field==type.fields.end()) fail("E_FIELD","type "+type.display()+" has no field '"+input.name+"'",s);
-            field_access(type,input.name,s);
+            field_access(type,input.name,s,true);
             out.index=static_cast<std::uint32_t>(field-type.fields.begin());
             out.type=type.elements[*out.index];
             out.kind=ExprKind::Project;
@@ -5008,16 +8677,16 @@ private:
             break;
         case ExprKind::Propagate:
             arity(1);
-            check_propagation_operand(out.args[0].type,s);
+            check_propagation_operand(out.args[0].type,s,expected);
             check_propagation_target(s);
-            out.index=propagated_error(out.args[0].type.type_arguments[1],s);
+            if (out.args[0].type.is_result()) out.index=propagated_error(out.args[0].type.type_arguments[1],s);
             out.type=out.args[0].type.type_arguments[0];
             break;
         case ExprKind::Call: fail("E_HIR","unexpected call dispatch",s);
         default: fail("E_HIR", "unknown expression kind", s);
         }
         if (expected && expected->is_fixed_integer() && integer_literal_shape(input))
-            out=contextual_integer(std::move(out),*expected);
+            out=contextual_integer(std::move(out),*expected,origin);
         return out;
     }
     struct Capture {
@@ -5027,6 +8696,20 @@ private:
         bool view{};
         std::vector<std::uint32_t> extents{};
     };
+    // Pattern labels are ASCII identifiers. One insertion, deletion,
+    // substitution or adjacent transposition needs only a linear scan.
+    static bool similar_label(std::string_view a,std::string_view b) {
+        if (a.size()>b.size()) std::swap(a,b);
+        if (a.empty() || b.size()-a.size()>1) return false;
+        while (!a.empty() && a.front()==b.front()) {
+            a.remove_prefix(1);
+            b.remove_prefix(1);
+        }
+        if (a.size()!=b.size()) return a==b.substr(1);
+        if (a.empty()) return false;
+        return a.substr(1)==b.substr(1) ||
+            (a.size()>1 && a[0]==b[1] && a[1]==b[0] && a.substr(2)==b.substr(2));
+    }
     using Captures=std::vector<Capture>;
     TypedPattern typed_pattern(const MatchPattern& input,const Type& expected,Captures& captures,std::size_t nesting,const ViewBounds* view=nullptr) {
         depth(nesting,input.span);
@@ -5121,8 +8804,19 @@ private:
             Coverage coverage(s);
             PatternMatrix rows;
             for (const auto& child:out.children) {
-                if (!coverage.subject_useful(rows,&child,expected,view)) fail("E_PATTERN","unreachable alternative pattern",child.span);
-                rows.push_back({&child});
+                coverage.require_reachable(rows,child,expected,view,true);
+                rows.push_back({{&child},rows.size()});
+            }
+            // Prove the union once before combining it with other columns.
+            // A borrowed range may have several logical lengths. Leave its
+            // coverage to the per-extent checks. If this optional proof runs
+            // out of work, keep the original choices for ordinary analysis.
+            if (expected.is_collection() && !view) {
+                try {
+                    out.exhaustive_choices=!coverage.subject_useful(rows,nullptr,expected,nullptr);
+                } catch (const Diagnostic& error) {
+                    if (error.code!="E_LIMIT") throw;
+                }
             }
             return out;
         }
@@ -5156,6 +8850,7 @@ private:
         if (!input.labels.empty() && input.labels.size()!=input.children.size()) fail("E_HIR","invalid pattern labels",s);
         if (!input.label_spans.empty() && input.label_spans.size()!=input.children.size()) fail("E_HIR","invalid pattern label spans",s);
         std::vector<std::optional<Span>> used(fields->size());
+        auto owner=[&]() {return input.kind==K::Record?std::string("record"):input.name;};
         bool named=false; std::size_t next=0;
         for (std::size_t i=0;i<input.children.size();++i) {
             auto label=input.labels.empty()?std::string{}:input.labels[i];
@@ -5168,18 +8863,47 @@ private:
                 named=true;
                 if (!names) fail("E_PATTERN","tuple pattern does not have named fields",site);
                 auto found=std::find(names->begin(),names->end(),label);
-                if (found==names->end()) fail("E_FIELD","unknown pattern field '"+label+"'",site);
+                if (found==names->end()) {
+                    auto message="unknown pattern field '"+label+"' in "+owner();
+                    // A correction must not conflict with a later label
+                    // or expose a module-only field through a suggestion.
+                    std::unordered_set<std::string_view> supplied(input.labels.begin(),input.labels.end());
+                    const std::string* hint=nullptr;
+                    for (std::size_t j=0;j<names->size();++j) {
+                        const auto& candidate=(*names)[j];
+                        if (used[j] || supplied.contains(candidate) || !similar_label(label,candidate) ||
+                            field_restriction(expected,candidate,site)) continue;
+                        if (hint) {hint=nullptr;break;}
+                        hint=&candidate;
+                    }
+                    if (hint) message+=". Did you mean '"+*hint+"'?";
+                    fail("E_FIELD",std::move(message),site);
+                }
                 index=static_cast<std::size_t>(found-names->begin());
             }
             if (index>=fields->size()) fail("E_PATTERN","too many payload patterns",site);
-            if (used[index]) fail("E_PATTERN","payload field matched twice",site,{{"previous pattern",*used[index]}});
+            if (used[index]) fail("E_PATTERN","payload field '"+label+"' matched twice in "+owner(),
+                                  site,{{"previous pattern",*used[index]}});
             if (expected.kind==TypeKind::Struct) field_access(expected,expected.fields.at(index),site);
             used[index]=site;
             out.indices.push_back(static_cast<std::uint32_t>(index));
             out.children.push_back(typed_pattern(input.children[i],(*fields)[index],captures,nesting+1));
         }
-        if (!input.rest && std::any_of(used.begin(),used.end(),[](const auto& value){return !value;}))
-            fail("E_PATTERN","closed pattern must cover every field",s);
+        if (!input.rest && std::any_of(used.begin(),used.end(),[](const auto& value){return !value;})) {
+            if (!names) fail("E_PATTERN","closed pattern must cover every field",s);
+            auto message="closed pattern must cover every field in "+owner();
+            for (std::size_t j=0;j<names->size();++j) {
+                const auto& missing=(*names)[j];
+                if (used[j] || missing.empty() || field_restriction(expected,missing,s)) continue;
+                message+=". Missing field '"+missing+"'";
+                break;
+            }
+            // The closing parenthesis belongs to this constructor, even
+            // when an enclosing constructor ends immediately afterwards.
+            auto close=s;
+            if (input.has_payload && close.end>close.begin) close.begin=close.end-1;
+            fail("E_PATTERN",message+". Add '*_' to ignore remaining fields",close);
+        }
         if (input.rest && input.kind==K::Tuple) fail("E_PATTERN","tuple binding has no rest wildcard",s);
         return out;
     }
@@ -5201,6 +8925,11 @@ private:
     Type resolve_target(const Stmt& input,Statement& out,std::size_t nesting) {
         const auto& s=input.span;
         if (input.target_path.size()>limits_.nesting) fail("E_LIMIT","assignment path exceeds nesting budget",s);
+        if (!bindings_.contains(input.name) && signatures_.contains(constant_key(visible_name(input.name,s))))
+            fail("E_MUTABILITY","cannot assign to constant '"+input.name+"'",s);
+        if (auto alias=generic_alias(input.name))
+            fail("E_MUTABILITY","cannot assign to immutable binding '"+input.name+"'",s,
+                 {{"immutable binding declared here",alias->declaration}});
         out.local = lookup(input.name, s);
         const auto& local = output_.locals[*out.local];
         if (!local.mutable_binding) fail("E_MUTABILITY", "cannot assign to immutable binding '" + input.name + "'", s,
@@ -5232,9 +8961,114 @@ private:
         }
         return assignment_type;
     }
+    static bool branch_literal(ExprKind kind) {
+        return kind==ExprKind::Tuple || kind==ExprKind::Record ||
+               kind==ExprKind::List || kind==ExprKind::Array;
+    }
+    // Only follow tails that forward the very same result. A typed do,
+    // a managed scope or a declaration has its own typing context.
+    static bool shared_literal_tails(const Stmt& root) {
+        std::vector<const Stmt*> pending{&root};
+        std::optional<ExprKind> common;
+        bool numeric=false, constructors=true;
+        while (!pending.empty()) {
+            auto block=pending.back();
+            pending.pop_back();
+            for (const auto& arm:block->cases) {
+                if (arm.body.empty()) continue;
+                const auto& last=arm.body.back();
+                if (last.kind==StmtKind::Match && last.match_mode==MatchMode::Statement) {
+                    pending.push_back(&last);
+                    continue;
+                }
+                if (last.kind==StmtKind::Scope || last.kind==StmtKind::LocalBlock) return false;
+                if (last.kind!=StmtKind::Evaluate) continue;
+                if (last.expressions.size()!=1) return false;
+                const auto kind=last.expressions.front().kind;
+                if (!branch_literal(kind)) {
+                    constructors=constructors && constructor_candidate(last.expressions.front());
+                    numeric=numeric || numeric_context(last.expressions.front());
+                    continue;
+                }
+                if (common && *common!=kind) return false;
+                common=kind;
+            }
+        }
+        return numeric || constructors || common.has_value();
+    }
+    struct BranchGroup {
+        struct Leaf { Expr source; std::vector<LocalId> bindings; std::size_t extra; };
+        // Use indices until the enclosing statements have stopped moving.
+        struct Destination { std::size_t arm, index; bool nested; };
+        std::vector<std::vector<Destination>> blocks;
+        std::vector<Leaf> leaves;
+        std::vector<LocalId> readers;
+        std::size_t base, depth;
+    };
+    void finish_branches(BranchGroup& group,Statement& root) {
+        if (group.leaves.empty()) return;
+        std::vector<Expression> values(group.leaves.size());
+        // A variable or call can supply a complete type for every literal.
+        // Conversely, several partial literals can jointly type a generic
+        // call. Prefer the group that already has a numeric type.
+        Rows first,second;
+        const bool literals=branch_literal(group.leaves.front().source.kind);
+        for (std::size_t i=0;i<values.size();++i) {
+            auto& leaf=group.leaves[i];
+            auto& rows=branch_literal(leaf.source.kind)==literals?first:second;
+            rows.push_back({&leaf.source,&values[i],&leaf.bindings,leaf.extra});
+        }
+        if (second.empty()) resolve_rows(first,nullptr,group.depth+1);
+        else {
+            auto needs_context=[&](const Rows& rows) {
+                RowScope scope(*this);
+                auto numeric=[&](const Row& row){return needs_numeric_context(row,scope);};
+                // Product positions are checked together. Other expressions
+                // can supply a whole type from any single concrete value.
+                return branch_literal(rows.front().source->kind)
+                    ?std::any_of(rows.begin(),rows.end(),numeric)
+                    :std::all_of(rows.begin(),rows.end(),numeric);
+            };
+            if (needs_context(first) && !needs_context(second)) first.swap(second);
+            const Type* hint=nullptr;
+            const Span* origin=nullptr;
+            {
+                Attempt attempt(*this);
+                try {
+                    origin=resolve_rows(first,nullptr,group.depth+1);
+                    attempt.commit();
+                    hint=&first.front().result->type;
+                } catch (const Diagnostic& error) {
+                    if (error.code!="E_INFER") throw;
+                }
+            }
+            origin=resolve_rows(second,hint,group.depth+1,origin);
+            if (!hint) resolve_rows(first,&second.front().result->type,group.depth+1,origin);
+        }
+        const auto common=values.front().type;
+        std::vector<std::pair<Statement*,std::size_t>> todo{{&root,0}};
+        while (!todo.empty()) {
+            auto [block,index]=todo.back();
+            todo.pop_back();
+            block->match_result=common;
+            for (auto dest:group.blocks[index]) {
+                auto& arm=block->cases[dest.arm];
+                if (!dest.nested) {
+                    arm.value=std::move(values[dest.index]);
+                    continue;
+                }
+                auto& child=arm.body.back();
+                child.match_mode=MatchMode::Val;
+                child.local=hidden_local(common,child.span,"<block result>");
+                arm.value=local_value(*child.local,child.span);
+                todo.emplace_back(&child,dest.index);
+            }
+        }
+    }
     struct ScopeValue { const Type* hint; };
     std::pair<Statement,bool> match(const Stmt& input,std::size_t nesting,bool nested=false,
-                                    const Type* hint=nullptr,bool shared_scope=false) {
+                                    const Type* hint=nullptr,bool shared_scope=false,
+                                    BranchGroup* inherited=nullptr) {
         depth(nesting,input.span);
         const auto& s=input.span;
         if (input.expressions.size()!=1 || input.cases.empty() || !input.body.empty() || !input.alternate.empty() ||
@@ -5258,6 +9092,7 @@ private:
             else if (!shift) out.match_result=std::move(target);
         } else if (nested && hint) out.match_result=*hint;
         else if (input.match_mode==MatchMode::Return) out.match_result=return_type();
+        else if (input.match_mode==MatchMode::Assert) out.match_result=Type::boolean();
         else if (input.annotation) { check_type(*input.annotation,limits_,s); out.match_result=*input.annotation; }
         const auto& subject=input.expressions.front();
         auto id=view_id(subject);
@@ -5278,11 +9113,31 @@ private:
         // Prefix statements and guards are resolved exactly once.
         struct PendingValue { std::size_t arm; Expr expression; std::vector<LocalId> bindings; };
         std::vector<PendingValue> pending;
+        // A product may be incomplete in every arm. Delay matching
+        // literal shapes together instead of speculating on entire trees.
         std::exception_ptr first_inference_error;
-        out.cases.reserve(input.cases.size()); // pattern pointers in matrix remain stable
+        BranchGroup local_group;
+        auto group=inherited;
+        if (!group && !out.match_result && !shift && !power_base && input.cases.size()>1 &&
+            (nested || input.match_mode!=MatchMode::Statement) && shared_literal_tails(input)) {
+            group=&local_group;
+            group->base=scopes_.size();
+            group->depth=nesting;
+        }
+        const auto block=group?group->blocks.size():0;
+        if (group) group->blocks.emplace_back();
+        const Span* result_origin=nullptr;
+        out.cases.reserve(input.cases.size()); // pattern and result spans remain stable
         for (const auto& arm:input.cases) {
             Captures captures;
             auto pattern=typed_pattern(arm.pattern,type,captures,nesting+1,view);
+            if (arm.implicit_loop_fallback) {
+                // An irrefutable loop pattern has no mismatch edge. Neither
+                // implicit break nor continue may discard an unhandled Result.
+                if (!coverage.subject_useful(rows,nullptr,type,view)) continue;
+                if (type.contains_result() && coverage.skips_result(rows,type,view))
+                    fail("E_MUST_USE","loop pattern may discard a Result on mismatch. Propagate errors with ? or handle them with match",s);
+            }
             if (type.is_reader_wrapper()) {
                 const bool success=pattern.kind==PatternKind::Constructor && pattern.variant==type.reader_tag();
                 const bool fallback=pattern.kind==PatternKind::Wildcard && reader_arm.has_value();
@@ -5295,7 +9150,7 @@ private:
                     reader_arm=out.cases.size();
                 }
             }
-            if (!coverage.subject_useful(rows,&pattern,type,view)) fail("E_PATTERN","unreachable case",arm.pattern.span);
+            coverage.require_reachable(rows,pattern,type,view);
             // A synthetic with arm belongs to the same lexical scope as
             // the provided value, reader or numbered input.
             if (!shared_scope) scopes_.emplace_back();
@@ -5334,28 +9189,42 @@ private:
                 auto context=out.match_result?&*out.match_result:nullptr;
                 if (tail->kind==StmtKind::Match || tail->kind==StmtKind::Scope) {
                     ScopeValue value{context};
+                    auto joining=arm_falls?group:nullptr;
+                    const auto child=joining?joining->blocks.size():0;
                     auto [inner,normal]=tail->kind==StmtKind::Scope
                         ? statement(*tail,nesting+1,&value)
-                        : match(*tail,nesting+1,true,context);
+                        : match(*tail,nesting+1,true,context,false,joining);
                     arm_falls=arm_falls && normal;
-                    if (arm_falls) selected.value=local_value(inner.scope_result?*inner.scope_result:*inner.local,tail->span);
+                    if (arm_falls && joining)
+                        group->blocks[block].push_back({out.cases.size(),child,true});
+                    else if (arm_falls) selected.value=local_value(inner.scope_result?*inner.scope_result:*inner.local,tail->span);
                     selected.body.push_back(std::move(inner));
                 } else {
                     if (tail->expressions.size()!=1) fail("E_HIR","malformed block value",tail->span);
                     if (!context && power_base && power_base->is_float() && float_literal_shape(tail->expressions[0]))
                         context=&*power_base;
-                    if (!context && arm_falls && !shift && !power_base && input.cases.size()>1) {
-                        Attempt attempt(*this);
-                        try {
-                            selected.value=expr(tail->expressions[0],nesting+1);
-                            attempt.commit();
-                        } catch (const Diagnostic& error) {
-                            if (error.code!="E_INFER") throw;
-                            if (!first_inference_error) first_inference_error=std::current_exception();
-                            pending.push_back({out.cases.size(),std::move(tail->expressions[0]),scopes_.back()});
+                    if (group && arm_falls) {
+                        auto& dest=group->blocks[block];
+                        dest.push_back({out.cases.size(),group->leaves.size(),false});
+                        auto& leaf=group->leaves.emplace_back(BranchGroup::Leaf{
+                            std::move(tail->expressions[0]),{},nesting-group->depth});
+                        for (auto i=group->base;i<scopes_.size();++i)
+                            leaf.bindings.insert(leaf.bindings.end(),scopes_[i].begin(),scopes_[i].end());
+                    } else if (!context && arm_falls && !shift && !power_base && input.cases.size()>1) {
+                        {
+                            Attempt attempt(*this);
+                            try {
+                                selected.value=expr(tail->expressions[0],nesting+1);
+                                attempt.commit();
+                            } catch (const Diagnostic& error) {
+                                if (error.code!="E_INFER") throw;
+                                if (!first_inference_error) first_inference_error=std::current_exception();
+                            }
                         }
+                        if (!selected.value)
+                            pending.push_back({out.cases.size(),std::move(tail->expressions[0]),scopes_.back()});
                     } else {
-                        auto value=expr(tail->expressions[0],nesting+1,context);
+                        auto value=expr(tail->expressions[0],nesting+1,context,false,result_origin);
                         if (arm_falls) selected.value=std::move(value);
                     }
                 }
@@ -5365,37 +9234,64 @@ private:
                 const auto& last=selected.body.back();
                 selected.value=local_value(*last.local,last.span);
             }
+            const bool supplies_result=selected.value && !out.match_result;
             if (selected.value) {
                 const auto& value=*selected.value;
                 if (power_base) check_exponent(*power_base,value.type,value.span);
                 if (shift && !value.type.is_integer()) fail("E_TYPE","shift requires an integer count",value.span);
-                if (out.match_result) expect_return(value.type,*out.match_result,value.span);
+                if (out.match_result) expect_return(value.type,*out.match_result,value.span,result_origin);
                 else out.match_result=value.type;
             }
             falls|=arm_falls && input.match_mode!=MatchMode::Return;
-            if (type.is_reader_wrapper()) for (auto local:selected.captures) readers_.erase(local);
             if (!shared_scope) pop_scope();
             out.cases.push_back(std::move(selected));
-            if (!arm.guard) rows.push_back({&out.cases.back().pattern});
+            if (supplies_result) result_origin=&out.cases.back().value->span;
+            if (!arm.guard) rows.push_back({{&out.cases.back().pattern},rows.size()});
         }
         if (!out.match_result && first_inference_error) std::rethrow_exception(first_inference_error);
-        for (auto& retry:pending) {
-            scopes_.push_back(std::move(retry.bindings));
-            for (auto local:scopes_.back()) bindings_[output_.locals.at(local).name].push_back(local);
-            auto value=expr(retry.expression,nesting+1,&*out.match_result);
-            expect(value.type,*out.match_result,value.span);
-            out.cases[retry.arm].value=std::move(value);
-            pop_scope();
+        if (!pending.empty()) {
+            Rows values;
+            values.reserve(pending.size());
+            for (auto& retry:pending) {
+                auto& value=out.cases[retry.arm].value.emplace();
+                values.push_back({&retry.expression,&value,&retry.bindings});
+            }
+            resolve_rows(values,out.match_result?&*out.match_result:nullptr,nesting+1,result_origin);
+            if (!out.match_result) out.match_result=values.front().result->type;
         }
-        out.exhaustive=!coverage.subject_useful(rows,nullptr,type,view);
+        // Reader capabilities are keyed by LocalId. Keep them available
+        // for delayed expressions, with names visible only in their arm.
+        if (type.is_reader_wrapper())
+            for (const auto& arm:out.cases) for (auto local:arm.captures) {
+                if (group) group->readers.push_back(local);
+                else readers_.erase(local);
+            }
+        std::optional<std::uint32_t> uncovered;
+        CoverageExample example;
+        out.exhaustive=!coverage.subject_useful(rows,nullptr,type,view,&uncovered,&example);
         if (type.is_reader_wrapper()) {
             if (!out.exhaustive || !reader_arm) fail("E_MATCH","reader match must handle both outcomes",s);
             // Dispatch on the ownership tag before inspecting error payloads.
             // The unguarded success arm is disjoint from all earlier cases.
+            if (group) for (auto& dest:group->blocks[block])
+                if (dest.arm<=*reader_arm) dest.arm=dest.arm==*reader_arm?0:dest.arm+1;
             std::rotate(out.cases.begin(),out.cases.begin()+*reader_arm,out.cases.begin()+*reader_arm+1);
         }
-        if (!out.exhaustive && (nested || input.match_mode!=MatchMode::Statement)) fail("E_MATCH","non-exhaustive value match",s);
-        if (nested && falls) {
+        if (!out.exhaustive && (nested || input.match_mode!=MatchMode::Statement)) {
+            std::string message="non-exhaustive value match";
+            auto detail=uncovered_case(type,uncovered,example);
+            if (!detail.empty()) message+=". This "+detail;
+            fail("E_MATCH",std::move(message),s);
+        }
+        if (!out.exhaustive && nesting==1) {
+            auto detail=uncovered_case(type,uncovered,example);
+            if (!detail.empty()) return_gap_=RelatedSpan{std::move(detail),s};
+        }
+        if (group==&local_group) {
+            finish_branches(local_group,out);
+            for (auto id:local_group.readers) readers_.erase(id);
+        }
+        if (nested && falls && !inherited) {
             // Keep the result alive through the inner cleanup. The parent
             // consumes this temporary exactly like a local declaration.
             out.match_mode=MatchMode::Val;
@@ -5420,7 +9316,9 @@ private:
         std::vector<Statement> result;
         bool falls = true;
         for (const auto& stmt : body) {
+            auto prior_break=loop_has_break_;
             auto [typed, next_falls] = statement(stmt, nesting);
+            if (!falls) loop_has_break_=prior_break;
             result.push_back(std::move(typed));
             // Still check unreachable statements, without restoring reachability.
             falls = falls && next_falls;
@@ -5691,16 +9589,20 @@ private:
             out.local=static_cast<LocalId>(output_.locals.size());
             output_.locals.push_back({"<do result>",*input.annotation,false,input.span,false,{},true});
             auto prior=local_block_;
-            auto loops=loop_depth_,defers=defer_depth_;
+            auto loops=loop_has_break_;
+            auto defers=defer_depth_;
             local_block_=&input;
-            loop_depth_=defer_depth_=0;
+            loop_has_break_.reset();defer_depth_=0;
             auto [body,falls]=scoped(input.body,nesting+1);
             local_block_=prior;
-            loop_depth_=loops;defer_depth_=defers;
+            loop_has_break_=loops;defer_depth_=defers;
             if (falls) fail("E_HIR","local block has no result",input.span);
             out.body=std::move(body);
             return {std::move(out),true};
         }
+        if (!local_block_ && constant_initializer_ &&
+            (input.kind==StmtKind::Return || (input.kind==StmtKind::Match && input.match_mode==MatchMode::Return)))
+            fail("E_CONTROL","return cannot leave a constant initializer",input.span);
         if (!local_block_ && (output_.implicit_script || output_.cell_output) && (input.kind==StmtKind::Return ||
             (input.kind==StmtKind::Match && input.match_mode==MatchMode::Return)))
             fail("E_CONTROL",output_.implicit_script?
@@ -5737,6 +9639,9 @@ private:
         if (input.kind != StmtKind::If && !input.alternate.empty()) fail("E_HIR", "unexpected alternate body", s);
         if (input.kind != StmtKind::If && input.kind != StmtKind::While && input.kind != StmtKind::For && input.kind != StmtKind::Scope && input.kind != StmtKind::Defer
             && !input.body.empty()) fail("E_HIR", "unexpected statement body", s);
+        if (input.kind==StmtKind::Val && !input.annotation && !input.pattern && input.expressions.size()==1 &&
+            generic_binding(input))
+            return {Statement{StmtKind::Scope,{},{},{},{},s},true};
         // Resolve the assignment target before the RHS, and the new binding
         // only after resolving its initializer.
         if (assignment) assignment_type=resolve_target(input,out,nesting);
@@ -5899,6 +9804,7 @@ private:
             }
             if (input.pattern) out.pattern=bind_pattern(*input.pattern,type,input.kind==StmtKind::Var,nesting+1);
             else out.local = bind(input.name, type, input.kind == StmtKind::Var, s);
+            remember_origin(out,input.annotation.has_value());
             break;
         }
         case StmtKind::Assign: case StmtKind::AddAssign: case StmtKind::SubAssign: case StmtKind::MulAssign: case StmtKind::PowerAssign:
@@ -6000,9 +9906,10 @@ private:
             }
             scopes_.emplace_back();
             out.pattern=bind_pattern(*input.pattern,element,false,nesting+1);
-            ++loop_depth_;
+            auto outer_loop=loop_has_break_;
+            loop_has_break_=false;
             auto [body,body_falls]=sequence(input.body,nesting+1);
-            --loop_depth_;pop_scope();
+            loop_has_break_=outer_loop;pop_scope();
             out.body=std::move(body);
             if (!setup.empty()) {
                 setup.push_back(std::move(out));
@@ -6014,11 +9921,15 @@ private:
         case StmtKind::While: {
             arity(1);
             expect(out.expressions[0].type, Type::boolean(), out.expressions[0].span);
-            ++loop_depth_;
+            auto outer_loop=loop_has_break_;
+            loop_has_break_=false;
             auto [body, body_falls] = scoped(input.body, nesting+1);
-            --loop_depth_;
+            const auto& condition=out.expressions[0];
+            out.endless_while=condition.kind==ExprKind::Literal && !condition.literal->bits.isZero()
+                && !*loop_has_break_;
+            loop_has_break_=outer_loop;
+            falls=!out.endless_while;
             out.body = std::move(body);
-            // Conservatively allow the condition to be false; no termination proof yet.
             break;
         }
         case StmtKind::Defer: {
@@ -6026,10 +9937,10 @@ private:
             // Declaration is lexical, evaluation is deferred. A cleanup
             // may have its own loops, but may not target the registering
             // function's surrounding control flow.
-            auto saved=loop_depth_;
-            loop_depth_=0;++defer_depth_;
+            auto saved=loop_has_break_;
+            loop_has_break_.reset();++defer_depth_;
             auto [body,ignored]=scoped(input.body,nesting+1);
-            --defer_depth_;loop_depth_=saved;
+            --defer_depth_;loop_has_break_=saved;
             out.body=std::move(body);
             break;
         }
@@ -6052,7 +9963,8 @@ private:
         }
         case StmtKind::Break: case StmtKind::Continue:
             arity(0);
-            if (!loop_depth_) fail("E_CONTROL", "loop control used outside a loop", s);
+            if (!loop_has_break_) fail("E_CONTROL", "loop control used outside a loop", s);
+            if (input.kind==StmtKind::Break) loop_has_break_=true;
             falls = false;
             break;
         case StmtKind::LocalBlock: case StmtKind::Match: fail("E_HIR","unexpected block dispatch",s);
@@ -6068,6 +9980,164 @@ private:
         return {std::move(out), falls};
     }
 };
+void TypeResolver::finish_constant(Constant& decl) {
+    if (decl.annotation) decl.annotation=type(*decl.annotation,decl.span,{});
+    if (decl.block) {
+        decl.block->annotation=decl.annotation;
+        statement(*decl.block,1,{});
+    } else expression(decl.initializer,1,{});
+    Definition init{"<constant "+decl.name+">",{},Type::unit(),{},decl.span};
+    ConstantCalls calls{constant_values_,constants_,prepared_constants_,constant_functions_};
+    auto& environment=calls.program.signatures;
+    // A type bound may need a method before all other types are known.
+    // Normalize only matching families, in isolation so a dependency retry
+    // cannot leave a partial Self binding or interface traversal behind.
+    std::unique_ptr<TypeResolver> partial;
+    auto partial_resolver=[&]() -> TypeResolver& {
+        if (!partial) {
+            partial=std::make_unique<TypeResolver>(source_program_,limits_);
+            partial->preparing_constant_=true;
+            partial->resolved_=resolved_;
+            partial->type_sources_=type_sources_;
+        }
+        return *partial;
+    };
+    auto install=[&](Signatures& schema) {
+        for (const auto& [key,_]:schema) if (!environment.contains(key)) calls.schemas.push_back(key);
+        environment.merge(schema);
+    };
+    if (!calls.ready) calls.prepare_variant=[&](const std::string& name,const Type* expected,const Span& at) {
+        auto load=[&](const std::string& key) {
+            if (environment.contains(key) || constant_functions_.contains(key)) return;
+            auto i=variants_.find(key);
+            if (i==variants_.end() || !i->second) return;
+            const auto& ref=*i->second;
+            if (!resolved_.contains(ref.owner)) throw RequiredDeclaration{ref.owner,at};
+            Signatures schema;
+            if (!environment.contains("<enum:"+ref.owner+">")) enum_schema(schema,ref.owner);
+            schema.emplace(key,variant_signature(ref));
+            install(schema);
+        };
+        if (name.find('.')==std::string::npos) {
+            if (expected && expected->is_sum() && variants_.contains(expected->nominal+"."+name)) {
+                load(expected->nominal+"."+name);
+                return;
+            }
+            if (namespaces_) if (const auto* scope=namespaces_->file(at.file))
+                load(variant_alias(scope->module,name));
+        }
+        load(name);
+    };
+    auto constraints=[&](const Definition& f) {
+        for (const auto& param:f.generic_parameters) for (const auto& ref:param.constraints) {
+            if (environment.contains(interface_key(ref.name))) continue;
+            auto& stage=partial_resolver();
+            (void)stage.interface_shape(ref);
+            MethodFamilies families;
+            Signatures schema;
+            stage.method_metadata(schema,families);
+            install(schema);
+        }
+    };
+    std::set<std::string> selected;
+    if (!calls.ready) calls.prepare_method=[&](const Type& owner,const std::string& name) {
+        auto key=nominal_family(owner)?family_method_key(owner,name):member_key(owner,name);
+        if (!selected.insert(key).second) return;
+        auto& stage=partial_resolver();
+        std::vector<Definition> defs;
+        std::vector<Impl> implementations;
+        MethodFamilies families;
+        stage.methods(source_program_,defs,implementations,families,calls.program.exported_inference,&owner,name);
+        if (defs.empty()) return;
+        stage.parameter_initializers(defs);
+        auto schema=collect_signatures(defs,limits_);
+        stage.method_metadata(schema,families);
+        install(schema);
+        for (auto& f:defs) {
+            constraints(f);
+            if (f.generic_parameters.empty()) calls.early_methods.emplace(f.name,std::move(f));
+            else calls.program.templates.emplace(f.name,std::move(f));
+        }
+    };
+    // Register the signature before resolving the body. Recursive calls
+    // reuse it, while defaults enter the module only for omitted arguments.
+    auto enqueue=[&](Definition& f) {
+        constraints(f);
+        auto sig=template_signature(f,limits_);
+        if (!environment.emplace(f.name,std::move(sig)).second)
+            fail("E_NAME","duplicate function '"+f.name+"'",f.span);
+        if (f.generic_parameters.empty()) calls.enqueue(std::move(f));
+        else calls.program.templates.emplace(f.name,std::move(f));
+    };
+    calls.request=[&](const std::string& name,const Span& at) {
+        if (calls.ready) return;
+        if (auto helper=calls.defaults.find(name);helper!=calls.defaults.end()) {
+            auto& body=helper->second;
+            if (!body.normalized) normalize(body.definition);
+            enqueue(body.definition);
+            calls.defaults.erase(helper);
+            return;
+        }
+        auto structure=declarations_.find(name);
+        auto alias=aliases_.find(name);
+        if (structure!=declarations_.end() || (alias!=aliases_.end() && alias->second->distinct)) {
+            if (!resolved_.contains(name)) throw RequiredDeclaration{name,at};
+            const auto& t=*resolved_.at(name);
+            Signatures schema;
+            if (structure!=declarations_.end()) {
+                const auto* decl=structure->second;
+                structure_schema(schema,decl,t);
+                std::map<std::string_view,std::size_t> indices;
+                for (std::size_t i=0;i<decl->fields.size();++i) indices.emplace(decl->fields[i].name,i);
+                for (std::size_t i=0;i<decl->fields.size();++i) {
+                    const auto& field=decl->fields[i];
+                    if (!field.initializer) continue;
+                    auto key=initializer_key(name,field.name);
+                    auto body=make_default(key,decl->fields,i,*field.initializer,decl->generic_parameters,"field",indices);
+                    calls.defaults.emplace(key,ConstantCalls::DefaultBody{std::move(body),false});
+                }
+            } else constructors(schema,*alias->second,t,{"value"});
+            install(schema);
+            return;
+        }
+        auto source=constant_functions_.find(name);
+        if (source==constant_functions_.end()) return;
+        const auto& original=*source->second;
+        if (original.cell_mutability || original.implicit_script)
+            fail("E_CONST","constant call requires a module function",at);
+        std::vector<Definition> defs{original};
+        normalize(defs.front());
+        if (pending_result(defs.front().result))
+            fail("E_CONST","constant call requires a known result type",at);
+        parameter_initializers(defs);
+        enqueue(defs.front());
+        for (std::size_t i=1;i<defs.size();++i)
+            calls.defaults.try_emplace(defs[i].name,std::move(defs[i]),true);
+    };
+    auto value=[&] {
+        try {
+            return Resolver(init,environment,limits_,namespaces_).fold_constant(decl,calls);
+        } catch (const NeedResult&) {
+            fail("E_CONST","constant call requires a known result type",decl.span);
+        }
+    }();
+    if (exported(decl.name)) exposed_type(value.type,decl.span);
+    auto copyable=[&](auto&& self,const Type& t)->void {
+        if (auto owner=declarations_.find(t.nominal);owner!=declarations_.end() &&
+            (owner->second->noncopyable || owner->second->resource))
+            fail("E_CONST","constant cannot contain a noncopyable value of type "+t.display(),decl.span);
+        for (const auto& child:t.elements) self(self,child);
+    };
+    copyable(copyable,value.type);
+    Signature sig{{},value.type};
+    sig.constant=std::move(value);
+    environment.emplace(constant_key(decl.name),std::move(sig));
+    // Keep the declaration identity for subsequent references, but release
+    // the normalized expression once its dependencies have been consumed.
+    decl.initializer={};
+    decl.block.reset();
+}
+
 } // namespace
 
 void validate_cell_prefix(const Program& prefix,std::map<std::string,Span> bindings) {
@@ -6080,6 +10150,7 @@ void validate_cell_prefix(const Program& prefix,std::map<std::string,Span> bindi
         if (!node.name.empty()) add(node.name,node.span);
         for (const auto& child:node.elements) self(self,child);
     };
+    for (const auto& decl:prefix.constants) add(decl.name,decl.span);
     // Future declarations can resolve names in initializers. Only inspect
     // completed binding sites whose names cannot change as input continues.
     for (const auto& stmt:prefix.script_body) {
@@ -6141,7 +10212,7 @@ Signatures collect_signatures(const std::vector<Definition>& definitions, Limits
     return result;
 }
 static ResolvedFunction resolve_scoped(const Definition& def,const Signatures& signatures,Limits limits,
-                                       const SourceNamespaces* namespaces) {
+                                       const SourceNamespaces* namespaces,ArgumentMemo* memo=nullptr) {
     auto it = signatures.find(def.name);
     if (def.implicit_script) {
         if (it!=signatures.end() || def.name!=implicit_script_name)
@@ -6152,12 +10223,12 @@ static ResolvedFunction resolve_scoped(const Definition& def,const Signatures& s
         if (it!=signatures.end()) fail("E_HIR","synthetic REPL cell cannot have a callable signature",def.span);
     } else if (it == signatures.end() || it->second != signature(def, limits))
         fail("E_HIR", "function definition has no matching collected signature", def.span);
-    auto function=compiler_stack::run([&] {
-        return Resolver(def,signatures,limits,namespaces).run(def);
+    return compiler_stack::run([&] {
+        auto function=Resolver(def,signatures,limits,namespaces,nullptr,memo).run(def);
+        check_access(function,signatures,function.dependencies);
+        check_must_use(function,function.dependencies,def.resource_close);
+        return function;
     });
-    check_access(function,signatures,function.dependencies);
-    check_must_use(function,function.dependencies,def.resource_close);
-    return function;
 }
 ResolvedFunction resolve(const Definition& def,const Signatures& signatures,Limits limits) {
     return resolve_scoped(def,signatures,limits,nullptr);
@@ -6270,11 +10341,19 @@ static Definition json_decoder(const Definition& source,const Type& type,
             return call("Ok",{std::move(array)});
         }
         if (json_option(type)) return call("read_optional",{doc},{type.type_arguments.front()});
-        def.body.push_back({StmtKind::Evaluate,{},{},{propagate(call("require_object",{doc}))},{},{},site});
+        const auto& schema=schemas.at(type.nominal);
+        auto validation=call("require_object",{doc});
+        if (schema.strict) {
+            Expr keys{ExprKind::List,{},{},{},site};
+            for (const auto& field:schema.fields)
+                keys.args.push_back({ExprKind::Literal,{},{},Value::blob(Type::text(),field.key),site});
+            validation=call("require_known_fields",{doc,std::move(keys)});
+        }
+        def.body.push_back({StmtKind::Evaluate,{},{},{propagate(std::move(validation))},{},{},site});
         std::vector<Expr> fields;
         for (std::size_t i=0;i<type.elements.size();++i) {
             const auto& field=type.elements[i];
-            const auto& key=schemas.at(type.nominal).fields.at(i).key;
+            const auto& key=schema.fields.at(i).key;
             Expr literal{ExprKind::Literal,{},{},Value::blob(Type::text(),key),site};
             bool optional=json_option(field);
             fields.push_back(propagate(call(optional?"optional_field":"required_field",
@@ -6291,11 +10370,155 @@ static Definition json_decoder(const Definition& source,const Type& type,
     return def;
 }
 
-void PreparedProgram::request(const Specializations& requests,const Limits& limits) {
+// Look up explicit type arguments before substitution. Never infer a
+// symbolic dependency just because two concrete types happen to be equal.
+template<class Visit>
+static void template_statements(const Definition& caller,Visit visit) {
+    std::vector<const Stmt*> statements;
+    for (const auto& stmt:caller.body) statements.push_back(&stmt);
+    while (!statements.empty()) {
+        auto* stmt=statements.back();
+        statements.pop_back();
+        for (const auto& child:stmt->body) statements.push_back(&child);
+        for (const auto& child:stmt->alternate) statements.push_back(&child);
+        for (const auto& arm:stmt->cases)
+            for (const auto& child:arm.body) statements.push_back(&child);
+        visit(*stmt);
+    }
+}
+static const Expr* explicit_call(const Definition& caller,const Span& at) {
+    std::vector<const Expr*> expressions;
+    template_statements(caller,[&](const Stmt& stmt) {
+        for (const auto& expr:stmt.expressions) expressions.push_back(&expr);
+    });
+    const Expr* result=nullptr;
+    while (!expressions.empty()) {
+        auto* expr=expressions.back();
+        expressions.pop_back();
+        if (expr->kind==ExprKind::Call && expr->span==at && !expr->specialization.empty()) {
+            if (result) return nullptr;
+            result=expr;
+        }
+        for (const auto& child:expr->args) expressions.push_back(&child);
+    }
+    return result;
+}
+
+// Follow actual requests backwards. A parameter must return to the same
+// slot through at least one proper type constructor. Swaps and resets to
+// a concrete type therefore cannot establish growth.
+static void check_specialization_growth(const PreparedProgram& program,const SpecializationRequest& request,
+                                        std::string_view key,std::size_t work) {
+    if (!request.caller) return;
+    auto prefix=specialization_prefix(request.function);
+    auto first=program.instantiated.lower_bound(prefix);
+    if (first==program.instantiated.end() || !first->first.starts_with(prefix)) return;
+    // This is an optional proof. Dense parameter relations may cost more
+    // than expansion itself. Fall back to the regular worklist in that case.
+    struct Path { bool grows{}; const Span* initializer{}; };
+    using Slots=std::map<std::pair<unsigned,unsigned>,Path>;
+    Slots paths;
+    for (unsigned i=0;i<request.arguments.size();++i) paths[{i,i}]={};
+    auto* step=&request;
+    while (step->caller && !paths.empty() && work) {
+        auto previous=program.instantiated.find(*step->caller);
+        if (previous==program.instantiated.end()) return;
+        const auto& parent=previous->second;
+        const auto& source=program.templates.at(parent.function);
+        const auto& target=program.templates.at(step->function);
+        if (source.owner_parameters || target.owner_parameters) return;
+        Slots next;
+        auto transfer=[&](unsigned slot,const Type& type,bool wrapped,const Span* initializer=nullptr) {
+            llvm::SmallVector<const Type*,8> pending{&type};
+            while (!pending.empty()) {
+                if (!work) return;
+                --work;
+                auto* node=pending.pop_back_val();
+                if (node->kind==TypeKind::GenericParam) {
+                    for (auto it=paths.lower_bound({slot,0});it!=paths.end() && it->first.first==slot;++it) {
+                        if (!work) return;
+                        --work;
+                        auto& path=next[{node->bits,it->first.second}];
+                        path.grows|=it->second.grows || wrapped || node!=&type;
+                        if (!path.initializer) path.initializer=initializer?initializer:it->second.initializer;
+                    }
+                }
+                for (const auto& child:node->elements) pending.push_back(&child);
+                for (const auto& child:node->type_arguments) pending.push_back(&child);
+            }
+        };
+        if (step->explicit_types) {
+            auto* call=explicit_call(source,step->span);
+            if (!call || call->specialization.size()!=step->arguments.size()) return;
+            for (unsigned i=0;i<call->specialization.size();++i)
+                transfer(i,call->specialization[i],false);
+        } else {
+            using Site=std::tuple<std::string_view,std::uint64_t,std::uint64_t>;
+            auto site=[](const Span& s)->Site{return {s.file,s.begin,s.end};};
+            std::map<Site,const Type*> annotations;
+            if (std::ranges::any_of(step->flows,[](const auto& flow){return !flow.local;}))
+                template_statements(source,[&](const Stmt& stmt) {
+                    if (!stmt.annotation || (stmt.kind!=StmtKind::Val && stmt.kind!=StmtKind::Var)) return;
+                    auto [it,added]=annotations.emplace(site(stmt.span),&*stmt.annotation);
+                    if (!added) it->second=nullptr;
+                });
+            for (const auto& flow:step->flows) {
+                if (flow.parameter>=target.parameters.size()) continue;
+                const auto& type=target.parameters[flow.parameter].type;
+                if (type.kind!=TypeKind::GenericParam) continue;
+                const auto* at=flow.initializer?&*flow.initializer:nullptr;
+                if (flow.local) {
+                    if (*flow.local<source.parameters.size())
+                        transfer(type.bits,source.parameters[*flow.local].type,flow.wrapped,at);
+                } else if (at) {
+                    auto found=annotations.find(site(*at));
+                    if (found!=annotations.end() && found->second)
+                        transfer(type.bits,*found->second,flow.wrapped,
+                                 found->second->kind==TypeKind::GenericParam?nullptr:at);
+                }
+            }
+        }
+        if (parent.function==request.function) {
+            for (const auto& [slots,path]:next) {
+                if (!path.grows || slots.first!=slots.second || slots.first>=source.generic_parameters.size()) continue;
+                const auto& parameter=source.generic_parameters[slots.first];
+                auto change="type parameter '"+parameter.name+"' grows on each cycle";
+                // Keep a deeply nested specialization out of the diagnostic.
+                if (key.size()<=128 && step->caller->size()<=128 &&
+                    key.find("::[#")==std::string_view::npos && step->caller->find("::[#")==std::string::npos) {
+                    const auto& from=parent.arguments.at(slots.first);
+                    const auto& to=request.arguments.at(slots.first);
+                    change+=" ("+from.display()+" to "+to.display()+")";
+                }
+                std::vector<RelatedSpan> notes{{"keep '"+parameter.name+"' stable across recursive calls",parameter.span}};
+                if (path.initializer) notes.push_back({"the local type grows here",*path.initializer});
+                if (step!=&request) notes.push_back({"recursive call chain starts here",step->span});
+                notes.push_back({"earlier specialization requested here",parent.span});
+                fail("E_LIMIT",change+", producing infinitely many distinct specializations of "+request.function,
+                     request.span,std::move(notes));
+            }
+        }
+        paths=std::move(next);
+        step=&parent;
+    }
+}
+
+void PreparedProgram::request(Specializations pending,const Limits& limits) {
+    auto agree=[&](const TypeArguments& registered,const TypeArguments& supplied) {
+        if (&registered.values()==&supplied.values()) return true;
+        if (registered.size()!=supplied.size()) return false;
+        // Remember only the most recent equal peer for each registered
+        // list. Neither key nor value keeps discarded type trees alive.
+        auto owner=registered.storage();
+        auto prior=equal_arguments.find(owner);
+        if (prior!=equal_arguments.end() && prior->second.lock().get()==&supplied.values()) return true;
+        if (registered!=supplied) return false;
+        equal_arguments.insert_or_assign(owner,supplied.storage());
+        return true;
+    };
     // Effect-bounded interfaces require proof for the concrete method even
     // if the generic body never calls it. Schedule that specialization
     // in the same bounded demand worklist, not recursive compilation.
-    auto pending=requests;
     auto effect_proof=[&](const BoundMethod& method,EffectMask upper,const Span& span) {
         record_effect_proof(method,upper,span,effect_requirements,pending,limits);
     };
@@ -6304,7 +10527,7 @@ void PreparedProgram::request(const Specializations& requests,const Limits& limi
         const auto& name=item.key();
         const auto& request=item.mapped();
         if (auto existing=instantiated.find(name);existing!=instantiated.end()) {
-            if (existing->second.function!=request.function || existing->second.arguments!=request.arguments)
+            if (existing->second.function!=request.function || !agree(existing->second.arguments,request.arguments))
                 fail("E_HIR","inconsistent generic specialization identity",request.span);
             continue;
         }
@@ -6312,9 +10535,10 @@ void PreparedProgram::request(const Specializations& requests,const Limits& limi
             fail("E_LIMIT","generic function specialization count exceeds implementation budget",request.span);
         auto source=templates.find(request.function);
         if (source==templates.end() || source->second.generic_parameters.size()!=request.arguments.size() ||
-            name!=specialization_name(request.function,request.arguments,request.span) || signatures.contains(name))
+            name!=specialization_name(request.function,request.arguments.values()) || signatures.contains(name))
             fail("E_HIR","invalid generic specialization request",request.span);
         for (const auto& arg:request.arguments) check_type(arg,limits,request.span);
+        check_specialization_growth(*this,request,name,limits.specialization_nodes);
         if (auto rules=generic_effect_requirements.find(request.function);rules!=generic_effect_requirements.end()) {
             for (const auto& rule:rules->second) {
                 auto charge=[&](std::size_t nodes) {
@@ -6330,13 +10554,13 @@ void PreparedProgram::request(const Specializations& requests,const Limits& limi
                     std::size_t nodes=0;measure_type(arg,1,nodes,request.span);charge(nodes);
                 }
                 if (rule.argument_patterns.size()!=request.arguments.size()) continue;
-                std::vector<std::optional<Type>> inferred(rule.parameters);
+                std::vector<InferenceSlot> inferred(rule.parameters);
                 bool matches=true;
                 for (std::size_t i=0;i<request.arguments.size() && matches;++i)
                     matches=infer_type(rule.argument_patterns[i],request.arguments[i],inferred);
                 if (matches && std::all_of(inferred.begin(),inferred.end(),[](const auto& arg){return arg.has_value();})) {
                     std::vector<Type> arguments;
-                    for (auto& arg:inferred) arguments.push_back(std::move(*arg));
+                    for (auto& arg:inferred) arguments.push_back(arg.take());
                     // A definitely inapplicable conditional impl must not
                     // constrain unrelated calls. Inferred effects in its
                     // prerequisites are still conservatively unknown here.
@@ -6355,10 +10579,10 @@ void PreparedProgram::request(const Specializations& requests,const Limits& limi
         }
         for (std::size_t i=0;i<source->second.generic_parameters.size();++i)
             for (const auto& constraint:source->second.generic_parameters[i].constraints)
-                require_conformance(signatures,request.arguments[i],instantiate_interface(interface_type(constraint),request.arguments,limits,request.span),limits,request.span,conformance_work,
-                    [](const std::string&,const Signature&){},0,effect_proof);
+                require_conformance(signatures,request.arguments[i],instantiate_interface(interface_type(constraint),request.arguments.values(),limits,request.span),limits,request.span,conformance_work,
+                    [](const std::string&,const Signature&){},effect_proof);
         try {
-            auto expansion=InstanceExpansion(request.arguments,limits,specialization_nodes,request.span);
+            auto expansion=InstanceExpansion(request.arguments.values(),limits,specialization_nodes,request.span);
             const auto& pattern=source->second;
             auto def=[&] {
                 if (pattern.derive_json==Definition::JsonDerivation::Encode)
@@ -6378,7 +10602,16 @@ void PreparedProgram::request(const Specializations& requests,const Limits& limi
             instantiated.emplace(name,request);
         } catch (const Diagnostic& d) {
             auto related=d.related;
-            related.push_back({"instantiation of "+name,request.span});
+            // On repeated expansion a fully printed type can bury the
+            // responsible call under thousands of nested type names.
+            std::size_t prior=0;
+            if (d.code=="E_LIMIT")
+                for (const auto& [_,instance]:instantiated)
+                    if (instance.function==request.function && instance.span==request.span) ++prior;
+            if (prior)
+                related.push_back({std::to_string(prior)+" distinct specializations of "+request.function+
+                    " already expanded at this call; check whether recursive calls keep changing type arguments",request.span});
+            else related.push_back({"instantiation of "+instance_label(name),request.span});
             throw Diagnostic(d.code,d.what(),d.span,std::move(related));
         }
     }
@@ -6392,19 +10625,22 @@ std::vector<EffectRequirement> PreparedProgram::take_effect_requirements() {
     }
     return out;
 }
-ResolvedFunction resolve_instance(const PreparedProgram& program,std::size_t index,Limits limits) {
+static ResolvedFunction resolve_instance(const PreparedProgram& program,std::size_t index,Limits limits,ArgumentMemo* memo) {
     const auto& definition=program.functions.at(index);
     try {
-        return resolve_scoped(definition,program.signatures,limits,program.namespaces.get());
+        return resolve_scoped(definition,program.signatures,limits,program.namespaces.get(),memo);
     } catch (const NeedResult&) {
         throw;
     } catch (const Diagnostic& d) {
         auto instance=program.instantiated.find(definition.name);
         if (instance==program.instantiated.end()) throw;
         auto related=d.related;
-        related.push_back({"instantiation of "+definition.name,instance->second.span});
+        related.push_back({"instantiation of "+instance_label(definition.name),instance->second.span});
         throw Diagnostic(d.code,d.what(),d.span,std::move(related));
     }
+}
+ResolvedFunction resolve_instance(const PreparedProgram& program,std::size_t index,Limits limits) {
+    return resolve_instance(program,index,limits,nullptr);
 }
 void ResultInference::register_functions() {
     while (registered<program.functions.size()) {
@@ -6440,7 +10676,7 @@ void ResultInference::prepare(std::size_t index) {
             const Type* result=cached?cached(def):nullptr;
             std::optional<ResolvedFunction> body;
             if (!result) {
-                body=resolve_instance(program,i,limits);
+                body=resolve_instance(program,i,limits,&argument_memo);
                 result=&body->signature.result;
             }
             auto instance=program.instantiated.find(def.name);
@@ -6498,13 +10734,14 @@ LoweringInputs ResultInference::emit(ResolvedFunction& body,std::vector<Function
     return inputs;
 }
 LoweringInputs ResultInference::lower(std::size_t index,std::vector<Function>& output,
-                                      std::vector<Local>* bindings) {
+                                      std::vector<Local>* bindings,std::vector<CellAlias>* aliases) {
     if (auto node=deferred.extract(index);node) {
         auto& bundle=node.mapped();
         for (auto& fn:bundle.functions) output.push_back(std::move(fn));
         return std::move(bundle.inputs);
     }
-    if (!root_body) root_body=resolve_instance(program,index,limits);
+    if (!root_body) root_body=resolve_instance(program,index,limits,&argument_memo);
+    if (aliases && root_body->cell_output) *aliases=std::move(root_body->cell_output->aliases);
     if (bindings && root_body->cell_output)
         for (auto id:root_body->cell_output->bindings) bindings->push_back(root_body->locals.at(id));
     auto inputs=emit(*root_body,output);

@@ -62,7 +62,31 @@ function check_positive(total: Int, n: Int) -> Result[Int, Text]:
         return Err(f"stopped at {total}")
     return Ok(total + n)
 
+const FIRST_NAME = list.index_of(["猫", "ёж", "ёж"], "ёж")
+const HAS_VALUE = list.contains([1, 2, 3], 2)
+const FIRST_ODD = iter.index_of(range(8), 3)
+
 function terminals():
+    assert FIRST_NAME == Some(1) and HAS_VALUE and FIRST_ODD == Some(3)
+    assert list.index_of([], 2) == None
+    assert not list.contains([], "x")
+    assert list.index_of(["first", "last"], "first") == Some(0)
+    assert list.index_of(["first", "last"], "last") == Some(1)
+    assert list.contains([Some(5), None], None)
+    assert list.index_of([Some(None), Some(Some(5)), None], None) == Some(2)
+    assert list.contains([(1, "ёж"), (2, "猫")], (2, "猫"))
+    assert not list.contains(["x", "X"], "xx")
+    assert iter.contains(Probe(3), 1)
+    assert iter.index_of(Probe(3), 1) == Some(2)
+    assert iter.index_of(range(0), 0) == None
+    assert not iter.contains(range(0), 0)
+    assert iter.index_of("😀abc", 'b') == Some(2)
+    assert iter.index_of(b"abc", 99) == Some(2)
+    assert iter.contains(b"abc", 98)
+    assert iter.contains(Array(1, 2, 3), 2)
+    assert iter.index_of(Array(1, 1, 1), 2) == None
+    assert range(1000000000) |> iter.contains(it, 4)
+    assert (range(10) |> iter.filter(it, even) |> iter.index_of(it, 6)) == Some(3)
     # Probe asserts on an extra call. Reaching the final item must stop each operation.
     assert iter.find(Probe(3), n => n == 1) == Some(1)
     assert iter.any(Probe(3), n => n == 1)

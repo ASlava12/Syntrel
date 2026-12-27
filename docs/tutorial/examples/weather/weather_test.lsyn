@@ -1,0 +1,14 @@
+from weather import frost_days
+
+@test
+function freezing_point():
+    assert frost_days([0]) == 0
+
+@test
+function mixed_week():
+    assert frost_days([-3, 0, 4, -1, 2, 1, 6]) == 2
+
+@test
+function no_readings():
+    val empty: List[Int] = []
+    assert frost_days(empty) == 0

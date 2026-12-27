@@ -1,0 +1,16 @@
+from std import reader
+
+@entry
+function main() -> Result[Unit]:
+    var lines = reader.frame_buffer(b"\r\n", max_bytes = 128)?
+    for chunk in [b"one\r", b"\ntwo\r\n\xd0", b"\xaf\r\n"]:
+        var remaining = chunk
+        while not remaining.is_empty():
+            match lines.push(remaining)?:
+                case None:
+                    break
+                case Some((data, rest)):
+                    stdout.write_line(data.decode_utf8()?)?
+                    remaining = rest
+    assert lines.byte_length() == 0
+    return Ok(())

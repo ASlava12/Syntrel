@@ -1,16 +1,5 @@
 # Print up to COUNT lines after SKIP records, from stdin or a UTF-8 file.
-from std import numbers, reader
-
-function size(text: Text) -> Option[UInt[64]]:
-    match numbers.parse_int(text):
-        case Ok(n):
-            match n.try_as::[UInt[64]]():
-                case Ok(value):
-                    return Some(value)
-                case Err(_):
-                    return None
-        case Err(_):
-            return None
+from std import reader
 
 function open_lines(file: Option[Text]) -> Reader[Text]:
     match file:
@@ -46,8 +35,8 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
             (a, b, Some(path))
         case _:
             return usage()
-    match (size(start), size(length)):
-        case (Some(skip), Some(count)):
+    match (start.parse_int::[UInt[64]](), length.parse_int::[UInt[64]]()):
+        case (Ok(skip), Ok(count)):
             with val rows = open_lines(file):
                 return print_lines(inout rows, skip, count)
         case _:

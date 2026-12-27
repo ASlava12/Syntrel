@@ -1,10 +1,10 @@
-from std import list, numbers, text
+from std import iter, list, numbers, text
 
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     val parsed = (
         args
-        |> list.map(it, text.trim)
+        |> iter.map(it, text.trim)
         |> list.try_map(it, numbers.parse_int)
     )
     match parsed:

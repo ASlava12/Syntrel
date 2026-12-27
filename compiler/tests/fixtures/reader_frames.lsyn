@@ -1,0 +1,57 @@
+from std import reader
+from std.reader import FrameError
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    assert reader.frame_buffer(b"") == Err(FrameError.EmptySeparator)
+    assert reader.frame_buffer(b"abc", max_bytes = 2) == Err(FrameError.TooLong)
+    var buffer = match reader.frame_buffer(b"abab", max_bytes = 8):
+        case Ok(stream):
+            stream
+        case Err(_):
+            return Ok(ExitStatus(1))
+    val input = b"xaababmore"
+    for i in range(0 as UInt[64], 6 as UInt[64]):
+        for j in range(i, 6 as UInt[64]):
+            assert buffer.push(input[:i]) == Ok(None)
+            assert buffer.push(input[i:j]) == Ok(None)
+            assert buffer.byte_length() == j
+            assert buffer.push(input[j:]) == Ok(Some((b"xa", b"more")))
+            assert buffer.byte_length() == 0
+    assert buffer.push(b"abababab") == Ok(Some((b"", b"abab")))
+    assert buffer.push(b"abaxaba") == Ok(None)
+    var copy = buffer
+    assert buffer.push(b"x") == Err(FrameError.TooLong)
+    assert buffer == copy
+    assert buffer.push(b"bmore") == Ok(Some((b"abax", b"more")))
+    assert copy.push(b"b") == Ok(Some((b"abax", b"")))
+    var binary = match reader.frame_buffer(b"\x00"):
+        case Ok(stream):
+            stream
+        case Err(_):
+            return Ok(ExitStatus(1))
+    var bytes = b"x"
+    for n in range(0, 9):
+        bytes = bytes + bytes
+    for byte in bytes:
+        assert binary.push(array.fill(byte, 1).to_bytes()) == Ok(None)
+    assert binary.push(b"\xff\x00\x80") == Ok(Some((bytes + b"\xff", b"\x80")))
+    # Compare every split before the first complete delimiter with a
+    # one-shot search, including fallback through several prefix lengths.
+    for sep in [b"a", b"aaaaab", b"ababaca", b"ababcabab", b"\x00\xff\x00"]:
+        var frames = match reader.frame_buffer(sep):
+            case Ok(stream):
+                stream
+            case Err(_):
+                return Ok(ExitStatus(1))
+        for prefix in [b"", b"aaaaaaaaab", b"ababababcababa", b"\x00\xff\x00\xff"]:
+            val all_bytes = prefix + sep + b"tail"
+            match all_bytes.find(sep):
+                case None:
+                    return Ok(ExitStatus(1))
+                case Some(pos):
+                    val end = pos + sep.byte_length()
+                    for offset in range(0 as UInt[64], end):
+                        assert frames.push(all_bytes[:offset]) == Ok(None)
+                        assert frames.push(all_bytes[offset:]) == Ok(Some((all_bytes[:pos], all_bytes[end:])))
+    return Ok(ExitStatus(0))

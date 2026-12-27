@@ -1,0 +1,29 @@
+from std.collections import Map
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val count = args[1].parse_int::[UInt[64]]().value_or(0)
+    assert count > 0 and count <= 8192
+    val update = args[0] == "update"
+    var table: Map[Text, Text] = Map()
+    if update:
+        for i in range(0 as UInt[64], count):
+            val key = f"k{100000 + i}"
+            assert table.put(key, key) == None
+    val saved = table
+    for i in range(0 as UInt[64], count):
+        val pos = i * 4051 % count
+        val key = f"k{100000 + pos}"
+        val previous = table.put(key, f"v{pos}")
+        if update:
+            assert previous == Some(key)
+        else:
+            assert previous == None
+    assert table.length() == count
+    for i in range(0 as UInt[64], count):
+        val key = f"k{100000 + i}"
+        assert table.get(key) == Some(f"v{i}")
+        if update:
+            assert saved.get(key) == Some(key)
+    stdout.write_line(f"{table.length()}")?
+    return Ok(())

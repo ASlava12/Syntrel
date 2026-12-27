@@ -64,7 +64,10 @@ public:
             number(invariant.left);
             number(invariant.right.value_or(UINT32_MAX));
             integer(invariant.constant);
-            number(static_cast<std::uint32_t>(invariant.relation));
+            // Preserve the encoding for existing, unmeasured relations.
+            number(static_cast<std::uint32_t>(invariant.relation) |
+                   (static_cast<std::uint32_t>(invariant.left_measure)<<8) |
+                   (static_cast<std::uint32_t>(invariant.right_measure)<<16));
         }
     }
     std::string finish() && {return std::move(bytes_);}

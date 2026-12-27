@@ -1,0 +1,51 @@
+# Offline assembly of a 16 KiB record delivered in fixed chunks.
+from std import reader
+
+function rebuild(borrow chunk: Bytes, count: UInt[64]) -> Bytes:
+    var pending = b""
+    for i in range(0 as UInt[64], count):
+        pending = pending + chunk
+        assert not pending.contains(b"\r\n\r\n")
+    val last = pending + b"\r\n\r\n"
+    match last.find(b"\r\n\r\n"):
+        case Some(end):
+            return last[:end]
+        case None:
+            return b""
+
+function incremental(borrow chunk: Bytes, count: UInt[64]) -> Bytes:
+    var buffer = match reader.frame_buffer(b"\r\n\r\n", max_bytes = 16384):
+        case Ok(value):
+            value
+        case Err(_):
+            return b""
+    for i in range(0 as UInt[64], count):
+        assert buffer.push(chunk) == Ok(None)
+    match buffer.push(b"\r\n\r\n"):
+        case Ok(Some((data, rest))) if rest.is_empty():
+            return data
+        case _:
+            return b""
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() != 3 or (args[0] != "incremental" and args[0] != "rebuild"):
+        return Ok(ExitStatus(64))
+    val width = args[1].parse_int::[UInt[64]]().value_or(0)
+    val rounds = args[2].parse_int::[UInt[64]]().value_or(0)
+    if width == 0 or width > 16380 or rounds == 0:
+        return Ok(ExitStatus(64))
+    var source = b"x"
+    for i in range(0, 14):
+        source = source + source
+    val chunk = source[:width]
+    val count = (16380 as UInt[64]) // width
+    val expected = source[:count * width]
+    for i in range(0 as UInt[64], rounds):
+        val data = if args[0] == "incremental":
+            incremental(chunk, count)
+        else:
+            rebuild(chunk, count)
+        assert data == expected
+    stdout.write_line(f"{count} chunks of {width} bytes x {rounds} records")?
+    return Ok(ExitStatus(0))

@@ -7,6 +7,7 @@
 #include "lang/sequence.hpp"
 #include "lang/json_string.hpp"
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <new>
 #include <string>
@@ -24,6 +25,11 @@ struct syntrel_blob_context {
     syntrel_payload_domain domain{};
     std::int32_t status{SYNTREL_OK};
     syntrel_blob* head{};
+    // Only the live chain moves to a parent when a task publishes its result.
+    // Spare nodes belong to this context and never retain large buffers.
+    std::array<std::unique_ptr<syntrel_blob>,16> spare{};
+    unsigned available{};
+    lang::tcp::Context sockets{};
     std::shared_ptr<lang::files::Readers> streams{};
 };
 namespace {
@@ -39,8 +45,9 @@ template<class Build>
 syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build) {
     if (!fits(c,size)) return nullptr;
     try {
-        auto value=std::make_unique<syntrel_blob>();
+        auto value=c->available?std::move(c->spare[--c->available]):std::make_unique<syntrel_blob>();
         build(value->data);
+        value->refs=1;
         value->next=c->head;
         if (c->head) c->head->previous=value.get();
         c->head=value.get();
@@ -54,9 +61,39 @@ syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build) {
 void unlink(syntrel_blob_context* c,syntrel_blob* v) {
     if (v->previous) v->previous->next=v->next;else c->head=v->next;
     if (v->next) v->next->previous=v->previous;
-    delete v;
+    if (c->available<c->spare.size() && v->data.capacity()<=std::string{}.capacity()) {
+        v->data.clear();
+        v->refs=0;
+        v->previous=v->next=nullptr;
+        c->spare[c->available++].reset(v);
+    } else delete v;
+}
+// Specialize the common small batches while sharing the validation and
+// commit order with the general case. A null slot costs nothing.
+template<int Retain=-1,int Drop=-1>
+int32_t transfer_refs(syntrel_blob_context* c,syntrel_blob* const* acquire,syntrel_blob* const* release,
+                      uint64_t n=0,uint64_t m=0) {
+    const uint64_t retained=Retain<0?n:Retain;
+    const uint64_t dropped=Drop<0?m:Drop;
+    uint64_t post=c->account.live;
+    for (uint64_t i=0;i<dropped;++i) if (release[i]) {
+        auto bytes=syntrel_blob_payload(release[i]);
+        if (bytes>post) return c->status=SYNTREL_INTERNAL;
+        post-=bytes;
+    }
+    for (uint64_t i=0;i<retained;++i) if (acquire[i]) {
+        auto bytes=syntrel_blob_payload(acquire[i]);
+        if (bytes>c->account.limit-post) return c->status=SYNTREL_BLOB_MEMORY;
+        post+=bytes;
+    }
+    for (uint64_t i=0;i<retained;++i) if (acquire[i]) ++acquire[i]->refs;
+    for (uint64_t i=0;i<dropped;++i) if (release[i] && --release[i]->refs==0) unlink(c,release[i]);
+    c->account.live=post;c->account.peak=std::max(c->account.peak,post);
+    return c->status=SYNTREL_OK;
 }
 }
+syntrel_blob* lang::detail::fail_blob(syntrel_blob_context* c,int32_t status) { return fail(c,status); }
+lang::tcp::Context& lang::detail::sockets(syntrel_blob_context* c) { return c->sockets; }
 std::shared_ptr<lang::files::Readers>& lang::detail::streams(syntrel_blob_context* context) {
     return context->streams;
 }
@@ -79,6 +116,9 @@ syntrel_blob_context* syntrel_blob_context_create(uint64_t maximum,uint64_t live
 }
 void syntrel_blob_context_destroy(syntrel_blob_context* c) {
     if (!c) return;
+    // Queued writes release blob references into this context, including
+    // during abnormal process teardown. Drain them before freeing the arena.
+    c->sockets.reset();
     while (c->head) unlink(c,c->head);
     delete c;
 }
@@ -180,8 +220,117 @@ syntrel_blob* syntrel_blob_from_scalar(syntrel_blob_context* c,uint32_t value) {
     return create(c,size,[&](std::string& text){lang::utf8::append_scalar(text,value);});
 }
 const uint8_t* syntrel_blob_data(const syntrel_blob* v) {return reinterpret_cast<const uint8_t*>(v->data.data());}
+uint64_t syntrel_blob_find_text_offset(const syntrel_blob* v,const syntrel_blob* pattern,uint64_t bound,int32_t reverse) {
+    return lang::sequence::find_text_offset(v->data,pattern->data,bound,reverse!=0).value_or(UINT64_MAX);
+}
+uint64_t syntrel_blob_rfind(const syntrel_blob* v,const syntrel_blob* pattern,uint64_t stop) {
+    return lang::sequence::rfind_bytes(v->data,pattern->data,stop).value_or(UINT64_MAX);
+}
 uint64_t syntrel_blob_find(const syntrel_blob* v,const syntrel_blob* pattern,uint64_t start) {
     return lang::sequence::find_bytes(v->data,pattern->data,start).value_or(UINT64_MAX);
+}
+int32_t syntrel_blob_parse_int(const syntrel_blob* v,uint32_t width,uint32_t is_signed,uint8_t* out) {
+    if (!v || !width || !out) return -1;
+    try {return lang::decimal::parse_fixed(v->data,width,is_signed!=0,out);}
+    catch (const std::bad_alloc&) {return -1;}
+    catch (const std::length_error&) {return -1;}
+}
+int32_t syntrel_blob_matches_edge(const syntrel_blob* text,const syntrel_blob* part,int32_t suffix) {
+    return lang::sequence::matches_edge(text->data,part->data,suffix!=0);
+}
+static std::string_view literal_view(const uint8_t* bytes,uint64_t size) {
+    return size?std::string_view(reinterpret_cast<const char*>(bytes),size):std::string_view{};
+}
+uint64_t syntrel_blob_find_range(const syntrel_blob* v,const syntrel_blob* part,uint64_t start,uint64_t stop,int32_t reverse) {
+    return lang::sequence::find_range(v->data,part->data,start,stop,reverse!=0).value_or(UINT64_MAX);
+}
+uint64_t syntrel_blob_find_range_literal(const syntrel_blob* v,const uint8_t* bytes,uint64_t size,
+                                         uint64_t start,uint64_t stop,int32_t reverse) {
+    return lang::sequence::find_range(v->data,literal_view(bytes,size),start,stop,reverse!=0).value_or(UINT64_MAX);
+}
+uint64_t syntrel_blob_find_literal(const syntrel_blob* v,const uint8_t* bytes,uint64_t size,
+                                   uint64_t bound,int32_t reverse,int32_t text) {
+    auto part=literal_view(bytes,size);
+    auto hit=text?lang::sequence::find_text_offset(v->data,part,bound,reverse!=0):
+             reverse?lang::sequence::rfind_bytes(v->data,part,bound):lang::sequence::find_bytes(v->data,part,bound);
+    return hit.value_or(UINT64_MAX);
+}
+int32_t syntrel_blob_matches_literal(const syntrel_blob* v,const uint8_t* bytes,uint64_t size,int32_t suffix) {
+    return lang::sequence::matches_edge(v->data,literal_view(bytes,size),suffix!=0);
+}
+static int32_t strip_pattern(syntrel_blob_context* c,syntrel_blob* text,std::string_view part,
+                           int32_t suffix,syntrel_blob** rest) {
+    *rest=nullptr;
+    if (!lang::sequence::matches_edge(text->data,part,suffix!=0)) return c->status=SYNTREL_OK;
+    if (part.empty()) {
+        auto status=syntrel_blob_transfer(c,&text,1,nullptr,0);
+        if (status==SYNTREL_OK) *rest=text;
+        return status;
+    }
+    const auto length=text->data.size()-part.size();
+    *rest=create(c,length,[&](std::string& out){out.assign(text->data,suffix?0:part.size(),length);});
+    return c->status;
+}
+int32_t syntrel_blob_strip(syntrel_blob_context* c,syntrel_blob* text,const syntrel_blob* part,
+                           int32_t suffix,syntrel_blob** rest) {
+    return strip_pattern(c,text,part->data,suffix,rest);
+}
+int32_t syntrel_blob_strip_literal(syntrel_blob_context* c,syntrel_blob* text,const uint8_t* bytes,
+                                   uint64_t size,int32_t suffix,syntrel_blob** rest) {
+    return strip_pattern(c,text,literal_view(bytes,size),suffix,rest);
+}
+static int32_t split_pattern(syntrel_blob_context* c,const syntrel_blob* text,std::string_view sep,
+                                int32_t last,syntrel_blob** left,syntrel_blob** right) {
+    *left=*right=nullptr;
+    auto hit=lang::sequence::split_once(text->data,sep,last!=0);
+    if (!hit) return c->status=SYNTREL_OK;
+    const auto after=*hit+sep.size();
+    auto* a=create(c,*hit,[&](std::string& out){out.assign(text->data,0,*hit);});
+    if (!a) return c->status;
+    auto* b=create(c,text->data.size()-after,[&](std::string& out){out.assign(text->data,after);});
+    if (!b) {
+        c->account.live-=charge(a->data.size());
+        unlink(c,a);
+        return c->status;
+    }
+    *left=a;
+    *right=b;
+    return SYNTREL_OK;
+}
+int32_t syntrel_blob_split_once(syntrel_blob_context* c,const syntrel_blob* text,const syntrel_blob* sep,
+                                int32_t last,syntrel_blob** left,syntrel_blob** right) {
+    return split_pattern(c,text,sep->data,last,left,right);
+}
+int32_t syntrel_blob_split_literal(syntrel_blob_context* c,const syntrel_blob* text,const uint8_t* bytes,
+                                   uint64_t size,int32_t last,syntrel_blob** left,syntrel_blob** right) {
+    return split_pattern(c,text,literal_view(bytes,size),last,left,right);
+}
+static syntrel_blob* text_segment(syntrel_blob_context* c,syntrel_blob* text,uint64_t start,uint64_t stop) {
+    if (!start && stop==text->data.size())
+        return syntrel_blob_transfer(c,&text,1,nullptr,0)==SYNTREL_OK?text:nullptr;
+    return create(c,stop-start,[&](std::string& out){out.assign(text->data,start,stop-start);});
+}
+int32_t syntrel_blob_text_slice(syntrel_blob_context* c,syntrel_blob* text,uint64_t start,uint64_t stop,syntrel_blob** out) {
+    *out=nullptr;
+    if (!lang::sequence::text_byte_range(text->data,start,stop)) return c->status=SYNTREL_OK;
+    *out=text_segment(c,text,start,stop);
+    return c->status;
+}
+syntrel_blob* syntrel_blob_trim(syntrel_blob_context* c,syntrel_blob* text) {
+    auto [start,stop]=lang::sequence::text_bounds(text->data,0,true);
+    return text_segment(c,text,start,stop);
+}
+syntrel_blob* syntrel_blob_ascii_lower(syntrel_blob_context* c,const syntrel_blob* text) {
+    return create(c,text->data.size(),[&](std::string& out) {
+        out=text->data;
+        for (auto& ch:out) ch=lang::sequence::ascii_lower(ch);
+    });
+}
+int32_t syntrel_blob_eq_ascii_literal(const syntrel_blob* a,const uint8_t* bytes,uint64_t size) {
+    return lang::sequence::eq_ignore_ascii_case(a->data,literal_view(bytes,size));
+}
+int32_t syntrel_blob_eq_ignore_ascii_case(const syntrel_blob* a,const syntrel_blob* b) {
+    return lang::sequence::eq_ignore_ascii_case(a->data,b->data);
 }
 syntrel_blob* syntrel_blob_json_quote(syntrel_blob_context* c,const syntrel_blob* text) {
     auto size=lang::json_string::quote(text->data);
@@ -237,22 +386,25 @@ uint64_t syntrel_blob_utf8_error_offset(const syntrel_blob* v) {
     return result.error?static_cast<uint64_t>(*result.error):UINT64_MAX;
 }
 int32_t syntrel_blob_is_utf8(const syntrel_blob* v) {return syntrel_blob_utf8_error_offset(v)==UINT64_MAX?1:0;}
+int32_t syntrel_blob_retain_one(syntrel_blob_context* c,syntrel_blob* value) {
+    return transfer_refs<1,0>(c,&value,nullptr);
+}
+int32_t syntrel_blob_release_one(syntrel_blob_context* c,syntrel_blob* value) {
+    return transfer_refs<0,1>(c,nullptr,&value);
+}
+int32_t syntrel_blob_retain_pair(syntrel_blob_context* c,syntrel_blob* a,syntrel_blob* b) {
+    syntrel_blob* values[]={a,b};
+    return transfer_refs<2,0>(c,values,nullptr);
+}
+int32_t syntrel_blob_release_pair(syntrel_blob_context* c,syntrel_blob* a,syntrel_blob* b) {
+    syntrel_blob* values[]={a,b};
+    return transfer_refs<0,2>(c,nullptr,values);
+}
 int32_t syntrel_blob_transfer(syntrel_blob_context* c,syntrel_blob* const* acquire,uint64_t n,syntrel_blob* const* release,uint64_t m) {
-    uint64_t post=c->account.live;
-    for (uint64_t i=0;i<m;++i) if (release[i]) {
-        auto bytes=syntrel_blob_payload(release[i]);
-        if (bytes>post) return c->status=SYNTREL_INTERNAL;
-        post-=bytes;
-    }
-    for (uint64_t i=0;i<n;++i) if (acquire[i]) {
-        auto bytes=syntrel_blob_payload(acquire[i]);
-        if (bytes>c->account.limit-post) return c->status=SYNTREL_BLOB_MEMORY;
-        post+=bytes;
-    }
-    for (uint64_t i=0;i<n;++i) if (acquire[i]) ++acquire[i]->refs;
-    for (uint64_t i=0;i<m;++i) if (release[i] && --release[i]->refs==0) unlink(c,release[i]);
-    c->account.live=post;c->account.peak=std::max(c->account.peak,post);
-    return c->status=SYNTREL_OK;
+    if (n==1 && m==0) return transfer_refs<1,0>(c,acquire,release);
+    if (n==0 && m==1) return transfer_refs<0,1>(c,acquire,release);
+    if (n==1 && m==1) return transfer_refs<1,1>(c,acquire,release);
+    return transfer_refs(c,acquire,release,n,m);
 }
 }
 

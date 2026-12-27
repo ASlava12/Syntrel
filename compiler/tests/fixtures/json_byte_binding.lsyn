@@ -29,6 +29,8 @@ function describe(error: json.BindError) -> Text:
             return f"range {i}"
         case json.BindError.Constraint(_, i):
             return f"constraint {i}"
+        case json.BindError.UnknownField(key, i):
+            return f"unknown {key} {i}"
         case json.BindError.LengthMismatch(expected, actual, i):
             return f"length {expected} {actual} {i}"
 

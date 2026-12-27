@@ -1,0 +1,24 @@
+from readiness import Challenge, Observation, ready
+
+@test
+function membership():
+    val expected = Challenge("a.test", "abc", "value")
+    val a = Observation("one", "a.test", "abc", 200, "value")
+    val b = Observation("two", "a.test", "abc", 200, "value")
+    assert ready(["one", "two"], expected, [b, a])
+    assert not ready([], expected, [])
+    assert not ready(["one", "two"], expected, [a])
+    assert not ready(["one", "two"], expected, [a, a])
+    assert not ready(["one", "one"], expected, [a, a])
+    assert not ready(["one", "three"], expected, [a, b])
+
+@test
+function current_challenge_only():
+    val expected = Challenge("a.test", "abc", "value")
+    for report in [
+        Observation("one", "b.test", "abc", 200, "value"),
+        Observation("one", "a.test", "old", 200, "value"),
+        Observation("one", "a.test", "abc", 404, "value"),
+        Observation("one", "a.test", "abc", 200, "wrong")
+    ]:
+        assert not ready(["one"], expected, [report])

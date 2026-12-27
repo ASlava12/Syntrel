@@ -1,0 +1,55 @@
+module renewal
+from std.collections import Set
+
+@derive(Deserialize)
+public struct State:
+    host: Text
+    generation: Int
+    phase: Text
+    not_before: Int
+    not_after: Int
+
+@derive(Serialize)
+public struct Decision:
+    action: Text
+    generation: Int
+    targets: List[Text]
+
+# Fallback when the local CA does not supply an ARI renewal window.
+public function due(start: Int, stop: Int) -> Int:
+    requires start < stop
+    val lifetime = stop - start
+    if lifetime < 10 * 86400:
+        return stop - lifetime // 2
+    return stop - lifetime // 3
+
+# installed contains only nodes observed serving the exact current leaf.
+public function plan(host: Text, nodes: List[Text], state: Option[State], installed: List[Text], now: Int) -> Option[Decision]:
+    effects []
+    if host.is_empty() or nodes.is_empty():
+        return None
+    var pending: Set[Text] = Set()
+    for node in nodes:
+        if node.is_empty() or not pending.add(node):
+            return None
+    for node in installed:
+        if not pending.remove(node):
+            return None
+    val current = match state:
+        case None:
+            if not installed.is_empty():
+                return None
+            return Some(Decision("order", 1, []))
+        case Some(value):
+            value
+    if current.host != host or current.generation < 1:
+        return None
+    if current.phase == "pending":
+        return Some(Decision("resume", current.generation, []))
+    if current.phase != "issued" or current.not_after <= current.not_before or now < current.not_before:
+        return None
+    if now >= due(current.not_before, current.not_after):
+        return Some(Decision("order", current.generation + 1, []))
+    if not pending.is_empty():
+        return Some(Decision("deploy", current.generation, pending.values()))
+    return Some(Decision("wait", current.generation, []))

@@ -133,11 +133,18 @@ with tempfile.TemporaryDirectory() as work:
         ("Serialize", "Text", "json.deserialize::[Item](raw, 1, 2)", "requires @derive(Deserialize)"),
         ("Deserialize", "Text", "json.encode(item)", "requires @derive(Serialize)"),
         ("Deserialize", "List[Bytes]", "json.deserialize::[Item](raw, 1, 2)", "not defined for Bytes"),
+        ("Serialize", "Text", "json.read_array::[Item](raw)", "requires @derive(Deserialize)"),
+        ("Serialize", "Text", "json.read_array_stdin::[Item]()", "requires @derive(Deserialize)"),
+        ("Serialize", "Text", "json.read_array_bytes::[Item](raw.encode_utf8())", "requires @derive(Deserialize)"),
+        ("Deserialize", "List[Bytes]", "json.read_array_bytes::[Item](raw.encode_utf8())", "not defined for Bytes"),
         ("Serialize", "Text", "json.deserialize_bytes::[Item](raw.encode_utf8(), 1, 2)", "requires @derive(Deserialize)"),
         ("Deserialize", "Text", "json.encode_bytes(item)", "requires @derive(Serialize)"),
         ("Deserialize", "List[Bytes]", "json.deserialize_bytes::[Item](raw.encode_utf8(), 1, 2)", "not defined for Bytes"),
         ("Serialize", "List[Bytes]", "json.encode_bytes(item)", "not defined for Bytes"),
         ("Deserialize, Deserialize", "Text", "json.encode(item)", "duplicate @derive"),
+        ("StrictDeserialize, StrictDeserialize", "Text", "json.encode(item)", "duplicate @derive"),
+        ("Deserialize, StrictDeserialize", "Text", "json.encode(item)", "choose either"),
+        ("StrictDeserialize, Deserialize", "Text", "json.encode(item)", "choose either"),
     ):
         source.write_text(f"""from std import json
 @derive({traits})
@@ -171,6 +178,10 @@ public struct Item:
         proc.stdin.write("from model import Item\nfrom std import json\n" + (expr + byte_expr) * 2)
         proc.stdin.flush()
         assert [proc.stdout.readline() for _ in range(4)] == ["1\n", 'b"{\\"a\\":1}"\n'] * 2
+        model.write_text(schema.replace("Deserialize", "StrictDeserialize"))
+        proc.stdin.write(":reload\n" + expr + byte_expr)
+        proc.stdin.flush()
+        assert [proc.stdout.readline() for _ in range(2)] == ["0\n", 'b""\n']
         model.write_text(schema.replace('"a"', '"b"'))
         out, err = proc.communicate(":reload\n" + expr + byte_expr, timeout=15)
         assert not proc.returncode and out == '2\nb"{\\"b\\":2}"\n' and not err, (out, err)

@@ -112,6 +112,8 @@ function chosen(early: Bool) -> Text:
         choice
 assert chosen(true) == "early"
 assert chosen(false) == "ok"
+assert with val value = Trace("assertion", 42):
+    value == 42
 
 function attempt(ok: Bool) -> Result[Unit, Text]:
     val done: Bool = with val name = acquire(ok)?:
@@ -216,6 +218,8 @@ begin chosen
 end chosen
 begin chosen
 end chosen
+begin assertion
+end assertion
 acquire
 acquire
 begin outer

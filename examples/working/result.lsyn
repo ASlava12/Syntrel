@@ -15,11 +15,7 @@ function percentage(a: Int, b: Int) -> Result[Int, ArithmeticError]:
     return Ok(result.quotient)
 
 function as_option(a: Int, b: Int) -> Option[Division[Int]]:
-    return match divide(a, b):
-        case Ok(value):
-            Some(value)
-        case Err(_):
-            None
+    return divide(a, b).ok()
 
 function describe(value: Result[Division[Int], ArithmeticError]) -> Int:
     return match value:

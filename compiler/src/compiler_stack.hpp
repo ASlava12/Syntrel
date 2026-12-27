@@ -43,7 +43,19 @@ public:
         const auto frame=reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
         // Reserve room for the next group of large checker frames and
         // destructors in addition to the runtime's unwind margin.
-        if (frame<=floor_ || frame-floor_<=192*1024) throw Retry{};
+        // ASan expands local storage and instruments the exception unwinder.
+        // Leave enough room to throw Retry before entering another resolver.
+        constexpr std::size_t reserve=[] {
+#if defined(__SANITIZE_ADDRESS__)
+            return 1024*1024;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+            return 1024*1024;
+#endif
+#endif
+            return 192*1024;
+        }();
+        if (frame<=floor_ || frame-floor_<=reserve) throw Retry{};
 #endif
     }
 };

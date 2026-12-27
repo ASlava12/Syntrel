@@ -1,0 +1,27 @@
+from std import net
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val server = net.serve_local()?
+    defer:
+        net.Server.close(take server)
+    assert server.wait_append() == Err(net.Error.IoFailure)
+    server.start_read("missing")?
+    assert server.start_append("log", b"x", 0) == Err(net.Error.Busy)
+    assert server.wait_append() == Err(net.Error.Busy)
+    assert server.wait_read()? == net.ReadEvent.Failed(FileError.NotFound)
+    server.start_append("log", b"abc", 0)?
+    assert server.start_read("log") == Err(net.Error.Busy)
+    assert server.wait_read() == Err(net.Error.Busy)
+    assert server.wait_for(0) == Err(net.Error.Busy)
+    assert server.wait_append()? == net.AppendEvent.Committed
+    server.start_append("log", b"x", 0)?
+    assert server.wait_append()? == net.AppendEvent.Conflict
+    server.start_append("log", b"x", 3, b"z")?
+    assert server.wait_append()? == net.AppendEvent.Conflict
+    server.start_append("log", b"\n", 3, b"abc")?
+    assert server.wait_append()? == net.AppendEvent.Committed
+    if args.length() > 0:
+        server.start_append("log", b"x", 4)?
+        ignore server.wait_append()?
+    return Ok(())

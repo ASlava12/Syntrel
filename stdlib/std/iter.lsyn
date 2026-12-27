@@ -14,11 +14,8 @@ impl[S, C, T, U] Iterable[MapCursor[C, T, U]] for Mapped[S, C, T, U]:
 
 impl[C, T, U] Iterator[U] for MapCursor[C, T, U]:
     function next(self: Self) -> Option[(U, Self)]:
-        match self.cursor.next():
-            case None:
-                return None
-            case Some((item, rest)):
-                return Some((self.transform(item), MapCursor(rest, self.transform)))
+        val (item, rest) = self.cursor.next()?
+        return Some((self.transform(item), MapCursor(rest, self.transform)))
 
 ## Transform each item only when requested by the consumer.
 public function map[S: Iterable[C], C: Iterator[T], T, U](source: S, transform: (T) -> U effects []) -> Mapped[S, C, T, U]:
@@ -40,14 +37,10 @@ impl[C, T] Iterator[T] for FilterCursor[C, T]:
     function next(self: Self) -> Option[(T, Self)]:
         var cursor = self.cursor
         while true:
-            match cursor.next():
-                case None:
-                    return None
-                case Some((item, rest)):
-                    if self.predicate(item):
-                        return Some((item, FilterCursor(rest, self.predicate)))
-                    cursor = rest
-        return None
+            val (item, rest) = cursor.next()?
+            if self.predicate(item):
+                return Some((item, FilterCursor(rest, self.predicate)))
+            cursor = rest
 
 ## Yield matching items in order. Each request scans only until the next match or end.
 public function filter[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T) -> Bool effects []) -> Filtered[S, C, T]:
@@ -60,6 +53,37 @@ impl[C, T, U] Iterable[MapCursor[C, T, U]] for MapCursor[C, T, U]:
 impl[C, T] Iterable[FilterCursor[C, T]] for FilterCursor[C, T]:
     function iter(self: Self) -> Self:
         return self
+
+public struct FilterMapped[S, C, T, U]:
+    module source: S
+    module transform: (T) -> Option[U] effects []
+
+public struct FilterMapCursor[C, T, U]:
+    module cursor: C
+    module transform: (T) -> Option[U] effects []
+
+impl[S, C, T, U] Iterable[FilterMapCursor[C, T, U]] for FilterMapped[S, C, T, U]:
+    function iter(self: Self) -> FilterMapCursor[C, T, U]:
+        return FilterMapCursor(self.source.iter(), self.transform)
+
+impl[C, T, U] Iterator[U] for FilterMapCursor[C, T, U]:
+    function next(self: Self) -> Option[(U, Self)]:
+        var cursor = self.cursor
+        while true:
+            val (item, rest) = cursor.next()?
+            match self.transform(item):
+                case Some(value):
+                    return Some((value, FilterMapCursor(rest, self.transform)))
+                case None:
+                    cursor = rest
+
+impl[C, T, U] Iterable[FilterMapCursor[C, T, U]] for FilterMapCursor[C, T, U]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Transform on demand, skipping only None. Some(Err(error)) keeps the error.
+public function filter_map[S: Iterable[C], C: Iterator[T], T, U](source: S, transform: (T) -> Option[U] effects []) -> FilterMapped[S, C, T, U]:
+    return FilterMapped::[S, C, T, U](source, transform)
 
 public struct Limited[S, C, T]:
     module source: S
@@ -79,17 +103,11 @@ impl[C, T] Iterator[T] for LimitCursor[C, T]:
     function next(self: Self) -> Option[(T, Self)]:
         if self.remaining == 0:
             return None
-        match self.cursor:
-            case None:
-                return None
-            case Some(cursor):
-                match cursor.next():
-                    case None:
-                        return None
-                    case Some((item, rest)):
-                        if self.remaining == 1:
-                            return Some((item, LimitCursor::[C, T](None, 0)))
-                        return Some((item, LimitCursor::[C, T](Some(rest), self.remaining - 1)))
+        val cursor = self.cursor?
+        val (item, rest) = cursor.next()?
+        if self.remaining == 1:
+            return Some((item, LimitCursor::[C, T](None, 0)))
+        return Some((item, LimitCursor::[C, T](Some(rest), self.remaining - 1)))
 
 impl[C, T] Iterable[LimitCursor[C, T]] for LimitCursor[C, T]:
     function iter(self: Self) -> Self:
@@ -98,6 +116,20 @@ impl[C, T] Iterable[LimitCursor[C, T]] for LimitCursor[C, T]:
 ## Yield at most count items. A zero limit never starts the source.
 public function limit[S: Iterable[C], C: Iterator[T], T](source: S, count: UInt[64]) -> Limited[S, C, T]:
     return Limited::[S, C, T](source, count)
+
+## Return the zero-based position of the first equal item in traversal order.
+public function index_of[S: Iterable[C], C: Iterator[T], T](source: S, target: T) -> Option[UInt[64]]:
+    for (i, item) in enumerate(source):
+        if item == target:
+            return Some(i)
+    return None
+
+## Check membership without collecting the source or counting its items.
+public function contains[S: Iterable[C], C: Iterator[T], T](source: S, target: T) -> Bool:
+    for item in source:
+        if item == target:
+            return true
+    return false
 
 ## Return the first matching item, or None when no item matches.
 public function find[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T) -> Bool effects []) -> Option[T]:
@@ -159,15 +191,9 @@ impl[L, R, C, D, T, U] Iterable[ZipCursor[C, D, T, U]] for Zipped[L, R, C, D, T,
 
 impl[C, D, T, U] Iterator[(T, U)] for ZipCursor[C, D, T, U]:
     function next(self: Self) -> Option[((T, U), Self)]:
-        match self.left.next():
-            case None:
-                return None
-            case Some((a, left_rest)):
-                match self.right.next():
-                    case None:
-                        return None
-                    case Some((b, right_rest)):
-                        return Some(((a, b), ZipCursor::[C, D, T, U](left_rest, right_rest)))
+        val (a, left_rest) = self.left.next()?
+        val (b, right_rest) = self.right.next()?
+        return Some(((a, b), ZipCursor::[C, D, T, U](left_rest, right_rest)))
 
 impl[C, D, T, U] Iterable[ZipCursor[C, D, T, U]] for ZipCursor[C, D, T, U]:
     function iter(self: Self) -> Self:

@@ -19,6 +19,8 @@ def smoke(root, work):
     archives = root / metadata["runtime"]
     assert (root / metadata["stdlib"] / "std/json.lsyn").is_file()
     assert (root / metadata["stdlib"] / "std/reader.lsyn").is_file()
+    assert (root / metadata["stdlib"] / "std/bytes.lsyn").is_file()
+    assert "share/syntrel/stdlib/std/bytes.lsyn" in metadata["interface_sha256"]
     assert (root / "include/lang/process_abi.h").is_file()
     cli = work / "driver"
     cli.symlink_to(root / "bin/syntrel")
@@ -44,7 +46,10 @@ def smoke(root, work):
     assert metadata["formats"] == dict(module="lang-source-utf8-1", package_lock=1, registry=1)
     for name, digest in metadata["interface_sha256"].items():
         assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
+    binary = work / "binary.lsyn"
+    binary.write_text('from std import bytes, list\nassert list.collect(bytes.rsplit(b"a:b", b":")) == [b"b", b"a"]\n')
     for command in ("start", "start-jit"):
+        run(cli, command, binary)
         assert run(cli, command, sample, stdin=data).stdout == expected
     tutorial = root / "share/syntrel/tutorial"
     assert (tutorial / "README.md").is_file()

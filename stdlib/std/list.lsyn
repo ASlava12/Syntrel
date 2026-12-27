@@ -37,11 +37,30 @@ public function fold[T, A](values: List[T], initial: A, combine: (A, T) -> A eff
         accumulator = combine(accumulator, value)
     return accumulator
 
-public function try_map[T, U, E](values: List[T], transform: (T) -> Result[U, E] effects []) -> Result[List[U], E]:
+## Transform an iterable in order. Return the first Err without requesting another item.
+public function try_map[T, U, E, S: Iterable[C], C: Iterator[T]](values: S, transform: (T) -> Result[U, E] effects []) -> Result[List[U], E]:
     var output: List[U] = []
     for value in values:
         output.append(transform(value)?)
     return Ok(output)
+
+## Return the zero-based index of the first equal item, or None.
+public function index_of[T](borrow values: List[T], target: T) -> Option[UInt[64]]:
+    effects []
+    var i: UInt[64] = 0
+    while i < values.length():
+        if values[i] == target:
+            return Some(i)
+        i += 1
+    return None
+
+## Check membership using == and stop at the first match.
+public function contains[T](borrow values: List[T], target: T) -> Bool:
+    effects []
+    for item in values:
+        if item == target:
+            return true
+    return false
 
 public function find[T](values: List[T], predicate: (T) -> Bool effects []) -> Option[T]:
     for value in values:
@@ -66,6 +85,59 @@ public function try_fold[T, A, E](values: List[T], initial: A, combine: (A, T) -
     for value in values:
         accumulator = combine(accumulator, value)?
     return Ok(accumulator)
+
+## Return the length of the initial true partition in logarithmic time.
+## All matching items must precede all nonmatching items.
+public function partition_point[T](borrow values: List[T], predicate: (T) -> Bool effects []) -> UInt[64]:
+    var low: UInt[64] = 0
+    var high = values.length()
+    while low < high:
+        val middle = low + (high - low) // 2
+        if predicate(values[middle]):
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+## First position not less than target in ascending order, or the length.
+public function lower_bound[T](borrow values: List[T], target: T) -> UInt[64]:
+    return partition_point(values, item => item < target)
+
+## First position greater than target in ascending order, or the length.
+public function upper_bound[T](borrow values: List[T], target: T) -> UInt[64]:
+    return partition_point(values, item => not (target < item))
+
+# Keep the target outside the projection so a field selector needs no capture.
+function bound_by[T, K](borrow values: List[T], borrow target: K, key: (T) -> K effects [], upper: Bool) -> UInt[64]:
+    var low: UInt[64] = 0
+    var high = values.length()
+    while low < high:
+        val middle = low + (high - low) // 2
+        val current = key(values[middle])
+        if (upper and not (target < current)) or (not upper and current < target):
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+## First position with key >= target in ascending key order, or the length.
+public function lower_bound_by[T, K](borrow values: List[T], target: K, key: (T) -> K effects []) -> UInt[64]:
+    return bound_by(values, target, key, false)
+
+## First position with key > target in ascending key order, or the length.
+public function upper_bound_by[T, K](borrow values: List[T], target: K, key: (T) -> K effects []) -> UInt[64]:
+    return bound_by(values, target, key, true)
+
+## First equal key in ascending key order, or None. Equality must agree with ordering.
+public function binary_search_by[T, K](borrow values: List[T], target: K, key: (T) -> K effects []) -> Option[UInt[64]]:
+    val i = bound_by(values, target, key, false)
+    if i < values.length() and key(values[i]) == target:
+        return Some(i)
+    return None
+
+## First equal item in ascending order, or None. Equality must agree with ordering.
+public function binary_search[T](borrow values: List[T], target: T) -> Option[UInt[64]]:
+    return binary_search_by(values, target, item => item)
 
 ## Stable sort. The comparison must define a strict weak ordering.
 public function sorted_with[T](values: List[T], before: (T, T) -> Bool effects []) -> List[T]:

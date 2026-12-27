@@ -121,6 +121,38 @@ with val more = stdin.text_chunks(3):
             assert false
 ''', [(b'abc\n',)])
 
+    # Reader dispatch moves Some before None. Keep each inferred value
+    # attached to its original arm, including the deferred read.
+    modes('''function optional(yes: Bool) -> Option[Reader[Bytes]]:
+    with val src = stdin.chunks(2):
+        if yes:
+            return Some(take src)
+        return None
+
+function empty(item: Option[Result[Bytes, FileError]]) -> Bool:
+    match item:
+        case Some(Ok(_)):
+            return false
+        case _:
+            return true
+
+function collect(yes: Bool):
+    val items = if false:
+        ([1], [], [])
+    else:
+        match optional(yes):
+            case None:
+                ([], ["missing"], [])
+            case Some(stream):
+                ([], [], [empty(stream.next())])
+    if yes:
+        assert items == ([], [], [false])
+    else:
+        assert items == ([], ["missing"], [])
+collect(false)
+collect(true)
+''', [(b"abc",)])
+
     # Discard, return from a match arm and preserve buffered stdin.
     modes('''function optional(yes: Bool) -> Option[Reader[Bytes]]:
     with val src = stdin.chunks(2):

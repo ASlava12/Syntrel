@@ -1,0 +1,23 @@
+from std import json
+from renewal import State, plan
+
+@derive(Deserialize)
+struct Tick:
+    host: Text
+    now: Int
+    state: Option[State]
+    installed: List[Text]
+
+@entry
+function main(nodes: List[Text]) -> Result[ExitStatus, json.LineWriteError]:
+    with val rows = stdin.lines():
+        match json.read_line::[Tick](inout rows):
+            case Ok(Some(tick)):
+                match plan(tick.host, nodes, tick.state, tick.installed, tick.now):
+                    case Some(decision):
+                        json.write_line(decision)?
+                        return Ok(ExitStatus(0))
+                    case None:
+                        return Ok(ExitStatus(1))
+            case _:
+                return Ok(ExitStatus(2))

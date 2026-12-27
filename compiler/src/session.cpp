@@ -3,8 +3,11 @@
 #include "mir_charge.hpp"
 #include "mir_sites.hpp"
 #include "session_key.hpp"
+#include "session_types.hpp"
 
 #include <algorithm>
+#include <set>
+#include <unordered_map>
 
 namespace lang {
 namespace {
@@ -25,8 +28,10 @@ public:
     void specializations(const hir::Specializations& requests) {
         for (const auto& [name,request]:requests) {
             add(sizeof(hir::Specializations::value_type)+4*sizeof(void*));
-            string(name); string(request.function); span(request.span); capacity(request.arguments);
-            for (const auto& arg:request.arguments) type(arg);
+            string(name); string(request.function); span(request.span);
+            if (request.caller) string(*request.caller);
+            capacity(request.flows);
+            for (const auto& flow:request.flows) if (flow.initializer) span(*flow.initializer);
         }
     }
 };
@@ -61,6 +66,10 @@ struct SourceShift {
     std::string_view file;
     std::uint64_t begin,end,destination;
 
+    void operator()(hir::SpecializationRequest& request) const {
+        (*this)(request.span);
+        for (auto& flow:request.flows) if (flow.initializer) (*this)(*flow.initializer);
+    }
     void operator()(Span& site) const {
         if (site.file!=file || site.begin<begin || site.end>end || site.end<site.begin) return;
         site.begin=destination+(site.begin-begin);
@@ -84,6 +93,8 @@ std::string_view query_reason(QueryReason reason) {
 void CompilerSession::erase(Entries::iterator entry) {
     index_.erase(entry->name);
     charged_ -= entry->charge;
+    for (const auto& block:entry->shared)
+        if (!--block->residents) charged_-=block->charge;
     entries_.erase(entry);
 }
 void CompilerSession::set_cache_budget(std::size_t bytes) {
@@ -104,8 +115,20 @@ Compilation CompilerSession::compile(const std::vector<hir::Definition>& definit
     auto signatures=hir::collect_signatures(definitions,limits_.semantic);
     return compile_resolved({definitions,std::move(signatures)});
 }
-Compilation CompilerSession::compile(const hir::Program& program,std::span<const hir::Parameter> retained) {
-    return compile_resolved(hir::prepare(program,limits_.semantic,retained));
+Compilation CompilerSession::compile(const hir::Program& program,std::span<const hir::Parameter> retained,
+                                     PrimitiveReceivers* receivers) {
+    auto ready=hir::prepare(program,limits_.semantic,retained);
+    if (!receivers) return compile_resolved(std::move(ready));
+    PrimitiveReceivers owners;
+    auto record=[&](const hir::Definition& def) {
+        if (def.receiver && hir::local_extension_target(def.parameters.front().type))
+            owners.emplace(std::pair{def.span.file,def.span.begin},def.parameters.front().type);
+    };
+    for (const auto& def:ready.functions) record(def);
+    for (const auto& [_,def]:ready.templates) record(def);
+    auto compiled=compile_resolved(std::move(ready));
+    *receivers=std::move(owners);
+    return compiled;
 }
 Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
     const auto& definitions=ready.functions;
@@ -113,6 +136,7 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
     QueryReport report;
     Module module;
     std::vector<hir::Local> cell_bindings;
+    std::vector<hir::CellAlias> cell_aliases;
     module.functions.reserve(definitions.size());
     report.functions.reserve(definitions.size());
     const bool enabled=limits_.cache_bytes && limits_.cache_entries;
@@ -123,22 +147,118 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
     const bool script_present=std::any_of(definitions.begin(),definitions.end(),[](const auto& def){return def.implicit_script;});
     // Stage lowered queries under the same limits as the resident LRU.
     // They are not visible to lookups until the whole module verifies.
+    detail::ArgumentEncodings encodings{limits_.cache_bytes};
     Entries pending;
     std::size_t pending_bytes=0;
     bool displaced_residents=false;
-    auto stage=[&](const hir::Definition& def,hir::LoweringInputs& item,std::span<const Function> functions) {
+    // The lookup index lives for one compilation only. Eviction or a failed
+    // verification must not leave the session holding unreferenced types.
+    std::unordered_multimap<std::size_t,std::weak_ptr<ArgumentBlock>> pool;
+    std::map<ArgumentBlock*,std::size_t> staged;
+    using Storage=detail::ArgumentEncodings::Storage;
+    std::map<Storage,std::weak_ptr<ArgumentBlock>,std::owner_less<Storage>> by_storage;
+    // Restored arguments are shared for this compilation only. Weak owner
+    // keys distinguish an evicted block from a later allocation at its address.
+    using Owner=std::weak_ptr<ArgumentBlock>;
+    std::map<Owner,hir::TypeArguments,std::owner_less<Owner>> expanded;
+    auto arguments=[&](const std::shared_ptr<ArgumentBlock>& block)->const hir::TypeArguments& {
+        if (!block->packed) return block->types;
+        auto [it,inserted]=expanded.try_emplace(block);
+        if (inserted) {
+            std::vector<Type> types(block->packed->size());
+            for (std::size_t i=0;i<types.size();++i) block->packed->restore(i,types[i]);
+            it->second=std::move(types);
+        }
+        return it->second;
+    };
+    auto restore_arguments=[&](const Entry& entry,std::size_t index,hir::SpecializationRequest& request) {
+        if (index<entry.packed_arguments.size())
+            if (auto id=entry.packed_arguments[index]) request.arguments=arguments(entry.shared.at(id-1));
+    };
+    auto intern=[&](const hir::TypeArguments& args,std::size_t bytes) {
+        // A warm compilation with no new requests needs no index.
+        if (pool.empty()) {
+            std::set<const ArgumentBlock*> indexed;
+            for (const auto& entry:entries_)
+                for (const auto& block:entry.shared)
+                    if (indexed.insert(block.get()).second) pool.emplace(block->hash,block);
+        }
+        std::size_t hash=0;
+        for (const auto& type:args) hash=hash*31+std::hash<std::string>{}(type.str());
+        auto [first,last]=pool.equal_range(hash);
+        for (auto it=first;it!=last;) {
+            auto block=it->second.lock();
+            if (!block) { it=pool.erase(it); continue; }
+            if (arguments(block)==args) return block;
+            ++it;
+        }
+        std::shared_ptr<const detail::TypeArchive> packed;
+        if (bytes>sizeof(detail::TypeArchive)+sizeof(Type)) {
+            detail::TypeArchive::Builder builder(std::min(bytes-1,limits_.cache_bytes));
+            if (std::all_of(args.begin(),args.end(),[&](const Type& t){return builder.add(t);}))
+                packed=builder.finish();
+        }
+        Charge cost;
+        cost.add(sizeof(ArgumentBlock)+2*sizeof(void*));
+        cost.add(packed?packed->bytes():bytes);
+        auto block=std::make_shared<ArgumentBlock>(packed?hir::TypeArguments{}:args,hash,cost.total());
+        if (packed) {
+            block->packed=std::move(packed);
+            expanded.emplace(block,args);
+        }
+        pool.emplace(hash,block);
+        return block;
+    };
+    auto stage=[&](const hir::Definition& def,hir::LoweringInputs& item,std::span<Function> functions) {
         constexpr auto fixed=sizeof(Entry)+sizeof(std::pair<const std::string,Entries::iterator>)+8*sizeof(void*);
         Charge charge(limits_.cache_bytes);
         charge.add(fixed);
         std::string index_name=def.name;
         charge.string(index_name);
         charge.name_lookups(item.name_lookups);
+        // ready.request already validated every demand. A cached instance
+        // can only be reached after registering that same instance again,
+        // so replaying its self-edge cannot discover another definition.
+        // Keep all other specializations, including calls with changed T.
+        if (ready.instantiated.contains(def.name)) item.specializations.erase(def.name);
+        SharedArguments shared;
+        Charge standalone(limits_.cache_bytes);
+        std::map<ArgumentBlock*,std::size_t> distinct;
+        std::vector<std::size_t> packed_arguments;
+        std::size_t position=0;
+        for (auto& [_,request]:item.specializations) {
+            ++position;
+            if (request.arguments.empty()) continue;
+            auto storage=request.arguments.storage();
+            std::shared_ptr<ArgumentBlock> block;
+            if (auto prior=by_storage.find(storage);prior!=by_storage.end()) block=prior->second.lock();
+            if (!block) {
+                Charge payload;
+                payload.add(sizeof(std::vector<Type>)+2*sizeof(void*));
+                payload.capacity(request.arguments.values());
+                for (const auto& arg:request.arguments) payload.type(arg);
+                block=intern(request.arguments,payload.total());
+                by_storage[storage]=block;
+            }
+            request.arguments=block->types;
+            auto [it,inserted]=distinct.try_emplace(block.get(),shared.size()+1);
+            if (block->packed) {
+                packed_arguments.resize(position);
+                packed_arguments.back()=it->second;
+            }
+            if (!inserted) continue;
+            standalone.add(block->charge);
+            if (standalone.over_budget()) return;
+            shared.push_back(std::move(block));
+        }
+        charge.capacity(shared);
+        charge.capacity(packed_arguments);
         charge.specializations(item.specializations);
         if (charge.over_budget() || functions.size()>(limits_.cache_bytes-charge.total())/sizeof(Function)) return;
-        auto source=detail::QueryKeyWriter::pack(limits_.cache_bytes-charge.total(),def);
+        auto source=detail::QueryKeyWriter::pack(limits_.cache_bytes-charge.total(),def,&encodings);
         if (source.bytes.empty()) return;
         Entry entry{def.name,std::move(source),def.source_extent?def.source_extent->begin:0,def.implicit_script,
-                    {},std::move(item.name_lookups),std::move(item.specializations),{},0,scoped};
+                    {},std::move(item.name_lookups),std::move(item.specializations),std::move(shared),{},0,scoped,{},std::move(packed_arguments)};
         charge.string(entry.name);
         charge.key(entry.source);
         if (charge.over_budget() || item.dependencies.size()>(limits_.cache_bytes-charge.total())/sizeof(detail::SignatureKey)) return;
@@ -156,38 +276,76 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
         if (charge.over_budget() || entry.dependencies.size()!=item.dependencies.size()) return;
         // Charge the retained copies. Spare capacity in the live module is
         // not part of this cache and must not reject an exact fit.
-        entry.functions.reserve(functions.size());
+        entry.registers=detail::pack_register_types(functions,limits_.cache_bytes-charge.total());
+        if (entry.registers) {
+            charge.add(entry.registers->bytes());
+            // Copy only the MIR skeleton. These newly lowered functions are
+            // private to the unverified module; restore their original types
+            // before any further pass can observe them.
+            std::vector<Type> saved;
+            saved.reserve(entry.registers->size());
+            detail::visit_register_types(functions,[&](Type& type){
+                saved.push_back(std::exchange(type,Type{}));
+            });
+            entry.functions.assign(functions.begin(),functions.end());
+            std::size_t next=0;
+            detail::visit_register_types(functions,[&](Type& type){type=std::move(saved[next++]);});
+        } else entry.functions.assign(functions.begin(),functions.end());
         charge.capacity(entry.functions);
-        for (const auto& fn:functions) {
+        for (const auto& fn:entry.functions) {
             if (charge.over_budget()) break;
-            charge.function(entry.functions.emplace_back(fn));
+            charge.function(fn);
         }
         if (charge.over_budget()) return;
         entry.charge=charge.total();
+        if (entry.charge>limits_.cache_bytes-standalone.total()) return;
+        // Reserve the incoming references before dropping earlier users.
+        auto extra=entry.charge;
+        for (const auto& block:entry.shared)
+            if (!staged[block.get()]++) extra+=block->charge;
         while (!pending.empty() && (pending.size()>=limits_.cache_entries ||
-                                     entry.charge>limits_.cache_bytes-pending_bytes)) {
+                                     extra>limits_.cache_bytes-pending_bytes)) {
             pending_bytes-=pending.front().charge;
+            for (const auto& block:pending.front().shared) {
+                auto it=staged.find(block.get());
+                if (!--it->second) {
+                    pending_bytes-=block->charge;
+                    staged.erase(it);
+                }
+            }
             pending.pop_front();
             displaced_residents=true;
             ++report.evicted;
         }
-        pending_bytes+=entry.charge;
+        pending_bytes+=extra;
         pending.push_back(std::move(entry));
     };
+    struct Restore {
+        std::size_t offset,count;
+        std::shared_ptr<const detail::TypeArchive> types;
+    };
+    std::vector<Restore> deferred_types;
+    Type cached_result;
     hir::ResultInference inference(ready,limits_.semantic,[&](const hir::Definition& def)->const Type* {
         auto found=index_.find(def.name);
         if (!enabled || def.cell_mutability || found==index_.end()) return nullptr;
         const auto& old=*found->second;
-        if (old.scoped!=scoped || !detail::QueryKeyWriter::matches(old.source,def) ||
+        if (old.scoped!=scoped || !detail::QueryKeyWriter::matches(old.source,def,&encodings) ||
             !changed_lookup(old.name_lookups,ready.namespaces.get()).empty()) return nullptr;
         auto dependency=changed_dependency(old.dependencies,signatures);
         auto shift_request=[&](hir::SpecializationRequest& request) {
             if (!def.source_extent || def.source_extent->begin==old.origin) return;
             const auto& to=*def.source_extent;
             SourceShift shift{to.file,old.origin,old.origin+(to.end-to.begin),to.begin};
-            shift(request.span);
+            shift(request);
         };
-        if (dependency.empty()) return &old.functions.front().declared_result();
+        if (dependency.empty()) {
+            const auto& fn=old.functions.front();
+            if (!old.registers) return &fn.declared_result();
+            old.registers->restore(0,cached_result);
+            return std::ranges::any_of(fn.inout_parameters,[](bool b){return b;})
+                ? &cached_result.elements.at(0) : &cached_result;
+        }
         auto current=signatures.find(dependency);
         if (current!=signatures.end() && current->second.type_parameters.empty() && hir::pending_result(current->second.result))
             throw hir::NeedResult{dependency};
@@ -200,6 +358,8 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
                 if (source!=signatures.end() && hir::pending_result(source->second.result)) {
                     hir::NeedResult need{dependency};
                     need.instance=prior->second;
+                    if (!old.packed_arguments.empty())
+                        restore_arguments(old,std::distance(old.specializations.begin(),prior),*need.instance);
                     shift_request(*need.instance);
                     throw need;
                 }
@@ -215,7 +375,7 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
         auto cached=index_.find(def.name);
         if (cache_definition && cached!=index_.end()) {
             auto old=cached->second;
-            const bool unchanged=detail::QueryKeyWriter::matches(old->source,def);
+            const bool unchanged=detail::QueryKeyWriter::matches(old->source,def,&encodings);
             if (!unchanged) event.reason=QueryReason::DefinitionChanged;
             else if (old->scoped!=scoped) event.reason=QueryReason::NameResolutionChanged;
             else if (event.dependency=changed_lookup(old->name_lookups,ready.namespaces.get());!event.dependency.empty())
@@ -225,19 +385,28 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
                 if (event.dependency.empty()) {
                     auto offset=module.functions.size();
                     module.functions.insert(module.functions.end(),old->functions.begin(),old->functions.end());
+                    if (old->registers)
+                        deferred_types.push_back({offset,old->functions.size(),old->registers});
                     entries_.splice(entries_.begin(),entries_,old);
                     event.reason=QueryReason::Reused;
                     event.retained=true;
                     ++report.hits;
                     report.functions.push_back(std::move(event));
+                    std::optional<SourceShift> shift;
                     if (def.source_extent && def.source_extent->begin!=old->origin) {
                         const auto& to=*def.source_extent;
-                        SourceShift shift{to.file,old->origin,old->origin+(to.end-to.begin),to.begin};
-                        for (auto& fn:std::span<Function>(module.functions).subspan(offset)) detail::visit_sites(fn,shift);
-                        auto requests=old->specializations;
-                        for (auto& [_,request]:requests) shift(request.span);
-                        ready.request(requests,limits_.semantic);
-                    } else ready.request(old->specializations,limits_.semantic);
+                        shift=SourceShift{to.file,old->origin,old->origin+(to.end-to.begin),to.begin};
+                        for (auto& fn:std::span<Function>(module.functions).subspan(offset)) detail::visit_sites(fn,*shift);
+                    }
+                    auto requests=old->specializations;
+                    if (shift || !old->packed_arguments.empty()) {
+                        std::size_t position=0;
+                        for (auto& [_,request]:requests) {
+                            restore_arguments(*old,position++,request);
+                            if (shift) (*shift)(request);
+                        }
+                    }
+                    ready.request(std::move(requests),limits_.semantic);
                     ready.functions[i]=hir::Definition{};
                     continue;
                 }
@@ -246,24 +415,43 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
             erase(old);
         }
         auto offset=module.functions.size();
-        auto resolved=inference.lower(i,module.functions,&cell_bindings);
+        auto resolved=inference.lower(i,module.functions,&cell_bindings,&cell_aliases);
         auto count=module.functions.size()-offset;
         ready.request(resolved.specializations,limits_.semantic);
         ++report.misses;
-        if (cache_definition) stage(definitions[i],resolved,std::span<const Function>(module.functions).subspan(offset,count));
+        if (cache_definition) stage(definitions[i],resolved,std::span<Function>(module.functions).subspan(offset,count));
         ready.functions[i]=hir::Definition{};
         report.functions.push_back(std::move(event));
     }
     module.effect_requirements=ready.take_effect_requirements();
-    auto verified=VerifiedModule::verify(std::move(module),limits_.semantic.mir);
-    for (auto it=entries_.begin();it!=entries_.end();) {
-        auto current=it++;
+    // Cache replay needs names and sites during discovery, but register
+    // trees are only read by MIR verification. Release the worklist first.
+    // Pruning itself is still conditional on successful verification.
+    std::vector<Entries::iterator> obsolete;
+    for (auto current=entries_.begin();current!=entries_.end();++current) {
         if (current->implicit_script && script_present) continue;
         auto found=signatures.find(current->name);
-        if (found==signatures.end() || found->second.constructor || !found->second.type_parameters.empty()) {
-            erase(current);
-            ++report.evicted;
-        }
+        if (found==signatures.end() || found->second.constructor || !found->second.type_parameters.empty())
+            obsolete.push_back(current);
+    }
+    ready=hir::PreparedProgram{};
+    expanded.clear();
+    encodings.entries.clear();
+    for (const auto& restore:deferred_types) {
+        std::size_t slot=0;
+        detail::visit_register_types(std::span<Function>(module.functions).subspan(restore.offset,restore.count),
+            [&](Type& type){restore.types->restore(slot++,type);});
+    }
+    auto verified=VerifiedModule::verify(std::move(module),limits_.semantic.mir);
+    for (auto current:obsolete) {
+        erase(current);
+        ++report.evicted;
+    }
+    // Only verified entries participate in resident accounting. Reserve
+    // shared references first so evicting their previous owners is free.
+    for (auto [block,count]:staged) {
+        if (block->residents) pending_bytes-=block->charge;
+        block->residents+=count;
     }
     // A staged eviction means the new entries alone filled the LRU.
     // In insertion order every older resident would have left first.
@@ -273,16 +461,16 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
         erase(std::prev(entries_.end()));
         ++report.evicted;
     }
+    charged_+=pending_bytes;
     while (!pending.empty()) {
         auto item=pending.begin();
         index_.emplace(item->name,item);
-        charged_+=item->charge;
         entries_.splice(entries_.begin(),pending,item);
     }
     // An entry used earlier in the same compile may have been evicted.
     for (auto& event : report.functions) event.retained=index_.contains(event.function);
     report.retained_entries=entries_.size();
     report.charged_bytes=charged_;
-    return {std::move(verified),std::move(report),std::move(cell_bindings)};
+    return {std::move(verified),std::move(report),std::move(cell_bindings),std::move(cell_aliases)};
 }
 } // namespace lang

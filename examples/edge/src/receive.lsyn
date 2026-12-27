@@ -1,0 +1,34 @@
+from std import json
+from proof import Packet, normalize
+from delivery import Update, ProofChange, decide, challenge
+
+@derive(StrictDeserialize)
+struct Command:
+    update: Update
+    proof: Option[ProofChange]
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, json.LineWriteError]:
+    if args == ["proof"]:
+        match json.read_stdin::[Packet]():
+            case Err(_):
+                return Ok(ExitStatus(2))
+            case Ok(packet):
+                match normalize(packet):
+                    case None:
+                        return Ok(ExitStatus(3))
+                    case Some(value):
+                        json.write_line(value)?
+                        return Ok(ExitStatus(0))
+    with val input = stdin.lines():
+        match json.read_line::[Command](inout input):
+            case Ok(Some(command)):
+                val status = match command.proof:
+                    case Some(change):
+                        challenge(command.update, change)
+                    case None:
+                        decide(command.update)
+                json.write_line(status)?
+                return Ok(ExitStatus(0))
+            case _:
+                return Ok(ExitStatus(1))

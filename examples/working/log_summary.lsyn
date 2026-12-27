@@ -1,7 +1,6 @@
 module log_summary
 
 from std import json
-from std import numbers
 
 @derive(Serialize)
 struct Counts:
@@ -11,11 +10,7 @@ struct Counts:
     var error: UInt[64] = 0
 
 function record_level(line: Text) -> Option[Text]:
-    val fields = match json.decode_string_object(line):
-        case Ok(items):
-            items
-        case Err(_):
-            return None
+    val fields = json.decode_string_object(line).ok()?
     var level = ""
     var seen_message = false
     for (key, value) in fields:
@@ -58,16 +53,7 @@ function consume(inout counts: Counts, number: UInt[64], item: Result[Text, File
     return Ok(0)
 
 function parse_timeout(text: Text) -> Option[UInt[32]]:
-    val value = match numbers.parse_int(text):
-        case Ok(n):
-            n
-        case Err(_):
-            return None
-    match value.try_as::[UInt[32]]():
-        case Ok(ms):
-            return Some(ms)
-        case Err(_):
-            return None
+    return text.parse_int().ok()
 
 function usage() -> Result[ExitStatus, ConsoleError]:
     stderr.write_line("Usage: log_summary [FILE | --timeout-ms MS]")?

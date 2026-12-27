@@ -1,0 +1,235 @@
+"""Alternative list and array patterns preserve lengths, row origins and bindings."""
+import itertools
+from pathlib import Path
+import random
+import re
+import subprocess
+import sys
+import tempfile
+
+cli = Path(sys.argv[1]).resolve()
+
+
+def program(subject, arms):
+    return f"function read(item: {subject}) -> Int:\n    return match item:\n" + "".join(
+        f"        case {arm}:\n            {i}\n" for i, arm in enumerate(arms))
+
+
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work) / "main.lsyn"
+
+    def check(subject, arms, error=None):
+        src.write_text(program(subject, arms))
+        result = subprocess.run([cli, "check", "--trace", src], capture_output=True, text=True, timeout=20)
+        assert result.returncode == int(error is not None), (subject[:80], arms[0][:80], result.stderr[:500])
+        if error:
+            assert f"error[{error}]" in result.stderr, (subject[:80], result.stderr[:500])
+        return result.stderr
+
+    width = 24
+
+    def repeated(cell, flag):
+        return "(" + (cell + ", ") * width + flag + ")"
+
+    lists = "(" + "List[Bool], " * width + "Bool)"
+    arrays = "(" + "Array[Bool, 3], " * width + "Bool)"
+    for subject, first, second, target in [
+        (lists, "[true, *_]", "[]", "[] | [true, *_]"),
+        (lists, "[true, *_]", "[*_, false]", "[true, *_] | [*_, false]"),
+        (lists, "[false, *_, true]", "[]", "[false, false, *_, true] | []"),
+        (lists, "[false, *_, true]", "[]", "[false, true] | []"),
+        (arrays, "[true, *_]", "[false, *_, true]", "[true, _, false] | [*_, true]"),
+    ]:
+        earlier = [repeated(first + " | " + second, "true"), repeated(second + " | " + first, "false")]
+        msg = check(subject, earlier + [repeated(target, "_"), "_"], "E_PATTERN")
+        assert re.findall(r"main\.lsyn:(\d+):", msg) == ["7", "3", "5"], msg
+
+    for subject, choice in [
+        (lists, "[] | [false, *_] | [true, *_]"),
+        (lists, "[] | [*_, true] | [*_, false]"),
+        (lists, "[] | [_] | [_, *_, _]"),
+        (lists, "[] | [true, *_] | [false] | [false, _, *_]"),
+        (arrays, "[true, *_] | [false, *_]"),
+    ]:
+        pair = [repeated(choice, flag) for flag in ("true", "false")]
+        check(subject, pair)
+        check(subject, pair + ["_"], "E_PATTERN")
+        msg = check(subject, pair[:1], "E_MATCH")
+        assert repeated("_", "false") in msg, msg
+
+    # Opposite anchors coincide at length one and diverge at length two.
+    choice = "[] | [true, *_] | [*_, false]"
+    msg = check(lists, [repeated(choice, flag) for flag in ("true", "false")], "E_MATCH")
+    assert "[false, true]" in msg, msg
+    check("(List[Bool], Bool)", ["([true, *_] | [], _)", "([] | [*_, true], _)", "_"])
+    check("(List[Bool], Bool)", ["([true] | [], _)", "([] | [true, *_], _)", "_"])
+    check("(Array[Bool, 1], Bool)", ["([true, *_] | [*_, false], _)"])
+
+    # At most two explicit cells per sequence. Beyond length four, the
+    # longest possible prefixes and suffixes are disjoint, and exact
+    # patterns have expired. All later shapes have a representative here.
+    flags = ("false", "true")
+    rng = random.Random(431)
+
+    def accepts(pattern, values):
+        return all(p == "_" or p == v for p, v in zip(pattern, values))
+
+    for typ, lengths in (("List[Bool]", range(6)), ("Array[Bool, 1]", [1]),
+                         ("Array[Bool, 2]", [2]), ("Array[Bool, 3]", [3])):
+        sequences = {xs for length in lengths for xs in itertools.product(flags, repeat=length)}
+        domain = set(itertools.product(sequences, flags))
+        patterns = {}
+        for n in range(3):
+            for cells in itertools.product((*flags, "_"), repeat=n):
+                if n in lengths:
+                    patterns["[" + ", ".join(cells) + "]"] = {
+                        xs for xs in sequences if len(xs) == n and accepts(cells, xs)}
+                if n > max(lengths):
+                    continue
+                for gap in range(n + 1):
+                    prefix, suffix = cells[:gap], cells[gap:]
+                    patterns["[" + ", ".join((*prefix, "*_", *suffix)) + "]"] = {
+                        xs for xs in sequences if len(xs) >= n and accepts(prefix, xs)
+                        and accepts(suffix, xs[len(xs) - len(suffix):])}
+
+        subject = f"({typ}, Bool)"
+        for trial in range(150):
+            seen, prior, arms = set(), {}, []
+            for i in range(rng.randint(2, 8)):
+                first, second = rng.sample(list(patterns), 2)
+                cell = first
+                matched = patterns[first].copy()
+                if patterns[second] - matched:
+                    cell += " | " + second
+                    matched.update(patterns[second])
+                flag = rng.choice((*flags, "_"))
+                covered = set(itertools.product(matched, flags if flag == "_" else [flag]))
+                guard = rng.randrange(5) == 0
+                arms.append(f"({cell}, {flag})" + (" if false" if guard else ""))
+                if covered <= seen:
+                    msg = check(subject, arms, "E_PATTERN")
+                    sites = [int(x) for x in re.findall(r"main\.lsyn:(\d+):", msg)]
+                    assert sites[0] == 3 + 2 * i, (arms, msg)
+                    assert sites[1:] == sorted(set(sites[1:])), (arms, msg)
+                    assert covered <= set().union(*(prior[line] for line in sites[1:])), (arms, msg)
+                    break
+                if not guard:
+                    prior[3 + 2 * i] = covered
+                    seen.update(covered)
+            else:
+                if trial % 2 and seen != domain:
+                    arms.append("_")
+                    seen.update(domain)
+                check(subject, arms, None if seen == domain else "E_MATCH")
+
+    src.write_text("""function capture(xs: List[Int]) -> Int:
+    return match xs:
+        case []:
+            -1
+        case [0, *tail] | [*tail, 0]:
+            match tail:
+                case []:
+                    0
+                case [value, *_]:
+                    value
+        case [_, *_]:
+            99
+
+function borrowed(xs: Array[Int, 3]) -> Int:
+    match xs:
+        case [0, *rest] | [_, _, *rest]:
+            return match rest:
+                case [v] | [v, _]:
+                    v
+
+@test
+function alternatives():
+    assert capture([]) == -1
+    assert capture([0]) == 0
+    assert capture([1, 2, 0]) == 1
+    assert capture([0, 7, 0]) == 7
+    assert capture([1, 2]) == 99
+    assert borrowed(Array(0, 7, 9)) == 7
+    assert borrowed(Array(1, 7, 9)) == 9
+""")
+    for mode in ("--both", "--aot"):
+        result = subprocess.run([cli, "test", mode, src], capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0 and "1 passed" in result.stdout, result
+
+    # Distinct exact lengths cannot overlap. Include the two boundary
+    # shapes where the rest is empty or consumes additional elements.
+    lengths = ["[" + ", ".join(["_"] * n) + "]" for n in range(512)]
+    longer = "[" + "_, " * 512 + "*_]"
+    check("List[Bool]", lengths + ["_"])
+    check("List[Bool]", lengths + [longer])
+    msg = check("List[Bool]", lengths[:17] + lengths[18:] + [longer], "E_MATCH")
+    assert lengths[17] in msg, msg
+    msg = check("List[Bool]", lengths + [lengths[307], "_"], "E_PATTERN")
+    assert re.findall(r"main\.lsyn:(\d+):", msg) == ["1027", "617"], msg
+
+    # Merge exact, variable, guarded and alternative rows in source order.
+    arms = ["[]", "[true, *_]", "[false] if false", "[false, _] | [false]"]
+    msg = check("List[Bool]", arms + ["[_]", "_"], "E_PATTERN")
+    assert re.findall(r"main\.lsyn:(\d+):", msg) == ["11", "5", "9"], msg
+    check("(List[Bool], Bool)", ["([_], false)", "([_, *_], true)", "([_, _, *_], false)", "([], _)"])
+    check("(List[Bool], Bool)", ["([_], false)", "([_, _, *_], _)", "([], _)"], "E_MATCH")
+
+    # Equal lengths alone cannot distinguish these rows. The literal
+    # position can be inside another list, a variant or a suffix.
+    for subject, template in [
+        ("List[Int]", "[@]"),
+        ("List[Int]", "[@, *_]"),
+        ("List[Int]", "[*_, @]"),
+        ("Array[Int, 3]", "[*_, @]"),
+        ("Option[List[Int]]", "Some([_, @, *_])"),
+        ("List[List[Int]]", "[[*_, @], *_]"),
+    ]:
+        arms = [template.replace("@", str(i)) for i in range(512)]
+        check(subject, arms + ["_"])
+        msg = check(subject, arms + [arms[319], "_"], "E_PATTERN")
+        assert re.findall(r"main\.lsyn:(\d+):", msg) == ["1027", "641"], msg
+
+    # End-relative positions must survive changes of prefix length.
+    msg = check("List[Int]", ["[*_, 3]", "[0, *_, 3]", "_"], "E_PATTERN")
+    assert re.findall(r"main\.lsyn:(\d+):", msg) == ["5", "3"], msg
+    check("List[Int]", ["[1, *_]", "[*_, 1]", "_"])
+    check("List[Int]", ["[0, *_, 1]", "[0]", "[0, 2]", "_"])
+    check("List[Int]", ["[1, 2]", "[1, *_, 2]", "_"])
+    check("Array[Int, 2]", ["[1, *_]", "[*_, 1]", "_"])
+    check("List[Int]", ["[*_, 2] | [3, *_]", "[3, 0]", "_"], "E_PATTERN")
+    # Cross-check the literal index with all 341 lists of length 0..4.
+    # No row constrains more than two elements, so longer lists have
+    # the same observable ends as a list of length four.
+    digits = "0123"
+    domain = {xs for length in range(5) for xs in itertools.product(digits, repeat=length)}
+    indexed = {}
+    for n in range(3):
+        for cells in itertools.product((*digits, "_"), repeat=n):
+            indexed["[" + ", ".join(cells) + "]"] = {
+                xs for xs in domain if len(xs) == n and accepts(cells, xs)}
+            for gap in range(n + 1):
+                prefix, suffix = cells[:gap], cells[gap:]
+                indexed["[" + ", ".join((*prefix, "*_", *suffix)) + "]"] = {
+                    xs for xs in domain if len(xs) >= n and accepts(prefix, xs)
+                    and accepts(suffix, xs[len(xs) - len(suffix):])}
+    rng = random.Random(434)
+    for trial in range(300):
+        seen, prior, arms = set(), {}, []
+        order = rng.sample(list(indexed), rng.randint(4, 15))
+        if trial % 2:
+            order.append("[*_]")
+        for i, cell in enumerate(order):
+            guard = rng.randrange(6) == 0
+            arms.append(cell + (" if false" if guard else ""))
+            covered = indexed[cell]
+            if covered <= seen:
+                msg = check("List[UInt[2]]", arms, "E_PATTERN")
+                sites = [int(x) for x in re.findall(r"main\.lsyn:(\d+):", msg)]
+                assert sites[0] == 3 + 2 * i, (arms, msg)
+                assert covered <= set().union(*(prior[line] for line in sites[1:])), (arms, msg)
+                break
+            if not guard:
+                prior[3 + 2 * i] = covered
+                seen.update(covered)
+        else:
+            check("List[UInt[2]]", arms, None if seen == domain else "E_MATCH")

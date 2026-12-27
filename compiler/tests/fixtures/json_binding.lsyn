@@ -13,7 +13,69 @@ struct Value:
 struct Page[T]:
     rows: List[T]
 
+@derive(Deserialize)
+struct Label:
+    name: Text
+    invariant not name.is_empty() and name.scalar_length() <= 1
+
+function read_int(raw: Text, max_depth: UInt[64] = json.UNLIMITED, max_nodes: UInt[64] = json.UNLIMITED) -> Result[Int, json.BindError]:
+    return json.deserialize(raw, max_depth, max_nodes)
+
+@derive(Serialize, StrictDeserialize)
+struct StrictItem[T]:
+    @wire_name("id")
+    number: T
+    note: Option[Text]
+
+@derive(StrictDeserialize)
+struct NoFields:
+    pass
+
+@derive(Deserialize)
+struct Extensible:
+    items: List[StrictItem[Int]]
+
+function check_strict():
+    val raw = "{\"id\":1,\"note\":\"雪\",\"typo\":{},\"later\":true}"
+    assert json.deserialize::[StrictItem[Int]](raw) == Err(json.BindError.UnknownField("typo", 21))
+    assert json.deserialize::[StrictItem[Int]]("{\"number\":1}") == Err(json.BindError.UnknownField("number", 1))
+    assert json.deserialize::[StrictItem[Int]]("{}") == Err(json.BindError.MissingField("id", 0))
+    assert json.deserialize::[StrictItem[Int]]("[]") == Err(json.BindError.Expected("object", 0))
+    assert json.deserialize::[StrictItem[Int]]("{\"id\":1}") == Ok(StrictItem(1, None))
+    assert json.deserialize::[StrictItem[Int]]("{\"id\":1,\"\\u0069d\":2}") == Err(json.BindError.Syntax(json.ParseError.DuplicateKey(8)))
+    assert json.deserialize::[NoFields]("{}") == Ok(NoFields())
+    assert json.deserialize::[NoFields]("{\"\\u0061\":1}") == Err(json.BindError.UnknownField("a", 1))
+    val bad = "{\"extra\":0,\"items\":[{\"id\":2,\"bad\":1}]}"
+    assert json.deserialize::[Extensible](bad) == Err(json.BindError.UnknownField("bad", 28))
+    assert json.deserialize_bytes::[Extensible](bad.encode_utf8()) == Err(json.ByteBindError.Binding(json.BindError.UnknownField("bad", 28)))
+    val valid = "{\"id\":{\"extra\":0,\"items\":[]}}"
+    assert json.deserialize::[StrictItem[Extensible]](valid) == Ok(StrictItem(Extensible([]), None))
+
 function verify():
+    check_strict()
+    assert json.UNLIMITED == 18446744073709551615
+    assert read_int("4") == Ok(4)
+    assert read_int("4", max_depth = 0) == Ok(4)
+    assert read_int("4", max_nodes = 0) == Err(json.BindError.Syntax(json.ParseError.NodeLimit(0)))
+    assert read_int("", max_nodes = 0) == Err(json.BindError.Syntax(json.ParseError.Invalid(0)))
+    assert json.deserialize_bytes::[Int](b"4", max_depth = json.UNLIMITED) == Ok(4)
+    assert json.decode_string_array("[\"a\"]", max_items = json.UNLIMITED) == Ok(["a"])
+    assert json.decode_string_object("{\"a\":\"b\"}", max_fields = json.UNLIMITED) == Ok([("a", "b")])
+    assert match json.deserialize::[Label]("{\"name\":\"猫猫\"}"):
+        case Err(json.BindError.Constraint(_, 0)):
+            true
+        case _:
+            false
+    assert match json.deserialize::[Label]("{\"name\":\"\"}"):
+        case Err(json.BindError.Constraint(_, 0)):
+            true
+        case _:
+            false
+    assert match json.deserialize::[Label]("{\"name\":\"猫\"}"):
+        case Ok(label):
+            label.name == "猫"
+        case _:
+            false
     assert json.decode_bytes(b"[1]").map(_ => true).recover(_ => false)
     assert json.decode("[1]", max_nodes = 1).map(_ => false).recover(e => e == json.ParseError.NodeLimit(1))
     assert json.decode("[]", max_depth = 0).map(_ => false).recover(e => e == json.ParseError.DepthLimit(0))
@@ -69,11 +131,47 @@ function verify():
             assert false
     assert json.deserialize::[Float[64]]("-1.25e1", 0, 1).recover(_ => 0.0) == -12.5
     assert json.deserialize::[Char]("\"🍎\"", 0, 1).recover(_ => 'a') == '🍎'
+    match json.decode("{\"outer\": {\"key\": \"nested\"}, \"key\": \"direct\", \"a.b\": \"literal\", \"\": \"empty key\", \"n\": 1, \"f\": false, \"items\": [], \"text\": \"\", \"null\": null, \"ёж🌳\": \" привет \"}"):
+        case Ok(doc):
+            assert doc.field_text("key") == Some("direct")
+            assert doc.field_text("a.b") == Some("literal")
+            assert doc.field_text("outer.key") == None
+            assert doc.field_text("") == Some("empty key")
+            assert doc.field_text("ёж🌳") == Some(" привет ")
+            assert doc.field_text("text") == Some("")
+            for key in ["outer", "items", "n", "f", "null", "unknown"]:
+                assert doc.field_text(key) == None
+            assert doc.field("outer").and_then(child => child.field_text("key")) == Some("nested")
+            assert doc.field("key").and_then(child => child.field_text("key")) == None
+        case Err(_):
+            assert false
     match json.decode("{\"n\":-128}", 1, 2):
         case Ok(doc):
             match doc.field("n"):
                 case Some(child):
+                    assert child.text() == None
                     assert json.from_document::[Int[8]](child).recover(_ => 0) == -128
+                case None:
+                    assert false
+        case Err(_):
+            assert false
+
+    match json.decode("{\"name\":\"ёж🌳\",\"empty\":\"\",\"absent\":null}"):
+        case Ok(doc):
+            assert doc.text() == None
+            match doc.field("name"):
+                case Some(child):
+                    assert child.text() == Some("ёж🌳")
+                case None:
+                    assert false
+            match doc.field("empty"):
+                case Some(child):
+                    assert child.text() == Some("")
+                case None:
+                    assert false
+            match doc.field("absent"):
+                case Some(child):
+                    assert child.text() == None
                 case None:
                     assert false
         case Err(_):

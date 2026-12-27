@@ -1,5 +1,37 @@
 # Core methods are specialized only when called.
 extend[T, E] Result[T, E]:
+    ## Test for Ok without inspecting the payload.
+    function is_ok(self: Self) -> Bool:
+        match self:
+            case Ok(_):
+                return true
+            case Err(_):
+                return false
+
+    ## Test for Err without inspecting the payload.
+    function is_err(self: Self) -> Bool:
+        match self:
+            case Ok(_):
+                return false
+            case Err(_):
+                return true
+
+    ## Keep Ok as Some and discard the error on Err.
+    function ok(self: Self) -> Option[T]:
+        match self:
+            case Ok(value):
+                return Some(value)
+            case Err(_):
+                return None
+
+    ## Keep Err as Some and discard the successful value on Ok.
+    function err(self: Self) -> Option[E]:
+        match self:
+            case Ok(_):
+                return None
+            case Err(reason):
+                return Some(reason)
+
     ## Transform only the error. A successful value passes through unchanged.
     function map_error[F](self: Self, transform: (E) -> F effects []) -> Result[T, F]:
         match self:
@@ -7,6 +39,14 @@ extend[T, E] Result[T, E]:
                 return Ok(value)
             case Err(error):
                 return Err(transform(error))
+
+    ## Return the value in Ok or the already evaluated fallback. Discards the error.
+    function value_or(self: Self, fallback: T) -> T:
+        match self:
+            case Ok(value):
+                return value
+            case Err(_):
+                return fallback
 
     ## Return the successful value or compute a fallback from the error.
     function recover(self: Self, fallback: (E) -> T effects []) -> T:
@@ -39,3 +79,12 @@ extend[T, E] Result[T, E]:
                 return next(value)
             case Err(error):
                 return Err(error)
+
+extend[T, E] Result[Option[T], E]:
+    ## Move Option outside Result. Ok(None) becomes None, and Err(e) becomes Some(Err(e)).
+    function transpose(self: Self) -> Option[Result[T, E]]:
+        match self:
+            case Ok(item):
+                return Some(Ok(item?))
+            case Err(reason):
+                return Some(Err(reason))

@@ -1,8 +1,28 @@
 module std.option
 
+## Test for Some without inspecting the payload.
+public function is_some[T](item: Option[T]) -> Bool:
+    return item.is_some()
+
+## Test for None without inspecting the payload.
+public function is_none[T](item: Option[T]) -> Bool:
+    return item.is_none()
+
+## Return the value in Some or the already evaluated fallback.
+public function value_or[T](item: Option[T], fallback: T) -> T:
+    return item.value_or(fallback)
+
 ## Transform the value inside Some. Skip the callback for None.
 public function map[T, U](item: Option[T], transform: (T) -> U effects []) -> Option[U]:
     return item.map(transform)
+
+## Keep Some only when the predicate accepts its value. Skip the predicate for None.
+public function filter[T](item: Option[T], predicate: (T) -> Bool effects []) -> Option[T]:
+    return item.filter(predicate)
+
+## Test the value inside Some. Return false for None without calling the predicate.
+public function is_some_and[T](item: Option[T], predicate: (T) -> Bool effects []) -> Bool:
+    return item.is_some_and(predicate)
 
 ## Continue with an optional operation only for Some.
 public function and_then[T, U](item: Option[T], next: (T) -> Option[U] effects []) -> Option[U]:
@@ -23,3 +43,7 @@ public function ok_or[T, E](item: Option[T], error: E) -> Result[T, E]:
 ## Return Ok for Some. Compute the error only for None.
 public function ok_or_else[T, E](item: Option[T], make_error: () -> E effects []) -> Result[T, E]:
     return item.ok_or_else(make_error)
+
+## Move Result outside Option. None becomes Ok(None), and Some(Err(e)) becomes Err(e).
+public function transpose[T, E](item: Option[Result[T, E]]) -> Result[Option[T], E]:
+    return item.transpose()

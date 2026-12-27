@@ -8,11 +8,8 @@ function names(raw: Text) -> Result[List[Text], Text]:
     var result: List[Text] = []
     for (_, user) in users:
         val name = user.field("name").ok_or("Нет поля name")?
-        match name.value():
-            case json.Value.String(text):
-                result.append(text)
-            case _:
-                return Err("Поле name должно быть строкой")
+        val text = name.text().ok_or("Поле name должно быть строкой")?
+        result.append(text)
     return Ok(result)
 
 @entry

@@ -1,0 +1,21 @@
+from std import numbers
+
+function previous(raw: Text) -> UInt[64]:
+    match numbers.parse_int(raw):
+        case Ok(n):
+            return n.try_as::[UInt[64]]().recover(_ => 0)
+        case Err(_):
+            return 0
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val raw = args[1]
+    var sum: UInt[64] = 0
+    if args[0] == "fixed":
+        for i in range(0 as UInt[64], 200000 as UInt[64]):
+            sum += raw.parse_int::[UInt[64]]().recover(_ => 0)
+    else:
+        for i in range(0 as UInt[64], 200000 as UInt[64]):
+            sum += previous(raw)
+    stdout.write_line(f"{sum}")?
+    return Ok(())

@@ -23,10 +23,63 @@ def reject(source, code):
     p = subprocess.run([cli, "check", path], capture_output=True, timeout=10)
     if p.returncode != 1 or code not in p.stderr:
         raise AssertionError((source, code, p.returncode, p.stderr))
+    return p.stderr
 
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
+    execute(Path(__file__).parent / "fixtures" / "case_guards.lsyn", b"")
+    reject("""if case Some(n) = Some(2) if n:
+    pass
+""", b"E_TYPE")
+    reject("""val items: List[Option[Result[Int, Text]]] = [None, Some(Err("bad"))]
+for case Some(item) in items if item.is_ok():
+    ignore item
+""", b"E_MUST_USE")
+    reject("""function bad(input: Option[Result[Int, Text]]):
+    while case Some(item) = input if item.is_ok():
+        ignore item
+        break
+""", b"E_MUST_USE")
+    reject("""function bad(input: Result[Int, Text]):
+    if case Ok(n) = input if n > 0:
+        pass
+""", b"E_MUST_USE")
+    reject("""function bad(item: Option[Int]) -> Int:
+    return if case n = item if n.is_some():
+        1
+""", b"E_MATCH")
+    reject("""if case Some(n) = Some(3) if n > 5:
+    pass
+elif n == 3:
+    pass
+""", b"E_NAME")
+    execute(Path(__file__).parent / "fixtures" / "for_case.lsyn", b"")
+    reject("""for case Some(n) in [None, Some(1)]:
+    pass
+ignore n
+""", b"E_NAME")
+    reject("""for case Some(n) = [Some(1)]:
+    pass
+""", b"E_SYNTAX")
+    reject("""for case Ok(line) in stdin.lines():
+    ignore line
+""", b"E_MUST_USE")
+    for pattern in ("(_, Some(Ok(n)))", "(1, Some(n))", "(_, None)"):
+        reject(f"""val rows: List[Option[Result[Int, Text]]] = [None, Some(Err("bad"))]
+for case {pattern} in enumerate(rows):
+    pass
+""", b"loop pattern may discard a Result")
+    reject("""val rows: List[Option[Result[Int, Text]]] = [Some(Ok(1)), Some(Err("bad"))]
+for case Some(n) in rows:
+    ignore n
+    break
+""", b"unvisited Result-bearing elements")
+    reject("""function bad(items: List[(Option[Result[Int, Text]], Option[Result[Int, Text]])]):
+    for case (Some(a), Some(b)) in items:
+        ignore a
+        ignore b
+""", b"loop pattern may discard a Result")
     execute(Path(sample), "2 apple\n3 pear\n0 🌳 1 猫\n".encode())
     source = root / "cursors.lsyn"
     source.write_text('''struct Countdown:
@@ -159,8 +212,86 @@ function bad():
     ignore list.collect(42)
 """, b"Iterable[C]")
 
+    # A concrete Iterator item can give context to a list or array
+    # literal even when the source itself is a separate generic slot.
+    source.write_text("""\
+from std import iter, list
+function first_or[S: Iterable[C], C: Iterator[T], T](xs: S, default_value: T) -> T:
+    for x in xs:
+        return x
+    return default_value
+function sum_lengths[S: Iterable[C], C: Iterator[Text]](xs: S) -> UInt[64]:
+    var n: UInt[64] = 0
+    for x in xs:
+        n += x.byte_length()
+    return n
+val byte: UInt[8] = 2
+assert iter.contains([1, 2], byte)
+assert not iter.contains([], byte)
+assert iter.index_of(Array(), byte) == None
+assert iter.index_of(Array(1, 2), byte) == Some(1)
+assert first_or([], byte) == byte
+assert first_or([1], byte) == 1
+assert first_or(default_value = byte, xs = Array(1, 2)) == 1
+assert sum_lengths([]) == 0
+assert sum_lengths(Array()) == 0
+val xs: List[Text] = list.collect([])
+assert xs.is_empty()
+assert not iter.contains([None], Some(1))
+assert iter.index_of([[], [2]], [byte]) == Some(1)
+assert first_or(Array(), (byte, "x")) == (byte, "x")
+assert first_or([([], 1)], ([true], byte)) == ([], 1)
+""")
+    execute(source, b"")
+
+    # The key comes from another argument, the value from the rows.
+    source.write_text("""\
+function second[S: Iterable[C], C: Iterator[(A,B)], A, B](xs: S, key: A) -> Option[B]:
+    for (a, b) in xs:
+        if a == key:
+            return Some(b)
+    return None
+val byte: UInt[8] = 2
+val name = second([(1, "X"), (2, "Y")], byte)
+assert name == Some("Y")
+val found = second([([], "X")], [true])
+assert found == None
+function lookup[S: Iterable[C], C: Iterator[record(key: A, value: B)], A, B](xs: S, key: A) -> Option[B]:
+    for row in xs:
+        if row.key == key:
+            return Some(row.value)
+    return None
+val named = lookup([record(value = [], key = 1), record(key = 2, value = ["Y"])], byte)
+assert named == Some(["Y"])
+val names = second(key = byte, xs = Array((2, []), (1, ["X"])))
+assert names == Some([])
+val same = second([([], true)], List::[Text]())
+assert same == Some(true)
+function nested[S: Iterable[C], C: Iterator[List[(A, B)]], A, B](xs: S, key: A) -> Option[B]:
+    for row in xs:
+        for (k, v) in row:
+            if k == key:
+                return Some(v)
+    return None
+val item = nested([[(2, "X")]], byte)
+assert item == Some("X")
+""")
+    execute(source, b"")
+
     source.write_text((Path(__file__).parent / "fixtures" / "lazy_iter.lsyn").read_text())
     execute(source, b"")
+    reject("""from std import iter
+ignore iter.contains(b"abc", 256)
+""", b"E_LITERAL")
+    reject("""from std import list
+ignore list.index_of([1], true)
+""", b"E_TYPE")
+    reject("""from std import list
+function identity(x: Int) -> Int:
+    effects []
+    return x
+ignore list.contains([identity], identity)
+""", b"do not define equality")
     reject("""from std import iter, list
 function bad(paths: List[Text]):
     ignore list.collect(iter.map(paths, path => files.read_text(path)))
@@ -212,3 +343,224 @@ function main() -> Result[ExitStatus, ConsoleError]:
     return Ok(ExitStatus(0))
 """)
     execute(source, b"", b"E_OVERFLOW")
+
+    # These lambdas know their inputs before their results. None exits
+    # only the current invocation, including nested and captured callbacks.
+    source.write_text("""\
+from std import iter, list
+val xs: List[Option[Int]] = [Some(1), None, Some(3)]
+val ys = iter.filter_map(xs, x => Some(x? + 1))
+assert list.collect(ys) == [2, 4]
+val mapped = list.map(xs, x => Some(f"item {x?}"))
+assert mapped == [Some("item 1"), None, Some("item 3")]
+val offset = 4
+val shifted = iter.filter_map(xs, x => Some(x? + offset))
+assert list.collect(shifted) == [5, 7]
+function positive(n: Int) -> Option[Text]:
+    if n > 1:
+        return Some(f"n={n}")
+    return None
+assert list.collect(iter.filter_map(xs, x => positive(x?))) == ["n=3"]
+val layer = list.map(xs, x => list.map(xs, y => Some(x? + y?)))
+assert layer == [[Some(2), None, Some(4)], [None, None, None], [Some(4), None, Some(6)]]
+val one = Some(42) |> (x => Some(x? + 1))
+assert one == Some(43)
+val two = xs.get(1) |> (x => Some((x?)? + 1))
+assert two == None
+function unpack(x: Option[Int]) -> Result[Option[Int], Text]:
+    val r = x |> (n => Some(n? + 2))
+    return Ok(r)
+assert unpack(None) == Ok(None)
+assert unpack(Some(2)) == Ok(Some(4))
+const KEPT = [Some(1), None, Some(3)] |> iter.filter_map(it, x => Some(x? + 1)) |> list.collect
+assert KEPT == [2, 4]
+function apply[T, U](x: T, f: (T) -> U effects []) -> U:
+    return f(x)
+val from_pipe = apply(xs.get(0), x => Some((x?)? + 4))
+assert from_pipe == Some(5)
+val absent = apply(xs.get(1), x => Some((x?)? + 4))
+assert absent == None
+val piped = iter.filter_map(xs, x => Some(x? |> (i => Some(i + 1))?))
+assert list.collect(piped) == [2, 4]
+""")
+    execute(source, b"")
+
+    # Partition handles each outer Result and preserves both lists in
+    # source order. A Result inside either payload still needs handling.
+    source.write_text("""\
+from std import iter, numbers, text, result
+val ready: List[Result[Int, Text]] = [Ok(2), Err("bad"), Ok(1), Err("last")]
+val (values, errors) = result.partition(ready)
+assert values == [2, 1]
+assert errors == ["bad", "last"]
+assert result.partition([Ok(2), Err("a"), Ok(3)]) == ([2,3], ["a"])
+val empty: (List[Int], List[Text]) = result.partition([])
+assert empty == ([], [])
+val parsed = text.split("1,x,2", ",") |> iter.map(it, numbers.parse_int) |> result.partition
+assert parsed == ([1, 2], [numbers.IntParseError.InvalidSyntax])
+val array = result.partition(Array(Err("fail"), Ok(1), Err("fail")))
+assert array == ([1], ["fail", "fail"])
+val bytes: (List[UInt[8]], List[Text]) = result.partition([Ok(2), Ok(1)])
+assert bytes == ([2,1], [])
+val nested: List[Result[Result[Int, Text], Bool]] = [Ok(Ok(7)), Err(false), Ok(Err("inner"))]
+val (more,flags) = result.partition(nested)
+assert flags == [false]
+assert result.partition(more) == ([7],["inner"])
+const GROUPS = result.partition([Ok(2), Err("bad"), Ok(1), Err("bad")])
+assert GROUPS == ([2,1], ["bad", "bad"])
+val failed: (List[Int], List[Text]) = result.partition([Err("a"), Err("b")])
+assert failed == ([], ["a","b"])
+val recursive: List[Result[Text, Result[Int, Text]]] = [Err(Ok(7)), Ok("done"), Err(Err("inner"))]
+val (words, reasons) = result.partition(recursive)
+assert words == ["done"]
+assert result.partition(reasons) == ([7],["inner"])
+assert result.partition([Ok(5), Err(5), Err(1), Ok(5)]) == ([5,5],[5,1])
+function split(n: Int) -> Result[Int, Int]:
+    if n % 2 == 0:
+        return Ok(n)
+    return Err(n)
+val cursor = iter.map(range(6), split).iter()
+match cursor.next():
+    case Some((head, rest)):
+        assert head == Ok(0)
+        assert result.partition(rest) == ([2,4],[1,3,5])
+    case None:
+        assert false
+""")
+    execute(source, b"")
+    reject("""\
+from std import result
+val xs: List[Result[Result[Int, Text], Bool]] = [Ok(Ok(1))]
+val (pending, errors) = result.partition(xs)
+assert errors == []
+""", b"E_MUST_USE")
+    reject("""from std import result
+val xs: List[Result[Int, Result[Int, Text]]] = [Err(Ok(1))]
+val (values, pending) = result.partition(xs)
+assert values == []
+""", b"E_MUST_USE")
+    reject("""from std import result
+val groups = result.partition([1, 2])
+""", b"E_INTERFACE")
+
+    # try_map pulls just enough input. Both the lazy source and the
+    # transform guard against an extra call after the first failure.
+    source.write_text("""\
+from std import iter, numbers, list, text
+function parse(field: Text) -> Result[Int, numbers.IntParseError]:
+    assert field != "unreachable"
+    return numbers.parse_int(field)
+function guard(field: Text) -> Text:
+    assert field != "unreachable"
+    return text.trim(field)
+function positive(n: Int) -> Result[Int, Text]:
+    if n <= 0:
+        return Err("not positive")
+    return Ok(n)
+function small(n: Int) -> Result[Int, Int]:
+    if n >= 3:
+        return Err(n)
+    return Ok(n)
+const READINGS = list.try_map(text.split("1,2,3", ","), numbers.parse_int)
+assert READINGS == Ok([1, 2, 3])
+assert list.try_map(text.split("1,x,unreachable", ","), parse) == Err(numbers.IntParseError.InvalidSyntax)
+val fields = text.split(" 3 , x ,unreachable", ",") |> iter.map(it, guard)
+assert list.try_map(fields, parse) == Err(numbers.IntParseError.InvalidSyntax)
+assert list.try_map(range(1000000000), small) == Err(3)
+assert list.try_map(Array("1", "2"), numbers.parse_int) == Ok([1, 2])
+assert list.try_map(range(0), small) == Ok([])
+assert list.try_map([], numbers.parse_int) == Ok([])
+assert list.try_map::[Text, Int, numbers.IntParseError](["2"], numbers.parse_int) == Ok([2])
+assert list.try_map(transform = parse, values = text.lines("1\\n2")) == Ok([1, 2])
+val saved = list.try_map::[Text, Int, numbers.IntParseError]
+assert saved(["2"], numbers.parse_int) == Ok([2])
+assert saved(text.split("2,3", ","), numbers.parse_int) == Ok([2,3])
+val typed: (List[Text], (Text) -> Result[Int, numbers.IntParseError] effects []) -> Result[List[Int], numbers.IntParseError] effects [] = list.try_map
+assert typed(["2"], numbers.parse_int) == Ok([2])
+match list.try_map(text.split("2,0,x", ","), s => positive(numbers.parse_int(s)?)):
+    case Err(Text(reason)):
+        assert reason == "not positive"
+    case _:
+        assert false
+function byte(n: UInt[8]) -> Result[UInt[8], Bool]:
+    return Ok(n)
+assert list.try_map([1, 2], byte) == Ok([1, 2])
+assert list.try_map(Array(1, 2), byte) == Ok([1, 2])
+assert list.try_map(Array(), byte) == Ok([])
+function check(n: Int) -> Result[Int, Text]:
+    if n < 0:
+        return Err("negative")
+    return Ok(n)
+val success = iter.map(range(4), check)
+assert list.try_map(success, item => item) == Ok([0, 1, 2, 3])
+""")
+    execute(source, b"")
+    assert b"std.result.partition" in reject("""\
+from std import list
+val ready: List[Result[Int, Text]] = [Ok(2),Err("lost")]
+ignore list.try_map(ready, item => item)
+""", b"E_MUST_USE")
+    reject("""\
+from std import list
+function log(n: Int) -> Result[Int, Text]:
+    ignore console.write_line(f"{n}")
+    return Ok(n)
+ignore list.try_map(range(3), log)
+""", b"E_EFFECT")
+    reject("""from std import list, numbers, text
+val lost = list.try_map(text.split("x", ","), numbers.parse_int)
+""", b"E_MUST_USE")
+
+    # Skip exactly one layer of None. Demand stops before the guarded item.
+    source.write_text("""from std import iter, list
+function skip(n: Int) -> Option[Int]:
+    if n % 2 == 0:
+        return None
+    return Some(n * 10)
+function guarded(n: Int) -> Option[Int]:
+    assert n < 4
+    return skip(n)
+const KEEP = range(5) |> iter.filter_map(it, skip) |> list.collect
+assert KEEP == [10, 30]
+val stream = iter.filter_map(range(6), skip)
+assert list.collect(stream) == [10, 30, 50]
+assert list.collect(stream) == [10, 30, 50]
+assert list.collect(iter.filter_map(range(3), n => Some(n))) == [0, 1, 2]
+assert list.collect(iter.filter_map(range(0), skip)).is_empty()
+assert list.collect(iter.filter_map(range(1), skip)).is_empty()
+assert list.collect(iter.limit(iter.filter_map(range(10000), guarded), 2)) == [10, 30]
+match stream.iter().next():
+    case Some((head, rest)):
+        assert head == 10
+        assert list.collect(rest) == [30, 50]
+    case None:
+        assert false
+function nest(n: Int) -> Option[Option[Int]]:
+    if n == 0:
+        return Some(None)
+    if n == 1:
+        return None
+    return Some(Some(n))
+val nested: List[Option[Int]] = list.collect(iter.filter_map(range(3), nest))
+assert nested == [None, Some(2)]
+function last(n: Int) -> Option[Int]:
+    if n == 10000:
+        return Some(n)
+    return None
+val bottom = iter.filter_map(range(10001), last)
+assert list.collect(bottom) == [10000]
+""")
+    execute(source, b"")
+    reject("""from std import iter
+function noisy(n: Int) -> Option[Int]:
+    ignore stdout.write_line(f"{n}")
+    return Some(n)
+function bad():
+    ignore iter.filter_map(range(2), noisy)
+""", b"E_EFFECT")
+    reject("""from std import iter, list
+function read(n: Int) -> Option[Result[Int, Text]]:
+    return Some(Err("invalid"))
+function bad():
+    val unused = list.collect(iter.filter_map(range(1), read))
+""", b"E_MUST_USE")

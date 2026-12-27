@@ -12,11 +12,12 @@ using ::lang::ParameterMode;
 enum class ExprKind {
     Literal, Name, Add, Sub, Mul, Equal, Less, Not, And, Or, If, Call,
     Neg, FloorDiv, Mod, BitNot, BitAnd, BitOr, BitXor, Shl, Shr,
-    NotEqual, LessEqual, Greater, GreaterEqual, Cast, Pos, Tuple, Project, Record, Field, Construct, VariantConstruct, Propagate, MemberCall, WrapDistinct, UnwrapDistinct, TryConvert, TryConstruct, ByteLength, ScalarLength, EncodeUtf8, DecodeUtf8, Index, GetIndex, Slice, TrySlice, CodePoint, CharText, Array, ArrayLength, ArrayFill, List, ListLength, ListAppend, Pipe, PipeInput, RangeAdvance, ListAppendInout, IdentityValue, SharedCreate, SharedGet, FunctionRef, IndirectCall, FunctionWiden, Lambda, ClosureCreate, ConsoleWrite, ConsoleWriteLine, TextJoin, IntegerText, FloatLiteral, FloatDiv, FloatText, ParseFloat, FilesReadText, FilesReadBytes, FilesWriteText, FilesWriteBytes, ProcessCapture, ProcessPipeline, TaskScope, MapLiteral, CheckedEntry, CountByte, FilesChunks, FilesTextChunks, StdinChunks, StdinTextChunks, FileLines, StdinLines,
-    ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, FindAnyByte, TextNext, StreamPull, StreamLinePull, Power, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, Chain
+    NotEqual, LessEqual, Greater, GreaterEqual, Cast, Pos, Tuple, Project, Record, Field, Construct, VariantConstruct, Propagate, MemberCall, WrapDistinct, UnwrapDistinct, TryConvert, TryConstruct, ByteLength, ScalarLength, EncodeUtf8, DecodeUtf8, Index, GetIndex, Slice, TrySlice, CodePoint, CharText, Array, ArrayLength, ArrayFill, List, ListLength, ListAppend, Pipe, PipeInput, RangeAdvance, ListAppendInout, ListInsertInout, ListRemoveInout, IdentityValue, SharedCreate, SharedGet, FunctionRef, IndirectCall, FunctionWiden, Lambda, ClosureCreate, ConsoleWrite, ConsoleWriteLine, TextJoin, IntegerText, FloatLiteral, FloatDiv, FloatText, ParseFloat, FilesReadText, FilesReadBytes, FilesReadAt, FilesWriteText, FilesWriteBytes, FilesAppendBytes, FilesReplaceBytes, ProcessCapture, ProcessPipeline, TaskScope, MapLiteral, CheckedEntry, CountByte, FilesChunks, FilesTextChunks, StdinChunks, StdinTextChunks, FileLines, StdinLines,
+    ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, FindAnyByte, TextNext, StreamPull, StreamLinePull, Power, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, Chain, VariantText, PrefixChain, RFindBytes, Tcp, AsciiLower, EqIgnoreAsciiCase, ParseInt, SplitOnce, RSplitOnce, StartsWith, EndsWith, ContainsText, StripPrefix, StripSuffix, TrimText, TextByteSlice
 };
 // A left fold keeps the first binary expression in args[0] for normal
 // bidirectional inference. steps[i] combines the result with args[i+1].
+// PrefixChain instead applies every step to args[0], from inside out.
 struct BinaryStep {
     ExprKind kind;
     Span span;
@@ -32,6 +33,33 @@ inline ExprKind chain_family(ExprKind kind) {
     default: return ExprKind::Literal; // not a left-associative operator
     }
 }
+// Source locations belong to the expression. Its resolved type arguments
+// may be shared by copies of a template and by unrelated call sites.
+class TypeArguments {
+    std::shared_ptr<const std::vector<Type>> values_;
+public:
+    TypeArguments()=default;
+    TypeArguments(std::vector<Type> values) {
+        if (!values.empty()) values_=std::make_shared<const std::vector<Type>>(std::move(values));
+    }
+    TypeArguments(std::initializer_list<Type> values):TypeArguments(std::vector<Type>(values)) {}
+    const std::vector<Type>& values() const {
+        static const std::vector<Type> empty;
+        return values_?*values_:empty;
+    }
+    std::weak_ptr<const std::vector<Type>> storage() const { return values_; }
+    bool empty() const { return !values_; }
+    std::size_t size() const { return values().size(); }
+    const Type& operator[](std::size_t i) const { return values()[i]; }
+    const Type& front() const { return values().front(); }
+    const Type& at(std::size_t i) const { return values().at(i); }
+    auto begin() const { return values().begin(); }
+    auto end() const { return values().end(); }
+    void clear() { values_.reset(); }
+    friend bool operator==(const TypeArguments& a,const TypeArguments& b) {
+        return a.values_==b.values_ || a.values()==b.values();
+    }
+};
 struct Expr {
     ExprKind kind;
     std::vector<Expr> args;
@@ -43,8 +71,8 @@ struct Expr {
     // TaskScope labels are handle names with the span of their join.
     std::vector<std::string> labels{};
     std::vector<Span> label_spans{};
-    std::vector<Type> specialization{}; // explicit ::[types], normalized before resolution
-    std::vector<Type> owner_specialization{}; // Type::[args].associated(...), separate from method arguments
+    TypeArguments specialization{}; // explicit ::[types], normalized before resolution
+    TypeArguments owner_specialization{}; // Type::[args].associated(...), separate from method arguments
     std::uint8_t slice_mask{}; // explicit start/stop/step slots for Slice
     ParameterMode argument_mode{ParameterMode::Value}; // explicit call-site modifier only
     std::vector<std::string> lambda_parameters{};
@@ -97,7 +125,7 @@ struct MatchPattern {
     std::optional<std::size_t> gap{}; // number of elements before *_
     friend bool operator==(const MatchPattern&,const MatchPattern&)=default;
 };
-enum class MatchMode { Statement, Return, Val, Var, Assign, Ignore };
+enum class MatchMode { Statement, Return, Val, Var, Assign, Ignore, Assert };
 struct MatchCase;
 struct TargetAccess {
     std::string field; // nonempty for field, empty for index expression
@@ -126,6 +154,7 @@ struct MatchCase {
     std::optional<Expr> guard;
     std::vector<Stmt> body;
     Span span;
+    bool implicit_loop_fallback{}; // fallback of while/for case, never an explicit discard
     friend bool operator==(const MatchCase&,const MatchCase&)=default;
 };
 struct Parameter {
@@ -158,6 +187,15 @@ struct LoadPolicy {
     std::int64_t idle_ms{};
     friend bool operator==(const LoadPolicy&,const LoadPolicy&)=default;
 };
+// REPL generic names have no runtime representation. Only the concrete
+// prefix is fixed. Each use specializes the current declaration separately.
+struct CellAlias {
+    std::string name,target,spelling;
+    TypeArguments prefix;
+    Span span;
+    std::vector<std::string> parameters;
+    friend bool operator==(const CellAlias&,const CellAlias&)=default;
+};
 struct Definition {
     std::string name;
     std::vector<Parameter> parameters;
@@ -188,6 +226,8 @@ struct Definition {
     std::map<std::size_t,std::pair<std::size_t,Type>> numbered_parameters{};
     bool resource_close{}; // terminal receiver method of a resource
     std::map<std::size_t,Expr> parameter_defaults{};
+    bool explicitly_public{}; // retain the author’s marker for reader suggestions
+    std::vector<CellAlias> cell_aliases{};
     friend bool operator==(const Definition&, const Definition&) = default;
 };
 
@@ -210,6 +250,7 @@ struct StructureDefinition {
     bool noncopyable{};
     bool resource{};
     bool deserialize{};
+    bool strict_deserialize{};
 };
 struct VariantDefinition {
     std::string name;
@@ -269,6 +310,13 @@ struct SourceNamespaces {
     std::string lookup(std::string_view name,const Span& at) const;
     friend bool operator==(const SourceNamespaces&,const SourceNamespaces&)=default;
 };
+struct Constant {
+    std::string name;
+    std::optional<Type> annotation;
+    Expr initializer;
+    Span span;
+    std::optional<Stmt> block{};
+};
 struct Program {
     Program()=default;
     std::vector<Definition> functions;
@@ -277,11 +325,13 @@ struct Program {
     std::vector<InterfaceDefinition> interfaces;
     std::vector<MethodGroup> method_groups;
     std::vector<AliasDefinition> aliases;
+    std::vector<Constant> constants;
     std::vector<Stmt> script_body;
     std::optional<Span> script_span; // present even for an empty pass statement
     std::shared_ptr<const SourceNamespaces> namespaces;
 };
 
+bool local_extension_target(const Type& target);
 std::string_view core_methods_source();
 const Program& core_methods_program();
 
@@ -306,6 +356,8 @@ struct Signature {
     std::optional<EffectMask> effect_upper{};
     std::string contract_domain{}; // scopes text-based comparison of free names
     bool resource_marker{}; // ownership metadata on the noncopyable key
+    std::optional<Value> constant{}; // folded module value, never a callable
+    std::string field_reader{}; // diagnostic metadata for a module-only field
     bool immediate_callback{}; // std.result.run invokes its nullary argument exactly once
     ParameterMode mode(std::size_t position) const {return modes.empty()?ParameterMode::Value:modes.at(position);}
     friend bool operator==(const Signature&, const Signature&) = default;
@@ -316,8 +368,19 @@ using Signatures = std::map<std::string, Signature>;
 using NameLookups = std::map<std::pair<std::string,std::string>,std::string>;
 struct SpecializationRequest {
     std::string function;
-    std::vector<Type> arguments;
+    TypeArguments arguments;
     Span span;
+    // Concrete local IDs survive cache replay. Interpret them against
+    // this build's symbolic templates only after accepting the call.
+    struct Flow {
+        std::optional<std::uint32_t> local; // absent for an explicit local type annotation
+        std::size_t parameter;
+        bool wrapped;
+        std::optional<Span> initializer{};
+    };
+    std::shared_ptr<const std::string> caller{};
+    std::vector<Flow> flows{};
+    bool explicit_types{};
 };
 using Specializations = std::map<std::string, SpecializationRequest>;
 struct Limits;
@@ -338,6 +401,7 @@ struct SerializedField {
 struct SerializationSchema {
     Span declaration;
     std::vector<SerializedField> fields;
+    bool strict{};
 };
 using SerializationSchemas=std::map<std::string,SerializationSchema>;
 struct PreparedProgram {
@@ -353,7 +417,11 @@ struct PreparedProgram {
     std::map<std::string,std::vector<GenericEffectRequirement>> generic_effect_requirements{};
     std::shared_ptr<const SourceNamespaces> namespaces{};
     std::set<std::string> exported_inference{}; // includes methods of exported owners
-    void request(const Specializations& requests, const Limits& limits);
+    // A cached caller and a freshly checked caller can supply equal
+    // arguments from two independent immutable allocation sets.
+    using ArgumentStorage=std::weak_ptr<const std::vector<Type>>;
+    std::map<ArgumentStorage,ArgumentStorage,std::owner_less<ArgumentStorage>> equal_arguments{};
+    void request(Specializations pending, const Limits& limits);
     std::vector<EffectRequirement> take_effect_requirements();
 };
 using LocalId = std::uint32_t;
@@ -416,6 +484,8 @@ struct TypedPattern {
     std::vector<std::uint32_t> indices;
     Span span;
     std::optional<std::size_t> gap{}; // number of elements before *_
+    // Coverage only. Lowering still visits the original choices and binds captures.
+    bool exhaustive_choices{};
 };
 struct TypedCase;
 struct ResolvedAccess {
@@ -448,6 +518,7 @@ struct Statement {
     std::optional<std::pair<LocalId,LocalId>> numbering{}; // shared (index, step) for a scoped enumeration
     std::optional<FallibleCleanup> fallible_cleanup{};
     std::optional<LocalId> scope_result{}; // final match temporary owned by the enclosing frame
+    bool endless_while{}; // literal true with no reachable break targeting this loop
     std::optional<Expression> iterator_next{}; // Iterator returns Option[(Item, Cursor)], Input returns Option[Item]
 };
 struct TypedCase {
@@ -463,6 +534,7 @@ struct ResolvedContract {
     Span span;
 };
 struct CellOutput {
+    std::vector<CellAlias> aliases;
     std::vector<LocalId> bindings;
     std::optional<Expression> display;
 };
@@ -491,10 +563,10 @@ struct ResolvedFunction {
 struct Limits {
     VerifyLimits mir;
     std::size_t nesting{256};
-    std::size_t specializations{4096};
+    std::size_t specializations{SIZE_MAX}; // optional count quota, independent of expansion work
     std::size_t specialization_nodes{1000000};
     std::size_t interface_nodes{1000000};
-    std::size_t interface_checks{200000};
+    std::size_t interface_checks{SIZE_MAX}; // optional work quota, independent of live contract storage
     std::size_t cleanup_expansion{1000000}; // additional cleanup lowering work per function
 };
 

@@ -1,0 +1,14 @@
+from std import iter, numbers, result, text
+
+function parse(field: Text) -> Result[Int, Text]:
+    return numbers.parse_int(text.trim(field)).map_error(_ => field)
+
+function readings(line: Text) -> (List[Int], List[Text]):
+    return (
+        text.split(line, ",")
+        |> iter.map(it, parse)
+        |> result.partition
+    )
+
+assert readings("12,bad, 3 ,bad,-4") == ([12, 3, -4], ["bad", "bad"])
+assert readings("1,,x") == ([1], ["", "x"])

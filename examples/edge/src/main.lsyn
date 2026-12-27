@@ -1,0 +1,54 @@
+from std import json, numbers
+from routing import provision, publish, serve, Route, Response
+from banner import render
+
+# Offline workload. Arguments are a site file and a number of rounds.
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() != 2:
+        return Ok(ExitStatus(64))
+    val rounds = match numbers.parse_int(args[1]):
+        case Ok(n) if n >= 0:
+            n
+        case _:
+            return Ok(ExitStatus(64))
+    val routes = match json.read_file::[List[Route]](args[0]):
+        case Ok(items):
+            items
+        case Err(_):
+            return Ok(ExitStatus(2))
+    var grants: List[(Text, Text)] = []
+    var i = 0
+    while i < 128:
+        grants.append((f"site{i}.test", f"user{i}"))
+        i += 1
+    var table = match provision(grants):
+        case Ok(snapshot):
+            snapshot
+        case Err(_):
+            return Ok(ExitStatus(3))
+    for (host, owner) in grants:
+        match publish(inout table, owner, host, 0, routes):
+            case Ok(_):
+                pass
+            case Err(_):
+                return Ok(ExitStatus(4))
+    var hits = 0
+    var missing = 0
+    var rejected = 0
+    var bytes = 0
+    var n = 0
+    while n < rounds:
+        for (host, _) in grants:
+            for (sni, path) in [(host, "/"), (host, "/status"), (host, "/absent"), ("unknown.test", "/")]:
+                match serve(table, sni, host, path, render):
+                    case Response.Reply(body):
+                        bytes += body.encode_utf8().byte_length() as Int
+                        hits += 1
+                    case Response.Missing:
+                        missing += 1
+                    case Response.Misdirected:
+                        rejected += 1
+        n += 1
+    stdout.write_line(f"{hits} {missing} {rejected} {bytes}")?
+    return Ok(ExitStatus(0))

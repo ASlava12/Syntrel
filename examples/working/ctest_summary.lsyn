@@ -14,11 +14,7 @@ function digits(value: Text) -> Option[Int]:
         return None
     if value[0] == '+' or value[0] == '-':
         return None
-    match numbers.parse_int(value):
-        case Ok(n):
-            return Some(n)
-        case Err(_):
-            return None
+    return numbers.parse_int(value).ok()
 
 function duration(value: Text) -> Option[Int]:
     match text.split_once(value, "."):

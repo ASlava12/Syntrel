@@ -287,6 +287,105 @@ function main() -> ExitStatus:
             source.write_text(updates)
             build("generated, executable linked", result=7, counts=(3, 1))
             build("executable unchanged", result=7, counts=(4, 0))
+            # Rebuild source positions while reusing the machine code.
+            # The replayed site must retain its Text coordinate hint.
+            bounds = """function cut(s: Text) -> Text:
+    return s[:s.byte_length()]
+
+@entry
+function main():
+    ignore cut("привет")
+"""
+            source.write_text(bounds)
+            build("generated, executable linked", result=1, counts=(0, 2), diagnostic="scalar_length()")
+            source.write_text("\n" + bounds)
+            build("generated, executable linked", result=1, counts=(2, 0), diagnostic="scalar_length()")
+            # Changing just the measurement changes the contract even
+            # though the fields, threshold and comparison stay identical.
+            label = """struct Label:
+    name: Text
+    invariant name.scalar_length() <= 1
+
+@entry
+function main():
+    ignore Label("猫")
+"""
+            source.write_text(label)
+            build("generated, executable linked", result=0)
+            source.write_text(label.replace("scalar_length", "byte_length"))
+            build("generated, executable linked", result=1, diagnostic="E_INVARIANT")
+            source.write_text(label)
+            build("executable linked", result=0)
+            size = """const LENGTH = WORD.scalar_length()
+const WORD = "猫"
+
+@entry
+function main():
+    assert LENGTH == 1
+"""
+            source.write_text(size)
+            build("generated, executable linked", result=0)
+            source.write_text(size.replace("猫", "猫猫"))
+            build("generated, executable linked", result=1, diagnostic="E_ASSERT")
+            # The root file stays unchanged while a private dependency of
+            # the imported invariant bound changes and is then restored.
+            limits = root / "limits.lsyn"
+            limits.write_text("module limits\npublic const MAX = RAW\nconst RAW = 1\n")
+            source.write_text("from limits import MAX\n" + label.replace("<= 1", "<= MAX").replace("猫", "猫猫"))
+            build("executable linked", result=1, diagnostic="E_INVARIANT")
+            limits.write_text("module limits\npublic const MAX = RAW\nconst RAW = 2\n")
+            build("executable linked", result=0)
+            limits.write_text("module limits\npublic const MAX = RAW\nconst RAW = 1\n")
+            build("executable linked", result=1, diagnostic="E_INVARIANT")
+            # Changing just a private function body must invalidate the
+            # folded constant and all consumers of its public bound.
+            bound = "module limits\npublic const MAX = limit()\nfunction limit() -> Int:\n    return "
+            for value, result in [(2, 0), (1, 1), (2, 0)]:
+                limits.write_text(bound + str(value) + "\n")
+                build("executable linked", result=result, diagnostic="E_INVARIANT" if result else None)
+            # The source of a generic function and its inferred result
+            # type stay unchanged. Only a nested element changes.
+            source.write_text("from limits import CONFIG\nassert CONFIG.items[1] == 2\n")
+            config = """module limits
+public struct Config:
+    items: List[Int]
+function id[T](x: T) -> T:
+    return x
+public const CONFIG = id(Config([1, 2]))
+"""
+            for value, result in [(2, 0), (3, 1), (2, 0)]:
+                limits.write_text(config.replace("1, 2", f"1, {value}"))
+                build("executable linked", result=result, diagnostic="E_ASSERT" if result else None)
+            # Keep the consuming program, type and method signature fixed.
+            # Change only a method body behind an interface constraint.
+            source.write_text("from limits import MAX\nassert MAX == 42\n")
+            method = """module limits
+struct Size:
+    value: Int
+interface Measured:
+    function count(self: Self) -> Int
+extend Size:
+    function count(self: Self) -> Int:
+        return self.value * 2
+function measure[T: Measured](x: T) -> Int:
+    return x.count()
+public const MAX = measure(Size(21))
+"""
+            for factor, result in [(2, 0), (3, 1), (2, 0)]:
+                limits.write_text(method.replace("* 2", f"* {factor}"))
+                build("executable linked", result=result, diagnostic="E_ASSERT" if result else None)
+            # Both tag and payload participate in folding across modules.
+            source.write_text("""from limits import CHOICE
+const MAX = match CHOICE:
+    case Some(n):
+        n
+    case None:
+        0
+assert MAX == 42
+""")
+            for value, result in [("Some(42)", 0), ("Some(43)", 1), ("Some(42)", 0), ("None", 1), ("Some(42)", 0)]:
+                limits.write_text(f"module limits\npublic const CHOICE: Option[Int] = {value}\n")
+                build("executable linked", result=result, diagnostic="E_ASSERT" if result else None)
         finally:
             process.communicate(":quit\n", timeout=10)
         if process.returncode:

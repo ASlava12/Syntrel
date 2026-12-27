@@ -1,0 +1,6 @@
+module integrity
+from std.bytes import adler32
+
+# Cover the exact serialized bytes, independent of JSON formatting.
+public function checksum(borrow data: Bytes) -> UInt[64]:
+    return adler32(data)

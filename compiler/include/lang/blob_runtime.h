@@ -35,9 +35,30 @@ syntrel_blob* syntrel_blob_from_scalar(syntrel_blob_context*,uint32_t value);
 const uint8_t* syntrel_blob_data(const syntrel_blob*); /* loan, never retains */
 /* UINT64_MAX denotes absence. Valid offsets are bounded by the blob limit. */
 uint64_t syntrel_blob_find(const syntrel_blob*,const syntrel_blob* pattern,uint64_t start);
+uint64_t syntrel_blob_find_text_offset(const syntrel_blob*,const syntrel_blob* pattern,uint64_t bound,int32_t reverse);
+uint64_t syntrel_blob_rfind(const syntrel_blob*,const syntrel_blob* pattern,uint64_t stop);
 uint64_t syntrel_blob_find_any(const syntrel_blob*,const syntrel_blob* needles,uint64_t start);
 /* First byte outside values, or byte length at/past the end. */
 uint64_t syntrel_blob_skip_any(const syntrel_blob*,const syntrel_blob* values,uint64_t start);
+int32_t syntrel_blob_parse_int(const syntrel_blob*,uint32_t width,uint32_t is_signed,uint8_t* out);
+int32_t syntrel_blob_matches_edge(const syntrel_blob*,const syntrel_blob*,int32_t suffix);
+/* Null output on a miss or failure. A match always returns one owned reference. */
+int32_t syntrel_blob_strip(syntrel_blob_context*,syntrel_blob*,const syntrel_blob*,int32_t suffix,syntrel_blob**);
+/* Two owned outputs on a match, two nulls on absence or failure. */
+int32_t syntrel_blob_split_once(syntrel_blob_context*,const syntrel_blob*,const syntrel_blob*,
+                                int32_t last,syntrel_blob** left,syntrel_blob** right);
+int32_t syntrel_blob_text_slice(syntrel_blob_context*,syntrel_blob*,uint64_t,uint64_t,syntrel_blob**);
+syntrel_blob* syntrel_blob_trim(syntrel_blob_context*,syntrel_blob*);
+syntrel_blob* syntrel_blob_ascii_lower(syntrel_blob_context*,const syntrel_blob*);
+/* Borrowed constant patterns. The length excludes any trailing terminator. */
+uint64_t syntrel_blob_find_range(const syntrel_blob*,const syntrel_blob*,uint64_t start,uint64_t stop,int32_t reverse);
+uint64_t syntrel_blob_find_range_literal(const syntrel_blob*,const uint8_t*,uint64_t,uint64_t start,uint64_t stop,int32_t reverse);
+uint64_t syntrel_blob_find_literal(const syntrel_blob*,const uint8_t*,uint64_t,uint64_t bound,int32_t reverse,int32_t text);
+int32_t syntrel_blob_matches_literal(const syntrel_blob*,const uint8_t*,uint64_t,int32_t suffix);
+int32_t syntrel_blob_strip_literal(syntrel_blob_context*,syntrel_blob*,const uint8_t*,uint64_t,int32_t suffix,syntrel_blob**);
+int32_t syntrel_blob_split_literal(syntrel_blob_context*,const syntrel_blob*,const uint8_t*,uint64_t,int32_t last,syntrel_blob**,syntrel_blob**);
+int32_t syntrel_blob_eq_ascii_literal(const syntrel_blob*,const uint8_t*,uint64_t);
+int32_t syntrel_blob_eq_ignore_ascii_case(const syntrel_blob*,const syntrel_blob*);
 syntrel_blob* syntrel_blob_json_quote(syntrel_blob_context*,const syntrel_blob* text);
 /* Invalid token: null, status OK, next = 0. Resource failures have non-OK status. */
 syntrel_blob* syntrel_blob_json_read(syntrel_blob_context*,const syntrel_blob* data,uint64_t start,uint64_t* next);
@@ -55,6 +76,11 @@ uint64_t syntrel_blob_text_bounds(const syntrel_blob*,uint64_t offset,uint32_t t
 uint64_t syntrel_blob_scalar_length(const syntrel_blob*); /* valid UTF-8 required */
 uint64_t syntrel_blob_utf8_error_offset(const syntrel_blob*); /* UINT64_MAX = valid */
 int32_t syntrel_blob_is_utf8(const syntrel_blob*);
+/* Single-domain batches passed directly by generated code. Null slots are inert. */
+int32_t syntrel_blob_retain_one(syntrel_blob_context*,syntrel_blob*);
+int32_t syntrel_blob_release_one(syntrel_blob_context*,syntrel_blob*);
+int32_t syntrel_blob_retain_pair(syntrel_blob_context*,syntrel_blob*,syntrel_blob*);
+int32_t syntrel_blob_release_pair(syntrel_blob_context*,syntrel_blob*,syntrel_blob*);
 int32_t syntrel_blob_transfer(syntrel_blob_context*,syntrel_blob* const*,uint64_t,syntrel_blob* const*,uint64_t);
 #ifdef __cplusplus
 }

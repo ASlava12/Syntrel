@@ -1,0 +1,25 @@
+from std import json
+
+@derive(Deserialize)
+struct Reading:
+    value: Int
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var total = 0
+    var number = 0
+    with val rows = stdin.lines():
+        while true:
+            number += 1
+            match json.read_line::[Reading](inout rows):
+                case Ok(Some(reading)):
+                    total += reading.value
+                case Ok(None):
+                    break
+                case Err(json.ReadError.Binding(_)):
+                    stderr.write_line(f"Пропущена строка {number}")?
+                case Err(json.ReadError.File(_)):
+                    stderr.write_line(f"Ошибка чтения строки {number}")?
+                    return Ok(ExitStatus(1))
+    stdout.write_line(f"{total}")?
+    return Ok(ExitStatus(0))

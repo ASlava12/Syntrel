@@ -16,20 +16,20 @@ from log_reference import summarize
 
 
 @contextmanager
-def machine(image, directory=None):
-    # Only the kit or the application crosses the boundary. Neither image
-    # sees the build tree, a compiler cache or a network during this test.
-    volumes = [] if directory is None else [
-        "--mount", f"type=bind,src={directory},dst=/opt/New Lang SDK,readonly"]
+def machine(image, mounts=()):
+    # No build tree, compiler cache or network in either clean image.
+    volumes = []
+    for path, dest in mounts:
+        volumes += ["--mount", f"type=bind,src={path},dst={dest},readonly"]
     cid = subprocess.check_output([
         "docker", "run", "--pull=never", "--rm", "-d", "--network=none",
         "--read-only", "--tmpfs", "/tmp:exec,mode=1777", "--user", "1000:1000",
         "--workdir", "/tmp", *volumes,
         image, "sleep", "1800"], text=True, timeout=60).strip()
     try:
-        def run(*cmd, data=b"", expected=None):
+        def run(*cmd, data=b"", expected=None, timeout=90):
             p = subprocess.run(["docker", "exec", "-i", cid, *cmd], input=data,
-                               capture_output=True, timeout=90)
+                               capture_output=True, timeout=timeout)
             if expected is not None:
                 if (p.returncode, p.stdout, p.stderr) != expected:
                     raise AssertionError((cmd, expected, p.returncode, p.stdout[:500], p.stderr[:500]))
@@ -47,28 +47,57 @@ def machine(image, directory=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sdk", type=Path)
-    parser.add_argument("--developer-image", required=True, help="local image with g++ but no LLVM")
+    parser.add_argument("sdk", type=Path, help="trusted local Linux SDK directory or archive")
+    parser.add_argument("--previous-sdk", type=Path, help="trusted older archive for an offline upgrade test")
+    parser.add_argument("--sha256", help="expected digest for a trusted SDK archive")
+    parser.add_argument("--developer-image", required=True, help="local image with g++ and Python 3 but no LLVM")
     parser.add_argument("--runtime-image", default="ubuntu:26.04", help="local image without a compiler")
     parser.add_argument("--save-app", type=Path, help="keep the verified pilot at a new path")
     args = parser.parse_args()
     sdk = args.sdk.resolve(strict=True)
-    package = runpy.run_path(str(Path(__file__).with_name("package-sdk.py")))
-    package["verify"](sdk)
-    info = json.loads((sdk / "share/syntrel/sdk.json").read_text())
-    if info["system"] != "Linux":
-        parser.error("expected a Linux SDK")
+    installer = Path(__file__).resolve().with_name("package-sdk.py")
+    package = runpy.run_path(str(installer))
     point = "/opt/New Lang SDK"
-    cli = point + "/bin/syntrel"
-    source = point + "/share/syntrel/examples/log_summary.lsyn"
+    archive = sdk.is_file()
+    if archive:
+        mounts = [(sdk, "/opt/sdk.tar.gz"), (installer, "/opt/package-sdk.py")]
+        digest = args.sha256 if args.sha256 is not None else package["file_digest"](sdk)
+    else:
+        if args.sha256 is not None:
+            parser.error("--sha256 requires an archive")
+        package["verify"](sdk)
+        mounts = [(sdk, point)]
+    if args.previous_sdk:
+        if not archive:
+            parser.error("--previous-sdk requires an archive as the candidate")
+        previous = args.previous_sdk.resolve(strict=True)
+        if not previous.is_file():
+            parser.error("expected a previous SDK archive")
+        mounts.extend([(previous, "/opt/previous.tar.gz"),
+                       (installer.with_name("check-sdk-upgrade.py"), "/opt/check-sdk-upgrade.py")])
     sample = b'{"level":"INFO","message":"example"}\n'
     expected = summarize(io.BytesIO(sample))
-    with machine(args.developer_image, sdk) as run:
+    with machine(args.developer_image, mounts) as run:
         run("sh", "-ec", "command -v g++")
+        if archive:
+            home = "/tmp/Syntrel SDK"
+            run("python3", "-B", "/opt/package-sdk.py", "--install", "/opt/sdk.tar.gz",
+                "--sha256", digest, home)
+            point = home + "/current"
+            if args.previous_sdk:
+                result = run("python3", "-B", "/opt/check-sdk-upgrade.py",
+                             "/opt/previous.tar.gz", "/opt/sdk.tar.gz", timeout=600)
+                print("Offline upgrade", result.decode().splitlines()[-1], flush=True)
+        physical = run("readlink", "-f", point).decode().strip()
+        info = json.loads(run("cat", point + "/share/syntrel/sdk.json"))
+        if info["system"] != "Linux":
+            parser.error("expected a Linux SDK")
+        cli = point + "/bin/syntrel"
+        source = point + "/share/syntrel/examples/log_summary.lsyn"
         version = run(cli, "--version").decode().strip()
         if version != f'LLVM headers: {info["llvm"]}; LLVM runtime: {info["llvm"]}':
             raise AssertionError(version)
-        manifest = json.loads((sdk / "manifest.json").read_text())
+        manifest = json.loads(run("cat", point + "/manifest.json"))
         if manifest["format"] == 2:
             report = json.loads(run(cli, "--version", "--json"))
             if report != {"release": manifest["release"], "llvm_runtime": info["llvm"]}:
@@ -82,7 +111,7 @@ def main():
                 resolved[name] = posixpath.normpath(path.rsplit(" (0x", 1)[0])
         for item in info["host_packages"].values():
             for name in item["libraries"]:
-                if resolved.get(name) != f"{point}/{info['host_libraries']}/{name}":
+                if resolved.get(name) != f"{physical}/{info['host_libraries']}/{name}":
                     raise AssertionError((name, links))
         for mode in ("start", "start-jit"):
             run(cli, mode, source, data=sample, expected=expected)
@@ -95,7 +124,7 @@ def main():
                          'if command -v "$tool"; then exit 1; fi; done')
         run("sh", "-ec", "cat > summary && chmod +x summary", data=app)
         links = run("ldd", "/tmp/summary").decode()
-        if "not found" in links or "libLLVM" in links or point in links:
+        if any(token in links for token in ("not found", "libLLVM", point, physical)):
             raise AssertionError(links)
         for i, data in enumerate(corpus(), 1):
             expected = summarize(io.BytesIO(data))

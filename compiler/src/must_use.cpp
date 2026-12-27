@@ -1,7 +1,9 @@
 #include <llvm/ADT/SmallVector.h>
 #include "lang/hir.hpp"
 #include "access.hpp"
+#include "compiler_stack.hpp"
 #include <algorithm>
+#include <deque>
 #include <set>
 #include <map>
 
@@ -48,6 +50,9 @@ std::optional<bool> known_boolean(const Expression& e) {
         }
         return !stop;
     }
+    if (e.kind==ExprKind::PrefixChain && e.type==Type::boolean()) {
+        if (auto value=known_boolean(e.args.front())) return *value!=(e.steps.size()%2!=0);
+    }
     if (e.kind==ExprKind::Not) {
         if (auto value=known_boolean(e.args[0])) return !*value;
     }
@@ -70,6 +75,7 @@ std::optional<Obligation> place(const Expression& e) {
     return {};
 }
 class Checker {
+    compiler_stack::Guard stack_;
     const ResolvedFunction& fn_;
     const Signatures& dependencies_;
     bool closing_;
@@ -109,15 +115,46 @@ class Checker {
         }
         for (std::size_t i=0;i<fields.size();++i) if (!covered[i]) no_discard(fields[i],p.span);
     }
-    std::size_t work_{};
+    // A loop may be revisited while an enclosing loop reaches its fixed
+    // point. For a larger entry state the previous least fixed point is a
+    // lower bound, never a completed answer. Replay the body even on a hit
+    // so returns, cleanup and local do exits reach the current destinations.
+    struct LoopSeed {State entry,header;};
+    std::map<const Statement*,LoopSeed> loop_seeds_;
+    State loop_header(const Statement& loop,const State& entry) const {
+        auto header=entry;
+        auto found=loop_seeds_.find(&loop);
+        if (found==loop_seeds_.end()) return header;
+        const auto& prior=found->second.entry;
+        if (!std::includes(entry.pending.begin(),entry.pending.end(),prior.pending.begin(),prior.pending.end()))
+            return header;
+        for (const auto& [id,origin]:prior.moved) {
+            auto now=entry.moved.find(id);
+            if (now==entry.moved.end() || now->second!=origin) return header;
+        }
+        header.merge(found->second.header);
+        return header;
+    }
+    void remember_loop(const Statement& loop,const State& entry,const State& header) {
+        // The enclosing fixed point is the only consumer of these seeds.
+        // Do not retain snapshots across independent top-level loops.
+        if (loop_tails_.empty()) loop_seeds_.clear();
+        else if (entry!=header) loop_seeds_.insert_or_assign(&loop,LoopSeed{entry,header});
+    }
+    // Cache one successful transfer per active lexical frame. The input
+    // includes pending obligations and the exact origins of moved values.
+    struct ExitCleanup {std::size_t actions; State before,after;};
+    std::size_t cleanup_work_{},cleanup_nesting_{};
     std::vector<std::optional<LocalId>> loop_tails_;
     std::vector<std::size_t> loop_cleanup_depth_;
     struct CleanupScope {
         std::vector<LocalId> locals;
         std::vector<const Statement*> defers;
+        std::optional<ExitCleanup> transfer{};
     };
-    std::vector<CleanupScope> cleanup_;
-    struct LocalExit {std::size_t depth,loops; Maybe paths;};
+    std::deque<CleanupScope> cleanup_;
+    struct LocalExit {std::size_t depth,loops; Maybe paths; const Type& result;};
+    const Expression* evaluated_{};
     LocalExit* local_exit_{};
     void return_path(State& state,const Span& at,std::optional<std::size_t> end={}) {
         if (auto* exit=local_exit_) {
@@ -135,14 +172,20 @@ class Checker {
             empty(state,at);
         }
     }
-    void tick(const Span& s) {
-        if (++work_>2000000) throw Diagnostic("E_LIMIT","result-obligation analysis budget exceeded",s);
+    void cleanup_tick(const Span& s) {
+        // Deferred bodies can expand at every exit. Ordinary source visits
+        // and fixed-point iteration no longer spend the expansion budget.
+        if (cleanup_nesting_ && ++cleanup_work_>2000000)
+            throw Diagnostic("E_LIMIT","defer cleanup expansion exceeds result analysis budget",s);
     }
     [[noreturn]] void lost(const Obligation& p,const Span& at,std::string message) const {
         const auto& local=fn_.locals.at(p.first);
-        if (local.iteration_tail)
-            throw Diagnostic("E_MUST_USE","early exit may discard unvisited Result-bearing elements; complete the traversal",
-                at,{{"Result-bearing iteration begins here",local.span}});
+        if (local.iteration_tail) {
+            std::string reason="early exit may discard unvisited Result-bearing elements; complete the traversal";
+            if (local.type.is_collection() && local.type.elements.front().is_result())
+                reason+=" or use std.result.partition to keep all values and errors";
+            throw Diagnostic("E_MUST_USE",std::move(reason),at,{{"Result-bearing iteration begins here",local.span}});
+        }
         auto name=local.name;
         const Type* type=&local.type;
         for (auto i:p.second) {
@@ -224,8 +267,19 @@ class Checker {
     }
     void fresh(const Expression& e,bool consume) const {
         if (!consume) no_discard(e.type,e.span);
-        if (e.type.contains_result() && !consume)
-            throw Diagnostic("E_MUST_USE","result-producing expression must be handled, transferred, or explicitly ignored",e.span);
+        if (!consume && e.type.contains_result()) {
+            std::string message="result-producing expression must be handled, transferred, or explicitly ignored";
+            if (&e==evaluated_ && e.type.is_result()) {
+                const auto& target=local_exit_?local_exit_->result:fn_.signature.result;
+                const auto& error=e.type.type_arguments[1];
+                const bool inferred=!local_exit_ && (fn_.implicit_script || fn_.cell_output);
+                if (!cleanup_nesting_ && e.type.type_arguments[0]==Type::unit() &&
+                    (inferred || (target.is_result() && target.type_arguments[1]==error)))
+                    message+=". Append ? to propagate errors of type "+error.display()+" or handle them with match";
+                else message+=". Handle Ok and Err with match";
+            }
+            throw Diagnostic("E_MUST_USE",std::move(message),e.span);
+        }
     }
     void check_pending_argument(const Expression* earlier,const Expression& arg) const {
         if (!earlier || !propagates(arg)) return;
@@ -235,7 +289,8 @@ class Checker {
         throw Diagnostic("E_MUST_USE","separate result-bearing arguments from a later '?' into explicitly handled steps",arg.span);
     }
     void expression(const Expression& e,State& state,bool consume) {
-        tick(e.span);
+        stack_.check();
+        cleanup_tick(e.span);
         if (auto p=place(e)) {
             available(state,p->first,e.span);
             if (consume) clear(state,*p);
@@ -276,6 +331,26 @@ class Checker {
             fresh(e,consume);return;
         }
         switch (e.kind) {
+        case ExprKind::Equal: case ExprKind::NotEqual: {
+            const auto& left=e.args[0];
+            const auto& right=e.args[1];
+            // Comparing the complete outcome handles a plain Result. Equality
+            // can short-circuit before examining nested errors or resources.
+            const auto& type=left.type;
+            const bool handles=type.is_result() && !owns(type) &&
+                !type.type_arguments[0].contains_result() && !type.type_arguments[1].contains_result();
+            // A later ? can exit before the comparison. Keep named places
+            // pending on that path and reject an abandoned temporary.
+            // An explicit Ok/Err constructs the expected outcome locally.
+            if (handles && left.kind!=ExprKind::VariantConstruct && propagates(right)) {
+                if (!place(left))
+                    throw Diagnostic("E_MUST_USE","a later '?' could discard the left Result before comparison",
+                                     right.span,{{"evaluate the fallible step before this Result",left.span}});
+                expression(left,state,false);
+            } else expression(left,state,handles);
+            expression(right,state,handles);
+            return;
+        }
         case ExprKind::CheckedEntry:
             expression(e.args[0],state,consume);return;
         case ExprKind::If: {
@@ -324,11 +399,13 @@ class Checker {
         case ExprKind::Propagate: {
             // A typed do returns to language code, where ownership can
             // still be transferred. A script or cell diagnostic cannot.
-            const auto& error=e.args[0].type.type_arguments[1];
-            if (!local_exit_ && (fn_.implicit_script || fn_.cell_output) && owns(error))
-                throw Diagnostic("E_RESOURCE","propagating "+error.str()+" would discard an owned resource; handle the error and close the resource",e.span);
+            if (!local_exit_ && (fn_.implicit_script || fn_.cell_output) && e.args[0].type.is_result()) {
+                const auto& error=e.args[0].type.type_arguments[1];
+                if (owns(error))
+                    throw Diagnostic("E_RESOURCE","propagating "+error.str()+" would discard an owned resource; handle the error and close the resource",e.span);
+            }
             expression(e.args[0],state,true);
-            // The Err edge executes currently registered cleanup. The
+            // The Err or None edge executes currently registered cleanup. The
             // successful edge must not inherit those cleanup effects.
             auto failure=state;
             return_path(failure,e.span);
@@ -338,7 +415,7 @@ class Checker {
         case ExprKind::IdentityValue:
             if (e.mode(0)!=ParameterMode::Take) {expression(e.args[0],state,consume);return;}
             [[fallthrough]];
-        case ExprKind::Call: case ExprKind::IndirectCall: case ExprKind::ListAppendInout: {
+        case ExprKind::Call: case ExprKind::IndirectCall: case ExprKind::ListAppendInout: case ExprKind::ListInsertInout: case ExprKind::ListRemoveInout: {
             const Expression* pending_argument=nullptr;
             for (std::size_t i=0;i<e.args.size();++i) {
                 const auto& arg=e.args[i];auto mode=e.mode(i);
@@ -427,13 +504,28 @@ class Checker {
     }
     void leave_scope(State& state,std::size_t index,const Span& span,bool capture_cell=false,
                      bool returning=false,bool normal=true) {
-        auto frame=cleanup_.at(index);
+        auto& frame=cleanup_.at(index);
+        const auto actions=frame.defers.size();
+        // Break and continue apply the same transfer. The unvisited
+        // Result tail is checked separately on every break. A fallible
+        // close can start a new return on a loop edge, so replay it.
+        const bool cache=!normal && actions && !local_exit_ && !capture_cell &&
+            (returning || std::none_of(frame.defers.begin(),frame.defers.end(),
+                [](const auto* stmt){return stmt->fallible_cleanup.has_value();}));
+        if (cache && frame.transfer && frame.transfer->actions==actions && frame.transfer->before==state) {
+            state=frame.transfer->after;
+            return;
+        }
+        State before;
+        if (cache) before=state;
         const Span* failure=nullptr;
         for (auto it=frame.defers.rbegin();it!=frame.defers.rend();++it) {
-            tick((*it)->span);
+            ++cleanup_nesting_;
+            cleanup_tick((*it)->span);
             if (const auto& action=(*it)->fallible_cleanup; action && !returning && !(normal && action->result))
                 failure=&(*it)->span;
             auto result=scoped((*it)->body,std::move(state),(*it)->span);
+            --cleanup_nesting_;
             if (!result.normal)
                 throw Diagnostic("E_INTERNAL","defer escaped its cleanup boundary",(*it)->span);
             state=std::move(*result.normal);
@@ -441,11 +533,12 @@ class Checker {
         if (capture_cell)
             for (auto id:fn_.cell_output->bindings) available(state,id,span);
         for (auto id:frame.locals) {
-            tick(span);
+            cleanup_tick(span);
             auto it=state.pending.lower_bound({id,{}});
             if (it!=state.pending.end() && it->first==id) lost(*it,span,"unhandled result leaving its scope");
             state.moved.erase(id);
         }
+        if (cache) frame.transfer=ExitCleanup{actions,std::move(before),state};
         if (failure) {
             auto failed=state;
             return_path(failed,*failure,index);
@@ -465,7 +558,7 @@ class Checker {
         return out;
     }
     void pattern_reads(const TypedPattern& pattern,const State& state) {
-        tick(pattern.span);
+        cleanup_tick(pattern.span);
         if (pattern.kind==PatternKind::Value && pattern.local)
             available(state,*pattern.local,pattern.span);
         for (const auto& child:pattern.children) pattern_reads(child,state);
@@ -524,7 +617,7 @@ class Checker {
         return out;
     }
     Flow statement(const Statement& s,State state) {
-        tick(s.span);
+        cleanup_tick(s.span);
         if (s.local && (!s.target_path.empty() || compound_operation(s.kind) || s.match_compound))
             available(state,*s.local,s.span);
         for (const auto& step:s.target_path)
@@ -538,9 +631,16 @@ class Checker {
         case StmtKind::Ignore:
             no_discard(s.expressions[0].type,s.span);
             expression(s.expressions[0],state,true); break;
-        case StmtKind::Evaluate:
+        case StmtKind::Evaluate: {
+            // A postfix ? can repair the whole statement, but inserting one
+            // in a nested operand could change a required argument type.
+            auto previous=evaluated_;
+            evaluated_=&s.expressions[0];
             expression(s.expressions[0],state,false);
-            fresh(s.expressions[0],false); break;
+            fresh(s.expressions[0],false);
+            evaluated_=previous;
+            break;
+        }
         case StmtKind::Return:
             if (!s.expressions.empty()) expression(s.expressions[0],state,true);
             return_path(state,s.span); return {};
@@ -562,7 +662,7 @@ class Checker {
             unwind(state,loop_cleanup_depth_.back(),s.span);
             return {{},{},std::move(state)};
         case StmtKind::LocalBlock: {
-            LocalExit exit{cleanup_.size(),loop_tails_.size(),{}};
+            LocalExit exit{cleanup_.size(),loop_tails_.size(),{},fn_.locals.at(*s.local).type};
             auto previous=local_exit_;
             local_exit_=&exit;
             auto body=scoped(s.body,std::move(state),s.span);
@@ -597,7 +697,7 @@ class Checker {
                 if (s.remaining) clear(state,{*s.remaining,{}});
             }
             if (source.type.is_array() && !source.type.extent) break;
-            auto header=state;
+            auto header=loop_header(s,state);
             std::vector<LocalId> binders;
             pattern_ids(*s.pattern,binders);
             for (;;) {
@@ -624,6 +724,7 @@ class Checker {
                 if (body.normal) next.merge(*body.normal);
                 if (body.continues) next.merge(*body.continues);
                 if (next==header) {
+                    remember_loop(s,state,header);
                     Flow out{std::move(header),{},{}};
                     join(out.normal,body.breaks);
                     return out;
@@ -634,7 +735,7 @@ class Checker {
         case StmtKind::While: {
             // Least fixed point of possible pending obligations at the loop
             // header, including zero iterations and all continue edges.
-            auto header=state;
+            auto header=loop_header(s,state);
             for (;;) {
                 auto after_test=header;
                 expression(s.expressions[0],after_test,false);
@@ -648,7 +749,11 @@ class Checker {
                 if (body.normal) next.merge(*body.normal);
                 if (body.continues) next.merge(*body.continues);
                 if (next==header) {
-                    Flow out{std::move(after_test),{},{}};
+                    remember_loop(s,state,header);
+                    Flow out{};
+                    // A literal true loop can exit through break but never
+                    // before its first test/body. The false literal returned above.
+                    if (s.expressions[0].kind!=ExprKind::Literal) out.normal=std::move(after_test);
                     join(out.normal,body.breaks);
                     return out;
                 }

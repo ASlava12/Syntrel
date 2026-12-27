@@ -1,0 +1,36 @@
+from std import net
+
+function run() -> Result[Unit, net.Error]:
+    val server = net.listen_local()?
+    defer:
+        net.Listener.close(take server)
+    val port = server.port()?
+    match net.listen_local(port):
+        case Err(net.Error.AddressInUse):
+            pass
+        case Err(e):
+            return Err(e)
+        case Ok(other):
+            net.Listener.close(take other)
+            assert false
+    ignore stdout.write_line(f"{port}")
+    for _ in [0, 1]:
+        val client = server.accept()?
+        defer:
+            net.Connection.close(take client)
+        while true:
+            match client.read()?:
+                case None:
+                    break
+                case Some(data):
+                    client.write_all(data)?
+        client.write_all("done".encode_utf8())?
+    return Ok(())
+
+@entry
+function main() -> ExitStatus:
+    match run():
+        case Ok(_):
+            return ExitStatus(0)
+        case Err(_):
+            return ExitStatus(1)

@@ -31,11 +31,29 @@ ReadResult next_text(Streams&,uint64_t headroom,uint64_t& remaining);
 ReadResult next(Streams&,uint64_t headroom,uint64_t& remaining);
 void end(Streams&);
 void end_parent(Streams&);
-ReadResult read(std::string_view path,uint64_t maximum,uint64_t headroom,uint64_t& remaining,bool text);
+// Optional rendezvous after opening a regular file. A gated read must
+// match its advertised length and never grows its allocation beyond it.
+struct ReadGate {
+    void* state{};
+    bool (*allow)(void*,uint64_t){};
+};
+ReadResult read_at(std::string_view path,uint64_t offset,uint64_t count,uint64_t maximum,uint64_t headroom,uint64_t& remaining,ReadGate gate={});
+ReadResult read(std::string_view path,uint64_t maximum,uint64_t headroom,uint64_t& remaining,bool text,ReadGate gate={});
 // Scoped workers only see immutable paths and private byte buffers.
 void read_group_masked(const std::string_view* paths,uint32_t count,uint32_t text_mask,uint32_t checked,
                        uint64_t maximum,uint64_t headroom,uint64_t& remaining,ReadResult* results);
 void read_group(const std::string_view* paths,uint32_t count,uint32_t text_mask,bool propagate,
                 uint64_t maximum,uint64_t headroom,uint64_t& remaining,ReadResult* results);
+// Borrowed for one synchronous operation. Blocks are immutable through the last write.
+struct Blocks {
+    const void* source;
+    std::size_t count;
+    std::string_view (*at)(const void*,std::size_t);
+};
+syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,uint64_t expected,
+                                  std::string_view prefix,bool replace);
+syntrel_file_status write_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,bool sync_data);
+syntrel_file_status append(std::string_view path,std::string_view bytes,uint64_t& remaining,uint64_t expected,
+                           std::string_view prefix={},bool replace=false);
 syntrel_file_status write(std::string_view path,std::string_view bytes,uint64_t& remaining,bool sync_data=false);
 }

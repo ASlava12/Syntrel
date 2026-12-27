@@ -29,25 +29,32 @@ enum ReportError:
     InvalidNumber(path: Text, line: Int, cause: numbers.IntParseError)
 
 function read_batch(path: Text) -> Result[Stats, ReportError]:
-    val content = match files.read_text(path):
-        case Ok(value):
-            value
-        case Err(error):
-            return Err(ReportError.File(path, error))
-
     var stats = Stats()
     var line_number = 0
-    for line in text.lines(content):
-        line_number += 1
-        val raw = line |> text.trim
-        if raw == "":
+    var invalid: Option[ReportError] = None
+    for row in files.lines(path):
+        # Finish reading after a parse error so file errors still take precedence.
+        val line = row.map_error(error => ReportError.File(path, error))?
+        if invalid != None:
             continue
-        match numbers.parse_int(raw):
-            case Ok(number):
-                stats.count += 1
-                stats.total += number
-            case Err(error):
-                return Err(ReportError.InvalidNumber(path, line_number, error))
+        # files.lines handles LF and CRLF. Keep standalone CR as a line break too.
+        for part in text.split(line, "\r"):
+            line_number += 1
+            val raw = text.trim(part)
+            if raw.is_empty():
+                continue
+            match numbers.parse_int(raw):
+                case Ok(number):
+                    stats.count += 1
+                    stats.total += number
+                case Err(error):
+                    invalid = Some(ReportError.InvalidNumber(path, line_number, error))
+                    break
+    match invalid:
+        case Some(error):
+            return Err(error)
+        case None:
+            pass
     return Ok(stats)
 
 @entry

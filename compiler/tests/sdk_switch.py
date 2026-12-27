@@ -280,6 +280,115 @@ class TestSDK(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     deps("compiler")
 
+    def legacy_kit(self):
+        for folder in ("bin", "share", "lib"):
+            (self.a / folder / "syntrel").rename(self.a / folder / "new-lang")
+        metadata = self.a / "share/new-lang/sdk.json"
+        info = json.loads(metadata.read_text())
+        info.update(name="new-lang", version="0.3.1")
+        metadata.write_text(json.dumps(info))
+        seal(self.a)
+
+    def test_legacy_selection(self):
+        self.legacy_kit()
+        switch(self.home, self.a)
+        journal = self.home / ".syntrel-selection.json"
+        old = self.home / ".new-lang-selection.json"
+        journal.rename(old)
+        original = old.read_bytes()
+        replace = os.replace
+
+        def fail(src, dst):
+            if dst == self.current:
+                raise OSError("interrupted")
+            replace(src, dst)
+
+        with patch.object(os, "replace", fail), self.assertRaisesRegex(OSError, "interrupted"):
+            self.update("next")
+        self.assertEqual(self.current.resolve(), self.a)
+        new = self.update("next")
+        switch(self.home, None)
+        self.assertEqual(self.current.resolve(), self.a)
+        self.assertEqual(old.read_bytes(), original)
+        self.assertEqual(sdk["read_selection"](self.home)[1]["path"], str(new))
+        journal.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "invalid SDK selection"):
+            sdk["read_selection"](self.home)
+
+    def test_legacy_archive(self):
+        self.legacy_kit()
+        archive = self.root / "old.tar.gz"
+        sdk["archive_sdk"](self.a, archive)
+        with tarfile.open(archive) as tar:
+            self.assertIn("new-lang-sdk/bin/new-lang", tar.getnames())
+        sdk["install"](self.home, archive)
+        first = self.current.resolve()
+        self.assertEqual(sdk["pilot_source"](first), first / "share/new-lang/examples/log_summary.lang")
+        self.assertEqual((first / "manifest.json").read_bytes(), (self.a / "manifest.json").read_bytes())
+        self.update("next")
+        switch(self.home, None)
+        self.assertEqual(self.current.resolve(), first)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            sdk["update"](first, self.root, "Release")
+
+    def test_mixed_layout(self):
+        self.legacy_kit()
+        other = self.a / "share/syntrel"
+        other.mkdir()
+        (other / "sdk.json").write_text("{}")
+        seal(self.a)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            switch(self.home, self.a)
+        self.assertFalse(self.current.exists())
+
+    def test_install_archive(self):
+        install = sdk["install"]
+        first, second = self.root / "first.tar.gz", self.root / "second.tar.gz"
+        (self.b / "revision").write_text("new")
+        seal(self.b)
+        sdk["archive_sdk"](self.a, first)
+        sdk["archive_sdk"](self.b, second)
+        install(self.home, first, sdk["file_digest"](first))
+        old = self.current.resolve()
+        install(self.home, second)
+        new = self.current.resolve()
+        self.assertNotEqual(old, new)
+        self.assertEqual((new / "revision").read_text(), "new")
+        install(self.home, second)
+        switch(self.home, None)
+        self.assertEqual(self.current.resolve(), old)
+        install(self.home, second)
+        self.assertEqual(self.current.resolve(), new)
+
+    def test_failed_install_keeps_rollback(self):
+        old, active = self.update("previous"), self.update("active")
+        archive = self.root / "kit.tar.gz"
+        sdk["archive_sdk"](self.a, archive)
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            sdk["install"](self.home, archive, "0" * 64)
+        archive.write_bytes(archive.read_bytes()[:-4])
+        with self.assertRaises(EOFError):
+            sdk["install"](self.home, archive)
+        for name, kind in (("bin/syntrel", tarfile.REGTYPE), ("link", tarfile.SYMTYPE),
+                           ("../outside", tarfile.REGTYPE)):
+            with self.subTest(name=name), tarfile.open(archive, "w:gz") as tar:
+                tar.addfile(tarfile.TarInfo("syntrel-sdk/bin/syntrel"))
+                member = tarfile.TarInfo("syntrel-sdk/" + name)
+                member.type = kind
+                tar.addfile(member)
+            with self.assertRaises((ValueError, FileExistsError)):
+                sdk["install"](self.home, archive)
+        self.assertFalse((self.root / "outside").exists())
+        (self.b / "bin/syntrel").write_text("#!/bin/sh\necho wrong\n")
+        seal(self.b)
+        bad = self.root / "bad.tar.gz"
+        sdk["archive_sdk"](self.b, bad)
+        with self.assertRaisesRegex(ValueError, "LLVM runtime mismatch"):
+            sdk["install"](self.home, bad)
+        self.assertEqual(self.current.resolve(), active)
+        switch(self.home, None)
+        self.assertEqual(self.current.resolve(), old)
+
     def test_export(self):
         archive = sdk["archive_sdk"]
         one, two = self.root / "one.tar.gz", self.root / "two.tar.gz"

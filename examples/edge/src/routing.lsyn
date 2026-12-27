@@ -1,0 +1,122 @@
+module routing
+from std.collections import Index
+
+@derive(Serialize, StrictDeserialize)
+public struct Route:
+    path: Text
+    body: Text
+
+public struct Site:
+    module owner: Text
+    module revision: Int
+    module routes: Index[Text, Text]
+
+public struct Snapshot:
+    module var sites: Index[Text, Site]
+
+public enum Problem:
+    InvalidGrant
+    DuplicateHost
+    Forbidden
+    StaleRevision
+    InvalidPath
+    DuplicatePath
+
+public const CHALLENGE: Text = "/.well-known/acme-challenge/"
+
+public enum Response:
+    Misdirected
+    Missing
+    Reply(body: Text)
+
+public function empty_snapshot() -> Snapshot:
+    effects []
+    return Snapshot(Index())
+
+# Administrator input only. Hostnames are already verified and canonical.
+public function provision(grants: List[(Text, Text)]) -> Result[Snapshot, Problem]:
+    effects []
+    var sites: Index[Text, Site] = Index()
+    for (host, owner) in grants:
+        if host.is_empty() or owner.is_empty():
+            return Err(Problem.InvalidGrant)
+        if not sites.insert(host, Site(owner, 0, Index())):
+            return Err(Problem.DuplicateHost)
+    return Ok(Snapshot(sites))
+
+# Serialized control plane. Actor is supplied by the caller, never by the site file.
+function replace(borrow current: Snapshot, actor: Text, host: Text, expected: Int, entries: List[Route]) -> Result[Snapshot, Problem]:
+    effects []
+    val site = current.sites.get(host).ok_or(Problem.Forbidden)?
+    if actor != site.owner:
+        return Err(Problem.Forbidden)
+    if expected != site.revision:
+        return Err(Problem.StaleRevision)
+    val routes = make_routes(entries)?
+    var sites = current.sites
+    if not sites.replace(host, Site(actor, expected + 1, routes)):
+        return Err(Problem.Forbidden)
+    return Ok(Snapshot(sites))
+
+# Entries can only be inserted through the same checks as publish.
+public struct RouteTable:
+    module var entries: Index[Text, Text] = Index()
+
+public function add_route(inout table: RouteTable, entry: Route) -> Result[Unit, Problem]:
+    if not entry.path.starts_with("/") or entry.path.contains("?") or entry.path.contains("#"):
+        return Err(Problem.InvalidPath)
+    if entry.path.starts_with(CHALLENGE):
+        return Err(Problem.InvalidPath)
+    if not table.entries.insert(entry.path, entry.body):
+        return Err(Problem.DuplicatePath)
+    return Ok(())
+
+function make_routes(entries: List[Route]) -> Result[Index[Text, Text], Problem]:
+    effects []
+    var table = RouteTable()
+    for entry in entries:
+        add_route(inout table, entry)?
+    return Ok(table.entries)
+
+# Operator only. Never change the owner or routes of an existing site.
+public function add_site(inout draft: Snapshot, host: Text, owner: Text, table: RouteTable) -> Result[Unit, Problem]:
+    if host.is_empty() or owner.is_empty():
+        return Err(Problem.InvalidGrant)
+    if not draft.sites.insert(host, Site(owner, 1, table.entries)):
+        return Err(Problem.DuplicateHost)
+    return Ok(())
+
+# Exact matches on pre-parsed request fields. No implicit default tenant.
+public function dispatch(borrow current: Snapshot, sni: Text, host: Text, path: Text) -> Response:
+    effects []
+    if sni != host:
+        return Response.Misdirected
+    return dispatch_http(current, host, path)
+
+# Plain HTTP has no TLS identity. Only exact provisioned authorities are routed.
+public function dispatch_http(borrow current: Snapshot, host: Text, path: Text) -> Response:
+    effects []
+    match current.sites.get(host):
+        case None:
+            return Response.Misdirected
+        case Some(site):
+            match site.routes.get(path):
+                case Some(body):
+                    return Response.Reply(body)
+                case None:
+                    return Response.Missing
+
+# One owner of the mutable pointer. Publish only after every check succeeds.
+public function publish(inout current: Snapshot, actor: Text, host: Text, expected: Int, entries: List[Route]) -> Result[Int, Problem]:
+    val next = replace(current, actor, host, expected, entries)?
+    current = next
+    return Ok(expected + 1)
+
+# A trusted, statically linked handler only receives the resolved response body.
+public function serve(borrow current: Snapshot, sni: Text, host: Text, path: Text, handler: (Text) -> Text effects []) -> Response:
+    effects []
+    match dispatch(current, sni, host, path):
+        case Response.Reply(body):
+            return Response.Reply(handler(body))
+        case other:
+            return other

@@ -25,6 +25,16 @@ inline std::string assertion_description(std::string_view message) {
     }
     return description;
 }
+// A site tag, not a new ABI status. Old objects without metadata keep
+// the generic bounds message. Only a failing bounds check uses this hint.
+inline constexpr std::string_view text_bounds_site="Text";
+inline std::string sequence_bounds_message(bool slice,bool text) {
+    std::string message=slice?"slice bound is out of bounds":"sequence index is out of bounds";
+    if (text) message+=slice?
+        ". Text slice bounds count Unicode scalars. Use scalar_length() for the end of the text. byte_length() counts UTF-8 bytes":
+        ". Text indices count Unicode scalars. Use an index from 0 up to but excluding scalar_length(). byte_length() counts UTF-8 bytes";
+    return message;
+}
 inline NativeStatusText native_status_text(int32_t status,std::string_view arithmetic={},std::string_view diagnostic={}) {
     switch (status) {
     case SYNTREL_OVERFLOW:
@@ -47,8 +57,8 @@ inline NativeStatusText native_status_text(int32_t status,std::string_view arith
     case SYNTREL_ASSERTION: return {"E_ASSERT",assertion_description(diagnostic),NativeLocation::Site};
     case SYNTREL_CONSTRAINT: return {"E_CONSTRAINT","value violates distinct type constraint",NativeLocation::Site};
     case SYNTREL_INVARIANT: return {"E_INVARIANT","structure invariant failed",NativeLocation::Site};
-    case SYNTREL_INDEX: return {"E_INDEX","sequence index is out of bounds",NativeLocation::Site};
-    case SYNTREL_SLICE_BOUNDS: return {"E_INDEX","slice bound is out of bounds",NativeLocation::Site};
+    case SYNTREL_INDEX: return {"E_INDEX",sequence_bounds_message(false,diagnostic==text_bounds_site),NativeLocation::Site};
+    case SYNTREL_SLICE_BOUNDS: return {"E_INDEX",sequence_bounds_message(true,diagnostic==text_bounds_site),NativeLocation::Site};
     case SYNTREL_SLICE_STEP: return {"E_SLICE","slice step must not be zero",NativeLocation::Site};
     case SYNTREL_PROCESS_ATTEMPT_LIMIT: return {"E_LIMIT","process capture attempt budget exhausted",NativeLocation::Site};
     case SYNTREL_CHUNK_SIZE: return {"E_ARGUMENT","file chunk size must be positive",NativeLocation::Site};

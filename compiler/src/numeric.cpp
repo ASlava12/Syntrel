@@ -1,5 +1,6 @@
 #include "lang/numeric.hpp"
 #include "lang/decimal.hpp"
+#include "lang/float_runtime.h"
 #include "lang/float_spelling.hpp"
 #include <algorithm>
 #include <bit>
@@ -28,7 +29,6 @@ void validate_float_spelling(std::string_view text,const Span& span) {
     using detail::FloatSpelling;
     switch (detail::check_float_spelling(text)) {
     case FloatSpelling::Valid: return;
-    case FloatSpelling::TooLong: throw Diagnostic("E_LIMIT","decimal Float literal exceeds spelling budget",span);
     case FloatSpelling::Digit: throw Diagnostic("E_LITERAL","expected a decimal digit in Float literal",span);
     case FloatSpelling::Separator: throw Diagnostic("E_LITERAL","numeric separator must be between digits",span);
     case FloatSpelling::LeadingZero: throw Diagnostic("E_LITERAL","decimal Float literal cannot have a leading zero",span);
@@ -43,9 +43,8 @@ Value parse_float(std::string_view text,Type target,const Span& span) {
     else if (text=="nan") value=llvm::APFloat::getQNaN(semantics(target));
     else {
         validate_float_spelling(text,span);
-        std::string spelling;
-        for (char c:text) if (c!='_') spelling.push_back(c);
-        auto parsed=value.convertFromString(spelling,nearest);
+        const detail::FloatDecimal spelling(text);
+        auto parsed=value.convertFromString(llvm::StringRef(spelling.data,spelling.size),nearest);
         if (!parsed) {
             llvm::consumeError(parsed.takeError());
             throw Diagnostic("E_LITERAL","invalid decimal Float literal",span);

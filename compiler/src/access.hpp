@@ -42,19 +42,6 @@ inline std::optional<std::uint64_t> literal_index(const Expression& e) {
         return {};
     return e.literal->bits.getZExtValue();
 }
-inline bool overlap(const Place& a,const Place& b) {
-    if (a.root!=b.root) return false;
-    for (std::size_t i=0;i<std::min(a.path.size(),b.path.size());++i) {
-        const auto& x=a.path[i];const auto& y=b.path[i];
-        if (x.field && y.field) {if (x.field!=y.field) return false;}
-        else if (x.index && y.index) {
-            auto xi=literal_index(*x.index),yi=literal_index(*y.index);
-            if (!xi || !yi) return true;
-            if (xi!=yi) return false;
-        } else return true;
-    }
-    return true;
-}
 inline std::string noncopyable_key(const std::string& owner) {
     return "<noncopyable:"+owner+">";
 }

@@ -1,0 +1,398 @@
+from std import json, net, reader
+import http1
+from std.collections import Map
+from routing import empty_snapshot, add_site, add_route, RouteTable, Problem, dispatch_http, CHALLENGE, Route, Snapshot, Response
+from banner import render
+from proof import valid_answer
+
+@derive(Serialize, StrictDeserialize)
+struct Proof:
+    token: Text
+    answer: Text
+
+# Only the operator supplies the manifest and filesystem paths.
+@derive(StrictDeserialize)
+struct Grant:
+    host: Text
+    owner: Text
+    file: Option[Text]
+    routes: Option[List[Route]]
+    proof: Option[Proof]
+
+# The group cursor delivers routes separately, even when they precede host.
+@derive(StrictDeserialize)
+struct Header:
+    host: Text
+    owner: Text
+    file: Option[Text]
+    proof: Option[Proof]
+
+@derive(Serialize)
+struct PublishedSite:
+    host: Text
+    owner: Text
+    routes: List[Route]
+    proof: Option[Proof]
+
+@derive(StrictDeserialize)
+struct Request:
+    host: Text
+    path: Text
+    managed: Bool
+    proof: Option[Proof]
+
+@derive(Serialize)
+struct Ready:
+    status: Int
+    body: Text
+    hosts: List[Text]
+    owners: List[Text]
+
+@derive(Serialize)
+struct Reply:
+    status: Int
+    body: Text
+
+function answer(borrow table: Snapshot, borrow proofs: Map[Text, Proof], request: Request) -> Reply:
+    effects []
+    if request.path.starts_with(CHALLENGE):
+        val selected = if request.managed:
+            request.proof
+        else:
+            proofs.get(request.host)
+        if case Some(proof) = selected if request.path == CHALLENGE + proof.token:
+            return Reply(200, proof.answer)
+        return Reply(404, "Not found")
+    match dispatch_http(table, request.host, request.path):
+        case Response.Misdirected:
+            return Reply(421, "Unknown site")
+        case Response.Missing:
+            return Reply(404, "Not found")
+        case Response.Reply(body):
+            return Reply(200, body)
+
+function read_problem(path: Text, error: json.ReadError) -> Text:
+    match error:
+        case json.ReadError.Binding(json.BindError.UnknownField(key, offset)):
+            return f"{path} at byte {offset}: unknown field {key}"
+        case _:
+            return f"{path}: cannot read configuration"
+
+enum Pending:
+    Reading(buffer: reader.FrameBuffer)
+    Ready(data: Bytes)
+
+# Consume at most one frame per event. Sent resumes a pipelined request.
+function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending], borrow table: Snapshot, borrow proofs: Map[Text, Proof]) -> Result[Unit, net.Error]:
+    val next = match pending.remove(peer.id()):
+        case Some(Pending.Reading(buffer)):
+            http1.resume(buffer, chunk)
+        case Some(Pending.Ready(data)):
+            http1.frame(data)
+        case None:
+            if chunk.is_empty():
+                return Ok(())
+            http1.frame(chunk)
+    match next:
+        case http1.Frame.Partial(buffer):
+            ignore pending.put(peer.id(), Pending.Reading(buffer))
+            return Ok(())
+        case http1.Frame.Invalid:
+            return server.send(peer, http1.response(400, "Bad request", false, true), true)
+        case http1.Frame.Complete(request, rest):
+            if request.method != "GET" and request.method != "HEAD":
+                return server.send(peer, http1.response(405, "Method not allowed", false, true), true)
+            val reply = answer(table, proofs, Request(request.host, request.path, false, None))
+            if not request.close and not rest.is_empty():
+                ignore pending.put(peer.id(), Pending.Ready(rest))
+            val header = http1.response(reply.status, reply.body, true, request.close)
+            if request.method == "HEAD":
+                return server.send(peer, header, request.close)
+            return server.send_pair(peer, header, reply.body.encode_utf8(), request.close)
+
+struct Config:
+    var table: Snapshot
+    var proofs: Map[Text, Proof]
+    var hosts: List[Text]
+    var owners: List[Text]
+    var bundle: List[PublishedSite]
+
+struct LoadError:
+    status: ExitStatus
+    message: Text
+
+function begin_load(manifest: Text) -> Result[json.ArrayReader, LoadError]:
+    val input = match files.read_text(manifest):
+        case Ok(value):
+            value
+        case Err(_):
+            return Err(LoadError(ExitStatus(2), f"{manifest}: cannot read configuration"))
+    return json.array_reader(input).map_error(e => LoadError(ExitStatus(2), read_problem(manifest, json.ReadError.Binding(e))))
+
+function blank() -> Config:
+    return Config(empty_snapshot(), Map(), [], [], [])
+
+# Both startup and reload stage the same validated representation.
+function stage(manifest: Text, grant: Header, table: RouteTable, inout draft: Config) -> Result[Unit, LoadError]:
+    if case Some(proof) = grant.proof:
+        if not valid_answer(proof.token, proof.answer):
+            return Err(LoadError(ExitStatus(7), f"{manifest}: invalid proof for {grant.host}"))
+        ignore draft.proofs.put(grant.host, proof)
+    match add_site(inout draft.table, grant.host, grant.owner, table):
+        case Err(Problem.DuplicateHost) | Err(Problem.InvalidGrant):
+            return Err(LoadError(ExitStatus(3), f"{manifest}: invalid or duplicate grant"))
+        case Err(_):
+            return Err(LoadError(ExitStatus(5), f"{manifest}: invalid or duplicate route for {grant.host}"))
+        case Ok(_):
+            pass
+    draft.hosts.append(grant.host)
+    draft.owners.append(grant.owner)
+    return Ok(())
+
+function load(manifest: Text, collect: Bool = false, checking: Bool = false) -> Result[Config, LoadError]:
+    var input = begin_load(manifest)?
+    var draft = blank()
+    while true:
+        val grant = match json.read_item::[Grant](inout input):
+            case Ok(None):
+                break
+            case Ok(Some(value)):
+                value
+            case Err(error):
+                return Err(LoadError(ExitStatus(2), read_problem(manifest, json.ReadError.Binding(error))))
+        val routes = match (grant.file, grant.routes):
+            case (Some(path), None):
+                match json.read_file::[List[Route]](path):
+                    case Ok(items):
+                        items
+                    case Err(error):
+                        return Err(LoadError(ExitStatus(4), read_problem(path, error)))
+            case (None, Some(items)):
+                items
+            case _:
+                return Err(LoadError(ExitStatus(4), f"{manifest}: choose file or routes for {grant.host}"))
+        if collect:
+            draft.bundle.append(PublishedSite(grant.host, grant.owner, routes, grant.proof))
+        var table = RouteTable()
+        for entry in routes:
+            val selected = if collect or checking:
+                entry
+            else:
+                Route(entry.path, render(entry.body))
+            if add_route(inout table, selected).is_err():
+                return Err(LoadError(ExitStatus(5), f"{manifest}: invalid or duplicate route for {grant.host}"))
+        stage(manifest, Header(grant.host, grant.owner, grant.file, grant.proof), table, inout draft)?
+    return Ok(draft)
+
+function local_http(manifest: Text, limit: UInt[32]) -> Result[ExitStatus, net.Error]:
+    val server = net.serve_local(timeout_ms = 5000)?
+    defer:
+        net.Server.close(take server)
+    server.set_connection_limit(limit)?
+    while true:
+        server.watch_file(manifest)?
+        match load(manifest):
+            case Ok(config):
+                if not server.file_changed()?:
+                    return serve_config(server, manifest, config)
+            case Err(problem):
+                if not server.file_changed()?:
+                    return Ok(problem.status)
+    return Ok(ExitStatus(8))
+
+function serve_config(borrow server: net.Server, manifest: Text, initial: Config) -> Result[ExitStatus, net.Error]:
+    var active = initial
+    val port = server.port()?
+    if stdout.write_line(f"127.0.0.1:{port}").is_err():
+        return Err(net.Error.IoFailure)
+    var pending: Map[UInt[64], Pending] = Map()
+    while true:
+        match server.wait_or_change()?:
+            case None:
+                if case Some(candidate) = reload(server, manifest, inout pending, active)?:
+                    active = candidate
+                    ignore stdout.write_line("reloaded")
+            case Some(event):
+                service(server, event, inout pending, active)?
+    return Ok(ExitStatus(0))
+
+function service(borrow server: net.Server, event: net.Event, inout pending: Map[UInt[64], Pending], borrow active: Config) -> Result[Unit, net.Error]:
+    match event:
+        case net.Event.Data(peer, chunk):
+            advance(server, peer, chunk, inout pending, active.table, active.proofs)?
+        case net.Event.Sent(peer):
+            advance(server, peer, b"", inout pending, active.table, active.proofs)?
+        case net.Event.Closed(peer):
+            ignore pending.remove(peer.id())
+        case net.Event.TimedOut(peer):
+            ignore pending.remove(peer.id())
+    return Ok(())
+
+# Drain exactly one read while the active snapshot keeps serving requests.
+function background(borrow server: net.Server, path: Text, inout pending: Map[UInt[64], Pending], borrow active: Config) -> Result[Option[Bytes], net.Error]:
+    if server.start_read(path).is_err():
+        return Ok(None)
+    while true:
+        match server.wait_read()?:
+            case net.ReadEvent.Network(event):
+                service(server, event, inout pending, active)?
+            case net.ReadEvent.Loaded(data):
+                return Ok(Some(data))
+            case net.ReadEvent.Failed(_):
+                return Ok(None)
+    return Ok(None)
+
+function reject() -> Result[Option[Config], net.Error]:
+    ignore stdout.write_line("rejected")
+    return Ok(None)
+
+function yield_route(borrow server: net.Server, inout pending: Map[UInt[64], Pending], borrow active: Config) -> Result[Unit, net.Error]:
+    match server.wait_for(0)?:
+        case None:
+            pass
+        case Some(event):
+            service(server, event, inout pending, active)?
+    return Ok(())
+
+function append_static(inout table: RouteTable, entry: Route) -> Bool:
+    return add_route(inout table, Route(entry.path, render(entry.body))).is_ok()
+
+function reload(borrow server: net.Server, manifest: Text, inout pending: Map[UInt[64], Pending], borrow active: Config) -> Result[Option[Config], net.Error]:
+    val bytes = background(server, manifest, inout pending, active)?
+    if server.file_changed()?:
+        return Ok(None)
+    var input = match bytes:
+        case Some(data):
+            match json.group_reader_bytes(data, "routes"):
+                case Ok(source):
+                    source
+                case Err(_):
+                    return reject()
+        case None:
+            return reject()
+    var draft = blank()
+    var table = RouteTable()
+    while true:
+        val (grant, inline_routes) = match json.read_group::[Header, Route](inout input):
+            case Err(_):
+                return reject()
+            case Ok(None):
+                if server.file_changed()?:
+                    return Ok(None)
+                return Ok(Some(draft))
+            case Ok(Some(json.Group.Item(entry))):
+                if not append_static(inout table, entry):
+                    return reject()
+                yield_route(server, inout pending, active)?
+                continue
+            case Ok(Some(json.Group.End(header, present))):
+                (header, present)
+        match (grant.file, inline_routes):
+            case (Some(path), false):
+                val content = background(server, path, inout pending, active)?
+                if server.file_changed()?:
+                    return Ok(None)
+                var routes = match content:
+                    case Some(data):
+                        match json.array_reader_bytes(data):
+                            case Ok(source):
+                                source
+                            case Err(_):
+                                return reject()
+                    case None:
+                        return reject()
+                while true:
+                    match json.read_item::[Route](inout routes):
+                        case Err(_):
+                            return reject()
+                        case Ok(None):
+                            break
+                        case Ok(Some(entry)):
+                            if not append_static(inout table, entry):
+                                return reject()
+                            yield_route(server, inout pending, active)?
+            case (None, true):
+                pass
+            case _:
+                return reject()
+        if stage(manifest, grant, table, inout draft).is_err():
+            return reject()
+        table = RouteTable()
+        # Alternate one grant with one ready event. Neither side can starve.
+        match server.wait_for(0)?:
+            case None:
+                pass
+            case Some(event):
+                service(server, event, inout pending, active)?
+        if server.file_changed()?:
+            return Ok(None)
+    return Ok(None)
+
+# Only an operator with local filesystem access publishes a complete generation.
+function publish_file(source: Text, destination: Text) -> Result[ExitStatus, json.LineWriteError]:
+    if source == destination:
+        return Ok(ExitStatus(64))
+    val config = match load(source, true):
+        case Ok(value):
+            value
+        case Err(problem):
+            json.write_line(problem.message)?
+            return Ok(problem.status)
+    match json.write_file(destination, config.bundle, sync_data = true):
+        case Ok(_):
+            json.write_line(f"published {config.hosts.length()} sites")?
+            return Ok(ExitStatus(0))
+        case Err(json.WriteError.File(FileError.PublishedWithCleanupError)):
+            json.write_line("published with cleanup error")?
+            return Ok(ExitStatus(10))
+        case Err(_):
+            json.write_line("publication failed")?
+            return Ok(ExitStatus(9))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, json.LineWriteError]:
+    if args.length() == 3 and args[0] == "--publish":
+        return publish_file(args[1], args[2])
+    val checking = args.length() == 2 and args[0] == "--check"
+    val limited = args.length() == 4 and args[0] == "--http-local" and args[2] == "--max-connections"
+    val local = limited or (args.length() == 2 and args[0] == "--http-local")
+    if not checking and not local and args.length() != 1:
+        return Ok(ExitStatus(64))
+    val manifest = if checking or local:
+        args[1]
+    else:
+        args[0]
+    if local:
+        var limit: UInt[32] = 0
+        if limited:
+            match args[3].parse_int::[UInt[32]]():
+                case Ok(value):
+                    limit = value
+                case Err(_):
+                    return Ok(ExitStatus(64))
+        match local_http(manifest, limit):
+            case Ok(status):
+                return Ok(status)
+            case Err(_):
+                return Ok(ExitStatus(8))
+    val config = match load(manifest, checking = checking):
+        case Ok(value):
+            value
+        case Err(problem):
+            if checking:
+                json.write_line(problem.message)?
+            return Ok(problem.status)
+    if checking:
+        json.write_line(f"OK: {config.hosts.length()} sites")?
+        return Ok(ExitStatus(0))
+    json.write_line(Ready(0, "ready", config.hosts, config.owners))?
+    with val rows = stdin.lines():
+        while true:
+            match json.read_line::[Request](inout rows):
+                case Ok(None):
+                    break
+                case Err(_):
+                    return Ok(ExitStatus(6))
+                case Ok(Some(request)):
+                    json.write_line(answer(config.table, config.proofs, request))?
+    return Ok(ExitStatus(0))

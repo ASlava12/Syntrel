@@ -37,8 +37,18 @@ with tempfile.TemporaryDirectory() as work:
                      ["--timeout-ms", "4294967296"], ["--timeout-ms", "2s"]):
             run([*cmd, *args], b"", usage)
         row = record("ok") + b"\n"
-        run([*cmd, "--timeout-ms", "4294967295"], row, summarize(io.BytesIO(row)))
-        for ms, fragment in [("0", b""), ("50", b'{"message":"\xf0\x9f'), ("50", b"x"*8+b"\r")]:
+        for value in ("4294967295", "+0004294967295"):
+            run([*cmd, "--timeout-ms", value], row, summarize(io.BytesIO(row)))
+        # input= writes after the process starts. A zero deadline needs data
+        # and EOF queued before launch, including the signed spelling of zero.
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as stream:
+            with os.fdopen(writer, "wb") as sink:
+                sink.write(row)
+            result = subprocess.run([*cmd, "--timeout-ms", "-0"], stdin=stream, capture_output=True, timeout=8)
+            if (result.returncode, result.stdout, result.stderr) != summarize(io.BytesIO(row)):
+                raise AssertionError(result)
+        for ms, fragment in [("0", b""), ("-0", b""), ("50", b'{"message":"\xf0\x9f'), ("50", b"x"*8+b"\r")]:
             # Preload before launch so that zero wait is deterministic.
             reader, writer = os.pipe()
             with os.fdopen(reader, "rb") as stream, os.fdopen(writer, "wb", buffering=0) as sink:
@@ -126,9 +136,10 @@ with tempfile.TemporaryDirectory() as work:
     for old, new, code in [
         ("consume(inout counts,", "consume(counts,", b"E_ACCESS"),
         ("stdout.write_line(summary)?", "stdout.write_line(summary)", b"E_MUST_USE"),
-        ("        case Err(_):\n            return None", "", b"E_MATCH"),
+        ('        case Err(_):\n            stderr.write_line("cannot read input")?\n            return Ok(1)', "", b"E_MATCH"),
+        ("json.decode_string_object(line).ok()?", "json.decode_string_object(line)?", b"E_PROPAGATE"),
         ("start = 1", 'start = "1"', b"E_TYPE"),
-        ("    val fields = match", "    effects []\n    ignore stdout.write(line)\n    val fields = match", b"E_EFFECT"),
+        ("    val fields = json.decode_string_object", "    effects []\n    ignore stdout.write(line)\n    val fields = json.decode_string_object", b"E_EFFECT"),
     ]:
         if old not in source_text:
             raise AssertionError(f"outdated negative example: {old}")

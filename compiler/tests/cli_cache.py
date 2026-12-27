@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory() as work:
     with subprocess.Popen([cli, "build", "--session", main, executable], text=True, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         try:
-            def compare(expected, output=b"", initial=False):
+            def compare(expected, output=b"", initial=False, checked=None):
                 if not initial:
                     proc.stdin.write("\n")
                     proc.stdin.flush()
@@ -96,6 +96,8 @@ with tempfile.TemporaryDirectory() as work:
                 line = proc.stdout.readline()
                 check_row = bench["CHECK"].fullmatch(line.strip())
                 assert check_row, line
+                if checked is not None:
+                    assert int(check_row.group(3)) == checked, line
                 for _ in range(int(check_row.group(3))):
                     assert proc.stdout.readline().startswith("  ")
                 subprocess.run([cli, "build", main, clean], check=True, timeout=30)
@@ -116,7 +118,136 @@ with tempfile.TemporaryDirectory() as work:
             compare(5)
             extra.write_text(extra.read_text().replace("1002", "1003"))
             compare(6)
+            # Changing a private initializer changes the value embedded in
+            # the importing module even when no function signature changes.
+            extra.write_text("module extra\npublic const DELTA: UInt[64] = BASE + 1\nconst BASE: UInt[64] = 1003\n")
+            worker.write_text(wide.replace("module worker", "module worker\nfrom extra import DELTA")
+                             .replace("1001", "DELTA"))
+            compare(7)
+            extra.write_text(extra.read_text().replace("1003", "1004"))
+            compare(8)
             worker.write_text(bench["WORKER"].format(1000))
+            extra.unlink()
+            compare(3)
+            # Two files resolve different spellings to the same exported
+            # type. Edit one caller, then change the type in both callers
+            # without changing their source. Compare every binary to cold.
+            common = """module extra
+public type Width = UInt[16]
+public function produce() -> Width:
+    return 20
+public function identity[T](x: T) -> T:
+    return x
+"""
+            extra.write_text(common)
+            worker.write_text("""module worker
+from extra import Width as W, identity, produce
+public function read() -> W:
+    return identity::[W](produce())
+""")
+            main.write_text("""module app
+import extra as source
+from worker import read
+@entry
+function main() -> ExitStatus:
+    if read() + source.identity::[source.Width](source.produce()) == 40:
+        return ExitStatus(7)
+    return ExitStatus(8)
+""")
+            compare(7)
+            worker.write_text(worker.read_text().replace("produce())", "produce()) + 1"))
+            compare(8)
+            extra.write_text(common.replace("UInt[16]", "UInt[32]"))
+            compare(8)
+            # Narrowing the type supplied by the other arm must recheck
+            # the untouched literal, even when that arm is never executed.
+            numbers = """module extra
+public function numbers(n: UInt[16]) -> List[UInt[16]]:
+    return [n]
+"""
+            extra.write_text(numbers)
+            pick = """module app
+from extra import numbers as make
+@entry
+function main() -> ExitStatus:
+    val xs = if true:
+        [256]
+    else:
+        make(2)
+    if xs[0] == 255:
+        return ExitStatus(7)
+    return ExitStatus(8)
+"""
+            main.write_text(pick)
+            compare(8)
+            previous = bench["signature"](executable)
+            extra.write_text(numbers.replace("UInt[16]", "UInt[8]"))
+            proc.stdin.write("\n")
+            proc.stdin.flush()
+            error = proc.stdout.readline()
+            assert "error[E_LITERAL]" in error and "UInt[8]" in error, error
+            assert ":6:10" in proc.stdout.readline()
+            assert bench["signature"](executable) == previous
+            assert subprocess.run([executable], timeout=10).returncode == 8
+            main.write_text(pick.replace("[256]", "[255]"))
+            compare(7)
+            compare(7, checked=0)
+            # Replay a mixed iterator chain including its lifted predicate.
+            # Only the named transformation changes on the second build.
+            mixed = """from std import iter
+
+function transform(n: Int) -> Int:
+    return n + OFFSET
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val values = (
+        range(1000)
+        |> iter.map(it, transform)
+        |> iter.filter(it, n => n % 2 == 0)
+        |> iter.limit(it, count = 4)
+    )
+    for n in values:
+        stdout.write_line(f"{n}")?
+    return Ok(ExitStatus(0))
+"""
+            main.write_text(mixed.replace("OFFSET", "1"))
+            compare(0, b"2\n4\n6\n8\n")
+            main.write_text(mixed.replace("OFFSET", "3"))
+            compare(0, b"4\n6\n8\n10\n", checked=1)
+            compare(0, b"4\n6\n8\n10\n", checked=0)
+            # A change in the callback result reaches the downstream
+            # predicate. Keep the executable until the predicate is fixed.
+            text_map = mixed.replace("transform(n: Int) -> Int:", "transform(n: Int) -> Text:").replace(
+                "n + OFFSET", 'f"{n}"')
+            previous = bench["signature"](executable)
+            main.write_text(text_map)
+            proc.stdin.write("\n")
+            proc.stdin.flush()
+            error = proc.stdout.readline()
+            assert "error[E_TYPE]" in error and "operator '%' requires integer operands, found Text and Int" in error, error
+            assert ":11:35" in proc.stdout.readline()
+            assert bench["signature"](executable) == previous
+            assert subprocess.check_output([executable], timeout=10) == b"4\n6\n8\n10\n"
+            main.write_text(text_map.replace("n % 2 == 0", "not n.is_empty()"))
+            compare(0, b"0\n1\n2\n3\n")
+            compare(0, b"0\n1\n2\n3\n", checked=0)
+            generic = mixed.replace("transform(n: Int) -> Int:", "transform[T](n: T) -> T:").replace(
+                "n + OFFSET", "n")
+            main.write_text(generic)
+            compare(0, b"0\n2\n4\n6\n")
+            compare(0, b"0\n2\n4\n6\n", checked=0)
+            # Rebind one local generic name without changing the use site.
+            aliased = generic.replace("    val values =", "    val convert = transform\n    val values =").replace(
+                "iter.map(it, transform)", "iter.map(it, convert)").replace(
+                "@entry", "function zero[T](n: T) -> Int:\n    ignore n\n    return 0\n\n@entry")
+            main.write_text(aliased)
+            compare(0, b"0\n2\n4\n6\n")
+            main.write_text(aliased.replace("val convert = transform", "val convert = zero"))
+            compare(0, b"0\n0\n0\n0\n")
+            compare(0, b"0\n0\n0\n0\n", checked=0)
+            worker.write_text(bench["WORKER"].format(1000))
+            main.write_text(bench["MAIN"])
             extra.unlink()
             compare(3)
             # A failed check must preserve the previous publication. Repair

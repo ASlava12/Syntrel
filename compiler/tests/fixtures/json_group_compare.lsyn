@@ -1,0 +1,41 @@
+from std import json
+
+@derive(StrictDeserialize)
+struct Header:
+    id: Text
+    extra: Option[List[Int]]
+
+@derive(StrictDeserialize)
+struct Record:
+    id: Text
+    extra: Option[List[Int]]
+    rows: Option[List[Option[Int]]]
+
+function read(input: Text) -> Result[List[Record], json.BindError]:
+    var cursor = json.group_reader_bytes(input.encode_utf8(), "rows")?
+    var records: List[Record] = []
+    var rows: List[Option[Int]] = []
+    while true:
+        match json.read_group::[Header, Option[Int]](inout cursor)?:
+            case None:
+                break
+            case Some(json.Group.Item(value)):
+                rows.append(value)
+            case Some(json.Group.End(header, present)):
+                val values: Option[List[Option[Int]]] = if present:
+                    Some(rows)
+                else:
+                    None
+                records.append(Record(header.id, header.extra, values))
+                rows = []
+    return Ok(records)
+
+for row in stdin.lines():
+    val input = row?
+    match (read(input), json.deserialize::[List[Record]](input)):
+        case (Err(_), Err(_)):
+            pass
+        case (Ok(left), Ok(right)):
+            assert left == right
+        case _:
+            assert false

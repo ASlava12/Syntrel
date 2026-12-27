@@ -31,17 +31,40 @@ if [ "$sanitizer" != thread ]; then
     "$temp/list"
 fi
 
-"$cxx" -std=c++20 -O1 -g -pthread "-fsanitize=$sanitizer" -fno-omit-frame-pointer \
-    -I "$here/include" "$here/runtime/tasks.cpp" "$here/runtime/list.cpp" "$here/runtime/bigint.cpp" "$here/runtime/blob.cpp" \
+# Instrument the worker and the reactor together. Link the stalled backend
+# separately: it supplies its own file operations at deterministic barriers.
+compile_runtime() {
+    "$cxx" -std=c++20 -O1 -g -pthread "-fsanitize=$sanitizer" -fno-omit-frame-pointer \
+        -I "$here/include" "$@"
+}
+for component in blob files; do
+    compile_runtime -c "$here/runtime/$component.cpp" -o "$temp/$component.o"
+done
+for test in tcp_runtime tcp_read; do
+    compile_runtime -c "$here/tests/${test}_tests.cpp" -o "$temp/$test.o"
+done
+for backend in native poll; do
+    echo "TCP $backend ($sanitizer)"
+    if [ "$backend" = poll ]; then
+        compile_runtime -DSYNTREL_TCP_POLL -c "$here/runtime/tcp.cpp" -o "$temp/tcp.o"
+    else
+        compile_runtime -c "$here/runtime/tcp.cpp" -o "$temp/tcp.o"
+    fi
+    compile_runtime "$temp/tcp.o" "$temp/blob.o" "$temp/files.o" "$temp/tcp_runtime.o" -o "$temp/tcp"
+    compile_runtime "$temp/tcp.o" "$temp/blob.o" "$temp/tcp_read.o" -o "$temp/tcp-read"
+    python3 -c 'import subprocess, sys
+for test in sys.argv[1:]:
+    subprocess.run([test], check=True, timeout=60)' "$temp/tcp" "$temp/tcp-read"
+done
+
+compile_runtime "$here/runtime/tasks.cpp" "$here/runtime/list.cpp" "$here/runtime/bigint.cpp" "$temp/blob.o" \
     "$here/tests/task_memory_tests.cpp" -o "$temp/task-memory"
 "$temp/task-memory"
 
-"$cxx" -std=c++20 -O1 -g -pthread "-fsanitize=$sanitizer" -fno-omit-frame-pointer \
-    -I "$here/include" "$here/runtime/tasks.cpp" "$here/runtime/files.cpp" "$here/runtime/file_tasks.cpp" \
-    "$here/runtime/blob.cpp" "$here/tests/task_scope.cpp" -o "$temp/file-scope"
+compile_runtime "$here/runtime/tasks.cpp" "$temp/files.o" "$here/runtime/file_tasks.cpp" \
+    "$temp/blob.o" "$here/tests/task_scope.cpp" -o "$temp/file-scope"
 (cd "$temp" && ./file-scope)
 
-"$cxx" -std=c++20 -O1 -g -pthread "-fsanitize=$sanitizer" -fno-omit-frame-pointer \
-    -I "$here/include" "$here/runtime/files.cpp" "$here/runtime/blob.cpp" \
+compile_runtime "$temp/files.o" "$temp/blob.o" \
     "$here/tests/file_publication.cpp" -o "$temp/file-publication"
 python3 "$here/tests/file_publication.py" "$temp/file-publication"

@@ -1,0 +1,24 @@
+from std import net
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val server = net.serve_local()?
+    defer:
+        net.Server.close(take server)
+    assert server.wait_replace() == Err(net.Error.IoFailure)
+    var blocks = [b"new", b"", b"\n", b"new"]
+    server.start_replace("log", blocks, 3, b"bad")?
+    assert server.start_read("log") == Err(net.Error.Busy)
+    assert server.wait_append() == Err(net.Error.Busy)
+    assert server.wait_replace()? == net.ReplaceEvent.Conflict
+    server.start_replace("log", blocks, 3, b"old")?
+    blocks[0] = b"wrong"
+    blocks = []
+    assert server.wait_replace()? == net.ReplaceEvent.Committed
+    server.start_append_blocks("log", [b"!", b"?"], 7, b"new")?
+    assert server.wait_replace() == Err(net.Error.Busy)
+    assert server.wait_append()? == net.AppendEvent.Committed
+    if args.length() > 0:
+        server.start_replace("log", [b"X"], 9, b"")?
+        ignore server.wait_replace()?
+    return Ok(())

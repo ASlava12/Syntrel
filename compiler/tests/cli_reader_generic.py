@@ -68,6 +68,34 @@ function main() -> ExitStatus:
     for command in modes(source):
         run(command, b"header\na\nb\nc\n")
 
+    source.write_text('''from std import reader
+
+function consume() -> Result[Int, FileError]:
+    var total = 0
+    with val lines = stdin.lines():
+        while case Some(line) = reader.read(inout lines)?:
+            if line == "stop":
+                break
+            if line.is_empty():
+                continue
+            total += 1
+    return Ok(total)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    match consume():
+        case Ok(total):
+            stdout.write_line(f"{total}")?
+            return Ok(ExitStatus(0))
+        case Err(_):
+            return Ok(ExitStatus(1))
+''')
+    for command in modes(source):
+        run(command, b"", output=b"0\n")
+        run(command, b"a\n\nb", output=b"2\n")
+        run(command, b"a\nstop\n\xff\n", output=b"1\n")
+        run(command, b"a\n\xff\n", status=1)
+
     # Both pending arms must see their own captures and local declarations.
     source.write_text('''
 function choose(args: List[Text]) -> (Text, Option[Text], List[Text]):
@@ -150,3 +178,40 @@ function main() -> ExitStatus:
             expected = b"Bytes" if "[Bytes]" in program else b"Int"
             assert b"Reader[Text].next() returns Option[Result[Text, FileError]]" in result.stderr, result
             assert b"requires Option[Result[" + expected + b", E]]" in result.stderr, result
+
+    # Skip a binary prefix, read a record across a 64 KiB boundary and
+    # retain EOF. An initial failure must not advance the offset.
+    source.write_text(r'''from std import reader
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    var src = reader.chunks_from(args[0], 4)
+    var rows = reader.records(b"\n", require_separator = true)?
+    val first = rows.read(inout src)?
+    match first:
+        case Some(bytes):
+            assert bytes.byte_length() == 65537
+            assert bytes.starts_with(b"a") and bytes.ends_with(b"z")
+        case None:
+            assert false
+    assert rows.read(inout src)? == Some(b"ok")
+    assert rows.read(inout src)? == None
+    assert reader.read(inout src)? == None
+    var past = reader.chunks_from(args[0], 1000000)
+    assert reader.read(inout past)? == None
+    var retry = reader.chunks_from(args[1], 2)
+    match retry.next():
+        case Some(Err(FileError.NotFound)):
+            pass
+        case _:
+            assert false
+    files.write_bytes(args[1], b"xxhello")?
+    assert reader.read(inout retry)? == Some(b"hello")
+    assert reader.read(inout retry)? == None
+    files.write_bytes(args[1], b"xxhelloagain")?
+    assert reader.read(inout retry)? == None
+    return Ok(())
+''')
+    data.write_bytes(b"\x00\xff\n\t" + b"a" * 65536 + b"z\nok\n")
+    for i, command in enumerate(modes(source)):
+        run([*command, data, root / f"retry{i}"])

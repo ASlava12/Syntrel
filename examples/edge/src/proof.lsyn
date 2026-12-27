@@ -1,0 +1,57 @@
+module proof
+
+# Names on the control wire are case-sensitive. Missing retirement fields
+# are normalized before the transport persists this record.
+@derive(StrictDeserialize)
+public struct Packet:
+    node: Text
+    host: Text
+    owner: Text
+    generation: Int[64]
+    token: Text
+    answer: Option[Text]
+    expires: Option[Int[64]]
+    retire: Option[Bool]
+
+@derive(Serialize)
+public struct Normalized:
+    node: Text
+    host: Text
+    owner: Text
+    generation: Int[64]
+    token: Text
+    answer: Text
+    expires: Int[64]
+    retire: Bool
+
+function component(value: Text) -> Bool:
+    if value.is_empty():
+        return false
+    for byte in value.encode_utf8():
+        if (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90):
+            continue
+        if (byte >= 48 and byte <= 57) or byte == 45 or byte == 95:
+            continue
+        return false
+    return true
+
+public function valid_answer(token: Text, answer: Text) -> Bool:
+    effects []
+    if not component(token):
+        return false
+    return answer.strip_prefix(token + ".").is_some_and(component)
+
+public function normalize(packet: Packet) -> Option[Normalized]:
+    effects []
+    if packet.owner.is_empty() or packet.host.is_empty():
+        return None
+    val retire = packet.retire.value_or(false)
+    val expires: Int[64] = packet.expires.value_or(0)
+    val answer = packet.answer.value_or("")
+    if retire:
+        if not component(packet.token) or not answer.is_empty() or expires != 0:
+            return None
+    else:
+        if expires <= 0 or not valid_answer(packet.token, answer):
+            return None
+    return Some(Normalized(packet.node, packet.host, packet.owner, packet.generation, packet.token, answer, expires, retire))

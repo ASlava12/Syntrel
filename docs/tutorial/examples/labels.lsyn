@@ -1,0 +1,13 @@
+from std import iter
+
+function first[A, B](pair: (A, B)) -> A:
+    val (key, value) = pair
+    ignore value
+    return key
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val readings = [("чай", 3), ("кофе", 2)]
+    for label in iter.map(readings, first):
+        stdout.write_line(label)?
+    return Ok(ExitStatus(0))

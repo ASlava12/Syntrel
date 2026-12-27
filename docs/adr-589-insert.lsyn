@@ -1,0 +1,26 @@
+from std.collections import Index, Map
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val count = args[1].parse_int::[UInt[64]]().value_or(0)
+    var pairs: List[(Text, Text)] = []
+    var table: Map[Text, Text] = Map()
+    var pages: Index[Text, Text] = Index()
+    for i in range(0 as UInt[64], count):
+        val key = f"k{100000 + i}"
+        if args[0] == "list":
+            pairs.append((key, key))
+        elif args[0] == "map":
+            ignore table.put(key, key)
+        else:
+            assert pages.insert(key, key)
+    assert count > 0
+    val last = f"k{99999 + count}"
+    if args[0] == "list":
+        assert pairs[count - 1][1] == last
+    elif args[0] == "map":
+        assert table.get(last) == Some(last)
+    else:
+        assert pages.get(last) == Some(last)
+    stdout.write_line(f"{pairs.length() + table.length() + pages.length()}")?
+    return Ok(())

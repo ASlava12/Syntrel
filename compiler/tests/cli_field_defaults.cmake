@@ -22,6 +22,11 @@ public struct Batch[T]:
     first: Option[T] = None
     label: Int = tag()
 
+public struct Bucket[T, U]:
+    left: List[T] = []
+    right: List[U] = []
+    module code: Int = tag()
+
 public struct Interval:
     start: Int = 0
     stop: Int
@@ -117,6 +122,49 @@ foreach(mode start start-jit)
 endforeach()
 run(0 "^$" "${CLI}" build probe.lsyn "${dir}/probe")
 run(0 "^$" "${dir}/probe")
+file(WRITE "${dir}/joint.lsyn" [=[from model import Bucket as Imported
+struct Group[A, B]:
+    first: List[A] = []
+    second: List[B] = []
+    size: UInt[64] = first.length() + second.length()
+    valid: Bool = true
+    invariant valid
+function count(inout n: Int, x: Int) -> Int:
+    n = n * 10 + x
+    return x
+function select_one[T](a: T, b: T) -> T:
+    return a
+function scenario(flag: Bool):
+    var n = 0
+    val groups = [Group(second = [count(inout n, 1)]), Group(), Group(first = [count(inout n, 2)])]
+    assert n == 12
+    assert groups[0].size == 1 and groups[1].size == 0 and groups[2].first == [2]
+    val chosen = select_one(Group([], [3]), Group([true], []))
+    assert chosen.second == [3]
+    val item = if flag:
+        Group.try_create(first = [count(inout n, 3)])
+    else:
+        Group.try_create(second = [false], valid = false)
+    match item:
+        case Ok(group):
+            assert flag and n == 123 and group.size == 1
+        case Err(_):
+            assert not flag and n == 12
+scenario(true)
+scenario(false)
+
+const GROUPS = [Group(first = [true, false]), Group(), Group(second = [1])]
+assert GROUPS[0].size == 2 and GROUPS[1].size == 0 and GROUPS[2].size == 1
+val values = [Imported(left = [true]), Imported(right = [1])]
+assert values[1].right == [1]
+val other = [Imported(left = [1]), Imported(right = [true])]
+assert other[0].left == [1]
+]=])
+foreach(mode start start-jit)
+    run(0 "^$" "${CLI}" "${mode}" joint.lsyn)
+endforeach()
+run(0 "^$" "${CLI}" build joint.lsyn "${dir}/joint")
+run(0 "^$" "${dir}/joint")
 file(WRITE "${dir}/defaults.lsyn" [=[struct Tile[T]:
     value: T
 extend[T] Tile[T]:
@@ -241,4 +289,18 @@ reject("E_INFER" [=[from model import Batch
 function bad() -> Int:
     val unknown = Batch()
     return unknown.label]=])
+reject("E_VISIBILITY.*code" [=[from model import Bucket
+ignore [Bucket(left = [1]), Bucket(right = [true], code = 2)]]=])
+reject("E_VISIBILITY.*code" [=[from model import Bucket
+ignore [Bucket.try_create(left = [1]), Bucket.try_create(right = [true], code = 2)]]=])
+reject("E_INFER" [=[from model import Bucket
+ignore [Bucket(), Bucket(left = [true])]]=])
+reject("E_ARGUMENT.*missing required field 'second'" [=[struct Required[A, B]:
+    first: List[A]
+    second: List[B]
+ignore [Required([1]), Required([], [true])]]=])
+reject("E_ARGUMENT.*supplied twice" [=[from model import Bucket
+ignore [Bucket([1], left = [2]), Bucket(right = [true])]]=])
+reject("E_MUST_USE" [=[from model import Bucket
+val items = [Bucket.try_create(left = [1]), Bucket.try_create(right = [true])]]=])
 file(REMOVE_RECURSE "${dir}")

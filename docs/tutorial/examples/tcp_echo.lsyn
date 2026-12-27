@@ -1,0 +1,19 @@
+from std import net
+
+@entry
+function main() -> Result[Unit]:
+    val listener = net.listen_local()?
+    defer:
+        net.Listener.close(take listener)
+    val port = listener.port()?
+    stdout.write_line(f"127.0.0.1:{port}")?
+    val client = listener.accept()?
+    defer:
+        net.Connection.close(take client)
+    while true:
+        match client.read()?:
+            case Some(bytes):
+                client.write_all(bytes)?
+            case None:
+                return Ok(())
+    return Ok(())

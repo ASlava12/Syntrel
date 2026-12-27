@@ -1,0 +1,309 @@
+module service
+import snapshot
+from journal import Store, Change, load, plan_rotation
+from std import net, reader, json
+from std.collections import Map
+
+@derive(StrictDeserialize)
+struct Request:
+    op: Text
+    key: Option[Text]
+    value: Option[Text]
+    keys: Option[List[Text]]
+    changes: Option[List[Change]]
+
+struct Database:
+    path: Text
+    var prefix: Bytes
+    var store: Store
+    var dirty: Bool = false
+
+# Ordinary journals only grow. Checkpoint replacement also changes the header.
+function current(borrow db: Database) -> Bool:
+    if db.dirty:
+        return false
+    val size = db.store.byte_length()
+    if size == 0:
+        return files.read_at(db.path, 0, 1).ok() == Some(b"")
+    if files.read_at(db.path, size - 1, 2).ok() != Some(b"\n"):
+        return false
+    return not db.prefix.starts_with(snapshot.CHECKPOINT) or files.read_at(db.path, 0, snapshot.HEADER).ok() == Some(db.prefix)
+
+function read_db(path: Text) -> Option[Database]:
+    val prefix = files.read_at(path, 0, snapshot.HEADER).ok()?
+    if prefix.starts_with(snapshot.MAGIC):
+        return None
+    val store = load(path, prefix, true, false).ok()?
+    if store.has_tail():
+        return None
+    val db = Database(path, prefix, store)
+    if current(db):
+        return Some(db)
+    return None
+
+const INVALID: Bytes = b"{\"error\":\"invalid\"}"
+const UNAVAILABLE: Bytes = b"{\"error\":\"unavailable\"}"
+
+const SAVED: Bytes = b"{\"ok\":true}"
+const CONFLICT: Bytes = b"{\"error\":\"conflict\"}"
+const UNCERTAIN: Bytes = b"{\"error\":\"check-journal\"}"
+
+struct Command:
+    peer: net.Peer
+    request: Request
+
+function reading(borrow req: Request) -> Bool:
+    return req.op == "get" or req.op == "get-many"
+
+function query(borrow db: Database, borrow req: Request) -> Bytes:
+    if req.value.is_some() or req.changes.is_some():
+        return INVALID
+    if case Some(key) = req.key:
+        if req.op == "get" and req.keys.is_none():
+            if case Some(data) = json.encode_bytes(db.store.get(key)).ok():
+                return b"{\"value\":" + data + b"}"
+    elif req.op == "get-many":
+        if case Some(keys) = req.keys:
+            # Repeated keys can multiply a large value many times.
+            var parts: List[Bytes] = []
+            var size: UInt[64] = 12
+            for key in keys:
+                match json.encode_bytes(db.store.get(key)):
+                    case Ok(part):
+                        size += part.byte_length() + 1
+                        if size > 8388608:
+                            return b"{\"error\":\"too-large\"}"
+                        parts.append(part)
+                    case Err(_):
+                        return INVALID
+            return b"{\"values\":[" + b",".join(parts) + b"]}"
+    return INVALID
+
+function stage(inout draft: Store, req: Request) -> Option[Bytes]:
+    if req.keys.is_some():
+        return None
+    if case Some(key) = req.key:
+        if req.changes.is_some():
+            return None
+        if (req.op == "put" and req.value.is_some()) or (req.op == "delete" and req.value.is_none()):
+            return draft.stage_entry(key, req.value)
+        return None
+    if req.op != "batch" or req.value.is_some():
+        return None
+    val row = draft.encode_batch(req.changes?).ok()??
+    if not draft.replay(row[:row.byte_length() - 1]):
+        return None
+    return Some(row)
+
+enum Pending:
+    Reading(buffer: reader.FrameBuffer)
+    Ready(data: Bytes)
+
+function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending], borrow db: Database, inout queue: List[Command]) -> Result[Unit, net.Error]:
+    var data = chunk
+    val previous = pending.remove(peer.id())
+    if case Some(Pending.Ready(rest)) = previous:
+        data = rest
+    if data.is_empty():
+        return Ok(())
+    var buffer = match previous:
+        case Some(Pending.Reading(partial)):
+            partial
+        case _:
+            reader.frame_buffer(b"\n", max_bytes = 1048576).map_error(_ => net.Error.IoFailure)?
+    match buffer.push(data):
+        case Err(_):
+            return server.send_pair(peer, b"{\"error\":\"too-large\"}", b"\n", true)
+        case Ok(None):
+            ignore pending.put(peer.id(), Pending.Reading(buffer))
+            return Ok(())
+        case Ok(Some((line, rest))):
+            match json.deserialize_bytes::[Request](line, max_depth = 8):
+                case Err(_):
+                    return server.send_pair(peer, INVALID, b"\n", true)
+                case Ok(request):
+                    if not rest.is_empty():
+                        ignore pending.put(peer.id(), Pending.Ready(rest))
+                    # A read may pass an outstanding write only while the
+                    # committed index still matches the on-disk generation.
+                    if reading(request) and current(db):
+                        return server.send_pair(peer, query(db, request), b"\n")
+                    server.pause_read(peer)?
+                    queue.append(Command(peer, request))
+                    return Ok(())
+
+function network(borrow server: net.Server, event: net.Event, inout pending: Map[UInt[64], Pending], borrow db: Database, inout queue: List[Command]) -> Result[Unit, net.Error]:
+    match event:
+        case net.Event.Data(peer, chunk):
+            advance(server, peer, chunk, inout pending, db, inout queue)?
+        case net.Event.Sent(peer):
+            advance(server, peer, b"", inout pending, db, inout queue)?
+        case net.Event.Closed(peer):
+            ignore pending.remove(peer.id())
+        case net.Event.TimedOut(peer):
+            ignore pending.remove(peer.id())
+    return Ok(())
+
+function respond(borrow server: net.Server, peer: net.Peer, reply: Bytes) -> Result[Unit, net.Error]:
+    match server.send_pair(peer, reply, b"\n"):
+        case Err(net.Error.Closed):
+            # The peer deadline can expire while a durable write is pending.
+            return Ok(())
+        case other:
+            return other
+
+# Only the pre-rotation index is visible while the staged file is written.
+function rotate(borrow server: net.Server, inout db: Database, draft: Store, row: Bytes, inout pending: Map[UInt[64], Pending], inout queue: List[Command]) -> Result[Bytes, net.Error]:
+    var plan = match load(db.path, db.prefix, false, true):
+        case Ok(overlay) if not overlay.has_tail() and overlay.byte_length() == db.store.byte_length():
+            match plan_rotation(overlay, row):
+                case Some(data):
+                    data
+                case None:
+                    return Ok(UNAVAILABLE)
+        case _:
+            return Ok(UNAVAILABLE)
+    # Fall back to one page if a configured Bytes limit cannot hold
+    # several pages together. The rejected read consumes no file bytes.
+    var target: UInt[64] = 262144
+    while case Some((offset, count)) = plan.next_range(target):
+        if server.start_read_at(db.path, offset, count).is_err():
+            return Ok(UNAVAILABLE)
+        while true:
+            match server.wait_read()?:
+                case net.ReadEvent.Network(event):
+                    network(server, event, inout pending, db, inout queue)?
+                case net.ReadEvent.Loaded(data):
+                    if data.byte_length() != count or not plan.consume(data):
+                        return Ok(UNAVAILABLE)
+                    break
+                case net.ReadEvent.Failed(FileError.TooLarge) if target > 0:
+                    target = 0
+                    break
+                case net.ReadEvent.Failed(_):
+                    return Ok(UNAVAILABLE)
+    val blocks = match plan.finish():
+        case Some(data):
+            data
+        case None:
+            return Ok(UNAVAILABLE)
+    if server.start_replace(db.path, blocks, db.store.byte_length(), db.prefix).is_err():
+        return Ok(UNAVAILABLE)
+    while true:
+        match server.wait_replace()?:
+            case net.ReplaceEvent.Network(event):
+                network(server, event, inout pending, db, inout queue)?
+            case net.ReplaceEvent.Committed:
+                var size: UInt[64] = 0
+                for block in blocks:
+                    size += block.byte_length()
+                db.store = draft
+                db.store.rotated(size)
+                db.prefix = blocks[0]
+                return Ok(SAVED)
+            case net.ReplaceEvent.Conflict:
+                return Ok(CONFLICT)
+            case net.ReplaceEvent.Failed(_):
+                return Ok(UNCERTAIN)
+    return Ok(UNCERTAIN)
+
+function append_group(borrow server: net.Server, borrow db: Database, data: List[Bytes], inout pending: Map[UInt[64], Pending], inout queue: List[Command]) -> Result[Bytes, net.Error]:
+    val guard = if db.prefix.starts_with(snapshot.CHECKPOINT):
+        db.prefix
+    else:
+        b""
+    if server.start_append_blocks(db.path, data, db.store.byte_length(), guard).is_err():
+        return Ok(UNAVAILABLE)
+    while true:
+        match server.wait_append()?:
+            case net.AppendEvent.Network(event):
+                network(server, event, inout pending, db, inout queue)?
+            case net.AppendEvent.Committed:
+                return Ok(SAVED)
+            case net.AppendEvent.Conflict:
+                return Ok(CONFLICT)
+            case net.AppendEvent.Failed(_):
+                return Ok(UNCERTAIN)
+    return Ok(UNCERTAIN)
+
+# Collect only work that arrived during the preceding sync. Never wait for
+# a batch to fill. Each command retains its own sequence and checksum.
+function drain(borrow server: net.Server, inout db: Database, inout pending: Map[UInt[64], Pending], borrow work: List[Command], inout queue: List[Command]) -> Result[Unit, net.Error]:
+    var i: UInt[64] = 0
+    while i < work.length():
+        val first = work[i]
+        if not current(db):
+            match read_db(db.path):
+                case Some(fresh):
+                    db = fresh
+                case None:
+                    respond(server, first.peer, UNAVAILABLE)?
+                    i += 1
+                    continue
+        if reading(first.request):
+            respond(server, first.peer, query(db, first.request))?
+            i += 1
+            continue
+        val checkpoint = db.prefix.starts_with(snapshot.CHECKPOINT)
+        var draft = db.store
+        var rows: List[Bytes] = []
+        val start = i
+        while i < work.length() and rows.length() < 64:
+            if reading(work[i].request):
+                break
+            match stage(inout draft, work[i].request):
+                case None:
+                    # An invalid delete can depend on the unpublished draft.
+                    # Re-evaluate it after this group succeeds or conflicts.
+                    break
+                case Some(row):
+                    rows.append(row)
+                    i += 1
+            if (checkpoint and draft.due()) or draft.byte_length() - db.store.byte_length() >= 1048576:
+                break
+        if rows.is_empty():
+            respond(server, first.peer, INVALID)?
+            i += 1
+            continue
+        if checkpoint and db.store.due():
+            val reply = rotate(server, inout db, draft, rows[0], inout pending, inout queue)?
+            # A bad page discovered during preparation invalidates the
+            # published view even if the header and file size still match.
+            if reply != SAVED:
+                db.dirty = true
+            respond(server, first.peer, reply)?
+            continue
+        val reply = append_group(server, db, rows, inout pending, inout queue)?
+        if reply == SAVED:
+            db.store = draft
+        else:
+            db.dirty = true
+        for position in range(start, i):
+            respond(server, work[position].peer, reply)?
+    return Ok(())
+
+public function run(path: Text, port: UInt[16]) -> Result[ExitStatus, net.Error]:
+    if files.read_at(path, 0, 1).err() == Some(FileError.NotFound):
+        ignore files.append_bytes(path, b"", expected_size = 0)
+    var db = match read_db(path):
+        case Some(initial):
+            initial
+        case None:
+            ignore stderr.write_line("cannot serve journal, run check")
+            return Ok(ExitStatus(1))
+    val server = net.serve_local(port, timeout_ms = 10000)?
+    defer:
+        net.Server.close(take server)
+    val bound = server.port()?
+    if stdout.write_line(f"127.0.0.1:{bound}").is_err():
+        return Err(net.Error.IoFailure)
+    var pending: Map[UInt[64], Pending] = Map()
+    var queue: List[Command] = []
+    while true:
+        if queue.is_empty():
+            network(server, server.wait()?, inout pending, db, inout queue)?
+        else:
+            val work = queue
+            queue = []
+            drain(server, inout db, inout pending, work, inout queue)?
+    return Ok(ExitStatus(0))

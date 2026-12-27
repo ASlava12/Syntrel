@@ -1,0 +1,76 @@
+from std.collections import Map
+
+function push(inout values: List[Text], item: Text):
+    if item == "":
+        return
+    values.append(item)
+
+function apply(fn: (inout List[Text], Text) -> Unit effects [mutate], inout values: List[Text], item: Text):
+    fn(inout values, item)
+
+var values: List[Text] = []
+var table: Map[Text, Text] = Map()
+for i in range(0, 1024):
+    val key = f"k{100000 + i}"
+    apply(push, inout values, key)
+    assert table.put(key, key) == None
+assert values.length() == 1024
+assert table.length() == 1024
+val old = values
+val saved = table
+apply(push, inout values, "")
+apply(push, inout values, "end")
+assert values.length() == 1025
+assert old.length() == 1024
+assert table.put("k101023", "changed") == Some("k101023")
+assert table.put("z", "z") == None
+assert saved.get("k101023") == Some("k101023")
+assert saved.get("z") == None
+assert table.get("k101023") == Some("changed")
+
+# Another argument or a saved value can still refer to the old storage.
+function extend_from(inout target: List[Text], source: List[Text]):
+    target.append("!")
+    target += source
+
+var repeated = ["a"]
+repeated.append("b")
+val previous = repeated
+extend_from(inout repeated, previous)
+assert repeated == ["a", "b", "!", "a", "b"]
+assert previous == ["a", "b"]
+
+struct Pair:
+    var left: List[Text]
+    var right: List[Text]
+
+var pair = Pair(previous, previous)
+push(inout pair.left, "left")
+assert pair.left == ["a", "b", "left"] and pair.right == previous
+
+function update(inout first: List[Text], inout second: List[Text]):
+    defer:
+        first.append("done")
+    first.append("a")
+    second.append("b")
+
+update(inout pair.left, inout pair.right)
+assert pair.left == ["a", "b", "left", "a", "done"]
+assert pair.right == ["a", "b", "b"]
+
+# First replacement detaches the saved version, subsequent calls reuse storage.
+val before_updates = table
+for i in range(0, 1024):
+    val key = f"k{100000 + (i * 37 % 1024)}"
+    assert table.put(key, "updated") == before_updates.get(key)
+    assert table.get(key) == Some("updated")
+assert before_updates.get("k101023") == Some("changed")
+assert before_updates.get("k100000") == Some("k100000")
+assert table.get("z") == Some("z")
+val updated_snapshot = table
+assert table.put("k100000", "again") == Some("updated")
+assert table.put("zz", "last") == None
+assert updated_snapshot.get("k100000") == Some("updated")
+assert updated_snapshot.get("zz") == None
+assert table.get("k100000") == Some("again")
+assert table.get("zz") == Some("last")

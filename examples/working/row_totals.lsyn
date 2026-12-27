@@ -1,0 +1,37 @@
+# Sum pipe-separated measurements. Skip blanks and report the first error per row.
+from std import iter, numbers, text
+
+function reading(field: Text) -> Option[Result[Int, numbers.IntParseError]]:
+    val raw = text.trim(field)
+    if raw.is_empty():
+        return None
+    return Some(numbers.parse_int(raw))
+
+function summarize(line: Text) -> Result[(Int, Int), numbers.IntParseError]:
+    var total = 0
+    var count = 0
+    for item in iter.filter_map(text.split(line, "|"), reading):
+        total += item?
+        count += 1
+    return Ok((total, count))
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var failed = false
+    for (number, row) in enumerate(stdin.lines(), start = 1):
+        val line = match row:
+            case Ok(value):
+                value
+            case Err(_):
+                stderr.write_line(f"{number}: cannot read input")?
+                return Ok(ExitStatus(1))
+        match summarize(line):
+            case Ok((total, count)):
+                if count > 0:
+                    stdout.write_line(f"{number}: {total} ({count})")?
+            case Err(reason):
+                stderr.write_line(f"{number}: {reason}")?
+                failed = true
+    if failed:
+        return Ok(ExitStatus(2))
+    return Ok(ExitStatus(0))

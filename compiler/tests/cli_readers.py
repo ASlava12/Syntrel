@@ -25,6 +25,45 @@ def modes(program, cases):
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     source, app = root / "reader.lsyn", root / "app"
+    modes((Path(__file__).parent / "fixtures" / "reader_frames.lsyn").read_text(), [(b"",)])
+    modes((Path(__file__).parent / "fixtures" / "reader_records.lsyn").read_text(), [(b"",)])
+    # Match the whole-file oracle for many records per chunk, a cross-chunk
+    # separator, empty records, and binary data that would fail UTF-8 decoding.
+    binary = root / "binary"
+    sep = b"\xff\0\xff"
+    data = sep.join([b"", bytes(range(256)), b"", b"\x80", b"\xff\0", b"tail"] * 8)
+    binary.write_bytes(data)
+    expected = b"".join(field + b"\n" for field in data.split(sep))
+    modes(r'''from std import reader
+@entry
+function main() -> Result[Unit]:
+    for width in [1 as UInt[64], 2, 3, 5, 23, 257, 4096]:
+        var records = reader.records(b"\xff\x00\xff")?
+        with val chunks = files.chunks("PATH", width):
+            while case Some(item) = records.read(inout chunks)?:
+                stdout.write_bytes(item + b"\n")?
+    return Ok(())
+'''.replace("PATH", str(binary)), [(b"", 0, expected * 7)])
+    # Every chunk ends in a possible CRLF. Only the last CR is followed by LF.
+    data = (b"a" * 1023 + b"\r") * 1024 + b"\nrest\r\n"
+    binary.write_bytes(data)
+    modes(r'''from std import reader
+@entry
+function main() -> Result[Unit]:
+    var records = reader.records(b"\r\n", require_separator = true)?
+    with val src = files.chunks("PATH", 1024):
+        while case Some(item) = records.read(inout src)?:
+            stdout.write_bytes(item + b"\n")?
+    return Ok(())
+'''.replace("PATH", str(binary)), [(b"", 0, data.replace(b"\r\n", b"\n"))])
+    # One MiB on disk, but only 16 KiB of live logical Text/Bytes payload.
+    # The 1023-byte reads drift across all 1024 possible record boundaries.
+    binary.write_bytes((b"\xff" + b"a" * 1020 + b"\0\r\n") * 1024)
+    limited = Path(__file__).parent / "fixtures" / "reader_records_limit.lsyn"
+    flags = ["--blob-bytes", "1024", "--blob-live-bytes", "16384"]
+    run([cli, "build", "-O2", *flags, limited, app])
+    for command in ([cli, "start", *flags, limited], [cli, "start-jit", *flags, limited], [app]):
+        run([*command, binary], out=b"1024\n")
     modes(Path(example).read_text(), [
         (b"name\r\n\nAda\n", 0, b"Columns: name\n1 \n2 Ada\n"),
         (b"", 2, b"", b"Missing header\n"),

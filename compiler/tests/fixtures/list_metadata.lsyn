@@ -1,0 +1,45 @@
+struct Buffer:
+    var count: UInt[64]
+    var items: List[Text]
+    var ready: Bool
+
+function update(inout data: Buffer, value: Text):
+    data.items.append(value)
+    data.count += 1
+    data.ready = true
+
+function call(fn: (inout Buffer, Text) -> Unit effects [mutate], inout data: Buffer, value: Text):
+    fn(inout data, value)
+
+function tick(inout count: UInt[64]) -> Text:
+    count += 1
+    return f"tick{count}"
+
+var data = Buffer(0, [], false)
+for i in range(0, 1024):
+    call(update, inout data, f"v{i}")
+assert data.count == 1024 and data.items.length() == 1024 and data.ready
+val old = data
+data.items.insert(0, tick(inout data.count))
+data.items.append(tick(inout data.count))
+assert data.count == 1026 and data.items[0] == "tick1025"
+assert data.items[1025] == "tick1026"
+data.items[1] = tick(inout data.count)
+assert data.count == 1027 and data.items[1] == "tick1027"
+for i in range(0, 1024):
+    data.items[i] = "changed"
+    assert old.items[i] == f"v{i}"
+assert old.count == 1024 and old.items.length() == 1024 and old.ready
+assert data.count == 1027 and data.ready and data.items[1023] == "changed"
+
+struct Revision:
+    var items: List[Int]
+    var revision: UInt[64]
+    var limit: UInt[64]
+    invariant revision <= limit
+
+var history = Revision([], 0, 2)
+history.items.append(1)
+history.items.insert(0, 2)
+history.revision = 2
+assert history.items == [2, 1] and history.revision == history.limit

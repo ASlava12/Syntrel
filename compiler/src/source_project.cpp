@@ -1,3 +1,4 @@
+#include "standard_sources.hpp"
 #include "source_project.hpp"
 #include "package.hpp"
 #include <algorithm>
@@ -10,15 +11,6 @@
 namespace lang {
 namespace {
 namespace fs=std::filesystem;
-
-constexpr std::pair<std::string_view,std::string_view> standard_sources[]={
-#include "std_sources.inc"
-};
-
-std::string_view standard_source(std::string_view name) {
-    for (auto [module,source]:standard_sources) if (module==name) return source;
-    return {};
-}
 
 void normalize_imports(frontend::SourceUnit& unit,std::string_view file) {
     // Literal support is a dependency without a source-visible binding.
@@ -240,6 +232,15 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
             if (dependency) packages->verify_source(*dependency,it->second);
             unit=frontend::parse_source_unit(it->second,file,limits);
         }
+        if (contents && file=="<std.net>") {
+            for (auto& def:unit.program.functions) if (def.name=="exchange" || def.name=="exchange_pair" || def.name=="exchange_blocks" || def.name=="exchange_range") {
+                auto& call=def.body.at(0).expressions.at(0);
+                if (call.kind!=hir::ExprKind::Call || call.name!="tcp_exchange")
+                    throw Diagnostic("E_HIR","invalid std.net primitive",def.span);
+                call.kind=hir::ExprKind::Tcp;
+                call.name.clear();
+            }
+        }
         if (contents && file=="<std.json>") {
             for (auto& def:unit.program.functions) {
                 if (def.name=="quote" || def.name=="string_token") {
@@ -252,7 +253,8 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
                 }
                 if (def.name=="encode") def.derive_json=hir::Definition::JsonDerivation::Encode;
                 if (def.name=="encode_bytes") def.derive_json=hir::Definition::JsonDerivation::EncodeRequest;
-                if (def.name=="deserialize" || def.name=="deserialize_bytes")
+                if (def.name=="deserialize" || def.name=="deserialize_bytes" ||
+                    def.name=="read_array" || def.name=="read_array_bytes" || def.name=="read_array_stdin")
                     def.derive_json=hir::Definition::JsonDerivation::DecodeRequest;
                 if (def.name=="from_document") def.derive_json=hir::Definition::JsonDerivation::Decode;
             }
@@ -265,6 +267,47 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
     else if (library && previous) root_contents=previous->sources_.at(path);
     auto root=parse(path,std::move(root_contents));
     tests_=std::move(root.tests);
+    // Only standalone test roots opt into the sibling layout. Never expand
+    // package, library client, REPL or ordinary application search paths.
+    std::vector<fs::path> test_roots;
+    fs::path sibling;
+    std::set<std::string,std::less<>> production;
+    if (!packages && !library && !cell && !tests_.empty()) {
+        for (auto base=directory; base!=base.root_path(); base=base.parent_path()) {
+            if (base.filename()!="tests") continue;
+            test_roots.push_back(directory);
+            if (directory!=base) test_roots.push_back(base);
+            auto src=base.parent_path()/"src";
+            if (fs::is_directory(fs::symlink_status(src,ec))) {
+                sibling=std::move(src);
+                test_roots.push_back(sibling);
+            }
+            break;
+        }
+    }
+    auto test_provider=[&](const frontend::SourceName& module,bool importing_root) {
+        const auto leaf=module_file(module.text);
+        fs::path provider;
+        std::string tried;
+        for (const auto& base:test_roots) {
+            const auto candidate=base/leaf;
+            if (!fs::is_regular_file(candidate,ec)) {
+                if (!tried.empty()) tried+=" or ";
+                tried+="'"+candidate.string()+"'";
+                continue;
+            }
+            if (importing_root && candidate==physical) continue;
+            if (importing_root || !provider.empty()) {
+                const auto prior=importing_root?physical:provider/leaf;
+                throw Diagnostic("E_IMPORT","ambiguous module '"+module.text+"' found in '"+prior.string()+
+                                 "' and '"+candidate.string()+"'",module.span);
+            }
+            provider=base;
+        }
+        if (!importing_root && provider.empty())
+            throw Diagnostic("E_IMPORT","cannot load module '"+module.text+"' from "+tried,module.span);
+        return provider;
+    };
     if (remote && root.program.script_span)
         throw Diagnostic("E_MODULE","published modules must contain declarations only",*root.program.script_span);
     if (!root.module && root.imports.empty() && root.exported.empty()) return std::move(root.program);
@@ -338,7 +381,15 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
                     declared=name.substr(name.find('/')+1);
                 }
             }
-            if (units.contains(name)) continue;
+            // Check even cached edges: a test helper imported earlier must
+            // never satisfy a missing dependency of a production module.
+            if (units.contains(name)) {
+                if (test_roots.size()>1 && name==root_module_)
+                    test_provider(import.module,true);
+                if (!sibling.empty() && embedded.empty() && production.contains(importer) && !production.contains(name))
+                    throw Diagnostic("E_IMPORT","source module '"+importer+"' cannot import test module '"+name+"'",import.module.span);
+                continue;
+            }
             // Use each library's already loaded graph. The second pass also
             // replays the client sources captured during the first pass.
             const auto* snapshot=supplied?library:previous;
@@ -360,6 +411,12 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
                 } else if (provider) {
                     resolved=import_file(provider->directory,{declared,import.module.span});
                     packages->check_path(*provider,resolved,import.module.span);
+                } else if (test_roots.size()>1) {
+                    const auto base=test_provider(import.module,false);
+                    if (base==sibling) production.insert(name);
+                    else if (production.contains(importer))
+                        throw Diagnostic("E_IMPORT","source module '"+importer+"' cannot import test module '"+name+"'",import.module.span);
+                    resolved=import_file(base,import.module);
                 } else resolved=import_file(directory,import.module);
                 local_files_.emplace(import.module.text,resolved.string());
             }
@@ -414,6 +471,7 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
         register_declarations(program.enums);
         register_declarations(program.interfaces);
         register_declarations(program.aliases);
+        register_declarations(program.constants);
         // Only imports compete with root-script bindings. The ordinary HIR
         // remains responsible for lexical binding and shadowing otherwise.
         std::map<std::string,Span,std::less<>> script_names;
@@ -450,6 +508,7 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
         append(program.interfaces,declarations.interfaces);
         append(program.method_groups,declarations.method_groups);
         append(program.aliases,declarations.aliases);
+        append(program.constants,declarations.constants);
     }
     program.namespaces=std::move(namespaces);
     return program;

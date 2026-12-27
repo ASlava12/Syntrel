@@ -1,0 +1,88 @@
+module std.bytes
+
+public struct Split:
+    module data: Bytes
+    module separator: Bytes
+    module offset: Option[UInt[64]]
+
+impl Iterator[Bytes] for Split:
+    function next(self: Self) -> Option[(Bytes, Self)]:
+        val start = self.offset?
+        if not self.separator.is_empty():
+            if case Some(stop) = self.data.find(self.separator, start):
+                val after = stop + self.separator.byte_length()
+                val field = self.data[start:stop]
+                return Some((field, Split(self.data, self.separator, Some(after))))
+        val last = self.data[start:]
+        return Some((last, Split(self.data, self.separator, None)))
+
+impl Iterable[Split] for Split:
+    function iter(self: Self) -> Split:
+        return self
+
+## Yield non-overlapping binary fields from left to right, including empty fields.
+## An empty separator yields the entire input once.
+public function split(value: Bytes, separator: Bytes) -> Split:
+    effects []
+    return Split(value, separator, Some(0))
+
+public struct RSplit:
+    module data: Bytes
+    module separator: Bytes
+    module stop: Option[UInt[64]]
+
+impl Iterator[Bytes] for RSplit:
+    function next(self: Self) -> Option[(Bytes, Self)]:
+        val stop = self.stop?
+        if not self.separator.is_empty():
+            if case Some(offset) = self.data.rfind(self.separator, stop):
+                val start = offset + self.separator.byte_length()
+                val field = self.data[start:stop]
+                return Some((field, RSplit(self.data, self.separator, Some(offset))))
+        # Some(0) still owes the leading empty field.
+        val first = self.data[:stop]
+        return Some((first, RSplit(self.data, self.separator, None)))
+
+impl Iterable[RSplit] for RSplit:
+    function iter(self: Self) -> RSplit:
+        return self
+
+## Yield binary fields from right to left, choosing the rightmost match.
+## Empty fields are preserved. An empty separator yields the entire input once.
+public function rsplit(value: Bytes, separator: Bytes) -> RSplit:
+    effects []
+    return RSplit(value, separator, Some(value.byte_length()))
+
+## Incremental Adler-32 over a sequence of byte chunks.
+public struct Adler32:
+    module var a: UInt[64] = 1
+    module var b: UInt[64] = 0
+
+extend Adler32:
+    ## Continue from the current checksum without joining chunks.
+    function update(inout self: Self, borrow data: Bytes):
+        var a = self.a
+        var b = self.b
+        # Each interval starts below 65521. Even 65536 copies of 255
+        # leave the larger running sum below 2^40.
+        var left: UInt[64] = 65536
+        for byte in data:
+            a += byte as UInt[64]
+            b += a
+            left -= 1
+            if left == 0:
+                a = a % 65521
+                b = b % 65521
+                left = 65536
+        self.a = a % 65521
+        self.b = b % 65521
+
+    ## Return the checksum without resetting the running state.
+    function value(borrow self: Self) -> UInt[64]:
+        return self.b * 65536 + self.a
+
+## Adler-32 of a single byte sequence, including empty input.
+public function adler32(borrow data: Bytes) -> UInt[64]:
+    var state = Adler32()
+    state.update(data)
+    return state.value()

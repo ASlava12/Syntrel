@@ -1,6 +1,9 @@
 module std.json
-from std.list import sorted_with
+from std.list import sorted_with, contains
 from std.numbers import parse_int, IntParseError
+
+## No extra JSON depth, node, field or item limit beyond the input itself.
+public const UNLIMITED: UInt[64] = ~0
 
 public enum JsonError:
     NonFinite
@@ -74,7 +77,7 @@ function key_bit(key: Text) -> UInt[128]:
     return (1 as UInt[128]) << slot
 
 ## Decode a flat JSON object of unique string fields in input order.
-public function decode_string_object(value: Text, max_fields: UInt[64] = 18446744073709551615) -> Result[List[(Text, Text)], DecodeError]:
+public function decode_string_object(value: Text, max_fields: UInt[64] = UNLIMITED) -> Result[List[(Text, Text)], DecodeError]:
     effects []
     val data = value.encode_utf8()
     val size = data.byte_length()
@@ -131,7 +134,7 @@ public enum ArrayDecodeError:
     TooManyItems(limit: UInt[64])
 
 ## Read a JSON array of strings in order. InvalidArray points to the token start in UTF-8 bytes.
-public function decode_string_array(value: Text, max_items: UInt[64] = 18446744073709551615) -> Result[List[Text], ArrayDecodeError]:
+public function decode_string_array(value: Text, max_items: UInt[64] = UNLIMITED) -> Result[List[Text], ArrayDecodeError]:
     effects []
     val data = value.encode_utf8()
     val size = data.byte_length()
@@ -195,6 +198,15 @@ extend Document:
     function value(borrow self: Self) -> Value:
         return self.nodes[self.index].value
 
+    ## Read a JSON string without coercing numbers, booleans or null.
+    function text(borrow self: Self) -> Option[Text]:
+        effects []
+        match self.value():
+            case Value.String(text):
+                return Some(text)
+            case _:
+                return None
+
     ## Select an object member. A present null is distinct from a missing key.
     function field(borrow self: Self, key: Text) -> Option[Self]:
         if self.value() != Value.Object:
@@ -205,6 +217,11 @@ extend Document:
                 return Some(Document(self.nodes, i))
             i = self.nodes[i].after
         return None
+
+    ## Read a direct string member. Missing and non-string values yield None.
+    function field_text(borrow self: Self, key: Text) -> Option[Text]:
+        effects []
+        return self.field(key).and_then(child => child.text())
 
     ## Select an array element by zero-based position.
     function at(borrow self: Self, position: UInt[64]) -> Option[Self]:
@@ -296,13 +313,36 @@ function closes(value: Value, b: UInt[8]) -> Bool:
 # Only inspect direct children. Stable sorting preserves the original
 # position of the second occurrence without reordering the document.
 function check_keys(borrow nodes: List[Entry], parent: UInt[64]) -> Result[Unit, ParseError]:
-    var keys: List[(Text, UInt[64])] = []
+    # Strictly increasing names prove uniqueness without a scratch list.
+    # On the first inversion check the whole object, including the prefix.
     var i = parent + 1
+    while i < nodes.length():
+        val following = nodes[i].after
+        if following == nodes.length():
+            return Ok(())
+        if not (nodes[i].key < nodes[following].key):
+            break
+        i = following
+    if i == nodes.length():
+        return Ok(())
+    # At most four descendant nodes mean at most six comparisons. Walk
+    # later names in input order to report the earliest repeated key.
+    if nodes.length() - parent <= 5:
+        var later = nodes[i].after
+        while later < nodes.length():
+            val key = nodes[later].key
+            var earlier = parent + 1
+            while earlier < later:
+                if nodes[earlier].key == key:
+                    return Err(ParseError.DuplicateKey(nodes[later].key_offset))
+                earlier = nodes[earlier].after
+            later = nodes[later].after
+        return Ok(())
+    var keys: List[(Text, UInt[64])] = []
+    i = parent + 1
     while i < nodes.length():
         keys.append((nodes[i].key, nodes[i].key_offset))
         i = nodes[i].after
-    if keys.length() < 2:
-        return Ok(())
     val ordered = sorted_with(keys, (a, b) => a[0] < b[0])
     var duplicate = ordered[0][1]
     var found = false
@@ -316,12 +356,20 @@ function check_keys(borrow nodes: List[Entry], parent: UInt[64]) -> Result[Unit,
     return Ok(())
 
 ## Parse one JSON value. Depth counts open arrays and objects. The root counts as one node.
-public function decode(text: Text, max_depth: UInt[64] = 18446744073709551615, max_nodes: UInt[64] = 18446744073709551615) -> Result[Document, ParseError]:
+public function decode(text: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[Document, ParseError]:
     effects []
     val data = text.encode_utf8()
+    val (doc, after) = decode_one(data, 0, max_depth, max_nodes)?
+    if after != data.byte_length():
+        return Err(ParseError.Invalid(after))
+    return Ok(doc)
+
+# Keep all offsets relative to the original input, even for an array item.
+function decode_one(data: Bytes, start: UInt[64], max_depth: UInt[64], max_nodes: UInt[64]) -> Result[(Document, UInt[64]), ParseError]:
+    effects []
     val size = data.byte_length()
     var nodes: List[Entry] = []
-    var i = skip_space(data, 0)
+    var i = skip_space(data, start)
     var parent: UInt[64] = 0
     var depth: UInt[64] = 0
     while true:
@@ -369,9 +417,7 @@ public function decode(text: Text, max_depth: UInt[64] = 18446744073709551615, m
             depth -= 1
             i = skip_space(data, i + 1)
         if depth == 0:
-            if i != size:
-                return Err(ParseError.Invalid(i))
-            return Ok(Document(nodes, 0))
+            return Ok((Document(nodes, 0), i))
     return Err(ParseError.Invalid(i))
 
 public enum ByteDecodeError:
@@ -379,7 +425,7 @@ public enum ByteDecodeError:
     Syntax(error: ParseError)
 
 ## Validate the entire UTF-8 buffer before applying JSON syntax and document limits.
-public function decode_bytes(data: Bytes, max_depth: UInt[64] = 18446744073709551615, max_nodes: UInt[64] = 18446744073709551615) -> Result[Document, ByteDecodeError]:
+public function decode_bytes(data: Bytes, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[Document, ByteDecodeError]:
     effects []
     val text = data.decode_utf8().map_error(error => ByteDecodeError.Encoding(error))?
     return decode(text, max_depth, max_nodes).map_error(error => ByteDecodeError.Syntax(error))
@@ -391,27 +437,257 @@ public enum BindError:
     OutOfRange(offset: UInt[64])
     Constraint(error: ConstructionError, offset: UInt[64])
     LengthMismatch(expected: UInt[64], actual: UInt[64], offset: UInt[64])
+    UnknownField(key: Text, offset: UInt[64])
 
 ## Bind a parsed document to a concrete type with checked construction.
 public function from_document[T](doc: Document) -> Result[T, BindError]:
     effects []
     return derive_from_json(doc)
 
-## Parse a single JSON value and bind it to T. Extra object fields are ignored.
-public function deserialize[T](text: Text, max_depth: UInt[64] = 18446744073709551615, max_nodes: UInt[64] = 18446744073709551615) -> Result[T, BindError]:
+## Bind one JSON value to T. StrictDeserialize rejects undeclared object fields.
+public function deserialize[T](text: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[T, BindError]:
     effects []
     val doc = decode(text, max_depth, max_nodes).map_error(e => BindError.Syntax(e))?
-    return from_document::[T](doc)
+    return from_document(doc)
+
+## Cursor over one top-level array. Retains the input, never a tree of prior items.
+public struct ArrayReader:
+    module data: Bytes
+    module var offset: UInt[64]
+    module depth: UInt[64]
+    module var remaining: UInt[64]
+
+## Validate the opening delimiter and count the root against both limits.
+public function array_reader(text: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[ArrayReader, BindError]:
+    effects []
+    return array_reader_bytes(text.encode_utf8(), max_depth, max_nodes)
+
+## Parse UTF-8 tokens on demand. Invalid strings report the opening quote.
+public function array_reader_bytes(data: Bytes, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[ArrayReader, BindError]:
+    effects []
+    val start = skip_space(data, 0)
+    if start == data.byte_length() or data[start] != 91:
+        return Err(BindError.Expected("array", start))
+    if max_nodes == 0:
+        return Err(BindError.Syntax(ParseError.NodeLimit(start)))
+    if max_depth == 0:
+        return Err(BindError.Syntax(ParseError.DepthLimit(start)))
+    val first = skip_space(data, start + 1)
+    if first < data.byte_length() and data[first] == 93:
+        val after = skip_space(data, first + 1)
+        if after != data.byte_length():
+            return Err(BindError.Syntax(ParseError.Invalid(after)))
+        return Ok(ArrayReader(data, after, max_depth - 1, max_nodes - 1))
+    if first == data.byte_length():
+        return Err(BindError.Syntax(ParseError.Invalid(first)))
+    return Ok(ArrayReader(data, first, max_depth - 1, max_nodes - 1))
+
+## Advance only after successful binding. Consume through None to validate the array.
+public function read_item[T](inout source: ArrayReader) -> Result[Option[T], BindError]:
+    val size = source.data.byte_length()
+    if source.offset == size:
+        return Ok(None)
+    val (doc, end) = decode_one(source.data, source.offset, source.depth, source.remaining).map_error(e => BindError.Syntax(e))?
+    if end == size or (source.data[end] != 44 and source.data[end] != 93):
+        return Err(BindError.Syntax(ParseError.Invalid(end)))
+    val after = skip_space(source.data, end + 1)
+    if source.data[end] == 93:
+        if after != size:
+            return Err(BindError.Syntax(ParseError.Invalid(after)))
+    elif after == size or source.data[after] == 93:
+        return Err(BindError.Syntax(ParseError.Invalid(after)))
+    val item = from_document::[T](doc)?
+    source.remaining -= doc.nodes.length()
+    source.offset = after
+    return Ok(Some(item))
+
+## Bind a complete array one item at a time. Report the first reader error.
+public function read_array[T](text: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[List[T], BindError]:
+    effects []
+    return read_array_bytes::[T](text.encode_utf8(), max_depth, max_nodes)
+
+## Keep the input and result, with a temporary document for only one item.
+## UTF-8 is checked as tokens are read, as in array_reader_bytes.
+public function read_array_bytes[T](data: Bytes, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[List[T], BindError]:
+    effects []
+    var cursor = array_reader_bytes(data, max_depth, max_nodes)?
+    var result: List[T] = []
+    while case Some(item) = read_item::[T](inout cursor)?:
+        result.append(item)
+    return Ok(result)
+
+## Stream one array field of each object in an outer array. End carries
+## the other fields, and distinguishes [] from an absent or null field.
+public enum Group[H, T]:
+    Item(value: T)
+    End(header: H, present: Bool)
+
+public enum GroupPhase:
+    Missing
+    Null
+    Items
+    Complete
+
+public struct GroupReader:
+    module field: Text
+    module var cursor: ArrayReader
+    module var nodes: List[Entry]
+    module var phase: GroupPhase
+    module single: Bool = false
+
+public function group_reader(text: Text, field: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[GroupReader, BindError]:
+    effects []
+    return group_reader_bytes(text.encode_utf8(), field, max_depth, max_nodes)
+
+## The retained buffer is checked one token at a time, including UTF-8 keys.
+public function group_reader_bytes(data: Bytes, field: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[GroupReader, BindError]:
+    effects []
+    val cursor = array_reader_bytes(data, max_depth, max_nodes)?
+    return Ok(GroupReader(field, cursor, [], GroupPhase.Missing))
+
+## Stream one array field of a single root object with read_group.
+public function object_reader(text: Text, field: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[GroupReader, BindError]:
+    effects []
+    return object_reader_bytes(text.encode_utf8(), field, max_depth, max_nodes)
+
+## Keep byte offsets in the original buffer. End requires EOF after the object.
+public function object_reader_bytes(data: Bytes, field: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[GroupReader, BindError]:
+    effects []
+    val start = skip_space(data, 0)
+    if start == data.byte_length() or data[start] != 123:
+        return Err(BindError.Expected("object", start))
+    val cursor = ArrayReader(data, start, max_depth, max_nodes)
+    return Ok(GroupReader(field, cursor, [], GroupPhase.Missing, true))
+
+# Rebase the preorder indices of a field without changing its byte offsets.
+function append_field(inout nodes: List[Entry], name: Text, offset: UInt[64], doc: Document):
+    val base = nodes.length()
+    for node in doc.nodes:
+        if nodes.length() == base:
+            nodes.append(Entry(name, offset, node.offset, node.value, 0, base + node.after))
+        else:
+            nodes.append(Entry(node.key, node.key_offset, node.offset, node.value, base + node.parent, base + node.after))
+
+function invalid_at(i: UInt[64]) -> BindError:
+    return BindError.Syntax(ParseError.Invalid(i))
+
+function group_step[H, T](inout source: GroupReader) -> Result[Option[Group[H, T]], BindError]:
+    val data = source.cursor.data
+    val size = data.byte_length()
+    val depth = source.cursor.depth
+    var i = source.cursor.offset
+    if i == size:
+        return Ok(None)
+    if source.nodes.length() == 0:
+        if data[i] != 123:
+            return Err(BindError.Expected("object", i))
+        if source.cursor.remaining == 0:
+            return Err(BindError.Syntax(ParseError.NodeLimit(i)))
+        if depth == 0:
+            return Err(BindError.Syntax(ParseError.DepthLimit(i)))
+        source.cursor.remaining -= 1
+        source.nodes.append(Entry("", i, i, Value.Object, 0, 1))
+        i = skip_space(data, i + 1)
+    while true:
+        if i >= size:
+            return Err(invalid_at(i))
+        if source.phase == GroupPhase.Items:
+            val (child, end) = decode_one(data, i, depth - 2, source.cursor.remaining).map_error(e => BindError.Syntax(e))?
+            if end == size or (data[end] != 44 and data[end] != 93):
+                return Err(invalid_at(end))
+            val after = skip_space(data, end + 1)
+            if after == size or (data[end] == 44 and data[after] == 93):
+                return Err(invalid_at(after))
+            if data[end] == 93:
+                source.phase = GroupPhase.Complete
+                if data[after] != 125 and data[after] != 44:
+                    return Err(invalid_at(after))
+            val value = from_document::[T](child)?
+            source.cursor.remaining -= child.nodes.length()
+            source.cursor.offset = after
+            return Ok(Some(Group.Item(value)))
+        if data[i] == 125:
+            val end = skip_space(data, i + 1)
+            var after = end
+            if source.single:
+                if end != size:
+                    return Err(invalid_at(end))
+            else:
+                if end == size or (data[end] != 44 and data[end] != 93):
+                    return Err(invalid_at(end))
+                after = skip_space(data, end + 1)
+                if data[end] == 93:
+                    if after != size:
+                        return Err(invalid_at(after))
+                elif after == size or data[after] == 93:
+                    return Err(invalid_at(after))
+            check_keys(source.nodes, 0).map_error(e => BindError.Syntax(e))?
+            val count = source.nodes.length()
+            source.nodes[0].after = count
+            val header = from_document::[H](Document(source.nodes, 0))?
+            val present = source.phase == GroupPhase.Complete
+            source.nodes = []
+            source.phase = GroupPhase.Missing
+            source.cursor.offset = after
+            return Ok(Some(Group.End(header, present)))
+        if source.nodes.length() > 1 or source.phase != GroupPhase.Missing:
+            if data[i] != 44:
+                return Err(invalid_at(i))
+            i = skip_space(data, i + 1)
+        if i == size or data[i] != 34:
+            return Err(invalid_at(i))
+        val key_at = i
+        val (name, end_key) = quoted(data, i).map_error(e => BindError.Syntax(e))?
+        i = skip_space(data, end_key)
+        if i == size or data[i] != 58:
+            return Err(invalid_at(i))
+        i = skip_space(data, i + 1)
+        if i == size:
+            return Err(invalid_at(i))
+        if name == source.field:
+            if source.phase != GroupPhase.Missing:
+                return Err(BindError.Syntax(ParseError.DuplicateKey(key_at)))
+            if source.cursor.remaining == 0:
+                return Err(BindError.Syntax(ParseError.NodeLimit(i)))
+            source.cursor.remaining -= 1
+            if data[i] == 91:
+                if depth < 2:
+                    return Err(BindError.Syntax(ParseError.DepthLimit(i)))
+                i = skip_space(data, i + 1)
+                if i < size and data[i] == 93:
+                    source.phase = GroupPhase.Complete
+                    i = skip_space(data, i + 1)
+                else:
+                    source.phase = GroupPhase.Items
+            elif size - i >= 4 and data[i:i + 4] == b"null":
+                source.phase = GroupPhase.Null
+                i = skip_space(data, i + 4)
+            else:
+                return Err(BindError.Expected("array", i))
+        else:
+            val (doc, after) = decode_one(data, i, depth - 1, source.cursor.remaining).map_error(e => BindError.Syntax(e))?
+            source.cursor.remaining -= doc.nodes.length()
+            append_field(inout source.nodes, name, key_at, doc)
+            i = after
+    return Err(invalid_at(i))
+
+## Advance only after successful validation of this step. Items are tentative
+## until End validates the rest of the object, including duplicate fields.
+public function read_group[H, T](inout source: GroupReader) -> Result[Option[Group[H, T]], BindError]:
+    var candidate = source
+    val part = group_step::[H, T](inout candidate)?
+    source = candidate
+    return Ok(part)
 
 public enum ByteBindError:
     Encoding(error: EncodingError)
     Binding(error: BindError)
 
 ## Validate all bytes before parsing. Offsets are relative to the input slice.
-public function deserialize_bytes[T](data: Bytes, max_depth: UInt[64] = 18446744073709551615, max_nodes: UInt[64] = 18446744073709551615) -> Result[T, ByteBindError]:
+public function deserialize_bytes[T](data: Bytes, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[T, ByteBindError]:
     effects []
     val text = data.decode_utf8().map_error(error => ByteBindError.Encoding(error))?
-    return deserialize::[T](text, max_depth, max_nodes).map_error(error => ByteBindError.Binding(error))
+    return deserialize(text, max_depth, max_nodes).map_error(error => ByteBindError.Binding(error))
 
 function position(borrow doc: Document) -> UInt[64]:
     return doc.nodes[doc.index].offset
@@ -454,27 +730,30 @@ function read_int_value(doc: Document) -> Result[Int, BindError]:
             return Err(BindError.Expected("integer", position(doc)))
 
 function read_fixed_value[T](doc: Document) -> Result[T, BindError]:
-    val n = read_int_value(doc)?
-    return n.try_as::[T]().map_error(_ => BindError.OutOfRange(position(doc)))
+    val raw = read_number(doc)?
+    match raw.parse_int::[T]():
+        case Ok(n):
+            return Ok(n)
+        case Err(IntegerParseError.InvalidSyntax):
+            return Err(BindError.Expected("integer", position(doc)))
+        case Err(_):
+            return Err(BindError.OutOfRange(position(doc)))
 
 function read_float_value[T](doc: Document) -> Result[T, BindError]:
     val raw = read_number(doc)?
-    val result: Result[T, FloatParseError] = raw.parse_float()
-    return result.map_error(_ => BindError.OutOfRange(position(doc)))
+    return raw.parse_float().map_error(_ => BindError.OutOfRange(position(doc)))
 
 function read_optional[T](doc: Document) -> Result[Option[T], BindError]:
     if doc.value() == Value.Null:
         return Ok(None)
-    val value = from_document::[T](doc)?
-    return Ok(Some(value))
+    return Ok(Some(from_document(doc)?))
 
 function read_values[T](doc: Document) -> Result[List[T], BindError]:
     if doc.value() != Value.Array:
         return Err(BindError.Expected("array", position(doc)))
     var values: List[T] = []
     for (_, child) in doc:
-        val item = from_document::[T](child)?
-        values.append(item)
+        values.append(from_document(child)?)
     return Ok(values)
 
 # Skip complete subtrees while counting. Do not bind any item on a length error.
@@ -489,23 +768,97 @@ function read_fixed_items[T](doc: Document, expected: UInt[64]) -> Result[List[T
         i = doc.nodes[i].after
     if count != expected:
         return Err(BindError.LengthMismatch(expected, count, position(doc)))
-    return read_values::[T](doc)
+    return read_values(doc)
 
 function require_object(doc: Document) -> Result[Unit, BindError]:
     if doc.value() != Value.Object:
         return Err(BindError.Expected("object", position(doc)))
     return Ok(())
 
+# Check direct wire keys in input order before binding any field.
+function require_known_fields(doc: Document, keys: List[Text]) -> Result[Unit, BindError]:
+    require_object(doc)?
+    var i = doc.index + 1
+    val stop = doc.nodes[doc.index].after
+    while i < stop:
+        val node = doc.nodes[i]
+        if not contains(keys, node.key):
+            return Err(BindError.UnknownField(node.key, node.key_offset))
+        i = node.after
+    return Ok(())
+
 function required_field[T](doc: Document, key: Text) -> Result[T, BindError]:
     val child = doc.field(key).ok_or(BindError.MissingField(key, position(doc)))?
-    return from_document::[T](child)
+    return from_document(child)
 
 function optional_field[T](doc: Document, key: Text) -> Result[Option[T], BindError]:
     match doc.field(key):
         case None:
             return Ok(None)
         case Some(child):
-            return read_optional::[T](child)
+            return read_optional(child)
 
 function constructed[T](doc: Document, result: Result[T, ConstructionError]) -> Result[T, BindError]:
     return result.map_error(e => BindError.Constraint(e, position(doc)))
+
+public enum ReadError:
+    File(error: FileError)
+    Binding(error: BindError)
+
+## Read one UTF-8 JSON file into T. Limits are inclusive and optional.
+public function read_file[T](path: Text, max_bytes: UInt[64] = UNLIMITED, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[T, ReadError]:
+    effects [io]
+    val text = files.read_text(path, max_bytes)?
+    return Ok(deserialize(text, max_depth, max_nodes)?)
+
+function stdin_text(max_bytes: UInt[64]) -> Result[Text, ReadError]:
+    effects [io]
+    var parts: List[Text] = []
+    var remaining = max_bytes
+    for part in stdin.text_chunks():
+        val text = part?
+        val size = text.byte_length()
+        if size > remaining:
+            return Err(ReadError.File(FileError.TooLarge))
+        remaining -= size
+        parts.append(text)
+    return Ok("".join(parts))
+
+## Bind a single, possibly multiline UTF-8 document through EOF.
+public function read_stdin[T](max_bytes: UInt[64] = UNLIMITED, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[T, ReadError]:
+    effects [io]
+    return Ok(deserialize(stdin_text(max_bytes)?, max_depth, max_nodes)?)
+
+## Read through EOF, then build only one temporary array item document at a time.
+public function read_array_stdin[T](max_bytes: UInt[64] = UNLIMITED, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[List[T], ReadError]:
+    effects [io]
+    return Ok(read_array::[T](stdin_text(max_bytes)?, max_depth, max_nodes)?)
+
+public enum WriteError:
+    Encoding(error: JsonError)
+    File(error: FileError)
+
+## Encode before opening the destination. Preserve publication and cleanup errors.
+public function write_file[T](path: Text, value: T, sync_data: Bool = false) -> Result[Unit, WriteError]:
+    effects [io]
+    val text = encode(value)?
+    return Ok(files.write_text(path, text, sync_data)?)
+
+## Consume one complete JSON line. Only EOF returns Ok(None), even for nullable T.
+## The source controls line size and timeouts. Binding offsets are line-relative.
+public function read_line[T, S: Input[Result[Text, FileError]]](inout source: S, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[Option[T], ReadError]:
+    match source.next().transpose()?:
+        case None:
+            return Ok(None)
+        case Some(line):
+            return Ok(Some(deserialize(line, max_depth, max_nodes)?))
+
+public enum LineWriteError:
+    Encoding(error: JsonError)
+    Output(error: ConsoleError)
+
+## Emit one complete JSON value followed by LF. Encoding fails before any output.
+public function write_line[T](value: T) -> Result[Unit, LineWriteError]:
+    effects [io]
+    val line = encode(value)?
+    return Ok(stdout.write_line(line)?)

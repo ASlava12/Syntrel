@@ -1,0 +1,89 @@
+# Read the fixed, unquoted CSV produced by run.py. Keep timings in microseconds.
+from std import list, numbers, text
+from std.collections import Map
+
+struct Sample:
+    rate: Int
+    p50: Int
+    p99: Int
+
+function natural(raw: Text) -> Option[Int]:
+    if raw.is_empty():
+        return None
+    for b in raw.encode_utf8():
+        if b < 48 or b > 57:
+            return None
+    match numbers.parse_int(raw):
+        case Ok(n):
+            return Some(n)
+        case Err(_):
+            return None
+
+function micros(raw: Text) -> Option[Int]:
+    val (whole, fraction) = raw.split_once(".")?
+    if fraction.byte_length() != 3:
+        return None
+    return Some(natural(whole)? * 1000 + natural(fraction)?)
+
+function record_sample(inout groups: Map[Text, List[Sample]], line: Text) -> Option[Unit]:
+    match list.collect_up_to(text.split(line, ","), 9):
+        case [round_id, size, peers, server, count, rate, p50, p99]:
+            if server.is_empty() or natural(size)? == 0 or natural(peers)? == 0 or natural(count)? == 0:
+                return None
+            val key = f"{size},{peers},{server}"
+            var samples = match groups.get(key):
+                case Some(previous):
+                    previous
+                case None:
+                    []
+            if natural(round_id)? != (samples.length() as Int) + 1:
+                return None
+            val row = Sample(natural(rate)?, micros(p50)?, micros(p99)?)
+            if row.p50 > row.p99 or row.rate == 0:
+                return None
+            samples.append(row)
+            ignore groups.put(key, samples)
+            return Some(())
+        case _:
+            return None
+
+function median(values: List[Int]) -> Text:
+    val ordered = list.sorted(values)
+    val n = ordered.length()
+    val twice = ordered[(n - 1) // 2] + ordered[n // 2]
+    if twice % 2 == 0:
+        return f"{twice // 2}"
+    return f"{twice // 2}.5"
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var groups: Map[Text, List[Sample]] = Map()
+    for (number, item) in enumerate(stdin.lines(), start = 1):
+        val line = match item:
+            case Ok(value):
+                value
+            case Err(_):
+                return Ok(ExitStatus(1))
+        if number == 1:
+            if line == "round,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms":
+                continue
+        elif record_sample(inout groups, line) != None:
+            continue
+        stderr.write_line(f"Invalid benchmark row {number}")?
+        return Ok(ExitStatus(2))
+    if groups.is_empty():
+        stderr.write_line("No samples")?
+        return Ok(ExitStatus(2))
+    val entries = groups.entries()
+    val rounds = entries[0][1].length()
+    for (key, samples) in entries:
+        if samples.length() != rounds:
+            stderr.write_line(f"Inconsistent round count for {key}")?
+            return Ok(ExitStatus(2))
+    stdout.write_line("body_bytes,connections,server,rounds,requests_per_s,p50_us,p99_us")?
+    for (key, samples) in entries:
+        val rate = median(list.map(samples, s => s.rate))
+        val p50 = median(list.map(samples, s => s.p50))
+        val p99 = median(list.map(samples, s => s.p99))
+        stdout.write_line(f"{key},{rounds},{rate},{p50},{p99}")?
+    return Ok(ExitStatus(0))

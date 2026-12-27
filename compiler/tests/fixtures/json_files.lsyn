@@ -1,0 +1,30 @@
+from std import json
+
+@derive(Serialize, Deserialize)
+struct Person:
+    name: Text
+    email: Option[Text]
+    invariant not name.is_empty()
+
+val path = "люди.json"
+val first: Person = json.read_file(path)?
+assert first.name == "李" and first.email == None
+val original = files.read_text(path)?
+val size = original.encode_utf8().byte_length()
+val exact: Person = json.read_file(path, max_bytes = size, max_depth = 1, max_nodes = 2)?
+assert exact.name == first.name
+assert json.read_file::[Person](path, size - 1) == Err(json.ReadError.File(FileError.TooLarge))
+assert json.read_file::[Person](path, max_depth = 0) == Err(json.ReadError.Binding(json.BindError.Syntax(json.ParseError.DepthLimit(0))))
+assert json.read_file::[Person](path, max_nodes = 1) == Err(json.ReadError.Binding(json.BindError.Syntax(json.ParseError.NodeLimit(1))))
+assert json.read_file::[Person]("missing") == Err(json.ReadError.File(FileError.NotFound))
+assert json.read_file::[Person]("invalid") == Err(json.ReadError.File(FileError.InvalidUtf8(1)))
+assert json.read_file::[Person]("empty") == Err(json.ReadError.Binding(json.BindError.MissingField("name", 0)))
+assert json.read_file::[Person]("bad") == Err(json.ReadError.Binding(json.BindError.Constraint(ConstructionError.InvariantViolation, 0)))
+assert json.write_file(path, [0.0 / 0.0]) == Err(json.WriteError.Encoding(json.JsonError.NonFinite))
+assert (files.read_text(path)?) == original
+assert json.write_file("missing/child", 1) == Err(json.WriteError.File(FileError.NotFound))
+json.write_file(path, [first], sync_data = true)?
+val people: List[Person] = json.read_file(path)?
+assert people.length() == 1 and people[0].name == first.name
+json.write_file("number", 23)?
+assert json.read_file::[Int]("number") == Ok(23)

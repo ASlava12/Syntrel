@@ -346,6 +346,195 @@ function choose() -> A:
     rejects("E_TYPE",[&]{session.compile(names);});
 }
 
+void shared_argument_queries() {
+    std::string source="type Wide = (";
+    for (int i=0;i<512;++i) source+="Int, ";
+    source+="Int)\nfunction value[T]() -> Int:\n    return 7\n";
+    auto program=[&](int count,bool bad=false) {
+        auto text=source;
+        for (int i=0;i<count;++i)
+            text+="function caller"+std::to_string(i)+"() -> Int:\n    return value::[Wide]()\n";
+        if (bad) text+="function broken() -> Int:\n    return true\n";
+        return frontend::parse(text,"shared.lsyn");
+    };
+    auto prepared=hir::prepare(program(2));
+    const auto& left=prepared.functions.at(0).body.at(0).expressions.at(0);
+    const auto& right=prepared.functions.at(1).body.at(0).expressions.at(0);
+    check(left.specialization.size()==1 && right.specialization.size()==1 &&
+          &left.specialization[0]==&right.specialization[0] &&
+          left.span.begin!=right.span.begin,"resolved type arguments shared without merging call sites");
+    auto a=hir::resolve_instance(prepared,0);
+    auto b=hir::resolve_instance(prepared,1);
+    check(a.specializations.size()==1 && b.specializations.size()==1,"one specialization per wide caller");
+    const auto& first=a.specializations.begin()->second;
+    const auto& second=b.specializations.begin()->second;
+    check(&first.arguments.at(0)==&left.specialization[0] &&
+          &second.arguments.at(0)==&first.arguments.at(0) && first.span!=second.span,
+          "requests share immutable explicit arguments and preserve independent sites");
+    prepared.request(a.specializations,{});
+    check(&prepared.instantiated.begin()->second.arguments.at(0)==&first.arguments.at(0),
+          "worklist preserves the checked argument block");
+    auto independent=a.specializations;
+    auto& args=independent.begin()->second.arguments;
+    args=first.arguments.values();
+    auto peer=args.storage();
+    check(&args.at(0)!=&first.arguments.at(0),"independent storage for an equal imported argument");
+    prepared.request(independent,{});
+    prepared.request(independent,{});
+    auto edited=args.values();
+    edited[0].elements.back()=Type::boolean();
+    args=std::move(edited);
+    check(peer.expired(),"comparison memo does not pin the previous argument block");
+    rejects("E_HIR",[&]{prepared.request(independent,{});});
+    prepared.request(b.specializations,{});
+    CompilerSession session;
+    auto one=session.compile(program(1)).report.charged_bytes;
+    rejects("E_TYPE",[&]{session.compile(program(3,true));});
+    check(session.cache_bytes()==one && session.cache_entries()==2,"failed staging releases shared arguments");
+    auto many=session.compile(program(4));
+    auto full=many.report.charged_bytes;
+    check(full<2*one && many.report.hits==2,"resident arguments shared with staged callers");
+    session.set_cache_budget(full-1);
+    check(session.cache_entries()==4 && session.cache_bytes()>=one,"single eviction keeps shared payload");
+    session.set_cache_budget(full);
+    auto restored=session.compile(program(4));
+    check(restored.report.charged_bytes==full && restored.report.retained_entries==5,"recover evicted caller at exact budget");
+    check(session.compile(program(1)).report.charged_bytes==one,"prune extra callers");
+    check(session.compile(program(0)).report.charged_bytes==0,"last caller releases payload");
+    session.set_cache_budget(one);
+    auto tight=session.compile(program(4));
+    check(tight.report.charged_bytes<=one && tight.module.get()==many.module.get(),"bounded staged arguments preserve module");
+    session.set_cache_budget(0);
+    check(!session.cache_entries() && !session.cache_bytes(),"evict all shared arguments");
+
+    // Equal printed names can conceal different nominal field layouts.
+    // Rebuild one caller after the edit, forcing a fresh and a replayed
+    // request for the same specialization to agree on the entire type.
+    CompilerSession layouts;
+    auto layout=[](std::string field,std::string suffix) {
+        return frontend::parse("struct Box:\n    field: "+field+
+            "\ntype Wide = (Box, Box, Box, Box)\nfunction value[T]() -> Int:\n    return 7\n"
+            "function first() -> Int:\n    return value::[Wide]()\n"
+            "function second() -> Int:\n    return value::[Wide]()"+suffix+"\n","layout.lsyn");
+    };
+    layouts.compile(layout("Int",""));
+    auto changed=layouts.compile(layout("Bool",""));
+    check(changed.report.misses>=2,"layout edit invalidates both callers");
+    auto edit=layout("Bool"," + 1");
+    auto mixed=layouts.compile(edit);
+    check(event(mixed.report,"first").reason==QueryReason::Reused &&
+          mixed.module.get()==hir::compile(edit).get(),"nominal argument replay agrees with fresh caller");
+}
+
+void type_argument_keys() {
+    // Change only a reference to a previously encountered list. First
+    // occurrences and expression locations remain byte-for-byte identical.
+    auto program=[](std::string last) {
+        return frontend::parse("function value[T]() -> Int:\n    return 1\n"
+            "function caller():\n    ignore value::[Text]()\n    ignore value::[Bool]()\n"
+            "    ignore value::["+last+"]()\n","arguments.lsyn");
+    };
+    CompilerSession session;
+    auto first=program("Text"),second=program("Bool");
+    session.compile(first);
+    auto changed=session.compile(second);
+    check(event(changed.report,"caller").reason==QueryReason::DefinitionChanged &&
+          changed.module.get()==hir::compile(second).get(),"different repeated type argument changes source key");
+    auto warm=session.compile(second);
+    check(warm.report.misses==0 && warm.module.get()==changed.module.get(),"ordinals stable across compilations");
+    auto nested=frontend::parse(R"LANG(function identity[T](x: T) -> T:
+    return x
+function twice[T](x: T) -> T:
+    return identity::[T](identity::[T](x))
+function main() -> (Int, Bool):
+    return (twice(42), twice(true))
+)LANG","shared-template.lsyn");
+    auto cold=session.compile(nested);
+    auto replay=session.compile(nested);
+    check(replay.report.misses==0 && cold.module.get()==replay.module.get() &&
+          interpret(replay.module,"main").str()=="(42, true)","substitution preserves shared template arguments");
+    auto partial=frontend::parse(R"LANG(function keep[T, U](tag: T, x: U) -> U:
+    ignore tag
+    return x
+function main() -> (Bool, Text):
+    return (keep::[Int](0, true), keep::[Int](1, "ready"))
+)LANG","shared-prefix.lsyn");
+    auto partial_cold=session.compile(partial);
+    auto partial_warm=session.compile(partial);
+    check(partial_warm.report.hits==3 && partial_warm.module.get()==partial_cold.module.get() &&
+          interpret(partial_warm.module,"main").str()==R"((true, "ready"))",
+          "shared explicit prefix keeps independent inferred suffixes");
+    auto runs=[](std::string fields) {
+        return frontend::parse("type Row = ("+fields+")\nfunction value[T]() -> Int:\n    return 7\n"
+            "function caller() -> Int:\n    return value::[Row]()\n","runs.lsyn");
+    };
+    session.compile(runs("Bool, Bool, Text, Text"));
+    auto moved=runs("Bool, Text, Text, Text");
+    auto result=session.compile(moved);
+    check(event(result.report,"caller").reason==QueryReason::DefinitionChanged &&
+          result.module.get()==hir::compile(moved).get(),"type run boundaries affect the specialization");
+    // Gray code changes just one field per edit, keeping all spans fixed.
+    for (unsigned i=0;i<128;++i) {
+        const unsigned mask=i^(i>>1);
+        std::string fields;
+        for (unsigned bit=0;bit<7;++bit) {
+            if (bit) fields+=", ";
+            fields+=(mask & (1u<<bit))?"Bool":"Text";
+        }
+        auto layout=runs(fields);
+        auto edited=session.compile(layout);
+        auto repeated=session.compile(layout);
+        check(edited.report.misses==2 && repeated.report.hits==2 &&
+              repeated.module.get()==hir::compile(layout).get(),"single field edit and replay match clean compilation");
+    }
+}
+
+void nested_type_keys() {
+    // Change the final back-reference without changing the order in
+    // which Text and Bool variants first appear. The shared prefix is
+    // encoded independently in the two functions.
+    auto program=[](std::string tail) {
+        return frontend::parse("struct Wrap[T]:\n    value: T\n"
+            "type Word = Wrap[Wrap[Wrap[Text]]]\ntype Flag = Wrap[Wrap[Wrap[Bool]]]\n"
+            "type Row = (Word, Flag, Word, "+tail+")\n"
+            "function size[T]() -> Int:\n    return 7\n"
+            "function first() -> Int:\n    return size::[Row]()\n"
+            "function second() -> Int:\n    ignore size::[Word]()\n    return size::[Row]()\n",
+            "nested-keys.lsyn");
+    };
+    CompilerSession session;
+    auto initial=program("Flag");
+    auto cold=session.compile(initial);
+    auto warm=session.compile(initial);
+    check(warm.report.misses==0 && warm.module.get()==cold.module.get(),
+          "shared nested type encodings are independent of earlier argument lists");
+    auto changed=program("Word");
+    auto edited=session.compile(changed);
+    check(event(edited.report,"first").reason==QueryReason::DefinitionChanged &&
+          event(edited.report,"second").reason==QueryReason::DefinitionChanged &&
+          edited.module.get()==hir::compile(changed).get(),"different nested repetition invalidates both callers");
+    auto replay=session.compile(changed);
+    check(replay.report.misses==0 && replay.module.get()==edited.module.get(),"nested type run after edit");
+
+    // Exercise reuse and displacement within a single type, including
+    // nonconsecutive repeats after more than sixteen different arguments.
+    auto wide=[](int last) {
+        std::string fields;
+        for (int i=1;i<=24;++i) fields+="Wrap[Array[Int, "+std::to_string(i)+"]], ";
+        return frontend::parse("struct Wrap[T]:\n    value: T\n"
+            "type Row = ("+fields+"Wrap[Array[Int, 1]], Wrap[Array[Int, "+std::to_string(last)+"]])\n"
+            "function get[T]() -> Int:\n    return 42\n"
+            "function probe() -> Int:\n    return get::[Row]()\n","many-types.lsyn");
+    };
+    for (auto last:{23,22,23}) {
+        auto source=wide(last);
+        auto first=session.compile(source);
+        auto again=session.compile(source);
+        check(first.report.misses==2 && again.report.hits==2 && again.module.get()==hir::compile(source).get(),
+              "eviction from the type dictionary changes neither identity nor reuse");
+    }
+}
+
 void generic_function_queries() {
     auto ast=frontend::parse(R"LANG(function pick[T](first: T, second: T) -> T:
     ignore second
@@ -392,6 +581,27 @@ function independent() -> Int:
     CompilerSession none(SessionLimits{{},0,0});
     auto uncached=none.compile(ast);
     check(uncached.report.hits==0 && uncached.report.charged_bytes==0 && uncached.module.get()==repaired.module.get(),"disabled cache discovers same instances");
+
+    // Replay the cached first edge after a source shift. Changing only
+    // the relay closes the growth cycle and must cite the shifted binding.
+    std::string source="function grow[T](x: T):\n    val y = [x]\n    relay(y)\n"
+                       "function relay[T](x: T):\n    pass\nfunction main():\n    grow(1)\n";
+    CompilerSession replay;
+    auto parse=[&] { return frontend::parse(source,"growth-session.lsyn"); };
+    replay.compile(parse());
+    source="\n"+source;
+    check(replay.compile(parse()).report.hits==3,"shifted calls retain growth evidence");
+    source="\n"+source;
+    source.replace(source.find("pass"),4,"grow(x)");
+    try {
+        replay.compile(parse());
+        throw std::runtime_error("expected recursive growth");
+    } catch (const Diagnostic& d) {
+        bool binding=false;
+        for (const auto& note:d.related)
+            if (note.span.begin==source.find("[x]") && note.span.end==note.span.begin+3) binding=true;
+        check(d.code=="E_LIMIT" && binding,"growth diagnostic points to shifted list initializer");
+    }
 }
 
 void interface_queries() {
@@ -445,6 +655,85 @@ extend Point:
     rejects("E_NAME",[&]{session.compile(ast);}); // body still requires removed method
 }
 
+void repeated_interface_queries() {
+    const std::string source=R"LANG(struct Box[T]:
+    item: T
+interface Read[T]:
+    function read(self: Self) -> T
+extend[T] Box[T]:
+    function read(self: Self) -> T:
+        return self.item
+function pull[X: Read[T], T, Z](x: X, marker: Z) -> T:
+    ignore marker
+    return x.read()
+function probe() -> (Int, Int, Bool, Bool, Int):
+    val a = pull(Box(7), true)
+    val b = pull(Box(8), "other")
+    val c = pull(Box(false), 0)
+    val d = pull(Box(true), 1)
+    val e = pull(Box(9), true)
+    return (a, b, c, d, e)
+)LANG";
+    auto parse=[](const std::string& text){return frontend::parse(text,"repeated-interface.lsyn");};
+    CompilerSession session;
+    auto first=session.compile(parse(source));
+    auto warm=session.compile(parse(source));
+    check(warm.report.hits==6 && first.module.get()==warm.module.get() &&
+          interpret(warm.module,"probe").str()=="(7, 8, false, true, 9)",
+          "repeated interface equations preserve independently inferred arguments");
+    auto invalid=source;
+    invalid.insert(invalid.find("    return (a, b"),"    ignore pull::[Box[Int], Bool, Bool](Box(1), true)\n");
+    rejects("E_INTERFACE",[&]{session.compile(parse(invalid));});
+    auto changed=source;
+    changed.replace(changed.find("Box(8)"),6,"Box(3)");
+    auto repaired=session.compile(parse(changed));
+    check(repaired.module.get()==hir::compile(parse(changed)).get() &&
+          interpret(repaired.module,"probe").str()=="(7, 3, false, true, 9)",
+          "failed proof leaves no result or stale value on repair");
+}
+
+void shared_interface_queries() {
+    const std::string source=R"LANG(struct Box[T]:
+    item: T
+interface Read[T]:
+    function read(self: Self) -> T
+interface Extra:
+    function extra(self: Self) -> Int
+extend[T] Box[T]:
+    function read(self: Self) -> T:
+        return self.item
+function first[X: Read[(A, B)], A, B](x: X) -> (A, B):
+    return x.read()
+function second[V, X: Read[(U, V)], Z, U](x: X, marker: Z) -> (U, V):
+    ignore marker
+    return x.read()
+function same[X: Read[(T, T)], T](x: X) -> (T, T):
+    return x.read()
+function extra[X: Read[(A, B)] & Extra, A, B](x: X) -> (A, B):
+    return x.read()
+function probe() -> ((Int, Bool), (Int, Bool)):
+    val box = Box((7, true))
+    val a = first(box)
+    val b = second(box, "marker")
+    return (a, b)
+)LANG";
+    auto parse=[](const std::string& text){return frontend::parse(text,"shared-interface.lsyn");};
+    CompilerSession session;
+    auto first=session.compile(parse(source));
+    check(interpret(first.module,"probe").str()=="((7, true), (7, true))",
+          "interface equations map nested holes across reordered declarations");
+    for (auto call:{"same(box)", "extra(box)", "second::[Int, Box[(Int, Bool)], Text, Int](box, \"x\")"}) {
+        auto bad=source;
+        bad.insert(bad.find("    return (a, b)"),std::string("    ignore ")+call+"\n");
+        rejects("E_INTERFACE",[&]{session.compile(parse(bad));});
+    }
+    auto missing=source;
+    missing.replace(missing.find("function read(self",missing.find("extend")),13,"function gone");
+    rejects("E_INTERFACE",[&]{session.compile(parse(missing));});
+    auto repaired=session.compile(parse(source));
+    check(repaired.module.get()==hir::compile(parse(source)).get(),"shared interface dependencies survive repair");
+}
+
 void parameterized_interface_queries() {
     auto source=frontend::parse(R"LANG(struct Pair[A, B]:
     first: A
@@ -459,6 +748,7 @@ function pull[X: Read[T], T](item: X) -> T:
 function main() -> Int:
     val value = pull(Pair(7, 0))
     ignore value
+    ignore pull(Pair(8, 0))
     return 42
 function independent() -> Bool:
     return true
@@ -813,11 +1103,14 @@ void access_queries() {
     return value.byte_length()
 function call(value: Text) -> UInt[64]:
     return measure(value)
+function twice(value: Text) -> UInt[64]:
+    ignore measure(value)
+    return measure(value)
 function unrelated() -> Bool:
     return true
 )LANG","access.lsyn");
     auto first=session.compile(ast);
-    check(session.compile(ast).report.hits==3,"access signature warm cache");
+    check(session.compile(ast).report.hits==4,"access signature warm cache");
     auto data=Value::blob(Type::text(),"abc");
     ExecutionLimits exact;exact.blob_live_bytes=3;
     check(interpret(first.module,"call",{data},exact).str()=="3","borrow initial ownership budget");
@@ -825,12 +1118,15 @@ function unrelated() -> Bool:
     auto revised=session.compile(ast);
     check(event(revised.report,"measure").reason==QueryReason::DefinitionChanged &&
         event(revised.report,"call").reason==QueryReason::DependencyChanged &&
+        event(revised.report,"twice").reason==QueryReason::DependencyChanged &&
         event(revised.report,"unrelated").reason==QueryReason::Reused,"parameter mode is part of query contract");
     check(revised.module.get()==hir::compile(ast).get(),"mode edit incremental equals cold");
     check(interpret(first.module,"call",{data},exact).str()=="3","old borrow snapshot remains independent");
+    check(interpret(first.module,"twice",{data},exact).str()=="3","repeated borrow keeps a single owner");
+    check(interpret(revised.module,"call",{data},exact).str()=="3","value mode reuses a final owner");
     ExecutionLimits plenty;
-    check(interpret(revised.module,"call",{data},plenty).str()=="3","value-mode revised call works");
-    try { (void)interpret(revised.module,"call",{data},exact);check(false,"value mode must charge copied parameter"); }
+    check(interpret(revised.module,"twice",{data},plenty).str()=="3","value-mode revised call works");
+    try { (void)interpret(revised.module,"twice",{data},exact);check(false,"value mode must charge a copy when the input is used again"); }
     catch (const Diagnostic& d) {check(d.code=="E_LIMIT","value call requires duplicate logical payload");}
 }
 
@@ -940,8 +1236,69 @@ function unrelated() -> Int:
     ExecutionLimits exact;exact.blob_live_bytes=3;
     check(interpret(revised.module,"main",{},exact).str()=="3" &&
         revised.module.get()==hir::compile(ast).get(),"take transfer cache equals cold");
-    try { (void)interpret(first.module,"main",{},exact);check(false,"ordinary snapshot retains copy budget"); }
-    catch (const Diagnostic& d) {check(d.code=="E_LIMIT","previous ordinary call still requires copy");}
+    check(interpret(first.module,"main",{},exact).str()=="3" &&
+          first.module.function("consume").parameter_mode(0)==ParameterMode::Value &&
+          revised.module.function("consume").parameter_mode(0)==ParameterMode::Take,
+          "value and take preserve independent source contracts with identical last-use cost");
+}
+
+void packed_type_queries() {
+    // Both paths through restoration must agree: the shallow repeated
+    // subtrees can be copied, deeper ones stay on the explicit stack.
+    CompilerSession deep;
+    for (int depth:{30,31,32,33,64}) {
+        std::string type="Int";
+        for (int i=0;i<depth;++i) type="Array["+type+", 1]";
+        auto source=frontend::parse("type Row = ("+type+", "+type+", "+type+")\n"
+                                    "function echo(x: Row) -> Row:\n    return x\n","deep-cache.lsyn");
+        auto fresh=deep.compile(source);
+        auto replay=deep.compile(source);
+        check(fresh.report.misses==1 && replay.report.hits==1 &&
+              replay.module.get()==hir::compile(source).get(),"deep and shallow repeated types round-trip together");
+    }
+    // The inferred error is both a specialization argument and part of
+    // an ABI result with inout writeback. Its physical and nominal trees
+    // contain the same nested boxes in different positions.
+    const std::string source=R"LANG(struct Box[T]:
+    value: T
+function top() -> Result[Int]:
+    var n = 40
+    val error = Box(Box(Box(Box(Box("offline")))))
+    val x = update(inout n, error, true)?
+    return Ok(x + n)
+function update[T](inout n: Int, reason: T, ready: Bool) -> Result[Int]:
+    if not ready:
+        return Err(reason)
+    n += 1
+    val get: (Int) -> Int effects [] = x => x + 1
+    return Ok(get(0))
+)LANG";
+    auto parse=[](const std::string& text){return frontend::parse(text,"packed.lsyn");};
+    CompilerSession session;
+    auto cold=session.compile(parse(source));
+    const auto exact=cold.report.charged_bytes;
+    check(exact>0 && exact<200000 && cold.report.retained_entries==2,
+          "nested specialization and register types retained compactly");
+    CompilerSession bounded(SessionLimits{{},exact,2});
+    auto initial=bounded.compile(parse(source));
+    check(initial.report.charged_bytes==exact && initial.report.retained_entries==2,"packed bundle fits exact budget");
+    for (const auto& text:{source,"\n\n"+source,source}) {
+        auto warm=bounded.compile(parse(text));
+        check(warm.report.hits==2 && warm.module.get()==hir::compile(parse(text)).get() &&
+              interpret(warm.module,"top").str().ends_with(".Ok(value = 42)"),
+              "replay restores register types, inout result, nested function and moved sites");
+    }
+    bounded.set_cache_budget(exact-1);
+    check(bounded.cache_entries()==1 && bounded.cache_bytes()<exact,"packed bundle eviction");
+    bounded.set_cache_budget(exact);
+    auto repaired=bounded.compile(parse(source));
+    check(repaired.report.hits==1 && repaired.report.charged_bytes==exact &&
+          repaired.module.get()==cold.module.get(),"rebuild mixed fresh and packed queries");
+    auto changed=source;
+    changed.replace(changed.find("\"offline\""),9,"false");
+    auto edited=bounded.compile(parse(changed));
+    check(edited.module.get()==hir::compile(parse(changed)).get() && !edited.report.hits,
+          "nested argument edit cannot reuse a stale result type");
 }
 
 void deferred_result_queries() {
@@ -1490,7 +1847,7 @@ void entry_queries() {
 }
 int main() {
     try {
-        queries(); budgets(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); generic_function_queries(); interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
+        queries(); budgets(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
         chain_queries(); module_queries(); visibility_queries(); shifted_queries(); initializer_queries();
         std::cout<<"Queries: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {

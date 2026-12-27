@@ -1,0 +1,23 @@
+from std import json
+
+@derive(StrictDeserialize)
+struct Station:
+    name: Text
+
+val data = "[{\"values\":[2,3],\"name\":\"A\"},{\"name\":\"B\",\"values\":[4]}]"
+var input = json.group_reader(data, "values")?
+var total = 0
+var report: List[Text] = []
+while true:
+    match json.read_group::[Station, Int](inout input)?:
+        case Some(json.Group.Item(value)):
+            total += value
+        case Some(json.Group.End(station, present)):
+            if present:
+                report.append(f"{station.name} {total}")
+            total = 0
+        case None:
+            break
+
+for line in report:
+    stdout.write_line(line)?

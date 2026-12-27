@@ -1,0 +1,37 @@
+from proof import Packet, normalize, Normalized
+from std import json
+
+@test
+function wire_format():
+    val raw = "{\"node\":\"a\",\"host\":\"x\",\"owner\":\"alice\",\"generation\":1,\"token\":\"a-B_9\",\"answer\":\"a-B_9.xyz\",\"expires\":100}"
+    match json.deserialize::[Packet](raw):
+        case Ok(packet):
+            match normalize(packet):
+                case Some(value):
+                    assert value.answer == "a-B_9.xyz" and not value.retire
+                case None:
+                    assert false
+        case Err(_):
+            assert false
+    match json.deserialize::[Packet]("{\"Owner\":\"alice\"}"):
+        case Err(json.BindError.UnknownField(key, offset)):
+            assert key == "Owner" and offset == 1
+        case _:
+            assert false
+
+function accepted(result: Option[Normalized]) -> Bool:
+    match result:
+        case Some(_):
+            return true
+        case None:
+            return false
+
+@test
+function reject_invalid_proofs():
+    for token in ["", "a.b", "a/b", "ё", "abc="]:
+        val packet = Packet("a", "x", "alice", 1, token, Some(token + ".xyz"), Some(1), None)
+        assert not accepted(normalize(packet))
+    for answer in ["abc.", "def.xyz", "abc.a.b", "abc. "]:
+        assert not accepted(normalize(Packet("a", "x", "alice", 1, "abc", Some(answer), Some(1), None)))
+    assert accepted(normalize(Packet("a", "x", "alice", 1, "abc", None, None, Some(true))))
+    assert not accepted(normalize(Packet("a", "x", "alice", 1, "abc", Some("abc.xyz"), None, Some(true))))

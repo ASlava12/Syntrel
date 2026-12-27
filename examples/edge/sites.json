@@ -1,0 +1,4 @@
+[
+  {"host": "alpha.test", "owner": "alice", "file": "site.json"},
+  {"host": "beta.test", "owner": "bob", "file": "beta.json"}
+]

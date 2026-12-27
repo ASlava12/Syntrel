@@ -1,0 +1,33 @@
+from std import list
+
+struct Page:
+    first: Text
+
+function hand(borrow pages: List[Page], key: Text) -> UInt[64]:
+    var lo: UInt[64] = 0
+    var hi = pages.length()
+    while lo < hi:
+        val mid = lo + (hi - lo) // 2
+        if key < pages[mid].first:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+function shared(borrow pages: List[Page], key: Text) -> UInt[64]:
+    return list.partition_point(pages, page => not (key < page.first))
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    var pages: List[Page] = []
+    for i in range(10000, 18192):
+        pages.append(Page(f"k{i}"))
+    var total: UInt[64] = 0
+    for i in range(0 as UInt[64], 1048576 as UInt[64]):
+        val key = pages[(i * 193) % 8192].first
+        if args[0] == "hand":
+            total += hand(pages, key)
+        else:
+            total += shared(pages, key)
+    stdout.write_line(f"{total}")?
+    return Ok(())

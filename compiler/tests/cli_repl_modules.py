@@ -106,6 +106,184 @@ for options in ([], ["--jit"]):
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
         session(Path(work), options)
 
+# Generic names are static bindings. Concrete function values retain the
+# code version and captured runtime values from their defining cell.
+for options in ([], ["--jit"]):
+    program = """function identity[T](x: T) -> T:
+    return x
+
+function partial[Marker, T](x: T) -> T:
+    return x
+
+var n = 5
+val f = identity
+val g = f
+val h = partial::[Text]
+:vars
+:type f
+:type h
+:effects f
+:help g
+n = f(n + 1)
+n
+f("tea")
+h(true)
+from std import list, iter
+list.collect(iter.map([1, 2], g))
+:drop f
+g(true)
+val add: (Int) -> Int effects [] = x => g(x + n)
+:drop g n
+add(9)
+:vars
+:reset
+:vars
+:quit
+"""
+    proc = subprocess.run([sys.argv[1], "repl", *options], input=program,
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0 and not proc.stderr, proc
+    assert proc.stdout.splitlines() == [
+        "var n: Int", "val f: identity[T]", "val g: identity[T]", "val h: partial[Text, T]",
+        "identity[T]", "partial[Text, T]", "[]", "function identity[T](x: T) -> T:",
+        "6", '"tea"', "true", "[1, 2]", "true", "15",
+        "val h: partial[Text, T]", "val add: (Int) -> Int effects []",
+    ], proc
+    effects = """function noisy[T](x: T) -> T:
+    ignore stdout.write_line("seen")
+    return x
+
+val record_it = noisy
+:effects record_it
+:effects record_it(true)
+:stats
+record_it(3)
+"""
+    proc = subprocess.run([sys.argv[1], "repl", *options], input=effects,
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0 and not proc.stderr, proc
+    lines = proc.stdout.splitlines()
+    assert lines[:2] == ["[]", "[io]"] and lines[3:] == ["seen", "3"], proc
+    assert "callable_modules" not in lines[2] and "identity_fallbacks=0" in lines[2], proc
+
+    bad = """function identity[T](x: T) -> T:
+    return x
+
+val f = identity
+val uncommitted = (
+    f
+)
+assert false, "rollback alias"
+
+:vars
+val f = 2
+f = identity
+:drop f missing
+f(true)
+val g = f
+:drop f
+g(3)
+f(4)
+:reset
+g(5)
+"""
+    proc = subprocess.run([sys.argv[1], "repl", *options], input=bad,
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 1 and proc.stdout.splitlines() == ["val f: identity[T]", "true", "3"], proc
+    assert "error[E_ASSERT]" in proc.stderr and "rollback alias" in proc.stderr, proc
+    assert proc.stderr.count("error[E_NAME]") == 4 and "error[E_MUTABILITY]" in proc.stderr, proc
+    assert "previous binding: <repl:2>" in proc.stderr, proc
+
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
+        source = Path(work) / "lib.lsyn"
+        original = "public function label[T](x: T) -> Int:\n    ignore x\n    return 1\n"
+        source.write_text(original)
+        args = [sys.argv[1], "repl", "--root", work, *options]
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            def check_cell(code, *expected):
+                proc.stdin.write(code + "\n98765\n")
+                proc.stdin.flush()
+                for line in (*expected, "98765"):
+                    assert proc.stdout.readline() == line + "\n", (code, line)
+            check_cell("import lib\nval a = lib.label\nval b = a\n:drop a\n"
+                       "val fixed: (Int) -> Int effects [] = b\nb(true)", "1")
+            source.write_text(original.replace("return 1", "return 2").replace("[T](x: T)", "[A](x: A)"))
+            check_cell(":reload\n:type b\nb(1)\nfixed(1)", "lib.label[A]", "2", "1")
+            for invalid in (original.replace("public ", ""), original.replace("label", "other"),
+                            original.replace("[T](x: T)", "(x: Int)")):
+                source.write_text(invalid)
+                check_cell(":reload\nb(1)\nfixed(1)", "2", "1")
+            source.write_text(original.replace("return 1", "return 3"))
+            out, err = proc.communicate(":reload\nb(1)\nfixed(1)\n:quit\n", timeout=10)
+            assert proc.returncode == 1 and out.splitlines() == ["3", "1"], (out, err)
+            assert err.count("error[E_REPL_RELOAD]") == 2 and "error[E_VISIBILITY]" in err, err
+            assert "use :drop b" in err, err
+
+    pipeline = """from std import iter, list
+function first[A, B](pair: (A, B)) -> A:
+    val (key, value) = pair
+    ignore value
+    return key
+
+val key = first::[Text]
+[("чай", 3)] |> iter.map(it, key) |> list.collect(it)
+[("кофе", true)] |> iter.map(it, key) |> list.collect(it)
+[(42, true)] |> iter.map(it, key) |> list.collect(it)
+:type key
+[("чай", "горячий")] |> iter.map(it, key) |> list.collect(it)
+"""
+    proc = subprocess.run([sys.argv[1], "repl", *options], input=pipeline,
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 1 and proc.stdout.splitlines() == [
+        '["чай"]', '["кофе"]', "first[Text, B]", '["чай"]'
+    ], proc
+    assert proc.stderr.count("error[") == 1 and "explicit type argument requires Text" in proc.stderr, proc
+    assert "tuple item 1 of parameter 'pair' requires Int" in proc.stderr, proc
+    assert "binding 'key' fixes 'A' to Text: <repl:3>:1:5" in proc.stderr, proc
+
+    direct = pipeline.split('val key =')[0] + """val key = first::[Text]
+key((1, true))
+key(("a", 1))
+val g = key
+:drop key
+g((1, false))
+g(("b", 2))
+val byte_key = first::[UInt[8]]
+byte_key((255, true))
+byte_key((256, false))
+byte_key((0, "ok"))
+"""
+    proc = subprocess.run([sys.argv[1], "repl", *options], input=direct,
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 1 and proc.stdout.splitlines() == ['"a"', '"b"', '255', '0'], proc
+    assert proc.stderr.count("error[E_TYPE]") == 2 and proc.stderr.count("error[E_LITERAL]") == 1, proc
+    assert "binding 'key' fixes 'A' to Text: <repl:3>:1:5" in proc.stderr, proc
+    assert "binding 'g' fixes 'A' to Text: <repl:6>:1:5" in proc.stderr, proc
+    assert "here: <repl:8>:1:4" in proc.stderr and "here: <repl:12>:1:11" in proc.stderr, proc
+
+    # A phantom type argument still depends on the retained nominal schema.
+    # Dropping just that name allows reload and leaves unrelated values live.
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
+        source = Path(work) / "lib.lsyn"
+        original = """public struct Box:
+    x: Int
+public function keep[A, T](x: T) -> T:
+    return x
+"""
+        source.write_text(original)
+        args = [sys.argv[1], "repl", "--root", work, *options]
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            proc.stdin.write("import lib\nval get = lib.keep::[lib.Box]\nval n = 7\nget(true)\n")
+            proc.stdin.flush()
+            assert proc.stdout.readline() == "true\n"
+            source.write_text(original.replace("x: Int", "x: Text"))
+            out, err = proc.communicate(':reload\nget(n)\n:drop get\n:reload\nn\nlib.Box("a")\n', timeout=10)
+            assert proc.returncode == 1 and out.splitlines() == ["7", "7", 'lib::Box(x = "a")'], (out, err)
+            assert err.count("error[") == 1 and "error[E_REPL_RELOAD]" in err, err
+            assert "use :drop get before :reload" in err, err
+
 # No-op reloads keep the last machine code. A changed function must
 # invalidate that code even when the exact same command follows.
 with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:

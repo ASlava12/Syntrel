@@ -1,0 +1,18 @@
+from std import list
+
+val scores = [2, 4, 4, 4, 9]
+val start = list.lower_bound(scores, 4)
+val stop = list.upper_bound(scores, 4)
+stdout.write_line(f"{start} {stop} {stop - start}")?
+
+val ranking = [("Анна", 10), ("Ира", 9), ("Борис", 9), ("Олег", 7)]
+val by_score = list.sorted_by(ranking, row => row[1])
+val left = list.lower_bound_by(by_score, 9, row => row[1])
+val right = list.upper_bound_by(by_score, 9, row => row[1])
+assert by_score[left:right] == [("Ира", 9), ("Борис", 9)]
+assert list.binary_search_by(by_score, 9, row => row[1]) == Some(left)
+assert list.binary_search(scores, 5) == None
+
+val count = list.partition_point(ranking, row => row[1] >= 9)
+for (name, _) in ranking[:count]:
+    stdout.write_line(name)?

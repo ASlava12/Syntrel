@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <bit>
 #include <numeric>
+#include <ranges>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -56,11 +57,31 @@ bool valid_node(const Type& t) {
     if (!t.callable_modes.empty() || t.callable_effects) return false;
     if (!t.invariants.empty()) {
         if (t.kind!=TypeKind::Struct) return false;
+        const auto size=Type::natural(64);
+        auto operand=[&](std::uint32_t index,FieldMeasure measure)->const Type* {
+            if (index>=t.elements.size()) return nullptr;
+            const auto& field=t.elements[index];
+            switch (measure) {
+            case FieldMeasure::Value: return &field;
+            case FieldMeasure::ByteLength: return field.is_blob()?&size:nullptr;
+            case FieldMeasure::ScalarLength: return field.is_text()?&size:nullptr;
+            }
+            return nullptr;
+        };
         for (const auto& atom:t.invariants) {
-            if (atom.left>=t.elements.size() || atom.right.has_value()==atom.constant.has_value()) return false;
-            const auto& left=t.elements[atom.left];
+            const auto* lhs=operand(atom.left,atom.left_measure);
+            if (!lhs || (!atom.right && atom.right_measure!=FieldMeasure::Value)) return false;
+            const auto& left=*lhs;
+            if (atom.checks_emptiness()) {
+                if (!left.is_blob() || atom.right || atom.constant) return false;
+                continue;
+            }
+            if (atom.right.has_value()==atom.constant.has_value()) return false;
             if (!left.is_integer() && left!=Type::boolean()) return false;
-            if (atom.right && (*atom.right>=t.elements.size() || t.elements[*atom.right]!=left)) return false;
+            if (atom.right) {
+                const auto* rhs=operand(*atom.right,atom.right_measure);
+                if (!rhs || *rhs!=left) return false;
+            }
             if (atom.constant) {
                 if (left.is_big_integer()) {
                     if (!atom.constant->getBitWidth() || atom.constant->getBitWidth()>maximum_bigint_bits ||
@@ -200,6 +221,8 @@ Type Type::option(Type payload) {
 }
 Type Type::sequence_error() { return sum("SequenceError",{"OutOfBounds","ZeroStep"},{{},{}},{{},{}}); }
 Type Type::slice_result(Type payload) { return result(std::move(payload),sequence_error()); }
+Type Type::integer_parse_error() {return sum("IntegerParseError",{"InvalidSyntax","OutOfRange","TooLong"},{{},{},{}},{{},{},{}});}
+Type Type::integer_parse_result(Type target) {return result(std::move(target),integer_parse_error());}
 Type Type::float_parse_error() {return sum("FloatParseError",{"InvalidSyntax","OutOfRange","TooLong"},{{},{},{}},{{},{},{}});}
 Type Type::float_parse_result(Type target) {return result(std::move(target),float_parse_error());}
 Type Type::encoding_error() { return sum("EncodingError",{"InvalidUtf8"},{{"offset"}},{{natural(64)}}); }
@@ -632,7 +655,8 @@ bool language_equal(const Value& a,const Value& b) {
     return a.bits==b.bits && std::ranges::equal(a.items(),b.items(),language_equal);
 }
 Value Value::distinct(Type type,Value underlying) {
-    Value value{std::move(type),llvm::APInt(1,0),{std::move(underlying)}};
+    Value value{std::move(type),llvm::APInt(1,0),{}};
+    value.elements.push_back(std::move(underlying));
     if (!value.type.is_distinct() || !value.well_formed()) throw Diagnostic("E_VALUE","invalid distinct value representation");
     return value;
 }
@@ -645,11 +669,24 @@ bool invariants_hold(const Type& type,std::span<const Value* const> fields) {
     if (type.invariants.empty()) return true;
     if (fields.size()!=type.elements.size()) return false;
     for (const auto& atom:type.invariants) {
-        if (atom.left>=fields.size() || !fields[atom.left] ||
-            (atom.right && (*atom.right>=fields.size() || !fields[*atom.right])) ||
+        if (atom.left>=fields.size() || !fields[atom.left]) return false;
+        if (atom.checks_emptiness()) {
+            const auto& value=*fields[atom.left];
+            if (atom.right || atom.constant || !value.type.is_blob() || value.type!=type.elements[atom.left] ||
+                value.data.empty()!=(atom.relation==Relation::Empty)) return false;
+            continue;
+        }
+        if ((atom.right && (*atom.right>=fields.size() || !fields[*atom.right])) ||
             (!atom.right && !atom.constant)) return false;
-        const auto& a=fields[atom.left]->bits;
-        const auto& b=atom.right?fields[*atom.right]->bits:*atom.constant;
+        auto operand=[&](std::uint32_t index,FieldMeasure measure,llvm::APInt& size)->const llvm::APInt& {
+            const auto& value=*fields[index];
+            if (measure==FieldMeasure::Value) return value.bits;
+            size=llvm::APInt(64,measure==FieldMeasure::ByteLength?value.data.size():value.data.scan().scalars);
+            return size;
+        };
+        llvm::APInt left_size,right_size;
+        const auto& a=operand(atom.left,atom.left_measure,left_size);
+        const auto& b=atom.right?operand(*atom.right,atom.right_measure,right_size):*atom.constant;
         const auto& field_type=type.elements[atom.left];
         int order=0;
         if (field_type.is_big_integer() && a.getBitWidth()!=b.getBitWidth()) {
@@ -668,6 +705,7 @@ bool invariants_hold(const Type& type,std::span<const Value* const> fields) {
         case Relation::LessEqual: ok=order<=0;break;
         case Relation::Greater: ok=order>0;break;
         case Relation::GreaterEqual: ok=order>=0;break;
+        default: return false;
         }
         if (!ok) return false;
     }
@@ -809,7 +847,9 @@ std::string Value::format(const DisplayOverride& display) const {
 }
 
 namespace {
-using Types = std::unordered_map<Reg, Type>;
+// The module owns all bindings throughout verification. Tables describe
+// visibility only, including the block-local copy after a transfer.
+using Types = std::unordered_map<Reg, const Type*>;
 using Functions = std::unordered_map<std::string, const Function*>;
 [[noreturn]] void fail(std::string message, const Span& span) {
     throw Diagnostic("E_MIR", std::move(message), span);
@@ -840,21 +880,19 @@ void check_literal_bits(const Value& v,VerifyLimits limits,const Span& s) {
         throw Diagnostic("E_LIMIT","arbitrary Int literal exceeds bit budget",s);
 
 }
-void expect(Type actual, Type expected, const Span& span) {
+void expect(const Type& actual, const Type& expected, const Span& span) {
     if (actual != expected) fail("expected " + expected.str() + ", found " + actual.str(), span);
 }
-Type lookup(const Types& global, const Types& scope, Reg id, const Span& span) {
+const Type& lookup(const Types& global, const Types& scope, Reg id, const Span& span) {
     auto found = scope.find(id);
-    if (found != scope.end()) return found->second;
+    if (found != scope.end()) return *found->second;
     auto parameter = global.find(id);
-    if (parameter != global.end()) return parameter->second;
+    if (parameter != global.end()) return *parameter->second;
     fail("register %" + std::to_string(id) + " is not available in this block at this point", span);
 }
-void define(Types& scope, std::unordered_set<Reg>& ids, Binding binding,
-            VerifyLimits limits, const Span& span) {
-    check_type(binding.type, limits, span);
+void define(Types& scope, std::unordered_set<Reg>& ids, const Binding& binding, const Span& span) {
     if (!ids.insert(binding.id).second) fail("duplicate register %" + std::to_string(binding.id), span);
-    scope.emplace(binding.id, binding.type);
+    scope.emplace(binding.id, &binding.type);
 }
 void instruction(const Instruction& inst, const Types& global, const Types& scope, const Functions& functions,VerifyLimits limits,
                  const std::unordered_set<Reg>& terminal_owned_inputs) {
@@ -865,10 +903,27 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
             fail("invalid task join policy",s);
     } else if (inst.joins.checked) fail("unexpected task joins",s);
     if (inst.op!=Op::TaskGroup && !inst.task_callees.empty()) fail("unexpected task targets",s);
-    if (inst.op != Op::Constant && inst.literal) fail("literal attached to non-constant instruction", s);
+    if (inst.op!=Op::Constant && inst.literal && !has_pattern_operand(inst.op) &&
+        inst.op!=Op::FindAnyByte && inst.op!=Op::SkipAnyByte)
+        fail("literal attached to non-constant instruction",s);
     if (inst.op != Op::Call && inst.op!=Op::FunctionRef && inst.op!=Op::ClosureCreate && !inst.callee.empty()) fail("callee attached to non-call instruction", s);
-    if (inst.op!=Op::Call && inst.op!=Op::VariantProject && !inst.transferred.empty()) {
-        if ((!is_list_append(inst.op) && inst.op!=Op::Add && inst.op!=Op::ReplaceIndex) ||
+    const bool unary_transfer=inst.op==Op::WrapDistinct || inst.op==Op::UnwrapDistinct ||
+                              inst.op==Op::Project || inst.op==Op::VariantProject ||
+                              inst.op==Op::EncodeUtf8 || inst.op==Op::DecodeUtf8;
+    if (!inst.transferred.empty() && (inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::MakeVariant ||
+                                      inst.op==Op::TryConstruct || inst.op==Op::ReplaceField)) {
+        if (inst.result.type.contains_reader()) fail("reader constructor cannot transfer fields",s);
+        std::unordered_map<Reg,std::size_t> occurrences;
+        for (auto reg:inst.operands) ++occurrences[reg];
+        std::size_t next=0;
+        for (auto i:inst.transferred) {
+            if (i<next || i>=inst.operands.size() || !scope.contains(inst.operands[i]) ||
+                occurrences.at(inst.operands[i])!=1)
+                fail("constructor transfers require ordered distinct local fields",s);
+            next=std::size_t(i)+1;
+        }
+    } else if (!is_call(inst.op) && !unary_transfer && !inst.transferred.empty()) {
+        if ((!is_list_resize(inst.op) && inst.op!=Op::Add && inst.op!=Op::ReplaceIndex) ||
             !inst.result.type.is_list() || inst.transferred.size()!=1 || inst.transferred[0]!=0 ||
             inst.operands.empty() || !scope.contains(inst.operands[0]) ||
             std::count(inst.operands.begin(),inst.operands.end(),inst.operands[0])!=1)
@@ -880,11 +935,42 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
     if (inst.op!=Op::VariantProject && inst.variant) fail("variant tag attached to unrelated instruction",s);
     if (inst.op!=Op::Assert && !inst.diagnostic.empty()) fail("unexpected diagnostic message",s);
     if (inst.diagnostic.size()>65536) throw Diagnostic("E_LIMIT","assertion diagnostic message exceeds implementation budget",s);
-    std::vector<Type> args;
-    for (Reg reg : inst.operands) args.push_back(lookup(global, scope, reg, s));
+    // Resolve every operand before opcode checks, even for malformed MIR.
+    llvm::SmallVector<const Type*,4> operands;
+    operands.reserve(inst.operands.size());
+    for (Reg reg : inst.operands) operands.push_back(&lookup(global, scope, reg, s));
+    auto args=operands | std::views::transform([](const Type* t)->const Type& {return *t;});
     auto arity = [&](std::size_t n) {
         if (args.size() != n) fail("instruction has wrong operand count", s);
     };
+    auto verify_call_transfers=[&](const auto& signature) {
+        if (inst.transferred.empty()) return;
+        const auto offset=call_argument_offset(inst.op);
+        std::unordered_set<std::uint32_t> positions;
+        std::unordered_map<Reg,std::size_t> occurrences;
+        for (auto reg:inst.operands) ++occurrences[reg];
+        for (auto position:inst.transferred) {
+            if (position<offset || position>=args.size() || !positions.insert(position).second)
+                fail("invalid call transfer position",s);
+            auto mode=signature.parameter_mode(position-offset);
+            const auto& t=args[position];
+            if (mode!=ParameterMode::Take && !owned_inout(mode,t) && (mode!=ParameterMode::Value || t.contains_reader() ||
+                !(t.blob_leaves() || t.bigint_leaves() || t.list_leaves())))
+                fail("invalid transfer destination (expected distinct owned parameter)",s);
+            auto reg=inst.operands[position];
+            if ((!scope.contains(reg) && !terminal_owned_inputs.contains(reg)) || occurrences.at(reg)!=1)
+                fail("transfer requires an exclusive owned register (global inputs only on terminal blocks)",s);
+        }
+    };
+    if (unary_transfer && !inst.transferred.empty()) {
+        arity(1);
+        const bool input_projection=(inst.op==Op::Project || inst.op==Op::VariantProject) &&
+                                    terminal_owned_inputs.contains(inst.operands[0]) &&
+                                    (args[0].blob_leaves() || args[0].bigint_leaves() || args[0].list_leaves());
+        if (inst.transferred.size()!=1 || inst.transferred[0]!=0 ||
+            (!scope.contains(inst.operands[0]) && !input_projection) || args[0].contains_reader())
+            fail("unary transfer requires an eligible owned register without readers",s);
+    }
     switch (inst.op) {
     case Op::Constant:
         arity(0);
@@ -910,6 +996,16 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         if (!inst.result.type.is_list()) fail("List constructor requires List result",s);
         if (args.size()>limits.list_elements) throw Diagnostic("E_LIMIT","List constructor exceeds element budget",s);
         for (const auto& arg:args) expect(arg,inst.result.type.elements[0],s);
+        break;
+    case Op::ListRemove:
+        arity(2);
+        if (!args[0].is_list() || !args[1].is_integer()) fail("remove_at requires List and integer position",s);
+        expect(inst.result.type,args[0],s);
+        break;
+    case Op::ListInsert:
+        arity(3);
+        if (!args[0].is_list() || !args[1].is_integer()) fail("insert requires List and integer position",s);
+        expect(args[2],args[0].sequence_element(),s);expect(inst.result.type,args[0],s);
         break;
     case Op::ListAppendCow:
         if (inst.transferred.empty()) fail("copy-on-write append requires an owned register",s);
@@ -991,6 +1087,13 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         arity(inst.result.type.elements[*inst.index].elements.size());
         for (std::size_t i=0;i<args.size();++i) expect(args[i],inst.result.type.elements[*inst.index].elements[i],s);
         break;
+    case Op::VariantText:
+        arity(1);
+        if (!args[0].is_sum() || inferred_errors(args[0])) fail("expected a declared enum",s);
+        for (const auto& name:args[0].fields)
+            if (utf8::scan(name).error) fail("invalid UTF-8 in enum name",s);
+        expect(inst.result.type,Type::text(),s);
+        break;
     case Op::IsVariant:
         arity(1);
         if (!args[0].is_sum() || !inst.index || *inst.index>=args[0].elements.size()) fail("invalid enum tag test",s);
@@ -1000,9 +1103,6 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         arity(1);
         if (!args[0].is_sum() || !inst.variant || *inst.variant>=args[0].elements.size()
             || !inst.index || *inst.index>=args[0].elements[*inst.variant].elements.size()) fail("invalid enum payload projection",s);
-        if (!inst.transferred.empty() && (inst.transferred.size()!=1 || inst.transferred[0]!=0 ||
-            !scope.contains(inst.operands[0]) || args[0].elements[*inst.variant].elements.size()!=1))
-            fail("variant transfer requires a local register and a single payload field",s);
         expect(inst.result.type,args[0].elements[*inst.variant].elements[*inst.index],s);
         break;
     case Op::Add:
@@ -1065,6 +1165,13 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         if (!args[0].is_float()) fail("Float formatting expects a Float operand",s);
         expect(inst.result.type,Type::text(),s);
         break;
+    case Op::ParseInt:
+        arity(1);
+        expect(args[0],Type::text(),s);
+        if (!inst.result.type.is_result() || !inst.result.type.type_arguments[0].is_fixed_integer() ||
+            inst.result.type.type_arguments[1]!=Type::integer_parse_error())
+            fail("Integer parse expects Result[fixed integer, IntegerParseError]",s);
+        break;
     case Op::ParseFloat:
         arity(1);
         expect(args[0],Type::text(),s);
@@ -1112,6 +1219,36 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         arity(3);
         if (!args[0].is_integer() || !args[2].is_integer()) fail("range advancement requires integers",s);
         expect(args[1],args[0],s);expect(inst.result.type,args[0],s);break;
+    case Op::TrimText: case Op::AsciiLower:
+        arity(1);expect(args[0],Type::text(),s);expect(inst.result.type,Type::text(),s);break;
+    case Op::SplitOnce: case Op::RSplitOnce: case Op::StripPrefix: case Op::StripSuffix:
+    case Op::EqIgnoreAsciiCase: case Op::StartsWith: case Op::EndsWith: case Op::ContainsText:
+    case Op::FindBytes: case Op::RFindBytes: {
+        const bool search=inst.op==Op::FindBytes || inst.op==Op::RFindBytes;
+        const auto count=inst.literal?1u:2u;
+        if (search && args.size()==count+2 && args[0]==Type::bytes()) {
+            expect(args[count],Type::natural(64),s);
+            expect(args[count+1],Type::natural(64),s);
+        } else if (search && args.size()==count+1) expect(args[count],Type::natural(64),s);
+        else arity(count);
+        if (!args[0].is_blob()) fail("pattern receiver must be Text or Bytes",s);
+        if (inst.literal) {
+            expect(inst.literal->type,args[0],s);
+            if (!inst.literal->well_formed()) fail("invalid pattern literal",s);
+            check_literal_bits(*inst.literal,limits,s);
+        } else expect(args[1],args[0],s);
+        if (search) expect(inst.result.type,Type::option(Type::natural(64)),s);
+        else if (inst.op==Op::SplitOnce || inst.op==Op::RSplitOnce)
+            expect(inst.result.type,Type::option(Type::tuple({args[0],args[0]})),s);
+        else if (inst.op==Op::StripPrefix || inst.op==Op::StripSuffix)
+            expect(inst.result.type,Type::option(args[0]),s);
+        else expect(inst.result.type,Type::boolean(),s);
+        break;
+    }
+    case Op::TextByteSlice:
+        arity(3);expect(args[0],Type::text(),s);
+        expect(args[1],Type::natural(64),s);expect(args[2],Type::natural(64),s);
+        expect(inst.result.type,Type::option(Type::text()),s);break;
     case Op::TextBounds: {
         const auto u64=Type::natural(64);
         const auto pair=Type::tuple({u64,u64});
@@ -1129,7 +1266,19 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
     case Op::JsonReadString:
         arity(2);expect(args[0],Type::bytes(),s);expect(args[1],Type::natural(64),s);
         expect(inst.result.type,Type::option(Type::tuple({Type::text(),Type::natural(64)})),s);break;
-    case Op::FindBytes: case Op::FindAnyByte: case Op::SkipAnyByte:
+    case Op::FindAnyByte: case Op::SkipAnyByte:
+        if (inst.literal) {
+            if (args.size()==2) expect(args[1],Type::natural(64),s);
+            else arity(1);
+            expect(args[0],Type::bytes(),s);
+            expect(inst.literal->type,Type::bytes(),s);
+            if (!inst.literal->well_formed() || inst.literal->data.size()!=256 ||
+                std::any_of(inst.literal->data.bytes().begin(),inst.literal->data.bytes().end(),
+                            [](unsigned char flag){return flag>1;}))
+                fail("invalid static byte membership table",s);
+            expect(inst.result.type,inst.op==Op::SkipAnyByte?Type::natural(64):Type::option(Type::natural(64)),s);
+            break;
+        }
         if (args.size()==3) expect(args[2],Type::natural(64),s);
         else arity(2);
         expect(args[0],Type::bytes(),s);expect(args[1],Type::bytes(),s);
@@ -1256,17 +1405,50 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::StreamEnd: case Op::StreamEndParent:
         arity(0);expect(inst.result.type,Type::unit(),s);break;
+    case Op::Tcp: {
+        const auto u64=Type::natural(64);
+        if (args.size()==6) {
+            expect(args[3],u64,s);
+            expect(args[4],Type::bytes(),s);
+            expect(args[5],Type::list(Type::bytes()),s);
+        } else if (args.size()==5) {
+            expect(args[3],u64,s);
+            expect(args[4],u64,s);
+        } else if (args.size()==4) expect(args[3],Type::bytes(),s);
+        else arity(3);
+        expect(args[0],Type::bytes(),s);expect(args[1],u64,s);expect(args[2],u64,s);
+        expect(inst.result.type,Type::tuple({u64,u64,Type::bytes()}),s);
+        break;
+    }
     case Op::FilesReadText: case Op::FilesReadBytes:
         if (args.size()==2) expect(args[1],Type::natural(64),s);
         else arity(1);
         expect(args[0],Type::text(),s);
         expect(inst.result.type,Type::result(inst.op==Op::FilesReadText?Type::text():Type::bytes(),Type::file_error()),s);
         break;
+    case Op::FilesReadAt:
+        arity(3);
+        expect(args[0],Type::text(),s);
+        expect(args[1],Type::natural(64),s);
+        expect(args[2],Type::natural(64),s);
+        expect(inst.result.type,Type::result(Type::bytes(),Type::file_error()),s);
+        break;
+    case Op::FilesAppendBytes: case Op::FilesReplaceBytes:
+        if (inst.op==Op::FilesReplaceBytes || args.size()==4) {
+            arity(4);
+            expect(args[3],Type::bytes(),s);
+        } else arity(3);
+        expect(args[0],Type::text(),s);
+        if (args[1]!=Type::list(Type::bytes())) expect(args[1],Type::bytes(),s);
+        expect(args[2],Type::natural(64),s);
+        expect(inst.result.type,Type::result(Type::boolean(),Type::file_error()),s);
+        break;
     case Op::FilesWriteText: case Op::FilesWriteBytes:
         if (args.size()==3) expect(args[2],Type::boolean(),s);
         else arity(2);
         expect(args[0],Type::text(),s);
-        expect(args[1],inst.op==Op::FilesWriteText?Type::text():Type::bytes(),s);
+        if (inst.op==Op::FilesWriteText || args[1]!=Type::list(Type::bytes()))
+            expect(args[1],inst.op==Op::FilesWriteText?Type::text():Type::bytes(),s);
         expect(inst.result.type,Type::result(Type::unit(),Type::file_error()),s);
         break;
     case Op::DecodeUtf8:
@@ -1351,6 +1533,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         arity(callable.parameter_count()+1);
         for (std::size_t i=0;i<callable.parameter_count();++i) expect(args[i+1],callable.elements[i],s);
         expect(inst.result.type,callable.callable_abi_result(),s);
+        verify_call_transfers(callable);
         break;
     }
     case Op::Call: {
@@ -1363,21 +1546,41 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         arity(f.parameters.size());
         for (std::size_t i=0; i<args.size(); ++i) expect(args[i], f.parameters[i].type, s);
         expect(inst.result.type, f.result, s);
-        std::unordered_set<std::uint32_t> positions;
-        std::unordered_map<Reg,std::size_t> occurrences;
-        if (!inst.transferred.empty()) for (auto reg:inst.operands) ++occurrences[reg];
-        for (auto position:inst.transferred) {
-            if (position>=args.size() || !positions.insert(position).second ||
-                !f.takes(position) || f.borrowed(position))
-                fail("invalid transfer destination (expected distinct take parameter)",s);
-            auto reg=inst.operands[position];
-            if ((!scope.contains(reg) && !terminal_owned_inputs.contains(reg)) || occurrences.at(reg)!=1)
-                fail("transfer requires an exclusive owned register (global inputs only on terminal blocks)",s);
-        }
+        verify_call_transfers(f);
         break;
     }
     default: fail("unknown MIR operation", s);
     }
+}
+// The verifier has already removed transferred occurrences from scope. Function
+// inputs (including loans) never enter it. Keep every successor's arguments live.
+void schedule_releases(Block& block,Types& scope) {
+    block.releases.clear();
+    if (block.instructions.size()<2) return;
+    if (block.exit.value) scope.erase(*block.exit.value);
+    for (const auto& edge:block.exit.edges)
+        for (auto reg:edge.arguments) scope.erase(reg);
+    auto owns=[](const Type& t) {
+        return t.blob_leaves() || t.bigint_leaves() || t.list_leaves();
+    };
+    // Batch dead owners just before the next allocation or call. If no such
+    // instruction follows, the ordinary edge transaction can drop them for free.
+    auto next=block.instructions.size();
+    auto last=[&](Reg r) {
+        auto it=scope.find(r);
+        if (it==scope.end()) return;
+        const auto& t=*it->second;
+        if (next<block.instructions.size() && owns(t) && !t.contains_reader())
+            block.releases.emplace_back(next,r);
+        scope.erase(it);
+    };
+    for (auto i=block.instructions.size();i--;) {
+        const auto& inst=block.instructions[i];
+        last(inst.result.id); // an unused result dies immediately after its definition
+        for (auto r:inst.operands) last(r);
+        if (is_call(inst.op) || owns(inst.result.type)) next=i;
+    }
+    std::reverse(block.releases.begin(),block.releases.end());
 }
 void terminator(const Terminator& exit, const Function& f, const Types& global, const Types& scope) {
     const auto& s = exit.span;
@@ -1455,7 +1658,8 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
             if (!f.share_parameters.empty() && f.share_parameters[i] && (f.borrowed(i) || f.takes(i) || !f.parameters[i].type.is_shared()))
                 fail("share parameter requires an owned Shared value",f.span);
             if (!f.inout_parameters.empty() && f.inout_parameters[i]) {
-                if (!f.borrowed(i)) fail("inout parameter must use borrowed input ABI",f.span);
+                if (f.takes(i) || f.borrowed(i)==owned_inout(ParameterMode::Inout,f.parameters[i].type))
+                    fail("inout parameter has inconsistent ownership ABI",f.span);
                 ++writes;
             }
         }
@@ -1480,18 +1684,22 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
         }
         if (f.capture_count) check_type(Type::shared(f.capture_type()),limits,f.span);
     }
-    for (const auto& f : module.functions) {
+    for (auto& f : module.functions) {
         if (f.blocks.empty() || !f.blocks[0].parameters.empty())
             fail("function needs an entry block without block parameters", f.span);
         std::vector<const Instruction*> appends;
-        Types global;
+        Types global,entry_locals;
         std::unordered_set<Reg> ids;
         std::unordered_set<Reg> owned_inputs,none;
         for (std::size_t i=0;i<f.parameters.size();++i) {
-            auto p=f.parameters[i];define(global,ids,p,limits,f.span);
-            if (!f.borrowed(i)) owned_inputs.insert(p.id);
+            const auto& p=f.parameters[i];
+            if (f.entry_local(i)) define(entry_locals,ids,p,f.span);
+            else {
+                define(global,ids,p,f.span);
+                if (!f.borrowed(i)) owned_inputs.insert(p.id);
+            }
         }
-        for (const auto& block : f.blocks) {
+        for (auto& block : f.blocks) {
             bool terminal=block.exit.kind==ExitKind::Return || block.exit.kind==ExitKind::MatchFailure;
             const auto& allowed_inputs=terminal?owned_inputs:none;
             // Only a block that actually transfers a global needs a
@@ -1499,9 +1707,14 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
             // ordinary parameter table.
             std::optional<Types> remaining_globals;
             Types scope;
+            if (!entry_locals.empty()) {
+                for (const auto& edge:block.exit.edges)
+                    if (edge.target==0) fail("cannot re-enter a block owning inout inputs",block.exit.span);
+                if (&block==&f.blocks.front()) scope=entry_locals;
+            }
             for (const auto& p : block.parameters) {
                 verify_type(p.type,f.span);
-                define(scope, ids, p, limits, f.span);
+                define(scope, ids, p, f.span);
             }
             for (const auto& inst : block.instructions) {
                 verify_type(inst.result.type,inst.span);
@@ -1514,9 +1727,10 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
                         remaining_globals->erase(reg);
                     }
                 }
-                define(scope, ids, inst.result, limits, inst.span);
+                define(scope, ids, inst.result, inst.span);
             }
             terminator(block.exit, f, remaining_globals?*remaining_globals:global, scope);
+            schedule_releases(block,scope);
         }
         // Stack nodes are identified by their unique begin register.
         // Every reachable join must have exactly the same active readers.
@@ -1712,6 +1926,8 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
         auto& f=*pending.back();pending.pop_back();
         for (const auto& b:f.blocks) for (const auto& inst:b.instructions) {
             if (inst.op==Op::Call || inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) visit(inst.callee);
+            if (inst.op==Op::Tcp)
+                throw Diagnostic("E_TASK","task functions cannot use blocking TCP",inst.span);
             if (is_file_write(inst.op) || is_console_write(inst.op) ||
                 inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline)
                 throw Diagnostic("E_TASK","task function '"+f.name+"' may read files but cannot write, print or launch processes",inst.span);

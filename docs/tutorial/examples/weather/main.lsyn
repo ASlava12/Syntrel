@@ -1,0 +1,17 @@
+from weather import frost_days
+from std import numbers
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    var temperatures: List[Int] = []
+    for arg in args:
+        match numbers.parse_int(arg):
+            case Ok(value):
+                temperatures.append(value)
+            case Err(_):
+                stderr.write_line(f"Ожидалось целое число, получено «{arg}»")?
+                return Ok(ExitStatus(2))
+
+    val days = frost_days(temperatures)
+    stdout.write_line(f"Дней с морозом: {days}")?
+    return Ok(ExitStatus(0))

@@ -15,14 +15,24 @@
 namespace lang::hir {
 namespace {
 using Slot = std::uint64_t;
+// Block and instruction vectors grow until the CFG is complete. Keep
+// indices across reallocations, never addresses into these vectors.
+// Rewriting passes run only after the last state has been consumed.
+struct SlotBinding {
+    enum class Source { Parameter, BlockParameter, Instruction, Local };
+    Reg id;
+    Source source;
+    BlockId block;
+    std::size_t index;
+};
 struct State {
     BlockId block{};
     // A slot identifies a semantic local or live temporary throughout CFG
     // construction. Its current register changes across edges.
-    std::map<Slot, Binding> values;
+    std::map<Slot, SlotBinding> values;
     bool open{true};
 };
-struct Loop { State header; State exit; std::size_t cleanup_depth; };
+struct Loop { State header; std::optional<State> exit; std::size_t cleanup_depth; };
 
 Type call_result(const Signature& signature) {
     std::vector<Type> elements{signature.result};
@@ -70,7 +80,7 @@ void coalesce_collection_inputs(Function& fn,std::size_t registers) {
                 // Only function parameters are visible in every MIR block.
                 auto id=params[i].id;
                 auto next=common;
-                if (mixed || (common!=unknown && common>=fn.parameters.size()))
+                if (mixed || (common!=unknown && (common>=fn.parameters.size() || fn.entry_local(common))))
                     next=columns.try_emplace(std::move(column),id).first->second;
                 if (source[id]!=next) {source[id]=next;changed=true;}
             }
@@ -90,10 +100,10 @@ void coalesce_collection_inputs(Function& fn,std::size_t registers) {
 // placeholder avoids path-dependent state shapes, especially when the
 // same defer body is lowered on several exits. Remove dead block
 // parameters by sparse backward propagation before physical transfers.
-void optimize_take_transfers(Function& function) {
+void optimize_transfers(Function& function) {
     std::size_t work=0;
     auto tick=[&](std::size_t amount=1) {
-        if (amount>5000000-work) throw Diagnostic("E_LIMIT","take liveness analysis budget exhausted",function.span);
+        if (amount>5000000-work) throw Diagnostic("E_LIMIT","transfer liveness analysis budget exhausted",function.span);
         work+=amount;
     };
     std::unordered_map<Reg,std::size_t> nodes;
@@ -138,7 +148,7 @@ void optimize_take_transfers(Function& function) {
 
     std::unordered_map<Reg,bool> globals;
     for (std::size_t i=0;i<function.parameters.size();++i)
-        globals.emplace(function.parameters[i].id,!function.borrowed(i));
+        if (!function.entry_local(i)) globals.emplace(function.parameters[i].id,!function.borrowed(i));
     for (auto& block:function.blocks) {
         bool terminal=block.exit.kind==ExitKind::Return || block.exit.kind==ExitKind::MatchFailure;
         std::unordered_set<Reg> later;
@@ -158,7 +168,8 @@ void optimize_take_transfers(Function& function) {
                 std::erase_if(inst.transferred,[&](std::uint32_t index) {
                     auto reg=inst.operands.at(index);
                     auto input=globals.find(reg);
-                    bool global_blocked=input!=globals.end() && (inst.op!=Op::Call || !terminal || !input->second);
+                    const bool sink=is_call(inst.op) || inst.op==Op::Project || inst.op==Op::VariantProject;
+                    bool global_blocked=input!=globals.end() && (!sink || !terminal || !input->second);
                     return global_blocked || later.contains(reg) || occurrences.at(reg)!=1;
                 });
             }
@@ -175,14 +186,19 @@ class Lowering {
     std::uint64_t next_reg_{};
     Slot next_slot_;
     std::vector<Loop> loops_;
+    struct ExitCleanup {std::size_t actions; std::optional<Slot> result; State entry;};
     struct CleanupScope {
         std::vector<Slot> locals;
         std::vector<const Statement*> defers;
         bool stream{};
+        // No destination block denotes a function return. Break and
+        // continue each use their own concrete loop target.
+        std::map<std::optional<BlockId>,ExitCleanup> exits{};
     };
-    std::vector<CleanupScope> cleanup_;
+    // Deferred bodies push scopes while their parent's actions are visited.
+    std::deque<CleanupScope> cleanup_;
     std::size_t cleanup_nesting_{},cleanup_work_{},cleanup_limit_;
-    bool has_take_call_{},has_append_{},has_local_transfer_{};
+    bool has_call_transfer_{},has_append_{},has_local_transfer_{};
 public:
     explicit Lowering(const ResolvedFunction& input,std::size_t cleanup_limit)
         : input_(input), output_{input.name, {}, call_result(input.signature), {}, input.span},
@@ -208,8 +224,11 @@ public:
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform console I/O",expression.span);
             if (expression.kind==ExprKind::TaskScope)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot suspend for tasks",expression.span);
-            if (expression.kind==ExprKind::FilesReadText || expression.kind==ExprKind::FilesReadBytes ||
-                expression.kind==ExprKind::FilesWriteText || expression.kind==ExprKind::FilesWriteBytes)
+            if (expression.kind==ExprKind::Tcp)
+                throw Diagnostic("E_EFFECT","requires/ensures cannot perform network I/O",expression.span);
+            if (expression.kind==ExprKind::FilesReadText || expression.kind==ExprKind::FilesReadBytes || expression.kind==ExprKind::FilesReadAt ||
+                expression.kind==ExprKind::FilesWriteText || expression.kind==ExprKind::FilesWriteBytes ||
+                expression.kind==ExprKind::FilesAppendBytes || expression.kind==ExprKind::FilesReplaceBytes)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform file I/O",expression.span);
             if (expression.kind==ExprKind::ProcessCapture || expression.kind==ExprKind::ProcessPipeline)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot start an external process",expression.span);
@@ -228,14 +247,17 @@ public:
             for (const auto& clause:*clauses) contract_effects(contract_effects,clause.condition);
         if (std::any_of(input.signature.modes.begin(),input.signature.modes.end(),[](auto mode) {
             return mode==ParameterMode::Borrow || mode==ParameterMode::Inout;
-        })) for (auto mode:input.signature.modes)
-            output_.borrowed_parameters.push_back(mode==ParameterMode::Borrow || mode==ParameterMode::Inout);
+        })) for (std::size_t i=0;i<input.signature.parameters.size();++i) {
+            auto mode=input.signature.mode(i);
+            output_.borrowed_parameters.push_back(mode==ParameterMode::Borrow ||
+                (mode==ParameterMode::Inout && !owned_inout(mode,input.signature.parameters[i])));
+        }
         if (std::any_of(input.signature.modes.begin(),input.signature.modes.end(),[](auto mode){return mode==ParameterMode::Take;}))
             for (auto mode:input.signature.modes) output_.take_parameters.push_back(mode==ParameterMode::Take);
         for (std::size_t i=0; i<input.signature.parameters.size(); ++i) {
             auto b = fresh(input.signature.parameters[i], input.span);
-            output_.parameters.push_back(b);
-            state_.values.emplace(i,b);
+            state_.values.emplace(i,SlotBinding{b.id,SlotBinding::Source::Parameter,0,i});
+            output_.parameters.push_back(std::move(b));
         }
     }
 
@@ -264,7 +286,7 @@ public:
         cleanup_.pop_back();
         bool views=std::any_of(input_.locals.begin(),input_.locals.end(),[](const auto& local){return local.view.has_value();});
         if (views) coalesce_collection_inputs(output_,next_reg_);
-        if (views || has_take_call_ || has_append_ || has_local_transfer_) optimize_take_transfers(output_);
+        if (views || has_call_transfer_ || has_append_ || has_local_transfer_) optimize_transfers(output_);
         if (has_append_) {
             auto exclusive=detail::exclusive_lists(output_);
             for (auto& b:output_.blocks) for (auto& i:b.instructions)
@@ -284,9 +306,19 @@ private:
         cleanup_tick(span);
         if (next_reg_ >= std::numeric_limits<Reg>::max())
             throw Diagnostic("E_LIMIT", "too many registers", span);
-        return {static_cast<Reg>(next_reg_++), type};
+        return {static_cast<Reg>(next_reg_++), std::move(type)};
     }
-    Slot temporary(Binding binding) {
+    const Type& slot_type(SlotBinding binding) const {
+        using Source=SlotBinding::Source;
+        switch (binding.source) {
+        case Source::Parameter: return output_.parameters.at(binding.index).type;
+        case Source::BlockParameter: return output_.blocks.at(binding.block).parameters.at(binding.index).type;
+        case Source::Instruction: return output_.blocks.at(binding.block).instructions.at(binding.index).result.type;
+        case Source::Local: return input_.locals.at(binding.index).type;
+        }
+        throw Diagnostic("E_INTERNAL","invalid lowering slot",input_.span);
+    }
+    Slot temporary(SlotBinding binding) {
         if (next_slot_ == std::numeric_limits<Slot>::max())
             throw Diagnostic("E_LIMIT", "too many lowering slots", input_.span);
         Slot s = next_slot_++;
@@ -295,8 +327,14 @@ private:
     }
     Reg reg(Slot slot) const { return state_.values.at(slot).id; }
     void remove(Slot slot) { state_.values.erase(slot); }
-    bool permanent_borrow(Slot slot) const {
-        return slot<input_.signature.parameters.size() && input_.signature.mode(slot)==ParameterMode::Borrow;
+    bool permanent_input(Slot slot) const {
+        if (slot>=input_.signature.parameters.size()) return false;
+        const auto mode=input_.signature.mode(slot);
+        if (mode==ParameterMode::Borrow) return true;
+        // The frame already owns the closure across branches. Passing it
+        // through block parameters would charge its entire environment again.
+        return mode==ParameterMode::Value && input_.signature.parameters[slot].is_callable() &&
+               slot<input_.locals.size() && !input_.locals[slot].mutable_binding && !input_.locals[slot].cell_write;
     }
     State block_like(const State& source, const Span& span) {
         cleanup_tick(span,1+source.values.size());
@@ -305,17 +343,18 @@ private:
         State target{static_cast<BlockId>(output_.blocks.size()), {}, true};
         Block block;
         for (const auto& [slot, binding] : source.values) {
-            if (permanent_borrow(slot)) {target.values.emplace(slot,binding);continue;}
-            auto b = fresh(binding.type, span);
-            block.parameters.push_back(b);
-            target.values.emplace(slot,b);
+            if (permanent_input(slot)) {target.values.emplace(slot,binding);continue;}
+            auto b = fresh(slot_type(binding), span);
+            target.values.emplace(slot,SlotBinding{b.id,SlotBinding::Source::BlockParameter,
+                                                   target.block,block.parameters.size()});
+            block.parameters.push_back(std::move(b));
         }
         output_.blocks.push_back(std::move(block));
         return target;
     }
     Edge edge(const State& from, const State& to) {
         Edge out{to.block, {}};
-        for (const auto& [slot, _] : to.values) if (!permanent_borrow(slot)) out.arguments.push_back(from.values.at(slot).id);
+        for (const auto& [slot, _] : to.values) if (!permanent_input(slot)) out.arguments.push_back(from.values.at(slot).id);
         return out;
     }
     void finish(Terminator exit) {
@@ -328,26 +367,43 @@ private:
     void branch(Reg cond, const State& yes, const State& no, const Span& span) {
         finish({ExitKind::Branch, cond, {edge(state_,yes),edge(state_,no)},span});
     }
+    Slot append_instruction(Instruction inst) {
+        auto& instructions=output_.blocks.at(state_.block).instructions;
+        SlotBinding result{inst.result.id,SlotBinding::Source::Instruction,state_.block,instructions.size()};
+        instructions.push_back(std::move(inst));
+        return temporary(result);
+    }
     Slot literal(Value value, const Span& span) {
         auto b = fresh(value.type,span);
-        output_.blocks.at(state_.block).instructions.push_back({b,Op::Constant,{},std::move(value),{},span});
-        return temporary(b);
+        return append_instruction({std::move(b),Op::Constant,{},std::move(value),{},span});
     }
     Slot operation(Op op, Type type, const std::vector<Slot>& args, const Span& span, std::string callee = {},std::optional<std::uint32_t> index={},std::optional<std::uint32_t> variant={},std::string diagnostic={}) {
         std::vector<Reg> operands;
-        // A sole active field owns all dynamic payload of the variant.
-        // The backwards pass drops this candidate if any alias needs the register.
-        const bool unwrap=op==Op::VariantProject && type.variable_encoding() &&
-            state_.values.at(args.at(0)).type.elements.at(variant.value()).elements.size()==1;
+        // A last-use projection keeps the selected field and drops its
+        // siblings. Reader lifetimes follow the dedicated stream protocol.
+        bool unwrap=false;
+        if (op==Op::Project || op==Op::VariantProject) {
+            const auto& source=slot_type(state_.values.at(args.at(0)));
+            const auto& payload=op==Op::Project?source:source.elements.at(variant.value());
+            unwrap=(payload.blob_leaves() || payload.bigint_leaves() || payload.list_leaves()) &&
+                   !source.contains_reader();
+        }
+        std::vector<std::uint32_t> fields;
+        if ((op==Op::MakeVariant || op==Op::Tuple || op==Op::Product ||
+             op==Op::TryConstruct || op==Op::ReplaceField) && !type.contains_reader()) {
+            for (std::size_t i=0;i<args.size();++i)
+                if (slot_type(state_.values.at(args[i])).variable_encoding()) fields.push_back(i);
+        }
         for (auto a : args) operands.push_back(reg(a));
         for (auto a : args) remove(a);
-        auto b = fresh(type,span);
-        output_.blocks.at(state_.block).instructions.push_back({b,op,std::move(operands),{},std::move(callee),span,index,variant,std::move(diagnostic)});
-        if (unwrap || (type.is_list() && (op==Op::Add || op==Op::ReplaceIndex))) {
-            output_.blocks.at(state_.block).instructions.back().transferred={0};
-            has_local_transfer_=true;
-        }
-        return temporary(b);
+        const bool transfer=unwrap ||
+            ((op==Op::WrapDistinct || op==Op::UnwrapDistinct) && type.variable_encoding() && !type.contains_reader()) || op==Op::EncodeUtf8 || op==Op::DecodeUtf8 ||
+            (type.is_list() && (op==Op::Add || op==Op::ReplaceIndex));
+        Instruction inst{fresh(std::move(type),span),op,std::move(operands),{},std::move(callee),span,index,variant,std::move(diagnostic)};
+        if (transfer) inst.transferred={0};
+        else inst.transferred=std::move(fields);
+        if (!inst.transferred.empty()) has_local_transfer_=true;
+        return append_instruction(std::move(inst));
     }
     static Op opcode(ExprKind kind) {
         switch (kind) {
@@ -374,6 +430,8 @@ private:
         case ExprKind::TryConvert: return Op::TryConvert;
         case ExprKind::TryConstruct: return Op::TryConstruct;
         case ExprKind::FindBytes: return Op::FindBytes;
+        case ExprKind::Tcp: return Op::Tcp;
+        case ExprKind::RFindBytes: return Op::RFindBytes;
         case ExprKind::JsonQuote: return Op::JsonQuote;
         case ExprKind::JsonReadString: return Op::JsonReadString;
         case ExprKind::SkipAnyByte: return Op::SkipAnyByte;
@@ -394,18 +452,23 @@ private:
         case ExprKind::Slice: return Op::Slice;
         case ExprKind::TrySlice: return Op::TrySlice;
         case ExprKind::CodePoint: return Op::CodePoint;
+        case ExprKind::VariantText: return Op::VariantText;
         case ExprKind::CharText: return Op::CharText;
         case ExprKind::JoinList: return Op::JoinList;
         case ExprKind::TextJoin: return Op::TextJoin;
         case ExprKind::IntegerText: return Op::IntegerText;
         case ExprKind::FloatText: return Op::FloatText;
+        case ExprKind::ParseInt: return Op::ParseInt;
         case ExprKind::ParseFloat: return Op::ParseFloat;
         case ExprKind::ProcessPipeline: return Op::ProcessPipeline;
         case ExprKind::ProcessCapture: return Op::ProcessCapture;
         case ExprKind::FilesReadText: return Op::FilesReadText;
         case ExprKind::FilesReadBytes: return Op::FilesReadBytes;
+        case ExprKind::FilesReadAt: return Op::FilesReadAt;
         case ExprKind::FilesWriteText: return Op::FilesWriteText;
         case ExprKind::FilesWriteBytes: return Op::FilesWriteBytes;
+        case ExprKind::FilesReplaceBytes: return Op::FilesReplaceBytes;
+        case ExprKind::FilesAppendBytes: return Op::FilesAppendBytes;
         case ExprKind::Array: return Op::Array;
         case ExprKind::SharedCreate: return Op::SharedCreate;
         case ExprKind::SharedGet: return Op::SharedGet;
@@ -421,6 +484,17 @@ private:
         case ExprKind::ListAppend: return Op::ListAppend;
         case ExprKind::ArrayLength: return Op::ArrayLength;
         case ExprKind::ArrayFill: return Op::ArrayFill;
+        case ExprKind::StartsWith: return Op::StartsWith;
+        case ExprKind::EndsWith: return Op::EndsWith;
+        case ExprKind::ContainsText: return Op::ContainsText;
+        case ExprKind::StripPrefix: return Op::StripPrefix;
+        case ExprKind::StripSuffix: return Op::StripSuffix;
+        case ExprKind::SplitOnce: return Op::SplitOnce;
+        case ExprKind::RSplitOnce: return Op::RSplitOnce;
+        case ExprKind::TextByteSlice: return Op::TextByteSlice;
+        case ExprKind::TrimText: return Op::TrimText;
+        case ExprKind::AsciiLower: return Op::AsciiLower;
+        case ExprKind::EqIgnoreAsciiCase: return Op::EqIgnoreAsciiCase;
         case ExprKind::TextBounds: return Op::TextBounds;
         case ExprKind::TextNext: return Op::TextNext;
         case ExprKind::RangeAdvance: return Op::RangeAdvance;
@@ -447,6 +521,9 @@ private:
                 if (!value || *value==stop) return value;
             }
             return !stop;
+        }
+        if (e.kind==ExprKind::PrefixChain && e.type==Type::boolean()) {
+            if (auto value=proven_boolean(e.args.front())) return *value!=(e.steps.size()%2!=0);
         }
         if (e.kind==ExprKind::Not) {
             if (auto value=proven_boolean(e.args[0])) return !*value;
@@ -482,7 +559,7 @@ private:
         // prepared assignment indices) across all local return paths.
         auto shape=state_;
         auto slot=*s.local;
-        shape.values.emplace(slot,Binding{0,input_.locals.at(slot).type});
+        shape.values.emplace(slot,SlotBinding{0,SlotBinding::Source::Local,0,slot});
         LocalExit exit{block_like(shape,s.span),slot,cleanup_.size()};
         auto previous=local_exit_;
         local_exit_=&exit;
@@ -505,6 +582,7 @@ private:
         const bool transfer=declared.is_reader() || (declared.is_reader_wrapper() && owner);
         if (transfer && !owner) throw Diagnostic("E_HIR","reader return lacks an owner",span);
         unwind(0,{value},span,transfer?owner:std::nullopt,value,cleanup_end);
+        if (!state_.open) return; // already joined the shared return block
         bool checks=false;
         for (const auto& clause:input_.postconditions)
             checks|=proven_boolean(clause.condition)!=true;
@@ -579,20 +657,51 @@ private:
         const auto& bounds=input_.locals.at(*e.local).view;
         return bounds?&*bounds:nullptr;
     }
-    void append_inout(const Expression& e) {
+    // Copy only fixed scalar siblings from the current root, after any
+    // side effects in the index or RHS. The list slot is filled by the caller.
+    std::vector<Slot> list_metadata(Slot source,const Type& type,std::uint32_t field,const Span& at) {
+        std::vector<Slot> values(type.elements.size());
+        for (std::uint32_t i=0;i<values.size();++i)
+            if (i!=field) values[i]=operation(Op::Project,type.elements[i],
+                {temporary(state_.values.at(source))},at,{},i);
+        return values;
+    }
+    std::optional<Slot> resize_list_inout(const Expression& e,bool keep_element=false) {
         auto prepared=prepare_place(*expression_place(e.args[0]),true);
-        auto item=expr(e.args[1]);
-        auto updated=operation(Op::ListAppend,prepared.type,{*prepared.leaf,item},e.span);
+        std::vector<Slot> operands{*prepared.leaf};
+        for (std::size_t i=1;i<e.args.size();++i) operands.push_back(expr(e.args[i]));
+        const auto& root=input_.locals.at(prepared.root).type;
+        std::vector<Slot> fields;
+        if (prepared.path.size()==1 && prepared.path.front().field && has_list_payload(root))
+            fields=list_metadata(prepared.root,root,*prepared.path.front().field,e.span);
+        std::optional<Slot> removed;
+        auto op=e.kind==ExprKind::ListInsertInout?Op::ListInsert:Op::ListAppend;
+        if (e.kind==ExprKind::ListRemoveInout) {
+            // Retain the returned element before the owning slot disappears.
+            // Reuse the evaluated index, including any effects in its expression.
+            if (keep_element)
+                removed=operation(Op::Index,e.type,{temporary(state_.values.at(operands[0])),
+                                                   temporary(state_.values.at(operands[1]))},e.span);
+            op=Op::ListRemove;
+        }
+        auto updated=operation(op,prepared.type,operands,e.span);
         output_.blocks.at(state_.block).instructions.back().transferred={0};
         has_append_=true;
+        if (!fields.empty()) {
+            fields[*prepared.path.front().field]=updated;
+            updated=operation(Op::Product,root,fields,prepared.path.front().span);
+            prepared.path.clear();
+            prepared.type=root;
+        }
         std::vector<Update> changes{{std::move(prepared),updated}};
         write_back(changes,e.span);
+        return removed;
     }
     // Expand once in MIR so all engines share the same arithmetic, limits
     // and source locations. Both operands have already been evaluated.
     Slot power(Slot base,Slot exponent,const Span& at,bool literal_two=false) {
-        const auto type=state_.values.at(base).type;
-        const auto count=state_.values.at(exponent).type;
+        const auto type=slot_type(state_.values.at(base));
+        const auto count=slot_type(state_.values.at(exponent));
         if (count.is_float()) return operation(Op::FloatPower,type,{base,exponent},at);
         auto copy=[&](Slot slot){return temporary(state_.values.at(slot));};
         auto set=[&](Slot slot,Slot value) {
@@ -687,7 +796,7 @@ private:
             // Snapshot of a read, even if a later expression makes a CFG
             // and all active slots receive fresh registers.
             return temporary(state_.values.at(*e.local));
-        case ExprKind::Chain: {
+        case ExprKind::PrefixChain: case ExprKind::Chain: {
             auto result=expr(e.args.front());
             // Keep both the number of incoming edges per join and the
             // number of live heap temporaries in a straight-line block small.
@@ -729,7 +838,9 @@ private:
                     jump(next,step.span);
                     state_=std::move(next);
                 }
-                result=operation(opcode(step.kind),e.type,{result,expr(e.args[i+1])},step.span);
+                if (e.kind==ExprKind::PrefixChain) {
+                    if (step.kind!=ExprKind::Pos) result=operation(opcode(step.kind),e.type,{result},step.span);
+                } else result=operation(opcode(step.kind),e.type,{result,expr(e.args[i+1])},step.span);
             }
             return result;
         }
@@ -759,8 +870,9 @@ private:
             return operation(Op::ClosureCreate,e.type,captures,e.span,e.callee);
         }
         case ExprKind::FunctionWiden:return operation(Op::FunctionWiden,e.type,{expr(e.args[0])},e.span);
-        case ExprKind::ListAppendInout:
-            append_inout(e);
+        case ExprKind::ListRemoveInout:return resize_list_inout(e,true).value();
+        case ExprKind::ListAppendInout: case ExprKind::ListInsertInout:
+            resize_list_inout(e);
             return literal(Value::unit(),e.span);
         case ExprKind::CheckedEntry: {
             auto checked=expr(e.args.front());
@@ -778,6 +890,31 @@ private:
             return value;
         }
         default: {
+            // Only equality is symmetric. Keep receiver and optional search bounds in source order.
+            const auto op=opcode(e.kind);
+            if (has_pattern_operand(op) && (e.args[1].kind==ExprKind::Literal ||
+                (op==Op::EqIgnoreAsciiCase && e.args[0].kind==ExprKind::Literal))) {
+                const auto index=e.args[1].kind==ExprKind::Literal?1u:0u;
+                std::vector<Slot> args;
+                args.push_back(argument_value(e.args[1-index],args));
+                for (std::size_t i=2;i<e.args.size();++i) args.push_back(argument_value(e.args[i],args));
+                auto result=operation(op,e.type,args,e.span);
+                output_.blocks.at(state_.block).instructions.back().literal=e.args[index].literal;
+                return result;
+            }
+            // A literal alphabet is instruction metadata, not a temporary
+            // runtime blob. Dynamic sets keep their normal evaluation order.
+            if ((e.kind==ExprKind::FindAnyByte || e.kind==ExprKind::SkipAnyByte) &&
+                e.args[1].kind==ExprKind::Literal && e.args[1].literal->data.size()>1) {
+                std::string table(256,0);
+                for (unsigned char c:e.args[1].literal->data.bytes()) table[c]=1;
+                std::vector<Slot> args;
+                args.push_back(argument_value(e.args[0],args));
+                if (e.args.size()==3) args.push_back(argument_value(e.args[2],args));
+                auto result=operation(opcode(e.kind),e.type,args,e.span);
+                output_.blocks.at(state_.block).instructions.back().literal=Value::blob(Type::bytes(),std::move(table));
+                return result;
+            }
             // Emit one packed constant instead of thousands of register
             // lifetimes and per-element runtime calls. Never fold calls,
             // computations that can fail or references to mutable locals.
@@ -793,6 +930,30 @@ private:
             }
             std::vector<Slot> args;
             for (const auto& arg:e.args) args.push_back(argument_value(arg,args));
+            if ((e.kind==ExprKind::ParseFloat || e.kind==ExprKind::ParseInt) && args.size()==2) {
+                // Both arguments have been evaluated once, in source order.
+                // Reject a long field before scanning its spelling.
+                auto text=temporary(state_.values.at(args[0]));
+                auto length=operation(Op::ByteLength,Type::natural(64),{text},e.span);
+                auto test=operation(Op::LessEqual,Type::boolean(),{length,args[1]},e.span);
+                auto cond=reg(test);
+                remove(test);
+                auto yes=block_like(state_,e.span),no=block_like(state_,e.span);
+                branch(cond,yes,no,e.span);
+                state_=std::move(yes);
+                auto result=operation(e.kind==ExprKind::ParseInt?Op::ParseInt:Op::ParseFloat,e.type,{args[0]},e.span);
+                auto join=block_like(state_,e.span);
+                jump(join,e.span);
+                state_=std::move(no);
+                remove(args[0]);
+                auto error=Value::variant(e.type.type_arguments[1],2,{});
+                auto failed=literal(Value::variant(e.type,1,{std::move(error)}),e.span);
+                state_.values.emplace(result,state_.values.at(failed));
+                remove(failed);
+                jump(join,e.span);
+                state_=std::move(join);
+                return result;
+            }
             if (e.kind==ExprKind::Index || e.kind==ExprKind::GetIndex) {
                 if (auto view=view_of(e.args[0])) {
                     // Invalid relative offsets map to an invalid absolute
@@ -807,7 +968,7 @@ private:
                 for (auto i:e.order) ordered.push_back(args.at(i));
                 args=std::move(ordered);
             }
-            return operation(opcode(e.kind), e.type,args,e.span,e.callee,e.index);
+            return operation(op, e.type,args,e.span,e.callee,e.index);
         }
         }
     }
@@ -850,29 +1011,35 @@ private:
         return result;
     }
     Slot propagate(const Expression& e) {
-        // Evaluate once. Err transfers the error payload into the enclosing
-        // function's Result (which may have a different success type).
+        // Ok is tag 0, Some is tag 1. Both project the first field.
+        const bool optional=!e.args[0].type.is_result();
+        const unsigned success=optional?1:0;
         auto result=expr(e.args[0]);
         auto copy=temporary(state_.values.at(result));
-        auto condition=operation(Op::IsVariant,Type::boolean(),{copy},e.span,{},0);
+        auto condition=operation(Op::IsVariant,Type::boolean(),{copy},e.span,{},success);
         auto cond=reg(condition); remove(condition);
         auto ok=block_like(state_,e.span),error=block_like(state_,e.span);
         branch(cond,ok,error,e.span);
         state_=std::move(error);
-        auto payload=operation(Op::VariantProject,e.args[0].type.type_arguments[1],{result},e.span,{},0,1);
         const auto& result_type=local_exit_?input_.locals.at(local_exit_->result).type:input_.signature.result;
-        const auto& errors=result_type.type_arguments[1];
-        const auto& source=e.args[0].type.type_arguments[1];
-        if (errors!=source && inferred_errors(source)) payload=remap_error(payload,source,errors,e.span);
-        else if (errors!=source) {
-            const auto& target=errors.is_list()?errors.elements[0]:errors;
-            if (e.index) payload=operation(Op::MakeVariant,target,{payload},e.span,{},*e.index);
-            if (errors.is_list()) payload=operation(Op::List,errors,{payload},e.span);
+        if (optional) {
+            remove(result);
+            return_value(operation(Op::MakeVariant,result_type,{},e.span,{},0),e.span);
+        } else {
+            auto payload=operation(Op::VariantProject,e.args[0].type.type_arguments[1],{result},e.span,{},0,1);
+            const auto& errors=result_type.type_arguments[1];
+            const auto& source=e.args[0].type.type_arguments[1];
+            if (errors!=source && inferred_errors(source)) payload=remap_error(payload,source,errors,e.span);
+            else if (errors!=source) {
+                const auto& target=errors.is_list()?errors.elements[0]:errors;
+                if (e.index) payload=operation(Op::MakeVariant,target,{payload},e.span,{},*e.index);
+                if (errors.is_list()) payload=operation(Op::List,errors,{payload},e.span);
+            }
+            auto returned=operation(Op::MakeVariant,result_type,{payload},e.span,{},1);
+            return_value(returned,e.span);
         }
-        auto returned=operation(Op::MakeVariant,result_type,{payload},e.span,{},1);
-        return_value(returned,e.span);
         state_=std::move(ok);
-        return operation(Op::VariantProject,e.type,{result},e.span,{},0,0);
+        return operation(Op::VariantProject,e.type,{result},e.span,{},0,success);
     }
     Slot conditional(const Expression& e) {
         Slot condition = expr(e.args[0]);
@@ -962,7 +1129,7 @@ private:
             return;
         }
         auto slot=*pending;
-        const auto type=state_.values.at(slot).type;
+        const auto type=slot_type(state_.values.at(slot));
         auto prior_ok=is_ok(slot);
         auto first=block_like(state_,at),additional=block_like(state_,at);
         branch(prior_ok,first,additional,at);
@@ -983,8 +1150,33 @@ private:
         replace(operation(Op::ListAppend,errors,{previous,error},at));
         state_=std::move(join);
     }
+    // Each active scope has an append-only defer list. Within a frame
+    // and destination the action count identifies the exact prefix.
+    bool join_cleanup(const CleanupScope& frame,std::optional<BlockId> destination,
+                      std::optional<Slot> result,const Span& at) {
+        auto found=frame.exits.find(destination);
+        if (found==frame.exits.end()) return false;
+        const auto& saved=found->second;
+        if (saved.actions!=frame.defers.size() || saved.result.has_value()!=result.has_value()) return false;
+        const auto& target=saved.entry;
+        if (target.values.size()!=state_.values.size()) return false;
+        for (const auto& [slot,binding]:target.values) {
+            auto current=state_.values.find(saved.result==slot?*result:slot);
+            if (current==state_.values.end() || slot_type(current->second)!=slot_type(binding) ||
+                (permanent_input(slot) && current->second.id!=binding.id)) return false;
+        }
+        // Only a return has a fresh result temporary. Loop edges keep
+        // their exact slots, including the iterator and latch state.
+        if (result) {
+            auto node=state_.values.extract(*result);
+            node.key()=*saved.result;
+            state_.values.insert(std::move(node));
+        }
+        jump(target,at);
+        return true;
+    }
     void emit_cleanup(std::size_t index,const Span& span,bool release_locals=true,StreamExit action=StreamExit::Close,
-                      std::optional<Slot> pending={},bool normal=true) {
+                      std::optional<Slot> pending={},bool normal=true,std::optional<BlockId> destination={}) {
         if (cleanup_.at(index).stream && action!=StreamExit::Retain)
             remove(operation(action==StreamExit::CloseParent?Op::StreamEndParent:Op::StreamEnd,Type::unit(),{},span));
         if (cleanup_.at(index).defers.empty()) {
@@ -994,14 +1186,20 @@ private:
             }
             return;
         }
+        auto& frame=cleanup_.at(index);
+        const bool share=!normal && release_locals && !local_exit_ && !frame.stream &&
+            (destination || (pending && *pending>=input_.locals.size() && !input_.signature.result.contains_reader())) &&
+            std::none_of(frame.defers.begin(),frame.defers.end(),
+                [](const auto* stmt){return stmt->fallible_cleanup.has_value();});
+        if (share && join_cleanup(frame,destination,pending,span)) return;
         ++cleanup_nesting_;
-        cleanup_tick(span,1+cleanup_.at(index).locals.size()+cleanup_.at(index).defers.size());
-        // Nested cleanup lowering may grow cleanup_, invalidating refs.
-        const auto frame=cleanup_.at(index);
+        cleanup_tick(span,1+frame.locals.size()+frame.defers.size());
         for (auto it=frame.defers.rbegin();it!=frame.defers.rend();++it) {
             if (!state_.open) break;
             cleanup_tick((*it)->span);
             compact((*it)->span);
+            if (share && it==frame.defers.rbegin())
+                frame.exits.insert_or_assign(destination,ExitCleanup{frame.defers.size(),pending,state_});
             if ((*it)->fallible_cleanup) fallible_close(**it,index,pending,normal);
             else scope((*it)->body);
         }
@@ -1010,7 +1208,8 @@ private:
         --cleanup_nesting_;
     }
     void unwind(std::size_t depth,const std::set<Slot>& keep,const Span& span,std::optional<Slot> owner={},
-                std::optional<Slot> pending={},std::optional<std::size_t> cleanup_end={}) {
+                std::optional<Slot> pending={},std::optional<std::size_t> cleanup_end={},
+                std::optional<BlockId> destination={}) {
         auto end=cleanup_end.value_or(cleanup_.size());
         // With no registered actions the ordinary terminating edge/return
         // already discards the whole outgoing live set.
@@ -1036,17 +1235,19 @@ private:
                 retained=true;
                 action=StreamExit::Retain;
             }
-            emit_cleanup(i-1,span,true,action,pending,false);
+            emit_cleanup(i-1,span,true,action,pending,false,destination);
         }
         if (owner && !retained) throw Diagnostic("E_HIR","reader owner has no active scope",span);
         --cleanup_nesting_;
     }
     void loop_exit(bool continuing,const Span& span) {
         const auto loop=loops_.back(); // cleanup may lower nested loops
-        const auto& target=continuing?loop.header:loop.exit;
+        if (!continuing && !loop.exit)
+            throw Diagnostic("E_HIR","unexpected break in loop without an exit",span);
+        const auto& target=continuing?loop.header:*loop.exit;
         std::set<Slot> keep;
         for (const auto& [slot,_]:target.values) keep.insert(slot);
-        unwind(loop.cleanup_depth,keep,span);
+        unwind(loop.cleanup_depth,keep,span,{},{},{},target.block);
         if (state_.open) jump(target,span);
     }
     void scope(const std::vector<Statement>& body,std::vector<Slot> extra={},std::optional<LocalId> result={}) {
@@ -1100,20 +1301,24 @@ private:
     }
     void while_statement(const Statement& s) {
         auto header = block_like(state_,s.span);
-        auto exit = block_like(state_,s.span);
+        // Keep the condition and body as separate steps even for literal
+        // true, so the existing execution budget and trace stay consistent.
+        std::optional<State> exit;
+        if (!s.endless_while) exit=block_like(state_,s.span);
         jump(header,s.span);
         state_ = header;
         auto condition = expr(s.expressions[0]);
         Reg cond = reg(condition);
         remove(condition);
         auto body = block_like(state_,s.span);
-        branch(cond,body,exit,s.span);
+        if (exit) branch(cond,body,*exit,s.span);
+        else jump(body,s.span);
         loops_.push_back({std::move(header),exit,cleanup_.size()});
         state_ = std::move(body);
         scope(s.body);
         if (state_.open) jump(loops_.back().header,s.span);
         loops_.pop_back();
-        state_ = std::move(exit);
+        if (exit) state_ = std::move(*exit);
     }
     struct Enumeration {
         std::vector<Slot> indices; // inner to outer
@@ -1410,8 +1615,17 @@ private:
         };
         if (fields.size()==1) {
             auto& [field,group]=*fields.begin();
+            const auto& at=group.front()->place.path[depth].span;
+            if (type.elements[field].is_list() && has_list_payload(type)) {
+                // Capture metadata from the current root after RHS evaluation.
+                // Project the list last so its owner can move into ReplaceIndex.
+                auto values=list_metadata(source,type,field,span);
+                values[field]=replacement(group,field);
+                remove(source);
+                return operation(Op::Product,type,values,at);
+            }
             auto value=replacement(group,field);
-            return operation(Op::ReplaceField,type,{source,value},group.front()->place.path[depth].span,{},field);
+            return operation(Op::ReplaceField,type,{source,value},at,{},field);
         }
         std::vector<Slot> values;
         for (std::uint32_t field=0;field<type.elements.size();++field) {
@@ -1461,10 +1675,17 @@ private:
         auto invoke=[&](Type type) {
             auto value=operation(e.kind==ExprKind::IndirectCall?Op::CallIndirect:Op::Call,std::move(type),args,e.span,e.callee);
             auto& inst=output_.blocks.at(state_.block).instructions.back();
-            for (std::uint32_t position=0;e.kind==ExprKind::Call && position<order.size();++position)
-                if (e.mode(order[position])==ParameterMode::Take) {
-                    inst.transferred.push_back(position);has_take_call_=true;
+            // Value parameters already own their input. Reuse an existing owner
+            // only if the liveness pass proves this occurrence is the last one.
+            for (std::uint32_t position=call_argument_offset(inst.op);position<order.size();++position) {
+                auto source=order[position];
+                auto mode=e.mode(source);
+                const auto& t=e.args[source].type;
+                if (mode==ParameterMode::Take || owned_inout(mode,t) || (mode==ParameterMode::Value && !t.contains_reader() &&
+                    (t.blob_leaves() || t.bigint_leaves() || t.list_leaves()))) {
+                    inst.transferred.push_back(position);has_call_transfer_=true;
                 }
+            }
             return value;
         };
         if (!mutates) return invoke(e.type);
@@ -1578,7 +1799,8 @@ private:
         if (s.match_compound || !s.target_path.empty())
             destination=prepare_place(statement_place(s),s.match_compound.has_value());
         auto subject=expr(s.expressions[0]);
-        bool retain=s.match_mode==MatchMode::Val || s.match_mode==MatchMode::Var || s.match_mode==MatchMode::Assign;
+        bool retain=s.match_mode==MatchMode::Val || s.match_mode==MatchMode::Var ||
+                    s.match_mode==MatchMode::Assign || s.match_mode==MatchMode::Assert;
         if (next_slot_==std::numeric_limits<Slot>::max()) throw Diagnostic("E_LIMIT","too many lowering slots",s.span);
         auto result_slot=next_slot_++;
         std::vector<State> normal;
@@ -1621,7 +1843,10 @@ private:
         auto join=block_like(normal[0],s.span);
         for (auto& end:normal) { state_=std::move(end); jump(join,s.span); }
         state_=std::move(join);
-        if (retain) {
+        if (s.match_mode==MatchMode::Assert) {
+            // Assert once, after the selected arm's cleanup and result join.
+            remove(operation(Op::Assert,Type::unit(),{result_slot},s.span));
+        } else if (retain) {
             if (destination) {
                 auto value=result_slot;
                 if (s.match_compound)
@@ -1673,8 +1898,10 @@ private:
         case StmtKind::Continue: loop_exit(true,s.span); break;
         case StmtKind::Assert: check(Op::Assert,s.expressions[0],s.span,s.diagnostic); break;
         case StmtKind::Evaluate: case StmtKind::Ignore:
-            // An append statement has no consumer for its Unit result.
-            if (s.expressions[0].kind==ExprKind::ListAppendInout) append_inout(s.expressions[0]);
+            // A discarded removal still checks its index but needs no extra
+            // owner for the removed element.
+            if (s.expressions[0].kind==ExprKind::ListAppendInout || s.expressions[0].kind==ExprKind::ListInsertInout ||
+                s.expressions[0].kind==ExprKind::ListRemoveInout) resize_list_inout(s.expressions[0]);
             else remove(expr(s.expressions[0]));
             break;
         case StmtKind::Match: case StmtKind::For: throw Diagnostic("E_INTERNAL","unexpected statement lowering dispatch",s.span);

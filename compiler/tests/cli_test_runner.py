@@ -1,4 +1,4 @@
-"""Only the explicit source's tests run, never its script or imported tests."""
+"""Test discovery selects roots only, never scripts or imported tests."""
 from pathlib import Path
 import os
 import re
@@ -33,6 +33,51 @@ with tempfile.TemporaryDirectory() as work:
                 else:
                     assert result.stderr == p.stderr, (p, result)
         return p
+
+    loops = root / "loops.lsyn"
+    loops.write_text("""function answer() -> Int:
+    var count = 0
+    while true:
+        defer:
+            count += 1
+        if count < 3:
+            continue
+        while true:
+            break
+        for i in range(0, 1):
+            break
+        return count
+        break
+
+function with_exit(stop: Bool) -> Int:
+    while true:
+        if stop:
+            break
+        return 2
+    return 1
+
+@test
+function loop_paths():
+    assert answer() == 3
+    assert with_exit(true) == 1
+    assert with_exit(false) == 2
+""")
+    run("test", loops.name)
+    for condition, body in [("true", "if flag:\n            break\n        return 1"),
+                            ("flag", "return 1"), ("false", "return 1")]:
+        loops.write_text(f"function f(flag: Bool) -> Int:\n    while {condition}:\n        {body}\n")
+        assert "E_RETURN" in run("check", loops.name, status=1).stderr
+    loops.write_text("function f() -> Int:\n    while true:\n        return 1\n        return false\n")
+    assert "E_TYPE" in run("check", loops.name, status=1).stderr
+
+    loops.write_text("""function ready() -> Result[Int, Bool]:
+    return Ok(1)
+function bad() -> Int:
+    val pending = ready()
+    while true:
+        return 2
+""")
+    assert "E_MUST_USE" in run("check", loops.name, status=1).stderr
 
     helpers = root / "helpers.lsyn"
     helpers.write_text("""module helpers
@@ -160,8 +205,176 @@ function independent_list():
     run("lock", "package.nlpkg")
     run("test", "--package", "package.nlpkg", "--locked", "suite.lsyn")
 
+    assert "no test directory" in run("test", status=1).stderr
+    tests = root / "tests"
+    tests.mkdir()
+    (tests / "helper.lsyn").write_text("@test\nfunction skipped():\n    assert false\n")
+    assert "no *_test.lsyn" in run("test", "tests", status=1).stderr
+    nested = tests / "nested"
+    nested.mkdir()
+    (nested / "b_test.lsyn").write_text("@test\nfunction second():\n    assert true\n")
+    (tests / "a_test.lsyn").write_text("@test\nfunction first():\n    assert true\n")
+    if os.name != "nt":
+        (tests / "cycle").symlink_to(tests, target_is_directory=True)
+        (tests / "alias_test.lsyn").symlink_to(tests / "helper.lsyn")
+    discovered = run("test").stdout
+    assert "2 passed, 0 failed" in discovered and discovered.index("first") < discovered.index("second")
+    assert run("test", "tests", "./tests/a_test.lsyn", "tests/nested").stdout == discovered
+    assert "2 passed" in run("test", "--package", "package.nlpkg", "--locked").stdout
+
     for flags in [("--aot", "--both"), ("--jit", "--aot"), ("--wall-ms", "250"),
                   ("--jit", "--both"), ("--both", "--both"), ("--jit", "--jit")]:
         result = subprocess.run([cli, "test", *flags, "suite.lsyn"], cwd=root,
                                 text=True, capture_output=True, timeout=10)
         assert result.returncode == 1 and "E_ARGUMENT" in result.stderr, result
+
+# Standalone tests share a logical module graph with the project's src/.
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    scratch = root / "scratch"
+    scratch.mkdir()
+    os.environ["TMPDIR"] = str(scratch)
+    tests, src = root / "tests", root / "src"
+    tests.mkdir()
+    src.mkdir()
+    suite = tests / "suite.lsyn"
+    helper = tests / "helper.lsyn"
+    helper.write_text("""module helper
+from core import answer
+public function expected() -> Int:
+    return answer()
+""")
+    core = src / "core.lsyn"
+    core.write_text("""module core
+public function answer() -> Int:
+    return 42
+@test
+function skipped():
+    assert false
+""")
+    app = src / "app.lsyn"
+    app.write_text("""module app
+from core import answer
+public function value() -> Int:
+    return answer()
+""")
+    body = """from helper import expected
+from app import value
+@test
+function same():
+    assert value() == expected()
+"""
+    suite.write_text(body)
+    run("check", suite)
+    assert "1 passed, 0 failed" in run("test", suite).stdout
+    suite.write_text(body.replace("@test\n", ""))
+    assert "E_IMPORT" in run("check", suite, status=1).stderr
+    suite.write_text(body)
+    # Nested suites see local fixtures, shared test helpers and src modules.
+    nested = tests / "unit" / "math"
+    nested.mkdir(parents=True)
+    (nested / "fixture.lsyn").write_text("module fixture\npublic function sample() -> Int:\n    return 42\n")
+    nested_suite = nested / "math_test.lsyn"
+    nested_body = "from fixture import sample\n" + body + "    assert value() == sample()\n"
+    nested_suite.write_text(nested_body)
+    assert "1 passed" in run("test").stdout
+    run("check", nested_suite)
+    nested_suite.write_text(nested_body.replace("@test\n", ""))
+    assert "E_IMPORT" in run("check", nested_suite, status=1).stderr
+    nested_suite.write_text(nested_body)
+    local_helper = nested / "helper.lsyn"
+    local_helper.write_text(helper.read_text())
+    conflict = run("check", nested_suite, status=1).stderr
+    assert "ambiguous module 'helper'" in conflict and "tests/helper.lsyn" in conflict and "math/helper.lsyn" in conflict
+    local_helper.unlink()
+    real = app.read_text()
+    app.write_text(real.replace("from core import answer", "from fixture import sample").replace("answer()", "sample()"))
+    assert "cannot import test module 'fixture'" in run("check", nested_suite, status=1).stderr
+    app.write_text(real)
+    # A nested project uses its own nearest tests directory.
+    inner = nested / "tests"
+    inner.mkdir()
+    inner_suite = inner / "isolated.lsyn"
+    inner_suite.write_text(body)
+    assert "E_IMPORT" in run("check", inner_suite, status=1).stderr
+    collision = tests / "app.lsyn"
+    collision.write_text("from app import value\n@test\nfunction same():\n    assert value() == 42\n")
+    error = run("check", collision, status=1).stderr
+    assert "tests/app.lsyn" in error and "src/app.lsyn" in error and "E_IMPORT" in error, error
+    collision.unlink()
+    duplicate = tests / core.name
+    duplicate.write_text(core.read_text())
+    error = run("check", suite, status=1).stderr
+    assert "E_IMPORT" in error and "tests/core.lsyn" in error and "src/core.lsyn" in error, error
+    duplicate.unlink()
+    real = app.read_text()
+    app.write_text(real.replace("from core import answer", "from helper import expected").replace("answer()", "expected()"))
+    for source in (body, body.replace("from helper import expected\n", "").replace("expected()", "42")):
+        suite.write_text(source)
+        error = run("check", suite, status=1).stderr
+        assert "E_IMPORT" in error and "cannot import test module 'helper'" in error, error
+    app.write_text(real)
+    suite.write_text(body)
+    external = root / core.name
+    core.rename(external)
+    core.symlink_to(external)
+    assert "outside the root source directory" in run("check", suite, status=1).stderr
+    core.unlink()
+    external.rename(core)
+    src.rename(root / "external")
+    src.symlink_to(root / "external", target_is_directory=True)
+    assert "E_IMPORT" in run("check", suite, status=1).stderr
+
+# A direct, explicitly public reader is a hint, never a visibility bypass.
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    library, client = root / "model.lsyn", root / "client.lsyn"
+    original = """module model
+public struct Card:
+    module label: Text
+    invariant not label.is_empty()
+
+extend Card:
+    public function create(label: Text) -> Result[Self, ConstructionError]:
+        return Card.try_create(label)
+
+    public function title(borrow self: Self) -> Text:
+        return self.label
+"""
+    library.write_text(original)
+    client.write_text("""from model import Card
+function read(borrow card: Card) -> Text:
+    return card.label
+""")
+    error = run("check", client, status=1).stderr
+    assert "E_VISIBILITY" in error and ".title()" in error, error
+    for change in (original.replace("public function title", "function title"),
+                   original.replace("return self.label", 'return self.label + "!"'),
+                   original + "\n    public function other(borrow self: Self) -> Text:\n        return self.label\n"):
+        library.write_text(change)
+        error = run("check", client, status=1).stderr
+        assert "E_VISIBILITY" in error and ".title()" not in error and ".other()" not in error, error
+    library.write_text(original)
+    for call in ('Card("text")', 'Card.try_create("text")'):
+        client.write_text(f"from model import Card\nignore {call}\n")
+        error = run("check", client, status=1).stderr
+        assert "E_VISIBILITY" in error and ".title()" not in error, error
+    client.write_text("""from model import Card
+assert Card.create("") == Err(ConstructionError.InvariantViolation)
+assert match Card.create("hello"):
+    case Ok(card):
+        card.title() == "hello"
+    case Err(_):
+        false
+""")
+    run("start", client)
+    library.write_text("""module model
+public struct Box[T]:
+    module item: T
+extend[T] Box[T]:
+    public function value(borrow self: Self) -> T:
+        return self.item
+""")
+    client.write_text("from model import Box\nfunction read(borrow b: Box[Int]) -> Int:\n    return b.item\n")
+    error = run("check", client, status=1).stderr
+    assert "E_VISIBILITY" in error and ".value()" in error, error

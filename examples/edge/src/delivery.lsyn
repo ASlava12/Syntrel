@@ -1,0 +1,57 @@
+module delivery
+from std import list
+
+# Only public metadata crosses the boundary into Syntrel.
+@derive(StrictDeserialize)
+public struct Update:
+    local: Text
+    target: Text
+    host: Text
+    allowed: List[Text]
+    served: List[Text]
+    current: Int
+    incoming: Int
+    identical: Bool
+
+public function decide(update: Update) -> Int:
+    effects []
+    if update.local.is_empty() or update.target != update.local or update.host.is_empty():
+        return 403
+    if not list.contains(update.allowed, update.host) or not list.contains(update.served, update.host):
+        return 403
+    if update.current < 0 or update.incoming <= 0 or update.incoming < update.current:
+        return 409
+    if update.incoming == update.current:
+        if update.identical:
+            return 204
+        return 409
+    # A new or returning node can legitimately skip earlier generations.
+    return 201
+
+@derive(StrictDeserialize)
+public struct ProofChange:
+    retire: Bool
+    retired: Bool
+    same_token: Bool
+    same_owner: Bool
+    expires: Int
+    now: Int
+    issued: Int
+
+# An exact retirement can be retried, but cannot erase a newer proof.
+public function challenge(update: Update, change: ProofChange) -> Int:
+    effects []
+    val status = decide(update)
+    if status == 403 or not change.same_owner:
+        return 403
+    if change.retire:
+        if update.current <= 0 or update.incoming != update.current or not change.same_token:
+            return 409
+        if change.retired:
+            return 204
+        return 201
+    if update.incoming <= change.issued or (change.retired and update.incoming == update.current):
+        return 409
+    if change.expires <= change.now:
+        return 422
+    return status

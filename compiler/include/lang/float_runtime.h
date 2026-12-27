@@ -19,8 +19,10 @@ uint64_t syntrel_float_pow(uint64_t base,uint64_t exponent,uint32_t width);
 enum {
     SYNTREL_FLOAT_TEXT_OK=0, SYNTREL_FLOAT_TEXT_INVALID=1, SYNTREL_FLOAT_TEXT_RANGE=2,
     SYNTREL_FLOAT_TEXT_TOO_LONG=3, SYNTREL_FLOAT_TEXT_INTERNAL=4,
-    SYNTREL_FLOAT_TEXT_MAX_INPUT=4096, SYNTREL_FLOAT_TEXT_CAPACITY=32
+    SYNTREL_FLOAT_TEXT_CAPACITY=32
 };
+/* Addressable byte span, independent of the normalized decimal buffer. */
+#define SYNTREL_FLOAT_TEXT_MAX_INPUT PTRDIFF_MAX
 /* Width is 32 or 64. Parse preserves out on failure. Format requires
  * CAPACITY bytes of writable space and returns the length (zero on error). */
 int32_t syntrel_float_parse(const uint8_t* input,uint64_t size,uint32_t width,uint64_t* out);

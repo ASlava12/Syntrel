@@ -1,0 +1,13 @@
+from std.collections import Index
+
+var table: Index[Text, Text] = Index()
+for i in range(0, 512):
+    val key = f"k{1000 + (i * 197 % 512)}"
+    assert table.put(key, key) == None
+val snapshot = table
+for i in range(0, 512):
+    val key = f"k{1000 + i}"
+    assert table.replace(key, "updated")
+    assert snapshot.get(key) == Some(key)
+    assert table.get(key) == Some("updated")
+assert table.length() == 512 and snapshot.length() == 512

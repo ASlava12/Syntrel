@@ -110,8 +110,10 @@ jobs:
           python3 compiler/package-sdk.py --build build --config Release stage
           python3 compiler/package-sdk.py --verify stage
           stage/bin/syntrel --version --json > sdk-version.json
-          python3 compiler/package-sdk.py \
-            --archive "syntrel-sdk-${{ needs.meta.outputs.version }}-${{ matrix.target }}.tar.gz" stage
+          archive="syntrel-sdk-${{ needs.meta.outputs.version }}-${{ matrix.target }}.tar.gz"
+          python3 compiler/package-sdk.py --archive "$archive" stage
+          python3 compiler/package-sdk.py --install "$archive" "$RUNNER_TEMP/SDK home"
+          cmp stage/manifest.json "$RUNNER_TEMP/SDK home/current/manifest.json"
 
       - name: Summarise
         if: always()
@@ -155,9 +157,10 @@ jobs:
         run: |
           set -eu
           ls -l dist
+          (cd dist && sha256sum syntrel-sdk-*.tar.gz > SHA256SUMS)
           args=""
           if [ "$PRERELEASE" = "true" ]; then args="--prerelease"; fi
           gh release create "$GITHUB_REF_NAME" $args \
             --title "Syntrel ${{ needs.meta.outputs.version }}" \
             --generate-notes \
-            dist/syntrel-sdk-*.tar.gz dist/sdk-version.json
+            dist/syntrel-sdk-*.tar.gz dist/sdk-version.json dist/SHA256SUMS compiler/package-sdk.py

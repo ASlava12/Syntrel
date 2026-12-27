@@ -1,0 +1,441 @@
+#include "lang/tcp.hpp"
+#include "lang/files.hpp"
+#include "lang/file_runtime.h"
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <netinet/in.h>
+#include <set>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+using namespace std::chrono_literals;
+namespace {
+void require(bool ok,const char* message) {
+    if (!ok) {
+        std::fprintf(stderr,"%s\n",message);
+        std::exit(1);
+    }
+}
+int connect_local(uint64_t port) {
+    int fd=::socket(AF_INET,SOCK_STREAM,0);
+    sockaddr_in address{};
+    address.sin_family=AF_INET;
+    address.sin_port=htons(static_cast<uint16_t>(port));
+    address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    require(fd>=0 && ::connect(fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"connect");
+    return fd;
+}
+// Alter the opened regular file at the reservation boundary. A shorter
+// prefix might be valid JSON, but must never become a successful snapshot.
+void resized_file() {
+    char path[]="/tmp/syntrel-size-XXXXXX";
+    int fd=::mkstemp(path);
+    require(fd>=0,"size fixture");
+    struct Change { int fd; off_t after; };
+    for (off_t after:{2,6}) {
+        require(::ftruncate(fd,4)==0,"initial length");
+        Change change{fd,after};
+        uint64_t remaining=4;
+        auto alter=[](void* state,uint64_t size) {
+            auto* change=static_cast<Change*>(state);
+            require(size==4 && ::ftruncate(change->fd,change->after)==0,"resize before read");
+            return true;
+        };
+        auto result=lang::files::read(path,UINT64_MAX,UINT64_MAX,remaining,false,{&change,alter});
+        require(result.status==(after==2?SYNTREL_FILE_IO_FAILURE:SYNTREL_FILE_TOO_LARGE) &&
+                result.bytes.empty() && remaining==(after==2?2u:0u),"reject resized input");
+    }
+    ::close(fd);
+    ::unlink(path);
+}
+void stop_accepting() {
+    lang::tcp::Context ctx;
+    auto call=[&](uint64_t op,uint64_t id) { return lang::tcp::exchange(ctx,{},op,id); };
+    auto server=call(6,0).value;
+    auto port=call(1,server).value;
+    require(port && call(6,port).status==3,"exclusive listener");
+    int a=connect_local(port);
+    require(::write(a,"a",1)==1,"old client");
+    auto peer=call((2000ULL<<8)|13,server);
+    require(peer.status==10 && peer.bytes=="a","first event");
+    require(!call(19,server).status,"stop accepting");
+    auto fresh=call(6,port);
+    require(!fresh.status,"reuse port while draining");
+    require(!call(19,server).status,"stop twice");
+    int b=connect_local(port);
+    require(::write(b,"b",1)==1 && ::write(a,"x",1)==1,"parallel clients");
+    auto old=call((2000ULL<<8)|13,server);
+    require(old.status==10 && old.value==peer.value && old.bytes=="x","serve old peer");
+    require(!call(5,server).status,"retire old server");
+    auto next=call((2000ULL<<8)|13,fresh.value);
+    require(next.status==10 && next.bytes=="b","replacement unaffected");
+    ::close(a);
+    ::close(b);
+}
+void connection_limit() {
+    lang::tcp::Context ctx;
+    auto server=lang::tcp::exchange(ctx,{},6,0).value;
+    auto call=[&](uint64_t op) { return lang::tcp::exchange(ctx,{},op,server); };
+    auto limit=[&](uint64_t n) { require(call((n<<8)|18).status==0,"change limit"); };
+    auto active=[&](uint64_t n) {
+        auto count=call(17);
+        require(count.status==0 && count.value==n,"active count");
+    };
+    auto port=call(1).value;
+    auto client=[&](char c) {
+        int fd=connect_local(port);
+        require(::write(fd,&c,1)==1,"queue data");
+        return fd;
+    };
+    auto next=[&](const char* data) {
+        auto reply=call((2000ULL<<8)|13);
+        require(reply.status==10 && reply.bytes==data,"accepted in order");
+        return reply.value;
+    };
+    limit(1);
+    int a=client('a');
+    auto first=next("a");
+    int b=client('b');
+    require(call((20ULL<<8)|13).status==14,"queued while full");
+    active(1);
+    require(::write(a,"x",1)==1 && next("x")==first,"continue serving at capacity");
+    limit(2);
+    auto second=next("b");
+    active(2);
+    limit(1);
+    int c=client('c');
+    require(call((20ULL<<8)|13).status==14,"lowering preserves peers");
+    active(2);
+    require(lang::tcp::exchange(ctx,{},5,first).status==0,"retire first");
+    require(call((20ULL<<8)|13).status==14,"still full");
+    active(1);
+    require(lang::tcp::exchange(ctx,"done",9,second).status==0,"finish second");
+    auto closed=call((2000ULL<<8)|13);
+    require(closed.status==12 && closed.value==second,"finish releases capacity");
+    active(0);
+    next("c");
+    active(1);
+    int d=client('d');
+    require(call((20ULL<<8)|13).status==14,"full again");
+    limit(0);
+    next("d");
+    active(2);
+    require(call(5).status==0,"close limited server");
+    for (int fd:{a,b,c,d}) ::close(fd);
+}
+void receive_ownership() {
+    lang::tcp::Context ctx;
+    auto call=[&](uint64_t op,uint64_t id) { return lang::tcp::exchange(ctx,{},op,id); };
+    auto server=call(6,5000ULL<<16).value;
+    auto port=call(1,server).value;
+    int first=connect_local(port);
+    const std::string prefix(64,'a');
+    require(::write(first,prefix.data(),prefix.size())==64,"short input");
+    auto saved=call(7,server);
+    require(saved.status==10 && !saved.bytes.empty() && saved.bytes==prefix.substr(0,saved.bytes.size()),
+            "short event");
+    auto short_size=saved.bytes.size();
+    require(saved.bytes.capacity()<16384,"small input does not retain the receive buffer");
+    require(!call(5,saved.value).status,"retire first input");
+    ::close(first);
+
+    int second=connect_local(port);
+    std::string body(32769,'b');
+    for (size_t i=0;i<body.size();i+=73) body[i]='\0';
+    std::thread writer([&]{
+        size_t pos=0;
+        while (pos<body.size()) {
+            auto n=::write(second,body.data()+pos,body.size()-pos);
+            if (n<0 && errno==EINTR) continue;
+            require(n>0,"write binary input");
+            pos+=static_cast<size_t>(n);
+        }
+        require(::shutdown(second,SHUT_WR)==0,"end binary input");
+    });
+    std::vector<std::string> chunks;
+    for (;;) {
+        auto event=call(7,server);
+        if (event.status==12) break;
+        require(event.status==10 && !event.bytes.empty() && event.bytes.size()<=16384,"binary event");
+        chunks.push_back(std::move(event.bytes));
+    }
+    writer.join();
+    std::string combined;
+    for (auto& chunk:chunks) combined+=chunk;
+    require(combined==body && saved.bytes==prefix.substr(0,short_size),"independent retained inputs");
+    ::close(second);
+}
+void first_write() {
+    lang::tcp::Context ctx;
+    auto call=[&](uint64_t op,uint64_t id,std::string_view bytes={}) {
+        return lang::tcp::exchange(ctx,bytes,op,id);
+    };
+    auto server=call(6,2000ULL<<16).value;
+    auto port=call(1,server).value;
+    int clients[2];
+    uint64_t peers[2];
+    for (int i=0;i<2;++i) {
+        clients[i]=connect_local(port);
+        require(::write(clients[i],"x",1)==1,"start first write test");
+        auto data=call(7,server);
+        require(data.status==10 && data.bytes=="x","connected peer");
+        peers[i]=data.value;
+    }
+    require(call(8,peers[0],"a").status==0 && call(8,peers[0],"b").status==5,"busy before wait");
+    char byte;
+    require(::recv(clients[0],&byte,1,MSG_DONTWAIT)<0 && (errno==EAGAIN || errno==EWOULDBLOCK),
+            "enqueue alone does not write");
+    require(::write(clients[0],"y",1)==1,"pipeline while sending");
+    auto sent=call(13,server);
+    require(sent.status==11 && sent.value==peers[0],"zero-time poll completes first write");
+    require(::read(clients[0],&byte,1)==1 && byte=='a',"first write exactly once");
+    auto data=call(7,server);
+    require(data.status==10 && data.value==peers[0] && data.bytes=="y","readable data survives send");
+    // A chain of submissions from Sent must not starve a queued writable peer.
+    require(!call(8,peers[0],"1").status && !call(8,peers[1],"2").status,"two queued responses");
+    sent=call(7,server);
+    require(sent.status==11 && sent.value==peers[0],"first attempt ahead of writable queue");
+    require(!call(8,peers[0],"3").status,"queue from completion");
+    sent=call(7,server);
+    require(sent.status==11 && sent.value==peers[1],"ready peer before chained response");
+    require(call(14,server).value==1 && call(5,peers[0]).status==0 && call(14,server).value==0,
+            "closing a queued peer cancels its pending attempt and charge");
+    require(!call(8,peers[1]).status,"queue empty response");
+    sent=call(13,server);
+    require(sent.status==11 && sent.value==peers[1],"empty send after cancellation");
+    require(call(13,server).status==14,"no duplicate completion");
+    require(!call(5,server).status,"close first write server");
+    for (int fd:clients) ::close(fd);
+}
+// Exercise the compiler-facing ABI, including releases independent of the MIR
+// register that originally owned the payload.
+void queued_blobs() {
+    constexpr uint64_t size=4096;
+    auto* ctx=syntrel_blob_context_create(size,3*size+2);
+    require(ctx!=nullptr,"blob context");
+    auto* empty=syntrel_blob_from_bytes(ctx,nullptr,0,0);
+    auto release=[&](syntrel_blob* value) {
+        require(syntrel_blob_transfer(ctx,nullptr,0,&value,1)==SYNTREL_OK,"release blob");
+    };
+    auto invoke=[&](uint64_t op,uint64_t id,uint64_t expected,syntrel_blob* data=nullptr) {
+        uint64_t code=0,value=0;
+        auto* result=syntrel_tcp_exchange(ctx,data?data:empty,op,id,&code,&value);
+        require(result && code==expected,"tcp ABI status");
+        release(result);
+        return value;
+    };
+    const auto server=invoke(6,500ULL<<16,0);
+    const auto port=invoke(1,server,0);
+    int clients[3];
+    uint64_t peers[3];
+    for (int i=0;i<3;++i) {
+        clients[i]=connect_local(port);
+        require(::write(clients[i],"x",1)==1,"connect queued peer");
+        peers[i]=invoke(7,server,10);
+    }
+    const std::string bytes(size,'x');
+    auto* payload=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(bytes.data()),size,0);
+    require(payload!=nullptr,"create shared response");
+    invoke(8,peers[0],0,payload);
+    uint64_t pair_code=0,pair_number=0;
+    require(!syntrel_tcp_pair(ctx,payload,payload,9,peers[1],&pair_code,&pair_number) &&
+            syntrel_blob_status(ctx)==SYNTREL_BLOB_MEMORY,"pair exceeds remaining budget");
+    require(syntrel_blob_live(ctx)==2*size+1 && invoke(14,server,0)==size,"no partial pair");
+    invoke(9,peers[1],0,payload);
+    invoke(8,peers[1],5,payload);
+    require(invoke(14,server,0)==2*size,"busy leaves pending length unchanged");
+    require(syntrel_blob_live(ctx)==3*size+1 && syntrel_blob_peak(ctx)==3*size+2,"charge per queued alias");
+    uint64_t code=0,number=0;
+    require(!syntrel_tcp_exchange(ctx,payload,8,peers[2],&code,&number) &&
+            syntrel_blob_status(ctx)==SYNTREL_BLOB_MEMORY,"queue respects live limit");
+    require(syntrel_blob_live(ctx)==3*size+1,"failed charge is transactional");
+    release(payload);
+    require(syntrel_blob_live(ctx)==2*size+1,"queue survives source release");
+    std::set<uint64_t> pending{peers[0],peers[1]};
+    for (int i=0;i<2;++i) {
+        auto* result=syntrel_tcp_exchange(ctx,empty,7,server,&code,&number);
+        require(result && pending.erase(number)==1 && code==(number==peers[0]?11u:12u),"sent or finished");
+        release(result);
+        require(syntrel_blob_live(ctx)==(1-i)*size+1,"unpin completed write");
+    }
+    for (int i=0;i<2;++i) {
+        std::string received(size,'?');
+        require(::recv(clients[i],received.data(),size,MSG_WAITALL)==size && received==bytes,"shared bytes intact");
+    }
+    payload=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(bytes.data()),size,0);
+    auto* timed=syntrel_tcp_pair(ctx,payload,payload,8,peers[2],&code,&number);
+    require(timed && !code,"queue pair before timeout");
+    release(timed);
+    release(payload);
+    std::this_thread::sleep_for(550ms);
+    invoke(7,server,13);
+    invoke(7,server,13);
+    require(syntrel_blob_live(ctx)==1,"unpin timeout");
+    require(invoke(14,server,0)==0,"clear retained byte counter on timeout");
+    for (int fd:clients) ::close(fd);
+    {
+        int fd=connect_local(port);
+        require(::write(fd,"r",1)==1,"reset peer");
+        auto peer=invoke(7,server,10);
+        payload=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(bytes.data()),size,0);
+        invoke(9,peer,0,payload);
+        release(payload);
+        linger abortive{1,0};
+        require(::setsockopt(fd,SOL_SOCKET,SO_LINGER,&abortive,sizeof(abortive))==0,"reset on close");
+        ::close(fd);
+        require(invoke(7,server,12)==peer,"close while queued");
+        require(invoke(14,server,0)==0 && syntrel_blob_live(ctx)==1,"unpin on peer close");
+    }
+    {
+        int fd=connect_local(port);
+        require(::write(fd,"x",1)==1,"reconnect");
+        auto peer=invoke(7,server,10);
+        payload=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(bytes.data()),size,0);
+        auto* queued=syntrel_tcp_pair(ctx,payload,payload,8,peer,&code,&number);
+        require(queued && !code,"queue pair sharing an allocation");
+        release(queued);
+        require(invoke(14,server,0)==2*size,"both buffers counted");
+        release(payload);
+        ::close(fd);
+        invoke(5,server,0);
+        require(syntrel_blob_live(ctx)==1,"unpin server close");
+    }
+    // A runtime error may abandon an active server before its defer runs.
+    auto other=invoke(6,0,0);
+    int fd=connect_local(invoke(1,other,0));
+    require(::write(fd,"x",1)==1,"teardown peer");
+    auto peer=invoke(7,other,10);
+    invoke(8,peer,0,empty);
+    release(empty);
+    require(syntrel_blob_live(ctx)==1,"empty queued payload");
+    syntrel_blob_context_destroy(ctx);
+    ::close(fd);
+}
+}
+
+int main() {
+    stop_accepting();
+    connection_limit();
+    resized_file();
+    receive_ownership();
+    first_write();
+    queued_blobs();
+    // Disconnect before the event loop accepts the first socket. A queued
+    // reset must not stop the listener or discard the next connection.
+    {
+        lang::tcp::Context queued;
+        auto listener=lang::tcp::exchange(queued,{},6,2000ULL<<16).value;
+        auto port=lang::tcp::exchange(queued,{},1,listener).value;
+        int first=connect_local(port);
+        linger abortive{1,0};
+        require(::setsockopt(first,SOL_SOCKET,SO_LINGER,&abortive,sizeof(abortive))==0,"queued reset");
+        require(::write(first,"r",1)==1,"write before queued reset");
+        ::close(first);
+        int next=connect_local(port);
+        require(::write(next,"g",1)==1,"write after queued reset");
+        for (;;) {
+            auto event=lang::tcp::exchange(queued,{},7,listener);
+            if (event.status==10 && event.bytes=="g") break;
+            require((event.status==10 && event.bytes=="r") || event.status==12,"survive queued reset");
+        }
+        ::close(next);
+    }
+    // Send part of the second span, then leave the client stalled until timeout.
+    {
+        lang::tcp::Context stalled;
+        auto listener=lang::tcp::exchange(stalled,{},6,500ULL<<16).value;
+        auto port=lang::tcp::exchange(stalled,{},1,listener).value;
+        int client=connect_local(port);
+        int limit=32768;
+        require(::setsockopt(client,SOL_SOCKET,SO_RCVBUF,&limit,sizeof(limit))==0,"receive window");
+        require(::write(client,"x",1)==1,"start stalled transfer");
+        auto peer=lang::tcp::exchange(stalled,{},7,listener).value;
+        struct Buffers {
+            std::string header="header";
+            std::string body=std::string(8*1024*1024,'z');
+        };
+        auto data=std::make_shared<Buffers>();
+        auto pin=[](void* state) {
+            auto& owner=*static_cast<std::shared_ptr<Buffers>*>(state);
+            return std::shared_ptr<const char>(owner,owner->header.data());
+        };
+        require(lang::tcp::exchange(stalled,data->header,8,peer,{&data,pin},data->body).status==0,"queue large pair");
+        std::weak_ptr<Buffers> retained=data;
+        data.reset();
+        auto event=lang::tcp::exchange(stalled,{},7,listener);
+        require(event.status==13 && event.value==peer && retained.expired(),"expire partial pair");
+        require(lang::tcp::exchange(stalled,{},14,listener).value==0,"release both lengths");
+        char start[7];
+        require(::recv(client,start,sizeof(start),MSG_WAITALL)==7 && std::string_view(start,7)=="headerz",
+                "timeout after crossing buffer boundary");
+        ::close(client);
+    }
+    lang::tcp::Context ctx;
+    auto call=[&](uint64_t op,uint64_t id,std::string_view bytes={}) {
+        return lang::tcp::exchange(ctx,bytes,op,id);
+    };
+    auto server=call(6,1000ULL<<16);
+    require(server.status==0,"create server");
+    auto port=call(1,server.value);
+    require(port.status==0 && port.value,"port");
+    auto wait=[&] { return call(7,server.value); };
+    auto start=std::chrono::steady_clock::now();
+    require(call(13+(30ULL<<8),server.value).status==14,"bounded idle wait");
+    require(std::chrono::steady_clock::now()-start>=30ms,"early caller timeout");
+    require(call(11,server.value).status==2,"no configured path");
+    require(call(10,server.value,std::string_view("a\0b",3)).status==2,"invalid path");
+    char path[]="/tmp/syntrel-watch-XXXXXX";
+    int temp=::mkstemp(path);
+    require(temp>=0,"watch fixture");
+    ::close(temp);
+    require(call(10,server.value,path).status==0,"watch file");
+    require(call(12,server.value).value==0,"watch starts at current version");
+    require(::unlink(path)==0,"remove watched file");
+    require(call(12,server.value).value==1 && call(12,server.value).value==1,"probe without consuming");
+    require(call(11,server.value).status==14 && call(12,server.value).value==0,"consume once");
+    std::vector<int> clients;
+    std::set<uint64_t> peers;
+    // More clients than fit in one kernel event batch.
+    for (int i=0;i<80;++i) {
+        int fd=connect_local(port.value);
+        clients.push_back(fd);
+        require(::write(fd,"a",1)==1,"setup write");
+        auto event=wait();
+        require(event.status==10 && event.bytes=="a" && peers.insert(event.value).second,"accept");
+    }
+    for (int fd:clients) require(::write(fd,"b",1)==1,"batch write");
+    auto one=wait();
+    require(one.status==10 && one.bytes=="b","ready batch");
+    // All remaining buffered readiness notifications are now stale.
+    std::this_thread::sleep_for(1050ms);
+    const auto highest=*peers.rbegin();
+    while (!peers.empty()) {
+        auto event=wait();
+        require(event.status==13 && peers.erase(event.value)==1,"expire exactly once");
+        require(call(8,event.value,"late").status==4,"stale peer");
+    }
+    for (int fd:clients) ::close(fd);
+    int fresh=connect_local(port.value);
+    require(::write(fresh,"c",1)==1,"fresh write");
+    auto current=call(13+(500ULL<<8),server.value);
+    require(current.status==10 && current.value>highest && current.bytes=="c","skip stale events");
+    require(call(13,server.value).status==14,"empty poll preserves connection");
+    // Check repeated switching in both directions and replacement of deadlines.
+    for (int i=0;i<100;++i) {
+        require(call(8,current.value,"s").status==0,"queue");
+        auto sent=wait();
+        require(sent.status==11 && sent.value==current.value,"send completion");
+        char c;
+        require(::read(fresh,&c,1)==1 && c=='s',"client read");
+        require(::write(fresh,"r",1)==1,"client write");
+        auto read=wait();
+        require(read.status==10 && read.value==current.value && read.bytes=="r","resume read");
+    }
+    require(call(5,server.value).status==0,"close server");
+    require(call(8,current.value,"closed").status==4,"close peers with server");
+    ::close(fresh);
+}

@@ -1,5 +1,6 @@
 """Named error inference, closed boundaries and warm compilation."""
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,126 @@ with tempfile.TemporaryDirectory() as work:
         run([*command, note], out="Привет\n")
 
     source = root / "program.lsyn"
+    # The success constraint crosses '?'. The operand keeps its own
+    # error until the local boundary has selected an exact match or tag.
+    matrix = []
+    values = [("Int", "5", "5"), ("Bool", "true", "true"), ("Text", '"hi"', '"hi"'),
+              ("List[Int]", "[3,4]", "[3,4]"), ("Option[Int]", "null", "None")]
+    errors = ["json.BindError", "Problem", "List[json.BindError]", "List[Problem]", None]
+    for i, (kind, raw, expected) in enumerate(values):
+        for j, error in enumerate(errors):
+            target = f"Result[{kind}, {error}]" if error else f"Result[{kind}]"
+            name = f"read{i}_{j}"
+            matrix.append(f"""function {name}(raw: Text) -> {target}:
+    return Ok(json.deserialize(raw)?)
+assert {name}({json.dumps(raw)}) == Ok({expected})
+assert match {name}("!"):
+    case Err(_):
+        true
+    case Ok(_):
+        false
+""")
+    source.write_text("""\
+from std import json
+enum Problem:
+    Invalid(error: json.BindError)
+    Reason(text: Text)
+    Range(error: ConversionError)
+function parse(raw: Text) -> Result[Int, Problem]:
+    val n: Int = json.deserialize(raw)?
+    return Ok(n)
+function mapped(raw: Text) -> Result[Int, Problem]:
+    return Ok(json.deserialize(raw).map_error(_ => "bad")?)
+function collected(raw: Text) -> Result[Int, List[Problem]]:
+    return Ok(json.deserialize(raw)?)
+function inferred(raw: Text) -> Result[Int]:
+    return Ok(json.deserialize(raw)?)
+function small(n: Int) -> Result[UInt[8], Problem]:
+    return Ok(n.try_as()?)
+function accept[T,E](x: T, error: E) -> Result[T,E]:
+    return Err(error)
+function fail() -> Result[Int, Problem]:
+    return Ok(accept(1, "failed")?)
+function ok() -> Result[Int, Problem]:
+    return Ok(Ok(3)?)
+assert parse("42") == Ok(42)
+assert mapped("true") == Err(Problem.Reason("bad"))
+assert collected("3") == Ok(3)
+assert inferred("4") == Ok(4)
+assert small(256) == Err(Problem.Range(ConversionError.OutOfRange))
+assert fail() == Err(Problem.Reason("failed"))
+assert ok() == Ok(3)
+val number: Int = json.deserialize("5")?
+assert number == 5
+assert match parse("true"):
+    case Err(Problem.Invalid(_)):
+        true
+    case _:
+        false
+assert match collected("true"):
+    case Err([Problem.Invalid(_)]):
+        true
+    case _:
+        false
+function local(raw: Text) -> Result[Int, Problem]:
+    val result = do -> Result[Int, Problem]:
+        Ok(json.deserialize(raw)?)
+    return result
+assert local("2") == Ok(2)
+function ok_default[E]() -> Result[Int, E]:
+    return Ok(5)
+function via_default() -> Result[Int, Problem]:
+    return Ok(ok_default()?)
+assert via_default() == Ok(5)
+function typed() -> Result[Int, UInt[8]]:
+    return Ok(Err(45)?)
+assert typed() == Err(45)
+enum Issue:
+    Code(value: Int)
+function failed() -> Result[Int, Issue]:
+    return Ok(Err(42)?)
+function done() -> Result[Int, Issue]:
+    val n = Ok(12)?
+    return Ok(n)
+assert failed() == Err(Issue.Code(42))
+assert done() == Ok(12)
+function optional(raw: Text) -> Result[Option[Int], Problem]:
+    return Ok(Some(json.deserialize(raw)?))
+function values(raw: Text) -> Result[List[Int], Problem]:
+    var items: List[Int] = []
+    items.append(json.deserialize(raw)?)
+    return Ok(items)
+assert optional("2") == Ok(Some(2))
+assert values("3") == Ok([3])
+val xs: Result[List[Option[Int]], json.BindError] = json.deserialize("[1,null,3]")
+assert xs == Ok([Some(1), None, Some(3)])
+""" + "".join(matrix))
+    for mode in ("start", "start-jit"):
+        run([cli, mode, source])
+    checked = root / "propagated"
+    subprocess.run([cli, "build", source, checked], check=True, timeout=30)
+    run([checked])
+
+    for target, reason in (("Text", "cannot propagate error type"),
+                           ("Ambiguous", "both A and B match")):
+        source.write_text(f"""\
+from std import json
+enum Ambiguous:
+    A(e: json.BindError)
+    B(e: json.BindError)
+function parse(raw: Text) -> Result[Int, {target}]:
+    return Ok(json.deserialize(raw)?)
+""")
+        message = reject(source, "E_PROPAGATE")
+        assert reason in message and ":6:36" in message and ".map_error(" in message, message
+        assert "$" not in message and "enclosing function returns" in message, message
+
+    # Plain returns still demand the exact error type.
+    source.write_text("""from std import json
+function read(raw: Text) -> Result[Int, Text]:
+    return json.deserialize(raw)
+""")
+    assert "cannot have expected type" in reject(source, "E_TYPE")
     source.write_text('''
 function a(i: Int) -> Result[Int]:
     if i == 0:
@@ -146,8 +267,446 @@ function main() -> Result[Unit]:
         source.write_text(invalid + "\n")
         reject(source, code)
 
+    # None exits the nearest Option boundary with ordinary cleanup.
+    source.write_text("""\
+function take_one(inout n: Int, x: Option[Int]) -> Option[Int]:
+    n += 1
+    return x
+function show(inout n: Int, x: Option[Int]) -> Option[Text]:
+    defer:
+        n += 10
+    val item = take_one(inout n, x)?
+    n += item
+    return Some(f"got {item}")
+function local(inout n: Int, x: Option[Int]) -> Result[Option[Int], Text]:
+    val result = do -> Option[Int]:
+        defer:
+            n += 10
+        val v = x?
+        n += v
+        Some(v)
+    n += 100
+    return Ok(result)
+function flatten[T](x: Option[Option[T]]) -> Option[T]:
+    return Some((x?)?)
+function byte() -> Option[UInt[8]]:
+    val n: UInt[8] = Some(42)?
+    return Some(n)
+function keep(x: Option[Int]) -> Option[Int]:
+    return Some(x?)
+const VALUE = keep(Some(2))
+const MISSING = keep(None)
+assert VALUE == Some(2)
+assert MISSING == None
+assert byte() == Some(42)
+assert flatten(Some(Some(5))) == Some(5)
+assert flatten::[Text](Some(None)) == None
+assert flatten::[Int](None) == None
+var n = 0
+assert show(inout n, None) == None
+assert n == 11
+assert show(inout n, Some(3)) == Some("got 3")
+assert n == 25
+assert local(inout n, None) == Ok(None)
+assert n == 135
+assert local(inout n, Some(4)) == Ok(Some(4))
+assert n == 249
+function pipe(x: Option[Int]) -> Option[Int]:
+    val n = x |> keep?
+    val m: Int = n |> (v => Some(v + 1))?
+    return Some(m)
+assert pipe(Some(2)) == Some(3)
+assert pipe(None) == None
+function empty() -> Option[Int]:
+    val n: Int = None?
+    return Some(n)
+assert empty() == None
+function order(inout n: Int, x: Option[Int]) -> Option[Int]:
+    defer:
+        n = n * 10 + 1
+    defer:
+        n = n * 10 + 2
+    val v = x?
+    defer:
+        n = n * 10 + 3
+    return Some(v)
+n = 0
+assert order(inout n, None) == None
+assert n == 21
+n = 0
+assert order(inout n, Some(4)) == Some(4)
+assert n == 321
+function scoped(x: Option[Int]) -> Result[Option[Int]]:
+    val local_value = do -> Option[Int]:
+        Some(x?)
+    if local_value == None:
+        return Err("missing")
+    return Ok(local_value)
+assert scoped(None) == Err("missing")
+assert scoped(Some(1)) == Ok(Some(1))
+function both(x: Option[Result[Int, Text]]) -> Option[Result[Int, Text]]:
+    return Some(x?)
+match both(Some(Err("why"))):
+    case Some(r):
+        assert r == Err("why")
+    case None:
+        assert false
+match both(None):
+    case Some(r):
+        ignore r
+        assert false
+    case None:
+        pass
+function maybe_endpoint(args: List[Text]) -> Option[Text]:
+    val service = args.get(0)?
+    val ports = {"http": 80, "https": 443}
+    val port = ports.get(service)?
+    return Some(f"localhost:{port}")
+assert maybe_endpoint([]) == None
+assert maybe_endpoint(["other"]) == None
+assert maybe_endpoint(["https"]) == Some("localhost:443")
+val increment: (Option[Int]) -> Option[Int] effects [] = x => Some(x? + 1)
+assert increment(None) == None
+assert increment(Some(2)) == Some(3)
+""")
+    run([cli, "build", source, app])
+    for command in [[cli, "start", source], [cli, "start-jit", source], [app]]:
+        run(command)
+
+    for code, invalid in [
+        ("E_MUST_USE", """function pending(x: Option[Int], y: Result[Int, Text]) -> Option[Int]:
+    val v = x?
+    ignore y
+    return Some(v)"""),
+        ("E_MUST_USE", """function ignored(x: Option[Result[Int, Text]]) -> Option[Int]:
+    val pending = x?
+    return Some(1)"""),
+        ("E_CONTROL", """function cleanup(x: Option[Int]) -> Option[Int]:
+    defer:
+        val n = x?
+    return Some(0)"""),
+    ]:
+        source.write_text(invalid + "\n")
+        reject(source, code)
+
+    # Open lambda results collect only their own propagated errors. The
+    # callback and stage cases exercise both generic and immediate calls.
+    source.write_text("""\
+function parse(n: Int) -> Result[Int, Text]:
+    if n < 0:
+        return Err("negative")
+    return Ok(n)
+val x = 3 |> (n => Ok(parse(n)? + 1))
+assert x == Ok(4)
+function checked(n: Int) -> Result[Int, Bool]:
+    if n == 0:
+        return Err(false)
+    return Ok(n)
+function apply[T, U](x: T, f: (T) -> U effects []) -> U:
+    return f(x)
+val captured = 5
+assert apply(-1, n => Ok(parse(n)? + captured)) == Err("negative")
+assert apply(2, n => Ok(parse(n)? + captured)) == Ok(7)
+assert apply(3, n => Ok(parse(n)? + parse(n)?)) == Ok(6)
+match apply(-2, n => Ok(parse(n)? + checked(n)?)):
+    case Err(Text(reason)):
+        assert reason == "negative"
+    case _:
+        assert false
+match 0 |> (n => Ok(checked(n)? + parse(n)?)):
+    case Err(Bool(reason)):
+        assert not reason
+    case _:
+        assert false
+match apply(1, n => Ok(checked(n)? + parse(n)?)):
+    case Ok(total):
+        assert total == 2
+    case _:
+        assert false
+function relay[T, U, E](x: T, f: (T) -> Result[U, E] effects []) -> Result[U, E]:
+    return f(x)
+match relay(0, n => Ok(parse(n)? + checked(n)?)):
+    case Err(Bool(reason)):
+        assert not reason
+    case _:
+        assert false
+function combined(n: Int) -> Result[Int]:
+    return Ok(parse(n)? + checked(n)?)
+match apply(-2, n => Ok(combined(n)? + checked(n)?)):
+    case Err(Text(reason)):
+        assert reason == "negative"
+    case _:
+        assert false
+function handled(n: Int) -> Int:
+    return apply(n, v => Ok(checked(v)? + 1)).recover(_ => 100)
+assert apply(0, n => Ok(parse(n)? + handled(n))) == Ok(100)
+assert apply(0, n => Ok(parse(n)? + apply(n, v => Ok(checked(v)? + 1)).recover(_ => 100))) == Ok(100)
+assert apply(2, n => parse(parse(n)?)) == Ok(2)
+assert apply(-1, n => parse(parse(n)?)) == Err("negative")
+const COUNT = 2 |> (n => Ok(parse(n)? + 1))
+assert COUNT == Ok(3)
+function add(n: Int) -> Int:
+    return n + 1
+assert (1 |> (n => Ok(add(n |> (v => parse(v))?)))) == Ok(2)
+assert (1 |> (n => Some(add(n |> (v => Some(v))?)))) == Some(2)
+assert (1 |> (n => Some(add(n |> (v => None)?)))) == None
+assert (1 |> (n => Ok(add(n |> (v => Ok(checked(v)?))?)))) == Ok(2)
+enum Problem:
+    Input(message: Text)
+    Flag(value: Bool)
+function with_problem[T, U](x: T, f: (T) -> Result[U, Problem] effects []) -> Result[U, Problem]:
+    return f(x)
+assert with_problem(0, n => Ok(parse(n)? + checked(n)?)) == Err(Problem.Flag(false))
+assert with_problem(-1, n => Ok(parse(n)? + checked(n)?)) == Err(Problem.Input("negative"))
+function third(n: Int) -> Result[Int, Int]:
+    if n == 4:
+        return Err(17)
+    return Ok(n)
+match apply(-2, n => Ok(combined(n)? + third(n)?)):
+    case Err(Text(reason)):
+        assert reason == "negative"
+    case _:
+        assert false
+match apply(4, n => Ok(combined(n)? + third(n)?)):
+    case Err(Int(reason)):
+        assert reason == 17
+    case _:
+        assert false
+val left_first = apply(-2, n => Ok(parse(n)? + checked(n)?))
+val right_first = apply(-2, n => Ok(checked(n)? + parse(n)?))
+assert left_first == right_first
+match apply(0, n => Ok(checked(n)? + parse(-1)?)):
+    case Err(Bool(reason)):
+        assert not reason
+    case _:
+        assert false
+match apply(0, n => Ok(parse(-1)? + checked(n)?)):
+    case Err(Text(reason)):
+        assert reason == "negative"
+    case _:
+        assert false
+""")
+    run([cli, "build", source, app])
+    for command in [[cli, "start", source], [cli, "start-jit", source], [app]]:
+        run(command)
+
+    for payload in ("x? + read(n)?", "read(n)? + x?"):
+        source.write_text(f"""function read(n: Int) -> Result[Int, Text]:
+    return Ok(n)
+val x: Option[Int] = None
+val value = 2 |> (n => Ok({payload}))
+""")
+        message = reject(source, "E_PROPAGATE")
+        assert "both Option and Result" in message and "other propagation in this lambda" in message, message
+
+    # A fallible tail keeps its own success payload. Earlier ? exits can
+    # broaden an open error slot, while compatible enums and lists survive.
+    source.write_text("""\
+from std import result
+function parse(n: Int) -> Result[Int, Text]:
+    if n < 0:
+        return Err("negative")
+    return Ok(n)
+function checked(n: Int) -> Result[Int, Bool]:
+    if n == 0:
+        return Err(false)
+    return Ok(n)
+function apply[T, U](x: T, f: (T) -> U effects []) -> U:
+    return f(x)
+match -1 |> (n => checked(parse(n)?)):
+    case Err(Text(reason)):
+        assert reason == "negative"
+    case _:
+        assert false
+match apply(0, n => checked(parse(n)?)):
+    case Err(Bool(reason)):
+        assert not reason
+    case _:
+        assert false
+val x = 3 |> (n => checked(parse(n)?))
+assert x == Ok(3)
+val y = 3 |> (n => Ok(checked(parse(n)?)?))
+assert y == Ok(3)
+val a = apply(-1, n => checked(parse(n)?))
+val b = apply(-1, n => Ok(checked(parse(n)?)?))
+assert a == b
+enum Problem:
+    Input(reason: Text)
+    Check(flag: Bool)
+function wrap(n: Int) -> Result[Int, Problem]:
+    return Ok(n)
+assert apply(-1, n => wrap(parse(n)?)) == Err(Problem.Input("negative"))
+function many(n: Int) -> Result[Int, List[Text]]:
+    return Ok(n)
+assert apply(-1, n => many(parse(n)?)) == Err(["negative"])
+function third(n: Int) -> Result[Int, Int]:
+    if n == 4:
+        return Err(17)
+    return Ok(n)
+function combined(n: Int) -> Result[Int]:
+    return checked(parse(n)?)
+match apply(4, n => combined(third(n)?)):
+    case Err(Int(reason)):
+        assert reason == 17
+    case _:
+        assert false
+match apply(-1, n => combined(third(n)?)):
+    case Err(Text(reason)):
+        assert reason == "negative"
+    case _:
+        assert false
+match apply(0, n => third(combined(n)?)):
+    case Err(Bool(reason)):
+        assert not reason
+    case _:
+        assert false
+function guarded(n: Int) -> Result[Text, Bool]:
+    assert n != 0
+    return Ok(f"value={n}")
+match result.run(() => guarded(parse(-1)? + 1)):
+    case Err(Text(reason)):
+        assert reason == "negative"
+    case _:
+        assert false
+const GOOD = result.run(() => guarded(parse(2)?))
+assert GOOD == Ok("value=2")
+function nested(n: Int) -> Result[Result[Int, Text], Bool]:
+    return Ok(Err("inner"))
+match apply(1, n => nested(parse(n)?)):
+    case Ok(inner):
+        assert inner == Err("inner")
+    case Err(_):
+        assert false
+function stop(n: Int) -> Result[Int, Bool]:
+    assert false
+    return Ok(n)
+match result.run(() => stop(parse(-1)?)):
+    case Err(Text(reason)):
+        assert reason == "negative"
+    case _:
+        assert false
+match apply(-1, n => wrap(parse(n)? + third(n)?)):
+    case Err(Text(reason)):
+        assert reason == "negative"
+    case _:
+        assert false
+match apply(4, n => wrap(parse(n)? + third(n)?)):
+    case Err(Int(reason)):
+        assert reason == 17
+    case _:
+        assert false
+function flag(n: Int) -> Result[Int, Problem]:
+    return Err(Problem.Check(false))
+match apply(1, n => flag(parse(n)? + third(n)?)):
+    case Err(Problem(Problem.Check(active))):
+        assert not active
+    case _:
+        assert false
+""")
+    run([cli, "build", source, app])
+    for command in [[cli, "start", source], [cli, "start-jit", source], [app]]:
+        run(command)
+
+    # Recompile the actual suggested change at the same site, in both directions.
+    optional = "Option[Result[Int, Text]]"
+    fallible = "Result[Option[Int], Text]"
+    for prefix, parameter, result, value, wrapper in [
+        ("", f"item: {optional}", fallible, "item", "Ok"),
+        ("", f"item: {fallible}", optional, "item", "Some"),
+        ("from std import numbers\n", "args: List[Text]", "Result[Option[Int], numbers.IntParseError]",
+         "args.get(0).map(numbers.parse_int)", "Ok"),
+    ]:
+        for propagated in (False, True):
+            expr = f"{wrapper}({value}?)" if propagated else value
+            body = f"{prefix}function read({parameter}) -> {result}:\n    return {expr}\n"
+            source.write_text(body)
+            diagnostic = reject(source, "E_PROPAGATE" if propagated else "E_TYPE")
+            correction = ".transpose()?" if propagated else ".transpose()"
+            assert f"Use {correction} to" in diagnostic and ".ok_or(" not in diagnostic, diagnostic
+            fixed = expr.replace(value, value + ".transpose()")
+            source.write_text(body.replace(f"return {expr}", f"return {fixed}"))
+            subprocess.run([cli, "check", source], check=True, capture_output=True, timeout=15)
+
+    body = f"""function consume(x: {fallible}) -> {fallible}:
+    return x
+function read(item: {optional}) -> {fallible}:
+    return consume(item)
+"""
+    source.write_text(body)
+    diagnostic = reject(source, "E_TYPE")
+    assert "argument 'x'" in diagnostic and "Use .transpose() to" in diagnostic, diagnostic
+    source.write_text(body.replace("consume(item)", "consume(item.transpose())"))
+    subprocess.run([cli, "check", source], check=True, capture_output=True, timeout=15)
+
+    # Propagating the inner error may require a list or a unique enum variant.
+    for cause, compatible in [("Problem", True), ("List[Text]", True), ("Ambiguous", False)]:
+        body = f"""enum Problem:
+    Input(reason: Text)
+enum Ambiguous:
+    Left(reason: Text)
+    Right(reason: Text)
+function read(item: {optional}) -> Result[Option[Int], {cause}]:
+    return Ok(item?)
+"""
+        source.write_text(body)
+        diagnostic = reject(source, "E_PROPAGATE")
+        assert (".transpose()?" in diagnostic) == compatible, diagnostic
+        source.write_text(body.replace("item?", "item.transpose()?"))
+        if compatible:
+            subprocess.run([cli, "check", source], check=True, capture_output=True, timeout=15)
+        else:
+            assert "ambiguous" in reject(source, "E_PROPAGATE")
+
+    for target, expr in [("Option[Bool], Text", "item?"), ("Option[Int], Bool", "item?"),
+                         ("Int, Text", "item? + 1")]:
+        source.write_text(f"function read(item: {optional}) -> Result[{target}]:\n    return Ok({expr})\n")
+        diagnostic = reject(source, "E_PROPAGATE")
+        assert "match" in diagnostic and ".transpose()" not in diagnostic, diagnostic
+
     # A correction for ? must be legal at the nearest return boundary.
     for body, want, avoid in [
+        ("""function parse(n: Int) -> Result[Int, Text]:
+    if n < 0:
+        return Err("negative")
+    return Ok(n)
+function checked(n: Int) -> Result[Int, Bool]:
+    if n == 0:
+        return Err(false)
+    return Ok(n)
+function apply[U](f: (Int) -> Result[U, Bool] effects []) -> Result[U, Bool]:
+    return f(1)
+val x = apply(n => checked(parse(n)?))""",
+         ("cannot propagate error type Text into Bool", ".map_error("), "Unit"),
+        ("""enum Ambiguous:
+    Left(reason: Text)
+    Right(reason: Text)
+function parse(n: Int) -> Result[Int, Text]:
+    return Ok(n)
+function finish(n: Int) -> Result[Int, Ambiguous]:
+    return Ok(n)
+val x = 1 |> (n => finish(parse(n)?))""",
+         ("ambiguous error Text", "both Left and Right", ".map_error("), "Unit"),
+        ("""function read(n: Int) -> Result[Int, Text]:
+    return Ok(n)
+val x = 1 |> (n => Ok::[Int, Bool](read(n)?))""",
+         ("cannot propagate error type Text into Bool", ".map_error("), "Unit"),
+        ("""from std import iter, list
+val xs: List[Option[Int]] = [Some(1), None, Some(3)]
+val ys = iter.filter_map(xs, x => x? + 1)
+assert list.collect(ys) == [2, 4]""",
+         ("lambda to return Option, found Int", "Some(value)", "lambda result inferred here", ":3:36"), "Unit"),
+        ("""from std import iter, list
+function read(n: Int) -> Result[Int, Text]:
+    return Ok(n)
+val xs = iter.filter_map([1, 2], x => Some(read(x)? + 1))""",
+         ("requires Option, not Result", "Handle Ok and Err", "lambda must return Option"), "Unit"),
+        ("""from std import list
+function result(x: Int) -> Result[Int, Text]:
+    return Ok(x)
+val ys = list.map([Some(1),None], x => result(x?))""",
+         ("lambda to return Option, found Result[Int, Text]", "lambda result inferred here"), "Unit"),
+        ("""function read(x: Result[Int, Text]) -> Option[Int]:
+    return Some(x?)""", ("requires Option", "Handle Ok and Err", ".ok()?", "enclosing function returns Option[Int]"), ".ok_or("),
         ("""function read(x: Option[Int]) -> Result[Int, Text]:
     return Ok(x?)""", (".ok_or(error)?", ".ok_or_else", "enclosing function returns Result[Int, Text]", ":1:1"), "value_or_else"),
         ("""function read(x: Option[Int]) -> Result[Int]:
@@ -174,7 +733,8 @@ function main() -> Result[Unit]:
     val n = x |> (value => value?)
     return Ok(n)
 """)
-    assert "lambda uses local '?'" in reject(source, "E_INFER")
+    message = reject(source, "E_INFER")
+    assert "lambda uses local '?'" in message and "Return Ok(value)" in message, message
 
     # The read-only lookup of a public error goes through module aliases.
     lib = root / "lib.lsyn"
@@ -538,3 +1098,79 @@ with tempfile.TemporaryDirectory() as work:
     failed = subprocess.run([cli, "check", source], text=True, capture_output=True, timeout=15)
     assert failed.returncode == 1 and "found Result[Int, Int | Text]" in failed.stderr, failed
     assert "<errors>" not in failed.stderr, failed
+
+# Specialization can introduce more than two matching error variants.
+with tempfile.TemporaryDirectory() as work:
+    source = Path(work) / "wrap.lsyn"
+    app = Path(work) / "wrap"
+    program = """enum Failure[T]:
+    Read(detail: Text)
+    Write(detail: T)
+    Close(detail: T)
+    Other(code: Int, detail: Text)
+
+function read() -> Result[Int, Text]:
+    return Err("original")
+
+function wrapped() -> Result[Int, Failure[Bool]]:
+    return Ok(read()?)
+
+assert match wrapped():
+    case Err(Failure.Read(detail)):
+        detail == "original"
+    case _:
+        false
+"""
+    source.write_text(program)
+    for mode in ("start", "start-jit"):
+        run([cli, mode, source])
+    run([cli, "build", source, app])
+    run([app])
+    ambiguous = program.replace("Failure[Bool]", "Failure[Text]")
+    source.write_text(ambiguous)
+    message = reject(source, "E_PROPAGATE")
+    assert "Read, Write and Close match" in message and ".map_error(" in message and "enclosing function" in message, message
+    source.write_text(ambiguous.replace("read()?", "read().map_error(cause => Failure::[Text].Read(cause))?"))
+    run([cli, "start", source])
+
+    save = """function save() -> Result[Unit, Bool]:
+    return Err(false)
+"""
+    caller = """function work() -> Result[Int, Bool]:
+    save()
+    return Ok(42)
+"""
+    source.write_text(save + caller)
+    assert "Append ? to propagate errors of type Bool" in reject(source, "E_MUST_USE")
+    source.write_text(save + caller.replace("save()", "save()?") + "assert work() == Err(false)\n")
+    for mode in ("start", "start-jit"):
+        run([cli, mode, source])
+    for body in [
+        caller.replace("Int, Bool", "Int, Text"),
+        caller.replace("    save()", "    defer:\n        save()"),
+        """function work() -> Result[Int, Bool]:
+    val local = do -> Result[Int, Text]:
+        save()
+        Ok(42)
+    ignore local
+    return Ok(1)
+""",
+    ]:
+        source.write_text(save + body)
+        msg = reject(source, "E_MUST_USE")
+        assert "match" in msg and "Append ?" not in msg, msg
+
+    # A missing ? can itself prevent inference. Keep the error explicit and
+    # identify the statement, including when there are no other error sites.
+    inferred = caller.replace("Result[Int, Bool]", "Result[Int]")
+    source.write_text(save + inferred)
+    msg = reject(source, "E_INFER")
+    assert "Append ? to propagate errors of type Bool" in msg and ":4:5" in msg, msg
+    source.write_text(save + inferred.replace("save()", "save()?") + "assert work() == Err(false)\n")
+    run([cli, "start", source])
+    source.write_text(save + inferred.replace("    save()", "    defer:\n        save()"))
+    assert "Append ?" not in reject(source, "E_INFER")
+    source.write_text('console.write_line("hello")\n')
+    assert "Append ? to propagate errors of type ConsoleError" in reject(source, "E_MUST_USE")
+    source.write_text('console.write_line("hello")?\n')
+    run([cli, "start", source], out="hello\n")

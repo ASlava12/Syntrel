@@ -19,7 +19,17 @@ struct LoweringInputs {
     Signatures dependencies;
     NameLookups name_lookups;
 };
+// Scoped to a single inference pass with fixed semantic limits. Never
+// cache failed checks or per-call obligations such as conformance.
+struct ArgumentFacts {
+    bool checked{};
+    std::optional<std::size_t> nodes;
+    std::string function,key;
+};
+using ArgumentOwner=std::weak_ptr<const std::vector<Type>>;
+using ArgumentMemo=std::map<ArgumentOwner,ArgumentFacts,std::owner_less<ArgumentOwner>>;
 class ResultInference {
+    ArgumentMemo argument_memo;
     struct DeferredBundle {
         std::vector<Function> functions;
         LoweringInputs inputs;
@@ -40,6 +50,6 @@ public:
     // May append specializations. Acquire definition references after prepare().
     void prepare(std::size_t index);
     LoweringInputs lower(std::size_t index,std::vector<Function>& output,
-                         std::vector<Local>* bindings=nullptr);
+                         std::vector<Local>* bindings=nullptr,std::vector<CellAlias>* aliases=nullptr);
 };
 }

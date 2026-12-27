@@ -1,9 +1,17 @@
 #pragma once
 #include "lang/session.hpp"
+#include <array>
 #include <cstring>
 #include <type_traits>
 
 namespace lang::detail {
+// Temporary workspace for one compilation. Weak ownership keeps addresses
+// recycled by later specializations from matching a destroyed argument list.
+struct ArgumentEncodings {
+    using Storage=std::weak_ptr<const std::vector<Type>>;
+    std::size_t remaining;
+    std::map<Storage,std::string,std::owner_less<Storage>> entries{};
+};
 // These keys live only in one compiler process and are never decoded. Encode
 // every field in schema order, including empty containers and optionals. A
 // new aggregate member must break its structured binding at compile time.
@@ -14,6 +22,7 @@ class QueryKeyWriter {
     bool failed_{};
     const QueryKey* expected_{};
     std::size_t backed_index_{};
+    ArgumentEncodings* encodings_{};
 
     void raw(const char* data,std::size_t size) {
         if (failed_ || size>remaining_) { failed_=true; return; }
@@ -66,12 +75,50 @@ class QueryKeyWriter {
         fields(low,high);
     }
     void write(const FieldInvariant& atom) {
-        const auto& [left,right,constant,relation]=atom;
-        fields(left,right,constant,relation);
+        const auto& [left,right,constant,relation,left_measure,right_measure]=atom;
+        fields(left,right,constant,relation,left_measure,right_measure);
     }
+    // Back-references are local to one complete type. A cached encoding
+    // of an argument list must be independent of preceding types and must
+    // not alter the encoding of the following ones. Keep only completed
+    // nodes, so even deeply nested types incur bounded lookups per node.
+    std::array<const Type*,16> recent_{};
+    std::size_t recorded_{};
+    bool inside_type_{};
     void write(const Type& type) {
+        if (failed_) return;
         const auto& [kind,bits,policy,elements,names,nominal,mutability,variants,args,range,invariants,extent,modes,effects]=type;
-        fields(kind,bits,policy,elements,names,nominal,mutability,variants,args,range,invariants,extent,modes,effects);
+        const bool root=!inside_type_;
+        if (!root && !args.empty()) {
+            const auto count=std::min(recorded_,recent_.size());
+            for (std::size_t distance=1;distance<=count;++distance) {
+                const auto& prior=*recent_[(recorded_-distance)%recent_.size()];
+                if (prior.nominal==nominal && prior==type) {
+                    number(0);
+                    number(distance);
+                    return;
+                }
+            }
+        }
+        inside_type_=true;
+        number(1+static_cast<unsigned>(kind));
+        fields(bits,policy,elements,names,nominal,mutability,variants,args,range,invariants,extent,modes,effects);
+        if (root) {
+            inside_type_=false;
+            recorded_=0;
+        } else if (!args.empty()) recent_[recorded_++%recent_.size()]=&type;
+    }
+    void write(const std::vector<Type>& types) {
+        // Consecutive equal fields in a large product need only one
+        // structural encoding. Keep both total and individual run lengths.
+        number(types.size());
+        for (std::size_t i=0;i<types.size() && !failed_;) {
+            auto end=i+1;
+            while (end<types.size() && types[end]==types[i]) ++end;
+            if (types.size()>1) number(end-i);
+            write(types[i]);
+            i=end;
+        }
     }
     void write(const Value& value) {
         const auto& [type,bits,elements,data,storage]=value;
@@ -90,6 +137,35 @@ class QueryKeyWriter {
         fields(checked);
     }
     void write(const hir::BinaryStep& step) { fields(step.kind,step.span); }
+    // Only the ordinal enters the key. Its first occurrence is followed
+    // by the complete type list. Subsequent references are unambiguous
+    // because lists are immutable for the duration of this traversal.
+    std::map<const std::vector<Type>*,std::size_t> arguments_;
+    void write(const hir::TypeArguments& args) {
+        if (args.empty()) { number(0); return; }
+        auto [it,first]=arguments_.emplace(&args.values(),arguments_.size()+1);
+        number(it->second);
+        if (!first || failed_) return;
+        // Only the list itself is position-independent. Its ordinal belongs
+        // to the current definition and must always be emitted separately.
+        if (!encodings_) return write(args.values());
+        auto storage=args.storage();
+        auto& table=encodings_->entries;
+        if (auto saved=table.find(storage);saved!=table.end())
+            return raw(saved->second.data(),saved->second.size());
+        const auto before=remaining_;
+        write(args.values());
+        if (failed_ || storage.use_count()<2) return;
+        const auto size=before-remaining_;
+        constexpr auto node=sizeof(std::pair<const ArgumentEncodings::Storage,std::string>)+4*sizeof(void*);
+        if (encodings_->remaining<node || size>=encodings_->remaining-node) return;
+        const auto& bytes=expected_?expected_->bytes:result_.bytes;
+        const auto end=bytes.size()-(expected_?remaining_:0);
+        auto copy=bytes.substr(end-size,size);
+        if (copy.capacity()>=encodings_->remaining-node) return;
+        encodings_->remaining-=node+copy.capacity()+1;
+        table.emplace(std::move(storage),std::move(copy));
+    }
     void write(const hir::Expr& expr) {
         const auto& [kind,args,name,literal,span,target,labels,sites,types,owners,mask,mode,params,param_sites,joins,steps]=expr;
         fields(kind,args,name,literal,span,target,labels,sites,types,owners,mask,mode,params,param_sites,joins,steps);
@@ -107,8 +183,8 @@ class QueryKeyWriter {
         fields(field,index,site);
     }
     void write(const hir::MatchCase& arm) {
-        const auto& [pattern,guard,body,site]=arm;
-        fields(pattern,guard,body,site);
+        const auto& [pattern,guard,body,site,loop_fallback]=arm;
+        fields(pattern,guard,body,site,loop_fallback);
     }
     void write(const hir::Stmt& stmt) {
         const auto& [kind,name,annotation,exprs,body,alternate,site,pattern,path,mode,cases,message,assignment]=stmt;
@@ -135,14 +211,18 @@ class QueryKeyWriter {
         fields(kind,ms);
     }
     explicit QueryKeyWriter(std::size_t limit):remaining_(limit) {}
-    void encode(const hir::Definition& def) {
+    void encode(const hir::Definition& def,ArgumentEncodings* encodings) {
+        encodings_=encodings;
         const auto& [name,params,result,body,site,generics,receiver,owners,target,pre,post,effects,effect_site,
-                     entry,script,cell,domain,imported,extent,policy,derive,numbered,resource_close,defaults]=def;
+                     entry,script,cell,domain,imported,extent,policy,derive,numbered,resource_close,defaults,explicitly_public,aliases]=def;
         if (extent && !extent->file.empty() && extent->begin<=extent->end) extent_=&*extent;
         number(bool(extent_));
         if (extent_) write(extent_->file);
         fields(name,params,result,body,site,generics,receiver,owners,target,pre,post,effects,effect_site,
-               entry,script,cell,domain,imported,extent,policy,derive,resource_close);
+               entry,script,cell,domain,imported,extent,policy,derive,resource_close,explicitly_public);
+        number(aliases.size());
+        for (const auto& alias:aliases)
+            fields(alias.name,alias.target,alias.spelling,alias.prefix,alias.span,alias.parameters);
         number(defaults.size());
         for (const auto& [index,value]:defaults) fields(index,value);
         number(numbered.size());
@@ -150,12 +230,12 @@ class QueryKeyWriter {
     }
     void encode(const hir::Signature& sig,bool ignore_names) {
         const auto& [params,result,names,constructor,variant,owner,types,missing,constraints,receiver,owners,target,
-                     pre,post,fallible,modes,effects,domain,resource_marker,immediate]=sig;
+                     pre,post,fallible,modes,effects,domain,resource_marker,constant,field_reader,immediate]=sig;
         fields(params,result);
         if (ignore_names) number(0);
         else write(names);
         fields(constructor,variant,owner,types,missing,constraints,receiver,owners,target,
-               pre,post,fallible,modes,effects,domain,resource_marker,immediate);
+               pre,post,fallible,modes,effects,domain,resource_marker,constant,field_reader,immediate);
     }
 public:
     template<class... Args> static QueryKey pack(std::size_t budget,const Args&... args) {

@@ -21,6 +21,53 @@ with tempfile.TemporaryDirectory() as work:
         assert "<pending-error>" not in output and "<errors>" not in output, result
         return output
 
+    constant = "module sensor\npublic const SAMPLE = 42\n"
+    compare(constant, constant.replace("42", "6 * 7"), 0)
+    computed = constant.replace("42", "answer()") + "function answer() -> Int:\n    return 42\n"
+    compare(constant, computed, 0)
+    compare(computed, computed.replace("42", "43"), 4, "REVIEW sensor::SAMPLE  changed constant value")
+    compare(constant, constant.replace("42", "43"), 4, "REVIEW sensor::SAMPLE  changed constant value")
+    compare(constant, constant.replace("42", '"42"'), 3, "BREAK sensor::SAMPLE  type changed from Int to Text")
+    compare(constant, constant.replace("public ", ""), 3, "removed public constant")
+
+    method = """module sensor
+struct Scale:
+    value: Int
+extend Scale:
+    function doubled(self: Self) -> Int:
+        return self.value * 2
+public const SAMPLE = Scale(21).doubled()
+"""
+    compare(constant, method, 0)
+    compare(method, method.replace("* 2", "* 3"), 4, "REVIEW sensor::SAMPLE  changed constant value")
+
+    choice = """module sensor
+public const SAMPLE: Option[Int] = Some(42)
+"""
+    compare(choice, choice.replace("Some(42)", "Option.Some(6 * 7)"), 0)
+    for value in ("Some(43)", "None"):
+        compare(choice, choice.replace("Some(42)", value), 4, "REVIEW sensor::SAMPLE  changed constant value")
+    derived = """module sensor
+const CHOICE: Option[Int] = Some(42)
+public const SAMPLE = match CHOICE:
+    case Some(n):
+        n
+    case None:
+        0
+"""
+    compare(constant, derived, 0)
+    compare(derived, derived.replace("Some(42)", "None"), 4, "REVIEW sensor::SAMPLE  changed constant value")
+
+    product = """module sensor
+public struct Sample:
+    name: Text
+    data: List[Int]
+public const SAMPLE = Sample("猫", [1, 2])
+"""
+    compare(product, product.replace("1, 2", "1, 1 + 1"), 0)
+    compare(product, product.replace("1, 2", "1, 3"), 4, "REVIEW sensor::SAMPLE  changed constant value")
+    compare(product, product.replace("public struct", "struct"), 1, "E_VISIBILITY")
+
     base = '''module sensor
 public struct Meter:
     count: Int
@@ -291,3 +338,13 @@ public struct Reading:
 """
     compare(schema, schema.replace('"raw"', '"scaled"'), 4, "REVIEW sensor::Reading", "serialization")
     compare(schema, schema.replace("Deserialize", "Serialize"), 4, "REVIEW sensor::Reading", "serialization")
+    compare(schema, schema.replace("Deserialize", "StrictDeserialize"), 4, "REVIEW sensor::Reading", "serialization")
+
+    bounded = """module sensor
+const LIMIT = 2
+public struct Tag:
+    name: Text
+    invariant name.scalar_length() <= LIMIT
+"""
+    compare(bounded, bounded.replace("LIMIT = 2", "LIMIT = 1 + 1"), 0)
+    compare(bounded, bounded.replace("LIMIT = 2", "LIMIT = 3"), 4, "changed struct invariants")

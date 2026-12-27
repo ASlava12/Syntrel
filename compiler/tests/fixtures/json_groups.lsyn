@@ -1,0 +1,58 @@
+from std import json
+
+@derive(StrictDeserialize)
+struct Meta:
+    x: Int
+
+@derive(StrictDeserialize)
+struct Header:
+    id: Text
+    meta: Option[Meta]
+
+var groups = json.group_reader("[{\"id\":\"雪\",\"rows\":[1,null],\"meta\":{\"x\":3}},{\"rows\":[],\"id\":\"b\"},{\"id\":\"c\"},{\"rows\":null,\"id\":\"d\"}]", "rows")?
+assert json.read_group::[Header, Option[Int]](inout groups)? == Some(json.Group.Item(Some(1)))
+assert json.read_group::[Header, Option[Int]](inout groups)? == Some(json.Group.Item(None))
+assert json.read_group::[Header, Option[Int]](inout groups)? == Some(json.Group.End(Header("雪", Some(Meta(3))), true))
+assert json.read_group::[Header, Option[Int]](inout groups)? == Some(json.Group.End(Header("b", None), true))
+assert json.read_group::[Header, Option[Int]](inout groups)? == Some(json.Group.End(Header("c", None), false))
+assert json.read_group::[Header, Option[Int]](inout groups)? == Some(json.Group.End(Header("d", None), false))
+assert json.read_group::[Header, Int](inout groups)? == None
+
+var invalid = json.array_reader_bytes(b"[1,\"\xff\"]")?
+assert json.read_item::[Int](inout invalid)? == Some(1)
+assert json.read_item::[Text](inout invalid) == Err(json.BindError.Syntax(json.ParseError.Invalid(3)))
+var bad_key = json.group_reader_bytes(b"[{\"rows\":[2],\"\xff\":4}]", "rows")?
+assert json.read_group::[Header, Int](inout bad_key)? == Some(json.Group.Item(2))
+assert json.read_group::[Header, Int](inout bad_key) == Err(json.BindError.Syntax(json.ParseError.Invalid(13)))
+var retry = json.group_reader("[{\"rows\":[7],\"id\":\"a\"}]", "rows", max_depth = 3, max_nodes = 5)?
+assert json.read_group::[Header, Text](inout retry) == Err(json.BindError.Expected("string", 10))
+assert json.read_group::[Header, Int](inout retry)? == Some(json.Group.Item(7))
+assert json.read_group::[Header, Int](inout retry)? == Some(json.Group.End(Header("a", None), true))
+var limit = json.group_reader("[{\"rows\":[7],\"id\":\"a\"}]", "rows", max_nodes = 4)?
+assert json.read_group::[Header, Int](inout limit)? == Some(json.Group.Item(7))
+assert json.read_group::[Header, Int](inout limit) == Err(json.BindError.Syntax(json.ParseError.NodeLimit(18)))
+var shallow = json.group_reader("[{\"rows\":[]}]", "rows", max_depth = 2)?
+assert json.read_group::[Header, Int](inout shallow) == Err(json.BindError.Syntax(json.ParseError.DepthLimit(9)))
+var repeat = json.group_reader("[{\"rows\":[7],\"r\\u006fws\":[]}]", "rows")?
+assert json.read_group::[Header, Int](inout repeat)? == Some(json.Group.Item(7))
+assert json.read_group::[Header, Int](inout repeat) == Err(json.BindError.Syntax(json.ParseError.DuplicateKey(13)))
+
+# A single object has no implicit outer array in offsets, depth or node count.
+var single = json.object_reader(" {\"rows\":[7],\"id\":\"a\"} ", "rows", max_depth = 2, max_nodes = 4)?
+assert json.read_group::[Header, Text](inout single) == Err(json.BindError.Expected("string", 10))
+assert json.read_group::[Header, Int](inout single)? == Some(json.Group.Item(7))
+assert json.read_group::[Header, Int](inout single)? == Some(json.Group.End(Header("a", None), true))
+assert json.read_group::[Header, Int](inout single)? == None
+assert json.read_group::[Header, Int](inout single)? == None
+var one = json.object_reader_bytes(b"{\"rows\":[7],\"id\":\"a\"}", "rows", max_nodes = 3)?
+assert json.read_group::[Header, Int](inout one)? == Some(json.Group.Item(7))
+assert json.read_group::[Header, Int](inout one) == Err(json.BindError.Syntax(json.ParseError.NodeLimit(17)))
+var short = json.object_reader("{\"rows\":[]}", "rows", max_depth = 1)?
+assert json.read_group::[Header, Int](inout short) == Err(json.BindError.Syntax(json.ParseError.DepthLimit(8)))
+for bad in ["", " ", "[]", "null", "[{}]"]:
+    assert json.object_reader(bad, "rows").is_err()
+val tails: List[(Text, UInt[64])] = [(",{}", 21), ("]", 21), (" {}", 22), ("x", 21), (",", 21)]
+for (suffix, offset) in tails:
+    var extra = json.object_reader("{\"id\":\"a\",\"rows\":[1]}" + suffix, "rows")?
+    assert json.read_group::[Header, Int](inout extra)? == Some(json.Group.Item(1))
+    assert json.read_group::[Header, Int](inout extra) == Err(json.BindError.Syntax(json.ParseError.Invalid(offset)))

@@ -1,0 +1,71 @@
+struct Row:
+    fields: List[Text]
+
+function fetch(inout calls: Int, present: Bool) -> Result[Row, Text]:
+    calls += 1
+    if present:
+        return Ok(Row(["42", "bad"]))
+    return Err("missing")
+
+function position(inout calls: Int) -> Int:
+    calls += 10
+    return 0
+
+function first(inout calls: Int, present: Bool) -> Result[UInt[16]]:
+    defer:
+        calls += 100
+    return Ok(fetch(inout calls, present)?.fields[position(inout calls)].parse_int::[UInt[16]]()?)
+
+function pick(row: Option[Row], index: Int) -> Option[Text]:
+    return Some(row?.fields.get(index)?.ascii_lower())
+
+function nested(value: Option[Option[Text]]) -> Option[Text]:
+    return Some(value??[1:])
+
+function number(value: Result[Result[Text, Text], Text]) -> Result[Text, Text]:
+    return Ok(value??.ascii_lower())
+
+function increment(n: Int) -> Int:
+    effects []
+    return n + 1
+
+function invoke(fn: Option[(Int) -> Int effects []], inout calls: Int) -> Option[Int]:
+    return Some(fn?(position(inout calls)))
+
+function indexed(items: Result[List[Text], Text], inout calls: Int) -> Result[Text, Text]:
+    return Ok(items?[position(inout calls)])
+
+@entry
+function main() -> ExitStatus:
+    var calls = 0
+    assert first(inout calls, true) == Ok(42 as UInt[16])
+    assert calls == 111
+    calls = 0
+    match first(inout calls, false):
+        case Err(_):
+            pass
+        case Ok(_):
+            assert false
+    assert calls == 101
+    assert pick(None, 0) == None
+    assert pick(Some(Row(["X"])), 1) == None
+    assert pick(Some(Row(["X"])), 0) == Some("x")
+    assert nested(None) == None
+    assert nested(Some(None)) == None
+    assert nested(Some(Some("🌳hello"))) == Some("hello")
+    assert number(Err("outer")) == Err("outer")
+    assert number(Ok(Err("inner"))) == Err("inner")
+    assert number(Ok(Ok("ABC"))) == Ok("abc")
+    calls = 0
+    assert invoke(None, inout calls) == None
+    assert indexed(Err("stop"), inout calls) == Err("stop")
+    assert calls == 0
+    assert indexed(Ok(["first"]), inout calls) == Ok("first")
+    assert calls == 10
+    assert invoke(Some(increment), inout calls) == Some(1)
+    assert calls == 20
+    val absent: Option[Option[Text]] = None
+    val nested_value: Option[Text] = do -> Option[Text]:
+        Some(absent??.ascii_lower())
+    assert nested_value == None
+    return ExitStatus(0)

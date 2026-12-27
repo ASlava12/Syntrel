@@ -26,6 +26,10 @@ inline std::string display_symbol(std::string_view symbol) {
         symbol.remove_prefix(slash);
     }
     text+=symbol;
+    // Show enough of a compact specialization to distinguish adjacent
+    // session entries. Linkage and cache lookups always use the full key.
+    if (auto at=text.find("::[#");at!=std::string::npos && text.find(']',at)==at+4+64)
+        text.replace(at+4+12,64-12,"…");
     return text;
 }
 }

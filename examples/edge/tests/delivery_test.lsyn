@@ -1,0 +1,38 @@
+from delivery import Update, decide, ProofChange, challenge
+
+@test
+function scoped_to_node_and_host():
+    assert decide(Update("a", "b", "x", ["x"], ["x"], 0, 1, false)) == 403
+    assert decide(Update("a", "a", "x", ["y"], ["x"], 0, 1, false)) == 403
+    assert decide(Update("a", "a", "x", ["x"], ["y"], 0, 1, false)) == 403
+    assert decide(Update("a", "a", "x", ["x"], ["x"], 0, 1, false)) == 201
+
+@test
+function monotone_generation():
+    assert decide(Update("a", "a", "x", ["x"], ["x"], 0, 0, true)) == 409
+    assert decide(Update("a", "a", "x", ["x"], ["x"], 4, 3, false)) == 409
+    assert decide(Update("a", "a", "x", ["x"], ["x"], 4, 4, false)) == 409
+    assert decide(Update("a", "a", "x", ["x"], ["x"], 4, 4, true)) == 204
+    assert decide(Update("a", "a", "x", ["x"], ["x"], 1, 4, false)) == 201
+
+@test
+function challenge_lifecycle():
+    val publish = ProofChange(false, false, false, true, 101, 100, 0)
+    val install = Update("a", "a", "x", ["x"], ["x"], 0, 1, false)
+    assert challenge(install, publish) == 201
+    assert challenge(install, ProofChange(false, false, false, false, 101, 100, 0)) == 403
+    assert challenge(install, ProofChange(false, false, false, true, 100, 100, 0)) == 422
+    assert challenge(install, ProofChange(false, false, false, true, 101, 100, 1)) == 409
+    val retry = Update("a", "a", "x", ["x"], ["x"], 1, 1, true)
+    assert challenge(retry, publish) == 204
+    assert challenge(retry, ProofChange(false, true, true, true, 101, 100, 0)) == 409
+
+@test
+function conditional_retirement():
+    val remove = ProofChange(true, false, true, true, 0, 100, 1)
+    val old = Update("a", "a", "x", ["x"], ["x"], 2, 1, false)
+    assert challenge(old, remove) == 409
+    val current = Update("a", "a", "x", ["x"], ["x"], 2, 2, false)
+    assert challenge(current, remove) == 201
+    assert challenge(current, ProofChange(true, true, true, true, 0, 100, 1)) == 204
+    assert challenge(current, ProofChange(true, false, false, true, 0, 100, 1)) == 409

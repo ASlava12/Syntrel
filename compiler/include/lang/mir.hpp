@@ -29,6 +29,10 @@ struct Span {
 struct RelatedSpan {
     std::string label;
     Span span;
+    // Keep diagnostic presentation separate from the interpreter's runtime
+    // trace policy. The CLI can fold long groups of related positions.
+    enum class Kind { Note, ConstantCall, ConstantDependency, PatternCoverage };
+    Kind kind{Kind::Note};
     friend bool operator==(const RelatedSpan&, const RelatedSpan&) = default;
 };
 class Diagnostic : public std::runtime_error {
@@ -62,13 +66,17 @@ struct IntegerRange {
         return equal(a.low,b.low) && equal(a.high,b.high);
     }
 };
-enum class Relation { Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };
+enum class Relation { Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual, Empty, NonEmpty };
+enum class FieldMeasure : std::uint8_t { Value, ByteLength, ScalarLength };
 struct FieldInvariant {
     std::uint32_t left{};
     std::optional<std::uint32_t> right;
     std::optional<llvm::APInt> constant;
     Relation relation{Relation::Equal};
+    FieldMeasure left_measure{FieldMeasure::Value},right_measure{FieldMeasure::Value};
+    bool checks_emptiness() const {return relation==Relation::Empty || relation==Relation::NonEmpty;}
     friend bool operator==(const FieldInvariant& a,const FieldInvariant& b) {
+        if (a.left_measure!=b.left_measure || a.right_measure!=b.right_measure) return false;
         if (a.left!=b.left || a.right!=b.right || a.relation!=b.relation || a.constant.has_value()!=b.constant.has_value()) return false;
         return !a.constant || (a.constant->getBitWidth()==b.constant->getBitWidth() && *a.constant==*b.constant);
     }
@@ -136,6 +144,8 @@ struct Type {
     Type slice_type() const { return is_array()?list(elements.at(0)):*this; }
     static Type text() { return {TypeKind::Text}; }
     static Type bytes() { return {TypeKind::Bytes}; }
+    static Type integer_parse_error();
+    static Type integer_parse_result(Type target);
     static Type float_parse_error();
     static Type float_parse_result(Type target);
     static Type encoding_error();
@@ -298,6 +308,9 @@ class ListStorage {
     ValueResources resources_;
     detail::ListSummary<ValueResources> summary_;
     bool identity_{};
+    // An interpreter result can later re-enter as host input. Only storage
+    // modified during this execution may rely on its physical reference count.
+    std::shared_ptr<const void> write_domain_;
     ListStorage* pending_next_{};
     static void dispose(ListStorage*) noexcept;
     ListStorage(Type element,std::vector<Value> values,bool identity=false);
@@ -316,27 +329,55 @@ enum class Op {
     Constant, Add, Sub, Mul, Equal, Less, Not, Call,
     Neg, FloorDiv, Mod, BitNot, BitAnd, BitOr, BitXor, Shl, Shr,
     NotEqual, LessEqual, Greater, GreaterEqual, ConvertExact, Tuple, Project, Product, ReplaceField,
-    MakeVariant, IsVariant, VariantProject, Require, Ensure, Assert, WrapDistinct, UnwrapDistinct, TryConvert, TryConstruct, ByteLength, ScalarLength, EncodeUtf8, DecodeUtf8, Index, GetIndex, Slice, TrySlice, CodePoint, CharText, Array, ArrayLength, ArrayFill, CheckIndex, ReplaceIndex, List, ListLength, ListAppend, TextNext, RangeAdvance, SharedCreate, SharedGet, FunctionRef, CallIndirect, FunctionWiden, ClosureCreate, ConsoleWrite, ConsoleWriteLine, TextJoin, IntegerText, FloatDiv, FloatText, ParseFloat, FilesReadText, FilesReadBytes, FilesWriteText, FilesWriteBytes, ProcessCapture, ProcessPipeline, ReadGroup, TaskGroup, ViewIndex, ListAppendCow, CountByte, StreamBegin, StreamNext, StreamEnd, StdinBegin,
-    ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, StreamLineNext, FindAnyByte, StreamBind, ReaderNext, StreamEndParent, FloatPower, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString
+    MakeVariant, IsVariant, VariantProject, Require, Ensure, Assert, WrapDistinct, UnwrapDistinct, TryConvert, TryConstruct, ByteLength, ScalarLength, EncodeUtf8, DecodeUtf8, Index, GetIndex, Slice, TrySlice, CodePoint, CharText, Array, ArrayLength, ArrayFill, CheckIndex, ReplaceIndex, List, ListLength, ListAppend, TextNext, RangeAdvance, SharedCreate, SharedGet, FunctionRef, CallIndirect, FunctionWiden, ClosureCreate, ConsoleWrite, ConsoleWriteLine, TextJoin, IntegerText, FloatDiv, FloatText, ParseFloat, FilesReadText, FilesReadBytes, FilesReadAt, FilesWriteText, FilesWriteBytes, FilesAppendBytes, FilesReplaceBytes, ProcessCapture, ProcessPipeline, ReadGroup, TaskGroup, ViewIndex, ListAppendCow, ListInsert, ListRemove, CountByte, StreamBegin, StreamNext, StreamEnd, StdinBegin,
+    ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, StreamLineNext, FindAnyByte, StreamBind, ReaderNext, StreamEndParent, FloatPower, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, VariantText, RFindBytes, Tcp, AsciiLower, EqIgnoreAsciiCase, ParseInt, SplitOnce, RSplitOnce, StartsWith, EndsWith, ContainsText, StripPrefix, StripSuffix, TrimText, TextByteSlice
 };
 constexpr bool writes_stderr(Op op) {
     return op==Op::StderrWrite || op==Op::StderrWriteLine || op==Op::StderrWriteBytes;
 }
 constexpr bool writes_bytes(Op op) {return op==Op::ConsoleWriteBytes || op==Op::StderrWriteBytes;}
+constexpr bool has_pattern_operand(Op op) {
+    return op==Op::EqIgnoreAsciiCase || op==Op::StartsWith || op==Op::EndsWith || op==Op::ContainsText ||
+           op==Op::SplitOnce || op==Op::RSplitOnce || op==Op::StripPrefix || op==Op::StripSuffix ||
+           op==Op::FindBytes || op==Op::RFindBytes;
+}
 constexpr bool writes_line(Op op) {return op==Op::ConsoleWriteLine || op==Op::StderrWriteLine;}
 constexpr bool is_console_write(Op op) {
     return op==Op::ConsoleWrite || op==Op::ConsoleWriteLine || op==Op::ConsoleWriteBytes || writes_stderr(op);
 }
-constexpr bool is_list_append(Op op) {return op==Op::ListAppend || op==Op::ListAppendCow;}
-// Only storage materialized in this frame can use a runtime pin check.
-// Reaching a call, literal or external input starts a new provenance chain.
+constexpr bool is_list_resize(Op op) {return op==Op::ListAppend || op==Op::ListAppendCow || op==Op::ListInsert || op==Op::ListRemove;}
+// Calls, literals and external inputs reset the frame-local provenance bit.
+// Consuming writes can also recognize storage modified in this execution.
 constexpr bool creates_local_list(Op op) {
-    return op==Op::List || is_list_append(op) || op==Op::Add || op==Op::Slice || op==Op::ReplaceIndex;
+    return op==Op::List || is_list_resize(op) || op==Op::Add || op==Op::Slice || op==Op::ReplaceIndex;
+}
+// A one-field wrapper can carry the same provenance bit as its list.
+// This permits a pin check, never an assumption of unique ownership.
+inline bool wraps_list(const Type& type) {
+    return type.is_named_product() && type.elements.size()==1 && type.elements.front().is_list();
+}
+// A list with fixed scalar metadata can also transfer as an owned input.
+// Keep this distinct from wraps_list: a product's first operand need not
+// be its list, and a scalar update must preserve the other fields.
+inline bool has_list_payload(const Type& type) {
+    if (!type.is_named_product()) return false;
+    bool found=false;
+    for (const auto& field:type.elements) {
+        if (field.is_list() && !found) found=true;
+        else if (!field.is_fixed_number() && field.kind!=TypeKind::Bool) return false;
+    }
+    return found;
+}
+inline bool owned_inout(ParameterMode mode,const Type& type) {
+    return mode==ParameterMode::Inout && (type.is_list() || has_list_payload(type)) && !type.contains_reader();
+}
+inline bool forwards_local_list(Op op,const Type& result) {
+    return (op==Op::Product && wraps_list(result)) || (op==Op::Project && result.is_list());
 }
 constexpr bool opens_stream(Op op) {return op==Op::StreamBegin || op==Op::StdinBegin;}
 constexpr bool is_stream(Op op) {return opens_stream(op) || op==Op::StreamNext || op==Op::StreamLineNext || op==Op::StreamEnd || op==Op::StreamEndParent || op==Op::StreamBind || op==Op::ReaderNext;}
-constexpr bool is_file_read(Op op) {return op==Op::FilesReadText || op==Op::FilesReadBytes;}
-constexpr bool is_file_write(Op op) {return op==Op::FilesWriteText || op==Op::FilesWriteBytes;}
+constexpr bool is_file_read(Op op) {return op==Op::FilesReadText || op==Op::FilesReadBytes || op==Op::FilesReadAt;}
+constexpr bool is_file_write(Op op) {return op==Op::FilesWriteText || op==Op::FilesWriteBytes || op==Op::FilesAppendBytes || op==Op::FilesReplaceBytes;}
 
 // Source order is also observation order. One bit per scoped join.
 struct TaskJoins {
@@ -346,6 +387,9 @@ struct TaskJoins {
     friend bool operator==(const TaskJoins&,const TaskJoins&)=default;
 };
 
+constexpr bool is_call(Op op) {return op==Op::Call || op==Op::CallIndirect;}
+// Transfer positions index MIR operands. The callable is never an argument.
+constexpr unsigned call_argument_offset(Op op) {return op==Op::CallIndirect?1u:0u;}
 struct Instruction {
     Binding result;
     Op op;
@@ -356,9 +400,11 @@ struct Instruction {
     std::optional<std::uint32_t> index{}; // field index, variant tag, slice mask or relative reader depth
     std::optional<std::uint32_t> variant{}; // VariantProject's required tag
     std::string diagnostic{}; // only Assert
-    // Verified physical transfers of owned registers to take
-    // parameters, consuming list operations or single-field variant
-    // projections. No later use is permitted.
+    // Verified physical transfers of owned registers to take or owning value
+    // parameters, consuming list operations, tuple/product/variant
+    // constructors (including try_create), field updates and projections,
+    // distinct and UTF-8 conversions.
+    // No later use is permitted.
     // Global input registers may transfer only on a terminal block.
     std::vector<std::uint32_t> transferred{};
     std::vector<std::string> task_callees{}; // direct targets, operands flattened in declaration order
@@ -386,6 +432,8 @@ struct Block {
     std::vector<Binding> parameters;
     std::vector<Instruction> instructions;
     Terminator exit;
+    // Derived by verification. Each pair drops one local owner before instruction pc.
+    std::vector<std::pair<std::size_t,Reg>> releases{};
     friend bool operator==(const Block&, const Block&) = default;
 };
 struct EffectRequirement {
@@ -440,6 +488,11 @@ struct Function {
     const Type& declared_result() const {
         for (bool inout:inout_parameters) if (inout) return result.elements.at(0);
         return result;
+    }
+    // Owned writeback inputs are locals of the entry block. They leave it
+    // through ordinary edges instead of staying pinned throughout the call.
+    bool entry_local(std::size_t i) const {
+        return !inout_parameters.empty() && inout_parameters.at(i) && !borrowed(i);
     }
     bool takes(std::size_t position) const { return !take_parameters.empty() && take_parameters.at(position); }
     bool borrowed(std::size_t position) const { return !borrowed_parameters.empty() && borrowed_parameters.at(position); }

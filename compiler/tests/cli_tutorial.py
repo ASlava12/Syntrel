@@ -17,6 +17,23 @@ with tempfile.TemporaryDirectory() as work:
         assert p.returncode == status, p
         return p
 
+    # Follow the introductory project in its own directory, including
+    # implicit main.lsyn discovery and the error path with a Unicode argument.
+    project = root / "weather"
+    def weather(*cmd, status=0):
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=30, cwd=project)
+        assert result.returncode == status, result
+        return result
+
+    weather(cli, "check")
+    assert "3 passed, 0 failed" in weather(cli, "test", "--both", "weather_test.lsyn").stdout
+    weather(cli, "build", ".", "weather-app")
+    for cmd in ((cli, "start", "."), (cli, "start-jit", "."), (project / "weather-app",)):
+        assert weather(*cmd, "-3", "0", "4", "-1").stdout == "Дней с морозом: 2\n"
+        assert weather(*cmd).stdout == "Дней с морозом: 0\n"
+        failure = weather(*cmd, "4", "снег", status=2)
+        assert not failure.stdout and failure.stderr == "Ожидалось целое число, получено «снег»\n", failure
+
     # Inspect the actual task example without touching files or running its tasks.
     task_code = (root / "parallel.lsyn").read_text().split("@entry")[0]
     for mode in ([], ["--jit"]):
@@ -26,6 +43,11 @@ with tempfile.TemporaryDirectory() as work:
 
     for source in root.glob("*.lsyn"):
         run(cli, "check", source.name)
+    for name in ("partition_readings", "optional_count"):
+        for mode in ("start", "start-jit"):
+            run(cli, mode, name + ".lsyn")
+        run(cli, "build", name + ".lsyn", name)
+        run(root / name)
     for mode in ([], ["--jit"], ["--both"], ["--aot"]):
         assert "3 passed, 0 failed" in run(cli, "test", *mode, "stats_test.lsyn").stdout
     repl = run(cli, "repl", stdin="val x = 6\nx * 7\n:type x\n:mode jit\nx * 7\n:quit\n")
@@ -42,6 +64,7 @@ with tempfile.TemporaryDirectory() as work:
     (root / "a.txt").write_text("abc")
     (root / "b.txt").write_text("Я")
     cases = {
+        "labels": [((), "чай\nкофе", 0)],
         "hello": [((), "Привет, Мир!", 0)],
         "powers": [((), "\n".join(f"2 ** {n} = {2 ** n}" for n in range(6)), 0)],
         "readings": [((), "Сумма: 15\nЧетвёртого значения нет", 0)],
@@ -49,6 +72,7 @@ with tempfile.TemporaryDirectory() as work:
         "tags": [(("  наука ", "", "  ", "код", "🍏"), "наука, код, 🍏", 0),
                  ((), "", 0), ((" один ",), "один", 0)],
         "ranking": [((), "Анна: 10\nИра: 9\nБорис: 9", 0)],
+        "bounds": [((), "1 4 3\nАнна\nИра\nБорис", 0)],
         "pipeline": [((), "Сумма квадратов: 25\nПервое: 3\nПустой список", 0)],
         "report": [(("12", "-4"), "Среднее: 8/2", 0), ((), "Нет измерений", 0),
                    (("3", "x"), "Ожидались целые числа", 2)],
@@ -214,6 +238,44 @@ with tempfile.TemporaryDirectory() as work:
         for command in ((cli, "start", source), (cli, "start-jit", source), (root / "json_names",)):
             result = run(*command, raw, status=status)
             assert result.stdout == out and result.stderr == err, result
+
+    source = "json_groups.lsyn"
+    run(cli, "build", source, "json_groups")
+    for command in ((cli, "start", source), (cli, "start-jit", source), (root / "json_groups",)):
+        result = run(*command)
+        assert (result.stdout, result.stderr) == ("A 5\nB 4\n", ""), result
+
+    source = "json_lines.lsyn"
+    run(cli, "build", source, "json_lines")
+    records, warnings = [], []
+    total = 0
+    for i in range(1, 501):
+        if i % 11 == 0:
+            records.append(("", "{}", "{", '{"value":false}', "null")[i % 5])
+            warnings.append(f"Пропущена строка {i}\n")
+        else:
+            amount = (i - 233) ** 3
+            records.append('{"name":"雪","value":' + str(amount) + '}')
+            total += amount
+    for command in ((cli, "start", source), (cli, "start-jit", source), (root / "json_lines",)):
+        result = run(*command, stdin="\r\n".join(records))
+        assert (result.stdout, result.stderr) == (f"{total}\n", "".join(warnings)), result
+        result = run(*command)
+        assert (result.stdout, result.stderr) == ("0\n", ""), result
+
+    source = "records.lsyn"
+    run(cli, "build", source, "records")
+    for command in ((cli, "start", source), (cli, "start-jit", source), (root / "records",)):
+        for data, expected in [("", ""), ("\0", "0\n"), ("Я\0\0xyz", "2\n0\n3\n"),
+                               ("x" * 70000 + "\0", "70000\n")]:
+            output = run(*command, stdin=data)
+            assert output.stdout == expected and not output.stderr, output
+
+    source = "frames.lsyn"
+    run(cli, "build", source, "frames")
+    for command in ((cli, "start", source), (cli, "start-jit", source), (root / "frames",)):
+        lines = run(*command)
+        assert lines.stdout == "one\ntwo\nЯ\n" and not lines.stderr, lines
 
     source = "json_users.lsyn"
     run(cli, "build", source, "json_users")

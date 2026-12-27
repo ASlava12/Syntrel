@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 
 
 def output(*args):
@@ -49,9 +50,24 @@ RELEASE_KEYS = ("sdk_format", "name", "version", "system", "processor", "llvm", 
                 "abi_versions", "formats", "runtime", "stdlib", "interface_sha256")
 
 
+SDK_SUFFIX = {"syntrel": ".lsyn", "new-lang": ".lang"}
+
+
+def sdk_name(root):
+    names = [name for name in SDK_SUFFIX if os.path.lexists(root / "share" / name / "sdk.json")]
+    if len(names) != 1:
+        raise ValueError("incomplete SDK or ambiguous SDK layout")
+    return names[0]
+
+
+def pilot_source(root):
+    name = sdk_name(root)
+    return root / "share" / name / "examples" / ("log_summary" + SDK_SUFFIX[name])
+
+
 def release_info(info):
     if (not isinstance(info, dict) or type(info.get("sdk_format")) is not int
-            or info["sdk_format"] != 1 or info.get("name") != "syntrel"
+            or info["sdk_format"] != 1 or info.get("name") not in tuple(SDK_SUFFIX)
             or any(key not in info for key in RELEASE_KEYS)):
         raise ValueError("unrecognized SDK release metadata")
     versions = info["abi_versions"]
@@ -66,12 +82,14 @@ def release_info(info):
 
 
 def check_release_files(info, files):
+    name = info["name"]
+    stdlib = f"share/{name}/stdlib/"
     hashes = info["interface_sha256"]
     expected = {name: item["sha256"] for name, item in files.items()
-                if name.startswith("include/lang/") or name.startswith("share/syntrel/stdlib/")}
+                if name.startswith("include/lang/") or name.startswith(stdlib)}
     if (not isinstance(hashes, dict) or hashes != expected
             or not {"include/lang/native_abi.h", "include/lang/process_abi.h", "include/lang/bundle_abi.h",
-                    "share/syntrel/stdlib/std/json.lsyn"} <= hashes.keys()):
+                    stdlib + "std/json" + SDK_SUFFIX[name]} <= hashes.keys()):
         raise ValueError("SDK ABI headers or standard modules differ from compiler inputs")
 
 
@@ -98,10 +116,11 @@ def verify(root, *, with_manifest=False):
     for name in sorted(set(actual) | set(expected)):
         if name not in actual or actual[name] != expected.get(name):
             raise ValueError(f"SDK file missing, modified or unexpected: {name}")
-    if not {"bin/syntrel", "share/syntrel/sdk.json", "lib/syntrel/liblang_process_launcher.a"} <= actual.keys():
+    name = sdk_name(root)
+    if not {f"bin/{name}", f"share/{name}/sdk.json", f"lib/{name}/liblang_process_launcher.a"} <= actual.keys():
         raise ValueError("incomplete SDK")
-    info = json.loads((root / "share/syntrel/sdk.json").read_text())
-    if not isinstance(info, dict):
+    info = json.loads((root / "share" / name / "sdk.json").read_text())
+    if not isinstance(info, dict) or info.get("name") != name:
         raise ValueError("invalid SDK metadata")
     if saved["format"] == 2:
         release = release_info(info)
@@ -123,6 +142,7 @@ def archive_sdk(root, destination):
     if os.path.lexists(destination):
         raise ValueError(f"output already exists: {destination}")
     files, data = verify(root, with_manifest=True)
+    prefix = sdk_name(root) + "-sdk/"
     files["manifest.json"] = dict(mode=0o644, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
     with tempfile.TemporaryDirectory(dir=parent) as tmp:
         staged = Path(tmp) / "sdk.tar.gz"
@@ -130,7 +150,7 @@ def archive_sdk(root, destination):
                 filename="", mode="wb", fileobj=stream, mtime=0, compresslevel=6) as compressed, \
                 tarfile.open(fileobj=compressed, mode="w|", format=tarfile.PAX_FORMAT) as tar:
             for name, entry in sorted(files.items()):
-                member = tarfile.TarInfo("syntrel-sdk/" + name)
+                member = tarfile.TarInfo(prefix + name)
                 member.mode = entry["mode"]
                 member.size = entry["bytes"]
                 with (root / name).open("rb") as source:
@@ -140,7 +160,7 @@ def archive_sdk(root, destination):
         with tarfile.open(staged, "r|gz") as tar:
             for name, entry in sorted(files.items()):
                 member = tar.next()
-                if (not member or not member.isfile() or member.name != "syntrel-sdk/" + name
+                if (not member or not member.isfile() or member.name != prefix + name
                         or member.mode != entry["mode"] or member.size != entry["bytes"]):
                     raise ValueError(f"incorrect SDK archive member: {name}")
                 with tar.extractfile(member) as source:
@@ -159,6 +179,10 @@ def archive_sdk(root, destination):
 def read_selection(home):
     current = home / "current"
     journal = home / ".syntrel-selection.json"
+    # Only import the old journal on first use. Never roll back past a
+    # damaged Syntrel journal or change the legacy manager's own files.
+    if not os.path.lexists(journal):
+        journal = home / ".new-lang-selection.json"
     if not os.path.lexists(journal) and not os.path.lexists(current):
         return None, None
     if journal.is_symlink() or not journal.is_file():
@@ -194,21 +218,22 @@ def check_candidate(root, pinned, *, probe=True):
         raise ValueError("previously selected SDK has changed")
     if not probe:
         return pinned
-    info = json.loads((root / "share/syntrel/sdk.json").read_text())
-    if not (isinstance(info, dict) and info.get("name") == "syntrel"
+    name = sdk_name(root)
+    info = json.loads((root / "share" / name / "sdk.json").read_text())
+    if not (isinstance(info, dict) and info.get("name") == name
             and info.get("system") == os.uname().sysname
             and isinstance(info.get("architectures"), list)
             and os.uname().machine in info["architectures"] and info.get("llvm")):
         raise ValueError("incompatible SDK metadata or host")
     # Probe only during activation, managed update or rollback.
-    cli = root / "bin/syntrel"
+    cli = root / "bin" / name
     if "sdk_format" in info:
         probe_release(cli, info)
     elif "LLVM runtime: " + str(info["llvm"]) != output(cli, "--version").split("; ")[-1]:
         raise ValueError("SDK LLVM runtime mismatch")
     with tempfile.TemporaryDirectory() as tmp:
         pilot = Path(tmp) / "pilot"
-        subprocess.run([cli, "build", root / "share/syntrel/examples/log_summary.lsyn", pilot],
+        subprocess.run([cli, "build", pilot_source(root), pilot],
                        cwd=tmp, check=True, timeout=60)
         result = subprocess.check_output([pilot], input=b'{"level":"INFO","message":"example"}\n',
                                          cwd=tmp, timeout=10)
@@ -267,7 +292,7 @@ def select_locked(home, candidate):
 
 
 def managed_kit(folder):
-    # A name alone never authorizes removal. Only --update writes this receipt.
+    # A name alone never authorizes removal. Managed installs and updates write this receipt.
     if folder.is_symlink() or not folder.is_dir() or not re.fullmatch("[0-9a-f]{64}", folder.name):
         return None
     receipt = folder / "owner"
@@ -311,11 +336,71 @@ def prune_managed(home, store):
             print(f"Skipped SDK cleanup: {exc}", file=sys.stderr)
 
 
+def unpack_sdk(archive, destination, expected_sha256=None):
+    """Read the regular files produced by archive_sdk into a new private tree."""
+    destination.mkdir()
+    with archive.open("rb") as source:
+        if expected_sha256 is not None:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+            if digest.hexdigest() != expected_sha256.lower():
+                raise ValueError("SDK archive SHA-256 mismatch")
+            source.seek(0)
+        with gzip.GzipFile(fileobj=source, mode="rb") as stream, tarfile.open(fileobj=stream, mode="r:") as tar:
+            prefix = None
+            for member in tar:
+                parts = member.name.split("/")
+                if prefix is None:
+                    prefix = parts[0]
+                if (len(parts) < 2 or parts[0] != prefix or prefix not in ("syntrel-sdk", "new-lang-sdk")
+                        or any(name in ("", ".", "..") for name in parts)
+                        or member.type != tarfile.REGTYPE or member.sparse is not None
+                        or member.size < 0 or member.mode & ~0o777):
+                    raise ValueError(f"unexpected SDK archive member: {member.name}")
+                path = destination.joinpath(*parts[1:])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # Exclusive creation also rejects aliases on case-insensitive volumes.
+                with tar.extractfile(member) as payload, path.open("xb") as out:
+                    shutil.copyfileobj(payload, out, length=1024 * 1024)
+                    if out.tell() != member.size:
+                        raise ValueError(f"short SDK archive member: {member.name}")
+                path.chmod(member.mode)
+            # tarfile stops at the first end marker. Drain the gzip trailer
+            # to check its CRC before any compiler from this archive can run.
+            if stream.tell() != tar.offset + tarfile.BLOCKSIZE:
+                raise ValueError("missing SDK archive end marker")
+            padding = 0
+            for chunk in iter(lambda: stream.read(65536), b""):
+                if chunk.strip(b"\0"):
+                    raise ValueError("unexpected data after SDK archive")
+                padding += len(chunk)
+            if padding < tarfile.BLOCKSIZE:
+                raise ValueError("truncated SDK archive")
+    verify(destination)
+    if prefix != sdk_name(destination) + "-sdk":
+        raise ValueError("archive prefix does not match SDK layout")
+
+
+def install(home, archive, expected_sha256=None):
+    archive = archive.resolve(strict=True)
+    if not archive.is_file():
+        raise ValueError("expected a local SDK archive")
+    if expected_sha256 is not None and not re.fullmatch("[0-9a-fA-F]{64}", expected_sha256):
+        raise ValueError("expected a 64-digit SHA-256 digest")
+    managed_install(home, lambda staged, _: unpack_sdk(archive, staged, expected_sha256))
+
+
 def update(home, build, config):
+    managed_install(home, lambda staged, reuse: package(build, staged, config, reuse))
+
+
+def managed_install(home, stage):
     home = home.resolve()
     home.mkdir(parents=True, exist_ok=True)
     with selection_lock(home):
-        if any(os.path.lexists(parent / "share/syntrel/sdk.json") for parent in (home, *home.parents)):
+        if any(os.path.lexists(parent / "share" / name / "sdk.json")
+               for parent in (home, *home.parents) for name in SDK_SUFFIX):
             raise ValueError("selection directory must be outside the SDK")
         active, previous = read_selection(home)
         reuse = None
@@ -333,7 +418,7 @@ def update(home, build, config):
             incoming = Path(tmp) / "incoming"
             incoming.mkdir()
             staged = incoming / "sdk"
-            package(build, staged, config, reuse)
+            stage(staged, reuse)
             digest = file_digest(staged / "manifest.json")
             if active and active["manifest"] == digest:
                 print(f"Already selected {reuse}")
@@ -625,6 +710,8 @@ if __name__ == "__main__":
     parser.add_argument("--config", default="Release")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--reuse", type=Path, metavar="SDK", help="reuse relocated libraries from a trusted SDK")
+    mode.add_argument("--install", type=Path, metavar="ARCHIVE", help="install and select a trusted local SDK archive in HOME")
+    parser.add_argument("--sha256", help="expected archive digest for --install")
     mode.add_argument("--update", action="store_true", help="package and activate in HOME, retain one rollback SDK")
     mode.add_argument("--activate", type=Path, metavar="HOME", help="test and select a trusted local SDK")
     mode.add_argument("--rollback", action="store_true", help="test and restore the previous SDK in HOME")
@@ -633,7 +720,11 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     try:
-        if args.update:
+        if args.sha256 is not None and args.install is None:
+            parser.error("--sha256 requires --install")
+        if args.install is not None:
+            install(args.directory, args.install, args.sha256)
+        elif args.update:
             update(args.directory, args.build.resolve(), args.config)
         elif args.activate:
             switch(args.activate, args.directory)
@@ -646,5 +737,5 @@ if __name__ == "__main__":
         else:
             package(args.build.resolve(), args.directory.absolute(), args.config,
                     args.reuse.resolve(strict=True) if args.reuse else None)
-    except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as err:
+    except (OSError, EOFError, zlib.error, ValueError, tarfile.TarError, subprocess.SubprocessError) as err:
         parser.exit(1, f"SDK error: {err}\n")

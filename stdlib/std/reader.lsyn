@@ -3,11 +3,7 @@ from std.collections import Map, GroupLimit
 
 # Return None at EOF, preserving a read failure for propagation with ?.
 public function read[T, S: Input[Result[T, E]], E](inout source: S) -> Result[Option[T], E]:
-    match source.next():
-        case Some(item):
-            return Ok(Some(item?))
-        case None:
-            return Ok(None)
+    return source.next().transpose()
 
 # Consume at most count items. Return the number actually skipped.
 public function skip[T, S: Input[Result[T, E]], E](inout source: S, count: UInt[64]) -> Result[UInt[64], E]:
@@ -43,45 +39,29 @@ public function window[T, S: Input[Result[T, E]], E](inout source: S, offset: UI
 # Consume a mutable input until next() returns None.
 public function fold[S: Input[T], T, A](inout source: S, initial: A, combine: (A, T) -> A effects []) -> A:
     var accumulator = initial
-    while true:
-        match source.next():
-            case Some(item):
-                accumulator = combine(accumulator, item)
-            case None:
-                break
+    while case Some(item) = source.next():
+        accumulator = combine(accumulator, item)
     return accumulator
 
 # Stop at the first input error without requesting another item.
 public function try_fold[S: Input[Result[T, E]], T, E, A](inout source: S, initial: A, combine: (A, T) -> A effects []) -> Result[A, E]:
     var accumulator = initial
-    while true:
-        match source.next():
-            case Some(item):
-                accumulator = combine(accumulator, item?)
-            case None:
-                break
+    while case Some(item) = source.next():
+        accumulator = combine(accumulator, item?)
     return Ok(accumulator)
 
 ## Fold a stream in input order with a separate accumulator per key.
 public function fold_by[S: Input[T], T, K, A](inout source: S, key: (T) -> K effects [], initial: A, combine: (A, T) -> A effects []) -> Map[K, A]:
     var groups: Map[K, A] = Map()
-    while true:
-        match source.next():
-            case Some(item):
-                groups.accumulate(key(item), initial, item, combine)
-            case None:
-                break
+    while case Some(item) = source.next():
+        groups.accumulate(key(item), initial, item, combine)
     return groups
 
 ## Fold successful items per key and stop at the first input error.
 public function try_fold_by[S: Input[Result[T, E]], T, E, K, A](inout source: S, key: (T) -> K effects [], initial: A, combine: (A, T) -> A effects []) -> Result[Map[K, A], E]:
     var groups: Map[K, A] = Map()
-    while true:
-        match read(inout source)?:
-            case Some(item):
-                groups.accumulate(key(item), initial, item, combine)
-            case None:
-                break
+    while case Some(item) = read(inout source)?:
+        groups.accumulate(key(item), initial, item, combine)
     return Ok(groups)
 
 public enum GroupError[E]:
@@ -91,12 +71,8 @@ public enum GroupError[E]:
 ## Stop after consuming the first item that would exceed max_groups.
 public function fold_by_bounded[S: Input[T], T, K, A](inout source: S, key: (T) -> K effects [], initial: A, combine: (A, T) -> A effects [], max_groups: UInt[64]) -> Result[Map[K, A], GroupLimit]:
     var groups: Map[K, A] = Map()
-    while true:
-        match source.next():
-            case Some(item):
-                groups.accumulate_bounded(key(item), initial, item, combine, max_groups)?
-            case None:
-                break
+    while case Some(item) = source.next():
+        groups.accumulate_bounded(key(item), initial, item, combine, max_groups)?
     return Ok(groups)
 
 ## Distinguish the original input error from exceeding the group limit.
@@ -115,3 +91,223 @@ public function try_fold_by_bounded[S: Input[Result[T, E]], T, E, K, A](inout so
             case None:
                 break
     return Ok(groups)
+
+public enum FrameError:
+    EmptySeparator
+    TooLong
+
+## Pending bytes for one delimited record. The limit includes the separator.
+public struct FrameBuffer:
+    module separator: Bytes
+    module limit: UInt[64]
+    module fallback: List[UInt[64]]
+    module var matched: UInt[64] = 0
+    module var size: UInt[64] = 0
+    module var chunks: UInt[64] = 0
+    module var parts: List[Bytes] = []
+    module var allow_tail: Bool = false
+
+# Prefix lengths for overlapping delimiters, e.g. abab.
+function advance_match(borrow separator: Bytes, borrow fallback: List[UInt[64]], prefix: UInt[64], byte: UInt[8]) -> UInt[64]:
+    var n = prefix
+    while n > 0 and separator[n] != byte:
+        n = fallback[n - 1]
+    if separator[n] == byte:
+        n += 1
+    return n
+
+public function frame_buffer(separator: Bytes, max_bytes: UInt[64] = ~0) -> Result[FrameBuffer, FrameError]:
+    val width = separator.byte_length()
+    if width == 0:
+        return Err(FrameError.EmptySeparator)
+    if width > max_bytes:
+        return Err(FrameError.TooLong)
+    var fallback: List[UInt[64]] = [0]
+    var prefix: UInt[64] = 0
+    for i in range(1 as UInt[64], width):
+        prefix = advance_match(separator, fallback, prefix, separator[i])
+        fallback.append(prefix)
+    return Ok(FrameBuffer(separator, max_bytes, fallback))
+
+extend FrameBuffer:
+    function byte_length(borrow self: Self) -> UInt[64]:
+        return self.size
+
+    ## Return (payload, unused suffix) for the first frame and reset.
+    ## None retains the fragment. TooLong leaves the buffer unchanged.
+    function push(inout self: Self, chunk: Bytes) -> Result[Option[(Bytes, Bytes)], FrameError]:
+        val room = self.limit - self.size
+        val stop = if chunk.byte_length() < room:
+            chunk.byte_length()
+        else:
+            room
+        val width = self.separator.byte_length()
+        var prefix = self.matched
+        var i: UInt[64] = 0
+        # A match can still start in a previous chunk only while its
+        # prefix is longer than the bytes consumed from this chunk.
+        if stop >= width:
+            while prefix > i and prefix < width:
+                prefix = advance_match(self.separator, self.fallback, prefix, chunk[i])
+                i += 1
+        if prefix < width and stop >= width:
+            # Search from zero, including any local prefix left by fallback.
+            # On a miss only the last width - 1 bytes can start a new match.
+            prefix = 0
+            if self.size == 0 and stop == chunk.byte_length():
+                if case Some(pair) = chunk.split_once(self.separator):
+                    return Ok(Some(pair))
+                i = stop - (width - 1)
+            else:
+                match chunk.find(self.separator, 0, stop):
+                    case Some(start):
+                        i = start + width
+                        prefix = width
+                    case None:
+                        i = stop - (width - 1)
+        while i < stop and prefix < width:
+            prefix = advance_match(self.separator, self.fallback, prefix, chunk[i])
+            i += 1
+        if prefix == width:
+            val payload = if i >= width:
+                b"".join(self.parts + [chunk[:i - width]])
+            else:
+                b"".join(self.parts)[:self.size - (width - i)]
+            self.parts = []
+            self.size = 0
+            self.matched = 0
+            self.chunks = 0
+            return Ok(Some((payload, chunk[i:])))
+        # A file may end exactly at the limit without a separator. In this
+        # mode the next nonempty chunk proves that the record is too long.
+        if stop == room and (not self.allow_tail or stop < chunk.byte_length()):
+            return Err(FrameError.TooLong)
+        if stop > 0:
+            self.matched = prefix
+            self.size += stop
+            self.chunks += 1
+            # One part per set bit of chunks, oldest first. Merge only the
+            # trailing runs carried by this increment, even with shared snapshots.
+            var runs = self.chunks
+            var keep = self.parts.length()
+            while runs % 2 == 0:
+                runs = runs // 2
+                keep -= 1
+            if keep == self.parts.length():
+                self.parts.append(chunk)
+            else:
+                val merged = b"".join(self.parts[keep:] + [chunk])
+                self.parts = self.parts[:keep] + [merged]
+        return Ok(None)
+
+public enum RecordError[E]:
+    Read(reason: E)
+    TooLong
+    Incomplete
+
+## Keep one cursor per input. The current chunk may contain several records.
+public struct Records:
+    module var buffer: FrameBuffer
+    module var chunk: Bytes = b""
+    module var offset: UInt[64] = 0
+    module var eof: Bool = false
+
+## Read delimited binary records. The optional limit includes the separator.
+## By default a nonempty unterminated tail is the last record.
+public function records(separator: Bytes, max_bytes: UInt[64] = ~0, require_separator: Bool = false) -> Result[Records, FrameError]:
+    var buffer = frame_buffer(separator, max_bytes)?
+    buffer.allow_tail = not require_separator
+    return Ok(Records(buffer))
+
+extend Records:
+    ## Return unconsumed bytes, including any partial record, and clear the buffer.
+    function take_buffered(inout self: Self) -> Bytes:
+        val data = if self.offset == self.chunk.byte_length():
+            b"".join(self.buffer.parts)
+        elif self.buffer.size == 0:
+            self.chunk[self.offset:]
+        else:
+            b"".join(self.buffer.parts + [self.chunk[self.offset:]])
+        self.buffer.parts = []
+        self.buffer.size = 0
+        self.buffer.matched = 0
+        self.buffer.chunks = 0
+        self.chunk = b""
+        self.offset = 0
+        return data
+
+    ## Read one record without its separator. None marks the end of the input.
+    function read[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[Bytes], RecordError[E]]:
+        while true:
+            if self.offset == self.chunk.byte_length():
+                self.chunk = b""
+                self.offset = 0
+                if not self.eof:
+                    match source.next():
+                        case Some(Ok(chunk)):
+                            self.chunk = chunk
+                            if chunk.is_empty():
+                                continue
+                        case Some(Err(reason)):
+                            return Err(RecordError::[E].Read(reason))
+                        case None:
+                            self.eof = true
+                if self.eof:
+                    if self.buffer.size == 0:
+                        return Ok(None)
+                    if not self.buffer.allow_tail:
+                        return Err(RecordError::[E].Incomplete)
+                    return Ok(Some(self.take_buffered()))
+            # Keep an offset instead of copying the suffix for every short record.
+            if self.buffer.size == 0:
+                val available = self.chunk.byte_length() - self.offset
+                val stop = if available > self.buffer.limit:
+                    self.offset + self.buffer.limit
+                else:
+                    self.chunk.byte_length()
+                if case Some(end) = self.chunk.find(self.buffer.separator, self.offset, stop):
+                    val after = end + self.buffer.separator.byte_length()
+                    val item = self.chunk[self.offset:end]
+                    self.offset = after
+                    return Ok(Some(item))
+                if available > self.buffer.limit:
+                    return Err(RecordError::[E].TooLong)
+            val remaining = if self.offset == 0:
+                self.chunk
+            else:
+                self.chunk[self.offset:]
+            match self.buffer.push(remaining):
+                case Err(_):
+                    return Err(RecordError::[E].TooLong)
+                case Ok(Some((item, rest))):
+                    self.chunk = rest
+                    self.offset = 0
+                    return Ok(Some(item))
+                case Ok(None):
+                    self.chunk = b""
+                    self.offset = 0
+
+## Sequential chunks starting at a byte offset in a stable or append-only file.
+## Each read reopens the path. Do not replace or truncate it between reads.
+public struct FileRange:
+    module path: Text
+    module var offset: UInt[64]
+    module var done: Bool = false
+
+public function chunks_from(path: Text, offset: UInt[64]) -> FileRange:
+    return FileRange(path, offset)
+
+extend FileRange:
+    ## A failed read leaves the position unchanged. EOF is sticky.
+    function next(inout self: Self) -> Option[Result[Bytes, FileError]]:
+        if self.done:
+            return None
+        match files.read_at(self.path, self.offset, 65536):
+            case Err(reason):
+                return Some(Err(reason))
+            case Ok(data):
+                if data.byte_length() == 0:
+                    self.done = true
+                    return None
+                self.offset += data.byte_length()
+                return Some(Ok(data))

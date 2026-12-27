@@ -1,0 +1,12 @@
+from std.collections import try_from_entries
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val count = args[0].parse_int::[UInt[64]]().value_or(0)
+    var items: List[(Text, Text)] = []
+    for i in range(0 as UInt[64], count):
+        val key = f"k{100000 + i}"
+        items.append((key, key))
+    val table = try_from_entries(items)?
+    assert table.entries() == items
+    stdout.write_line(f"{table.length()}")?
+    return Ok(())

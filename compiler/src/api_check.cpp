@@ -104,6 +104,7 @@ void ApiComparison::compare_items(const PublicApi& before,const PublicApi& after
                 else issue(true,(callable(old)?"result changed from ":"type changed from ")+from+" to "+to);
             }
         }
+        if (old.kind=="constant" && a.constant!=b.constant) issue(false,"changed constant value");
         if (old.attributes!=next.attributes) issue(false,"changed ownership, visibility or serialization");
         if (old.defaults!=next.defaults) {
             bool removed=false;

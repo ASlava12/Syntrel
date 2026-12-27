@@ -1,0 +1,30 @@
+from std import net
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val server = net.serve_local()?
+    defer:
+        net.Server.close(take server)
+    assert server.wait_read() == Err(net.Error.IoFailure)
+    server.start_read("missing")?
+    assert server.start_read("payload") == Err(net.Error.Busy)
+    assert server.wait_for(0) == Err(net.Error.Busy)
+    assert server.wait_read()? == net.ReadEvent.Failed(FileError.NotFound)
+    server.start_read(".")?
+    assert server.wait_read()? == net.ReadEvent.Failed(FileError.NotRegular)
+    server.start_read("empty")?
+    assert server.wait_read()? == net.ReadEvent.Loaded(b"")
+    server.start_read("payload")?
+    server.stop_accepting()?
+    match server.wait_read()?:
+        case net.ReadEvent.Loaded(data):
+            assert data.byte_length() == 32768
+            assert data[0:4] == b"abcd"
+        case _:
+            assert false
+    if args.length() > 0:
+        ignore files.read_bytes("extra")?
+    assert server.wait_for(0) == Err(net.Error.Closed)
+    # Teardown before the size is accepted must wake the worker.
+    server.start_read("payload")?
+    return Ok(())

@@ -51,6 +51,104 @@ run(0 "Count: 3, sum: 17\n" "^$" "${CLI}" start-jit "${FORMATTED}")
 run(0 "" "^$" "${CLI}" build "${FORMATTED}" "${out}")
 run(0 "Count: 3, sum: 17\n" "^$" "${out}")
 
+# Only the tag is displayed, even for generic variants and file errors.
+file(WRITE "${src}" [=[
+enum Event[T]:
+    Idle
+    Received(secret: T)
+
+function next() -> Event[Text]:
+    effects [io]
+    ignore console.write_line("once")
+    return Event.Received("secret")
+
+val idle: Event[Text] = Event.Idle
+assert f"{idle}/{next()}" == "Idle/Received"
+val status: Result[Int, Text] = Err("private")
+assert f"{status}" == "Err"
+assert match status:
+    case Err(reason):
+        reason == "private"
+    case Ok(_):
+        false
+
+function name(borrow problem: FileError) -> Text:
+    return f"{problem}"
+assert name(FileError.Unavailable) == "Unavailable"
+assert name(FileError.InvalidPath) == "InvalidPath"
+assert name(FileError.NotFound) == "NotFound"
+assert name(FileError.PermissionDenied) == "PermissionDenied"
+assert name(FileError.NotRegular) == "NotRegular"
+assert name(FileError.TooLarge) == "TooLarge"
+assert name(FileError.InvalidUtf8(987)) == "InvalidUtf8"
+assert name(FileError.IoFailure) == "IoFailure"
+assert name(FileError.TimedOut) == "TimedOut"
+assert name(FileError.NoSpace) == "NoSpace"
+assert name(FileError.PublishedWithCleanupError) == "PublishedWithCleanupError"
+]=])
+foreach(mode start start-jit)
+    run(0 "once\n" "^$" "${CLI}" "${mode}" "${src}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${src}" "${out}")
+run(0 "once\n" "^$" "${out}")
+file(WRITE "${src}" [=[
+val status: Result[Int, Text] = Err("private")
+assert f"{status}" == "Err"
+]=])
+run(1 "" "E_MUST_USE" "${CLI}" check "${src}")
+
+# The right operand supplies type information, never runtime evaluation order.
+file(WRITE "${src}" [=[
+function probe(label: Text) -> Text:
+    effects [io]
+    ignore console.write_line(label)
+    return label
+
+function outcome(value: Text) -> Result[Int, Text]:
+    return Err(value)
+
+function nested() -> Result[Result[Int, Text], Text]:
+    return Ok(outcome("problem"))
+
+function compare() -> Result[Bool, Text]:
+    return Ok(Err("problem") == nested()?)
+
+assert Err(probe("left")) != outcome(probe("right"))
+val observed = outcome("private")
+assert observed == Err("private")
+assert observed != Ok(1)
+assert outcome("a") != outcome("b")
+assert compare() == Ok(true)
+]=])
+foreach(mode start start-jit)
+    run(0 "left\nright\n" "^$" "${CLI}" "${mode}" "${src}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${src}" "${out}")
+run(0 "left\nright\n" "^$" "${out}")
+
+# A helper can infer its console error or explicitly discard optional output.
+file(WRITE "${src}" [=[
+function report(line: Text) -> Result[Unit]:
+    console.write_line(line)?
+    return Ok(())
+
+function optional_report(line: Text):
+    ignore console.write_line(line)
+
+report("required")?
+optional_report("optional")
+]=])
+foreach(mode start start-jit)
+    run(0 "required\noptional\n" "^$" "${CLI}" "${mode}" "${src}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${src}" "${out}")
+run(0 "required\noptional\n" "^$" "${out}")
+file(WRITE "${src}" [=[
+function unchecked(line: Text):
+    console.write_line(line)
+]=])
+run(1 "" "E_MUST_USE" "${CLI}" check "${src}")
+
 # The inner Bool error must not enter the script's ConsoleError set.
 file(WRITE "${src}" [=[
 function failed() -> Result[Int, Bool]:

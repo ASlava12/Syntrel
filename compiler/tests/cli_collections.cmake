@@ -12,8 +12,24 @@ endfunction()
 set(probe "${dir}/probe.lsyn")
 file(WRITE "${probe}" [=[from std.collections import Map, Set, try_from_entries, MapError
 
+function copy_value[T](value: T) -> T:
+    return value
+
 @entry
 function main():
+    val label = "shared"
+    val rows: List[Text] = [label]
+    val batch: Option[(Int, Text, Text, List[Text], List[Text])] = Some((7, label, label, rows, rows))
+    val absent: Option[(Int, Text, Text, List[Text], List[Text])] = None
+    assert copy_value(batch) == batch
+    assert copy_value(absent) == absent
+    val larger = (batch, label)
+    assert copy_value(larger) == larger
+    val triple = (rows, rows, rows)
+    assert copy_value(triple) == triple
+    val four = (rows, rows, rows, rows)
+    assert copy_value(four) == four
+    assert rows == ["shared"]
     var m: Map[Text, Int] = Map()
     assert m.is_empty()
     assert m.put("b", 1) == None
@@ -189,5 +205,64 @@ run(1 "" "E_MUST_USE.*lost" "${CLI}" check "${probe}")
 get_filename_component(examples "${SOURCE}" DIRECTORY)
 foreach(mode start start-jit)
     run(0 "404: Not Found\n200: OK\n500: Unknown\n" "^$" "${CLI}" "${mode}" "${examples}/status_codes.lsyn" 404 200 500)
+endforeach()
+# Local list provenance survives a one-field wrapper, branches and loops.
+# A saved snapshot still owns its old value after a write.
+foreach(fixture list_wrapper inout_lists list_insert list_remove list_metadata index_directory)
+    set(work 1048576)
+    if(fixture STREQUAL "index_directory")
+        set(work 12582912)
+    endif()
+    set(wrapper_test "${CMAKE_CURRENT_LIST_DIR}/fixtures/${fixture}.lsyn")
+    foreach(mode start start-jit)
+        run(0 "" "^$" "${CLI}" "${mode}" --list-work-bytes "${work}" "${wrapper_test}")
+    endforeach()
+    run(0 "" "^$" "${CLI}" build --list-work-bytes "${work}" "${wrapper_test}" "${dir}/${fixture}")
+    run(0 "" "^$" "${dir}/${fixture}")
+endforeach()
+foreach(pos -1 1 18446744073709551616)
+    file(WRITE "${probe}" "var a = [1]\nignore a.remove_at(${pos})\n")
+    foreach(mode start start-jit)
+        run(1 "" "E_INDEX" "${CLI}" "${mode}" "${probe}")
+    endforeach()
+endforeach()
+file(WRITE "${probe}" "val a = [1]\nignore a.remove_at(0)\n")
+run(1 "" "E_MUTABILITY" "${CLI}" check "${probe}")
+file(WRITE "${probe}" "var a = [1]\nignore a.remove_at(true)\n")
+run(1 "" "E_TYPE" "${CLI}" check "${probe}")
+file(WRITE "${probe}" "var a = [1]\nignore a.remove_at()\n")
+run(1 "" "E_ARGUMENT" "${CLI}" check "${probe}")
+file(WRITE "${probe}" "var a: List[Result[Int, Bool]] = [Ok(1)]\na.remove_at(0)\nignore a\n")
+run(1 "" "E_MUST_USE" "${CLI}" check "${probe}")
+foreach(pos -1 2 18446744073709551616)
+    file(WRITE "${probe}" "var a = [1]\na.insert(${pos}, 4)\n")
+    foreach(mode start start-jit)
+        run(1 "" "E_INDEX" "${CLI}" "${mode}" "${probe}")
+    endforeach()
+endforeach()
+file(WRITE "${probe}" "val a = [1]\na.insert(0, 4)\n")
+run(1 "" "E_MUTABILITY" "${CLI}" check "${probe}")
+file(WRITE "${probe}" "var a = [1]\na.insert(true, 4)\n")
+run(1 "" "E_TYPE" "${CLI}" check "${probe}")
+file(WRITE "${probe}" "var a = [1]\na.insert(1, true)\n")
+run(1 "" "E_TYPE" "${CLI}" check "${probe}")
+file(WRITE "${probe}" "var a = [1]\na.insert(1)\n")
+run(1 "" "E_ARGUMENT" "${CLI}" check "${probe}")
+file(WRITE "${probe}" [=[from std.collections import Index
+var ix: Index[Int, Result[Int, Bool]] = Index()
+ignore ix.put(1, Err(false))
+ix.get(1)
+ignore ix
+]=])
+run(1 "" "E_MUST_USE.*result-producing expression" "${CLI}" check "${probe}")
+set(index_test "${CMAKE_CURRENT_LIST_DIR}/fixtures/index.lsyn")
+foreach(mode start start-jit)
+    run(0 "" "^$" "${CLI}" "${mode}" "${index_test}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${index_test}" "${dir}/index")
+run(0 "" "^$" "${dir}/index")
+foreach(field pages size)
+    file(WRITE "${probe}" "from std.collections import Index\nvar t: Index[Int, Int] = Index()\nignore t.${field}\n")
+    run(1 "" "E_VISIBILITY.*${field}" "${CLI}" check "${probe}")
 endforeach()
 file(REMOVE_RECURSE "${dir}")

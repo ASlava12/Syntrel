@@ -1,0 +1,25 @@
+from std import json
+
+function read(input: Text) -> Result[List[Option[Int]], json.BindError]:
+    var items = json.array_reader(input)?
+    var out: List[Option[Int]] = []
+    while true:
+        match json.read_item::[Option[Int]](inout items)?:
+            case Some(item):
+                out.append(item)
+            case None:
+                break
+    return Ok(out)
+
+for row in stdin.lines():
+    val input = row?
+    val cursor = read(input)
+    assert json.read_array::[Option[Int]](input) == cursor
+    assert json.read_array_bytes::[Option[Int]](input.encode_utf8()) == cursor
+    match (cursor, json.deserialize::[List[Option[Int]]](input)):
+        case (Err(_), Err(_)):
+            pass
+        case (Ok(left), Ok(right)):
+            assert left == right
+        case _:
+            assert false

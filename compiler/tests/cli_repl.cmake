@@ -19,6 +19,46 @@ function(repl source expected_status expected_out)
     endforeach()
 endfunction()
 
+repl([=[var kept: List[Int] = []
+for case Some(n) in [None, Some(1), Some(3)] if n > 1:
+    kept.append(n)
+
+val picked = if case Some(n) = kept.get(0) if n < 5:
+    n
+else:
+    0
+
+picked
+]=] 0 "3\n")
+
+repl([=[var result = 0
+for case Some(x) in [None, Some(2), Some(5)]:
+    result += x
+
+result
+]=] 0 "7\n")
+
+repl([=[var xs = [1, 2, 3]
+var total = 0
+while case [head, *_] = xs:
+    total += head
+    xs = xs[1:]
+
+total
+]=] 0 "6\n")
+
+repl([=[val sample = Some(41)
+if case Some(n) = sample:
+    assert n == 41
+
+val answer = if case Some(n) = sample:
+    n + 1
+else:
+    0
+
+answer
+]=] 0 "42\n")
+
 repl([=[function area(width: Int, height: Int = width, scale: Int = 1) -> Int:
     return width * height * scale
 
@@ -112,6 +152,21 @@ zip_longest
 [(Option[Text].Some(value = "a"), Option[Int].Some(value = 0)), (Option[Text].Some(value = "b"), Option[Int].None)]
 ]=])
 
+repl([=[from std import list, iter
+:complete iter.cont
+:complete iter.index
+list.contains(["a", "b"], "b")
+list.index_of(["a", "b", "b"], "b")
+iter.index_of("🌳кот", 'к')
+range(1000000000) |> iter.contains(it, 4)
+]=] 0 [=[contains
+index_of
+true
+Option[UInt[64]].Some(value = 1)
+Option[UInt[64]].Some(value = 1)
+true
+]=])
+
 repl([=[from std import iter, numbers, text
 :complete iter.f
 :help iter.reduce
@@ -120,6 +175,7 @@ iter.reduce(range(0), (a, b) => a + b)
 iter.fold(range(4), 0, (a, n) => a + n)
 iter.try_fold(text.split("3,4", ","), 0, (a, x) => numbers.parse_int(x).map(n => n + a))
 ]=] 0 [=[filter
+filter_map
 find
 fold
 function reduce[S: Iterable[C], C: Iterator[T], T](source: S, combine: (T, T) -> T effects []) -> Option[T]:
@@ -131,15 +187,32 @@ Result[Int, std::numbers::IntParseError].Ok(value = 7)
 ]=])
 
 repl([=[from std import iter, list
+:help iter.filter_map
+range(3) |> iter.filter_map(it, n => Some(n + 1)) |> list.collect
+[Some(1), None, Some(3)] |> iter.filter_map(it, x => Some(x? + 1)) |> list.collect
 :complete iter.li
 :help iter.limit
 range(8) |> iter.filter(it, n => n > 3) |> iter.map(it, n => n * n) |> list.collect
 range(1000000000) |> iter.limit(it, count = 3) |> list.collect
-]=] 0 [=[limit
+]=] 0 [=[function filter_map[S: Iterable[C], C: Iterator[T], T, U](source: S, transform: (T) -> Option[U] effects []) -> FilterMapped[S, C, T, U]:
+Transform on demand, skipping only None. Some(Err(error)) keeps the error.
+[1, 2, 3]
+[2, 4]
+limit
 function limit[S: Iterable[C], C: Iterator[T], T](source: S, count: UInt[64]) -> Limited[S, C, T]:
 Yield at most count items. A zero limit never starts the source.
 [16, 25, 36, 49]
 [0, 1, 2]
+]=])
+
+repl([=[from std import list, numbers, text
+:help list.try_map
+text.split("2,-3,5", ",") |> list.try_map(it, numbers.parse_int)
+text.split("2,x,5", ",") |> list.try_map(it, numbers.parse_int)
+]=] 0 [=[function try_map[T, U, E, S: Iterable[C], C: Iterator[T]](values: S, transform: (T) -> Result[U, E] effects []) -> Result[List[U], E]:
+Transform an iterable in order. Return the first Err without requesting another item.
+Result[List[Int], std::numbers::IntParseError].Ok(value = [2, -3, 5])
+Result[List[Int], std::numbers::IntParseError].Err(error = std::numbers::IntParseError.InvalidSyntax)
 ]=])
 
 repl([=[from std import list, text
@@ -401,17 +474,26 @@ function get(borrow self: Self, key: K) -> Option[V]:
 Returns the stored value or None if the key is absent.
 all
 any
+binary_search
+binary_search_by
 collect
 collect_up_to
+contains
 filter
 find
 fold
+index_of
+lower_bound
+lower_bound_by
 map
+partition_point
 sorted
 sorted_by
 sorted_with
 try_fold
 try_map
+upper_bound
+upper_bound_by
 function map[T, U](values: List[T], transform: (T) -> U effects []) -> List[U]:
 function fold[T, A](values: List[T], initial: A, combine: (A, T) -> A effects []) -> A:
 function square(
@@ -594,7 +676,7 @@ val n = 1
 data.count_byte(n)
 data.count_byte()
 "abc".count_byte(65)
-]=] 1 "count_byte\n1\n" "E_LITERAL.*UInt.8." "E_TYPE.*expected UInt.8." "E_ARGUMENT.*one positional" "E_NAME.*count_byte")
+]=] 1 "contains\ncount_byte\n1\n" "E_LITERAL.*UInt.8." "E_TYPE.*expected UInt.8." "E_ARGUMENT.*one positional" "E_NAME.*count_byte")
 
 repl([=[:complete files.ch
 ]=] 0 "chunks\n")
@@ -626,6 +708,14 @@ repl([=[:complete FileE
 ]=] 0 "FileError\nTimedOut\nTooLarge\nNoSpace\nPublishedWithCleanupError\nWriteFailed\nExited\nSignaled\n")
 # Retained input in private fields does not consume the display budget.
 string(REPEAT "x" 9000 suffix)
+repl("from std import bytes\nval parts = bytes.rsplit(b\"${suffix},a\", b\",\")\n:complete parts.\nparts.next()\n" 0 [=[iter
+next
+Option[(Bytes, std::bytes::RSplit)].Some(value = (b"a", std::bytes::RSplit(...)))
+]=])
+repl("from std import text\nval parts = text.rsplit(\"${suffix},a\", \",\")\n:complete parts.\nparts.next()\n" 0 [=[iter
+next
+Option[(Text, std::text::RSplit)].Some(value = ("a", std::text::RSplit(...)))
+]=])
 repl("from std import text\nval parts = text.split(\"a,${suffix}\", \",\")\n:complete parts.\nparts.next()\n" 0 [=[iter
 next
 Option[(Text, std::text::Split)].Some(value = ("a", std::text::Split(...)))
@@ -657,6 +747,24 @@ First byte outside values at or after start, or the byte length.
 2
 ]=] "E_TYPE.*expected Bytes" "E_TYPE.*expected UInt.64." "E_ARGUMENT.*positional")
 
+repl([=[val data = b"ababa"
+:complete data.rf
+:help data.rfind
+data.rfind(b"aba")
+data.rfind(b"aba", 4)
+data.rfind(b"aba", 2)
+data.rfind("x")
+data.rfind(b"x", true)
+data.rfind()
+]=] 1 [=[rfind
+Bytes.rfind(pattern: Bytes[, stop: UInt[64]]) -> Option[UInt[64]]
+Bytes.rfind(pattern: Bytes, start: UInt[64], stop: UInt[64]) -> Option[UInt[64]]
+Last complete match in [start, stop). Defaults to the whole input.
+Option[UInt[64]].Some(value = 2)
+Option[UInt[64]].Some(value = 0)
+Option[UInt[64]].None
+]=] "E_TYPE.*expected Bytes" "E_TYPE.*expected UInt.64." "E_ARGUMENT.*optional UInt.64. stop")
+
 repl([=[val data = b"abc"
 :complete data.f
 :help data.find
@@ -671,17 +779,17 @@ data.find_any(b"a", 18446744073709551615)
 data.find_any("b")
 data.find_any(b"c", true)
 data.find_any()
-]=] 1 "find\nfind_any\nBytes.find(pattern: Bytes[, start: UInt[64]]) -> Option[UInt[64]]\nOption[UInt[64]].None\nOption[UInt[64]].Some(value = 1)\nOption[UInt[64]].Some(value = 1)\nOption[UInt[64]].Some(value = 1)\nOption[UInt[64]].None\n" "E_TYPE.*expected Bytes" "E_TYPE.*expected UInt.64." "E_ARGUMENT.*positional")
+]=] 1 "find\nfind_any\nBytes.find(pattern: Bytes[, start: UInt[64]]) -> Option[UInt[64]]\nBytes.find(pattern: Bytes, start: UInt[64], stop: UInt[64]) -> Option[UInt[64]]\nOption[UInt[64]].None\nOption[UInt[64]].Some(value = 1)\nOption[UInt[64]].Some(value = 1)\nOption[UInt[64]].Some(value = 1)\nOption[UInt[64]].None\n" "E_TYPE.*expected Bytes" "E_TYPE.*expected UInt.64." "E_ARGUMENT.*positional")
 repl([=[:complete from std.reader import re
 from std import reader
 :complete reader.sk
 :help reader.read
-]=] 0 "read\nread_up_to\nskip\nfunction read[T, S: Input[Result[T, E]], E](inout source: S) -> Result[Option[T], E]:\n")
+]=] 0 "read\nread_up_to\nrecords\nskip\nfunction read[T, S: Input[Result[T, E]], E](inout source: S) -> Result[Option[T], E]:\n")
 repl([=[:complete Inp
 from std import reader
 :complete reader.f
 :complete reader.try_
-]=] 0 "Input\nfold\nfold_by\nfold_by_bounded\ntry_fold\ntry_fold_by\ntry_fold_by_bounded\n")
+]=] 0 "Input\nfold\nfold_by\nfold_by_bounded\nframe_buffer\ntry_fold\ntry_fold_by\ntry_fold_by_bounded\n")
 repl([=[:complete Conte
 struct TestScope:
     name: Text
@@ -1018,21 +1126,113 @@ scalar_length
 label
 label
 and_then
+err
+is_err
+is_ok
 map
 map_error
+ok
 or_else
 recover
+value_or
 to_be_bytes
 to_le_bytes
 to_text
 scalar_length
 ]=])
 
+repl([=[from std import numbers
+"12" |> (s => Ok(numbers.parse_int(s)? + 1))
+"x" |> (s => Ok(numbers.parse_int(s)? + 1))
+]=] 0 [=[Result[Int, std::numbers::IntParseError].Ok(value = 13)
+Result[Int, std::numbers::IntParseError].Err(error = std::numbers::IntParseError.InvalidSyntax)
+]=])
+
+repl([=[from std import numbers
+function positive(n: Int) -> Result[Int, Text]:
+    if n <= 0:
+        return Err("not positive")
+    return Ok(n)
+
+"12" |> (s => positive(numbers.parse_int(s)?))
+"0" |> (s => positive(numbers.parse_int(s)?))
+"x" |> (s => positive(numbers.parse_int(s)?))
+]=] 0 [=[Result[Int, Text | std::numbers::IntParseError].Ok(value = 12)
+Result[Int, Text | std::numbers::IntParseError].Err(error = Text("not positive"))
+Result[Int, Text | std::numbers::IntParseError].Err(error = std::numbers::IntParseError(std::numbers::IntParseError.InvalidSyntax))
+]=])
+
+repl([=[from std import result, iter, numbers, text
+:help result.partition
+result.partition([Ok(2), Err("a"), Ok(1), Err("a")])
+text.split("2,x,3", ",") |> iter.map(it, numbers.parse_int) |> result.partition
+]=] 0 [=[function partition[S: Iterable[C], C: Iterator[Result[T, E]], T, E](source: S) -> (List[T], List[E]):
+Split a finite iterable of results into (values, errors), preserving order within each list.
+([2, 1], ["a", "a"])
+([2, 3], [std::numbers::IntParseError.InvalidSyntax])
+]=])
+
+repl([=[function maybe() -> Option[Result[Int, Text]]:
+    return Some(Ok(3))
+
+:complete maybe().tr
+:help maybe().transpose
+maybe().transpose()
+:complete Some(1).tr
+function attempt() -> Result[Option[Int], Text]:
+    return Err("bad")
+
+:complete attempt().tr
+:help attempt().transpose
+attempt().transpose()
+]=] 0 [=[transpose
+function transpose(self: Self) -> Result[Option[T], E]:
+Move Result outside Option. None becomes Ok(None), and Some(Err(e)) becomes Err(e).
+T = Int, E = Text
+Result[Option[Int], Text].Ok(value = Option[Int].Some(value = 3))
+transpose
+function transpose(self: Self) -> Option[Result[T, E]]:
+Move Option outside Result. Ok(None) becomes None, and Err(e) becomes Some(Err(e)).
+T = Int, E = Text
+Option[Result[Int, Text]].Some(value = Result[Int, Text].Err(error = "bad"))
+]=])
+
 # Propagation outside a pipeline lambda targets the cell. Inside, it targets the lambda.
 repl([=[[1] |> (items => items.get(0))?
 [1] |> (items => items.get(0)?)
+[1] |> (items => Some(items.get(0)? + 1))
+[1] |> (items => Some(items.get(1)? + 1))
 [1].get(0).ok_or("missing")?
-]=] 1 "1\n" "Choose an error for None" "Handle Some and None with match")
+]=] 1 "Option[Int].Some(value = 2)\nOption[Int].None\n1\n" "Choose an error for None"
+    "lambda to return Option, found Int" "lambda result inferred here")
+
+repl([=[:complete "a".strip_
+:help "a".strip_prefix
+]=] 0 [=[strip_prefix
+strip_suffix
+Text.strip_prefix(prefix: Text) -> Option[Text]
+Remove one exact match. None if absent.
+]=])
+
+repl([=[:complete b"a".split_o
+:help b"a".rsplit_once
+:help b"a".strip_suffix
+:help b"a".eq_ignore_ascii_case
+]=] 0 [=[split_once
+Bytes.rsplit_once(separator: Bytes) -> Option[(Bytes, Bytes)]
+Split at the last match. Empty or absent separator gives None.
+Bytes.strip_suffix(suffix: Bytes) -> Option[Bytes]
+Remove one exact match. None if absent.
+Bytes.eq_ignore_ascii_case(other: Bytes) -> Bool
+Compare ignoring ASCII letter case only.
+]=])
+
+repl([=[:complete "a".split_o
+:help "a".rsplit_once
+]=] 0 [=[split_once
+Text.rsplit_once(separator: Text) -> Option[(Text, Text)]
+Split at the last match. Empty or absent separator gives None.
+]=])
 
 repl([=[:complete [1,2].get(0).
 :type [1].get(0).ok_or_else(() => "oops")
@@ -1041,10 +1241,15 @@ repl([=[:complete [1,2].get(0).
 :type [1].get(1).map(n => f"{n}")
 [1].get(1).or_else(() => Some(3)).value_or_else(() => 0)
 ]=] 0 [=[and_then
+filter
+is_none
+is_some
+is_some_and
 map
 ok_or
 ok_or_else
 or_else
+value_or
 value_or_else
 Result[Int, Text]
 function ok_or[E](self: Self, error: E) -> Result[T, E]:
@@ -1064,6 +1269,8 @@ repl([=[:help files.read_text("notes.txt")
 :help "abc".scalar_length
 :help [1,2].get
 :help [1,2].append
+:help [1,2].insert
+:help [1,2].remove_at
 :complete (42 as UInt[16]).to_
 :help (42 as UInt[16]).to_be_bytes
 :complete (1.5).to_
@@ -1092,10 +1299,15 @@ function noisy() -> Text:
 :help console.write_line("not printed").recover
 ]=] 0 [=[Result[Text, FileError]
   and_then
+  err
+  is_err
+  is_ok
   map
   map_error
+  ok
   or_else
   recover
+  value_or
 function map_error[F](self: Self, transform: (E) -> F effects []) -> Result[T, F]:
 Transform only the error. A successful value passes through unchanged.
 T = Text, E = FileError
@@ -1105,6 +1317,10 @@ Text.scalar_length() -> UInt[64]
 List[Int].get(index) -> Option[Int]
 List[Int].append(value: Int) -> Unit
 Requires a mutable list.
+List[Int].insert(index, value: Int) -> Unit
+Requires a mutable list. The index must be between zero and length(), inclusive.
+List[Int].remove_at(index) -> Int
+Removes and returns the element at an existing index. Requires a mutable list.
 to_be_bytes
 to_le_bytes
 UInt[16].to_be_bytes() -> Bytes
@@ -1263,6 +1479,8 @@ Result[Option[std::json::Value], std::json::ParseError].Ok(value = Option[std::j
 
 repl([=[:complete @derive(D
 :complete @derive(Deserialize, S
+:complete @derive(Serialize, St
+:complete @derive(StrictDeserialize, S
 from std import json
 @derive(Deserialize)
 struct Value:
@@ -1271,6 +1489,8 @@ struct Value:
 json.deserialize::[Value]("{\"code\":9}", 1, 2)
 json.deserialize::[Value]("{\"code\":256}", 1, 2)
 ]=] 0 [=[Deserialize
+Serialize
+StrictDeserialize
 Serialize
 Result[Value, std::json::BindError].Ok(value = Value(code = 9))
 Result[Value, std::json::BindError].Err(error = std::json::BindError.OutOfRange(offset = 8))
@@ -1282,3 +1502,60 @@ xs[
     0] += 2
 xs
 ]=] 0 "[3, 2]\n")
+
+repl([=[from std import numbers
+:complete numbers.pa
+:help numbers.parse_int_limited
+numbers.parse_int_limited("+07", max_digits = 1)
+]=] 0 [=[parse_int
+parse_int_limited
+function parse_int_limited(value: Text, max_digits: UInt[64]) -> Result[Int, IntParseError]:
+Count digits including leading zeros, excluding the sign. Stop at the first excess digit.
+Result[Int, std::numbers::IntParseError].Err(error = std::numbers::IntParseError.TooLong)
+]=])
+
+repl([=[:help "1".parse_int
+"256".parse_int::[UInt[8]]()
+]=] 0 [=[Text.parse_int::[T]([max_bytes: UInt[64]]) -> Result[T, IntegerParseError]
+Decimal Int[N] or UInt[N] with an optional sign.
+Result[UInt[8], IntegerParseError].Err(error = IntegerParseError.OutOfRange)
+]=])
+
+repl([=[:help "1".parse_float
+"1.0".parse_float::[Float[64]](max_bytes = 2)
+]=] 0 [=[Text.parse_float::[F]([max_bytes: UInt[64]]) -> Result[F, FloatParseError]
+Result[Float[64], FloatParseError].Err(error = FloatParseError.TooLong)
+]=])
+
+repl([=[:complete "abc".tri
+:help "abc".trim
+"  abc　".trim()
+]=] 0 [=[trim
+trim_byte_range
+Text.trim() -> Text
+Remove leading and trailing Unicode whitespace.
+"abc"
+]=])
+
+repl([=[:complete "abc".slice_b
+:help "abc".slice_bytes
+"猫".slice_bytes(0, 1)
+]=] 0 [=[slice_bytes
+Text.slice_bytes(start: UInt[64], stop: UInt[64]) -> Option[Text]
+Half-open UTF-8 byte range. Returns None for invalid bounds or incomplete scalars.
+Option[Text].None
+]=])
+
+repl([=[:complete "abc".find_b
+:complete "abc".rfind_b
+:help "abc".find_byte_offset
+:help "abc".rfind_byte_offset
+"猫a".find_byte_offset("a")
+]=] 0 [=[find_byte_offset
+rfind_byte_offset
+Text.find_byte_offset(pattern: Text[, start: UInt[64]]) -> Option[UInt[64]]
+First UTF-8 byte offset at or after start. Invalid boundaries give None.
+Text.rfind_byte_offset(pattern: Text[, stop: UInt[64]]) -> Option[UInt[64]]
+Last UTF-8 byte offset of a match entirely before stop. Invalid boundaries give None.
+Option[UInt[64]].Some(value = 3)
+]=])

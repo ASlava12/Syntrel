@@ -28,6 +28,7 @@ struct syntrel_list {
     std::vector<uint8_t> slots;
     uint64_t pins{1};
     bool identity{};
+    bool written{}; // modified in this execution's private list context
     syntrel_list *previous{},*next{};
 };
 struct syntrel_list_builder {
@@ -142,6 +143,59 @@ int32_t preflight(syntrel_list_context* c,Charge acquire,Charge release,Charge& 
 void commit(syntrel_list_context* c,Charge post) {
     auto set=[](syntrel_payload_account* a,uint64_t n) {if(a){a->live=n;a->peak=std::max(a->peak,n);}};
     set(c->big.account,post.bigint);set(c->blob.account,post.blob);set(&c->account,post.list);
+}
+// Even a single list can own BigInt and Text leaves. Check the entire
+// batch before changing any root's pin count or any account.
+template<bool Drop,class... More>
+int32_t transfer_lists(syntrel_list_context* c,syntrel_list* a,More... more) {
+    Charge amount=a?a->charge:Charge{},post;
+    (add(amount,more?more->charge:Charge{}),...);
+    auto code=preflight(c,Drop?Charge{}:amount,Drop?amount:Charge{},post);
+    if (code!=SYNTREL_OK) return c->status=code;
+    auto apply=[&](syntrel_list* value) {
+        Ref ref{value,SYNTREL_PAYLOAD_LIST};
+        if constexpr (Drop) unpin(c,ref);
+        else pin(c,ref);
+    };
+    apply(a);
+    (apply(more),...);
+    commit(c,post);
+    return c->status=SYNTREL_OK;
+}
+Charge measure_mixed(syntrel_list_context* c,void* big,void* x,void* y,syntrel_list* a,syntrel_list* b) {
+    Charge amount{};
+    if (big) amount.bigint=c->big.ops->measure(big);
+    if (x) amount.blob=c->blob.ops->measure(x);
+    if (y) amount.blob=sat_add(amount.blob,c->blob.ops->measure(y));
+    if (a) add(amount,a->charge);
+    if (b) add(amount,b->charge);
+    return amount;
+}
+template<bool Drop>
+void apply_mixed(syntrel_list_context* c,void* big,void* x,void* y,syntrel_list* a,syntrel_list* b) {
+    auto leaf=[](const syntrel_payload_domain& d,void* v) {
+        if (!v) return;
+        if constexpr (Drop) d.ops->unpin(d.context,v);
+        else d.ops->pin(v);
+    };
+    leaf(c->big,big);
+    leaf(c->blob,x);
+    leaf(c->blob,y);
+    for (auto* list:{a,b}) if (list) {
+        if constexpr (Drop) unpin(c,{list,SYNTREL_PAYLOAD_LIST});
+        else ++list->pins;
+    }
+}
+template<bool Drop>
+int32_t transfer_mixed(syntrel_list_context* c,void* big,void* x,void* y,syntrel_list* a,syntrel_list* b) {
+    if (!big && !x && !y && !a && !b) return c->status=SYNTREL_OK;
+    if ((big && !c->big.ops) || ((x || y) && !c->blob.ops)) return c->status=SYNTREL_INTERNAL;
+    Charge amount=measure_mixed(c,big,x,y,a,b),post;
+    auto code=preflight(c,Drop?Charge{}:amount,Drop?amount:Charge{},post);
+    if (code!=SYNTREL_OK) return c->status=code;
+    apply_mixed<Drop>(c,big,x,y,a,b);
+    commit(c,post);
+    return c->status=SYNTREL_OK;
 }
 bool work_fits(syntrel_list_context* c,Charge amount,uint64_t& work) {
     work=0;
@@ -383,7 +437,7 @@ enum class AppendMode { Exclusive, CheckPins, Detach };
 // A single element and a list suffix share the same allocation, copy
 // and pin transaction. The payload is borrowed until publication.
 static syntrel_list* extend_consuming(syntrel_list_context* c,syntrel_list* a,const uint8_t* slot,
-                                       const syntrel_list* suffix,AppendMode mode) {
+                                       const syntrel_list* suffix,AppendMode mode,uint64_t shift=0) {
     if (!a || a->identity || !a->pins || (mode==AppendMode::Exclusive && a->pins!=1) ||
         (suffix?(suffix->identity || suffix->descriptor!=a->descriptor):!slot)) return fail(c,SYNTREL_INTERNAL);
     const auto count=suffix?suffix->count:1;
@@ -401,9 +455,10 @@ static syntrel_list* extend_consuming(syntrel_list_context* c,syntrel_list* a,co
         encoded=d->encoded_size(slot);
     }
     if (auto code=preflight(c,delta,{},post);code!=SYNTREL_OK) return fail(c,code);
-    const bool detach=mode==AppendMode::Detach || a->pins!=1;
+    const bool detach=(mode==AppendMode::Detach && !a->written) || a->pins!=1;
     auto cost=delta;
     if (detach) add(cost,a->charge);
+    else if (shift) add(cost,{0,0,sat_mul(shift,d->logical_slot)});
     if (!work_fits(c,cost,work)) return fail(c,SYNTREL_LIST_WORK);
     if (a->count+count>c->physical_limit/d->stride) return fail(c,SYNTREL_LIST_PHYSICAL);
     const auto offset=a->count*d->stride;
@@ -435,6 +490,7 @@ static syntrel_list* extend_consuming(syntrel_list_context* c,syntrel_list* a,co
         for (auto i=detach?uint64_t{0}:a->count;i<length;++i)
             each_leaf(d,at(out,i),[&](Ref r){pin(c,r);});
         out->count=length;
+        out->written=true;
         out->wire_bytes=sat_add(a->wire_bytes,encoded);
         out->charge=a->charge;
         add(out->charge,delta);
@@ -449,6 +505,98 @@ static syntrel_list* extend_consuming(syntrel_list_context* c,syntrel_list* a,co
     } catch (const std::bad_alloc&) {return fail(c,SYNTREL_LIST_MEMORY);}
       catch (const std::length_error&) {return fail(c,SYNTREL_LIST_MEMORY);}
 }
+static syntrel_list* remove_copy(syntrel_list_context* c,const syntrel_list* a,uint64_t pos,syntrel_list* consumed) {
+    return build(c,a->descriptor,a->count-1,true,[&](uint64_t i){
+        return at(a,i+(i>=pos));
+    },false,consumed);
+}
+syntrel_list* syntrel_list_remove_at(syntrel_list_context* c,const syntrel_list* a,int64_t index) {
+    if (!a || a->identity || !a->pins) return fail(c,SYNTREL_INTERNAL);
+    if (index<0 || static_cast<uint64_t>(index)>=a->count) return fail(c,SYNTREL_INDEX);
+    return remove_copy(c,a,index,nullptr);
+}
+syntrel_list* syntrel_list_remove_at_cow(syntrel_list_context* c,syntrel_list* a,int64_t index,uint32_t local) {
+    if (!a || a->identity || !a->pins) return fail(c,SYNTREL_INTERNAL);
+    if (index<0 || static_cast<uint64_t>(index)>=a->count) return fail(c,SYNTREL_INDEX);
+    const auto pos=static_cast<uint64_t>(index);
+    if ((!local && !a->written) || a->pins!=1) {
+        auto* out=remove_copy(c,a,pos,a);
+        if (out) out->written=true;
+        return out;
+    }
+    const auto* d=a->descriptor;
+    auto* old=a->slots.data()+pos*d->stride;
+    Charge removed{0,0,d->logical_slot},post;
+    if (!measure_slot(c,d,old,removed)) return fail(c,SYNTREL_INTERNAL);
+    if (auto code=preflight(c,{},removed,post);code!=SYNTREL_OK) return fail(c,code);
+    uint64_t work=0;
+    if (!work_fits(c,{0,0,sat_mul(a->count-pos,d->logical_slot)},work)) return fail(c,SYNTREL_LIST_WORK);
+
+    // Saturation is not invertible. Recalculate before releasing any child.
+    if (a->wire_bytes==maximum) {
+        uint64_t wire=8;
+        for (uint64_t i=0;i<a->count;++i)
+            if (i!=pos) wire=sat_add(wire,d->encoded_size(at(a,i)));
+        a->wire_bytes=wire;
+    } else a->wire_bytes-=d->encoded_size(old);
+    // A vanished final chunk must not contribute to a later replacement.
+    if (!a->summary.nodes.empty()) {
+        c->physical-=a->summary.nodes.size()*sizeof(SlotSummary);
+        a->summary={};
+    }
+    each_leaf(d,old,[&](Ref r){unpin(c,r);});
+    --a->count;
+    if (pos<a->count) std::memmove(old,old+d->stride,(a->count-pos)*d->stride);
+    if (!a->count) {
+        c->physical-=a->slots.size();
+        std::vector<uint8_t>().swap(a->slots);
+    }
+    a->charge.bigint-=removed.bigint;
+    a->charge.blob-=removed.blob;
+    a->charge.list-=removed.list;
+    a->written=true;
+    c->work+=work;
+    commit(c,post);c->status=SYNTREL_OK;
+    return a;
+}
+static syntrel_list* insert_copy(syntrel_list_context* c,const syntrel_list* a,uint64_t pos,
+                                 const uint8_t* slot,syntrel_list* consumed) {
+    return build(c,a->descriptor,sat_add(a->count,1),true,[&](uint64_t i){
+        return i==pos?slot:at(a,i-(i>pos));
+    },false,consumed);
+}
+syntrel_list* syntrel_list_insert(syntrel_list_context* c,const syntrel_list* a,int64_t index,const uint8_t* slot) {
+    if (!a || a->identity || !a->pins || !slot) return fail(c,SYNTREL_INTERNAL);
+    if (index<0 || static_cast<uint64_t>(index)>a->count) return fail(c,SYNTREL_INDEX);
+    return insert_copy(c,a,index,slot,nullptr);
+}
+syntrel_list* syntrel_list_insert_cow(syntrel_list_context* c,syntrel_list* a,int64_t index,
+                                     const uint8_t* slot,uint32_t local) {
+    if (!a || a->identity || !a->pins || !slot) return fail(c,SYNTREL_INTERNAL);
+    if (index<0 || static_cast<uint64_t>(index)>a->count) return fail(c,SYNTREL_INDEX);
+    const auto pos=static_cast<uint64_t>(index);
+    if ((!local && !a->written) || a->pins!=1) {
+        auto* out=insert_copy(c,a,pos,slot,a);
+        if (out) out->written=true;
+        return out;
+    }
+    const auto shift=a->count-pos;
+    // Append first: checks and allocation precede the non-throwing move.
+    // The slot may point inside the original allocation.
+    auto* out=extend_consuming(c,a,slot,nullptr,AppendMode::Exclusive,shift);
+    if (!out || !shift) return out;
+    const auto stride=out->descriptor->stride;
+    auto* first=out->slots.data()+pos*stride;
+    auto* last=first+shift*stride;
+    uint8_t temp[256];
+    if (stride<=sizeof(temp)) {
+        std::memcpy(temp,last,stride);
+        std::memmove(first+stride,first,shift*stride);
+        std::memcpy(first,temp,stride);
+    } else std::rotate(first,last,last+stride);
+    out->summary.indexed=std::min(out->summary.indexed,static_cast<std::size_t>(pos));
+    return out;
+}
 syntrel_list* syntrel_list_concat_cow(syntrel_list_context* c,syntrel_list* a,const syntrel_list* b,uint32_t local) {
     return extend_consuming(c,a,nullptr,b,local?AppendMode::CheckPins:AppendMode::Detach);
 }
@@ -458,8 +606,11 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     if (index<0 || static_cast<uint64_t>(index)>=a->count) return fail(c,SYNTREL_INDEX);
     const auto pos=static_cast<uint64_t>(index);
     const auto* d=a->descriptor;
-    if (!local || a->pins!=1)
-        return build(c,d,a->count,true,[&](uint64_t i){return i==pos?slot:at(a,i);},false,a);
+    if ((!local && !a->written) || a->pins!=1) {
+        auto* out=build(c,d,a->count,true,[&](uint64_t i){return i==pos?slot:at(a,i);},false,a);
+        if (out) out->written=true;
+        return out;
+    }
 
     auto* old=a->slots.data()+pos*d->stride;
     Charge before{},after{},post;
@@ -494,6 +645,7 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     std::memmove(old,slot,d->stride);
     a->charge.bigint-=before.bigint;a->charge.blob-=before.blob;a->charge.list-=before.list;
     add(a->charge,after);
+    a->written=true;
     c->work+=work;
     commit(c,post);c->status=SYNTREL_OK;
     return a;
@@ -523,6 +675,43 @@ syntrel_list* syntrel_array_slice(syntrel_list_context* c,const syntrel_list_des
     if (!d || !slots || mask>7 || count>UINT32_MAX || (stride && count>SIZE_MAX/stride) ||
         d->stride!=std::max<uint64_t>(1,stride)) return fail(c,SYNTREL_INTERNAL);
     return slice(c,d,count,mask,start,stop,step,[&](uint64_t i){return slots+i*stride;});
+}
+int32_t syntrel_list_retain_one(syntrel_list_context* c,syntrel_list* v) {
+    return transfer_lists<false>(c,v);
+}
+int32_t syntrel_list_release_one(syntrel_list_context* c,syntrel_list* v) {
+    return transfer_lists<true>(c,v);
+}
+int32_t syntrel_list_retain_pair(syntrel_list_context* c,syntrel_list* a,syntrel_list* b) {
+    return transfer_lists<false>(c,a,b);
+}
+int32_t syntrel_list_release_pair(syntrel_list_context* c,syntrel_list* a,syntrel_list* b) {
+    return transfer_lists<true>(c,a,b);
+}
+int32_t syntrel_list_retain_triple(syntrel_list_context* c,syntrel_list* a,syntrel_list* b,syntrel_list* d) {
+    return transfer_lists<false>(c,a,b,d);
+}
+int32_t syntrel_list_release_triple(syntrel_list_context* c,syntrel_list* a,syntrel_list* b,syntrel_list* d) {
+    return transfer_lists<true>(c,a,b,d);
+}
+int32_t syntrel_list_exchange(syntrel_list_context* c,void* big_in,void* blob_in,syntrel_list* list_in,
+                              void* big_out,void* blob_out,syntrel_list* list_out) {
+    if (((big_in || big_out) && !c->big.ops) || ((blob_in || blob_out) && !c->blob.ops))
+        return c->status=SYNTREL_INTERNAL;
+    Charge incoming=measure_mixed(c,big_in,blob_in,nullptr,list_in,nullptr);
+    Charge outgoing=measure_mixed(c,big_out,blob_out,nullptr,list_out,nullptr),post;
+    if (auto code=preflight(c,incoming,outgoing,post);code!=SYNTREL_OK) return c->status=code;
+    // The outgoing list may be the only physical owner of an incoming leaf.
+    apply_mixed<false>(c,big_in,blob_in,nullptr,list_in,nullptr);
+    apply_mixed<true>(c,big_out,blob_out,nullptr,list_out,nullptr);
+    commit(c,post);
+    return c->status=SYNTREL_OK;
+}
+int32_t syntrel_list_retain_mixed(syntrel_list_context* c,void* big,void* x,void* y,syntrel_list* a,syntrel_list* b) {
+    return transfer_mixed<false>(c,big,x,y,a,b);
+}
+int32_t syntrel_list_release_mixed(syntrel_list_context* c,void* big,void* x,void* y,syntrel_list* a,syntrel_list* b) {
+    return transfer_mixed<true>(c,big,x,y,a,b);
 }
 int32_t syntrel_list_transfer(syntrel_list_context* c,const Ref* acquire,uint64_t n,const Ref* release,uint64_t m) {
     if ((n && !acquire) || (m && !release)) return c->status=SYNTREL_INTERNAL;

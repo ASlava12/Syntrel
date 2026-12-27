@@ -14,6 +14,18 @@ target_compile_options(lang-session-tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME session COMMAND lang-session-tests)
 
 if(UNIX)
+    add_executable(lang-tcp-tests tcp_runtime_tests.cpp)
+    target_link_libraries(lang-tcp-tests PRIVATE lang_files_runtime Threads::Threads)
+    add_test(NAME tcp_runtime COMMAND lang-tcp-tests)
+    add_executable(lang-tcp-poll-tests tcp_runtime_tests.cpp ../runtime/tcp.cpp)
+    target_compile_definitions(lang-tcp-poll-tests PRIVATE SYNTREL_TCP_POLL)
+    target_link_libraries(lang-tcp-poll-tests PRIVATE lang_files_runtime Threads::Threads)
+    add_test(NAME tcp_poll_runtime COMMAND lang-tcp-poll-tests)
+    add_executable(lang-tcp-read-tests tcp_read_tests.cpp ../runtime/tcp.cpp)
+    target_link_libraries(lang-tcp-read-tests PRIVATE lang_blob_runtime Threads::Threads)
+    add_test(NAME tcp_read_runtime COMMAND lang-tcp-read-tests)
+    set_tests_properties(tcp_runtime tcp_poll_runtime tcp_read_runtime PROPERTIES TIMEOUT 20)
+
     add_executable(lang-native-tests native_tests.cpp)
     target_link_libraries(lang-native-tests PRIVATE lang_jit ${CMAKE_DL_LIBS})
     add_dependencies(lang-native-tests lang_bigint_runtime lang_blob_runtime lang_list_runtime lang_console_runtime lang_float_runtime)
@@ -634,6 +646,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_test_runner COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_test_runner.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_test_runner PROPERTIES TIMEOUT 60)
+    add_test(NAME cli_project_entry COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_project_entry.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_project_entry PROPERTIES TIMEOUT 90)
     add_test(NAME cli_package_scale COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_package_scale.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_package_scale PROPERTIES TIMEOUT 120)
@@ -683,12 +698,38 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_nesting COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_nesting.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_nesting PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_match_coverage COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_match_coverage.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_match_nested COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_match_nested.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_match_nested PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_match_sequences COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_match_sequences.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_match_sequences PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_match_examples COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_match_examples.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_method_hints COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_method_hints.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_primitive_extensions COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_primitive_extensions.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_text_extensions COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_text_extensions.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_receiver_context COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_receiver_context.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_argument_types COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_argument_types.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_constants COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_constants.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_constants PROPERTIES TIMEOUT 120)
     add_test(NAME cli_chains COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_chains.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_chains PROPERTIES TIMEOUT 180)
     add_test(NAME cli_large_arrays COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_large_arrays.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_large_arrays PROPERTIES TIMEOUT 180)
+    add_test(NAME cli_wide_calls COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_wide_calls.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_wide_calls PROPERTIES TIMEOUT 180)
     add_test(NAME cli_deep_types COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_deep_types.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_deep_types PROPERTIES TIMEOUT 180)
@@ -701,6 +742,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_float_bytes COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_float_bytes.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_float_bytes PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_float_decimal COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_float_decimal.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_float_decimal PROPERTIES TIMEOUT 120)
     add_test(NAME cli_integer_bytes COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_integer_bytes.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_integer_bytes PROPERTIES TIMEOUT 120)
@@ -727,6 +771,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_text_fields.py" "$<TARGET_FILE:syntrel>"
         "${PROJECT_SOURCE_DIR}/examples/working/ctest_summary.lsyn")
     set_tests_properties(cli_text_fields PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_bytes_split COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_bytes_split.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_bytes_split PROPERTIES TIMEOUT 90)
     add_test(NAME cli_large_values COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_large_values.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_large_values PROPERTIES TIMEOUT 120)
@@ -737,6 +784,10 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_log_summary.py" "$<TARGET_FILE:syntrel>"
         "${PROJECT_SOURCE_DIR}/examples/working/log_summary.lsyn")
     set_tests_properties(cli_log_summary PROPERTIES TIMEOUT 180)
+    add_test(NAME cli_log_channels COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_log_channels.py" "$<TARGET_FILE:syntrel>"
+        "${PROJECT_SOURCE_DIR}/examples/working/log_summary.lsyn")
+    set_tests_properties(cli_log_channels PROPERTIES TIMEOUT 90)
     add_test(NAME cli_log_session COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_log_session.py" "$<TARGET_FILE:syntrel>"
         "${PROJECT_SOURCE_DIR}/examples/working/log_summary.lsyn")
@@ -768,6 +819,22 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_file_limits COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_file_limits.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_file_limits PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_tcp COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_tcp.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_edge_http COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/examples/edge/http/native_check.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_kv COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/examples/kv/check.py" "$<TARGET_FILE:syntrel>" journal)
+    add_test(NAME cli_kv_index COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/examples/kv/check.py" "$<TARGET_FILE:syntrel>" index)
+    add_test(NAME cli_kv_checkpoint COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/examples/kv/check_checkpoint.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_kv_service COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/examples/kv/check_service.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_tcp cli_edge_http cli_kv_service cli_kv cli_kv_index cli_kv_checkpoint PROPERTIES TIMEOUT 150)
+    add_test(NAME cli_json_files COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_files.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_json_files PROPERTIES TIMEOUT 180)
     add_test(NAME cli_json_byte_binding COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_byte_binding.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_json_arrays cli_json_document PROPERTIES TIMEOUT 120)
@@ -816,6 +883,13 @@ endif()
 option(LANG_FUZZ_COLLECTIONS "Build an isolated libFuzzer driver for Array and List ABI" OFF)
 if(LANG_FUZZ_COLLECTIONS)
     lang_runtime_fuzzer(collections 320 ../runtime/list.cpp ../runtime/list_wire.cpp)
+endif()
+
+option(LANG_ASAN_RUNTIME "Run standalone runtime tests under ASan and UBSan" OFF)
+if(LANG_ASAN_RUNTIME)
+    add_test(NAME runtime_asan_ubsan COMMAND "${CMAKE_COMMAND}" -E env "CXX=${CMAKE_CXX_COMPILER}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../run-runtime-sanitizers.sh")
+    set_tests_properties(runtime_asan_ubsan PROPERTIES TIMEOUT 360 LABELS "asan;ubsan")
 endif()
 
 option(LANG_TSAN_RUNTIME "Run standalone threaded runtime tests under ThreadSanitizer" OFF)

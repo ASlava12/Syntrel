@@ -1,0 +1,141 @@
+module http1
+from std import bytes, text, reader
+
+# HTTP/1.1 request headers on a persistent connection. No body or forwarding.
+public struct Request:
+    method: Text
+    host: Text
+    path: Text
+    close: Bool
+
+# Allowed bytes in field names, request lines and field values.
+const HEADER_NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
+
+function printable_ascii() -> Bytes:
+    var values = array.fill(0 as UInt[8], 95)
+    for byte in range(32 as UInt[8], 127):
+        values[byte - 32] = byte
+    return values.to_bytes()
+
+const PRINTABLE = printable_ascii()
+const FIELD_VALUE = PRINTABLE + b"\t"
+
+function authority(raw: Text) -> Option[Text]:
+    val value = raw.trim()
+    for b in value.encode_utf8():
+        if b <= 32 or b == 47 or b == 64 or b == 35 or b == 63:
+            return None
+    match value.split_once(":"):
+        case None:
+            return Some(value.ascii_lower())
+        case Some((host, port)):
+            # HTTP ports contain digits only. The numeric parser also accepts signs.
+            if port.is_empty() or port[0] == '+' or port[0] == '-':
+                return None
+            ignore port.parse_int::[UInt[16]](max_bytes = 5).ok()?
+            return Some(host.ascii_lower())
+
+public function parse(raw: Text) -> Option[Request]:
+    return parse_bytes(raw.encode_utf8())
+
+function parse_bytes(raw: Bytes) -> Option[Request]:
+    val (first, fields) = raw.split_once(b"\r\n")?
+    if first.skip_any(PRINTABLE) != first.byte_length():
+        return None
+    val line = first.decode_utf8().ok()?
+    val (method, tail) = line.split_once(" ")?
+    val (target, version) = tail.split_once(" ")?
+    if version != "HTTP/1.1" or method.is_empty() or not target.starts_with("/") or target.contains("#"):
+        return None
+    val path = match target.split_once("?"):
+        case Some((base, _)):
+            base
+        case None:
+            target
+    var close = false
+    var host: Option[Text] = None
+    for field in bytes.split(fields, b"\r\n"):
+        val (key, value) = field.split_once(b":")?
+        if key.is_empty() or key.skip_any(HEADER_NAME) != key.byte_length():
+            return None
+        if value.skip_any(FIELD_VALUE) != value.byte_length():
+            return None
+        if key.eq_ignore_ascii_case(b"connection"):
+            for option in text.split(value.decode_utf8().ok()?, ","):
+                if option.trim().eq_ignore_ascii_case("close"):
+                    close = true
+        if key.eq_ignore_ascii_case(b"host"):
+            if host.is_some():
+                return None
+            host = Some(authority(value.decode_utf8().ok()?)?)
+        if key.eq_ignore_ascii_case(b"transfer-encoding") or key.eq_ignore_ascii_case(b"content-length"):
+            return None
+    val name = host.filter(value => not value.is_empty())?
+    return Some(Request(method, name, path, close))
+
+public enum Frame:
+    Partial(buffer: reader.FrameBuffer)
+    Invalid
+    Complete(request: Request, rest: Bytes)
+
+const HEADER_LIMIT: UInt[64] = 16384
+
+function decode(header: Bytes, rest: Bytes) -> Frame:
+    match parse_bytes(header):
+        case None:
+            return Frame.Invalid
+        case Some(request):
+            return Frame.Complete(request, rest)
+
+public function resume(buffer: reader.FrameBuffer, chunk: Bytes) -> Frame:
+    var stream = buffer
+    match stream.push(chunk):
+        case Err(_):
+            return Frame.Invalid
+        case Ok(None):
+            return Frame.Partial(stream)
+        case Ok(Some((header, rest))):
+            return decode(header, rest)
+
+public function frame(bytes: Bytes) -> Frame:
+    # Complete requests need no persistent state.
+    val separator = b"\r\n\r\n"
+    match bytes.find(separator):
+        case None:
+            if bytes.byte_length() >= HEADER_LIMIT:
+                return Frame.Invalid
+            match reader.frame_buffer(separator, max_bytes = HEADER_LIMIT):
+                case Ok(buffer):
+                    return resume(buffer, bytes)
+                case Err(_):
+                    return Frame.Invalid
+        case Some(end):
+            val stop = end + separator.byte_length()
+            if stop > HEADER_LIMIT:
+                return Frame.Invalid
+            return decode(bytes[:end], bytes[stop:])
+
+public function response(status: Int, body: Text, head: Bool, close: Bool) -> Bytes:
+    val reason = match status:
+        case 200:
+            "OK"
+        case 404:
+            "Not Found"
+        case 405:
+            "Method Not Allowed"
+        case 421:
+            "Misdirected Request"
+        case _:
+            "Bad Request"
+    val extra = if status == 405:
+        "Allow: GET, HEAD\r\n"
+    else:
+        ""
+    val connection = if close:
+        "close"
+    else:
+        "keep-alive"
+    val header = f"HTTP/1.1 {status} {reason}\r\n{extra}Connection: {connection}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {body.byte_length()}\r\n\r\n"
+    if head:
+        return header.encode_utf8()
+    return (header + body).encode_utf8()

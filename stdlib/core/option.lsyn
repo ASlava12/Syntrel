@@ -1,4 +1,20 @@
 extend[T] Option[T]:
+    ## Test for Some without inspecting the payload.
+    function is_some(self: Self) -> Bool:
+        match self:
+            case Some(_):
+                return true
+            case None:
+                return false
+
+    ## Test for None without inspecting the payload.
+    function is_none(self: Self) -> Bool:
+        match self:
+            case Some(_):
+                return false
+            case None:
+                return true
+
     ## Transform the value inside Some. Skip the callback for None.
     function map[U](self: Self, transform: (T) -> U effects []) -> Option[U]:
         match self:
@@ -6,6 +22,24 @@ extend[T] Option[T]:
                 return Some(transform(value))
             case None:
                 return None
+
+    ## Keep Some only when the predicate accepts its value. Skip the predicate for None.
+    function filter(self: Self, predicate: (T) -> Bool effects []) -> Option[T]:
+        match self:
+            case Some(value):
+                if predicate(value):
+                    return Some(value)
+                return None
+            case None:
+                return None
+
+    ## Test the value inside Some. Return false for None without calling the predicate.
+    function is_some_and(self: Self, predicate: (T) -> Bool effects []) -> Bool:
+        match self:
+            case Some(value):
+                return predicate(value)
+            case None:
+                return false
 
     ## Return the next operation's Option for Some, or None without calling it.
     function and_then[U](self: Self, next: (T) -> Option[U] effects []) -> Option[U]:
@@ -22,6 +56,14 @@ extend[T] Option[T]:
                 return Some(value)
             case None:
                 return fallback()
+
+    ## Return the value in Some or the already evaluated fallback.
+    function value_or(self: Self, fallback: T) -> T:
+        match self:
+            case Some(value):
+                return value
+            case None:
+                return fallback
 
     ## Return the stored value or compute a default only for None.
     function value_or_else(self: Self, fallback: () -> T effects []) -> T:
@@ -46,3 +88,12 @@ extend[T] Option[T]:
                 return Ok(value)
             case None:
                 return Err(make_error())
+
+extend[T, E] Option[Result[T, E]]:
+    ## Move Result outside Option. None becomes Ok(None), and Some(Err(e)) becomes Err(e).
+    function transpose(self: Self) -> Result[Option[T], E]:
+        match self:
+            case Some(item):
+                return Ok(Some(item?))
+            case None:
+                return Ok(None)

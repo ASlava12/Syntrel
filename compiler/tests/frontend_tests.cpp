@@ -95,17 +95,27 @@ function main(n: Int) -> Int:
 }
 void repl_input() {
     auto parse=[](std::string_view text){return frontend::parse_cell(text,"<repl>");};
-    for (auto text:{"xs[\n","xs[row[0]\n","function f():\n    xs[0][\n","xs[\"\"\"open\n",
+    auto local=[](std::string_view text){return frontend::parse_cell(text,"<repl>",frontend::local_input);};
+    const std::string opens(10000,'('),closes(10000,')');
+    check(!local(opens+"\n").complete,"unclosed group can continue on another line");
+    check(local(opens+"\n42\n"+closes+"\n").complete,"completed group collapses");
+    check(!local("function id(x: "+opens+"\n").complete,"grouped parameter type can continue");
+    check(local("function id(x: "+opens+"\nInt"+closes+") -> Int:\n    return x\n").complete,
+          "completed parameter type collapses");
+    rejects("E_SYNTAX",[&]{local(opens+"\n42]\n");});
+    rejects("E_LIMIT",[&]{parse(opens+"\n");});
+    for (auto text:{"val answer = 1 +\n","val answer = 1 + # more\n\n","value.\n","val a =\n",
+                   "xs[\n","xs[row[0]\n","function f():\n    xs[0][\n","xs[\"\"\"open\n",
                    "val x = if true:\n    1\n","val x = if false:\n    1\nelif true:\n    2\n",
                    "function f():\n","val answer = (\n","@entry\n",
                    "function f():\n    effects []\n","if true:\n    if true:\n",
                    "val text = \"\"\"one\n\n","f\"\"\"view {1}\n"})
         check(!parse(text).complete,text);
-    for (auto text:{"val answer = if true:\n    1\nelse:\n    2\n","val answer = 42\n","val answer = (\n    42)\n",
+    for (auto text:{"val answer = 1 +\n    2\n","value\n    .method()\n","val answer = if true:\n    1\nelse:\n    2\n","val answer = 42\n","val answer = (\n    42)\n",
                    "val text = \"\"\"one\n\ntwo\"\"\"\n","f\"\"\"view {1}\n\"\"\"\n",
                    "if true:\n    pass\n","function f():\n    effects []\n    pass\n"})
         check(parse(text).complete,text);
-    for (auto text:{"val x = if true:\n    1\nval y = 2\n","val answer = 1 +\n","val answer = (1 + *\n","val answer = (1]\n",
+    for (auto text:{"val x = if true:\n    1\nval y = 2\n","val answer = 1 +\n2\n","val answer = (1 + *\n","val answer = (1]\n",
                    "f\"\"\"view {1\n","function f():\nval answer = (\n","val answer = \"open\n"})
         rejects("E_SYNTAX",[&]{parse(text);});
 }
@@ -409,6 +419,12 @@ function divide(a: Int, b: Int) -> Result[Int, Problem]:
     auto program=std::string(definitions);
     auto compile_more=[&](std::string_view tail){return compile(program+std::string(tail));};
     auto eval=[&](std::string_view tail,std::vector<Value> a={}){return interpret(compile_more(tail),"main",a);};
+    check(eval(R"LANG(function main() -> Bool:
+    val r = divide(2, 1)
+    assert r == Ok(2)
+    assert Err(Problem.Zero) != r
+    return divide(1, 0) == divide(2, 0)
+)LANG")==Value::boolean(true),"plain Result equality handles both outcomes and permits reuse");
     check(eval(R"LANG(function main(a: Int, b: Int) -> Result[Box[Int], Problem]:
     val q = divide(a, b)?
     return Ok(Box(q))
@@ -467,7 +483,9 @@ function main():
         {"E_MUST_USE","function main() -> Result[Int, Problem]:\n    val r = divide(1, 1)\n    val n = divide(2, 1)?\n    ignore r\n    return Ok(n)\n"},
         {"E_MUST_USE","function main(r: Result[Int, Problem]):\n    pass\n"},
         {"E_MUST_USE","function main():\n    val pair = (divide(1, 1), divide(2, 1))\n    ignore pair[0]\n"},
-        {"E_MUST_USE","function main() -> Bool:\n    return divide(1, 1) == divide(1, 1)\n"},
+        {"E_MUST_USE","function main() -> Result[Bool, Problem]:\n    return Ok(divide(1, 1) == Ok(divide(1, 0)?))\n"},
+        {"E_MUST_USE","function main() -> Bool:\n    val a: Result[Result[Int, Problem], Problem] = Ok(divide(1, 1))\n    return a == a\n"},
+        {"E_MUST_USE","function main(b: Bool) -> Bool:\n    val a = divide(1, 1)\n    return b and a == Ok(1)\n"},
         {"E_MUST_USE","function main():\n    match divide(1, 1):\n        case Ok(_):\n            pass\n"},
         {"E_MUST_USE","function main(x: Bool):\n    while x:\n        val r = divide(1, 1)\n        break\n"},
         {"E_MUST_USE","function main() -> Result[(Result[Int, Problem], Int), Problem]:\n    return Ok((divide(1, 1), divide(2, 1)?))\n"},
@@ -574,10 +592,41 @@ function main() -> Int:
     hir::Limits small; small.specializations=1;
     rejects("E_LIMIT",[&]{hir::compile(ast,small);});
     auto growing=frontend::parse("function grow[T](x: T):\n    grow((x, x))\nfunction main():\n    grow(1)\n","growing.lsyn");
+    auto ready=hir::prepare(growing);
+    const auto main=std::find_if(ready.functions.begin(),ready.functions.end(),[](const auto& f){return f.name=="main";});
+    check(main!=ready.functions.end(),"specialization root");
+    auto root=hir::resolve_instance(ready,main-ready.functions.begin());
+    ready.request(root.specializations,small);
+    check(ready.instantiated.size()==1,"only the initial specialization is registered");
+    auto recursive=hir::resolve_instance(ready,ready.functions.size()-1);
+    auto before=ready.specialization_nodes;
+    small.specializations=4;
+    rejects("E_LIMIT",[&]{ready.request(recursive.specializations,small);});
+    check(ready.instantiated.size()==1 && ready.specialization_nodes==before,
+          "growth proof rejects before expanding a second instance");
     small.specializations=4;
     rejects("E_LIMIT",[&]{hir::compile(growing,small);});
     small.specializations=4096; small.specialization_nodes=3;
     rejects("E_LIMIT",[&]{hir::compile(ast,small);});
+    // Both calls use one immutable type list but request different templates.
+    // The second must still consume its share of the per-body node budget.
+    auto shared=frontend::parse(R"LANG(type Pair = (Int, Bool)
+function one[T]() -> Int:
+    return 1
+function two[T]() -> Int:
+    return 2
+function main() -> Int:
+    return one::[Pair]() + two::[Pair]()
+)LANG","shared-budget.lsyn");
+    small.specialization_nodes=5;
+    try {
+        hir::compile(shared,small);
+        throw std::runtime_error("missing shared argument budget diagnostic");
+    } catch (const Diagnostic& d) {
+        check(d.code=="E_LIMIT" && std::string_view(d.what()).find("request arguments")!=std::string_view::npos,
+              "reused measurements still charge each generic request");
+    }
+    check(interpret(hir::compile(shared),"main").str()=="3","shared arguments retain distinct callees");
 }
 
 void interface_methods() {
@@ -621,6 +670,63 @@ function main(n: Int) -> ((Int, Bool), (Int, Bool), (Point, Bool)):
     rejects("E_LIMIT",[&]{hir::compile(parsed,tiny);});
     tiny.interface_nodes=1000000; tiny.interface_checks=1;
     rejects("E_LIMIT",[&]{hir::compile(parsed,tiny);});
+    auto infer=hir::prepare(frontend::parse(R"LANG(interface Read[T]:
+    function read(self: Self) -> T
+struct Sample:
+    n: Int
+impl Read[Int] for Sample:
+    function read(self: Self) -> Int:
+        return self.n
+function get[X: Read[T], T](item: X) -> T:
+    return item.read()
+function probe():
+    ignore get(Sample(1))
+)LANG","interface-inference-budget.lsyn"));
+    auto inference_probe=std::find_if(infer.functions.begin(),infer.functions.end(),[](const auto& f){return f.name=="probe";});
+    check(inference_probe!=infer.functions.end(),"inference quota probe");
+    const auto inference_index=inference_probe-infer.functions.begin();
+    check(hir::resolve_instance(infer,inference_index).specializations.size()==1,"interface inference with default limits");
+    try {
+        hir::resolve_instance(infer,inference_index,tiny);
+        throw std::runtime_error("missing explicit inference quota diagnostic");
+    } catch (const Diagnostic& d) {
+        check(d.code=="E_LIMIT" && std::string_view(d.what()).find("interface inference")!=std::string_view::npos,
+              "an explicit interface work quota also covers inference");
+    }
+    auto counted=tiny;
+    counted.interface_checks=3;
+    check(hir::resolve_instance(infer,inference_index,counted).specializations.size()==1,
+          "one inferred call fits the explicit three-step proof quota");
+    inference_probe->body.push_back(inference_probe->body.front());
+    rejects("E_LIMIT",[&]{hir::resolve_instance(infer,inference_index,counted);});
+    check(hir::resolve_instance(infer,inference_index).specializations.size()==1,
+          "repeated calls reuse proofs with default limits");
+    // Isolate live proof storage from declaration storage by preparing first.
+    auto bounded=hir::prepare(frontend::parse(R"LANG(interface Readable:
+    function read(self: Self) -> Int
+struct Box[T]:
+    value: Int
+extend[T: Readable] Box[T]:
+    function read(self: Self) -> Int:
+        return self.value
+extend Int:
+    function read(self: Self) -> Int:
+        return self
+function use[T: Readable](v: T) -> Int:
+    return v.read()
+function probe(v: Box[Int]) -> Int:
+    return use(v)
+)LANG","proof-storage.lsyn"));
+    auto probe=std::find_if(bounded.functions.begin(),bounded.functions.end(),[](const auto& f){return f.name=="probe";});
+    check(probe!=bounded.functions.end(),"prepared structural proof");
+    auto index=static_cast<std::size_t>(probe-bounded.functions.begin());
+    hir::resolve_instance(bounded,index);
+    hir::Limits storage;
+    storage.interface_nodes=1;
+    rejects("E_LIMIT",[&]{hir::resolve_instance(bounded,index,storage);});
+    storage.interface_nodes=1000000;
+    storage.interface_checks=1;
+    rejects("E_LIMIT",[&]{hir::resolve_instance(bounded,index,storage);});
     check(interpret(module,"main",{integer("5")}).str()=="((50, true), (5, false), (Point(x = 5, y = 5), true))",
           "explicit and structural conformance, inherited contract, computed receiver, generic method");
     check(run(R"LANG(struct Box[T]:
@@ -2318,6 +2424,39 @@ function stop(flag: Bool, inout trace: Int):
         trace += 2
 )LANG");
     check(interpret(m,"lifo").str()=="321","defer LIFO reads late lexical values");
+    auto nested_returns=compile(R"LANG(function choose(n: Int) -> Int:
+    if n > 0:
+        defer:
+            assert n != 42
+        if n == 1:
+            return 10
+        if n == 2:
+            return 20
+        return 30
+    return 40
+)LANG");
+    std::size_t assertions=0;
+    for (const auto& block:nested_returns.function("choose").blocks)
+        for (const auto& op:block.instructions) assertions+=op.op==Op::Assert;
+    check(assertions==1,"nested return edges share a single deferred assertion");
+    auto loop_edges=compile(R"LANG(function walk(n: Int):
+    var i = 0
+    while i < 2:
+        i += 1
+        defer:
+            assert n != 42
+        if n == 1:
+            break
+        if n == 2:
+            continue
+        if n == 3:
+            break
+        continue
+)LANG");
+    assertions=0;
+    for (const auto& block:loop_edges.function("walk").blocks)
+        for (const auto& op:block.instructions) assertions+=op.op==Op::Assert;
+    check(assertions==2,"loop cleanup has one deferred assertion per destination");
     hir::Limits tiny;tiny.cleanup_expansion=0;
     rejects("E_LIMIT",[&]{hir::compile(frontend::parse("function f():\n    defer:\n        pass\n","defer-limit.lsyn"),tiny);});
     check(interpret(hir::compile(frontend::parse("function f() -> Bool:\n    return true\n","ordinary.lsyn"),tiny),"f")==Value::boolean(true),
@@ -2375,6 +2514,32 @@ function f(flag: Bool, r: Result[Int, Bool]) -> Result[Unit, Bool]:
 }
 
 void consuming_arguments() {
+    auto values=compile(R"LANG(function one(value: Text) -> UInt[64]:
+    return value.byte_length()
+function two(left: Text, right: Text) -> Bool:
+    return left == right
+function direct(value: Text) -> UInt[64]:
+    return one(value)
+function borrowed(borrow value: Text) -> UInt[64]:
+    return one(value)
+function repeated(value: Text) -> Bool:
+    return two(value, value)
+function later(value: Text) -> Text:
+    ignore one(value)
+    return value
+function named(value: Text) -> Text:
+    ignore two(right = "xyz", left = value)
+    return value
+)LANG");
+    auto moves=[&](const char* name) {
+        for (const auto& block:values.function(name).blocks)
+            for (const auto& inst:block.instructions) if (inst.op==Op::Call) return inst.transferred;
+        throw std::runtime_error("expected a direct call");
+    };
+    check(moves("direct")==std::vector<std::uint32_t>{0},"terminal value parameter transfers");
+    check(moves("borrowed").empty() && moves("repeated").empty() && moves("later").empty(),
+          "loans, duplicate arguments and later uses prevent value transfer");
+    check(moves("named")==std::vector<std::uint32_t>{1},"named argument moves by parameter position");
     auto m=compile(R"LANG(function consume(take value: Text) -> UInt[64]:
     return value.byte_length()
 function identity[T](take value: T) -> T:
@@ -2498,8 +2663,14 @@ function main() -> Int:
     auto r=Value::variant(rt,1,{Value::boolean(true)});
     check(interpret(m,"result_owner",{r})==r,"take transfers Result obligation");
     std::size_t count=0,alias=0;
-    for (const auto& block:m.function("count").blocks) for (const auto& i:block.instructions) count+=i.transferred.size();
-    for (const auto& block:m.function("alias").blocks) for (const auto& i:block.instructions) alias+=i.transferred.size();
+    bool packed=false;
+    for (const auto& block:m.function("count").blocks) for (const auto& i:block.instructions)
+        if (i.op==Op::Call) count+=i.transferred.size();
+    for (const auto& block:m.function("alias").blocks) for (const auto& i:block.instructions) {
+        if (i.op==Op::Call) alias+=i.transferred.size();
+        if (i.op==Op::Tuple && i.transferred==std::vector<std::uint32_t>{1}) packed=true;
+    }
+    check(packed,"the saved alias moves into the return tuple after the call");
     check(count==1 && alias==0,"MIR distinguishes exclusive dead register from live copied alias");
     check(run(R"LANG(distinct type Label = Int
 function consume(take x: Label):
@@ -2994,6 +3165,11 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     auto verified=VerifiedModule::verify({{target,invoke}});
     auto number=Value::integer(i8,llvm::APInt(8,11));
     check(interpret(verified,"invoke",{number})==number,"direct verified MIR callable ABI");
+    for (auto positions:{std::vector<std::uint32_t>{0},{1},{2},{1,1}}) {
+        auto wrong=invoke;
+        wrong.blocks[0].instructions[1].transferred=positions;
+        rejects("E_MIR",[&]{VerifiedModule::verify({{target,wrong}});});
+    }
     auto wrong_mode=invoke;
     wrong_mode.blocks[0].instructions[0].result.type=Type::callable({i8},i8,{},0);
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,wrong_mode}});});
@@ -3233,7 +3409,7 @@ assert false
     rejects("E_LITERAL",[]{compile("ignore f\"\"\"{1f\"\n");});
     rejects("E_TYPE",[]{compile(R"LANG(ignore f"{b"x"}"
 )LANG");});
-    rejects("E_TYPE",[]{compile(R"LANG(function pending() -> Result[Int, Bool]:
+    rejects("E_MUST_USE",[]{compile(R"LANG(function pending() -> Result[Int, Bool]:
     return Ok(1)
 ignore f"{pending()}"
 )LANG");});

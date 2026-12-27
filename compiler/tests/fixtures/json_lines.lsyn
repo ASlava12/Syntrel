@@ -1,0 +1,52 @@
+from std import json, reader
+
+struct Feed:
+    var calls: Int = 0
+
+extend Feed:
+    function next(inout self: Self) -> Option[Result[Text, FileError]]:
+        self.calls += 1
+        match self.calls:
+            case 1:
+                return Some(Ok("null"))
+            case 2:
+                return Some(Err(FileError.TimedOut))
+            case 3:
+                return Some(Ok("[]"))
+            case 4:
+                return Some(Ok("[3]"))
+            case 5:
+                return Some(Ok("42"))
+            case _:
+                return None
+
+function memory():
+    effects []
+    var rows = Feed()
+    assert json.read_line::[Option[Int]](inout rows) == Ok(Some(None))
+    assert json.read_line::[Int](inout rows) == Err(json.ReadError.File(FileError.TimedOut))
+    assert rows.calls == 2
+    assert json.read_line::[List[Int]](inout rows, max_depth = 0) == Err(json.ReadError.Binding(json.BindError.Syntax(json.ParseError.DepthLimit(0))))
+    assert json.read_line::[List[Int]](inout rows, max_nodes = 1) == Err(json.ReadError.Binding(json.BindError.Syntax(json.ParseError.NodeLimit(1))))
+    assert rows.calls == 4
+    assert json.read_line::[Int](inout rows) == Ok(Some(42))
+    assert json.read_line::[Int](inout rows) == Ok(None)
+    assert rows.calls == 6
+
+memory()
+with val rows = files.lines("lines"):
+    val first: Option[Option[Int]] = json.read_line(inout rows)?
+    assert first == Some(None)
+    assert json.read_line::[Int](inout rows) == Err(json.ReadError.Binding(json.BindError.Syntax(json.ParseError.Invalid(0))))
+    assert json.read_line::[Int](inout rows) == Err(json.ReadError.Binding(json.BindError.Syntax(json.ParseError.Invalid(2))))
+    assert reader.read(inout rows)? == Some("plain")
+    assert json.read_line::[Text](inout rows)? == Some("雪")
+    assert json.read_line::[Int](inout rows)? == Some(17)
+    assert json.read_line::[Int](inout rows)? == None
+    assert json.read_line::[Int](inout rows)? == None
+with val rows = stdin.lines(max_bytes = 4):
+    assert json.read_line::[Int](inout rows)? == Some(1234)
+    assert json.read_line::[Int](inout rows) == Err(json.ReadError.File(FileError.InvalidUtf8(6)))
+    assert json.read_line::[Int](inout rows)? == None
+with val rows = files.lines("long", max_bytes = 4):
+    assert json.read_line::[Int](inout rows) == Err(json.ReadError.File(FileError.TooLarge))

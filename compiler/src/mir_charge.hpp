@@ -72,7 +72,7 @@ public:
         for (const auto& call:f.contract_effect_calls) {string(call.function);span(call.span);}
         for (const auto& p:f.parameters) type(p.type);
         for (const auto& block : f.blocks) {
-            capacity(block.parameters); capacity(block.instructions);
+            capacity(block.parameters); capacity(block.instructions); capacity(block.releases);
             for (const auto& p:block.parameters) type(p.type);
             for (const auto& inst : block.instructions) {
                 capacity(inst.task_callees);

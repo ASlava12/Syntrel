@@ -94,17 +94,15 @@ int32_t syntrel_float_parse(const uint8_t* input,uint64_t size,uint32_t width,ui
     }
     using namespace lang::detail;
     if (check_float_spelling(text)!=FloatSpelling::Valid) return SYNTREL_FLOAT_TEXT_INVALID;
-    char spelling[SYNTREL_FLOAT_TEXT_MAX_INPUT+1];
-    std::size_t length=0;
-    for (char c:text) if (c!='_') spelling[length++]=c;
-    spelling[length]='\0';
+    const FloatDecimal normalized(text);
+    const char* spelling=normalized.data;
     const TextEnvironment environment;
     const auto& locale=numeric_locale();
     if (!environment.ready || !locale.value) return SYNTREL_FLOAT_TEXT_INTERNAL;
     char* end=nullptr;
     auto bits=width==32?std::uint64_t(std::bit_cast<uint32_t>(direct_parse<float>(spelling,&end,locale))):
                        std::bit_cast<uint64_t>(direct_parse<double>(spelling,&end,locale));
-    if (end!=spelling+length) return SYNTREL_FLOAT_TEXT_INTERNAL;
+    if (end!=spelling+normalized.size) return SYNTREL_FLOAT_TEXT_INTERNAL;
     if ((bits&magnitude_mask(width))>=infinity_bits(width)) return SYNTREL_FLOAT_TEXT_RANGE;
     *out=bits;
     return SYNTREL_FLOAT_TEXT_OK;

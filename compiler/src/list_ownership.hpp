@@ -22,7 +22,7 @@ inline std::unordered_set<Reg> exclusive_lists(const Function& f) {
         for (const auto& i:block.instructions) {
             // These operations cannot retain the list itself. An element
             // projection may share a child, which has its own ownership.
-            bool reads=is_list_append(i.op) || i.op==Op::ListLength || i.op==Op::ListToArray ||
+            bool reads=is_list_resize(i.op) || i.op==Op::ListLength || i.op==Op::ListToArray ||
                        i.op==Op::Index || i.op==Op::GetIndex || i.op==Op::CheckIndex;
             for (std::size_t n=reads?1:0;n<i.operands.size();++n) escape(i.operands[n]);
         }

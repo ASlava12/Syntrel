@@ -1,0 +1,28 @@
+from std.collections import Index, Map
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val count = args[1].parse_int::[UInt[64]]().value_or(0)
+    assert count > 0 and count <= 65536
+    var flat: Map[Text, Text] = Map()
+    var pages: Index[Text, Text] = Index()
+    val indexed = args[0] == "index"
+    for i in range(0 as UInt[64], count):
+        val key = f"k{100000 + i}"
+        if indexed:
+            assert pages.insert(key, key)
+        else:
+            assert flat.put(key, key) == None
+    val old_flat = flat
+    val old_pages = pages
+    for i in range(0 as UInt[64], count):
+        val key = f"k{100000 + i * 4051 % count}"
+        if indexed:
+            assert pages.remove(key) == Some(key)
+            assert old_pages.get(key) == Some(key)
+        else:
+            assert flat.remove(key) == Some(key)
+            assert old_flat.get(key) == Some(key)
+    assert pages.length() == 0 and flat.length() == 0
+    stdout.write_line(f"{old_pages.length() + old_flat.length()}")?
+    return Ok(())

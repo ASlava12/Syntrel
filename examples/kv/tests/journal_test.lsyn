@@ -1,0 +1,77 @@
+from journal import empty, encode_entry
+from integrity import checksum
+
+@test
+function replay_changes():
+    var store = empty()
+    val first = encode_entry(1, "key", Some("hello")).value_or(b"")
+    assert store.replay(first[:first.byte_length() - 1])
+    assert not store.replay(first[:first.byte_length() - 1])
+    assert store.get("key") == Some("hello")
+    assert store.byte_length() == first.byte_length()
+    val removed = encode_entry(2, "key", None).value_or(b"")
+    assert store.replay(removed[:removed.byte_length() - 1])
+    assert store.get("key") == None
+    assert store.compact() == Some([])
+    assert store.length() == 2
+
+@test
+function reject_invalid():
+    assert checksum(b"Wikipedia") == 300286872
+    var store = empty()
+    assert not store.replay(b"")
+    assert not store.replay(b"0\t{}")
+    val missing = encode_entry(1, "absent", None).value_or(b"")
+    assert not store.replay(missing[:missing.byte_length() - 1])
+    assert store.length() == 0
+
+@test
+function reject_whole_batch():
+    var store = empty()
+    val first = encode_entry(1, "key", Some("hello")).value_or(b"")
+    assert store.replay(first[:first.byte_length() - 1])
+    val body = b"B1:{\"seq\":2,\"changes\":[{\"op\":\"put\",\"key\":\"key\",\"value\":\"lost\"},{\"op\":\"delete\",\"key\":\"missing\"}]}"
+    val sum = checksum(body)
+    assert not store.replay(f"{sum}\t".encode_utf8() + body)
+    assert store.get("key") == Some("hello")
+    assert store.length() == 1
+    assert store.byte_length() == first.byte_length()
+
+@test
+function late_batch_failure_keeps_state():
+    var store = empty()
+    val first = encode_entry(1, "key", Some("hello")).value_or(b"")
+    assert store.replay(first[:first.byte_length() - 1])
+    val prefix = b"B1:{\"changes\":[{\"op\":\"put\",\"key\":\"key\",\"value\":\"next\"}]"
+    for tail in [b"}", b",\"seq\":3}", b",\"seq\":2,\"extra\":1}", b",\"seq\":2,\"seq\":2}", b",\"seq\":2,\"ch\\u0061nges\":[]}", b",\"seq\":2} {}"]:
+        val body = prefix + tail
+        val sum = checksum(body)
+        assert not store.replay(f"{sum}\t".encode_utf8() + body)
+        assert store.get("key") == Some("hello")
+        assert store.length() == 1
+        assert store.byte_length() == first.byte_length()
+    val valid = prefix + b",\"seq\":2}"
+    val tag = checksum(valid)
+    assert store.replay(f"{tag}\t".encode_utf8() + valid)
+    assert store.get("key") == Some("next")
+    assert store.length() == 2
+
+@test
+function typed_entry_matches_replay():
+    var draft = empty()
+    var recovered = empty()
+    val key = "a\t雪"
+    for value in [Some(""), Some("a\nλ"), None, None, Some("again")]:
+        val before = draft.byte_length()
+        match draft.stage_entry(key, value):
+            case Some(row):
+                assert row == encode_entry(recovered.length() + 1, key, value).value_or(b"")
+                assert recovered.replay(row[:row.byte_length() - 1])
+                assert draft.get(key) == value
+            case None:
+                assert value.is_none() and draft.get(key).is_none()
+                assert draft.byte_length() == before
+        assert draft.length() == recovered.length()
+        assert draft.byte_length() == recovered.byte_length()
+        assert draft.entries() == recovered.entries()
+    assert draft.length() == 4

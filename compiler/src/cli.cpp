@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -80,7 +81,48 @@ void location(const Span& s,std::string_view path,std::string_view source,std::s
     std::cerr<<"   | "<<snippet<<(offset<end?"...":"")<<"\n   | "<<std::string(indent,' ')
              <<std::string(std::max<std::size_t>(1,marked),'^')<<"\n";
 }
-void project_diagnostic(const Diagnostic& error,const SourceProject& project) {
+template<class Show>
+void show_related(const Diagnostic& error,bool trace,Show show) {
+    using Kind=RelatedSpan::Kind;
+    const auto& notes=error.related;
+    for (std::size_t i=0;i<notes.size();) {
+        const auto& note=notes[i];
+        if (trace || note.kind==Kind::Note) {
+            show(note.span,note.label);
+            ++i;
+            continue;
+        }
+        auto end=i+1;
+        while (end<notes.size() && notes[end].kind==note.kind) ++end;
+        if (note.kind==Kind::PatternCoverage) {
+            const auto limit=std::min(end,i+3);
+            for (;i<limit;++i) show(notes[i].span,notes[i].label);
+            if (i<end) std::cerr<<"  ... "<<end-i<<" more covering pattern"<<(end-i==1?"":"s")
+                                <<" (use --trace for details)\n";
+            i=end;
+            continue;
+        }
+        const bool calls=note.kind==Kind::ConstantCall;
+        const auto last=end-(calls?0:1);
+        unsigned shown=0;
+        bool collapsed=false;
+        while (i<last && shown<2) {
+            auto next=i+1;
+            while (calls && next<last && notes[next].span==notes[i].span) ++next;
+            if (next>i+1) {
+                collapsed=true;
+                show(notes[i].span,"called from (repeated)");
+            } else show(notes[i].span,notes[i].label);
+            ++shown;
+            i=next;
+        }
+        if (i<last || collapsed)
+            std::cerr<<"  ... more "<<(calls?"calls":"dependencies")<<" (use --trace for details)\n";
+        if (!calls) show(notes[last].span,notes[last].label);
+        i=end;
+    }
+}
+void show_project_diagnostic(const Diagnostic& error,const SourceProject& project,bool trace) {
     std::cerr<<"error["<<error.code<<"]: "<<error.what()<<'\n';
     auto show=[&](const Span& span,std::string_view label) {
         auto file=project.sources().find(span.file);
@@ -88,7 +130,10 @@ void project_diagnostic(const Diagnostic& error,const SourceProject& project) {
         else location(span,{}, {},label);
     };
     show(error.span,"here");
-    for (const auto& related: error.related) show(related.span,related.label);
+    show_related(error,trace,show);
+}
+void project_diagnostic(const Diagnostic& error,const SourceProject& project) {
+    show_project_diagnostic(error,project,false);
 }
 std::size_t nominal_prefix(std::string_view text,const Type& type,char separator) {
     auto match=[&](std::string_view name) {
@@ -467,9 +512,34 @@ std::string repl_display(const Value& value,const hir::Program& library) {
 }
 
 class Repl {
-    struct Binding { std::string name; bool mutable_binding; Span span; Value value; };
+    struct Binding {
+        std::string name;
+        bool mutable_binding;
+        Span span;
+        Value value;
+        std::shared_ptr<const hir::CellAlias> alias{};
+        const hir::Definition* declaration(const hir::Program& program) const {
+            if (alias) for (const auto& def:program.functions)
+                if (def.name==alias->target) return &def;
+            return nullptr;
+        }
+        std::string description(const hir::Program& library) const {
+            if (!alias) return value.type.display();
+            std::string label=alias->spelling+"[";
+            // Imported names track the last successfully reloaded declaration.
+            auto current=alias->spelling!=alias->target?declaration(library):nullptr;
+            const auto count=current?current->generic_parameters.size():alias->parameters.size();
+            for (std::size_t i=0;i<count;++i) {
+                if (i) label+=", ";
+                label+=i<alias->prefix.size()?alias->prefix[i].display():
+                       current?current->generic_parameters[i].name:alias->parameters[i];
+            }
+            return label+"]";
+        }
+    };
     CompilerSession compiler_;
     hir::Program declarations_;
+    PrimitiveReceivers primitive_receivers_;
     frontend::SourceUnit imports_;
     hir::Program library_;
     const std::string import_root_;
@@ -595,7 +665,7 @@ public:
     void vars() const {
         for (const auto& binding:bindings_)
             std::cout<<(binding.mutable_binding?"var ":"val ")<<binding.name<<": "
-                     <<binding.value.type.display()<<'\n';
+                     <<binding.description(library_)<<'\n';
     }
     static bool drop_command(std::string_view line) {
         return line==":drop" || line.starts_with(":drop ") || line.starts_with(":drop\t");
@@ -631,6 +701,7 @@ public:
         interpreted_=compiled_=identity_fallbacks_=hits_=peak_mapped_=0;
         compiler_.clear_cache();
         declarations_={};
+        primitive_receivers_.clear();
         imports_={};
         library_={};
         project_={};
@@ -654,7 +725,7 @@ public:
         query.remove_prefix(first);
         auto found=std::find_if(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.name==query;});
         if (found!=bindings_.end()) {
-            std::cout<<(mode==CellMode::InspectType?found->value.type.display():effects_str(0))<<'\n';
+            std::cout<<(mode==CellMode::InspectType?found->description(library_):effects_str(0))<<'\n';
             return;
         }
         source=query;
@@ -662,6 +733,21 @@ public:
         if (!single_expression(input))
             throw Diagnostic("E_REPL_COMMAND","expected a single complete expression after "+command,{file,0,source.size()});
         execute(std::move(input),file,source,mode);
+    }
+    // A core method can specialize a nested receiver, e.g.
+    // Option[Result[T,E]]. Use the same bindings for completion and help.
+    using CoreBindings=std::map<std::string,const Type*>;
+    static bool core_receiver(const hir::MethodGroup& group,const Type& pattern,const Type& actual,
+                              CoreBindings* bindings=nullptr) {
+        for (const auto& param:group.generic_parameters)
+            if (pattern.nominal==param.name) {
+                if (bindings) bindings->emplace(param.name,&actual);
+                return true;
+            }
+        if (pattern.nominal!=actual.nominal || pattern.type_arguments.size()!=actual.type_arguments.size()) return false;
+        for (std::size_t i=0;i<pattern.type_arguments.size();++i)
+            if (!core_receiver(group,pattern.type_arguments[i],actual.type_arguments[i],bindings)) return false;
+        return true;
     }
     using Methods=std::map<std::string,const hir::Definition*,std::less<>>;
     Methods methods(const Type& type,const hir::Program& library) const {
@@ -674,21 +760,30 @@ public:
         if (type.nominal=="Range" || type.nominal=="SequenceCursor" || type.nominal=="NumberedCursor")
             builtin({"iter","next"});
         if (type.is_collection()) builtin({"length"});
-        if (type.is_list()) builtin({"append","to_array"});
+        if (type.is_list()) builtin({"append","insert","remove_at","to_array"});
         if (type.is_array() && type.sequence_element()==Type::natural(8)) builtin({"to_bytes"});
-        if (type.is_blob()) builtin({"byte_length","join"});
-        if (type.is_text()) builtin({"scalar_length","encode_utf8","parse_float","trim_byte_range","next_field_byte_range"});
-        if (type==Type::bytes()) builtin({"count_byte","decode_utf8","find","find_any","skip_any","to_array","read_le","read_be","read_le_at","read_be_at"});
+        if (type.is_blob()) builtin({"byte_length","join","eq_ignore_ascii_case","starts_with","ends_with","strip_prefix","strip_suffix","contains","split_once","rsplit_once"});
+        if (type.is_text()) builtin({"scalar_length","encode_utf8","parse_float","parse_int","ascii_lower","find_byte_offset","rfind_byte_offset","slice_bytes","trim","trim_byte_range","next_field_byte_range"});
+        if (type==Type::bytes()) builtin({"count_byte","decode_utf8","find","find_any","rfind","skip_any","to_array","read_le","read_be","read_le_at","read_be_at"});
         if (type.is_char()) builtin({"code_point","to_text"});
         if (type.is_float()) builtin({"to_text"});
         if (type.is_fixed_number()) builtin({"to_le_bytes","to_be_bytes"});
         if (type.is_integer()) builtin({"try_as"});
         if (type.is_shared()) builtin({"get"});
         for (const auto& group:hir::core_methods_program().method_groups) {
-            if (group.target.nominal!=type.nominal) continue;
+            if (!core_receiver(group,group.target,type)) continue;
             for (const auto& method:group.methods) result.emplace(method.name,&method);
         }
         for (const auto* program:{&declarations_,&library}) for (const auto& group:program->method_groups) {
+            if (hir::local_extension_target(type)) {
+                if (program!=&declarations_) continue;
+                for (const auto& method:group.methods) {
+                    auto found=primitive_receivers_.find({method.span.file,method.span.begin});
+                    if (found!=primitive_receivers_.end() && found->second==type)
+                        result[method.name]=&method;
+                }
+                continue;
+            }
             if (group.target.nominal.empty()) continue;
             auto owner=program->namespaces?program->namespaces->lookup(group.target.nominal,group.span):group.target.nominal;
             if (owner!=type.nominal) continue;
@@ -772,14 +867,14 @@ public:
         if (attribute.starts_with("@derive(")) {
             attribute.remove_prefix(8);
             auto first=attribute.find_first_not_of(" \t");
-            if (first==attribute.npos) many({"Serialize","Deserialize"});
+            if (first==attribute.npos) many({"Serialize","Deserialize","StrictDeserialize"});
             else {
                 auto previous=attribute.substr(first);
                 auto comma=previous.find(',');
                 if (comma!=previous.npos && previous.find_first_not_of(" \t",comma+1)==previous.npos) {
                     auto trait=previous.substr(0,comma);
-                    if (trait=="Serialize") add("Deserialize");
-                    if (trait=="Deserialize") add("Serialize");
+                    if (trait=="Serialize") many({"Deserialize","StrictDeserialize"});
+                    if (trait=="Deserialize" || trait=="StrictDeserialize") add("Serialize");
                 }
             }
             return finish();
@@ -825,6 +920,7 @@ public:
                 return finish();
             }
             for (const auto& b:bindings_) if (root==b.name) {
+                if (b.alias) return finish();
                 const Type* type=&b.value.type;
                 while (path.find('.')!=path.npos) {
                     path.remove_prefix(path.find('.')+1);
@@ -849,7 +945,7 @@ public:
                 for (const auto& variant:type.fields) add(variant);
             if (path=="console" || path=="stdout" || path=="stderr") many({"write","write_line","write_bytes"});
             if (path=="stdin") many({"chunks","lines","text_chunks"});
-            if (path=="files") many({"chunks","lines","text_chunks","read_text","read_bytes","write_text","write_bytes"});
+            if (path=="files") many({"append_bytes","replace_bytes","chunks","lines","text_chunks","read_at","read_text","read_bytes","write_text","write_bytes"});
             if (path=="process") many({"capture","pipeline"});
             // Resolve qualified names and aliases with the same export checks
             // as :help. Incomplete paths should produce no suggestions.
@@ -873,6 +969,7 @@ public:
         for (const auto& d:declarations_.enums) add(d.name);
         if (!help) {
             for (const auto& type:builtin_sums) add(type.nominal);
+            for (const auto& d:declarations_.constants) add(d.name);
             for (const auto& d:declarations_.aliases) add(d.name);
             for (const auto& d:declarations_.interfaces) add(d.name);
             many({"val","var","function","return","if","else","elif","while","for","in","match","case",
@@ -901,18 +998,38 @@ public:
         if (member=="read_le" || member=="read_be") return "::[T]() -> Option[T]\nRequires a fixed-width integer or Float, exact length and canonical padding.";
         if (member=="to_bytes" || member=="to_le_bytes" || member=="to_be_bytes") return "() -> Bytes";
         if (member=="to_array") return "(N) -> Option[Array["+type.sequence_element().display()+", N]]\nN must be a compile-time length. Returns None if the length differs.";
+        if (member=="remove_at") return "(index) -> "+type.sequence_element().display()+"\nRemoves and returns the element at an existing index. Requires a mutable list.";
+        if (member=="insert") return "(index, value: "+type.sequence_element().display()+") -> Unit\nRequires a mutable list. The index must be between zero and length(), inclusive.";
         if (member=="append") return "(value: "+type.sequence_element().display()+") -> Unit\nRequires a mutable list.";
         if (member=="length" || member=="byte_length" || member=="scalar_length") return "() -> UInt[64]";
         if (member=="is_empty") return "() -> Bool";
+        if (member=="split_once" || member=="rsplit_once")
+            return "(separator: "+type.display()+") -> Option[("+type.display()+", "+type.display()+")]\nSplit at the "+
+                (member=="split_once"?"first":"last")+" match. Empty or absent separator gives None.";
+        if (type==Type::bytes() && member=="contains") return "(part: Bytes) -> Bool\nExact byte match. An empty pattern always matches.";
+        if (type.is_text() && member=="contains") return "(part: Text) -> Bool\nExact substring match. Empty text always matches.";
+        if (member=="starts_with" || member=="ends_with")
+            return std::string(member=="starts_with"?"(prefix":"(suffix")+": "+type.display()+") -> Bool\nExact match. "+
+                (type.is_text()?"Empty text always matches.":"An empty pattern always matches.");
+        if (member=="strip_prefix" || member=="strip_suffix")
+            return std::string(member=="strip_prefix"?"(prefix":"(suffix")+": "+type.display()+") -> Option["+type.display()+"]\nRemove one exact match. None if absent.";
+        if (member=="ascii_lower") return "() -> Text\nLowercase ASCII A-Z only. Other characters are unchanged.";
+        if (member=="eq_ignore_ascii_case") return "(other: "+type.display()+") -> Bool\nCompare ignoring ASCII letter case only.";
+        if (member=="trim") return "() -> Text\nRemove leading and trailing Unicode whitespace.";
+        if (member=="find_byte_offset") return "(pattern: Text[, start: UInt[64]]) -> Option[UInt[64]]\nFirst UTF-8 byte offset at or after start. Invalid boundaries give None.";
+        if (member=="rfind_byte_offset") return "(pattern: Text[, stop: UInt[64]]) -> Option[UInt[64]]\nLast UTF-8 byte offset of a match entirely before stop. Invalid boundaries give None.";
+        if (member=="slice_bytes") return "(start: UInt[64], stop: UInt[64]) -> Option[Text]\nHalf-open UTF-8 byte range. Returns None for invalid bounds or incomplete scalars.";
         if (member=="trim_byte_range") return "() -> (UInt[64], UInt[64])\nHalf-open UTF-8 byte range after trimming Unicode whitespace.";
         if (member=="next_field_byte_range") return "(start: UInt[64]) -> Option[(UInt[64], UInt[64])]\nSkip Unicode whitespace and return the next half-open UTF-8 byte range. None at end or inside a scalar.";
         if (member=="encode_utf8") return "() -> Bytes";
         if (member=="decode_utf8") return "() -> "+Type::decode_result().display();
-        if (member=="parse_float") return "::[F]() -> Result[F, FloatParseError]";
+        if (member=="parse_int") return "::[T]([max_bytes: UInt[64]]) -> Result[T, IntegerParseError]\nDecimal Int[N] or UInt[N] with an optional sign.";
+        if (member=="parse_float") return "::[F]([max_bytes: UInt[64]]) -> Result[F, FloatParseError]";
         if (member=="try_as") return "::[T]() -> Result[T, ConversionError]";
         if (member=="count_byte") return "(byte: UInt[8]) -> UInt[64]";
         if (member=="join") return "(parts: List["+type.display()+"]) -> "+type.display();
-        if (member=="find") return "(pattern: Bytes[, start: UInt[64]]) -> Option[UInt[64]]";
+        if (member=="rfind") return "(pattern: Bytes[, stop: UInt[64]]) -> Option[UInt[64]]\nBytes.rfind(pattern: Bytes, start: UInt[64], stop: UInt[64]) -> Option[UInt[64]]\nLast complete match in [start, stop). Defaults to the whole input.";
+        if (member=="find") return "(pattern: Bytes[, start: UInt[64]]) -> Option[UInt[64]]\nBytes.find(pattern: Bytes, start: UInt[64], stop: UInt[64]) -> Option[UInt[64]]";
         if (member=="skip_any") return "(values: Bytes[, start: UInt[64]]) -> UInt[64]\nFirst byte outside values at or after start, or the byte length.";
         if (member=="find_any") return "(values: Bytes[, start: UInt[64]]) -> Option[UInt[64]]";
         if (member=="code_point") return "() -> UInt[32]";
@@ -930,9 +1047,21 @@ public:
             if (it->second) {
                 describe(*it->second);
                 if (it->second->span.file=="<core:methods>") {
-                    std::cout<<"T = "<<type.type_arguments.at(0).display();
-                    if (type.is_result()) std::cout<<", E = "<<type.type_arguments.at(1).display();
-                    std::cout<<'\n';
+                    for (const auto& group:hir::core_methods_program().method_groups) {
+                        if (std::none_of(group.methods.begin(),group.methods.end(),
+                                         [&](const auto& m){return &m==it->second;})) continue;
+                        CoreBindings bindings;
+                        if (!core_receiver(group,group.target,type,&bindings)) break;
+                        bool first=true;
+                        for (const auto& param:group.generic_parameters) {
+                            auto found=bindings.find(param.name);
+                            if (found==bindings.end()) continue;
+                            std::cout<<(first?"":", ")<<param.name<<" = "<<found->second->display();
+                            first=false;
+                        }
+                        std::cout<<'\n';
+                        break;
+                    }
                 }
                 return;
             }
@@ -980,6 +1109,13 @@ public:
             return;
         }
         if (binding!=bindings_.end()) {
+            if (binding->alias) {
+                if (dot!=query.npos) throw Diagnostic("E_NAME","generic function has no member '"+std::string(query.substr(dot+1))+"'");
+                if (auto local=binding->declaration(declarations_)) return describe(*local);
+                if (auto imported=binding->declaration(library_)) return describe(*imported);
+                std::cout<<"val "<<binding->name<<" = "<<binding->description(library_)<<'\n';
+                return;
+            }
             describe_value(binding->value.type,library_,dot==query.npos?std::string_view{}:query.substr(dot+1));
             return;
         } else {
@@ -1058,7 +1194,7 @@ public:
         };
         std::cerr<<"error["<<error.code<<"]: "<<error.what()<<'\n';
         show(error.span,"here");
-        for (const auto& related:error.related) show(related.span,related.label);
+        show_related(error,execution_.trace_calls,show);
         pending_project_.reset();
     }
     void execute(frontend::CellInput cell_input,const std::string& file,const std::string& source,CellMode mode=CellMode::Run,const TypeSink& inspect_type={}) {
@@ -1091,6 +1227,11 @@ public:
         append(candidate.interfaces,input.interfaces);
         append(candidate.method_groups,input.method_groups);
         append(candidate.aliases,input.aliases);
+        for (const auto& decl:input.constants)
+            for (const auto& binding:bindings_) if (binding.name==decl.name)
+                throw Diagnostic("E_NAME","constant conflicts with binding '"+decl.name+"'",decl.span,
+                                 {{"existing binding",binding.span}});
+        append(candidate.constants,input.constants);
         if (!new_declarations && !input.script_span && !changed) return;
 
         if (library.namespaces) {
@@ -1113,18 +1254,28 @@ public:
                                      {{"existing binding or declaration",decl.span}});
             };
             check(bindings_);check(candidate.functions);check(candidate.structures);
-            check(candidate.enums);check(candidate.interfaces);check(candidate.aliases);
+            check(candidate.enums);check(candidate.interfaces);check(candidate.aliases);check(candidate.constants);
             hir::validate_cell_prefix(input,std::move(aliases));
         }
 
         std::vector<Value> arguments;
         std::vector<std::size_t> selected;
-        if (input.script_span) {
-            hir::Definition cell{std::string(cell_function_name),{},Type::unit(),std::move(input.script_body),*input.script_span};
+        // On reload, validate all retained generic targets before publishing
+        // imports. This synthetic cell is checked but never executed.
+        const bool validate_aliases=reload && std::any_of(bindings_.begin(),bindings_.end(),
+            [](const Binding& b){return bool(b.alias);});
+        if (input.script_span || validate_aliases) {
+            hir::Definition cell{std::string(cell_function_name),{},Type::unit(),std::move(input.script_body),
+                                 input.script_span.value_or(Span{file,0,0})};
             cell.cell_mutability.emplace();
             for (std::size_t i=0;i<bindings_.size();++i) {
                 const auto& binding=bindings_[i];
-                if (cell_input.indexed && !cell_input.identifiers.contains(binding.name)) continue;
+                if (!validate_aliases && cell_input.indexed && !cell_input.identifiers.contains(binding.name)) continue;
+                if (binding.alias) {
+                    cell.cell_aliases.push_back(*binding.alias);
+                    continue;
+                }
+                if (!input.script_span) continue;
                 selected.push_back(i);
                 cell.parameters.push_back({binding.name,binding.value.type,binding.span});
                 cell.cell_mutability->push_back(binding.mutable_binding);
@@ -1132,8 +1283,10 @@ public:
             }
             candidate.functions.push_back(std::move(cell));
         }
+        PrimitiveReceivers owners;
+        auto* record=new_declarations || changed?&owners:nullptr;
         auto compile=[&] {
-            if (!library.namespaces) return compiler_.compile(candidate);
+            if (!library.namespaces) return compiler_.compile(candidate,{},record);
             auto combined=candidate;
             auto include=[](auto& target,const auto& additions) {
                 target.insert(target.end(),additions.begin(),additions.end());
@@ -1144,10 +1297,15 @@ public:
             include(combined.interfaces,library.interfaces);
             include(combined.method_groups,library.method_groups);
             include(combined.aliases,library.aliases);
+            include(combined.constants,library.constants);
             std::vector<hir::Parameter> retained;
-            if (reload) for (const auto& binding:bindings_)
-                retained.push_back({binding.name,binding.value.type,binding.span});
-            return compiler_.compile(combined,retained);
+            if (reload) for (const auto& binding:bindings_) {
+                if (binding.alias) {
+                    for (const auto& type:binding.alias->prefix)
+                        retained.push_back({binding.name,type,binding.span});
+                } else retained.push_back({binding.name,binding.value.type,binding.span});
+            }
+            return compiler_.compile(combined,retained,record);
         };
         auto compiled=compile();
         if (mode==CellMode::InspectEffects) {
@@ -1173,7 +1331,7 @@ public:
         }
         if (compiled.cell_bindings.size()<selected.size())
             throw Diagnostic("E_INTERNAL","missing REPL binding in cell snapshot",{file,0,0});
-        const auto added=compiled.cell_bindings.size()-selected.size();
+        const auto added=compiled.cell_bindings.size()-selected.size()+compiled.cell_aliases.size();
         const bool retain_source=new_declarations || !cell_input.imports.empty() || added;
         const bool stable=!new_declarations && !changed && !added;
         if (!stable) evict();
@@ -1224,11 +1382,18 @@ public:
             if (retained.list>limits.list_live_bytes || retained.blob>limits.blob_live_bytes ||
                 retained.bigint>limits.bigint_live_bytes)
                 throw Diagnostic("E_LIMIT","REPL retained value budget exhausted",fn.span);
-            updated.reserve(compiled.cell_bindings.size());
+            updated.reserve(selected.size()+added);
             for (std::size_t i=0;i<compiled.cell_bindings.size();++i) {
                 auto& local=compiled.cell_bindings[i];
                 updated.push_back({std::move(local.name),local.mutable_binding,std::move(local.span),std::move(result.elements[i+1])});
             }
+            for (auto& alias:compiled.cell_aliases) {
+                auto saved=std::make_shared<hir::CellAlias>(std::move(alias));
+                updated.push_back({saved->name,false,saved->span,Value::unit(),saved});
+            }
+            if (!compiled.cell_aliases.empty())
+                std::stable_sort(updated.begin()+selected.size(),updated.end(),
+                    [](const Binding& a,const Binding& b){return a.span.begin<b.span.begin;});
             if (roots) next_code=roots->snapshot(code_,slot,std::move(compiled.module),
                 changed?*pending_project_:project_,file,retain_source?nullptr:&source);
             candidate.functions.pop_back();
@@ -1255,6 +1420,7 @@ public:
             candidate.namespaces.reset();
             declarations_=std::move(candidate);
         }
+        if (record) primitive_receivers_=std::move(owners);
         if (!display.empty()) std::cout<<display<<'\n';
     }
 };
@@ -1334,9 +1500,41 @@ std::vector<ProcessSourceFile> project_dependencies(const SourceProject& project
     for (const auto& [file,text]:project.sources()) if (file!=path) dependencies.push_back({file,text});
     return dependencies;
 }
+std::vector<std::string> test_sources(std::span<char*> inputs,const PackageGraph* packages) {
+    namespace fs=std::filesystem;
+    std::vector<std::string> paths;
+    std::set<fs::path> seen;
+    auto add=[&](const fs::path& path) {
+        if (seen.insert(fs::absolute(path).lexically_normal()).second) paths.push_back(path.string());
+    };
+    auto discover=[&](const fs::path& directory) {
+        std::vector<fs::path> matches;
+        if (!fs::is_directory(directory))
+            throw Diagnostic("E_TEST","no test directory '"+directory.string()+"', specify a test file or directory");
+        for (const auto& entry:fs::recursive_directory_iterator(directory)) {
+            if (entry.path().filename().string().ends_with("_test.lsyn") && fs::is_regular_file(entry.symlink_status()))
+                matches.push_back(entry.path());
+        }
+        if (matches.empty())
+            throw Diagnostic("E_TEST","no *_test.lsyn files in '"+directory.string()+"', specify a test file or rename it");
+        std::sort(matches.begin(),matches.end());
+        for (const auto& match:matches) add(match);
+    };
+    try {
+        if (inputs.empty()) discover(packages?fs::path(packages->root().directory)/"tests":fs::path("tests"));
+        for (const auto* input:inputs) {
+            if (fs::is_directory(input)) discover(input);
+            else add(input);
+        }
+    } catch (const fs::filesystem_error& e) {
+        throw Diagnostic("E_IO","cannot discover tests: "+std::string(e.what()));
+    }
+    return paths;
+}
+
 int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimits limits,TestMode mode) {
     std::size_t passed=0,failed=0,invalid=0;
-    for (const auto* path:files) {
+    for (const auto& path:test_sources(files,packages)) {
         SourceProject project;
         try {
             const auto frontend_limits=frontend::local_input;
@@ -1374,13 +1572,13 @@ int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimit
                 } catch (const Diagnostic& d) {
                     ++failed;
                     std::cerr<<"FAIL "<<path<<" "<<name<<'\n';
-                    project_diagnostic(d,project);
+                    show_project_diagnostic(d,project,limits.trace_calls);
                 }
             }
         } catch (const Diagnostic& d) {
             ++invalid;
             std::cerr<<"ERROR "<<path<<'\n';
-            project_diagnostic(d,project);
+            show_project_diagnostic(d,project,limits.trace_calls);
         }
     }
     std::cout<<passed<<" passed, "<<failed<<" failed, "<<invalid<<" invalid files\n";
@@ -1467,7 +1665,33 @@ NativeOptimization parse_optimization(std::string_view option) {
     throw Diagnostic("E_ARGUMENT","expected -O0 or -O2");
 }
 
-int project_session(const std::string& path,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={}) {
+// A project entry is local to the selected directory. Do not search parents,
+// enumerate unrelated files, load a manifest implicitly or change the cwd.
+std::string program_path(const char* input,const PackageGraph* packages) {
+    namespace fs=std::filesystem;
+    std::error_code ec;
+    if (input && !fs::is_directory(input,ec)) return input;
+    fs::path directory=input?fs::path(input):packages?fs::path(packages->root().directory):fs::path(".");
+    const auto root=fs::canonical(directory,ec);
+    if (ec) throw Diagnostic("E_IO","cannot open project directory '"+directory.string()+"'");
+    for (const char* name:{"src/main.lsyn","main.lsyn"}) {
+        const auto candidate=directory=="."?fs::path(name):directory/name;
+        const auto status=fs::symlink_status(candidate,ec);
+        if (ec==std::errc::no_such_file_or_directory || ec==std::errc::not_a_directory) continue;
+        if (ec) throw Diagnostic("E_IO","cannot inspect project entry '"+candidate.string()+"'");
+        if (!fs::exists(status)) continue;
+        const auto file=fs::canonical(candidate,ec);
+        if (ec || !fs::is_regular_file(file,ec))
+            throw Diagnostic("E_IO","cannot open project entry '"+candidate.string()+"'. Specify a source file explicitly");
+        if (std::mismatch(root.begin(),root.end(),file.begin(),file.end()).first!=root.end())
+            throw Diagnostic("E_IO","project entry '"+candidate.string()+"' resolves outside the project directory. Specify a source file explicitly");
+        return candidate.string();
+    }
+    throw Diagnostic("E_IO","no program entry in '"+directory.string()+
+                     "'. Expected src/main.lsyn or main.lsyn. Specify a source file explicitly");
+}
+
+int project_session(const char* input,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={}) {
     const auto limits=frontend::local_input;
     const auto object_budget=destination?budget/2:0;
     CompilerSession compiler(SessionLimits{{limits.numeric,limits.nesting},budget});
@@ -1484,6 +1708,7 @@ int project_session(const std::string& path,std::size_t budget,const std::string
         try {
             std::optional<PackageGraph> packages;
             if (!manifest.empty()) packages.emplace(manifest,lock_mode);
+            auto path=program_path(input,packages?&*packages:nullptr);
             auto checked=compiler.compile(project.load(path,limits,packages?&*packages:nullptr));
             if (destination) {
                 const auto built=build_project(checked.module,project,path,*destination,&objects,options);
@@ -1509,7 +1734,7 @@ int project_session(const std::string& path,std::size_t budget,const std::string
             failed=true;
             // A link failure may still leave newly generated objects.
             compiler.set_cache_budget(budget-objects.charged_bytes());
-            project_diagnostic(error,project);
+            show_project_diagnostic(error,project,options.process_limits.trace_calls);
         }
         // The next request reloads every source. Do not retain source buffers
         // or the resolved import map while the session is idle.
@@ -1524,6 +1749,10 @@ int project_session(const std::string& path,std::size_t budget,const std::string
                 continue;
             }
             if (!line.overflow && line.command()==":reset") {compiler.clear_cache();objects.clear();compiler.set_cache_budget(budget);break;}
+            if (!line.overflow && (line.command()==":trace on" || line.command()==":trace off")) {
+                options.process_limits.trace_calls=line.command()==":trace on";
+                break;
+            }
             if (destination && !line.overflow) {
                 const auto cmd=line.command();
                 try {
@@ -1533,7 +1762,6 @@ int project_session(const std::string& path,std::size_t budget,const std::string
                         auto value=cmd.substr(9);
                         options.process_limits.wall_ms=value=="off"?0:wall_limit(value);
                     } else if (cmd.starts_with(":limits ")) set_memory_limit(options.process_limits,cmd.substr(8));
-                    else if (cmd==":trace on" || cmd==":trace off") options.process_limits.trace_calls=cmd==":trace on";
                     else if (cmd==":trace" || cmd.starts_with(":trace "))
                         throw Diagnostic("E_ARGUMENT","expected :trace on or :trace off");
                     else throw Diagnostic("E_ARGUMENT","expected Enter, :opt, :trace, :steps, :wall-ms, :limits, :resources, :reset or :quit");
@@ -1542,7 +1770,7 @@ int project_session(const std::string& path,std::size_t budget,const std::string
                 catch (const Diagnostic& error) {failed=true;project_diagnostic(error,project);continue;}
             }
             failed=true;
-            std::cerr<<"Use Enter to "<<action<<" again, :resources for usage, :reset to clear the cache, or :quit to exit.\n";
+            std::cerr<<"Use Enter to "<<action<<" again, :trace on/off for caller locations, :resources for usage, :reset to clear the cache, or :quit to exit.\n";
         }
     }
 }
@@ -1625,26 +1853,30 @@ int check_api(int argc,char** argv,SourceProject& project) {
     return comparison.finish(before,after,std::cout);
 }
 
+constexpr std::string_view entry_help="  A directory selects src/main.lsyn, then main.lsyn.\n";
+constexpr std::string_view start_help="  Use 'syntrel start . ARG' to pass arguments from the project root.\n";
 void help(std::ostream& out,bool full=false) {
     out<<"syntrel\n";
     if (!full) {
         out
-       <<"  syntrel start <file> [arguments...]   Run a program\n"
-       <<"  syntrel build <file> <executable>     Build an executable\n"
-       <<"  syntrel check <file>                  Check a program\n"
-       <<"  syntrel test <file>...                Run tests\n"
-       <<"  syntrel repl                          Open the interactive prompt\n";
-        out<<"  syntrel --help <command>              Show command usage\n"
-           <<"  syntrel --help all                    Show all commands and options\n";
+       <<"  syntrel start [file|directory] [arguments...]   Run a program\n"
+       <<"  syntrel build <file|directory> <executable>     Build an executable\n"
+       <<"  syntrel check [file|directory]                  Check a program\n"
+       <<"  syntrel test [file|directory]...               Run tests\n"
+       <<"  syntrel repl                                   Open the interactive prompt\n";
+        out<<"  syntrel --help <command>                       Show command usage\n"
+           <<"  syntrel --help all                             Show all commands and options\n"
+           <<"\n"<<entry_help<<start_help;
         return;
     }
-    out<<"\nApplication limits are optional. Place options before the source path.\n"
+    out<<entry_help<<start_help<<"  Without a test path, discover tests/**/*_test.lsyn.\n"
+       <<"\nApplication limits are optional. Place options before the source path.\n"
              <<"  Execution budgets for repl, test, run, jit, start, start-jit, build and build-bundle (before path):\n"
              <<"    --list-elements N --list-live-bytes N --list-work-bytes N --blob-bytes N --blob-live-bytes N\n"
              <<"  I/O for start, start-jit, build and build-bundle: --file-io-bytes N --output-bytes N --output-timeout-ms N\n"
              <<"  Optional application limits: --wall-ms N --process-attempts N\n"
              <<"  syntrel --version [--json]\n"
-             <<"  --trace on repl, test, run, jit, start, start-jit or build shows up to 32 callers on failure\n"
+             <<"  --trace on check, repl, test, run, jit, start, start-jit or build shows up to 32 callers on failure\n"
              <<"  syntrel repl [--steps N] [--jit] [--root directory]\n"
              <<"  syntrel fetch [--update] [--ca-file <pem>] [--credential-helper <https-url> <executable>]... <manifest>\n"
              <<"  syntrel registry-add [--client <file>]... [--test-client <file>]... [--target <host|triple>]... [--ca-file <pem>] [--credential-helper <https-url> <executable>]... <registry.nlindex> <git+https-url#commit>\n"
@@ -1653,17 +1885,18 @@ void help(std::ostream& out,bool full=false) {
              <<"  Source commands accept --package <manifest> [--locked] immediately after the command (except check-api)\n"
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
-             <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] <file>...\n"
-             <<"  syntrel check <file>\n"
-             <<"  syntrel check --session [--cache-bytes N] <file>\n"
+             <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
+             <<"  syntrel check [--trace] [file|directory]\n"
+             <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
+             <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
              <<"  syntrel effects <file> [function]\n"
              <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
-             <<"  syntrel start [--steps N] <file> [arguments...]\n"
-             <<"  syntrel start-jit [--steps N] <file> [arguments...]\n"
-             <<"  syntrel build [-O0|-O2] [--steps N] <file> <executable>\n"
-             <<"  syntrel build [-O0|-O2] [--steps N] --session [--cache-bytes N] <file> <executable>\n"
+             <<"  syntrel start [--steps N] [file|directory] [arguments...]\n"
+             <<"  syntrel start-jit [--steps N] [file|directory] [arguments...]\n"
+             <<"  syntrel build [-O0|-O2] [--steps N] <file|directory> <executable>\n"
+             <<"  syntrel build [-O0|-O2] [--steps N] --session [--cache-bytes N] <file|directory> <executable>\n"
              <<"    In build --session, :opt -O0 or :opt -O2 changes optimization and rebuilds.\n"
              <<"    :trace on or :trace off rebuilds with or without caller locations.\n"
              <<"  syntrel build-bundle [limits] [--trace] [--cpu-specialized] <new directory> <profile=source.lsyn>...\n"
@@ -1687,6 +1920,11 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<line<<'\n';
         found=true;
     }
+    if (command=="start" || command=="start-jit" || command=="check" || command=="build")
+        out<<entry_help;
+    if (command=="start" || command=="start-jit")
+        out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
+    if (command=="test") out<<"  Without a test path, discover tests/**/*_test.lsyn.\n";
     return found;
 }
 }
@@ -1697,6 +1935,7 @@ int main(int argc,char** argv) {
     process_host::ProcessDeadline process_deadline;
     process_host::ProcessOutput process_output;
     const std::string_view driver=argc>1?argv[1]:"";
+    ExecutionLimits execution;
     auto usage=[&] {
         if (driver.empty() || !command_help(std::cerr,driver)) help(std::cerr);
     };
@@ -1727,7 +1966,7 @@ int main(int argc,char** argv) {
         const bool application=driver=="start" || driver=="start-jit" || driver=="build" ||
                                driver=="build-bundle" || driver=="emit-process";
         const bool local=application || driver=="run" || driver=="jit" || driver=="repl" || driver=="test";
-        auto execution=local?ExecutionLimits::application():ExecutionLimits{};
+        if (local) execution=ExecutionLimits::application();
         auto read_budget=[&](int& index) {
             std::string_view option=argv[index];
             if (!option.starts_with("--")) return false;
@@ -1774,8 +2013,10 @@ int main(int argc,char** argv) {
             }
             return run_repl(jit,root.value_or("."),execution);
         }
-        if (argc<3) { usage(); return 2; }
-        std::string_view command=argv[1];
+        const bool optional_entry=driver=="check" || driver=="start" || driver=="start-jit";
+        const bool optional_input=optional_entry || driver=="test";
+        if (argc<3 && !optional_input) { usage(); return 2; }
+        std::string_view command=driver;
         if (command=="check-registry") {
             if (argc!=4) {usage(); return 2;}
             const auto added=check_registry(argv[2],argv[3]);
@@ -1842,13 +2083,13 @@ int main(int argc,char** argv) {
         }
         auto lock_mode=PackageGraph::Lock::Auto;
         std::string manifest;
-        if (std::string_view(argv[2])=="--package") {
-            if (argc<5 || !*argv[3]) {usage(); return 2;}
+        if (argc>=3 && std::string_view(argv[2])=="--package") {
+            if (argc<(optional_input?4:5) || !*argv[3]) {usage(); return 2;}
             manifest=argv[3];
             argc-=2;
             argv+=2;
-            if (std::string_view(argv[2])=="--locked") {
-                if (argc<4) {usage(); return 2;}
+            if (argc>=3 && std::string_view(argv[2])=="--locked") {
+                if (argc<4 && !optional_input) {usage(); return 2;}
                 lock_mode=PackageGraph::Lock::Required;
                 --argc;
                 ++argv;
@@ -1884,14 +2125,18 @@ int main(int argc,char** argv) {
                 } else if (command=="test" && option=="--wall-ms") {
                     if (execution.wall_ms || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --wall-ms N");
                     execution.wall_ms=wall_limit(argv[++first]);
-                } else if (command!="check" && read_budget(first)) continue;
+                } else if ((command!="check" || option=="--trace") && read_budget(first)) continue;
                 else if (option=="--session" && (command=="build" || command=="check") && !session) session=true;
-                else if (option=="--") {++first;break;}
+                else if (option=="--") {
+                    if (optional_entry && first+1==argc) {usage(); return 2;}
+                    ++first;
+                    break;
+                }
                 else break;
             }
             argc-=first-2;
             argv+=first-2;
-            if (argc<3) {usage(); return 2;}
+            if (argc<3 && !optional_input) {usage(); return 2;}
         }
         NativeOptions process_options;
         process_options.process_limits=execution;
@@ -1900,7 +2145,7 @@ int main(int argc,char** argv) {
             throw Diagnostic("E_ARGUMENT","--cache-bytes requires check --session or build --session");
         if (session) {
             auto budget=cache_budget.value_or(SessionLimits{}.cache_bytes);
-            if (command=="check" && argc==3) return project_session(argv[2],budget,manifest,lock_mode);
+            if (command=="check" && argc<=3) return project_session(argc==3?argv[2]:nullptr,budget,manifest,lock_mode,{},process_options);
             if (command=="build" && argc==4) return project_session(argv[2],budget,manifest,lock_mode,argv[3],process_options);
             usage();
             return 2;
@@ -1942,7 +2187,7 @@ int main(int argc,char** argv) {
         if (((command=="build-component" || command=="check-component") && argc!=5)
             || (command=="run-component" && argc<5)
             || (command=="component-session" && argc<6)
-            || (command=="check" && argc!=3)
+            || (command=="check" && argc>3)
             || (command=="effects" && argc>4)
             || ((command=="run" || command=="jit") && argc<4)
             || (command=="emit-ir" && argc!=4)
@@ -1952,7 +2197,8 @@ int main(int argc,char** argv) {
             || (!emit_process && !component && command!="check" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
             usage(); return 2;
         }
-        path=argv[2];
+        path=optional_entry || command=="build"
+            ?program_path(argc>=3?argv[2]:nullptr,packages?&*packages:nullptr):argv[2];
         const auto limits=frontend::local_input;
         auto functions=project.load(path,limits,packages?&*packages:nullptr);
         auto module=hir::compile(functions,{limits.numeric,limits.nesting});
@@ -1975,7 +2221,8 @@ int main(int argc,char** argv) {
         }
         if (command=="start" || command=="start-jit") {
             const auto& f=module.entrypoint();
-            auto valid=validate_entry_arguments(f,argc-3,argv+3);
+            const int first_arg=std::min(argc,3);
+            auto valid=validate_entry_arguments(f,argc-first_arg,argv+first_arg);
             process_output.enable(execution.output_timeout_ms);
             const auto sink=process_output.sink();
             auto prepare=[] {
@@ -1984,14 +2231,14 @@ int main(int argc,char** argv) {
             if (command=="start-jit") {
                 auto program=JitProgram::compile_process(module,process_options);
                 std::vector<uint8_t> packed;
-                if (!f.parameters.empty()) packed=process_host::pack_argv(argc-3,argv+3,valid);
+                if (!f.parameters.empty()) packed=process_host::pack_argv(argc-first_arg,argv+first_arg,valid);
                 if (program.entry().io_runtime) prepare();
                 process_deadline.start(execution.wall_ms);
                 auto status=entry_status(f.result,program.execute_process(packed,program.entry().io_runtime?&sink:nullptr));
                 process_deadline.stop();
                 return status;
             }
-            auto args=entry_arguments(f,argc-3,argv+3);
+            auto args=entry_arguments(f,argc-first_arg,argv+first_arg);
             if (f.inferred_effects&effect_io) prepare();
             process_deadline.start(execution.wall_ms);
             auto value=interpret(module,f.name,args,execution,nullptr,&sink,FileAccess::LocalWithStdin,ProcessAccess::Local);
@@ -2042,7 +2289,7 @@ int main(int argc,char** argv) {
         }
         return 0;
     } catch (const Diagnostic& d) {
-        project_diagnostic(d,project);
+        show_project_diagnostic(d,project,execution.trace_calls);
         return 1;
     } catch (const std::exception& e) {
         std::cerr<<"error[E_INTERNAL]: "<<e.what()<<'\n';

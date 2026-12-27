@@ -1,0 +1,69 @@
+from std import net
+
+function run() -> Result[Unit, net.Error]:
+    val server = net.serve_local(timeout_ms = 1000)?
+    defer:
+        net.Server.close(take server)
+    val other = net.serve_local()?
+    defer:
+        net.Server.close(take other)
+    assert server.active_connections()? == 0
+    server.set_connection_limit(3)?
+    other.set_connection_limit(1)?
+    assert server.wait_for(0)? == None
+    assert server.wait_for(10)? == None
+    assert other.wait_or_change() == Err(net.Error.IoFailure)
+    assert other.file_changed() == Err(net.Error.IoFailure)
+    assert other.watch_file("") == Err(net.Error.IoFailure)
+    val port = server.port()?
+    ignore stdout.write_line(f"{port}")
+    var expired = false
+    var sent = 0
+    var finished = 0
+    while not (expired and sent == 2 and finished == 2):
+        match server.wait()?:
+            case net.Event.Data(peer, chunk):
+                assert server.active_connections()? > 0
+                assert other.active_connections()? == 0
+                assert other.send(peer, chunk) == Err(net.Error.Closed)
+                assert other.send_pair(peer, chunk, chunk) == Err(net.Error.Closed)
+                if chunk == b"w":
+                    var data = b"abc12345"
+                    var count = 0
+                    while count < 18:
+                        data = data + data
+                        count += 1
+                    server.send_pair(peer, data, b"suffix")?
+                    assert server.send(peer, b"lost") == Err(net.Error.Busy)
+                    assert server.queued_bytes()? >= data.byte_length()
+                    assert other.queued_bytes()? == 0
+                else:
+                    assert chunk == b"r"
+                    server.send_pair(peer, b"", b"ready", true)?
+            case net.Event.Sent(peer):
+                sent += 1
+                if sent == 1:
+                    server.send_pair(peer, b"", b"")?
+                    assert server.send_pair(peer, b"busy", b"busy") == Err(net.Error.Busy)
+                else:
+                    assert sent == 2
+                    server.send_pair(peer, b"end", b"", true)?
+            case net.Event.Closed(peer):
+                assert server.send(peer, b"stale") == Err(net.Error.Closed)
+                finished += 1
+            case net.Event.TimedOut(peer):
+                assert not expired
+                expired = true
+                assert server.send(peer, b"stale") == Err(net.Error.Closed)
+    assert server.queued_bytes()? == 0
+    assert server.active_connections()? == 0
+    server.set_connection_limit(0)?
+    return Ok(())
+
+@entry
+function main() -> ExitStatus:
+    match run():
+        case Ok(_):
+            return ExitStatus(0)
+        case Err(_):
+            return ExitStatus(1)

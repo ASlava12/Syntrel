@@ -1,0 +1,95 @@
+from http1 import Frame, Request, frame, parse, response, resume
+
+@test
+function text_and_binary_headers():
+    val expected = Request("GET", "a.test", "/hello", true)
+    val raw = "GET /hello HTTP/1.1\r\nX-Note: a:b:c\r\nHost: A.Test\r\nConnection: keep-alive, CLOSE"
+    assert parse(raw) == Some(expected)
+    assert frame(raw.encode_utf8() + b"\r\n\r\n\xff") == Frame.Complete(expected, b"\xff")
+    assert frame(b"GET /\xff HTTP/1.1\r\nHost: a.test\r\n\r\n") == Frame.Invalid
+    assert frame(b"GET / HTTP/1.1\r\nHost: a.test\r\nX: \xff\r\n\r\n") == Frame.Invalid
+
+@test
+function pipeline():
+    val first = b"GET /?query HTTP/1.1\r\nHost: A.Test:8080\r\n\r\n"
+    val last = b"HEAD /b HTTP/1.1\r\nHost: b.test\r\nConnection: keep-alive, Close\r\n\r\n"
+    assert frame(first + last) == Frame.Complete(Request("GET", "a.test", "/", false), last)
+    assert frame(last) == Frame.Complete(Request("HEAD", "b.test", "/b", true), b"")
+    for i in range(0 as UInt[64], first.byte_length()):
+        match frame(first[:i]):
+            case Frame.Partial(buffer):
+                assert resume(buffer, first[i:] + last) == Frame.Complete(Request("GET", "a.test", "/", false), last)
+            case _:
+                assert false
+
+@test
+function limit_per_frame():
+    var pad = b"x"
+    var steps = 0
+    while steps < 14:
+        pad = pad + pad
+        steps += 1
+    val prefix = b"GET / HTTP/1.1\r\nHost: a.test\r\nX: "
+    val header = prefix + pad[:16384 - prefix.byte_length() - 4] + b"\r\n\r\n"
+    assert frame(header + header) == Frame.Complete(Request("GET", "a.test", "/", false), header)
+    assert frame(pad) == Frame.Invalid
+    assert frame(prefix + pad + b"\r\n\r\n") == Frame.Invalid
+
+@test
+function bad_headers():
+    for value in ["a.test:65536", "a.test: 80", "a.test:+80", "a.test:-0", "a.test:000080", "a.test:", ":80", "a.test /", "", "a.test\r\nHost: a.test"]:
+        assert frame(f"GET / HTTP/1.1\r\nHost: {value}\r\n\r\n".encode_utf8()) == Frame.Invalid
+    for field in [b"Content-Length: 0", b"TRANSFER-encoding: chunked"]:
+        assert frame(b"GET / HTTP/1.1\r\nHost: a.test\r\n" + field + b"\r\n\r\n") == Frame.Invalid
+
+@test
+function ascii_fields():
+    assert frame(b"GET / HTTP/1.1\r\nHoStX: a.test\r\n\r\n") == Frame.Invalid
+    assert frame(b"GET / HTTP/1.1\r\nHost: a.test\r\nCoNnEcTiOn: closeX\r\n\r\n") == Frame.Complete(Request("GET", "a.test", "/", false), b"")
+    val mixed = b"GET /PaTH HTTP/1.1\r\nhOsT: EXAmPLE.TesT\r\ncONNection: \tClOsE\r\n\r\n"
+    assert frame(mixed) == Frame.Complete(Request("GET", "example.test", "/PaTH", true), b"")
+    val first = b"GET / HTTP/1.1\r\nHost: a.test\r\n"
+    for field in [b"HosT: b.test", b"X: \x7f", b"X: \x00", b"X: \x1f", b"X: \xc3\xa9", b"X Y: ok", b"X\t: ok"]:
+        assert frame(first + field + b"\r\n\r\n") == Frame.Invalid
+    assert frame(first + b"X-1: \t~\r\n\r\n") == Frame.Complete(Request("GET", "a.test", "/", false), b"")
+
+@test
+function head_size():
+    val header = response(200, "雪", true, false)
+    assert header.contains(b"Content-Length: 3\r\n")
+    assert response(200, "雪", false, false) == header + "雪".encode_utf8()
+
+@test
+function header_byte_boundaries():
+    val first = b"GET / HTTP/1.1\r\nHost: a.test\r\n"
+    val last = b": \t~\r\n\r\n"
+    val expected = Frame.Complete(Request("GET", "a.test", "/", false), b"")
+    assert frame(first + b"AZaz09-" + last) == expected
+    for name in [b"@", b"[", b"\x60", b"{", b"/", b"X.", b",", b"X\x7f"]:
+        assert frame(first + name + last) == Frame.Invalid
+    for target in [b"/\x1f", b"/\x7f", b"/\t"]:
+        assert frame(b"GET " + target + b" HTTP/1.1\r\nHost: a.test\r\n\r\n") == Frame.Invalid
+
+@test
+function header_alphabet():
+    val first = b"GET / HTTP/1.1\r\nHost: a.test\r\n"
+    val last = b"\r\n\r\n"
+    val expected = Frame.Complete(Request("GET", "a.test", "/", false), b"")
+    var n: UInt[8] = 0
+    while true:
+        val byte = array.fill(n, 1).to_bytes()
+        val key = (n >= 65 and n <= 90) or (n >= 97 and n <= 122) or (n >= 48 and n <= 57) or n == 45
+        val value = n == 9 or (n >= 32 and n <= 126)
+        val named = frame(first + byte + b": ok" + last)
+        val valued = frame(first + b"X: " + byte + last)
+        if key:
+            assert named == expected
+        else:
+            assert named == Frame.Invalid
+        if value:
+            assert valued == expected
+        else:
+            assert valued == Frame.Invalid
+        if n == 255:
+            break
+        n += 1
