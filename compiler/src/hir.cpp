@@ -10552,7 +10552,7 @@ static const Expr* explicit_call(const Definition& caller,const Span& at) {
 // a concrete type therefore cannot establish growth.
 static void check_specialization_growth(const PreparedProgram& program,const SpecializationRequest& request,
                                         std::string_view key,std::size_t work) {
-    if (!request.caller) return;
+    if (!request.caller || (!request.explicit_types && request.flows.empty())) return;
     auto prefix=specialization_prefix(request.function);
     auto first=program.instantiated.lower_bound(prefix);
     if (first==program.instantiated.end() || !first->first.starts_with(prefix)) return;
@@ -10563,7 +10563,7 @@ static void check_specialization_growth(const PreparedProgram& program,const Spe
     Slots paths;
     for (unsigned i=0;i<request.arguments.size();++i) paths[{i,i}]={};
     auto* step=&request;
-    while (step->caller && !paths.empty() && work) {
+    while (step->caller && (step->explicit_types || !step->flows.empty()) && !paths.empty() && work) {
         auto previous=program.instantiated.find(*step->caller);
         if (previous==program.instantiated.end()) return;
         const auto& parent=previous->second;
@@ -10772,16 +10772,63 @@ std::vector<EffectRequirement> PreparedProgram::take_effect_requirements() {
     }
     return out;
 }
+// Follow the first demand for each instance in this build. A cached library
+// body can be reused at another user site, so retain names, never that site.
+static const Span* library_call_site(const PreparedProgram& program,const SpecializationRequest& first) {
+    auto* step=&first;
+    for (auto remaining=program.instantiated.size();remaining;--remaining) {
+        if (!step->span.file.starts_with("<std."))
+            return step->span.file.empty()?nullptr:&step->span;
+        if (!step->caller) break;
+        auto parent=program.instantiated.find(*step->caller);
+        if (parent==program.instantiated.end()) break;
+        step=&parent->second;
+    }
+    return nullptr;
+}
+static std::string iterator_result_hint(const Definition& definition) {
+    if (!definition.parameters.empty()) {
+        const auto& cursor=definition.parameters.front().type;
+        const bool checked=cursor.nominal=="std::iter::TryScanCursor";
+        if ((checked || cursor.nominal=="std::iter::ScanCursor") && cursor.type_arguments.size()>=3) {
+            if (cursor.type_arguments[2].contains_result())
+                return "an empty source can discard the initial Result; handle it before starting the scan";
+            if (checked && cursor.type_arguments[0].contains_result())
+                return "iter.try_scan stops at the first error and may discard pending input Results; "
+                       "produce them lazily with iter.map or handle all inputs before scanning";
+        }
+    }
+    return "this iteration may discard an unhandled Result; handle each Result before skipping or stopping early";
+}
 static ResolvedFunction resolve_instance(const PreparedProgram& program,std::size_t index,Limits limits,ArgumentMemo* memo) {
     const auto& definition=program.functions.at(index);
     try {
-        return resolve_scoped(definition,program.signatures,limits,program.namespaces.get(),memo);
+        auto body=resolve_scoped(definition,program.signatures,limits,program.namespaces.get(),memo);
+        if (definition.span.file.starts_with("<std.") && !body.specializations.empty()) {
+            // Iterator protocol calls have no argument-flow proof, but they
+            // still belong to the same diagnostic chain as ordinary calls.
+            std::shared_ptr<const std::string> caller;
+            for (auto& [_,request]:body.specializations) if (!request.caller) {
+                if (!caller) caller=std::make_shared<const std::string>(definition.name);
+                request.caller=caller;
+            }
+        }
+        return body;
     } catch (const NeedResult&) {
         throw;
     } catch (const Diagnostic& d) {
         auto instance=program.instantiated.find(definition.name);
         if (instance==program.instantiated.end()) throw;
         auto related=d.related;
+        if (d.code=="E_MUST_USE" && d.span.file=="<std.iter>") {
+            const auto& request=instance->second;
+            if (auto* site=library_call_site(program,request)) {
+                related.insert(related.begin(),{d.what(),d.span});
+                if (site!=&request.span)
+                    related.push_back({"iterator requested here",request.span});
+                throw Diagnostic(d.code,iterator_result_hint(definition),*site,std::move(related));
+            }
+        }
         related.push_back({"instantiation of "+instance_label(definition.name),instance->second.span});
         throw Diagnostic(d.code,d.what(),d.span,std::move(related));
     }

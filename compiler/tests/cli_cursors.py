@@ -375,8 +375,24 @@ assert ok == [12] and errors == [numbers.IntParseError.InvalidSyntax]
 """
     source.write_text(parse_steps)
     execute(source, b"")
-    reject(parse_steps.replace("iter.map(", "list.map(").replace("import iter,", "import iter, list,"),
-           b"E_MUST_USE")
+    eager = parse_steps.replace("iter.map(", "list.map(").replace("import iter,", "import iter, list,")
+    error = reject(eager, b"E_MUST_USE")
+    assert b"iter.try_scan" in error.splitlines()[0] and b"iter.map" in error.splitlines()[0], error
+    assert error.splitlines()[1].endswith(b"bad.lsyn:5:20"), error
+    assert b"<std.iter>:" in error and b"iterator requested here: <std.result>:" in error, error
+    # Keep one checker alive while the user moves the demand. Cached standard
+    # functions must not point at the previous source position.
+    path = root / "bad.lsyn"
+    with subprocess.Popen([cli, "check", "--session", path], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as session:
+        try:
+            assert session.stdout.readline() == error.splitlines(keepends=True)[0]
+            assert session.stdout.readline().endswith(b"bad.lsyn:5:20\n")
+            path.write_text("\n\n" + eager)
+            output, _ = session.communicate(b"\n:quit\n", timeout=15)
+            assert b"bad.lsyn:7:20\n" in output and b"bad.lsyn:5:20\n" not in output, output
+        finally:
+            session.kill()
     reject("""from std import iter
 function add(total: Int, n: Int) -> Result[Int, Text]:
     return Ok(total + n)
@@ -416,10 +432,12 @@ function bad():
 """, b"E_TYPE")
     reject("from std import iter\nignore iter.nth(range(3), -1)\n", b"E_LITERAL")
     reject("from std import iter\nignore iter.nth(42, 1)\n", b"Iterable[C]")
-    reject("""from std import iter
+    error = reject("""from std import iter
 val data: List[Result[Int, Text]] = [Err("bad"), Ok(1)]
 ignore iter.nth(data, 1)
 """, b"E_MUST_USE")
+    assert error.splitlines()[1].endswith(b"bad.lsyn:3:8"), error
+    assert b"early exit may discard" in error and b"<std.iter>:" in error, error
     reject("from std import iter\nignore iter.skip(range(3), -1)\n", b"E_LITERAL")
     reject("from std import iter\nignore iter.skip(42, 1)\n", b"Iterable[C]")
     reject("""from std import iter, result
@@ -438,10 +456,11 @@ function bad():
 """, b"E_MUST_USE")
     reject('from std import iter\nignore iter.scan([1], 0, (a, n) => "wrong")\n', b"E_TYPE")
     # Even partitioning every output cannot handle a seed lost on empty input.
-    reject("""from std import iter, result
+    error = reject("""from std import iter, result
 val seed: Result[Int, Text] = Err("initial")
 val (values, errors) = result.partition(iter.scan(range(0), seed, (a, n) => a))
 """, b"E_MUST_USE")
+    assert b"initial Result" in error.splitlines()[0] and error.splitlines()[1].endswith(b"bad.lsyn:3:24"), error
     reject("""from std import iter
 function noisy(total: Int, n: Int) -> Int:
     ignore stdout.write_line(f"{n}")
