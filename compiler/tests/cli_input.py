@@ -162,6 +162,26 @@ var short = Events()
 assert reader.partition_batch(inout short, max) == ([(0, 1), (2, 3)], [(1, "late"), (3, "late")])
 assert short.calls == 5
 
+var input_rows = Events()
+var disabled = reader.batches(0)
+assert disabled.read(inout input_rows).is_none() and input_rows.calls == 0
+var pages = reader.batches(3, start = 10)
+assert pages.read(inout input_rows) == Some(([(10, 1), (12, 3)], [(11, "late")]))
+assert input_rows.calls == 3
+assert pages.read(inout input_rows) == Some((none, [(13, "late")]))
+assert input_rows.calls == 5
+assert pages.read(inout input_rows).is_none() and pages.read(inout input_rows).is_none()
+assert input_rows.calls == 5
+
+var exact = Events()
+var pair = reader.batches(2, start = max - 3)
+assert pair.read(inout exact) == Some(([(max - 3, 1)], [(max - 2, "late")]))
+assert exact.calls == 2
+assert pair.read(inout exact) == Some(([(max - 1, 3)], [(max, "late")]))
+assert exact.calls == 4
+assert pair.read(inout exact).is_none() and pair.read(inout exact).is_none()
+assert exact.calls == 5
+
 val (data, issues) = with val stream = files.lines(""):
     reader.partition_indexed(inout stream)
 assert data.is_empty() and issues.length() == 1 and issues[0][0] == 0
@@ -172,6 +192,29 @@ assert data.is_empty() and issues.length() == 1 and issues[0][0] == 0
 with val rows = stdin.lines():
     ignore reader.partition_batch(inout rows, -1)
 """, "E_LITERAL")
+
+    # Nested Results are transferred, never silently dropped on the EOF path.
+    nested = """from std import reader
+struct Nested:
+    var left: Bool = true
+
+extend Nested:
+    function next(inout self: Self) -> Option[Result[Result[Int, Text], Text]]:
+        if not self.left:
+            return None
+        self.left = false
+        return Some(Ok(Err("inner")))
+
+var source = Nested()
+var batches = reader.batches(1)
+while case Some((items, errors)) = batches.read(inout source):
+    for (number, item) in items:
+        assert item == Err("inner")
+    assert errors.is_empty()
+"""
+    program.write_text(nested)
+    execute(program, [(b"", 0, b"", b"")])
+    reject(nested.replace('assert item == Err("inner")', 'pass'), "E_MUST_USE")
 
     # The source would run forever if try_fold kept pulling after Err.
     program.write_text('''

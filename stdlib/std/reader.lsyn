@@ -36,31 +36,59 @@ public function window[T, S: Input[Result[T, E]], E](inout source: S, offset: UI
         return Ok([])
     return read_up_to(inout source, count)
 
+## Keep one cursor per input. It tracks numbering and the first end of input.
+public struct Batches:
+    module count: Option[UInt[64]]
+    module var index: UInt[64]
+    module var started: Bool = false
+    module var done: Bool = false
+
+## Number successive batches of up to count results. Zero disables reading.
+public function batches(count: UInt[64], start: UInt[64] = 0) -> Batches:
+    return Batches(Some(count), start)
+
 ## Consume a finite input through None, keeping the positions of both successes and errors.
 public function partition_indexed[S: Input[Result[T, E]], T, E](inout source: S, start: UInt[64] = 0) -> (List[(UInt[64], T)], List[(UInt[64], E)]):
-    return partition_items(inout source, start, None)
+    var cursor = Batches(None, start)
+    return partition_items(inout cursor, inout source)
 
 ## Read at most count numbered results, counting Ok and Err together. Leave the next item unread.
 public function partition_batch[S: Input[Result[T, E]], T, E](inout source: S, count: UInt[64], start: UInt[64] = 0) -> (List[(UInt[64], T)], List[(UInt[64], E)]):
-    return partition_items(inout source, start, Some(count))
+    var cursor = batches(count, start)
+    return partition_items(inout cursor, inout source)
 
-function partition_items[S: Input[Result[T, E]], T, E](inout source: S, start: UInt[64], count: Option[UInt[64]]) -> (List[(UInt[64], T)], List[(UInt[64], E)]):
+function partition_items[S: Input[Result[T, E]], T, E](inout cursor: Batches, inout source: S) -> (List[(UInt[64], T)], List[(UInt[64], E)]):
     var values: List[(UInt[64], T)] = []
     var errors: List[(UInt[64], E)] = []
-    if count == Some(0):
+    var remaining = cursor.count
+    if remaining == Some(0) or cursor.done:
         return (values, errors)
-    var remaining = count
-    for (index, item) in enumerate(source, start):
+    while case Some(item) = source.next():
+        # Advance only after a real item. EOF after UInt[64].max is valid.
+        if cursor.started:
+            cursor.index += 1
+        cursor.started = true
         match item:
             case Ok(value):
-                values.append((index, value))
+                values.append((cursor.index, value))
             case Err(reason):
-                errors.append((index, reason))
+                errors.append((cursor.index, reason))
         if case Some(left) = remaining:
             if left == 1:
-                break
+                return (values, errors)
             remaining = Some(left - 1)
+    cursor.done = true
     return (values, errors)
+
+extend Batches:
+    ## Return one nonempty batch or None. A short batch is the last one.
+    function read[S: Input[Result[T, E]], T, E](inout self: Self, inout source: S) -> Option[(List[(UInt[64], T)], List[(UInt[64], E)])]:
+        # Matching the empty lists proves that no nested Result is dropped.
+        match partition_items(inout self, inout source):
+            case ([], []):
+                return None
+            case batch:
+                return Some(batch)
 
 # Consume a mutable input until next() returns None.
 public function fold[S: Input[T], T, A](inout source: S, initial: A, combine: (A, T) -> A effects []) -> A:

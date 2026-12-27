@@ -82,6 +82,18 @@ assert items == [(1, "one"), (2, "two")] and errors.is_empty()
             sink.write(b"one\ntwo\n")
             p = subprocess.run(command, stdin=source, capture_output=True, timeout=10)
             assert (p.returncode, p.stdout, p.stderr) == (0, b"", b""), p
+    # Do not advance the batch index until another actual item arrives.
+    batch.write_text("""from std import reader
+var cursor = reader.batches(1, start = 18446744073709551615)
+with val rows = stdin.lines():
+    while case Some((items, errors)) = cursor.read(inout rows):
+        assert errors.is_empty()
+        assert items == [(18446744073709551615, "last")]
+""")
+    for command in commands(batch):
+        check(command, b"last", b"")
+        p = subprocess.run(command, input=b"last\nextra", capture_output=True, timeout=10)
+        assert p.returncode == 1 and b"E_OVERFLOW" in p.stderr, p
     broken = root / "bad.lsyn"
     for expr in ['stdin.lines(1)', 'stdin.lines(size = 1)', 'files.lines()', 'files.lines("a", 1)']:
         broken.write_text(f'function test() -> Int:\n    for item in {expr}:\n        ignore item\n    return 0\n')
