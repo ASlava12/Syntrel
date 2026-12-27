@@ -154,6 +154,29 @@ extend Events:
             return Some(Err("late"))
         return Some(Ok(self.calls))
 
+var runs = Events()
+var grouped = reader.lookahead(inout runs)
+assert grouped.read_run(inout runs, count = 0) == Ok(None)
+assert runs.calls == 0
+assert grouped.peek(inout runs) == Ok(Some(1))
+assert grouped.read_run(inout runs, count = 1) == Ok(Some((1, 1)))
+assert runs.calls == 1
+assert grouped.peek(inout runs) == Err("late")
+assert grouped.read_run(inout runs, count = 0) == Ok(None)
+assert grouped.read_run(inout runs) == Err("late")
+assert runs.calls == 2
+assert grouped.read_run_by(inout runs, n => n > 0) == Err("late")
+assert runs.calls == 4
+assert grouped.read_run(inout runs) == Ok(None)
+assert grouped.read_run(inout runs) == Ok(None)
+assert runs.calls == 5
+var recover = Events()
+var series = reader.lookahead(inout recover)
+assert series.read_run(inout recover) == Err("late")
+assert recover.calls == 2
+assert series.read(inout recover) == Ok(Some(3))
+assert recover.calls == 3
+
 var feed = Events()
 var cursor = reader.lookahead(inout feed)
 assert feed.calls == 0

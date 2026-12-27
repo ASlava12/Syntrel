@@ -109,6 +109,33 @@ extend[T, E] Lookahead[T, E]:
                     break
         return Ok(items)
 
+    ## Count consecutive equal keys. Keep the first item of the following run.
+    function read_run_by[S: Input[Result[T, E]], K](inout self: Self, inout source: S, key: (T) -> K effects [], count: UInt[64] = ~0) -> Result[Option[(K, UInt[64])], E]:
+        if count == 0:
+            return Ok(None)
+        if case Some(first) = self.read(inout source)?:
+            val group = key(first)
+            var size: UInt[64] = 1
+            # read consumed any pending item. Pull directly until a boundary.
+            while size < count:
+                match source.next():
+                    case None:
+                        self.done = true
+                        break
+                    case Some(Err(reason)):
+                        return Err(reason)
+                    case Some(Ok(item)):
+                        if key(item) != group:
+                            self.item = Some(item)
+                            break
+                        size += 1
+            return Ok(Some((group, size)))
+        return Ok(None)
+
+    ## Return one value and its run length without building a list.
+    function read_run[S: Input[Result[T, E]]](inout self: Self, inout source: S, count: UInt[64] = ~0) -> Result[Option[(T, UInt[64])], E]:
+        return self.read_run_by(inout source, item => item, count)
+
 ## Keep one cursor per input. It tracks numbering and the first end of input.
 public struct Batches:
     module count: Option[UInt[64]]

@@ -6,10 +6,7 @@ function read_error(reason: FileError) -> Text:
 function summarize() -> Result[Unit, Text]:
     with val rows = stdin.lines():
         var cursor = reader.lookahead(inout rows)
-        while case Some(first) = cursor.read(inout rows).map_error(read_error)?:
-            var count: UInt[64] = 1
-            while case Some(_) = cursor.read_if(inout rows, line => line == first).map_error(read_error)?:
-                count += 1
+        while case Some((first, count)) = cursor.read_run(inout rows).map_error(read_error)?:
             stdout.write_line(f"{count}: {first}").map_error(_ => "Ошибка записи")?
     return Ok(())
 

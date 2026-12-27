@@ -113,6 +113,20 @@ with val rows = stdin.lines():
     for command in commands(ahead, "--list-elements", "2"):
         check_open_pipe(command, b"a\r\n\n#\nb\nc\n")
         check(command, b"a\r\n\n#\nb\nc\n\xff", b"")
+    runs = root / "runs.lsyn"
+    runs.write_text("""from std import reader
+with val rows = stdin.lines():
+    var cursor = reader.lookahead(inout rows)
+    assert cursor.read_run_by(inout rows, s => s.is_empty(), count = 2) == Ok(Some((false, 2)))
+    assert cursor.read_run_by(inout rows, s => s.is_empty()) == Ok(Some((false, 2)))
+    assert cursor.peek(inout rows) == Ok(Some(""))
+    assert cursor.read_run(inout rows) == Ok(Some(("", 1)))
+    assert cursor.peek(inout rows) == Ok(Some("x"))
+    assert cursor.read_run(inout rows, count = 2) == Ok(Some(("x", 2)))
+""")
+    for command in commands(runs, "--list-elements", "1"):
+        check_open_pipe(command, b"1\n2\na\r\nb\n\nx\nx\n")
+        check(command, b"1\n2\na\r\nb\n\nx\nx\n\xff", b"")
     # Do not advance the batch index until another actual item arrives.
     batch.write_text("""from std import reader
 var cursor = reader.batches(1, start = 18446744073709551615)

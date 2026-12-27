@@ -80,6 +80,8 @@ with tempfile.TemporaryDirectory() as work:
         for data, status, out, err in (
                 (b"", 0, "", ""),
                 ("я\r\nя\n\n\nя".encode(), 0, "2: я\n2: \n1: я\n", ""),
+                (b"a\nb\na", 0, "1: a\n1: b\n1: a\n", ""),
+                (b"\xff", 1, "", "Ошибка чтения: InvalidUtf8\n"),
                 (b"x\n" * 1000, 0, "1000: x\n", ""),
                 (b"x\nx\nq\n\xff", 1, "2: x\n", "Ошибка чтения: InvalidUtf8\n")):
             p = subprocess.run(cmd, input=data, capture_output=True, timeout=15, cwd=root)
