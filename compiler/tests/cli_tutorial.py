@@ -86,6 +86,17 @@ with tempfile.TemporaryDirectory() as work:
                 (b"x\nx\nq\n\xff", 1, "2: x\n", "Ошибка чтения: InvalidUtf8\n")):
             p = subprocess.run(cmd, input=data, capture_output=True, timeout=15, cwd=root)
             assert (p.returncode, p.stdout, p.stderr) == (status, out.encode(), err.encode()), p
+    source = "first_error.lsyn"
+    run(cli, "build", source, "first_error")
+    for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "first_error",)):
+        for data, status, out, err in (
+                (b"", 0, "Ошибок нет\n", ""),
+                (b"INFO ERROR test\n", 0, "Ошибок нет\n", ""),
+                ("INFO ok\r\n\nERROR сбой".encode(), 0, "3: ERROR сбой\n", ""),
+                (b"ERROR one\nERROR two\n\xff", 0, "1: ERROR one\n", ""),
+                (b"ok\n\xff\nERROR two", 1, "", "Ошибка чтения строки 2: InvalidUtf8\n")):
+            p = subprocess.run(cmd, input=data, capture_output=True, timeout=15, cwd=root)
+            assert (p.returncode, p.stdout, p.stderr) == (status, out.encode(), err.encode()), p
     source = "first_number.lsyn"
     run(cli, "build", source, "first_number")
     for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "first_number",)):

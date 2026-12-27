@@ -1,0 +1,14 @@
+from std import reader
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    with val rows = stdin.lines():
+        match reader.find_indexed(inout rows, line => line.starts_with("ERROR "), start = 1):
+            case Ok(Some((number, line))):
+                stdout.write_line(f"{number}: {line}")?
+            case Ok(None):
+                stdout.write_line("Ошибок нет")?
+            case Err((number, reason)):
+                stderr.write_line(f"Ошибка чтения строки {number}: {reason}")?
+                return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

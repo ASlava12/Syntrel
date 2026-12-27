@@ -12,6 +12,19 @@ public function find[S: Input[Result[T, E]], T, E](inout source: S, predicate: (
             return Ok(Some(item))
     return Ok(None)
 
+## Return the position and value of the first match, or the position and cause of a read error.
+## Number the next item from start without skipping. Leave the following item unread.
+public function find_indexed[S: Input[Result[T, E]], T, E](inout source: S, predicate: (T) -> Bool effects [], start: UInt[64] = 0) -> Result[Option[(UInt[64], T)], (UInt[64], E)]:
+    with val numbered = enumerate(inout source, start = start):
+        for (index, item) in numbered:
+            match item:
+                case Err(reason):
+                    return Err((index, reason))
+                case Ok(value):
+                    if predicate(value):
+                        return Ok(Some((index, value)))
+    return Ok(None)
+
 ## Return the first successful projection. A source error stops the search.
 public function find_map[S: Input[Result[T, E]], T, E, U](inout source: S, transform: (T) -> Option[U] effects []) -> Result[Option[U], E]:
     while case Some(item) = read(inout source)?:

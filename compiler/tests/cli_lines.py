@@ -100,6 +100,25 @@ with val rows = stdin.lines():
     for command in commands(search):
         check_open_pipe(command, b"skip\none\nskip\ntwo\n")
         check(command, b"skip\none\nskip\ntwo\n\xff", b"")
+    indexed = root / "indexed.lsyn"
+    indexed.write_text("""from std import reader
+with val rows = stdin.lines():
+    assert reader.find_indexed(inout rows, line => line == "hit", start = 1) == Ok(Some((3, "hit")))
+    assert reader.read(inout rows) == Ok(Some("next"))
+    assert reader.find_indexed(inout rows, line => true) == Ok(Some((0, "last")))
+""")
+    for command in commands(indexed, "--list-elements", "1"):
+        check_open_pipe(command, b"skip\n\nhit\r\nnext\nlast\n")
+        check(command, b"skip\n\nhit\r\nnext\nlast\n\xff", b"")
+    maximum = root / "maximum.lsyn"
+    maximum.write_text("""from std import reader
+with val rows = stdin.lines():
+    assert reader.find_indexed(inout rows, line => false, start = ~0) == Ok(None)
+""")
+    for command in commands(maximum):
+        check(command, b"one\n", b"")
+        p = subprocess.run(command, input=b"one\ntwo\n", capture_output=True, timeout=10)
+        assert p.returncode == 1 and b"E_OVERFLOW" in p.stderr, p
     ahead = root / "ahead.lsyn"
     ahead.write_text("""from std import reader
 with val rows = stdin.lines():

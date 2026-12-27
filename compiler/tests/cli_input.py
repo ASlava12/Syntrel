@@ -216,6 +216,22 @@ assert broken.calls == 2
 assert partial_cursor.read(inout broken) == Ok(Some(3))
 assert broken.calls == 3
 
+var positions = Events()
+assert reader.find_indexed(inout positions, n => n == 1) == Ok(Some((0, 1)))
+assert positions.calls == 1
+assert reader.find_indexed(inout positions, n => true, start = 10) == Err((10, "late"))
+assert positions.calls == 2
+assert reader.read(inout positions) == Ok(Some(3))
+assert reader.find_indexed(inout positions, n => false, start = ~0) == Err((~0, "late"))
+assert positions.calls == 4
+assert reader.find_indexed(inout positions, n => true, start = ~0) == Ok(None)
+assert positions.calls == 5
+var interrupted = Events()
+assert reader.find_indexed(inout interrupted, n => n == 3, start = 1) == Err((2, "late"))
+assert interrupted.calls == 2
+assert reader.find_indexed(inout interrupted, n => n == 3, start = ~0) == Ok(Some((~0, 3)))
+assert interrupted.calls == 3
+
 var search = Events()
 assert reader.find(inout search, n => n == 1) == Ok(Some(1))
 assert search.calls == 1
