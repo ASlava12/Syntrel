@@ -6835,6 +6835,13 @@ private:
         std::vector<std::uint32_t> order;
         std::vector<Expression> args;
     };
+    static std::string call_display(const std::string& name) {
+        if (name.starts_with("<method:") && name.ends_with(">")) {
+            auto dot=name.rfind('.');
+            if (dot!=std::string::npos) return name.substr(dot+1,name.size()-dot-2);
+        }
+        return name;
+    }
     // Check access and omitted defaults before inspecting field values,
     // whether inference is local to this call or shared with its siblings.
     std::vector<std::size_t> checked_positions(const Expr& input,const std::vector<std::string>& names,
@@ -6843,20 +6850,46 @@ private:
         const auto& s=input.span;
         auto positions=argument_positions(input,names,count,out,constructed);
         if (constructed && constructed->kind==TypeKind::Struct)
-            for (std::size_t i=0;i<positions.size();++i)
-                field_access(*constructed,names.at(positions[i]),input.args[i].span);
+            for (std::size_t i=0;i<positions.size();++i) {
+                const auto& field=names.at(positions[i]);
+                const auto& site=input.args[i].span;
+                if (!input.labels.empty() && !input.labels[i].empty())
+                    field_access(*constructed,field,site);
+                else if (field_restriction(*constructed,field,site))
+                    fail("E_VISIBILITY","positional argument "+std::to_string(i+1)+" of '"+
+                         input.name+"' targets a module-only field",site);
+            }
         if (input.args.size()<count) {
             if (out.order.empty()) {
                 out.order.resize(count,UINT32_MAX);
                 std::iota(out.order.begin(),out.order.begin()+input.args.size(),0);
             }
+            if (names.size()!=count)
+                fail("E_ARGUMENT","wrong number of arguments for '"+call_display(input.name)+"'",s);
+            std::string missing;
+            std::size_t total=0;
+            constexpr std::size_t shown=4;
             for (std::size_t i=0;i<out.order.size();++i) {
                 if (out.order[i]!=UINT32_MAX) continue;
-                if (names.size()!=count) fail("E_ARGUMENT","wrong number of arguments for '"+input.name+"'",s);
-                auto key=constructed?initializer_key(constructed->nominal,names[i]):parameter_key(callee,i);
-                if (constant_calls_ && !signatures_.contains(key)) constant_calls_->request(key,s);
-                if (observe_signature(key)==signatures_.end())
-                    fail("E_ARGUMENT",std::string("missing required ")+(constructed?"field":"parameter")+" '"+names[i]+"' of '"+input.name+"'",s);
+                // Variant payloads have no defaults, even if a struct with a
+                // similarly named field exists in the same scope.
+                if (!constructed || constructed->kind==TypeKind::Struct) {
+                    auto key=constructed?initializer_key(constructed->nominal,names[i]):parameter_key(callee,i);
+                    if (constant_calls_ && !signatures_.contains(key)) constant_calls_->request(key,s);
+                    if (observe_signature(key)!=signatures_.end()) continue;
+                }
+                if (constructed && field_restriction(*constructed,names[i],s))
+                    fail("E_ARGUMENT","cannot construct '"+call_display(input.name)+
+                         "' directly because a required field is module-only. Check the module for a public function that creates this value",s);
+                if (++total<=shown) {
+                    if (!missing.empty()) missing+=", ";
+                    missing+="'"+names[i]+"'";
+                }
+            }
+            if (total) {
+                if (total>shown) missing+=" and "+std::to_string(total-shown)+" more";
+                fail("E_ARGUMENT",std::string("missing required ")+(constructed?"field":"parameter")+
+                     (total>1?"s ":" ")+missing+" of '"+call_display(input.name)+"'",s);
             }
         }
         return positions;
@@ -6894,18 +6927,14 @@ private:
         }
         auto sig=expand(found->second,s);
         if (sig.receiver!=receiver.has_value()) fail("E_ARGUMENT","receiver method requires a bound receiver",s);
-        auto call_label=[&] {
-            auto dot=input.name.rfind('.');
-            if (sig.receiver && input.name.starts_with("<method:") && dot!=std::string::npos && input.name.ends_with(">"))
-                return input.name.substr(dot+1,input.name.size()-dot-2);
-            return input.name;
-        };
+        auto call_label=[&] { return call_display(input.name); };
         if (bare && (!sig.variant || !sig.parameters.empty())) fail("E_ARGUMENT","enum variant '"+call_label()+"' requires a payload",s);
         if (!bare && sig.variant && sig.parameters.empty()) fail("E_ARGUMENT","nullary enum variant is written without parentheses",s);
         const bool omitted=input.args.size()<sig.parameters.size();
         const auto& constructed=sig.fallible_constructor?sig.result.type_arguments.at(0):sig.result;
         if (input.args.size()>sig.parameters.size() ||
-            (omitted && sig.constructor && (sig.variant || constructed.kind!=TypeKind::Struct)))
+            (omitted && sig.constructor && constructed.kind!=TypeKind::Struct &&
+             (!sig.variant || sig.names.size()!=sig.parameters.size())))
             fail("E_ARGUMENT","wrong number of arguments for '"+call_label()+"'",s);
         Expression out{ExprKind::Call,Type::unit(),{}, {},{}, {},s};
         std::vector<std::size_t> positions;

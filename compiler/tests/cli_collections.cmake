@@ -102,11 +102,15 @@ run(0 "" "^$" "${dir}/test")
 run(0 "" "^$" "${CLI}" build "${SOURCE}" "${dir}/app")
 demo("${dir}/app")
 foreach(statement "ignore m.pairs" "m.pairs = []" "m.pairs[0][1] = 4" "m.pairs.append((1, 2))"
-        "m = Map([(1, 2)])" "m = Map(pairs = [(1, 2)])" "ignore Map.try_create([(1, 2)])"
+        "m = Map(pairs = [(1, 2)])"
         "match m:\n        case Map(pairs):\n            pass"
         "match m:\n        case Map(pairs = xs):\n            pass")
     file(WRITE "${probe}" "from std.collections import Map\nfunction bad(inout m: Map[Int, Int]):\n    ${statement}\n")
     run(1 "" "E_VISIBILITY.*pairs" "${CLI}" check "${probe}")
+endforeach()
+foreach(statement "m = Map([(1, 2)])" "ignore Map.try_create([(1, 2)])")
+    file(WRITE "${probe}" "from std.collections import Map\nfunction bad(inout m: Map[Int, Int]):\n    ${statement}\n")
+    run(1 "" "E_VISIBILITY.*positional argument 1.*module-only field" "${CLI}" check "${probe}")
 endforeach()
 file(WRITE "${dir}/model.lsyn" [=[module model
 public struct Box:

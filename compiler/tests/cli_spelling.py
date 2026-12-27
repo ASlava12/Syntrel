@@ -105,3 +105,40 @@ val p = Point(1)
 """
     repair(method + "assert p.shift(ofsset = 2).x == 3", "ofsset", "offset", "E_ARGUMENT")
     assert "Did you mean" not in check(method + "assert p.shift(slef = p).x == 2", "E_ARGUMENT")
+
+    # Missing arguments are listed in declaration order. No hidden receiver,
+    # compiler method symbol, optional parameter or module-only name.
+    def missing(code, expected):
+        message = check(code, "E_ARGUMENT")
+        assert message.endswith(expected), message
+
+    missing(area + "assert area() == 0", "missing required parameters 'width', 'height' of 'area'")
+    shift = method.replace("offset: Int = 1", "offset: Int, factor: Int, scale: Int = 1")
+    missing(shift + "val q = p.shift()", "missing required parameters 'offset', 'factor' of 'shift'")
+    missing(shift + "val q = p.shift(factor = 2)", "missing required parameter 'offset' of 'shift'")
+    missing(box + "val b = Box()", "missing required fields 'height', 'width' of 'Box'")
+    event = "enum Event:\n    Click(left: Int, top: Int, key: Int)\n    Ignore\n"
+    missing(event + "val e = Event.Click(key = 1)", "missing required fields 'left', 'top' of 'Event.Click'")
+    missing("val x: Option[Int] = Some()", "missing required field 'value' of 'Some'")
+    missing("val x: Result[Int, Bool] = Err()", "missing required field 'error' of 'Err'")
+    local = "struct Local:\n    module secret: Int\n    total: Int = 0\n"
+    missing(local + "val item = Local()", "missing required field 'secret' of 'Local'")
+    nested = card + "struct Holder:\n    card: Card\nval h = Holder(Card(total = 3))"
+    msg = check(nested, "E_ARGUMENT")
+    assert "module-only" in msg and "secret" not in msg, msg
+    msg = check(card + "val c = Card(1, 2)", "E_VISIBILITY")
+    assert "positional argument 1" in msg and "secret" not in msg, msg
+    for args in ("", "total = 1"):
+        msg = check(card + f"val c = Card({args})", "E_ARGUMENT")
+        assert "module-only" in msg and "secret" not in msg, msg
+    msg = check(card + "ignore Card.try_create(total = 3)", "E_ARGUMENT")
+    assert "module-only" in msg and "secret" not in msg, msg
+    (root / "model.lsyn").write_text("""module model
+public struct Card:
+    module secret: Int = 42
+    total: Int
+""")
+    missing(card + "val c = Card()", "missing required field 'total' of 'Card'")
+    check(card + "val c = Card(total = 3)", None)
+    wide = "function many(" + ", ".join(f"arg{i}: Int" for i in range(12)) + ") -> Int:\n    return arg0\n"
+    missing(wide + "val n = many(1, arg4 = 4)", "missing required parameters 'arg1', 'arg2', 'arg3', 'arg5' and 6 more of 'many'")
