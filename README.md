@@ -63,11 +63,13 @@ syntrel --version
 
 ```sh
 course="$HOME/.syntrel/current/share/syntrel/tutorial"
-syntrel check "$course/examples/hello.lsyn"
-syntrel start "$course/examples/hello.lsyn"
+work=$(mktemp -d "$HOME/syntrel-course.XXXXXX")
+cp "$course/examples/hello.lsyn" "$work/"
+syntrel check "$work/hello.lsyn"
+syntrel start "$work/hello.lsyn"
 ```
 
-Откройте `$course/README.md`, чтобы пройти курс без подключения к сети. Ссылки из дополнительных заметок на исходники компилятора и скрипты измерений ведут на GitHub.
+Меняйте свою копию `$work/hello.lsyn`. При обновлении SDK проверяется целостность всех файлов установки, включая примеры. Откройте `$course/README.md`, чтобы пройти курс без подключения к сети. Ссылки из дополнительных заметок на исходники компилятора и скрипты измерений ведут на GitHub.
 
 Если вы собрали компилятор из исходников, из корня репозитория выполните
 
@@ -76,7 +78,7 @@ syntrel check docs/tutorial/examples/hello.lsyn
 syntrel start docs/tutorial/examples/hello.lsyn
 ```
 
-Первая команда проверяет код, вторая печатает `Привет, Мир!`. Замените имя в [hello.lsyn](docs/tutorial/examples/hello.lsyn) и повторите запуск.
+`syntrel check` проверяет код, а `syntrel start` печатает `Привет, Мир!`. Замените `"Мир"` на своё имя в рабочем файле и повторите запуск.
 
 Чтобы создать свою программу в новой папке, выполните
 

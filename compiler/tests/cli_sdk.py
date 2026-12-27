@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+PACKAGER = Path(__file__).resolve().parents[1] / "package-sdk.py"
+
 
 def check_tutorial_links(tutorial):
     # Check the relocated files, without consulting the repository. Ignore
@@ -39,6 +41,12 @@ def check_tutorial_links(tutorial):
 def smoke(root, work):
     sample = root / "share/syntrel/examples/log_summary.lsyn"
     metadata = json.loads((root / "share/syntrel/sdk.json").read_text())
+    # Packaging adds host details to sdk.json. Verify them as part of the
+    # inventory, then compare the compiler with the complete release record.
+    release = metadata
+    if (root / "manifest.json").exists():
+        _, manifest = runpy.run_path(str(PACKAGER))["verify"](root, with_manifest=True)
+        release = json.loads(manifest)["release"]
     notes = (root / "share/syntrel/CHANGELOG.md").read_text(encoding="utf-8")
     heading = next(line for line in notes.splitlines() if line.startswith("## "))
     assert heading.split()[1] == metadata["version"], heading
@@ -65,7 +73,8 @@ def smoke(root, work):
 
     assert ("LLVM runtime: " + metadata["llvm"]) in run(cli, "--version").stdout.decode()
     report = json.loads(run(cli, "--version", "--json").stdout)
-    assert report == {"release": metadata, "llvm_runtime": metadata["llvm"]}, report
+    expected_report = {"release": release, "llvm_runtime": metadata["llvm"]}
+    assert json.dumps(report, sort_keys=True) == json.dumps(expected_report, sort_keys=True), report
     assert b"E_ARGUMENT" in run(cli, "--version", "--bogus", status=1).stderr
     assert metadata["abi_versions"] == dict(native=1, process=1, component=1, bundle_entry=1,
                                             bundle_info=2, bundle_timed=1)
@@ -149,7 +158,7 @@ def smoke(root, work):
 def mixed_release(root, work):
     # Simulate packaging mistakes even when the file inventory has been
     # regenerated. Use the actual installed CLI for the activation probe.
-    package = runpy.run_path(str(Path(__file__).parents[1] / "package-sdk.py"))
+    package = runpy.run_path(str(PACKAGER))
     metadata = root / "share/syntrel/sdk.json"
     original = metadata.read_text()
     home = work / "selection"
@@ -204,6 +213,37 @@ def mixed_release(root, work):
     assert (home / "current").resolve() == root
 
 
+def archive_roundtrip(root):
+    package = runpy.run_path(str(PACKAGER))
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        archive = work / "Syntrel SDK.tar.gz"
+        home = work / "new user"
+        subprocess.run([sys.executable, PACKAGER, "--archive", archive, root], check=True)
+        subprocess.run([sys.executable, PACKAGER, "--install", archive, "--sha256",
+                        package["file_digest"](archive), home], check=True)
+        archive.unlink()
+        current = home / "current"
+        installed = current.resolve(strict=True)
+        assert home in installed.parents
+        manifest = (root / "manifest.json").read_bytes()
+        assert (installed / "manifest.json").read_bytes() == manifest
+        # Follow the README through the user's current selection. Editing the
+        # original example would invalidate the SDK on the next update.
+        cli = current / "bin/syntrel"
+        hello = work / "hello.lsyn"
+        shutil.copyfile(current / "share/syntrel/tutorial/examples/hello.lsyn", hello)
+        subprocess.run([cli, "check", hello], cwd=work, check=True, timeout=60)
+        for name in ("Мир", "Анна"):
+            if name != "Мир":
+                hello.write_text(hello.read_text(encoding="utf-8").replace("Мир", name), encoding="utf-8")
+            output = subprocess.check_output([cli, "start", hello], cwd=work, timeout=60)
+            assert output.decode() == f"Привет, {name}!\n", output
+        smoke(installed, work)
+        package["verify"](installed)
+        assert (installed / "manifest.json").read_bytes() == manifest
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp).resolve()
@@ -216,3 +256,4 @@ if __name__ == "__main__":
         source.rename(target)
         smoke(target, work)
         mixed_release(target, work)
+        archive_roundtrip(target)

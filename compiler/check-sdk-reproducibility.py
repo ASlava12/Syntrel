@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,8 @@ def main():
                 if left.get(name) != right.get(name):
                     print(name, left.get(name), right.get(name), file=sys.stderr)
             raise SystemExit("SDK manifests differ")
+        tests = runpy.run_path(str(source / "compiler/tests/cli_sdk.py"))
+        tests["archive_roundtrip"](Path(work) / "second build" / "sdk")
         print(json.dumps(dict(llvm=version, files=len(left), bytes=sum(f["bytes"] for f in left.values()),
                               manifest_sha256=hashlib.sha256(first).hexdigest())))
 
