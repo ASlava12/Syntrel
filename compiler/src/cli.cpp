@@ -740,9 +740,10 @@ public:
         if (saved==bindings_.end())
             throw Diagnostic("E_NAME","unknown saved variable in :replace; use :vars to list variables",stmt.span);
         // Keep the original name visible to the initializer, including captures.
-        // The name on the left alone need not bring the old value into the
-        // cell ABI. A match in a comment or literal is harmlessly conservative.
-        if (source.find(stmt.name,stmt.span.end)==std::string::npos) cell.identifiers.erase(stmt.name);
+        // A declaration alone does not read the previous value. Use the
+        // lexer index so literal text and comments cannot inflate the cell ABI.
+        auto last=cell.identifiers.find(stmt.name);
+        if (last!=cell.identifiers.end() && last->second==stmt.span.begin) cell.identifiers.erase(last);
         stmt.name="<replacement>";
         if (saved->mutable_binding) stmt.kind=hir::StmtKind::Var;
         execute(std::move(cell),file,source,CellMode::Run,{},saved-bindings_.begin());

@@ -1,5 +1,6 @@
 #pragma once
 #include "lang/hir.hpp"
+#include <map>
 #include <set>
 
 namespace lang::frontend {
@@ -40,9 +41,9 @@ bool completion_site(std::string_view source,std::vector<std::string>& locals,
                      std::string_view* receiver=nullptr);
 struct CellInput : SourceUnit { // only completed top-level units when incomplete
     bool complete{};
-    // Conservative reference set. Includes declaration sites, patterns,
-    // implicit captures and interpolation expressions, but not raw text.
-    std::set<std::string,std::less<>> identifiers;
+    // Start of each name's last potential local use, including declaration
+    // sites, patterns, captures and interpolation, excluding member selectors.
+    std::map<std::string,std::size_t,std::less<>> identifiers;
     bool indexed{};
 };
 // Invalid input raises the same Diagnostic as ordinary source parsing.

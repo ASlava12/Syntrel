@@ -1937,8 +1937,12 @@ public:
     Parser(std::string_view source,std::string file,Limits limits,bool interactive=false)
         :file_(std::move(file)),limits_(limits),tokens_(lex(source,file_,limits,interactive)),interactive_(interactive) {}
     void index_names(CellInput& cell) const {
-        for (const auto& token:tokens_)
-            if (token.kind==Kind::Name) cell.identifiers.emplace(token.text);
+        bool selector=false;
+        for (const auto& token:tokens_) {
+            if (token.kind==Kind::Name && !selector)
+                cell.identifiers.insert_or_assign(std::string(token.text),token.begin);
+            selector=token.kind==Kind::Symbol && token.text==".";
+        }
         cell.indexed=true;
     }
     Value standalone_blob() {

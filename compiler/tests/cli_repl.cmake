@@ -211,6 +211,49 @@ title
 ]=] 1 "3\n\"world\"\n3\n\"world\"\nval title: Text\nvar count: Int\n"
     "E_REPL_RESULT.*oops" "E_REPL_STATE" "unknown saved variable in :replace" "E_REPL_COMMAND.*expected :replace")
 
+# A previous five-byte value and its five-byte replacement cannot both fit
+# as live inputs. Literal text and comments must not count as reads of x.
+repl([=[val x = "hello"
+:limits blob-live-bytes 7
+:replace x = "xxxxx"
+:replace x = "world" # x
+:replace x = f"xxx"
+:limits blob-live-bytes off
+x
+:replace x = f"token={x}"
+x
+:replace x: () -> Text effects [] = () => x
+x()
+]=] 0 [=["xxx"
+"token=xxx"
+"token=xxx"
+]=])
+
+# The binding name occurs inside a longer identifier and in a byte literal.
+repl([=[val x = b"hello"
+val index = 5
+:limits blob-live-bytes 7
+:replace x = b"xxxxx"
+:replace x = (index, b"abc")
+:limits blob-live-bytes off
+x
+]=] 0 "(5, b\"abc\")\n")
+
+# Only the receiver is a local. Keep real references beside a selector.
+repl([=[struct Box:
+    x: Int
+
+val x = "hello"
+val box = Box(5)
+:limits blob-live-bytes 7
+:replace x = (box.x, "abc")
+:limits blob-live-bytes off
+x
+:replace x = box.x
+:replace x = x + box.x
+x
+]=] 0 "(5, \"abc\")\n10\n")
+
 # Only the final values count towards the retained snapshot. A failed
 # replacement due to an unmentioned value keeps both original bindings.
 repl([=[val title = "abc"
