@@ -5278,24 +5278,45 @@ private:
     bool reuse_interfaces() const {
         return !constant_calls_ && !speculative_ && limits_.interface_checks==SIZE_MAX;
     }
-    void infer_interface_arguments(const Signature& signature,std::vector<InferenceSlot>& inferred,const Span& span) {
+    // Only suggest a sibling of the resolved standard function. An arbitrary
+    // Input constraint can fail for reasons unrelated to enumeration.
+    static std::string reader_search_hint(std::string_view callee,const Type& next) {
+        constexpr std::string_view module="std::reader::";
+        if (!callee.starts_with(module) || !next.is_sum() ||
+            next.nominal!="Option" || next.type_arguments.size()!=1) return {};
+        const auto& item=next.type_arguments.front();
+        callee.remove_prefix(module.size());
+        if (item.is_result() && (callee=="find_numbered" || callee=="find_map_numbered")) {
+            auto name=callee=="find_numbered"?"find_indexed":"find_map_indexed";
+            return std::string(". Use '")+name+"' from std.reader for one search, or open "
+                "'with val numbered = enumerate(inout source):' and pass 'inout numbered' for repeated searches";
+        }
+        if (!item.is_tuple() || item.elements.size()!=2 || item.elements[0]!=Type::natural(64) ||
+            !item.elements[1].is_result()) return {};
+        const bool map=callee=="find_map" || callee=="find_map_indexed";
+        if (!map && callee!="find" && callee!="find_indexed") return {};
+        std::string name=map?"find_map_numbered":"find_numbered";
+        return ". This input already supplies positions. Use '"+name+"' from std.reader"+
+            (callee.ends_with("_indexed")?" without a start argument":" to keep the position with the result");
+    }
+    void infer_interface_arguments(const Signature& signature,std::vector<InferenceSlot>& inferred,const Span& span,std::string_view callee={}) {
         if (signature.constraints.empty() ||
             std::ranges::all_of(inferred,[](const auto& t){return t.has_value();})) return;
         bool applicable=false;
         for (std::size_t i=0;i<std::min(signature.constraints.size(),inferred.size());++i)
             if (inferred[i] && !signature.constraints[i].empty()) { applicable=true; break; }
         if (!applicable) return;
-        if (!reuse_interfaces()) return solve_interface_arguments(signature,inferred,span);
+        if (!reuse_interfaces()) return solve_interface_arguments(signature,inferred,span,callee);
         if (inferred_calls_.reuse([&](const InferredCall& prior){return prior.apply(signature,inferred);})) return;
         InferredCall result{&signature,{},{}};
         for (const auto& slot:inferred) result.supplied.push_back(slot.has_value());
-        solve_interface_arguments(signature,inferred,span);
+        solve_interface_arguments(signature,inferred,span,callee);
         result.types.resize(inferred.size());
         for (std::size_t i=0;i<inferred.size();++i)
             if (inferred[i]) result.types[i]=*inferred[i];
         inferred_calls_.remember(std::move(result));
     }
-    void solve_interface_arguments(const Signature& signature,std::vector<InferenceSlot>& inferred,const Span& span) {
+    void solve_interface_arguments(const Signature& signature,std::vector<InferenceSlot>& inferred,const Span& span,std::string_view callee) {
         // Interfaces can determine a result type that is not present in
         // any ordinary parameter, from exact method contract equations.
         // No overload choice or inference through opaque method bodies.
@@ -5355,8 +5376,9 @@ private:
                         if (!actual && scoped_input(*inferred[i]) && ref.nominal=="Input" && member=="next") {
                             const auto result=scoped_next_type(*inferred[i]);
                             if (!infer_type(expected.result,result,inferred)) {
-                                fail("E_INTERFACE",inferred[i]->display()+".next() returns "+result.display()+
-                                    ", but the Input constraint requires "+describe(expected.result),span);
+                                auto call=numbered_input(*inferred[i])?"next() on a numbered input":inferred[i]->display()+".next()";
+                                fail("E_INTERFACE",call+" returns "+result.display()+
+                                    ", but the Input constraint requires "+describe(expected.result)+reader_search_hint(callee,result),span);
                             }
                             continue;
                         }
@@ -5371,12 +5393,18 @@ private:
                             fail("E_INTERFACE","type "+inferred[i]->display()+" has no compatible method '"+member+"' for "+describe(ref),span);
                         consult(actual->key,*actual->signature,true);
                         auto concrete=owner_contract(*actual,span);
-                        bool compatible=expected.names==concrete.names && expected.modes==concrete.modes && expected.parameters.size()==concrete.parameters.size() &&
-                            infer_type(expected.result,concrete.result,inferred);
+                        const bool shape=expected.names==concrete.names && expected.modes==concrete.modes &&
+                            expected.parameters.size()==concrete.parameters.size();
+                        bool compatible=shape && infer_type(expected.result,concrete.result,inferred);
                         for (std::size_t j=0;compatible && j<expected.parameters.size();++j)
                             compatible=infer_type(expected.parameters[j],concrete.parameters[j],inferred);
-                        if (!compatible)
-                            fail("E_INTERFACE","method '"+member+"' of "+inferred[i]->display()+" conflicts with inferred interface "+describe(ref),span);
+                        if (!compatible) {
+                            std::string hint;
+                            if (shape && ref.nominal=="Input" && member=="next")
+                                hint=reader_search_hint(callee,concrete.result);
+                            fail("E_INTERFACE","method '"+member+"' of "+inferred[i]->display()+
+                                " conflicts with inferred interface "+describe(ref)+hint,span);
+                        }
                     }
                     if (cache && std::ranges::all_of(positions,[&](unsigned j){
                             return inferred[j] && !symbolic(*inferred[j]);
@@ -7125,7 +7153,7 @@ private:
                 const auto& hint=callback_result_hint_->type_arguments[i];
                 if (!inferred[i] && !symbolic(hint)) inferred[i]=hint;
             }
-        if (!sig.constraints.empty()) infer_interface_arguments(found->second,inferred,s);
+        if (!sig.constraints.empty()) infer_interface_arguments(found->second,inferred,s,found->first);
         auto* path=receiver_context(input,nesting);
         // A declared outer error can fill a hole (e.g. Ok(value)?), but
         // cannot override an explicit type, a receiver or an argument.
@@ -7277,7 +7305,7 @@ private:
                         waiting_for_default=true;
                         deferred.push_back(i);
                     }
-                    if (!sig.constraints.empty()) infer_interface_arguments(found->second,inferred,s);
+                    if (!sig.constraints.empty()) infer_interface_arguments(found->second,inferred,s,found->first);
                 }
                 if (deferred.empty()) break;
                 if ((path || fallback) && std::count_if(inferred.begin(),inferred.end(),[](const auto& t){return t.has_value();})==known) {

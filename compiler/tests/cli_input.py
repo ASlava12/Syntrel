@@ -139,6 +139,57 @@ assert source.calls == 3
 """)
     execute(program, [(b"", 0, b"", b"")])
 
+    # Resolve the original std.reader function even when the import was renamed.
+    def check_repair(source, corrected, suggestion):
+        error = reject(source, "E_INTERFACE")
+        assert f"Use '{suggestion}' from std.reader".encode() in error, error
+        assert b"$NumberedInput" not in error, error
+        program.write_text(corrected)
+        subprocess.run([cli, "check", program], check=True, timeout=10)
+        return error
+
+    raw = "with val rows = stdin.lines():\n    "
+    numbered = raw + "with val items = enumerate(inout rows):\n        "
+    for name in ("find", "find_map"):
+        callback = "s => Some(s)" if name == "find_map" else "s => true"
+        for suffix in ("", "_indexed", "_numbered"):
+            plain = suffix == "_numbered"
+            owner, prefix = ("rows", raw) if plain else ("items", numbered)
+            search = name + suffix
+            suggested = name + ("_indexed" if plain else "_numbered")
+            for renamed in (False, True):
+                head = f"from std.reader import {search} as search" if renamed else "from std import reader"
+                call = "search" if renamed else "reader." + search
+                start = ", start = 3" if suffix == "_indexed" else ""
+                code = f"{head}\n{prefix}ignore {call}(inout {owner}, {callback}{start})\n"
+                corrected = code.replace(search, suggested).replace(", start = 3", "")
+                error = check_repair(code, corrected, suggested)
+                if start:
+                    assert b"without a start argument" in error, error
+                if plain:
+                    assert b"enumerate(inout source)" in error, error
+
+    custom = """from std import reader as r
+struct Events:
+    pass
+extend Events:
+    function next(inout self: Self) -> Option[Result[Int, Text]]:
+        return None
+
+var events = Events()
+ignore r.find_map_numbered(inout events, n => Some(n))
+"""
+    check_repair(custom, custom.replace("find_map_numbered", "find_map_indexed"), "find_map_indexed")
+    # Neither a different element type nor a user-defined namesake warrants a suggestion.
+    for source in (custom.replace("Result[Int, Text]", "Int"),
+                   custom.replace("Result[Int, Text]", "(Int, Result[Int, Text])").replace("find_map_numbered", "find_map"),
+                   """function find[S: Input[Result[T,E]], T, E](inout source: S) -> Bool:
+    return false
+
+""" + numbered + "ignore find(inout items)\n"):
+        error = reject(source, "E_INTERFACE")
+        assert b"from std.reader" not in error, error
+
     # Continue after each Err in a user input. A native file open error
     # instead produces one Err at the initial position, then EOF.
     program.write_text("""from std import reader

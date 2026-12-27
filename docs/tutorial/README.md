@@ -2843,6 +2843,27 @@ printf '2026\ndata\nнет\n42\n\n-7\n' | syntrel start two_numbers.lsyn
 продолжить чтение через `rows`. Для разового поиска с номером достаточно
 `reader.find_indexed` или `reader.find_map_indexed`.
 
+### Если поиск сообщает об ошибке E_INTERFACE
+
+Посмотрите, откуда взялся первый аргумент. В примере выше `rows` выдаёт
+результаты чтения, а `numbered` уже добавляет к каждому результату номер.
+При выборе функции компилятор учитывает эту разницу.
+
+| Что передаёте | Найти строку | Разобрать строку и найти значение |
+|---|---|---|
+| `inout rows`, номер не нужен | `find` | `find_map` |
+| `inout rows`, нужен номер | `find_indexed` | `find_map_indexed` |
+| `inout numbered`, номер уже есть | `find_numbered` | `find_map_numbered` |
+
+Попробуйте в `two_numbers.lsyn` заменить `reader.find_numbered` на
+`reader.find_indexed` и выполнить `syntrel check two_numbers.lsyn`.
+В подсказке появится `find_numbered`. Верните это имя. Начальный номер
+задавайте в `enumerate` один раз перед циклом или серией вызовов.
+
+Если переходите с `find` на поиск с номером, измените и разбор ответа.
+Вместо `Ok(Some(line))` получите `Ok(Some((number, line)))`, а при ошибке
+чтения вместо `Err(reason)` получите `Err((number, reason))`.
+
 ### Как посчитать одинаковые строки подряд
 
 Запустите [runs.lsyn](examples/runs.lsyn) из каталога примеров.
