@@ -38,8 +38,11 @@ public:
         if (match_.empty()) match_=candidate;
         else if (match_!=candidate) ambiguous_=true;
     }
+    std::string_view suggestion() const {
+        return ambiguous_?std::string_view{}:std::string_view(match_);
+    }
     std::string suffix() const {
-        if (ambiguous_ || match_.empty()) return {};
+        if (suggestion().empty()) return {};
         return ". Did you mean '"+match_+"'?";
     }
 };

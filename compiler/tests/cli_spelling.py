@@ -80,6 +80,54 @@ public function breeze(n: Int) -> Int:
         assert all("Did you mean" not in line for line in errors[1:]), result
         assert result.stdout == "2\n", result
 
+        # Help uses visible candidates and never executes the receiver.
+        (root / "cards.lsyn").write_text("""module cards
+public struct Card:
+    label: Text
+    module secret: Text
+public function card() -> Card:
+    return Card("visible", "hidden")
+""")
+        prelude = """from std import reader
+from std.reader import Lookahead as Ahead
+from std.json import UNLIMITED
+from cards import card
+var data = [1]
+val scale = 2
+val scare = 3
+val sample = card()
+"""
+        repairs = [
+            ("Optoin", "Option"), ("List.apend", "append"), ("Lsit.get", "List"),
+            ("Ahaed.read_run", "Ahead"), ("reader.Lookahead.read_rnu", "read_run"),
+            ("Ahead.read_whlie", "read_while"), ("reader.GroupError.Limt", "Limit"),
+            ("data.apend", "append"), ("[1].apend", "append"),
+            ('"text".scalar_lenght', "scalar_length"), ("sample.lable", "label"),
+            ('record(title = "Hi").titl', "title"), ("data.remove_at(0).try_ass", "try_as"),
+        ]
+        silent = ["scaee", "List.at", "List.to_string", "Lsit.apend", "Int.to_te_bytes",
+                  "Some(1).transpos", "sample.secert", "reader.Lookahead.iteem", "UNLIMTED"]
+        commands = [bad for bad, _ in repairs] + silent
+        session = prelude + "".join(f":help {name}\n" for name in commands) + "data\n:quit\n"
+        result = subprocess.run([cli, "repl", *flags], input=session, cwd=root,
+                                capture_output=True, text=True, timeout=15)
+        errors = [line for line in result.stderr.splitlines() if line.startswith("error[")]
+        assert result.returncode == 1 and result.stdout == "[1]\n", result
+        assert len(errors) == len(commands) and all("E_NAME" in line for line in errors), result
+        for line, (_, good) in zip(errors, repairs):
+            assert line.endswith(f"Did you mean '{good}'?"), line
+        assert all("Did you mean" not in line for line in errors[len(repairs):]), result
+        assert "secret" not in result.stderr, result
+
+        fixed = ["Option", "List.append", "List.get", "Ahead.read_run", "reader.Lookahead.read_run",
+                 "Ahead.read_while", "reader.GroupError.Limit", "data.append", "[1].append",
+                 '"text".scalar_length', "sample.label", 'record(title = "Hi").title',
+                 "data.remove_at(0).try_as"]
+        session = prelude + "".join(f":help {name}\n" for name in fixed) + "data\n:quit\n"
+        result = subprocess.run([cli, "repl", *flags], input=session, cwd=root,
+                                capture_output=True, text=True, timeout=15)
+        assert not result.returncode and not result.stderr and result.stdout.endswith("[1]\n"), result
+
         # Match the original binding site, including tuple elements and generic
         # aliases. A same-named parameter in a function is not a saved value.
         session = """\

@@ -900,6 +900,81 @@ public:
         }();
         return groups;
     }
+    void root_names(bool help,const MemberSink& add) const {
+        for (const auto& b:bindings_) add(b.name);
+        auto declarations=[](const hir::Program& program,const auto& emit) {
+            for (const auto& f:program.functions) emit(f.name);
+            for (const auto& d:program.structures) emit(d.name);
+            for (const auto& d:program.enums) emit(d.name);
+        };
+        declarations(declarations_,add);
+        if (help && library_.namespaces) {
+            const auto& scope=library_.namespaces->files.at("<repl>");
+            for (const auto& [alias,_]:scope.qualifiers) add(alias);
+            if (!scope.direct.empty()) {
+                // A constant may be imported but have no standalone help page.
+                std::set<std::string_view> documented;
+                declarations(library_,[&](std::string_view name) {documented.insert(name);});
+                for (const auto& [alias,name]:scope.direct)
+                    if (documented.contains(name)) add(alias);
+            }
+        } else {
+            for (const auto& item:imports_.imports) add(item.local.text);
+        }
+        if (help) {
+            add("range");
+            primitive_methods([&](const auto&,const Type& type) {add(primitive_owner(type));});
+            for (const auto& group:builtin_help()) add(group.owner());
+            for (const auto& group:hir::core_methods_program().method_groups) add(group.target.nominal);
+        }
+    }
+    void type_member_names(std::string_view name,bool help,const MemberSink& add) const {
+        if (help) for (const auto& group:builtin_help()) if (group.owner()==name)
+            for (const auto& member:group.members) add(member);
+        type_methods(name,[&](const auto& method,const Type&) {
+            if (help || !instance_method(method)) add(method.name);
+        });
+        for (const auto* program:{&declarations_,&library_})
+            for (const auto& def:program->enums) if (def.name==name)
+                for (const auto& variant:def.variants) add(variant.name);
+    }
+    // A help error must not parse or execute the receiver a second time.
+    // Only consult the declarations available to completion in this scope.
+    std::string help_hint(std::string_view query,std::string_view resolved) const {
+        auto dot=query.find('.');
+        if (dot==query.npos) {
+            SpellingHint hint(query);
+            root_names(true,[&](auto name) {hint.consider(name);});
+            return hint.suffix();
+        }
+        auto split=resolved.rfind('.');
+        if (split==resolved.npos) return {};
+        auto member=resolved.substr(split+1);
+        SpellingHint hint(member);
+        bool known=false;
+        type_member_names(resolved.substr(0,split),true,[&](auto name) {
+            known=true;
+            hint.consider(name);
+        });
+        if (known || dot!=query.rfind('.') || member.empty()) return hint.suffix();
+
+        // For a misspelled type, require a unique correction that actually
+        // documents this member. Do not guess both parts of a path.
+        auto root=query.substr(0,dot);
+        SpellingHint owner(root);
+        root_names(true,[&](auto name) {
+            if (name==root) known=true;
+            owner.consider(name);
+        });
+        auto candidate=owner.suggestion();
+        if (known || candidate.empty()) return {};
+        auto spaces=library_.namespaces.get();
+        if (spaces && spaces->files.at("<repl>").qualifiers.contains(candidate)) return {};
+        auto type=spaces?spaces->lookup(candidate,{"<repl>",0,0}):std::string(candidate);
+        bool valid=false;
+        type_member_names(type,true,[&](auto name) {if (name==member) valid=true;});
+        return valid?owner.suffix():std::string{};
+    }
     Suggestions complete(std::string_view line) {
         constexpr std::string_view letters="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
         if (line.starts_with(":limits ")) {
@@ -1036,14 +1111,7 @@ public:
             if (!path.empty()) {
                 try {
                     auto name=spaces?spaces->lookup(path,{"<repl>",0,0}):std::string(path);
-                    if (help) for (const auto& group:builtin_help()) if (group.owner()==name)
-                        for (const auto& member:group.members) add(member);
-                    type_methods(name,[&](const auto& method,const Type&) {
-                        if (help || !instance_method(method)) add(method.name);
-                    });
-                    for (const auto* program:{&declarations_,&library_})
-                        for (const auto& def:program->enums) if (def.name==name)
-                            for (const auto& variant:def.variants) add(variant.name);
+                    type_member_names(name,help,add);
                 } catch (const Diagnostic& error) {
                     if (error.code!="E_IMPORT" && error.code!="E_VISIBILITY") throw;
                 }
@@ -1051,16 +1119,8 @@ public:
             return finish();
         }
         for (const auto& name:locals) add(name);
-        for (const auto& b:bindings_) add(b.name);
-        for (const auto& item:imports_.imports) add(item.local.text);
-        for (const auto& f:declarations_.functions) add(f.name);
-        for (const auto& d:declarations_.structures) add(d.name);
-        for (const auto& d:declarations_.enums) add(d.name);
-        if (help) {
-            primitive_methods([&](const auto&,const Type& type) {add(primitive_owner(type));});
-            for (const auto& group:builtin_help()) add(group.owner());
-            for (const auto& group:hir::core_methods_program().method_groups) add(group.target.nominal);
-        } else {
+        root_names(help,add);
+        if (!help) {
             for (const auto& type:builtin_sums) add(type.nominal);
             for (const auto& d:declarations_.constants) add(d.name);
             for (const auto& d:declarations_.aliases) add(d.name);
@@ -1168,7 +1228,11 @@ public:
                 return;
             }
         }
-        throw Diagnostic("E_NAME","no public member '"+std::string(member)+"' on "+type.display());
+        SpellingHint hint(member);
+        for (const auto& [name,_]:available) hint.consider(name);
+        for (const auto& field:type.fields)
+            if (hint.accepts(field) && visible_field(type,field)) hint.consider(field);
+        throw Diagnostic("E_NAME","no public member '"+std::string(member)+"' on "+type.display()+hint.suffix());
     }
     void help(std::string_view query,const std::string& file,std::string& source) {
         constexpr std::string_view letters="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
@@ -1307,8 +1371,8 @@ public:
                            "The step defaults to 1. Negative steps count down. A zero step is invalid.\n";
                 return;
             }
+            throw Diagnostic("E_NAME","no REPL documentation for '"+std::string(query)+"'"+help_hint(query,name));
         }
-        throw Diagnostic("E_NAME","no REPL documentation for '"+std::string(query)+"'");
     }
     void validate_prefix(const hir::Program& prefix) const {
         std::map<std::string,Span> names;
