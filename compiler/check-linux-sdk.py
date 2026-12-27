@@ -15,6 +15,30 @@ from log_corpus import corpus
 from log_reference import summarize
 
 
+def check_batch(run, *command):
+    # Keep one more line than a full batch, including a blank line and an
+    # unterminated UTF-8 tail. A decoding failure must preserve earlier rows.
+    run(*command, data=b"", expected=(0, b"", b""))
+    run(*command, data="яблоко\r\n\nгруша".encode(),
+        expected=(0, "1: яблоко\n2: \n3: груша\n".encode(), b""))
+    run(*command, data=b"a\nb\n\xff\nlater",
+        expected=(1, b"1: a\n2: b\n", "Ошибка чтения строки 3: InvalidUtf8\n".encode()))
+
+
+def build_tutorial(run, cli, point):
+    # Follow the SDK course in a writable directory away from the installation.
+    work = "/tmp/Syntrel lessons"
+    run("cp", "-R", point + "/share/syntrel/tutorial/examples", work)
+    run(cli, "start", work + "/hello.lsyn", expected=(0, "Привет, Мир!\n".encode(), b""))
+    source = work + "/batch_input.lsyn"
+    budget = ("--list-elements", "2")
+    for mode in ("start", "start-jit"):
+        check_batch(run, cli, mode, *budget, source)
+    run(cli, "build", *budget, source, "/tmp/batch")
+    check_batch(run, "/tmp/batch")
+    return run("cat", "/tmp/batch")
+
+
 @contextmanager
 def machine(image, mounts=()):
     # No build tree, compiler cache or network in either clean image.
@@ -49,11 +73,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sdk", type=Path, help="trusted local Linux SDK directory or archive")
     parser.add_argument("--previous-sdk", type=Path, help="trusted older archive for an offline upgrade test")
+    parser.add_argument("--allow-same-version", action="store_true",
+                        help="allow two distinct development builds with the same version for --previous-sdk")
+    parser.add_argument("--tutorial", action="store_true", help="test the current SDK course and its standalone app")
     parser.add_argument("--sha256", help="expected digest for a trusted SDK archive")
     parser.add_argument("--developer-image", required=True, help="local image with g++ and Python 3 but no LLVM")
     parser.add_argument("--runtime-image", default="ubuntu:26.04", help="local image without a compiler")
     parser.add_argument("--save-app", type=Path, help="keep the verified pilot at a new path")
     args = parser.parse_args()
+    if args.allow_same_version and not args.previous_sdk:
+        parser.error("--allow-same-version requires --previous-sdk")
     sdk = args.sdk.resolve(strict=True)
     installer = Path(__file__).resolve().with_name("package-sdk.py")
     package = runpy.run_path(str(installer))
@@ -86,7 +115,8 @@ def main():
             point = home + "/current"
             if args.previous_sdk:
                 result = run("python3", "-B", "/opt/check-sdk-upgrade.py",
-                             "/opt/previous.tar.gz", "/opt/sdk.tar.gz", timeout=600)
+                             "/opt/previous.tar.gz", "/opt/sdk.tar.gz",
+                             *(["--allow-same-version"] if args.allow_same_version else []), timeout=600)
                 print("Offline upgrade", result.decode().splitlines()[-1], flush=True)
         physical = run("readlink", "-f", point).decode().strip()
         info = json.loads(run("cat", point + "/share/syntrel/sdk.json"))
@@ -118,10 +148,18 @@ def main():
         run(cli, "build", "--steps", "100000000", source, "/tmp/summary")
         run("/tmp/summary", data=sample, expected=expected)
         app = run("cat", "/tmp/summary")
+        if args.tutorial:
+            batch = build_tutorial(run, cli, point)
+            if archive:
+                run("python3", "-B", "/opt/package-sdk.py", "--verify", physical)
         print(version, flush=True)
     with machine(args.runtime_image) as run:
         run("sh", "-ec", f'test ! -e "{point}"; for tool in g++ cc clang syntrel; do '
                          'if command -v "$tool"; then exit 1; fi; done')
+        if args.tutorial:
+            run("sh", "-ec", "cat > batch && chmod +x batch", data=batch)
+            check_batch(run, "/tmp/batch")
+            print("Tutorial passed in the interpreter, JIT, SDK and runtime images", flush=True)
         run("sh", "-ec", "cat > summary && chmod +x summary", data=app)
         links = run("ldd", "/tmp/summary").decode()
         if any(token in links for token in ("not found", "libLLVM", point, physical)):

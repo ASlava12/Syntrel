@@ -24,7 +24,7 @@ def stage_release(sdk, stage, package, developer_image, runtime_image, previous=
     # Test the exported bytes without mounting the build tree.
     installer = stage / "package-sdk.py"
     shutil.copyfile(here / "package-sdk.py", installer)
-    subprocess.run([sys.executable, here / "check-linux-sdk.py", archive,
+    subprocess.run([sys.executable, here / "check-linux-sdk.py", archive, "--tutorial",
                     "--developer-image", developer_image, "--runtime-image", runtime_image,
                     "--save-app", app, *(["--previous-sdk", previous] if previous else [])], check=True)
     sdk.rename(stage / "syntrel-sdk")
