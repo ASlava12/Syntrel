@@ -394,6 +394,18 @@ function combine(a: Int, b: Int) -> Result[Int, Bool]:
 function bad():
     iter.try_fold(range(4), 0, combine)
 """, b"E_MUST_USE")
+    reject('from std import iter\nignore iter.scan([1], 0, (a, n) => "wrong")\n', b"E_TYPE")
+    # Even partitioning every output cannot handle a seed lost on empty input.
+    reject("""from std import iter, result
+val seed: Result[Int, Text] = Err("initial")
+val (values, errors) = result.partition(iter.scan(range(0), seed, (a, n) => a))
+""", b"E_MUST_USE")
+    reject("""from std import iter
+function noisy(total: Int, n: Int) -> Int:
+    ignore stdout.write_line(f"{n}")
+    return total + n
+ignore iter.scan(range(2), 0, noisy)
+""", b"E_EFFECT")
     reject("""from std import iter
 function bad():
     ignore iter.fold(range(3), 0, (a, n) => "wrong")

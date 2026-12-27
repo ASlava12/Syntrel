@@ -59,6 +59,9 @@ with tempfile.TemporaryDirectory() as work:
 
     for source in root.glob("*.lsyn"):
         run(cli, "check", source.name)
+    run(cli, "build", "balances.lsyn", "balances")
+    for cmd in ((cli, "start", "balances.lsyn"), (cli, "start-jit", "balances.lsyn"), (root / "balances",)):
+        assert run(*cmd).stdout == "5 -> 15\n-2 -> 13\n4 -> 17\n"
     for name in ("partition_readings", "optional_count"):
         for mode in ("start", "start-jit"):
             run(cli, mode, name + ".lsyn")

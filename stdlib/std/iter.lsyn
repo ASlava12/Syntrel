@@ -207,6 +207,34 @@ public function all[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T)
             return false
     return true
 
+public struct Scanned[S, C, T, A]:
+    module source: S
+    module initial: A
+    module combine: (A, T) -> A effects []
+
+public struct ScanCursor[C, T, A]:
+    module cursor: C
+    module accumulator: A
+    module combine: (A, T) -> A effects []
+
+impl[S, C, T, A] Iterable[ScanCursor[C, T, A]] for Scanned[S, C, T, A]:
+    function iter(self: Self) -> ScanCursor[C, T, A]:
+        return ScanCursor(self.source.iter(), self.initial, self.combine)
+
+impl[C, T, A] Iterable[ScanCursor[C, T, A]] for ScanCursor[C, T, A]:
+    function iter(self: Self) -> Self:
+        return self
+
+impl[C, T, A] Iterator[A] for ScanCursor[C, T, A]:
+    function next(self: Self) -> Option[(A, Self)]:
+        val (item, rest) = self.cursor.next()?
+        val updated = self.combine(self.accumulator, item)
+        return Some((updated, ScanCursor(rest, updated, self.combine)))
+
+## Yield the updated accumulator after each item. The seed itself is not emitted.
+public function scan[S: Iterable[C], C: Iterator[T], T, A](source: S, initial: A, combine: (A, T) -> A effects []) -> Scanned[S, C, T, A]:
+    return Scanned::[S, C, T, A](source, initial, combine)
+
 ## Update an accumulator in traversal order. An empty source returns initial.
 public function fold[S: Iterable[C], C: Iterator[T], T, A](source: S, initial: A, combine: (A, T) -> A effects []) -> A:
     var accumulator = initial

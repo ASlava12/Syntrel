@@ -200,6 +200,36 @@ const FIRST_NAME = list.index_of(["猫", "ёж", "ёж"], "ёж")
 const HAS_VALUE = list.contains([1, 2, 3], 2)
 const FIRST_ODD = iter.index_of(range(8), 3)
 
+const BALANCES = list.collect(iter.scan([5, -2, 4], 10, (total, n) => total + n))
+
+function grow(previous: List[Int], n: Int) -> List[Int]:
+    effects []
+    var result = previous
+    result.append(n)
+    return result
+
+function scanned():
+    val seed = [9]
+    val history = iter.scan(range(3), seed, grow)
+    assert list.collect(history) == [[9, 0], [9, 0, 1], [9, 0, 1, 2]]
+    assert seed == [9]
+    assert BALANCES == [15, 13, 17]
+    assert list.collect(iter.scan(range(0), 9, (a, n) => a // n)).is_empty()
+    val dormant = Probe(0) |> iter.scan(it, 1, (a, n) => a // n) |> iter.limit(it, 0)
+    assert list.collect(dormant).is_empty()
+    val digits = Probe(3) |> iter.scan(it, 0, (a, n) => a * 10 + n) |> iter.limit(it, 3)
+    assert list.collect(digits) == [3, 32, 321]
+    val prefix = ">"
+    val labels = iter.scan(range(3), "", (s, n) => f"{s}{prefix}{n}")
+    match labels.iter().next():
+        case Some((">0", rest)):
+            assert list.collect(rest) == [">0>1", ">0>1>2"]
+            assert list.collect(rest) == [">0>1", ">0>1>2"]
+        case _:
+            assert false
+    assert list.collect(labels) == [">0", ">0>1", ">0>1>2"]
+    assert iter.nth(iter.scan([2, 3, 0], 24, (a, n) => a // n), 1) == Some(4)
+
 function terminals():
     assert FIRST_NAME == Some(1) and HAS_VALUE and FIRST_ODD == Some(3)
     assert list.index_of([], 2) == None
@@ -356,6 +386,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
     positions()
     spans()
     while_items()
+    scanned()
     terminals()
     chained()
     pairs()

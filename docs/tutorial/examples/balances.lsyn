@@ -1,0 +1,7 @@
+from std import iter
+
+val changes = [5, -2, 4]
+val balances = iter.scan(changes, 10, (balance, change) => balance + change)
+
+for (change, balance) in iter.zip(changes, balances):
+    console.write_line(f"{change} -> {balance}")?
