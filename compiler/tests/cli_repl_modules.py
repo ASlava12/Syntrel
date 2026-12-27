@@ -10,6 +10,8 @@ def session(root, jit):
     model.parent.mkdir()
     api = root / "api.lsyn"
     original = """module pkg.model
+## First constant
+public const MAGIC = 1
 struct Hidden:
     code: Int
 
@@ -70,6 +72,7 @@ public function read(x: Item[Int]) -> Int:
              ":help model.Hidden.secret\n:complete :help model.Item.", "unwrap")
         send("function current() -> Int:\n    return api.read(Item(12))\n\ncurrent()", "13")
         send('from pkg.model import card\n{"x": card()}', '{"x": pkg::model::Card(label = "visible", ...)}')
+        send(":help model.MAGIC", "const MAGIC = 1", "First constant")
         send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "First method", "Self = Item[T]")
@@ -81,11 +84,13 @@ public function read(x: Item[Int]) -> Int:
         # Repeated imports neither reread changed files nor act as :reload.
         send("import empty\nimport api\nfrom pkg.model import Item, score\napi.read(items[0])", "13")
         send("import extra\nfrom std import list\napi.read(items[0])", "13")
+        send(":help model.MAGIC", "const MAGIC = 1", "First constant")
         send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "First method", "Self = Item[T]")
         empty.write_text("")
         send(":reload\napi.read(items[0])\ncurrent()\nalias == token\nother", "14", "14", "true", "{1: 2}")
+        send(":help model.MAGIC", "const MAGIC = 1", "Second constant")
         send(":help score", "function score(x: Item[Int]) -> Int:", "Second version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "Second method", "Self = Item[T]")
@@ -96,6 +101,7 @@ public function read(x: Item[Int]) -> Int:
         send(":reload\ncurrent()", "14")
         model.unlink()
         send("from std import numbers\n:reload\ncurrent()", "14")
+        send(":help model.MAGIC", "const MAGIC = 1", "Second constant")
         send(":help score", "function score(x: Item[Int]) -> Int:", "Second version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "Second method", "Self = Item[T]")

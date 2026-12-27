@@ -98,7 +98,7 @@ val scare = 3
 val sample = card()
 """
         repairs = [
-            ("Optoin", "Option"), ("List.apend", "append"), ("Lsit.get", "List"),
+            ("UNLIMTED", "UNLIMITED"), ("Optoin", "Option"), ("List.apend", "append"), ("Lsit.get", "List"),
             ("Ahaed.read_run", "Ahead"), ("reader.Lookahead.read_rnu", "read_run"),
             ("Ahead.read_whlie", "read_while"), ("reader.GroupError.Limt", "Limit"),
             ("data.apend", "append"), ("[1].apend", "append"),
@@ -106,7 +106,7 @@ val sample = card()
             ('record(title = "Hi").titl', "title"), ("data.remove_at(0).try_ass", "try_as"),
         ]
         silent = ["scaee", "List.at", "List.to_string", "Lsit.apend", "Int.to_te_bytes",
-                  "Some(1).transpos", "sample.secert", "reader.Lookahead.iteem", "UNLIMTED"]
+                  "Some(1).transpos", "sample.secert", "reader.Lookahead.iteem"]
         commands = [bad for bad, _ in repairs] + silent
         session = prelude + "".join(f":help {name}\n" for name in commands) + "data\n:quit\n"
         result = subprocess.run([cli, "repl", *flags], input=session, cwd=root,
@@ -119,7 +119,7 @@ val sample = card()
         assert all("Did you mean" not in line for line in errors[len(repairs):]), result
         assert "secret" not in result.stderr, result
 
-        fixed = ["Option", "List.append", "List.get", "Ahead.read_run", "reader.Lookahead.read_run",
+        fixed = ["UNLIMITED", "Option", "List.append", "List.get", "Ahead.read_run", "reader.Lookahead.read_run",
                  "Ahead.read_while", "reader.GroupError.Limit", "data.append", "[1].append",
                  '"text".scalar_length', "sample.label", 'record(title = "Hi").title',
                  "data.remove_at(0).try_as"]

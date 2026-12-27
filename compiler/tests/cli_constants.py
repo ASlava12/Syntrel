@@ -101,6 +101,69 @@ assert OK
         run(cli, "repl", *flags, stdin="const A = 42\n:type A\n:reset\nA\n",
             error="E_NAME", output="Int\n")
 
+    # Keep the complete parser-delimited source, including nested blocks,
+    # without copying the following comment or exposing a private declaration.
+    (root / "help_values.lsyn").write_bytes("""module help_values
+## Первая строка.
+## Вторая строка.
+public const MAX: Int = if true:
+    6 * 7
+else:
+    0
+
+## Private documentation
+const HIDDEN = 5
+public const OTHER = (
+    "ёж" # note
+)
+""".replace("\n", "\r\n").encode())
+    page = "const MAX: Int = if true:\n    6 * 7\nelse:\n    0\nПервая строка.\nВторая строка.\n"
+    for flags in ([], ["--jit"]):
+        run(cli, "repl", *flags, "--root", root, stdin="""import help_values as v
+from help_values import MAX as limit
+:complete :help v.
+:complete :help lim
+:help limit
+:help v.MAX
+:help v.OTHER
+:help v.HIDDEN
+""", error="E_VISIBILITY", output="MAX\nOTHER\nlimit\n" + page * 2 + 'const OTHER = (\n    "ёж" # note\n)\n')
+        run(cli, "repl", *flags, stdin="""## Local docs
+const TOTAL = (
+    2 + 3
+)
+
+:complete :help TOT
+:help TOTAL
+## Discard me
+
+const NEXT = TOTAL * 2 # unrelated
+:help NEXT
+## Function docs
+function twice(x: Int) -> Int:
+    return x * 2
+
+:help twice
+## Ignore before command
+:help NEXT
+:reset
+:help TOTAL
+""", error="E_NAME", output="""TOTAL
+const TOTAL = (
+    2 + 3
+)
+Local docs
+const NEXT = TOTAL * 2
+function twice(x: Int) -> Int:
+Function docs
+const NEXT = TOTAL * 2
+""")
+        run(cli, "repl", *flags, stdin="## Bad\nconst X = 1 // 0\nconst X = 42\n:help X\n",
+            error="E_DIVIDE_ZERO", output="const X = 42\n")
+        invalid = subprocess.run([cli, "repl", *flags], input=b"## \xff\n:quit\n",
+                                 capture_output=True, timeout=10)
+        assert invalid.returncode == 1 and b"error[E_LITERAL]" in invalid.stderr, invalid
+
     # Constants and contracts can refer forward, including through a type
     # alias, arithmetic, a qualified module, or an import with a local name.
     (root / "limits.lsyn").write_text("""module limits

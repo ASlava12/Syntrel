@@ -2071,7 +2071,7 @@ public:
             if (resource && !at("struct")) fail("E_ATTRIBUTE","@resource requires a structure",peek());
             if (noncopyable && !at("struct")) fail("E_ATTRIBUTE","@noncopyable requires a structure",peek());
             if (at("const") && peek(1).kind==Kind::Name && !reserved.contains(peek(1).text)) {
-                get();
+                auto marker=get();
                 auto id=name();
                 std::optional<Type> annotation;
                 if (take(":")) annotation=type();
@@ -2084,6 +2084,9 @@ public:
                     decl.initializer=expression().expression;
                     end_line();
                 }
+                auto last=pos_-1;
+                while (tokens_[last].kind==Kind::Dedent || tokens_[last].kind==Kind::Newline) --last;
+                decl.source_extent=Span{file_,marker.begin,tokens_[last].end};
                 append(out.constants,std::move(decl));
             }
             else if (at("struct")) {
@@ -2156,16 +2159,8 @@ private:
 };
 } // namespace
 
-std::string describe_function(std::string_view source,const hir::Definition& function) {
-    auto begin=function.span.begin;
-    auto tokens=lex(source,function.span.file,local_input);
-    auto last=std::find_if(tokens.begin(),tokens.end(),[&](const Token& token) {
-        return token.begin>=begin && token.kind==Kind::Newline;
-    });
-    if (last==tokens.end() || begin>=last->begin)
-        throw Diagnostic("E_REPL_COMMAND","signature is unavailable",function.span);
-    auto signature=source.substr(begin,last->begin-begin);
-    std::string result(signature);
+static std::string documented_source(std::string_view source,std::size_t begin,std::size_t end) {
+    std::string result(source.substr(begin,end-begin));
     std::vector<std::string_view> comments;
     auto line=source.rfind('\n',begin);
     while (line!=source.npos && line>0) {
@@ -2182,6 +2177,24 @@ std::string describe_function(std::string_view source,const hir::Definition& fun
     }
     for (auto it=comments.rbegin();it!=comments.rend();++it) {result+='\n';result+=*it;}
     return result;
+}
+
+std::string describe_function(std::string_view source,const hir::Definition& function) {
+    auto begin=function.span.begin;
+    auto tokens=lex(source,function.span.file,local_input);
+    auto last=std::find_if(tokens.begin(),tokens.end(),[&](const Token& token) {
+        return token.begin>=begin && token.kind==Kind::Newline;
+    });
+    if (last==tokens.end() || begin>=last->begin)
+        throw Diagnostic("E_REPL_COMMAND","signature is unavailable",function.span);
+    return documented_source(source,begin,last->begin);
+}
+
+std::string describe_constant(std::string_view source,const hir::Constant& constant) {
+    auto& extent=constant.source_extent;
+    if (!extent || extent->begin>=extent->end || extent->end>source.size())
+        throw Diagnostic("E_REPL_COMMAND","constant declaration is unavailable",constant.span);
+    return documented_source(source,extent->begin,extent->end);
 }
 
 Value parse_blob_literal(std::string_view source,std::string file,Limits limits) {

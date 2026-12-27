@@ -336,6 +336,7 @@ struct Constant {
     Expr initializer;
     Span span;
     std::optional<Stmt> block{};
+    std::optional<Span> source_extent{}; // full declaration, independent of the name's diagnostic span
 };
 struct Program {
     Program()=default;

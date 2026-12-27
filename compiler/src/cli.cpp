@@ -904,6 +904,7 @@ public:
         for (const auto& b:bindings_) add(b.name);
         auto declarations=[](const hir::Program& program,const auto& emit) {
             for (const auto& f:program.functions) emit(f.name);
+            for (const auto& d:program.constants) emit(d.name);
             for (const auto& d:program.structures) emit(d.name);
             for (const auto& d:program.enums) emit(d.name);
         };
@@ -912,7 +913,7 @@ public:
             const auto& scope=library_.namespaces->files.at("<repl>");
             for (const auto& [alias,_]:scope.qualifiers) add(alias);
             if (!scope.direct.empty()) {
-                // A constant may be imported but have no standalone help page.
+                // Include only imports with a standalone help page.
                 std::set<std::string_view> documented;
                 declarations(library_,[&](std::string_view name) {documented.insert(name);});
                 for (const auto& [alias,name]:scope.direct)
@@ -1122,7 +1123,6 @@ public:
         root_names(help,add);
         if (!help) {
             for (const auto& type:builtin_sums) add(type.nominal);
-            for (const auto& d:declarations_.constants) add(d.name);
             for (const auto& d:declarations_.aliases) add(d.name);
             for (const auto& d:declarations_.interfaces) add(d.name);
             many({"val","var","function","return","if","else","elif","while","for","in","match","case",
@@ -1133,11 +1133,14 @@ public:
         }
         return finish();
     }
+    std::string_view declaration_source(const Span& site) const {
+        auto source=site.file=="<core:methods>"?hir::core_methods_source():
+            (pending_project_?*pending_project_:project_).source(site.file);
+        if (source.empty()) source=sources_.at(site.file);
+        return source;
+    }
     void describe(const hir::Definition& def) const {
-        auto source=def.span.file=="<core:methods>"?hir::core_methods_source():
-            (pending_project_?*pending_project_:project_).source(def.span.file);
-        if (source.empty()) source=sources_.at(def.span.file);
-        std::cout<<frontend::describe_function(source,def)<<'\n';
+        std::cout<<frontend::describe_function(declaration_source(def.span),def)<<'\n';
     }
     static std::string builtin_usage(const Type& type,std::string_view member) {
         if (member=="iter" && (type.nominal=="Range" || type.nominal=="SequenceCursor" || type.nominal=="NumberedCursor"))
@@ -1302,6 +1305,10 @@ public:
                 std::cout<<'\n';
             };
             for (const auto* program:{&declarations_,&library_}) {
+                for (const auto& def:program->constants) if (def.name==name) {
+                    std::cout<<frontend::describe_constant(declaration_source(def.span),def)<<'\n';
+                    return;
+                }
                 for (const auto& def:program->functions) if (def.name==name) return describe(def);
                 for (const auto& def:program->structures) if (def.name==name) {
                     header("struct",def);
@@ -1659,7 +1666,7 @@ int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
     Repl repl(jit,root,limits);
     const bool interactive=terminal_input();
     bool failed=false;
-    std::string source;
+    std::string source,documentation;
     ReplEditor editor(interactive,[&](std::string_view before) {
         return repl.complete(source+std::string(before));
     });
@@ -1679,6 +1686,20 @@ int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
             if (line.overflow || line.text.size()>source.max_size()-source.size())
                 throw Diagnostic("E_LIMIT","REPL input cannot fit in a string",{file,0,0});
             auto command=line.command();
+            // Retain adjacent doc lines without turning the next command
+            // into a continuation or requiring a blank line after a constant.
+            if (source.empty() && command.starts_with("##") && command.find('\n')==command.npos) {
+                if (line.text.size()>documentation.max_size()-documentation.size())
+                    throw Diagnostic("E_LIMIT","REPL documentation cannot fit in a string",{file,0,0});
+                // Keep normal lexical diagnostics even for an unattached comment.
+                frontend::parse_cell(line.text,file,frontend::local_input);
+                documentation+=line.text;
+                ++cell;
+                if (line.eof) break;
+                continue;
+            }
+            if (source.empty() && !command.starts_with("const ") && !command.starts_with("function "))
+                documentation.clear();
             if (source.empty() && command.starts_with(':')) {
                 if (command==":quit") break;
                 if (command==":reset") repl.reset();
@@ -1706,6 +1727,11 @@ int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
                 else throw Diagnostic("E_REPL_COMMAND","commands are :help, :type expression, :effects expression, :mode [interpret|jit], :stats, :steps [N|off], :limits [name N|off], :modules, :reload, :vars, :replace name = expression, :drop name [name ...], :reset and :quit");
             } else {
                 const bool submit=source.empty() || command.find_first_not_of(' ')==std::string_view::npos || line.eof;
+                if (!documentation.empty()) {
+                    source.swap(documentation);
+                    if (line.text.size()>source.max_size()-source.size())
+                        throw Diagnostic("E_LIMIT","REPL input cannot fit in a string",{file,0,0});
+                }
                 source+=line.text;
                 if (!submit) continue;
                 auto input=frontend::parse_cell(source,file,frontend::local_input);
@@ -1720,6 +1746,7 @@ int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
             failed=true;
             repl.diagnostic(error,file,source.empty()?std::string_view(line.text):std::string_view(source));
         }
+        documentation.clear();
         source.clear();
         ++cell;
         if (line.eof) break;

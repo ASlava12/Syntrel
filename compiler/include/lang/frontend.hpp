@@ -19,6 +19,7 @@ inline constexpr Limits local_input{.source_bytes=SIZE_MAX,.tokens=SIZE_MAX,.ite
 // Unsupported Syntax 1.0 constructs are diagnosed, not assigned new meanings.
 // Reads a parsed declaration's original signature and preceding ## comments.
 std::string describe_function(std::string_view source,const hir::Definition& function);
+std::string describe_constant(std::string_view source,const hir::Constant& constant);
 Value parse_blob_literal(std::string_view source,std::string file,Limits limits={});
 hir::Program parse(std::string_view source,std::string file,Limits limits={});
 struct SourceName { std::string text; Span span; };
