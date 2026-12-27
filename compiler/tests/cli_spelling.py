@@ -20,7 +20,7 @@ public function breeze(n: Int) -> Int:
     return n
 """)
 
-    def check(code, error="E_NAME"):
+    def check(code, error="E_NAME", mark=None):
         src.write_text(code + "\n")
         p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=10)
         if not error:
@@ -28,6 +28,12 @@ public function breeze(n: Int) -> Int:
             return
         assert p.returncode == 1 and p.stderr.startswith(f"error[{error}]"), (code, p)
         assert "main.lsyn:" in p.stderr, p
+        if mark:
+            before, token, _ = code.rpartition(mark)
+            line = before.count("\n") + 1
+            column = len(before.rsplit("\n", 1)[-1]) + 1
+            assert token and f"main.lsyn:{line}:{column}\n" in p.stderr, p.stderr
+            assert p.stderr.splitlines()[3].split("|", 1)[1].strip() == "^" * len(token), p.stderr
         return p.stderr.splitlines()[0]
 
     def repair(code, bad, good, error="E_NAME"):
@@ -142,3 +148,37 @@ public struct Card:
     check(card + "val c = Card(total = 3)", None)
     wide = "function many(" + ", ".join(f"arg{i}: Int" for i in range(12)) + ") -> Int:\n    return arg0\n"
     missing(wide + "val n = many(1, arg4 = 4)", "missing required parameters 'arg1', 'arg2', 'arg3', 'arg5' and 6 more of 'many'")
+
+    # The first surplus expression is the primary span, even across lines.
+    def excess(code, expected):
+        message = check(code, "E_ARGUMENT", "300")
+        assert message.endswith(expected), message
+
+    excess(area + "assert area(1, 2, 300, 400) == 2", "'area' accepts at most 2 arguments, got 4")
+    excess(score + "val n = score(1, 2,\n    300)", "'score' accepts at most 2 arguments, got 3")
+    excess("function zero() -> Int:\n    return 0\nval n = zero(300)", "'zero' accepts no arguments, got 1")
+    excess(box + "val b = Box(1, 2, 300)", "'Box' accepts at most 2 arguments, got 3")
+    excess(event + "val e = Event.Click(1, 2, 3, 300)", "'Event.Click' accepts at most 3 arguments, got 4")
+    excess(method + "val q = p.shift(1, 300)", "'shift' accepts at most 1 argument, got 2")
+    consume = """struct Pack:
+    value: Int
+extend Pack:
+    function unpack(take self: Self) -> Int:
+        return self.value
+val pack = Pack(1)
+"""
+    excess(consume + "val n = Pack.unpack(take pack, 300)", "'unpack' accepts at most 1 argument, got 2")
+    indirect = "val inc: (Int) -> Int effects [] = x => x + 1\n"
+    excess(indirect + "val n = inc(1, 300)", "function value expects 1 argument, got 2")
+    missing(indirect + "val n = inc()", "function value expects 1 argument, got 0")
+    excess('ignore process.capture("app", [], 10, "", 300)', "'process.capture' accepts at most 4 arguments, got 5")
+    excess('ignore process.pipeline([], 10, "", 300)', "'process.pipeline' accepts at most 3 arguments, got 4")
+    for args, label, expected in (
+        ("width = 1, 2, 300", "2", "positional argument follows a named argument"),
+        ("1, 2, widht = 3", "widht", "unknown parameter or field 'widht'"),
+        ("1, 2, width = 3", "width", "'width' supplied twice"),
+        ("width = 1, height = 2, extra = 3", "extra", "unknown parameter or field 'extra'"),
+        ("1, 2, 300, width = 4", "300", "'area' accepts at most 2 arguments, got 4"),
+    ):
+        message = check(area + f"val n = area({args})", "E_ARGUMENT", label)
+        assert message.endswith(expected), message

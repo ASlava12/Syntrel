@@ -5631,7 +5631,13 @@ private:
         auto callee=target?std::move(*target):expr(input.args[0],nesting+1);
         auto type=callee.type;
         if (!type.is_callable()) fail("E_TYPE","expression of type "+type.display()+" is not callable",span);
-        if (input.args.size()!=type.parameter_count()+1) fail("E_ARGUMENT","wrong argument count for function value",span);
+        if (input.args.size()!=type.parameter_count()+1) {
+            auto expected=type.parameter_count();
+            auto actual=input.args.size()-1; // args[0] holds the callable.
+            fail("E_ARGUMENT","function value expects "+std::to_string(expected)+
+                 (expected==1?" argument, got ":" arguments, got ")+std::to_string(actual),
+                 actual>expected?input.args[expected+1].span:span);
+        }
         Expression out{ExprKind::IndirectCall,type.callable_result(),{std::move(callee)}, {},{}, {},span};
         out.argument_modes.push_back(ParameterMode::Value);
         for (std::size_t i=0;i<type.parameter_count();++i) {
@@ -6309,9 +6315,21 @@ private:
         return call.args.size()==1 || (call.args.size()==2 &&
             std::find(call.labels.begin(),call.labels.end(),"step")!=call.labels.end());
     }
+    [[noreturn]] static void excess_arguments(const Expr& input,std::size_t count,bool receiver) {
+        // Type.method(take object, ...) spells out the receiver. In
+        // object.method(...) the compiler supplied it in the first slot.
+        const bool implicit=receiver && count && input.args.front().argument_mode!=ParameterMode::Take;
+        auto limit=count-implicit;
+        auto actual=input.args.size()-implicit;
+        fail("E_ARGUMENT","'"+call_display(input.name)+"' accepts "+
+             (limit?"at most "+std::to_string(limit):"no")+
+             (limit==1?" argument, got ":" arguments, got ")+std::to_string(actual),input.args[count].span);
+    }
     // Map source arguments to parameters without changing evaluation order.
     std::vector<std::size_t> argument_positions(const Expr& input,std::span<const std::string> names,
-                                                std::size_t count,Expression& out,const Type* constructed=nullptr) {
+                                                std::size_t count,Expression& out,const Type* constructed=nullptr,
+                                                bool receiver=false) {
+        if (input.labels.empty() && input.args.size()>count) excess_arguments(input,count,receiver);
         std::vector<std::size_t> positions(input.args.size());
         std::iota(positions.begin(),positions.end(),0);
         if (!input.labels.empty()) {
@@ -6326,6 +6344,7 @@ private:
                 std::size_t pos;
                 if (label.empty()) {
                     if (named) fail("E_ARGUMENT","positional argument follows a named argument",site);
+                    if (next==count) excess_arguments(input,count,receiver);
                     pos=next++;
                 } else {
                     named=true;
@@ -6368,7 +6387,7 @@ private:
         static const std::string pipeline_names[]{"commands","timeout_ms","stdin"};
         const std::span<const std::string> names=pipeline?std::span<const std::string>(pipeline_names):
                                                          std::span<const std::string>(capture_names);
-        if (input.args.empty() || input.args.size()>names.size() || !input.specialization.empty())
+        if (input.args.empty() || !input.specialization.empty())
             fail("E_ARGUMENT",pipeline?"process.pipeline expects commands and optional timeout_ms, stdin":
                                         "process.capture expects executable and optional arguments, timeout_ms, stdin",s);
         Expression out{pipeline?ExprKind::ProcessPipeline:ExprKind::ProcessCapture,
@@ -6846,9 +6865,9 @@ private:
     // whether inference is local to this call or shared with its siblings.
     std::vector<std::size_t> checked_positions(const Expr& input,const std::vector<std::string>& names,
                                                std::size_t count,const Type* constructed,
-                                               const std::string& callee,Expression& out) {
+                                               const std::string& callee,Expression& out,bool receiver=false) {
         const auto& s=input.span;
-        auto positions=argument_positions(input,names,count,out,constructed);
+        auto positions=argument_positions(input,names,count,out,constructed,receiver);
         if (constructed && constructed->kind==TypeKind::Struct)
             for (std::size_t i=0;i<positions.size();++i) {
                 const auto& field=names.at(positions[i]);
@@ -6932,9 +6951,8 @@ private:
         if (!bare && sig.variant && sig.parameters.empty()) fail("E_ARGUMENT","nullary enum variant is written without parentheses",s);
         const bool omitted=input.args.size()<sig.parameters.size();
         const auto& constructed=sig.fallible_constructor?sig.result.type_arguments.at(0):sig.result;
-        if (input.args.size()>sig.parameters.size() ||
-            (omitted && sig.constructor && constructed.kind!=TypeKind::Struct &&
-             (!sig.variant || sig.names.size()!=sig.parameters.size())))
+        if (omitted && sig.constructor && constructed.kind!=TypeKind::Struct &&
+            (!sig.variant || sig.names.size()!=sig.parameters.size()))
             fail("E_ARGUMENT","wrong number of arguments for '"+call_label()+"'",s);
         Expression out{ExprKind::Call,Type::unit(),{}, {},{}, {},s};
         std::vector<std::size_t> positions;
@@ -6942,7 +6960,7 @@ private:
             positions=std::move(payload->positions);
             out.order=std::move(payload->order);
         } else positions=checked_positions(input,sig.names,sig.parameters.size(),
-                                          sig.constructor?&constructed:nullptr,found->first,out);
+                                          sig.constructor?&constructed:nullptr,found->first,out,sig.receiver);
         for (std::size_t i=0;i<input.args.size();++i) {
             auto required=sig.mode(positions[i]);
             auto supplied=input.args[i].argument_mode;
