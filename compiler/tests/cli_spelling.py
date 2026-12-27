@@ -80,6 +80,50 @@ public function breeze(n: Int) -> Int:
         assert all("Did you mean" not in line for line in errors[1:]), result
         assert result.stdout == "2\n", result
 
+        # Match the original binding site, including tuple elements and generic
+        # aliases. A same-named parameter in a function is not a saved value.
+        session = """\
+val (saved, other) = (7, 9)
+val other = 14
+other = 10
+other
+:drop other
+var other = 11
+var other = 15
+other
+other = 16
+other
+saved
+function identity[T](x: T) -> T:
+    return x
+
+val generic = identity
+val generic = 2
+generic(42)
+function bad(saved: Int) -> Int:
+    val saved = 1
+    return saved
+
+function update(saved: Int):
+    saved = 5
+
+"""
+        result = subprocess.run([cli, "repl", *flags], input=session, cwd=root,
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode == 1 and result.stderr.count("error[") == 6, result
+        hints = [line for line in result.stderr.splitlines() if line.startswith("  hint:")]
+        assert len(hints) == 4, result
+        assert all("':drop other'" in hint for hint in hints[:2]), result
+        assert "'other = ...'" in hints[2] and "same type" in hints[2], result
+        assert "':drop generic'" in hints[3], result
+        assert result.stdout == "9\n11\n16\n7\n42\n", result
+
+    # A file is independent of the REPL, even for an identical diagnostic.
+    src.write_text("val saved = 1\nval saved = 2\n")
+    result = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 1 and "previous binding" in result.stderr, result
+    assert ":drop" not in result.stderr, result
+
     area = "function area(width: Int, height: Int) -> Int:\n    return width * height\n"
     repair(area + "assert area(width = 3, heigth = 4) == 12", "heigth", "height", "E_ARGUMENT")
     score = "function score(count: Int = 0, court: Int = 0) -> Int:\n    return count + court\n"

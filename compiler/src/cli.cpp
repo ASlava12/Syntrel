@@ -89,7 +89,7 @@ void show_related(const Diagnostic& error,bool trace,Show show) {
     const auto& notes=error.related;
     for (std::size_t i=0;i<notes.size();) {
         const auto& note=notes[i];
-        if (trace || note.kind==Kind::Note) {
+        if (trace || note.kind==Kind::Note || note.kind==Kind::BindingConflict) {
             show(note.span,note.label);
             ++i;
             continue;
@@ -1183,6 +1183,21 @@ public:
         std::cerr<<"error["<<error.code<<"]: "<<error.what()<<'\n';
         show(error.span,"here");
         show_related(error,execution_.trace_calls,show);
+        // A local shadow, import or declaration cannot be removed with :drop.
+        // Match the exact declaration retained by this session, not its spelling.
+        for (const auto& note:error.related) {
+            if (note.kind!=RelatedSpan::Kind::BindingConflict) continue;
+            auto saved=std::find_if(bindings_.begin(),bindings_.end(),
+                [&](const Binding& b){return b.span==note.span;});
+            if (saved==bindings_.end()) continue;
+            if (saved->mutable_binding)
+                std::cerr<<"  hint: update the saved var with '"<<saved->name
+                         <<" = ...' using a value of the same type, or choose another name.\n";
+            else
+                std::cerr<<"  hint: choose another name or run ':drop "<<saved->name
+                         <<"' to discard the saved val before declaring it again.\n";
+            break;
+        }
         pending_project_.reset();
     }
     void execute(frontend::CellInput cell_input,const std::string& file,const std::string& source,CellMode mode=CellMode::Run,const TypeSink& inspect_type={}) {

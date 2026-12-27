@@ -110,7 +110,7 @@ std::string variant_alias(std::string_view module,std::string_view name) {
     throw Diagnostic(std::move(code), std::move(message), span, std::move(related));
 }
 [[noreturn]] void duplicate_binding(const std::string& name,const Span& at,const Span& previous) {
-    fail("E_NAME","duplicate binding '"+name+"' in the same scope",at,{{"previous binding",previous}});
+    fail("E_NAME","duplicate binding '"+name+"' in the same scope",at,{{"previous binding",previous,RelatedSpan::Kind::BindingConflict}});
 }
 void check_widths(const Type& type,Limits limits,const Span& span) {
     if (type.is_fixed_integer() && type.bits > limits.mir.integer_bits) fail("E_LIMIT", "integer width exceeds implementation budget", span);
@@ -9072,11 +9072,11 @@ private:
             fail("E_MUTABILITY","cannot assign to constant '"+input.name+"'",s);
         if (auto alias=generic_alias(input.name))
             fail("E_MUTABILITY","cannot assign to immutable binding '"+input.name+"'",s,
-                 {{"immutable binding declared here",alias->declaration}});
+                 {{"immutable binding declared here",alias->declaration,RelatedSpan::Kind::BindingConflict}});
         out.local = lookup(input.name, s);
         const auto& local = output_.locals[*out.local];
         if (!local.mutable_binding) fail("E_MUTABILITY", "cannot assign to immutable binding '" + input.name + "'", s,
-                                         {{"immutable binding declared here",local.span}});
+                                         {{"immutable binding declared here",local.span,RelatedSpan::Kind::BindingConflict}});
         Type assignment_type=local.type;
         for (const auto& step:input.target_path) {
             const auto& at=step.span;
