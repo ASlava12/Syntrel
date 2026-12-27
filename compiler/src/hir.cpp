@@ -2718,7 +2718,7 @@ public:
             }
         }
     }
-    PreparedProgram run(const Program& program,std::span<const Parameter> retained={}) {
+    PreparedProgram run(const Program& program,std::span<const Parameter> retained={},ResolvedAliases* aliases=nullptr) {
         index_variants();
         for (const auto& decl:program.constants) {
             if (decl.name.empty() || decl.name=="_" || declarations_.contains(decl.name) || aliases_.contains(decl.name) ||
@@ -2733,6 +2733,9 @@ public:
         for (const auto& [name,decl]:declarations_) resolve_declaration(name,decl->span);
         for (const auto& [name,decl]:enums_) resolve_declaration(name,decl->span);
         for (const auto& [name,decl]:aliases_) resolve_declaration(name,decl->span);
+        if (aliases) for (const auto& decl:program.aliases)
+            if (!decl.distinct)
+                aliases->emplace(decl.name,resolved_.at(decl.name));
         for (const auto& binding:retained) check_retained(binding,binding.type);
         PreparedProgram out;
         out.namespaces=program.namespaces;
@@ -11020,11 +11023,19 @@ VerifiedModule compile(const std::vector<Definition>& definitions, Limits limits
     }
     return compile_prepared({definitions,collect_signatures(definitions,limits)},limits);
 }
-PreparedProgram prepare(const Program& program,Limits limits,std::span<const Parameter> retained) {
+Type alias_help_type(const Type& resolved,const AliasDefinition& alias) {
+    // Restore the source parameter names only for display. A help query
+    // must not specialize a program or impose extra work on normal builds.
+    std::vector<Type> labels;
+    for (const auto& param:alias.generic_parameters) labels.push_back(Type::named(param.name));
+    std::size_t nodes=0;
+    return substitute(resolved,labels,1,nodes,alias.span);
+}
+PreparedProgram prepare(const Program& program,Limits limits,std::span<const Parameter> retained,ResolvedAliases* aliases) {
     const auto capacity=compiler_stack::type_capacity();
     return compiler_stack::run([&]{
         compiler_stack::TypeScope scope(capacity);
-        return TypeResolver(program,limits).run(program,retained);
+        return TypeResolver(program,limits).run(program,retained,aliases);
     });
 }
 InspectedModule inspect_module(const Program& program,std::string module,Limits limits,std::set<std::string> client_modules) {

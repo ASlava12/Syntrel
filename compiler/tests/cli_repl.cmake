@@ -1908,3 +1908,59 @@ Bytes.get(index) -> Option[UInt[8]]
 Int[N].to_le_bytes() -> Bytes
 Float[N].to_text() -> Text
 ]=] "E_NAME.*Text.append")
+
+# Aliases reuse resolved receivers, including specialized core methods.
+repl([=[## Width in bytes
+type Byte = UInt[8]
+type Octet = Byte
+:help Byte
+:help Octet.to_le_bytes
+:complete :help Octet.to_
+:complete Octet.to_
+type Row[Element] = List[Element]
+:help Row
+:help Row.get
+:complete :help Row.ge
+## Positive ports
+distinct type Port = UInt[16] where value > 0
+:help Port
+:complete Port.
+:complete :help Port.to_
+:help Port.try_create
+:type Port.try_create(80)
+Port.try_create(0)
+type Plain = Option[Int]
+type Nested = Option[Result[Int, Text]]
+:complete :help Plain.tr
+:complete :help Nested.tr
+:help Nested.transpose
+:reset
+:complete :help Octe
+:complete :help Octet.to_
+]=] 0 [=[type Byte = UInt[8]
+Width in bytes
+UInt[8].to_le_bytes() -> Bytes
+to_be_bytes
+to_le_bytes
+type Row[Element] = List[Element]
+List[Element].get(index) -> Option[Element]
+get
+distinct type Port = UInt[16] where value > 0
+Positive ports
+try_create
+Port.try_create(value: UInt[16]) -> Result[Port, ConstructionError]
+Returns Err(ConstructionError.ConstraintViolation) if the constraint fails.
+Result[Port, ConstructionError]
+Result[Port, ConstructionError].Err(error = ConstructionError.ConstraintViolation)
+transpose
+function transpose(self: Self) -> Result[Option[T], E]:
+Move Result outside Option. None becomes Ok(None), and Some(Err(e)) becomes Err(e).
+T = Int, E = Text
+]=])
+
+repl([=[distinct type Port = UInt[16] where value > 0
+:help Port.try_creat
+:help Port.to_le_bytes
+type Row[Element] = List[Element]
+:help Row.apend
+]=] 1 "" "E_NAME.*Did you mean 'try_create'" "no REPL documentation for 'Port.to_le_bytes'" "Did you mean 'append'")

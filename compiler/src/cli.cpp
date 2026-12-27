@@ -542,6 +542,7 @@ class Repl {
     CompilerSession compiler_;
     hir::Program declarations_;
     PrimitiveReceivers primitive_receivers_;
+    hir::ResolvedAliases resolved_aliases_;
     frontend::SourceUnit imports_;
     hir::Program library_;
     const std::string import_root_;
@@ -704,6 +705,7 @@ public:
         compiler_.clear_cache();
         declarations_={};
         primitive_receivers_.clear();
+        resolved_aliases_.clear();
         imports_={};
         library_={};
         project_={};
@@ -905,6 +907,7 @@ public:
         auto declarations=[](const hir::Program& program,const auto& emit) {
             for (const auto& f:program.functions) emit(f.name);
             for (const auto& d:program.constants) emit(d.name);
+            for (const auto& d:program.aliases) emit(d.name);
             for (const auto& d:program.structures) emit(d.name);
             for (const auto& d:program.enums) emit(d.name);
         };
@@ -929,7 +932,19 @@ public:
             for (const auto& group:hir::core_methods_program().method_groups) add(group.target.nominal);
         }
     }
+    const hir::AliasDefinition* type_alias(std::string_view name) const {
+        for (const auto* program:{&declarations_,&library_})
+            for (const auto& decl:program->aliases) if (decl.name==name) return &decl;
+        return nullptr;
+    }
     void type_member_names(std::string_view name,bool help,const MemberSink& add) const {
+        if (auto decl=type_alias(name);decl && decl->distinct) add("try_create");
+        if (help) {
+            if (auto alias=resolved_aliases_.find(name);alias!=resolved_aliases_.end()) {
+                for (const auto& [member,_]:methods(*alias->second,library_)) add(member);
+                return;
+            }
+        }
         if (help) for (const auto& group:builtin_help()) if (group.owner()==name)
             for (const auto& member:group.members) add(member);
         type_methods(name,[&](const auto& method,const Type&) {
@@ -1123,7 +1138,6 @@ public:
         root_names(help,add);
         if (!help) {
             for (const auto& type:builtin_sums) add(type.nominal);
-            for (const auto& d:declarations_.aliases) add(d.name);
             for (const auto& d:declarations_.interfaces) add(d.name);
             many({"val","var","function","return","if","else","elif","while","for","in","match","case",
                   "do","with","defer","assert","ignore","struct","enum","interface","extend","impl","type",
@@ -1304,6 +1318,10 @@ public:
                 if (!item.fields.empty()) std::cout<<")";
                 std::cout<<'\n';
             };
+            if (auto alias=type_alias(name)) {
+                std::cout<<frontend::describe_alias(declaration_source(alias->span),*alias)<<'\n';
+                return;
+            }
             for (const auto* program:{&declarations_,&library_}) {
                 for (const auto& def:program->constants) if (def.name==name) {
                     std::cout<<frontend::describe_constant(declaration_source(def.span),def)<<'\n';
@@ -1357,6 +1375,21 @@ public:
                     auto owner=std::string_view(name).substr(0,split);
                     auto member=std::string_view(name).substr(split+1);
                     bool found=false;
+                    if (auto alias=resolved_aliases_.find(owner);alias!=resolved_aliases_.end() && !member.empty()) {
+                        auto decl=type_alias(owner);
+                        if (decl && !decl->generic_parameters.empty())
+                            return describe_value(hir::alias_help_type(*alias->second,*decl),library_,member);
+                        return describe_value(*alias->second,library_,member);
+                    }
+                    if (auto decl=type_alias(owner);decl && decl->distinct && member=="try_create") {
+                        auto label=std::string(query.substr(0,query.rfind('.')));
+                        for (std::size_t i=0;i<decl->generic_parameters.size();++i)
+                            label+=(i?", ":"[")+decl->generic_parameters[i].name;
+                        if (!decl->generic_parameters.empty()) label+="]";
+                        std::cout<<query<<"(value: "<<decl->underlying.display()<<") -> Result["<<label<<", ConstructionError]\n";
+                        if (decl->constraint) std::cout<<"Returns Err(ConstructionError.ConstraintViolation) if the constraint fails.\n";
+                        return;
+                    }
                     for (const auto& group:builtin_help()) if (group.owner()==owner && group.members.contains(member)) {
                         std::cout<<group.label<<"."<<member<<builtin_usage(group.type,member)<<'\n';
                         return;
@@ -1505,9 +1538,10 @@ public:
             candidate.functions.push_back(std::move(cell));
         }
         PrimitiveReceivers owners;
+        hir::ResolvedAliases type_aliases;
         auto* record=new_declarations || changed?&owners:nullptr;
         auto compile=[&] {
-            if (!library.namespaces) return compiler_.compile(candidate,{},record);
+            if (!library.namespaces) return compiler_.compile(candidate,{},record,record?&type_aliases:nullptr);
             auto combined=candidate;
             auto include=[](auto& target,const auto& additions) {
                 target.insert(target.end(),additions.begin(),additions.end());
@@ -1526,7 +1560,7 @@ public:
                         retained.push_back({binding.name,type,binding.span});
                 } else retained.push_back({binding.name,binding.value.type,binding.span});
             }
-            return compiler_.compile(combined,retained,record);
+            return compiler_.compile(combined,retained,record,record?&type_aliases:nullptr);
         };
         auto compiled=[&] {
             try {
@@ -1657,7 +1691,10 @@ public:
             candidate.namespaces.reset();
             declarations_=std::move(candidate);
         }
-        if (record) primitive_receivers_=std::move(owners);
+        if (record) {
+            primitive_receivers_=std::move(owners);
+            resolved_aliases_=std::move(type_aliases);
+        }
         if (!display.empty()) std::cout<<display<<'\n';
     }
 };
@@ -1698,7 +1735,8 @@ int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
                 if (line.eof) break;
                 continue;
             }
-            if (source.empty() && !command.starts_with("const ") && !command.starts_with("function "))
+            if (source.empty() && !command.starts_with("const ") && !command.starts_with("function ") &&
+                !command.starts_with("type ") && !command.starts_with("distinct "))
                 documentation.clear();
             if (source.empty() && command.starts_with(':')) {
                 if (command==":quit") break;

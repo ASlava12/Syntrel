@@ -2179,15 +2179,23 @@ static std::string documented_source(std::string_view source,std::size_t begin,s
     return result;
 }
 
-std::string describe_function(std::string_view source,const hir::Definition& function) {
-    auto begin=function.span.begin;
-    auto tokens=lex(source,function.span.file,local_input);
+static std::string describe_header(std::string_view source,const Span& site) {
+    auto begin=site.begin;
+    auto tokens=lex(source,site.file,local_input);
     auto last=std::find_if(tokens.begin(),tokens.end(),[&](const Token& token) {
         return token.begin>=begin && token.kind==Kind::Newline;
     });
     if (last==tokens.end() || begin>=last->begin)
-        throw Diagnostic("E_REPL_COMMAND","signature is unavailable",function.span);
+        throw Diagnostic("E_REPL_COMMAND","signature is unavailable",site);
     return documented_source(source,begin,last->begin);
+}
+
+std::string describe_function(std::string_view source,const hir::Definition& function) {
+    return describe_header(source,function.span);
+}
+
+std::string describe_alias(std::string_view source,const hir::AliasDefinition& alias) {
+    return describe_header(source,alias.span);
 }
 
 std::string describe_constant(std::string_view source,const hir::Constant& constant) {

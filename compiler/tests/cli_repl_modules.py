@@ -12,6 +12,7 @@ def session(root, jit):
     original = """module pkg.model
 ## First constant
 public const MAGIC = 1
+public type Payload = Bytes
 struct Hidden:
     code: Int
 
@@ -73,24 +74,27 @@ public function read(x: Item[Int]) -> Int:
         send("function current() -> Int:\n    return api.read(Item(12))\n\ncurrent()", "13")
         send('from pkg.model import card\n{"x": card()}', '{"x": pkg::model::Card(label = "visible", ...)}')
         send(":help model.MAGIC", "const MAGIC = 1", "First constant")
+        send(":help model.Payload\n:complete :help model.Payload.dec\n42", "type Payload = Bytes", "decode_utf8", "42")
         send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "First method", "Self = Item[T]")
         # Saved function values keep their original code, including transitive calls.
         send("val previous: (Item[Int]) -> Int effects [] = x => api.read(x)")
-        updated = original.replace("First", "Second").replace("+ 1", "+ 2")
+        updated = original.replace("First", "Second").replace("+ 1", "+ 2").replace("Payload = Bytes", "Payload = Text")
         model.write_text(updated)
         empty.write_text("invalid !\n")
         # Repeated imports neither reread changed files nor act as :reload.
         send("import empty\nimport api\nfrom pkg.model import Item, score\napi.read(items[0])", "13")
         send("import extra\nfrom std import list\napi.read(items[0])", "13")
         send(":help model.MAGIC", "const MAGIC = 1", "First constant")
+        send(":help model.Payload\n:complete :help model.Payload.dec\n42", "type Payload = Bytes", "decode_utf8", "42")
         send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "First method", "Self = Item[T]")
         empty.write_text("")
         send(":reload\napi.read(items[0])\ncurrent()\nalias == token\nother", "14", "14", "true", "{1: 2}")
         send(":help model.MAGIC", "const MAGIC = 1", "Second constant")
+        send(":help model.Payload\n:complete :help model.Payload.enc\n42", "type Payload = Text", "encode_utf8", "42")
         send(":help score", "function score(x: Item[Int]) -> Int:", "Second version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "Second method", "Self = Item[T]")
@@ -102,6 +106,7 @@ public function read(x: Item[Int]) -> Int:
         model.unlink()
         send("from std import numbers\n:reload\ncurrent()", "14")
         send(":help model.MAGIC", "const MAGIC = 1", "Second constant")
+        send(":help model.Payload\n:complete :help model.Payload.enc\n42", "type Payload = Text", "encode_utf8", "42")
         send(":help score", "function score(x: Item[Int]) -> Int:", "Second version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "Second method", "Self = Item[T]")
@@ -412,3 +417,45 @@ for options in ([], ["--jit"]):
         assert not any("(builtin)" in line for line in pages), pages
         for name in names:
             assert any(f".{name}(" in line or f".{name}::" in line for line in pages), (owner, name, pages)
+
+
+# Qualified and directly imported names must preserve the module's visibility.
+with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
+    (Path(work) / "net.lsyn").write_text("""module net
+## Public port
+public distinct type Port = UInt[16] where (
+    value > 0 and
+    value < 1024
+)
+public type Byte = UInt[8]
+type Hidden = Text
+""")
+    for options in ([], ["--jit"]):
+        result = subprocess.run([sys.argv[1], "repl", "--root", work, *options], input="""import net
+from net import Port as Service, Byte as Octet
+:complete :help net.
+:complete :help Serv
+:help Service
+:help net.Port.try_create
+:help Service.try_create
+:help Octet.to_le_bytes
+:help net.Byte
+:help net.Hidden
+""", text=True, capture_output=True, timeout=10)
+        assert result.returncode == 1 and result.stderr.count("error[") == 1, result
+        assert "error[E_VISIBILITY]" in result.stderr, result
+        assert result.stdout == """Byte
+Port
+Service
+distinct type Port = UInt[16] where (
+    value > 0 and
+    value < 1024
+)
+Public port
+net.Port.try_create(value: UInt[16]) -> Result[net.Port, ConstructionError]
+Returns Err(ConstructionError.ConstraintViolation) if the constraint fails.
+Service.try_create(value: UInt[16]) -> Result[Service, ConstructionError]
+Returns Err(ConstructionError.ConstraintViolation) if the constraint fails.
+UInt[8].to_le_bytes() -> Bytes
+type Byte = UInt[8]
+""", result

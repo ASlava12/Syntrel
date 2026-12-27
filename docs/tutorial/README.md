@@ -578,6 +578,28 @@ from std import reader
 
 При запросе `:help Array` метод `to_bytes` показан отдельно под заголовком `Array[UInt[8], N]`. Здесь `N` означает длину массива. В байты можно преобразовать таким способом только массив байтов.
 
+### Псевдоним или отдельный тип
+
+Введите в REPL два объявления и запросите справку.
+
+```text
+type Byte = UInt[8]
+distinct type Port = UInt[16] where value > 0
+:help Byte
+:help Byte.to_le_bytes
+:help Port
+:help Port.try_create
+```
+
+`Byte` — ещё одно имя для `UInt[8]`. Поэтому справка показывает метод `UInt[8].to_le_bytes()`. У `Port` есть собственное правило проверки. Вызовите его конструктор на двух значениях.
+
+```text
+Port.try_create(80)
+Port.try_create(0)
+```
+
+В первом случае вы получите `Ok` с портом 80. Во втором — `Err` с причиной `ConstructionError.ConstraintViolation`. Команда `:help Port` напомнит условие `value > 0`.
+
 ### Если забыли точное имя
 
 Попробуйте `:help List.apend`. В конце сообщения об ошибке появится `Did you mean 'append'?`. Повторите запрос с исправлением.

@@ -59,7 +59,7 @@ public:
     CompilerSession& operator=(const CompilerSession&) = delete;
     Compilation compile(const std::vector<hir::Definition>& definitions);
     Compilation compile(const hir::Program& program,std::span<const hir::Parameter> retained={},
-                        PrimitiveReceivers* receivers=nullptr);
+                        PrimitiveReceivers* receivers=nullptr,hir::ResolvedAliases* aliases=nullptr);
     void clear_cache();
     // Applies immediately, evicting least recently used queries on shrink.
     void set_cache_budget(std::size_t bytes);

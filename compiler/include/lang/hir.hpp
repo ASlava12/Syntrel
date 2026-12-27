@@ -593,7 +593,11 @@ struct Limits {
 
 Signatures collect_signatures(const std::vector<Definition>& definitions, Limits limits = {});
 void validate_cell_prefix(const Program& prefix,std::map<std::string,Span> bindings);
-PreparedProgram prepare(const Program& program,Limits limits={},std::span<const Parameter> retained={});
+// Optional REPL metadata. Alias chains share the resolver's immutable types.
+Type alias_help_type(const Type& resolved,const AliasDefinition& alias);
+using ResolvedAliases=std::map<std::string,std::shared_ptr<const Type>,std::less<>>;
+PreparedProgram prepare(const Program& program,Limits limits={},std::span<const Parameter> retained={},
+                        ResolvedAliases* aliases=nullptr);
 ResolvedFunction resolve(const Definition& definition, const Signatures& signatures, Limits limits = {});
 ResolvedFunction resolve_instance(const PreparedProgram& program,std::size_t index,Limits limits={});
 // Internal compiler stage: input is the result of resolve(), not arbitrary
