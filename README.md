@@ -19,12 +19,16 @@ console.write_line(f"Дней с морозом: {days}")?
 
 ## 1. Получите компилятор
 
-Если `syntrel` уже есть в `PATH`, скачайте репозиторий с примерами и переходите к шагу 2. Для сборки из исходников нужны Git, CMake 3.24+, компилятор C++20 и LLVM 23.1 с поддержкой AArch64 и X86. Для проверок нужен Python 3.
+Скачайте репозиторий с исходниками и примерами. Для этого понадобится Git.
 
 ```sh
 git clone https://github.com/ASlava12/Syntrel.git
 cd Syntrel
 ```
+
+Если компилятор уже установлен, выполните `syntrel --help`. Видите в списке `syntrel init`? Переходите к шагу 2. Если команды нет, соберите текущую версию из исходников.
+
+Для сборки нужны CMake 3.24+, компилятор C++20 и LLVM 23.1 с поддержкой AArch64 и X86. Для проверок нужен Python 3.
 
 **macOS с Homebrew**. Потребуются инструменты разработчика Apple. Если команда `xcode-select -p` сообщает об их отсутствии, выполните `xcode-select --install` и дождитесь установки.
 
@@ -64,6 +68,15 @@ syntrel start docs/tutorial/examples/hello.lsyn
 
 Первая команда проверяет код, вторая печатает `Привет, Мир!`. Замените имя в [hello.lsyn](docs/tutorial/examples/hello.lsyn) и повторите запуск.
 
+Чтобы создать свою программу в новой папке, выполните
+
+```sh
+syntrel init "$HOME/my-syntrel"
+syntrel start "$HOME/my-syntrel"
+```
+
+Откройте `$HOME/my-syntrel/main.lsyn` и поменяйте `World` на своё имя. Если уже находитесь в папке для нового проекта, достаточно `syntrel init` и `syntrel start`. Команда `init` сохраняет существующие файлы.
+
 ## 3. Пройдите практикум
 
 | Шаг | Что сделать | Результат |
@@ -78,7 +91,7 @@ syntrel start docs/tutorial/examples/hello.lsyn
 ```sh
 cd docs/tutorial/examples/weather
 syntrel start . -3 0 4 -1
-syntrel test --both weather_test.lsyn
+syntrel test
 syntrel build . weather-app
 ./weather-app -3 0 4 -1
 ```

@@ -206,8 +206,28 @@ function independent_list():
     run("test", "--package", "package.nlpkg", "--locked", "suite.lsyn")
 
     assert "no test directory" in run("test", status=1).stderr
+    assert "project root" in run("--help", "test").stdout
+    nearby = root / "nearby_test.lsyn"
+    nearby.write_text("@test\nfunction nearby():\n    assert true\n")
+    (root / "another_test.lsyn").write_text("@test\nfunction another():\n    assert true\n")
+    unrelated = root / "other project"
+    unrelated.mkdir()
+    (unrelated / "skip_test.lsyn").write_text("@test\nfunction skipped():\n    assert false\n")
+    if os.name != "nt":
+        (root / "alias_test.lsyn").symlink_to(unrelated / "skip_test.lsyn")
+    flat = run("test").stdout
+    assert "2 passed, 0 failed" in flat and flat.index("another") < flat.index("nearby"), flat
+    assert "1 passed" in run("test", nearby).stdout
+    # A package can be selected from a directory with its own failing tests.
+    selected = subprocess.run([cli, "test", "--package", root / "package.nlpkg", "--locked"],
+                              cwd=unrelated, capture_output=True, text=True, timeout=15)
+    assert selected.returncode == 0 and "2 passed" in selected.stdout, selected
     tests = root / "tests"
+    tests.touch()
+    assert "no test directory" in run("test", status=1).stderr
+    tests.unlink()
     tests.mkdir()
+    assert "no *_test.lsyn" in run("test", status=1).stderr
     (tests / "helper.lsyn").write_text("@test\nfunction skipped():\n    assert false\n")
     assert "no *_test.lsyn" in run("test", "tests", status=1).stderr
     nested = tests / "nested"

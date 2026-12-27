@@ -708,6 +708,8 @@ if(UNIX AND Python3_Interpreter_FOUND)
     set_tests_properties(cli_match_sequences PROPERTIES TIMEOUT 120)
     add_test(NAME cli_match_examples COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_match_examples.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_spelling COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_spelling.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_method_hints COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_method_hints.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_primitive_extensions COMMAND "${Python3_EXECUTABLE}"

@@ -14,6 +14,7 @@
 #include "lang/frontend.hpp"
 #include "core_iteration.hpp"
 #include "method_hints.hpp"
+#include "spelling_hint.hpp"
 #include "access.hpp"
 #include "lang/numeric.hpp"
 #include <algorithm>
@@ -93,7 +94,7 @@ std::string SourceNamespaces::lookup(std::string_view name,const Span& at) const
     const auto& exports=modules.at(qualifier->second);
     auto symbol=exports.find(member);
     if (symbol==exports.end())
-        throw Diagnostic("E_IMPORT","module '"+qualifier->second+"' has no declaration '"+std::string(member)+"'",at);
+        throw Diagnostic("E_IMPORT","module '"+qualifier->second+"' has no declaration '"+std::string(member)+"'"+exported_hint(member,exports),at);
     if (!symbol->second.exported)
         throw Diagnostic("E_VISIBILITY","'"+std::string(member)+"' is not public in module '"+qualifier->second+"'",at,
                          {{"declared here",symbol->second.span}});
@@ -4870,7 +4871,17 @@ private:
     }
     LocalId lookup(const std::string& name, const Span& span) const {
         auto it = bindings_.find(name);
-        if (it == bindings_.end()) fail("E_NAME", "unknown local binding '" + name + "'", span);
+        if (it==bindings_.end()) {
+            SpellingHint hint(name);
+            for (const auto& [candidate,stack]:bindings_) {
+                const auto id=stack.back();
+                if (aliases_.contains(id) || numbering_.contains(id) || readers_.contains(id) ||
+                    numbered_sources_.contains(id) || output_.locals[id].view) continue;
+                hint.consider(candidate);
+            }
+            if (output_.cell_output) throw UnknownCellBinding(name,span,std::move(hint));
+            fail("E_NAME","unknown local binding '"+name+"'"+hint.suffix(),span);
+        }
         require_owned_binding(it->second.back(),span);
         return it->second.back();
     }
@@ -4923,6 +4934,15 @@ private:
         auto rule=observe_signature(module_field_key(owner.nominal,name));
         if (rule==signatures_.end() || rule->second.contract_domain==at.file) return nullptr;
         return &rule->second;
+    }
+    [[noreturn]] void unknown_field(const Type& owner,const std::string& name,const Span& at,bool write) {
+        SpellingHint hint(name);
+        for (std::size_t i=0;i<owner.fields.size();++i) {
+            if (write && (owner.kind!=TypeKind::Struct || !owner.mutable_fields[i])) continue;
+            const auto& field=owner.fields[i];
+            if (hint.accepts(field) && !field_restriction(owner,field,at)) hint.consider(field);
+        }
+        fail("E_FIELD","type "+owner.display()+" has no field '"+name+"'"+hint.suffix(),at);
     }
     void field_access(const Type& owner,const std::string& name,const Span& at,bool read=false) {
         if (auto rule=field_restriction(owner,name,at)) {
@@ -6290,8 +6310,8 @@ private:
             std::find(call.labels.begin(),call.labels.end(),"step")!=call.labels.end());
     }
     // Map source arguments to parameters without changing evaluation order.
-    static std::vector<std::size_t> argument_positions(const Expr& input,std::span<const std::string> names,
-                                                       std::size_t count,Expression& out) {
+    std::vector<std::size_t> argument_positions(const Expr& input,std::span<const std::string> names,
+                                                std::size_t count,Expression& out,const Type* constructed=nullptr) {
         std::vector<std::size_t> positions(input.args.size());
         std::iota(positions.begin(),positions.end(),0);
         if (!input.labels.empty()) {
@@ -6310,7 +6330,19 @@ private:
                 } else {
                     named=true;
                     auto it=std::find(names.begin(),names.end(),label);
-                    if (it==names.end()) fail("E_ARGUMENT","unknown parameter or field '"+label+"'",site);
+                    if (it==names.end()) {
+                        // Later labels are already spoken for. Positional
+                        // arguments, including a bound self, occupy earlier slots.
+                        std::unordered_set<std::string_view> later(input.labels.begin()+i+1,input.labels.end());
+                        SpellingHint hint(label);
+                        for (std::size_t j=0;j<count;++j) {
+                            const auto& candidate=names[j];
+                            if (supplied[j] || !hint.accepts(candidate) || later.contains(candidate)) continue;
+                            if (constructed && field_restriction(*constructed,candidate,site)) continue;
+                            hint.consider(candidate);
+                        }
+                        fail("E_ARGUMENT","unknown parameter or field '"+label+"'"+hint.suffix(),site);
+                    }
                     pos=static_cast<std::size_t>(it-names.begin());
                 }
                 if (supplied[pos]) fail("E_ARGUMENT","parameter or field '"+names[pos]+"' supplied twice",site,
@@ -6371,6 +6403,28 @@ private:
         }
         if (out.order.back()==UINT32_MAX) out.order.pop_back();
         return out;
+    }
+    std::string call_hint(const std::string& name,const Span& at) const {
+        if (name.size()<3 || name.find('.')!=name.npos) return {};
+        SpellingHint hint(name);
+        auto consider=[&](const std::string& candidate,const Signature& sig) {
+            if (sig.missing || sig.variant || sig.receiver || sig.constant || bindings_.contains(candidate)) return;
+            hint.consider(candidate);
+        };
+        // Compare with the names the caller can actually write. Do not
+        // register speculative lookups as dependencies of a session.
+        if (const auto* scope=namespaces_?namespaces_->file(at.file):nullptr) {
+            for (const auto& [candidate,target]:scope->direct) {
+                if (!hint.accepts(candidate) || namespaces_->lookup(candidate,at)!=target) continue;
+                auto it=signatures_.find(target);
+                if (it!=signatures_.end()) consider(candidate,it->second);
+            }
+            if (scope!=&namespaces_->interactive) return hint.suffix();
+        }
+        // Unqualified declarations in standalone units and REPL cells.
+        for (const auto& [candidate,sig]:signatures_)
+            if (hint.accepts(candidate)) consider(candidate,sig);
+        return hint.suffix();
     }
     Expression resolve_call(const Expr& input,std::size_t nesting,const Type* expected,bool bare=false,
                             std::optional<Expression> receiver={},std::vector<Type> owner_arguments={},bool acquire=false) {
@@ -6669,7 +6723,9 @@ private:
         }
         if (constant_calls_ && !signatures_.contains(name)) constant_calls_->request(name,s);
         auto found=callable(name,expected,s);
-        if (found==signatures_.end()) fail("E_NAME","unknown or ambiguous function/constructor '"+input.name+"'",s);
+        if (found==signatures_.end())
+            fail("E_NAME","unknown or ambiguous function/constructor '"+input.name+"'"+
+                 (receiver?std::string{}:call_hint(input.name,s)),s);
         return named_call(input,nesting,expected,bare,std::move(receiver),std::move(owner_arguments),acquire,found,name);
     }
     static bool constructor_candidate(const Expr& arg) {
@@ -6785,7 +6841,7 @@ private:
                                                std::size_t count,const Type* constructed,
                                                const std::string& callee,Expression& out) {
         const auto& s=input.span;
-        auto positions=argument_positions(input,names,count,out);
+        auto positions=argument_positions(input,names,count,out,constructed);
         if (constructed && constructed->kind==TypeKind::Struct)
             for (std::size_t i=0;i<positions.size();++i)
                 field_access(*constructed,names.at(positions[i]),input.args[i].span);
@@ -8513,7 +8569,7 @@ private:
                 fail("E_TYPE","named field access requires a structure or record",s);
             }
             auto field=std::find(type.fields.begin(),type.fields.end(),input.name);
-            if (field==type.fields.end()) fail("E_FIELD","type "+type.display()+" has no field '"+input.name+"'",s);
+            if (field==type.fields.end()) unknown_field(type,input.name,s,false);
             field_access(type,input.name,s,true);
             out.index=static_cast<std::uint32_t>(field-type.fields.begin());
             out.type=type.elements[*out.index];
@@ -8696,20 +8752,6 @@ private:
         bool view{};
         std::vector<std::uint32_t> extents{};
     };
-    // Pattern labels are ASCII identifiers. One insertion, deletion,
-    // substitution or adjacent transposition needs only a linear scan.
-    static bool similar_label(std::string_view a,std::string_view b) {
-        if (a.size()>b.size()) std::swap(a,b);
-        if (a.empty() || b.size()-a.size()>1) return false;
-        while (!a.empty() && a.front()==b.front()) {
-            a.remove_prefix(1);
-            b.remove_prefix(1);
-        }
-        if (a.size()!=b.size()) return a==b.substr(1);
-        if (a.empty()) return false;
-        return a.substr(1)==b.substr(1) ||
-            (a.size()>1 && a[0]==b[1] && a[1]==b[0] && a.substr(2)==b.substr(2));
-    }
     using Captures=std::vector<Capture>;
     TypedPattern typed_pattern(const MatchPattern& input,const Type& expected,Captures& captures,std::size_t nesting,const ViewBounds* view=nullptr) {
         depth(nesting,input.span);
@@ -8950,7 +8992,7 @@ private:
             }
             if (!assignment_type.is_named_product()) fail("E_TYPE","field assignment requires a named product",at);
             auto found=std::find(assignment_type.fields.begin(),assignment_type.fields.end(),step.field);
-            if (found==assignment_type.fields.end()) fail("E_FIELD","type "+assignment_type.display()+" has no field '"+step.field+"'",at);
+            if (found==assignment_type.fields.end()) unknown_field(assignment_type,step.field,at,true);
             field_access(assignment_type,step.field,at);
             auto index=static_cast<std::uint32_t>(found-assignment_type.fields.begin());
             if (assignment_type.kind!=TypeKind::Struct || !assignment_type.mutable_fields[index])

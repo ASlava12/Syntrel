@@ -1,5 +1,6 @@
 """Run the tutorial in a clean workspace and compare all three execution modes."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -19,14 +20,29 @@ with tempfile.TemporaryDirectory() as work:
 
     # Follow the introductory project in its own directory, including
     # implicit main.lsyn discovery and the error path with a Unicode argument.
-    project = root / "weather"
+    project = root / "Мой первый проект"
+    run(cli, "init", project)
     def weather(*cmd, status=0):
         result = subprocess.run(cmd, text=True, capture_output=True, timeout=30, cwd=project)
         assert result.returncode == status, result
         return result
 
+    assert weather(cli, "start").stdout == "Hello, World!\n"
+    # Use the snippets a reader copies, including the two intermediate programs.
+    lesson = (examples.parent / "first-project.md").read_text(encoding="utf-8")
+    snippets = re.findall(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)
+    steps = ("main", "weather", "main", "main", "weather_test")
+    assert len(snippets) == len(steps), "Update steps for first-project.md"
+    for index, (name, code) in enumerate(zip(steps, snippets)):
+        (project / (name + ".lsyn")).write_text(code, encoding="utf-8")
+        if index in (0, 2):
+            weather(cli, "check")
+            assert weather(cli, "start").stdout == "Дней с морозом: 2\n"
+    for source in (root / "weather").glob("*.lsyn"):
+        assert (project / source.name).read_bytes() == source.read_bytes(), source
     weather(cli, "check")
-    assert "3 passed, 0 failed" in weather(cli, "test", "--both", "weather_test.lsyn").stdout
+    assert "3 passed, 0 failed" in weather(cli, "test").stdout
+    assert "3 passed, 0 failed" in weather(cli, "test", "--both").stdout
     weather(cli, "build", ".", "weather-app")
     for cmd in ((cli, "start", "."), (cli, "start-jit", "."), (project / "weather-app",)):
         assert weather(*cmd, "-3", "0", "4", "-1").stdout == "Дней с морозом: 2\n"

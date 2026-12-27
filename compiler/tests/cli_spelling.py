@@ -1,0 +1,107 @@
+"""Check both the typo diagnostic and the program after following its hint."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+cli = Path(sys.argv[1]).resolve()
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    src = root / "main.lsyn"
+    (root / "weather.lsyn").write_text("""module weather
+public function frost_days(n: Int) -> Int:
+    return n
+function frost_date(n: Int) -> Int:
+    return n
+public function freeze(n: Int) -> Int:
+    return n
+public function breeze(n: Int) -> Int:
+    return n
+""")
+
+    def check(code, error="E_NAME"):
+        src.write_text(code + "\n")
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=10)
+        if not error:
+            assert p.returncode == 0, (code, p)
+            return
+        assert p.returncode == 1 and p.stderr.startswith(f"error[{error}]"), (code, p)
+        assert "main.lsyn:" in p.stderr, p
+        return p.stderr.splitlines()[0]
+
+    def repair(code, bad, good, error="E_NAME"):
+        message = check(code, error)
+        assert message.endswith(f"Did you mean '{good}'?"), message
+        before, _, after = code.rpartition(bad)
+        check(before + good + after, None)
+
+    for typo in ("coutn", "coun", "coount", "cound"):
+        repair('val count = 2\nconsole.write_line(f"{' + typo + '}")?', typo, "count")
+    repair("function twice(value: Int) -> Int:\n    return vaule * 2", "vaule", "value")
+    repair("function twice(n: Int) -> Int:\n    return n + n\nassert twcie(1) == 2", "twcie", "twice")
+    repair("from weather import frost_days\nassert frost_dayz(1) == 1", "frost_dayz", "frost_days")
+    repair("from weather import frost_days as count\nassert coutn(1) == 1", "coutn", "count")
+    repair("import weather as w\nassert w.frost_dayz(1) == 1", "frost_dayz", "frost_days", "E_IMPORT")
+    repair("from weather import frost_dayz", "frost_dayz", "frost_days", "E_IMPORT")
+    for code in (
+        "val count = 2\nval court = 3\nassert coult == 3",
+        "val x = 1\nassert y == 1",
+        "if true:\n    val count = 1\nassert coutn == 1",
+        "assert coutn == 1\nval count = 1",
+        "from weather import frost_days as count\nassert frost_dayz(1) == 1",
+        "import weather\nassert frost_dayz(1) == 1",
+    ):
+        assert "Did you mean" not in check(code), code
+    for name in ("frost_datx", "treeze"):
+        for code in (f"from weather import {name}", f"import weather\nassert weather.{name}(1) == 1"):
+            assert "Did you mean" not in check(code, "E_IMPORT"), code
+    assert "Did you mean" not in check("from weather import frost_date", "E_VISIBILITY")
+
+    # An unused value is normally absent from the compiled cell parameters.
+    # A rejected expression cannot change the committed REPL state.
+    for flags in ([], ["--jit"]):
+        session = "val count = 2\ncoutn\ncount\nval court = 3\ncoult\n:drop count\ncoutn\n:quit\n"
+        result = subprocess.run([cli, "repl", *flags], input=session, cwd=root,
+                                capture_output=True, text=True, timeout=15)
+        errors = [line for line in result.stderr.splitlines() if line.startswith("error[")]
+        assert len(errors) == 3 and all("E_NAME" in line for line in errors), result
+        assert errors[0].endswith("Did you mean 'count'?"), result
+        assert all("Did you mean" not in line for line in errors[1:]), result
+        assert result.stdout == "2\n", result
+
+    area = "function area(width: Int, height: Int) -> Int:\n    return width * height\n"
+    repair(area + "assert area(width = 3, heigth = 4) == 12", "heigth", "height", "E_ARGUMENT")
+    score = "function score(count: Int = 0, court: Int = 0) -> Int:\n    return count + court\n"
+    for args in ("1, coult = 2", "count = 1, coult = 2", "coult = 2, count = 1"):
+        repair(score + f"assert score({args}) == 3", "coult", "court", "E_ARGUMENT")
+    for args in ("coult = 2", "1, coutn = 2", "coutn = 2, count = 1"):
+        assert "Did you mean" not in check(score + f"assert score({args}) == 2", "E_ARGUMENT")
+
+    box = "struct Box:\n    var height: Int\n    width: Int\n"
+    repair(box + "var box = Box(heigth = 1, width = 2)", "heigth", "height", "E_ARGUMENT")
+    box += "var box = Box(1, 2)\n"
+    repair(box + "assert box.heigth == 1", "heigth", "height", "E_FIELD")
+    repair(box + "box.heigth = 3", "heigth", "height", "E_FIELD")
+    assert "Did you mean" not in check(box + "box.widht = 3", "E_FIELD")
+
+    (root / "model.lsyn").write_text("""module model
+public struct Card:
+    module secret: Int
+    total: Int
+""")
+    card = "from model import Card\n"
+    assert "secret" not in check(card + "val c = Card(secre = 1, total = 2)", "E_ARGUMENT")
+    probe = card + "function probe(card: Card) -> Int:\n    return card."
+    assert "secret" not in check(probe + "secre", "E_FIELD")
+    repair(probe + "toatl", "toatl", "total", "E_FIELD")
+
+    method = """struct Point:
+    x: Int
+extend Point:
+    function shift(self: Self, offset: Int = 1) -> Self:
+        return Point(self.x + offset)
+val p = Point(1)
+"""
+    repair(method + "assert p.shift(ofsset = 2).x == 3", "ofsset", "offset", "E_ARGUMENT")
+    assert "Did you mean" not in check(method + "assert p.shift(slef = p).x == 2", "E_ARGUMENT")

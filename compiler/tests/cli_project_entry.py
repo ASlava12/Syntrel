@@ -102,3 +102,55 @@ function use_helper():
     for driver in ("start", "start-jit"):
         assert run(driver, *package, cwd=base) == "root\n"
     assert run("check", *package, "--session", cwd=base, stdin="\n:quit\n").count("OK") == 2
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    assert "syntrel init" in run("--help")
+    assert "main.lsyn" in run("--help", "init")
+    for args in (("",), ("--unknown",), ("one", "two")):
+        assert "syntrel init" in run("init", *args, status=2)
+    assert not list(root.iterdir())
+    assert "syntrel init" in run("start", status=1)
+    note = root / "notes"
+    note.write_text("keep")
+    assert "syntrel start" in run("init")
+    main = root / "main.lsyn"
+    assert set(root.iterdir()) == {main, note} and note.read_text() == "keep"
+    run("check")
+    for mode in ("start", "start-jit"):
+        assert run(mode) == "Hello, World!\n"
+    main.write_text("my program")
+    assert "already exists" in run("init", status=1)
+    assert main.read_text() == "my program"
+    assert "E_IO" in run("init", note, status=1)
+    nested = Path("мой проект") / "first"
+    run("init", nested)
+    assert run("start", nested) == "Hello, World!\n"
+    app = root / "app"
+    run("build", nested, app)
+    assert subprocess.check_output([app]) == b"Hello, World!\n"
+    for entry in ("src/main.lsyn", "main.lsyn"):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            candidate = project / entry
+            candidate.parent.mkdir(exist_ok=True)
+            candidate.symlink_to(note)
+            assert "already exists" in run("init", project, status=1)
+            assert note.read_text() == "keep"
+            candidate.unlink()
+            candidate.symlink_to(project / "missing")
+            assert "already exists" in run("init", project, status=1)
+            assert candidate.is_symlink() and not (project / "missing").exists()
+            candidate.unlink()
+            candidate.touch()
+            assert "already exists" in run("init", project, status=1)
+            assert list(project.rglob("*.lsyn")) == [candidate] and not candidate.read_bytes()
+
+    # Two initializers may race after checking the directory. Only one
+    # should ever claim to have created the file.
+    race = root / "race"
+    with subprocess.Popen([cli, "init", race], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
+        second = subprocess.run([cli, "init", race], capture_output=True, timeout=10)
+        first.communicate(timeout=10)
+        assert sorted([first.returncode, second.returncode]) == [0, 1]
+    assert run("start", race) == "Hello, World!\n"

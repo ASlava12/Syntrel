@@ -31,8 +31,8 @@ def smoke(root, work):
     data = b'{"level":"INFO","message":"example"}\n'
     expected = b'{"debug":0,"info":1,"warn":0,"error":0}\n'
 
-    def run(*cmd, stdin=b"", status=0):
-        p = subprocess.run(cmd, input=stdin, env=env, cwd=work, capture_output=True, timeout=60)
+    def run(*cmd, stdin=b"", status=0, cwd=work):
+        p = subprocess.run(cmd, input=stdin, env=env, cwd=cwd, capture_output=True, timeout=60)
         if p.returncode != status:
             raise AssertionError((cmd, p.returncode, p.stdout, p.stderr))
         return p
@@ -51,8 +51,13 @@ def smoke(root, work):
     for command in ("start", "start-jit"):
         run(cli, command, binary)
         assert run(cli, command, sample, stdin=data).stdout == expected
+    starter = work / "First project"
+    run(cli, "init", starter)
+    assert run(cli, "start", starter).stdout == b"Hello, World!\n"
     tutorial = root / "share/syntrel/tutorial"
     assert (tutorial / "README.md").is_file()
+    for folder in (tutorial / "examples", tutorial / "examples/weather"):
+        assert b"3 passed, 0 failed" in run(cli, "test", cwd=folder).stdout
     assert b"3 passed, 0 failed" in run(cli, "test", "--aot", tutorial / "examples/stats_test.lsyn").stdout
     assert run(cli, "start", tutorial / "examples/report.lsyn", "12", "-4").stdout.decode() == "Среднее: 8/2\n"
     window = work / "window"

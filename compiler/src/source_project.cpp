@@ -1,5 +1,6 @@
 #include "standard_sources.hpp"
 #include "source_project.hpp"
+#include "spelling_hint.hpp"
 #include "package.hpp"
 #include <algorithm>
 #include <deque>
@@ -494,7 +495,8 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
             const auto& symbols=namespaces->modules.at(import.module.text);
             auto symbol=symbols.find(import.member->text);
             if (symbol==symbols.end())
-                throw Diagnostic("E_IMPORT","module '"+import.module.text+"' has no declaration '"+import.member->text+"'",import.member->span);
+                throw Diagnostic("E_IMPORT","module '"+import.module.text+"' has no declaration '"+import.member->text+"'"+
+                                 exported_hint(import.member->text,symbols),import.member->span);
             if (!symbol->second.exported)
                 throw Diagnostic("E_VISIBILITY","'"+import.member->text+"' is not public in module '"+import.module.text+"'",import.member->span,
                                  {{"declared here",symbol->second.span}});

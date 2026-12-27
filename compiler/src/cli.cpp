@@ -1,4 +1,5 @@
 #include "symbol_display.hpp"
+#include "spelling_hint.hpp"
 #include "compiler_stack.hpp"
 #include "sdk_metadata.hpp"
 #include "inferred_errors.hpp"
@@ -1307,7 +1308,16 @@ public:
             }
             return compiler_.compile(combined,retained,record);
         };
-        auto compiled=compile();
+        auto compiled=[&] {
+            try {
+                return compile();
+            } catch (const UnknownCellBinding& error) {
+                auto hint=error.hint;
+                for (const auto& binding:bindings_)
+                    if (!binding.alias) hint.consider(binding.name);
+                throw Diagnostic(error.code,std::string(error.what())+hint.suffix(),error.span,error.related);
+            }
+        }();
         if (mode==CellMode::InspectEffects) {
             auto effects=compiled.module.function(cell_function_name).inferred_effects;
             for (const auto& binding:compiled.cell_bindings)
@@ -1507,21 +1517,37 @@ std::vector<std::string> test_sources(std::span<char*> inputs,const PackageGraph
     auto add=[&](const fs::path& path) {
         if (seen.insert(fs::absolute(path).lexically_normal()).second) paths.push_back(path.string());
     };
-    auto discover=[&](const fs::path& directory) {
+    auto discover=[&](const fs::path& directory,bool recursive=true) {
         std::vector<fs::path> matches;
         if (!fs::is_directory(directory))
             throw Diagnostic("E_TEST","no test directory '"+directory.string()+"', specify a test file or directory");
-        for (const auto& entry:fs::recursive_directory_iterator(directory)) {
+        auto collect=[&](const fs::directory_entry& entry) {
             if (entry.path().filename().string().ends_with("_test.lsyn") && fs::is_regular_file(entry.symlink_status()))
                 matches.push_back(entry.path());
+        };
+        if (recursive) {
+            for (const auto& entry:fs::recursive_directory_iterator(directory)) collect(entry);
+        } else {
+            for (const auto& entry:fs::directory_iterator(directory)) collect(entry);
         }
-        if (matches.empty())
+        if (matches.empty()) {
+            if (!recursive)
+                throw Diagnostic("E_TEST","no test directory '"+(directory/"tests").string()+
+                                 "' or *_test.lsyn files in '"+directory.string()+"', specify a test file or directory");
             throw Diagnostic("E_TEST","no *_test.lsyn files in '"+directory.string()+"', specify a test file or rename it");
+        }
         std::sort(matches.begin(),matches.end());
         for (const auto& match:matches) add(match);
     };
     try {
-        if (inputs.empty()) discover(packages?fs::path(packages->root().directory)/"tests":fs::path("tests"));
+        if (inputs.empty()) {
+            const auto root=packages?fs::path(packages->root().directory):fs::path(".");
+            const auto tests=packages?root/"tests":fs::path("tests");
+            // An existing tests entry always wins, even if empty or invalid.
+            // Never descend into unrelated projects during fallback discovery.
+            if (fs::exists(fs::symlink_status(tests))) discover(tests);
+            else discover(root,false);
+        }
         for (const auto* input:inputs) {
             if (fs::is_directory(input)) discover(input);
             else add(input);
@@ -1665,6 +1691,37 @@ NativeOptimization parse_optimization(std::string_view option) {
     throw Diagnostic("E_ARGUMENT","expected -O0 or -O2");
 }
 
+constexpr const char* project_entries[]={"src/main.lsyn","main.lsyn"};
+
+bool entry_exists(const std::filesystem::path& candidate) {
+    std::error_code ec;
+    const auto status=std::filesystem::symlink_status(candidate,ec);
+    if (ec==std::errc::no_such_file_or_directory || ec==std::errc::not_a_directory) return false;
+    if (ec) throw Diagnostic("E_IO","cannot inspect project entry '"+candidate.string()+"'");
+    return std::filesystem::exists(status);
+}
+
+void init_project(const std::filesystem::path& directory) {
+    namespace fs=std::filesystem;
+    std::error_code ec;
+    fs::create_directories(directory,ec);
+    if (ec) throw Diagnostic("E_IO","cannot create project directory '"+directory.string()+"': "+ec.message());
+    for (const auto* name:project_entries) {
+        const auto candidate=directory/name;
+        if (entry_exists(candidate))
+            throw Diagnostic("E_IO","project entry already exists: "+candidate.string());
+    }
+    const auto entry=directory/"main.lsyn";
+    // Exclusive creation also protects a file created after the checks above.
+    auto* out=std::fopen(entry.string().c_str(),"wbx");
+    if (!out) throw Diagnostic("E_IO","cannot create '"+entry.string()+"'");
+    constexpr std::string_view code="val name = \"World\"\nconsole.write_line(f\"Hello, {name}!\")?\n";
+    const auto written=std::fwrite(code.data(),1,code.size(),out);
+    if (std::fclose(out)!=0 || written!=code.size())
+        throw Diagnostic("E_IO","cannot finish writing '"+entry.string()+"'");
+    std::cout<<"Created "<<entry.string()<<"\nRun 'syntrel start' in the project directory.\n";
+}
+
 // A project entry is local to the selected directory. Do not search parents,
 // enumerate unrelated files, load a manifest implicitly or change the cwd.
 std::string program_path(const char* input,const PackageGraph* packages) {
@@ -1674,12 +1731,9 @@ std::string program_path(const char* input,const PackageGraph* packages) {
     fs::path directory=input?fs::path(input):packages?fs::path(packages->root().directory):fs::path(".");
     const auto root=fs::canonical(directory,ec);
     if (ec) throw Diagnostic("E_IO","cannot open project directory '"+directory.string()+"'");
-    for (const char* name:{"src/main.lsyn","main.lsyn"}) {
+    for (const auto* name:project_entries) {
         const auto candidate=directory=="."?fs::path(name):directory/name;
-        const auto status=fs::symlink_status(candidate,ec);
-        if (ec==std::errc::no_such_file_or_directory || ec==std::errc::not_a_directory) continue;
-        if (ec) throw Diagnostic("E_IO","cannot inspect project entry '"+candidate.string()+"'");
-        if (!fs::exists(status)) continue;
+        if (!entry_exists(candidate)) continue;
         const auto file=fs::canonical(candidate,ec);
         if (ec || !fs::is_regular_file(file,ec))
             throw Diagnostic("E_IO","cannot open project entry '"+candidate.string()+"'. Specify a source file explicitly");
@@ -1688,7 +1742,7 @@ std::string program_path(const char* input,const PackageGraph* packages) {
         return candidate.string();
     }
     throw Diagnostic("E_IO","no program entry in '"+directory.string()+
-                     "'. Expected src/main.lsyn or main.lsyn. Specify a source file explicitly");
+                     "'. Expected src/main.lsyn or main.lsyn. Specify a source file or use syntrel init in an empty project");
 }
 
 int project_session(const char* input,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={}) {
@@ -1853,12 +1907,14 @@ int check_api(int argc,char** argv,SourceProject& project) {
     return comparison.finish(before,after,std::cout);
 }
 
+constexpr std::string_view test_help="  Without a test path, discover tests/**/*_test.lsyn. If tests/ is absent, use *_test.lsyn in the project root.\n";
 constexpr std::string_view entry_help="  A directory selects src/main.lsyn, then main.lsyn.\n";
 constexpr std::string_view start_help="  Use 'syntrel start . ARG' to pass arguments from the project root.\n";
 void help(std::ostream& out,bool full=false) {
     out<<"syntrel\n";
     if (!full) {
         out
+       <<"  syntrel init [directory]                       Create a starter main.lsyn\n"
        <<"  syntrel start [file|directory] [arguments...]   Run a program\n"
        <<"  syntrel build <file|directory> <executable>     Build an executable\n"
        <<"  syntrel check [file|directory]                  Check a program\n"
@@ -1869,12 +1925,13 @@ void help(std::ostream& out,bool full=false) {
            <<"\n"<<entry_help<<start_help;
         return;
     }
-    out<<entry_help<<start_help<<"  Without a test path, discover tests/**/*_test.lsyn.\n"
+    out<<entry_help<<start_help<<test_help
        <<"\nApplication limits are optional. Place options before the source path.\n"
              <<"  Execution budgets for repl, test, run, jit, start, start-jit, build and build-bundle (before path):\n"
              <<"    --list-elements N --list-live-bytes N --list-work-bytes N --blob-bytes N --blob-live-bytes N\n"
              <<"  I/O for start, start-jit, build and build-bundle: --file-io-bytes N --output-bytes N --output-timeout-ms N\n"
              <<"  Optional application limits: --wall-ms N --process-attempts N\n"
+             <<"  syntrel init [directory]\n"
              <<"  syntrel --version [--json]\n"
              <<"  --trace on check, repl, test, run, jit, start, start-jit or build shows up to 32 callers on failure\n"
              <<"  syntrel repl [--steps N] [--jit] [--root directory]\n"
@@ -1924,7 +1981,8 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
-    if (command=="test") out<<"  Without a test path, discover tests/**/*_test.lsyn.\n";
+    if (command=="init") out<<"  Create main.lsyn here or in a new directory. Existing entries are preserved.\n";
+    if (command=="test") out<<test_help;
     return found;
 }
 }
@@ -1960,6 +2018,14 @@ int main(int argc,char** argv) {
                 std::cout<<"{\"llvm_runtime\":\""<<runtime<<"\",\"release\":"<<sdk::metadata<<"}\n";
             } else std::cout<<"LLVM headers: "<<LLVM_VERSION_STRING<<"; LLVM runtime: "<<runtime<<'\n';
             return runtime==std::to_string(LLVM_VERSION_MAJOR)+"."+std::to_string(LLVM_VERSION_MINOR)+"."+std::to_string(LLVM_VERSION_PATCH)?0:1;
+        }
+        if (driver=="init") {
+            if (argc>3 || (argc==3 && (!*argv[2] || argv[2][0]=='-'))) {
+                usage();
+                return 2;
+            }
+            init_project(argc==3?argv[2]:".");
+            return 0;
         }
         std::set<std::string_view> budgets;
         // Package parsing shifts argv, so keep the original command for budget checks.
