@@ -216,6 +216,21 @@ assert broken.calls == 2
 assert partial_cursor.read(inout broken) == Ok(Some(3))
 assert broken.calls == 3
 
+var shared = Events()
+with val stream = enumerate(inout shared, start = ~0 - 3):
+    assert reader.find_numbered(inout stream, n => n == 1) == Ok(Some((~0 - 3, 1)))
+    assert reader.find_map_numbered(inout stream, n => Some(n)) == Err((~0 - 2, "late"))
+    assert reader.find_map_numbered(inout stream, n => Some(f"value {n}")) == Ok(Some((~0 - 1, "value 3")))
+    assert reader.find_numbered(inout stream, n => true) == Err((~0, "late"))
+    assert reader.find_numbered(inout stream, n => true) == Ok(None)
+assert shared.calls == 5
+var continued = Events()
+with val stream = enumerate(inout continued, start = 10):
+    assert reader.find_numbered(inout stream, n => n > 1) == Err((11, "late"))
+    assert reader.find_numbered(inout stream, n => true) == Ok(Some((12, 3)))
+assert continued.calls == 3
+assert reader.read(inout continued) == Err("late")
+
 var positions = Events()
 assert reader.find_indexed(inout positions, n => n == 1) == Ok(Some((0, 1)))
 assert positions.calls == 1
@@ -662,6 +677,25 @@ with val x = enumerate(inout x):
         assert (i as Int) + 1 == n
 assert x.position == 3
 ''')
+    execute(program, [(b"", 0, b"", b"")])
+
+    # Explicit Input searches must not dispatch to a competing iter() method.
+    program.write_text("""from std import reader
+struct Dual:
+    var position: Int
+extend Dual:
+    function iter(self: Self) -> Range[Int, Int]:
+        return range(10, 12, 1)
+    function next(inout self: Self) -> Option[(UInt[64], Result[Int, Text])]:
+        self.position += 1
+        return Some((42, Ok(self.position)))
+
+var d = Dual(0)
+assert reader.find_numbered(inout d, n => n == 1) == Ok(Some((42,1)))
+assert d.position == 1
+assert reader.find_map_numbered(inout d, n => Some(n + 10)) == Ok(Some((42, 12)))
+assert d.position == 2
+""")
     execute(program, [(b"", 0, b"", b"")])
 
     # Resolve the original reader at different nesting depths.

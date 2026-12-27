@@ -25,6 +25,20 @@ public function find_indexed[S: Input[Result[T, E]], T, E](inout source: S, pred
                         return Ok(Some((index, value)))
     return Ok(None)
 
+# Call next directly even if a custom numbered input also has iter().
+# The one-shot searches above use the specialized enumerate loop.
+## Search an already numbered input for the first match. Preserve its numbering across calls.
+public function find_numbered[S: Input[(UInt[64], Result[T, E])], T, E](inout source: S, predicate: (T) -> Bool effects []) -> Result[Option[(UInt[64], T)], (UInt[64], E)]:
+    while true:
+        match source.next():
+            case None:
+                return Ok(None)
+            case Some((index, Err(reason))):
+                return Err((index, reason))
+            case Some((index, Ok(value))):
+                if predicate(value):
+                    return Ok(Some((index, value)))
+
 ## Return the first successful projection. A source error stops the search.
 public function find_map[S: Input[Result[T, E]], T, E, U](inout source: S, transform: (T) -> Option[U] effects []) -> Result[Option[U], E]:
     while case Some(item) = read(inout source)?:
@@ -43,6 +57,18 @@ public function find_map_indexed[S: Input[Result[T, E]], T, E, U](inout source: 
                     if case Some(mapped) = transform(value):
                         return Ok(Some((index, mapped)))
     return Ok(None)
+
+## Search an already numbered input for the first successful projection. Preserve its numbering across calls.
+public function find_map_numbered[S: Input[(UInt[64], Result[T, E])], T, E, U](inout source: S, transform: (T) -> Option[U] effects []) -> Result[Option[(UInt[64], U)], (UInt[64], E)]:
+    while true:
+        match source.next():
+            case None:
+                return Ok(None)
+            case Some((index, Err(reason))):
+                return Err((index, reason))
+            case Some((index, Ok(value))):
+                if case Some(mapped) = transform(value):
+                    return Ok(Some((index, mapped)))
 
 # Consume at most count items. Return the number actually skipped.
 public function skip[T, S: Input[Result[T, E]], E](inout source: S, count: UInt[64]) -> Result[UInt[64], E]:

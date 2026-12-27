@@ -2798,6 +2798,51 @@ reader.find_map_indexed(inout rows, parse_line, start = 1)
 | Исходная строка, подходящая под условие | `reader.find` | `reader.find_indexed` |
 | Значение, полученное из строки | `reader.find_map` | `reader.find_map_indexed` |
 
+### Как сохранить номера между поисками
+
+Теперь выведите все строки с ошибками. Запустите [error_lines.lsyn](examples/error_lines.lsyn).
+
+```sh
+printf 'INFO начало\nERROR сбой\n\nERROR повтор\n' | syntrel start error_lines.lsyn
+```
+
+Вторая ошибка находится на четвёртой строке журнала. Пустая строка между ошибками тоже получила номер.
+
+```text
+2: ERROR сбой
+4: ERROR повтор
+```
+
+В примере `with val numbered = enumerate(inout rows, start = 1)` открывает
+общий счётчик перед циклом. Каждый вызов `reader.find_numbered` берёт записи
+из `numbered` до следующего совпадения. Цикл заканчивается при `Ok(None)`.
+Если чтение завершилось ошибкой, программа печатает номер проблемной строки.
+
+Попробуйте сочетать разные виды поиска. Введите этот фрагмент в новый
+файл и запустите его как скрипт. Первая строка содержит год, а нужны два
+числа после заголовка `data`.
+
+```text
+from std import reader, numbers
+
+with val rows = stdin.lines():
+    with val numbered = enumerate(inout rows, start = 1):
+        assert reader.find_numbered(inout numbered, s => s == "data") == Ok(Some((2, "data")))
+        assert reader.find_map_numbered(inout numbered, s => numbers.parse_int(s).ok()) == Ok(Some((4, 42)))
+        assert reader.find_map_numbered(inout numbered, s => numbers.parse_int(s).ok()) == Ok(Some((6, -7)))
+```
+
+Сохраните файл как `two_numbers.lsyn` и проверьте его.
+
+```sh
+printf '2026\ndata\nнет\n42\n\n-7\n' | syntrel start two_numbers.lsyn
+```
+
+Если все три проверки прошли, вывода не будет. Пока открыт блок
+`enumerate`, читайте через `numbered`. После выхода из блока можно
+продолжить чтение через `rows`. Для разового поиска с номером достаточно
+`reader.find_indexed` или `reader.find_map_indexed`.
+
 ### Как посчитать одинаковые строки подряд
 
 Запустите [runs.lsyn](examples/runs.lsyn) из каталога примеров.

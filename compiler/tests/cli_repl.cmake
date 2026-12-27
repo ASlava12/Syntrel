@@ -1040,7 +1040,7 @@ repl([=[:complete Inp
 from std import reader
 :complete reader.f
 :complete reader.try_
-]=] 0 "Input\nfind\nfind_indexed\nfind_map\nfind_map_indexed\nfold\nfold_by\nfold_by_bounded\nframe_buffer\ntry_fold\ntry_fold_by\ntry_fold_by_bounded\n")
+]=] 0 "Input\nfind\nfind_indexed\nfind_map\nfind_map_indexed\nfind_map_numbered\nfind_numbered\nfold\nfold_by\nfold_by_bounded\nframe_buffer\ntry_fold\ntry_fold_by\ntry_fold_by_bounded\n")
 repl([=[:complete Conte
 struct TestScope:
     name: Text

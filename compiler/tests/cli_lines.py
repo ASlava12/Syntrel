@@ -120,6 +120,18 @@ with val rows = stdin.lines():
     for command in commands(projected, "--list-elements", "1"):
         check_open_pipe(command, b"skip\n\n-42\r\nnext\n7\n")
         check(command, b"skip\n\n-42\r\nnext\n7\n\xff", b"")
+    repeated = root / "repeated.lsyn"
+    repeated.write_text("""from std import reader, numbers
+with val rows = stdin.lines():
+    with val numbered = enumerate(inout rows, start = 1):
+        assert reader.find_numbered(inout numbered, line => line == "data") == Ok(Some((2, "data")))
+        assert reader.find_map_numbered(inout numbered, s => numbers.parse_int(s).ok()) == Ok(Some((4, 42)))
+        assert reader.find_map_numbered(inout numbered, s => numbers.parse_int(s).ok()) == Ok(Some((6, -7)))
+        assert reader.find_numbered(inout numbered, line => line == "end") == Ok(Some((7, "end")))
+""")
+    for command in commands(repeated, "--list-elements", "1"):
+        check_open_pipe(command, b"0\ndata\r\nno\n42\n\n-7\nend\n")
+        check(command, b"0\ndata\nno\n42\n\n-7\nend\n\xff", b"")
     maximum = root / "maximum.lsyn"
     maximum.write_text("""from std import reader
 with val rows = stdin.lines():

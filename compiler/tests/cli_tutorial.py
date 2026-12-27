@@ -86,6 +86,16 @@ with tempfile.TemporaryDirectory() as work:
                 (b"x\nx\nq\n\xff", 1, "2: x\n", "Ошибка чтения: InvalidUtf8\n")):
             p = subprocess.run(cmd, input=data, capture_output=True, timeout=15, cwd=root)
             assert (p.returncode, p.stdout, p.stderr) == (status, out.encode(), err.encode()), p
+    source = "error_lines.lsyn"
+    run(cli, "build", source, "error_lines")
+    for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "error_lines",)):
+        for data, status, out, err in (
+                (b"", 0, "", ""),
+                (b"INFO ERROR one\n", 0, "", ""),
+                ("ok\r\nERROR сбой\n\nERROR ещё".encode(), 0, "2: ERROR сбой\n4: ERROR ещё\n", ""),
+                (b"ERROR one\nERROR two\n\xff", 1, "1: ERROR one\n2: ERROR two\n", "Ошибка чтения строки 3: InvalidUtf8\n")):
+            p = subprocess.run(cmd, input=data, capture_output=True, timeout=15, cwd=root)
+            assert (p.returncode, p.stdout, p.stderr) == (status, out.encode(), err.encode()), p
     source = "first_error.lsyn"
     run(cli, "build", source, "first_error")
     for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "first_error",)):
@@ -136,6 +146,12 @@ with tempfile.TemporaryDirectory() as work:
     # A list of pending Results must be consumed within the same REPL cell.
     guide = (examples.parent / "README.md").read_text(encoding="utf-8")
     blocks = re.findall(r"^```text\n(.*?)^```", guide, re.M | re.S)
+    numbered, = [block for block in blocks if "reader.find_map_numbered(inout numbered" in block]
+    (root / "two_numbers.lsyn").write_text(numbered, encoding="utf-8")
+    run(cli, "build", "two_numbers.lsyn", "two_numbers")
+    for cmd in ((cli, "start", "two_numbers.lsyn"), (cli, "start-jit", "two_numbers.lsyn"), (root / "two_numbers",)):
+        result = run(*cmd, stdin="2026\ndata\nнет\n42\n\n-7\n")
+        assert not result.stdout and not result.stderr, result
     search, = [block for block in blocks if "list.find(values, n => n > 3)" in block]
     builtin, = [block for block in blocks if ":help Iterator.next" in block]
     variants, = [block for block in blocks if ":help FileError.InvalidUtf8" in block]
