@@ -59,15 +59,20 @@ with tempfile.TemporaryDirectory() as work:
 
     for source in root.glob("*.lsyn"):
         run(cli, "check", source.name)
-    source = "numbered_input.lsyn"
-    run(cli, "build", source, "numbered_input")
-    for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "numbered_input",)):
-        for data, status, out, err in (
-                (b"", 0, b"", b""),
-                ("яблоко\r\n\npear".encode(), 0, "1: яблоко\n2: \n3: pear\n".encode(), b""),
-                (b"ok\n\xff\nlater", 1, b"1: ok\n", "Ошибка чтения строки 2: InvalidUtf8\n".encode())):
-            p = subprocess.run(cmd, input=data, capture_output=True, timeout=30, cwd=root)
-            assert (p.returncode, p.stdout, p.stderr) == (status, out, err), p
+    # The batch version must preserve positions even with room for just two
+    # list items. Test an error on either side of the batch boundary.
+    for name, flags in (("numbered_input", ()), ("batch_input", ("--list-elements", "2"))):
+        source = name + ".lsyn"
+        run(cli, "build", *flags, source, name)
+        for cmd in ((cli, "start", *flags, source), (cli, "start-jit", *flags, source), (root / name,)):
+            for data, status, out, err in (
+                    (b"", 0, b"", b""),
+                    ("яблоко\r\n\npear".encode(), 0, "1: яблоко\n2: \n3: pear\n".encode(), b""),
+                    (b"ok\n\xff\nlater", 1, b"1: ok\n", "Ошибка чтения строки 2: InvalidUtf8\n".encode()),
+                    (b"a\nb\n\xff", 1, b"1: a\n2: b\n", "Ошибка чтения строки 3: InvalidUtf8\n".encode()),
+                    (b"x\n" * 256, 0, b"".join(f"{i}: x\n".encode() for i in range(1, 257)), b"")):
+                p = subprocess.run(cmd, input=data, capture_output=True, timeout=30, cwd=root)
+                assert (p.returncode, p.stdout, p.stderr) == (status, out, err), p
     run(cli, "build", "balances.lsyn", "balances")
     for cmd in ((cli, "start", "balances.lsyn"), (cli, "start-jit", "balances.lsyn"), (root / "balances",)):
         assert run(*cmd).stdout == "5 -> 15\n-2 -> 13\n4 -> 17\n"

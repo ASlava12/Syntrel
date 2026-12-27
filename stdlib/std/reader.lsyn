@@ -38,14 +38,28 @@ public function window[T, S: Input[Result[T, E]], E](inout source: S, offset: UI
 
 ## Consume a finite input through None, keeping the positions of both successes and errors.
 public function partition_indexed[S: Input[Result[T, E]], T, E](inout source: S, start: UInt[64] = 0) -> (List[(UInt[64], T)], List[(UInt[64], E)]):
+    return partition_items(inout source, start, None)
+
+## Read at most count numbered results, counting Ok and Err together. Leave the next item unread.
+public function partition_batch[S: Input[Result[T, E]], T, E](inout source: S, count: UInt[64], start: UInt[64] = 0) -> (List[(UInt[64], T)], List[(UInt[64], E)]):
+    return partition_items(inout source, start, Some(count))
+
+function partition_items[S: Input[Result[T, E]], T, E](inout source: S, start: UInt[64], count: Option[UInt[64]]) -> (List[(UInt[64], T)], List[(UInt[64], E)]):
     var values: List[(UInt[64], T)] = []
     var errors: List[(UInt[64], E)] = []
+    if count == Some(0):
+        return (values, errors)
+    var remaining = count
     for (index, item) in enumerate(source, start):
         match item:
             case Ok(value):
                 values.append((index, value))
             case Err(reason):
                 errors.append((index, reason))
+        if case Some(left) = remaining:
+            if left == 1:
+                break
+            remaining = Some(left - 1)
     return (values, errors)
 
 # Consume a mutable input until next() returns None.

@@ -138,11 +138,40 @@ val (items, errors) = reader.partition_indexed(inout events)
 assert items.is_empty() and errors.is_empty()
 assert events.calls == 6
 
+var batches = Events()
+val (none, empty) = reader.partition_batch(inout batches, count = 0)
+assert none.is_empty() and empty.is_empty() and batches.calls == 0
+assert reader.partition_batch(inout batches, 1) == ([(0, 1)], empty)
+assert batches.calls == 1
+assert reader.partition_batch(inout batches, 2, start = 10) == ([(11, 3)], [(10, "late")])
+assert batches.calls == 3
+val max: UInt[64] = 18446744073709551615
+assert reader.partition_batch(inout batches, 1, max) == (none, [(max, "late")])
+assert batches.calls == 4
+assert reader.partition_batch(inout batches, max) == (none, empty)
+assert batches.calls == 5
+
+var partial = Events()
+assert reader.partition_batch(inout partial, 2) == ([(0, 1)], [(1, "late")])
+assert partial.calls == 2
+val partition: (inout Events, UInt[64]) -> (List[(UInt[64], Int)], List[(UInt[64], Text)]) effects [mutate, io] = reader.partition_indexed::[Events, Int, Text]
+assert partition(inout partial, 2) == ([(2, 3)], [(3, "late")])
+assert partial.calls == 5
+
+var short = Events()
+assert reader.partition_batch(inout short, max) == ([(0, 1), (2, 3)], [(1, "late"), (3, "late")])
+assert short.calls == 5
+
 val (data, issues) = with val stream = files.lines(""):
     reader.partition_indexed(inout stream)
 assert data.is_empty() and issues.length() == 1 and issues[0][0] == 0
 """)
     execute(program, [(b"", 0, b"", b"")])
+
+    reject("""from std import reader
+with val rows = stdin.lines():
+    ignore reader.partition_batch(inout rows, -1)
+""", "E_LITERAL")
 
     # The source would run forever if try_fold kept pulling after Err.
     program.write_text('''

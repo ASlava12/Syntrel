@@ -1,0 +1,22 @@
+from std import reader
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val size: UInt[64] = 2
+    var first: UInt[64] = 1
+    var failed = false
+    with val rows = stdin.lines():
+        while true:
+            val (lines, errors) = reader.partition_batch(inout rows, size, start = first)
+            for (number, line) in lines:
+                stdout.write_line(f"{number}: {line}")?
+            for (number, reason) in errors:
+                failed = true
+                stderr.write_line(f"Ошибка чтения строки {number}: {reason}")?
+            val used = lines.length() + errors.length()
+            if used < size:
+                break
+            first += used
+    if failed:
+        return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

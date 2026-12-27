@@ -68,6 +68,20 @@ with tempfile.TemporaryDirectory() as work:
     budget = len("header\na🌳\r\npartial\n".encode())
     for command in commands(fixture, "--file-io-bytes", str(budget)):
         resume(command)
+    # A full batch must return while the producer is still connected and
+    # idle. A lookahead for a third line would wait forever on this pipe.
+    batch = root / "batch.lsyn"
+    batch.write_text("""from std import reader
+val (items, errors) = with val rows = stdin.lines():
+    reader.partition_batch(inout rows, 2, start = 1)
+assert items == [(1, "one"), (2, "two")] and errors.is_empty()
+""")
+    for command in commands(batch):
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as source, os.fdopen(write_fd, "wb", buffering=0) as sink:
+            sink.write(b"one\ntwo\n")
+            p = subprocess.run(command, stdin=source, capture_output=True, timeout=10)
+            assert (p.returncode, p.stdout, p.stderr) == (0, b"", b""), p
     broken = root / "bad.lsyn"
     for expr in ['stdin.lines(1)', 'stdin.lines(size = 1)', 'files.lines()', 'files.lines("a", 1)']:
         broken.write_text(f'function test() -> Int:\n    for item in {expr}:\n        ignore item\n    return 0\n')
