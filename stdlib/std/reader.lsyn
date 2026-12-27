@@ -50,6 +50,65 @@ public function window[T, S: Input[Result[T, E]], E](inout source: S, offset: UI
         return Ok([])
     return read_up_to(inout source, count)
 
+## One item of lookahead. Use one cursor per input and read through it.
+public struct Lookahead[T, E]:
+    module var item: Option[T] = None
+    module var error: Option[E] = None
+    module var done: Bool = false
+
+## Infer the input types without pulling an item.
+public function lookahead[S: Input[Result[T, E]], T, E](inout source: S) -> Lookahead[T, E]:
+    return Lookahead::[T, E]()
+
+extend[T, E] Lookahead[T, E]:
+    ## Inspect the next item or error without consuming it from this cursor.
+    function peek[S: Input[Result[T, E]]](inout self: Self, inout source: S) -> Result[Option[T], E]:
+        if case Some(reason) = self.error:
+            return Err(reason)
+        if self.done or self.item.is_some():
+            return Ok(self.item)
+        match source.next():
+            case Some(Ok(item)):
+                self.item = Some(item)
+            case Some(Err(reason)):
+                self.error = Some(reason)
+                return Err(reason)
+            case None:
+                self.done = true
+        return Ok(self.item)
+
+    ## Consume the next item or error, including any previously peeked result.
+    function read[S: Input[Result[T, E]]](inout self: Self, inout source: S) -> Result[Option[T], E]:
+        val pending = self.peek(inout source)
+        self.item = None
+        self.error = None
+        return pending
+
+    ## Consume only a matching item. A mismatch or EOF returns Ok(None).
+    function read_if[S: Input[Result[T, E]]](inout self: Self, inout source: S, predicate: (T) -> Bool effects []) -> Result[Option[T], E]:
+        match self.peek(inout source):
+            case Err(reason):
+                self.error = None
+                return Err(reason)
+            case Ok(Some(item)):
+                if predicate(item):
+                    self.item = None
+                    return Ok(Some(item))
+            case Ok(None):
+                pass
+        return Ok(None)
+
+    ## Collect up to count matching items. Keep the first nonmatch, but consume an error.
+    function read_while[S: Input[Result[T, E]]](inout self: Self, inout source: S, predicate: (T) -> Bool effects [], count: UInt[64] = ~0) -> Result[List[T], E]:
+        var items: List[T] = []
+        while items.length() < count:
+            match self.read_if(inout source, predicate)?:
+                case Some(item):
+                    items.append(item)
+                case None:
+                    break
+        return Ok(items)
+
 ## Keep one cursor per input. It tracks numbering and the first end of input.
 public struct Batches:
     module count: Option[UInt[64]]

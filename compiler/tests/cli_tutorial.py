@@ -73,6 +73,17 @@ with tempfile.TemporaryDirectory() as work:
                     (b"x\n" * 256, 0, b"".join(f"{i}: x\n".encode() for i in range(1, 257)), b"")):
                 p = subprocess.run(cmd, input=data, capture_output=True, timeout=30, cwd=root)
                 assert (p.returncode, p.stdout, p.stderr) == (status, out, err), p
+    source = "runs.lsyn"
+    flags = ("--list-elements", "1")
+    run(cli, "build", *flags, source, "runs")
+    for cmd in ((cli, "start", *flags, source), (cli, "start-jit", *flags, source), (root / "runs",)):
+        for data, status, out, err in (
+                (b"", 0, "", ""),
+                ("я\r\nя\n\n\nя".encode(), 0, "2: я\n2: \n1: я\n", ""),
+                (b"x\n" * 1000, 0, "1000: x\n", ""),
+                (b"x\nx\nq\n\xff", 1, "2: x\n", "Ошибка чтения: InvalidUtf8\n")):
+            p = subprocess.run(cmd, input=data, capture_output=True, timeout=15, cwd=root)
+            assert (p.returncode, p.stdout, p.stderr) == (status, out.encode(), err.encode()), p
     source = "first_number.lsyn"
     run(cli, "build", source, "first_number")
     for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "first_number",)):

@@ -114,6 +114,31 @@ assert files.chunks(2) == 9
 """)
     execute(program, [(b"", 0, b"", b"")])
 
+    # None can be a payload or an error as well as end of input.
+    program.write_text("""from std import reader
+struct InputSource:
+    var calls: Int = 0
+
+extend InputSource:
+    function next(inout self: Self) -> Option[Result[Option[Int], Option[Text]]]:
+        self.calls += 1
+        if self.calls == 1:
+            return Some(Ok(None))
+        if self.calls == 2:
+            return Some(Err(None))
+        return None
+
+var source = InputSource()
+var cursor = reader.lookahead(inout source)
+assert cursor.peek(inout source) == Ok(Some(None))
+assert cursor.read(inout source) == Ok(Some(None))
+assert cursor.peek(inout source) == Err(None)
+assert cursor.read(inout source) == Err(None)
+assert cursor.peek(inout source) == Ok(None)
+assert source.calls == 3
+""")
+    execute(program, [(b"", 0, b"", b"")])
+
     # Continue after each Err in a user input. A native file open error
     # instead produces one Err at the initial position, then EOF.
     program.write_text("""from std import reader
@@ -128,6 +153,45 @@ extend Events:
         if self.calls % 2 == 0:
             return Some(Err("late"))
         return Some(Ok(self.calls))
+
+var feed = Events()
+var cursor = reader.lookahead(inout feed)
+assert feed.calls == 0
+assert cursor.read_while(inout feed, n => true, count = 0) == Ok([])
+assert feed.calls == 0
+assert cursor.peek(inout feed) == Ok(Some(1))
+assert cursor.peek(inout feed) == Ok(Some(1))
+assert cursor.read_while(inout feed, n => n > 1) == Ok([])
+assert cursor.read(inout feed) == Ok(Some(1))
+assert feed.calls == 1
+assert cursor.peek(inout feed) == Err("late")
+assert cursor.peek(inout feed) == Err("late")
+assert cursor.read(inout feed) == Err("late")
+assert feed.calls == 2
+assert cursor.read_while(inout feed, n => true, count = 1) == Ok([3])
+assert feed.calls == 3
+assert cursor.read_while(inout feed, n => true) == Err("late")
+assert feed.calls == 4
+assert cursor.peek(inout feed) == Ok(None)
+assert cursor.read(inout feed) == Ok(None)
+assert cursor.read_while(inout feed, n => true) == Ok([])
+assert feed.calls == 5
+
+var conditional = Events()
+var preview = reader.lookahead(inout conditional)
+assert preview.read_if(inout conditional, n => n == 3) == Ok(None)
+assert preview.read_if(inout conditional, n => n == 1) == Ok(Some(1))
+assert conditional.calls == 1
+assert preview.read_if(inout conditional, n => true) == Err("late")
+assert preview.read(inout conditional) == Ok(Some(3))
+assert conditional.calls == 3
+
+var broken = Events()
+var partial_cursor = reader.lookahead(inout broken)
+assert partial_cursor.read_while(inout broken, n => true) == Err("late")
+assert broken.calls == 2
+assert partial_cursor.read(inout broken) == Ok(Some(3))
+assert broken.calls == 3
 
 var search = Events()
 assert reader.find(inout search, n => n == 1) == Ok(Some(1))

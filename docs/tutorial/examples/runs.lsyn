@@ -1,0 +1,23 @@
+from std import reader
+
+function read_error(reason: FileError) -> Text:
+    return f"Ошибка чтения: {reason}"
+
+function summarize() -> Result[Unit, Text]:
+    with val rows = stdin.lines():
+        var cursor = reader.lookahead(inout rows)
+        while case Some(first) = cursor.read(inout rows).map_error(read_error)?:
+            var count: UInt[64] = 1
+            while case Some(_) = cursor.read_if(inout rows, line => line == first).map_error(read_error)?:
+                count += 1
+            stdout.write_line(f"{count}: {first}").map_error(_ => "Ошибка записи")?
+    return Ok(())
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    match summarize():
+        case Ok(_):
+            return Ok(ExitStatus(0))
+        case Err(reason):
+            stderr.write_line(reason)?
+            return Ok(ExitStatus(1))
