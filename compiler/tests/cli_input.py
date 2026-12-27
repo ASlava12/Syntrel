@@ -139,6 +139,16 @@ assert source.calls == 3
 """)
     execute(program, [(b"", 0, b"", b"")])
 
+    for prefix, invocation, name in (
+            ("", "reader.find(rows, s => true)", "rows"),
+            ("with val items = enumerate(inout rows):\n        ",
+             "reader.find_numbered(items, s => true)", "items")):
+        code = "from std import reader\nwith val rows = stdin.lines():\n    " + prefix + "ignore " + invocation + "\n"
+        error = reject(code, "E_ACCESS")
+        assert f"Use 'inout {name}'".encode() in error, error
+        program.write_text(code.replace("(" + name + ",", "(inout " + name + ","))
+        subprocess.run([cli, "check", program], check=True, timeout=10)
+
     # Resolve the original std.reader function even when the import was renamed.
     def check_repair(source, corrected, suggestion):
         error = reject(source, "E_INTERFACE")

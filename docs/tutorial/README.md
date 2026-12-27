@@ -1182,6 +1182,29 @@ function add(inout stats: Accumulator, value: Int):
 | `borrow stats: Accumulator` | `mean(stats)` | Чтение на время вызова |
 | `inout stats: Accumulator` | `add(inout stats, n)` | Вызывающий код увидит изменение |
 | `take value: Text` | `consume(take name)` | Передача владения. Прежнее значение имени использовать больше нельзя |
+| `share item: Shared[Int]` | `keep(share token)` | Передача общей ссылки на значение |
+
+Попробуйте на коротком примере, как работает `inout`. Сохраните код в `change.lsyn`.
+
+```text
+function increment(inout n: Int):
+    n += 1
+
+var count = 4
+increment(inout count)
+assert count == 5
+```
+
+Запустите `syntrel start change.lsyn`. Если проверка прошла, программа
+завершится без вывода. Теперь замените вызов на `increment(count)` и выполните
+`syntrel check change.lsyn`. Компилятор подскажет `inout count`, поскольку
+функция меняет переданную переменную. Для именованного аргумента напишите
+`increment(n = inout count)`.
+
+Если объявить счётчик через `val`, функция не сможет его изменить.
+Для изменяемого счётчика используйте `var`. У открытого читателя
+`with val rows = stdin.lines()` положение в потоке может меняться,
+поэтому при поиске можно передать `inout rows`.
 
 Среднее представлено парой из суммы и количества. Это сохраняет точную дробь. Для пустого набора среднего нет.
 

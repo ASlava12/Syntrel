@@ -5688,6 +5688,35 @@ private:
         }
         return {ExprKind::FunctionRef,std::move(type),{}, {},std::move(target),{},span};
     }
+    [[noreturn]] void required_mode(const Expr& arg,ParameterMode mode,const Type& expected,std::string subject) const {
+        const std::string keyword=mode==ParameterMode::Inout?"inout":mode==ParameterMode::Take?"take":"share";
+        auto message=subject+" requires explicit "+keyword;
+        auto found=bindings_.find(arg.name);
+        if (arg.kind==ExprKind::Name && found!=bindings_.end() && arg.specialization.empty()) {
+            auto id=found->second.back();
+            const auto& local=output_.locals[id];
+            if (local.temporary || local.view || aliases_.contains(id) || numbered_sources_.contains(id) ||
+                arg.name.starts_with("<")) fail("E_ACCESS",message,arg.span);
+            if (mode==ParameterMode::Inout && !local.mutable_binding)
+                fail("E_ACCESS",message+". '"+arg.name+"' is immutable. Pass a mutable binding instead",
+                     arg.span,{{"immutable binding declared here",local.span}});
+            if (mode==ParameterMode::Take) {
+                auto param=id<output_.signature.parameters.size()?output_.signature.mode(id):ParameterMode::Value;
+                if (param==ParameterMode::Borrow || param==ParameterMode::Inout || scoped_input(local.type) ||
+                    readers_.contains(id) || numbering_.contains(id))
+                    fail("E_ACCESS",message+". Pass an owned value",arg.span);
+            }
+            // Only print an edit for a source-level name of a compatible type.
+            if (!symbolic(expected) && expected!=local.type) fail("E_ACCESS",message,arg.span);
+            if (mode!=ParameterMode::Share || local.type.is_shared()) {
+                message+=". Use '"+keyword+" "+arg.name+"'";
+                if (mode==ParameterMode::Take) message+=" to transfer ownership";
+            }
+        } else if (mode==ParameterMode::Inout) {
+            message+=". Pass a mutable variable, field or indexed element";
+        }
+        fail("E_ACCESS",message,arg.span);
+    }
     Expression resolve_indirect(const Expr& input,std::size_t nesting,std::optional<Expression> target={}) {
         auto span=input.span;
         if (input.args.empty()) fail("E_HIR","indirect call requires a target",span);
@@ -5711,7 +5740,7 @@ private:
             const auto& arg=input.args[i+1];
             auto required=type.parameter_mode(i),supplied=arg.argument_mode;
             if ((required==ParameterMode::Inout || required==ParameterMode::Take || required==ParameterMode::Share) && supplied!=required)
-                fail("E_ACCESS","indirect call requires explicit argument mode from its function type",arg.span);
+                required_mode(arg,required,type.elements[i],"argument "+std::to_string(i+1)+" of the function value");
             if (supplied!=ParameterMode::Value && supplied!=required)
                 fail("E_ACCESS","argument mode does not match function type",arg.span);
             auto value=call_argument(arg,nesting+1,&type.elements[i]);
@@ -7080,13 +7109,14 @@ private:
             auto required=sig.mode(positions[i]);
             auto supplied=input.args[i].argument_mode;
             if (required==ParameterMode::Inout && supplied!=ParameterMode::Inout && !(i==0 && receiver))
-                fail("E_ACCESS","mutating argument '"+sig.names.at(positions[i])+"' requires explicit inout",input.args[i].span);
-            if (required==ParameterMode::Take && supplied!=ParameterMode::Take)
-                fail("E_ACCESS",i==0 && receiver?
-                    "consuming receiver requires an explicit qualified call Type.method(take object, ...)":
-                    "consuming argument '"+sig.names.at(positions[i])+"' requires explicit take",input.args[i].span);
+                required_mode(input.args[i],required,sig.parameters.at(positions[i]),"mutating argument '"+sig.names.at(positions[i])+"'");
+            if (required==ParameterMode::Take && supplied!=ParameterMode::Take) {
+                if (i==0 && receiver)
+                    fail("E_ACCESS","consuming receiver requires an explicit qualified call Type.method(take object, ...)",input.args[i].span);
+                required_mode(input.args[i],required,sig.parameters.at(positions[i]),"consuming argument '"+sig.names.at(positions[i])+"'");
+            }
             if (required==ParameterMode::Share && supplied!=ParameterMode::Share)
-                fail("E_ACCESS","shared argument requires explicit share",input.args[i].span);
+                required_mode(input.args[i],required,sig.parameters.at(positions[i]),"shared argument '"+sig.names.at(positions[i])+"'");
             if (sig.constructor && supplied==ParameterMode::Take && required==ParameterMode::Value) {
                 if (input.args[i].kind!=ExprKind::Name)
                     fail("E_MOVE","a constructor takes a whole binding",input.args[i].span);

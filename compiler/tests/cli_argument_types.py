@@ -283,6 +283,50 @@ assert data_byte([record(item = "a", key = 2), record(key = 3, item = "b")]) == 
             assert "$" not in result.stderr and "<pending-error>" not in result.stderr, result.stderr
         return result.stderr
 
+    # Report the required ownership mode even when the callable has no parameter names.
+    modes = """function change(inout n: Int):
+    n += 1
+function keep(share n: Shared[Int]) -> Int:
+    return n.get()
+function eat(take n: Int) -> Int:
+    return n
+val f: (inout Int) -> Unit effects [mutate] = change
+val g: (share Shared[Int]) -> Int effects [] = keep
+val h: (take Int) -> Int effects [] = eat
+var x = 1
+val frozen = 2
+val token = Shared(3)
+"""
+    for call, edit, marker in (
+            ("change(n = x)", "inout x", "mutating argument 'n'"),
+            ("change(borrow x)", "inout x", "requires explicit inout"),
+            ("f(x)", "inout x", "argument 1 of the function value"),
+            ("ignore eat(frozen)", "take frozen", "transfer ownership"),
+            ("ignore h(frozen)", "take frozen", "argument 1 of the function value"),
+            ("ignore keep(token)", "share token", "shared argument 'n'"),
+            ("ignore g(token)", "share token", "argument 1 of the function value")):
+        error = rejected(modes + call + "\n", "E_ACCESS", marker)
+        assert f"Use '{edit}'" in error, error
+        name = edit.split()[1]
+        corrected = call.replace("borrow ", "").replace(name + ")", edit + ")")
+        src.write_text(modes + corrected + "\n")
+        subprocess.run([cli, "check", src], capture_output=True, check=True, timeout=10)
+    immutable = rejected(modes + "f(frozen)\n", "E_ACCESS", "'frozen' is immutable")
+    assert "immutable binding declared here" in immutable and "Use 'inout frozen'" not in immutable
+    temporary = rejected(modes + "change(1)\n", "E_ACCESS", "Pass a mutable variable")
+    assert "Use 'inout 1'" not in temporary
+    pipeline = rejected(modes + "x |> change\n", "E_ACCESS", "requires explicit inout")
+    assert "<pipe:" not in pipeline
+    mismatch = rejected(modes + 'var text = "abc"\nf(text)\n', "E_ACCESS", "requires explicit inout")
+    assert "Use 'inout text'" not in mismatch
+    loan = rejected("""function eat(take n: Int) -> Int:
+    return n
+function relay(borrow n: Int) -> Int:
+    return eat(n)
+""", "E_ACCESS", "Pass an owned value")
+    assert "Use 'take n'" not in loan
+    rejected(modes + "change(inout frozen)\n", "E_MUTABILITY", "requires a mutable binding")
+
     # The source of a contextual type can follow the failing value.
     # Check the two locations independently of the order of evaluation.
     origin_note = "expected type inferred from this value"
