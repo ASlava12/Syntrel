@@ -59,7 +59,17 @@ syntrel --version
 
 ## 2. Запустите пример
 
-Из корня репозитория выполните
+Если у вас установлен SDK, учебник и примеры уже есть в папке `share/syntrel/tutorial` внутри установки. Например, для установки в `$HOME/.syntrel` выполните
+
+```sh
+course="$HOME/.syntrel/current/share/syntrel/tutorial"
+syntrel check "$course/examples/hello.lsyn"
+syntrel start "$course/examples/hello.lsyn"
+```
+
+Откройте `$course/README.md`, чтобы пройти курс без подключения к сети. Ссылки из дополнительных заметок на исходники компилятора и скрипты измерений ведут на GitHub.
+
+Если вы собрали компилятор из исходников, из корня репозитория выполните
 
 ```sh
 syntrel check docs/tutorial/examples/hello.lsyn

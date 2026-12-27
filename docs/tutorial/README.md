@@ -35,12 +35,24 @@ syntrel --version
 
 ```sh
 work=$(mktemp -d "$HOME/syntrel-course.XXXXXX")
+samples="$PWD/examples/working"
 cp -R docs/tutorial/examples/. "$work/"
 cd "$work"
 pwd
 ```
 
-Если вы установили только SDK, вместо второй строки укажите путь к примерам в нём. Например, для установки в `$HOME/.syntrel` подойдёт `cp -R "$HOME/.syntrel/current/share/syntrel/tutorial/examples/." "$work/"`. Сохраните путь из `pwd`, чтобы вернуться в эту папку в другом терминале.
+Если вы установили только SDK, используйте следующий вариант. Путь к SDK указан для установки в `$HOME/.syntrel`. При другом расположении измените первую строку.
+
+```sh
+share="$HOME/.syntrel/current/share/syntrel"
+work=$(mktemp -d "$HOME/syntrel-course.XXXXXX")
+samples="$share/examples"
+cp -R "$share/tutorial/examples/." "$work/"
+cd "$work"
+pwd
+```
+
+Сохраните путь из `pwd`, чтобы вернуться в эту папку в другом терминале. В уроках про журналы и таблицы переменная `samples` указывает на дополнительные примеры. Если откроете новый терминал, задайте её заново.
 
 Откройте [hello.lsyn](examples/hello.lsyn).
 
@@ -2027,7 +2039,7 @@ function summarize(line: Text) -> Result[(Int, Int), numbers.IntParseError]:
 Внешний `None` означает пропуск. Для `"0"` обработчик вернёт `Some(Ok(0))`, поэтому счётчик увеличится. Для `"x"` он вернёт `Some(Err(...))`. Оператор `?` завершит `summarize` с ошибкой. Основной цикл [программы](../../examples/working/row_totals.lsyn) продолжит чтение со следующей строки.
 
 ```sh
-printf '1||2\n4|x\n\n0|-7\n' | syntrel start examples/working/row_totals.lsyn
+printf '1||2\n4|x\n\n0|-7\n' | syntrel start "$samples/row_totals.lsyn"
 ```
 
 В stdout появятся `1: 3 (2)` и `4: -7 (2)`. В скобках указано число измерений. В stderr появится `2: InvalidSyntax`, код выхода будет равен 2. Пустая третья строка сохраняет свой номер.
@@ -2349,10 +2361,10 @@ function load(path: Text) -> Result[Text, FileError]:
 
 ### Как читать большие журналы
 
-В цикле `for item in files.lines(path):` каждая итерация получает результат чтения одной строки. Обработайте его и переходите к следующей записи. Если хранить только счётчики, объём данных в памяти зависит от размера записи. Файл в 2 ГиБ можно обработать [готовым примером](../../examples/working/log_summary.lsyn) из корня проекта.
+В цикле `for item in files.lines(path):` каждая итерация получает результат чтения одной строки. Обработайте его и переходите к следующей записи. Если хранить только счётчики, объём данных в памяти зависит от размера записи. Файл в 2 ГиБ можно обработать [готовым примером](../../examples/working/log_summary.lsyn).
 
 ```sh
-syntrel build examples/working/log_summary.lsyn log_summary
+syntrel build "$samples/log_summary.lsyn" log_summary
 ./log_summary events.jsonl
 ```
 

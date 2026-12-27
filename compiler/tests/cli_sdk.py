@@ -3,11 +3,37 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+
+
+def check_tutorial_links(tutorial):
+    # Check the relocated files, without consulting the repository. Ignore
+    # fenced and inline code, including Syntrel calls like decode::[Int](raw).
+    linked = set()
+    for page in [*tutorial.glob("*.md"), tutorial.parent / "examples/kv/README.md"]:
+        text = page.read_text(encoding="utf-8")
+        text = re.sub(r"^`{3}[^\n]*\n.*?^`{3}[ \t]*$", "", text, flags=re.M | re.S)
+        text = re.sub(r"`[^`\n]*`", "code", text)
+        for link in re.findall(r"\[[^\]\n]+\]\(([^\s)]+)\)", text):
+            if link.startswith(("https://", "http://")):
+                continue
+            path, _, anchor = link.partition("#")
+            assert not Path(path).is_absolute(), (page, link)
+            target = (page.parent / path if path else page).resolve()
+            assert tutorial.parent in target.parents and target.exists(), (page, link)
+            linked.add(target)
+            if anchor:
+                headings = re.findall(r"^#+ (.+)$", target.read_text(encoding="utf-8"), re.M)
+                assert anchor in {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-")
+                                  for h in headings}, (page, link)
+    for name in ("tutorial/implementation.md", "examples/row_totals.lsyn",
+                 "examples/edge/src/worker.lsyn", "examples/kv/src/service.lsyn"):
+        assert tutorial.parent / name in linked, name
 
 
 def smoke(root, work):
@@ -56,6 +82,12 @@ def smoke(root, work):
     assert run(cli, "start", starter).stdout == b"Hello, World!\n"
     tutorial = root / "share/syntrel/tutorial"
     assert (tutorial / "README.md").is_file()
+    check_tutorial_links(tutorial)
+    for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
+                    "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
+        run(cli, "check", sample.parent / example)
+    rows = run(cli, "start", sample.parent / "row_totals.lsyn", stdin=b"1||2\n4|x\n\n0|-7\n", status=2)
+    assert rows.stdout == b"1: 3 (2)\n4: -7 (2)\n" and rows.stderr == b"2: InvalidSyntax\n", rows
     for folder in (tutorial / "examples", tutorial / "examples/weather"):
         assert b"3 passed, 0 failed" in run(cli, "test", cwd=folder).stdout
     assert b"3 passed, 0 failed" in run(cli, "test", "--aot", tutorial / "examples/stats_test.lsyn").stdout
