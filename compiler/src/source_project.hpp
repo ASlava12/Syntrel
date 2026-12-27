@@ -25,6 +25,8 @@ public:
     static std::vector<std::string> standard_modules();
     static std::set<std::string> standard_exports(std::string_view module);
     static std::string import_root(const std::string& path);
+    static void prepare_cell_imports(std::vector<frontend::Import>& incoming,
+                                     const std::vector<frontend::Import>& active);
     hir::Program load_imports(frontend::SourceUnit imports,const SourceProject* previous,const std::string& root);
     bool same_sources(const SourceProject& other) const {
         return local_files_==other.local_files_ && sources_==other.sources_ && package_imports_==other.package_imports_;

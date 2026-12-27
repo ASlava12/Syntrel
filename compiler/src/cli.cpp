@@ -1189,6 +1189,7 @@ public:
         const bool reload=mode==CellMode::Reload;
         auto& input=cell_input.program;
         auto candidate=declarations_;
+        SourceProject::prepare_cell_imports(cell_input.imports,imports_.imports);
         const bool changed=reload || !cell_input.imports.empty() || (cell_input.map_literal && !imports_.map_literal);
         frontend::SourceUnit imports;
         hir::Program updated_library;

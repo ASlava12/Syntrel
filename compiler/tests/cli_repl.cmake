@@ -139,6 +139,36 @@ jit=0 interpret=4 identity_fallbacks=0 peak_mapped_bytes=0 hits=0 cached_bytes=0
 jit=0 interpret=0 identity_fallbacks=0 peak_mapped_bytes=0 hits=0 cached_bytes=0
 ]=])
 
+# Replaying an import keeps the active alias. Mixed cells still install new names.
+repl([=[from std import iter
+import std.iter
+from std import iter, list
+import std.list as list
+from std.iter import nth as get
+from std.iter import nth as get
+from std.iter import nth as find_at
+get([1, 2], 0)
+find_at([1, 2], 1)
+list.collect(iter.limit(range(10), 2))
+:complete it
+]=] 0 [=[Option[Int].Some(value = 1)
+Option[Int].Some(value = 2)
+[0, 1]
+iter
+]=])
+
+# The earlier alias has a larger column. Report the new cell as the conflict.
+repl([=[from std import numbers as x
+import std.list as x
+from std.iter import nth as get
+from std.iter import skip as get
+from std import iter
+from std import iter, iter
+get([2], 0)
+]=] 1 "Option[Int].Some(value = 2)\n"
+    "here: <repl:2>:1:20" "first declaration: <repl:1>:1:28"
+    "conflicting file-scope name 'get'" "here: <repl:6>:1:23")
+
 repl([=[from std import iter, list, text
 :complete iter.sk
 :complete iter.ta

@@ -13,18 +13,20 @@ namespace lang {
 namespace {
 namespace fs=std::filesystem;
 
+// Package selection and qualified imports must share one module identity.
+void normalize_standard_import(frontend::Import& item) {
+    if (item.module.text!="std" || !item.member) return;
+    auto qualified="std."+item.member->text;
+    if (standard_source(qualified).empty()) return;
+    item.module={std::move(qualified),item.member->span};
+    item.member.reset();
+}
+
 void normalize_imports(frontend::SourceUnit& unit,std::string_view file) {
     // Literal support is a dependency without a source-visible binding.
     if (unit.map_literal && file!="<std.collections>")
         unit.imports.push_back({{"std.collections",*unit.map_literal},{},{"<map-literal>",*unit.map_literal}});
-    // Package selection and qualified imports must share one module identity.
-    for (auto& item:unit.imports) {
-        if (item.module.text!="std" || !item.member) continue;
-        auto qualified="std."+item.member->text;
-        if (standard_source(qualified).empty()) continue;
-        item.module={std::move(qualified),item.member->span};
-        item.member.reset();
-    }
+    for (auto& item:unit.imports) normalize_standard_import(item);
 }
 
 std::string read_source(const std::string& path,std::size_t max) {
@@ -73,7 +75,8 @@ void note_name(std::map<std::string,Span,std::less<>>& names,const std::string& 
     auto [first,inserted]=names.emplace(name,at);
     if (!inserted) {
         const auto& previous=first->second;
-        auto later=at.begin>=previous.begin;
+        // Offsets are comparable only within one source, never across REPL cells.
+        auto later=at.file!=previous.file || at.begin>=previous.begin;
         throw Diagnostic("E_NAME","conflicting file-scope name '"+name+"'",later?at:previous,
                          {{"first declaration",later?previous:at}});
     }
@@ -176,6 +179,27 @@ std::string SourceProject::import_root(const std::string& path) {
     if (ec || !fs::is_directory(root,ec))
         throw Diagnostic("E_IMPORT","cannot open REPL project directory '"+path+"'");
     return root.string();
+}
+
+void SourceProject::prepare_cell_imports(std::vector<frontend::Import>& incoming,
+                                         const std::vector<frontend::Import>& active) {
+    if (incoming.empty()) return;
+    // Keep diagnostics for duplicate names inside the new cell. Only imports
+    // already committed by an earlier cell may be reused.
+    std::map<std::string,Span,std::less<>> names;
+    for (auto& item:incoming) {
+        note_name(names,item.local.text,item.local.span);
+        normalize_standard_import(item);
+    }
+    std::map<std::string_view,const frontend::Import*> previous;
+    for (const auto& item:active) previous.emplace(item.local.text,&item);
+    std::erase_if(incoming,[&](const frontend::Import& item) {
+        auto found=previous.find(item.local.text);
+        if (found==previous.end()) return false;
+        const auto& prior=*found->second;
+        return prior.module.text==item.module.text && prior.member.has_value()==item.member.has_value() &&
+               (!item.member || prior.member->text==item.member->text);
+    });
 }
 
 hir::Program SourceProject::load_imports(frontend::SourceUnit imports,const SourceProject* previous,const std::string& root) {

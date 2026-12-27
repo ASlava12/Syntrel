@@ -132,7 +132,9 @@ try:
     for mode in ("interpret", "jit"):
         command(":mode " + mode)
         command("\x1b[200~[1, 2, 3]\n    |> (xs => xs.length())\x1b[201~", b"\n3\r\n")
-    command("from std import iter")
+    # Repeat the whole cell from history, including its import.
+    command("\x1b[200~from std import iter\nrange(3)\n    |> iter.nth(it, 2)\x1b[201~", b"Some(value = 2)")
+    command("\x1b[A", b"Some(value = 2)")
     send(b"\x1b[200~range(10)\r\n    |> iter.nth(it, 5)\x1b[20")
     send(b"1~")
     assert disable not in expect(b"5)")

@@ -62,6 +62,8 @@ public function read(x: Item[Int]) -> Int:
         updated = original.replace("First", "Second").replace("+ 1", "+ 2")
         model.write_text(updated)
         empty.write_text("invalid !\n")
+        # Repeated imports neither reread changed files nor act as :reload.
+        send("import empty\nimport api\nfrom pkg.model import Item, score\napi.read(items[0])", "13")
         send("import extra\nfrom std import list\napi.read(items[0])", "13")
         send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
         empty.write_text("")
@@ -81,7 +83,8 @@ public function read(x: Item[Int]) -> Int:
         # A failed cell must not pin the sources of a newly imported module.
         fresh = root / "fresh.lsyn"
         fresh.write_text("public function read() -> Int:\n    return 3\n")
-        send(':reset\nfrom fresh import (\n    read,\n)\nassert false, "rollback"\n\n42', "42")
+        send(':reset\nfrom std import iter\nfrom std import (\n    iter,\n)\nfrom fresh import read\n'
+             'assert false, "rollback"\n\niter.nth([42], 0)', "Option[Int].Some(value = 42)")
         fresh.write_text("public function read() -> Int:\n    return 9\n")
         send("from fresh import read\nread()", "9")
         # Empty lists must participate in compatibility checks.
