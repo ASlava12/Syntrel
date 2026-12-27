@@ -118,6 +118,57 @@ function update(saved: Int):
         assert "':replace generic = ...'" in hints[3], result
         assert result.stdout == "9\n11\n16\n7\n42\n", result
 
+        # Exercise the suggested repairs in the same session. A failed
+        # replacement, including an Err propagated by ?, keeps the old value.
+        session = """from std import list, numbers
+val plain = numbers.parse_int("2")
+val plain = numbers.parse_int("2")?
+:replace plain = numbers.parse_int("x")
+:replace plain = numbers.parse_int("x")?
+plain
+val batch = list.map(["x", "2"], numbers.parse_int)
+from std import result
+val (items, issues) = list.map(["x", "2"], numbers.parse_int) |> result.partition
+items
+issues.length()
+val batch = Array(numbers.parse_int("3"), numbers.parse_int("x"))
+val (more, bad) = Array(numbers.parse_int("3"), numbers.parse_int("x")) |> result.partition
+more
+bad.length()
+val boxed = Some(numbers.parse_int("2"))
+val boxed = Some(numbers.parse_int("2")).transpose()?
+boxed
+function optional() -> Option[Result[Int, Text]]:
+    return None
+
+val absent = optional().transpose()?
+absent
+:replace boxed = Some(numbers.parse_int("x")).transpose()?
+boxed
+val nested: Result[Result[Int, Text], Text] = Ok(Ok(3))
+val mixed: List[Result[Int, Result[Int, Text]]] = [Ok(1)]
+val pair = (1, numbers.parse_int("4"))
+val empty: List[Result[Int, Text]] = []
+:quit
+"""
+        result = subprocess.run([cli, "repl", *flags], input=session, cwd=root,
+                                capture_output=True, text=True, timeout=15)
+        errors = [line for line in result.stderr.splitlines() if line.startswith("error[")]
+        assert result.returncode == 1 and len(errors) == 11, result
+        assert "<replacement>" not in result.stderr and "<repl:4>:1:10" in result.stderr, result
+        propagated = [message for message in errors if "E_REPL_RESULT" in message]
+        assert len(propagated) == 2 and all("InvalidSyntax" in message for message in propagated), result
+        errors = [message for message in errors if "E_REPL_STATE" in message]
+        assert len(errors) == 9, result
+        assert all("Use '?'" in message and "match" in message for message in errors[:2]), result
+        for index in (2, 3, 8):
+            assert "from std import result" in errors[index] and "|> result.partition" in errors[index], result
+        assert ".transpose()?" in errors[4] and "keep None" in errors[4], result
+        for message in errors[5:8]:
+            assert "nested Results" in message and "partition" not in message and "?" not in message, result
+        some = "Option[Int].Some(value = 2)"
+        assert result.stdout.splitlines() == ["2", "[2]", "1", "[3]", "1", some, "Option[Int].None", some], result
+
     # A file is independent of the REPL, even for an identical diagnostic.
     src.write_text("val saved = 1\nval saved = 2\n")
     result = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=15)

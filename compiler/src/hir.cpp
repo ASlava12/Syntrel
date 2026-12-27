@@ -2959,6 +2959,22 @@ std::vector<RelatedSpan> inferred_from(const Span* origin,const Span& at) {
 bool is_option(const Type& type) {
     return type.is_sum() && type.nominal=="Option" && type.type_arguments.size()==1;
 }
+static std::string cell_result_message(const Type& type) {
+    std::string message="cannot retain a Result-bearing binding across cells. ";
+    // Only suggest a one-step operation if its outputs no longer contain
+    // outstanding Results. In particular partition keeps both payload types.
+    auto simple=[](const Type& t) {
+        return t.is_result() && !t.type_arguments[0].contains_result() && !t.type_arguments[1].contains_result();
+    };
+    if (simple(type))
+        return message+"Use '?' to unwrap Ok and stop this cell on Err, or handle both cases with match";
+    if (is_option(type) && simple(type.type_arguments[0]))
+        return message+"Use '.transpose()?' to keep None or Some(value) and stop this cell on Err";
+    if (type.is_collection() && simple(type.elements.front()))
+        return message+"Use 'from std import result', then '|> result.partition' in the same expression "
+                       "to keep values and errors separately";
+    return message+"Handle nested Results in a local block or function before saving the value";
+}
 bool transposed_types(const Type& option,const Type& result) {
     if (!is_option(option) || !result.is_result()) return false;
     const auto& inner=option.type_arguments[0];
@@ -4456,7 +4472,7 @@ public:
             for (auto id:cell.bindings) {
                 const auto& local=output_.locals[id];
                 if (local.type.contains_result())
-                    fail("E_REPL_STATE","cannot retain a Result-bearing binding across cells; handle the Result in a nested scope",local.span);
+                    fail("E_REPL_STATE",cell_result_message(local.type),local.span);
                 fields.push_back(local.type);
             }
             output_.signature.result=Type::tuple(std::move(fields));
