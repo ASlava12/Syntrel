@@ -1,4 +1,4 @@
-"""Unknown methods should suggest usable, visible free functions only."""
+"""Check library alternatives and spelling hints for unknown receiver methods."""
 from pathlib import Path
 import subprocess
 import sys
@@ -130,3 +130,85 @@ function total(items: List[Int]) -> Int:
     long_prefix = "ё" * 1000
     msg = check(f'const X = "abc".startsWith("{long_prefix}")\n')
     assert '"abc".starts_with(prefix)' in msg and long_prefix not in msg, msg
+
+    def typo(code, wrong, right):
+        message = check(code)
+        assert message.endswith(f"Did you mean '{right}'?"), (code, message)
+        check(code.replace("." + wrong + "(", "." + right + "("), False)
+
+    typo('assert " abc ".tirm() == "abc"\n', "tirm", "trim")
+    typo('assert "abc".starts_wiht("a")\n', "starts_wiht", "starts_with")
+    typo('assert "ёж".scalar_lenght() == 2\n', "scalar_lenght", "scalar_length")
+    typo('assert [1, 2].lenght() == 2\n', "lenght", "length")
+    typo('var xs = [1]\nxs.appned(2)\n', "appned", "append")
+    typo('val n: Option[Int] = None\nassert n.value_orr(0) == 0\n', "value_orr", "value_or")
+    assert "Did you mean" not in check("ignore [1].tirm()\n")
+    assert "Did you mean" not in check("ignore Array(1, 2).appned(3)\n")
+
+    box = """struct Box[T]:
+    item: T
+extend[T] Box[T]:
+    function unpack(self: Self) -> T:
+        return self.item
+extend Box[Int]:
+    function doubled(self: Self) -> Int:
+        return self.item * 2
+"""
+    typo(box + "assert Box(1).unapck() == 1\n", "unapck", "unpack")
+    typo(box + "assert Box(1).dubled() == 2\n", "dubled", "doubled")
+    assert "Did you mean" not in check(box + 'ignore Box("x").dubled()\n')
+    assert "Did you mean" not in check(box.replace("unpack(self", "unpack(take self") +
+                                       "ignore Box(1).unapck()\n")
+    for names in (("court", "count"), ("count", "court")):
+        methods = "".join(f"    function {n}(self: Self) -> Int:\n        return 1\n" for n in names)
+        assert "Did you mean" not in check("extend Text:\n" + methods + 'ignore "a".coult()\n')
+
+    # Editing the imported module must change the candidates. An extension
+    # of Text belongs only to its own module, even when other symbols are imported.
+    module = src.parent / "model.lsyn"
+    model = """module model
+public struct Meter:
+    value: Int
+extend Meter:
+    function count(self: Self) -> Int:
+        return self.value
+extend Text:
+    function label(self: Self) -> Text:
+        return self
+"""
+    module.write_text(model)
+    imported = "from model import Meter\n"
+    use = imported + "assert Meter(2).coult() == 2\n"
+    typo(use, "coult", "count")
+    assert "Did you mean" not in check(imported + 'ignore "a".lable()\n')
+    typo(imported + 'extend Text:\n    function label(self: Self) -> Text:\n        return self\n'
+         'assert "a".lable() == "a"\n', "lable", "label")
+    module.write_text(model.replace("extend Text:", """    function court(self: Self) -> Int:
+        return 42
+extend Text:"""))
+    assert "Did you mean" not in check(use)
+    module.write_text(model.replace("count", "court"))
+    typo(use, "coult", "court")
+
+    # An ambiguous method added in a later cell invalidates the first hint.
+    session = """extend Text:
+    function count(self: Self) -> Int:
+        return 42
+
+"x".coult()
+"x".count()
+extend Text:
+    function court(self: Self) -> Int:
+        return 17
+
+"x".coult()
+"x".court()
+:quit
+"""
+    for mode in ([], ["--jit"]):
+        p = subprocess.run([cli, "repl", *mode], cwd=src.parent, input=session,
+                           capture_output=True, text=True, timeout=20)
+        errors = [line for line in p.stderr.splitlines() if line.startswith("error[")]
+        assert p.returncode == 1 and p.stdout == "42\n17\n", p
+        assert len(errors) == 2 and all("E_NAME" in line for line in errors), p
+        assert errors[0].endswith("Did you mean 'count'?") and "Did you mean" not in errors[1], p

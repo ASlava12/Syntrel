@@ -5753,6 +5753,38 @@ private:
         }
         return {};
     }
+    std::string receiver_spelling(const Type& type,const Expr& call,std::string_view module) const {
+        if (call.name.size()<3) return {};
+        SpellingHint hint(call.name);
+        builtin_method_names(type,[&](std::initializer_list<const char*> names) {
+            for (auto name:names) hint.consider(name);
+        });
+        // Only walk the receiver's keys. Probe generic specializations with
+        // normal dispatch, without recording speculative session dependencies.
+        auto work=conformance_work_;
+        auto scan=[&](std::string prefix) {
+            prefix.pop_back(); // remove the closing '>' after the empty name
+            for (auto it=signatures_.lower_bound(prefix);
+                 it!=signatures_.end() && it->first.starts_with(prefix);++it) {
+                std::string_view key=it->first;
+                if (!key.ends_with('>')) continue;
+                auto member=key.substr(prefix.size(),key.size()-prefix.size()-1);
+                if (!hint.accepts(member)) continue;
+                auto match=find_method(signatures_,type,std::string(member),call.span,
+                    [](const auto&,const auto&){},true,&work,limits_.interface_checks,false,module);
+                // A consuming method requires Type.method(take object, ...).
+                if (match && match->signature->mode(0)!=ParameterMode::Take) hint.consider(member);
+            }
+        };
+        try {
+            scan(member_key(type,"",module));
+            if (nominal_family(type)) scan(family_method_key(type,""));
+        } catch (const Diagnostic& error) {
+            if (error.code=="E_LIMIT" || error.code=="E_INTERFACE") return {};
+            throw;
+        }
+        return hint.suffix();
+    }
     Expression resolve_member(const Expr& input,std::size_t nesting,const Type* expected,bool acquire=false) {
         if (input.args.empty()) fail("E_HIR","member call requires a receiver",input.span);
         const auto& base=input.args.front();
@@ -6147,7 +6179,10 @@ private:
                 else if (receiver.type.is_collection())
                     message+=". Use length() to count elements";
             } else {
-                message+=library_hint();
+                auto suggestion=library_hint();
+                if (suggestion.empty())
+                    suggestion=receiver_spelling(receiver.type,input,scope?std::string_view(scope->module):std::string_view{});
+                message+=suggestion;
             }
             fail("E_NAME",std::move(message),input.span);
         }
