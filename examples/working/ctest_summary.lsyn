@@ -1,5 +1,5 @@
 # Summarize CTest result rows with multi-word test names and times in seconds.
-from std import text, list, numbers, json
+from std import text, list, numbers, json, iter
 
 @derive(Serialize)
 struct Summary:
@@ -30,21 +30,20 @@ function duration(value: Text) -> Option[Int]:
     return None
 
 function result_fields(tail: Text) -> Option[(Text, Text, Int)]:
-    val (unit, before_unit) = text.rsplit_whitespace_n(tail, 4).next()?
-    if unit != "sec":
+    var fields = text.rsplit_whitespace_n(tail, 4)
+    if iter.next(inout fields)? != "sec":
         return None
-    val (elapsed, before_time) = before_unit.next()?
-    val time = duration(elapsed)?
-    val (marker, before_marker) = before_time.next()?
-    val (prefix, _) = before_marker.next()?
+    val time = duration(iter.next(inout fields)?)?
+    val marker = iter.next(inout fields)?
+    val prefix = iter.next(inout fields)?
     # CTest can attach a failure marker directly to the padding dots.
     if marker.starts_with("."):
         val (_, reason) = marker.split_once("***")?
         return Some((prefix, "***" + reason, time))
-    val (dots, before_dots) = text.rsplit_whitespace_n(prefix, 2).next()?
-    if not dots.starts_with("."):
+    var parts = text.rsplit_whitespace_n(prefix, 2)
+    if not iter.next(inout parts)?.starts_with("."):
         return None
-    val (name, _) = before_dots.next()?
+    val name = iter.next(inout parts)?
     return Some((name, marker, time))
 
 function record_test(inout stats: Summary, line: Text) -> Bool:

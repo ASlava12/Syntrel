@@ -1,5 +1,11 @@
 module std.iter
 
+## Read one item and advance the cursor. An exhausted cursor stays unchanged.
+public function next[C: Iterator[T], T](inout cursor: C) -> Option[T]:
+    val (item, rest) = cursor.next()?
+    cursor = rest
+    return Some(item)
+
 public struct Mapped[S, C, T, U]:
     module source: S
     module transform: (T) -> U effects []

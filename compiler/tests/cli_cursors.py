@@ -81,6 +81,90 @@ for case Some(n) in rows:
         ignore b
 """, b"loop pattern may discard a Result")
     execute(Path(sample), "2 apple\n3 pear\n0 🌳 1 猫\n".encode())
+    step = root / "next.lsyn"
+    step.write_text("""from std import iter, text
+
+struct Countdown:
+    n: Int
+
+impl Iterator[Int] for Countdown:
+    function next(self: Self) -> Option[(Int, Self)]:
+        ignore stdout.write_line(f"{self.n}")
+        if self.n <= 0:
+            return None
+        return Some((self.n, Countdown(self.n - 1)))
+
+function first_two[C: Iterator[Int]](inout cursor: C) -> Option[(Int, Int)]:
+    val first = iter.next(inout cursor)?
+    val second = iter.next(inout cursor)?
+    return Some((first, second))
+
+function double(x: Int) -> Int:
+    assert x < 3
+    return 2 * x
+
+@entry
+function main() -> ExitStatus:
+    var countdown = Countdown(3)
+    val saved = countdown
+    assert first_two(inout countdown) == Some((3, 2))
+    assert countdown.n == 1 and saved.n == 3
+    assert first_two(inout countdown) == None
+    assert countdown.n == 0
+    assert iter.next(inout countdown) == None
+    assert countdown.n == 0
+    var empty = Countdown(-1)
+    assert iter.next(inout empty) == None
+    assert empty.n == -1
+    var sequence = iter.map(range(1000000000), double).iter()
+    assert first_two(inout sequence) == Some((0, 2))
+    assert iter.next(inout sequence) == Some(4)
+    var words = text.split_whitespace("a  猫　🌳")
+    assert iter.next(inout words) == Some("a")
+    var other = words
+    assert iter.next(inout words) == Some("猫")
+    assert iter.next(inout words) == Some("🌳")
+    assert iter.next(inout words) == None
+    assert iter.next(inout other) == Some("猫")
+    val items: List[Option[Int]] = [None, Some(5)]
+    var values = items.iter()
+    assert iter.next(inout values) == Some(None)
+    assert iter.next(inout values) == Some(Some(5))
+    assert iter.next(inout values) == None
+    return ExitStatus(0)
+""")
+    # One method call per request, including repeated reads after exhaustion.
+    execute(step, b"3\n2\n1\n0\n0\n-1\n", flags=("--steps", "5000"))
+    reject(step.read_text().replace("    val first =", "    effects [mutate]\n    val first =", 1),
+           b"may have effect 'io'")
+    reject("""from std import iter
+val c = range(3).iter()
+ignore iter.next(inout c)
+""", b"E_MUTABILITY")
+    reject("""from std import iter
+var c = range(3).iter()
+ignore iter.next(c)
+""", b"Use 'inout c'")
+    reject("""from std import iter
+var data = [1, 2]
+ignore iter.next(inout data)
+""", b"var cursor = source.iter()")
+    message = reject("""from std import iter
+var n = 3
+ignore iter.next(inout n)
+""", b"Iterator[T]")
+    assert b"source.iter()" not in message
+    message = reject("""function next[C: Iterator[T], T](inout c: C) -> Option[T]:
+    return None
+var data = [1, 2]
+ignore next(inout data)
+""", b"Iterator[T]")
+    assert b"source.iter()" not in message
+    reject("""from std import iter
+val items: List[Result[Int, Text]] = [Err("bad")]
+var c = items.iter()
+ignore iter.next(inout c)
+""", b"E_MUST_USE")
     source = root / "cursors.lsyn"
     source.write_text('''struct Countdown:
     n: Int

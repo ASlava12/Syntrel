@@ -5390,8 +5390,13 @@ private:
                                 fail("E_INTERFACE","iter() conflicts with the inferred cursor type",span);
                             continue;
                         }
-                        if (!actual || actual->signature->type_parameters.size()!=actual->owner_arguments.size())
-                            fail("E_INTERFACE","type "+inferred[i]->display()+" has no compatible method '"+member+"' for "+describe(ref),span);
+                        if (!actual || actual->signature->type_parameters.size()!=actual->owner_arguments.size()) {
+                            std::string hint;
+                            if (!actual && callee=="std::iter::next" && ref.nominal=="Iterator" && member=="next" &&
+                                builtin_iterable(*inferred[i]) && !inferred[i]->contains_result())
+                                hint=". Create a cursor once with 'var cursor = source.iter()' and pass 'inout cursor'";
+                            fail("E_INTERFACE","type "+inferred[i]->display()+" has no compatible method '"+member+"' for "+describe(ref)+hint,span);
+                        }
                         consult(actual->key,*actual->signature,true);
                         auto concrete=owner_contract(*actual,span);
                         const bool shape=expected.names==concrete.names && expected.modes==concrete.modes &&

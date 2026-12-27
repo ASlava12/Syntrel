@@ -2558,6 +2558,46 @@ iter.nth(fields, 3)
 
 **Проверьте себя.** Как получить последнее число из `range(1000000000)`? Верхняя граница исключена, поэтому подойдёт `range(1000000000) |> iter.nth(it, 999999999)`. Результат равен `Some(999999999)`. Для диапазона позиция вычисляется сразу.
 
+### Как читать по одному элементу
+
+Когда нужно прочитать несколько полей подряд, сохраните позицию в
+переменной `var`. Каждый вызов `iter.next(inout fields)` возвращает
+следующее поле и сдвигает позицию. Здесь `inout` показывает, какую
+переменную меняет вызов.
+
+Сохраните пример в `next_field.lsyn` и выполните `syntrel start next_field.lsyn`.
+Если все проверки прошли, программа завершится без вывода.
+
+```text
+from std import iter, text
+
+var fields = text.split_whitespace_n("send  team  hello  world", 3)
+val saved = fields
+assert iter.next(inout fields) == Some("send")
+assert iter.next(inout fields) == Some("team")
+assert iter.next(inout fields) == Some("hello  world")
+assert iter.next(inout fields) == None
+assert iter.nth(saved, 0) == Some("send")
+
+val items: List[Option[Int]] = [None, Some(5)]
+var cursor = items.iter()
+assert iter.next(inout cursor) == Some(None)
+assert iter.next(inout cursor) == Some(Some(5))
+assert iter.next(inout cursor) == None
+```
+
+В первой части `text.split_whitespace_n` уже вернула курсор. Копия
+`saved` осталась в начале, поэтому из неё всё ещё можно прочитать `"send"`.
+
+Во второй части исходные данные хранятся в списке. Создайте курсор
+вызовом `items.iter()` один раз перед чтением. У первого элемента нет
+значения, но сам элемент есть, поэтому получаем `Some(None)`.
+Внешний `None` означает, что элементы закончились.
+
+Если нужно посмотреть следующее поле и сохранить позицию, вызовите
+`cursor.next()`. При успехе вы получите `Some((элемент, остаток))`,
+а исходный курсор останется на месте.
+
 ### Как собрать словарь из готовых пар
 
 Функция `try_from_entries` принимает список пар в любом порядке. Если пары уже идут по возрастанию ключей, функция добавляет их в конец растущего списка. Повтор ключа возвращает `Err(MapError.DuplicateKey)`.
