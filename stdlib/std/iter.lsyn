@@ -85,6 +85,37 @@ impl[C, T, U] Iterable[FilterMapCursor[C, T, U]] for FilterMapCursor[C, T, U]:
 public function filter_map[S: Iterable[C], C: Iterator[T], T, U](source: S, transform: (T) -> Option[U] effects []) -> FilterMapped[S, C, T, U]:
     return FilterMapped::[S, C, T, U](source, transform)
 
+public struct Skipped[S, C, T]:
+    module source: S
+    module count: UInt[64]
+
+public struct SkipCursor[C, T]:
+    module cursor: C
+    module remaining: UInt[64]
+
+impl[S, C, T] Iterable[SkipCursor[C, T]] for Skipped[S, C, T]:
+    function iter(self: Self) -> SkipCursor[C, T]:
+        return SkipCursor::[C, T](self.source.iter(), self.count)
+
+impl[C, T] Iterator[T] for SkipCursor[C, T]:
+    function next(self: Self) -> Option[(T, Self)]:
+        var cursor = self.cursor
+        var remaining = self.remaining
+        while remaining > 0:
+            val (_, rest) = cursor.next()?
+            cursor = rest
+            remaining -= 1
+        val (item, tail) = cursor.next()?
+        return Some((item, SkipCursor::[C, T](tail, 0)))
+
+impl[C, T] Iterable[SkipCursor[C, T]] for SkipCursor[C, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Skip the first count items on demand. A shorter source yields no items.
+public function skip[S: Iterable[C], C: Iterator[T], T](source: S, count: UInt[64]) -> Skipped[S, C, T]:
+    return Skipped::[S, C, T](source, count)
+
 public struct Limited[S, C, T]:
     module source: S
     module count: UInt[64]

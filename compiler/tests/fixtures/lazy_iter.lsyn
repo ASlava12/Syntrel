@@ -61,6 +61,37 @@ function verify():
     val max: UInt[64] = 18446744073709551615
     assert list.collect(iter.limit(enumerate("xx", max), 1)) == [(max, 'x')]
 
+const PAGE = range(1000000000) |> iter.skip(it, count = 2) |> iter.limit(it, 3) |> list.collect
+
+function skipped():
+    assert PAGE == [2, 3, 4]
+    # Probe(0) rejects even iter(). Probe(1) rejects a second next().
+    assert list.collect(iter.limit(iter.skip(Probe(0), 2), 0)).is_empty()
+    ignore iter.skip(Probe(1), 2).iter()
+    assert list.collect_up_to(iter.skip(Probe(3), 2), 1) == [1]
+    assert list.collect_up_to(iter.skip(Probe(1), 0), 1) == [1]
+    assert list.collect(iter.skip(range(2), 18446744073709551615)).is_empty()
+    assert list.collect(iter.skip("ёж猫", 1)) == ['ж', '猫']
+    assert list.collect(iter.skip(b"abc", 2)) == [99]
+    assert list.collect(iter.skip(Array(1, 2, 3), 1)) == [2, 3]
+    assert list.collect(iter.skip(iter.chain([1, 2], range(3, 6)), 3)) == [4, 5]
+    val rows = text.lines("day\nmon\ntue\nwed") |> iter.skip(it, 1)
+    assert list.collect_up_to(rows, 2) == ["mon", "tue"]
+    assert list.collect(rows) == ["mon", "tue", "wed"]
+    match rows.iter().next():
+        case Some(("mon", rest)):
+            assert list.collect(rest) == ["tue", "wed"]
+            assert list.collect(rest) == ["tue", "wed"]
+        case _:
+            assert false
+    for size in range(0 as UInt[64], 10):
+        for count in range(0 as UInt[64], 12):
+            var index = count
+            for value in iter.skip(range(size), count):
+                assert value == index
+                index += 1
+            assert index >= size and (index == count or index == size)
+
 function check_positive(total: Int, n: Int) -> Result[Int, Text]:
     effects []
     if n == 1:
@@ -223,6 +254,7 @@ function check_pair_lengths():
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
     verify()
+    skipped()
     terminals()
     chained()
     pairs()

@@ -304,6 +304,12 @@ function bad(items: List[Result[Int, Text]]):
 function bad():
     ignore iter.filter(range(3), n => n + 1)
 """, b"E_TYPE")
+    reject("from std import iter\nignore iter.skip(range(3), -1)\n", b"E_LITERAL")
+    reject("from std import iter\nignore iter.skip(42, 1)\n", b"Iterable[C]")
+    reject("""from std import iter, result
+val data: List[Result[Int, Text]] = [Err("bad"), Ok(1)]
+val (good, bad) = result.partition(iter.skip(data, 1))
+""", b"E_MUST_USE")
     reject("""from std import iter
 function bad():
     ignore iter.limit(range(3), -1)
