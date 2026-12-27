@@ -2024,3 +2024,41 @@ reset
 Both
 function next(inout self: Self) -> Option[Item]
 ]=])
+
+repl([=[## Add one.
+function inc(x: Int) -> Int:
+    requires x >= 0  # bound
+    requires (x <
+        100)
+    ensures result > x
+    effects []
+    return x + 1
+
+:help inc
+interface Counter:
+    ## A positive count.
+    function count(self: Self, x: Int) -> Int:
+        requires x >= 0
+        ensures result > x
+        effects []
+
+interface Meter extends Counter:
+    function ready(self: Self) -> Bool
+
+:help Meter
+:help Meter.count
+]=] 0 [=[function inc(x: Int) -> Int:
+    requires x >= 0
+    requires (x <
+        100)
+    ensures result > x
+    effects []
+Add one.
+interface Meter:
+  function count(self: Self, x: Int) -> Int effects []
+  function ready(self: Self) -> Bool
+function count(self: Self, x: Int) -> Int effects []
+    requires x >= 0
+    ensures result > x
+A positive count.
+]=])

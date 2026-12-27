@@ -40,6 +40,7 @@ public function card() -> Card:
 
 ## First version
 public function score(x: Item[Int]) -> Int:
+    ensures result == x.value + 1
     return x.value + 1
 """
     model.write_text(original)
@@ -79,7 +80,7 @@ public function read(x: Item[Int]) -> Int:
         send(":help model.MAGIC", "const MAGIC = 1", "First constant")
         send(":help model.Fetch.fetch\n42", "function fetch(self: Self) -> T", "First reader", "42")
         send(":help model.Payload\n:complete :help model.Payload.dec\n42", "type Payload = Bytes", "decode_utf8", "42")
-        send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
+        send(":help score", "function score(x: Item[Int]) -> Int:", "    ensures result == x.value + 1", "First version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "First method", "Self = Item[T]")
         # Saved function values keep their original code, including transitive calls.
@@ -93,7 +94,7 @@ public function read(x: Item[Int]) -> Int:
         send(":help model.MAGIC", "const MAGIC = 1", "First constant")
         send(":help model.Fetch.fetch\n42", "function fetch(self: Self) -> T", "First reader", "42")
         send(":help model.Payload\n:complete :help model.Payload.dec\n42", "type Payload = Bytes", "decode_utf8", "42")
-        send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
+        send(":help score", "function score(x: Item[Int]) -> Int:", "    ensures result == x.value + 1", "First version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "First method", "Self = Item[T]")
         empty.write_text("")
@@ -101,7 +102,7 @@ public function read(x: Item[Int]) -> Int:
         send(":help model.MAGIC", "const MAGIC = 1", "Second constant")
         send(":help model.Fetch.fetch\n42", "function fetch(self: Self) -> T", "Second reader", "42")
         send(":help model.Payload\n:complete :help model.Payload.enc\n42", "type Payload = Text", "encode_utf8", "42")
-        send(":help score", "function score(x: Item[Int]) -> Int:", "Second version")
+        send(":help score", "function score(x: Item[Int]) -> Int:", "    ensures result == x.value + 2", "Second version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "Second method", "Self = Item[T]")
         send("previous(items[0])\ncurrent()", "13", "14")
@@ -114,7 +115,7 @@ public function read(x: Item[Int]) -> Int:
         send(":help model.MAGIC", "const MAGIC = 1", "Second constant")
         send(":help model.Fetch.fetch\n42", "function fetch(self: Self) -> T", "Second reader", "42")
         send(":help model.Payload\n:complete :help model.Payload.enc\n42", "type Payload = Text", "encode_utf8", "42")
-        send(":help score", "function score(x: Item[Int]) -> Int:", "Second version")
+        send(":help score", "function score(x: Item[Int]) -> Int:", "    ensures result == x.value + 2", "Second version")
         send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
              "function unwrap(self: Self) -> T:", "Second method", "Self = Item[T]")
         model.write_text(original.replace("+ 1", "+ 5"))

@@ -116,10 +116,18 @@ with tempfile.TemporaryDirectory() as work:
     blocks = re.findall(r"^```text\n(.*?)^```", guide, re.M | re.S)
     search, = [block for block in blocks if "list.find(values, n => n > 3)" in block]
     builtin, = [block for block in blocks if ":help Iterator.next" in block]
+    contract, = [block for block in blocks if ":help last_digit" in block]
     inherited, = [block for block in blocks if ":help Pages.get" in block]
     for mode in ([], ["--jit"]):
         repl = run(cli, "repl", *mode, stdin=search + ":quit\n")
         assert not repl.stderr and repl.stdout.splitlines() == ["Option[Int].Some(value = 5)", "1"], repl
+        repl = run(cli, "repl", *mode, stdin=contract + ":quit\n")
+        assert not repl.stderr and repl.stdout.splitlines() == [
+            "function last_digit(n: Int) -> Int:",
+            "    requires n >= 0",
+            "    ensures result >= 0 and result < 10",
+            "    effects []", "2",
+        ], repl
         repl = run(cli, "repl", *mode, stdin=builtin + inherited + ":quit\n")
         assert not repl.stderr and repl.stdout.splitlines() == [
             "interface Input[Item]:",

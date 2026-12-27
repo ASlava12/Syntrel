@@ -2189,7 +2189,8 @@ static std::string documented_source(std::string_view source,std::size_t begin,s
     return result;
 }
 
-static std::string describe_header(std::string_view source,const Span& site) {
+static std::string describe_header(std::string_view source,const Span& site,
+                                   std::string_view resolved={},bool contracts=false) {
     auto begin=site.begin;
     auto tokens=lex(source,site.file,local_input);
     auto last=std::find_if(tokens.begin(),tokens.end(),[&](const Token& token) {
@@ -2197,11 +2198,31 @@ static std::string describe_header(std::string_view source,const Span& site) {
     });
     if (last==tokens.end() || begin>=last->begin)
         throw Diagnostic("E_REPL_COMMAND","signature is unavailable",site);
-    return documented_source(source,begin,last->begin);
+    if (!contracts) return documented_source(source,begin,last->begin);
+    std::string result(resolved.empty()?source.substr(begin,last->begin-begin):resolved);
+    // Only the leading clause lines belong to the contract. Logical newlines
+    // preserve grouped expressions and exclude comments between clauses.
+    auto it=last+1;
+    if (it!=tokens.end() && it->kind==Kind::Indent) ++it;
+    while (it!=tokens.end() && it->kind==Kind::Name &&
+           (it->text=="requires" || it->text=="ensures" || (resolved.empty() && it->text=="effects"))) {
+        const auto start=it->begin;
+        while (it!=tokens.end() && it->kind!=Kind::Newline) ++it;
+        result+="\n    ";
+        result+=source.substr(start,(it-1)->end-start);
+        if (it!=tokens.end()) ++it;
+    }
+    auto docs=documentation(source,begin);
+    if (!docs.empty()) result+='\n'+docs;
+    return result;
 }
 
 std::string describe_function(std::string_view source,const hir::Definition& function) {
-    return describe_header(source,function.span);
+    return describe_header(source,function.span,{},true);
+}
+
+std::string describe_requirement(std::string_view source,const Span& site,std::string_view resolved) {
+    return describe_header(source,site,resolved,true);
 }
 
 std::string describe_alias(std::string_view source,const hir::AliasDefinition& alias) {

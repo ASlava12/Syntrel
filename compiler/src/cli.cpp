@@ -1288,11 +1288,14 @@ public:
             }
             line+=") -> "+display(sig.result);
             if (effects) line+=" effects "+effects_str(*effects);
-            std::cout<<line<<'\n';
             if (site && !member.empty()) {
-                auto docs=frontend::documentation(declaration_source(*site),site->begin);
-                if (!docs.empty()) std::cout<<docs<<'\n';
+                auto source=declaration_source(*site);
+                if (!sig.preconditions.empty() || !sig.postconditions.empty())
+                    line=frontend::describe_requirement(source,*site,line);
+                else if (auto docs=frontend::documentation(source,site->begin);!docs.empty())
+                    line+='\n'+docs;
             }
+            std::cout<<line<<'\n';
         };
         if (auto it=repl_types_.interfaces.find(def.name);it!=repl_types_.interfaces.end()) {
             for (const auto& [name,requirement]:it->second)
