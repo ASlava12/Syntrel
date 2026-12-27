@@ -104,6 +104,9 @@ void repl_input() {
           "completed parameter type collapses");
     rejects("E_SYNTAX",[&]{local(opens+"\n42]\n");});
     rejects("E_LIMIT",[&]{parse(opens+"\n");});
+    check(!parse("val x = 1\n    |>\n").complete,"leading pipe expects a stage");
+    check(parse("val x = 1\n    |> inc\n").complete,"complete leading stage");
+    rejects("E_SYNTAX",[&]{parse("val x = 1\n|> inc\n");});
     for (auto text:{"val answer = 1 +\n","val answer = 1 + # more\n\n","value.\n","val a =\n",
                    "xs[\n","xs[row[0]\n","function f():\n    xs[0][\n","xs[\"\"\"open\n",
                    "val x = if true:\n    1\n","val x = if false:\n    1\nelif true:\n    2\n",

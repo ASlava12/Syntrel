@@ -135,9 +135,48 @@ function main() -> ExitStatus:
     run("build", src, binary)
     subprocess.run([binary], check=True, timeout=20)
 
+    # Leading stages share one logical line without changing the enclosing block.
+    stages = """\
+from std import iter, list
+function normalized(value: Option[Text]) -> Option[Text]:
+    val label = value?
+        .ascii_lower()
+        |> (s => s + "!")
+    return Some(label)
+function inc(n: Int) -> Int:
+    return n + 1
+function read(n: Int) -> Option[Int]:
+    return Some(n)
+function checked(n: Int) -> Option[Int]:
+    val answer = n
+        |> read?
+        |> inc
+    return Some(answer)
+val items = [1, 2, 3]
+  |> iter.map(it, inc) # items
+
+  # Fold only after mapping.
+  |> list.collect
+assert items == [2, 3, 4]
+assert checked(1) == Some(2)
+assert normalized(Some("AbC")) == Some("abc!")
+assert normalized(None) == None
+"""
+    for newline in ("\n", "\r\n"):
+        src.write_bytes(stages.replace("\n", newline).encode())
+        for mode in ("start", "start-jit"):
+            run(mode, src, output="")
+        run("build", src, binary)
+        subprocess.run([binary], check=True, timeout=10)
+    src.write_text("val x = 1 < 2\n    |> f\n")
+    diagnostic = run("check", src, error="error[E_SYNTAX]").stderr
+    assert ":2:5" in diagnostic and "pipeline boundary" in diagnostic
+
     src.write_bytes(b"function answer() -> Int:\r\n    return 40 +\r\n        2\r\n")
     run("run", src, "answer", output="42\n")
     for fragment in ("val x = 1 +\n2", "val x = 1 +\n    # no operand",
+                     "val x = 1\n|> f", "val x = 1\n    | 2",
+                     "function f():\n    |> g", "function f():\n    return 1\n    |> g",
                      "val x = 1\n.method()", "val x = 1\n    method()",
                      "function f():\n    return 1 +\n2"):
         src.write_text(fragment + "\n")
@@ -196,6 +235,8 @@ function main() -> ExitStatus:
                     error="E_DIVIDE_ZERO", output="10\n")
         assert "<repl:2>:1:8" in error.stderr
         run("repl", *flags, stdin='val x = 1 +\n    2 * 3\n\nx\n"ёж".\n    encode_utf8()\n    .byte_length()\n\n', output="7\n4\n")
+        run("repl", *flags, stdin="from std import iter\nval x = range(5) |>\n"
+            "    iter.skip(it, 1)\n    |> iter.nth(it, 0)\n\nx\n", output="Option[Int].Some(value = 1)\n")
         run("repl", *flags, stdin="val partial = 1 +\n", error="error[E_SYNTAX]")
         run("repl", *flags, stdin="1000" + " - 1" * 500 + "\n:quit\n", output="500\n")
 

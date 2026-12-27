@@ -1598,13 +1598,13 @@ function read_positive(path: Text) -> Result[Int, ReadingError]:
 
 ```text
 function positive_squares(values: List[Int]) -> Int:
-    return (
-        values
+    return values
         |> list.filter(it, n => n > 0)
         |> list.map(it, n => n * n)
         |> list.fold(it, 0, (total, n) => total + n)
-    )
 ```
+
+В файле каждый шаг можно начать с `|>` на новой строке. Добавьте отступ относительно строки с `return`. Внешние скобки необязательны. При построчном вводе в REPL оставьте первый `|>` в конце строки или откройте скобку, иначе REPL сразу выполнит законченное выражение.
 
 | После шага | Значение |
 |---|---|

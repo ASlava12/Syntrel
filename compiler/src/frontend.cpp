@@ -86,11 +86,11 @@ std::uint32_t decode_escape(std::string_view text,std::size_t& pos,std::size_t e
     }
 }
 bool continues_expression(const Token& token);
-bool can_receive_member(const Token& token) {
+bool can_end_operand(const Token& token) {
     if (token.kind==Kind::Name)
         return !reserved.contains(token.text) || token.text=="true" || token.text=="false";
     if (token.kind==Kind::Symbol)
-        return token.text==")" || token.text=="]" || token.text=="}";
+        return token.text==")" || token.text=="]" || token.text=="}" || token.text=="?";
     return token.kind==Kind::Number || token.kind==Kind::FloatNumber || token.kind==Kind::Text ||
            token.kind==Kind::Bytes || token.kind==Kind::Char || token.kind==Kind::FormatEnd;
 }
@@ -143,9 +143,12 @@ class Lexer {
                 fail("E_SYNTAX","indent the continuation of the expression",begin,pos_+1);
             return;
         }
-        if (spaces>indent_ && source_[pos_]=='.' && pos_+1<source_.size() &&
-            ascii_name_start(source_[pos_+1]) && tokens_.size()>=2 &&
-            tokens_.back().kind==Kind::Newline && can_receive_member(tokens_[tokens_.size()-2])) {
+        // A leading member or pipeline stage can extend a completed operand.
+        // Leave suite headers and a standalone bitwise | to the normal layout rules.
+        const bool member=source_[pos_]=='.' && pos_+1<source_.size() && ascii_name_start(source_[pos_+1]);
+        const bool pipe=source_.substr(pos_,2)=="|>";
+        if (spaces>indent_ && (member || pipe) && tokens_.size()>=2 &&
+            tokens_.back().kind==Kind::Newline && can_end_operand(tokens_[tokens_.size()-2])) {
             tokens_.pop_back();
             return;
         }
