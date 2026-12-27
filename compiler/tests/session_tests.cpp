@@ -195,6 +195,20 @@ void compact_queries() {
     check(relocated.report.misses==1 && relocated.module.get()==hir::compile(moved).get(),
           "identical relative sites in another file invalidate the old locations");
 
+    // Only the method token moves. The enclosing call and receiver have
+    // identical byte ranges, and the two functions have identical semantics.
+    CompilerSession calls;
+    const std::string header="function clean(s: Text) -> Text:\n    return ";
+    auto left=frontend::parse(header+"s.trim( )\n","site.lsyn");
+    auto right=frontend::parse(header+"s. trim()\n","site.lsyn");
+    const auto& before=left.functions.front().body.front().expressions.front();
+    const auto& after=right.functions.front().body.front().expressions.front();
+    check(before.span==after.span && before.callee_span().begin+1==after.callee_span().begin,
+          "method token location is independent of the call span");
+    calls.compile(left);
+    check(calls.compile(right).report.misses==1 && calls.compile(right).report.hits==1,
+          "moving a method name updates the incremental query key exactly once");
+
     CompilerSession literals;
     auto bytes=Type::bytes();
     auto make_blob=[&](char tail) {
@@ -1686,7 +1700,8 @@ function make():
     auto assert_private=[&](auto&& compile) {
         try {compile();}
         catch (const Diagnostic& d) {
-            check(d.code=="E_VISIBILITY" && d.span.file=="app.lsyn" && d.span.begin==root.find("qualified.score") &&
+            check(d.code=="E_VISIBILITY" && d.span.file=="app.lsyn" && d.span.begin==root.find("qualified.score")+std::string_view("qualified.").size() &&
+                  d.span.end==d.span.begin+std::string_view("score").size() &&
                   !d.related.empty() && d.related.front().span.file=="left.lsyn","visibility error reports the original use and declaration");
             return;
         }

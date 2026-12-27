@@ -1489,7 +1489,7 @@ class TypeResolver {
             // Lambda parameters, like pattern captures, create a lexical scope.
             if (e.kind==ExprKind::Lambda) continue;
             if (e.kind==ExprKind::MemberCall || e.kind==ExprKind::Call) {
-                const auto name=e.kind==ExprKind::Call && namespaces_?namespaces_->lookup(e.name,e.span):e.name;
+                const auto name=e.kind==ExprKind::Call && namespaces_?namespaces_->lookup(e.name,e.module_member_span()):e.name;
                 const auto dot=name.find('.');
                 const auto root=name.substr(0,dot);
                 const auto receiver=constant_key(root);
@@ -4226,9 +4226,9 @@ class Resolver {
         } else if (value.kind==ExprKind::Field) {
             auto path=namespace_path(value);
             if (!path) return false;
-            spelling=*path;
-            target=visible_name(*path,value.span);
-            if (target==*path) return false;
+            spelling=path->name;
+            target=visible_name(spelling,*path->first_member);
+            if (target==spelling) return false;
         } else return false;
         auto found=signatures_.find(target);
         if (found==signatures_.end()) return false;
@@ -4895,11 +4895,24 @@ private:
         name_lookups_.emplace(std::move(key),identity);
         return identity;
     }
-    std::optional<std::string> namespace_path(const Expr& expr,bool allow_specialized_owner=false) const {
+    std::string visible_callee(const Expr& call) {
+        // Only a qualified lookup can diagnose an unknown module member.
+        // Avoid copying the source path on ordinary unqualified calls.
+        if (namespaces_ && call.name.find('.')!=std::string::npos)
+            return visible_name(call.name,call.module_member_span());
+        return visible_name(call.name,call.span);
+    }
+    struct NamespacePath {
+        std::string name;
+        const Span* first_member;
+    };
+    std::optional<NamespacePath> namespace_path(const Expr& expr,bool allow_specialized_owner=false) const {
         if (!namespaces_) return {};
         std::vector<std::string_view> suffix;
         const auto* node=&expr;
+        const Span* first_member=nullptr;
         while (node->kind==ExprKind::Field && node->args.size()==1) {
+            first_member=&node->span;
             suffix.push_back(node->name);
             node=&node->args[0];
             if (!node->specialization.empty() && (!allow_specialized_owner || node!=&expr.args.front())) return {};
@@ -4907,7 +4920,7 @@ private:
         if (node->kind!=ExprKind::Name || bindings_.contains(node->name)) return {};
         auto name=node->name;
         for (auto part=suffix.rbegin();part!=suffix.rend();++part) {name+='.';name+=*part;}
-        return name;
+        return NamespacePath{std::move(name),first_member};
     }
     std::optional<Expression> constant_value(const std::string& name,const Expr& input) {
         auto found=signatures_.find(constant_key(name));
@@ -5817,8 +5830,9 @@ private:
             return {line_stream(kind)?ExprKind::StreamLinePull:ExprKind::StreamPull,result,{},id,{},{},input.span};
         }
         if (auto base=namespace_path(input.args[0]); base) {
-            auto path=*base+"."+input.name;
-            if (visible_name(path,input.span)!=path) {
+            auto path=base->name+"."+input.name;
+            // In m.Type.method(), module lookup checks Type first.
+            if (visible_name(path,base->first_member?*base->first_member:input.callee_span())!=path) {
                 auto call=input;
                 call.kind=ExprKind::Call;
                 call.name=std::move(path);
@@ -6184,7 +6198,7 @@ private:
                     suggestion=receiver_spelling(receiver.type,input,scope?std::string_view(scope->module):std::string_view{});
                 message+=suggestion;
             }
-            fail("E_NAME",std::move(message),input.span);
+            fail("E_NAME",std::move(message),input.callee_span());
         }
         auto call=input;
         call.kind=ExprKind::Call;
@@ -6334,7 +6348,7 @@ private:
         if (e.kind!=ExprKind::Call) return false;
         const bool standard=e.name=="stdin.lines" || e.name=="stdin.chunks" || e.name=="stdin.text_chunks";
         return (standard || e.name=="files.lines" || e.name=="files.chunks" || e.name=="files.text_chunks") &&
-            !bindings_.contains(standard?"stdin":"files") && visible_name(e.name,e.span)==e.name && !signatures_.contains(e.name);
+            !bindings_.contains(standard?"stdin":"files") && visible_callee(e)==e.name && !signatures_.contains(e.name);
     }
     static void check_enumerate_arguments(const Expr& operand,bool scoped=false) {
         const auto count=operand.args.size();
@@ -6492,7 +6506,7 @@ private:
             call.specialization=alias->arguments(input);
             return named_call(call,nesting,expected,false,{}, {},acquire,found,alias->target);
         }
-        auto name=receiver?input.name:visible_name(input.name,s);
+        auto name=receiver?input.name:visible_callee(input);
         auto dot=name.find('.');
         auto root=name.substr(0,dot);
         // The parser preserves simple X.method() as a qualified call. A
@@ -6779,7 +6793,7 @@ private:
         auto found=callable(name,expected,s);
         if (found==signatures_.end())
             fail("E_NAME","unknown or ambiguous function/constructor '"+input.name+"'"+
-                 (receiver?std::string{}:call_hint(input.name,s)),s);
+                 (receiver?std::string{}:call_hint(input.name,s)),input.callee_span());
         return named_call(input,nesting,expected,bare,std::move(receiver),std::move(owner_arguments),acquire,found,name);
     }
     static bool constructor_candidate(const Expr& arg) {
@@ -7866,7 +7880,7 @@ private:
                 auto root=spelling.substr(0,spelling.find('.'));
                 if (bindings_.contains(root) || signatures_.contains(constant_key(root)) ||
                     (constant_calls_ && constant_calls_->constants.contains(constant_key(root)))) return false;
-                auto name=visible_name(spelling,source.span);
+                auto name=qualified?visible_name(spelling,source.span):visible_callee(source);
                 if (signatures_.contains(constant_key(name))) return false;
                 auto found=callable(name,nullptr,source.span);
                 if (found==signatures_.end() || !found->second.constructor || found->second.enum_owner.empty())
@@ -8004,7 +8018,7 @@ private:
             });
         if (source.kind!=ExprKind::Call || bindings_.contains(source.name.substr(0,source.name.find('.'))))
             return false;
-        auto found=observe_signature(visible_name(source.name,source.span));
+        auto found=observe_signature(visible_callee(source));
         return found!=signatures_.end() && found->second.type_parameters.empty();
     }
     bool needs_numeric_context(const Expr& source) {
@@ -8276,7 +8290,7 @@ private:
                 auto index=static_cast<std::size_t>(marker-call->args.begin());
                 if (indirect) ++index; // callable value is the first operand
                 if (!bindings_.contains(call->name.substr(0,call->name.find('.')))) {
-                    auto known=callable(visible_name(call->name,call->span),nullptr,call->span);
+                    auto known=callable(visible_callee(*call),nullptr,call->span);
                     direct=known!=signatures_.end() && !known->second.receiver && !known->second.immediate_callback;
                     if (direct && known->first=="range" && known->second.type_parameters.size()==2 &&
                         known->second.result.nominal=="Range" && implicit_range_start(*call)) ++index;
@@ -8418,9 +8432,9 @@ private:
             if (auto variant=nullary_variant(input.name,s,expected,input.specialization.values(),nesting)) return std::move(*variant);
         }
         if (input.kind==ExprKind::Field) if (auto path=namespace_path(input,true)) {
-            auto name=visible_name(*path,s);
+            auto name=visible_name(path->name,*path->first_member);
             if (auto value=constant_value(name,input)) return std::move(*value);
-            if (name!=*path) {
+            if (name!=path->name) {
                 if (constant_calls_ && !signatures_.contains(name)) constant_calls_->request(name,s);
                 if (auto found=observe_signature(name);found!=signatures_.end() && !found->second.constructor && !found->second.missing)
                     return function_reference(input,expected,found->second,found->first);
@@ -9780,7 +9794,7 @@ private:
         if (managed_scope && input.expressions.size()==1) {
             const auto& call=input.expressions.front();
             if (call.kind==ExprKind::Call && call.name=="enumerate" && !bindings_.contains(call.name) &&
-                visible_name(call.name,call.span)==call.name && !signatures_.contains(call.name)) {
+                visible_callee(call)==call.name && !signatures_.contains(call.name)) {
                 Signature missing;missing.missing=true;dependency(call.name,std::move(missing));
                 if (input.pattern) fail("E_TYPE","scoped enumerate requires one name",s);
                 return numbered_scope(input,nesting,scope_value);

@@ -737,6 +737,7 @@ class Parser {
         auto end=require(")");
         if (record && args.empty()) fail("E_SYNTAX","record literal requires at least one field",token);
         Expr out{record?ExprKind::Record:ExprKind::Call,std::move(args),record?std::string{}:std::string(token.text),{},{file_,token.begin,end.end}};
+        if (!record && token.kind==Kind::Name) out.callee_begin=token.begin;
         if (named) { out.labels=std::move(labels); out.label_spans=std::move(sites); }
         return {std::move(out),Root::Atom,height(deepest,token)};
     }
@@ -947,7 +948,13 @@ class Parser {
                 else if (take("share")) mode=hir::ParameterMode::Share;
                 auto target=name();
                 std::string path(target.text);
-                while (take(".")) path+="."+std::string(name().text);
+                auto member=target;
+                std::uint64_t first_member=UINT64_MAX;
+                while (take(".")) {
+                    member=name();
+                    if (first_member==UINT64_MAX) first_member=member.begin;
+                    path+="."+std::string(member.text);
+                }
                 std::vector<Type> specialization;
                 if (take("::")) {
                     auto spec=tokens_[pos_-1];
@@ -969,6 +976,8 @@ class Parser {
                         arg.argument_mode=mode;
                     }
                 }
+                stage.expression.callee_begin=member.begin;
+                stage.expression.module_member_begin=first_member;
                 stage.expression.specialization=std::move(specialization);
                 if (take("?")) {
                     auto question=tokens_[pos_-1];

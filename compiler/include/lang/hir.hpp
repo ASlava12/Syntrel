@@ -79,6 +79,26 @@ struct Expr {
     std::vector<Span> lambda_parameter_spans{};
     TaskJoins joins{};
     std::vector<BinaryStep> steps{};
+    // Final identifier of a source call, before lowering or specialization.
+    // Keep the full expression span for diagnostics about the entire call.
+    std::uint64_t callee_begin{UINT64_MAX};
+    // A pipeline flattens m.Type.method into one path. Lookup checks Type
+    // before resolving method, and whitespace around dots is significant here.
+    std::uint64_t module_member_begin{UINT64_MAX};
+    Span module_member_span() const {
+        if (module_member_begin==UINT64_MAX) return callee_span();
+        const auto first=name.find('.');
+        if (first==name.npos) return span;
+        const auto member=std::string_view(name).substr(first+1);
+        const auto length=member.substr(0,member.find('.')).size();
+        return {span.file,module_member_begin,module_member_begin+length};
+    }
+    Span callee_span() const {
+        if (callee_begin==UINT64_MAX || name.empty() || name.front()=='<') return span;
+        const auto dot=name.rfind('.');
+        const auto length=dot==name.npos?name.size():name.size()-dot-1;
+        return {span.file,callee_begin,callee_begin+length};
+    }
     friend bool operator==(const Expr&, const Expr&) = default;
 };
 enum class StmtKind {

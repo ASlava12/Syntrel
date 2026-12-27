@@ -31,13 +31,17 @@ public function breeze(n: Int) -> Int:
         if mark:
             before, token, _ = code.rpartition(mark)
             line = before.count("\n") + 1
-            column = len(before.rsplit("\n", 1)[-1]) + 1
+            prefix = before.rsplit("\n", 1)[-1]
+            column = len(prefix.encode("utf-8")) + 1
             assert token and f"main.lsyn:{line}:{column}\n" in p.stderr, p.stderr
-            assert p.stderr.splitlines()[3].split("|", 1)[1].strip() == "^" * len(token), p.stderr
+            # Source columns are byte offsets. These samples contain only
+            # single-cell characters, including multibyte Cyrillic letters.
+            marker = p.stderr.splitlines()[3].split("| ", 1)[1]
+            assert marker == " " * len(prefix) + "^" * len(token), p.stderr
         return p.stderr.splitlines()[0]
 
     def repair(code, bad, good, error="E_NAME"):
-        message = check(code, error)
+        message = check(code, error, bad)
         assert message.endswith(f"Did you mean '{good}'?"), message
         before, _, after = code.rpartition(bad)
         check(before + good + after, None)
@@ -182,3 +186,27 @@ val pack = Pack(1)
     ):
         message = check(area + f"val n = area({args})", "E_ARGUMENT", label)
         assert message.endswith(expected), message
+
+    # Keep the identifier span separate from the entire call, including its
+    # receiver, punctuation, type arguments and possibly multiline arguments.
+    repair('assert "ёж".trim().starts_wiht("ё")', "starts_wiht", "starts_with")
+    repair('val s = "ёж"\nassert s.starts_wiht(\n    "ё"\n)', "starts_wiht", "starts_with")
+    repair('assert "ёж".trim().encode_utf8().byte_lenght() == 4', "byte_lenght", "byte_length")
+    repair('const X = "ёж".tirm()', "tirm", "trim")
+    repair('val bytes = "a".encode_utf8()\nignore bytes.read_le_atx::[UInt[8]](0)', "read_le_atx", "read_le_at")
+    repair('ignore "a".encode_utf8().read_le_atx::[UInt[8]](0)', "read_le_atx", "read_le_at")
+    repair('function twice(n: Int) -> Int:\n    return n + n\nval n = 1 |> twcie(it)', "twcie", "twice")
+    repair('import weather as w\nval n = 1 |> w.frost_dayz', "frost_dayz", "frost_days", "E_IMPORT")
+    repair('import weather as w\nconst X = w.frost_dayz(1)', "frost_dayz", "frost_days", "E_IMPORT")
+    repair('function same[T](x: T) -> T:\n    return x\nval n = smae::[Int](12)', "smae", "same")
+    repair('val s = f"ёж {[1].lenght()}"', "lenght", "length")
+    repair("val xs = [1]\nignore xs\n    .lenght()", "lenght", "length")
+    repair("val xs = [1]\nignore xs.\n    lenght()", "lenght", "length")
+    repair(box + "var xs = [box]\nxs[0].heigth = 12", "heigth", "height", "E_FIELD")
+    check("val xs = [1]\nignore xs.length(1, 2)", "E_ARGUMENT", "xs.length(1, 2)")
+    # Lookup of the module export happens before the final associated call.
+    (root / "units.lsyn").write_text("module units\npublic struct Meter:\n    value: Int\n")
+    for expression in ("u.Mteer(1)", "u.Mteer.try_create(1)", "1 |> u.Mteer.try_create",
+                       "1 |> u . Mteer . try_create(it)", "u.Mteer.value"):
+        check("import units as u\nignore " + expression, "E_IMPORT", "Mteer")
+    check("import units as u\nignore u.Meter.try_cretae(1)", "E_NAME", "try_cretae")
