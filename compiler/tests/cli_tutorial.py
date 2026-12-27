@@ -71,6 +71,13 @@ with tempfile.TemporaryDirectory() as work:
         assert "3 passed, 0 failed" in run(cli, "test", *mode, "stats_test.lsyn").stdout
     repl = run(cli, "repl", stdin="val x = 6\nx * 7\n:type x\n:mode jit\nx * 7\n:quit\n")
     assert repl.stdout.splitlines() == ["42", "Int", "42"], repl
+    # A list of pending Results must be consumed within the same REPL cell.
+    guide = (examples.parent / "README.md").read_text(encoding="utf-8")
+    search, = [block for block in re.findall(r"^```text\n(.*?)^```", guide, re.M | re.S)
+               if "list.find(values, n => n > 3)" in block]
+    for mode in ([], ["--jit"]):
+        repl = run(cli, "repl", *mode, stdin=search + ":quit\n")
+        assert not repl.stderr and repl.stdout.splitlines() == ["Option[Int].Some(value = 5)", "1"], repl
     for mode in ("run", "jit"):
         for args, result in [(("square", "12"), "144"), (("next_byte", "255"), "0"),
                              (("clamp", "18", "0", "10"), "10")]:

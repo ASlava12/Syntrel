@@ -747,11 +747,32 @@ val success = iter.map(range(4), check)
 assert list.try_map(success, item => item) == Ok([0, 1, 2, 3])
 """)
     execute(source, b"")
-    assert b"std.result.partition" in reject("""\
-from std import list
+    ready = """from std import list
+function add(total: Int, x: Result[Int, Text]) -> Result[Int, Text]:
+    return Ok(total + x?)
 val ready: List[Result[Int, Text]] = [Ok(2),Err("lost")]
-ignore list.try_map(ready, item => item)
+"""
+    for fn, args in (("try_map", "item => item"), ("try_fold", "0, add"),
+                     ("find", "item => item.is_ok()"), ("any", "item => item.is_ok()"),
+                     ("all", "item => item.is_ok()"), ("collect_up_to", "1")):
+        error = reject(ready + f"ignore list.{fn}(ready, {args})\n", b"E_MUST_USE")
+        title, location = error.splitlines()[:2]
+        assert f"list.{fn} ".encode() in title and b"std.result.partition" in title, error
+        assert location.endswith(b"bad.lsyn:5:8") and b"<std.list>:" in error, error
+    # Neither a wrapped input nor the successful outputs of a fallible map
+    # can be passed directly to result.partition to fix this loss.
+    error = reject("""from std import list
+val ready: List[Option[Result[Int, Text]]] = [Some(Ok(3)), Some(Err("late"))]
+ignore list.collect_up_to(ready, 1)
 """, b"E_MUST_USE")
+    assert b"std.result.partition" not in error and b"each input" in error.splitlines()[0], error
+    error = reject("""from std import list
+function wrap(x: Int) -> Result[Result[Int, Text], Text]:
+    return Ok(Ok(x))
+ignore list.try_map(range(3), wrap)
+""", b"E_MUST_USE")
+    assert b"earlier outputs" in error.splitlines()[0] and b"std.result.partition" not in error, error
+    assert error.splitlines()[1].endswith(b"bad.lsyn:4:8"), error
     reject("""\
 from std import list
 function log(n: Int) -> Result[Int, Text]:

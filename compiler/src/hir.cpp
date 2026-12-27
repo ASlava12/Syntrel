@@ -10800,6 +10800,26 @@ static std::string iterator_result_hint(const Definition& definition) {
     }
     return "this iteration may discard an unhandled Result; handle each Result before skipping or stopping early";
 }
+static std::string list_result_hint(const SpecializationRequest& request) {
+    const auto& fn=request.function;
+    // try_map can lose results in two places: the unvisited input and the
+    // successful outputs accumulated before a later transform fails.
+    if (fn=="std::list::try_map" && request.arguments.size()>1 && request.arguments[1].contains_result())
+        return "if list.try_map fails, earlier outputs containing a Result are lost; "
+               "handle the nested Result inside the transform";
+    const bool limited=fn=="std::list::collect_up_to";
+    if (limited || fn=="std::list::try_map" || fn=="std::list::try_fold" ||
+        fn=="std::list::find" || fn=="std::list::any" || fn=="std::list::all") {
+        auto hint="list."+fn.substr(fn.rfind("::")+2)+" may stop before handling all input Results";
+        const auto item=limited?2u:0u; // collect_up_to[S, C, T] vs. list functions with T first
+        if (request.arguments.size()>item && request.arguments[item].is_result())
+            hint+="; use std.result.partition on the input to keep all values and errors";
+        else
+            hint+="; handle the Results in each input before stopping early";
+        return hint;
+    }
+    return {};
+}
 static ResolvedFunction resolve_instance(const PreparedProgram& program,std::size_t index,Limits limits,ArgumentMemo* memo) {
     const auto& definition=program.functions.at(index);
     try {
@@ -10820,13 +10840,14 @@ static ResolvedFunction resolve_instance(const PreparedProgram& program,std::siz
         auto instance=program.instantiated.find(definition.name);
         if (instance==program.instantiated.end()) throw;
         auto related=d.related;
-        if (d.code=="E_MUST_USE" && d.span.file=="<std.iter>") {
+        if (d.code=="E_MUST_USE" && (d.span.file=="<std.iter>" || d.span.file=="<std.list>")) {
             const auto& request=instance->second;
             if (auto* site=library_call_site(program,request)) {
-                related.insert(related.begin(),{d.what(),d.span});
+                auto hint=d.span.file=="<std.iter>"?iterator_result_hint(definition):list_result_hint(request);
+                related.insert(related.begin(),{hint.empty()?"inside std.list":d.what(),d.span});
                 if (site!=&request.span)
                     related.push_back({"iterator requested here",request.span});
-                throw Diagnostic(d.code,iterator_result_hint(definition),*site,std::move(related));
+                throw Diagnostic(d.code,hint.empty()?d.what():std::move(hint),*site,std::move(related));
             }
         }
         related.push_back({"instantiation of "+instance_label(definition.name),instance->second.span});
