@@ -385,6 +385,36 @@ assert list.collect(piped) == [2, 4]
 """)
     execute(source, b"")
 
+    # The first outer Some is final, even for Some(None) or Some(Err).
+    source.write_text("""\
+from std import iter, numbers, text
+val fields = text.split("no,42,99", ",")
+val first = iter.find_map(fields, s => numbers.parse_int(s).ok())
+assert first == Some(42)
+val xs: List[Option[Int]] = [None, Some(3), Some(4)]
+val offset = 2
+assert iter.find_map(xs, x => Some(x? + offset)) == Some(5)
+assert iter.find_map(xs, x => Some(x)) == Some(None)
+const FIRST = [None, Some(4), Some(5)] |> iter.find_map(it, x => Some(x? + 1))
+assert FIRST == Some(5)
+match iter.find_map(["bad","1"], s => Some(numbers.parse_int(s))):
+    case Some(Err(numbers.IntParseError.InvalidSyntax)):
+        pass
+    case _:
+        assert false
+""")
+    execute(source, b"")
+    reject("""from std import iter
+function noisy(n: Int) -> Option[Int]:
+    ignore stdout.write_line(f"{n}")
+    return Some(n)
+val x = iter.find_map(range(3), noisy)
+""", b"E_EFFECT")
+    reject("""from std import iter, numbers
+val parsed = iter.find_map(["1"], x => Some(numbers.parse_int(x)))
+""", b"E_MUST_USE")
+    reject("from std import iter\nval x = iter.find_map(range(3), n => n + 1)\n", b"E_TYPE")
+
     # Eager filter_map accepts any finite iterable and unwraps one layer.
     source.write_text("""\
 from std import iter, list, numbers, result, text

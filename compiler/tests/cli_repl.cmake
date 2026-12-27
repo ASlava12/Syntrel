@@ -169,6 +169,8 @@ true
 
 repl([=[from std import iter, numbers, text
 :complete iter.f
+:help iter.find_map
+text.split("no,42,99", ",") |> iter.find_map(it, s => numbers.parse_int(s).ok())
 :help iter.reduce
 range(1000000000) |> iter.find(it, n => n > 3)
 iter.reduce(range(0), (a, b) => a + b)
@@ -177,7 +179,11 @@ iter.try_fold(text.split("3,4", ","), 0, (a, x) => numbers.parse_int(x).map(n =>
 ]=] 0 [=[filter
 filter_map
 find
+find_map
 fold
+function find_map[S: Iterable[C], C: Iterator[T], T, U](source: S, transform: (T) -> Option[U] effects []) -> Option[U]:
+Return the first Some from transform without requesting another item.
+Option[Int].Some(value = 42)
 function reduce[S: Iterable[C], C: Iterator[T], T](source: S, combine: (T, T) -> T effects []) -> Option[T]:
 Start with the first item and combine from left to right. An empty source returns None.
 Option[Int].Some(value = 4)

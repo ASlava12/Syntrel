@@ -138,6 +138,16 @@ public function find[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T
             return Some(item)
     return None
 
+## Return the first Some from transform without requesting another item.
+public function find_map[S: Iterable[C], C: Iterator[T], T, U](source: S, transform: (T) -> Option[U] effects []) -> Option[U]:
+    for item in source:
+        match transform(item):
+            case Some(value):
+                return Some(value)
+            case None:
+                pass
+    return None
+
 ## Stop at the first match. An empty source returns false.
 public function any[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T) -> Bool effects []) -> Bool:
     for item in source:

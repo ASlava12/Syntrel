@@ -16,6 +16,11 @@ impl Iterator[Int] for Cursor:
         assert self.left > 0, "requested one more item"
         return Some((self.left, Cursor(self.left - 1)))
 
+function last_probe(n: Int) -> Option[Text]:
+    if n == 1:
+        return Some("hit")
+    return None
+
 function even(n: Int) -> Bool:
     effects []
     return n % 2 == 0
@@ -89,6 +94,12 @@ function terminals():
     assert (range(10) |> iter.filter(it, even) |> iter.index_of(it, 6)) == Some(3)
     # Probe asserts on an extra call. Reaching the final item must stop each operation.
     assert iter.find(Probe(3), n => n == 1) == Some(1)
+    assert iter.find_map(Probe(3), last_probe) == Some("hit")
+    assert iter.find_map(Probe(1), n => Some(n)) == Some(1)
+    assert iter.find_map(range(1000000000), last_probe) == Some("hit")
+    assert iter.find_map(range(0), last_probe) == None
+    assert iter.find_map(Array(2, 3), last_probe) == None
+    assert iter.find_map(transform = last_probe, source = [2, 1]) == Some("hit")
     assert iter.any(Probe(3), n => n == 1)
     assert not iter.all(Probe(3), n => n > 1)
     assert iter.find(range(5), n => n > 7) == None

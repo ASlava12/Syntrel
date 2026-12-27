@@ -605,6 +605,7 @@ for (number, word) in numbered:
 | Функция | Тип результата | Пустой источник | Правило |
 |---|---|---|---|
 | `find(source, predicate)` | Option[T] | None | Первое совпадение |
+| [`find_map(source, transform)`](implementation.md#первый-результат-преобразования-adr-621) | Option[U] | None | Первый `Some` от функции `(T) -> Option[U] effects []` |
 | `any(source, predicate)` | Bool | false | Первое совпадение даёт true |
 | `all(source, predicate)` | Bool | true | Первая неудачная проверка даёт false |
 | `fold(source, initial, combine)` | A | initial | Обновление A по элементу T |
