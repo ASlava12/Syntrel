@@ -116,11 +116,18 @@ with tempfile.TemporaryDirectory() as work:
     blocks = re.findall(r"^```text\n(.*?)^```", guide, re.M | re.S)
     search, = [block for block in blocks if "list.find(values, n => n > 3)" in block]
     builtin, = [block for block in blocks if ":help Iterator.next" in block]
+    variants, = [block for block in blocks if ":help FileError.InvalidUtf8" in block]
+    fields, = [block for block in blocks if ":help Message.payload" in block]
     contract, = [block for block in blocks if ":help last_digit" in block]
     inherited, = [block for block in blocks if ":help Pages.get" in block]
     for mode in ([], ["--jit"]):
         repl = run(cli, "repl", *mode, stdin=search + ":quit\n")
         assert not repl.stderr and repl.stdout.splitlines() == ["Option[Int].Some(value = 5)", "1"], repl
+        repl = run(cli, "repl", *mode, stdin=variants + fields + 'Packet("Привет").payload\n:quit\n')
+        assert not repl.stderr and repl.stdout.splitlines() == [
+            "Some(value: T)", "None", "Err(error: E)", "InvalidUtf8(offset: UInt[64])",
+            "payload", "payload: T", "Содержимое пакета.", "payload: Text", "Содержимое пакета.", '"Привет"',
+        ], repl
         repl = run(cli, "repl", *mode, stdin=contract + ":quit\n")
         assert not repl.stderr and repl.stdout.splitlines() == [
             "function last_digit(n: Int) -> Int:",

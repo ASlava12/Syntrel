@@ -600,6 +600,39 @@ Port.try_create(0)
 
 В первом случае вы получите `Ok` с портом 80. Во втором — `Err` с причиной `ConstructionError.ConstraintViolation`. Команда `:help Port` напомнит условие `value > 0`.
 
+### Как узнать тип поля и содержимое варианта
+
+Сначала посмотрите, как устроены значения, которые возвращают методы списка
+и операции с файлами.
+
+```text
+:help Option.Some
+:help Option.None
+:help Result.Err
+:help FileError.InvalidUtf8
+```
+
+У `Some` есть поле `value`, у `None` данных нет. Вариант `Err` содержит
+ошибку типа `E`. Если при чтении текста пришла ошибка `FileError.InvalidUtf8`,
+в ней есть смещение `offset` типа `UInt[64]`.
+
+Объявите свою структуру. Комментарий с двумя решётками попадёт в справку.
+
+```text
+struct Packet[T]:
+    ## Содержимое пакета.
+    payload: T
+
+:complete :help Packet.
+:help Packet.payload
+type Message = Packet[Text]
+:help Message.payload
+```
+
+Сначала вы увидите `payload: T`, затем `payload: Text`. Для этого не нужно
+создавать пакет. В программе поле читают у значения, например
+`Packet("Привет").payload`.
+
 ### Как узнать требования интерфейса
 
 Запустите `syntrel repl` и сравните два способа получить следующий элемент.

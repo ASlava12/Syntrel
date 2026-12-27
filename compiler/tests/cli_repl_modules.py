@@ -74,7 +74,7 @@ public function read(x: Item[Int]) -> Int:
              "val other = {1: 2}\napi.read(items[0])", "13")
         send(":modules", "api", "empty", "pkg.model", "std.collections")
         send("import pkg.model as model\n:complete :help model.Hidden.\n:complete :help Hidden.\n"
-             ":help model.Hidden.secret\n:complete :help model.Item.", "unwrap")
+             ":help model.Hidden.secret\n:complete :help model.Item.", "unwrap", "value")
         send("function current() -> Int:\n    return api.read(Item(12))\n\ncurrent()", "13")
         send('from pkg.model import card\n{"x": card()}', '{"x": pkg::model::Card(label = "visible", ...)}')
         send(":help model.MAGIC", "const MAGIC = 1", "First constant")
@@ -401,11 +401,24 @@ for options in ([], ["--jit"]):
         overview = query(f":help {owner}\n")
         assert overview[overview.index(nested) + 1] == "  transpose", overview
         names = query(f":complete :help {owner}.\n")
-        assert names == sorted(line.strip() for line in overview if line.startswith("  ")), names
+        assert names == sorted(line.strip().split("(")[0] for line in overview if line.startswith("  ")), names
         pages = query("".join(f":help {owner}.{name}\n" for name in names))
         signatures = [line.split()[1].split("(")[0].split("[")[0]
                       for line in pages if line.startswith("function ")]
-        assert signatures == names, pages
+        assert signatures == [name for name in names if name[0].islower()], pages
+        constructors = [line.strip() for line in overview if line.startswith("  ") and line[2].isupper()]
+        assert sorted(constructors) == sorted(line for line in pages if line in constructors), pages
+
+    # Built-in enum variants and product fields must each have a working help page.
+    for owner in ("FileError", "ProcessStatus", "ConsoleError", "ProcessError", "ProcessPipelineError",
+                  "ProcessOutput", "ProcessPipelineOutput", "ConversionError", "ConstructionError",
+                  "EncodingError", "SequenceError", "IntegerParseError", "FloatParseError"):
+        overview = query(f":help {owner}\n")
+        members = [line.strip() for line in overview[1:]]
+        names = query(f":complete :help {owner}.\n")
+        assert names and names == sorted(line.split("(")[0].split(":")[0] for line in members), overview
+        pages = query("".join(f":help {owner}.{name}\n" for name in names))
+        assert sorted(pages) == sorted(members), pages
 
     # The generic index must agree with concrete receivers, including methods
     # that exist only on byte arrays or fixed-width integers.
@@ -506,4 +519,46 @@ interface api.Pages[T]:
 A page of results.
 function get(inout self: Self) -> Option[List[T]]
 Fetch one value.
+""", result
+
+with tempfile.TemporaryDirectory(dir=sys.argv[2]) as work:
+    (Path(work) / "mod.lsyn").write_text("""module mod
+## Contact card.
+public struct Card:
+    ## Public label.
+    label: Text
+    ## Invisible note.
+    module backing: Text
+
+public type Contact = Card
+public function card() -> Card:
+    return Card("visible", "hidden")
+""")
+    for options in ([], ["--jit"]):
+        result = subprocess.run([sys.argv[1], "repl", "--root", work, *options], input="""import mod
+val c = mod.card()
+:complete :help mod.Card.
+:complete :help mod.Contact.
+:help mod.Card
+:help mod.Card.label
+:help mod.Contact.label
+:help c.label
+:help mod.Card.backing
+:help mod.Contact.backin
+:help c.backing
+:help mod.Card.labl
+""", text=True, capture_output=True, timeout=10)
+        assert result.returncode == 1 and result.stderr.count("error[E_NAME]") == 4, result
+        assert result.stderr.count("Did you mean") == 1 and "Did you mean 'label'?" in result.stderr, result
+        assert result.stdout == """label
+label
+struct mod.Card:
+  label: Text
+Contact card.
+label: Text
+Public label.
+label: Text
+Public label.
+label: Text
+Public label.
 """, result

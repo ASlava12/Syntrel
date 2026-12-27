@@ -1863,6 +1863,7 @@ val point = Point.zero()
 :complete point.
 ]=] 0 [=[zero
 value
+x
 zero
 function value(self: Self) -> Int:
 function zero() -> Point:
@@ -2061,4 +2062,67 @@ function count(self: Self, x: Int) -> Int effects []
     requires x >= 0
     ensures result > x
 A positive count.
+]=])
+
+repl([=[## A box.
+struct Box[T]:
+    ## Stored value.
+    value: T
+    ## Size.
+    var size: Int = 1
+
+## Delivery.
+enum Parcel[T]:
+    ## Arrived.
+    Full(value: T)
+    Empty
+
+val box = Box(5)
+:help Box
+:help Box.size
+:help box.size
+:complete :help Box.
+:help Parcel
+:help Parcel.Full
+type Crate = Box[Int]
+:help Crate.value
+type Shipment[T] = Parcel[List[T]]
+:help Shipment.Full
+:help Option.Some
+:help Result.Err
+:help FileError.InvalidUtf8
+:help ProcessPipelineError.Stage
+:help ProcessPipelineOutput.statuses
+:complete Box.
+:complete :help Crate.
+:complete :help Shipment.
+]=] 0 [=[struct Box[T]:
+  value: T
+  var size: Int
+A box.
+var size: Int
+Size.
+var size: Int
+Size.
+size
+value
+enum Parcel[T]:
+  Full(value: T)
+  Empty
+Delivery.
+Full(value: T)
+Arrived.
+value: Int
+Stored value.
+Full(value: List[T])
+Arrived.
+Some(value: T)
+Err(error: E)
+InvalidUtf8(offset: UInt[64])
+Stage(index: UInt[64], cause: ProcessError)
+statuses: List[ProcessStatus]
+size
+value
+Empty
+Full
 ]=])

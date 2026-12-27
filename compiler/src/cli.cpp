@@ -843,12 +843,22 @@ public:
         }
         return result;
     }
+    const hir::StructureDefinition* structure_decl(std::string_view name) const {
+        for (const auto* program:{&declarations_,&library_})
+            for (const auto& def:program->structures) if (def.name==name) return &def;
+        return nullptr;
+    }
+    const hir::FieldDefinition* public_field(std::string_view owner,std::string_view name) const {
+        if (auto def=structure_decl(owner))
+            for (const auto& field:def->fields) if (field.name==name && !field.module_only) return &field;
+        return nullptr;
+    }
     bool visible_field(const Type& type,std::string_view field) const {
         if (type.kind==TypeKind::Record) return true;
-        for (const auto* program:{&declarations_,&library_}) for (const auto& def:program->structures)
-            if (def.name==type.nominal) for (const auto& f:def.fields)
-                if (field==f.name) return !f.module_only;
-        return false;
+        if (type.kind!=TypeKind::Struct) return false;
+        for (const auto& builtin:builtin_shapes())
+            if (builtin.nominal==type.nominal) return true;
+        return public_field(type.nominal,field)!=nullptr;
     }
     using TypeSink=std::function<void(const Type&,const hir::Program&)>;
     using MemberSink=std::function<void(std::string_view)>;
@@ -903,6 +913,17 @@ public:
         }();
         return groups;
     }
+    static const std::vector<Type>& builtin_shapes() {
+        static const std::vector<Type> types={
+            Type::process_output(),Type::pipeline_result().type_arguments.at(0),
+            Type::pipeline_result().type_arguments.at(1),
+            Type::file_error(),Type::console_error(),Type::process_error(),Type::process_status(),
+            Type::conversion_error(),Type::construction_error(),Type::encoding_error(),
+            Type::sequence_error(),Type::float_parse_error(),Type::integer_parse_error(),
+            Type::option(Type::named("T")),Type::result(Type::named("T"),Type::named("E"))
+        };
+        return types;
+    }
     void root_names(bool help,const MemberSink& add) const {
         for (const auto& b:bindings_) add(b.name);
         auto declarations=[](const hir::Program& program,const auto& emit) {
@@ -929,6 +950,7 @@ public:
         }
         if (help) {
             add("range");
+            for (const auto& type:builtin_shapes()) add(type.nominal);
             for (const auto& def:hir::core_iteration_program().interfaces) add(def.name);
             primitive_methods([&](const auto&,const Type& type) {add(primitive_owner(type));});
             for (const auto& group:builtin_help()) add(group.owner());
@@ -948,6 +970,10 @@ public:
     void type_member_names(std::string_view name,bool help,const MemberSink& add) const {
         if (auto decl=type_alias(name);decl && decl->distinct) add("try_create");
         if (help) {
+            if (auto def=structure_decl(name))
+                for (const auto& field:def->fields) if (!field.module_only) add(field.name);
+            for (const auto& type:builtin_shapes()) if (type.nominal==name)
+                for (const auto& member:type.fields) add(member);
             if (auto def=interface_decl(name)) {
                 if (auto it=repl_types_.interfaces.find(name);it!=repl_types_.interfaces.end()) {
                     for (const auto& [member,_]:it->second) add(member);
@@ -957,7 +983,10 @@ public:
                 return;
             }
             if (auto alias=repl_types_.aliases.find(name);alias!=repl_types_.aliases.end()) {
-                for (const auto& [member,_]:methods(*alias->second,library_)) add(member);
+                const auto& type=*alias->second;
+                for (const auto& [member,_]:methods(type,library_)) add(member);
+                for (const auto& field:type.fields)
+                    if (type.kind==TypeKind::Enum || visible_field(type,field)) add(field);
                 return;
             }
         }
@@ -1043,11 +1072,6 @@ public:
             return finish();
         }
         if (context==":mode ") {many({"jit","interpret"});return finish();}
-        static const Type builtin_sums[]={
-            Type::file_error(),Type::console_error(),Type::process_error(),Type::process_status(),
-            Type::conversion_error(),Type::construction_error(),Type::encoding_error(),
-            Type::sequence_error(),Type::float_parse_error()
-        };
         bool help=line.starts_with(":help ");
         std::vector<std::string> locals;
         std::vector<std::size_t> readers;
@@ -1132,7 +1156,7 @@ public:
                     return finish();
                 }
             }
-            if (!help) for (const auto& type:builtin_sums) if (path==type.nominal)
+            if (!help) for (const auto& type:builtin_shapes()) if (path==type.nominal && type.kind==TypeKind::Enum && type.type_arguments.empty())
                 for (const auto& variant:type.fields) add(variant);
             if (path=="console" || path=="stdout" || path=="stderr") many({"write","write_line","write_bytes"});
             if (path=="stdin") many({"chunks","lines","text_chunks"});
@@ -1153,7 +1177,7 @@ public:
         for (const auto& name:locals) add(name);
         root_names(help,add);
         if (!help) {
-            for (const auto& type:builtin_sums) add(type.nominal);
+            for (const auto& type:builtin_shapes()) add(type.nominal);
             many({"val","var","function","return","if","else","elif","while","for","in","match","case",
                   "do","with","defer","assert","ignore","struct","enum","interface","extend","impl","type",
                   "from","import","as","true","false","and","or","not","pass","break","continue",
@@ -1221,6 +1245,18 @@ public:
         if (member=="to_text") return "() -> Text";
         return " (builtin)";
     }
+    void describe_docs(const Span& site) const {
+        auto docs=frontend::documentation(declaration_source(site),site.begin);
+        if (!docs.empty()) std::cout<<docs<<'\n';
+    }
+    static void describe_variant(const Type& type,std::size_t tag) {
+        std::cout<<type.fields[tag];
+        const auto& names=type.variant_fields.at(tag);
+        for (std::size_t i=0;i<names.size();++i)
+            std::cout<<(i?", ":"(")<<names[i]<<": "<<type.elements.at(tag).elements.at(i).display();
+        if (!names.empty()) std::cout<<")";
+        std::cout<<'\n';
+    }
     void describe_value(const Type& type,const hir::Program& library,std::string_view member) const {
         auto available=methods(type,library);
         if (member.empty()) {
@@ -1253,17 +1289,29 @@ public:
             std::cout<<type.display()<<"."<<member<<builtin_usage(type,member)<<'\n';
             return;
         }
+        if (type.kind==TypeKind::Enum) {
+            for (std::size_t i=0;i<type.fields.size();++i) if (type.fields[i]==member) {
+                describe_variant(type,i);
+                for (const auto* program:{&declarations_,&library_})
+                    for (const auto& def:program->enums) if (def.name==type.nominal)
+                        for (const auto& item:def.variants) if (item.name==member) describe_docs(item.span);
+                return;
+            }
+        }
         if (visible_field(type,member)) {
             auto field=std::find(type.fields.begin(),type.fields.end(),member);
             if (field!=type.fields.end()) {
+                auto decl=public_field(type.nominal,member);
+                if (decl && decl->mutable_field) std::cout<<"var ";
                 std::cout<<member<<": "<<type.elements.at(field-type.fields.begin()).display()<<'\n';
+                if (decl) describe_docs(decl->span);
                 return;
             }
         }
         SpellingHint hint(member);
         for (const auto& [name,_]:available) hint.consider(name);
         for (const auto& field:type.fields)
-            if (hint.accepts(field) && visible_field(type,field)) hint.consider(field);
+            if (hint.accepts(field) && (type.kind==TypeKind::Enum || visible_field(type,field))) hint.consider(field);
         throw Diagnostic("E_NAME","no public member '"+std::string(member)+"' on "+type.display()+hint.suffix());
     }
     bool describe_requirements(const hir::InterfaceDefinition& def,std::string_view member={}) const {
@@ -1385,10 +1433,7 @@ public:
             if (auto def=interface_decl(name)) {
                 header("interface",*def);
                 describe_requirements(*def);
-                if (repl_types_.interfaces.contains(name)) {
-                    auto docs=frontend::documentation(declaration_source(def->span),def->span.begin);
-                    if (!docs.empty()) std::cout<<docs<<'\n';
-                }
+                if (repl_types_.interfaces.contains(name)) describe_docs(def->span);
                 return;
             }
             if (auto alias=type_alias(name)) {
@@ -1405,6 +1450,7 @@ public:
                     header("struct",def);
                     for (const auto& field:def.fields) if (!field.module_only)
                         std::cout<<"  "<<(field.mutable_field?"var ":"")<<field.name<<": "<<field.type.display()<<'\n';
+                    describe_docs(def.span);
                     return;
                 }
                 for (const auto& def:program->enums) {
@@ -1414,16 +1460,34 @@ public:
                             std::cout<<"  ";
                             variant(item);
                         }
+                        describe_docs(def.span);
                         return;
                     }
                     if (name.starts_with(def.name+".")) {
                         auto selected=std::string_view(name).substr(def.name.size()+1);
-                        for (const auto& item:def.variants) if (item.name==selected) return variant(item);
+                        for (const auto& item:def.variants) if (item.name==selected) {
+                            variant(item);
+                            return describe_docs(item.span);
+                        }
                     }
                 }
             }
             if (dot==query.npos) {
                 bool found=false;
+                for (const auto& type:builtin_shapes()) if (type.nominal==name) {
+                    if (type.kind==TypeKind::Struct) {
+                        std::cout<<"struct "<<type.display()<<":\n";
+                        for (std::size_t i=0;i<type.fields.size();++i)
+                            std::cout<<"  "<<type.fields[i]<<": "<<type.elements[i].display()<<'\n';
+                        return;
+                    }
+                    std::cout<<"enum "<<type.display()<<":\n";
+                    for (std::size_t i=0;i<type.fields.size();++i) {
+                        std::cout<<"  ";
+                        describe_variant(type,i);
+                    }
+                    found=true;
+                }
                 std::map<std::string,std::set<std::string,std::less<>>> groups;
                 for (const auto& group:builtin_help()) if (group.owner()==name)
                     groups.emplace(group.label,group.members);
@@ -1448,6 +1512,11 @@ public:
                     auto owner=std::string_view(name).substr(0,split);
                     auto member=std::string_view(name).substr(split+1);
                     bool found=false;
+                    for (const auto& type:builtin_shapes()) if (type.nominal==owner) {
+                        if (type.kind==TypeKind::Struct) return describe_value(type,library_,member);
+                        for (std::size_t i=0;i<type.fields.size();++i)
+                            if (type.fields[i]==member) return describe_variant(type,i);
+                    }
                     if (auto def=interface_decl(owner);def && !member.empty() && describe_requirements(*def,member))
                         return;
                     if (auto alias=repl_types_.aliases.find(owner);alias!=repl_types_.aliases.end() && !member.empty()) {
@@ -1477,6 +1546,10 @@ public:
                         found=true;
                     });
                     if (found) return;
+                    if (auto field=public_field(owner,member)) {
+                        std::cout<<(field->mutable_field?"var ":"")<<member<<": "<<field->type.display()<<'\n';
+                        return describe_docs(field->span);
+                    }
                 }
             }
             if (name=="range") {
@@ -1811,7 +1884,8 @@ int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
                 continue;
             }
             if (source.empty() && !command.starts_with("const ") && !command.starts_with("function ") &&
-                !command.starts_with("type ") && !command.starts_with("distinct ") && !command.starts_with("interface "))
+                !command.starts_with("type ") && !command.starts_with("distinct ") && !command.starts_with("interface ") &&
+                !command.starts_with("struct ") && !command.starts_with("enum "))
                 documentation.clear();
             if (source.empty() && command.starts_with(':')) {
                 if (command==":quit") break;
