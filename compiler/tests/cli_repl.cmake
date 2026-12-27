@@ -141,12 +141,20 @@ jit=0 interpret=0 identity_fallbacks=0 peak_mapped_bytes=0 hits=0 cached_bytes=0
 
 repl([=[from std import iter, list, text
 :complete iter.sk
+:complete iter.ta
+val lines = text.lines("# settings\n# local\nport=80\n# note\nworkers=4")
+lines |> iter.skip_while(it, line => line.starts_with("#")) |> iter.nth(it, 0)
+lines |> iter.take_while(it, line => line.starts_with("#")) |> list.collect
 :help iter.skip
 val rows = text.lines("day\nmon\ntue\nwed") |> iter.skip(it, 1)
 list.collect_up_to(rows, 2)
 list.collect(rows)
 range(1000000000) |> iter.skip(it, count = 10) |> iter.limit(it, 2) |> list.collect
 ]=] 0 [=[skip
+skip_while
+take_while
+Option[Text].Some(value = "port=80")
+["# settings", "# local"]
 function skip[S: Iterable[C], C: Iterator[T], T](source: S, count: UInt[64]) -> Skipped[S, C, T]:
 Skip the first count items on demand. A shorter source yields no items.
 ["mon", "tue"]

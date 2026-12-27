@@ -472,13 +472,27 @@ assert list.collect(piped) == [2, 4]
 """)
     execute(source, b"")
 
-    reject("from std import iter\nignore iter.span(range(3), n => n + 1)\n", b"E_TYPE")
-    reject("from std import iter\nignore iter.span(42, n => true)\n", b"Iterable[C]")
-    reject("""from std import iter
+    # Neither adapter should build a list of the matching prefix.
+    source.write_text("""\
+from std import iter
+function bounded():
+    val values = range(0 as UInt[64], 20000)
+    val rest = values |> iter.skip_while(it, n => n < 10000)
+    assert iter.nth(rest, 1) == Some(10001)
+    val prefix = values |> iter.take_while(it, n => n < 10000)
+    assert iter.nth(prefix, 9999) == Some(9999)
+bounded()
+""")
+    execute(source, b"", flags=("--list-elements", "1"))
+
+    for operation in ("span", "take_while", "skip_while"):
+        reject(f"from std import iter\nignore iter.{operation}(range(3), n => n + 1)\n", b"E_TYPE")
+        reject(f"from std import iter\nignore iter.{operation}(42, n => true)\n", b"Iterable[C]")
+        reject(f"""from std import iter
 function noisy(n: Int) -> Bool:
-    ignore stdout.write_line(f"{n}")
+    ignore stdout.write_line(f"{{n}}")
     return true
-ignore iter.span(range(3), noisy)
+ignore iter.{operation}(range(3), noisy)
 """, b"E_EFFECT")
 
     # The first outer Some is final, even for Some(None) or Some(Err).

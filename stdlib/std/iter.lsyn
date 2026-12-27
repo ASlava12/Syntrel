@@ -232,6 +232,53 @@ public function reduce[S: Iterable[C], C: Iterator[T], T](source: S, combine: (T
                 result = Some(combine(previous, item))
     return result
 
+public struct WhileItems[S, C, T]:
+    module source: S
+    module predicate: (T) -> Bool effects []
+    module taking: Bool
+
+public enum WhileCursor[C, T]:
+    Taking(cursor: C, predicate: (T) -> Bool effects [])
+    Skipping(cursor: C, predicate: (T) -> Bool effects [])
+    Remaining(cursor: C)
+
+impl[S: Iterable[C], C, T] Iterable[WhileCursor[C, T]] for WhileItems[S, C, T]:
+    function iter(self: Self) -> WhileCursor[C, T]:
+        if self.taking:
+            return WhileCursor.Taking(self.source.iter(), self.predicate)
+        return WhileCursor.Skipping(self.source.iter(), self.predicate)
+
+impl[C: Iterator[T], T] Iterator[T] for WhileCursor[C, T]:
+    function next(self: Self) -> Option[(T, Self)]:
+        match self:
+            case WhileCursor.Taking(cursor, predicate):
+                val (item, rest) = cursor.next()?
+                if predicate(item):
+                    return Some((item, WhileCursor.Taking(rest, predicate)))
+                return None
+            case WhileCursor.Skipping(start, predicate):
+                var cursor = start
+                while true:
+                    val (item, rest) = cursor.next()?
+                    if not predicate(item):
+                        return Some((item, WhileCursor.Remaining(rest)))
+                    cursor = rest
+            case WhileCursor.Remaining(cursor):
+                val (item, rest) = cursor.next()?
+                return Some((item, WhileCursor.Remaining(rest)))
+
+impl[C, T] Iterable[WhileCursor[C, T]] for WhileCursor[C, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Yield the matching prefix on demand, stopping at the first nonmatch.
+public function take_while[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T) -> Bool effects []) -> WhileItems[S, C, T]:
+    return WhileItems::[S, C, T](source, predicate, true)
+
+## Skip the matching prefix on demand and yield the first nonmatch and everything after it.
+public function skip_while[S: Iterable[C], C: Iterator[T], T](source: S, predicate: (T) -> Bool effects []) -> WhileItems[S, C, T]:
+    return WhileItems::[S, C, T](source, predicate, false)
+
 public struct Remainder[C, T]:
     module first: Option[T]
     module cursor: Option[C]

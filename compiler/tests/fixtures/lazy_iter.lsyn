@@ -130,6 +130,39 @@ function below_two(n: Int) -> Bool:
     assert n <= 2, "predicate ran past boundary"
     return n < 2
 
+const LEADING = range(5) |> iter.take_while(it, n => n < 2) |> list.collect
+const TRAILING = range(5) |> iter.skip_while(it, n => n < 2) |> list.collect
+
+function while_items():
+    assert LEADING == [0, 1]
+    assert TRAILING == [2, 3, 4]
+    assert list.collect(iter.limit(iter.take_while(Probe(0), even), 0)).is_empty()
+    assert list.collect(iter.limit(iter.skip_while(Probe(0), even), 0)).is_empty()
+    ignore iter.skip_while(Probe(1), n => true).iter()
+    assert iter.nth(iter.take_while(Probe(1), n => true), 0) == Some(1)
+    assert iter.nth(iter.skip_while(Probe(3), n => n > 1), 0) == Some(1)
+    assert list.collect(iter.take_while(Probe(3), n => n > 1)) == [3, 2]
+    assert list.collect(iter.take_while(range(5), below_two)) == [0, 1]
+    val rest = iter.skip_while(range(5), below_two)
+    assert list.collect(rest) == [2, 3, 4]
+    match rest.iter().next():
+        case Some((2, tail)):
+            assert list.collect(tail) == [3, 4]
+            assert list.collect(tail) == [3, 4]
+        case _:
+            assert false
+    val values: List[Option[Int]] = [Some(1), None, Some(2)]
+    assert list.collect(iter.skip_while(values, n => n != None)) == [None, Some(2)]
+    assert list.collect(iter.take_while(values, n => n != None)) == [Some(1)]
+    assert list.collect(iter.skip_while("ёж猫ё", c => c != '猫')) == ['猫', 'ё']
+    assert list.collect(iter.take_while("ёж猫ё", c => c != '猫')) == ['ё', 'ж']
+    for size in range(10):
+        for stop in range(12):
+            val source = range(size)
+            val (prefix, suffix) = iter.span(source, n => n < stop)
+            assert list.collect(iter.take_while(source, n => n < stop)) == prefix
+            assert list.collect(iter.skip_while(source, n => n < stop)) == list.collect(suffix)
+
 function spans():
     val (front, tail) = PARTS
     assert front == [0, 1]
@@ -322,6 +355,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
     skipped()
     positions()
     spans()
+    while_items()
     terminals()
     chained()
     pairs()
