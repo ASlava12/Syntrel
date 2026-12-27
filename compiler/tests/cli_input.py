@@ -232,6 +232,22 @@ assert interrupted.calls == 2
 assert reader.find_indexed(inout interrupted, n => n == 3, start = ~0) == Ok(Some((~0, 3)))
 assert interrupted.calls == 3
 
+var mapped = Events()
+assert reader.find_map_indexed(inout mapped, n => Some(f"value {n}")) == Ok(Some((0, "value 1")))
+assert mapped.calls == 1
+assert reader.find_map_indexed(inout mapped, n => Some(n), start = 10) == Err((10, "late"))
+assert mapped.calls == 2
+assert reader.find_map_indexed(inout mapped, n => Some(n * 2), start = ~0) == Ok(Some((~0, 6)))
+assert mapped.calls == 3
+assert reader.find_map_indexed(inout mapped, n => Some(n), start = ~0) == Err((~0, "late"))
+assert mapped.calls == 4
+assert reader.find_map_indexed(inout mapped, n => Some(n), start = ~0) == Ok(None)
+assert mapped.calls == 5
+var skipped = Events()
+assert reader.find_map_indexed(inout skipped, n => Some(n).filter(x => x > 2), start = 50) == Err((51, "late"))
+assert skipped.calls == 2
+assert reader.read(inout skipped) == Ok(Some(3))
+
 var search = Events()
 assert reader.find(inout search, n => n == 1) == Ok(Some(1))
 assert search.calls == 1

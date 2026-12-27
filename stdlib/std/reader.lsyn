@@ -32,6 +32,18 @@ public function find_map[S: Input[Result[T, E]], T, E, U](inout source: S, trans
             return Ok(Some(value))
     return Ok(None)
 
+## Return the first Some with its input position. Count skipped items and stop on a read error.
+public function find_map_indexed[S: Input[Result[T, E]], T, E, U](inout source: S, transform: (T) -> Option[U] effects [], start: UInt[64] = 0) -> Result[Option[(UInt[64], U)], (UInt[64], E)]:
+    with val numbered = enumerate(inout source, start = start):
+        for (index, item) in numbered:
+            match item:
+                case Err(reason):
+                    return Err((index, reason))
+                case Ok(value):
+                    if case Some(mapped) = transform(value):
+                        return Ok(Some((index, mapped)))
+    return Ok(None)
+
 # Consume at most count items. Return the number actually skipped.
 public function skip[T, S: Input[Result[T, E]], E](inout source: S, count: UInt[64]) -> Result[UInt[64], E]:
     var skipped: UInt[64] = 0

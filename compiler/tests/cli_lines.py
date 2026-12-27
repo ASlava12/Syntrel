@@ -110,6 +110,16 @@ with val rows = stdin.lines():
     for command in commands(indexed, "--list-elements", "1"):
         check_open_pipe(command, b"skip\n\nhit\r\nnext\nlast\n")
         check(command, b"skip\n\nhit\r\nnext\nlast\n\xff", b"")
+    projected = root / "projected.lsyn"
+    projected.write_text("""from std import reader, numbers
+with val rows = stdin.lines():
+    assert reader.find_map_indexed(inout rows, s => numbers.parse_int(s).ok(), start = 5) == Ok(Some((7, -42)))
+    assert reader.read(inout rows) == Ok(Some("next"))
+    assert reader.find_map_indexed(inout rows, s => numbers.parse_int(s).ok()) == Ok(Some((0, 7)))
+""")
+    for command in commands(projected, "--list-elements", "1"):
+        check_open_pipe(command, b"skip\n\n-42\r\nnext\n7\n")
+        check(command, b"skip\n\n-42\r\nnext\n7\n\xff", b"")
     maximum = root / "maximum.lsyn"
     maximum.write_text("""from std import reader
 with val rows = stdin.lines():
