@@ -7,10 +7,10 @@ import tempfile
 cli, sample = sys.argv[1:]
 
 
-def execute(path, expected, error=None):
+def execute(path, expected, error=None, *, flags=()):
     binary = root / path.stem
-    subprocess.run([cli, "build", path, binary], check=True, timeout=30)
-    for command in ([cli, "start", path], [cli, "start-jit", path], [binary]):
+    subprocess.run([cli, "build", *flags, path, binary], check=True, timeout=30)
+    for command in ([cli, "start", *flags, path], [cli, "start-jit", *flags, path], [binary]):
         p = subprocess.run(command, input=b"", capture_output=True, timeout=15)
         if p.stdout != expected or p.returncode != int(error is not None) or (
                 error not in p.stderr if error else p.stderr):
@@ -277,6 +277,43 @@ val item = nested([[(2, "X")]], byte)
 assert item == Some("X")
 """)
     execute(source, b"")
+
+    # Element-by-element skipping cannot fit in this instruction budget.
+    # Include the partially consumed cursor, where position + max would wrap.
+    source.write_text("""\
+from std import iter, list
+function skip_test():
+    val max: UInt[64] = 18446744073709551615
+    var bytes = b"abcdefghijklmnopqrstuvwxyz012345"
+    var items = [1, 2, 3, 4]
+    for i in range(15):
+        bytes = bytes + bytes
+        items = items + items
+    assert list.collect(iter.skip(bytes, 1048574)) == [52, 53]
+    assert list.collect(iter.skip(items, 131070)) == [3, 4]
+    assert list.collect(iter.skip(items, 131072)).is_empty()
+    assert list.collect(iter.skip(bytes, 1048577)).is_empty()
+    match items.iter().next():
+        case Some((1, rest)):
+            assert list.collect(iter.skip(rest, 131069)) == [3, 4]
+            assert list.collect(iter.skip(rest, max)).is_empty()
+            assert list.collect_up_to(rest, 2) == [2, 3]
+        case _:
+            assert false
+    val array = array.fill(7, 8192)
+    assert list.collect(iter.skip(array, 8191)) == [7]
+skip_test()
+""")
+    execute(source, b"", flags=("--steps", "5000"))
+    # Skipping a mapped element must still invoke its callback.
+    source.write_text("""\
+from std import iter, list
+function guarded(n: Int) -> Int:
+    assert n != 2, "skipped callback"
+    return n
+ignore list.collect(iter.skip(iter.map([1, 2, 3], guarded), 2))
+""")
+    execute(source, b"", b"skipped callback")
 
     source.write_text((Path(__file__).parent / "fixtures" / "lazy_iter.lsyn").read_text())
     execute(source, b"")

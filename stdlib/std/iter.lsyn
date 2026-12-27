@@ -97,14 +97,22 @@ impl[S, C, T] Iterable[SkipCursor[C, T]] for Skipped[S, C, T]:
     function iter(self: Self) -> SkipCursor[C, T]:
         return SkipCursor::[C, T](self.source.iter(), self.count)
 
+# The compiler specializes this helper for indexed core cursors.
+# For other iterators each skipped step may itself perform work or fail.
+function skip_prefix[C: Iterator[T], T](source: C, count: UInt[64]) -> Option[C]:
+    var cursor = source
+    var remaining = count
+    while remaining > 0:
+        val (_, rest) = cursor.next()?
+        cursor = rest
+        remaining -= 1
+    return Some(cursor)
+
 impl[C, T] Iterator[T] for SkipCursor[C, T]:
     function next(self: Self) -> Option[(T, Self)]:
         var cursor = self.cursor
-        var remaining = self.remaining
-        while remaining > 0:
-            val (_, rest) = cursor.next()?
-            cursor = rest
-            remaining -= 1
+        if self.remaining > 0:
+            cursor = skip_prefix::[C, T](cursor, self.remaining)?
         val (item, tail) = cursor.next()?
         return Some((item, SkipCursor::[C, T](tail, 0)))
 

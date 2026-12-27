@@ -10733,6 +10733,10 @@ void PreparedProgram::request(Specializations pending,const Limits& limits) {
                     check_json_target(request.arguments.at(0),deserialized_fields,request.span);
                 if (pattern.derive_json==Definition::JsonDerivation::Decode)
                     return expansion.expand(json_decoder(pattern,request.arguments.at(0),deserialized_fields,request.span),name);
+                if (!request.arguments.empty()) {
+                    if (auto fast=indexed_skip_prefix(pattern,request.arguments.at(0)))
+                        return expansion.expand(*fast,name);
+                }
                 return expansion.expand(pattern,name);
             }();
             signatures.emplace(name,signature(def,limits));
