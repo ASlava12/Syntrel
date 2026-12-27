@@ -47,6 +47,10 @@ syntrel_big* syntrel_big_range_advance(syntrel_big_context*,const syntrel_big* c
     const syntrel_big* stop,const syntrel_big* step,uint32_t step_width,int32_t step_signed,const uint8_t* fixed_step);
 int32_t syntrel_big_range_advance_fixed(const syntrel_big* step,uint32_t width,int32_t is_signed,
     const uint8_t* current,const uint8_t* stop,uint8_t* output);
+syntrel_big* syntrel_big_range_advance_by(syntrel_big_context*,const syntrel_big* current,
+    const syntrel_big* stop,const syntrel_big* step,uint32_t step_width,int32_t step_signed,const uint8_t* fixed_step,uint64_t count);
+int32_t syntrel_big_range_advance_fixed_by(const syntrel_big* step,uint32_t width,int32_t is_signed,
+    const uint8_t* current,const uint8_t* stop,uint8_t* output,uint64_t count);
 int32_t syntrel_big_compare(const syntrel_big*,const syntrel_big*);
 /* Compare to compiler-owned little-endian unsigned magnitude bytes.
  * Canonical magnitude has no trailing zero bytes; zero has size 0.

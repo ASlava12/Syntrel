@@ -2553,23 +2553,24 @@ class Generator {
             b_.CreateAlignedStore(b_.CreateZExtOrTrunc(value,packed),slot,llvm::Align(1));
             return slot;
         };
+        auto* count=args.size()==4?args[3]:b_.getInt64(1);
         if (t.is_big_integer()) {
             bool dynamic=stride.is_big_integer();
-            auto* value=runtime("syntrel_big_range_advance",ptr(),{ptr(),ptr(),ptr(),ptr(),i32(),i32(),ptr()},
+            auto* value=runtime("syntrel_big_range_advance_by",ptr(),{ptr(),ptr(),ptr(),ptr(),i32(),i32(),ptr(),i64()},
                 {runtime_context_,args[0],args[1],dynamic?args[2]:null(),
                  b_.getInt32(dynamic?0:stride.bits),b_.getInt32(stride.is_signed()),
-                 dynamic?null():pack(args[2],stride)});
+                 dynamic?null():pack(args[2],stride),count});
             return checked_big(value,error_site,location,return_type);
         }
         if (stride.is_big_integer()) {
             auto* output=entry_alloca(packed_type(t),"range.output");
-            auto* code=runtime("syntrel_big_range_advance_fixed",i32(),{ptr(),i32(),i32(),ptr(),ptr(),ptr()},
-                {args[2],b_.getInt32(t.bits),b_.getInt32(t.is_signed()),pack(args[0],t),pack(args[1],t),output});
+            auto* code=runtime("syntrel_big_range_advance_fixed_by",i32(),{ptr(),i32(),i32(),ptr(),ptr(),ptr(),i64()},
+                {args[2],b_.getInt32(t.bits),b_.getInt32(t.is_signed()),pack(args[0],t),pack(args[1],t),output,count});
             guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,return_type);
             return b_.CreateZExtOrTrunc(b_.CreateAlignedLoad(packed_type(t),output,llvm::Align(1)),ty(t));
         }
         unsigned width=std::max(t.bits+static_cast<unsigned>(!t.is_signed()),
-            stride.bits+static_cast<unsigned>(!stride.is_signed()))+1;
+            stride.bits+static_cast<unsigned>(!stride.is_signed())+(args.size()==4?64:0))+1;
         auto* wide=llvm::IntegerType::get(context_,width);
         auto extend=[&](llvm::Value* value,const Type& type) {
             return type.is_signed()?b_.CreateSExt(value,wide):b_.CreateZExt(value,wide);
@@ -2578,6 +2579,7 @@ class Generator {
         auto* zero=llvm::ConstantInt::get(wide,0);
         guard(b_.CreateICmpNE(step,zero),error_site,location,SYNTREL_RANGE_STEP,return_type);
         auto* descending=b_.CreateICmpSLT(step,zero);
+        if (args.size()==4) step=b_.CreateMul(step,b_.CreateZExt(count,wide));
         auto* candidate=b_.CreateAdd(current,step);
         auto* finished=b_.CreateSelect(descending,
             b_.CreateOr(b_.CreateICmpSLE(current,stop),b_.CreateICmpSLE(candidate,stop)),

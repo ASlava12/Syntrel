@@ -6679,7 +6679,7 @@ private:
             return {ExprKind::Tuple,pair,{std::move(value),std::move(after)},{},{},{},s};
         }
         if (name=="<core:range_advance>" && !receiver && !bare) {
-            if (input.args.size()!=3 || !input.labels.empty() || !input.specialization.empty())
+            if ((input.args.size()!=3 && input.args.size()!=4) || !input.labels.empty() || !input.specialization.empty())
                 fail("E_HIR","invalid internal range advancement",s);
             auto current=expr(input.args[0],nesting+1);
             auto stop=expr(input.args[1],nesting+1,&current.type);
@@ -6687,7 +6687,12 @@ private:
             if (!current.type.is_integer() || current.type!=stop.type || !step.type.is_integer())
                 fail("E_TYPE","range endpoints must share an exact integer type and step must be integer",s);
             auto type=current.type;
-            return {ExprKind::RangeAdvance,std::move(type),{std::move(current),std::move(stop),std::move(step)}, {},{}, {},s};
+            std::vector<Expression> args{std::move(current),std::move(stop),std::move(step)};
+            if (input.args.size()==4) {
+                auto count=Type::natural(64);
+                args.push_back(expr(input.args[3],nesting+1,&count));
+            }
+            return {ExprKind::RangeAdvance,std::move(type),std::move(args), {},{}, {},s};
         }
         if (!receiver && !bare && !signatures_.contains(name) &&
             (name=="console.write" || name=="console.write_line" || name=="console.write_bytes" ||

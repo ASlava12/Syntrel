@@ -305,6 +305,34 @@ function skip_test():
 skip_test()
 """)
     execute(source, b"", flags=("--steps", "5000"))
+    source.write_text("""\
+from std import iter, list
+const LAST = list.collect(iter.skip(range(1000000000), 999999998))
+function check_ranges(max: UInt[64]):
+    assert LAST == [999999998, 999999999]
+    assert list.collect(iter.skip(range(1000000000), 999999998)) == LAST
+    val negative: Int = -3
+    assert list.collect(iter.skip(range(3000000001, -3, negative), 1000000000)) == [1, -2]
+    assert list.collect(iter.skip(range(0, 100000000000000000000, 5), max) |> iter.limit(it, 1)) == [92233720368547758075]
+    val high: UInt[8] = 255
+    val low: UInt[8] = 0
+    val stride: Int[8] = -128
+    assert list.collect(iter.skip(range(high, low, stride), 1)) == [127]
+    assert list.collect(iter.skip(range(high, low, stride), max)).is_empty()
+    assert list.collect(iter.skip(range(high, low, negative), 84)) == [3]
+    assert list.collect(iter.skip(range(low, high, negative), 1)).is_empty()
+    val start: Int[64] = -9223372036854775808
+    val stop: Int[64] = 9223372036854775807
+    assert list.collect(iter.skip(range(start, stop), max - 1)) == [9223372036854775806]
+    assert list.collect(iter.skip(range(start, stop), max)).is_empty()
+    match range(0, 20, 3).next():
+        case Some((0, tail)):
+            assert list.collect(iter.skip(tail, 4)) == [15, 18]
+        case _:
+            assert false
+check_ranges(18446744073709551615)
+""")
+    execute(source, b"", flags=("--steps", "2000"))
     # Skipping a mapped element must still invoke its callback.
     source.write_text("""\
 from std import iter, list

@@ -185,6 +185,8 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_big_write_fixed);
         REGISTER(syntrel_big_range_advance);
         REGISTER(syntrel_big_range_advance_fixed);
+        REGISTER(syntrel_big_range_advance_by);
+        REGISTER(syntrel_big_range_advance_fixed_by);
         REGISTER(syntrel_big_negative);
         REGISTER(syntrel_big_to_decimal);
         REGISTER(syntrel_big_count);

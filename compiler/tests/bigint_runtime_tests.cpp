@@ -208,6 +208,25 @@ void bounded_ranges() {
             check(output==static_cast<uint8_t>(expected),"dynamic range exact output");
             check(syntrel_big_transfer(ctx.get(),nullptr,0,&result,1)==SYNTREL_OK,"range result released");
         }
+        // A short signed range always ends within 255 single steps.
+        for (uint64_t count:{uint64_t(2),uint64_t(7),UINT64_MAX}) {
+            int target=a;
+            for (uint64_t i=0;i<count && target!=b && s;++i)
+                target=s<0?std::max(b,target+s):std::min(b,target+s);
+            output=0x55;
+            status=syntrel_big_range_advance_fixed_by(sv,8,1,&ab,&bb,&output,count);
+            check(status==(s?SYNTREL_OK:SYNTREL_RANGE_STEP),"multi-step mixed range status");
+            check(output==(s?static_cast<uint8_t>(target):uint8_t(0x55)),"multi-step mixed range result");
+            auto* result=syntrel_big_range_advance_by(ctx.get(),av,bv,sv,0,0,nullptr,count);
+            if (!s) {
+                check(!result && syntrel_big_status(ctx.get())==SYNTREL_RANGE_STEP,"multi-step zero stride");
+                continue;
+            }
+            check(result && syntrel_big_live(ctx.get())==32,"wide delta within register budget");
+            syntrel_big_write_fixed(result,8,&output);
+            check(output==static_cast<uint8_t>(target),"multi-step exact output");
+            check(syntrel_big_transfer(ctx.get(),nullptr,0,&result,1)==SYNTREL_OK,"multi-step result released");
+        }
         syntrel_big* all[]={av,bv,sv};
         check(syntrel_big_transfer(ctx.get(),nullptr,0,all,3)==SYNTREL_OK &&
             syntrel_big_live(ctx.get())==0,"range context reuse bounded");

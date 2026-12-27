@@ -137,14 +137,22 @@ Program build() {
 std::optional<Definition> indexed_skip_prefix(const Definition& pattern,const Type& cursor) {
     if (pattern.span.file!="<std.iter>" || pattern.name!="std::iter::skip_prefix" ||
         pattern.parameters.size()!=2 || pattern.generic_parameters.size()!=2 ||
-        cursor.kind!=TypeKind::Struct || cursor.nominal!="SequenceCursor" ||
+        cursor.kind!=TypeKind::Struct ||
         cursor.type_arguments.size()!=2 || cursor.contains_result()) return {};
-    const auto& source=cursor.type_arguments[0];
-    if (!source.is_collection() && source!=Type::bytes()) return {};
     auto project=[&](std::string member) {
         return Expr{ExprKind::Field,{name(pattern.parameters[0].name)},std::move(member),{},core};
     };
     auto count=name(pattern.parameters[1].name);
+    if (cursor.nominal=="Range") {
+        // An exhausted cursor and None both end SkipCursor.next immediately.
+        auto current=call("<core:range_advance>",{project("current"),project("stop"),project("step"),count});
+        auto after=call("Range",{std::move(current),project("stop"),project("step")});
+        auto result=pattern;
+        result.body={ret(call("Some",{std::move(after)}))};
+        return result;
+    }
+    const auto& source=cursor.type_arguments[0];
+    if (cursor.nominal!="SequenceCursor" || (!source.is_collection() && source!=Type::bytes())) return {};
     auto after=call("SequenceCursor",{project("source"),binary(ExprKind::Add,project("position"),count)});
     after.specialization=cursor.type_arguments;
     auto result=pattern;

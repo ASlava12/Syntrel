@@ -89,15 +89,6 @@ int compare_number(const Number& a,const Number& b) {
     int order=compare_mag(a.mag,b.mag);
     return a.neg?-order:order;
 }
-Number range_advance(const Number& current,const Number& stop,const Number& step) {
-    // Check remaining mathematical distance before adding, avoiding even
-    // an out-of-domain temporary candidate on the terminating step.
-    auto order=compare_number(current,stop);
-    if (step.neg?order<=0:order>=0) return stop;
-    auto distance=step.neg?add(current,stop,true):add(stop,current,true);
-    if (compare_mag(step.mag,distance.mag)>=0) return stop;
-    return add(current,step);
-}
 Magnitude left_mag(const Magnitude& a,uint32_t n) {
     if (a.empty()) return {};
     auto whole=n/32, bits=n%32;
@@ -128,6 +119,23 @@ Magnitude multiply_mag(const Magnitude& a,const Magnitude& b) {
     }
     trim(out);
     return out;
+}
+Number range_advance(const Number& current,const Number& stop,const Number& step,uint64_t count) {
+    // Check remaining mathematical distance before adding, avoiding even
+    // an out-of-domain temporary candidate on the terminating step.
+    auto order=compare_number(current,stop);
+    if (step.neg?order<=0:order>=0) return stop;
+    auto distance=step.neg?add(current,stop,true):add(stop,current,true);
+    if (!count) return current;
+    if (count!=1) {
+        Magnitude factor{static_cast<Word>(count),static_cast<Word>(count>>32)};
+        trim(factor);
+        Number delta{step.neg,multiply_mag(step.mag,factor)};
+        if (compare_mag(delta.mag,distance.mag)>=0) return stop;
+        return add(current,delta);
+    }
+    if (compare_mag(step.mag,distance.mag)>=0) return stop;
+    return add(current,step);
 }
 std::pair<Magnitude,Magnitude> div_mag(const Magnitude& a,const Magnitude& b) {
     if (compare_mag(a,b)<0) return {{},a};
@@ -391,6 +399,14 @@ syntrel_big* syntrel_big_shift(syntrel_big_context* ctx,int32_t left,const syntr
 }
 syntrel_big* syntrel_big_range_advance(syntrel_big_context* ctx,const syntrel_big* current,
     const syntrel_big* stop,const syntrel_big* step,uint32_t step_width,int32_t step_signed,const uint8_t* fixed_step) {
+    return syntrel_big_range_advance_by(ctx,current,stop,step,step_width,step_signed,fixed_step,1);
+}
+int32_t syntrel_big_range_advance_fixed(const syntrel_big* step,uint32_t width,int32_t sign,
+    const uint8_t* current,const uint8_t* stop,uint8_t* output) {
+    return syntrel_big_range_advance_fixed_by(step,width,sign,current,stop,output,1);
+}
+syntrel_big* syntrel_big_range_advance_by(syntrel_big_context* ctx,const syntrel_big* current,
+    const syntrel_big* stop,const syntrel_big* step,uint32_t step_width,int32_t step_signed,const uint8_t* fixed_step,uint64_t count) {
     return guarded(ctx,[&]()->syntrel_big* {
         if (!current || !stop || (!step && (!step_width || step_width>maximum_bigint_bits || !fixed_step ||
             !valid_padding(step_width,fixed_step)))) return fail(ctx,SYNTREL_BAD_ARGUMENT);
@@ -398,16 +414,16 @@ syntrel_big* syntrel_big_range_advance(syntrel_big_context* ctx,const syntrel_bi
         if (!step) converted=from_bytes(step_width,step_signed!=0,fixed_step);
         const auto& stride=step?step->number:converted;
         if (stride.mag.empty()) return fail(ctx,SYNTREL_RANGE_STEP);
-        return make(ctx,range_advance(current->number,stop->number,stride));
+        return make(ctx,range_advance(current->number,stop->number,stride,count));
     });
 }
-int32_t syntrel_big_range_advance_fixed(const syntrel_big* step,uint32_t width,int32_t sign,
-    const uint8_t* current,const uint8_t* stop,uint8_t* output) {
+int32_t syntrel_big_range_advance_fixed_by(const syntrel_big* step,uint32_t width,int32_t sign,
+    const uint8_t* current,const uint8_t* stop,uint8_t* output,uint64_t count) {
     if (!step || !width || width>maximum_bigint_bits || !current || !stop || !output ||
         !valid_padding(width,current) || !valid_padding(width,stop)) return SYNTREL_BAD_ARGUMENT;
     if (step->number.mag.empty()) return SYNTREL_RANGE_STEP;
     try {
-        auto n=range_advance(from_bytes(width,sign!=0,current),from_bytes(width,sign!=0,stop),step->number);
+        auto n=range_advance(from_bytes(width,sign!=0,current),from_bytes(width,sign!=0,stop),step->number,count);
         auto bits=signed_bits(n);
         syntrel_big value{std::move(n),bits};
         syntrel_big_write_fixed(&value,width,output);return SYNTREL_OK;

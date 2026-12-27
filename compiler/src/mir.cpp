@@ -1216,7 +1216,8 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         for (std::size_t i=1;i<args.size();++i) if (!args[i].is_integer()) fail("slice bound must be integer",s);
         expect(inst.result.type,inst.op==Op::TrySlice?Type::slice_result(args[0].slice_type()):args[0].slice_type(),s);break;
     case Op::RangeAdvance:
-        arity(3);
+        if (args.size()==4) expect(args[3],Type::natural(64),s);
+        else arity(3);
         if (!args[0].is_integer() || !args[2].is_integer()) fail("range advancement requires integers",s);
         expect(args[1],args[0],s);expect(inst.result.type,args[0],s);break;
     case Op::TrimText: case Op::AsciiLower:

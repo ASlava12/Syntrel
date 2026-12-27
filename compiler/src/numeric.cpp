@@ -450,11 +450,12 @@ Value evaluate(Op op,Type result,std::span<const Value* const> args,const Span& 
         unsigned width=1;
         for (auto* operand:args)
             width=std::max(width,operand->bits.getBitWidth()+static_cast<unsigned>(!operand->type.is_signed()));
-        ++width;
+        width+=args.size()==4?65:1;
         auto extend=[&](const Value& v) {return v.type.is_signed()?v.bits.sext(width):v.bits.zext(width);};
         auto current=extend(a),stop=extend(*args[1]),step=extend(*args[2]);
         if (step.isZero()) throw Diagnostic("E_RANGE_STEP","range step must not be zero",span);
         bool descending=step.isNegative();
+        if (args.size()==4) step*=extend(*args[3]);
         auto candidate=current+step;
         if (descending?(current.sle(stop)||candidate.sle(stop)):(current.sge(stop)||candidate.sge(stop)))
             candidate=stop;
