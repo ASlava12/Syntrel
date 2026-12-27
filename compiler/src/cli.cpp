@@ -780,6 +780,31 @@ public:
         return true;
     }
     using Methods=std::map<std::string,const hir::Definition*,std::less<>>;
+    // Type help can inspect an extension before a concrete receiver exists.
+    // Resolve the target in its defining file, not through the user's alias.
+    template<class Visit>
+    void named_methods(std::string_view owner,const hir::Program& library,Visit visit) const {
+        if (owner.empty()) return;
+        for (const auto* program:{&declarations_,&library}) for (const auto& group:program->method_groups) {
+            if (group.target.nominal.empty()) continue;
+            auto target=program->namespaces?program->namespaces->lookup(group.target.nominal,group.span):group.target.nominal;
+            if (target!=owner) continue;
+            for (const auto& method:group.methods)
+                visit(method,group.target);
+        }
+    }
+    static bool instance_method(const hir::Definition& method) {
+        return !method.parameters.empty() && method.parameters.front().name=="self";
+    }
+    template<class Visit>
+    void type_methods(std::string_view owner,Visit visit) const {
+        // Type help includes specialized extensions. Concrete values still
+        // use core_receiver to reject methods on incompatible nested types.
+        for (const auto& group:hir::core_methods_program().method_groups)
+            if (group.target.nominal==owner)
+                for (const auto& method:group.methods) visit(method,group.target);
+        named_methods(owner,library_,visit);
+    }
     Methods methods(const Type& type,const hir::Program& library) const {
         Methods result;
         auto builtin=[&](std::initializer_list<const char*> names) {
@@ -790,22 +815,16 @@ public:
             if (!core_receiver(group,group.target,type)) continue;
             for (const auto& method:group.methods) result.emplace(method.name,&method);
         }
-        for (const auto* program:{&declarations_,&library}) for (const auto& group:program->method_groups) {
-            if (hir::local_extension_target(type)) {
-                if (program!=&declarations_) continue;
-                for (const auto& method:group.methods) {
-                    auto found=primitive_receivers_.find({method.span.file,method.span.begin});
-                    if (found!=primitive_receivers_.end() && found->second==type)
-                        result[method.name]=&method;
-                }
-                continue;
-            }
-            if (group.target.nominal.empty()) continue;
-            auto owner=program->namespaces?program->namespaces->lookup(group.target.nominal,group.span):group.target.nominal;
-            if (owner!=type.nominal) continue;
-            for (const auto& method:group.methods)
-                if (!method.parameters.empty() && method.parameters.front().name=="self")
+        if (hir::local_extension_target(type)) {
+            for (const auto& group:declarations_.method_groups) for (const auto& method:group.methods) {
+                auto found=primitive_receivers_.find({method.span.file,method.span.begin});
+                if (found!=primitive_receivers_.end() && found->second==type)
                     result[method.name]=&method;
+            }
+        } else {
+            named_methods(type.nominal,library,[&](const auto& method,const Type&) {
+                if (instance_method(method)) result[method.name]=&method;
+            });
         }
         return result;
     }
@@ -972,6 +991,9 @@ public:
             if (!path.empty()) {
                 try {
                     auto name=spaces?spaces->lookup(path,{"<repl>",0,0}):std::string(path);
+                    type_methods(name,[&](const auto& method,const Type&) {
+                        if (help || !instance_method(method)) add(method.name);
+                    });
                     for (const auto* program:{&declarations_,&library_})
                         for (const auto& def:program->enums) if (def.name==name)
                             for (const auto& variant:def.variants) add(variant.name);
@@ -987,7 +1009,9 @@ public:
         for (const auto& f:declarations_.functions) add(f.name);
         for (const auto& d:declarations_.structures) add(d.name);
         for (const auto& d:declarations_.enums) add(d.name);
-        if (!help) {
+        if (help) {
+            for (const auto& group:hir::core_methods_program().method_groups) add(group.target.nominal);
+        } else {
             for (const auto& type:builtin_sums) add(type.nominal);
             for (const auto& d:declarations_.constants) add(d.name);
             for (const auto& d:declarations_.aliases) add(d.name);
@@ -1185,6 +1209,31 @@ public:
                         auto selected=std::string_view(name).substr(def.name.size()+1);
                         for (const auto& item:def.variants) if (item.name==selected) return variant(item);
                     }
+                }
+            }
+            if (dot==query.npos) {
+                bool found=false;
+                for (const auto& group:hir::core_methods_program().method_groups) {
+                    if (group.target.nominal!=name) continue;
+                    std::cout<<group.target.display()<<'\n';
+                    for (const auto& method:group.methods) std::cout<<"  "<<method.name<<'\n';
+                    found=true;
+                }
+                if (found) return;
+            } else {
+                auto split=name.rfind('.');
+                if (split!=name.npos) {
+                    auto owner=std::string_view(name).substr(0,split);
+                    auto member=std::string_view(name).substr(split+1);
+                    bool found=false;
+                    type_methods(owner,[&](const auto& method,const Type& target) {
+                        if (method.name!=member) return;
+                        describe(method);
+                        if (!target.type_arguments.empty())
+                            std::cout<<"Self = "<<target.display()<<'\n';
+                        found=true;
+                    });
+                    if (found) return;
                 }
             }
             if (name=="range") {
@@ -1524,7 +1573,7 @@ int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
                 else if (command.starts_with(":steps ")) repl.steps(command.substr(7));
                 else if (command==":type" || command.starts_with(":type ")) repl.inspect(Repl::CellMode::InspectType,command.substr(5),file,source);
                 else if (command==":effects" || command.starts_with(":effects ")) repl.inspect(Repl::CellMode::InspectEffects,command.substr(8),file,source);
-                else if (command==":help") std::cout<<":help name, :help expression.method, :complete prefix, :type expression, :effects expression, :mode [interpret|jit], :stats, :steps [N|off], :limits [name N|off], :modules, :reload, :vars, :replace name = expression, :drop name [name ...], :reset, :quit\n";
+                else if (command==":help") std::cout<<":help name, :help Type.method, :help expression.method, :complete prefix, :type expression, :effects expression, :mode [interpret|jit], :stats, :steps [N|off], :limits [name N|off], :modules, :reload, :vars, :replace name = expression, :drop name [name ...], :reset, :quit\n";
                 else if (command.starts_with(":help ")) repl.help(command.substr(6),file,source);
                 else throw Diagnostic("E_REPL_COMMAND","commands are :help, :type expression, :effects expression, :mode [interpret|jit], :stats, :steps [N|off], :limits [name N|off], :modules, :reload, :vars, :replace name = expression, :drop name [name ...], :reset and :quit");
             } else {

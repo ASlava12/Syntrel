@@ -91,6 +91,8 @@ try:
     command(':mode j\t')
     command('val word = "ёж"')
     command('wor\t.sca\t()', b"\n2\r\n")
+    command('from std import reader')
+    command(':help reader.Lookahead.read_w\t', b'Collect up to count matching items.')
     command(':help files.read_text("missing").map_e\t', b'T = Text, E = FileError')
     command(':type files.read_text("missing").map_e\t(e => e)', b'Result[Text, FileError]')
     command('[word][0].sca\t()', b'\n2\r\n')

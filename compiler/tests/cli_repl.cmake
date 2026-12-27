@@ -1818,3 +1818,71 @@ Text.rfind_byte_offset(pattern: Text[, stop: UInt[64]]) -> Option[UInt[64]]
 Last UTF-8 byte offset of a match entirely before stop. Invalid boundaries give None.
 Option[UInt[64]].Some(value = 3)
 ]=])
+
+# Type help lists receiver methods even before a cursor can be constructed.
+# Ordinary completion on a type must not suggest instance calls.
+repl([=[from std import reader
+from std.reader import Lookahead as Ahead
+:complete reader.Lookahead.
+:complete :help reader.Lookahead.
+:complete :help Ahead.read_r
+:help Ahead.read_run
+:help reader.Lookahead.peek
+:complete :help reader.Unknown.
+:help reader.Lookahead.item
+]=] 1 [=[peek
+read
+read_if
+read_run
+read_run_by
+read_while
+read_run
+read_run_by
+function read_run[S: Input[Result[T, E]]](inout self: Self, inout source: S, count: UInt[64] = ~0) -> Result[Option[(T, UInt[64])], E]:
+Return one value and its run length without building a list.
+Self = Lookahead[T, E]
+function peek[S: Input[Result[T, E]]](inout self: Self, inout source: S) -> Result[Option[T], E]:
+Inspect the next item or error without consuming it from this cursor.
+Self = Lookahead[T, E]
+]=] "E_NAME.*reader.Lookahead.item")
+
+repl([=[struct Point:
+    x: Int
+
+extend Point:
+    function zero() -> Point:
+        return Point(0)
+    function value(self: Self) -> Int:
+        return self.x
+
+:complete Point.
+:complete :help Point.
+:help Point.value
+:help Point.zero
+val point = Point.zero()
+:complete point.
+]=] 0 [=[zero
+value
+zero
+function value(self: Self) -> Int:
+function zero() -> Point:
+value
+x
+]=])
+
+repl([=[:complete :help Op
+:complete :help Res
+:complete :help Option.tr
+:complete Some(1).tr
+:help Option.transpose
+:help Result.map_error
+]=] 0 [=[Option
+Result
+transpose
+function transpose(self: Self) -> Result[Option[T], E]:
+Move Result outside Option. None becomes Ok(None), and Some(Err(e)) becomes Err(e).
+Self = Option[Result[T, E]]
+function map_error[F](self: Self, transform: (E) -> F effects []) -> Result[T, F]:
+Transform only the error. A successful value passes through unchanged.
+Self = Result[T, E]
+]=])

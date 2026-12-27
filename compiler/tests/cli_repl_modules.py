@@ -10,8 +10,20 @@ def session(root, jit):
     model.parent.mkdir()
     api = root / "api.lsyn"
     original = """module pkg.model
+struct Hidden:
+    code: Int
+
+extend Hidden:
+    function secret(self: Self) -> Int:
+        return self.code
+
 public struct Item[T]:
     value: T
+
+extend[T] Item[T]:
+    ## First method
+    function unwrap(self: Self) -> T:
+        return self.value
 
 public struct Card:
     label: Text
@@ -54,9 +66,13 @@ public function read(x: Item[Int]) -> Int:
              "val items = [Item(12)]\nval token = Shared(1)\nval alias = token\n"
              "val other = {1: 2}\napi.read(items[0])", "13")
         send(":modules", "api", "empty", "pkg.model", "std.collections")
+        send("import pkg.model as model\n:complete :help model.Hidden.\n:complete :help Hidden.\n"
+             ":help model.Hidden.secret\n:complete :help model.Item.", "unwrap")
         send("function current() -> Int:\n    return api.read(Item(12))\n\ncurrent()", "13")
         send('from pkg.model import card\n{"x": card()}', '{"x": pkg::model::Card(label = "visible", ...)}')
         send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
+        send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
+             "function unwrap(self: Self) -> T:", "First method", "Self = Item[T]")
         # Saved function values keep their original code, including transitive calls.
         send("val previous: (Item[Int]) -> Int effects [] = x => api.read(x)")
         updated = original.replace("First", "Second").replace("+ 1", "+ 2")
@@ -66,9 +82,13 @@ public function read(x: Item[Int]) -> Int:
         send("import empty\nimport api\nfrom pkg.model import Item, score\napi.read(items[0])", "13")
         send("import extra\nfrom std import list\napi.read(items[0])", "13")
         send(":help score", "function score(x: Item[Int]) -> Int:", "First version")
+        send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
+             "function unwrap(self: Self) -> T:", "First method", "Self = Item[T]")
         empty.write_text("")
         send(":reload\napi.read(items[0])\ncurrent()\nalias == token\nother", "14", "14", "true", "{1: 2}")
         send(":help score", "function score(x: Item[Int]) -> Int:", "Second version")
+        send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
+             "function unwrap(self: Self) -> T:", "Second method", "Self = Item[T]")
         send("previous(items[0])\ncurrent()", "13", "14")
         model.write_text(original.replace("value: T", "value: T\n    other: Int = 0"))
         send(":reload\napi.read(items[0])", "14")
@@ -77,6 +97,8 @@ public function read(x: Item[Int]) -> Int:
         model.unlink()
         send("from std import numbers\n:reload\ncurrent()", "14")
         send(":help score", "function score(x: Item[Int]) -> Int:", "Second version")
+        send(":complete :help Item.un\n:help Item.unwrap", "unwrap",
+             "function unwrap(self: Self) -> T:", "Second method", "Self = Item[T]")
         model.write_text(original.replace("+ 1", "+ 5"))
         send(":reload\ncurrent()", "17")
         send("import script\ncurrent()", "17")
@@ -93,9 +115,9 @@ public function read(x: Item[Int]) -> Int:
         send(":reload\nvacant.length()", "0")
         send(":quit")
         out, err = proc.communicate(timeout=10)
-        if proc.returncode != 1 or out or err.count("error[") != 6:
+        if proc.returncode != 1 or out or err.count("error[") != 7:
             raise AssertionError((proc.returncode, out, err))
-        for text in ("E_REPL_RELOAD", "binding 'items'", "binding 'vacant'", "unknown_variable",
+        for text in ("E_VISIBILITY", "Hidden", "E_REPL_RELOAD", "binding 'items'", "binding 'vacant'", "unknown_variable",
                      "model.lsyn:", "E_IMPORT", "E_MODULE", "E_ASSERT", "rollback"):
             if text not in err:
                 raise AssertionError((text, err))
@@ -346,3 +368,22 @@ with tempfile.TemporaryFile(mode="w+") as commands:
     assert "E_DIVIDE_ZERO" in proc.stderr and "<repl:301>:1:14" in proc.stderr
     assert "f = x => 299 // x" in proc.stderr
     assert "callable_modules=1\n299\n" in proc.stdout and proc.stdout.count("callable_modules=") == 1
+
+# Every suggested method on the core generic types must have a help page.
+# Specializations are grouped separately in the type overview.
+for options in ([], ["--jit"]):
+    for owner, nested in (("Option", "Option[Result[T, E]]"), ("Result", "Result[Option[T], E]")):
+        def query(text):
+            result = subprocess.run([sys.argv[1], "repl", *options], input=text, text=True,
+                                    capture_output=True, timeout=10)
+            assert result.returncode == 0 and not result.stderr, result
+            return result.stdout.splitlines()
+
+        overview = query(f":help {owner}\n")
+        assert overview[overview.index(nested) + 1] == "  transpose", overview
+        names = query(f":complete :help {owner}.\n")
+        assert names == sorted(line.strip() for line in overview if line.startswith("  ")), names
+        pages = query("".join(f":help {owner}.{name}\n" for name in names))
+        signatures = [line.split()[1].split("(")[0].split("[")[0]
+                      for line in pages if line.startswith("function ")]
+        assert signatures == names, pages
