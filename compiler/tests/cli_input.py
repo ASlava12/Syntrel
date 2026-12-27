@@ -23,6 +23,7 @@ def reject(source, code):
     p = subprocess.run([cli, "check", path], capture_output=True, timeout=10)
     if p.returncode != 1 or f"error[{code}]".encode() not in p.stderr:
         raise AssertionError((source, code, p))
+    return p.stderr
 
 
 with tempfile.TemporaryDirectory() as work:
@@ -85,6 +86,63 @@ function main() -> ExitStatus:
     return ExitStatus(0)
 ''')
     execute(program, [(b"a\nb\nc\n", 0, b"", b"")])
+
+    # Scoped streams have a lifetime, unlike reusable iterable values.
+    for module, args in (("stdin", ""), ("files", '"data"')):
+        for operation in ("lines", "chunks", "text_chunks"):
+            call = f"{module}.{operation}({args})"
+            for expr in (call, f"result.partition_indexed({call})"):
+                line = f"val saved = {expr}"
+                error = reject(f"from std import result\n{line}\n", "E_ACCESS")
+                example = call.replace('"data"', 'path')
+                assert f"for item in {example}:".encode() in error, error
+                assert f"with val rows = {example}:".encode() in error and b"inout rows" in error, error
+                assert f"bad.lsyn:2:{line.index(operation) + 1}".encode() in error, error
+    reject("val saved = stdin.unknown()\n", "E_NAME")
+    program.write_text("""struct Local:
+    value: Int
+extend Local:
+    function lines(self: Self) -> Int:
+        return self.value
+    function chunks(self: Self, size: Int) -> Int:
+        return self.value + size
+
+val stdin = Local(5)
+val files = Local(7)
+assert stdin.lines() == 5
+assert files.chunks(2) == 9
+""")
+    execute(program, [(b"", 0, b"", b"")])
+
+    # Continue after each Err in a user input. A native file open error
+    # instead produces one Err at the initial position, then EOF.
+    program.write_text("""from std import reader
+struct Events:
+    var calls: Int = 0
+
+extend Events:
+    function next(inout self: Self) -> Option[Result[Int, Text]]:
+        self.calls += 1
+        if self.calls > 4:
+            return None
+        if self.calls % 2 == 0:
+            return Some(Err("late"))
+        return Some(Ok(self.calls))
+
+var events = Events()
+assert reader.read(inout events) == Ok(Some(1))
+val parts = reader.partition_indexed(inout events, start = 10)
+assert parts == ([(11, 3)], [(10, "late"), (12, "late")])
+assert events.calls == 5
+val (items, errors) = reader.partition_indexed(inout events)
+assert items.is_empty() and errors.is_empty()
+assert events.calls == 6
+
+val (data, issues) = with val stream = files.lines(""):
+    reader.partition_indexed(inout stream)
+assert data.is_empty() and issues.length() == 1 and issues[0][0] == 0
+""")
+    execute(program, [(b"", 0, b"", b"")])
 
     # The source would run forever if try_fold kept pulling after Err.
     program.write_text('''

@@ -59,6 +59,15 @@ with tempfile.TemporaryDirectory() as work:
 
     for source in root.glob("*.lsyn"):
         run(cli, "check", source.name)
+    source = "numbered_input.lsyn"
+    run(cli, "build", source, "numbered_input")
+    for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "numbered_input",)):
+        for data, status, out, err in (
+                (b"", 0, b"", b""),
+                ("яблоко\r\n\npear".encode(), 0, "1: яблоко\n2: \n3: pear\n".encode(), b""),
+                (b"ok\n\xff\nlater", 1, b"1: ok\n", "Ошибка чтения строки 2: InvalidUtf8\n".encode())):
+            p = subprocess.run(cmd, input=data, capture_output=True, timeout=30, cwd=root)
+            assert (p.returncode, p.stdout, p.stderr) == (status, out, err), p
     run(cli, "build", "balances.lsyn", "balances")
     for cmd in ((cli, "start", "balances.lsyn"), (cli, "start-jit", "balances.lsyn"), (root / "balances",)):
         assert run(*cmd).stdout == "5 -> 15\n-2 -> 13\n4 -> 17\n"

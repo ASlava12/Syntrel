@@ -1,0 +1,15 @@
+from std import reader
+
+# Use this for small, finite inputs. Both lists stay in memory.
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val (lines, errors) = with val rows = stdin.lines():
+        reader.partition_indexed(inout rows, start = 1)
+
+    for (number, line) in lines:
+        stdout.write_line(f"{number}: {line}")?
+    for (number, reason) in errors:
+        stderr.write_line(f"Ошибка чтения строки {number}: {reason}")?
+    if not errors.is_empty():
+        return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

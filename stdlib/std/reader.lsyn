@@ -36,6 +36,18 @@ public function window[T, S: Input[Result[T, E]], E](inout source: S, offset: UI
         return Ok([])
     return read_up_to(inout source, count)
 
+## Consume a finite input through None, keeping the positions of both successes and errors.
+public function partition_indexed[S: Input[Result[T, E]], T, E](inout source: S, start: UInt[64] = 0) -> (List[(UInt[64], T)], List[(UInt[64], E)]):
+    var values: List[(UInt[64], T)] = []
+    var errors: List[(UInt[64], E)] = []
+    for (index, item) in enumerate(source, start):
+        match item:
+            case Ok(value):
+                values.append((index, value))
+            case Err(reason):
+                errors.append((index, reason))
+    return (values, errors)
+
 # Consume a mutable input until next() returns None.
 public function fold[S: Input[T], T, A](inout source: S, initial: A, combine: (A, T) -> A effects []) -> A:
     var accumulator = initial

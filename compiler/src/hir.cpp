@@ -6812,9 +6812,16 @@ private:
         }
         if (constant_calls_ && !signatures_.contains(name)) constant_calls_->request(name,s);
         auto found=callable(name,expected,s);
-        if (found==signatures_.end())
+        if (found==signatures_.end()) {
+            if (!receiver && !bare && stream_source(input)) {
+                auto example=input.name+(input.name.starts_with("stdin.")?"()":"(path)");
+                fail("E_ACCESS",input.name+" opens a scoped reader. Use 'for item in "+example+
+                     ":' or 'with val rows = "+example+":' and pass 'inout rows' to a reader function",
+                     input.callee_span());
+            }
             fail("E_NAME","unknown or ambiguous function/constructor '"+input.name+"'"+
                  (receiver?std::string{}:call_hint(input.name,s)),input.callee_span());
+        }
         return named_call(input,nesting,expected,bare,std::move(receiver),std::move(owner_arguments),acquire,found,name);
     }
     static bool constructor_candidate(const Expr& arg) {
