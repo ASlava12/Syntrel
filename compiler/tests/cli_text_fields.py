@@ -208,6 +208,25 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert list.collect_up_to(words, 1) == ["猫"]
     assert list.collect(words) == ["猫", "🌳"]
     val padding = "PADDING"
+    assert list.collect(text.split_whitespace_n(s, 0)).is_empty()
+    assert list.collect(text.split_whitespace_n("", 1)).is_empty()
+    assert list.collect(text.split_whitespace_n(padding, 1)).is_empty()
+    assert list.collect(text.split_whitespace_n(s, 1)) == ["猫　🌳 "]
+    assert list.collect(text.split_whitespace_n(s, 2)) == ["猫", "🌳 "]
+    assert list.collect(text.split_whitespace_n(s, 3)) == ["猫", "🌳"]
+    assert list.collect(text.split_whitespace_n(s, ~0)) == list.collect(words)
+    val raw = padding + "cat" + padding + "🌳\0\u{200b}" + padding + "tail" + padding
+    val limited: text.SplitWhitespaceN = text.split_whitespace_n(raw, count = 2)
+    if case Some(("cat", rest)) = limited.next():
+        val tail = "🌳\0\u{200b}" + padding + "tail" + padding
+        assert list.collect(rest) == [tail]
+        assert list.collect(rest) == [tail]
+        if case Some((field, done)) = rest.next():
+            assert field == tail and done.next().is_none()
+        else:
+            assert false
+    else:
+        assert false
     assert padding.trim().is_empty()
     assert (padding + "🌳" + padding).trim() == "🌳"
     for row in stdin.lines():
@@ -715,7 +734,10 @@ function main() -> Result[ExitStatus, ConsoleError]:
 @entry
 function main() -> Result[ExitStatus, FileError]:
     for row in stdin.lines():
-        assert list.collect_up_to(text.split_whitespace(row?), 1) == ["first"]
+        val line = row?
+        assert list.collect_up_to(text.split_whitespace(line), 1) == ["first"]
+        assert list.collect_up_to(text.split_whitespace_n(line, 3), 1) == ["first"]
+        assert list.collect(text.split_whitespace_n(line, 1)) == [line]
     return Ok(ExitStatus(0))
 ''')
     for cmd in commands(probe, "--steps", "2000", "--list-elements", "1"):

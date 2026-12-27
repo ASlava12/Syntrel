@@ -196,3 +196,30 @@ impl Iterable[SplitWhitespace] for SplitWhitespace:
 ## Yield nonempty fields separated by one or more Unicode whitespace characters.
 public function split_whitespace(value: Text) -> SplitWhitespace:
     return SplitWhitespace(value, 0)
+
+## Split on runs of Unicode whitespace, keeping the remainder as the final field.
+public struct SplitWhitespaceN:
+    module value: Text
+    module offset: UInt[64]
+    module remaining: UInt[64]
+
+impl Iterator[Text] for SplitWhitespaceN:
+    function next(self: Self) -> Option[(Text, Self)]:
+        if self.remaining == 0:
+            return None
+        val (start, stop) = self.value.next_field_byte_range(self.offset)?
+        if self.remaining == 1:
+            val tail = self.value.slice_bytes(start, self.value.byte_length())?
+            return Some((tail, SplitWhitespaceN("", 0, 0)))
+        val field = self.value.slice_bytes(start, stop)?
+        return Some((field, SplitWhitespaceN(self.value, stop, self.remaining - 1)))
+
+impl Iterable[SplitWhitespaceN] for SplitWhitespaceN:
+    function iter(self: Self) -> SplitWhitespaceN:
+        return self
+
+## Yield at most count nonempty fields. Skip whitespace before each field.
+## At the limit, preserve all whitespace inside and after the last field.
+public function split_whitespace_n(value: Text, count: UInt[64]) -> SplitWhitespaceN:
+    effects []
+    return SplitWhitespaceN(value, 0, count)
