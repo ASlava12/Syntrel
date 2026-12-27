@@ -1,4 +1,4 @@
-from std import iter, list, text
+from std import iter, list, numbers, result, text
 
 struct Probe:
     count: Int
@@ -230,6 +230,38 @@ function scanned():
     assert list.collect(labels) == [">0", ">0>1", ">0>1>2"]
     assert iter.nth(iter.scan([2, 3, 0], 24, (a, n) => a // n), 1) == Some(4)
 
+const CHECKED_TOTALS = result.partition(iter.try_scan([3, 2, 1, 0], 10, check_positive))
+
+function checked_scan():
+    assert CHECKED_TOTALS == ([13, 15], ["stopped at 15"])
+    val scale = 2
+    val scaled = ["4", "5", "x", "0"]
+        |> iter.try_scan(it, 1, (a, s) => numbers.parse_int(s).map(n => a + n * scale))
+    assert result.partition(scaled) == ([9, 19], [numbers.IntParseError.InvalidSyntax])
+    val (empty, errors) = result.partition(iter.try_scan(range(0), 9, check_positive))
+    assert empty.is_empty() and errors.is_empty()
+    val dormant = Probe(0) |> iter.try_scan(it, 9, check_positive) |> iter.limit(it, 0)
+    assert result.partition(dormant) == (empty, errors)
+    val ok = iter.try_scan([4, 3, 2], 1, check_positive)
+    assert result.partition(ok) == ([5, 8, 10], errors)
+    val first = iter.try_scan(Probe(1), 9, check_positive)
+    match first.iter().next():
+        case Some((Err("stopped at 9"), done)):
+            assert done.next().is_none()
+            assert done.next().is_none()
+        case _:
+            assert false
+    val totals = iter.try_scan(Probe(3), 0, check_positive)
+    match totals.iter().next():
+        case Some((Ok(3), rest)):
+            assert result.partition(rest) == ([5], ["stopped at 5"])
+            assert result.partition(rest) == ([5], ["stopped at 5"])
+        case _:
+            assert false
+    assert result.partition(totals) == ([3, 5], ["stopped at 5"])
+    val partial = iter.limit(iter.try_scan(Probe(2), 0, check_positive), 1)
+    assert result.partition(partial) == ([2], errors)
+
 function terminals():
     assert FIRST_NAME == Some(1) and HAS_VALUE and FIRST_ODD == Some(3)
     assert list.index_of([], 2) == None
@@ -387,6 +419,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
     spans()
     while_items()
     scanned()
+    checked_scan()
     terminals()
     chained()
     pairs()

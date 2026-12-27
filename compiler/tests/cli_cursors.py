@@ -348,6 +348,48 @@ ignore list.collect(iter.skip(iter.map([1, 2, 3], guarded), 2))
 
     source.write_text((Path(__file__).parent / "fixtures" / "lazy_iter.lsyn").read_text())
     execute(source, b"")
+    source.write_text("""from std import iter
+function step(a: Int, n: Int) -> Result[Int, Text]:
+    assert n <= 3
+    if n == 3:
+        return Err("end")
+    return Ok(a + n)
+var count = 0
+for item in iter.try_scan(range(1000000000), 0, step):
+    if count == 3:
+        assert item == Err("end")
+    else:
+        assert item == Ok(count * (count + 1) // 2)
+    count += 1
+assert count == 4
+""")
+    execute(source, b"", flags=("--list-elements", "1"))
+    # A lazy map creates only the requested results. An eager list would
+    # discard already-created errors from the tail on the first failure.
+    parse_steps = """from std import iter, numbers, result
+function combine(a: Int, x: Result[Int, numbers.IntParseError]) -> Result[Int, numbers.IntParseError]:
+    return Ok(a + x?)
+val inputs = iter.map(["2", "x", "y"], numbers.parse_int)
+val (ok, errors) = result.partition(iter.try_scan(inputs, 10, combine))
+assert ok == [12] and errors == [numbers.IntParseError.InvalidSyntax]
+"""
+    source.write_text(parse_steps)
+    execute(source, b"")
+    reject(parse_steps.replace("iter.map(", "list.map(").replace("import iter,", "import iter, list,"),
+           b"E_MUST_USE")
+    reject("""from std import iter
+function add(total: Int, n: Int) -> Result[Int, Text]:
+    return Ok(total + n)
+for step in iter.try_scan([3, 2, 1], 0, add):
+    pass
+""", b"E_MUST_USE")
+    reject("from std import iter\nignore iter.try_scan([1], 0, (a, n) => a + n)\n", b"E_TYPE")
+    reject("""from std import iter
+function noisy(total: Int, n: Int) -> Result[Int, Text]:
+    ignore stdout.write_line(f"{n}")
+    return Ok(total + n)
+ignore iter.try_scan(range(2), 0, noisy)
+""", b"E_EFFECT")
     reject("""from std import iter
 ignore iter.contains(b"abc", 256)
 """, b"E_LITERAL")

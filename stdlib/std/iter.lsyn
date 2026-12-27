@@ -235,6 +235,40 @@ impl[C, T, A] Iterator[A] for ScanCursor[C, T, A]:
 public function scan[S: Iterable[C], C: Iterator[T], T, A](source: S, initial: A, combine: (A, T) -> A effects []) -> Scanned[S, C, T, A]:
     return Scanned::[S, C, T, A](source, initial, combine)
 
+public struct TryScanned[S, C, T, A, E]:
+    module source: S
+    module initial: A
+    module combine: (A, T) -> Result[A, E] effects []
+
+public enum TryScanCursor[C, T, A, E]:
+    Active(cursor: C, accumulator: A, combine: (A, T) -> Result[A, E] effects [])
+    Done
+
+impl[S: Iterable[C], C, T, A, E] Iterable[TryScanCursor[C, T, A, E]] for TryScanned[S, C, T, A, E]:
+    function iter(self: Self) -> TryScanCursor[C, T, A, E]:
+        return TryScanCursor.Active(self.source.iter(), self.initial, self.combine)
+
+impl[C, T, A, E] Iterable[TryScanCursor[C, T, A, E]] for TryScanCursor[C, T, A, E]:
+    function iter(self: Self) -> Self:
+        return self
+
+impl[C: Iterator[T], T, A, E] Iterator[Result[A, E]] for TryScanCursor[C, T, A, E]:
+    function next(self: Self) -> Option[(Result[A, E], Self)]:
+        match self:
+            case TryScanCursor.Done:
+                return None
+            case TryScanCursor.Active(cursor, accumulator, combine):
+                val (item, rest) = cursor.next()?
+                match combine(accumulator, item):
+                    case Ok(updated):
+                        return Some((Ok(updated), TryScanCursor.Active(rest, updated, combine)))
+                    case Err(reason):
+                        return Some((Err(reason), TryScanCursor.Done))
+
+## Yield each successful update, then the first error once and stop.
+public function try_scan[S: Iterable[C], C: Iterator[T], T, A, E](source: S, initial: A, combine: (A, T) -> Result[A, E] effects []) -> TryScanned[S, C, T, A, E]:
+    return TryScanned::[S, C, T, A, E](source, initial, combine)
+
 ## Update an accumulator in traversal order. An empty source returns initial.
 public function fold[S: Iterable[C], C: Iterator[T], T, A](source: S, initial: A, combine: (A, T) -> A effects []) -> A:
     var accumulator = initial

@@ -1,0 +1,17 @@
+from std import iter, numbers
+
+function apply_change(balance: Int, change: Text) -> Result[Int, Text]:
+    effects []
+    val amount = numbers.parse_int(change).map_error(_ => f"Ожидалось число, получено «{change}»")?
+    return Ok(balance + amount)
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    for step in iter.try_scan(args, 10, apply_change):
+        match step:
+            case Ok(balance):
+                stdout.write_line(f"Остаток: {balance}")?
+            case Err(message):
+                stderr.write_line(message)?
+                return Ok(ExitStatus(2))
+    return Ok(ExitStatus(0))

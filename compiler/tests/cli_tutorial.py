@@ -145,6 +145,17 @@ with tempfile.TemporaryDirectory() as work:
         p = run(*cmd)
         assert p.stdout == "0\n4\n16\n36\n" and not p.stderr, p
 
+    source = "checked_balances.lsyn"
+    run(cli, "build", source, "checked_balances")
+    for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "checked_balances",)):
+        p = run(*cmd)
+        assert not p.stdout and not p.stderr, p
+        prefix = "Остаток: 15\nОстаток: 13\n"
+        p = run(*cmd, "5", "-2", "4")
+        assert p.stdout == prefix + "Остаток: 17\n" and not p.stderr, p
+        p = run(*cmd, "5", "-2", "x", "4", "y", status=2)
+        assert p.stdout == prefix and p.stderr == "Ожидалось число, получено «x»\n", p
+
     source = "sum_squares.lsyn"
     budget = ("--list-elements", "1")
     run(cli, "build", *budget, source, "sum_squares")
