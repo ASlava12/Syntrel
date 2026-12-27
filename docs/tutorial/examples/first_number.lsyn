@@ -1,0 +1,19 @@
+from std import reader, numbers, text
+
+function first_number() -> Result[Option[Int], FileError]:
+    with val rows = stdin.lines():
+        if case Some(_) = reader.find(inout rows, line => line == "data")?:
+            return reader.find_map(inout rows, line => numbers.parse_int(text.trim(line)).ok())
+    return Ok(None)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    match first_number():
+        case Ok(Some(number)):
+            stdout.write_line(f"{number}")?
+        case Ok(None):
+            stdout.write_line("Нет числа")?
+        case Err(reason):
+            stderr.write_line(f"Ошибка чтения: {reason}")?
+            return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

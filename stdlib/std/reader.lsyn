@@ -5,6 +5,20 @@ from std.collections import Map, GroupLimit
 public function read[T, S: Input[Result[T, E]], E](inout source: S) -> Result[Option[T], E]:
     return source.next().transpose()
 
+## Consume through the first match or error. Leave the following item unread.
+public function find[S: Input[Result[T, E]], T, E](inout source: S, predicate: (T) -> Bool effects []) -> Result[Option[T], E]:
+    while case Some(item) = read(inout source)?:
+        if predicate(item):
+            return Ok(Some(item))
+    return Ok(None)
+
+## Return the first successful projection. A source error stops the search.
+public function find_map[S: Input[Result[T, E]], T, E, U](inout source: S, transform: (T) -> Option[U] effects []) -> Result[Option[U], E]:
+    while case Some(item) = read(inout source)?:
+        if case Some(value) = transform(item):
+            return Ok(Some(value))
+    return Ok(None)
+
 # Consume at most count items. Return the number actually skipped.
 public function skip[T, S: Input[Result[T, E]], E](inout source: S, count: UInt[64]) -> Result[UInt[64], E]:
     var skipped: UInt[64] = 0

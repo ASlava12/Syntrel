@@ -73,6 +73,19 @@ with tempfile.TemporaryDirectory() as work:
                     (b"x\n" * 256, 0, b"".join(f"{i}: x\n".encode() for i in range(1, 257)), b"")):
                 p = subprocess.run(cmd, input=data, capture_output=True, timeout=30, cwd=root)
                 assert (p.returncode, p.stdout, p.stderr) == (status, out, err), p
+    source = "first_number.lsyn"
+    run(cli, "build", source, "first_number")
+    for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "first_number",)):
+        for data, status, out, err in (
+                (b"", 0, "Нет числа\n", ""),
+                (b"42\n", 0, "Нет числа\n", ""),
+                (b"data\nno", 0, "Нет числа\n", ""),
+                (b"1\ndata\r\nno\n -42 \n99\n", 0, "-42\n", ""),
+                (b"data\n0\n\xff", 0, "0\n", ""),
+                (b"\xff\ndata\n42", 1, "", "Ошибка чтения: InvalidUtf8\n"),
+                (b"data\n\xff\n42", 1, "", "Ошибка чтения: InvalidUtf8\n")):
+            p = subprocess.run(cmd, input=data, capture_output=True, timeout=15, cwd=root)
+            assert (p.returncode, p.stdout, p.stderr) == (status, out.encode(), err.encode()), p
     run(cli, "build", "balances.lsyn", "balances")
     for cmd in ((cli, "start", "balances.lsyn"), (cli, "start-jit", "balances.lsyn"), (root / "balances",)):
         assert run(*cmd).stdout == "5 -> 15\n-2 -> 13\n4 -> 17\n"

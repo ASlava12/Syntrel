@@ -19,6 +19,14 @@ def check(command, data, expected, code=0, error=b""):
         raise AssertionError((command, result.returncode, result.stdout[:100], result.stderr[:300]))
 
 
+def check_open_pipe(command, payload):
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as source, os.fdopen(write_fd, "wb", buffering=0) as sink:
+        sink.write(payload)
+        p = subprocess.run(command, stdin=source, capture_output=True, timeout=10)
+        assert (p.returncode, p.stdout, p.stderr) == (0, b"", b""), p
+
+
 def resume(command):
     first = "header\na🌳\r\npart".encode()
     reader, writer = os.pipe()
@@ -77,11 +85,21 @@ val (items, errors) = with val rows = stdin.lines():
 assert items == [(1, "one"), (2, "two")] and errors.is_empty()
 """)
     for command in commands(batch):
-        read_fd, write_fd = os.pipe()
-        with os.fdopen(read_fd, "rb") as source, os.fdopen(write_fd, "wb", buffering=0) as sink:
-            sink.write(b"one\ntwo\n")
-            p = subprocess.run(command, stdin=source, capture_output=True, timeout=10)
-            assert (p.returncode, p.stdout, p.stderr) == (0, b"", b""), p
+        check_open_pipe(command, b"one\ntwo\n")
+    search = root / "search.lsyn"
+    search.write_text("""from std import reader
+function project(line: Text) -> Option[Int]:
+    if line == "two":
+        return Some(2)
+    return None
+
+with val rows = stdin.lines():
+    assert reader.find(inout rows, line => line == "one") == Ok(Some("one"))
+    assert reader.find_map(inout rows, project) == Ok(Some(2))
+""")
+    for command in commands(search):
+        check_open_pipe(command, b"skip\none\nskip\ntwo\n")
+        check(command, b"skip\none\nskip\ntwo\n\xff", b"")
     # Do not advance the batch index until another actual item arrives.
     batch.write_text("""from std import reader
 var cursor = reader.batches(1, start = 18446744073709551615)

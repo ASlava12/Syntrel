@@ -62,3 +62,33 @@ syntrel start files.lsyn test.txt
 ```
 
 Первый запуск должен показать одну пропущенную строку и среднее `8/2`. Второй сообщит об ошибке в строке 3. Счётчик `line_number` должен увеличиваться на каждой строке, включая пропущенные.
+
+## Второе число после заголовка
+
+Сделайте копию [first_number.lsyn](examples/first_number.lsyn) с именем `second_number.lsyn`. Найдите второе целое число после строки `data`. Повторяющиеся числа тоже учитываются. Попробуйте обойтись без списка и счётчика.
+
+```sh
+printf '10\ndata\nнет\n5\n?\n-2\n9\n' | syntrel start second_number.lsyn
+printf 'data\n7\n7\n' | syntrel start second_number.lsyn
+printf 'data\n5\nнет\n' | syntrel start second_number.lsyn
+```
+
+Должны получиться `-2`, `7` и «Нет числа».
+
+### Решение
+
+Добавьте функцию после импорта.
+
+```text
+function parse_line(line: Text) -> Option[Int]:
+    return numbers.parse_int(text.trim(line)).ok()
+```
+
+Замените строку `return reader.find_map(...)` в теле условия на две строки с дополнительным уровнем вложенности для `return`.
+
+```text
+            if case Some(_) = reader.find_map(inout rows, parse_line)?:
+                return reader.find_map(inout rows, parse_line)
+```
+
+Первый поиск потребляет найденное число. Второй начинается со следующей строки. Если первый поиск уже дошёл до конца потока, условие не выполняется и функция возвращает `Ok(None)`.

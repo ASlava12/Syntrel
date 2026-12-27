@@ -129,6 +129,22 @@ extend Events:
             return Some(Err("late"))
         return Some(Ok(self.calls))
 
+var search = Events()
+assert reader.find(inout search, n => n == 1) == Ok(Some(1))
+assert search.calls == 1
+assert reader.find_map(inout search, n => Some(n)) == Err("late")
+assert search.calls == 2
+assert reader.find_map(inout search, n => Some(f"item {n}")) == Ok(Some("item 3"))
+assert search.calls == 3
+assert reader.find(inout search, n => n == 3) == Err("late")
+assert search.calls == 4
+assert reader.find(inout search, n => true) == Ok(None)
+assert search.calls == 5
+var miss = Events()
+assert reader.find(inout miss, n => n == 3) == Err("late")
+assert miss.calls == 2
+assert reader.read(inout miss) == Ok(Some(3))
+
 var events = Events()
 assert reader.read(inout events) == Ok(Some(1))
 val parts = reader.partition_indexed(inout events, start = 10)
