@@ -139,6 +139,90 @@ jit=0 interpret=4 identity_fallbacks=0 peak_mapped_bytes=0 hits=0 cached_bytes=0
 jit=0 interpret=0 identity_fallbacks=0 peak_mapped_bytes=0 hits=0 cached_bytes=0
 ]=])
 
+# The old binding is in scope until the initializer succeeds. A replacement
+# keeps the slot and mutability, including when its value changes type.
+repl([=[val n = 4
+var label = 5
+:complete :replace la
+:replace n = n + 1
+n
+:replace n = 7 // 0
+n
+:replace n = "oops" + 1
+n
+:replace label = "ready"
+label = label + "!"
+label
+:replace n = "text"
+n = "wrong"
+:vars
+n
+]=] 1 [=[label
+5
+5
+5
+"ready!"
+val n: Text
+var label: Text
+"text"
+]=] "E_DIVIDE_ZERO.*<repl:6>:1:16" "E_TYPE" "immutable binding 'n'" "immutable binding declared here: <repl:13>:1:10")
+
+repl([=[val n = 3
+val before: (Int) -> Int effects [] = x => x + n
+:replace n = n * 2
+before(5)
+n
+:replace before: (Int) -> Int effects [] = x => before(x) + n
+before(5)
+:replace n = "text"
+before(5)
+:replace before = 99
+before
+function identity[T](x: T) -> T:
+    return x
+
+:replace n = identity
+n(3)
+:replace n = n("hi")
+n
+:vars
+]=] 0 "8\n6\n14\n14\n99\n3\n\"hi\"\nval n: Text\nval before: Int\n")
+
+repl([=[val title = "hello"
+:limits blob-live-bytes 7
+:replace title = "world"
+:limits blob-live-bytes off
+var count = 3
+function fail(inout n: Int) -> Result[Int, Text]:
+    n += 1
+    return Err("oops")
+
+:replace title = fail(inout count)?
+count
+title
+:replace title = fail(inout count)
+count
+title
+:replace unknown = 1
+:replace (count, title) = (4, "bad")
+:replace count = 1 +
+:replace
+:vars
+]=] 1 "3\n\"world\"\n3\n\"world\"\nval title: Text\nvar count: Int\n"
+    "E_REPL_RESULT.*oops" "E_REPL_STATE" "unknown saved variable in :replace" "E_REPL_COMMAND.*expected :replace")
+
+# Only the final values count towards the retained snapshot. A failed
+# replacement due to an unmentioned value keeps both original bindings.
+repl([=[val title = "abc"
+val other = "def"
+:limits blob-live-bytes 7
+:replace title = "1234"
+:replace title = "12345"
+:limits blob-live-bytes off
+title
+other
+]=] 1 "\"1234\"\n\"def\"\n" "E_LIMIT.*REPL retained value budget exhausted")
+
 # Replaying an import keeps the active alias. Mixed cells still install new names.
 repl([=[from std import iter
 import std.iter
@@ -700,7 +784,7 @@ function noisy() -> Int:
 :reset
 :complete counts.ge
 :complete tools.try_
-]=] 0 "counts\nget\nput\njit\nreload\nreset\nMap\nMapError\ntry_fold\ntry_map\nsorted\nsorted_by\nsorted_with\n[1, 2, 3]\nappend\nlength\nlabel\nscalar_length\nnoisy\n")
+]=] 0 "counts\nget\nput\njit\nreload\nreplace\nreset\nMap\nMapError\ntry_fold\ntry_map\nsorted\nsorted_by\nsorted_with\n[1, 2, 3]\nappend\nlength\nlabel\nscalar_length\nnoisy\n")
 
 # A changed invocation budget also applies to an already cached JIT cell.
 repl([=[:steps

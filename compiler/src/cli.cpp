@@ -720,6 +720,33 @@ public:
         return input.complete && input.imports.empty() && body.size()==1 &&
                body.front().kind==hir::StmtKind::Evaluate;
     }
+    void replace(std::string_view command,const std::string& file,std::string& source) {
+        source=command;
+        if (command.find_first_not_of(" \t",8)==command.npos)
+            throw Diagnostic("E_REPL_COMMAND","expected :replace name = expression");
+        // Preserve the command's source offsets in diagnostics and saved code.
+        auto declaration=source;
+        declaration.replace(0,8,"val     ");
+        auto cell=frontend::parse_cell(declaration,file,frontend::local_input);
+        auto& program=cell.program;
+        if (!cell.complete || !cell.imports.empty() || !program.functions.empty() ||
+            !program.structures.empty() || !program.enums.empty() || !program.interfaces.empty() ||
+            !program.method_groups.empty() || !program.aliases.empty() || !program.constants.empty() ||
+            program.script_body.size()!=1 || program.script_body.front().kind!=hir::StmtKind::Val ||
+            program.script_body.front().name.empty())
+            throw Diagnostic("E_REPL_COMMAND","expected :replace name = expression",{file,0,source.size()});
+        auto& stmt=program.script_body.front();
+        auto saved=std::find_if(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.name==stmt.name;});
+        if (saved==bindings_.end())
+            throw Diagnostic("E_NAME","unknown saved variable in :replace; use :vars to list variables",stmt.span);
+        // Keep the original name visible to the initializer, including captures.
+        // The name on the left alone need not bring the old value into the
+        // cell ABI. A match in a comment or literal is harmlessly conservative.
+        if (source.find(stmt.name,stmt.span.end)==std::string::npos) cell.identifiers.erase(stmt.name);
+        stmt.name="<replacement>";
+        if (saved->mutable_binding) stmt.kind=hir::StmtKind::Var;
+        execute(std::move(cell),file,source,CellMode::Run,{},saved-bindings_.begin());
+    }
     void inspect(CellMode mode,std::string_view query,const std::string& file,std::string& source) {
         const std::string command=mode==CellMode::InspectType?":type":":effects";
         auto first=query.find_first_not_of(" \t");
@@ -829,7 +856,11 @@ public:
         auto many=[&](std::initializer_list<const char*> names) {for (auto name:names) add(name);};
         auto finish=[&] {return Suggestions{std::string(prefix),{matches.begin(),matches.end()}};};
         if (context==":") {
-            many({"help","type","effects","mode","modules","reload","reset","quit","stats","steps","limits","complete","vars","drop"});
+            many({"help","type","effects","mode","modules","reload","reset","quit","stats","steps","limits","complete","vars","drop","replace"});
+            return finish();
+        }
+        if (context.starts_with(":replace ") && context.find_first_not_of(" \t",8)==context.npos) {
+            for (const auto& b:bindings_) add(b.name);
             return finish();
         }
         if (drop_command(context) && context.size()>5) {
@@ -1194,13 +1225,14 @@ public:
                 std::cerr<<"  hint: update the saved var with '"<<saved->name
                          <<" = ...' using a value of the same type, or choose another name.\n";
             else
-                std::cerr<<"  hint: choose another name or run ':drop "<<saved->name
-                         <<"' to discard the saved val before declaring it again.\n";
+                std::cerr<<"  hint: choose another name or use ':replace "<<saved->name
+                         <<" = ...' to replace the saved val after successful evaluation.\n";
             break;
         }
         pending_project_.reset();
     }
-    void execute(frontend::CellInput cell_input,const std::string& file,const std::string& source,CellMode mode=CellMode::Run,const TypeSink& inspect_type={}) {
+    void execute(frontend::CellInput cell_input,const std::string& file,const std::string& source,CellMode mode=CellMode::Run,const TypeSink& inspect_type={},
+                 std::optional<std::size_t> replacement={}) {
         const bool reload=mode==CellMode::Reload;
         auto& input=cell_input.program;
         auto candidate=declarations_;
@@ -1345,6 +1377,8 @@ public:
         if (compiled.cell_bindings.size()<selected.size())
             throw Diagnostic("E_INTERNAL","missing REPL binding in cell snapshot",{file,0,0});
         const auto added=compiled.cell_bindings.size()-selected.size()+compiled.cell_aliases.size();
+        if (replacement && added!=1)
+            throw Diagnostic("E_INTERNAL","invalid replacement binding count",{file,0,0});
         const bool retain_source=new_declarations || !cell_input.imports.empty() || added;
         const bool stable=!new_declarations && !changed && !added;
         if (!stable) evict();
@@ -1380,17 +1414,19 @@ public:
             // ABI. Never publish part of a failed or oversized update.
             ValueResources retained{};
             std::optional<CellCodeRoots> roots;
-            if (fn.result.contains_callable()) roots.emplace();
+            if (replacement || fn.result.contains_callable()) roots.emplace();
             auto retain=[&](const Value& value) {
                 retained+=value.resources();
                 if (roots) roots->retain(value);
             };
             std::size_t cursor=0;
             for (std::size_t i=0;i<bindings_.size();++i) {
-                if (cursor<selected.size() && selected[cursor]==i) ++cursor;
-                else retain(bindings_[i].value);
+                if (cursor<selected.size() && selected[cursor]==i) {
+                    if (replacement!=i) retain(result.elements[cursor+1]);
+                    ++cursor;
+                } else if (replacement!=i) retain(bindings_[i].value);
             }
-            for (std::size_t i=1;i<result.elements.size();++i) retain(result.elements[i]);
+            for (std::size_t i=selected.size()+1;i<result.elements.size();++i) retain(result.elements[i]);
             const auto& limits=execution_;
             if (retained.list>limits.list_live_bytes || retained.blob>limits.blob_live_bytes ||
                 retained.bigint>limits.bigint_live_bytes)
@@ -1401,12 +1437,14 @@ public:
                 updated.push_back({std::move(local.name),local.mutable_binding,std::move(local.span),std::move(result.elements[i+1])});
             }
             for (auto& alias:compiled.cell_aliases) {
+                if (replacement) alias.name=bindings_[*replacement].name;
                 auto saved=std::make_shared<hir::CellAlias>(std::move(alias));
                 updated.push_back({saved->name,false,saved->span,Value::unit(),saved});
             }
             if (!compiled.cell_aliases.empty())
                 std::stable_sort(updated.begin()+selected.size(),updated.end(),
                     [](const Binding& a,const Binding& b){return a.span.begin<b.span.begin;});
+            if (replacement) updated.back().name=bindings_[*replacement].name;
             if (roots) next_code=roots->snapshot(code_,slot,std::move(compiled.module),
                 changed?*pending_project_:project_,file,retain_source?nullptr:&source);
             candidate.functions.pop_back();
@@ -1419,7 +1457,8 @@ public:
             bindings_.reserve(bindings_.size()+added);
             if (next_code) code_=std::move(*next_code);
             for (std::size_t i=0;i<selected.size();++i) bindings_[selected[i]]=std::move(updated[i]);
-            for (std::size_t i=selected.size();i<updated.size();++i) bindings_.push_back(std::move(updated[i]));
+            if (replacement) bindings_[*replacement]=std::move(updated.back());
+            else for (std::size_t i=selected.size();i<updated.size();++i) bindings_.push_back(std::move(updated[i]));
             if (next_code) prune_sources();
         }
         if (changed) {
@@ -1469,6 +1508,8 @@ int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
                     for (auto& name:repl.complete(command.substr(10)).matches) std::cout<<name<<'\n';
                 }
                 else if (command==":vars") repl.vars();
+                else if (command==":replace" || command.starts_with(":replace ") || command.starts_with(":replace\t"))
+                    repl.replace(command,file,source);
                 else if (Repl::drop_command(command)) repl.drop(command,file);
                 else if (command==":modules") repl.modules();
                 else if (command==":reload") repl.execute({},file,source,Repl::CellMode::Reload);
@@ -1482,9 +1523,9 @@ int run_repl(bool jit,const std::string& root,ExecutionLimits limits) {
                 else if (command.starts_with(":steps ")) repl.steps(command.substr(7));
                 else if (command==":type" || command.starts_with(":type ")) repl.inspect(Repl::CellMode::InspectType,command.substr(5),file,source);
                 else if (command==":effects" || command.starts_with(":effects ")) repl.inspect(Repl::CellMode::InspectEffects,command.substr(8),file,source);
-                else if (command==":help") std::cout<<":help name, :help expression.method, :complete prefix, :type expression, :effects expression, :mode [interpret|jit], :stats, :steps [N|off], :limits [name N|off], :modules, :reload, :vars, :drop name [name ...], :reset, :quit\n";
+                else if (command==":help") std::cout<<":help name, :help expression.method, :complete prefix, :type expression, :effects expression, :mode [interpret|jit], :stats, :steps [N|off], :limits [name N|off], :modules, :reload, :vars, :replace name = expression, :drop name [name ...], :reset, :quit\n";
                 else if (command.starts_with(":help ")) repl.help(command.substr(6),file,source);
-                else throw Diagnostic("E_REPL_COMMAND","commands are :help, :type expression, :effects expression, :mode [interpret|jit], :stats, :steps [N|off], :limits [name N|off], :modules, :reload, :vars, :drop name [name ...], :reset and :quit");
+                else throw Diagnostic("E_REPL_COMMAND","commands are :help, :type expression, :effects expression, :mode [interpret|jit], :stats, :steps [N|off], :limits [name N|off], :modules, :reload, :vars, :replace name = expression, :drop name [name ...], :reset and :quit");
             } else {
                 const bool submit=source.empty() || command.find_first_not_of(' ')==std::string_view::npos || line.eof;
                 source+=line.text;

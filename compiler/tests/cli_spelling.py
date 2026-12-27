@@ -113,9 +113,9 @@ function update(saved: Int):
         assert result.returncode == 1 and result.stderr.count("error[") == 6, result
         hints = [line for line in result.stderr.splitlines() if line.startswith("  hint:")]
         assert len(hints) == 4, result
-        assert all("':drop other'" in hint for hint in hints[:2]), result
+        assert all("':replace other = ...'" in hint for hint in hints[:2]), result
         assert "'other = ...'" in hints[2] and "same type" in hints[2], result
-        assert "':drop generic'" in hints[3], result
+        assert "':replace generic = ...'" in hints[3], result
         assert result.stdout == "9\n11\n16\n7\n42\n", result
 
     # A file is independent of the REPL, even for an identical diagnostic.
