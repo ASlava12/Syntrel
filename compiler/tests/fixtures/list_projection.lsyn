@@ -1,0 +1,37 @@
+struct Row:
+    owner: Text
+    version: Int
+    data: List[Text]
+    cached: Option[Bytes]
+    active: Bool
+
+function make_rows() -> List[Row]:
+    val label = "snow 雪"
+    return [Row(label, 200, [label], Some(b"value"), true), Row("other", 400, [], None, false)]
+
+# The original list and its siblings can die before the field is used.
+val name = make_rows()[0].owner
+val version = make_rows()[1].version
+var data = make_rows()[0].data
+val cached = make_rows()[0].cached
+assert make_rows()[1].cached.is_none()
+assert make_rows()[0].active and not make_rows()[1].active
+data.append("new")
+assert version == 400 and cached == Some(b"value")
+assert name == "snow 雪" and data == [name, "new"]
+
+val pairs = [(name, name, 1), ("other", name, 2)]
+assert pairs[0][0] == pairs[0][1] and pairs[1][0] != pairs[1][1]
+val labels = [(name, name), ("other", name)]
+assert labels[0][0] == labels[1][1] and labels[1][0] == "other"
+val chunks: List[(Option[Bytes], Bytes)] = [(None, b"body"), (Some(b""), b"value")]
+assert chunks[0][0].is_none() and chunks[1][0] == Some(b"")
+assert chunks[0][1] == b"body"
+val rows = make_rows()
+val saved = rows[0]
+assert saved.owner == name and saved.data == [name] and saved.version == 200
+# A larger sibling set and a multi-leaf selection use ordinary transfers.
+val wide = [(name, name, name, name, name, 0)]
+assert wide[0][4] == name
+val both = [(true, (name, version))]
+assert both[0][1] == (name, version)

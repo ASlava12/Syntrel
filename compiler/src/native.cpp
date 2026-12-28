@@ -1505,8 +1505,35 @@ class Generator {
         phi->addIncoming(option,read);
         return phi;
     }
+    // Index followed by a consuming field access has no other observer of
+    // the whole slot. Keep both MIR step sites and the full temporary peak.
+    static bool can_project_slot(const Instruction& inst,const Instruction& next) {
+        if (inst.op!=Op::Index || !inst.result.type.is_product() || next.op!=Op::Project ||
+            next.operands[0]!=inst.result.id || next.transferred.empty()) return false;
+        const auto& all=inst.result.type;
+        const auto& keep=next.result.type;
+        const auto big=all.bigint_leaves(),blobs=all.blob_leaves(),lists=all.list_leaves();
+        // Homogeneous batches already use direct kind-specific helpers.
+        if ((big!=0)+(blobs!=0)+(lists!=0)<2) return false;
+        return owned_leaves(keep)<=1 && big-keep.bigint_leaves()<=1 &&
+            blobs-keep.blob_leaves()<=2 && lists-keep.list_leaves()<=2;
+    }
+    void project_slot(const Type& element,unsigned field,llvm::Value* value,
+                      llvm::Value* error_site,uint32_t location,const Type& result) {
+        const auto& fields=element.elements;
+        Handles keep,rest;
+        for (unsigned i=0;i<fields.size();++i) if (owned_leaves(fields[i]))
+            handles(fields[i],b_.CreateExtractValue(value,{i}),i==field?keep:rest);
+        auto at=[&](const auto& group,size_t i)->llvm::Value* {return i<group.size()?group[i]:null();};
+        auto kind=!keep.big.empty()?SYNTREL_PAYLOAD_BIG:!keep.list.empty()?SYNTREL_PAYLOAD_LIST:SYNTREL_PAYLOAD_BLOB;
+        auto* selected=!keep.big.empty()?keep.big[0]:!keep.list.empty()?keep.list[0]:at(keep.blob,0);
+        auto* code=runtime("syntrel_list_project",i32(),{ptr(),ptr(),i32(),ptr(),ptr(),ptr(),ptr(),ptr()},
+            {list_context_,selected,b_.getInt32(kind),at(rest.big,0),at(rest.blob,0),at(rest.blob,1),at(rest.list,0),at(rest.list,1)});
+        checked_list_code(code,error_site,location,result);
+    }
     llvm::Value* list_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
-                          const std::unordered_map<Reg,Type>& types,llvm::Value* error_site,uint32_t location,const Type& result) {
+                          const std::unordered_map<Reg,Type>& types,llvm::Value* error_site,uint32_t location,const Type& result,
+                          const Instruction* projection=nullptr) {
         const auto& source=types.at(inst.operands[0]);
         const auto& element=source.elements[0];
         auto* list=args[0];
@@ -1557,7 +1584,10 @@ class Generator {
                 phi->addIncoming(some,yes);phi->addIncoming(zero(inst.result.type),no);
                 selected=phi;
             }
-            Handles copied;handles(inst.result.type,selected,copied);transfer(copied,{},error_site,location,result);
+            if (projection) project_slot(element,*projection->index,selected,error_site,location,result);
+            else {
+                Handles copied;handles(inst.result.type,selected,copied);transfer(copied,{},error_site,location,result);
+            }
             return selected;
         }
         case Op::Slice:case Op::TrySlice: {
@@ -2857,6 +2887,7 @@ class Generator {
             }
             for (const auto& p:block.parameters) own(p.id,p.type,regs.at(p.id));
             bool finish_division=false;
+            const Instruction* projected=nullptr;
             std::size_t paid_until=0;
             auto plain_not=[](const Instruction& op) {
                 return op.op==Op::Not || (op.op==Op::BitNot && op.result.type.is_fixed_integer());
@@ -2973,8 +3004,11 @@ class Generator {
                 else if (!inst.operands.empty() && types.at(inst.operands[0]).heap_sequence() &&
                          (inst.op==Op::ListLength || inst.op==Op::ListToArray || inst.op==Op::Add || inst.op==Op::ListAppend ||
                           inst.op==Op::CheckIndex || inst.op==Op::ReplaceIndex || inst.op==Op::Index ||
-                          inst.op==Op::GetIndex || inst.op==Op::Slice || inst.op==Op::TrySlice))
-                    value=list_operation(inst,args,types,error_site,location,f.result);
+                          inst.op==Op::GetIndex || inst.op==Op::Slice || inst.op==Op::TrySlice)) {
+                    projected=pos+1<block.instructions.size() && can_project_slot(inst,block.instructions[pos+1])
+                        ?&block.instructions[pos+1]:nullptr;
+                    value=list_operation(inst,args,types,error_site,location,f.result,projected);
+                }
                 else if (inst.op==Op::TryConvert)
                     value=try_convert(inst,args[0],types.at(inst.operands[0]),error_site,location,f.result);
                 else if (inst.op==Op::TryConstruct)
@@ -3151,6 +3185,8 @@ class Generator {
                         }
                         if (inst.transferred.back()!=1) handles(fields[field],args[1],copied);
                         transfer(copied,dropped,error_site,location,f.result);
+                    } else if (&inst==projected) {
+                        // Only the selected leaf was pinned by project_slot.
                     } else if (inst.op==Op::Project || inst.op==Op::VariantProject) {
                         const auto& source=types.at(inst.operands[0]);
                         const auto& payload=inst.variant?source.elements[*inst.variant]:source;

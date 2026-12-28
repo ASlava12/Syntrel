@@ -707,6 +707,24 @@ int32_t syntrel_list_exchange(syntrel_list_context* c,void* big_in,void* blob_in
     commit(c,post);
     return c->status=SYNTREL_OK;
 }
+int32_t syntrel_list_project(syntrel_list_context* c,void* selected,uint32_t kind,void* big,
+                             void* x,void* y,syntrel_list* a,syntrel_list* b) {
+    Ref keep{selected,kind};
+    if (!valid_ref(c,keep) || (big && !c->big.ops) || ((x || y) && !c->blob.ops))
+        return c->status=SYNTREL_INTERNAL;
+    // The slot still owns every sibling. Count each occurrence for the
+    // transient peak, even if it aliases the selected field.
+    auto rest=measure_mixed(c,big,x,y,a,b);
+    Charge amount=rest,post;
+    add(amount,measure(c,keep));
+    if (auto code=preflight(c,amount,{},post);code!=SYNTREL_OK) return c->status=code;
+    pin(c,keep);
+    commit(c,post);
+    if (c->big.account) c->big.account->live-=rest.bigint;
+    if (c->blob.account) c->blob.account->live-=rest.blob;
+    c->account.live-=rest.list;
+    return c->status=SYNTREL_OK;
+}
 int32_t syntrel_list_retain_mixed(syntrel_list_context* c,void* big,void* x,void* y,syntrel_list* a,syntrel_list* b) {
     return transfer_mixed<false>(c,big,x,y,a,b);
 }

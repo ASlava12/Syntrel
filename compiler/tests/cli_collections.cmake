@@ -212,7 +212,7 @@ foreach(mode start start-jit)
 endforeach()
 # Local list provenance survives a one-field wrapper, branches and loops.
 # A saved snapshot still owns its old value after a write.
-foreach(fixture list_wrapper inout_lists list_insert list_remove list_metadata list_blob_metadata index_directory)
+foreach(fixture list_wrapper inout_lists list_insert list_remove list_metadata list_blob_metadata list_projection index_directory)
     set(work 1048576)
     if(fixture STREQUAL "index_directory")
         set(work 12582912)
@@ -224,6 +224,18 @@ foreach(fixture list_wrapper inout_lists list_insert list_remove list_metadata l
     run(0 "" "^$" "${CLI}" build --list-work-bytes "${work}" "${wrapper_test}" "${dir}/${fixture}")
     run(0 "" "^$" "${dir}/${fixture}")
 endforeach()
+# Indexing the tuple needs its full transient budget even when selecting a Bool.
+file(WRITE "${probe}" [=[val pairs = [("abc", "def", 1, true)]
+val held = b"xyz"
+assert pairs[0][3]
+assert held.byte_length() == 3
+]=])
+foreach(mode start start-jit)
+    run(1 "" "E_LIMIT.*:3:13" "${CLI}" "${mode}" --blob-live-bytes 14 "${probe}")
+    run(0 "" "^$" "${CLI}" "${mode}" --blob-live-bytes 15 "${probe}")
+endforeach()
+run(0 "" "^$" "${CLI}" build --blob-live-bytes 14 "${probe}" "${dir}/slot-budget")
+run(1 "" "E_LIMIT.*:3:13" "${dir}/slot-budget")
 foreach(pos 1 18446744073709551615)
     file(WRITE "${probe}" "from std import list\nvar a = [1]\nignore list.replace_at(inout a, ${pos}, 2)\n")
     foreach(mode start start-jit)

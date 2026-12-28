@@ -463,6 +463,43 @@ void direct_transfers() {
           syntrel_list_release_mixed(bare.get(),nullptr,nullptr,&x,nullptr,nullptr)==SYNTREL_INTERNAL,
           "reject active leaves without their domains");
 }
+void direct_projection() {
+    struct Slot {syntrel_big* n;syntrel_blob* b;};
+    const syntrel_list_leaf leaves[]{{offsetof(Slot,n),SYNTREL_PAYLOAD_BIG},{offsetof(Slot,b),SYNTREL_PAYLOAD_BLOB}};
+    const syntrel_list_descriptor d{sizeof(Slot),96,2,leaves,[](const uint8_t*)->uint64_t{return 10;}};
+    // Compare with acquiring the whole element then dropping its siblings.
+    // The same handle can be selected, discarded twice and nested in a list.
+    for (unsigned limits=0;limits<8;++limits) for (unsigned mask=0;mask<32;++mask)
+        for (unsigned choice=0;choice<4;++choice) {
+            auto run=[&](bool fused) {
+                Big big(syntrel_big_context_create(128,limits&1?24:48),syntrel_big_context_destroy);
+                Blob blob(syntrel_blob_context_create(128,limits&2?3:7),syntrel_blob_context_destroy);
+                auto ctx=context(2,limits&4?256:512,1024,syntrel_big_domain(big.get()),syntrel_blob_domain(blob.get()));
+                auto* c=ctx.get();
+                uint8_t x=7;
+                Slot s{syntrel_big_from_bits(big.get(),8,0,&x),syntrel_blob_from_bytes(blob.get(),&x,1,0)};
+                auto* a=syntrel_list_create(c,&d,bytes(s),1,0);
+                check(a && s.n && s.b,"create projection roots");
+                Ref roots[]{ref(s.n),ref(s.b),ref(a)};
+                Ref batch[]{ref(mask&1?s.n:nullptr),ref(mask&2?s.b:nullptr),ref(mask&4?s.b:nullptr),
+                            ref(mask&8?a:nullptr),ref(mask&16?a:nullptr),choice<3?roots[choice]:Ref{nullptr,SYNTREL_PAYLOAD_BLOB}};
+                auto selected=batch[5];
+                auto status=fused?syntrel_list_project(c,selected.value,selected.kind,batch[0].value,
+                                    batch[1].value,batch[2].value,mask&8?a:nullptr,mask&16?a:nullptr):
+                                  syntrel_list_transfer(c,batch,6,nullptr,0);
+                if (!status && !fused) check(!syntrel_list_transfer(c,nullptr,0,batch,5),"release siblings");
+                auto result=std::tuple{status,syntrel_list_status(c),syntrel_list_live(c),syntrel_list_peak(c),
+                    syntrel_big_live(big.get()),syntrel_big_peak(big.get()),syntrel_blob_live(blob.get()),
+                    syntrel_blob_peak(blob.get()),syntrel_list_work(c),syntrel_list_physical(c)};
+                check(!syntrel_list_transfer(c,nullptr,0,roots,3),"release original roots before selection");
+                if (!status) release(c,selected);
+                check(!syntrel_list_live(c) && !syntrel_list_physical(c) && !syntrel_big_live(big.get()) &&
+                      !syntrel_blob_live(blob.get()),"projection releases all physical and logical owners");
+                return result;
+            };
+            check(run(true)==run(false),"direct projection agrees with two transactions");
+        }
+}
 void direct_exchange() {
     struct Slot {syntrel_big* n;syntrel_blob* b;};
     const syntrel_list_leaf leaves[]{{offsetof(Slot,n),SYNTREL_PAYLOAD_BIG},{offsetof(Slot,b),SYNTREL_PAYLOAD_BLOB}};
@@ -498,6 +535,7 @@ void direct_exchange() {
     }
 }
 void atomic_cross_kind() {
+    direct_projection();
     direct_exchange();
     Big big(syntrel_big_context_create(128,16),syntrel_big_context_destroy);
     Blob blob(syntrel_blob_context_create(128,2),syntrel_blob_context_destroy);

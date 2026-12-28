@@ -277,6 +277,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_list_encoded_size);
         REGISTER(syntrel_list_charge);
         REGISTER(syntrel_list_at);
+        REGISTER(syntrel_list_project);
         REGISTER(syntrel_list_preflight_value);
         REGISTER(syntrel_list_preflight);
         REGISTER(syntrel_list_measure_slot);

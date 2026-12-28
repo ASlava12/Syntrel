@@ -53,6 +53,10 @@ uint64_t syntrel_list_length(const syntrel_list*);
 uint64_t syntrel_list_encoded_size(const syntrel_list*);
 void syntrel_list_charge(const syntrel_list*,syntrel_payload_charge* out);
 /* Valid indices address contiguous stride-byte slots for the duration of a borrow. */
+/* An immediately consumed slot projection. Charge the full temporary peak,
+ * retaining only the selected leaf (null for a scalar or inactive field). */
+int32_t syntrel_list_project(syntrel_list_context*,void* selected,uint32_t kind,void* big,
+    void* blob1,void* blob2,syntrel_list* list1,syntrel_list* list2);
 const uint8_t* syntrel_list_at(const syntrel_list*,int64_t index); /* null on invalid */
 
 /* Build an owned result from borrowed slots. Materialization can skip work

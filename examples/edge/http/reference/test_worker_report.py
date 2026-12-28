@@ -201,6 +201,9 @@ with tempfile.TemporaryDirectory() as work:
     # Reject mismatched depths even if both divide all counts.
     verify([app], short.replace(",8\n", ",4\n", 1), False)
 
+    for name in ("128", "repeat", "long", "nginx"):
+        verify([app, "--balance"], (root / f"adr-724-{name}.csv").read_text())
+
     cpu_data = (root / "adr-720-client.csv").read_text()
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         verify([*cmd, "--balance"], cpu_data)

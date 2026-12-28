@@ -1,0 +1,19 @@
+struct Site:
+    owner: Text
+    revision: Int
+    routes: List[Text]
+
+function matches(borrow entries: List[(Text, Site)], i: UInt[64], borrow key: Text) -> Bool:
+    return entries[i][0] == key
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val rounds = args[0].parse_int::[UInt[64]]().value_or(0)
+    val site = Site("admin", 3, ["/", "/info"])
+    val entries = [("alpha", site), ("beta", site)]
+    var total: UInt[64] = 0
+    for i in range(0 as UInt[64], rounds):
+        if matches(entries, i % 2, "alpha"):
+            total += 1
+    assert total == rounds // 2 + rounds % 2
+    return Ok(ExitStatus(0))
