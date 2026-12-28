@@ -330,7 +330,7 @@ struct Socket:Descriptor {
     // output owns both immutable spans through one lifetime and charge.
     std::string_view tail;
     size_t length=0, written=0;
-    bool sending=false, finish=false, paused=false, detached=false;
+    bool sending=false, finish=false, notify_sent=true, paused=false, detached=false;
     Socket(int fd,bool listener):Descriptor(fd),listener(listener) {}
     void release_write(Reactor& r) {
         if (!sending) return;
@@ -558,6 +558,8 @@ struct Registry {
                 s.release_write(r);
                 if (!first && !r.ready.writing(s.fd,id,false)) return drop(r,id);
                 s.arm(server,id);
+                // Request/response peers can resume directly on their next read.
+                if (!s.notify_sent) continue;
                 return {11,id};
             }
             if (s.paused) {
@@ -751,7 +753,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
             peer.paused=true;
             return {0};
         }
-        if (op!=8 && op!=9) return {4};
+        if (op!=8 && op!=9 && op!=27) return {4};
         if (peer.sending) return {5};
         auto& server=ctx->sockets.at(peer.owner);
         if (tail.size()>SIZE_MAX-bytes.size()) return {2};
@@ -786,6 +788,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         peer.written=0;
         peer.sending=true;
         peer.finish=op==9;
+        peer.notify_sent=op!=27;
         peer.arm(server,token);
         return {0};
     }

@@ -88,6 +88,10 @@ def events(command):
             # Leave one reader idle and the other one's write queue full.
             with socket.create_connection(address, timeout=5) as quick:
                 quick.sendall(b"r")
+                assert quick.recv(1) == b"a"
+                quick.sendall(b"s")
+                assert quick.recv(1) == b"b" and quick.recv(1) == b"c"
+                quick.sendall(b"t")
                 assert receive(quick) == b"ready"
             assert receive(large) == b"abc12345" * (1 << 18) + b"suffixend"
             assert idle.recv(1) == b""

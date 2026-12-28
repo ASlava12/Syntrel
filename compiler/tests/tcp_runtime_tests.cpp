@@ -278,6 +278,12 @@ void first_write() {
     require(::read(clients[0],&byte,1)==1 && byte=='a',"first write exactly once");
     auto data=call(7,server);
     require(data.status==10 && data.value==peers[0] && data.bytes=="y","readable data survives send");
+    require(!call(27,peers[0],"b").status && call(14,server).value==1,"queue without Sent");
+    require(call(13,server).status==14 && !call(14,server).value,"poll flushes without Sent");
+    require(::read(clients[0],&byte,1)==1 && byte=='b',"quiet write delivered");
+    require(::write(clients[0],"z",1)==1,"next request after quiet write");
+    data=call(7,server);
+    require(data.status==10 && data.value==peers[0] && data.bytes=="z","resume input without Sent");
     // A chain of submissions from Sent must not starve a queued writable peer.
     require(!call(8,peers[0],"1").status && !call(8,peers[1],"2").status,"two queued responses");
     sent=call(7,server);
@@ -430,7 +436,7 @@ int main() {
         ::close(next);
     }
     // Send part of the second span, then leave the client stalled until timeout.
-    {
+    for (auto op : {8,27}) {
         lang::tcp::Context stalled;
         auto listener=lang::tcp::exchange(stalled,{},6,500ULL<<16).value;
         auto port=lang::tcp::exchange(stalled,{},1,listener).value;
@@ -448,7 +454,7 @@ int main() {
             auto& owner=*static_cast<std::shared_ptr<Buffers>*>(state);
             return std::shared_ptr<const char>(owner,owner->header.data());
         };
-        require(lang::tcp::exchange(stalled,data->header,8,peer,{&data,pin},data->body).status==0,"queue large pair");
+        require(lang::tcp::exchange(stalled,data->header,op,peer,{&data,pin},data->body).status==0,"queue large pair");
         std::weak_ptr<Buffers> retained=data;
         data.reset();
         auto event=lang::tcp::exchange(stalled,{},7,listener);

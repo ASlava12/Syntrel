@@ -103,12 +103,14 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
             if request.method != "GET" and request.method != "HEAD":
                 return server.send(peer, http1.response(405, "Method not allowed", false, true), true)
             val reply = answer(table, proofs, Request(request.host, request.path, false, None))
-            if not request.close and not rest.is_empty():
+            # Only buffered pipeline data needs a callback after this response.
+            val resume_pending = not request.close and not rest.is_empty()
+            if resume_pending:
                 ignore pending.put(peer.id(), Pending.Ready(rest))
             val header = http1.response(reply.status, reply.body, true, request.close)
             if request.method == "HEAD":
-                return server.send(peer, header, request.close)
-            return server.send_pair(peer, header, reply.body.encode_utf8(), request.close)
+                return server.send(peer, header, request.close, notify_sent = resume_pending)
+            return server.send_pair(peer, header, reply.body.encode_utf8(), request.close, notify_sent = resume_pending)
 
 struct Config:
     var table: Snapshot

@@ -296,12 +296,16 @@ extend Server:
         check_status(status)?
         return Ok(size)
 
-    ## One outstanding write per peer. Wait for Sent before sending again.
-    function send(borrow self: Self, peer: Peer, data: Bytes, finish: Bool = false) -> Result[Unit, Error]:
+    ## One outstanding write per peer. With notify_sent=false wait for the next
+    ## Data from this peer instead of Sent. finish=true always closes the peer.
+    function send(borrow self: Self, peer: Peer, data: Bytes, finish: Bool = false, notify_sent: Bool = true) -> Result[Unit, Error]:
         if peer.owner != self.token:
             return Err(Error.Closed)
         if finish:
             val (status, _, _) = exchange(data, 9, peer.token)
+            return check_status(status)
+        if not notify_sent:
+            val (status, _, _) = exchange(data, 27, peer.token)
             return check_status(status)
         val (status, _, _) = exchange(data, 8, peer.token)
         return check_status(status)
@@ -309,12 +313,16 @@ extend Server:
     function close(take self: Self):
         ignore exchange(b"", 5, self.token)
 
-    ## Queue two buffers in order, with a single deadline and completion event.
-    function send_pair(borrow self: Self, peer: Peer, first: Bytes, second: Bytes, finish: Bool = false) -> Result[Unit, Error]:
+    ## Queue two buffers in order with one deadline. As for send, notify_sent=false
+    ## suppresses Sent only. finish=true still closes the peer.
+    function send_pair(borrow self: Self, peer: Peer, first: Bytes, second: Bytes, finish: Bool = false, notify_sent: Bool = true) -> Result[Unit, Error]:
         if peer.owner != self.token:
             return Err(Error.Closed)
         if finish:
             val (status, _, _) = exchange_pair(first, 9, peer.token, second)
+            return check_status(status)
+        if not notify_sent:
+            val (status, _, _) = exchange_pair(first, 27, peer.token, second)
             return check_status(status)
         val (status, _, _) = exchange_pair(first, 8, peer.token, second)
         return check_status(status)

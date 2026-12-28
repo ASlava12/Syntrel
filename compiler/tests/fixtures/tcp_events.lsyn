@@ -37,9 +37,15 @@ function run() -> Result[Unit, net.Error]:
                     assert server.send(peer, b"lost") == Err(net.Error.Busy)
                     assert server.queued_bytes()? >= data.byte_length()
                     assert other.queued_bytes()? == 0
+                elif chunk == b"r":
+                    server.send(peer, b"a", notify_sent = false)?
+                    assert server.send(peer, b"lost") == Err(net.Error.Busy)
+                elif chunk == b"s":
+                    server.send_pair(peer, b"b", b"c", notify_sent = false)?
+                    assert server.send_pair(peer, b"", b"lost") == Err(net.Error.Busy)
                 else:
-                    assert chunk == b"r"
-                    server.send_pair(peer, b"", b"ready", true)?
+                    assert chunk == b"t"
+                    server.send_pair(peer, b"", b"ready", true, notify_sent = false)?
             case net.Event.Sent(peer):
                 sent += 1
                 if sent == 1:
