@@ -6266,8 +6266,7 @@ private:
                 return bindings_.contains(name) || signatures_.contains(name) || signatures_.contains(constant_key(name));
             });
         };
-        if (!method && ((input.name=="parse_float" && receiver.type.is_text()) ||
-                        (input.name=="parse_int" && receiver.type.is_blob()))) {
+        if (!method && receiver.type.is_blob() && (input.name=="parse_float" || input.name=="parse_int")) {
             const bool integer=input.name=="parse_int";
             if (input.args.size()>2 || (input.args.size()==2 &&
                 (input.args[1].argument_mode!=ParameterMode::Value ||

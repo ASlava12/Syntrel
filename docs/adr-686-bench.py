@@ -9,6 +9,7 @@ import time
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("before", type=Path)
 parser.add_argument("after", type=Path)
+parser.add_argument("--float", action="store_true", help="Use Float[64] cases from ADR 688")
 args = parser.parse_args()
 programs = [("before", args.before.resolve()), ("after", args.after.resolve())]
 cases = [
@@ -20,6 +21,14 @@ cases = [
     ("zeros", "+" + "0" * 1000 + "1", 50_000, "ok"),
     ("long", "9" * 1000, 50_000, "range"),
 ]
+if args.float:
+    cases = [
+        ("decimal", "1.25", 2_000_000, "ok"),
+        ("exponent", "-1.25e1", 2_000_000, "ok"),
+        ("precise", "1.2345678901234567", 2_000_000, "ok"),
+        ("overflow", "1e309", 2_000_000, "range"),
+        ("suffix", "1.25x", 5_000_000, "syntax"),
+    ]
 out = csv.writer(sys.stdout, lineterminator="\n")
 out.writerow(("round", "case", "count", "build", "ns_per_parse"))
 for _, program in programs:

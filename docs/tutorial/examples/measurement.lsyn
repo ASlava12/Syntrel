@@ -1,0 +1,19 @@
+# A binary marker, followed by two ASCII fields separated by a comma.
+function measurement(packet: Bytes) -> Option[(UInt[16], Float[64])]:
+    val fields = packet.strip_prefix(b"\xff")?
+    val (id, reading) = fields.split_once(b",")?
+    val sensor = id.parse_int::[UInt[16]]().ok()?
+    val value = reading.parse_float::[Float[64]]().ok()?
+    return Some((sensor, value))
+
+@entry
+function main() -> Result[Unit]:
+    assert measurement(b"42,1.5") == None
+    assert measurement(b"\xff65536,1.5") == None
+    assert measurement(b"\xff42,1.\xff") == None
+    match measurement(b"\xff42,-1.25e1"):
+        case Some((sensor, value)):
+            stdout.write_line(f"{sensor} {value.to_text()}")?
+        case None:
+            assert false
+    return Ok(())

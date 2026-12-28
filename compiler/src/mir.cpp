@@ -1174,7 +1174,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::ParseFloat:
         arity(1);
-        expect(args[0],Type::text(),s);
+        if (!args[0].is_blob()) fail("Float parse expects Text or Bytes",s);
         if (!inst.result.type.is_result() || !inst.result.type.type_arguments[0].is_float() ||
             inst.result.type.type_arguments[1]!=Type::float_parse_error())
             fail("Float parse expects Result[Float, FloatParseError]",s);

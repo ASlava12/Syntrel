@@ -430,6 +430,12 @@ with tempfile.TemporaryDirectory() as work:
             output = run(*command, stdin=data)
             assert output.stdout == expected and not output.stderr, output
 
+    source = "measurement.lsyn"
+    run(cli, "build", source, "measurement")
+    for command in ((cli, "start", source), (cli, "start-jit", source), (root / "measurement",)):
+        result = run(*command)
+        assert result.stdout == "42 -12.5\n" and not result.stderr, result
+
     source = "frames.lsyn"
     run(cli, "build", source, "frames")
     for command in ((cli, "start", source), (cli, "start-jit", source), (root / "frames",)):

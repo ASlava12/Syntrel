@@ -1798,8 +1798,16 @@ repl([=[:help b"1".parse_int
 b"65536".parse_int::[UInt[16]]()
 ]=] 0 [=[Bytes.parse_int::[T]([max_bytes: UInt[64]]) -> Result[T, IntegerParseError]
 ASCII decimal Int[N] or UInt[N] with an optional sign. No UTF-8 decoding.
+parse_float
 parse_int
 Result[UInt[16], IntegerParseError].Err(error = IntegerParseError.OutOfRange)
+]=])
+
+repl([=[:help b"1".parse_float
+b"1.0".parse_float::[Float[64]](max_bytes = 2)
+]=] 0 [=[Bytes.parse_float::[F]([max_bytes: UInt[64]]) -> Result[F, FloatParseError]
+ASCII Float[32] or Float[64]. No UTF-8 decoding.
+Result[Float[64], FloatParseError].Err(error = FloatParseError.TooLong)
 ]=])
 
 repl([=[:help "1".parse_float

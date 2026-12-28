@@ -1235,6 +1235,7 @@ public:
         if (member=="decode_utf8") return "() -> "+Type::decode_result().display();
         if (member=="parse_int" && type==Type::bytes()) return "::[T]([max_bytes: UInt[64]]) -> Result[T, IntegerParseError]\nASCII decimal Int[N] or UInt[N] with an optional sign. No UTF-8 decoding.";
         if (member=="parse_int") return "::[T]([max_bytes: UInt[64]]) -> Result[T, IntegerParseError]\nDecimal Int[N] or UInt[N] with an optional sign.";
+        if (member=="parse_float" && type==Type::bytes()) return "::[F]([max_bytes: UInt[64]]) -> Result[F, FloatParseError]\nASCII Float[32] or Float[64]. No UTF-8 decoding.";
         if (member=="parse_float") return "::[F]([max_bytes: UInt[64]]) -> Result[F, FloatParseError]";
         if (member=="try_as") return "::[T]() -> Result[T, ConversionError]";
         if (member=="count_byte") return "(byte: UInt[8]) -> UInt[64]";

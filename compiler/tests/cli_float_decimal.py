@@ -71,14 +71,19 @@ with tempfile.TemporaryDirectory() as work:
                 line
             case Err(_):
                 return Ok(ExitStatus(1))
+        val binary: Result[Float[{width}], FloatParseError] = raw.encode_utf8().parse_float()
         match raw.parse_float::[Float[{width}]]():
             case Ok(value):
+                assert binary.map(n => n.to_be_bytes()) == Ok(value.to_be_bytes())
                 stdout.write_bytes(value.to_be_bytes())?
             case Err(FloatParseError.InvalidSyntax):
+                assert binary == Err(FloatParseError.InvalidSyntax)
                 stdout.write("{"invalid!"[:size]}")?
             case Err(FloatParseError.OutOfRange):
+                assert binary == Err(FloatParseError.OutOfRange)
                 stdout.write("{"overflow"[:size]}")?
             case Err(_):
+                assert binary == Err(FloatParseError.TooLong)
                 return Ok(ExitStatus(2))
     assert json.deserialize::[Float[{width}]]("0.{'0'*5000}1e5001") == Ok(1.0)
     return Ok(ExitStatus(0))
@@ -97,7 +102,25 @@ with tempfile.TemporaryDirectory() as work:
 
     # Byte quotas are optional. The limit is checked before interpreting
     # the spelling, after evaluating the receiver and quota in order.
-    source.write_text('''const K: Result[Float[64], FloatParseError] = "1.25".parse_float(max_bytes = 3)
+    source.write_text(r'''const K: Result[Float[64], FloatParseError] = "1.25".parse_float(max_bytes = 3)
+const MEASURE: Result[Float[32], FloatParseError] = b"-1.25e+1".parse_float()
+assert MEASURE == Ok(-12.5)
+assert b"1_024.5".parse_float::[Float[64]](7) == Ok(1024.5)
+assert b"-0.0".parse_float::[Float[32]]().map(n => n.to_be_bytes()) == Ok(b"\x80\x00\x00\x00")
+assert b"nan".parse_float::[Float[32]]().map(n => n.to_be_bytes()) == Ok(b"\x7f\xc0\x00\x00")
+assert b"-inf".parse_float::[Float[64]]().map(n => n.to_be_bytes()) == Ok(b"\xff\xf0\x00\x00\x00\x00\x00\x00")
+for bad in [b"", b" ", b"1\x00", b"\xff", b"1e\x80", b"1.0\xff", b"\xc3\xa9", b"1,2", b"1."]:
+    assert bad.parse_float::[Float[64]]() == Err(FloatParseError.InvalidSyntax)
+assert b"1\xff".parse_float::[Float[64]](max_bytes = 1) == Err(FloatParseError.TooLong)
+var all = array.fill(255 as UInt[8], 256)
+for n in range(0 as UInt[8], 255):
+    all[n] = n
+for byte in all:
+    val field = b"1.2" + array.fill(byte, 1).to_bytes()
+    if byte >= 48 and byte <= 57:
+        assert field.parse_float::[Float[64]]().is_ok()
+    else:
+        assert field.parse_float::[Float[64]]() == Err(FloatParseError.InvalidSyntax)
 assert K == Err(FloatParseError.TooLong)
 assert "+1.2".parse_float::[Float[32]](4) == Ok(1.2)
 assert "é".parse_float::[Float[64]](max_bytes = 1) == Err(FloatParseError.TooLong)
@@ -111,7 +134,14 @@ function quota(inout calls: Int) -> UInt[64]:
     assert calls == 1
     calls += 1
     return 3
+function byte_field(inout calls: Int) -> Bytes:
+    assert calls == 0
+    calls += 1
+    return b"1.25"
 var calls = 0
+assert byte_field(inout calls).parse_float::[Float[32]](max_bytes = quota(inout calls)) == Err(FloatParseError.TooLong)
+assert calls == 2
+calls = 0
 assert field(inout calls).parse_float::[Float[64]](max_bytes = quota(inout calls)) == Err(FloatParseError.TooLong)
 assert calls == 2
 ''')
@@ -119,6 +149,23 @@ assert calls == 2
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         p = subprocess.run(cmd, capture_output=True, timeout=30)
         assert (p.returncode, p.stdout, p.stderr) == (0, b"", b""), p
+
+    source.write_text("""extend Bytes:
+    function parse_float(self: Self) -> Float[64]:
+        return 2.5
+
+@entry
+function main():
+    assert b"1".parse_float() == 2.5
+""")
+    subprocess.run([cli, "start", source], check=True, timeout=30)
+
+    for expr, error in [('b"1".parse_float()', b"E_INFER"),
+                        ('b"1".parse_float::[Float[64]](length = 1)', b"E_ARGUMENT"),
+                        ('b"1".parse_float::[Float[64]](true)', b"E_TYPE")]:
+        source.write_text(f'val answer = {expr}\nignore answer\n')
+        p = subprocess.run([cli, "check", source], capture_output=True, timeout=10)
+        assert p.returncode == 1 and error in p.stderr, p
 
     for argument, error in [("length = 1", b"E_ARGUMENT"), ("1, 2", b"E_ARGUMENT"),
                             ("-1", b"E_LITERAL"), ("true", b"E_TYPE")]:

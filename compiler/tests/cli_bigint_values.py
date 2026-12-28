@@ -235,7 +235,7 @@ function main():
         ('b"1".parse_int()', b"E_INFER"),
         ('b"1".parse_int::[Float[64]]()', b"E_TYPE"),
         ('b"1".parse_int::[Int[16]](max_digits = 5)', b"E_ARGUMENT"),
-        ('b"1".parse_float::[Float[64]]()', b"E_NAME"),
+        ('b"1".parse_float::[UInt[64]]()', b"E_TYPE"),
     ]:
         source.write_text(f"val parsed = {expression}\nignore parsed\n")
         run(cli, "check", source, error=error)

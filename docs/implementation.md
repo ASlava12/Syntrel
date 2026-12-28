@@ -9322,3 +9322,33 @@ for name in direct decoded; do
 done
 python3 -B docs/adr-686-bench.py "$work/decoded" "$work/direct"
 ```
+
+## Разбор Float из байтов ASCII (ADR 688)
+
+В [пакете датчика](tutorial/examples/measurement.lsyn) только часть байтов содержит цифры. После выделения поля можно вызвать `reading.parse_float::[Float[64]]()`. Тип результата также выводится из контекста. Пользовательский метод из `extend Bytes` сохраняет приоритет.
+
+HIR и MIR допускают для `ParseFloat` оба типа источника. Интерпретатор и нативный код используют существующие функции разбора с явной длиной. Необязательный `max_bytes` проверяется первым, включая знак и показатель степени. Затем проверяется вся запись ASCII. Встроенный нулевой байт даёт `InvalidSyntax`. При переполнении десятичной записи возвращается `OutOfRange`. Округление выполняется сразу до выбранной ширины.
+
+[Тесты](../compiler/tests/cli_float_decimal.py) сравнивают биты результатов для Text и Bytes с эталоном на границах округления. Отдельно проверяются отрицательный ноль, специальные значения, порядок вычисления аргументов и все 256 вариантов последнего байта после `1.2`.
+
+На Apple M5 Pro под macOS сравнили две AOT-сборки. В первой каждое поле проходит через `decode_utf8().value_or("")`, во второй разбор идёт напрямую. Входные байты готовятся один раз перед циклом. В таблице приведены медианы шести запусков с чередованием порядка. Время включает запуск процесса и подсчёт результатов. Эти измерения относятся только к разбору поля.
+
+| Поле | Через Text, нс | Из Bytes, нс | Сокращение времени |
+| --- | ---: | ---: | ---: |
+| `1.25` | 51,67 | 40,67 | 21,3% |
+| `-1.25e1` | 54,12 | 42,45 | 21,5% |
+| `1.2345678901234567` | 68,10 | 54,85 | 19,5% |
+| `1e309` | 51,15 | 37,34 | 27,0% |
+| `1.25x` | 21,42 | 5,89 | 72,5% |
+
+Повторить измерение из корня проекта можно следующими командами.
+
+```sh
+work=$(mktemp -d)
+sed 's/val raw = args\[0\]/val raw = args[0].encode_utf8()/;s/match raw.parse_int::\[UInt/match raw.parse_float::[Float/;s/IntegerParseError/FloatParseError/' docs/adr-686-parse.lsyn > "$work/direct.lsyn"
+sed 's/match raw.parse_float/match raw.decode_utf8().value_or("").parse_float/' "$work/direct.lsyn" > "$work/decoded.lsyn"
+for name in direct decoded; do
+    build-lsyn/compiler/syntrel build "$work/$name.lsyn" "$work/$name"
+done
+python3 -B docs/adr-686-bench.py --float "$work/decoded" "$work/direct"
+```
