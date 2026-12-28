@@ -1,0 +1,103 @@
+import session
+from session import Step, Event
+
+@entry
+function main() -> ExitStatus:
+    var state = session.create()
+    val hello = b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58"
+    assert session.receive(inout state, hello) == Step.Consumed(Event.TextMessage("Hello"), 11)
+
+    # A scalar split across three frames, with two interleaved controls.
+    val first = b"\x01\x81\x00\x00\x00\x00\xf0"
+    val middle = b"\x00\x82\x00\x00\x00\x00\x9f\x8c"
+    val last = b"\x80\x81\x00\x00\x00\x00\xb3"
+    val ping = b"\x89\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58"
+    val pong = b"\x8a\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58"
+    val answer = Event.Ping(b"\x8a\x05Hello")
+    var stream = session.create(4)
+    for i in range(0 as UInt[64], first.byte_length()):
+        assert session.receive(inout stream, first[:i]) == Step.NeedMore
+    assert session.receive(inout stream, first) == Step.Consumed(Event.Progress, 7)
+    val saved = stream
+    assert session.receive(inout stream, ping) == Step.Consumed(answer, 11)
+    assert session.receive(inout stream, middle) == Step.Consumed(Event.Progress, 8)
+    assert session.receive(inout stream, pong) == Step.Consumed(Event.Pong(b"Hello"), 11)
+    for i in range(0 as UInt[64], last.byte_length()):
+        assert session.receive(inout stream, last[:i]) == Step.NeedMore
+    assert session.receive(inout stream, last) == Step.Consumed(Event.TextMessage("🌳"), 7)
+    var copy = saved
+    assert session.receive(inout copy, b"\x80\x83\x00\x00\x00\x00\x9f\x98\x80") == Step.Consumed(Event.TextMessage("😀"), 9)
+
+    val binary = b"\x02\x82\x00\x00\x00\x00\x00\xff"
+    val end = b"\x80\x80\x00\x00\x00\x00"
+    val joined = binary + ping + end + hello
+    var limited = session.create(2)
+    assert session.receive(inout limited, joined) == Step.Consumed(Event.Progress, 8)
+    assert session.receive(inout limited, joined, 8) == Step.Consumed(answer, 19)
+    assert session.receive(inout limited, joined, 19) == Step.Consumed(Event.BinaryMessage(b"\x00\xff"), 25)
+    assert session.receive(inout limited, joined, 25) == Step.Failed(1009, b"\x88\x02\x03\xf1")
+    assert session.receive(inout limited, hello) == Step.Closed
+    var exact = session.create(2)
+    assert session.receive(inout exact, binary) == Step.Consumed(Event.Progress, 8)
+    assert session.receive(inout exact, last[:6]) == Step.Failed(1009, b"\x88\x02\x03\xf1")
+
+    val protocol = Step.Failed(1002, b"\x88\x02\x03\xea")
+    val invalid = Step.Failed(1007, b"\x88\x02\x03\xef")
+    for bad in [end, b"\x81\x00", b"\x09\x80\x00\x00\x00\x00", b"\x88\x81\x00\x00\x00\x00x"]:
+        var test = session.create()
+        assert session.receive(inout test, bad) == protocol
+        assert session.receive(inout test, hello) == Step.Closed
+    for bad in [hello, binary, first]:
+        var test = session.create()
+        assert session.receive(inout test, first) == Step.Consumed(Event.Progress, 7)
+        assert session.receive(inout test, bad) == protocol
+    for bad in [b"\x01\x81\x00\x00\x00\x00\xc0", b"\x81\x81\x00\x00\x00\x00\xff", b"\x88\x83\x00\x00\x00\x00\x03\xe8\x80"]:
+        var test = session.create()
+        assert session.receive(inout test, bad) == invalid
+    for bad in [end, b"\x00\x81\x00\x00\x00\x00a"]:
+        var test = session.create()
+        assert session.receive(inout test, first) == Step.Consumed(Event.Progress, 7)
+        assert session.receive(inout test, bad) == invalid
+
+    val stop = b"\x88\x85\x00\x00\x00\x00\x03\xe8bye"
+    val reply = b"\x88\x05\x03\xe8bye"
+    val empty = b"\x88\x80\x00\x00\x00\x00"
+    assert session.receive(inout state, first) == Step.Consumed(Event.Progress, 7)
+    assert session.receive(inout state, stop) == Step.Consumed(Event.Close(b"\x03\xe8bye", reply), 11)
+    assert session.receive(inout state, ping) == Step.Closed
+    assert session.close(inout state) == None
+    var local = session.create()
+    for code in [999 as UInt[16], 1004, 1005, 1006, 1015, 2000, 2999, 5000]:
+        var test = session.create()
+        assert session.close(inout local, code) == None
+        assert session.receive(inout test, b"\x88\x82\x00\x00\x00\x00" + code.to_be_bytes()) == protocol
+    assert session.close(inout local, 1010) == None
+    assert session.close(inout local, 1000, "bye") == Some(reply)
+    assert session.close(inout local) == None
+    assert session.receive(inout local, hello) == Step.Consumed(Event.Progress, 11)
+    assert session.receive(inout local, ping) == Step.Consumed(answer, 11)
+    assert session.receive(inout local, empty) == Step.Consumed(Event.Close(b"", b""), 6)
+    assert session.receive(inout local, empty) == Step.Closed
+    var peer = session.create(0)
+    assert session.receive(inout peer, b"\x81\x80\x00\x00\x00\x00") == Step.Consumed(Event.TextMessage(""), 6)
+    assert session.receive(inout peer, empty) == Step.Consumed(Event.Close(b"", b"\x88\x00"), 6)
+
+    var client_only = session.create()
+    assert session.receive(inout client_only, b"\x88\x82\x00\x00\x00\x00\x03\xf2") == Step.Consumed(Event.Close(b"\x03\xf2", b"\x88\x02\x03\xe8"), 8)
+    var limit = session.create()
+    val note = array.fill(97 as UInt[8], 121).to_bytes().decode_utf8().value_or("")
+    assert session.close(inout limit, 3000, note + "雪") == None
+    val expected = b"\x88\x7d\x0b\xb8" + (note + "Я").encode_utf8()
+    assert session.close(inout limit, 3000, note + "Я") == Some(expected)
+    assert session.receive(inout limit, b"\x88\x01") == Step.Failed(1002, b"")
+    assert session.receive(inout limit, ping) == Step.Closed
+
+    var long = session.create(513)
+    assert session.receive(inout long, b"\x02\x81\x00\x00\x00\x00a") == Step.Consumed(Event.Progress, 7)
+    for i in range(0, 512):
+        assert session.receive(inout long, b"\x00\x81\x00\x00\x00\x00x") == Step.Consumed(Event.Progress, 7)
+    var suffix = b"x"
+    for i in range(0, 9):
+        suffix = suffix + suffix
+    assert session.receive(inout long, end) == Step.Consumed(Event.BinaryMessage(b"a" + suffix), 6)
+    return ExitStatus(0)

@@ -362,7 +362,16 @@ constexpr bool creates_local_list(Op op) {
 inline bool wraps_list(const Type& type) {
     return type.is_named_product() && type.elements.size()==1 && type.elements.front().is_list();
 }
-// A list with scalar or immutable blob metadata can also transfer as an owned input.
+// A nested record of fixed scalars (e.g. decoder state) has no owners
+// that could alias a list. Project it as one value alongside other metadata.
+inline bool list_metadata_field(const Type& type) {
+    if (type.is_fixed_number() || type.kind==TypeKind::Bool || type.is_blob()) return true;
+    if (!type.is_named_product()) return false;
+    for (const auto& member:type.elements)
+        if (!member.is_fixed_number() && member.kind!=TypeKind::Bool) return false;
+    return true;
+}
+// A list with metadata can also transfer as an owned input.
 // Keep this distinct from wraps_list: a product's first operand need not
 // be its list, and a scalar update must preserve the other fields.
 inline bool has_list_payload(const Type& type) {
@@ -370,7 +379,7 @@ inline bool has_list_payload(const Type& type) {
     bool found=false;
     for (const auto& field:type.elements) {
         if (field.is_list() && !found) found=true;
-        else if (!field.is_fixed_number() && field.kind!=TypeKind::Bool && !field.is_blob()) return false;
+        else if (!list_metadata_field(field)) return false;
     }
     return found;
 }
@@ -389,7 +398,7 @@ inline bool owned_inout(ParameterMode mode,const Type& type) {
     bool found=false;
     for (const auto& field:type.elements) {
         if (list_carrier(field)) found=true;
-        else if (!field.is_fixed_number() && field.kind!=TypeKind::Bool && !field.is_blob()) return false;
+        else if (!list_metadata_field(field)) return false;
     }
     return found;
 }

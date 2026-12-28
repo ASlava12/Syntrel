@@ -1,5 +1,6 @@
 import offer
 import frame
+import session
 import response
 import offer_fields
 from std import fields
@@ -37,6 +38,8 @@ function main() -> ExitStatus:
             assert response.accept(forged, [bad]) == None
         assert response.accept(offer.Offer(req.target, req.authority, None, b"bad", [])) == None
         assert frame.scan(raw, true, 5, next) == Ok(Some((frame.Frame(true, 1, b"Hello"), raw.byte_length())))
+        var active = session.create(5)
+        assert session.receive(inout active, raw, next) == session.Step.Consumed(session.Event.TextMessage("Hello"), raw.byte_length())
     else:
         assert false
 

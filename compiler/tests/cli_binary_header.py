@@ -9,10 +9,10 @@ cli = Path(sys.argv[1]).resolve()
 examples = Path(__file__).resolve().parents[2] / "examples"
 
 
-def modes(path, expected=b""):
+def modes(path, expected=b"", options=()):
     app = tmp / "app"
-    subprocess.run([cli, "build", "-O2", path, app], check=True)
-    for command in [[cli, "start", path], [cli, "start-jit", path], [app]]:
+    subprocess.run([cli, "build", "-O2", *options, path, app], check=True)
+    for command in [[cli, "start", *options, path], [cli, "start-jit", *options, path], [app]]:
         assert subprocess.check_output(command) == expected, command
 
 
@@ -23,6 +23,8 @@ with tempfile.TemporaryDirectory() as work:
             + struct.pack(">H", len(station)) + station + struct.pack("<I", 2) + b"\x00\xff")
     modes(examples / "protocol/native.lsyn", b"T1" + struct.pack(">I", len(body)) + body)
     modes(examples / "edge/http/websocket/check.lsyn")
+    modes(examples / "edge/http/websocket/session_check.lsyn",
+          options=("--list-work-bytes", "262144"))
     modes(Path(__file__).resolve().parent / "fixtures/binary_header.lsyn")
     case = tmp / "case.lsyn"
     case.write_text(r'''@derive(BinaryHeader)

@@ -1,0 +1,133 @@
+module session
+import frame
+from std.bytes import Utf8Validator
+
+# RFC 6455 sections 5–8. Server endpoint without negotiated extensions.
+public struct State:
+    module limit: UInt[64]
+    module var opcode: UInt[4] = 0
+    module var size: UInt[64] = 0
+    module var chunks: List[Bytes] = []
+    module var utf8: Utf8Validator = Utf8Validator()
+    module var closing: Bool = false
+    module var closed: Bool = false
+
+public function create(max_message_bytes: UInt[64] = 1048576) -> State:
+    return State(max_message_bytes)
+
+public enum Event:
+    Progress
+    TextMessage(value: Text)
+    BinaryMessage(value: Bytes)
+    Ping(reply: Bytes)
+    Pong(data: Bytes)
+    Close(payload: Bytes, reply: Bytes)
+
+public enum Step:
+    NeedMore
+    Consumed(event: Event, next: UInt[64])
+    Failed(code: UInt[16], reply: Bytes)
+    Closed
+
+function status(code: UInt[16]) -> Bool:
+    return (code >= 1000 and code <= 1003) or (code >= 1007 and code <= 1014) or (code >= 3000 and code <= 4999)
+
+# Control payloads are at most 125 bytes and use the short length form.
+function close_frame(borrow data: Bytes) -> Bytes:
+    return frame.encode_server(frame.Frame(true, 8, data)).value_or(b"")
+
+function discard(inout state: State):
+    state.opcode = 0
+    state.size = 0
+    state.chunks = []
+    state.utf8 = Utf8Validator()
+
+function fail(inout state: State, code: UInt[16]) -> Step:
+    discard(inout state)
+    state.closed = true
+    if state.closing:
+        return Step.Failed(code, b"")
+    return Step.Failed(code, close_frame(code.to_be_bytes()))
+
+## Initiate closing once. Keep receiving controls until peer Close or transport timeout.
+public function close(inout state: State, code: UInt[16] = 1000, reason: Text = "") -> Option[Bytes]:
+    if state.closing or state.closed or not status(code) or code == 1010:
+        return None
+    val data = reason.encode_utf8()
+    if data.byte_length() > 123:
+        return None
+    discard(inout state)
+    state.closing = true
+    return Some(close_frame(code.to_be_bytes() + data))
+
+function control(inout state: State, borrow part: frame.Frame, next: UInt[64]) -> Step:
+    if part.opcode == 9:
+        val reply = frame.encode_server(frame.Frame(true, 10, part.data)).value_or(b"")
+        return Step.Consumed(Event.Ping(reply), next)
+    if part.opcode == 10:
+        return Step.Consumed(Event.Pong(part.data), next)
+    var reply = part.data
+    if not part.data.is_empty():
+        val code = part.data.read_be_at::[UInt[16]](0).value_or(0)
+        if not status(code):
+            return fail(inout state, 1002)
+        if part.data[2:].decode_utf8().is_err():
+            return fail(inout state, 1007)
+        # 1010 is a client-only status.
+        if code == 1010:
+            reply = (1000 as UInt[16]).to_be_bytes()
+    discard(inout state)
+    state.closed = true
+    if state.closing:
+        return Step.Consumed(Event.Close(part.data, b""), next)
+    return Step.Consumed(Event.Close(part.data, close_frame(reply)), next)
+
+## Consume one masked frame at an absolute offset. Retain the input on NeedMore.
+public function receive(inout state: State, borrow raw: Bytes, offset: UInt[64] = 0) -> Step:
+    if state.closed:
+        return Step.Closed
+    if offset > raw.byte_length():
+        return fail(inout state, 1002)
+    if offset == raw.byte_length():
+        return Step.NeedMore
+    val opcode = raw[offset] & 15
+    var remaining = state.limit - state.size
+    if opcode >= 8:
+        remaining = 125
+    elif not state.closing and ((opcode == 0) != (state.opcode != 0)):
+        return fail(inout state, 1002)
+    val (part, next) = match frame.scan(raw, true, remaining, offset):
+        case Err(frame.Fault.TooLarge):
+            return fail(inout state, 1009)
+        case Err(frame.Fault.Invalid):
+            return fail(inout state, 1002)
+        case Ok(None):
+            return Step.NeedMore
+        case Ok(Some(pair)):
+            pair
+    if part.opcode >= 8:
+        return control(inout state, part, next)
+    if state.closing:
+        return Step.Consumed(Event.Progress, next)
+    if part.opcode != 0:
+        state.opcode = part.opcode
+    val fragmented = part.opcode == 0 or not part.final
+    if state.opcode == 1 and fragmented:
+        if not state.utf8.update(part.data) or (part.final and not state.utf8.complete()):
+            return fail(inout state, 1007)
+    if fragmented and not part.data.is_empty():
+        state.chunks.append(part.data)
+        state.size += part.data.byte_length()
+    if not part.final:
+        return Step.Consumed(Event.Progress, next)
+    val body = if fragmented:
+        b"".join(state.chunks)
+    else:
+        part.data
+    val text = state.opcode == 1
+    discard(inout state)
+    if text:
+        if case Some(value) = body.decode_utf8().ok():
+            return Step.Consumed(Event.TextMessage(value), next)
+        return fail(inout state, 1007)
+    return Step.Consumed(Event.BinaryMessage(body), next)

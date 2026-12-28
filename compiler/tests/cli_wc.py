@@ -204,6 +204,9 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     for command in modes(probe, directory):
         run([*command, path])
 
+    for command in modes(Path(__file__).parent / "fixtures" / "utf8_chunks.lsyn", directory):
+        run(command)
+
     # Also run this fixture on both Linux architectures in run-cross-check.sh.
     for command in modes(Path(__file__).parent / "fixtures" / "byte_blocks.lsyn", directory):
         run(command)

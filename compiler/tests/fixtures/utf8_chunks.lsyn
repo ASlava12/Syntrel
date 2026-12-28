@@ -1,0 +1,32 @@
+from std.bytes import Utf8Validator
+
+# Compare streaming validation with the built-in decoder across every split.
+function check(borrow raw: Bytes):
+    val valid = raw.decode_utf8().is_ok()
+    for pos in range(0 as UInt[64], raw.byte_length() + 1):
+        var state = Utf8Validator()
+        val prefix = state.update(raw[:pos])
+        assert state.complete() == raw[:pos].decode_utf8().is_ok()
+        assert state.update(b"") == prefix
+        val accepted = state.update(raw[pos:])
+        assert state.complete() == valid
+        if not accepted:
+            assert not state.update(b"ok")
+            assert not state.complete()
+
+check(b"")
+check("Привет 🌳".encode_utf8())
+for prefix in [b"", b"\xc2", b"\xdf", b"\xe0", b"\xe1", b"\xed", b"\xef", b"\xf0", b"\xf1", b"\xf4", b"\xe1\x80", b"\xf0\x90\x80"]:
+    for n in range(0 as UInt[64], 256):
+        val byte = n.to_be_bytes()[7:]
+        val value = prefix + byte
+        check(value)
+        if prefix.byte_length() == 1 and prefix[0] >= 240:
+            check(value + b"\x80\x80")
+        elif prefix.byte_length() == 1 and prefix[0] >= 224:
+            check(value + b"\x80")
+var pending = Utf8Validator()
+assert pending.update(b"\xf0\x9f") and not pending.complete()
+var copy = pending
+assert pending.update(b"\x8c\xb3") and pending.complete()
+assert not copy.update(b"\x80x") and not copy.complete()

@@ -210,3 +210,48 @@ public function base64_decode(borrow data: Bytes) -> Option[Bytes]:
             i += 4
         chunks.append(block.to_bytes()[:j])
     return Some(b"".join(chunks))
+
+## Incremental UTF-8 validation without retaining the input. A valid prefix
+## may end inside a scalar. Check complete() at the end of the stream.
+public struct Utf8Validator:
+    module var remaining: UInt[8] = 0
+    module var low: UInt[8] = 128
+    module var high: UInt[8] = 191
+    module var failed: Bool = false
+
+extend Utf8Validator:
+    ## Once an invalid byte is seen, all subsequent updates return false.
+    function update(inout self: Self, borrow data: Bytes) -> Bool:
+        if self.failed:
+            return false
+        for byte in data:
+            if self.remaining != 0:
+                if byte < self.low or byte > self.high:
+                    self.failed = true
+                    return false
+                self.remaining -= 1
+                self.low = 128
+                self.high = 191
+            elif byte < 128:
+                continue
+            elif byte < 194 or byte > 244:
+                self.failed = true
+                return false
+            elif byte < 224:
+                self.remaining = 1
+            elif byte < 240:
+                self.remaining = 2
+                if byte == 224:
+                    self.low = 160
+                elif byte == 237:
+                    self.high = 159
+            else:
+                self.remaining = 3
+                if byte == 240:
+                    self.low = 144
+                elif byte == 244:
+                    self.high = 143
+        return true
+
+    function complete(borrow self: Self) -> Bool:
+        return not self.failed and self.remaining == 0
