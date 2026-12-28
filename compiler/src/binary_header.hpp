@@ -4,18 +4,20 @@
 namespace lang::frontend {
 struct HeaderField {
     bool little{};
-    unsigned length{};
+    unsigned length{},count{};
     std::optional<std::pair<std::string,std::uint64_t>> when;
 };
 
 // Build ordinary definitions for the existing parser and type checker. Only
 // identifiers from name(), canonical integers and fixed spellings enter the
 // template. No raw attribute text, source fragments or imports are accepted.
-inline std::string binary_header_source(const hir::StructureDefinition& decl,
+inline std::string binary_header_source(hir::StructureDefinition& decl,
                                         const std::vector<HeaderField>& options,
-                                        const std::optional<std::string>& magic) {
+                                        const std::optional<std::string>& magic,
+                                        const auto& resolve) {
     if (decl.fields.empty() || !decl.generic_parameters.empty() || !decl.invariants.empty() || decl.noncopyable)
         throw Diagnostic("E_DERIVE","BinaryHeader requires a nonempty plain structure",decl.span);
+    decl.binary_layout={"binary_header"};
     const auto& name=decl.name;
     const auto error=name+"ReadError";
     const auto output="Option[("+name+", UInt[64])]";
@@ -59,6 +61,7 @@ inline std::string binary_header_source(const hir::StructureDefinition& decl,
             literal+=hex[b&15];
         }
         literal+='"';
+        decl.binary_layout.push_back("magic "+literal);
         part(literal);
         auto width=std::to_string(magic->size());
         budget(width,"    ");
@@ -82,6 +85,73 @@ inline std::string binary_header_source(const hir::StructureDefinition& decl,
         if (optional!=opt.when.has_value()) reject("@when and Option[T] must be used together");
         const auto& type=optional?f.type.type_arguments.front():f.type;
         const std::string order=opt.little?"le":"be";
+        auto layout=f.name+" "+order;
+        if (opt.count) layout+=" count "+std::to_string(opt.count);
+        if (opt.length) layout+=" length "+std::to_string(opt.length);
+        if (opt.when) layout+=" when "+opt.when->first+" "+std::to_string(opt.when->second);
+        decl.binary_layout.push_back(std::move(layout));
+        if (type.is_list()!=bool(opt.count))
+            reject("@count and List[T] must be used together");
+        if (type.is_list() || type.kind==TypeKind::Named) {
+            if (optional || free!=8 || opt.length)
+                reject("nested fields and lists must be unconditional, byte-aligned and without @length");
+            const bool list=type.is_list();
+            const auto& item=list?type.elements.front():type;
+            const bool nested=item.kind==TypeKind::Named && item.type_arguments.empty();
+            if (!nested && !(item.is_fixed_integer() && item.overflow==OverflowPolicy::Checked &&
+                             (item.bits==8 || item.bits==16 || item.bits==32 || item.bits==64)))
+                reject("@count requires a list of byte-aligned integers or BinaryHeader structures");
+            if (!list && opt.little)
+                reject("declare byte order on the fields of the nested structure");
+            const auto ty=nested?item.nominal:item.display();
+            const auto codec=nested?resolve(ty):ty;
+            const auto dot=codec.rfind('.');
+            const auto module=dot==std::string::npos?"":codec.substr(0,dot+1);
+            const auto child=codec.substr(module.size());
+            const auto n="n"+id, chunks="chunks"+id;
+            const std::string indent=list?"        ":"    ";
+            const auto dest=list?"element"+id:v;
+            if (list) {
+                const auto width="UInt["+std::to_string(opt.count)+"]";
+                load_field("length"+id,"data.read_"+order+"_at::["+width+"](cursor)",opt.count/8);
+                read+="    val "+n+" = length"+id+" as UInt[64]\n";
+                // At least one byte per nested item. Never reserve memory based
+                // on an untrusted count or multiply that count by a wire size.
+                const auto stride=std::to_string(nested?1:item.bits/8);
+                read+="    if "+n+" > (max_bytes - (cursor - start)) // "+stride+
+                      " or "+n+" > (~cursor) // "+stride+":\n        return Err("+error+".TooLarge)\n";
+                if (!nested)
+                    read+="    if "+n+" > (data.byte_length() - cursor) // "+stride+":\n        return Ok(None)\n";
+                read+="    var "+v+": List["+ty+"] = []\n"
+                      "    while "+v+".length() < "+n+":\n";
+                write+="    val "+n+" = "+member+".length().try_as::["+width+"]().ok()?\n"
+                       "    var "+chunks+": List[Bytes] = []\n"
+                       "    for item in "+member+":\n";
+                part(n+".to_"+order+"_bytes()");
+            }
+            if (nested) {
+                const auto cause=codec+"ReadError";
+                read+=indent+"val ("+dest+", next"+id+") = match "+module+"scan_"+child+
+                      "(data, cursor, max_bytes - (cursor - start)):\n"+
+                      indent+"    case Ok(Some(pair)):\n"+indent+"        pair\n"+
+                      indent+"    case Ok(None):\n"+indent+"        return Ok(None)\n";
+                for (std::string variant:{"InvalidStart","TooLarge","BadMagic","InvalidUtf8(offset)"})
+                    read+=indent+"    case Err("+cause+"."+variant+"):\n"+
+                          indent+"        return Err("+error+"."+variant+")\n";
+                read+=indent+"cursor = next"+id+"\n";
+                const auto encoded=module+"encode_"+child+"("+(list?"item":member)+")?";
+                if (list) write+="        "+chunks+".append("+encoded+")\n";
+                else part(encoded);
+            } else {
+                load_field(dest,"data.read_"+order+"_at::["+ty+"](cursor)",item.bits/8,indent);
+                write+="        "+chunks+".append(item.to_"+order+"_bytes())\n";
+            }
+            if (list) {
+                read+="        "+v+".append("+dest+")\n";
+                part("b\"\".join("+chunks+")");
+            }
+            continue;
+        }
         if (opt.length || type.is_blob()) {
             if (!type.is_blob() || !opt.length || optional || free!=8)
                 reject("@length requires an unconditional byte-aligned Text or Bytes field");

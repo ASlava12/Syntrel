@@ -1,0 +1,37 @@
+# A T2 batch with a shared station, readings and channel identifiers.
+@derive(BinaryHeader)
+struct Station:
+    id: UInt[16]
+    @length(UInt[8])
+    name: Text
+
+@derive(BinaryHeader)
+struct Reading:
+    timestamp: UInt[32]
+    @little_endian
+    temperature: Int[16]
+
+@derive(BinaryHeader)
+@magic(b"T2")
+struct Batch:
+    station: Station
+    @count(UInt[16])
+    readings: List[Reading]
+    @count(UInt[8])
+    @little_endian
+    channels: List[UInt[16]]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val station = Station(1, "Север")
+    val batch = Batch(station, [Reading(2, -3), Reading(65536, 25)], [4, 5])
+    val packet = match encode_Batch(batch):
+        case Some(bytes):
+            bytes
+        case None:
+            return Ok(ExitStatus(1))
+    val end = packet.byte_length()
+    assert scan_Batch(packet, max_bytes = end) == Ok(Some((batch, end)))
+    assert scan_Batch(packet + packet, end, end) == Ok(Some((batch, end + end)))
+    stdout.write_bytes(packet)?
+    return Ok(ExitStatus(0))

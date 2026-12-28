@@ -1,0 +1,20 @@
+module socks
+
+# RFC 1928 section 3, initial method negotiation only.
+@derive(BinaryHeader)
+@magic(b"\x05")
+public struct Greeting:
+    @count(UInt[8])
+    methods: List[UInt[8]]
+
+@derive(BinaryHeader)
+@magic(b"\x05")
+public struct Selection:
+    method: UInt[8]
+
+## The client must offer at least one method.
+public function read_offer(borrow data: Bytes) -> Option[(Greeting, UInt[64])]:
+    val (greeting, next) = read_Greeting(data)?
+    if greeting.methods.is_empty():
+        return None
+    return Some((greeting, next))

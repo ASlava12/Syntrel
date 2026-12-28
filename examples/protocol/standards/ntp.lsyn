@@ -1,0 +1,31 @@
+module ntp
+
+# RFC 5905 sections 6 and 7.3. Keep the two words of the wire timestamp.
+@derive(BinaryHeader)
+public struct Timestamp:
+    seconds: UInt[32]
+    fraction: UInt[32]
+
+# Raw short-format words retain all fixed-point bits.
+@derive(BinaryHeader)
+public struct Header:
+    leap: UInt[2]
+    version: UInt[3]
+    mode: UInt[3]
+    stratum: UInt[8]
+    poll: Int[8]
+    precision: Int[8]
+    root_delay: UInt[32]
+    root_dispersion: UInt[32]
+    reference_id: UInt[32]
+    reference: Timestamp
+    origin: Timestamp
+    receive: Timestamp
+    transmit: Timestamp
+
+## Read a version 4 client or server header. Extensions start at the returned offset.
+public function read_v4(borrow data: Bytes) -> Option[(Header, UInt[64])]:
+    val (header, next) = read_Header(data)?
+    if header.version != 4 or (header.mode != 3 and header.mode != 4):
+        return None
+    return Some((header, next))

@@ -1,0 +1,27 @@
+module dns
+
+# RFC 1035 section 4.1.1 and the AD/CD bits used by RFC 4035.
+@derive(BinaryHeader)
+public struct Header:
+    id: UInt[16]
+    qr: UInt[1]
+    opcode: UInt[4]
+    aa: UInt[1]
+    tc: UInt[1]
+    rd: UInt[1]
+    ra: UInt[1]
+    reserved: UInt[1]
+    ad: UInt[1]
+    cd: UInt[1]
+    rcode: UInt[4]
+    questions: UInt[16]
+    answers: UInt[16]
+    authorities: UInt[16]
+    additional: UInt[16]
+
+## Read only the fixed header. Section counts do not imply available records.
+public function read_standard(borrow data: Bytes) -> Option[(Header, UInt[64])]:
+    val (header, next) = read_Header(data)?
+    if header.reserved != 0:
+        return None
+    return Some((header, next))

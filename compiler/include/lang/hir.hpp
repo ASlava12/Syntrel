@@ -273,6 +273,8 @@ struct StructureDefinition {
     bool resource{};
     bool deserialize{};
     bool strict_deserialize{};
+    // Canonical BinaryHeader attributes, in wire order. Empty without the derive.
+    std::vector<std::string> binary_layout{};
 };
 struct VariantDefinition {
     std::string name;

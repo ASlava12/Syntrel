@@ -1,0 +1,42 @@
+import dns
+import ntp
+import socks
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val message = ntp.Header(2, 4, 4, 2, 6, -20, 65537, 32768, 0x01020304,
+        ntp.Timestamp(1, 2), ntp.Timestamp(3, 4), ntp.Timestamp(5, 6), ntp.Timestamp(7, 8))
+    val packet = ntp.encode_Header(message).value_or(b"")
+    assert packet.byte_length() == 48
+    assert ntp.read_v4(packet + b"extra") == Some((message, 48))
+    assert ntp.read_v4(b"\x1c" + packet[1:]) == None
+    for i in range(0 as UInt[64], 48 as UInt[64]):
+        assert ntp.scan_Header(packet[:i]) == Ok(None)
+        assert ntp.scan_Header(packet, max_bytes = i) == Err(ntp.HeaderReadError.TooLarge)
+    stdout.write_bytes(packet)?
+
+    val response = dns.Header(0x1234, 1, 0, 1, 0, 1, 1, 0, 1, 1, 3, 1, 0, 2, 1)
+    val raw = dns.encode_Header(response).value_or(b"")
+    assert dns.read_standard(raw + b"tail") == Some((response, 12))
+    assert dns.read_standard(raw[:3] + b"\xf3" + raw[4:]) == None
+    for i in range(0 as UInt[64], 12 as UInt[64]):
+        assert dns.scan_Header(raw[:i]) == Ok(None)
+    stdout.write_bytes(raw)?
+
+    val offer = socks.Greeting([0, 2])
+    val hello = socks.encode_Greeting(offer).value_or(b"")
+    val selection = socks.encode_Selection(socks.Selection(2)).value_or(b"")
+    assert socks.read_offer(hello + selection) == Some((offer, 4))
+    assert socks.scan_Selection(hello + selection, 4) == Ok(Some((socks.Selection(2), 6)))
+    assert socks.read_offer(b"\x05\x00") == None
+    assert socks.scan_Greeting(b"\x05\xff") == Ok(None)
+    assert socks.scan_Greeting(b"\x04") == Err(socks.GreetingReadError.BadMagic)
+    var methods: List[UInt[8]] = []
+    for i in range(0 as UInt[8], 255 as UInt[8]):
+        methods.append(i)
+    val full = socks.encode_Greeting(socks.Greeting(methods)).value_or(b"")
+    assert socks.read_offer(full) == Some((socks.Greeting(methods), 257))
+    methods.append(255)
+    assert socks.encode_Greeting(socks.Greeting(methods)) == None
+    stdout.write_bytes(hello + selection)?
+    return Ok(ExitStatus(0))

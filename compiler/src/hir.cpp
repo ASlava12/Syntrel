@@ -2578,6 +2578,7 @@ public:
             auto& item=nominal_item(decl,"struct");
             if (decl.noncopyable) item.attributes.push_back("noncopyable");
             if (decl.resource) item.attributes.push_back("resource");
+            item.attributes.insert(item.attributes.end(),decl.binary_layout.begin(),decl.binary_layout.end());
             if (decl.serialize) item.attributes.push_back("serialize");
             if (decl.deserialize) item.attributes.push_back(decl.strict_deserialize?"strict_deserialize":"deserialize");
             for (const auto& field:decl.fields) {
@@ -2754,6 +2755,16 @@ public:
             for (std::size_t i=0;i<decl.fields.size();++i) indices.emplace(decl.fields[i].name,i);
             for (std::size_t i=0;i<decl.fields.size();++i) {
                 const auto& field=decl.fields[i];
+                if (!decl.binary_layout.empty()) {
+                    const auto& raw=field.type.is_list()?field.type.elements.front():field.type;
+                    if (raw.kind==TypeKind::Named && raw.type_arguments.empty()) {
+                        const auto& type=resolved_.at(decl.name)->elements.at(i);
+                        const auto& nested=type.is_list()?type.elements.front():type;
+                        auto child=declarations_.find(nested.nominal);
+                        if (child==declarations_.end() || child->second->binary_layout.empty())
+                            fail("E_DERIVE","nested field requires a BinaryHeader structure",field.span);
+                    }
+                }
                 if (!field.initializer) continue;
                 normalized.push_back(make_default(initializer_key(decl.name,field.name),decl.fields,i,
                                                   *field.initializer,decl.generic_parameters,"field",indices));

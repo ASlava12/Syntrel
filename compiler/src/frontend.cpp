@@ -1863,14 +1863,16 @@ class Parser {
                     end_line();
                     continue;
                 }
-                if (header && attribute.text=="length") {
-                    if (header->back().length) fail("E_DERIVE","duplicate @length",attribute);
+                if (header && (attribute.text=="length" || attribute.text=="count")) {
+                    auto& bits=attribute.text=="count"?header->back().count:header->back().length;
+                    auto label="@"+std::string(attribute.text);
+                    if (bits) fail("E_DERIVE","duplicate "+label,attribute);
                     require("(");
                     auto size=type();
                     if (size.kind!=TypeKind::Unsigned || size.overflow!=OverflowPolicy::Checked ||
                         (size.bits!=8 && size.bits!=16 && size.bits!=32 && size.bits!=64))
-                        fail("E_DERIVE","@length requires UInt[8], UInt[16], UInt[32] or UInt[64]",attribute);
-                    header->back().length=size.bits;
+                        fail("E_DERIVE",label+" requires UInt[8], UInt[16], UInt[32] or UInt[64]",attribute);
+                    bits=size.bits;
                     require(")");
                     end_line();
                     continue;
@@ -2033,6 +2035,13 @@ public:
         return policy;
     }
     void run(hir::Program& out,SourceUnit* unit=nullptr) {
+        struct PendingHeader {
+            std::size_t index;
+            std::vector<HeaderField> options;
+            std::optional<std::string> magic;
+            bool exported;
+        };
+        std::vector<PendingHeader> headers;
         bool beginning=true;
         while (peek().kind!=Kind::End) {
             if (peek().kind==Kind::Indent) fail("E_SYNTAX","unexpected top-level indentation",peek());
@@ -2147,27 +2156,7 @@ public:
                 decl.strict_deserialize=strict_deserialize;
                 decl.noncopyable=noncopyable || resource;
                 decl.resource=resource;
-                if (binary) {
-                    auto source=binary_header_source(decl,options,binary_magic);
-                    hir::Program generated;
-                    Parser parser(source,file_,limits_);
-                    // Use the declaring module for name lookup and anchor generated
-                    // expressions at the structure instead of synthetic offsets.
-                    for (auto& token:parser.tokens_) {
-                        token.begin=decl.span.begin;
-                        token.end=decl.span.begin;
-                    }
-                    parser.run(generated);
-                    for (auto& error:generated.enums) {
-                        error.span=decl.span;
-                        append(out.enums,std::move(error));
-                    }
-                    for (auto& def:generated.functions) {
-                        def.source_extent.reset();
-                        def.span=decl.span;
-                        append(out.functions,std::move(def));
-                    }
-                }
+                if (binary) headers.push_back({out.structures.size(),std::move(options),std::move(binary_magic),exported});
                 append(out.structures,std::move(decl));
             }
             else if (at("enum")) append(out.enums,enumeration());
@@ -2196,6 +2185,53 @@ public:
                 if (auto stmt=statement()) out.script_body.push_back(std::move(*stmt));
                 if (!out.script_span) out.script_span=Span{file_,start.begin,tokens_[pos_-1].end};
                 else out.script_span->end=tokens_[pos_-1].end;
+            }
+        }
+        // Resolve selected imports after the entire file has been read. The
+        // generated calls need the original member name even for an alias.
+        std::map<std::string,Import> selected;
+        if (unit && !headers.empty()) for (const auto& import:unit->imports)
+            if (import.member) selected.emplace(import.local.text,import);
+        std::unordered_set<std::string_view> source_names;
+        if (!selected.empty()) for (const auto& token:tokens_)
+            if (token.kind==Kind::Name) source_names.insert(token.text);
+        std::map<std::string,std::string,std::less<>> qualifiers;
+        for (auto& pending:headers) {
+            auto& decl=out.structures.at(pending.index);
+            auto resolve=[&](const std::string& ty) -> std::string {
+                auto it=selected.find(ty);
+                if (it==selected.end()) return ty;
+                const auto& import=it->second;
+                // Keep the private qualifier out of the user's identifier space.
+                auto key="binary_import_"+ty;
+                while (source_names.contains(key)) key+="_";
+                auto [q,added]=qualifiers.emplace(key,"<binary:"+ty+">");
+                if (added) unit->imports.push_back({import.module,{}, {q->second,import.local.span}});
+                return key+"."+import.member->text;
+            };
+            auto source=binary_header_source(decl,pending.options,pending.magic,resolve);
+            hir::Program generated;
+            Parser parser(source,file_,limits_);
+            // Use the declaring module for name lookup and anchor generated
+            // expressions at the structure instead of synthetic offsets.
+            for (std::size_t j=0;j<parser.tokens_.size();++j) {
+                auto& token=parser.tokens_[j];
+                token.begin=decl.span.begin;
+                token.end=decl.span.begin;
+                if (qualifiers.empty() || token.kind!=Kind::Name || j+1==parser.tokens_.size() ||
+                    parser.tokens_[j+1].text!=".") continue;
+                if (auto q=qualifiers.find(token.text);q!=qualifiers.end()) token.text=q->second;
+            }
+            parser.run(generated);
+            auto append=[&](auto& declarations,auto& def) {
+                if (pending.exported) unit->exported.insert(def.name);
+                def.span=decl.span;
+                declarations.push_back(std::move(def));
+            };
+            for (auto& error:generated.enums) append(out.enums,error);
+            for (auto& def:generated.functions) {
+                def.source_extent.reset();
+                append(out.functions,def);
             }
         }
         if (unit) unit->map_literal=map_literal_;

@@ -79,7 +79,69 @@ function main() -> Result[ExitStatus, ConsoleError]:
     return Ok(ExitStatus(0))
 ''')
     modes(case)
+    # Independent byte layouts from RFC 5905, RFC 1035/4035 and RFC 1928.
+    ntp = struct.pack(">BBbb11I", 0xa4, 2, 6, -20, 65537, 32768, 0x01020304, *range(1, 9))
+    dns = struct.pack(">6H", 0x1234, 0x85b3, 1, 0, 2, 1)
+    modes(examples / "protocol/standards/check.lsyn", ntp + dns + bytes.fromhex("05 02 00 02 05 02"))
+    batch = (b"T2" + struct.pack(">HB", 1, len(station)) + station + struct.pack(">H", 2)
+             + struct.pack(">I", 2) + struct.pack("<h", -3)
+             + struct.pack(">I", 65536) + struct.pack("<h", 25) + struct.pack("<BHH", 2, 4, 5))
+    modes(examples / "protocol/batch.lsyn", batch)
+    (tmp / "inner.lsyn").write_text(r'''module inner
+@derive(BinaryHeader)
+@magic(b"V")
+public struct Value:
+    @length(UInt[8])
+    label: Text
+''')
+    case.write_text(r'''import inner
+
+@derive(BinaryHeader)
+struct Envelope:
+    first: inner.Value
+    @count(UInt[8])
+    values: List[inner.Value]
+    @count(UInt[64])
+    @little_endian
+    numbers: List[Int[16]]
+    last: UInt[8]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val first = inner.Value("a")
+    val value = Envelope(first, [inner.Value(""), inner.Value("Я")], [-1, 4660], 9)
+    val raw = b"V\x01a\x02V\x00V\x02\xd0\xaf\x02\x00\x00\x00\x00\x00\x00\x00\xff\xff\x34\x12\x09"
+    assert encode_Envelope(value) == Some(raw)
+    val size = raw.byte_length()
+    assert scan_Envelope(raw + raw, size, size) == Ok(Some((value, size + size)))
+    for i in range(0 as UInt[64], size):
+        assert scan_Envelope(raw + raw[:i], size, size) == Ok(None)
+        assert scan_Envelope(raw + raw, size, i) == Err(EnvelopeReadError.TooLarge)
+    assert scan_Envelope(b"xxV\x01a\x02V\x00V\x02a\xff", 2) == Err(EnvelopeReadError.InvalidUtf8(11))
+    assert scan_Envelope(b"V\x01a\x01X") == Err(EnvelopeReadError.BadMagic)
+    assert scan_Envelope(b"V\x01a\xff", 0, 100) == Err(EnvelopeReadError.TooLarge)
+    assert scan_Envelope(b"V\x01a\x00\x00\x00\x00\x00\x00\x00\x00\x80") == Err(EnvelopeReadError.TooLarge)
+    val empty = Envelope(first, [], [], 255)
+    val encoded = encode_Envelope(empty).value_or(b"")
+    assert read_Envelope(encoded) == Some((empty, 13))
+    var items = [first]
+    for i in range(0 as UInt[64], 8 as UInt[64]):
+        items = items + items
+    assert encode_Envelope(Envelope(first, items, [], 0)) == None
+    return Ok(ExitStatus(0))
+''')
+    modes(case)
+    case.write_text(case.read_text().replace("import inner", "from inner import Value as Sample")
+                    .replace("inner.Value", "Sample").replace("first:", "binary_import_Sample:"))
+    modes(case)
+    case.write_text("struct Plain:\n    id: UInt[8]\n@derive(BinaryHeader)\nstruct Outer:\n    item: Plain\n")
+    result = subprocess.run([cli, "check", case], capture_output=True)
+    assert result.returncode and b"E_DERIVE" in result.stderr, result.stderr
     for fields in [
+        "x: List[UInt[8]]", "@count(UInt[8])\nx: UInt[8]", "@count(UInt[8])\nx: List[UInt[3]]",
+        "@count(UInt[8])\nx: List[Text]", "@count(Int[16])\nx: List[UInt[8]]",
+        "@count(UInt[8])\n@count(UInt[8])\nx: List[UInt[8]]",
+        "@count(UInt[8])\n@length(UInt[8])\nx: List[UInt[8]]",
         "pass", "x: UInt[7]", "x: UInt[4]\ny: UInt[5]", "x: UInt[1]\ny: UInt[8]",
         "x: Int[4]\ny: UInt[4]", "x: UInt[9]", "x: Option[UInt[8]]",
         "x: UInt[8]\n@when(x, 256)\ny: Option[UInt[16]]",

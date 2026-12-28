@@ -348,3 +348,15 @@ public struct Tag:
 """
     compare(bounded, bounded.replace("LIMIT = 2", "LIMIT = 1 + 1"), 0)
     compare(bounded, bounded.replace("LIMIT = 2", "LIMIT = 3"), 4, "changed struct invariants")
+
+    binary = '''module sensor
+@derive(BinaryHeader)
+@magic(b"T2")
+public struct Batch:
+    @count(UInt[16])
+    readings: List[Int[16]]
+'''
+    compare(binary, binary, 0)
+    for changed in [binary.replace("T2", "T3"), binary.replace("UInt[16]", "UInt[32]"),
+                    binary.replace("    readings:", "    @little_endian\n    readings:")]:
+        compare(binary, changed, 4, "REVIEW sensor::Batch", "serialization")
