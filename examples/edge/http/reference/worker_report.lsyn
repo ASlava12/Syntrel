@@ -8,6 +8,8 @@ struct Sample:
     rate: Int
     p99: Int
     rss: Int
+    user_ns: Int
+    system_ns: Int
 
 function natural(field: Bytes) -> Option[Int]:
     if field.is_empty() or field[0] < 48 or field[0] > 57:
@@ -21,15 +23,35 @@ function micros(field: Bytes) -> Option[Int]:
         return None
     return Some(natural(whole)? * 1000 + natural(digits)?)
 
-function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes) -> Option[Unit]:
-    val row = list.collect_up_to(bytes.split(raw, b","), 20)
-    if row.length() != 19 or (row[4] != b"edge" and row[4] != b"nginx"):
+function centiseconds(field: Bytes) -> Option[Int]:
+    val (whole, digits) = field.split_once(b".")?
+    if digits.byte_length() != 2:
+        return None
+    return Some(natural(whole)? * 100 + natural(digits)?)
+
+function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool) -> Option[Unit]:
+    val row = list.collect_up_to(bytes.split(raw, b","), 22)
+    if (split_cpu and row.length() != 21) or (not split_cpu and row.length() != 19):
+        return None
+    if (row[4] != b"edge" and row[4] != b"nginx"):
         return None
     val workers = natural(row[1])?
     val size = natural(row[2])?
     val peers = natural(row[3])?
-    if workers == 0 or size == 0 or peers == 0 or natural(row[5])? == 0:
+    val requests = natural(row[5])?
+    if workers == 0 or size == 0 or peers == 0 or requests == 0:
         return None
+    var user_ns: Int = 0
+    var system_ns: Int = 0
+    if split_cpu:
+        val user = centiseconds(row[19])?
+        val system = centiseconds(row[20])?
+        val cpu = centiseconds(row[16])?
+        # ps rounds each worker's three counters independently.
+        if user + system > cpu + workers or cpu > user + system + workers:
+            return None
+        user_ns = (user * 10000000 + requests // 2) // requests
+        system_ns = (system * 10000000 + requests // 2) // requests
     var total: Int = 0
     var slots: Int = 0
     for field in bytes.split(row[18], b";"):
@@ -46,7 +68,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes) -> Opt
             []
     if natural(row[0])? != (samples.length() as Int) + 1:
         return None
-    val sample = Sample(natural(row[6])?, micros(row[8])?, natural(row[14])?)
+    val sample = Sample(natural(row[6])?, micros(row[8])?, natural(row[14])?, user_ns, system_ns)
     if sample.rate == 0 or sample.rss == 0 or sample.p99 == 0 or micros(row[7])? > sample.p99:
         return None
     samples.append(sample)
@@ -60,7 +82,8 @@ function middle(values: List[Int]) -> Int:
     return ordered[(n - 1) // 2] + ordered[n // 2]
 
 function medians(samples: List[Sample]) -> Sample:
-    return Sample(middle(list.map(samples, s => s.rate)), middle(list.map(samples, s => s.p99)), middle(list.map(samples, s => s.rss)))
+    return Sample(middle(list.map(samples, s => s.rate)), middle(list.map(samples, s => s.p99)), middle(list.map(samples, s => s.rss)),
+        middle(list.map(samples, s => s.user_ns)), middle(list.map(samples, s => s.system_ns)))
 
 function half(n: Int) -> Text:
     if n % 2 == 0:
@@ -74,6 +97,7 @@ function percent(n: Int, base: Int) -> Text:
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
     var groups: Map[Text, List[Sample]] = Map()
+    var split_cpu = false
     for (number, item) in enumerate(stdin.lines(), start = 1):
         val line = match item:
             case Ok(value):
@@ -83,7 +107,10 @@ function main() -> Result[ExitStatus, ConsoleError]:
         if number == 1:
             if line == HEADER:
                 continue
-        elif record_sample(inout groups, line.encode_utf8()).is_some():
+            if line == f"{HEADER},workers_user_s,workers_system_s":
+                split_cpu = true
+                continue
+        elif record_sample(inout groups, line.encode_utf8(), split_cpu).is_some():
             continue
         stderr.write_line(f"Invalid worker benchmark row {number}")?
         return Ok(ExitStatus(2))
@@ -112,8 +139,16 @@ function main() -> Result[ExitStatus, ConsoleError]:
             val rate = f"{half(a.rate)},{half(b.rate)},{percent(a.rate, b.rate)}"
             val p99 = f"{half(a.p99)},{half(b.p99)},{percent(a.p99, b.p99)}"
             val rss = f"{half(a.rss)},{half(b.rss)},{percent(a.rss, b.rss)}"
-            output.append(f"{profile},{rounds},{wins},{rate},{p99},{rss}")
-    stdout.write_line("workers,body_bytes,connections,rounds,edge_rps_wins,edge_rps,nginx_rps,rps_pct,edge_p99_us,nginx_p99_us,p99_pct,edge_rss_kib,nginx_rss_kib,rss_pct")?
+            val metrics = f"{profile},{rounds},{wins},{rate},{p99},{rss}"
+            if split_cpu:
+                output.append(f"{metrics},{half(a.user_ns)},{half(b.user_ns)},{half(a.system_ns)},{half(b.system_ns)}")
+            else:
+                output.append(metrics)
+    val columns = "workers,body_bytes,connections,rounds,edge_rps_wins,edge_rps,nginx_rps,rps_pct,edge_p99_us,nginx_p99_us,p99_pct,edge_rss_kib,nginx_rss_kib,rss_pct"
+    if split_cpu:
+        stdout.write_line(f"{columns},edge_user_ns,nginx_user_ns,edge_system_ns,nginx_system_ns")?
+    else:
+        stdout.write_line(columns)?
     for line in output:
         stdout.write_line(line)?
     return Ok(ExitStatus(0))

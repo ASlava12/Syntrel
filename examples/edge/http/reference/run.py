@@ -30,6 +30,7 @@ parser.add_argument("--peer-stats", action="store_true", help="include request c
 parser.add_argument("--pipeline", type=int, default=1, help="GET requests per batch on each connection")
 parser.add_argument("--launcher", type=Path, help="compiled Edge workers launcher")
 parser.add_argument("--baseline-launcher", type=Path, help="compare two launchers with the same Edge build")
+parser.add_argument("--cpu-split", action="store_true", help="include worker user and system CPU seconds (macOS)")
 parser.add_argument("--distribution", action="store_true", help="sample established connections per worker with lsof")
 parser.add_argument("--workers", type=int, nargs="+", help="compare Edge and nginx at each worker count")
 parser.add_argument("--connections", type=int, default=128, help="connections for --workers")
@@ -39,6 +40,8 @@ if args.field_bytes is not None and not 0 <= args.field_bytes <= 16314:
     parser.error("--field-bytes must be in 0..16314")
 if args.pipeline < 1:
     parser.error("--pipeline must be positive")
+if args.cpu_split and (not args.workers or sys.platform != "darwin"):
+    parser.error("--cpu-split requires --workers on macOS")
 peer_columns = ",peer_min_requests,peer_max_requests,peer_min_p99_ms,peer_median_p99_ms,peer_max_p99_ms" if args.peer_stats else ""
 extra = {}
 if args.field_bytes is not None:
@@ -48,7 +51,8 @@ if args.pipeline != 1:
 if args.tcp_timing and (not args.workers or not args.baseline or args.pipeline != 1):
     parser.error("--tcp-timing requires --workers, --baseline and one outstanding request per connection")
 timing_columns = [f"{phase}_p{q}_us" for phase in ("batch_read", "process", "write") for q in (50, 99)]
-extra_columns = "".join("," + key for key in extra)
+extra_columns = ",workers_user_s,workers_system_s" if args.cpu_split else ""
+extra_columns += "".join("," + key for key in extra)
 if args.tcp_timing:
     extra_columns += "," + ",".join(timing_columns)
 extra_values = "".join(f",{value}" for value in extra.values())
@@ -67,26 +71,36 @@ if args.rounds < 1:
     parser.error("--rounds must be positive")
 
 
-def process_sample(parent, count):
-    rows = subprocess.check_output(["ps", "-ax", "-o", "pid=,ppid=,rss=,time="], text=True)
+def cpu_seconds(elapsed):
+    seconds = 0.0
+    for value in elapsed.split(":"):
+        seconds = seconds * 60 + float(value)
+    return seconds
+
+
+def process_sample(parent, count, split=False):
+    fields = "pid=,ppid=,rss=,time=" + (",utime=,stime=" if split else "")
+    rows = subprocess.check_output(["ps", "-ax", "-o", fields], text=True)
+    user = system = 0.0
     supervisor = None
     rss = {}
     cpu = {}
     for row in rows.splitlines():
-        pid, ppid, memory, elapsed = row.split()
+        pid, ppid, memory, elapsed, *parts = row.split()
         if int(pid) == parent:
             supervisor = int(memory)
         if int(ppid) == parent:
             rss[pid] = int(memory)
-            seconds = 0.0
-            for value in elapsed.split(":"):
-                seconds = seconds * 60 + float(value)
-            cpu[pid] = seconds
+            cpu[pid] = cpu_seconds(elapsed)
+            if split:
+                u, s = parts
+                user += cpu_seconds(u)
+                system += cpu_seconds(s)
     if supervisor is None:
         raise RuntimeError("supervisor exited during sampling")
     if len(rss) != count:
         raise RuntimeError(f"expected {count} workers, got {len(rss)}")
-    return supervisor, rss, cpu
+    return supervisor, rss, cpu, (f",{user:.2f},{system:.2f}" if split else "")
 
 
 def distribution(pids):
@@ -110,16 +124,16 @@ def load(command, proc, count):
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(subprocess.check_output, command, timeout=60, text=True)
         time.sleep(.5)
-        supervisor, rss, _ = process_sample(proc.pid, count)
+        supervisor, rss, _, _ = process_sample(proc.pid, count)
         peers = "," + distribution(rss) if args.distribution else ""
         if future.done():
             future.result()
             raise ValueError("use --duration 1s or longer for worker measurements")
         result = future.result().strip()
-        _, _, cpu = process_sample(proc.pid, count)
+        _, _, cpu, breakdown = process_sample(proc.pid, count, args.cpu_split)
         if rss.keys() != cpu.keys():
             raise RuntimeError("worker group changed during the run")
-    return f"{result},{sum(rss.values())},{supervisor},{sum(cpu.values()):.2f},{min(cpu.values()):.2f}{peers}"
+    return f"{result},{sum(rss.values())},{supervisor},{sum(cpu.values()):.2f},{min(cpu.values()):.2f}{peers}{breakdown}"
 
 
 def measure(directory, name, size, peers, workers=1):

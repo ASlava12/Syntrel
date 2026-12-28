@@ -1429,8 +1429,9 @@ GOMAXPROCS=18 python3 -B examples/edge/http/reference/run.py "$work/edge" "$work
 нужны обе серии с последовательными номерами раундов от 1. Число раундов
 должно совпадать во всех сериях. Программа проверяет число рабочих процессов
 и сумму соединений по столбцу `established`. Ошибка входных данных даёт
-код 2 без частичного отчёта. Дополнительные столбцы других профилей стенда
-не поддерживаются.
+код 2 без частичного отчёта. Поддерживаются также два столбца
+[раздельного учёта процессорного времени](#процессорное-время-на-запрос-adr-711).
+Дополнительные столбцы других профилей стенда не поддерживаются.
 
 ```sh
 ref=examples/edge/http/reference
@@ -1694,4 +1695,37 @@ GOMAXPROCS=2 python3 -B "$ref/run.py" "$work/old" "$work/client" --baseline "$wo
 GOMAXPROCS=2 python3 -B "$ref/run.py" "$work/new" "$NGINX" "$work/client" "${opts[@]}" > "$work/nginx.csv"
 "$cli" start "$ref/worker_report.lsyn" < "$work/nginx.csv"
 python3 -B examples/edge/http/reload_bench.py "$cli" --sites 512 --routes 4 --runs 4 --baseline "$work/old"
+```
+
+### Процессорное время на запрос (ADR 711)
+
+На macOS флаг `--cpu-split` добавляет к CSV суммарное время всех рабочих
+процессов в пользовательском режиме и в ядре в секундах. Супервизор и клиент
+в сумму не входят. Для измерения используется тот же снимок `ps`, что и для
+`workers_cpu_s`. Запуск и закрытие соединений входят в измерение.
+
+[Отчёт на Syntrel](worker_report.lsyn) распознаёт расширенный заголовок.
+Для каждого запуска программа делит время на число выполненных запросов
+и округляет до наносекунд, при равном расстоянии вверх. Затем берёт медиану
+по раундам отдельно для каждого сервера и каждого режима. Столбцы
+`edge_user_ns`, `nginx_user_ns`, `edge_system_ns` и `nginx_system_ns`
+показывают эти медианы. Точность ограничена сотыми долями секунды на процесс
+в исходном снимке. Сумма двух медиан может отличаться от медианы полного
+процессорного времени.
+
+Для повтора укажите полный путь к nginx в `NGINX` и запустите в Bash из корня проекта.
+
+```bash
+ref=examples/edge/http/reference
+work=$(mktemp -d)
+cli=build-lsyn/compiler/syntrel
+"$cli" build -O2 examples/edge/src/worker.lsyn "$work/edge"
+cc -std=c11 -O2 examples/edge/http/workers.c -o "$work/workers"
+go build -o "$work/client" "$ref/client.go"
+for n in 18 2; do
+    GOMAXPROCS=$n python3 -B "$ref/run.py" "$work/edge" "$NGINX" "$work/client" \
+        --headers --launcher "$work/workers" --connections 128 --duration 2s \
+        --distribution --peer-stats --workers 1 2 8 --rounds 4 --cpu-split > "$work/cpu-$n.csv"
+    "$cli" start "$ref/worker_report.lsyn" < "$work/cpu-$n.csv"
+done
 ```
