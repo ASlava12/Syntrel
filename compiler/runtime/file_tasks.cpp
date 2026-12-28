@@ -64,7 +64,7 @@ extern "C" uint32_t syntrel_files_group_masked(syntrel_blob_context* context,syn
         if ((checked & (1u<<i)) && code!=SYNTREL_FILE_OK) return SYNTREL_FILE_OK;
     }
     for (uint32_t i=0;i<count;++i) if (results[i].status==SYNTREL_FILE_OK) {
-        values[i]=lang::detail::adopt_blob(context,std::move(results[i].bytes));
+        values[i]=lang::detail::adopt_blob(context,std::move(results[i].bytes),results[i].scalars);
         if (!values[i]) return SYNTREL_FILE_MEMORY;
     }
     return SYNTREL_FILE_OK;

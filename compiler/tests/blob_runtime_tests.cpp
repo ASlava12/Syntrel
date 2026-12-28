@@ -272,6 +272,34 @@ void find_any() {
     check(syntrel_blob_find_any(blob,blob,511)==511,"identical receiver and needles");
     check(syntrel_blob_transfer(ctx.get(),nullptr,0,&blob,1)==SYNTREL_OK,"release input");
 }
+void scalar_cache() {
+    // Recycle both inline strings and heap buffers of the same size.
+    for (size_t size:{8u,256u}) {
+        auto owner=context(size,size);
+        auto* c=owner.get();
+        std::string bytes(size,'x');
+        auto* first=make(c,bytes,true);
+        check(first && first->scalars==size,"validated Text publishes count");
+        check(!syntrel_blob_release_one(c,first),"release validated Text");
+        bytes.back()=static_cast<char>(0xff);
+        auto* invalid=make(c,bytes);
+        check(invalid==first && invalid->scalars==UINT64_MAX,"reuse clears cached count");
+        for (int i=0;i<2;++i)
+            check(syntrel_blob_utf8_error_offset(invalid)==size-1 &&
+                  invalid->scalars==UINT64_MAX,"invalid suffix never publishes prefix count");
+        check(!syntrel_blob_release_one(c,invalid),"release invalid Bytes");
+        bytes.replace(size-2,2,"é");
+        auto* valid=make(c,bytes);
+        check(valid && valid->scalars==UINT64_MAX && syntrel_blob_is_utf8(valid) &&
+              valid->scalars==size-1 && syntrel_blob_scalar_length(valid)==size-1,
+              "successful decode publishes the scalar count on Bytes");
+        check(syntrel_blob_live(c)==size && syntrel_blob_peak(c)==size &&
+              !syntrel_blob_release_one(c,valid),"metadata leaves logical charge unchanged");
+        auto* empty=make(c,"",true);
+        check(empty && empty->scalars==0 && syntrel_blob_scalar_length(empty)==0 &&
+              !syntrel_blob_release_one(c,empty),"zero scalars is a known count");
+    }
+}
 void adopt() {
     auto ctx=context(8192,8192);
     std::string large(8193,'x');
@@ -715,6 +743,6 @@ void cursor() {
 
 }
 int main() {
-    try {integer_text();unicode();json_strings();find_bytes();find_any();adopt();direct_transfers();single_transfers();ownership();encoding();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {integer_text();unicode();scalar_cache();json_strings();find_bytes();find_any();adopt();direct_transfers();single_transfers();ownership();encoding();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }

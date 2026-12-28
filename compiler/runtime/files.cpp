@@ -387,11 +387,12 @@ static ReadResult next_line_impl(Readers& streams,Reader& reader,uint64_t headro
         if (terminated && !line.empty() && line.back()=='\r') line.pop_back();
         if (line.size()>limit) return too_long();
         if (!headroom) return {SYNTREL_FILE_MEMORY};
-        if (auto offset=utf8::scan(line).error)
+        auto checked=utf8::scan(line);
+        if (auto offset=checked.error)
             return {SYNTREL_FILE_INVALID_UTF8,{},reader.delivered+*offset};
         reader.delivered+=consumed;
         bool empty=line.empty();
-        return {SYNTREL_FILE_OK,std::move(line),0,empty};
+        return {SYNTREL_FILE_OK,std::move(line),0,empty,checked.scalars};
     } catch (const std::bad_alloc&) {return {SYNTREL_FILE_MEMORY};}
       catch (const std::length_error&) {return {SYNTREL_FILE_MEMORY};}
 }
@@ -477,7 +478,7 @@ static ReadResult next_text_impl(Readers& streams,Reader& reader,uint64_t headro
             }
             auto bytes=publish_bytes(std::move(data));
             reader.delivered+=bytes.size();
-            return {SYNTREL_FILE_OK,std::move(bytes)};
+            return {SYNTREL_FILE_OK,std::move(bytes),0,false,checked.scalars};
         }
     } catch (const std::bad_alloc&) {return {SYNTREL_FILE_MEMORY};}
       catch (const std::length_error&) {return {SYNTREL_FILE_MEMORY};}
@@ -587,7 +588,11 @@ ReadResult read(std::string_view path,uint64_t maximum,uint64_t headroom,uint64_
             data.append(buffer,static_cast<std::size_t>(got));
         }
         if (gate.allow && data.size()!=maximum) return {SYNTREL_FILE_IO_FAILURE};
-        if (text) if (auto offset=utf8::scan(data).error) return {SYNTREL_FILE_INVALID_UTF8,{},*offset};
+        if (text) {
+            auto checked=utf8::scan(data);
+            if (checked.error) return {SYNTREL_FILE_INVALID_UTF8,{},*checked.error};
+            return {SYNTREL_FILE_OK,publish_bytes(std::move(data)),0,false,checked.scalars};
+        }
         return {SYNTREL_FILE_OK,publish_bytes(std::move(data))};
     } catch (const std::bad_alloc&) {return {SYNTREL_FILE_MEMORY};}
       catch (const std::length_error&) {return {SYNTREL_FILE_MEMORY};}
@@ -974,7 +979,7 @@ static syntrel_blob* stream_result(syntrel_blob_context* context,syntrel_file_re
                                     lang::files::ReadResult result) {
     *outcome={result.status,0,result.offset};
     if (result.status!=SYNTREL_FILE_OK || (result.bytes.empty() && !result.empty_line)) return nullptr;
-    auto* blob=lang::detail::adopt_blob(context,std::move(result.bytes));
+    auto* blob=lang::detail::adopt_blob(context,std::move(result.bytes),result.scalars);
     if (!blob) outcome->status=SYNTREL_FILE_MEMORY;
     return blob;
 }
@@ -1018,7 +1023,7 @@ extern "C" syntrel_blob* syntrel_files_read_at(syntrel_blob_context* context,con
                                      domain->account->limit-domain->account->live,*remaining);
     *outcome={result.status,0,result.offset};
     return result.status==SYNTREL_FILE_OK?
-        lang::detail::adopt_blob(context,std::move(result.bytes)):nullptr;
+        lang::detail::adopt_blob(context,std::move(result.bytes),result.scalars):nullptr;
 }
 extern "C" syntrel_blob* syntrel_files_read_limited(syntrel_blob_context* context,const uint8_t* path,uint64_t size,
                                                        uint64_t* remaining,int32_t text,syntrel_file_result* outcome,
@@ -1028,7 +1033,7 @@ extern "C" syntrel_blob* syntrel_files_read_limited(syntrel_blob_context* contex
                                   domain->account->limit-domain->account->live,*remaining,text!=0);
     *outcome={result.status,0,result.offset};
     return result.status==SYNTREL_FILE_OK?
-        lang::detail::adopt_blob(context,std::move(result.bytes)):nullptr;
+        lang::detail::adopt_blob(context,std::move(result.bytes),result.scalars):nullptr;
 }
 static std::string_view block_at(const void* slots,std::size_t index) {
     const syntrel_blob* value;

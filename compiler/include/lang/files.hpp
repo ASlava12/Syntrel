@@ -17,6 +17,7 @@ struct ReadResult {
     std::string bytes{};
     uint64_t offset{};
     bool empty_line{}; // An empty record is distinct from EOF.
+    uint64_t scalars{UINT64_MAX}; // Validated Text only, excluding any pending suffix.
 };
 struct Readers;
 using Streams=std::shared_ptr<Readers>;

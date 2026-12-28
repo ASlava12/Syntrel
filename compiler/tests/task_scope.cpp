@@ -39,13 +39,32 @@ static bool text_streams() {
                         } else if (block.status!=SYNTREL_FILE_OK || remaining) return false;
                         break;
                     }
-                    if (!lang::utf8::valid(block.bytes) || block.bytes.size()>std::max(size,4u)) return false;
+                    if (lang::utf8::scalar_count(block.bytes)!=block.scalars ||
+                        block.bytes.size()>std::max(size,4u)) return false;
                     prefix+=block.bytes;
                     if (prefix.size()>source.size()) return false;
                 }
                 if (prefix!=source.substr(0,expected.value_or(source.size()))) return false;
             }
         }
+    }
+    // Counts belong to the bytes delivered, after CRLF removal. A raw
+    // read of the same file must not mark arbitrary bytes as valid UTF-8.
+    {
+        std::string source="é中😀\r\n\n";
+        if (ftruncate(fd,0) || pwrite(fd,source.data(),source.size(),0)!=static_cast<ssize_t>(source.size())) return false;
+        uint64_t remaining=3*source.size();
+        auto text=lang::files::read(path,64,64,remaining,true);
+        auto raw=lang::files::read(path,64,64,remaining,false);
+        if (text.status!=SYNTREL_FILE_OK || raw.status!=SYNTREL_FILE_OK ||
+            text.scalars!=6 || raw.scalars!=UINT64_MAX || text.bytes!=source || raw.bytes!=source) return false;
+        lang::files::Streams streams;
+        if (!lang::files::begin(streams,path,64,64)) return false;
+        auto line=lang::files::next_line(streams,64,remaining);
+        auto empty=lang::files::next_line(streams,64,remaining);
+        lang::files::end(streams);
+        if (line.status!=SYNTREL_FILE_OK || line.scalars!=3 || line.bytes!="é中😀" ||
+            empty.status!=SYNTREL_FILE_OK || !empty.empty_line || empty.scalars!=0 || remaining) return false;
     }
     // A one-byte prefix must not keep an entire failed read alive. The
     // file budget still includes every byte read, including the bad tail.
@@ -61,7 +80,7 @@ static bool text_streams() {
         auto error=lang::files::next_text(streams,block,remaining);
         auto end=lang::files::next_text(streams,block,remaining);
         lang::files::end(streams);
-        if (prefix.status!=SYNTREL_FILE_OK || prefix.bytes!=source.substr(0,split) || remaining ||
+        if (prefix.status!=SYNTREL_FILE_OK || prefix.bytes!=source.substr(0,split) || prefix.scalars!=split || remaining ||
             error.status!=SYNTREL_FILE_INVALID_UTF8 || error.offset!=split ||
             end.status!=SYNTREL_FILE_OK || !end.bytes.empty()) return false;
         if (prefix.bytes.capacity()>std::max<std::size_t>(64,2*split)) {

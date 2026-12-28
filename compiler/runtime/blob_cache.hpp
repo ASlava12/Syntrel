@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -8,6 +9,9 @@
 
 struct syntrel_blob {
     std::string data;
+    // Only successful validation populates this memo. The bytes are immutable
+    // while published, so concurrent readers can compute the same count.
+    mutable std::atomic<std::uint64_t> scalars{UINT64_MAX};
     std::uint64_t refs{1};
     syntrel_blob *previous{},*next{};
 };

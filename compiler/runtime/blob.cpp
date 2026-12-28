@@ -44,11 +44,12 @@ std::unique_ptr<syntrel_blob> take_node(syntrel_blob_context* c,uint64_t size) {
     return c->available?std::move(c->spare[--c->available]):std::make_unique<syntrel_blob>();
 }
 template<class Build>
-syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build) {
+syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build,uint64_t scalars=UINT64_MAX) {
     if (!fits(c,size)) return nullptr;
     try {
         auto value=take_node(c,size);
         build(value->data);
+        value->scalars.store(scalars,std::memory_order_relaxed);
         value->refs=1;
         value->next=c->head;
         if (c->head) c->head->previous=value.get();
@@ -104,8 +105,15 @@ lang::tcp::Context& lang::detail::sockets(syntrel_blob_context* c) { return c->s
 std::shared_ptr<lang::files::Readers>& lang::detail::streams(syntrel_blob_context* context) {
     return context->streams;
 }
-syntrel_blob* lang::detail::adopt_blob(syntrel_blob_context* context,std::string&& bytes) {
-    return create(context,bytes.size(),[&](std::string& data){data=std::move(bytes);});
+syntrel_blob* lang::detail::adopt_blob(syntrel_blob_context* context,std::string&& bytes,uint64_t scalars) {
+    return create(context,bytes.size(),[&](std::string& data){data=std::move(bytes);},scalars);
+}
+static lang::utf8::Scan scan_blob(const syntrel_blob* value) {
+    auto known=value->scalars.load(std::memory_order_relaxed);
+    if (known!=UINT64_MAX) return {static_cast<std::size_t>(known),{}};
+    auto result=lang::utf8::scan(value->data);
+    if (!result.error) value->scalars.store(result.scalars,std::memory_order_relaxed);
+    return result;
 }
 extern "C" {
 syntrel_blob_context* syntrel_blob_context_create(uint64_t maximum,uint64_t live) {
@@ -139,8 +147,13 @@ syntrel_blob* syntrel_blob_from_bytes(syntrel_blob_context* c,const uint8_t* byt
     if (size && !bytes) return fail(c,SYNTREL_BAD_ARGUMENT);
     if (size>maximum_blob_bytes) return fail(c,SYNTREL_BLOB_BYTES);
     auto view=size?std::string_view(reinterpret_cast<const char*>(bytes),static_cast<std::size_t>(size)):std::string_view{};
-    if (text && !lang::utf8::valid(view)) return fail(c,SYNTREL_BAD_ARGUMENT);
-    return create(c,size,[&](std::string& data){data.assign(view);});
+    uint64_t scalars=UINT64_MAX;
+    if (text) {
+        auto checked=lang::utf8::scan(view);
+        if (checked.error) return fail(c,SYNTREL_BAD_ARGUMENT);
+        scalars=checked.scalars;
+    }
+    return create(c,size,[&](std::string& data){data.assign(view);},scalars);
 }
 syntrel_blob* syntrel_blob_decode(syntrel_blob_context* c,const uint8_t* bytes,uint64_t size,uint64_t* offset,int32_t text) {
     if (!bytes || !offset || *offset>size || size-*offset<8) return fail(c,SYNTREL_BAD_ARGUMENT);
@@ -208,9 +221,9 @@ syntrel_blob* syntrel_blob_slice(syntrel_blob_context* c,const syntrel_blob* v,u
     if (mask>7) return fail(c,SYNTREL_INTERNAL);
     auto units=v->data.size();
     if (text) {
-        auto count=lang::utf8::scalar_count(v->data);
-        if (!count) return fail(c,SYNTREL_BAD_ARGUMENT);
-        units=*count;
+        auto checked=scan_blob(v);
+        if (checked.error) return fail(c,SYNTREL_BAD_ARGUMENT);
+        units=checked.scalars;
     }
     auto [p,unicode]=lang::sequence::blob_plan(v->data,units,mask,start,stop,step);
     if (p.error!=lang::sequence::Error::None)
@@ -421,9 +434,12 @@ uint64_t syntrel_blob_text_bounds(const syntrel_blob* v,uint64_t offset,uint32_t
     if (stop>UINT32_MAX) return UINT64_MAX;
     return (static_cast<uint64_t>(start)<<32)|stop;
 }
-uint64_t syntrel_blob_scalar_length(const syntrel_blob* v) {return lang::utf8::scalar_count(v->data).value_or(0);}
+uint64_t syntrel_blob_scalar_length(const syntrel_blob* v) {
+    auto result=scan_blob(v);
+    return result.error?0:result.scalars;
+}
 uint64_t syntrel_blob_utf8_error_offset(const syntrel_blob* v) {
-    auto result=lang::utf8::scan(v->data);
+    auto result=scan_blob(v);
     return result.error?static_cast<uint64_t>(*result.error):UINT64_MAX;
 }
 int32_t syntrel_blob_is_utf8(const syntrel_blob* v) {return syntrel_blob_utf8_error_offset(v)==UINT64_MAX?1:0;}
