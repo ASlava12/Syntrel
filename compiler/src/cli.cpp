@@ -2398,7 +2398,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel start [--steps N] [file|directory] [arguments...]\n"
              <<"  syntrel start-jit [--steps N] [file|directory] [arguments...]\n"
-             <<"  syntrel build [-O0|-O2] [--steps N] <file|directory> <executable>\n"
+             <<"  syntrel build [-O0|-O2] [--steps N] [--target linux-ARCH] <file|directory> <executable>\n"
              <<"  syntrel build [-O0|-O2] [--steps N] --session [--cache-bytes N] <file|directory> <executable>\n"
              <<"    In build --session, :opt -O0 or :opt -O2 changes optimization and rebuilds.\n"
              <<"    :trace on or :trace off rebuilds with or without caller locations.\n"
@@ -2407,7 +2407,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-component <expected source> <function> <library>\n"
              <<"  syntrel run-component <expected source> <function> <library> [typed arguments...]\n"
              <<"  syntrel component-session <expected source> <function> <library> <declared|one-shot|pinned|cold=ms> [typed arguments...]\n"
-             <<"  syntrel emit-process [-O0|-O2] [limits] <file> <output> [target triple]\n"
+             <<"  syntrel emit-process [-O0|-O2] [limits] <file> <output> [target]\n"
              <<"  syntrel targets                    List packed object targets and LLVM triples\n"
              <<"  syntrel emit-entry <file> <output> [target] [--report]\n"
              <<"  syntrel emit-ir <file> <function>\n"
@@ -2428,6 +2428,7 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
+    if (command=="build") out<<"  --target accepts a linux-* name from syntrel targets and uses Zig for static linking.\n";
     if (command=="emit-object" || command=="emit-entry")
         out<<"  Use a name from 'syntrel targets' or an LLVM triple. The default is the host.\n"
              "  --report lists ABI, runtime requirements and undefined symbols. No linking is performed.\n";
@@ -2636,6 +2637,7 @@ int main(int argc,char** argv) {
             }
         }
         const bool emit_process=command=="emit-process";
+        std::string build_target;
         std::optional<NativeOptimization> optimization;
         bool session=false;
         auto test_mode=TestMode::Interpret;
@@ -2646,7 +2648,14 @@ int main(int argc,char** argv) {
             int first=2;
             for (;first<argc;++first) {
                 std::string_view option=argv[first];
-                if ((emit_process || command=="build") && option.starts_with("-O")) {
+                if (command=="build" && option=="--target") {
+                    if (!build_target.empty() || ++first>=argc)
+                        throw Diagnostic("E_ARGUMENT","expected one --target linux-ARCH");
+                    std::string_view name=argv[first];
+                    build_target=objects::resolve(name);
+                    if (!name.starts_with("linux-") || build_target==name)
+                        throw Diagnostic("E_TARGET","choose a linux-* name from syntrel targets");
+                } else if ((emit_process || command=="build") && option.starts_with("-O")) {
                     if (optimization) throw Diagnostic("E_ARGUMENT","duplicate optimization level");
                     optimization=parse_optimization(option);
                 } else if (option=="--cache-bytes") {
@@ -2679,6 +2688,9 @@ int main(int argc,char** argv) {
             if (argc<3 && !optional_input) {usage(); return 2;}
         }
         NativeOptions process_options;
+        if (session && !build_target.empty())
+            throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
+        process_options.target=build_target;
         process_options.process_limits=execution;
         if (optimization) process_options.optimization=*optimization;
         if (cache_budget && !session)
@@ -2818,7 +2830,7 @@ int main(int argc,char** argv) {
             auto options=process_options;
             int output_index=entry?3:4;
             if (argc==output_index+2)
-                options.target=emit_process?argv[output_index+1]:objects::resolve(argv[output_index+1]);
+                options.target=objects::resolve(argv[output_index+1]);
             project.protect_output(argv[output_index]);
             std::ostringstream details;
             auto bytes=[&] {

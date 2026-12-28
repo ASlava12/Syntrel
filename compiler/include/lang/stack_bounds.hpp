@@ -45,7 +45,7 @@ inline void main_stack_bounds(std::uintptr_t& bottom,std::size_t& size) noexcept
     std::fclose(maps);
 }
 #endif
-// x86-64 and AArch64 application targets have downward-growing stacks.
+// The supported application targets have downward-growing stacks.
 // Query the executing thread, including workers with smaller stacks.
 inline std::uint64_t stack_floor(std::uint64_t frame) noexcept {
     auto self=pthread_self();

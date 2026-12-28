@@ -1,5 +1,6 @@
 """Check object headers without requiring the destination platform's SDK."""
 from pathlib import Path
+import os
 import struct
 import subprocess
 import sys
@@ -115,3 +116,65 @@ with tempfile.TemporaryDirectory() as d:
     for bad in ("armv7-unknown-linux-gnueabi", "armv7m-unknown-linux-gnueabihf", "x86_64-unknown-linux-gnux32", "i686-pc-windows-msvc", "x86_64-apple-ios15.0", "wasm32-unknown-unknown"):
         run("emit-entry", fixture, obj, bad, "--report", fail=True)
         assert original == obj.read_bytes()
+
+    # Process metadata and the patched stack frame word use target byte order.
+    tcp = Path(__file__).resolve().parent / "fixtures/tcp_echo.lsyn"
+    for name in sorted(arm32 | mips | {"linux-x64", "linux-arm64"}):
+        if name.startswith("android"):
+            continue
+        assert not run("emit-process", tcp, obj, name)
+        data = obj.read_bytes()
+        assert b"syntrel_process_entry" in data and b"syntrel_tcp" in data
+        assert data[:4] == b"\x7fELF"
+        if name in arm32 | mips:
+            order = ">" if name == "linux-mips" else "<"
+            assert data[4:6] == (b"\x01\x02" if order == ">" else b"\x01\x01")
+            shoff, = struct.unpack_from(order + "I", data, 32)
+            stride, count, strings = struct.unpack_from(order + "HHH", data, 46)
+            names, = struct.unpack_from(order + "I", data, shoff + strings * stride + 16)
+            for i in range(count):
+                pos = shoff + i * stride
+                at, = struct.unpack_from(order + "I", data, pos)
+                if data.startswith(b".lang_stack\0", names + at):
+                    offset, = struct.unpack_from(order + "I", data, pos + 16)
+                    window, = struct.unpack_from(order + "Q", data, offset)
+                    assert 0 < window < 2**32
+                    break
+            else:
+                raise AssertionError("missing stack window")
+
+    previous = obj.read_bytes()
+    for name in ("windows-x64", "linux-unknown", "ios-arm64"):
+        run("build", "--target", name, tcp, obj, fail=True)
+        assert obj.read_bytes() == previous
+
+    # Host PATH is deliberately empty. A missing linker must not replace the previous executable.
+    missing = subprocess.run([str(Path(sys.argv[1]).resolve()), "build", "--target", "linux-x64",
+                              tcp, obj], env={**os.environ, "PATH": d}, capture_output=True)
+    assert missing.returncode == 1 and b"E_TOOLCHAIN" in missing.stderr and b"zig" in missing.stderr, missing
+    assert obj.read_bytes() == previous
+    for name in mips | (arm32 - {"android-arm"}):
+        p = subprocess.run([sys.argv[1], "emit-process", "--blob-bytes", "2147483647",
+                            tcp, obj, name], capture_output=True)
+        assert p.returncode == 1 and b"E_LIMIT" in p.stderr and obj.read_bytes() == previous, p
+
+    if os.name == "posix":
+        # A failing linker may already have written a partial output.
+        tool = Path(d) / "zig"
+        tool.write_text("""#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-o" ]; then
+        printf partial > "$2"
+        echo 'cross-link test error' >&2
+        exit 7
+    fi
+    shift
+done
+exit 8
+""")
+        tool.chmod(0o700)
+        failed = subprocess.run([str(Path(sys.argv[1]).resolve()), "build", "--target", "linux-x64",
+                                 tcp, obj], env={**os.environ, "PATH": d}, capture_output=True)
+        assert failed.returncode == 1 and b"E_LINK" in failed.stderr, failed
+        assert b"cross-link test error" in failed.stderr and obj.read_bytes() == previous
+        assert not list(Path(d).glob(".syntrel-link*"))

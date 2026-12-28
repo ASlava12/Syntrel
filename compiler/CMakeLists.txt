@@ -106,6 +106,7 @@ target_link_libraries(lang_cli PUBLIC lang_jit)
 target_compile_options(lang_cli PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(syntrel src/aot_build.cpp)
 target_link_libraries(syntrel PRIVATE lang_cli)
+target_compile_definitions(syntrel PRIVATE LANG_PORTABLE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 # Share embedded source modules between diagnostics and the CLI. Only imported modules enter the project.
 include("${CMAKE_CURRENT_SOURCE_DIR}/protocol-profiles.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/recipes.cmake")
@@ -288,6 +289,16 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         include/lang/tcp.hpp include/lang/decimal.hpp include/lang/execution_limits.hpp
         include/lang/sequence.hpp include/lang/utf8.hpp include/lang/json_string.hpp include/lang/list_summary.hpp
         DESTINATION ${kit}/include/lang COMPONENT SDK)
+    install(FILES runtime/tasks.cpp runtime/process_main.cpp runtime/process_runner.cpp runtime/process_runner.hpp
+        runtime/call_trace.cpp runtime/console.cpp runtime/files.cpp runtime/file_tasks.cpp runtime/tcp.cpp
+        runtime/file_writer.hpp runtime/task_scope.hpp runtime/task_start.hpp runtime/tcp_ready.hpp runtime/wake_pipe.hpp
+        DESTINATION ${kit}/runtime COMPONENT SDK)
+    install(FILES include/lang/task_runtime.h include/lang/call_trace.hpp include/lang/console_runtime.h include/lang/file_runtime.h
+        include/lang/files.hpp include/lang/native_status.hpp include/lang/process_abi.h include/lang/process_deadline.hpp
+        include/lang/process_host.hpp include/lang/process_output.hpp include/lang/stack_bounds.hpp
+        DESTINATION ${kit}/include/lang COMPONENT SDK)
+    install(FILES "${PROJECT_SOURCE_DIR}/examples/working/file_copy.lsyn" tests/fixtures/tcp_echo.lsyn
+        DESTINATION share/syntrel/examples/portable COMPONENT SDK)
     include("${CMAKE_CURRENT_SOURCE_DIR}/sdk-tutorial.cmake")
     install(FILES "${PROJECT_SOURCE_DIR}/examples/working/fixed_add.lsyn"
         "${PROJECT_SOURCE_DIR}/examples/portable/driver.c"

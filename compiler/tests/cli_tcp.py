@@ -7,34 +7,10 @@ import subprocess
 import sys
 import tempfile
 
+from portable_process import exercise
+
 cli = Path(sys.argv[1]).resolve()
 source = Path(__file__).parent / "fixtures/tcp_echo.lsyn"
-
-
-def exercise(command, tutorial=False):
-    server = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
-        assert select.select([server.stdout], [], [], 20)[0], command
-        line = server.stdout.readline()
-        if not line:
-            raise AssertionError((command, server.communicate(timeout=5)))
-        port = int(line.removeprefix(b"127.0.0.1:") if tutorial else line)
-        assert 0 < port <= 65535
-        samples = ["Привет!\n".encode()] if tutorial else [bytes(range(256)) * 300, b""]
-        for data in samples:
-            with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
-                client.sendall(data)
-                client.shutdown(socket.SHUT_WR)
-                reply = bytearray()
-                while chunk := client.recv(4096):
-                    reply.extend(chunk)
-                assert reply == (data if tutorial else data + b"done"), (command, len(reply))
-        out, err = server.communicate(timeout=10)
-        assert (server.returncode, out, err) == (0, b"", b""), (command, out, err)
-    finally:
-        if server.poll() is None:
-            server.kill()
-        server.wait()
 
 
 with tempfile.TemporaryDirectory() as work:

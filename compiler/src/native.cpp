@@ -113,7 +113,10 @@ void initialize_targets() {
     }();
     (void)initialized;
 }
-std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntrel_bundle_cpu specialization,bool packed) {
+enum class OutputABI { Host, Packed, Process };
+std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntrel_bundle_cpu specialization,OutputABI abi) {
+    const bool packed=abi==OutputABI::Packed;
+    const bool portable=abi!=OutputABI::Host;
     initialize_targets();
     llvm::Triple triple(llvm::Triple::normalize(options.target.empty()?llvm::sys::getDefaultTargetTriple():options.target));
     const bool arm=triple.getArch()==llvm::Triple::aarch64;
@@ -123,13 +126,13 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         && (triple.isWindowsMSVCEnvironment() || triple.isWindowsGNUEnvironment());
     bool arm32=false;
 #ifdef SYNTREL_LLVM_ARM
-    arm32=packed && triple.getArch()==llvm::Triple::arm &&
+    arm32=portable && triple.getArch()==llvm::Triple::arm &&
         triple.getSubArch()==llvm::Triple::ARMSubArch_v7 && triple.isOSLinux() &&
-        triple.isOSBinFormatELF() && (triple.isAndroid() || triple.getEnvironment()==llvm::Triple::GNUEABIHF);
+        triple.isOSBinFormatELF() && ((packed && triple.isAndroid()) || triple.getEnvironment()==llvm::Triple::GNUEABIHF);
 #endif
     bool router=false;
 #ifdef SYNTREL_LLVM_MIPS
-    router=packed && triple.isMIPS32() && triple.isOSLinux() &&
+    router=portable && triple.isMIPS32() && triple.isOSLinux() &&
         triple.getEnvironment()==llvm::Triple::GNU && triple.isOSBinFormatELF();
 #endif
     if ((!arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
@@ -4365,10 +4368,16 @@ public:
         tests_=tests;
         guarded_stack_|=mode==detail::ResultBuffer::Jit;
         bodies();
-        if (module_.getTargetTriple().isMIPS32() &&
-            (entry_.float_runtime || entry_.io_runtime || entry_.files_runtime ||
-             entry_.capture_runtime || entry_.task_runtime))
-            throw Diagnostic("E_TARGET","MIPS O32 supports only the bigint, blob and list runtimes");
+        if (module_.getDataLayout().getPointerSizeInBits()==32 && process_) {
+            if (entry_.float_runtime || entry_.capture_runtime)
+                throw Diagnostic("E_TARGET","32-bit Linux processes do not yet support float or process capture");
+            if (process_limits_.blob_bytes==maximum_blob_bytes) process_limits_.blob_bytes=INT32_MAX-1;
+            if (process_limits_.blob_bytes>INT32_MAX-1)
+                throw Diagnostic("E_LIMIT","32-bit Linux blob limit exceeds 2147483646 bytes");
+        } else if (module_.getTargetTriple().isMIPS32() &&
+                   (entry_.float_runtime || entry_.io_runtime || entry_.files_runtime ||
+                    entry_.capture_runtime || entry_.task_runtime))
+            throw Diagnostic("E_TARGET","MIPS O32 packed functions support only the bigint, blob and list runtimes");
         if (process_ || entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime) big_wrapper(mode);
         else wrapper(mode);
         if (entry_.float_runtime) float_wrapper();
@@ -4380,10 +4389,10 @@ public:
 } // namespace
 
 namespace {
-detail::PreparedNative new_module(const NativeOptions& options,syntrel_bundle_cpu cpu=SYNTREL_BUNDLE_GENERIC,bool packed=false) {
+detail::PreparedNative new_module(const NativeOptions& options,syntrel_bundle_cpu cpu=SYNTREL_BUNDLE_GENERIC,OutputABI abi=OutputABI::Host) {
     detail::PreparedNative generated;
     generated.context=std::make_unique<llvm::LLVMContext>();
-    generated.target=machine(options,cpu,packed);
+    generated.target=machine(options,cpu,abi);
     generated.module=std::make_unique<llvm::Module>("syntrel",*generated.context);
     generated.module->setTargetTriple(generated.target->getTargetTriple());
     generated.module->setDataLayout(generated.target->createDataLayout());
@@ -4391,12 +4400,14 @@ detail::PreparedNative new_module(const NativeOptions& options,syntrel_bundle_cp
 }
 detail::PreparedNative prepare(const NativeGraph& code,const Function& root,const NativeOptions& options,
                                bool process,std::optional<ProcessSource> source={},syntrel_bundle_cpu cpu=SYNTREL_BUNDLE_GENERIC,
-                               detail::ResultBuffer mode=detail::ResultBuffer::Caller) {
+                               detail::ResultBuffer mode=detail::ResultBuffer::Caller, bool standalone=false) {
     // A retry builds an entirely private LLVM module. No code has been
     // published or executed while generating the argument decoder.
     return compiler_stack::run([&] {
         compiler_stack::Guard stack;
-        auto generated=new_module(options,cpu,!process && !source && mode==detail::ResultBuffer::Caller);
+        auto abi=standalone?OutputABI::Process:
+            !process && !source && mode==detail::ResultBuffer::Caller?OutputABI::Packed:OutputABI::Host;
+        auto generated=new_module(options,cpu,abi);
         generated.entry=Generator(*generated.context,*generated.module,code,root,options,process,source).run(mode,{},&stack);
         verify_llvm(*generated.module);
         optimize(*generated.module,*generated.target,options.optimization);
@@ -4429,7 +4440,9 @@ void fill_stack_window(llvm::SmallVectorImpl<char>& bytes,uint64_t size) {
             codegen_error("invalid stack window section");
         // This dedicated, relocation-free word is part of the compiler's
         // own in-memory output. Never rewrite a linked or external image.
-        llvm::support::endian::write64le(bytes.data()+(data->data()-bytes.data()),size);
+        auto* slot=bytes.data()+(data->data()-bytes.data());
+        if ((*image)->isLittleEndian()) llvm::support::endian::write64le(slot,size);
+        else llvm::support::endian::write64be(slot,size);
         return;
     }
     codegen_error("missing stack window section");
@@ -4564,7 +4577,9 @@ ProcessObject emit_test_object(const VerifiedModule& module,std::span<const std:
 }
 
 ProcessObject emit_process_object(const VerifiedModule& module,NativeOptions options,ProcessSource source) {
-    auto generated=detail::prepare_process(module,options,source);
+    const auto& root=module.entrypoint();
+    auto generated=prepare(native_graph(module,root),root,options,true,source,
+                           SYNTREL_BUNDLE_GENERIC,detail::ResultBuffer::Caller,true);
     return process_artifact(generated);
 }
 

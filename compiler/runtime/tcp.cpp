@@ -280,7 +280,8 @@ static_assert(accept_threshold(512,8)==120 && accept_threshold(128,32)==24);
 // making progress. Only connection establishment and teardown update it.
 struct ListenerGroup {
     static constexpr size_t bytes=3*sizeof(uint64_t);
-    static_assert(__atomic_always_lock_free(sizeof(uint64_t),nullptr));
+    // A process-local fallback lock cannot protect this shared mapping.
+    static constexpr bool supported=__atomic_always_lock_free(sizeof(uint64_t),nullptr);
     ListenerGroup()=default;
     ListenerGroup(const ListenerGroup&)=delete;
     ListenerGroup& operator=(const ListenerGroup&)=delete;
@@ -291,6 +292,7 @@ struct ListenerGroup {
     bool attach() {
         const char* setting=std::getenv("SYNTREL_LISTEN_GROUP_FD");
         if (!setting) return true;
+        if constexpr (!supported) return false;
         int fd=inherited_fd(setting);
         if (fd<0) return false;
         struct stat st{};
@@ -307,6 +309,7 @@ struct ListenerGroup {
         return true;
     }
     bool defer(uint64_t local) {
+        if constexpr (!supported) return false;
         if (!words) return false;
         // Yield at most once per attempt, even if a sibling is paused.
         if (yielded) { yielded=false; return false; }
@@ -315,10 +318,10 @@ struct ListenerGroup {
         return yielded;
     }
     void accepted() {
-        if (words) __atomic_fetch_add(words+2,1,__ATOMIC_RELAXED);
+        if constexpr (supported) if (words) __atomic_fetch_add(words+2,1,__ATOMIC_RELAXED);
     }
     void released(uint64_t count) {
-        if (words) __atomic_fetch_sub(words+2,count,__ATOMIC_RELAXED);
+        if constexpr (supported) if (words) __atomic_fetch_sub(words+2,count,__ATOMIC_RELAXED);
     }
     ~ListenerGroup() { if (words) munmap(words,bytes); }
 };
@@ -1085,7 +1088,7 @@ static syntrel_blob* tcp_call(syntrel_blob_context* c,syntrel_blob* data,syntrel
         auto bytes=std::string_view(reinterpret_cast<const char*>(syntrel_blob_data(data)),syntrel_blob_byte_length(data));
         lang::tcp::NativeBuffers input{c,data,tail};
         std::string_view suffix;
-        if (tail) suffix={reinterpret_cast<const char*>(syntrel_blob_data(tail)),syntrel_blob_byte_length(tail)};
+        if (tail) suffix={reinterpret_cast<const char*>(syntrel_blob_data(tail)),static_cast<size_t>(syntrel_blob_byte_length(tail))};
         auto reserve=[](void* state,uint64_t size) -> std::shared_ptr<void> {
             auto* account=static_cast<syntrel_payload_account*>(state);
             if (size>account->limit-account->live) return {};
