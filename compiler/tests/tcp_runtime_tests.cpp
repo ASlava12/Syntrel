@@ -423,6 +423,39 @@ void receive_ownership() {
     require(combined==body && saved.bytes==prefix.substr(0,short_size),"independent retained inputs");
     ::close(second);
 }
+// No later arrival or FIN can rescue a lost readiness notification here.
+void read_recheck() {
+    lang::tcp::Context ctx;
+    auto call=[&](uint64_t op,uint64_t id,std::string_view bytes={}) {
+        return lang::tcp::exchange(ctx,bytes,op,id);
+    };
+    auto server=call(6,3000ULL<<16).value;
+    int fd=connect_local(call(1,server).value);
+    auto wait=[&] { return call(13+(1000ULL<<8),server); };
+    require(::write(fd,"x",1)==1,"initial read");
+    auto first=wait();
+    require(first.status==10 && first.bytes=="x","get peer");
+    auto peer=first.value;
+    require(!call(8,peer,"a").status && wait().status==11,"first send");
+    // Sent gives queued readiness priority over the next first write.
+    require(::write(fd,"y",1)==1 && !call(8,peer,"b").status,"readable before chained send");
+    require(wait().status==11,"chained send");
+    auto next=wait();
+    require(next.status==10 && next.value==peer && next.bytes=="y","read after chained send");
+    const std::string body(16384+37,'z');
+    require(::write(fd,body.data(),body.size())==static_cast<ssize_t>(body.size()),"long input");
+    std::string actual;
+    while (actual.size()<body.size()) {
+        auto event=wait();
+        require(event.status==10 && event.value==peer && !event.bytes.empty(),"drain without FIN");
+        actual+=event.bytes;
+    }
+    require(actual==body && call(13,server).status==14,"drain exactly once");
+    require(::write(fd,"q",1)==1 && !::shutdown(fd,SHUT_WR),"last input and FIN");
+    auto last=wait();
+    require(last.status==10 && last.bytes=="q" && wait().status==12,"last bytes before EOF");
+    ::close(fd);
+}
 void first_write() {
     lang::tcp::Context ctx;
     auto call=[&](uint64_t op,uint64_t id,std::string_view bytes={}) {
@@ -703,6 +736,7 @@ int main(int argc,char** argv) {
     connection_limit();
     resized_file();
     receive_ownership();
+    read_recheck();
     first_write();
     native_reads();
     queued_blobs();

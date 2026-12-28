@@ -15,7 +15,7 @@
 #endif
 
 namespace lang::tcp {
-// One level-triggered queue per server. Never store pointers into the registry
+// One event queue per server. Never store pointers into the registry
 // or identify a connection by its reusable file descriptor in a ready batch.
 class ReadyQueue {
 #if defined(__APPLE__) && !defined(SYNTREL_TCP_POLL)
@@ -48,17 +48,21 @@ class ReadyQueue {
     }
 #elif defined(__linux__) && !defined(SYNTREL_TCP_POLL)
     int queue=::epoll_create1(EPOLL_CLOEXEC);
-    bool change(int fd,uint64_t id,int operation,bool write) {
+    std::array<bool,capacity> terminal{};
+    bool change(int fd,uint64_t id,int operation,bool write,bool edge) {
         epoll_event ev{};
         ev.events=write?EPOLLOUT:EPOLLIN;
+        if (!write && edge) ev.events|=EPOLLET|EPOLLRDHUP;
         ev.data.u64=id;
         return ::epoll_ctl(queue,operation,fd,&ev)==0;
     }
     int collect(int ms) {
         epoll_event events[capacity];
         int n=::epoll_wait(queue,events,capacity,ms);
-        for (int i=0;i<n;++i)
+        for (int i=0;i<n;++i) {
             batch[i]=events[i].data.u64;
+            terminal[i]=(events[i].events&(EPOLLERR|EPOLLHUP|EPOLLRDHUP))!=0;
+        }
         return n;
     }
 #else
@@ -104,17 +108,17 @@ public:
         if (queue>=0) ::close(queue);
 #endif
     }
-    bool listen(int fd,uint64_t id,bool enable=true) {
+    bool listen(int fd,uint64_t id,bool enable=true,[[maybe_unused]] bool edge=false) {
 #if defined(__APPLE__) && !defined(SYNTREL_TCP_POLL)
         return change(fd,id,enable);
 #elif defined(__linux__) && !defined(SYNTREL_TCP_POLL)
-        return change(fd,id,enable?EPOLL_CTL_ADD:EPOLL_CTL_DEL,false);
+        return change(fd,id,enable?EPOLL_CTL_ADD:EPOLL_CTL_DEL,false,edge);
 #else
         if (enable) watches[id]={fd,POLLIN,0};else watches.erase(id);
         return true;
 #endif
     }
-    bool writing(int fd,uint64_t id,bool write) {
+    bool writing(int fd,uint64_t id,bool write,[[maybe_unused]] bool edge=false) {
 #if defined(__APPLE__) && !defined(SYNTREL_TCP_POLL)
         struct kevent64_s changes[2]{};
         changes[0].ident=changes[1].ident=fd;
@@ -125,7 +129,7 @@ public:
         changes[1].udata=id;
         return ::kevent64(queue,changes,2,nullptr,0,0,nullptr)==0;
 #elif defined(__linux__) && !defined(SYNTREL_TCP_POLL)
-        return change(fd,id,EPOLL_CTL_MOD,write);
+        return change(fd,id,EPOLL_CTL_MOD,write,edge);
 #else
         watches[id]={fd,static_cast<short>(write?POLLOUT:POLLIN),0};
         return true;
@@ -138,7 +142,7 @@ public:
 #endif
     }
     // Zero means deadline or interruption. The caller recomputes time left.
-    int next(int ms,uint64_t& id) {
+    int next(int ms,uint64_t& id,[[maybe_unused]] bool& closing) {
         if (index==count) {
             int n=collect(ms);
             if (n<=0) return n<0 && errno!=EINTR?-1:0;
@@ -148,6 +152,9 @@ public:
             index=0;
             count=static_cast<size_t>(n);
         }
+#if defined(__linux__) && !defined(SYNTREL_TCP_POLL)
+        closing=terminal[index];
+#endif
         id=batch[index++];
         return 1;
     }

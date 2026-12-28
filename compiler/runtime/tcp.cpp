@@ -371,10 +371,12 @@ struct Socket:Descriptor {
     // output owns both immutable spans through one lifetime and charge.
     std::string_view tail;
     size_t length=0, written=0;
+    // The epoll read watch for this socket can use TCP_INQ.
+    bool edge_read=false;
     bool sending=false, finish=false, notify_sent=true, paused=false, detached=false;
     Socket(int fd,bool listener):Descriptor(fd),listener(listener) {}
     bool resume_read(Reactor& r,uint64_t id) {
-        if (detached && !r.ready.listen(fd,id)) return false;
+        if (detached && !r.ready.listen(fd,id,true,edge_read)) return false;
         detached=false;
         paused=false;
         return true;
@@ -510,6 +512,36 @@ struct Registry {
         return ::recv(fd,input.data(),input.size(),0);
 #endif
     }
+    ssize_t receive_peer(const Socket& peer,[[maybe_unused]] bool& revisit) {
+#if defined(__linux__) && defined(TCP_INQ) && !defined(SYNTREL_TCP_POLL)
+        if (peer.edge_read) {
+            // Deliver at most one chunk per turn. TCP_INQ tells us whether
+            // another read is needed without a speculative recv(EAGAIN).
+            input.resize(16384);
+            iovec part{input.data(),input.size()};
+            alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))];
+            msghdr msg{};
+            msg.msg_iov=&part;
+            msg.msg_iovlen=1;
+            msg.msg_control=control;
+            msg.msg_controllen=sizeof(control);
+            auto n=::recvmsg(peer.fd,&msg,0);
+            if (n>0) {
+                int pending=-1;
+                for (auto* c=CMSG_FIRSTHDR(&msg);c;c=CMSG_NXTHDR(&msg,c)) {
+                    if (c->cmsg_level==IPPROTO_TCP && c->cmsg_type==TCP_INQ &&
+                        c->cmsg_len>=CMSG_LEN(sizeof(pending))) {
+                        std::memcpy(&pending,CMSG_DATA(c),sizeof(pending));
+                        break;
+                    }
+                }
+                revisit=revisit || pending!=0 || (msg.msg_flags&MSG_CTRUNC);
+            }
+            return n;
+        }
+#endif
+        return receive(peer.fd);
+    }
     std::string received(size_t n,NativeBuffers* native) {
         if (native && n<input.size()/2) {
             // Copy directly into the final owned Bytes before reusing input.
@@ -546,7 +578,15 @@ struct Registry {
         if (added.status) return added;
         auto inserted=find(added.value);
         auto& accepted=inserted->second;
-        if (!r.ready.listen(accepted.fd,added.value)) {
+#if defined(__linux__) && defined(TCP_INQ) && !defined(SYNTREL_TCP_POLL)
+        // Keep outgoing clients, listeners and pipes level-triggered. Older
+        // kernels can decline TCP_INQ without affecting the stream API.
+        if (server.fd>=0) {
+            int yes=1;
+            accepted.edge_read=::setsockopt(accepted.fd,IPPROTO_TCP,TCP_INQ,&yes,sizeof(yes))==0;
+        }
+#endif
+        if (!r.ready.listen(accepted.fd,added.value,true,accepted.edge_read)) {
             erase(inserted);
             return {2};
         }
@@ -611,6 +651,7 @@ struct Registry {
                 ms=static_cast<int>(std::clamp<decltype(delay)>(delay,0,INT_MAX));
             }
             uint64_t id=r.first_write;
+            bool revisit=false,from_queue=false;
             // Consume the budget before the attempt. A failed accept,
             // a deferral or a queued write ends the batch immediately.
             const unsigned remaining=accept && !id?accepts_left:0;
@@ -625,7 +666,8 @@ struct Registry {
                     if (tasks::cancelled()) return {2};
                     if (r.cancel_fd<0 && (ms<0 || ms>50)) ms=50;
                 }
-                int result=r.ready.next(id?0:ms,id);
+                int result=r.ready.next(id?0:ms,id,revisit);
+                from_queue=result>0;
                 if (result<0) return {2};
                 if (!result) {
                     if (!r.first_write) continue;
@@ -633,7 +675,7 @@ struct Registry {
                 }
             }
             // A queued read for this peer can also trigger its first write.
-            // Read readiness is level-triggered and the data stays in the socket.
+            // Restore a consumed read edge after the write completes.
             const bool first=id && id==r.first_write;
             if (first) r.first_write=0;
             r.prefer_ready=first;
@@ -709,7 +751,8 @@ struct Registry {
 #endif
                 if (s.finish) return drop(r,id);
                 s.release_write(r);
-                if (!first && !r.ready.writing(s.fd,id,false)) return drop(r,id);
+                if ((!first || (from_queue && s.edge_read)) &&
+                    !r.ready.writing(s.fd,id,false,s.edge_read)) return drop(r,id);
                 s.arm(server,id);
                 // Request/response peers can resume directly on their next read.
                 if (!s.notify_sent) continue;
@@ -722,8 +765,14 @@ struct Registry {
                 s.detached=true;
                 continue;
             }
-            auto n=receive(s.fd);
-            if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) continue;
+            auto n=receive_peer(s,revisit);
+            if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) continue;
+            if (s.edge_read && ((n>0 && revisit) || (n<0 && errno==EINTR))) {
+                // MOD rechecks readiness, including EOF after the last bytes.
+                if (!r.ready.writing(s.fd,id,false,true)) return drop(r,id);
+                if (n<0) continue;
+            }
+            if (n<0 && errno==EINTR) continue;
             if (n<=0) return drop(r,id);
 #ifdef SYNTREL_TCP_TIMING
             s.sample.batch=r.ready.collected;
