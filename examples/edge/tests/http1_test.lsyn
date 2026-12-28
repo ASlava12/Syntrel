@@ -93,3 +93,30 @@ function header_alphabet():
         if n == 255:
             break
         n += 1
+
+@test
+function field_boundaries():
+    val first = "GET / HTTP/1.1\r\n"
+    val request = Request("GET", "a.test", "/", false)
+    # Equal widths alone must never identify a semantic header.
+    val extra = "HostX: x\r\nXost: x\r\nConnectiox: close\r\nContent-LengtX: 0\r\nTransfer-EncodinX: x"
+    assert parse(first + extra + "\r\nHost:\tA.TEST \t\r\nX:") == Some(request)
+    assert parse(first + "Host:a.test\r\nX:a:b\r\nY:") == Some(request)
+    for tail in ["\r", "\n", "\r\n", "\r\nX", "\r\n:", "\r\nX : v", "\r\nX: a\nb", "\r\nX: a\rb", "\r\nX:\0", "\r\nX:\r\n Y: z"]:
+        assert parse(first + "Host: a.test" + tail) == None
+    for invalid in [" ", "\t", "/", "@", "#", "?"]:
+        assert parse(first + "Host: a" + invalid + "b") == None
+    for blocked in ["content-LENGTH:", "TrAnSfEr-EnCoDiNg: identity", "HOST:a.test"]:
+        assert parse(first + blocked + "\r\nHost: a.test") == None
+        assert parse(first + "Host: a.test\r\n" + blocked) == None
+
+@test
+function response_prefixes():
+    val start = b"HTTP/1.1 200 OK\r\nConnection: "
+    val rest = b"\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: "
+    assert response(200, "", false, false) == start + b"keep-alive" + rest + b"0\r\n\r\n"
+    assert response(200, "雪", true, true) == start + b"close" + rest + b"3\r\n\r\n"
+    assert response(200, "雪", false, true) == response(200, "雪", true, true) + "雪".encode_utf8()
+    assert response(405, "x", false, true) == b"HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nConnection: close" + rest + b"1\r\n\r\nx"
+    assert response(404, "", true, false).starts_with(b"HTTP/1.1 404 Not Found\r\nConnection: keep-alive\r\n")
+    assert response(421, "", true, true).starts_with(b"HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\n")

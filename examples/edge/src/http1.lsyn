@@ -1,5 +1,5 @@
 module http1
-from std import bytes, text, reader
+from std import text, reader
 
 # HTTP/1.1 request headers on a persistent connection. No body or forwarding.
 public struct Request:
@@ -10,6 +10,20 @@ public struct Request:
 
 # Allowed bytes in field names, request lines and field values.
 const HEADER_NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
+
+const COLON = b":"[0]
+const CR = b"\r"[0]
+const LF = b"\n"[0]
+
+const CONTENT_LENGTH = b"content-length"
+const TRANSFER_ENCODING = b"transfer-encoding"
+const CONNECTION = b"connection"
+const HOST = b"host"
+
+const CONTENT_LENGTH_SIZE = CONTENT_LENGTH.byte_length()
+const TRANSFER_ENCODING_SIZE = TRANSFER_ENCODING.byte_length()
+const CONNECTION_SIZE = CONNECTION.byte_length()
+const HOST_SIZE = HOST.byte_length()
 
 function printable_ascii() -> Bytes:
     var values = array.fill(0 as UInt[8], 95)
@@ -22,9 +36,9 @@ const FIELD_VALUE = PRINTABLE + b"\t"
 
 function authority(raw: Text) -> Option[Text]:
     val value = raw.trim()
-    for b in value.encode_utf8():
-        if b <= 32 or b == 47 or b == 64 or b == 35 or b == 63:
-            return None
+    # The field scanner already restricted the value to printable ASCII and HTAB.
+    if value.encode_utf8().find_any(b" \t/@#?").is_some():
+        return None
     match value.split_once(":"):
         case None:
             return Some(value.ascii_lower())
@@ -39,7 +53,8 @@ public function parse(raw: Text) -> Option[Request]:
     return parse_bytes(raw.encode_utf8())
 
 function parse_bytes(raw: Bytes) -> Option[Request]:
-    val (first, fields) = raw.split_once(b"\r\n")?
+    val line_end = raw.find(b"\r\n")?
+    val first = raw[:line_end]
     if first.skip_any(PRINTABLE) != first.byte_length():
         return None
     val line = first.decode_utf8().ok()?
@@ -54,22 +69,34 @@ function parse_bytes(raw: Bytes) -> Option[Request]:
             target
     var close = false
     var host: Option[Text] = None
-    for field in bytes.split(fields, b"\r\n"):
-        val (key, value) = field.split_once(b":")?
-        if key.is_empty() or key.skip_any(HEADER_NAME) != key.byte_length():
+    # Validate all fields directly in the input. Only materialize the values
+    # consumed by the router or the connection state machine.
+    var start = line_end + 2
+    val size = raw.byte_length()
+    while start < size:
+        val colon = raw.skip_any(HEADER_NAME, start)
+        if colon == start or colon == size or raw[colon] != COLON:
             return None
-        if value.skip_any(FIELD_VALUE) != value.byte_length():
-            return None
-        if key.eq_ignore_ascii_case(b"connection"):
-            for option in text.split(value.decode_utf8().ok()?, ","):
-                if option.trim().eq_ignore_ascii_case("close"):
-                    close = true
-        if key.eq_ignore_ascii_case(b"host"):
+        val stop = raw.skip_any(FIELD_VALUE, colon + 1)
+        val width = colon - start
+        if width == HOST_SIZE and raw[start:colon].eq_ignore_ascii_case(HOST):
             if host.is_some():
                 return None
-            host = Some(authority(value.decode_utf8().ok()?)?)
-        if key.eq_ignore_ascii_case(b"transfer-encoding") or key.eq_ignore_ascii_case(b"content-length"):
+            host = Some(authority(raw[colon + 1:stop].decode_utf8().ok()?)?)
+        if width == CONNECTION_SIZE and raw[start:colon].eq_ignore_ascii_case(CONNECTION):
+            val value = raw[colon + 1:stop].decode_utf8().ok()?
+            for option in text.split(value, ","):
+                if option.trim().eq_ignore_ascii_case("close"):
+                    close = true
+        if width == TRANSFER_ENCODING_SIZE and raw[start:colon].eq_ignore_ascii_case(TRANSFER_ENCODING):
             return None
+        if width == CONTENT_LENGTH_SIZE and raw[start:colon].eq_ignore_ascii_case(CONTENT_LENGTH):
+            return None
+        if stop == size:
+            break
+        if size - stop <= 2 or raw[stop] != CR or raw[stop + 1] != LF:
+            return None
+        start = stop + 2
     val name = host.filter(value => not value.is_empty())?
     return Some(Request(method, name, path, close))
 
@@ -115,7 +142,7 @@ public function frame(bytes: Bytes) -> Frame:
                 return Frame.Invalid
             return decode(bytes[:end], bytes[stop:])
 
-public function response(status: Int, body: Text, head: Bool, close: Bool) -> Bytes:
+function prefix(status: Int, close: Bool) -> Text:
     val reason = match status:
         case 200:
             "OK"
@@ -135,7 +162,20 @@ public function response(status: Int, body: Text, head: Bool, close: Bool) -> By
         "close"
     else:
         "keep-alive"
-    val header = f"HTTP/1.1 {status} {reason}\r\n{extra}Connection: {connection}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {body.byte_length()}\r\n\r\n"
+    return f"HTTP/1.1 {status} {reason}\r\n{extra}Connection: {connection}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: "
+
+const OK_KEEP = prefix(200, false)
+const OK_CLOSE = prefix(200, true)
+
+public function response(status: Int, body: Text, head: Bool, close: Bool) -> Bytes:
+    val start = if status != 200:
+        prefix(status, close)
+    else:
+        if close:
+            OK_CLOSE
+        else:
+            OK_KEEP
+    val header = f"{start}{body.byte_length()}\r\n\r\n"
     if head:
         return header.encode_utf8()
     return (header + body).encode_utf8()
