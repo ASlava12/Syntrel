@@ -735,3 +735,53 @@ qemu-ppc64 -cpu POWER7 out/add && qemu-ppc64 -cpu POWER7 out/overhead && echo OK
 завершения. Полученные тестовые файлы предназначены для Linux PPC64.
 Проверяются сложение с переполнением и расчёт размера полей HTTP/2 в Edge.
 Линковку и загрузку на самой AIX ещё предстоит проверить.
+
+## Сборка для Plan 9
+
+Для программы с вычислениями фиксированной разрядности достаточно
+`syntrel`, `clang` и `ld.lld` в PATH. Сначала сохраните в count.lsyn
+
+```lsyn
+@entry
+function main() -> ExitStatus:
+    var n: UInt[8] = 0
+    while n < 42:
+        n += 1
+    return ExitStatus(n)
+```
+
+Выберите команду для своей архитектуры
+
+```sh
+syntrel build --target plan9-x64 count.lsyn 6.out
+syntrel build --target plan9-386 count.lsyn 8.out
+syntrel build --target plan9-arm count.lsyn 5.out
+```
+
+Перенесите соответствующий файл на целевую систему. Например, на AMD64
+запустите в rc
+
+```sh
+chmod +x 6.out
+./6.out
+echo $status
+```
+
+В конце статуса будет 42. Пример специально возвращает ненулевой код.
+В Plan 9 пустая строка означает успех, а ненулевой ExitStatus передаётся
+как десятичный текст. Для проверки лимита соберите тот же пример с
+`--steps 1`. Ожидается сообщение `step limit`.
+
+Пока доступны точки входа без аргументов с результатом Unit или ExitStatus.
+Используйте функции, которые не требуют отдельных библиотек Syntrel.
+Файлы, сеть, задачи, таймеры и трассировка вызовов пока недоступны.
+Команды emit-object и emit-entry дают промежуточный ELF для этой сборки.
+Для запуска в Plan 9 нужен файл a.out, который создаёт build.
+
+Проверены 9front AMD64 и 386 в QEMU. Для ARMv7 проверено исполнение до
+системного вызова exits в Unicorn. Из репозитория с Python и Unicorn 2
+можно повторить все 36 проверок
+
+```sh
+python3 -B compiler/tests/cli_plan9.py build-lsyn/compiler/syntrel --emulate
+```

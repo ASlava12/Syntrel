@@ -354,6 +354,78 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     fs::rename(linked,output,ec);
     if (ec) throw Diagnostic("E_IO","cannot publish executable: "+ec.message());
 }
+void link_plan9(const VerifiedModule& module,const NativeOptions& options,const fs::path& output) {
+    const auto& root=module.entrypoint();
+    const auto& limits=options.process_limits;
+    if (!root.parameters.empty() || (root.result!=Type::unit() &&
+        root.result!=Type::distinct("ExitStatus",Type::natural(8))) ||
+        limits.wall_ms || limits.output_timeout_ms || limits.trace_calls)
+        throw Diagnostic("E_TARGET","Plan 9 requires a parameterless Unit or ExitStatus entry without timers or tracing");
+    const auto artifact=emit_object(module,root.name,options);
+    const auto& entry=artifact.entry;
+    if (entry.args_bytes || entry.result_bytes!=1 || entry.float_runtime || entry.task_runtime ||
+        entry.files_runtime || entry.capture_runtime || entry.tcp_runtime ||
+        std::string_view(detail::native_entry_symbol(entry))!="syntrel_entry")
+        throw Diagnostic("E_TARGET","Plan 9 requires a self-contained fixed-width entry");
+
+    const auto arch=llvm::Triple(artifact.target).getArch();
+    const bool wide=arch==llvm::Triple::x86_64;
+    const bool arm=arch==llvm::Triple::arm;
+    const unsigned magic=wide?0x8a97:arm?0x647:0x1eb;
+    const unsigned pc=wide?0x200028:0x1020;
+    TemporaryLink temp(output.parent_path());
+#ifdef LANG_INSTALLED_SDK
+    const auto kit=sdk_root()/"share/syntrel/compiler";
+#else
+    const fs::path kit=LANG_PORTABLE_ROOT;
+#endif
+    const auto runtime=(kit/"runtime/plan9.c").string();
+    require_file(runtime);
+    auto run=[](std::vector<std::string> args) {
+        auto tool=llvm::sys::findProgramByName(args.front());
+        if (!tool) throw Diagnostic("E_TOOLCHAIN","Plan 9 requires "+args.front()+" on PATH");
+        std::vector<llvm::StringRef> refs(args.begin(),args.end());
+        if (llvm::sys::ExecuteAndWait(*tool,refs))
+            throw Diagnostic("E_LINK","Plan 9 build failed in "+args.front());
+    };
+    const auto object=temp.path("entry.o"),start=temp.path("start.o"),script=temp.path("layout.ld");
+    std::ofstream obj(object,std::ios::binary);
+    obj.write(reinterpret_cast<const char*>(artifact.object.data()),artifact.object.size());
+    obj.close();
+    if (!obj) throw Diagnostic("E_IO","cannot write Plan 9 object");
+    run({"clang","--target="+artifact.target,"-ffreestanding","-fno-pic","-fno-stack-protector",
+        "-Os","-I"+(kit/"include").string(),"-DSYN_STEPS="+std::to_string(limits.steps)+"ULL",
+        "-DSYN_DEPTH="+std::to_string(limits.call_depth)+"ULL","-c",runtime,"-o",start.string()});
+    // One read-only segment. Reject mutable state instead of placing it in text.
+    std::ofstream layout(script);
+    layout<<"ENTRY(_start)\nSECTIONS { . = "<<pc<<"; .start : { *(.start) }\n"
+          <<".text : { *(.text .text.*) *(.rodata .rodata.*) }\n"
+          <<".state : { *(.data .data.* .bss .bss.* COMMON) }\n"
+          <<"/DISCARD/ : { *(.ARM.exidx* .ARM.extab* .eh_frame*) }\n"
+          <<"ASSERT(_start == "<<pc<<", \"invalid Plan 9 start\")\n"
+          <<"ASSERT(SIZEOF(.state) == 0, \"unsupported mutable state\") }\n";
+    layout.close();
+    if (!layout) throw Diagnostic("E_IO","cannot write Plan 9 link script");
+    const auto text=temp.path("text"),linked=temp.path("program");
+    run({"ld.lld","--oformat=binary","-T",script.string(),start.string(),object.string(),"-o",text.string()});
+    const auto size=measured_size(text).value_or(0);
+    if (!size || size>INT32_MAX-pc) throw Diagnostic("E_LINK","invalid Plan 9 text size");
+    std::ifstream input(text,std::ios::binary);
+    std::ofstream out(linked,std::ios::binary);
+    auto word=[&](std::uint32_t value) {
+        for (int shift=24;shift>=0;shift-=8) out.put(static_cast<char>(value>>shift));
+    };
+    word(magic); word(size); word(0); word(0); word(0); word(pc); word(0); word(0);
+    if (wide) { word(0); word(pc); }
+    out<<input.rdbuf();
+    out.close();
+    if (!out || measured_size(linked)!=size+(wide?40:32))
+        throw Diagnostic("E_IO","cannot write Plan 9 executable");
+    std::error_code ec;
+    fs::permissions(linked,fs::perms::owner_exec,fs::perm_options::add,ec);
+    if (!ec) fs::rename(linked,output,ec);
+    if (ec) throw Diagnostic("E_IO","cannot publish Plan 9 executable: "+ec.message());
+}
 void link_artifact(const ProcessObject& artifact,const fs::path& output,
                    std::vector<const char*> symbols={},const char* launcher=LANG_PROCESS_LAUNCHER,ExecutableSession* session=nullptr,
                    bool trace_image=false) {
@@ -646,6 +718,10 @@ BuildResult build_executable(const VerifiedModule& module,const SourceProject& p
     auto output=output_path(source,destination);
     if (!options.target.empty()) {
         if (cache) throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
+        if (llvm::Triple(options.target).getOSName()=="plan9") {
+            link_plan9(module,options,output);
+            return {};
+        }
         if (options.process_limits.output_timeout_ms && llvm::Triple(options.target).isOSWindows())
             throw Diagnostic("E_TARGET","Windows cross-build does not support output timeouts");
         link_cross(emit_process_object(module,options,source),output,options.process_limits.wall_ms!=0);

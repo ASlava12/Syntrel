@@ -159,6 +159,7 @@ syntrel find --example "удалить дубликаты из списка"
 - [WebAssembly для JavaScript и WASI](examples/portable/README.md#webassembly-для-javascript-и-wasi) — вызов функции из Node.js и запуск через Wasmtime.
 - [Объекты для illumos и Solaris x64](examples/portable/README.md#illumos-и-solaris-x64) — вызов из C и проверка HTTP/2 в OmniOS.
 - [AIX на PowerPC 64](examples/portable/README.md#aix-на-powerpc-64) — выпуск XCOFF64 и проверка машинного кода на POWER7 в QEMU.
+- [Сборка для Plan 9](examples/portable/README.md#сборка-для-plan-9) — исполняемые файлы для AMD64, 386 и ARMv7.
 - [Вызов Syntrel из C на BSD](examples/portable/README.md#объекты-для-bsd) — 15 профилей и проверка разбора WebSocket в OpenBSD x64.
 - [Одна функция для пяти ОС](examples/portable/README.md) — сборка объектов для macOS, Windows, Linux, Android и iOS и вызов из C.
 - [KV](examples/kv/README.md) — локальное хранилище с журналом, контрольными точками и TCP-сервером.

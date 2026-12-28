@@ -293,7 +293,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         include/lang/tcp.hpp include/lang/decimal.hpp include/lang/execution_limits.hpp
         include/lang/sequence.hpp include/lang/utf8.hpp include/lang/json_string.hpp include/lang/list_summary.hpp
         DESTINATION ${kit}/include/lang COMPONENT SDK)
-    install(FILES runtime/tasks.cpp runtime/process_main.cpp runtime/process_runner.cpp runtime/process_runner.hpp
+    install(FILES runtime/plan9.c runtime/tasks.cpp runtime/process_main.cpp runtime/process_runner.cpp runtime/process_runner.hpp
         runtime/call_trace.cpp runtime/console.cpp runtime/files.cpp runtime/file_tasks.cpp runtime/tcp.cpp
         runtime/file_writer.hpp runtime/files_windows.hpp runtime/task_scope.hpp runtime/task_start.hpp runtime/tcp_ready.hpp runtime/tcp_windows.hpp runtime/wake_pipe.hpp
         DESTINATION ${kit}/runtime COMPONENT SDK)

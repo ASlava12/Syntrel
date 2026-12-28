@@ -160,6 +160,8 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     const bool systemElf=(packed || openbsd_process) && (triple.isOSSolaris() || triple.isOSFreeBSD() || triple.isOSNetBSD() ||
         triple.isOSOpenBSD() || triple.isOSDragonFly()) &&
         std::ranges::any_of(objects::targets,[&](auto t){return t.triple==triple.str();});
+    const bool plan9=packed && triple.getOSName()=="plan9" && triple.isOSBinFormatELF() &&
+        std::ranges::any_of(objects::targets,[&](auto t){return t.triple==triple.str();});
     bool wasm=false;
 #ifdef SYNTREL_LLVM_WEBASSEMBLY
     wasm=packed && (triple.str()=="wasm32-unknown-unknown" || triple.str()=="wasm32-unknown-wasi");
@@ -168,7 +170,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
 #ifdef SYNTREL_LLVM_ARM
     arm32=portable && triple.getArch()==llvm::Triple::arm &&
         triple.getSubArch()==llvm::Triple::ARMSubArch_v7 && triple.isOSBinFormatELF() &&
-        (systemElf || (triple.isOSLinux() && (triple.isAndroid() || triple.getEnvironment()==llvm::Triple::GNUEABIHF)));
+        (plan9 || systemElf || (triple.isOSLinux() && (triple.isAndroid() || triple.getEnvironment()==llvm::Triple::GNUEABIHF)));
 #endif
     bool router=false;
 #ifdef SYNTREL_LLVM_MIPS
@@ -177,7 +179,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
 #endif
     const bool linuxElf=portable && triple.isOSLinux() && triple.isOSBinFormatELF();
     const bool x86=triple.getArch()==llvm::Triple::x86 && triple.getArchName()=="i686" &&
-        (systemElf || (linuxElf && (triple.getEnvironment()==llvm::Triple::GNU || triple.isAndroid())) ||
+        (plan9 || systemElf || (linuxElf && (triple.getEnvironment()==llvm::Triple::GNU || triple.isAndroid())) ||
          (windows && triple.isWindowsGNUEnvironment()));
     bool aix=false;
     bool linux64=false;
@@ -207,7 +209,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         default: break;
         }
     }
-    if (!aix && !wasm && !systemElf && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
+    if (!plan9 && !aix && !wasm && !systemElf && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
         || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows)))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;
@@ -233,7 +235,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     llvm::TargetOptions settings;
     if (arm32) {
         features="+vfp3d16,-neon,-d32";
-        settings.FloatABIType=(triple.isAndroid() || triple.isOSOpenBSD())?llvm::FloatABI::Soft:llvm::FloatABI::Hard;
+        settings.FloatABIType=(plan9 || triple.isAndroid() || triple.isOSOpenBSD())?llvm::FloatABI::Soft:llvm::FloatABI::Hard;
     }
     if (router) {
         cpu="mips32r2";
@@ -269,7 +271,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         settings.MCOptions.ABIName="elfv2";
     }
     auto result=std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
-        triple,cpu,features,settings,wasm?llvm::Reloc::Static:llvm::Reloc::PIC_,std::nullopt,level));
+        triple,cpu,features,settings,(plan9 || wasm)?llvm::Reloc::Static:llvm::Reloc::PIC_,std::nullopt,level));
     if (!result) codegen_error("unable to create target machine");
     const auto layout=result->createDataLayout();
     if (router && layout.getPointerSizeInBits()!=32)

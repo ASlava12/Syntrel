@@ -27,7 +27,7 @@ def check_header(name, data):
         assert data[7] == 6  # ELFOSABI_SOLARIS
     if name in bsd:
         assert data[7] == {"freebsd": 9, "openbsd": 12}.get(name.split("-")[0], 0)
-    if name in arm32 or (name in bsd and name.endswith("-arm")):
+    if name in arm32 or name == "plan9-arm" or (name in bsd and name.endswith("-arm")):
         assert data[:6] == b"\x7fELF\x01\x01"
         assert struct.unpack_from("<HH", data, 16) == (1, 40)
         flags, = struct.unpack_from("<I", data, 36)
@@ -64,7 +64,7 @@ def check_header(name, data):
     elif name.startswith("windows-"):
         machine = {"arm64": 0xaa64, "x64": 0x8664, "386": 0x14c}[name.split("-")[1]]
         assert struct.unpack_from("<H", data)[0] == machine
-    elif name in bsd | sunos or name.startswith(("linux-", "android-")):
+    elif name in bsd | sunos | plan9 or name.startswith(("linux-", "android-")):
         order = ">" if name in big_endian else "<"
         wide = not name.endswith("-386")
         assert data[:6] == b"\x7fELF" + bytes([2 if wide else 1, 2 if order == ">" else 1])
@@ -126,7 +126,9 @@ if "linux-riscv64" in extra:
     elf["openbsd-riscv64"] = (243, 5)
 elf.update({name: (3, 0) for name in bsd if name.endswith("-386")})
 aix = {"aix-ppc64"} if "linux-ppc64" in extra else set()
-packed = wasm | sunos | bsd | aix
+plan9 = {"plan9-386", "plan9-x64"} | ({"plan9-arm"} if has_arm else set())
+elf["plan9-386"] = (3, 0)
+packed = wasm | sunos | bsd | aix | plan9
 assert set(targets) == packed | extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
                         for arch in ("arm64", "x64")} | {"windows-x64-gnu", "windows-arm64-gnu", "windows-386", "ios-arm64"}
 source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
@@ -173,7 +175,8 @@ with tempfile.TemporaryDirectory() as d:
         assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, name, "--report")
         check_header(name, obj.read_bytes())
     original = obj.read_bytes()
-    for bad in ("powerpc-ibm-aix7.2.0.0", "powerpc64le-ibm-aix7.2.0.0", "powerpc64-ibm-aix7.2.0.0-elf",
+    for bad in ("x86_64-unknown-plan9-gnux32", "aarch64-unknown-plan9", "armv7-unknown-plan9-eabihf",
+                "powerpc-ibm-aix7.2.0.0", "powerpc64le-ibm-aix7.2.0.0", "powerpc64-ibm-aix7.2.0.0-elf",
                 "x86_64-unknown-solaris-gnux32", "aarch64-unknown-solaris2.11",
                 "x86_64-unknown-illumos", "x86_64-unknown-freebsd-gnux32", "armv7-unknown-netbsd-eabi",
                 "powerpc64le-unknown-openbsd", "aarch64-unknown-dragonfly", "mips64-unknown-linux-gnuabin32", "s390x-unknown-linux-gnux32",

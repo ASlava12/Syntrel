@@ -39,6 +39,8 @@ def main():
     for system in ("Linux", "Windows", "Android", "FreeBSD", "NetBSD", "OpenBSD", "DragonFly"):
         subset = {port for port in ports if port.startswith(system.lower() + "/")}
         print(f"{system} fixed_add object only: {len(subset.intersection(objects))}/{len(subset)}")
+    if any(port.startswith("plan9/") for port in objects):
+        print("Plan 9 objects are intermediate ELF inputs to syntrel build, not Plan 9 linker objects.")
     print(f"fixed_add object only: {len(ports.intersection(objects))}/{len(ports)}")
 
 

@@ -14,6 +14,12 @@ inline constexpr Target targets[] = {
     {"js-wasm", "wasm32-unknown-unknown"},
     {"wasip1-wasm", "wasm32-unknown-wasi"},
 #endif
+    // Freestanding ELF inputs to the Plan 9 executable builder.
+    {"plan9-386", "i686-unknown-plan9"},
+    {"plan9-x64", "x86_64-unknown-plan9"},
+#ifdef SYNTREL_LLVM_ARM
+    {"plan9-arm", "armv7-unknown-plan9-eabi"},
+#endif
     {"macos-arm64", "arm64-apple-macosx11.0"},
     {"macos-x64", "x86_64-apple-macosx11.0"},
     {"linux-386", "i686-unknown-linux-gnu"},

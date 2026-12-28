@@ -754,6 +754,14 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_object_targets COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_object_targets.py" "$<TARGET_FILE:syntrel>" "${SYNTREL_MIPS}" "${SYNTREL_ARM}" ${SYNTREL_EXTRA_TARGETS})
     set_tests_properties(cli_object_targets PROPERTIES TIMEOUT 90)
+    find_program(PLAN9_CLANG clang)
+    find_program(PLAN9_LLD ld.lld)
+    if(PLAN9_CLANG AND PLAN9_LLD)
+        add_test(NAME cli_plan9 COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_plan9.py" "$<TARGET_FILE:syntrel>")
+        set_tests_properties(cli_plan9 PROPERTIES TIMEOUT 90
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<PATH:GET_PARENT_PATH,${PLAN9_CLANG}>;PATH=path_list_prepend:$<PATH:GET_PARENT_PATH,${PLAN9_LLD}>")
+    endif()
     add_test(NAME cli_recipes COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_recipes.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_recipes PROPERTIES TIMEOUT 120)
