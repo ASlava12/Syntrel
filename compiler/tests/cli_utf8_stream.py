@@ -41,6 +41,18 @@ with tempfile.TemporaryDirectory() as work:
         check(programs, prefix + "😀".encode()[:position])
         check(programs, prefix + "😀".encode()[:position] + b"X")
 
+    # Exercise the lower bound for E0 and the upper bound for ED across
+    # the reader boundary. Check missing and malformed continuations too.
+    for position in (1, 2):
+        prefix = b"a" * (65536 - position)
+        for scalar in ("\u0800", "\ud7ff"):
+            encoded = scalar.encode()
+            check(programs, prefix + encoded + b"z")
+            check(programs, prefix + encoded[:position])
+            check(programs, prefix + encoded[:position] + b"X")
+        for invalid in (b"\xe0\x9f\xbf", b"\xed\xa0\x80"):
+            check(programs, prefix + invalid)
+
     echo = root / "echo.lsyn"
     echo.write_text("""@entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:

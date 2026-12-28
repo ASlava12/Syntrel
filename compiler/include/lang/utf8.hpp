@@ -60,12 +60,21 @@ inline Scan scan(std::string_view text) {
             ++count;
             continue;
         }
-        unsigned n=c<0xf0?2:3;
+        if (c<0xf0) {
+            if (i==text.size()) return {count,start,2};
+            auto second=static_cast<unsigned char>(text[i++]);
+            if ((second&0xc0)!=0x80 || (c==0xe0 && second<0xa0) || (c==0xed && second>0x9f))
+                return {count,start};
+            if (i==text.size()) return {count,start,1};
+            if ((text[i++]&0xc0)!=0x80) return {count,start};
+            ++count;
+            continue;
+        }
+        constexpr unsigned n=3;
         for (unsigned j=0;j<n;++j) {
             if (i==text.size()) return {count,start,n-j};
             auto next=static_cast<unsigned char>(text[i++]);
-            if (!j && ((c==0xe0 && next<0xa0) || (c==0xed && next>0x9f) ||
-                       (c==0xf0 && next<0x90) || (c==0xf4 && next>0x8f))) return {count,start};
+            if (!j && ((c==0xf0 && next<0x90) || (c==0xf4 && next>0x8f))) return {count,start};
             if ((next&0xc0)!=0x80) return {count,start};
         }
         ++count;
