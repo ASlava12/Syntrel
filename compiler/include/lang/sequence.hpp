@@ -184,7 +184,7 @@ template<class Word,bool Reverse>
 inline std::optional<std::uint64_t> find_word(std::string_view data,std::string_view pattern,
                                                std::size_t first,std::size_t stop) {
     constexpr auto width=sizeof(Word);
-    static_assert(width==2 || width==4);
+    static_assert(width==1 || width==2 || width==4);
     Word needle;
     std::memcpy(&needle,pattern.data(),width);
     auto last=stop-width;
@@ -204,11 +204,24 @@ inline std::optional<std::uint64_t> find_word(std::string_view data,std::string_
             std::memcpy(&block,data.data()+base+offset,sizeof(block));
             return block==static_cast<unsigned char>(pattern[offset]);
         };
-        auto matches=equal(0)&equal(1);
+        auto matches=equal(0);
+        if constexpr (width>=2) matches&=equal(1);
         if constexpr (width==4) matches&=equal(2)&equal(3);
         std::uint64_t halves[2];
         std::memcpy(halves,&matches,sizeof(matches));
-        if (halves[0] || halves[1]) break;
+        if (halves[0] || halves[1]) {
+            // Each matching start has exactly eight set bits. Locate it
+            // directly instead of rescanning up to sixteen candidates.
+            if constexpr (std::endian::native==std::endian::little ||
+                          std::endian::native==std::endian::big) {
+                auto half=Reverse ? unsigned(halves[1]!=0) : unsigned(halves[0]==0);
+                auto mask=halves[half];
+                auto zeros=Reverse==(std::endian::native==std::endian::little)?
+                    std::countl_zero(mask):std::countr_zero(mask);
+                return base+8*half+(Reverse?7-zeros/8:zeros/8);
+            }
+            break;
+        }
         if (last-first==15) return std::nullopt;
         if constexpr (Reverse) last-=16;
         else first+=16;
@@ -244,12 +257,8 @@ inline std::optional<std::uint64_t> rfind_bytes(std::string_view data,std::strin
     if (pattern.empty()) return stop;
     if (pattern.size()==2) return find_word<std::uint16_t,true>(data,pattern,0,stop);
     if (pattern.size()==4) return find_word<std::uint32_t,true>(data,pattern,0,stop);
+    if (pattern.size()==1) return find_word<std::uint8_t,true>(data,pattern,0,stop);
     auto prefix=data.substr(0,stop);
-    if (pattern.size()==1) {
-        auto hit=prefix.rfind(pattern.front());
-        if (hit==std::string_view::npos) return std::nullopt;
-        return hit;
-    }
     auto hit=two_way(prefix.rbegin(),prefix.size(),pattern.rbegin(),pattern.size());
     if (!hit) return std::nullopt;
     return stop-pattern.size()-*hit;

@@ -104,6 +104,38 @@ function main() -> Result[Unit]:
                 expected.append(" ".join(str(i if i >= 0 else 99) for i in hits) + "\n")
     for command in modes(probe, directory):
         run(command, stdout="".join(expected).encode())
+    # Constant needles exercise native range search. Vary both endpoints so
+    # every window length crosses the inline threshold at multiple offsets.
+    probe.write_text(r'''@entry
+function main() -> Result[Unit]:
+    val raw = b"\xff\x00ab:cd:\xff1234567\x00:890123456789:\xff"
+    for start in range(0 as UInt[64], raw.byte_length() + 2):
+        for stop in range(0 as UInt[64], raw.byte_length() + 2):
+            val a = raw.find(b":", start, stop).value_or(99)
+            val b = raw.rfind(b":", start, stop).value_or(99)
+            val c = raw.find(b"\xff", start, stop).value_or(99)
+            val d = raw.rfind(b"\xff", start, stop).value_or(99)
+            val e = raw.find(b"\x00", start, stop).value_or(99)
+            val f = raw.rfind(b"\x00", start, stop).value_or(99)
+            stdout.write_line(f"{a} {b} {c} {d} {e} {f}")?
+    assert raw.find(b":", 0, ~0) == None
+    assert raw.rfind(b":", ~0, 0) == None
+    assert raw.find(b":", ~0, ~0) == None
+    assert raw.rfind(b":", 0, ~0) == None
+    assert raw[:0].rfind(b":", 0, 0) == None
+    return Ok(())
+''')
+    raw = b"\xff\x00ab:cd:\xff1234567\x00:890123456789:\xff"
+    expected = []
+    for start in range(len(raw) + 2):
+        for stop in range(len(raw) + 2):
+            hits = [search(pattern, start, stop) if start <= stop <= len(raw) else -1
+                    for pattern in (b":", b"\xff", b"\x00") for search in (raw.find, raw.rfind)]
+            expected.append(" ".join(str(i if i >= 0 else 99) for i in hits) + "\n")
+    for command in modes(probe, directory):
+        run(command, stdout="".join(expected).encode())
+    run([cli, "build", "-O2", probe, directory / "optimized"])
+    run([directory / "optimized"], stdout="".join(expected).encode())
     probe.write_text("""@entry
 function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     val raw = files.read_bytes(args[0])?

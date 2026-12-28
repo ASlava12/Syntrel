@@ -1,0 +1,14 @@
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val raw = args[0].encode_utf8()
+    val stop = raw.byte_length() - 1
+    val rounds = args[1].parse_int::[UInt[64]]().value_or(0)
+    var total: UInt[64] = 0
+    if args[2] == "reverse":
+        for i in range(0 as UInt[64], rounds):
+            total += raw.rfind(b":", 1, stop).value_or(0)
+    else:
+        for i in range(0 as UInt[64], rounds):
+            total += raw.find(b":", 1, stop).value_or(0)
+    stdout.write_line(f"{total}")?
+    return Ok(())

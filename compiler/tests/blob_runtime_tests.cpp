@@ -151,14 +151,36 @@ void ascii_comparison() {
         }
     }
 }
+void byte_range() {
+    auto ctx=context(512,512);
+    std::string source;
+    for (unsigned i=0;i<256;++i) source.push_back(static_cast<char>(i));
+    source+=source;
+    auto* blob=make(ctx.get(),source);
+    check(blob!=nullptr,"byte range fixture");
+    for (unsigned i=0;i<256;++i) {
+        for (int reverse:{0,1}) {
+            auto search=[&](uint64_t begin,uint64_t end) {
+                return syntrel_blob_find_byte_range(blob,i,begin,end,reverse);
+            };
+            check(search(0,512)==i+(reverse?256:0),"first and last byte offsets");
+            check(search(i+1,i+256)==UINT64_MAX,"both outside byte range");
+            check(search(i,i+1)==i && search(i+1,i+257)==i+256,"included byte boundary");
+            check(search(i,i)==UINT64_MAX && search(i+1,i)==UINT64_MAX &&
+                  search(0,UINT64_MAX)==UINT64_MAX,"invalid or empty byte range");
+        }
+    }
+    check(syntrel_blob_find_byte_range(blob,256,0,512,0)==UINT64_MAX,"invalid byte");
+    check(syntrel_blob_release_one(ctx.get(),blob)==SYNTREL_OK,"release byte range fixture");
+}
 void find_bytes() {
     // Use exact allocations so sanitizers see even a one-byte overread.
-    for (const auto& pattern : {std::string("\x00\xff",2),std::string("\xff\0\xff\0",4),
+    for (const auto& pattern : {std::string("\x00",1),std::string("\xff",1),std::string("\x00\xff",2),std::string("\xff\0\xff\0",4),
                                 std::string("aa"),std::string("abab"),std::string("\r\n\r\n")}) {
         for (size_t size=0;size<=70;++size) {
             auto storage=std::make_unique<char[]>(size);
             for (size_t pos=0;pos<=size;++pos) {
-                std::fill_n(storage.get(),size,pattern.front());
+                std::fill_n(storage.get(),size,pattern.size()==1?char(42):pattern.front());
                 // Include truncated words at the end and multiple full matches.
                 for (auto at=pos;at<size;at+=pattern.size()+17)
                     std::copy_n(pattern.data(),std::min(pattern.size(),size-at),storage.get()+at);
@@ -936,6 +958,6 @@ void cursor() {
 
 }
 int main() {
-    try {integer_text();unicode();scalar_cache();json_strings();storage_boundary();large_ranges();ascii_comparison();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {integer_text();unicode();scalar_cache();json_strings();storage_boundary();large_ranges();ascii_comparison();byte_range();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }

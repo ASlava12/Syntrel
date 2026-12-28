@@ -318,6 +318,15 @@ static std::string_view literal_view(const uint8_t* bytes,uint64_t size) {
 uint64_t syntrel_blob_find_range(const syntrel_blob* v,const syntrel_blob* part,uint64_t start,uint64_t stop,int32_t reverse) {
     return lang::sequence::find_range(v->view(),part->view(),start,stop,reverse!=0).value_or(UINT64_MAX);
 }
+uint64_t syntrel_blob_find_byte_range(const syntrel_blob* v,uint32_t byte,uint64_t start,uint64_t stop,int32_t reverse) {
+    auto data=v->view();
+    if (start>=stop || stop>data.size() || byte>255) return UINT64_MAX;
+    const char needle=static_cast<char>(byte);
+    if (reverse)
+        return lang::sequence::find_word<std::uint8_t,true>(data,{&needle,1},start,stop).value_or(UINT64_MAX);
+    auto hit=data.substr(start,stop-start).find(needle);
+    return hit==std::string_view::npos?UINT64_MAX:start+hit;
+}
 uint64_t syntrel_blob_find_range_literal(const syntrel_blob* v,const uint8_t* bytes,uint64_t size,
                                          uint64_t start,uint64_t stop,int32_t reverse) {
     return lang::sequence::find_range(v->view(),literal_view(bytes,size),start,stop,reverse!=0).value_or(UINT64_MAX);

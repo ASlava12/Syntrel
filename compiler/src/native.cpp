@@ -2252,6 +2252,44 @@ class Generator {
         offset->addIncoming(index,scan);
         return offset;
     }
+    llvm::Value* find_byte_range(llvm::Value* value,llvm::Value* start,llvm::Value* stop,
+                                 bool reverse,std::uint8_t needle) {
+        auto* entry=b_.GetInsertBlock();
+        auto* f=entry->getParent();
+        auto* check=llvm::BasicBlock::Create(context_,"find.width",f);
+        auto* slow=llvm::BasicBlock::Create(context_,"find.long",f);
+        auto* scan=llvm::BasicBlock::Create(context_,"find.byte",f);
+        auto* next=llvm::BasicBlock::Create(context_,"find.next",f);
+        auto* done=llvm::BasicBlock::Create(context_,"find.done",f);
+        // Reject empty and invalid windows before forming either endpoint.
+        auto* valid=b_.CreateAnd(b_.CreateICmpULT(start,stop),b_.CreateICmpULE(stop,blob_length(value)));
+        b_.CreateCondBr(valid,check,done);
+        b_.SetInsertPoint(check);
+        auto* data=blob_data(value);
+        auto* first=reverse?b_.CreateSub(stop,b_.getInt64(1)):start;
+        // Longer misses are faster in the runtime's block searches.
+        b_.CreateCondBr(b_.CreateICmpULT(b_.CreateSub(stop,start),b_.getInt64(8)),scan,slow);
+        b_.SetInsertPoint(slow);
+        auto* other=runtime("syntrel_blob_find_byte_range",i64(),{ptr(),i32(),i64(),i64(),i32()},
+                            {value,b_.getInt32(needle),start,stop,b_.getInt32(reverse)});
+        b_.CreateBr(done);
+        b_.SetInsertPoint(scan);
+        auto* index=b_.CreatePHI(i64(),2);
+        index->addIncoming(first,check);
+        auto* byte=b_.CreateLoad(b_.getInt8Ty(),b_.CreateGEP(b_.getInt8Ty(),data,index));
+        b_.CreateCondBr(b_.CreateICmpEQ(byte,b_.getInt8(needle)),done,next);
+        b_.SetInsertPoint(next);
+        auto* step=b_.CreateAdd(index,b_.getInt64(reverse?UINT64_MAX:1));
+        index->addIncoming(step,next);
+        b_.CreateCondBr(reverse?b_.CreateICmpEQ(index,start):b_.CreateICmpEQ(step,stop),done,scan);
+        b_.SetInsertPoint(done);
+        auto* result=b_.CreatePHI(i64(),4);
+        result->addIncoming(b_.getInt64(UINT64_MAX),entry);
+        result->addIncoming(b_.getInt64(UINT64_MAX),next);
+        result->addIncoming(index,scan);
+        result->addIncoming(other,slow);
+        return result;
+    }
     llvm::Value* blob_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
                                const std::unordered_map<Reg,Type>& types,llvm::Value* error_site,std::uint32_t location,const Type& return_type) {
         auto* value=args[0];
@@ -2434,7 +2472,9 @@ class Generator {
                 reverse?blob_length(value):b_.getInt64(0);
             auto symbol=reverse?"syntrel_blob_rfind":inst.op==Op::FindBytes?"syntrel_blob_find":"syntrel_blob_find_any";
             auto* hit=args.size()==position+2?
-                (pattern?runtime("syntrel_blob_find_range_literal",i64(),{ptr(),ptr(),i64(),i64(),i64(),i32()},
+                (pattern && inst.literal->data.bytes().size()==1?
+                    find_byte_range(value,bound,args[position+1],reverse,inst.literal->data.bytes().front()):
+                 pattern?runtime("syntrel_blob_find_range_literal",i64(),{ptr(),ptr(),i64(),i64(),i64(),i32()},
                                  {value,pattern,pattern_size,bound,args[position+1],b_.getInt32(reverse)}):
                          runtime("syntrel_blob_find_range",i64(),{ptr(),ptr(),i64(),i64(),i32()},
                                  {value,args[1],bound,args[position+1],b_.getInt32(reverse)})):

@@ -222,6 +222,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_blob_find);
         REGISTER(syntrel_blob_find_range);
         REGISTER(syntrel_blob_find_range_literal);
+        REGISTER(syntrel_blob_find_byte_range);
         REGISTER(syntrel_blob_find_text_offset);
         REGISTER(syntrel_blob_rfind);
         REGISTER(syntrel_blob_find_any);
