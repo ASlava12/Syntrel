@@ -186,6 +186,20 @@ public function sorted_with[T](values: List[T], before: (T, T) -> Bool effects [
 public function sorted[T](values: List[T]) -> List[T]:
     return sorted_with(values, (a, b) => a < b)
 
+## Return the two central items in stable order, or None for an empty list.
+## For odd lengths both items are the same. The comparator must define a strict weak ordering.
+public function median_bounds_with[T](values: List[T], before: (T, T) -> Bool effects []) -> Option[(T, T)]:
+    val n = values.length()
+    if n == 0:
+        return None
+    val ordered = sorted_with(values, before)
+    return Some((ordered[(n - 1) // 2], ordered[n // 2]))
+
+## Return the central pair in ascending order without averaging or rounding.
+## An empty list returns None. Odd lengths return the middle item twice.
+public function median_bounds[T](values: List[T]) -> Option[(T, T)]:
+    return median_bounds_with(values, (a, b) => a < b)
+
 ## Evaluate the key exactly once per element in input order.
 public function sorted_by[T, K](values: List[T], key: (T) -> K effects []) -> List[T]:
     var keyed: List[(K, T)] = []

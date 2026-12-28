@@ -195,9 +195,8 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
 
 # Keep twice the median until formatting, including half-microsecond results.
 function middle(values: List[Int]) -> Int:
-    val ordered = list.sorted(values)
-    val n = ordered.length()
-    return ordered[(n - 1) // 2] + ordered[n // 2]
+    val (a, b) = list.median_bounds(values).value_or((0, 0))
+    return a + b
 
 function medians(samples: List[Sample]) -> Sample:
     return Sample(middle(list.map(samples, s => s.rate)), middle(list.map(samples, s => s.p99)), middle(list.map(samples, s => s.rss)),
@@ -217,12 +216,42 @@ function percent(n: Int, base: Int) -> Text:
     val tenths = (n * 1000 + base // 2) // base
     return f"{tenths // 10}.{tenths % 10}"
 
+# The median of paired ratios need not equal the ratio of the two medians.
+# Keep exact Int fractions until the one rounding step in percent().
+struct Ratio:
+    numerator: Int
+    denominator: Int
+
+function less(a: Ratio, b: Ratio) -> Bool:
+    return a.numerator * b.denominator < b.numerator * a.denominator
+
+function paired_stats(borrow samples: List[Sample], borrow reference: List[Sample], metric: (Sample) -> Int effects []) -> Text:
+    var low = Ratio(metric(samples[0]), metric(reference[0]))
+    var high = low
+    var ratios = [low]
+    for i in range(1 as UInt[64], samples.length()):
+        val ratio = Ratio(metric(samples[i]), metric(reference[i]))
+        ratios.append(ratio)
+        if less(ratio, low):
+            low = ratio
+        if less(high, ratio):
+            high = ratio
+    val (a, b) = list.median_bounds_with(ratios, less).value_or((low, high))
+    val center = percent(a.numerator * b.denominator + b.numerator * a.denominator, 2 * a.denominator * b.denominator)
+    return f"{percent(low.numerator, low.denominator)},{center},{percent(high.numerator, high.denominator)}"
+
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
-    val balance = args.length() == 1 and args[0] == "--balance"
-    if not balance and not args.is_empty():
-        stderr.write_line("Usage: worker_report [--balance]")?
-        return Ok(ExitStatus(2))
+    var balance = false
+    var paired = false
+    for arg in args:
+        if arg == "--balance" and not balance:
+            balance = true
+        elif arg == "--paired" and not paired:
+            paired = true
+        else:
+            stderr.write_line("Usage: worker_report [--balance] [--paired]")?
+            return Ok(ExitStatus(2))
     var groups: Map[Text, List[Sample]] = Map()
     var split_cpu = false
     var scheduler = false
@@ -310,6 +339,11 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 metrics = f"{metrics},{half(a.busiest)},{half(b.busiest)},{half(a.idle)},{half(b.idle)},{half(a.worst_us)},{half(b.worst_us)}"
             if mixed:
                 metrics = f"{metrics},{half(a.headers_us)},{half(b.headers_us)},{half(a.field_us)},{half(b.field_us)}"
+            if paired:
+                val rates = paired_stats(samples, reference, s => s.rate)
+                val tails = paired_stats(samples, reference, s => s.p99)
+                val memory = paired_stats(samples, reference, s => s.rss)
+                metrics = f"{metrics},{rates},{tails},{memory}"
             output.append(metrics)
     var shape = "workers,body_bytes,connections"
     if mixed:
@@ -332,6 +366,9 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         columns = f"{columns},edge_peak_connections,{other}_peak_connections,edge_idle_workers,{other}_idle_workers,edge_worst_peer_p99_us,{other}_worst_peer_p99_us"
     if mixed:
         columns = f"{columns},edge_headers_p99_us,{other}_headers_p99_us,edge_field_p99_us,{other}_field_p99_us"
+    if paired:
+        for name in ["rps", "p99", "rss"]:
+            columns = f"{columns},paired_{name}_min_pct,paired_{name}_median_pct,paired_{name}_max_pct"
     stdout.write_line(columns)?
     for line in output:
         stdout.write_line(line)?

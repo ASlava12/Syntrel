@@ -1,0 +1,21 @@
+from std import list
+
+val empty: List[Int] = []
+assert list.median_bounds(empty).is_none()
+assert list.median_bounds([7]) == Some((7, 7))
+val values = [11, -9, 3, 5]
+assert list.median_bounds(values) == Some((3, 5))
+assert values == [11, -9, 3, 5]
+assert list.median_bounds([3, -2, 1, 1, 7]) == Some((1, 1))
+val wide: List[UInt[64]] = [18446744073709551615, 18446744073709551614]
+assert list.median_bounds(wide) == Some((wide[1], wide[0]))
+assert list.median_bounds_with(values, (a, b) => b < a) == Some((5, 3))
+
+struct Entry:
+    key: Int
+    name: Text
+
+val left = Entry(2, "left")
+val right = Entry(2, "right")
+val rows = [Entry(9, "tail"), left, Entry(0, "head"), right]
+assert list.median_bounds_with(rows, (a, b) => a.key < b.key) == Some((left, right))

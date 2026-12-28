@@ -738,6 +738,8 @@ index_of
 lower_bound
 lower_bound_by
 map
+median_bounds
+median_bounds_with
 partition_point
 replace_at
 sorted

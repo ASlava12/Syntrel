@@ -16,3 +16,11 @@ assert list.binary_search(scores, 5) == None
 val count = list.partition_point(ranking, row => row[1] >= 9)
 for (name, _) in ranking[:count]:
     stdout.write_line(name)?
+
+val times = [21, 10, 12, 15]
+assert list.median_bounds(times) == Some((12, 15))
+assert list.median_bounds([21, 10, 12]) == Some((12, 12))
+assert times == [21, 10, 12, 15]
+val players = [("Борис", 9), ("Анна", 10), ("Ира", 9), ("Олег", 7)]
+val center = list.median_bounds_with(players, (a, b) => a[1] < b[1])
+assert center == Some((("Борис", 9), ("Ира", 9)))

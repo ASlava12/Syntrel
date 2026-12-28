@@ -212,7 +212,7 @@ foreach(mode start start-jit)
 endforeach()
 # Local list provenance survives a one-field wrapper, branches and loops.
 # A saved snapshot still owns its old value after a write.
-foreach(fixture list_wrapper inout_lists list_insert list_remove list_metadata list_blob_metadata list_projection index_directory)
+foreach(fixture list_wrapper inout_lists list_insert list_remove list_metadata list_blob_metadata list_projection list_median index_directory)
     set(work 1048576)
     if(fixture STREQUAL "index_directory")
         set(work 12582912)

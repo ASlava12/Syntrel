@@ -1,5 +1,6 @@
 """Cross-check Syntrel medians and reject unpaired or malformed worker series."""
 from decimal import Decimal, ROUND_HALF_UP
+from fractions import Fraction
 from pathlib import Path
 from statistics import median
 import csv
@@ -14,7 +15,13 @@ cli = sys.argv[1]
 source = root / "worker_report.lsyn"
 
 
-def expected(data, balance):
+def percent(value):
+    tenths = value * 1000 + Fraction(1, 2)
+    n = tenths.numerator // tenths.denominator
+    return f"{n // 10}.{n % 10}"
+
+
+def expected(data, balance, paired):
     other = "baseline" if ",baseline," in data else "nginx"
     groups = {}
     reader = csv.DictReader(data.splitlines())
@@ -83,6 +90,10 @@ def expected(data, balance):
         lines[0] = lines[0].replace(",rounds,", ",client_threads,rounds,")
     if pipeline:
         lines[0] = lines[0].replace(",rounds,", ",pipeline,rounds,")
+    if paired:
+        for name in ("rps", "p99", "rss"):
+            for stat in ("min", "median", "max"):
+                lines[0] += f",paired_{name}_{stat}_pct"
     lines[0] = lines[0].replace("nginx", other)
     for key, series in sorted(groups.items()):
         wins = sum(a[0] > b[0] for a, b in zip(series["edge"], series[other]))
@@ -94,6 +105,10 @@ def expected(data, balance):
         for i in range(3, len(series["edge"][0])):
             for name in ("edge", other):
                 fields.append(format(median(row[i] for row in series[name]).normalize(), "f"))
+        if paired:
+            for i in range(3):
+                ratios = [Fraction(a[i]) / Fraction(b[i]) for a, b in zip(series["edge"], series[other])]
+                fields.extend(percent(fn(ratios)) for fn in (min, median, max))
         lines.append(",".join(fields))
     return "\n".join(lines) + "\n"
 
@@ -101,7 +116,7 @@ def expected(data, balance):
 def verify(command, data, valid=True):
     p = subprocess.run(command, input=data, capture_output=True, text=True, timeout=30)
     if valid:
-        assert (p.returncode, p.stdout, p.stderr) == (0, expected(data, "--balance" in command), ""), p
+        assert (p.returncode, p.stdout, p.stderr) == (0, expected(data, "--balance" in command, "--paired" in command), ""), p
     else:
         assert p.returncode == 2 and not p.stdout and p.stderr, p
 
@@ -125,6 +140,30 @@ with tempfile.TemporaryDirectory() as work:
     verify([app], header + edge + baseline + nginx, False)
     verify([app], header + edge + baseline + (edge + nginx).replace(",14,", ",15,"), False)
     verify([app, "--unknown"], header + edge + nginx, False)
+    for flag in ("--paired", "--balance"):
+        verify([app, flag, flag], header + edge + nginx, False)
+    verify([app, "--paired"], header + edge, False)
+    verify([app, "--paired"], header + baseline + edge)
+    # Reverse the server order every second round. Match by round within
+    # a profile, never by sorting the two samples independently.
+    def trials(rates):
+        rows = [header]
+        for number, (a, b) in enumerate(rates, 1):
+            pair = []
+            for row, rate in ((edge, a), (nginx, b)):
+                fields = row.split(",")
+                fields[0], fields[6] = str(number), str(rate)
+                pair.append(",".join(fields))
+            rows.extend(pair if number % 2 else reversed(pair))
+        return "".join(rows)
+
+    for rates in ([(1, 100), (100, 1)], [(10004, 10000), (10005, 10000)],
+                  [(1, 3), (3, 5), (1, 2)], [(2**64 - 1, 2**64 - 2), (2**64 - 3, 2**64 - 1)]):
+        verify([app, "--paired"], trials(rates))
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        verify([*cmd, "--paired"], (root / "adr-725-nginx.csv").read_text())
+        verify([*cmd, "--paired", "--balance"], paired)
+    verify([app, "--balance", "--paired"], (root / "adr-723-p8.csv").read_text())
     verify([app], header + edge + edge.replace(",edge,", ",nginx,"))
     verify([app], header + edge + nginx + rest[1], False)
     for bad in ("", header, edge + nginx, header + edge, header + nginx,
