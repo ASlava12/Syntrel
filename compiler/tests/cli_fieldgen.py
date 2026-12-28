@@ -212,6 +212,26 @@ for tail in [b"0/9-10", b"0-9-10", b"0/9/10", b"-9/10", b"0-/10", b"0-9/", b"0-9
     assert range_fields.parse_value_content_range(bad, 0, bad.byte_length()).is_none()
 val only = b"Y: ok"
 assert optional_fields.parse_fields(only, 0, 5) == Some(optional_fields.Fields(None, optional_fields.Value_y(fields.Span(3, 5)), None, false, None, None))
+# Test the whole ASCII alphabet, every high byte, and both bounded paths.
+for code in range(0 as UInt[64], 256):
+    val octet = code.to_be_bytes()[7:]
+    val content = b"\"abcdefghijklmnop" + octet + b"xyz\""
+    for suffix in [b"", b"\r\n", b"after"]:
+        val empty: Option[fields.QuotedList] = None
+        val incoming = fields.collect_quoted(take empty, content + suffix, 0, content.byte_length(), b"W/")
+        if case Some(parsed) = incoming:
+            assert parsed.valid == (code >= 33 and code <= 126 and code != 34)
+        else:
+            assert false
+var sequence: Option[fields.QuotedList] = None
+sequence = fields.collect_quoted(take sequence, b"\"a\"", 0, 3, b"W/")
+val snapshot = sequence
+sequence = fields.collect_quoted(take sequence, b"W/\"b\"", 0, 5, b"W/")
+assert snapshot.value_or(fields.QuotedList()).items == [fields.QuotedItem(b"\"a\"", false)]
+assert sequence.value_or(fields.QuotedList()).items.length() == 2
+fields.read_quoted(inout sequence, b"\"bad\"", 0, 4, b"W/")
+assert not sequence.value_or(fields.QuotedList()).valid
+assert snapshot.value_or(fields.QuotedList()).valid
 val quoted = b"??Y: ok\r\nIds: ,V/\"a,b\", \r\nIDS: \"\"\r\nMore: *??"
 if case Some(result) = optional_fields.parse_fields(quoted, 2, quoted.byte_length() - 2):
     assert result.field_ids.is_some() and result.field_more.is_some()

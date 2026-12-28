@@ -154,6 +154,16 @@ public function matches(borrow raw: Bytes, start: UInt[64], end: UInt[64], borro
         return raw.skip_any(alphabet, start) == end
     return skip(raw, alphabet, start, end) == end
 
+# Skip whitespace only within the caller's window, including embedded values.
+function skip_ows(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> UInt[64]:
+    var pos = start
+    while pos < end and (raw[pos] == 32 or raw[pos] == 9):
+        pos += 1
+    return pos
+
+# Visible ASCII except the closing quote. A backslash is an ordinary byte.
+const OPAQUE = b"!" + VISIBLE[2:]
+
 ## Comma-separated opaque ASCII strings. Quotes are retained, backslash is data.
 public struct QuotedItem:
     value: Bytes
@@ -183,47 +193,58 @@ extend QuotedList:
         self.valid = false
         if self.wildcard or begin > end or end > raw.byte_length():
             return
-        val first = skip(raw, b" \t", begin, end)
+        val first = skip_ows(raw, begin, end)
         if first < end and raw[first] == 42:
-            self.wildcard = not seen and skip(raw, b" \t", first + 1, end) == end
+            self.wildcard = not seen and skip_ows(raw, first + 1, end) == end
             self.valid = self.wildcard
             return
         var pos = first
         while pos < end:
             if raw[pos] == 44:
-                pos = skip(raw, b" \t", pos + 1, end)
+                pos = skip_ows(raw, pos + 1, end)
                 continue
             val marked = raw[pos] != 34
             if marked:
                 val width = prefix.byte_length()
-                if width == 0 or width >= end - pos or raw[pos:pos + width] != prefix:
+                if width == 0 or width >= end - pos or raw.find(prefix, pos, pos + width).is_none():
                     return
                 pos += width
             if raw[pos] != 34:
                 return
             val start = pos
             pos += 1
-            while pos < end and raw[pos] != 34:
-                if raw[pos] < 33 or raw[pos] > 126:
-                    return
-                pos += 1
-            if pos == end:
+            if end == raw.byte_length() or raw[end] == 13:
+                pos = raw.skip_any(OPAQUE, pos)
+            else:
+                while pos < end and raw[pos] != 34:
+                    if raw[pos] < 33 or raw[pos] > 126:
+                        return
+                    pos += 1
+            if pos == end or raw[pos] != 34:
                 return
             pos += 1
             self.items.append(QuotedItem(raw[start:pos], marked))
-            pos = skip(raw, b" \t", pos, end)
+            pos = skip_ows(raw, pos, end)
             if pos < end and raw[pos] != 44:
                 return
         self.valid = true
 
-## Allocate a list only when the field occurs.
-public function read_quoted(inout current: Option[QuotedList], borrow raw: Bytes, begin: UInt[64], end: UInt[64], borrow prefix: Bytes):
-    val seen = current.is_some()
-    var result = match current:
+# End the match binding before append so it cannot retain the old list.
+function unwrap_list(take current: Option[QuotedList]) -> QuotedList:
+    return match current:
         case Some(value):
             value
         case None:
             QuotedList()
-    current = None
+
+## Consume the previous occurrence. Aliases held by callers remain snapshots.
+public function collect_quoted(take current: Option[QuotedList], borrow raw: Bytes, begin: UInt[64], end: UInt[64], borrow prefix: Bytes) -> Option[QuotedList]:
+    val seen = current.is_some()
+    var result = unwrap_list(take current)
     result.read(seen, raw, begin, end, prefix)
-    current = Some(result)
+    return Some(result)
+
+public function read_quoted(inout current: Option[QuotedList], borrow raw: Bytes, begin: UInt[64], end: UInt[64], borrow prefix: Bytes):
+    val prior = current
+    current = None
+    current = collect_quoted(take prior, raw, begin, end, prefix)

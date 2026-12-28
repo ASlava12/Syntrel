@@ -1,6 +1,7 @@
 module request
 import hpack_decode
 from std import ip, uri, http
+from std.fields import QuotedList, collect_quoted
 
 # RFC 9113 sections 8.2 and 8.3. Keep HTTP errors separate from HPACK errors.
 const NAME = b"abcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
@@ -76,7 +77,8 @@ public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
     var expected: Option[UInt[64]] = None
     var explicit_port = false
     var ordinary = false
-    var conditions = http.Conditions()
+    var required: Option[QuotedList] = None
+    var excluded: Option[QuotedList] = None
     var byte_range = http.ByteRange()
     for item in fields:
         val name = item.name
@@ -115,8 +117,10 @@ public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
                 expected = Some(value.parse_int::[UInt[64]]().ok()?)
             elif name == b"range" or name == b"if-range":
                 byte_range.read(name, value)
-            else:
-                conditions.read(name, value)
+            elif name == b"if-match":
+                required = collect_quoted(take required, value, 0, value.byte_length(), b"W/")
+            elif name == b"if-none-match":
+                excluded = collect_quoted(take excluded, value, 0, value.byte_length(), b"W/")
     if origin.is_some() and host.is_some() and origin != host:
         return None
     val verb = method?
@@ -135,4 +139,4 @@ public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
     if origin.is_none():
         origin = host
     val (domain, port) = origin?
-    return Some(Head(verb, domain, port, resource, expected, conditions, byte_range))
+    return Some(Head(verb, domain, port, resource, expected, http.Conditions(required, excluded), byte_range))

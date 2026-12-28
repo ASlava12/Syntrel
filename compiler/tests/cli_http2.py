@@ -318,6 +318,8 @@ def conditional(addr, work, inspect):
         (b"HEAD", b"/", b"", 200, tag, len(body)),
         (b"GET", b"/", literal(b"if-none-match", b'"a,b"') + weak, 304, tag, None),
         (b"HEAD", b"/", b"\xbe", 304, tag, None),
+        (b"GET", b"/", literal(b"if-none-match", b'"a,b"') * 128 + b"\xbe", 304, tag, None),
+        (b"HEAD", b"/", b"\xbe" * 128 + literal(b"if-none-match", b'"bad'), 200, tag, len(body)),
         (b"GET", b"/", b"\xbe" + stale, 412, None, 0),
         (b"GET", b"/", literal(b"if-match", b"W/" + tag), 412, None, 0),
         (b"GET", b"/", required + any_tag, 304, tag, None),

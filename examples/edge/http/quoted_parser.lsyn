@@ -1,0 +1,41 @@
+# Build beside http1*.lsyn. Compare lists on one line and repeated fields.
+import http1
+
+@entry
+function main(args: List[Text]) -> ExitStatus:
+    if args.length() != 4:
+        return ExitStatus(64)
+    val count = args[0].parse_int::[UInt[64]]().value_or(0)
+    val rounds = args[1].parse_int::[UInt[64]]().value_or(0)
+    val repeated = args[2] == "repeat"
+    val wide = args[3] == "wide"
+    if (not repeated and args[2] != "single") or (not wide and args[3] != "short"):
+        return ExitStatus(64)
+    if count == 0 or count > 512 or rounds == 0:
+        return ExitStatus(64)
+    val item = if wide:
+        b"W/\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\""
+    else:
+        b"W/\"a,b\""
+    val gap = if repeated:
+        b"\r\nIf-None-Match: "
+    else:
+        b", "
+    var values: List[Bytes] = []
+    for i in range(0 as UInt[64], count):
+        values.append(item)
+    val raw = b"GET / HTTP/1.1\r\nHost: alpha.test\r\nIf-Match: \"v1\"\r\nIf-None-Match: " + gap.join(values) + b"\r\n\r\n"
+    if raw.byte_length() > 16384:
+        return ExitStatus(64)
+    for i in range(0 as UInt[64], rounds):
+        match http1.frame(raw):
+            case http1.Frame.Complete(req, rest):
+                assert req.if_match.is_some() and rest.is_empty()
+                if case Some(tags) = req.if_none_match:
+                    assert tags.valid and tags.items.length() == count
+                    assert tags.items[count - 1].prefixed
+                else:
+                    assert false
+            case _:
+                assert false
+    return ExitStatus(0)

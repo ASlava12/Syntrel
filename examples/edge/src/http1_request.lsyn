@@ -79,9 +79,9 @@ public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
             else:
                 field_if_range = fields.Occurrence.Repeated
         elif width == 8 and raw.eq_ignore_ascii_case(b"if-match", start, colon):
-            fields.read_quoted(inout field_if_match, raw, colon + 1, stop, b"W/")
+            field_if_match = fields.collect_quoted(take field_if_match, raw, colon + 1, stop, b"W/")
         elif width == 13 and raw.eq_ignore_ascii_case(b"if-none-match", start, colon):
-            fields.read_quoted(inout field_if_none_match, raw, colon + 1, stop, b"W/")
+            field_if_none_match = fields.collect_quoted(take field_if_none_match, raw, colon + 1, stop, b"W/")
         if stop == end:
             break
         start = stop + 2

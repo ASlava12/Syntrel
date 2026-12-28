@@ -132,7 +132,7 @@ public function generate(borrow rules: List[Field], reject_unknown: Bool = false
                 members.append(f"    {id}: Option[fields.QuotedList]")
                 values.append(id)
                 locals.append(f"    var {id}: Option[fields.QuotedList] = None")
-                branches.append(f"            fields.read_quoted(inout {id}, raw, colon + 1, stop, b\"{literal}\")")
+                branches.append(f"            {id} = fields.collect_quoted(take {id}, raw, colon + 1, stop, b\"{literal}\")")
             case Rule.Occurrence:
                 members.append(f"    {id}: fields.Occurrence")
                 values.append(id)

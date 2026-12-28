@@ -115,6 +115,15 @@ with tempfile.TemporaryDirectory() as directory:
     native = tmp / "http/contract"
     native.mkdir(parents=True)
     shutil.copytree(src, tmp / "src")
+    # Repeated values must not copy the growing prefix on every occurrence.
+    probe = tmp / "src/quoted_parser.lsyn"
+    shutil.copyfile(folder.parent / "quoted_parser.lsyn", probe)
+    limit = ["--list-work-bytes", "131072"]
+    binary = tmp / "quoted"
+    subprocess.run([cli, "build", "-O2", *limit, probe, binary], check=True)
+    for command in [[cli, "start", *limit, probe], [cli, "start-jit", *limit, probe], [binary]]:
+        for layout in ("single", "repeat"):
+            subprocess.run([*command, "512", "1", layout, "short"], check=True, timeout=30)
     parser = tmp / "src/http1_request.lsyn"
     script = native / "regenerate.sh"
     shutil.copyfile(folder / script.name, script)
@@ -139,7 +148,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert b"field_if_range" in explicit
     define('headers = [Header("Range", Rule.Allow)]')
     explicit = subprocess.check_output([cli, "start", driver])
-    assert b"fields.read_quoted(" in explicit and b"field_if_range" not in explicit
+    assert b"fields.collect_quoted(" in explicit and b"field_if_range" not in explicit
     for args in ['target = "origin"', 'headers = [Header("X", Rule.Missing)]',
                  'headers = [Header("X", "allow")]', 'max_header_bytes = -1']:
         define(args)

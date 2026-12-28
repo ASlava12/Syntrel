@@ -1903,6 +1903,20 @@ console.write_line(generate(rules).value_or(""))?
 
 Метод `tags.matches(b"\"old\"")` ищет метку в кавычках без префикса. В этом примере он вернёт `false`, потому что перед `"old"` стоит `W/`. При вызове `tags.matches(b"\"old\"", allow_prefixed = true)` результат будет `true`. Именно так Edge различает условия If-Match и If-None-Match. Одиночная звёздочка совпадает с любым существующим представлением. Сначала убедитесь, что ресурс найден.
 
+Генератор автоматически объединяет повторные строки. Для ручного разбора большого числа уже выделенных значений можно передавать накопленный список через `take`. Сохраняйте результат каждого вызова в той же переменной.
+
+```lsyn
+from std import fields
+
+var tags: Option[fields.QuotedList] = None
+for value in [b"\"a,b\"", b"W/\"old\""]:
+    tags = fields.collect_quoted(take tags, value, 0, value.byte_length(), b"W/")
+if case Some(parsed) = tags:
+    assert parsed.valid and parsed.items.length() == 2
+```
+
+Если до вызова вы сохранили копию списка, в ней останутся только ранее прочитанные значения.
+
 ### Как проверить условия GET и HEAD
 
 После выбора существующего ресурса передайте его ETag в `std.http.Conditions.evaluate`. Если заголовки уже распакованы, как в HTTP/2, вызовите `read` для каждой пары в исходном порядке. Имена полей передавайте в нижнем регистре.
