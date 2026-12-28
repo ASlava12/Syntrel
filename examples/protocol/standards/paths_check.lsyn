@@ -1,3 +1,4 @@
+from std import ip
 import ipv6
 import ntp
 import rtcp
@@ -6,6 +7,8 @@ import rtcp
 function main() -> Result[ExitStatus, ConsoleError]:
     val header = ipv6.Header(6, 0xab, 0xcdef0, 4, 253, 64,
         0x20010db8000000000000000000000001, 0x20010db8000000000000000000000002)
+    assert ip.parse_ipv6(b"2001:db8::1") == Some(header.source)
+    assert ip.format_ipv6(header.destination) == "2001:db8::2"
     val packet = ipv6.Packet(header, b"test")
     val raw = ipv6.encode(packet).value_or(b"")
     assert raw[:4] == b"\x6a\xbc\xde\xf0"

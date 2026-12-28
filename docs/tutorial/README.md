@@ -1588,6 +1588,21 @@ for field in bytes.rsplit(packet, b"\x00"):
 
 Для обхода в обычном порядке используйте `bytes.split`. Если нужны сразу все поля, импортируйте также `list` и вызовите `list.collect(bytes.split(packet, b"\x00"))`. Получится `[b"tag", b"\xff", b"end"]`.
 
+### Как перевести IP-адрес в число и обратно
+
+Модуль `std.ip` читает адрес из `Bytes`. Для IPv4 он возвращает `Option[UInt[32]]`, для IPv6 — `Option[UInt[128]]`. Неверный адрес даёт `None`. Скобки, номер порта и длина префикса в сам адрес не входят.
+
+```lsyn
+from std import ip
+
+if case Some(address) = ip.parse_ipv6(b"2001:0DB8:0:0:0:0:0:1"):
+    console.write_line(ip.format_ipv6(address))?
+    val packed = address.to_be_bytes()
+    assert packed.byte_length() == 16
+```
+
+Программа напечатает `2001:db8::1`. Для IPv4 используйте `ip.parse_ipv4(b"192.0.2.1")` и `ip.format_ipv4(address)`. В [проверке пакета IPv6](../../examples/protocol/standards/paths_check.lsyn) число сравнивается непосредственно с полем заголовка.
+
 ### Как вычислить контрольную сумму по частям
 
 Для готового значения Bytes вызовите `adler32(data)`. Если данные приходят блоками, передавайте их по порядку в `update`. Вызов `value()` позволяет получить промежуточный результат и продолжить обработку.
@@ -3767,7 +3782,7 @@ syntrel start tcp_client.lsyn 54321
 
 ### Как обслуживать несколько соединений
 
-Чтобы работать с несколькими клиентами, используйте [`net.serve_local()`](../implementation.md#события-tcp-в-stdnet-adr-517). В [Edge](../../examples/edge/src/worker.lsyn) цикл `server.wait_or_change()` также следит за заменой файла конфигурации.
+Чтобы работать с несколькими клиентами, используйте [`net.serve_local()`](../implementation.md#события-tcp-в-stdnet-adr-517). В [Edge](../../examples/edge/src/reload.lsyn) цикл `server.wait_or_change()` также следит за заменой файла конфигурации.
 
 Для контроля нагрузки вызовите `server.set_connection_limit(128)?`. Когда заняты все места, сервер продолжает обслуживать принятых клиентов. Число занятых мест возвращает `server.active_connections()?`. Вызов `server.set_connection_limit(0)?` снимает [ограничение](../implementation.md#управление-приёмом-соединений-adr-575).
 
@@ -3787,7 +3802,7 @@ syntrel start tcp_client.lsyn 54321
 - При `net.ReadEvent.Loaded(data)` используйте полученные Bytes.
 - При `net.ReadEvent.Failed(error)` обработайте ошибку файла.
 
-После Loaded или Failed можно запускать следующее чтение или вернуться к обычному ожиданию. До этого момента второй вызов start_read вернёт Busy. В [примере Edge](../../examples/edge/src/worker.lsyn) функция background обслуживает сеть, пока загружается новая конфигурация.
+После Loaded или Failed можно запускать следующее чтение или вернуться к обычному ожиданию. До этого момента второй вызов start_read вернёт Busy. В [примере Edge](../../examples/edge/src/reload.lsyn) функция `snapshot_file` обслуживает сеть, пока загружается новая конфигурация.
 
 ### Как прочитать часть файла в фоне
 

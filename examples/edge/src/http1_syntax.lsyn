@@ -1,4 +1,5 @@
 module http1_syntax
+from std import ip
 
 # Allowed bytes in field names, request lines and field values.
 const HEADER_NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
@@ -22,13 +23,20 @@ public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> 
     val stop = raw.find_any(b" \t/@#?\r", start).value_or(end)
     if stop == start or raw.skip_any(b" \t", stop) != end:
         return None
-    val host_end = raw.find(b":", start, stop).value_or(stop)
+    val literal = raw[start] == 91
+    val host_end = if literal:
+        raw.find(b"]", start, stop)? + 1
+    else:
+        raw.find(b":", start, stop).value_or(stop)
     if host_end != stop:
         # HTTP forbids either sign. Check the length before taking the slice.
         val port = host_end + 1
-        if port == stop or stop - port > 5 or raw[port] == b"+"[0] or raw[port] == b"-"[0]:
+        if raw[host_end] != 58 or port == stop or stop - port > 5 or raw[port] == b"+"[0] or raw[port] == b"-"[0]:
             return None
         ignore raw[port:stop].parse_int::[UInt[16]]().ok()?
+    if literal:
+        val address = ip.parse_ipv6(raw[start + 1:host_end - 1])?
+        return Some("[" + ip.format_ipv6(address) + "]")
     return Some(raw[start:host_end].decode_utf8().ok()?.ascii_lower())
 
 # Connection is a comma-separated list. Inspect only candidates of length five.

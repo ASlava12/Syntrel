@@ -173,3 +173,10 @@ function authority_bytes():
         assert frame(first + value + last) == expected
     for value in [b"", b" \t", b":80", b"a.test:", b"a.test::80", b"a.test:+0", b"a.test:-0", b"a.test:65536", b"a.test:000080", b"a.test:8\t0", b"a.test :80", b"a.test:80/x", b"a.test:8\xff", b"a.test:8\x00"]:
         assert frame(first + value + last) == Frame.Invalid
+
+@test
+function ipv6_authority():
+    val raw = "GET / HTTP/1.1\r\nHost: [2001:0DB8:0:0:0:0:0:1]:8080"
+    assert parse(raw) == Some(Request("GET", "[2001:db8::1]", "/", false))
+    for value in ["::1", "[::1", "[::1]:", "[::1]x80", "[::1]:65536", "[:::]", "[1::2::3]"]:
+        assert parse("GET / HTTP/1.1\r\nHost: " + value) == None

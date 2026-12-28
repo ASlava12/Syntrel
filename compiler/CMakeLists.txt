@@ -102,7 +102,7 @@ add_executable(syntrel src/aot_build.cpp)
 target_link_libraries(syntrel PRIVATE lang_cli)
 # Share embedded source modules between diagnostics and the CLI. Only imported modules enter the project.
 set(std_sources "")
-foreach(module text bytes numbers json result option list collections reader iter net)
+foreach(module text bytes numbers json result option list collections reader iter net ip)
     set(source "${PROJECT_SOURCE_DIR}/stdlib/std/${module}.lsyn")
     list(APPEND sdk_inputs "share/syntrel/stdlib/std/${module}.lsyn")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")

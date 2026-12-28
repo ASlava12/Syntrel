@@ -50,6 +50,27 @@ function(install_sdk_tutorial)
         "${course}/first-project.md" "${course}/exercises.md"
         DESTINATION share/syntrel/tutorial COMPONENT SDK)
     install(FILES "${handbook}/kv.md" DESTINATION share/syntrel/examples/kv COMPONENT SDK RENAME README.md)
+    # Keep runnable protocol examples and their local package dependencies together.
+    set(protocol "${PROJECT_SOURCE_DIR}/examples/protocol")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${protocol}/standards/README.md")
+    file(READ "${protocol}/standards/README.md" standards)
+    string(REPLACE "](../../../compiler/" "](${repo}/compiler/" standards "${standards}")
+    foreach(page IN ITEMS README.md http/contract/README.md)
+        string(REPLACE "](../../edge/${page}" "](${repo}/examples/edge/${page}" standards "${standards}")
+    endforeach()
+    file(WRITE "${handbook}/standards.md" "${standards}")
+    install(DIRECTORY "${protocol}" DESTINATION share/syntrel/examples COMPONENT SDK
+        FILES_MATCHING PATTERN "*.lsyn" PATTERN "*.json")
+    install(FILES "${protocol}/README.md" DESTINATION share/syntrel/examples/protocol COMPONENT SDK)
+    install(FILES "${handbook}/standards.md" DESTINATION share/syntrel/examples/protocol/standards
+        COMPONENT SDK RENAME README.md)
+    foreach(wire IN ITEMS http2 websocket)
+        install(DIRECTORY "${PROJECT_SOURCE_DIR}/examples/edge/http/${wire}"
+            DESTINATION share/syntrel/examples/edge/http COMPONENT SDK
+            FILES_MATCHING PATTERN "*.lsyn" PATTERN "package.nlpkg")
+    endforeach()
+    install(FILES "${PROJECT_SOURCE_DIR}/examples/edge/src/package.nlpkg"
+        DESTINATION share/syntrel/examples/edge/src COMPONENT SDK)
     install(FILES "${PROJECT_SOURCE_DIR}/examples/edge/http/reference/client.lsyn"
         DESTINATION share/syntrel/examples/edge/http/reference COMPONENT SDK)
     foreach(project IN ITEMS kv edge)

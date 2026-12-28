@@ -1,0 +1,112 @@
+module std.ip
+from std import bytes
+
+## Parse four decimal octets in network order. Leading zeroes are not accepted.
+public function parse_ipv4(borrow raw: Bytes) -> Option[UInt[32]]:
+    if raw.byte_length() < 7 or raw.byte_length() > 15:
+        return None
+    var packed = b""
+    for part in bytes.split(raw, b"."):
+        val n = part.byte_length()
+        if n == 0 or n > 3 or (n > 1 and part[0] == 48):
+            return None
+        if part.skip_any(b"0123456789", 0) != n:
+            return None
+        val octet = part.parse_int::[UInt[8]]().ok()?
+        packed = packed + octet.to_be_bytes()
+    if packed.byte_length() != 4:
+        return None
+    return packed.read_be::[UInt[32]]()
+
+public function format_ipv4(address: UInt[32]) -> Text:
+    val data = address.to_be_bytes()
+    return f"{data[0]}.{data[1]}.{data[2]}.{data[3]}"
+
+function word(borrow part: Bytes) -> Option[UInt[16]]:
+    if part.is_empty() or part.byte_length() > 4:
+        return None
+    var n: UInt[16] = 0
+    for byte in part:
+        val c = byte as UInt[16]
+        var digit: UInt[16] = 0
+        if c >= 48 and c <= 57:
+            digit = c - 48
+        elif c >= 65 and c <= 70:
+            digit = c - 55
+        elif c >= 97 and c <= 102:
+            digit = c - 87
+        else:
+            return None
+        n = n * 16 + digit
+    return Some(n)
+
+function side(borrow raw: Bytes, allow_tail: Bool) -> Option[Bytes]:
+    var packed = b""
+    if raw.is_empty():
+        return Some(packed)
+    var tail = false
+    for part in bytes.split(raw, b":"):
+        if tail or packed.byte_length() >= 16:
+            return None
+        if allow_tail and part.find(b".", 0).is_some():
+            packed = packed + parse_ipv4(part)?.to_be_bytes()
+            tail = true
+        else:
+            packed = packed + word(part)?.to_be_bytes()
+    return Some(packed)
+
+## A bare IPv6 address, without URI brackets, port, zone or prefix length.
+public function parse_ipv6(borrow raw: Bytes) -> Option[UInt[128]]:
+    if raw.byte_length() < 2 or raw.byte_length() > 45:
+        return None
+    match raw.find(b"::", 0):
+        case None:
+            val packed = side(raw, true)?
+            if packed.byte_length() != 16:
+                return None
+            return packed.read_be::[UInt[128]]()
+        case Some(at):
+            val left = side(raw[:at], false)?
+            val right = side(raw[at + 2:], true)?
+            val used = left.byte_length() + right.byte_length()
+            if used >= 16:
+                return None
+            val zero = array.fill(0 as UInt[8], 16).to_bytes()
+            return (left + zero[:16 - used] + right).read_be::[UInt[128]]()
+
+const HEX = b"0123456789abcdef"
+
+function hex_word(value: UInt[16]) -> Text:
+    var n = value
+    var digits = b""
+    while n != 0:
+        val i = (n % 16) as UInt[64]
+        digits = HEX[i:i + 1] + digits
+        n = n // 16
+    return digits.decode_utf8().ok().value_or("")
+
+## RFC 5952. Compress the first longest run of at least two zero words.
+public function format_ipv6(address: UInt[128]) -> Text:
+    val raw = address.to_be_bytes()
+    if raw.starts_with(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff"):
+        return "::ffff:" + format_ipv4(raw[12:].read_be::[UInt[32]]().value_or(0))
+    var fields: List[Text] = []
+    var best: UInt[64] = 0
+    var width: UInt[64] = 1
+    var run: UInt[64] = 0
+    var i: UInt[64] = 0
+    while i < 8:
+        val n = raw[i * 2:i * 2 + 2].read_be::[UInt[16]]().value_or(0)
+        if n == 0:
+            fields.append("0")
+            run += 1
+            if run > width:
+                best = i + 1 - run
+                width = run
+        else:
+            fields.append(hex_word(n))
+            run = 0
+        i += 1
+    if width == 1:
+        return ":".join(fields)
+    return ":".join(fields[:best]) + "::" + ":".join(fields[best + width:])

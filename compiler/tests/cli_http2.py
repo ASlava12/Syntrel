@@ -115,6 +115,12 @@ def validate_headers(addr):
         get + literal(b"bad name", b"x"), get + b"\x00\x00\x00",
         literal(b":method", b"G ET") + b"\x86\x84" + origin,
     ]
+    invalid += [connect + literal(b":authority", b"[::1]"),
+                base + literal(b":authority", b"[::1]") + literal(b"host", b"[::2]"),
+                base + literal(b":authority", b"[::1]") + literal(b"host", b"[::1]:81")]
+    invalid += [base + literal(b":authority", value)
+                for value in (b"::1", b"[1::2::3]", b"[::1", b"[::1]:", b"[::1]x80",
+                              b"[fe80::1%25eth0]", b"[::1]:65536", b"[::ffff:1.02.3.4]")]
     invalid += [base + literal(b":authority", value)
                 for value in (b"", b"user@a", b":80", b"a:", b"a:65536", b"a:+1")]
     invalid += [b"\x82\x86" + literal(b":path", path) + origin
@@ -139,7 +145,8 @@ def validate_headers(addr):
         sock.sendall(frame(1, 5, stream, block))
         assert receive(sock) == (3, 0, stream, struct.pack("!I", 1))
         stream += 2
-        for block in (get + b"\xbe", base + host, get + host + literal(b"te", b"Trailers"),
+        v6 = base + literal(b":authority", b"[2001:0db8::1]") + literal(b"host", b"[2001:DB8:0:0:0:0:0:1]:80")
+        for block in (v6, get + b"\xbe", base + host, get + host + literal(b"te", b"Trailers"),
                       get + literal(b"x_custom", b"a\tb") + literal(b"x-empty", b"")):
             sock.sendall(frame(1, 5, stream, block))
             assert receive(sock)[:3] == (1, 4, stream), block
@@ -150,7 +157,8 @@ def validate_headers(addr):
         assert receive(sock) == (3, 0, stream, bytes(4))
         stream += 2
         # Valid targets for methods outside this application's Allow list.
-        for block in (connect + literal(b":authority", b"a:443"),
+        for block in (connect + literal(b":authority", b"[::1]:443"),
+                      connect + literal(b":authority", b"a:443"),
                       literal(b":method", b"OPTIONS") + b"\x86" + literal(b":path", b"*") + origin):
             sock.sendall(frame(1, 5, stream, block))
             assert receive(sock)[:3] == (1, 5, stream)
@@ -225,6 +233,9 @@ def routed(addr):
         sock.sendall(get(15, alpha, method=b"HEAD") + get(17, beta, method=b"POST"))
         assert receive(sock)[:3] == (1, 5, 15)
         assert receive(sock)[:3] == (1, 5, 17)
+        sock.sendall(get(19, b"[2001:db8::1]:8080"))
+        assert receive(sock)[:3] == (1, 4, 19)
+        assert receive(sock) == (0, 1, 19, b"Hello, IPv6")
     with socket.create_connection(addr, timeout=5) as sock:
         preface(sock, struct.pack("!HI", 4, 0))
         sock.sendall(get(1, alpha) + get(3, beta))
@@ -292,12 +303,14 @@ def exercise_routes(work):
         dict(host="alpha.test", owner="alice", proof=dict(token="abc", answer="abc.xyz"),
              routes=[dict(path="/", body="雪"), dict(path="/status", body="ready")]),
         dict(host="beta.test", owner="bob", file=str(beta)),
+        dict(host="[2001:0DB8:0:0:0:0:0:1]", owner="alice", routes=[dict(path="/", body="IPv6")]),
     ]
     app = work / "routed"
     subprocess.run([cli, "build", "--package", program[1], "-O2", program[2], app], check=True)
-    manifest.write_text(json.dumps(sites + [sites[0]]))
+    alias = dict(host="[2001:db8::1]", owner="bob", routes=[])
+    manifest.write_text(json.dumps(sites + [alias]))
     invalid = subprocess.run([app, manifest], capture_output=True, timeout=5)
-    assert invalid.returncode != 0 and not invalid.stdout
+    assert invalid.returncode == 3 and not invalid.stdout
     manifest.write_text(json.dumps(sites))
     for command in [[cli, "start", *program], [cli, "start-jit", *program], [app]]:
         with subprocess.Popen([*command, manifest], stdout=subprocess.PIPE) as server:

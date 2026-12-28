@@ -1,5 +1,6 @@
 module request
 import hpack_decode
+from std import ip
 
 # RFC 9113 sections 8.2 and 8.3. Keep HTTP errors separate from HPACK errors.
 const NAME = b"abcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
@@ -41,19 +42,28 @@ public function trailers(borrow fields: List[hpack_decode.Field]) -> Bool:
             return false
     return true
 
-# Local cleartext origin profile supports DNS names and IPv4 hosts.
-function authority(borrow raw: Bytes) -> Option[(Text, UInt[16])]:
-    val end = raw.skip_any(HOST, 0)
-    if end == 0:
+# Only a colon after the closing bracket introduces an IPv6 port.
+function authority(borrow raw: Bytes) -> Option[(Text, UInt[16], Bool)]:
+    var end: UInt[64] = 0
+    var host = ""
+    if raw.starts_with(b"["):
+        val close = raw.find(b"]", 1)?
+        val address = ip.parse_ipv6(raw[1:close])?
+        host = "[" + ip.format_ipv6(address) + "]"
+        end = close + 1
+    else:
+        end = raw.skip_any(HOST, 0)
+        if end == 0:
+            return None
+        host = raw[:end].decode_utf8().ok()?.ascii_lower()
+    if end == raw.byte_length():
+        return Some((host, 80, false))
+    if raw[end] != 58 or end + 1 == raw.byte_length():
         return None
-    var port: UInt[16] = 80
-    if end < raw.byte_length():
-        if raw[end] != 58 or end + 1 == raw.byte_length():
-            return None
-        if raw.skip_any(b"0123456789", end + 1) != raw.byte_length():
-            return None
-        port = raw[end + 1:].parse_int::[UInt[16]]().ok()?
-    return Some((raw[:end].decode_utf8().ok()?.ascii_lower(), port))
+    if raw.skip_any(b"0123456789", end + 1) != raw.byte_length():
+        return None
+    val port = raw[end + 1:].parse_int::[UInt[16]]().ok()?
+    return Some((host, port, true))
 
 function target(borrow method: Bytes, borrow path: Bytes) -> Bool:
     if path == b"*":
@@ -91,8 +101,9 @@ public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
             elif name == b":scheme" and not scheme and value == b"http":
                 scheme = true
             elif name == b":authority" and origin.is_none():
-                origin = Some(authority(value)?)
-                explicit_port = value.find(b":", 0).is_some()
+                val (name_part, number, present) = authority(value)?
+                origin = Some((name_part, number))
+                explicit_port = present
             else:
                 return None
         else:
@@ -102,7 +113,8 @@ public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
             if name == b"host":
                 if host.is_some():
                     return None
-                host = Some(authority(value)?)
+                val (name_part, number, _) = authority(value)?
+                host = Some((name_part, number))
             elif name == b"content-length":
                 if expected.is_some() or value.is_empty() or value.skip_any(b"0123456789", 0) != value.byte_length():
                     return None

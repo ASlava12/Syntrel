@@ -17,7 +17,8 @@ def check_tutorial_links(tutorial):
     # Check the relocated files, without consulting the repository. Ignore
     # fenced and inline code, including Syntrel calls like decode::[Int](raw).
     linked = set()
-    for page in [*tutorial.glob("*.md"), tutorial.parent / "examples/kv/README.md"]:
+    for page in [*tutorial.glob("*.md"), tutorial.parent / "examples/kv/README.md",
+                 *tutorial.parent.glob("examples/protocol/**/README.md")]:
         text = page.read_text(encoding="utf-8")
         text = re.sub(r"^`{3}[^\n]*\n.*?^`{3}[ \t]*$", "", text, flags=re.M | re.S)
         text = re.sub(r"`[^`\n]*`", "code", text)
@@ -53,6 +54,8 @@ def smoke(root, work):
     archives = root / metadata["runtime"]
     assert (root / metadata["stdlib"] / "std/json.lsyn").is_file()
     assert (root / metadata["stdlib"] / "std/reader.lsyn").is_file()
+    assert (root / metadata["stdlib"] / "std/ip.lsyn").is_file()
+    assert "share/syntrel/stdlib/std/ip.lsyn" in metadata["interface_sha256"]
     assert (root / metadata["stdlib"] / "std/bytes.lsyn").is_file()
     assert "share/syntrel/stdlib/std/bytes.lsyn" in metadata["interface_sha256"]
     assert (root / "include/lang/process_abi.h").is_file()
@@ -95,6 +98,10 @@ def smoke(root, work):
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
         run(cli, "check", sample.parent / example)
+    edge = sample.parent / "edge/src"
+    run(cli, "check", "--package", edge / "package.nlpkg", edge / "h2_local.lsyn")
+    packet = run(cli, "start", sample.parent / "protocol/standards/paths_check.lsyn").stdout
+    assert packet[8:24] == bytes.fromhex("20010db8000000000000000000000001")
     run(cli, "build", sample.parent / "edge/http/reference/client.lsyn", work / "edge-client")
     rows = run(cli, "start", sample.parent / "row_totals.lsyn", stdin=b"1||2\n4|x\n\n0|-7\n", status=2)
     assert rows.stdout == b"1: 3 (2)\n4: -7 (2)\n" and rows.stderr == b"2: InvalidSyntax\n", rows
