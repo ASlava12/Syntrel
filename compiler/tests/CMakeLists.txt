@@ -834,6 +834,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_dns COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_dns.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_dns PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_http2 COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_http2.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_http2 PROPERTIES TIMEOUT 150)
     add_test(NAME cli_binary_header COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_binary_header.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_binary_header PROPERTIES TIMEOUT 90)

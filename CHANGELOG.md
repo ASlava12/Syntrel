@@ -382,6 +382,7 @@
 - В примере Edge появился [декодер блоков HPACK](examples/edge/http/http2/hpack_decode.lsyn) с распаковкой Хаффмана, статической и динамической таблицами (ADR 761).
 - В примере Edge добавлено [кодирование блоков заголовков HTTP/2](examples/edge/http/http2/outgoing.lsyn) с учётом настроек другой стороны (ADR 762).
 - В примере Edge реализован [учёт окон отправки HTTP/2](examples/edge/http/http2/response.lsyn), включая изменения SETTINGS, возобновление после WINDOW_UPDATE и отмену ответа через RST_STREAM (ADR 763).
+- В Edge добавлен [локальный сервер HTTP/2](examples/edge/README.md#http2-на-локальном-сокете) с фиксированными ответами GET и HEAD через `std.net` (ADR 764).
 
 ## 0.3.2 · 25 декабря 2026
 

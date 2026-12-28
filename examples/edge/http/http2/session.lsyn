@@ -1,0 +1,256 @@
+module session
+from std.collections import Index
+import control
+import fragments
+import frame
+import hpack_decode
+import response
+import settings
+
+# Local HTTP/2 prior-knowledge test profile. No TLS, Upgrade or request bodies.
+public struct State:
+    module var buffer: Bytes
+    module var preface: Bool
+    module var ready: Bool
+    module var acknowledged: Bool
+    module var last: UInt[31]
+    module var decoder: hpack_decode.Decoder
+    module var sender: response.Connection
+    module var pending: Index[UInt[31], UInt[64]]
+
+public function create() -> State:
+    return State(b"", false, false, false, 0, hpack_decode.decoder(), response.connection(), Index())
+
+public enum Fault:
+    Protocol
+    Compression
+    FrameSize
+    Flow
+    Limit
+
+function frame_error(error: fragments.Fault) -> Fault:
+    return match error:
+        case fragments.Fault.FrameSize:
+            Fault.FrameSize
+        case fragments.Fault.BlockLimit:
+            Fault.Limit
+        case _:
+            Fault.Protocol
+
+function field(name: Bytes, value: Bytes) -> hpack_decode.Field:
+    return hpack_decode.Field(name, value, false)
+
+function reset(inout state: State, id: UInt[31], code: UInt[32]) -> Result[Bytes, Fault]:
+    val packet = control.Packet(frame.Header(4, 3, 0, 0, id), control.Payload.Reset(code))
+    response.receive(inout state.sender, packet).map_error(_ => Fault.Protocol)?
+    ignore state.pending.remove(id)
+    return control.encode(packet).map_error(_ => Fault.Protocol)
+
+function flush(inout state: State, id: UInt[31]) -> Result[Bytes, Fault]:
+    val body = b"Edge\n"
+    var offset = state.pending.get(id).value_or(0)
+    var wire = b""
+    while offset < body.byte_length():
+        match response.send(inout state.sender, id, body, offset).map_error(_ => Fault.Protocol)?:
+            case None:
+                ignore state.pending.put(id, offset)
+                return Ok(wire)
+            case Some((part, next)):
+                wire = wire + part
+                offset = next
+    ignore state.pending.remove(id)
+    return Ok(wire)
+
+function resume(inout state: State) -> Result[Bytes, Fault]:
+    var parts: List[Bytes] = []
+    val blocked = state.pending.entries()
+    for (id, offset) in blocked:
+        parts.append(flush(inout state, id)?)
+    return Ok(b"".join(parts))
+
+function request(inout state: State, borrow block: fragments.Block) -> Result[Bytes, Fault]:
+    val id = block.stream
+    response.accept(inout state.sender, id).map_error(_ => Fault.Protocol)?
+    state.last = id
+    val fields = hpack_decode.decode(inout state.decoder, block.compressed).map_error(_ => Fault.Compression)?
+    if not block.end_stream:
+        return reset(inout state, id, 8)
+    if state.pending.length() >= 64:
+        return reset(inout state, id, 7)
+    var method: Option[Bytes] = None
+    var path = false
+    var scheme = false
+    var authority = false
+    var regular = false
+    for item in fields:
+        if item.name.starts_with(b":"):
+            if regular:
+                return reset(inout state, id, 1)
+            if item.name == b":method" and method.is_none():
+                method = Some(item.value)
+            elif item.name == b":path" and not path and not item.value.is_empty():
+                path = true
+            elif item.name == b":scheme" and not scheme and item.value == b"http":
+                scheme = true
+            elif item.name == b":authority" and not authority:
+                authority = true
+            else:
+                return reset(inout state, id, 1)
+        else:
+            regular = true
+    if not path or not scheme or method.is_none():
+        return reset(inout state, id, 1)
+    if method != Some(b"GET") and method != Some(b"HEAD"):
+        return response.headers(inout state.sender, id, [field(b":status", b"405"), field(b"allow", b"GET, HEAD")], true).map_error(_ => Fault.Protocol)
+    val head = method == Some(b"HEAD")
+    val headers = [field(b":status", b"200"), field(b"content-type", b"text/plain"), field(b"content-length", b"5")]
+    val wire = response.headers(inout state.sender, id, headers, head).map_error(_ => Fault.Protocol)?
+    if head:
+        return Ok(wire)
+    return Ok(wire + flush(inout state, id)?)
+
+function change(inout state: State, borrow message: settings.Settings) -> Result[Bytes, Fault]:
+    if message.ack:
+        if not state.ready or state.acknowledged:
+            return Err(Fault.Protocol)
+        state.acknowledged = true
+        return Ok(b"")
+    response.apply(inout state.sender, message).map_error(_ => Fault.Flow)?
+    state.ready = true
+    val ack = settings.encode(settings.Settings(true, [])).map_error(_ => Fault.Protocol)?
+    return Ok(ack + resume(inout state)?)
+
+function command(inout state: State, borrow packet: control.Packet) -> Result[Bytes, Fault]:
+    val id = packet.header.stream
+    match packet.payload:
+        case control.Payload.Ping(_):
+            match control.ping_reply(packet):
+                case Some(reply):
+                    return control.encode(reply).map_error(_ => Fault.Protocol)
+                case None:
+                    return Ok(b"")
+        case control.Payload.Reset(_):
+            response.receive(inout state.sender, packet).map_error(_ => Fault.Protocol)?
+            ignore state.pending.remove(id)
+        case control.Payload.Update(_):
+            match response.receive(inout state.sender, packet):
+                case Err(response.Fault.FlowControl):
+                    return Err(Fault.Flow)
+                case Err(response.Fault.StreamFlowControl(stream)):
+                    return reset(inout state, stream, 3)
+                case Err(_):
+                    return Err(Fault.Protocol)
+                case Ok(_):
+                    if id == 0:
+                        return resume(inout state)
+                    if state.pending.get(id).is_some():
+                        return flush(inout state, id)
+        case _:
+            pass
+    return Ok(b"")
+
+function settings_fault(problem: settings.Fault) -> Fault:
+    return match problem:
+        case settings.Fault.FrameSize:
+            Fault.FrameSize
+        case settings.Fault.FlowControl:
+            Fault.Flow
+        case _:
+            Fault.Protocol
+
+function process(inout state: State, borrow data: Bytes, inout parts: List[Bytes]) -> Result[Bool, Fault]:
+    var cursor: UInt[64] = 0
+    if not state.preface:
+        val magic = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+        if data.byte_length() < 24:
+            if not magic.starts_with(data):
+                return Err(Fault.Protocol)
+            state.buffer = data
+            return Ok(false)
+        if not data.starts_with(magic):
+            return Err(Fault.Protocol)
+        state.preface = true
+        cursor = 24
+        parts.append(settings.encode(settings.Settings(false, [settings.Setting(3, 64)])).map_error(_ => Fault.Protocol)?)
+    while cursor < data.byte_length():
+        val (h, first) = match frame.scan_Header(data, cursor).map_error(_ => Fault.Protocol)?:
+            case None:
+                break
+            case Some(found):
+                found
+        if not state.ready and (h.kind != 4 or (h.flags & 1) != 0):
+            return Err(Fault.Protocol)
+        if h.size > 16384:
+            return Err(Fault.FrameSize)
+        if h.kind == 1:
+            match fragments.scan_block(data, cursor, max_bytes = 65536).map_error(e => frame_error(e))?:
+                case None:
+                    break
+                case Some((block, next)):
+                    parts.append(request(inout state, block)?)
+                    cursor = next
+                    continue
+        if h.kind == 4:
+            match settings.scan(data, cursor).map_error(e => settings_fault(e))?:
+                case None:
+                    break
+                case Some((message, next)):
+                    parts.append(change(inout state, message)?)
+                    cursor = next
+                    continue
+        if h.kind == 3 or h.kind == 6 or h.kind == 7 or h.kind == 8:
+            match control.scan(data, cursor):
+                case Err(control.Fault.StreamProtocol(id)):
+                    parts.append(reset(inout state, id, 1)?)
+                    cursor = first + (h.size as UInt[64])
+                    continue
+                case Err(control.Fault.FrameSize):
+                    return Err(Fault.FrameSize)
+                case Err(_):
+                    return Err(Fault.Protocol)
+                case Ok(None):
+                    break
+                case Ok(Some((packet, next))):
+                    if h.kind == 7:
+                        return Ok(true)
+                    parts.append(command(inout state, packet)?)
+                    cursor = next
+                    continue
+        if h.kind == 5 or h.kind == 9:
+            return Err(Fault.Protocol)
+        val width = h.size as UInt[64]
+        if width > data.byte_length() - first:
+            break
+        if h.kind == 0:
+            return Err(Fault.Protocol)
+        if h.kind == 2 and (h.stream == 0 or width != 5):
+            return Err(Fault.Protocol)
+        cursor = first + width
+    state.buffer = data[cursor:]
+    return Ok(false)
+
+## Return queued bytes and whether the transport must close after sending them.
+public function feed(inout state: State, borrow chunk: Bytes) -> (Bytes, Bool):
+    val data = state.buffer + chunk
+    var parts: List[Bytes] = []
+    val finish = match process(inout state, data, inout parts):
+        case Ok(close):
+            close
+        case Err(problem):
+            if state.preface:
+                val code: UInt[32] = match problem:
+                    case Fault.Protocol:
+                        1
+                    case Fault.Compression:
+                        9
+                    case Fault.FrameSize:
+                        6
+                    case Fault.Flow:
+                        3
+                    case Fault.Limit:
+                        11
+                val info = control.GoAway(0, state.last, code, b"")
+                val packet = control.Packet(frame.Header(8, 7, 0, 0, 0), control.Payload.Shutdown(info))
+                parts.append(control.encode(packet).ok().value_or(b""))
+            true
+    return (b"".join(parts), finish)
