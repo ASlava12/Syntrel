@@ -1,0 +1,28 @@
+# Build beside http1.lsyn and a prior version renamed to module prior.
+import http1
+import prior
+
+function compare(bytes: Bytes, start: UInt[64]):
+    val new = http1.scan(bytes, start)
+    match prior.scan(bytes, start):
+        case prior.Scan.Invalid:
+            assert new == http1.Scan.Invalid
+        case prior.Scan.Partial(_):
+            assert false
+        case prior.Scan.Complete(req, next):
+            assert new == http1.Scan.Complete(http1.Request(req.method, req.host, req.path, req.close), next)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var values = array.fill(255 as UInt[8], 256)
+    for n in range(0 as UInt[8], 255):
+        values[n] = n
+    val tail = b"\r\n\r\nGET /next HTTP/1.1\r\nHost: b.test\r\nConnection: close\r\n\r\n"
+    val intro = b"xx\r\n\r\n"
+    for src in [b"GET /?query HTTP/1.1\r\nHost: a.test:8080\r\nConnection: keep-alive, Close", b"HEAD /a/b HTTP/1.1\r\nConnection:\tclose\t, ,\r\nHost:a.test"]:
+        for i in range(0 as UInt[64], src.byte_length()):
+            compare(intro + src[:i] + tail, intro.byte_length())
+            for j in values:
+                val byte = array.fill(j, 1).to_bytes()
+                compare(intro + src[:i] + byte + src[i + 1:] + tail, intro.byte_length())
+    return Ok(ExitStatus(0))

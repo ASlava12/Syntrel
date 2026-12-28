@@ -1,5 +1,5 @@
 module http1
-from std import text, reader
+from std import reader
 
 # HTTP/1.1 request headers on a persistent connection. No body or forwarding.
 public struct Request:
@@ -49,33 +49,47 @@ function authority(raw: Text) -> Option[Text]:
             ignore port.parse_int::[UInt[16]](max_bytes = 5).ok()?
             return Some(host.ascii_lower())
 
-public function parse(raw: Text) -> Option[Request]:
-    return parse_bytes(raw.encode_utf8())
+# Connection is a comma-separated list. Inspect only candidates of length five.
+function has_close(raw: Bytes, start: UInt[64], end: UInt[64]) -> Bool:
+    var cursor = start
+    while cursor < end:
+        val first = raw.skip_any(b" \t", cursor)
+        val stop = raw.find(b",", first, end).value_or(end)
+        if stop - first >= 5 and raw[first:first + 5].eq_ignore_ascii_case(b"close") and raw.skip_any(b" \t", first + 5) == stop:
+            return true
+        if stop == end:
+            break
+        cursor = stop + 1
+    return false
 
-function parse_bytes(raw: Bytes) -> Option[Request]:
-    val line_end = raw.find(b"\r\n")?
-    val first = raw[:line_end]
-    if first.skip_any(PRINTABLE) != first.byte_length():
+public function parse(raw: Text) -> Option[Request]:
+    val bytes = raw.encode_utf8()
+    return parse_bytes(bytes, 0, bytes.byte_length())
+
+# The exclusive end is either EOF or the first CR of the frame delimiter.
+# All three byte classes exclude CR, so skip_any stops at that boundary.
+function parse_bytes(raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Request]:
+    val line_end = raw.skip_any(PRINTABLE, begin)
+    if end - line_end < 2 or raw[line_end] != CR or raw[line_end + 1] != LF:
         return None
-    val line = first.decode_utf8().ok()?
-    val (method, tail) = line.split_once(" ")?
-    val (target, version) = tail.split_once(" ")?
-    if version != "HTTP/1.1" or method.is_empty() or not target.starts_with("/") or target.contains("#"):
+    val method_end = raw.find(b" ", begin, line_end)?
+    val target = method_end + 1
+    val target_end = raw.find(b" ", target, line_end)?
+    if method_end == begin or raw[target] != b"/"[0] or line_end - target_end != 9 or raw[target_end + 1:line_end] != b"HTTP/1.1":
         return None
-    val path = match target.split_once("?"):
-        case Some((base, _)):
-            base
-        case None:
-            target
+    if raw.find(b"#", target, target_end).is_some():
+        return None
+    val path_end = raw.find(b"?", target, target_end).value_or(target_end)
+    val method = raw[begin:method_end].decode_utf8().ok()?
+    val path = raw[target:path_end].decode_utf8().ok()?
     var close = false
     var host: Option[Text] = None
     # Validate all fields directly in the input. Only materialize the values
     # consumed by the router or the connection state machine.
     var start = line_end + 2
-    val size = raw.byte_length()
-    while start < size:
+    while start < end:
         val colon = raw.skip_any(HEADER_NAME, start)
-        if colon == start or colon == size or raw[colon] != COLON:
+        if colon == start or colon == end or raw[colon] != COLON:
             return None
         val stop = raw.skip_any(FIELD_VALUE, colon + 1)
         val width = colon - start
@@ -84,17 +98,14 @@ function parse_bytes(raw: Bytes) -> Option[Request]:
                 return None
             host = Some(authority(raw[colon + 1:stop].decode_utf8().ok()?)?)
         if width == CONNECTION_SIZE and raw[start:colon].eq_ignore_ascii_case(CONNECTION):
-            val value = raw[colon + 1:stop].decode_utf8().ok()?
-            for option in text.split(value, ","):
-                if option.trim().eq_ignore_ascii_case("close"):
-                    close = true
+            close = close or has_close(raw, colon + 1, stop)
         if width == TRANSFER_ENCODING_SIZE and raw[start:colon].eq_ignore_ascii_case(TRANSFER_ENCODING):
             return None
         if width == CONTENT_LENGTH_SIZE and raw[start:colon].eq_ignore_ascii_case(CONTENT_LENGTH):
             return None
-        if stop == size:
+        if stop == end:
             break
-        if size - stop <= 2 or raw[stop] != CR or raw[stop + 1] != LF:
+        if end - stop <= 2 or raw[stop] != CR or raw[stop + 1] != LF:
             return None
         start = stop + 2
     val name = host.filter(value => not value.is_empty())?
@@ -113,8 +124,8 @@ public enum Scan:
     Invalid
     Complete(request: Request, next: UInt[64])
 
-function decode(header: Bytes, next: UInt[64]) -> Scan:
-    match parse_bytes(header):
+function decode(header: Bytes, begin: UInt[64], end: UInt[64], next: UInt[64]) -> Scan:
+    match parse_bytes(header, begin, end):
         case None:
             return Scan.Invalid
         case Some(request):
@@ -128,7 +139,7 @@ public function resume_scan(buffer: reader.FrameBuffer, chunk: Bytes, start: UIn
         case Ok(None):
             return Scan.Partial(stream)
         case Ok(Some((header, next))):
-            return decode(header, next)
+            return decode(header, 0, header.byte_length(), next)
 
 public function scan(bytes: Bytes, start: UInt[64] = 0) -> Scan:
     if start > bytes.byte_length():
@@ -147,7 +158,7 @@ public function scan(bytes: Bytes, start: UInt[64] = 0) -> Scan:
             val stop = end + separator.byte_length()
             if stop - start > HEADER_LIMIT:
                 return Scan.Invalid
-            return decode(bytes[start:end], stop)
+            return decode(bytes, start, end, stop)
 
 function with_rest(result: Scan, bytes: Bytes) -> Frame:
     match result:

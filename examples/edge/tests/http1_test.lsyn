@@ -125,3 +125,22 @@ function response_prefixes():
     assert response(405, "x", false, true) == b"HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nConnection: close" + rest + b"1\r\n\r\nx"
     assert response(404, "", true, false).starts_with(b"HTTP/1.1 404 Not Found\r\nConnection: keep-alive\r\n")
     assert response(421, "", true, true).starts_with(b"HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\n")
+
+@test
+function isolated_request_bounds():
+    val first = b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n"
+    val last = b"HEAD /b?x=1 HTTP/1.1\r\nHost: b.test\r\nConnection: close\r\n\r\n"
+    val start = first.byte_length()
+    for broken in [b"", b"GET", b"GET / HTTP/1.1", b"GET / HTTP/1.1\r\nHost", b"GET / HTTP/1.1\r\nX: ok"]:
+        assert scan(first + broken + b"\r\n\r\n" + last, start) == Scan.Invalid
+    for line in [b" / HTTP/1.1", b"GET  HTTP/1.1", b"GET / HTTP/1.1 ", b"GET /?a#b HTTP/1.1", b"GET /a b HTTP/1.1", b"GET /\t HTTP/1.1"]:
+        assert scan(first + line + b"\r\nHost: a.test\r\n\r\n" + last, start) == Scan.Invalid
+    assert scan(first + first + last, start) == Scan.Complete(Request("GET", "a.test", "/", false), start + start)
+
+@test
+function connection_tokens():
+    val first = "GET / HTTP/1.1\r\nHost: a.test\r\nConnection:"
+    for value in ["close", " \tClOsE\t ", ",,close,", "a,\tCLOSE , b", "close\r\nConnection: keep-alive", "keep-alive\r\nConnection:close"]:
+        assert parse(first + value) == Some(Request("GET", "a.test", "/", true))
+    for value in ["", " \t", ",,,", "closeX", "closed", "xclose", "close now", "clo,se", "close\tX,keep-alive"]:
+        assert parse(first + value) == Some(Request("GET", "a.test", "/", false))
