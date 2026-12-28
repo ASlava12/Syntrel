@@ -1,0 +1,71 @@
+import offer
+import frame
+import offer_fields
+from std import fields
+
+# Opening request from RFC 6455 section 1.2.
+const FIRST = b"GET /chat HTTP/1.1\r\nHost: server.example.com\r\n"
+const SWITCH = b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+const KEY = b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+const VERSION = b"Sec-WebSocket-Version: 13\r\n"
+const EXAMPLE = FIRST + SWITCH + KEY + b"Origin: http://example.com\r\nSec-WebSocket-Protocol: chat, superchat\r\n" + VERSION + b"\r\n"
+
+@entry
+function main() -> ExitStatus:
+    for i in range(0 as UInt[64], EXAMPLE.byte_length()):
+        assert offer.scan(EXAMPLE[:i]) == Ok(None)
+    val size = EXAMPLE.byte_length()
+    assert offer.scan(EXAMPLE, size - 1) == Err(offer.Fault.TooLarge)
+    val hello = b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58"
+    val raw = EXAMPLE + hello
+    if case Ok(Some((req, next))) = offer.scan(raw, size):
+        assert next == size and req.target.path == b"/chat"
+        assert req.authority.host == b"server.example.com"
+        assert req.origin == Some(b"http://example.com")
+        assert req.key == b"dGhlIHNhbXBsZSBub25jZQ=="
+        assert req.protocols == [b"chat", b"superchat"]
+        assert offer.choose(req, [b"superchat", b"chat"]) == Some(b"chat")
+        assert offer.choose(req, [b"CHAT"]) == None
+        assert frame.scan(raw, true, 5, next) == Ok(Some((frame.Frame(true, 1, b"Hello"), raw.byte_length())))
+    else:
+        assert false
+
+    val head = FIRST + SWITCH + KEY + VERSION
+    if case Ok(Some((basic, _))) = offer.scan(head + b"\r\n"):
+        assert basic.protocols.is_empty() and basic.origin == None
+    else:
+        assert false
+    val choices = b"Sec-WebSocket-Protocol: Chat, chat\r\nsec-websocket-protocol:\talpha.v1\t,\tbeta+2 "
+    val other = b"GET /a?b HTTP/1.1\r\nHost: [::1]:8080\r\nConnection: keep-alive\r\nConnection: UpGrAdE\r\nUpgrade: h2c, WebSocket\r\n" + KEY + VERSION + choices + b"\r\n\r\n"
+    if case Ok(Some((request, _))) = offer.scan(other):
+        assert request.protocols == [b"Chat", b"chat", b"alpha.v1", b"beta+2"]
+        assert request.target.query == Some(b"b") and request.authority.port == Some(b"8080")
+        assert offer.choose(request, [b"chat"]) == Some(b"chat")
+    else:
+        assert false
+    for extra in [KEY, VERSION, b"Host: other\r\n", b"Content-Length: 0\r\n", b"Transfer-Encoding: chunked\r\n", b"Connection: close\r\n", b"Origin: a\r\nOrigin: b\r\n", b"Sec-WebSocket-Protocol: x\r\nSec-WebSocket-Protocol: x\r\n"]:
+        assert offer.scan(head + extra + b"\r\n") == Err(offer.Fault.Invalid)
+    for bad in [b"", b" ", b",chat", b"chat,", b"chat, \t", b"chat,,more", b"chat,chat", b"\"chat\"", b"a b", b"x/y", b"chat\x80"]:
+        assert offer.scan(head + b"Sec-WebSocket-Protocol: " + bad + b"\r\n\r\n") == Err(offer.Fault.Invalid)
+    for bad in [b"", b"POST /chat HTTP/1.1\r\nHost: x\r\n", b"GET / HTTP/1.0\r\nHost: x\r\n", b"GET /% HTTP/1.1\r\nHost: x\r\n", b"GET / HTTP/1.1\r\nHost: user@host\r\n", b"GET / HTTP/1.1\r\nHost: x:65536\r\n"]:
+        assert offer.scan(bad + SWITCH + KEY + VERSION + b"\r\n") == Err(offer.Fault.Invalid)
+    for bad in [b"", b"Connection: upgrade\r\n", b"Upgrade: websocket\r\n", b"Upgrade: websocket\r\nConnection: Xupgrade\r\n", b"Upgrade: websocket2\r\nConnection: upgrade\r\n"]:
+        assert offer.scan(FIRST + bad + KEY + VERSION + b"\r\n") == Err(offer.Fault.Invalid)
+    for bad in [b"", b"Sec-WebSocket-Version: 12\r\n", b"Sec-WebSocket-Version: 013\r\n"]:
+        assert offer.scan(FIRST + SWITCH + KEY + bad + b"\r\n") == Err(offer.Fault.Invalid)
+    for bad in [b"", b"dGhlIHNhbXBsZSBub25jZQ=", b"dGhlIHNhbXBsZSBub25jZR==", b"dGhlIHNhbXBsZSBub25jZQ=A", b"?GhlIHNhbXBsZSBub25jZQ=="]:
+        assert offer.scan(FIRST + SWITCH + VERSION + b"Sec-WebSocket-Key: " + bad + b"\r\n\r\n") == Err(offer.Fault.Invalid)
+    # List syntax is independent of the protocol's uniqueness rule.
+    val repeated = b"Host: x\r\n" + KEY + VERSION + b"Sec-WebSocket-Protocol: chat, chat"
+    if case Some(parsed) = offer_fields.parse_fields(repeated, 0, repeated.byte_length()):
+        assert parsed.field_sec_websocket_protocol == [b"chat", b"chat"]
+    else:
+        assert false
+    for code in range(0 as UInt[64], 256):
+        val byte = code.to_be_bytes()[7:]
+        val item = b"a" + byte + b"z"
+        var tokens: List[Bytes] = []
+        val parsed = fields.append_tokens(inout tokens, item, 0, 3)
+        val allowed = code >= 33 and code <= 126 and b"()<>@,;:\\\"/[]?={}".find(byte).is_none()
+        assert (parsed and tokens == [item]) == allowed
+    return ExitStatus(0)

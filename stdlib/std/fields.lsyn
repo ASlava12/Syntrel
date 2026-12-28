@@ -33,6 +33,29 @@ public function bounds(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Opt
         return None
     return Some((colon, stop))
 
+# RFC 9110 section 5.6.2. Field names still use the narrower NAME profile.
+const TOKEN = NAME + b"!#$%&'*+.^_`|~"
+
+## Strict comma list. On failure discard the accumulator, which may contain
+## tokens from the rejected line. Generated parsers never publish this prefix.
+public function append_tokens(inout items: List[Bytes], borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Bool:
+    if start >= end or end > raw.byte_length():
+        return false
+    var pos = start
+    while pos < end:
+        val first = raw.skip_any(b" \t", pos, end)
+        val stop = raw.skip_any(TOKEN, first, end)
+        if first == stop:
+            return false
+        items.append(raw[first:stop])
+        pos = raw.skip_any(b" \t", stop, end)
+        if pos == end:
+            return true
+        if raw[pos] != 44:
+            return false
+        pos += 1
+    return false
+
 ## Match a whole item of a comma-separated ASCII token list, ignoring case.
 public function contains_token(borrow raw: Bytes, start: UInt[64], end: UInt[64], borrow token: Bytes) -> Bool:
     if token.is_empty() or end > raw.byte_length():

@@ -50,6 +50,7 @@ public enum Rule:
     Optional
     Decimal(minimum: UInt[64], maximum: UInt[64])
     HasToken(token: Text)
+    TokenList
     QuotedList(prefix: Text)
 
 public struct Field:
@@ -152,6 +153,12 @@ public function generate(borrow rules: List[Field], reject_unknown: Bool = false
                 branches.append("            else:")
                 branches.append(f"                seen_{i} = true")
                 branches.append(f"                {id} = Some(fields.Span(colon + 1, stop))")
+            case Rule.TokenList:
+                members.append(f"    {id}: List[Bytes]")
+                values.append(id)
+                locals.append(f"    var {id}: List[Bytes] = []")
+                branches.append(f"            if not fields.append_tokens(inout {id}, raw, colon + 1, stop):")
+                branches.append("                return None")
             case Rule.HasToken(value):
                 val token = value.ascii_lower()
                 if not valid(token.encode_utf8()):

@@ -8,15 +8,34 @@ cli = Path(sys.argv[1]).resolve()
 standards = Path(__file__).resolve().parents[2] / "examples/protocol/standards"
 
 
-def verify(src, expected, *args):
+def verify(src, expected, *args, options=()):
     app = work / src.stem
-    subprocess.run([cli, "build", "-O2", src, app], check=True)
-    for cmd in [[cli, "start", src], [cli, "start-jit", src], [app]]:
+    subprocess.run([cli, "build", "-O2", *options, src, app], check=True)
+    for cmd in [[cli, "start", *options, src], [cli, "start-jit", *options, src], [app]]:
         assert subprocess.check_output([*cmd, *args]) == expected, cmd
 
 
 with tempfile.TemporaryDirectory() as temp:
     work = Path(temp)
+    websocket = standards.parents[1] / "edge/http/websocket"
+    module = (websocket / "offer_fields.lsyn").read_bytes()
+    verify(websocket / "offer_profile.lsyn", module)
+    verify(websocket / "offer_check.lsyn", b"")
+    # Exercise the generated list independently of WebSocket uniqueness.
+    (work / "offer_fields.lsyn").write_bytes(module)
+    repeated = work / "repeat.lsyn"
+    repeated.write_text(r"""import offer_fields
+val fields = b"Host: x\r\nSec-WebSocket-Key: test\r\nSec-WebSocket-Version: 13"
+var line = b"\r\nSec-WebSocket-Protocol: x"
+for i in range(0, 9):
+    line = line + line
+val raw = fields + line
+if case Some(result) = offer_fields.parse_fields(raw, 0, raw.byte_length()):
+    assert result.field_sec_websocket_protocol.length() == 512
+else:
+    assert false
+""")
+    verify(repeated, b"", options=("--list-work-bytes", "131072"))
     client = standards.parents[1] / "edge/http/reference"
     range_module = (client / "range_fields.lsyn").read_bytes()
     verify(client / "range_profile.lsyn", range_module)
