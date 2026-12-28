@@ -1,0 +1,83 @@
+module outgoing
+import fragments
+import settings
+import hpack_encode
+import hpack_decode
+
+public enum Fault:
+    InvalidStream
+    InvalidLimit
+    FieldLimit
+    Frame
+
+## Encode one contiguous HEADERS sequence for an existing stream.
+## The caller supplies fields in HTTP order and sends the result as a unit.
+public function headers(inout state: hpack_encode.Encoder, stream: UInt[31], borrow fields: List[hpack_decode.Field], end_stream: Bool = false, limit: UInt[24] = 16384, max_bytes: UInt[64] = 65536) -> Result[Bytes, Fault]:
+    if stream == 0:
+        return Err(Fault.InvalidStream)
+    if limit < 16384:
+        return Err(Fault.InvalidLimit)
+    var next = state
+    val data = hpack_encode.encode(inout next, fields, max_bytes).ok_or(Fault.FieldLimit)?
+    var chunks: List[Bytes] = []
+    var cursor: UInt[64] = 0
+    var kind: UInt[8] = 1
+    var flags: UInt[8] = if end_stream:
+        1
+    else:
+        0
+    while true:
+        val remaining = data.byte_length() - cursor
+        val last = remaining <= (limit as UInt[64])
+        val stop = if last:
+            data.byte_length()
+        else:
+            cursor + (limit as UInt[64])
+        if last:
+            flags = flags | 4
+        val piece = fragments.Piece(kind, flags, stream, None, None, data[cursor:stop])
+        chunks.append(fragments.encode(piece, limit).map_error(_ => Fault.Frame)?)
+        if last:
+            break
+        cursor = stop
+        kind = 9
+        flags = 0
+    state = next
+    return Ok(b"".join(chunks))
+
+## One outbound compression context per connection. Local ceilings bound peer settings.
+public struct Sender:
+    module var encoder: hpack_encode.Encoder
+    module var frame_limit: UInt[24]
+    module var field_limit: UInt[64]
+    module local_fields: UInt[64]
+    module local_table: UInt[32]
+
+public function sender(max_fields: UInt[64] = 65536, max_table: UInt[32] = 4096) -> Sender:
+    var state = hpack_encode.encoder()
+    if max_table < 4096:
+        hpack_encode.configure(inout state, max_table)
+    return Sender(state, 16384, max_fields, max_fields, max_table)
+
+## Consume validated settings.scan output. Apply repeated identifiers in wire order.
+public function apply(inout peer: Sender, borrow message: settings.Settings) -> Result[Unit, settings.Fault]:
+    val limit = settings.peer_limit(message, peer.frame_limit)?
+    for item in message.entries:
+        if item.identifier == 1:
+            val size = if item.value < peer.local_table:
+                item.value
+            else:
+                peer.local_table
+            hpack_encode.configure(inout peer.encoder, size)
+        if item.identifier == 6:
+            peer.field_limit = if (item.value as UInt[64]) < peer.local_fields:
+                item.value as UInt[64]
+            else:
+                peer.local_fields
+    peer.frame_limit = limit
+    return Ok(())
+
+public function send(inout peer: Sender, stream: UInt[31], borrow fields: List[hpack_decode.Field], end_stream: Bool = false) -> Result[Bytes, Fault]:
+    val limit = peer.frame_limit
+    val budget = peer.field_limit
+    return headers(inout peer.encoder, stream, fields, end_stream, limit, budget)

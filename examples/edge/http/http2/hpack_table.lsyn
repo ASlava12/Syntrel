@@ -1,0 +1,64 @@
+module hpack_table
+import hpack_tables
+
+# Oldest entry first. Each direction of a connection owns its own table.
+public struct Table:
+    module var entries: List[(Bytes, Bytes)]
+    module var used: UInt[64]
+    module var capacity: UInt[64]
+
+public function create() -> Table:
+    return Table([], 0, 4096)
+
+public function size(borrow table: Table) -> UInt[64]:
+    return table.used
+
+public function capacity(borrow table: Table) -> UInt[64]:
+    return table.capacity
+
+public function lookup(borrow table: Table, index: UInt[64]) -> Option[(Bytes, Bytes)]:
+    if index <= 61:
+        return hpack_tables.lookup(index)
+    val offset = index - 62
+    if offset >= table.entries.length():
+        return None
+    return Some(table.entries[table.entries.length() - offset - 1])
+
+## Return an exact index and a name index. Zero means no match.
+public function find(borrow table: Table, borrow name: Bytes, borrow value: Bytes, sensitive: Bool) -> (UInt[64], UInt[64]):
+    var key: UInt[64] = 0
+    for i in range(1 as UInt[64], 62 + table.entries.length()):
+        match lookup(table, i):
+            case Some((n, v)):
+                if n == name:
+                    if sensitive:
+                        return (0, i)
+                    if key == 0:
+                        key = i
+                    if v == value:
+                        return (i, key)
+            case None:
+                break
+    return (0, key)
+
+function trim(inout table: Table, target: UInt[64]) -> Unit:
+    var drop: UInt[64] = 0
+    while table.used > target:
+        val (name, value) = table.entries[drop]
+        table.used -= 32 + name.byte_length() + value.byte_length()
+        drop += 1
+    if drop > 0:
+        table.entries = table.entries[drop:]
+
+public function resize(inout table: Table, maximum: UInt[64]) -> Unit:
+    table.capacity = maximum
+    trim(inout table, maximum)
+
+public function insert(inout table: Table, borrow name: Bytes, borrow value: Bytes) -> Unit:
+    val width = 32 + name.byte_length() + value.byte_length()
+    if width > table.capacity:
+        trim(inout table, 0)
+        return
+    trim(inout table, table.capacity - width)
+    table.entries.append((name, value))
+    table.used += width

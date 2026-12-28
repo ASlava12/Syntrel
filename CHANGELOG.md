@@ -380,6 +380,7 @@
 - В `BinaryHeader` добавлена [маска для `@when`](examples/protocol/README.md#независимые-флаги). В Edge можно собрать блок HEADERS и CONTINUATION на одном потоке (ADR 759).
 - В `BinaryHeader` появился [`@prefix_int`](examples/protocol/README.md#целое-с-префиксом-hpack). В Edge добавлен разбор представлений HPACK до разрешения индексов и распаковки строк (ADR 760).
 - В примере Edge появился [декодер блоков HPACK](examples/edge/http/http2/hpack_decode.lsyn) с распаковкой Хаффмана, статической и динамической таблицами (ADR 761).
+- В примере Edge добавлено [кодирование блоков заголовков HTTP/2](examples/edge/http/http2/outgoing.lsyn) с учётом настроек другой стороны (ADR 762).
 
 ## 0.3.2 · 25 декабря 2026
 

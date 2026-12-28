@@ -36,6 +36,11 @@ def generate(text):
     lines.extend(["# RFC 7541 Appendix B. Two big-endian UInt[16] edges per node.",
                   "public function edges() -> Bytes:",
                   '    return b"' + "".join(f"\\x{x:02x}" for x in data) + '"'])
+    # Right-aligned code and its bit length, excluding the EOS sentinel.
+    data = b"".join(int(code, 16).to_bytes(4, "big") + bytes([int(width)])
+                    for _, _, code, width in codes[:-1])
+    lines.extend(["", "public function codes() -> Bytes:",
+                  '    return b"' + "".join(f"\\x{x:02x}" for x in data) + '"'])
     return "\n".join(lines) + "\n"
 
 

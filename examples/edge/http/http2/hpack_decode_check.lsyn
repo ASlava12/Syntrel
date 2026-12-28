@@ -1,5 +1,8 @@
 import hpack_decode
 import fragments
+import hpack_encode
+import outgoing
+import settings
 
 # RFC 7541 Appendix C.3
 function request_plain() -> List[Bytes]:
@@ -112,8 +115,104 @@ function fragmented() -> Unit:
             case _:
                 assert false
 
+function outbound() -> Unit:
+    var sender = hpack_encode.encoder()
+    var receiver = hpack_decode.decoder()
+    val plain = request_plain()
+    val coded = request_coded()
+    for i in range(0 as UInt[64], 3 as UInt[64]):
+        val fields = hpack_decode.decode(inout receiver, plain[i]).ok().value_or([])
+        assert hpack_encode.encode(inout sender, fields) == Some(coded[i])
+        assert hpack_encode.table_size(sender) == hpack_decode.table_size(receiver)
+    val secret = hpack_decode.Field(b":method", b"GET", true)
+    val sensitive = [secret, field(b"authorization", b""), field(b"cookie", b"x"),
+        field(b"set-cookie", b"y"), field(b"proxy-authorization", b"z")]
+    val before = sender
+    val encoded = hpack_encode.encode(inout sender, sensitive).value_or(b"")
+    assert sender == before
+    val protected = hpack_decode.decode(inout receiver, encoded).ok().value_or([])
+    assert protected.length() == 5
+    for item in protected:
+        assert item.never_index
+    assert hpack_encode.encode(inout sender, [field(b"test", b"1"), secret], 37) == None
+    assert sender == before
+    hpack_encode.configure(inout sender, 0)
+    hpack_encode.configure(inout sender, 128)
+    hpack_decode.configure(inout receiver, 0)
+    hpack_decode.configure(inout receiver, 128)
+    val pending = sender
+    assert outgoing.headers(inout sender, 0, []) == Err(outgoing.Fault.InvalidStream)
+    assert outgoing.headers(inout sender, 1, [], limit = 0) == Err(outgoing.Fault.InvalidLimit)
+    assert outgoing.headers(inout sender, 1, [secret], max_bytes = 41) == Err(outgoing.Fault.FieldLimit)
+    assert sender == pending
+    val reset = hpack_encode.encode(inout sender, []).value_or(b"")
+    assert reset == b"\x20\x3f\x61"
+    assert hpack_decode.decode(inout receiver, reset) == Ok([])
+    assert hpack_encode.table_size(sender) == 0
+    val response = [field(b":status", b"200"), field(b"content-type", b"text/plain")]
+    for i in range(0, 2):
+        val wire = outgoing.headers(inout sender, 3, response, true).ok().value_or(b"")
+        match fragments.scan_block(wire):
+            case Ok(Some((block, end))):
+                assert block.end_stream and block.stream == 3 and end == wire.byte_length()
+                assert hpack_decode.decode(inout receiver, block.compressed) == Ok(response)
+                if i == 1:
+                    assert block.compressed == b"\x88\xbe"
+            case _:
+                assert false
+    val empty = outgoing.headers(inout sender, 5, []).ok().value_or(b"")
+    assert empty == b"\x00\x00\x00\x01\x04\x00\x00\x00\x05"
+
+function split() -> Unit:
+    var sender = hpack_encode.encoder()
+    var receiver = hpack_decode.decoder()
+    var body = b"Z"
+    for i in range(0, 15):
+        body = body + body
+    val fields = [field(b":status", b"200"), field(b"x-long", body)]
+    val wire = outgoing.headers(inout sender, 7, fields, true).ok().value_or(b"")
+    assert wire[:5] == b"\x00\x40\x00\x01\x01"
+    assert wire[16393:16398] == b"\x00\x40\x00\x09\x00"
+    assert wire[32789:32791] == b"\x09\x04"
+    match fragments.scan_block(wire):
+        case Ok(Some((block, end))):
+            assert end == wire.byte_length() and block.end_stream
+            assert hpack_decode.decode(inout receiver, block.compressed) == Ok(fields)
+            assert hpack_decode.table_size(receiver) == 0
+        case _:
+            assert false
+
+function negotiated() -> Unit:
+    var peer = outgoing.sender()
+    val message = settings.Settings(false, [settings.Setting(1, 0), settings.Setting(1, 64),
+        settings.Setting(5, 20000), settings.Setting(6, 41)])
+    val encoded = settings.encode(message, from_client = true).ok().value_or(b"")
+    match settings.scan(encoded):
+        case Ok(Some((received, _))):
+            assert outgoing.apply(inout peer, received).is_ok()
+        case _:
+            assert false
+    val pending = peer
+    val status = field(b":status", b"200")
+    assert outgoing.send(inout peer, 1, [status]) == Err(outgoing.Fault.FieldLimit)
+    assert peer == pending
+    assert outgoing.apply(inout peer, settings.Settings(false, [settings.Setting(1, 0), settings.Setting(5, 0)])).is_err()
+    assert peer == pending
+    assert outgoing.apply(inout peer, settings.Settings(false, [settings.Setting(6, 65536)])).is_ok()
+    val wire = outgoing.send(inout peer, 1, [status]).ok().value_or(b"")
+    assert wire[9:] == b"\x20\x3f\x21\x88"
+    var data = b"Z"
+    for i in range(0, 14):
+        data = data + data
+    val large = outgoing.send(inout peer, 3, [status, field(b"x", data)], true).ok().value_or(b"")
+    assert large.byte_length() > 16393 and large[4] == 5
+    assert fragments.scan_block(large, limit = 20000).is_ok()
+
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
+    negotiated()
+    outbound()
+    split()
     invalid()
     fragmented()
     requests(request_plain())
@@ -122,5 +221,6 @@ function main() -> Result[ExitStatus, ConsoleError]:
     responses(response_coded())
     val all = hpack_decode.huffman(alphabet(), 256).ok().value_or(b"")
     assert all.byte_length() == 256
+    assert hpack_encode.huffman(all) == alphabet()
     stdout.write_bytes(all)?
     return Ok(ExitStatus(0))

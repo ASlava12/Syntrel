@@ -1,6 +1,7 @@
 module hpack_decode
 import hpack
 import hpack_tables
+import hpack_table
 
 public enum Fault:
     Compression
@@ -12,24 +13,22 @@ public struct Field:
     never_index: Bool
 
 public struct Decoder:
-    module var entries: List[Field]
-    module var used: UInt[64]
-    module var capacity: UInt[64]
+    module var table: hpack_table.Table
     module var allowed: UInt[64]
     module var required: Option[UInt[64]]
 
 public function decoder() -> Decoder:
-    return Decoder([], 0, 4096, 4096, None)
+    return Decoder(hpack_table.create(), 4096, None)
 
 ## Apply an acknowledged local SETTINGS_HEADER_TABLE_SIZE.
 public function configure(inout state: Decoder, maximum: UInt[32]) -> Unit:
     val size = maximum as UInt[64]
-    if size < state.required.value_or(state.capacity):
+    if size < state.required.value_or(hpack_table.capacity(state.table)):
         state.required = Some(size)
     state.allowed = size
 
 public function table_size(borrow state: Decoder) -> UInt[64]:
-    return state.used
+    return hpack_table.size(state.table)
 
 ## RFC 7541 section 5.2. A partial final code may only be up to seven ones.
 public function huffman(borrow data: Bytes, limit: UInt[64] = ~0) -> Result[Bytes, Fault]:
@@ -75,33 +74,11 @@ function literal(borrow item: hpack.Literal, remaining: UInt[64]) -> Result[Byte
     return Ok(item.data)
 
 function lookup(borrow state: Decoder, index: UInt[64]) -> Result[Field, Fault]:
-    if index <= 61:
-        val (name, value) = hpack_tables.lookup(index).ok_or(Fault.Compression)?
-        return Ok(Field(name, value, false))
-    val offset = index - 62
-    if offset >= state.entries.length():
-        return Err(Fault.Compression)
-    return Ok(state.entries[state.entries.length() - offset - 1])
+    val (name, value) = hpack_table.lookup(state.table, index).ok_or(Fault.Compression)?
+    return Ok(Field(name, value, false))
 
 function cost(borrow item: Field) -> UInt[64]:
     return 32 + item.name.byte_length() + item.value.byte_length()
-
-function trim(inout state: Decoder, target: UInt[64]) -> Unit:
-    var drop: UInt[64] = 0
-    while state.used > target:
-        state.used -= cost(state.entries[drop])
-        drop += 1
-    if drop > 0:
-        state.entries = state.entries[drop:]
-
-function insert(inout state: Decoder, borrow item: Field) -> Unit:
-    val width = cost(item)
-    if width > state.capacity:
-        trim(inout state, 0)
-        return
-    trim(inout state, state.capacity - width)
-    state.entries.append(item)
-    state.used += width
 
 ## One complete field block. On error discard the connection, including its compression state.
 public function decode(inout state: Decoder, borrow data: Bytes, max_bytes: UInt[64] = 65536) -> Result[List[Field], Fault]:
@@ -118,12 +95,11 @@ public function decode(inout state: Decoder, borrow data: Bytes, max_bytes: UInt
                 if not fields.is_empty() or size > next.required.value_or(next.allowed):
                     return Err(Fault.Compression)
                 # RFC 7541 section 4.2: smallest capacity first, final capacity second.
-                if updates >= 2 or (updates == 1 and size < next.capacity):
+                if updates >= 2 or (updates == 1 and size < hpack_table.capacity(next.table)):
                     return Err(Fault.Compression)
                 updates += 1
                 next.required = None
-                next.capacity = size
-                trim(inout next, size)
+                hpack_table.resize(inout next.table, size)
             case hpack.Instruction.Lookup(index):
                 if next.required.is_some():
                     return Err(Fault.Compression)
@@ -150,7 +126,7 @@ public function decode(inout state: Decoder, borrow data: Bytes, max_bytes: UInt
                 remaining -= value.byte_length()
                 val entry = Field(name, value, mode == hpack.Mode.Never)
                 if mode == hpack.Mode.Insert:
-                    insert(inout next, entry)
+                    hpack_table.insert(inout next.table, name, value)
                 fields.append(entry)
     if next.required.is_some():
         return Err(Fault.Compression)

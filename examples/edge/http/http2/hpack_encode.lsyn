@@ -1,0 +1,105 @@
+module hpack_encode
+import hpack
+import hpack_decode
+import hpack_table
+import hpack_tables
+
+public struct Encoder:
+    module var table: hpack_table.Table
+    module var minimum: Option[UInt[64]]
+
+public function encoder() -> Encoder:
+    return Encoder(hpack_table.create(), None)
+
+## Apply the peer's SETTINGS_HEADER_TABLE_SIZE before the next field block.
+public function configure(inout state: Encoder, maximum: UInt[32]) -> Unit:
+    val size = maximum as UInt[64]
+    if hpack_table.capacity(state.table) != size:
+        if size <= state.minimum.value_or(size):
+            state.minimum = Some(size)
+        hpack_table.resize(inout state.table, size)
+
+public function table_size(borrow state: Encoder) -> UInt[64]:
+    return hpack_table.size(state.table)
+
+## Appendix B codes are at most 30 bits. At most 7 pending bits precede each code.
+public function huffman(borrow data: Bytes) -> Bytes:
+    val codes = hpack_tables.codes()
+    var chunks: List[Bytes] = []
+    var block = array.fill(0 as UInt[8], 256)
+    var used: UInt[64] = 0
+    var buffer: UInt[64] = 0
+    var bits: UInt[64] = 0
+    for i in range(0 as UInt[64], data.byte_length()):
+        val offset = (data[i] as UInt[64]) * 5
+        val width = codes[offset + 4] as UInt[64]
+        val code = codes.read_be_at::[UInt[32]](offset).value_or(0) as UInt[64]
+        buffer = (buffer << width) | code
+        bits += width
+        while bits >= 8:
+            bits -= 8
+            block[used] = (buffer >> bits).to_be_bytes()[7]
+            used += 1
+            if used == 256:
+                chunks.append(block.to_bytes())
+                used = 0
+        buffer = buffer & (((1 as UInt[64]) << bits) - 1)
+    if bits > 0:
+        val pad = (8 as UInt[64]) - bits
+        val ones = ((1 as UInt[64]) << pad) - 1
+        block[used] = ((buffer << pad) | ones).to_be_bytes()[7]
+        used += 1
+    if used > 0:
+        chunks.append(block.to_bytes()[:used])
+    return b"".join(chunks)
+
+function literal(borrow data: Bytes) -> hpack.Literal:
+    val coded = huffman(data)
+    if coded.byte_length() < data.byte_length():
+        return hpack.Literal(1, coded.byte_length(), coded)
+    return hpack.Literal(0, data.byte_length(), data)
+
+function representation(inout state: Encoder, borrow field: hpack_decode.Field) -> Option[Bytes]:
+    val sensitive = field.never_index or field.name == b"authorization" or field.name == b"proxy-authorization" or field.name == b"cookie" or field.name == b"set-cookie"
+    val (exact, key) = hpack_table.find(state.table, field.name, field.value, sensitive)
+    if exact != 0:
+        return hpack.encode(hpack.Instruction.Lookup(exact))
+    val name: Option[hpack.Literal] = if key == 0:
+        Some(literal(field.name))
+    else:
+        None
+    val width = 32 + field.name.byte_length() + field.value.byte_length()
+    val mode = if sensitive:
+        hpack.Mode.Never
+    else:
+        if width <= hpack_table.capacity(state.table):
+            hpack.Mode.Insert
+        else:
+            hpack.Mode.Without
+    val encoded = hpack.encode(hpack.Instruction.Field(mode, key, name, literal(field.value)))?
+    if mode == hpack.Mode.Insert:
+        hpack_table.insert(inout state.table, field.name, field.value)
+    return Some(encoded)
+
+## The uncompressed field-list budget includes 32 octets per entry.
+public function encode(inout state: Encoder, borrow fields: List[hpack_decode.Field], max_bytes: UInt[64] = 65536) -> Option[Bytes]:
+    var next = state
+    var chunks: List[Bytes] = []
+    match next.minimum:
+        case Some(minimum):
+            chunks.append(hpack.encode(hpack.Instruction.Capacity(minimum))?)
+            val final_size = hpack_table.capacity(next.table)
+            if final_size != minimum:
+                chunks.append(hpack.encode(hpack.Instruction.Capacity(final_size))?)
+            next.minimum = None
+        case None:
+            pass
+    var remaining = max_bytes
+    for field in fields:
+        val width = 32 + field.name.byte_length() + field.value.byte_length()
+        if width > remaining:
+            return None
+        remaining -= width
+        chunks.append(representation(inout next, field)?)
+    state = next
+    return Some(b"".join(chunks))
