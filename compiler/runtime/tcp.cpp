@@ -12,7 +12,7 @@
 #include <climits>
 #include <charconv>
 #include <cstdlib>
-#include <set>
+#include <list>
 #include <algorithm>
 #include <cerrno>
 #include <utility>
@@ -313,7 +313,10 @@ struct Reactor {
     // allocating another queue or limiting the number of active peers.
     uint64_t first_write=0;
     bool prefer_ready=false;
-    std::set<std::pair<Clock::time_point,uint64_t>> timers;
+    // A listener has one fixed timeout. With a monotonic clock every
+    // new or refreshed deadline goes last, including ties.
+    using Timers=std::list<std::pair<Clock::time_point,uint64_t>>;
+    Timers timers;
     Clock::time_point retry=Clock::time_point::max();
 };
 struct Socket:Descriptor {
@@ -321,6 +324,7 @@ struct Socket:Descriptor {
     uint64_t owner=0;
     std::unique_ptr<Reactor> reactor;
     std::chrono::milliseconds timeout{};
+    Reactor::Timers::iterator timer{};
     Clock::time_point deadline=Clock::time_point::max();
     std::shared_ptr<const char> output;
     // output owns both immutable spans through one lifetime and charge.
@@ -338,9 +342,14 @@ struct Socket:Descriptor {
     void arm(Socket& server,uint64_t id) {
         if (!server.timeout.count()) return;
         auto& timers=server.reactor->timers;
-        if (deadline!=Clock::time_point::max()) timers.erase({deadline,id});
-        deadline=Clock::now()+server.timeout;
-        timers.emplace(deadline,id);
+        auto next=Clock::now()+server.timeout;
+        if (deadline==Clock::time_point::max()) {
+            timer=timers.emplace(timers.end(),next,id);
+        } else {
+            timer->first=next;
+            timers.splice(timers.end(),timers,timer);
+        }
+        deadline=next;
     }
 };
 
@@ -412,7 +421,7 @@ struct Registry {
     Reply drop(Reactor& r,uint64_t id,uint64_t reason=12) {
         auto it=sockets.find(id);
         if (it->second.deadline!=Clock::time_point::max())
-            r.timers.erase({it->second.deadline,id});
+            r.timers.erase(it->second.timer);
         if (r.first_write==id) r.first_write=0;
         it->second.release_write(r);
         r.ready.forget(id);

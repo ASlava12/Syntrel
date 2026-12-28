@@ -492,6 +492,12 @@ int main() {
         auto event=wait();
         require(event.status==10 && event.bytes=="a" && peers.insert(event.value).second,"accept");
     }
+    // Refresh the oldest peer after registry growth. Its deadline must
+    // move behind every untouched peer, even with buffered read events.
+    const auto refreshed=*peers.begin();
+    require(call(8,refreshed,"ok").status==0,"refresh oldest peer");
+    auto sent_first=wait();
+    require(sent_first.status==11 && sent_first.value==refreshed,"complete refresh");
     for (int fd:clients) require(::write(fd,"b",1)==1,"batch write");
     auto one=wait();
     require(one.status==10 && one.bytes=="b","ready batch");
@@ -501,6 +507,7 @@ int main() {
     while (!peers.empty()) {
         auto event=wait();
         require(event.status==13 && peers.erase(event.value)==1,"expire exactly once");
+        require((event.value==refreshed)==peers.empty(),"refreshed peer expires last");
         require(call(8,event.value,"late").status==4,"stale peer");
     }
     for (int fd:clients) ::close(fd);

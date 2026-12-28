@@ -30,10 +30,11 @@ args = parser.parse_args()
 if (args.distribution or args.baseline_launcher) and not args.workers:
     parser.error("--distribution and --baseline-launcher require --workers")
 if args.workers:
-    if (not args.launcher or (args.nginx is None) == (args.baseline_launcher is None)
-            or args.caddy is not None or args.baseline or min(args.workers) < 1
+    comparisons = (args.nginx, args.baseline, args.baseline_launcher)
+    if (not args.launcher or sum(path is not None for path in comparisons) != 1
+            or args.caddy is not None or min(args.workers) < 1
             or args.connections < 1 or args.body_bytes < 7 or args.rounds < 1):
-        parser.error("use edge [nginx] client --launcher PATH --workers N ... with nginx or --baseline-launcher PATH")
+        parser.error("use edge [nginx] client --launcher PATH --workers N ... with nginx, --baseline PATH or --baseline-launcher PATH")
 paired = args.nginx is None
 if not args.workers and ((args.nginx is None) != (args.caddy is None) or (paired and not args.baseline)):
     parser.error("supply both nginx and caddy or use --baseline with only edge and client")
@@ -111,10 +112,10 @@ def measure(directory, name, size, peers, workers=1):
     if name in ("edge", "baseline"):
         sites = [{"host": "alpha.test", "owner": "operator", "routes": [{"path": "/", "body": body[7:]}]}]
         (directory / "sites.json").write_text(json.dumps(sites))
-        executable = args.baseline if name == "baseline" and not args.workers else args.edge
+        executable = args.baseline if name == "baseline" and args.baseline else args.edge
         cmd = [executable.resolve(), "--http-local", "sites.json"]
         if args.workers:
-            launcher = args.baseline_launcher if name == "baseline" else args.launcher
+            launcher = args.baseline_launcher if name == "baseline" and args.baseline_launcher else args.launcher
             cmd = [launcher.resolve(), executable.resolve(), "sites.json",
                    "--workers", str(workers)]
     elif name == "nginx":
@@ -180,7 +181,7 @@ http {{
 if args.workers:
     print("round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms,"
           "workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s" + (",established" if args.distribution else ""), flush=True)
-    other = "baseline" if args.baseline_launcher else "nginx"
+    other = "baseline" if paired else "nginx"
     for i in range(args.rounds):
         counts = args.workers if i % 2 == 0 else reversed(args.workers)
         for count in counts:
