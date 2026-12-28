@@ -143,7 +143,43 @@ sh examples/portable/mips/check.sh "$syn"
 Для Keenetic проверьте архитектуру конкретного устройства, набор инструкций,
 порядок байтов, ABI и возможность запуска собственных программ в прошивке.
 Проверка в QEMU не подтверждает совместимость с конкретной моделью.
-Поддержка MIPS пока не охватывает среду выполнения для Bytes и List.
+
+### Соберите парсер Edge для MIPS
+
+Для Int, Text, Bytes и List используйте Syntrel::Values. В SDK есть
+файл настроек CMake для статической сборки O32 soft-float через Zig и
+musl. Проверено с Zig 0.16.0. Zig нужен на машине сборки. На целевой
+стороне программа запускается без установки Zig и C++ библиотек.
+
+Используйте переменные из шагов 1, 2 и 5. Выберите `linux-mipsle` для
+little-endian или `linux-mips` для big-endian. Для каждой цели создавайте
+свой каталог сборки.
+
+```sh
+target=linux-mipsle
+kit="$base/compiler/portable"
+"$syn" emit-object "$probe" inspect "$out/$target.o" "$target" --report
+cmake -S "$kit" -B "$out/$target" \
+    -DCMAKE_TOOLCHAIN_FILE="$(cd "$kit" && pwd)/mips.cmake" \
+    -DSYNTREL_TARGET="$target" -DCMAKE_BUILD_TYPE=MinSizeRel \
+    -DCMAKE_EXE_LINKER_FLAGS_MINSIZEREL=-s \
+    -DSYNTREL_FRAME_OBJECT="$out/$target.o"
+cmake --build "$out/$target"
+case "$target" in
+    linux-mipsle) qemu-mipsel "$out/$target/check_frame" ;;
+    linux-mips) qemu-mips "$out/$target/check_frame" ;;
+esac
+```
+
+Без `SYNTREL_FRAME_OBJECT` собирается только библиотека. Для проверки обеих
+целей из репозитория запустите `sh compiler/run-mips-check.sh "$syn"`.
+Сценарий использует zig, qemu-mips и qemu-mipsel. Можно указать абсолютные
+пути через ZIG, QEMU_MIPS и QEMU_MIPSEL. Кроме кадра Edge он проверяет
+десятичный текст, переходы между UInt[24] и Int, диапазоны, выдачу списка
+в буфер, поиск по блокам байтов и три набора тестов runtime.
+
+Для этих целей подсистемы float, задач и системного ввода-вывода пока
+недоступны. Пример разбирает уже полученные данные в памяти.
 
 ## 7. Запустите разбор WebSocket на ARMv7
 

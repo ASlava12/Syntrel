@@ -429,6 +429,7 @@
 - В SDK добавлен проект CMake Syntrel::Values и пример разбора WebSocket из Edge с проверкой лимитов (ADR 808).
 - Добавлены linux-mips и linux-mipsle для функций без runtime, проверка на QEMU и сравнение целей с Go (ADR 809).
 - Добавлены linux-arm и android-arm для ARMv7 и проверки 32-битных размеров буферов. В Linux CI запускаются тесты ARMv7 и MIPS через QEMU (ADR 810).
+- Для linux-mips и linux-mipsle доступны Int, Text, Bytes и List через Syntrel::Values. В SDK добавлены настройки CMake для статической сборки и пример запуска парсера Edge (ADR 811).
 
 ## 0.3.2 · 25 декабря 2026
 

@@ -279,7 +279,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMPONENT SDK FILES_MATCHING PATTERN "*.lsyn")
     # Standalone target-side sources for Syntrel::Values. No host LLVM required.
     set(kit share/syntrel/compiler)
-    install(FILES portable/CMakeLists.txt portable/check_frame.c DESTINATION ${kit}/portable COMPONENT SDK)
+    install(FILES portable/CMakeLists.txt portable/check_frame.c portable/mips.cmake DESTINATION ${kit}/portable COMPONENT SDK)
     install(FILES runtime/bigint.cpp runtime/blob.cpp runtime/list.cpp runtime/list_wire.cpp
         runtime/blob_cache.hpp runtime/blob_storage.hpp runtime/list_context.hpp
         runtime/task_memory.hpp runtime/task_cancellation.hpp DESTINATION ${kit}/runtime COMPONENT SDK)

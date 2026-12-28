@@ -92,17 +92,23 @@ with tempfile.TemporaryDirectory() as d:
 
     fixture = Path(d) / "sample.lsyn"
     fixture.write_text("function size(data: Bytes) -> UInt[64]:\n    return data.byte_length()\n")
-    for name in arm32:
+    for name in arm32 | mips:
         report = run("emit-object", fixture, "size", obj, name, "--report")
         assert "runtime\tblob\n" in report
-    for name in mips:
-        before = obj.read_bytes()
-        run("emit-object", fixture, "size", obj, name, "--report", fail=True)
-        assert obj.read_bytes() == before
     for name, prefix in [("ios-arm64", "_"), ("windows-x64", ""), ("android-arm64", "")]:
         rows = run("emit-object", fixture, "size", obj, name, "--report").splitlines()
         assert "entry\tsyntrel_entry_values" in rows and "runtime\tblob" in rows
         assert f"undefined\t{prefix}syntrel_blob_context_create_v2" in rows
+    fixture.write_text("function pass_float(x: Float[64]) -> Float[64]:\n    return x\n")
+    for name in mips:
+        before = obj.read_bytes()
+        run("emit-object", fixture, "pass_float", obj, name, "--report", fail=True)
+        assert obj.read_bytes() == before
+        probe = source.parents[1] / "edge/http/websocket/portable.lsyn"
+        rows = run("emit-object", probe, "inspect", obj, name, "--report").splitlines()
+        assert "entry\tsyntrel_entry_lists" in rows
+        assert {line for line in rows if line.startswith("runtime\t")} == {
+            "runtime\tbigint", "runtime\tblob", "runtime\tlist"}
     fixture.write_text("@entry\nfunction main() -> ExitStatus:\n    return ExitStatus(0)\n")
     assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, "ios-arm64", "--report")
     original = obj.read_bytes()

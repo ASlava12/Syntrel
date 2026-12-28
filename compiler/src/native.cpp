@@ -1426,7 +1426,7 @@ class Generator {
         }
         auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(from)*8));
         auto* packed=b_.CreateZExtOrTrunc(arg,packed_type);
-        b_.CreateAlignedStore(packed,fixed_scratch_,llvm::Align(1));
+        b_.CreateAlignedStore(byte_order(packed,true),fixed_scratch_,llvm::Align(1));
         auto* value=runtime("syntrel_big_from_bits",ptr(),{ptr(),i32(),i32(),ptr()},
                             {runtime_context_,b_.getInt32(from.bits),b_.getInt32(from.is_signed()),fixed_scratch_});
         return checked_big(value,site_ptr,location,result);
@@ -2311,8 +2311,8 @@ class Generator {
         auto* found=llvm::BasicBlock::Create(context_,"block.found",f);
         b_.CreateCondBr(b_.CreateAndReduce(match),test,found);
         b_.SetInsertPoint(found);
-        // Both supported targets are little-endian. On AArch64 narrow each
-        // pair of 00/ff bytes to two nibbles (SHRN); x86 has a byte movemask.
+        // On AArch64 narrow pairs of 00/ff bytes to nibbles with SHRN.
+        // On other targets the mask contains one bit per byte.
         auto* stops=b_.CreateNot(match);
         const bool arm=module_.getTargetTriple().getArch()==llvm::Triple::aarch64;
         llvm::Value* mask;
@@ -2324,8 +2324,10 @@ class Generator {
         } else {
             mask=b_.CreateBitCast(stops,b_.getInt16Ty());
         }
-        auto* cttz=llvm::Intrinsic::getOrInsertDeclaration(&module_,llvm::Intrinsic::cttz,{mask->getType()});
-        auto* bit=b_.CreateCall(cttz,{mask,b_.getTrue()});
+        // The first vector lane occupies the most significant bits on big endian.
+        auto count=module_.getDataLayout().isLittleEndian()?llvm::Intrinsic::cttz:llvm::Intrinsic::ctlz;
+        auto* zeros=llvm::Intrinsic::getOrInsertDeclaration(&module_,count,{mask->getType()});
+        auto* bit=b_.CreateCall(zeros,{mask,b_.getTrue()});
         auto* lane=arm?b_.CreateLShr(bit,2):b_.CreateZExt(bit,i64());
         result->addIncoming(b_.CreateAdd(index,lane),found);
         b_.CreateBr(result->getParent());
@@ -2808,7 +2810,7 @@ class Generator {
             runtime("syntrel_big_write_fixed",b_.getVoidTy(),{ptr(),i32(),ptr()},
                     {arg,b_.getInt32(base.bits),fixed_scratch_});
             auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(base)*8));
-            auto* packed=b_.CreateAlignedLoad(packed_type,fixed_scratch_,llvm::Align(1));
+            auto* packed=byte_order(b_.CreateAlignedLoad(packed_type,fixed_scratch_,llvm::Align(1)),true);
             converted=b_.CreateTruncOrBitCast(packed,ty(base));
         } else converted=source.is_signed()?b_.CreateSExtOrTrunc(arg,ty(base)):b_.CreateZExtOrTrunc(arg,ty(base));
         if (target.is_distinct()) converted=b_.CreateInsertValue(zero(target),converted,{0});
@@ -2860,7 +2862,7 @@ class Generator {
         auto pack=[&](llvm::Value* value,const Type& type) {
             auto* packed=packed_type(type);
             auto* slot=entry_alloca(packed,"range.operand");
-            b_.CreateAlignedStore(b_.CreateZExtOrTrunc(value,packed),slot,llvm::Align(1));
+            b_.CreateAlignedStore(byte_order(b_.CreateZExtOrTrunc(value,packed),true),slot,llvm::Align(1));
             return slot;
         };
         auto* count=args.size()==4?args[3]:b_.getInt64(1);
@@ -2877,7 +2879,7 @@ class Generator {
             auto* code=runtime("syntrel_big_range_advance_fixed_by",i32(),{ptr(),i32(),i32(),ptr(),ptr(),ptr(),i64()},
                 {args[2],b_.getInt32(t.bits),b_.getInt32(t.is_signed()),pack(args[0],t),pack(args[1],t),output,count});
             guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,return_type);
-            return b_.CreateZExtOrTrunc(b_.CreateAlignedLoad(packed_type(t),output,llvm::Align(1)),ty(t));
+            return b_.CreateZExtOrTrunc(byte_order(b_.CreateAlignedLoad(packed_type(t),output,llvm::Align(1)),true),ty(t));
         }
         unsigned width=std::max(t.bits+static_cast<unsigned>(!t.is_signed()),
             stride.bits+static_cast<unsigned>(!stride.is_signed())+(args.size()==4?64:0))+1;
@@ -3276,7 +3278,7 @@ class Generator {
                         {args[0],b_.getInt32(target.bits),b_.getInt32(target.is_signed()),fixed_scratch_});
                     guard(b_.CreateICmpULE(code,b_.getInt32(2)),error_site,location,SYNTREL_BLOB_MEMORY,f.result);
                     auto* packed=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(target)*8));
-                    auto* bits=b_.CreateTruncOrBitCast(b_.CreateAlignedLoad(packed,fixed_scratch_,llvm::Align(1)),ty(target));
+                    auto* bits=b_.CreateTruncOrBitCast(byte_order(b_.CreateAlignedLoad(packed,fixed_scratch_,llvm::Align(1)),true),ty(target));
                     auto* ok=b_.CreateICmpEQ(code,b_.getInt32(0));
                     auto* error=b_.CreateSelect(ok,b_.getInt32(0),b_.CreateSub(code,b_.getInt32(1)));
                     value=b_.CreateSelect(ok,result_ok(result,bits),result_error(result,error));
@@ -3311,7 +3313,7 @@ class Generator {
                     } else {
                         auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(from)*8));
                         auto* packed=b_.CreateZExtOrTrunc(args[0],packed_type);
-                        b_.CreateAlignedStore(packed,fixed_scratch_,llvm::Align(1));
+                        b_.CreateAlignedStore(byte_order(packed,true),fixed_scratch_,llvm::Align(1));
                         text=runtime("syntrel_blob_from_integer",ptr(),{ptr(),ptr(),i32(),i32()},
                             {blob_context_,fixed_scratch_,b_.getInt32(from.bits),b_.getInt32(from.is_signed())});
                     }
@@ -3828,7 +3830,7 @@ class Generator {
             auto* count=list_length(value);
             auto* start=offset;
             if (t.is_list()) {
-                b_.CreateAlignedStore(count,b_.CreateGEP(b_.getInt8Ty(),output,offset),llvm::Align(1));
+                b_.CreateAlignedStore(byte_order(count,true),b_.CreateGEP(b_.getInt8Ty(),output,offset),llvm::Align(1));
                 start=b_.CreateAdd(offset,b_.getInt64(8));
             }
             return fold(count,start,[&](llvm::Value* index,llvm::Value* at) {
@@ -4364,10 +4366,9 @@ public:
         guarded_stack_|=mode==detail::ResultBuffer::Jit;
         bodies();
         if (module_.getTargetTriple().isMIPS32() &&
-            (entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime ||
-             entry_.float_runtime || entry_.io_runtime || entry_.files_runtime ||
+            (entry_.float_runtime || entry_.io_runtime || entry_.files_runtime ||
              entry_.capture_runtime || entry_.task_runtime))
-            throw Diagnostic("E_TARGET","MIPS O32 currently supports only packed functions without runtime dependencies");
+            throw Diagnostic("E_TARGET","MIPS O32 supports only the bigint, blob and list runtimes");
         if (process_ || entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime) big_wrapper(mode);
         else wrapper(mode);
         if (entry_.float_runtime) float_wrapper();

@@ -35,7 +35,7 @@
 
 По R12.14 сравниваем [список целей](compiler/compare-go-targets.py) с локальным
 Go. Для Keenetic учитываем модель, CPU, ABI и прошивку. В QEMU проверены
-[обе цели MIPS](examples/portable/mips/check.sh) для простых функций и
+[обе цели MIPS](compiler/run-mips-check.sh) и
 [Linux ARMv7](compiler/run-arm-check.sh) с разбором кадра Edge. Следующие
 проверки — AArch64 на роутере, компоновка с системной библиотекой конкретной
 прошивки и замеры памяти на реальном устройстве. Для остальных платформ

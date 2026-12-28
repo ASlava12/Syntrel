@@ -1,0 +1,12 @@
+# Packed arguments and results keep the same byte order on all targets.
+function inspect(raw: Text) -> List[UInt[24]]:
+    val value = raw.parse_int::[UInt[24]]().value_or(0)
+    assert f"{value}" == raw
+    val widened = value as Int
+    assert widened == 1193046
+    val next = (widened + 1).try_as::[UInt[24]]().value_or(0)
+    assert next == 1193047
+    var items: List[UInt[24]] = [value, next]
+    for i in range(widened, widened + 1025, 512 as UInt[16]):
+        items.append(i.try_as::[UInt[24]]().value_or(0))
+    return items
