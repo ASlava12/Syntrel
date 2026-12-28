@@ -1,0 +1,31 @@
+module ipv6
+
+# RFC 8200 section 3. Payload includes any extension headers.
+@derive(BinaryHeader)
+public struct Header:
+    version: UInt[4]
+    traffic_class: UInt[8]
+    flow_label: UInt[20]
+    payload_length: UInt[16]
+    next_header: UInt[8]
+    hop_limit: UInt[8]
+    source: UInt[128]
+    destination: UInt[128]
+
+@derive(BinaryHeader)
+public struct Packet:
+    header: Header
+    @length(header.payload_length)
+    payload: Bytes
+
+## Exactly one IPv6 packet. Jumbo payloads are outside this profile.
+public function decode(borrow raw: Bytes) -> Option[Packet]:
+    val (packet, end) = read_Packet(raw)?
+    if packet.header.version != 6 or end != raw.byte_length():
+        return None
+    return Some(packet)
+
+public function encode(borrow packet: Packet) -> Option[Bytes]:
+    if packet.header.version != 6:
+        return None
+    return encode_Packet(packet)

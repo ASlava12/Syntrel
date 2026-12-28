@@ -1,0 +1,42 @@
+import ipv6
+import ntp
+import rtcp
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val header = ipv6.Header(6, 0xab, 0xcdef0, 4, 253, 64,
+        0x20010db8000000000000000000000001, 0x20010db8000000000000000000000002)
+    val packet = ipv6.Packet(header, b"test")
+    val raw = ipv6.encode(packet).value_or(b"")
+    assert raw[:4] == b"\x6a\xbc\xde\xf0"
+    assert ipv6.decode(raw) == Some(packet)
+    assert ipv6.decode(b"\x4a" + raw[1:]) == None
+    assert ipv6.decode(raw + raw) == None
+    assert ipv6.encode(ipv6.Packet(header, b"x")) == None
+    assert ipv6.scan_Packet(raw + raw, 44, 44) == Ok(Some((packet, 88)))
+    for i in range(0 as UInt[64], 44 as UInt[64]):
+        assert ipv6.scan_Packet(raw[:i]) == Ok(None)
+        assert ipv6.scan_Packet(raw, max_bytes = i) == Err(ipv6.PacketReadError.TooLarge)
+    stdout.write_bytes(raw)?
+
+    val sender = rtcp.Sender(ntp.Timestamp(1, 2), 3, 4, 5)
+    val block = rtcp.Reception(7, 128, -2, 9, 10, 11, 12)
+    val common = rtcp.Common(2, 0, 1, 200, 12)
+    val empty = rtcp.Common(2, 0, 0, 201, 1)
+    val sr = rtcp.Report(common, 42, Some(sender), [block])
+    val rr = rtcp.Report(empty, 43, None, [])
+    val first = rtcp.encode(sr).ok().value_or(b"")
+    val second = rtcp.encode(rr).ok().value_or(b"")
+    assert rtcp.scan(first + second) == Ok(Some((sr, 52)))
+    assert rtcp.scan(first + second, 52) == Ok(Some((rr, 60)))
+    for i in range(0 as UInt[64], 52 as UInt[64]):
+        assert rtcp.scan(first[:i]) == Ok(None)
+    assert rtcp.scan(b"\x81\xc8\x00\x0b" + first[4:]) == Err(rtcp.Fault.Invalid)
+    assert rtcp.scan(b"\x81\xc8\x00\x0d" + first[4:]) == Err(rtcp.Fault.Unsupported)
+    assert rtcp.scan(b"\xa0" + second[1:]) == Err(rtcp.Fault.Unsupported)
+    assert rtcp.scan(b"\x80\xca" + second[2:]) == Err(rtcp.Fault.Unsupported)
+    assert rtcp.encode(rtcp.Report(common, 42, None, [block])) == Err(rtcp.Fault.Invalid)
+    assert rtcp.encode(rtcp.Report(common, 42, Some(sender), [])) == Err(rtcp.Fault.Invalid)
+    assert rtcp.encode(rtcp.Report(empty, 43, Some(sender), [])) == Err(rtcp.Fault.Invalid)
+    stdout.write_bytes(first + second)?
+    return Ok(ExitStatus(0))

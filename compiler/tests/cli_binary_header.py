@@ -218,3 +218,74 @@ function main() -> Result[ExitStatus, ConsoleError]:
         case.write_text(attrs + "\nstruct Bad:\n    id: UInt[8]\n")
         result = subprocess.run([cli, "check", case], capture_output=True)
         assert result.returncode and b"E_DERIVE" in result.stderr, result.stderr
+
+    v6 = (struct.pack("!IHBB", 0x6abcdef0, 4, 253, 64)
+          + bytes.fromhex("20010db8000000000000000000000001 20010db8000000000000000000000002") + b"test")
+    sr = (struct.pack("!BBH6I", 0x81, 200, 12, 42, 1, 2, 3, 4, 5)
+          + struct.pack("!IB", 7, 128) + (-2).to_bytes(3, "big", signed=True)
+          + struct.pack("!4I", 9, 10, 11, 12))
+    rr = struct.pack("!BBHI", 0x80, 201, 1, 43)
+    modes(examples / "protocol/standards/paths_check.lsyn", v6 + sr + rr)
+
+    (tmp / "control.lsyn").write_text('''module control
+@derive(BinaryHeader)
+public struct Counts:
+    n: UInt[8]
+    tag: UInt[3]
+    flags: UInt[5]
+    delta: Int[8]
+''')
+    prefix = '''from control import Counts as Sizes
+@derive(BinaryHeader)
+struct Meta:
+    sizes: Sizes
+
+@derive(BinaryHeader)
+struct Frame:
+'''
+    case.write_text(prefix + '''    meta: Meta
+    @length(meta.sizes.n)
+    data: Bytes
+    @count(meta.sizes.n)
+    values: List[Int[24]]
+    @when(meta.sizes.tag, 1)
+    extra: Option[UInt[8]]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val frame = Frame(Meta(Sizes(2, 1, 0, 0)), b"AB", [-8388608, 8388607], Some(7))
+    val raw = encode_Frame(frame).value_or(b"")
+    assert read_Frame(raw) == Some((frame, 12))
+    stdout.write_bytes(raw)?
+    return Ok(ExitStatus(0))
+''')
+    modes(case, bytes.fromhex("02 20 00 4142 800000 7fffff 07"))
+    for fields in [
+        "@length(meta.sizes.n)\nx: Bytes\nmeta: Meta",
+        "meta: Meta\n@length(meta.sizes)\nx: Bytes",
+        "meta: Meta\n@length(meta.sizes.n.x)\nx: Bytes",
+        "meta: Meta\n@length(meta.bad.n)\nx: Bytes",
+        "meta: Meta\n@count(meta.sizes.delta)\nx: List[Int[8]]",
+        "meta: Meta\n@when(meta.sizes.tag, 8)\nx: Option[UInt[8]]",
+        "n: UInt[8]\n@when(n, 1)\nmeta: Option[Meta]\n@length(meta.sizes.n)\nx: Bytes",
+        "@count(UInt[8])\nmeta: List[Meta]\n@length(meta.sizes.n)\nx: Bytes",
+    ]:
+        case.write_text(prefix + "    " + fields.replace("\n", "\n    ") + "\n")
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)
+
+    widths = [1, 64, 7, 3, 13, 6, 9, 1]
+    values = [1, 0xfedcba9876543211, 127, 5, 0x1234, 63, 257, 0]
+    bits = "".join(format(v, f"0{w}b") for v, w in zip(values, widths))
+    case.write_text("@derive(BinaryHeader)\nstruct Packed:\n"
+                    + "".join(f"    x{i}: UInt[{w}]\n" for i, w in enumerate(widths))
+                    + f'''
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val p = Packed({", ".join(map(str, values))})
+    val raw = encode_Packed(p).value_or(b"")
+    assert read_Packed(raw) == Some((p, {len(bits)//8}))
+    stdout.write_bytes(raw)?
+    return Ok(ExitStatus(0))
+''')
+    modes(case, int(bits, 2).to_bytes(len(bits)//8, "big"))

@@ -1853,7 +1853,7 @@ class Parser {
                     auto& when=header->back().when;
                     if (when) fail("E_DERIVE","duplicate @when",attribute);
                     require("(");
-                    auto field=name();
+                    auto field=path(name());
                     require(",");
                     auto n=require(Kind::Number,"expected unsigned @when value");
                     auto value=numeric::parse_integer(n.text,65,span(n));
@@ -1868,8 +1868,8 @@ class Parser {
                     auto label="@"+std::string(attribute.text);
                     if (size) fail("E_DERIVE","duplicate "+label,attribute);
                     require("(");
-                    if (peek().kind==Kind::Name && peek(1).text==")") {
-                        size.source=name().text;
+                    if (peek().kind==Kind::Name && (peek(1).text==")" || peek(1).text==".")) {
+                        size.source=path(name()).text;
                     } else {
                         auto prefix=type();
                         if (prefix.kind!=TypeKind::Unsigned || prefix.overflow!=OverflowPolicy::Checked ||

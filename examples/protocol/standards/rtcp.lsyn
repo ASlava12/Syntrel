@@ -1,0 +1,80 @@
+module rtcp
+import ntp
+
+# RFC 3550 sections 6.4.1 and 6.4.2. Basic SR/RR packets only.
+@derive(BinaryHeader)
+public struct Common:
+    version: UInt[2]
+    padding: UInt[1]
+    count: UInt[5]
+    kind: UInt[8]
+    words_minus_one: UInt[16]
+
+@derive(BinaryHeader)
+public struct Sender:
+    time: ntp.Timestamp
+    rtp_timestamp: UInt[32]
+    packets: UInt[32]
+    octets: UInt[32]
+
+@derive(BinaryHeader)
+public struct Reception:
+    ssrc: UInt[32]
+    fraction_lost: UInt[8]
+    cumulative_lost: Int[24]
+    highest_sequence: UInt[32]
+    jitter: UInt[32]
+    last_sender_report: UInt[32]
+    delay: UInt[32]
+
+@derive(BinaryHeader)
+public struct Report:
+    common: Common
+    ssrc: UInt[32]
+    @when(common.kind, 200)
+    sender: Option[Sender]
+    @count(common.count)
+    blocks: List[Reception]
+
+public enum Fault:
+    Invalid
+    Unsupported
+
+function size(borrow header: Common) -> Result[UInt[64], Fault]:
+    if header.version != 2:
+        return Err(Fault.Invalid)
+    if header.padding != 0 or (header.kind != 200 and header.kind != 201):
+        return Err(Fault.Unsupported)
+    val bytes = ((header.words_minus_one as UInt[64]) + 1) * 4
+    val fixed: UInt[64] = if header.kind == 200:
+        28
+    else:
+        8
+    val minimum = fixed + (header.count as UInt[64]) * 24
+    if bytes < minimum:
+        return Err(Fault.Invalid)
+    if bytes > minimum:
+        return Err(Fault.Unsupported)
+    return Ok(bytes)
+
+## Read one report without consuming the next packet in the datagram.
+public function scan(borrow data: Bytes, start: UInt[64] = 0) -> Result[Option[(Report, UInt[64])], Fault]:
+    val header = match scan_Common(data, start).map_error(_ => Fault.Invalid)?:
+        case None:
+            return Ok(None)
+        case Some((value, _)):
+            value
+    val width = size(header)?
+    if width > data.byte_length() - start:
+        return Ok(None)
+    val (report, next) = scan_Report(data, start, width).map_error(_ => Fault.Invalid)?.ok_or(Fault.Invalid)?
+    if next - start != width:
+        return Err(Fault.Invalid)
+    return Ok(Some((report, next)))
+
+public function encode(borrow report: Report) -> Result[Bytes, Fault]:
+    val width = size(report.common)?
+    val packet = encode_Report(report).ok_or(Fault.Invalid)?
+    if packet.byte_length() != width:
+        return Err(Fault.Invalid)
+    return Ok(packet)

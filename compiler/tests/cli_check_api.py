@@ -374,3 +374,16 @@ public struct Batch:
     for changed in [dependent.replace("@count(a)", "@count(b)"),
                     dependent.replace("@length(b)", "@length(a)")]:
         compare(dependent, changed, 4, "REVIEW sensor::Batch", "serialization")
+
+    nested = '''module sensor
+@derive(BinaryHeader)
+public struct Counts:
+    a: UInt[16]
+    b: UInt[16]
+@derive(BinaryHeader)
+public struct Batch:
+    counts: Counts
+    @count(counts.a)
+    readings: List[Int[16]]
+'''
+    compare(nested, nested.replace("counts.a", "counts.b"), 4, "REVIEW sensor::Batch", "serialization")

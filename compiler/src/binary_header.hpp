@@ -1,5 +1,6 @@
 #pragma once
 #include "lang/frontend.hpp"
+#include <algorithm>
 
 namespace lang::frontend {
 struct HeaderSize {
@@ -52,7 +53,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
     };
     std::string write="function encode_"+name+"(borrow value: "+name+") -> Option[Bytes]:\n";
     std::string args,parts,packed,byte;
-    std::map<std::string,std::pair<std::string,unsigned>> sources;
+    std::map<std::string,std::size_t> sources;
     unsigned free=8;
     auto part=[&](std::string value) {
         if (!parts.empty()) parts+=", ";
@@ -97,6 +98,15 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         if (opt.length) layout+=" length "+opt.length.identity();
         if (opt.when) layout+=" when "+opt.when->first+" "+std::to_string(opt.when->second);
         decl.binary_layout.push_back(std::move(layout));
+        // Bind the root before exposing this field. Imported and nested
+        // members are validated once the HIR has resolved module identities.
+        auto selector=[&](const std::string& path,std::optional<std::uint64_t> expected={}) {
+            auto dot=path.find('.');
+            auto source=sources.find(path.substr(0,dot));
+            if (source==sources.end()) reject("expected an earlier mandatory field for '"+path+"'");
+            decl.binary_selectors.push_back({source->second,path,expected,f.span});
+            return "v"+std::to_string(source->second)+(dot==path.npos?"":path.substr(dot));
+        };
         // A named size consumes no additional bytes. Check the original
         // value on write, including when several fields share one source.
         auto emit_size=[&](const HeaderSize& size,bool list) {
@@ -109,19 +119,13 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 write+="    val "+n+" = "+measured+".try_as::["+width+"]().ok()?\n";
                 part(n+".to_"+order+"_bytes()");
             } else {
-                auto source=sources.find(size.source);
-                if (source==sources.end())
-                    reject(std::string(list?"@count":"@length")+" requires an earlier unconditional UInt field");
-                read+="    val "+n+" = "+source->second.first+" as UInt[64]\n";
+                read+="    val "+n+" = "+selector(size.source)+" as UInt[64]\n";
                 write+="    if "+measured+" != (value."+size.source+" as UInt[64]):\n        return None\n";
             }
         };
         auto begin_optional=[&] {
             const auto& [key,expected]=*opt.when;
-            auto found=sources.find(key);
-            if (found==sources.end()) reject("@when requires an earlier unconditional UInt field");
-            const auto& [source,width]=found->second;
-            if (width<64 && expected>=(std::uint64_t{1}<<width)) reject("@when value does not fit its field");
+            const auto source=selector(key,expected);
             auto test=" == "+std::to_string(expected)+":\n";
             read+="    val "+v+" = if "+source+test;
             write+="    val b"+id+" = if value."+key+test;
@@ -140,7 +144,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             const auto& item=list?type.elements.front():type;
             const bool nested=item.kind==TypeKind::Named && item.type_arguments.empty();
             if (!nested && !(item.is_fixed_integer() && item.overflow==OverflowPolicy::Checked &&
-                             (item.bits==8 || item.bits==16 || item.bits==32 || item.bits==64)))
+                             item.bits>=8 && item.bits%8==0))
                 reject("@count requires a list of byte-aligned integers or BinaryHeader structures");
             if (opt.little && (!list || (nested && !opt.count.bits)))
                 reject("declare byte order on the fields of the nested structure");
@@ -185,6 +189,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 load_field(dest,"data.read_"+order+"_at::["+ty+"](cursor)",item.bits/8,indent);
                 write+="        "+chunks+".append(item.to_"+order+"_bytes())\n";
             }
+            if (!list && !optional) sources.emplace(f.name,i);
             if (list) {
                 read+="        "+v+".append("+dest+")\n";
                 part("b\"\".join("+chunks+")");
@@ -216,29 +221,41 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             reject("BinaryHeader requires fixed-width UInt or Int fields");
         const unsigned bits=type.bits;
         const bool positive=type.kind==TypeKind::Unsigned;
-        if (!optional && positive) sources.emplace(f.name,std::pair{v,bits});
-        if (bits<8) {
-            if (!positive || optional || opt.little || bits>free)
-                reject("packed fields must be unconditional UInt values fitting the current byte");
-            if (free==8) {
-                byte="byte"+id;
-                load_field(byte,"data.get(cursor)",1);
-                packed.clear();
+        if (!optional && positive) sources.emplace(f.name,i);
+        if (free!=8 || bits%8!=0) {
+            if (!positive || optional || opt.little || bits>64)
+                reject("packed fields require unconditional UInt of at most 64 bits, most significant bit first");
+            // Split at byte boundaries. Each shift is strictly less than
+            // the operand width, even for an unaligned 64-bit field.
+            std::string decoded;
+            for (unsigned left=bits;left;) {
+                if (free==8) {
+                    byte="byte"+id+"_"+std::to_string(left);
+                    load_field(byte,"data.get(cursor)",1);
+                    packed.clear();
+                }
+                const auto take=std::min(free,left);
+                free-=take;
+                left-=take;
+                const auto shift=std::to_string(free), mask=std::to_string((1u<<take)-1);
+                const auto position=std::to_string(left);
+                if (!packed.empty()) packed+=" | ";
+                if (!decoded.empty()) decoded+=" | ";
+                if (take==bits) {
+                    packed+="(("+member+" as UInt[8]) << "+shift+")";
+                    decoded="(("+byte+" >> "+shift+") & "+mask+")";
+                } else {
+                    packed+="(((("+member+" as UInt[64]) >> "+position+") & "+mask+").try_as::[UInt[8]]().ok()? << "+shift+")";
+                    decoded+="(((("+byte+" >> "+shift+") & "+mask+") as UInt[64]) << "+position+")";
+                }
+                if (!free) {
+                    part("("+packed+").to_be_bytes()");
+                    free=8;
+                }
             }
-            free-=bits;
-            const auto shift=std::to_string(free), mask=std::to_string((1u<<bits)-1);
-            // The first field of a group reads the byte. Reuse it for all members.
-            if (!packed.empty()) packed+=" | ";
-            packed+="(("+member+" as UInt[8]) << "+shift+")";
-            extract(v,"(("+byte+" >> "+shift+") & "+mask+").try_as::[UInt["+std::to_string(bits)+"]]().ok()","    ");
-            if (!free) {
-                part("("+packed+").to_be_bytes()");
-                free=8;
-            }
+            extract(v,"("+decoded+").try_as::[UInt["+std::to_string(bits)+"]]().ok()","    ");
             continue;
         }
-        if (free!=8) reject("complete the packed byte before a byte-aligned field");
-        if (bits!=8 && bits!=16 && bits!=32 && bits!=64) reject("expected 8, 16, 32 or 64 bits");
         const auto load="data.read_"+order+"_at::["+type.display()+"](cursor)";
         const auto store=".to_"+order+"_bytes()";
         if (!optional) {

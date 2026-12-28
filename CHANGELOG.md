@@ -370,6 +370,7 @@
 - `BinaryHeader` поддерживает вложенные структуры и списки с `@count`. В [каталог стандартов](examples/protocol/standards/README.md) добавлены заголовки NTPv4 и DNS, приветствие и выбор метода SOCKS5 (ADR 749).
 - В [примере DNS](examples/protocol/standards/README.md#пример-dns) доступны чтение и запись запросов и ответов QUERY, сжатие имён и обработка нескольких кадров в TCP-буфере (ADR 750).
 - В `BinaryHeader` атрибуты `@length` и `@count` принимают [имя предыдущего поля](examples/protocol/README.md#размер-из-ранее-прочитанного-поля). Условие `@when` поддерживает вложенные структуры. Добавлены примеры ARP и RTP (ADR 751).
+- В `BinaryHeader` можно ссылаться на вложенные поля и упаковывать битовые поля через границы байтов. Добавлены [IPv6 и отчёты RTCP](examples/protocol/standards/README.md) (ADR 752).
 
 ## 0.3.2 · 25 декабря 2026
 

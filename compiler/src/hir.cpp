@@ -2751,6 +2751,24 @@ public:
         }
         auto normalized=program.functions;
         for (const auto& decl:program.structures) {
+            for (const auto& selector:decl.binary_selectors) {
+                const auto* field=&resolved_.at(decl.name)->elements.at(selector.root);
+                std::string_view path=selector.path;
+                for (auto dot=path.find('.');dot!=path.npos;dot=path.find('.')) {
+                    path.remove_prefix(dot+1);
+                    const auto member=path.substr(0,path.find('.'));
+                    if (field->kind!=TypeKind::Struct)
+                        fail("E_DERIVE","expected mandatory structure in '"+selector.path+"'",selector.span);
+                    const auto found=std::find(field->fields.begin(),field->fields.end(),member);
+                    if (found==field->fields.end())
+                        fail("E_DERIVE","unknown field '"+std::string(member)+"' in '"+selector.path+"'",selector.span);
+                    field=&field->elements.at(found-field->fields.begin());
+                }
+                if (field->kind!=TypeKind::Unsigned || field->bits>64 || field->overflow!=OverflowPolicy::Checked)
+                    fail("E_DERIVE","expected mandatory UInt field at '"+selector.path+"'",selector.span);
+                if (selector.expected && field->bits<64 && *selector.expected>=(std::uint64_t{1}<<field->bits))
+                    fail("E_DERIVE","@when value does not fit '"+selector.path+"'",selector.span);
+            }
             std::map<std::string_view,std::size_t> indices;
             for (std::size_t i=0;i<decl.fields.size();++i) indices.emplace(decl.fields[i].name,i);
             for (std::size_t i=0;i<decl.fields.size();++i) {

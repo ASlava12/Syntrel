@@ -262,6 +262,12 @@ struct FieldDefinition {
     std::optional<Expr> initializer{};
     bool module_only{};
 };
+struct BinarySelector {
+    std::size_t root; // Index of an earlier mandatory field in this declaration.
+    std::string path;
+    std::optional<std::uint64_t> expected; // @when only
+    Span span;
+};
 struct StructureDefinition {
     std::string name;
     std::vector<FieldDefinition> fields;
@@ -275,6 +281,7 @@ struct StructureDefinition {
     bool strict_deserialize{};
     // Canonical BinaryHeader attributes, in wire order. Empty without the derive.
     std::vector<std::string> binary_layout{};
+    std::vector<BinarySelector> binary_selectors{};
 };
 struct VariantDefinition {
     std::string name;
