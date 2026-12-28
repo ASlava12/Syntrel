@@ -20,6 +20,22 @@ Context context(uint64_t bytes,uint64_t live) {return {syntrel_blob_context_crea
 syntrel_blob* make(syntrel_blob_context* c,std::string_view value,bool text=false) {
     return syntrel_blob_from_bytes(c,reinterpret_cast<const uint8_t*>(value.data()),value.size(),text);
 }
+void integer_text() {
+    const uint8_t minimum[]={0,0,0,0,0,0,0,128};
+    auto exact=context(20,20);
+    auto* text=syntrel_blob_from_integer(exact.get(),minimum,64,1);
+    check(text && syntrel_blob_live(exact.get())==20 &&
+          std::string_view(reinterpret_cast<const char*>(syntrel_blob_data(text)),
+                           syntrel_blob_byte_length(text))=="-9223372036854775808","minimum signed decimal");
+    auto small=context(19,20);
+    check(!syntrel_blob_from_integer(small.get(),minimum,64,1) &&
+          syntrel_blob_status(small.get())==SYNTREL_BLOB_BYTES && !syntrel_blob_live(small.get()),
+          "decimal byte budget");
+    auto limited=context(20,19);
+    check(!syntrel_blob_from_integer(limited.get(),minimum,64,1) &&
+          syntrel_blob_status(limited.get())==SYNTREL_BLOB_MEMORY && !syntrel_blob_live(limited.get()),
+          "decimal live budget");
+}
 void unicode() {
     for (unsigned length=0;length<=64;++length) {
         std::string prefix(length,'x');
@@ -631,6 +647,6 @@ void cursor() {
 
 }
 int main() {
-    try {unicode();json_strings();find_bytes();find_any();adopt();direct_transfers();single_transfers();ownership();encoding();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {integer_text();unicode();json_strings();find_bytes();find_any();adopt();direct_transfers();single_transfers();ownership();encoding();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }

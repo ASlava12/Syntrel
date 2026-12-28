@@ -189,9 +189,28 @@ inline std::string magnitude(const std::vector<std::uint32_t>& words,bool negati
     return result;
 }
 
+// A zero-padded pattern of 1..64 bits. Negate in unsigned arithmetic
+// before masking so the signed minimum never overflows.
+inline std::string word(std::uint64_t value,std::uint32_t width,bool signed_type) {
+    char text[21]; // optional sign and up to 20 decimal digits
+    auto* digits=text;
+    if (signed_type && (value>>(width-1))) {
+        *digits++='-';
+        value=(0-value) & (UINT64_MAX>>(64-width));
+    }
+    auto end=std::to_chars(digits,text+sizeof text,value).ptr;
+    return {text,end};
+}
+
 // The input is an exact-width, little-endian bit pattern with zero high
 // padding. Negate within that width to handle the signed minimum exactly.
 inline std::string bits(const std::uint8_t* bytes,std::uint32_t width,bool signed_type) {
+    if (width && width<=64) {
+        std::uint64_t value=0;
+        for (std::uint32_t i=0;i<(width+7)/8;++i)
+            value|=static_cast<std::uint64_t>(bytes[i])<<(8*i);
+        return word(value,width,signed_type);
+    }
     std::vector<std::uint32_t> words((static_cast<std::size_t>(width)+31)/32);
     for (std::uint32_t i=0;i<(static_cast<std::size_t>(width)+7)/8;++i)
         words[i/4]|=static_cast<std::uint32_t>(bytes[i])<<(8*(i%4));

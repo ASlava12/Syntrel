@@ -1,4 +1,5 @@
 #include "lang/numeric.hpp"
+#include "lang/decimal.hpp"
 #include "lang/interpreter.hpp"
 #include "lang/hir.hpp"
 
@@ -160,6 +161,33 @@ void conversion() {
     auto invalid=Type{TypeKind::Bool,1,OverflowPolicy::Saturating};
     reject("E_MIR",[&]{VerifiedModule::verify({{operation(invalid,Op::Equal)}});});
 }
+void decimal_words() {
+    // Use LLVM's decimal rendering as the independent reference for both
+    // the interpreter and the little-endian byte path used by native code.
+    for (unsigned width=1;width<=65;++width) {
+        auto compare=[&](const llvm::APInt& bits) {
+            std::uint8_t bytes[9]{};
+            for (unsigned offset=0;offset<width;offset+=8)
+                bytes[offset/8]=bits.extractBitsAsZExtValue(std::min(8u,width-offset),offset);
+            for (auto type:{Type::integer(width),Type::natural(width)}) {
+                auto value=Value::integer(type,bits);
+                auto expected=value.str();
+                check(numeric::format_integer(value)==expected,"interpreter decimal word");
+                check(decimal::bits(bytes,width,type.is_signed())==expected,"native decimal word");
+            }
+        };
+        if (width<=12) {
+            for (unsigned n=0;n<(1u<<width);++n) compare(llvm::APInt(width,n));
+        } else {
+            compare(llvm::APInt(width,0));
+            compare(llvm::APInt(width,1));
+            compare(llvm::APInt::getSignedMinValue(width));
+            compare(llvm::APInt::getSignedMaxValue(width));
+            compare(llvm::APInt::getMaxValue(width));
+            compare(llvm::APInt(width,0xfedcba9876543210ULL,false,true));
+        }
+    }
+}
 void hir_numeric() {
     using namespace lang::hir;
     auto lit=[](Type t,int n){return Expr{ExprKind::Literal,{},{},number(t,n),site};};
@@ -189,7 +217,7 @@ void hir_numeric() {
 }
 int main() {
     try {
-        exhaustive(); shifts_and_division(); conversion(); hir_numeric();
+        decimal_words(); exhaustive(); shifts_and_division(); conversion(); hir_numeric();
         std::cout<<"Numeric: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

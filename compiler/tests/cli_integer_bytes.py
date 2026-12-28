@@ -26,6 +26,7 @@ def check_width(width, signed):
             packet = literal(b'abc' + raw + b'!')
             name = f'v_{tag}_{index}'
             lines += [f'val {name}: {typ} = {n}',
+                      f'assert f"{{{name}}}" == "{n}"',
                       f'assert {name}.to_{tag}_bytes() == {data}',
                       f'assert {data}.read_{tag}::[{typ}]() == Some({name})',
                       f'assert {packet}.read_{tag}_at::[{typ}](3) == Some({name})']

@@ -238,7 +238,7 @@ def exercise(cmd, cwd):
                         expected = body if method == b"GET" else b""
                         assert stream.readline() == b"HTTP/1.1 200 OK\r\n"
                         headers = http.client.parse_headers(stream)
-                        assert int(headers["Content-Length"]) == len(body)
+                        assert headers.get_all("Content-Length") == [str(len(body))]
                         assert headers["Connection"] == "keep-alive"
                         assert stream.read(len(expected)) == expected
             pipeline("Hello, 雪".encode(), 180)
@@ -274,6 +274,18 @@ def exercise(cmd, cwd):
                 assert res.status == 404 and res.read() == b"Not found"
             assert get("alpha.test") == (200, "Hello, updated")
             pipeline(b"Hello, updated")
+            # Same encoded size across hosts and generations. Only the header
+            # is reusable, and HEAD must leave no extra bytes on the socket.
+            (cwd / "beta-v2.json").write_text('[{"path":"/","body":"changed"}]')
+            publish(new, b"reloaded")
+            assert get("beta.test") == (200, "Hello, changed")
+            keep.request("HEAD", "/", headers={"Host": "alpha.test"})
+            head = keep.getresponse()
+            assert head.status == 200 and head.getheader("Content-Length") == "14"
+            assert head.read() == b""
+            assert get("alpha.test") == (200, "Hello, updated")
+            (cwd / "beta-v2.json").write_text('[{"path":"/","body":"new beta"}]')
+            publish(new, b"reloaded")
             assert get("beta.test") == (200, "Hello, new beta")
             assert get("alpha.test", challenge)[0] == 404
             manifest_path.unlink()

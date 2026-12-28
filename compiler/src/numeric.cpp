@@ -218,6 +218,7 @@ void validate_integer_spelling(std::string_view text,const Span& span) {
 }
 std::string format_integer(const Value& value) {
     auto width=value.bits.getBitWidth();
+    if (width<=64) return decimal::word(value.bits.getZExtValue(),width,value.type.is_signed());
     std::vector<std::uint8_t> bytes((static_cast<std::size_t>(width)+7)/8);
     for (unsigned i=0;i<bytes.size();++i)
         bytes[i]=static_cast<std::uint8_t>(value.bits.extractBitsAsZExtValue(std::min(8u,width-i*8),i*8));

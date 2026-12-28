@@ -1,0 +1,27 @@
+# Measure response header formatting independently of TCP.
+import http1
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() != 2:
+        return Ok(ExitStatus(64))
+    val group = args[0].parse_int::[UInt[64]]().value_or(0)
+    val rounds = args[1].parse_int::[UInt[64]]().value_or(0)
+    if group == 0 or rounds == 0:
+        return Ok(ExitStatus(64))
+    val small = "Hello, updated"
+    val large = "Hello, another response"
+    val a = http1.response(200, small, true, false)
+    val b = http1.response(200, large, true, false)
+    for i in range(0 as UInt[64], rounds):
+        val use_a = (i // group) % 2 == 0
+        val body = if use_a:
+            small
+        else:
+            large
+        val actual = http1.response(200, body, true, false)
+        if use_a:
+            assert actual == a
+        else:
+            assert actual == b
+    return Ok(ExitStatus(0))
