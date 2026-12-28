@@ -1,4 +1,5 @@
 module std.uri
+from std import ip
 
 # RFC 3986 sections 2 and 3. Percent escapes are checked before any decoding.
 const UNRESERVED = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
@@ -95,3 +96,116 @@ public function percent_encode(borrow raw: Bytes) -> Bytes:
         i += 1
     chunks.append(block.to_bytes()[:used])
     return b"".join(chunks)
+
+# RFC 3986 generic syntax. Keep delimiters out of component values.
+const LETTERS = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+const SCHEME = LETTERS + b"0123456789+-."
+const REG_NAME = UNRESERVED + b"!$&'()*+,;="
+const USERINFO = REG_NAME + b":"
+
+public struct Authority:
+    userinfo: Option[Bytes]
+    host: Bytes
+    port: Option[Bytes]
+
+public struct Reference:
+    scheme: Option[Bytes]
+    authority: Option[Authority]
+    path: Bytes
+    query: Option[Bytes]
+    fragment: Option[Bytes]
+
+function literal(borrow raw: Bytes) -> Bool:
+    if not raw.starts_with(b"v") and not raw.starts_with(b"V"):
+        return ip.parse_ipv6(raw).is_some()
+    val dot = raw.skip_any(b"0123456789abcdefABCDEF", 1)
+    if dot == 1 or dot + 1 >= raw.byte_length() or raw[dot] != 46:
+        return false
+    return raw.skip_any(USERINFO, dot + 1) == raw.byte_length()
+
+## RFC 3986 permits an empty host and an empty port. Applications can restrict both.
+public function parse_authority(borrow raw: Bytes) -> Option[Authority]:
+    var userinfo: Option[Bytes] = None
+    var start: UInt[64] = 0
+    if case Some(at) = raw.find(b"@", 0):
+        if scan(raw, USERINFO, 0)? != at:
+            return None
+        userinfo = Some(raw[:at])
+        start = at + 1
+    var end = start
+    if start < raw.byte_length() and raw[start] == 91:
+        val close = raw.find(b"]", start + 1)?
+        if not literal(raw[start + 1:close]):
+            return None
+        end = close + 1
+    else:
+        end = scan(raw, REG_NAME, start)?
+    var port: Option[Bytes] = None
+    if end != raw.byte_length():
+        if raw[end] != 58 or raw.skip_any(b"0123456789", end + 1) != raw.byte_length():
+            return None
+        port = Some(raw[end + 1:])
+    return Some(Authority(userinfo, raw[start:end], port))
+
+## A URI or relative reference. Components retain case and percent escapes.
+public function parse_reference(borrow raw: Bytes) -> Option[Reference]:
+    val size = raw.byte_length()
+    var start: UInt[64] = 0
+    var scheme: Option[Bytes] = None
+    var authority: Option[Authority] = None
+    var query: Option[Bytes] = None
+    var fragment: Option[Bytes] = None
+    val colon = raw.skip_any(SCHEME, 0)
+    if colon < size and raw[colon] == 58:
+        if colon == 0 or raw.skip_any(LETTERS, 0) == 0:
+            return None
+        scheme = Some(raw[:colon])
+        start = colon + 1
+    if size - start >= 2 and raw[start] == 47 and raw[start + 1] == 47:
+        start += 2
+        val stop = raw.find_any(b"/?#", start).value_or(size)
+        authority = Some(parse_authority(raw[start:stop])?)
+        start = stop
+    val end = scan(raw, PATH, start)?
+    if scheme.is_none() and authority.is_none() and start < end and raw[start] != 47:
+        val slash = raw.find(b"/", start, end).value_or(end)
+        if raw.find(b":", start, slash).is_some():
+            return None
+    var i = end
+    if i < size and raw[i] == 63:
+        val first = i + 1
+        i = scan(raw, QUERY, first)?
+        query = Some(raw[first:i])
+    if i < size and raw[i] == 35:
+        val first = i + 1
+        i = scan(raw, QUERY, first)?
+        fragment = Some(raw[first:i])
+    if i != size:
+        return None
+    return Some(Reference(scheme, authority, raw[start:end], query, fragment))
+
+## The absolute-URI production requires a scheme and excludes a fragment.
+public function parse_absolute(borrow raw: Bytes) -> Option[Reference]:
+    val ref = parse_reference(raw)?
+    if ref.scheme.is_none() or ref.fragment.is_some():
+        return None
+    return Some(ref)
+
+## Reassemble parsed components without decoding, normalization or escaping.
+public function compose(borrow ref: Reference) -> Bytes:
+    var parts: List[Bytes] = []
+    if case Some(scheme) = ref.scheme:
+        parts.append(scheme + b":")
+    if case Some(authority) = ref.authority:
+        parts.append(b"//")
+        if case Some(info) = authority.userinfo:
+            parts.append(info + b"@")
+        parts.append(authority.host)
+        if case Some(port) = authority.port:
+            parts.append(b":" + port)
+    parts.append(ref.path)
+    if case Some(query) = ref.query:
+        parts.append(b"?" + query)
+    if case Some(fragment) = ref.fragment:
+        parts.append(b"#" + fragment)
+    return b"".join(parts)

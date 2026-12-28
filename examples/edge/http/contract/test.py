@@ -42,6 +42,7 @@ def exercise(worker, sites):
             valid = base + close + b"X-Id: a\r\n"
             check(base + close + b"\r\n")
             check(valid + b"\r\n", 200)
+            check(valid.replace(b"GET / ", b"GET http://alpha.test/ ") + b"\r\n")
             check(valid + b"X-Pass: a\r\nX-Pass: b\r\nX-Once: 1\r\n\r\n", 200)
             for extra in [b"x-iD: b", b"X-Once: a\r\nx-once: b", b"X-Other: v",
                           b"X-Block: v", b"Content-Length: 0", b"Transfer-Encoding: chunked"]:
@@ -85,7 +86,7 @@ with tempfile.TemporaryDirectory() as directory:
                   dict(name="X", rule="bad"), dict(name="X", rule="allow", extra=1), dict(name="X")]:
         reject(json.dumps({**spec, "headers": rules + [field]}))
 
-    custom = dict(spec, max_header_bytes=128, unknown_headers="reject")
+    custom = dict(spec, target="origin", max_header_bytes=128, unknown_headers="reject")
     core = {"host", "connection", "transfer-encoding", "content-length"}
     custom["headers"] = [h for h in rules if h["name"].lower() in core]
     custom["headers"].extend([

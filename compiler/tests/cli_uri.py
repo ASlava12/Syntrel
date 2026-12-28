@@ -10,6 +10,23 @@ source = r'''from std import uri
 
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
+    val auth = uri.Authority(Some(b"a:b"), b"[2001:DB8::1]", Some(b"0080"))
+    val full = uri.Reference(Some(b"HttP"), Some(auth), b"/a%2fb", Some(b"q?"), Some(b"f/?"))
+    assert uri.parse_reference(b"HttP://a:b@[2001:DB8::1]:0080/a%2fb?q?#f/?") == Some(full)
+    assert uri.parse_absolute(b"http://a/#").is_none()
+    assert uri.parse_absolute(b"//a").is_none()
+    assert uri.parse_absolute(b"mailto:user@example.org") == Some(uri.Reference(Some(b"mailto"), None, b"user@example.org", None, None))
+    assert uri.parse_reference(b"//@:?#") == Some(uri.Reference(None, Some(uri.Authority(Some(b""), b"", Some(b""))), b"", Some(b""), Some(b"")))
+    assert uri.parse_reference(b"file:///tmp") == Some(uri.Reference(Some(b"file"), Some(uri.Authority(None, b"", None)), b"/tmp", None, None))
+    assert uri.parse_reference(b"a/b:c") == Some(uri.Reference(None, None, b"a/b:c", None, None))
+    for raw in [b"", b"?", b"#", b"?#", b"g:h", b"./g", b"../", b"//g", b"/a:b", b"?a:b", b"#a:b", b"./x:y", b"foo:", b"urn:isbn:123", b"git+ssh://me@server:22/x", b"//a%2fb:99999", b"http://[v1.a:]/", b"//[Vf.test]", b"http://[::ffff:192.0.2.1]/?a#b", b"data:,a%20b"]:
+        match uri.parse_reference(raw):
+            case Some(parsed):
+                assert uri.compose(parsed) == raw
+            case None:
+                assert false
+    for raw in [b"1x:a", b"+a:b", b":", b"a%20:b", b"f:o#x#y", b"//a@@b", b"//:abc", b"//[::1", b"//[1::2::3]", b"//[v.a]", b"//[v1.]", b"//[::1]extra", b"http://a:4x/", b"//h%xx/", b"//u%2@h", b"a:b?%", b"a:b#%GG", b"/a b", b"//[::1%25zone]"]:
+        assert uri.parse_reference(raw).is_none()
     assert uri.parse_origin(b"/") == Some(uri.Origin(b"/", None))
     assert uri.parse_origin(b"/?") == Some(uri.Origin(b"/", Some(b"")))
     assert uri.parse_origin(b"//a/../b%2Fc?x=%3F?y/") == Some(uri.Origin(b"//a/../b%2Fc", Some(b"x=%3F?y/")))

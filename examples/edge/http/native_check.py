@@ -201,6 +201,12 @@ def exercise(cmd, cwd):
             assert request(b"GET " + target + b" HTTP/1.1\r\nHost: alpha.test\r\n\r\n")[0] == 400
         assert request(b"GET /a%2Fb%3Fc?keep=/?%25 HTTP/1.1\r\nHost: alpha.test\r\n\r\n") == (200, "Hello, encoded")
         assert request(b"GET /a/b?c HTTP/1.1\r\nHost: alpha.test\r\n\r\n")[0] == 404
+        # Absolute-form selects the URI authority, while Host remains mandatory.
+        assert request(b"GET http://beta.test HTTP/1.1\r\nHost: alpha.test\r\n\r\n") == (200, "Hello, Beta")
+        assert request(b"GET HTTP://ALPHA.test:80/a%2Fb%3Fc?q=1 HTTP/1.1\r\nHost: beta.test\r\n\r\n") == (200, "Hello, encoded")
+        assert request(b"GET http://unknown.test/ HTTP/1.1\r\nHost: alpha.test\r\n\r\n")[0] == 421
+        for fields in (b"X: a", b"Host: a\r\nHost: b", b"Host: a:bad"):
+            assert request(b"GET http://alpha.test/ HTTP/1.1\r\n" + fields + b"\r\n\r\n")[0] == 400
         # Losing one client during a read must not stop the next accept.
         with socket.create_connection(("127.0.0.1", port), timeout=10) as aborted:
             aborted.sendall(b"GET / HTTP/1.1")

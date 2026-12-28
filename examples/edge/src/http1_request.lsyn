@@ -9,7 +9,7 @@ public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) ->
         return None
     if end < raw.byte_length() and raw[end] != 13:
         return None
-    val (method, path, first) = request_line(raw, begin, end)?
+    val (method, path, first, target_host) = request_line(raw, begin, end, true)?
     var start = first
     var host: Option[Text] = None
     var close = false
@@ -30,4 +30,4 @@ public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) ->
             break
         start = stop + 2
     val name = host.filter(value => not value.is_empty())?
-    return Some((method, name, path, close))
+    return Some((method, target_host.value_or(name), path, close))

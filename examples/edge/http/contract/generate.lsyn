@@ -17,8 +17,9 @@ struct Contract:
     headers: List[Header]
 
 function generate(spec: Contract) -> Result[Text, Text]:
-    if spec.protocol != "HTTP/1.1" or spec.target != "origin" or spec.body != "forbidden":
-        return Err("Edge supports HTTP/1.1 origin requests without a body")
+    val absolute = spec.target == "origin_or_absolute"
+    if spec.protocol != "HTTP/1.1" or (not absolute and spec.target != "origin") or spec.body != "forbidden":
+        return Err("Edge supports HTTP/1.1 origin or origin_or_absolute requests without a body")
     if spec.max_header_bytes <= 4 or spec.max_header_bytes > 16384:
         return Err("max_header_bytes must be in 5..16384")
     if spec.unknown_headers != "validate" and spec.unknown_headers != "reject":
@@ -88,7 +89,7 @@ function generate(spec: Contract) -> Result[Text, Text]:
         "        return None",
         "    if end < raw.byte_length() and raw[end] != 13:",
         "        return None",
-        "    val (method, path, first) = request_line(raw, begin, end)?",
+        f"    val (method, path, first, target_host) = request_line(raw, begin, end, {absolute})?",
         "    var start = first",
         "    var host: Option[Text] = None",
         "    var close = false"]
@@ -105,7 +106,7 @@ function generate(spec: Contract) -> Result[Text, Text]:
     for line in checks:
         lines.append(line)
     lines.append("    val name = host.filter(value => not value.is_empty())?")
-    lines.append("    return Some((method, name, path, close))")
+    lines.append("    return Some((method, target_host.value_or(name), path, close))")
     return Ok("\n".join(lines))
 
 @entry

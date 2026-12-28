@@ -1588,6 +1588,27 @@ for field in bytes.rsplit(packet, b"\x00"):
 
 Для обхода в обычном порядке используйте `bytes.split`. Если нужны сразу все поля, импортируйте также `list` и вызовите `list.collect(bytes.split(packet, b"\x00"))`. Получится `[b"tag", b"\xff", b"end"]`.
 
+### Как разобрать URI и собрать его обратно
+
+`uri.parse_reference` разбирает адрес со схемой или относительную ссылку. Все поля содержат исходные байты, включая регистр и процентную запись. Отсутствие компонента отличается от пустого значения.
+
+```lsyn
+from std import uri
+
+val raw = b"https://[2001:db8::1]:8443/docs?q=1#intro"
+if case Some(link) = uri.parse_reference(raw):
+    assert link.scheme == Some(b"https")
+    assert link.path == b"/docs"
+    assert link.query == Some(b"q=1")
+    assert link.fragment == Some(b"intro")
+    if case Some(site) = link.authority:
+        assert site.host == b"[2001:db8::1]"
+        assert site.port == Some(b"8443")
+    assert uri.compose(link) == raw
+```
+
+Для абсолютного URI без фрагмента используйте `uri.parse_absolute`. Для отдельной части между `//` и путём есть `uri.parse_authority`. Она выделяет `userinfo`, `host` и `port`. Допустимые схемы, наличие имени и диапазон порта проверяет приложение. Функция `compose` соединяет компоненты без дополнительной проверки или кодирования. Для нового сегмента пути используйте `percent_encode`.
+
 ### Как отделить путь от параметров HTTP
 
 Модуль `std.uri` разбирает цель запроса вида `/путь?параметры` в байтах ASCII. Вызов `parse_origin` проверяет синтаксис и возвращает `Option[uri.Origin]`. В поле `path` остаётся путь в исходной записи. Поле `query` содержит всё после первого знака вопроса. Для `/items` его значение равно `None`, для `/items?` — `Some(b"")`.

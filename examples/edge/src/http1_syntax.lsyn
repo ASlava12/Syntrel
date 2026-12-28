@@ -4,6 +4,7 @@ from std import ip, uri
 # Allowed bytes in field names, request lines and field values.
 const HEADER_NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
 
+const HOST = HEADER_NAME + b"._"
 const COLON = b":"[0]
 const CR = b"\r"[0]
 const LF = b"\n"[0]
@@ -37,6 +38,8 @@ public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> 
     if literal:
         val address = ip.parse_ipv6(raw[start + 1:host_end - 1])?
         return Some("[" + ip.format_ipv6(address) + "]")
+    if raw.skip_any(HOST, start) != host_end:
+        return None
     return Some(raw[start:host_end].decode_utf8().ok()?.ascii_lower())
 
 # Connection is a comma-separated list. Inspect only candidates of length five.
@@ -52,8 +55,28 @@ public function has_close(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> 
         cursor = stop + 1
     return false
 
+# Absolute-form requests on this cleartext origin server never open an upstream connection.
+function absolute(borrow target: Bytes) -> Option[(Text, Text)]:
+    val ref = uri.parse_absolute(target)?
+    val scheme = ref.scheme?
+    if not scheme.eq_ignore_ascii_case(b"http", 0, scheme.byte_length()):
+        return None
+    val site = ref.authority?
+    if site.userinfo.is_some() or site.host.is_empty():
+        return None
+    if case Some(port) = site.port:
+        if port.is_empty() or port.byte_length() > 5:
+            return None
+        ignore port.parse_int::[UInt[16]]().ok()?
+    val name = authority(site.host, 0, site.host.byte_length())?
+    val path = if ref.path.is_empty():
+        "/"
+    else:
+        ref.path.decode_utf8().ok()?
+    return Some((name, path))
+
 # The frame ends at EOF or the first CR of the separator.
-public function request_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, UInt[64])]:
+public function request_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64], allow_absolute: Bool) -> Option[(Text, Text, UInt[64], Option[Text])]:
     val line_end = raw.skip_any(PRINTABLE, begin)
     if line_end > end or end - line_end < 2 or raw[line_end] != CR or raw[line_end + 1] != LF:
         return None
@@ -62,10 +85,13 @@ public function request_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
     val target_end = raw.find(b" ", target, line_end)?
     if method_end == begin or line_end - target_end != 9 or raw.find(b"HTTP/1.1", target_end + 1, line_end).is_none():
         return None
-    val origin = uri.parse_origin(raw[target:target_end])?
     val method = raw[begin:method_end].decode_utf8().ok()?
+    if allow_absolute and raw[target] != 47:
+        val (name, path) = absolute(raw[target:target_end])?
+        return Some((method, path, line_end + 2, Some(name)))
+    val origin = uri.parse_origin(raw[target:target_end])?
     val path = origin.path.decode_utf8().ok()?
-    return Some((method, path, line_end + 2))
+    return Some((method, path, line_end + 2, None))
 
 public function field_bounds(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Option[(UInt[64], UInt[64])]:
     val colon = raw.skip_any(HEADER_NAME, start)
