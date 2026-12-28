@@ -297,21 +297,59 @@ function emit_line(borrow parts: List[Part], kind_name: Text, parser: Text, pref
     lines.append(f"    return Some({kind_name}({args}))")
     return Ok("\n".join(members + lines))
 
+## Attach child lines to every occurrence of a parent, e.g. "media" or "media.track".
+public struct Group:
+    parent: Text
+    lines: List[Line]
+
 ## Compile an ordered CRLF message. The caller supplies its exact byte window.
-public function generate_message(borrow schema: List[Line]) -> Result[Text, Text]:
+public function generate_message(borrow schema: List[Line], groups: List[Group] = []) -> Result[Text, Text]:
     if schema.is_empty():
         return Err("empty message schema")
+    var paths: Set[Text] = Set()
+    for group in groups:
+        if group.lines.is_empty() or not paths.add(group.parent.ascii_lower()):
+            return Err(f"empty or duplicate group for {group.parent}")
+    val (source, _, used) = emit_block(schema, groups, "", "")?
+    if used != groups.length():
+        return Err("unknown group parent")
+    return Ok("public struct MessageError:\n    offset: UInt[64]\n    expected: Text\n\n" + source +
+        "\n\npublic function parse_message(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Message]:\n    return read_message(raw, begin, end).ok()")
+
+# Return the generated declarations, the prefixes still possible at the end of
+# this block, and the number of attached groups. A group always consumes a head.
+function emit_block(borrow schema: List[Line], borrow groups: List[Group], path: Text, symbol: Text) -> Result[(Text, List[Text], UInt[64]), Text]:
     var names: Set[Text] = Set()
     var pending: List[Text] = []
     var definitions: List[Text] = []
-    var members = ["public struct Message:"]
+    var used: UInt[64] = 0
+    var result = "Message"
+    var reader = "read_message"
+    var visibility = "public "
+    if not path.is_empty():
+        result = "Group_" + symbol
+        reader = "read_group_" + symbol
+        visibility = ""
+    var members = [f"public struct {result}:"]
     var values: List[Text] = []
     var lines = [
         "",
-        "public function parse_message(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Message]:",
-        "    if begin > end or end > raw.byte_length():",
-        "        return None",
-        "    var pos = begin"]
+        f"{visibility}function {reader}(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Result[{result}, MessageError]:"]
+    var scope = ""
+    var namespace = ""
+    if path.is_empty():
+        lines.append("    if begin > end or end > raw.byte_length():")
+        lines.append("        return Err(MessageError(begin, \"<window>\"))")
+        lines.append("    var pos = begin")
+    else:
+        scope = path + "."
+        # Uppercase separator cannot occur in a normalized line name.
+        namespace = symbol + "_Child_"
+        members.append(f"    head: Line_{symbol}")
+        members.append("    next: UInt[64]")
+        values = ["head", "pos"]
+        lines.append(f"    val head = parse_line_{symbol}(raw, begin, end).ok_or(MessageError(begin, \"{path}\"))?")
+        lines.append("    var pos = head.next")
     for (i, line) in enumerate(schema):
         val key = line.name.ascii_lower()
         if not valid(key.encode_utf8()) or not names.add(key):
@@ -322,12 +360,25 @@ public function generate_message(borrow schema: List[Line]) -> Result[Text, Text
             if prior.starts_with(line.prefix) or line.prefix.starts_with(prior):
                 return Err(f"ambiguous line prefixes at {line.name}")
         val id = identifier(key)
-        val kind = identifier(key, "Line_")
-        val parser = identifier(key, "parse_line_")
+        val full = scope + key
+        val code = identifier(key, namespace)
+        val parser = "parse_line_" + code
         val width = line.prefix.byte_length()
         val present = f"end - pos >= {width} and raw.find(b\"{literal}\", pos, pos + {width}).is_some()"
-        val call = f"{parser}(raw, pos, end)?"
+        var kind = "Line_" + code
+        val error = f"MessageError(pos, \"{full}\")"
+        var call = f"{parser}(raw, pos, end).ok_or({error})?"
         definitions.append(emit_line(line.parts, kind, parser, line.prefix)?)
+        var tails: List[Text] = []
+        for group in groups:
+            if group.parent.ascii_lower() == full:
+                val (source, suffix, attached) = emit_block(group.lines, groups, full, code)?
+                used += attached + 1
+                definitions.append(source)
+                tails = suffix
+                kind = "Group_" + code
+                call = f"read_group_{code}(raw, pos, end)?"
+                break
         values.append(id)
         match line.count:
             case Occurs.Once:
@@ -346,6 +397,10 @@ public function generate_message(borrow schema: List[Line]) -> Result[Text, Text
             case Occurs.Repeat(low, high):
                 if high == 0 or low > high:
                     return Err(f"invalid line count for {line.name}")
+                if high > 1:
+                    for tail in tails:
+                        if tail.starts_with(line.prefix) or line.prefix.starts_with(tail):
+                            return Err(f"ambiguous repeated group at {full}")
                 if low > 0:
                     pending = []
                 if low != high:
@@ -358,10 +413,12 @@ public function generate_message(borrow schema: List[Line]) -> Result[Text, Text
                 lines.append(f"        {id}.append(item)")
                 if low > 0:
                     lines.append(f"    if {id}.length() < {low}:")
-                    lines.append("        return None")
-    lines.append("    if pos != end:")
-    lines.append("        return None")
+                    lines.append(f"        return Err({error})")
+        pending = pending + tails
+    if path.is_empty():
+        lines.append("    if pos != end:")
+        lines.append("        return Err(MessageError(pos, \"<end>\"))")
     val args = ", ".join(values)
-    lines.append(f"    return Some(Message({args}))")
+    lines.append(f"    return Ok({result}({args}))")
     definitions.append("\n".join(members + lines))
-    return Ok("\n\n".join(definitions))
+    return Ok(("\n\n".join(definitions), pending, used))

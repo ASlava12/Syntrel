@@ -67,4 +67,30 @@ for i in range(0, 64):
     full = full + first
 assert sdp.read_session(full).is_some()
 assert sdp.read_session(full + second).is_none()
+val extra = b"i=Left and right\r\nc=IN IP4 192.0.2.2\r\n"
+val maps = b"a=rtpmap:96 L8/8000\r\na=rtpmap:97 L16/16000/2\r\n"
+val video_map = b"a=rtpmap:99 H264/90000\r\n"
+val complete = prefix + first + extra + maps + second + video_map
+if case Some(parsed) = sdp.read_session(complete):
+    val a = parsed.media[0]
+    val v = parsed.media[1]
+    assert parsed.info == Some(b"Two streams") and parsed.connection == target
+    assert a.info == Some(b"Left and right") and a.connection == Some(sdp.Address.V4(0xc0000202))
+    assert a.mappings == [sdp.Mapping(96, b"L8", 8000), sdp.Mapping(97, b"L16", 16000, Some(2))]
+    assert v.info.is_none() and v.connection.is_none()
+    assert v.mappings == [sdp.Mapping(99, b"H264", 90000)]
+else:
+    assert false
+assert sdp.read_session(prefix + first + maps + first + maps).is_some()
+for bad in [extra + extra, maps + extra, maps + maps, video_map, b"a=rtpmap:96 L16\r\n",
+            b"a=rtpmap:96 /8\r\n", b"a=rtpmap:96 L16/0\r\n", b"a=rtpmap:96 L16/8/0\r\n",
+            b"a=rtpmap:96 L16/8/2/3\r\n", b"a=rtpmap:96 L16/4294967296\r\n", b"c=IN IP6 bad\r\n"]:
+    assert sdp.read_session(prefix + first + bad).is_none()
+assert sdp.read_session(prefix + second + b"a=rtpmap:99 H264/90000/2\r\n").is_none()
+val before = b"xx" + prefix + first + extra
+val invalid = before + b"a=rtpmap:x L16/8000\r\n"
+assert sdp_line.read_message(invalid, 2, invalid.byte_length()) == Err(sdp_line.MessageError(before.byte_length(), "media.rtpmap"))
+assert sdp_line.read_message(wrapped, 2, end + 1) == Err(sdp_line.MessageError(end, "<end>"))
+assert sdp_line.read_message(wrapped, 2, 1) == Err(sdp_line.MessageError(2, "<window>"))
+assert sdp_line.read_message(prefix, 0, prefix.byte_length()) == Err(sdp_line.MessageError(prefix.byte_length(), "media"))
 console.write_line("ok")?

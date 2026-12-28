@@ -2,6 +2,10 @@
 module sdp_line
 from std import fields
 
+public struct MessageError:
+    offset: UInt[64]
+    expected: Text
+
 public struct Line_version:
     next: UInt[64]
 
@@ -215,6 +219,113 @@ public function parse_line_media(borrow raw: Bytes, begin: UInt[64], end: UInt[6
         return None
     return Some(Line_media(pos + 2, field_media, field_port, field_formats))
 
+public struct Line_media_Child_info:
+    next: UInt[64]
+    field_text: fields.Span
+
+public function parse_line_media_Child_info(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Line_media_Child_info]:
+    if begin > end or end > raw.byte_length():
+        return None
+    var pos = begin
+    if end - pos < 2 or raw.find(b"i=", pos, pos + 2).is_none():
+        return None
+    pos += 2
+    val stop_0 = fields.word_end(raw, pos, end, true)?
+    val field_text = fields.Span(pos, stop_0)
+    pos = stop_0
+    if end - pos < 2 or raw[pos] != 13 or raw[pos + 1] != 10:
+        return None
+    return Some(Line_media_Child_info(pos + 2, field_text))
+
+public struct Line_media_Child_connection:
+    next: UInt[64]
+    field_family: fields.Span
+    field_address: fields.Span
+
+public function parse_line_media_Child_connection(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Line_media_Child_connection]:
+    if begin > end or end > raw.byte_length():
+        return None
+    var pos = begin
+    if end - pos < 2 or raw.find(b"c=", pos, pos + 2).is_none():
+        return None
+    pos += 2
+    if end - pos < 2 or raw.find(b"IN", pos, pos + 2).is_none():
+        return None
+    pos += 2
+    if pos == end or raw[pos] != 32:
+        return None
+    pos += 1
+    val stop_1 = fields.word_end(raw, pos, end, false)?
+    if not ((stop_1 - pos == 3 and raw.find(b"IP4", pos, stop_1).is_some()) or (stop_1 - pos == 3 and raw.find(b"IP6", pos, stop_1).is_some())):
+        return None
+    val field_family = fields.Span(pos, stop_1)
+    pos = stop_1
+    if pos == end or raw[pos] != 32:
+        return None
+    pos += 1
+    val stop_2 = fields.word_end(raw, pos, end, false)?
+    if stop_2 == pos:
+        return None
+    val field_address = fields.Span(pos, stop_2)
+    pos = stop_2
+    if end - pos < 2 or raw[pos] != 13 or raw[pos + 1] != 10:
+        return None
+    return Some(Line_media_Child_connection(pos + 2, field_family, field_address))
+
+public struct Line_media_Child_rtpmap:
+    next: UInt[64]
+    field_payload: UInt[64]
+    field_encoding: fields.Span
+
+public function parse_line_media_Child_rtpmap(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Line_media_Child_rtpmap]:
+    if begin > end or end > raw.byte_length():
+        return None
+    var pos = begin
+    if end - pos < 9 or raw.find(b"a=rtpmap:", pos, pos + 9).is_none():
+        return None
+    pos += 9
+    val stop_0 = fields.word_end(raw, pos, end, false)?
+    val field_payload = fields.decimal(raw, pos, stop_0, 1, 3)?
+    pos = stop_0
+    if pos == end or raw[pos] != 32:
+        return None
+    pos += 1
+    val stop_1 = fields.word_end(raw, pos, end, false)?
+    if stop_1 == pos:
+        return None
+    val field_encoding = fields.Span(pos, stop_1)
+    pos = stop_1
+    if end - pos < 2 or raw[pos] != 13 or raw[pos + 1] != 10:
+        return None
+    return Some(Line_media_Child_rtpmap(pos + 2, field_payload, field_encoding))
+
+public struct Group_media:
+    head: Line_media
+    next: UInt[64]
+    field_info: Option[Line_media_Child_info]
+    field_connection: Option[Line_media_Child_connection]
+    field_rtpmap: List[Line_media_Child_rtpmap]
+
+function read_group_media(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Result[Group_media, MessageError]:
+    val head = parse_line_media(raw, begin, end).ok_or(MessageError(begin, "media"))?
+    var pos = head.next
+    var field_info: Option[Line_media_Child_info] = None
+    if end - pos >= 2 and raw.find(b"i=", pos, pos + 2).is_some():
+        val item = parse_line_media_Child_info(raw, pos, end).ok_or(MessageError(pos, "media.info"))?
+        pos = item.next
+        field_info = Some(item)
+    var field_connection: Option[Line_media_Child_connection] = None
+    if end - pos >= 2 and raw.find(b"c=", pos, pos + 2).is_some():
+        val item = parse_line_media_Child_connection(raw, pos, end).ok_or(MessageError(pos, "media.connection"))?
+        pos = item.next
+        field_connection = Some(item)
+    var field_rtpmap: List[Line_media_Child_rtpmap] = []
+    while field_rtpmap.length() < 128 and end - pos >= 9 and raw.find(b"a=rtpmap:", pos, pos + 9).is_some():
+        val item = parse_line_media_Child_rtpmap(raw, pos, end).ok_or(MessageError(pos, "media.rtpmap"))?
+        pos = item.next
+        field_rtpmap.append(item)
+    return Ok(Group_media(head, pos, field_info, field_connection, field_rtpmap))
+
 public struct Message:
     field_version: Line_version
     field_origin: Line_origin
@@ -222,34 +333,37 @@ public struct Message:
     field_info: Option[Line_info]
     field_connection: Line_connection
     field_time: Line_time
-    field_media: List[Line_media]
+    field_media: List[Group_media]
 
-public function parse_message(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Message]:
+public function read_message(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Result[Message, MessageError]:
     if begin > end or end > raw.byte_length():
-        return None
+        return Err(MessageError(begin, "<window>"))
     var pos = begin
-    val field_version = parse_line_version(raw, pos, end)?
+    val field_version = parse_line_version(raw, pos, end).ok_or(MessageError(pos, "version"))?
     pos = field_version.next
-    val field_origin = parse_line_origin(raw, pos, end)?
+    val field_origin = parse_line_origin(raw, pos, end).ok_or(MessageError(pos, "origin"))?
     pos = field_origin.next
-    val field_name = parse_line_name(raw, pos, end)?
+    val field_name = parse_line_name(raw, pos, end).ok_or(MessageError(pos, "name"))?
     pos = field_name.next
     var field_info: Option[Line_info] = None
     if end - pos >= 2 and raw.find(b"i=", pos, pos + 2).is_some():
-        val item = parse_line_info(raw, pos, end)?
+        val item = parse_line_info(raw, pos, end).ok_or(MessageError(pos, "info"))?
         pos = item.next
         field_info = Some(item)
-    val field_connection = parse_line_connection(raw, pos, end)?
+    val field_connection = parse_line_connection(raw, pos, end).ok_or(MessageError(pos, "connection"))?
     pos = field_connection.next
-    val field_time = parse_line_time(raw, pos, end)?
+    val field_time = parse_line_time(raw, pos, end).ok_or(MessageError(pos, "time"))?
     pos = field_time.next
-    var field_media: List[Line_media] = []
+    var field_media: List[Group_media] = []
     while field_media.length() < 64 and end - pos >= 2 and raw.find(b"m=", pos, pos + 2).is_some():
-        val item = parse_line_media(raw, pos, end)?
+        val item = read_group_media(raw, pos, end)?
         pos = item.next
         field_media.append(item)
     if field_media.length() < 1:
-        return None
+        return Err(MessageError(pos, "media"))
     if pos != end:
-        return None
-    return Some(Message(field_version, field_origin, field_name, field_info, field_connection, field_time, field_media))
+        return Err(MessageError(pos, "<end>"))
+    return Ok(Message(field_version, field_origin, field_name, field_info, field_connection, field_time, field_media))
+
+public function parse_message(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Message]:
+    return read_message(raw, begin, end).ok()

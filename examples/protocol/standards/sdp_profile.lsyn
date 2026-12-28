@@ -1,4 +1,4 @@
-from std.fieldgen import Part, Item, Line, Occurs, generate_message
+from std.fieldgen import Part, Item, Line, Group, Occurs, generate_message
 
 # SDP m= line, single port, audio/video RTP/AVP profile.
 const MEDIA = [
@@ -18,9 +18,14 @@ const SESSION = [
     Line("time", "t=", [Part.Literal("0"), Part.Literal("0")]),
     Line("media", "m=", MEDIA, Occurs.Repeat(1, 64))]
 
+const DETAILS = Group("media", [
+    Line("info", "i=", [Part.Rest("text")], Occurs.Optional),
+    Line("connection", "c=", [Part.Literal("IN"), FAMILY, Part.Word("address")], Occurs.Optional),
+    Line("rtpmap", "a=rtpmap:", [Part.Decimal("payload", 1, 3), Part.Word("encoding")], Occurs.Repeat(0, 128))])
+
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
-    match generate_message(SESSION):
+    match generate_message(SESSION, [DETAILS]):
         case Err(reason):
             stderr.write_line(reason)?
             return Ok(ExitStatus(2))

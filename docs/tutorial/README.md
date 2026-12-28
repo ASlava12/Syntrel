@@ -1751,6 +1751,46 @@ else:
 
 В [контракте сеанса SDP](../../examples/protocol/standards/sdp_profile.lsyn) повторяются строки медиапотоков. [Обработчик](../../examples/protocol/standards/sdp.lsyn) отдельно проверяет адреса и диапазоны значений.
 
+### Как привязать строки к родительской записи
+
+Добавим к каждой строке потока `m=` необязательное описание `i=`. Для краткости в учебном фрагменте сохраним остаток строки потока целиком.
+
+```lsyn
+from std.fieldgen import Group, Line, Part, Occurs, generate_message
+
+val streams = Line("media", "m=", [Part.Rest("value")], Occurs.Repeat(1, 64))
+val details = Group("media", [
+    Line("info", "i=", [Part.Rest("text")], Occurs.Optional)])
+
+match generate_message([streams], [details]):
+    case Ok(source):
+        console.write_line("module streams\nfrom std import fields\n")?
+        console.write_line(source)?
+    case Err(reason):
+        console.write_line(reason)?
+```
+
+Сохраните вывод в `streams.lsyn`. У каждой группы есть `head` с родительской строкой и `next` со смещением сразу за всей группой. Дочерние строки принадлежат только текущему потоку.
+
+```lsyn
+import streams
+
+val data = b"m=audio 9 RTP/AVP 0\r\ni=Voice\r\nm=video 7 RTP/AVP 99\r\n"
+if case Some(message) = streams.parse_message(data, 0, data.byte_length()):
+    assert message.field_media[0].field_info.is_some()
+    assert message.field_media[1].field_info.is_none()
+else:
+    assert false
+
+val bad = b"m=audio 9 RTP/AVP 0\r\ni=Voice\n"
+val result = streams.read_message(bad, 0, bad.byte_length())
+assert result == Err(streams.MessageError(21, "media.info"))
+```
+
+Если нужна диагностика, вызовите `read_message`. Поле `offset` указывает на начало строки в байтах от начала буфера. В `expected` записан путь ожидаемой строки, `<window>` при неверных границах или `<end>` при лишних данных. Простой вызов `parse_message` по-прежнему возвращает `Option`.
+
+Для следующего уровня укажите путь к родителю через точку, например `Group("media.track", ...)`, если группа `media` содержит строку `track`. Порядок объявления групп не влияет на порядок строк внутри сообщения.
+
 ### Как задать правила заголовков HTTP/1.1
 
 В Edge профиль запроса задаётся в [request.lsyn](../../examples/edge/http/contract/request.lsyn). Вызов `http1()` добавляет проверку Host и Connection и отклоняет поля, объявляющие тело запроса. Для собственного профиля можно дополнить список правил.

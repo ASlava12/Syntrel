@@ -397,6 +397,7 @@
 - Правила `Part.Decimal` и `Rule.Decimal` в `std.fieldgen` возвращают `UInt[64]`. Их используют генератор нагрузки Edge и профиль RTSP OPTIONS (ADR 776).
 - В `std.fieldgen` появились `Part.OneOf` и `Part.Repeat`. [Пример SDP](examples/protocol/standards/sdp_profile.lsyn) описывает строки аудио и видео для RTP/AVP (ADR 777).
 - `std.fieldgen.generate_message` создаёт парсер упорядоченных строк CRLF. В примере SDP появилась функция `read_session`. Для отдельной строки доступна прежняя `read_media`, а сгенерированная `sdp_line.parse_line` заменена на `parse_line_media` (ADR 778).
+- `std.fieldgen.Group` связывает строки с родительской записью. Сгенерированный `read_message` сообщает путь и смещение строки при ошибке. Профиль SDP читает параметры каждого потока и `a=rtpmap:` (ADR 779).
 
 ## 0.3.2 · 25 декабря 2026
 
