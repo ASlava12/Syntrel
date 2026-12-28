@@ -1,5 +1,6 @@
 module coap
 import ws
+from std import bytes
 from ws import Action, Message, BinaryAction
 
 const GET: UInt[8] = 1  # 0.01
@@ -8,6 +9,9 @@ const CHANGED: UInt[8] = 68  # 2.04
 const UNSUPPORTED_FORMAT: UInt[8] = 143  # 4.15
 const CONTENT: UInt[8] = 69  # 2.05
 const BAD_OPTION: UInt[8] = 130  # 4.02
+const NOT_ACCEPTABLE: UInt[8] = 134  # 4.06
+const PLAIN: UInt[64] = 0
+const OCTETS: UInt[64] = 42
 const NOT_FOUND: UInt[8] = 132  # 4.04
 const METHOD_NOT_ALLOWED: UInt[8] = 133  # 4.05
 const CSM: UInt[8] = 225  # 7.01
@@ -22,7 +26,7 @@ struct Field:
     @extended(4, 13, UInt[8], UInt[16], offset)
     delta: UInt[32]
     @extended(4, 13, UInt[8], UInt[16], offset)
-    size: UInt[32]
+    size: UInt[64]
     @length(size)
     value: Bytes
 
@@ -40,15 +44,18 @@ struct Packet:
     payload: Bytes
 
 public struct Peer:
+    module host: Text
     var value: Bytes = b""
     var ready: Bool = false
     var limit: UInt[64] = 1152
 
 struct Options:
+    var host: Option[Text] = None
     var limit: Option[UInt[64]] = None
     var critical: Bool = false
     var path: Option[Bytes] = None
-    var format: Option[Bytes] = None
+    var format: Option[UInt[64]] = None
+    var accept: Option[UInt[64]] = None
 
 function options(code: UInt[8], borrow fields: List[Field]) -> Option[Options]:
     var result = Options()
@@ -58,12 +65,14 @@ function options(code: UInt[8], borrow fields: List[Field]) -> Option[Options]:
         if number > 65535:
             return None
         if code == CSM and number == 2:
-            if field.size > 4 or result.limit.is_some():
+            if result.limit.is_some():
                 return None
-            var limit: UInt[64] = 0
-            for octet in field.value:
-                limit = limit * 256 + (octet as UInt[64])
-            result.limit = Some(limit)
+            result.limit = Some(bytes.decode_uint_be(field.value, 4)?)
+        elif code < 32 and number == 3:
+            if result.host.is_some() or field.size == 0 or field.size > 255:
+                result.critical = true
+            else:
+                result.host = Some(field.value.decode_utf8().ok()?.ascii_lower())
         elif code < 32 and number == 11:
             # Only a single Uri-Path segment can match /value.
             if result.path.is_some():
@@ -72,8 +81,14 @@ function options(code: UInt[8], borrow fields: List[Field]) -> Option[Options]:
                 result.path = Some(field.value)
         elif code < 32 and number == 12:
             if result.format.is_some() or field.size > 2:
-                return None
-            result.format = Some(field.value)
+                result.critical = true
+            else:
+                result.format = bytes.decode_uint_be(field.value, 2)
+        elif code < 32 and number == 17:
+            if result.accept.is_some() or field.size > 2:
+                result.critical = true
+            else:
+                result.accept = bytes.decode_uint_be(field.value, 2)
         elif number % 2 == 1:
             result.critical = true
     return Some(result)
@@ -99,7 +114,7 @@ function handle(inout peer: Peer, p: Packet) -> Decision:
         if p.code == PONG:
             return BinaryAction::[Packet].Skip
         var code: UInt[8] = METHOD_NOT_ALLOWED
-        var fields: List[Field] = []
+        var representation: Option[UInt[64]] = None
         var payload = b""
         if p.code == PING:
             code = PONG
@@ -107,24 +122,31 @@ function handle(inout peer: Peer, p: Packet) -> Decision:
             return invalid
         elif opts.critical:
             code = BAD_OPTION
+        elif opts.host.value_or(peer.host) != peer.host:
+            # Never switch virtual hosts after the HTTP Upgrade.
+            code = NOT_FOUND
         elif opts.path == Some(b"value"):
             if p.code == PUT:
-                val format = opts.format.value_or(b"\x2a")
-                if format == b"\x2a" or format == b"\x00\x2a":
+                if opts.format.value_or(OCTETS) == OCTETS:
                     peer.value = p.payload
                     code = CHANGED
                 else:
                     code = UNSUPPORTED_FORMAT
             elif p.code == GET:
-                code = CONTENT
-                fields.append(Field(12, 1, b"\x2a"))
+                representation = Some(OCTETS)
                 payload = peer.value
         elif opts.path.is_some():
             code = NOT_FOUND
         elif p.code == GET:
-            code = CONTENT
-            fields.append(Field(12, 0, b""))
+            representation = Some(PLAIN)
             payload = b"ready"
+        var fields: List[Field] = []
+        if case Some(format) = representation:
+            if opts.accept.value_or(format) != format:
+                return BinaryAction::[Packet].Reply(Packet(0, p.tkl, NOT_ACCEPTABLE, p.token, [], b""))
+            val raw = bytes.encode_uint_be(format)
+            fields.append(Field(12, raw.byte_length(), raw))
+            code = CONTENT
         return BinaryAction::[Packet].Reply(Packet(0, p.tkl, code, p.token, fields, payload))
     return invalid
 
@@ -140,5 +162,5 @@ function receive(inout peer: Peer, message: Message) -> Action:
             return Action.Close(1009, "")
     return action
 
-public function protocol() -> ws.Protocol[Peer]:
-    return ws.Protocol(Some(b"coap"), Peer(), receive, Some(Message.BinaryMessage(b"\x00\xe1")))
+public function protocol(host: Text) -> ws.Protocol[Peer]:
+    return ws.Protocol(Some(b"coap"), Peer(host.ascii_lower()), receive, Some(Message.BinaryMessage(b"\x00\xe1")))

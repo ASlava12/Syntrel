@@ -1,5 +1,24 @@
 module std.bytes
 
+## Unsigned big-endian field with an external length. Empty means zero.
+public function decode_uint_be(borrow data: Bytes, max_bytes: UInt[64] = 8) -> Option[UInt[64]]:
+    effects []
+    if data.byte_length() > max_bytes or data.byte_length() > 8:
+        return None
+    var value: UInt[64] = 0
+    for octet in data:
+        value = value * 256 + (octet as UInt[64])
+    return Some(value)
+
+## Shortest unsigned big-endian field, with no length prefix or leading zeroes.
+public function encode_uint_be(value: UInt[64]) -> Bytes:
+    effects []
+    val raw = value.to_be_bytes()
+    var start: UInt[64] = 0
+    while start < 8 and raw[start] == 0:
+        start += 1
+    return raw[start:]
+
 public struct Split:
     module data: Bytes
     module separator: Bytes

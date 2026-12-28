@@ -195,6 +195,17 @@ def coap(addr, server, manifest, native):
                               (put + b"\x11\x2a\xff" + data, b"\x01\x44b"),
                               (put + b"\x11\xff\xffbad", b"\x01\x8fb"),
                               (get, content + b"\xff" + data),
+                              (b"\x00\x01\x3aALPHA.test", b"\x00\x45\xc0\xffready"),
+                              (b"\x00\x03\x39beta.test\x85value\xffbad", b"\x00\x84"),
+                              (b"\x00\x01\x3aalpha.test\x0aalpha.test", b"\x00\x82"),
+                              (get + b"\x61\x2a", content + b"\xff" + data),
+                              (get + b"\x62\x00\x2a", content + b"\xff" + data),
+                              (get + b"\x60", b"\x01\x86a"),
+                              (get + b"\x60\x00", b"\x01\x82a"),
+                              (get + b"\x63\x00\x00\x2a", b"\x01\x82a"),
+                              (b"\x00\x01\xd0\x04", b"\x00\x45\xc0\xffready"),
+                              (b"\x00\x01\xd1\x04\x2a", b"\x00\x86"),
+                              (b"\x00\x01\xb1x\x60", b"\x00\x84"),
                               (get + b"\x01x", b"\x01\x84a")]:
             exchange(peer, packet(130, query), packet(130, answer, False))
         with connect(addr) as other:

@@ -121,6 +121,18 @@ curl --http1.1 -i -H 'Host: alpha.test' -H 'Origin: http://alpha.test' \
 | `00 03 b5 76 61 6c 75 65 11 2a ff ff 41` | `00 44` | PUT /value сохраняет два байта ff 41 |
 | `00 01 b5 76 61 6c 75 65` | `00 45 c1 2a ff ff 41` | GET /value возвращает сохранённые байты |
 
+Опция Accept позволяет клиенту выбрать формат. Для корня доступен text/plain (0), для /value — application/octet-stream (42). Если формат недоступен, сервер возвращает 4.06. При явном Uri-Host сервер проверяет совпадение с доменом маршрута без учёта регистра ASCII. Другой домен получает 4.04 и не меняет значение.
+
+Для дополнительной проверки [независимым клиентом](../../compiler/tests/interop_coap.py) выполните из корня репозитория следующие команды. Внешние библиотеки нужны только этому тесту.
+
+~~~sh
+python3 -m venv /tmp/syntrel-coap
+/tmp/syntrel-coap/bin/python -m pip install aiocoap==0.4.18 websockets==17.4
+/tmp/syntrel-coap/bin/python compiler/tests/interop_coap.py build-lsyn/compiler/syntrel
+~~~
+
+Тест использует путь /.well-known/coap, передаёт разрешённый Origin и направляет alpha.test на петлевой интерфейс. Кодирование, токены и обработку ответов выполняет aiocoap.
+
 ### HTTP/2 на локальном сокете
 
 [Отдельный стенд](http/http2/local.lsyn) на Syntrel принимает HTTP/2 сразу после установки TCP-соединения. Из корня репозитория запустите его в первом терминале.

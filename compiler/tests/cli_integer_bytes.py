@@ -52,6 +52,25 @@ with tempfile.TemporaryDirectory() as work:
                     [cli, 'build', source, binary], [binary]):
             subprocess.run(cmd, check=True, timeout=30)
 
+    # Fields whose width is supplied by the containing protocol, including
+    # zero encoded as an empty sequence and nonminimal zero-padded input.
+    program = ['from std import bytes', '@entry', 'function main():',
+               '    assert bytes.decode_uint_be(b"", 0) == Some(0)',
+               '    assert bytes.decode_uint_be(b"123456789", 9) == None']
+    for size in range(9):
+        low = 1 << (8 * (size - 1)) if size else 0
+        high = (1 << (8 * size)) - 1
+        for n in sorted({low, high, (low + high) // 2}):
+            raw = literal(n.to_bytes(size, 'big'))
+            padded = literal(n.to_bytes(8, 'big'))
+            program += [f'    assert bytes.encode_uint_be({n}) == {raw}',
+                        f'    assert bytes.decode_uint_be({raw}, {size}) == Some({n})',
+                        f'    assert bytes.decode_uint_be({padded}) == Some({n})']
+            if size:
+                program.append(f'    assert bytes.decode_uint_be({raw}, {size - 1}) == None')
+    source.write_text('\n'.join(program) + '\n')
+    execute()
+
     for widths in [(1, 7, 8, 9), (12, 16, 24, 32), (63, 64, 65), (128, 129, 257)]:
         program = ['@entry', 'function main():']
         for width in widths:
