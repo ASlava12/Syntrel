@@ -1,0 +1,28 @@
+module incoming
+import control
+import frame
+
+# Bytes consumed since the last WINDOW_UPDATE. The peer starts with 65535.
+public struct Body:
+    method: Bytes
+    expected: Option[UInt[64]]
+    var count: UInt[64]
+    var debt: UInt[64]
+
+public function length(borrow raw: Bytes) -> Option[UInt[64]]:
+    if raw.is_empty():
+        return None
+    var n: UInt[64] = 0
+    for byte in raw:
+        if byte < 48 or byte > 57:
+            return None
+        val digit = (byte as UInt[64]) - 48
+        if n > 1844674407370955161 or (n == 1844674407370955161 and digit > 5):
+            return None
+        n = n * 10 + digit
+    return Some(n)
+
+public function update(id: UInt[31], consumed: UInt[64]) -> Result[Bytes, control.Fault]:
+    val amount = consumed.try_as::[UInt[31]]().ok().ok_or(control.Fault.FrameSize)?
+    val payload = control.Payload.Update(control.Window(0, amount))
+    return control.encode(control.Packet(frame.Header(4, 8, 0, 0, id), payload))

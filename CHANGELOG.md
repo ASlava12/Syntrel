@@ -383,6 +383,7 @@
 - В примере Edge добавлено [кодирование блоков заголовков HTTP/2](examples/edge/http/http2/outgoing.lsyn) с учётом настроек другой стороны (ADR 762).
 - В примере Edge реализован [учёт окон отправки HTTP/2](examples/edge/http/http2/response.lsyn), включая изменения SETTINGS, возобновление после WINDOW_UPDATE и отмену ответа через RST_STREAM (ADR 763).
 - В Edge добавлен [локальный сервер HTTP/2](examples/edge/README.md#http2-на-локальном-сокете) с фиксированными ответами GET и HEAD через `std.net` (ADR 764).
+- Локальный стенд HTTP/2 принимает POST без накопления тела и проверяет `content-length` отдельно для каждого потока (ADR 765).
 
 ## 0.3.2 · 25 декабря 2026
 

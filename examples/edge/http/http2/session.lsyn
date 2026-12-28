@@ -4,10 +4,15 @@ import control
 import fragments
 import frame
 import hpack_decode
+import incoming
 import response
 import settings
 
-# Local HTTP/2 prior-knowledge test profile. No TLS, Upgrade or request bodies.
+# Local HTTP/2 prior-knowledge test profile. No TLS or Upgrade.
+public struct Pending:
+    module body: Bytes
+    module offset: UInt[64]
+
 public struct State:
     module var buffer: Bytes
     module var preface: Bool
@@ -16,10 +21,12 @@ public struct State:
     module var last: UInt[31]
     module var decoder: hpack_decode.Decoder
     module var sender: response.Connection
-    module var pending: Index[UInt[31], UInt[64]]
+    module var pending: Index[UInt[31], Pending]
+    module var reading: Index[UInt[31], incoming.Body]
+    module var debt: UInt[64]
 
 public function create() -> State:
-    return State(b"", false, false, false, 0, hpack_decode.decoder(), response.connection(), Index())
+    return State(b"", false, false, false, 0, hpack_decode.decoder(), response.connection(), Index(), Index(), 0)
 
 public enum Fault:
     Protocol
@@ -44,21 +51,22 @@ function reset(inout state: State, id: UInt[31], code: UInt[32]) -> Result[Bytes
     val packet = control.Packet(frame.Header(4, 3, 0, 0, id), control.Payload.Reset(code))
     response.receive(inout state.sender, packet).map_error(_ => Fault.Protocol)?
     ignore state.pending.remove(id)
+    ignore state.reading.remove(id)
     return control.encode(packet).map_error(_ => Fault.Protocol)
 
 function flush(inout state: State, id: UInt[31]) -> Result[Bytes, Fault]:
-    val body = b"Edge\n"
-    var offset = state.pending.get(id).value_or(0)
+    val reply = state.pending.remove(id).ok_or(Fault.Protocol)?
+    val body = reply.body
+    var offset = reply.offset
     var wire = b""
     while offset < body.byte_length():
         match response.send(inout state.sender, id, body, offset).map_error(_ => Fault.Protocol)?:
             case None:
-                ignore state.pending.put(id, offset)
+                ignore state.pending.put(id, Pending(body, offset))
                 return Ok(wire)
             case Some((part, next)):
                 wire = wire + part
                 offset = next
-    ignore state.pending.remove(id)
     return Ok(wire)
 
 function resume(inout state: State) -> Result[Bytes, Fault]:
@@ -68,15 +76,74 @@ function resume(inout state: State) -> Result[Bytes, Fault]:
         parts.append(flush(inout state, id)?)
     return Ok(b"".join(parts))
 
+function answer(inout state: State, id: UInt[31], borrow upload: incoming.Body) -> Result[Bytes, Fault]:
+    if upload.expected.value_or(upload.count) != upload.count:
+        return reset(inout state, id, 1)
+    val method = upload.method
+    if method != b"GET" and method != b"HEAD" and method != b"POST":
+        return response.headers(inout state.sender, id, [field(b":status", b"405"), field(b"allow", b"GET, HEAD, POST")], true).map_error(_ => Fault.Protocol)
+    val head = method == b"HEAD"
+    var body = b"Edge\n"
+    if method == b"POST":
+        body = f"{upload.count}\n".encode_utf8()
+    val headers = [field(b":status", b"200"), field(b"content-type", b"text/plain"), field(b"content-length", f"{body.byte_length()}".encode_utf8())]
+    val wire = response.headers(inout state.sender, id, headers, head).map_error(_ => Fault.Protocol)?
+    if head:
+        return Ok(wire)
+    ignore state.pending.put(id, Pending(body, 0))
+    return Ok(wire + flush(inout state, id)?)
+
+function consume(inout state: State, borrow part: fragments.Piece, width: UInt[64], inout due: List[UInt[31]]) -> Result[Bytes, Fault]:
+    val id = part.stream
+    if id > state.last or (id & 1) == 0:
+        return Err(Fault.Protocol)
+    state.debt += width
+    if state.debt > 65535:
+        return Err(Fault.Flow)
+    var upload = match state.reading.remove(id):
+        case None:
+            if state.pending.get(id).is_some():
+                return reset(inout state, id, 5)
+            # In-flight DATA after reset still consumes connection credit.
+            return Ok(b"")
+        case Some(found):
+            found
+    upload.debt += width
+    if upload.debt > 65535:
+        return reset(inout state, id, 3)
+    val size = part.content.byte_length()
+    if size > (18446744073709551615 as UInt[64]) - upload.count:
+        return reset(inout state, id, 1)
+    upload.count += size
+    if upload.count > upload.expected.value_or(upload.count):
+        return reset(inout state, id, 1)
+    if (part.flags & 1) != 0:
+        return answer(inout state, id, upload)
+    if upload.debt >= 32768 and upload.debt - width < 32768:
+        due.append(id)
+    ignore state.reading.put(id, upload)
+    return Ok(b"")
+
 function request(inout state: State, borrow block: fragments.Block) -> Result[Bytes, Fault]:
     val id = block.stream
-    response.accept(inout state.sender, id).map_error(_ => Fault.Protocol)?
-    state.last = id
+    val current = state.reading.remove(id)
+    if current.is_none():
+        response.accept(inout state.sender, id).map_error(_ => Fault.Protocol)?
+        state.last = id
     val fields = hpack_decode.decode(inout state.decoder, block.compressed).map_error(_ => Fault.Compression)?
-    if not block.end_stream:
-        return reset(inout state, id, 8)
-    if state.pending.length() >= 64:
+    match current:
+        case Some(upload):
+            if not block.end_stream:
+                return reset(inout state, id, 1)
+            for item in fields:
+                if item.name.starts_with(b":") or item.name == b"content-length":
+                    return reset(inout state, id, 1)
+            return answer(inout state, id, upload)
+        case None:
+            pass
+    if state.pending.length() + state.reading.length() >= 64:
         return reset(inout state, id, 7)
+    var expected: Option[UInt[64]] = None
     var method: Option[Bytes] = None
     var path = false
     var scheme = false
@@ -98,16 +165,19 @@ function request(inout state: State, borrow block: fragments.Block) -> Result[By
                 return reset(inout state, id, 1)
         else:
             regular = true
+            if item.name == b"content-length":
+                if expected.is_some():
+                    return reset(inout state, id, 1)
+                expected = incoming.length(item.value)
+                if expected.is_none():
+                    return reset(inout state, id, 1)
     if not path or not scheme or method.is_none():
         return reset(inout state, id, 1)
-    if method != Some(b"GET") and method != Some(b"HEAD"):
-        return response.headers(inout state.sender, id, [field(b":status", b"405"), field(b"allow", b"GET, HEAD")], true).map_error(_ => Fault.Protocol)
-    val head = method == Some(b"HEAD")
-    val headers = [field(b":status", b"200"), field(b"content-type", b"text/plain"), field(b"content-length", b"5")]
-    val wire = response.headers(inout state.sender, id, headers, head).map_error(_ => Fault.Protocol)?
-    if head:
-        return Ok(wire)
-    return Ok(wire + flush(inout state, id)?)
+    val upload = incoming.Body(method.ok_or(Fault.Protocol)?, expected, 0, 0)
+    if block.end_stream:
+        return answer(inout state, id, upload)
+    ignore state.reading.put(id, upload)
+    return Ok(b"")
 
 function change(inout state: State, borrow message: settings.Settings) -> Result[Bytes, Fault]:
     if message.ack:
@@ -132,6 +202,7 @@ function command(inout state: State, borrow packet: control.Packet) -> Result[By
         case control.Payload.Reset(_):
             response.receive(inout state.sender, packet).map_error(_ => Fault.Protocol)?
             ignore state.pending.remove(id)
+            ignore state.reading.remove(id)
         case control.Payload.Update(_):
             match response.receive(inout state.sender, packet):
                 case Err(response.Fault.FlowControl):
@@ -159,6 +230,7 @@ function settings_fault(problem: settings.Fault) -> Fault:
             Fault.Protocol
 
 function process(inout state: State, borrow data: Bytes, inout parts: List[Bytes]) -> Result[Bool, Fault]:
+    var due: List[UInt[31]] = []
     var cursor: UInt[64] = 0
     if not state.preface:
         val magic = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
@@ -222,10 +294,22 @@ function process(inout state: State, borrow data: Bytes, inout parts: List[Bytes
         if width > data.byte_length() - first:
             break
         if h.kind == 0:
-            return Err(Fault.Protocol)
+            val (part, next) = fragments.scan(data, cursor).map_error(e => frame_error(e))?.ok_or(Fault.FrameSize)?
+            parts.append(consume(inout state, part, width, inout due)?)
         if h.kind == 2 and (h.stream == 0 or width != 5):
             return Err(Fault.Protocol)
         cursor = first + width
+    # Do not credit frames in this batch against updates still waiting to be sent.
+    if state.debt >= 32768:
+        parts.append(incoming.update(0, state.debt).map_error(_ => Fault.Flow)?)
+        state.debt = 0
+    for id in due:
+        match state.reading.get(id):
+            case None:
+                pass
+            case Some(upload):
+                parts.append(incoming.update(id, upload.debt).map_error(_ => Fault.Flow)?)
+                ignore state.reading.put(id, incoming.Body(upload.method, upload.expected, upload.count, 0))
     state.buffer = data[cursor:]
     return Ok(false)
 
