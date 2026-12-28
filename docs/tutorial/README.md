@@ -1832,7 +1832,49 @@ assert codecs.read_message(bad, 0, bad.byte_length()) == Err(codecs.MessageError
 
 `Item.Positive` принимает целое число от 1 до указанного максимума без знака и ведущих нулей. Для чисел с ведущими нулями используйте `Item.Decimal`. В [профиле SDP](../../examples/protocol/standards/sdp_profile.lsyn) имя кодека дополнительно ограничено набором символов через `Item.Charset`.
 
-Разделитель занимает один печатный байт ASCII без пробела. Он не экранируется внутри значения. Необязательные компоненты идут в конце. При `L16/16000` поле каналов равно `None`, а при `L16/16000/` парсер ожидает число после последнего разделителя и возвращает ошибку.
+Каждый разделитель занимает один печатный байт ASCII без пробела. Если указан один знак, он повторяется между всеми компонентами. Он не экранируется внутри значения. Необязательные компоненты идут в конце. При `L16/16000` поле каналов равно `None`, а при `L16/16000/` парсер ожидает число после последнего разделителя и возвращает ошибку.
+
+### Как разобрать составное значение заголовка
+
+`Rule.Value` применяет правила `Part` к значению после двоеточия. Например, в `Content-Range: bytes 0-9/10` единица измерения отделена пробелом, а числа разделены дефисом и косой чертой. В `Part.Joined("-/", ...)` каждому промежутку между компонентами соответствует свой знак.
+
+```lsyn
+from std.fieldgen import Component, Field, Item, Part, Rule, generate
+
+val number = Item.Decimal(1, 20)
+val interval = Part.Joined("-/", [
+    Component("first", number),
+    Component("last", number),
+    Component("total", number)])
+val rules = [Field("Content-Range", Rule.Value([Part.Word("unit"), interval]))]
+
+match generate(rules):
+    case Ok(source):
+        console.write_line("module ranges\nfrom std import fields\n")?
+        console.write_line(source)?
+    case Err(reason):
+        console.write_line(reason)?
+```
+
+Сохраните вывод в `ranges.lsyn` и проверьте границы диапазона. Для последнего поля завершающий CRLF не входит в передаваемый блок.
+
+```lsyn
+import ranges
+
+val data = b"Content-Range: bytes 0-9/10"
+if case Some(headers) = ranges.parse_fields(data, 0, data.byte_length()):
+    val part = headers.field_content_range
+    val unit = part.field_unit
+    assert data.eq_ignore_ascii_case(b"bytes", unit.begin, unit.end)
+    assert part.field_first <= part.field_last and part.field_last < part.field_total
+    assert part.field_last - part.field_first + 1 == 10
+else:
+    assert false
+```
+
+Пробелы и табуляция по краям значения пропускаются. Поле `span` содержит границы значения после этой обработки. Все смещения отсчитываются от начала исходного буфера. Если поле может отсутствовать, используйте `Rule.OptionalValue` с тем же списком частей. Повторное вхождение или ошибка разбора отклоняются в обоих случаях.
+
+[Клиент Edge](../../examples/edge/http/reference/client.lsyn) дополнительно сравнивает диапазон, размер исходного файла и полученные байты с ожидаемыми.
 
 ### Как задать правила заголовков HTTP/1.1
 

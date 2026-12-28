@@ -18,6 +18,9 @@ def verify(src, expected, *args):
 with tempfile.TemporaryDirectory() as temp:
     work = Path(temp)
     client = standards.parents[1] / "edge/http/reference"
+    range_module = (client / "range_fields.lsyn").read_bytes()
+    verify(client / "range_profile.lsyn", range_module)
+    (work / "range_fields.lsyn").write_bytes(range_module)
     response_module = (client / "response_fields.lsyn").read_bytes()
     verify(client / "response_profile.lsyn", response_module)
     (work / "response_fields.lsyn").write_bytes(response_module)
@@ -44,6 +47,10 @@ assert generate_line([Part.Joined("/", [a, opt_c, b])]).is_err()
 assert generate_line([Part.Joined("/", [a, Component("b", Item.OneOf(["a/b"]))])]).is_err()
 assert generate_line([Part.Joined("/", [a, Component("b", Item.Charset("a/b"))])]).is_err()
 assert generate_line([Part.Joined("/", [a, Component("b", Item.Positive(0))])]).is_err()
+assert generate_line([Part.Joined("-/", [a, b])]).is_err()
+assert generate_line([Part.Joined("-/", [a, b, Component("last", Item.Charset("a/b"))])]).is_err()
+assert generate([Field("X", Rule.Value([]))]).is_err()
+assert generate([Field("X", Rule.OptionalValue([Part.Word("a"), Part.Word("A")]))]).is_err()
 val one = [Part.Word("text")]
 val req = Line("key", "x=", one)
 val opt = Line("opt", "x", one, Occurs.Optional)
@@ -142,6 +149,13 @@ console.write_line(generate(rules, reject_unknown = true, start_line = parts).va
                       'console.write_line(generate_line(parts).value_or(""))?\n')
     (work / "codes.lsyn").write_bytes(b"module codes\nfrom std import fields\n" +
                                      subprocess.check_output([cli, "start", joined]))
+    opt = work / "opt.lsyn"
+    opt.write_text('from std.fieldgen import Part, Item, Component, Rule, Field, generate\n'
+                   'val pair = Part.Joined("/", [Component("name", Item.Word), Component("count", Item.Charset("123"))])\n'
+                   'val rules = [Field("X", Rule.OptionalValue([pair])), Field("Y", Rule.Value([Part.Literal("ok")]))]\n'
+                   'console.write_line(generate(rules).value_or(""))?\n')
+    (work / "optional_fields.lsyn").write_bytes(b"module optional_fields\nfrom std import fields\n" +
+                                               subprocess.check_output([cli, "start", opt]))
     check = work / "check.lsyn"
     check.write_text(r'''import typed
 import open_block
@@ -149,6 +163,8 @@ import pair
 import rows
 import books
 import codes
+import range_fields
+import optional_fields
 import response_fields
 import closed_block
 from std import fields
@@ -182,6 +198,26 @@ for n in range(2 as UInt[64], 14 as UInt[64]):
 for bad in [b"A", b"A:1", b"A:10:", b"A:10:b:", b"A:10::2", b"A:10:c", b"A:10:b:0", b"B:10:b:10", b"A:10:b:1:2", b"C:10"]:
     val line = bad + b" x\r\n"
     assert codes.parse_line(line, 0, line.byte_length()).is_none()
+val ranged = b"xx\tbytes 00-09/10 \tzz"
+val parsed = range_fields.Value_content_range(fields.Span(3, 17), fields.Span(3, 8), 0, 9, 10)
+assert range_fields.parse_value_content_range(ranged, 2, 19) == Some(parsed)
+assert range_fields.parse_value_content_range(ranged, 2, 17) == Some(parsed)
+assert range_fields.parse_value_content_range(ranged, 2, 20).is_none()
+assert range_fields.parse_value_content_range(ranged, 2, 1).is_none()
+assert range_fields.parse_value_content_range(ranged, 2, 22).is_none()
+for tail in [b"0/9-10", b"0-9-10", b"0/9/10", b"-9/10", b"0-/10", b"0-9/", b"0-9/*", b"0-9/10/2", b"0 -9/10", b"0-9/10\r\n", b"0-9/18446744073709551616"]:
+    val bad = b"bytes " + tail
+    assert range_fields.parse_value_content_range(bad, 0, bad.byte_length()).is_none()
+val only = b"Y: ok"
+assert optional_fields.parse_fields(only, 0, 5) == Some(optional_fields.Fields(None, optional_fields.Value_y(fields.Span(3, 5))))
+val both = b"Y: ok\r\nX: a/1231"
+if case Some(result) = optional_fields.parse_fields(both, 0, 15):
+    assert result.field_x == Some(optional_fields.Value_x(fields.Span(10, 15), fields.Span(10, 11), fields.Span(12, 15)))
+else:
+    assert false
+for extra in [b"X:a/1\r\nx:a/1", b"X: a/0", b"X:", b"X:a/1 b", b"X:a/\t1", b"X: a/1\r\nY:ok"]:
+    val bad = only + b"\r\n" + extra
+    assert optional_fields.parse_fields(bad, 0, bad.byte_length()).is_none()
 val options = b"xxa\\\"b AB a\r\nnext"
 assert closed_block.parse_line(options, 2, options.byte_length()) == Some(closed_block.StartLine(13, [fields.Span(7, 9), fields.Span(10, 11)]))
 for tail in [b" ", b" AB ", b" A  B", b" A A A", b" ABC", b" aB", b"\tA", b" B"]:

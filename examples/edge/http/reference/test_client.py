@@ -17,7 +17,7 @@ body = b"\x00\xffresult"
 head = b"HTTP/1.1 200 OK\r\ncOntEnt-Length: 8\r\n\r\n"
 
 
-def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds, startup=False):
+def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds, startup=False, requested=None):
     with sock:
         sock.settimeout(10)
         frames = 0
@@ -31,6 +31,13 @@ def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds, st
             if not kinds[index]:
                 request = base + headers + b"\r\n"
         batch = request * depth
+        response = head.replace(b": 8", f": {len(payload)}".encode())
+        if requested is not None:
+            first, last = requested
+            total = len(payload)
+            payload = payload[first:last + 1]
+            response = (f"HTTP/1.1 206 Partial Content\r\nContent-Length: {len(payload)}\r\n"
+                        f"cONTENT-rANGE:\tByTeS {first}-{last}/{total} \t\r\n\r\n").encode()
         while True:
             data = prefix if not frames else bytearray()
             while len(data) < len(batch):
@@ -53,7 +60,7 @@ def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds, st
                     assert warm.is_set(), "measured request before all workers warmed up"
             if delayed and frames == 100 and (kinds is None or kinds[index]):
                 time.sleep(0.06)
-            prefix = head.replace(b": 8", f": {len(payload)}".encode())
+            prefix = response
             reply = (prefix + payload) * depth
             if startup and frames == 0 and index == 0:
                 # The metric must include the final byte of the whole first
@@ -73,6 +80,10 @@ def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds, st
 def check(command, count=1, depth=1, stats=False, profile=(), broken=None, payload=body, delayed=False, threads=1, cpu=False, startup=False):
     path.write_bytes(payload)
     extra = headers if profile == ("headers",) else b""
+    requested = None
+    if profile and profile[0] == "range":
+        requested = tuple(map(int, profile[1:]))
+        extra = f"Range: bytes={requested[0]}-{requested[1]}\r\n".encode()
     kinds = [None] * count if profile and profile[0] == "mixed" else None
     if profile and profile[0] in ("field", "mixed"):
         extra = b"X-Data: " + b"x" * int(profile[-1]) + b"\r\nConnection: keep-alive\r\n"
@@ -94,7 +105,7 @@ def check(command, count=1, depth=1, stats=False, profile=(), broken=None, paylo
         with subprocess.Popen([*command, *args, *profile], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
             warm = threading.Event() if threads > 1 and depth == 1 else None
             jobs = [pool.submit(serve, listener.accept()[0], base + extra + b"\r\n", depth,
-                                broken, payload, delayed, i, warm, kinds, startup) for i in range(count)]
+                                broken, payload, delayed, i, warm, kinds, startup, requested) for i in range(count)]
             try:
                 out, err = p.communicate(timeout=20)
             finally:
@@ -178,6 +189,7 @@ with tempfile.TemporaryDirectory() as work:
     for cmd in ([cli, "start", src], [cli, "start-jit", src], [client]):
         check_stalled(cmd)
         check(cmd, startup=True)
+        check(cmd, 3, 2, profile=("range", "1", "5"), threads=2)
         check(cmd, 3, threads=2, startup=True)
         check(cmd, 7, 3, True, ("mixed", "3", "512"), threads=4, cpu=True, startup=True)
         check(cmd, delayed=True, cpu=True)
@@ -206,7 +218,18 @@ with tempfile.TemporaryDirectory() as work:
                 head[:-2] + b"Content-Length: 8\r\n\r\n" + body,
                 head[:-2] + b"Transfer-Encoding: chunked\r\n\r\n" + body):
         check([client], broken=bad)
-    for opts in (["1s", "threads", "2"], ["1s", "threads", "0"], ["0s"], ["1ms", "field", "16315"], ["1s", "pipeline", "0"]):
+    check([client], profile=("range", "7", "7"))
+    check([client], profile=("range", "0", "7"))
+    partial = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-3/8\r\nContent-Length: 3\r\n\r\n"
+    for bad in (partial.replace(b"206", b"200"), partial.replace(b"bytes", b"items"),
+                partial.replace(b"Content-Range", b"Other"),
+                partial[:-2] + b"Transfer-Encoding: chunked\r\n\r\n",
+                partial.replace(b"1-3/8", b"2-4/8"), partial.replace(b"1-3/8", b"1-3/9"),
+                partial.replace(b"1-3/8", b"1/3-8"), partial.replace(b": 3", b": 8"),
+                partial[:-2] + b"Content-Range: bytes 1-3/8\r\n\r\n"):
+        check([client], profile=("range", "1", "3"), broken=bad + body[1:4])
+    check([client], profile=("range", "1", "3"), broken=partial + b"BAD")
+    for opts in (["1s", "range", "5", "2"], ["1s", "range", "0", "8"], ["1s", "threads", "2"], ["1s", "threads", "0"], ["0s"], ["1ms", "field", "16315"], ["1s", "pipeline", "0"]):
         p = subprocess.run([client, "1", "1", path, *opts], capture_output=True, timeout=5)
         assert p.returncode == 1 and b"Usage:" in p.stderr and not p.stdout
 

@@ -1,7 +1,13 @@
 # HTTP/1.1 loopback load generator. One event queue per client thread.
 import response_fields
+import range_fields
 from std import net, list
 from std.collections import Map
+
+struct ByteRange:
+    first: UInt[64]
+    last: UInt[64]
+    total: UInt[64]
 
 struct Settings:
     port: UInt[16]
@@ -18,6 +24,7 @@ struct Settings:
     stalled: UInt[64]
     slow_body: Bytes
     body: Bytes
+    requested: Option[ByteRange]
 
 function duration_ns(text: Text) -> Option[UInt[64]]:
     val raw = text.encode_utf8()
@@ -109,7 +116,8 @@ function parse(args: List[Text]) -> Option[Settings]:
     val mixed = i + 3 == args.length() and args[i] == "mixed"
     val headers = i + 1 == args.length() and args[i] == "headers"
     val single_field = i + 2 == args.length() and args[i] == "field"
-    if i != args.length() and not (headers or mixed or single_field or stall):
+    val partial = i + 3 == args.length() and args[i] == "range"
+    if i != args.length() and not (headers or mixed or single_field or stall or partial):
         return None
     if mixed:
         field_peers = args[i + 1].parse_int::[UInt[64]]().ok()?
@@ -126,16 +134,33 @@ function parse(args: List[Text]) -> Option[Settings]:
             field_batch = repeated(field + b"\r\n", depth)
     if mixed or headers or stall:
         request = request + b"User-Agent: Syntrel-Bench/1.0\r\nAccept: text/plain, */*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n"
-    val body = files.read_bytes(args[2]).ok()?
-    return Some(Settings(port, peers, duration, threads, depth, stats, cpu, startup, repeated(request + b"\r\n", depth), field_peers, field_batch, stalled, slow_body, body))
+    var body = files.read_bytes(args[2]).ok()?
+    var requested: Option[ByteRange] = None
+    if partial:
+        val first = args[i + 1].parse_int::[UInt[64]]().ok()?
+        val last = args[i + 2].parse_int::[UInt[64]]().ok()?
+        if first > last or last >= body.byte_length():
+            return None
+        requested = Some(ByteRange(first, last, body.byte_length()))
+        request = request + f"Range: bytes={first}-{last}\r\n".encode_utf8()
+        body = body[first:last + 1]
+    return Some(Settings(port, peers, duration, threads, depth, stats, cpu, startup, repeated(request + b"\r\n", depth), field_peers, field_batch, stalled, slow_body, body, requested))
 
 # The whole header, including the status line, is compared on cache hits.
-function valid(borrow header: Bytes, size: UInt[64]) -> Bool:
+function valid(borrow header: Bytes, size: UInt[64], borrow requested: Option[ByteRange]) -> Bool:
     # consume has already located the CRLF CRLF delimiter.
     if header.byte_length() < 4:
         return false
     val end = header.byte_length() - 4
     if case Some(line) = response_fields.parse_line(header, 0, end):
+        if case Some(want) = requested:
+            if line.field_status != 206:
+                return false
+            if case Some(parsed) = range_fields.parse_fields(header, line.next, end):
+                val part = parsed.field_content_range
+                val unit = part.field_unit
+                return parsed.field_content_length == size and header.eq_ignore_ascii_case(b"bytes", unit.begin, unit.end) and part.field_first == want.first and part.field_last == want.last and part.field_total == want.total
+            return false
         if line.field_status == 200:
             if case Some(found) = response_fields.parse_fields(header, line.next, end):
                 return found.field_content_length == size
@@ -151,7 +176,7 @@ struct State:
     var warm: UInt[64]
     var times: List[UInt[64]]
 
-function consume(inout state: State, chunk: Bytes, body: Bytes, inout header: Bytes, timed: Bool) -> Bool:
+function consume(inout state: State, chunk: Bytes, body: Bytes, inout header: Bytes, timed: Bool, borrow requested: Option[ByteRange] = None) -> Bool:
     var raw = chunk
     if not state.rest.is_empty():
         raw = state.rest + chunk
@@ -174,7 +199,7 @@ function consume(inout state: State, chunk: Bytes, body: Bytes, inout header: By
                         if end - pos > 16384:
                             return false
                         header = raw[pos:end]
-                        if not valid(header, body.byte_length()):
+                        if not valid(header, body.byte_length(), requested):
                             return false
         val remaining = body.byte_length() - state.matched
         val available = raw.byte_length() - end
@@ -367,7 +392,7 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[Measurement], n
                     if i == count:
                         return Ok(None)
                     var state = list.replace_at(inout states, i, vacant)
-                    if not consume(inout state, chunk, cfg.body, inout header, timed):
+                    if not consume(inout state, chunk, cfg.body, inout header, timed, cfg.requested):
                         return Ok(None)
                     if state.left != 0:
                         states[i] = state
@@ -470,7 +495,7 @@ function benchmark(cfg: Settings) -> Result[Option[Text], net.Error]:
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     match parse(args):
         case None:
-            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [client-cpu] [startup] [pipeline N] [headers | field WIDTH | mixed COUNT WIDTH | stalled COUNT BODY]")?
+            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [client-cpu] [startup] [pipeline N] [headers | field WIDTH | mixed COUNT WIDTH | stalled COUNT BODY | range FIRST LAST]")?
         case Some(cfg):
             match benchmark(cfg):
                 case Ok(Some(line)):

@@ -121,3 +121,29 @@ public function positive(borrow raw: Bytes, begin: UInt[64], end: UInt[64], maxi
     if raw[begin] == 48 or value > maximum:
         return None
     return Some(value)
+
+## Trim outer SP and HTAB without reading across the field boundary.
+public function trim_ows(borrow raw: Bytes, left: UInt[64], right: UInt[64]) -> Option[(UInt[64], UInt[64])]:
+    if left > right or right > raw.byte_length():
+        return None
+    var first = left
+    var last = right
+    while first < last and (raw[first] == 32 or raw[first] == 9):
+        first += 1
+    while first < last and (raw[last - 1] == 32 or raw[last - 1] == 9):
+        last -= 1
+    return Some((first, last))
+
+## First delimiter in a bounded word, or the end of the word.
+public function delimiter(borrow raw: Bytes, start: UInt[64], end: UInt[64], borrow separators: Bytes) -> UInt[64]:
+    var stop = end
+    for byte in separators:
+        stop = raw.find(byte.to_be_bytes(), start, stop).value_or(stop)
+    return stop
+
+public function matches(borrow raw: Bytes, start: UInt[64], end: UInt[64], borrow alphabet: Bytes) -> Bool:
+    if start >= end or end > raw.byte_length():
+        return false
+    if end == raw.byte_length() or alphabet.find(raw[end].to_be_bytes()).is_none():
+        return raw.skip_any(alphabet, start) == end
+    return skip(raw, alphabet, start, end) == end

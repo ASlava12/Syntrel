@@ -117,6 +117,7 @@ def smoke(root, work):
     packet = run(cli, "start", standards / "paths_check.lsyn").stdout
     assert packet[8:24] == bytes.fromhex("20010db8000000000000000000000001")
     reference = sample.parent / "edge/http/reference"
+    assert run(cli, "start", reference / "range_profile.lsyn").stdout == (reference / "range_fields.lsyn").read_bytes()
     assert run(cli, "start", reference / "response_profile.lsyn").stdout == (reference / "response_fields.lsyn").read_bytes()
     run(cli, "build", reference / "client.lsyn", work / "edge-client")
     rows = run(cli, "start", sample.parent / "row_totals.lsyn", stdin=b"1||2\n4|x\n\n0|-7\n", status=2)

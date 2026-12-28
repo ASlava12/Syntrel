@@ -37,6 +37,8 @@ public struct Line:
     count: Occurs = Occurs.Once
 
 public enum Rule:
+    Value(parts: List[Part])
+    OptionalValue(parts: List[Part])
     Allow
     Reject
     Unique
@@ -66,6 +68,7 @@ public function generate(borrow rules: List[Field], reject_unknown: Bool = false
     var names: Set[Text] = Set()
     var members: List[Text] = []
     var values: List[Text] = []
+    var definitions: List[Text] = []
     var locals: List[Text] = []
     var branches: List[Text] = []
     var checks: List[Text] = []
@@ -83,6 +86,29 @@ public function generate(borrow rules: List[Field], reject_unknown: Bool = false
             "elif"
         branches.append(f"        {keyword} width == {key.byte_length()} and raw.eq_ignore_ascii_case(b\"{name}\", start, colon):")
         match field.rule:
+            case Rule.Value(_) | Rule.OptionalValue(_):
+                var required = true
+                val parts = match field.rule:
+                    case Rule.Value(items):
+                        items
+                    case Rule.OptionalValue(items):
+                        required = false
+                        items
+                    case _:
+                        return Err("invalid value rule")
+                val kind = identifier(name, "Value_")
+                val parser = identifier(name, "parse_value_")
+                definitions.append(emit_line(parts, kind, parser, "", field_value = true)?)
+                locals.append(f"    var {id}: Option[{kind}] = None")
+                branches.append(f"            if {id}.is_some():")
+                branches.append("                return None")
+                branches.append(f"            {id} = Some({parser}(raw, colon + 1, stop)?)")
+                if required:
+                    members.append(f"    {id}: {kind}")
+                    values.append(id + "?")
+                else:
+                    members.append(f"    {id}: Option[{kind}]")
+                    values.append(id)
             case Rule.Reject:
                 branches.append("            return None")
             case Rule.Allow:
@@ -133,6 +159,8 @@ public function generate(borrow rules: List[Field], reject_unknown: Bool = false
         result = "Fields"
         output = "Fields(" + ", ".join(values) + ")"
         lines = ["public struct Fields:"] + members + [""]
+    if not definitions.is_empty():
+        lines = ["\n\n".join(definitions), ""] + lines
     if not start_line.is_empty():
         lines = [generate_line(start_line)?, ""] + lines
     lines.append(f"public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[{result}]:")
@@ -190,18 +218,21 @@ function component_error(path: Text, name: Text) -> Text:
     return f"MessageError(pos, \"{path}.{name}\")"
 
 # Emit the same token checks for single captures and list elements.
+function overlaps(value: Text, separators: Text) -> Bool:
+    return not separators.is_empty() and value.encode_utf8().find_any(separators.encode_utf8()).is_some()
+
 function token_code(item: Item, stop: Text, error: Text, separator: Text = "") -> Result[(Text, List[Text], Text), Text]:
     var checks: List[Text] = []
-    val numeric_separator = not separator.is_empty() and "0123456789".contains(separator)
+    val numeric_separator = overlaps("0123456789", separator)
     match item:
         case Item.Word:
             checks.append(f"if {stop} == pos:")
             checks.append("    " + failure(error))
         case Item.Charset(alphabet):
             val literal = quoted(alphabet).ok_or("invalid character set")?
-            if not separator.is_empty() and alphabet.contains(separator):
+            if overlaps(alphabet, separator):
                 return Err("separator in character set")
-            checks.append(f"if {stop} == pos or {stop} == end or raw.skip_any(b\"{literal}\", pos) != {stop}:")
+            checks.append(f"if not fields.matches(raw, pos, {stop}, b\"{literal}\"):")
             checks.append("    " + failure(error))
         case Item.Positive(maximum):
             if numeric_separator:
@@ -222,7 +253,7 @@ function token_code(item: Item, stop: Text, error: Text, separator: Text = "") -
             var tests: List[Text] = []
             for value in choices:
                 val literal = quoted(value).ok_or("invalid alternative")?
-                if not separator.is_empty() and value.contains(separator):
+                if overlaps(value, separator):
                     return Err("separator in alternative")
                 if not seen.add(value):
                     return Err("duplicate alternative")
@@ -236,13 +267,18 @@ function token_code(item: Item, stop: Text, error: Text, separator: Text = "") -
 public function generate_line(borrow parts: List[Part]) -> Result[Text, Text]:
     return emit_line(parts, "StartLine", "parse_line", "")
 
-function emit_line(borrow parts: List[Part], kind_name: Text, parser: Text, prefix: Text, path: Text = "") -> Result[Text, Text]:
+function emit_line(borrow parts: List[Part], kind_name: Text, parser: Text, prefix: Text, path: Text = "", field_value: Bool = false) -> Result[Text, Text]:
     if parts.is_empty():
         return Err("empty start line")
     var names: Set[Text] = Set()
     var members = [f"public struct {kind_name}:", "    next: UInt[64]"]
     var values = ["pos + 2"]
     var lines = ["", f"public function {parser}(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[{kind_name}]:"]
+    if field_value:
+        members = [f"public struct {kind_name}:", "    span: fields.Span"]
+        values = ["fields.Span(begin, end)"]
+        lines = ["", f"public function {parser}(borrow raw: Bytes, left: UInt[64], right: UInt[64]) -> Option[{kind_name}]:",
+                 "    val (begin, end) = fields.trim_ows(raw, left, right)?"]
     var error = ""
     var success = "Some"
     if not path.is_empty():
@@ -251,8 +287,9 @@ function emit_line(borrow parts: List[Part], kind_name: Text, parser: Text, pref
         lines.append(f"    return checked_{parser}(raw, begin, end).ok()")
         lines.append("")
         lines.append(f"function checked_{parser}(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Result[{kind_name}, MessageError]:")
-    lines.append("    if begin > end or end > raw.byte_length():")
-    lines.append("        " + failure(error))
+    if not field_value:
+        lines.append("    if begin > end or end > raw.byte_length():")
+        lines.append("        " + failure(error))
     lines.append("    var pos = begin")
     if not prefix.is_empty():
         val literal = quoted(prefix).ok_or("invalid line prefix")?
@@ -270,8 +307,9 @@ function emit_line(borrow parts: List[Part], kind_name: Text, parser: Text, pref
             lines.append("    pos += 1")
         match part:
             case Part.Joined(separator, components):
-                if separator.byte_length() != 1 or components.length() < 2:
-                    return Err("Joined needs a single separator byte and at least two components")
+                val multiple = separator.byte_length() != 1
+                if components.length() < 2 or (multiple and separator.byte_length() + 1 != components.length()):
+                    return Err("Joined needs one separator or one per gap")
                 val delim = quoted(separator).ok_or("invalid component separator")?
                 val limit = f"limit_{i}"
                 lines.append(f"    val {limit} = fields.word_end(raw, pos, end, false)" + unwrap(error))
@@ -300,8 +338,15 @@ function emit_line(borrow parts: List[Part], kind_name: Text, parser: Text, pref
                             lines.append(f"    if pos == {limit}:")
                             lines.append("        " + failure(fault))
                     if j != 0:
+                        if multiple:
+                            val expected = separator.encode_utf8()[j - 1]
+                            lines.append(indent + f"if raw[pos] != {expected}:")
+                            lines.append(indent + "    " + failure(fault))
                         lines.append(indent + "pos += 1")
-                    lines.append(indent + f"val {stop} = raw.find(b\"{delim}\", pos, {limit}).value_or({limit})")
+                    if multiple:
+                        lines.append(indent + f"val {stop} = fields.delimiter(raw, pos, {limit}, b\"{delim}\")")
+                    else:
+                        lines.append(indent + f"val {stop} = raw.find(b\"{delim}\", pos, {limit}).value_or({limit})")
                     for check in checks:
                         lines.append(indent + check)
                     if optional:
@@ -383,7 +428,10 @@ function emit_line(borrow parts: List[Part], kind_name: Text, parser: Text, pref
                             lines.append("    " + check)
                     lines.append(f"    val {id} = {result}")
                     lines.append(f"    pos = {stop}")
-    lines.append("    if end - pos < 2 or raw[pos] != 13 or raw[pos + 1] != 10:")
+    if field_value:
+        lines.append("    if pos != end:")
+    else:
+        lines.append("    if end - pos < 2 or raw[pos] != 13 or raw[pos + 1] != 10:")
     lines.append("        " + failure(error))
     val args = ", ".join(values)
     lines.append(f"    return {success}({kind_name}({args}))")

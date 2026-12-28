@@ -324,7 +324,7 @@ function checked_parse_line_media_Child_rtpmap(borrow raw: Bytes, begin: UInt[64
     pos += 1
     val limit_1 = fields.word_end(raw, pos, end, false).ok_or(MessageError(begin, "media.rtpmap"))?
     val stop_1_0 = raw.find(b"/", pos, limit_1).value_or(limit_1)
-    if stop_1_0 == pos or stop_1_0 == end or raw.skip_any(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.", pos) != stop_1_0:
+    if not fields.matches(raw, pos, stop_1_0, b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."):
         return Err(MessageError(pos, "media.rtpmap.encoding"))
     val field_encoding = fields.Span(pos, stop_1_0)
     pos = stop_1_0
