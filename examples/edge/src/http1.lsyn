@@ -75,7 +75,7 @@ function parse_bytes(raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Reque
     val method_end = raw.find(b" ", begin, line_end)?
     val target = method_end + 1
     val target_end = raw.find(b" ", target, line_end)?
-    if method_end == begin or raw[target] != b"/"[0] or line_end - target_end != 9 or raw[target_end + 1:line_end] != b"HTTP/1.1":
+    if method_end == begin or raw[target] != b"/"[0] or line_end - target_end != 9 or raw.find(b"HTTP/1.1", target_end + 1, line_end).is_none():
         return None
     if raw.find(b"#", target, target_end).is_some():
         return None

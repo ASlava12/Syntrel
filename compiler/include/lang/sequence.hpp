@@ -206,6 +206,12 @@ inline std::optional<std::uint64_t> find_range(std::string_view data,std::string
                                                std::uint64_t start,std::uint64_t stop,bool reverse) {
     if (start>stop || stop>data.size()) return std::nullopt;
     auto window=data.substr(start,stop-start);
+    // A window of exactly the pattern width has just one candidate in
+    // either direction, including the empty match at an empty window.
+    if (window.size()==pattern.size()) {
+        if (window==pattern) return start;
+        return std::nullopt;
+    }
     auto hit=reverse?rfind_bytes(window,pattern,window.size()):find_bytes(window,pattern,0);
     if (!hit) return std::nullopt;
     return start+*hit;

@@ -10,6 +10,14 @@ function text_and_binary_headers():
     assert frame(b"GET / HTTP/1.1\r\nHost: a.test\r\nX: \xff\r\n\r\n") == Frame.Invalid
 
 @test
+function exact_version():
+    val next = b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n"
+    for version in [b"HTTP/1.0", b"http/1.1", b"HTTP/1.", b"HTTP/1.10", b" HTTP/1.1", b"HTTP/1.1 "]:
+        val bad = b"GET /HTTP/1.1 " + version + b"\r\nHost: a.test\r\n\r\n"
+        assert frame(bad + next) == Frame.Invalid
+        assert scan(next + bad, next.byte_length()) == Scan.Invalid
+
+@test
 function pipeline():
     val first = b"GET /?query HTTP/1.1\r\nHost: A.Test:8080\r\n\r\n"
     val last = b"HEAD /b HTTP/1.1\r\nHost: b.test\r\nConnection: keep-alive, Close\r\n\r\n"

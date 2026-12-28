@@ -86,6 +86,10 @@ function main() -> Result[Unit]:
                 stdout.write_line(f"{first} {last}")?
     assert raw.find(b"aba", 2, 6) == Some(3 as UInt[64])
     assert raw.rfind(b"aba", 2, 5) == None
+    assert raw.find(b"ababa\x00ab", 1, 9) == Some(1 as UInt[64])
+    assert raw.rfind(b"ababa\x00ab", 1, 9) == Some(1 as UInt[64])
+    assert raw.find(b"ababa\x00ac", 1, 9) == None
+    assert raw.rfind(b"ababa\x00ac", 1, 9) == None
     assert raw.rfind(b"", 0, ~0) == None
     assert raw.find(b"", ~0, ~0) == None
     return Ok(())
