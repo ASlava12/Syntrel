@@ -17,8 +17,11 @@ def expected(data, balance):
     groups = {}
     reader = csv.DictReader(data.splitlines())
     split = "workers_user_s" in reader.fieldnames
+    mixed = "field_connections" in reader.fieldnames
     for row in reader:
         key = tuple(row[name] for name in ("workers", "body_bytes", "connections"))
+        if mixed:
+            key += (row["field_connections"], row["field_bytes"])
         series = groups.setdefault(key, {"edge": [], other: []})
         series[row["server"]].append([Decimal(row["requests_per_s"]),
                                       Decimal(row["p99_ms"]) * 1000,
@@ -31,6 +34,8 @@ def expected(data, balance):
             loads = [int(x) for x in row["established"].split(";")]
             series[row["server"]][-1].extend([Decimal(max(loads)), Decimal(loads.count(0)),
                                                Decimal(row["peer_max_p99_ms"]) * 1000])
+        if mixed:
+            series[row["server"]][-1].extend([Decimal(row[k]) * 1000 for k in ("headers_p99_ms", "field_p99_ms")])
     lines = ["workers,body_bytes,connections,rounds,edge_rps_wins,edge_rps,nginx_rps,rps_pct,"
              "edge_p99_us,nginx_p99_us,p99_pct,edge_rss_kib,nginx_rss_kib,rss_pct"]
     if split:
@@ -38,6 +43,9 @@ def expected(data, balance):
     if balance:
         lines[0] += (",edge_peak_connections,nginx_peak_connections,edge_idle_workers,nginx_idle_workers,"
                      "edge_worst_peer_p99_us,nginx_worst_peer_p99_us")
+    if mixed:
+        lines[0] = lines[0].replace(",rounds,", ",field_connections,field_bytes,rounds,")
+        lines[0] += ",edge_headers_p99_us,nginx_headers_p99_us,edge_field_p99_us,nginx_field_p99_us"
     lines[0] = lines[0].replace("nginx", other)
     for key, series in groups.items():
         wins = sum(a[0] > b[0] for a, b in zip(series["edge"], series[other]))
@@ -107,3 +115,20 @@ with tempfile.TemporaryDirectory() as work:
     fields[5], fields[16], fields[19], fields[20] = "256000", "0.08", "0.08", "0.00"
     sample = ",".join(fields) + "\n"
     verify([app], split_header + sample + sample.replace(",edge,", ",nginx,"))
+
+    mixed = (root / "adr-715-mix16.csv").read_text()
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        verify(cmd, mixed)
+        verify([*cmd, "--balance"], mixed)
+    plain = "".join(line.rsplit(",", 2)[0] + "\n" for line in mixed.splitlines())
+    verify([app], plain)
+    head, a, b, *_ = plain.splitlines(keepends=True)
+    for index, value in [(19, "0"), (19, "128"), (19, "17"), (20, "16315"), (21, "0"),
+                         (22, "0.01"), (23, "1"), (24, "bad")]:
+        row = a.strip().split(",")
+        row[index] = value
+        verify([app], head + ",".join(row) + "\n" + b, False)
+    more = (root / "adr-715-mix64.csv").read_text()
+    verify([app, "--balance"], mixed + more.split("\n", 1)[1])
+    verify([app], (root / "adr-715-nginx.csv").read_text())
+    verify([app], (root / "adr-715-wide.csv").read_text())

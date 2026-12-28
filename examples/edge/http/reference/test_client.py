@@ -17,13 +17,22 @@ body = b"\x00\xffresult"
 head = b"HTTP/1.1 200 OK\r\ncOntEnt-Length: 8\r\n\r\n"
 
 
-def serve(sock, request, depth, broken, payload, delayed, index, warm):
+def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds):
     with sock:
         sock.settimeout(10)
         frames = 0
+        prefix = bytearray()
+        if kinds is not None:
+            while len(prefix) <= len(base):
+                part = sock.recv(len(base) + 1 - len(prefix))
+                assert part
+                prefix.extend(part)
+            kinds[index] = prefix[-1:] == b"X"
+            if not kinds[index]:
+                request = base + headers + b"\r\n"
         batch = request * depth
         while True:
-            data = bytearray()
+            data = prefix if not frames else bytearray()
             while len(data) < len(batch):
                 chunk = sock.recv(len(batch) - len(data))
                 if not chunk:
@@ -42,7 +51,7 @@ def serve(sock, request, depth, broken, payload, delayed, index, warm):
                     warm.set()
                 if frames == 100:
                     assert warm.is_set(), "measured request before all workers warmed up"
-            if delayed and frames == 100:
+            if delayed and frames == 100 and (kinds is None or kinds[index]):
                 time.sleep(0.06)
             prefix = head.replace(b": 8", f": {len(payload)}".encode())
             reply = (prefix + payload) * depth
@@ -58,8 +67,9 @@ def serve(sock, request, depth, broken, payload, delayed, index, warm):
 def check(command, count=1, depth=1, stats=False, profile=(), broken=None, payload=body, delayed=False, threads=1):
     path.write_bytes(payload)
     extra = headers if profile == ("headers",) else b""
-    if profile and profile[0] == "field":
-        extra = b"X-Data: " + b"x" * int(profile[1]) + b"\r\nConnection: keep-alive\r\n"
+    kinds = [None] * count if profile and profile[0] == "mixed" else None
+    if profile and profile[0] in ("field", "mixed"):
+        extra = b"X-Data: " + b"x" * int(profile[-1]) + b"\r\nConnection: keep-alive\r\n"
     with socket.socket() as listener, ThreadPoolExecutor(max_workers=count) as pool:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -74,7 +84,7 @@ def check(command, count=1, depth=1, stats=False, profile=(), broken=None, paylo
         with subprocess.Popen([*command, *args, *profile], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
             warm = threading.Event() if threads > 1 and depth == 1 else None
             jobs = [pool.submit(serve, listener.accept()[0], base + extra + b"\r\n", depth,
-                                broken, payload, delayed, i, warm) for i in range(count)]
+                                broken, payload, delayed, i, warm, kinds) for i in range(count)]
             try:
                 out, err = p.communicate(timeout=20)
             finally:
@@ -86,11 +96,18 @@ def check(command, count=1, depth=1, stats=False, profile=(), broken=None, paylo
                 return
             assert p.returncode == 0 and not err, (command, out, err)
             fields = out.strip().split(b",")
-            assert len(fields) == (9 if stats else 4)
+            assert len(fields) == (9 if stats else 4) + (4 if kinds else 0)
             measured = [n - ((100 + depth - 1) // depth) * depth for n in totals]
             assert min(measured) > 0 and int(fields[0]) == sum(measured)
             assert int(fields[1]) > 0 and 0 <= float(fields[2]) <= float(fields[3])
-            if delayed:
+            if kinds:
+                assert sum(kinds) == int(profile[1])
+                for kind, offset in ((False, -4), (True, -2)):
+                    assert sum(n for n, flag in zip(measured, kinds) if flag == kind) == int(fields[offset])
+                    assert float(fields[offset + 1]) >= 0
+            if delayed and kinds:
+                assert int(fields[-2]) == 1 and float(fields[-1]) >= 50, fields
+            elif delayed:
                 assert measured == [1] and float(fields[3]) >= 50, fields
             if stats:
                 assert [int(x) for x in fields[4:6]] == [min(measured), max(measured)]
@@ -105,8 +122,11 @@ with tempfile.TemporaryDirectory() as work:
         check(cmd, 2, 3, True, ("headers",))
         check(cmd, 5, 3, True, ("headers",), threads=2)
         check(cmd, 5, 3, True, ("headers",), threads=4)
+        check(cmd, 7, 3, True, ("mixed", "3", "512"), threads=4)
+    check([client], 5, 1, False, ("mixed", "4", "0"))
     check([client])
     check([client], delayed=True)
+    check([client], 2, profile=("mixed", "1", "4096"), delayed=True)
     check([client], 4, threads=4, stats=True)
     check([client], depth=2, payload=bytes(range(256)) * 256)
     check([client], payload=b"")

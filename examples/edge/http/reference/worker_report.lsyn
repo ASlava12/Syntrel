@@ -4,6 +4,9 @@ from std.collections import Map
 
 const HEADER = "round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms,peer_min_requests,peer_max_requests,peer_min_p99_ms,peer_median_p99_ms,peer_max_p99_ms,workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s,established"
 
+const MIX = ",field_connections,field_bytes,headers_requests,headers_p99_ms,field_requests,field_p99_ms"
+const CPU = ",workers_user_s,workers_system_s"
+
 struct Sample:
     rate: Int
     p99: Int
@@ -13,6 +16,8 @@ struct Sample:
     busiest: Int
     idle: Int
     worst_us: Int
+    headers_us: Int
+    field_us: Int
 
 function natural(field: Bytes) -> Option[Int]:
     if field.is_empty() or field[0] < 48 or field[0] > 57:
@@ -32,9 +37,15 @@ function centiseconds(field: Bytes) -> Option[Int]:
         return None
     return Some(natural(whole)? * 100 + natural(digits)?)
 
-function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool) -> Option[Unit]:
-    val row = list.collect_up_to(bytes.split(raw, b","), 22)
-    if (split_cpu and row.length() != 21) or (not split_cpu and row.length() != 19):
+function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool, mixed: Bool) -> Option[Unit]:
+    var columns: UInt[64] = 19
+    if mixed:
+        columns += 6
+    val cpu_pos = columns
+    if split_cpu:
+        columns += 2
+    val row = list.collect_up_to(bytes.split(raw, b","), columns + 1)
+    if row.length() != columns:
         return None
     if row[4] != b"edge" and row[4] != b"nginx" and row[4] != b"baseline":
         return None
@@ -47,8 +58,8 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     var user_ns: Int = 0
     var system_ns: Int = 0
     if split_cpu:
-        val user = centiseconds(row[19])?
-        val system = centiseconds(row[20])?
+        val user = centiseconds(row[cpu_pos])?
+        val system = centiseconds(row[cpu_pos + 1])?
         val cpu = centiseconds(row[16])?
         # ps rounds each worker's three counters independently.
         if user + system > cpu + workers or cpu > user + system + workers:
@@ -70,7 +81,22 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     if slots != workers or total != peers:
         return None
     val server = row[4].decode_utf8().ok()?
-    val key = f"{workers},{size},{peers},{server}"
+    var profile = f"{workers},{size},{peers}"
+    var headers_us: Int = 0
+    var field_us: Int = 0
+    if mixed:
+        val count = natural(row[19])?
+        val width = natural(row[20])?
+        val short = natural(row[21])?
+        val long = natural(row[23])?
+        if count == 0 or count >= peers or width > 16314:
+            return None
+        if short < peers - count or long < count or short + long != requests:
+            return None
+        headers_us = micros(row[22])?
+        field_us = micros(row[24])?
+        profile = f"{profile},{count},{width}"
+    val key = f"{profile},{server}"
     var samples = match groups.get(key):
         case Some(previous):
             previous
@@ -82,7 +108,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     val median = micros(row[12])?
     if micros(row[11])? > median or median > worst:
         return None
-    val sample = Sample(natural(row[6])?, micros(row[8])?, natural(row[14])?, user_ns, system_ns, busiest, idle, worst)
+    val sample = Sample(natural(row[6])?, micros(row[8])?, natural(row[14])?, user_ns, system_ns, busiest, idle, worst, headers_us, field_us)
     if sample.rate == 0 or sample.rss == 0 or sample.p99 == 0 or micros(row[7])? > sample.p99:
         return None
     samples.append(sample)
@@ -98,7 +124,8 @@ function middle(values: List[Int]) -> Int:
 function medians(samples: List[Sample]) -> Sample:
     return Sample(middle(list.map(samples, s => s.rate)), middle(list.map(samples, s => s.p99)), middle(list.map(samples, s => s.rss)),
         middle(list.map(samples, s => s.user_ns)), middle(list.map(samples, s => s.system_ns)),
-        middle(list.map(samples, s => s.busiest)), middle(list.map(samples, s => s.idle)), middle(list.map(samples, s => s.worst_us)))
+        middle(list.map(samples, s => s.busiest)), middle(list.map(samples, s => s.idle)), middle(list.map(samples, s => s.worst_us)),
+        middle(list.map(samples, s => s.headers_us)), middle(list.map(samples, s => s.field_us)))
 
 function half(n: Int) -> Text:
     if n % 2 == 0:
@@ -117,6 +144,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         return Ok(ExitStatus(2))
     var groups: Map[Text, List[Sample]] = Map()
     var split_cpu = false
+    var mixed = false
     for (number, item) in enumerate(stdin.lines(), start = 1):
         val line = match item:
             case Ok(value):
@@ -124,12 +152,16 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
             case Err(_):
                 return Ok(ExitStatus(1))
         if number == 1:
-            if line == HEADER:
+            split_cpu = line.ends_with(CPU)
+            mixed = line.starts_with(f"{HEADER}{MIX}")
+            var expected = HEADER
+            if mixed:
+                expected = f"{expected}{MIX}"
+            if split_cpu:
+                expected = f"{expected}{CPU}"
+            if line == expected:
                 continue
-            if line == f"{HEADER},workers_user_s,workers_system_s":
-                split_cpu = true
-                continue
-        elif record_sample(inout groups, line.encode_utf8(), split_cpu).is_some():
+        elif record_sample(inout groups, line.encode_utf8(), split_cpu, mixed).is_some():
             continue
         stderr.write_line(f"Invalid worker benchmark row {number}")?
         return Ok(ExitStatus(2))
@@ -171,12 +203,19 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 metrics = f"{metrics},{half(a.user_ns)},{half(b.user_ns)},{half(a.system_ns)},{half(b.system_ns)}"
             if balance:
                 metrics = f"{metrics},{half(a.busiest)},{half(b.busiest)},{half(a.idle)},{half(b.idle)},{half(a.worst_us)},{half(b.worst_us)}"
+            if mixed:
+                metrics = f"{metrics},{half(a.headers_us)},{half(b.headers_us)},{half(a.field_us)},{half(b.field_us)}"
             output.append(metrics)
-    var columns = f"workers,body_bytes,connections,rounds,edge_rps_wins,edge_rps,{other}_rps,rps_pct,edge_p99_us,{other}_p99_us,p99_pct,edge_rss_kib,{other}_rss_kib,rss_pct"
+    var shape = "workers,body_bytes,connections"
+    if mixed:
+        shape = f"{shape},field_connections,field_bytes"
+    var columns = f"{shape},rounds,edge_rps_wins,edge_rps,{other}_rps,rps_pct,edge_p99_us,{other}_p99_us,p99_pct,edge_rss_kib,{other}_rss_kib,rss_pct"
     if split_cpu:
         columns = f"{columns},edge_user_ns,{other}_user_ns,edge_system_ns,{other}_system_ns"
     if balance:
         columns = f"{columns},edge_peak_connections,{other}_peak_connections,edge_idle_workers,{other}_idle_workers,edge_worst_peer_p99_us,{other}_worst_peer_p99_us"
+    if mixed:
+        columns = f"{columns},edge_headers_p99_us,{other}_headers_p99_us,edge_field_p99_us,{other}_field_p99_us"
     stdout.write_line(columns)?
     for line in output:
         stdout.write_line(line)?

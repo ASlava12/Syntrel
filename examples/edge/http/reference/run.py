@@ -24,6 +24,8 @@ parser.add_argument("--duration", default="2s")
 parser.add_argument("--baseline", type=Path, help="previous Edge executable to include in each round")
 profile = parser.add_mutually_exclusive_group()
 profile.add_argument("--field-bytes", type=int, help="use the parser benchmark profile with an X-Data field of this size")
+profile.add_argument("--mixed", type=int, nargs=2, metavar=("COUNT", "WIDTH"),
+                     help="COUNT peers send an X-Data field of WIDTH bytes, the rest send six headers")
 profile.add_argument("--headers", action="store_true", help="send six HTTP headers instead of Host alone")
 parser.add_argument("--tcp-timing", action="store_true", help="compare a timing build of Edge against a normal --baseline (workers only)")
 parser.add_argument("--peer-stats", action="store_true", help="include request count range and p99 distribution across connections")
@@ -42,6 +44,9 @@ if args.field_bytes is not None and not 0 <= args.field_bytes <= 16314:
     parser.error("--field-bytes must be in 0..16314")
 if args.client_threads > 1 and (not args.workers or args.client_threads > args.connections):
     parser.error("multiple client threads require --workers and at least one connection per thread")
+if args.mixed and (not args.workers or not 0 < args.mixed[0] < args.connections
+                   or not 0 <= args.mixed[1] <= 16314):
+    parser.error("--mixed requires --workers, 0 < COUNT < connections and 0 <= WIDTH <= 16314")
 if args.pipeline < 1:
     parser.error("--pipeline must be positive")
 if args.cpu_split and (not args.workers or sys.platform != "darwin"):
@@ -55,7 +60,9 @@ if args.pipeline != 1:
 if args.tcp_timing and (not args.workers or not args.baseline or args.pipeline != 1):
     parser.error("--tcp-timing requires --workers, --baseline and one outstanding request per connection")
 timing_columns = [f"{phase}_p{q}_us" for phase in ("batch_read", "process", "write") for q in (50, 99)]
-extra_columns = ",workers_user_s,workers_system_s" if args.cpu_split else ""
+extra_columns = ",field_connections,field_bytes,headers_requests,headers_p99_ms,field_requests,field_p99_ms" if args.mixed else ""
+if args.cpu_split:
+    extra_columns += ",workers_user_s,workers_system_s"
 extra_columns += "".join("," + key for key in extra)
 if args.tcp_timing:
     extra_columns += "," + ",".join(timing_columns)
@@ -137,7 +144,14 @@ def load(command, proc, count):
         _, _, cpu, breakdown = process_sample(proc.pid, count, args.cpu_split)
         if rss.keys() != cpu.keys():
             raise RuntimeError("worker group changed during the run")
-    return f"{result},{sum(rss.values())},{supervisor},{sum(cpu.values()):.2f},{min(cpu.values()):.2f}{peers}{breakdown}"
+    mix = ""
+    if args.mixed:
+        result, headers_n, headers_tail, field_n, field_tail = result.rsplit(",", 4)
+        field_peers, width = args.mixed
+        if int(headers_n) + int(field_n) != int(result.split(",", 1)[0]):
+            raise ValueError("mixed client counts do not match request total")
+        mix = f",{field_peers},{width},{headers_n},{headers_tail},{field_n},{field_tail}"
+    return f"{result},{sum(rss.values())},{supervisor},{sum(cpu.values()):.2f},{min(cpu.values()):.2f}{peers}{mix}{breakdown}"
 
 
 def measure(directory, name, size, peers, workers=1):
@@ -218,7 +232,9 @@ http {{
                 command.append("peer-stats")
             if args.pipeline != 1:
                 command.extend(["pipeline", str(args.pipeline)])
-            if args.headers:
+            if args.mixed:
+                command.extend(["mixed", str(args.mixed[0]), str(args.mixed[1])])
+            elif args.headers:
                 command.append("headers")
             elif args.field_bytes is not None:
                 command.extend(["field", str(args.field_bytes)])

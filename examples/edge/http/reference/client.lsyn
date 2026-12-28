@@ -10,6 +10,8 @@ struct Settings:
     depth: UInt[64]
     stats: Bool
     batch: Bytes
+    field_peers: UInt[64]
+    field_batch: Bytes
     body: Bytes
 
 function duration_ns(text: Text) -> Option[UInt[64]]:
@@ -83,17 +85,30 @@ function parse(args: List[Text]) -> Option[Settings]:
             return None
         i += 2
     var request = b"GET / HTTP/1.1\r\nHost: alpha.test\r\n"
-    if i + 1 == args.length() and args[i] == "headers":
-        request = request + b"User-Agent: Syntrel-Bench/1.0\r\nAccept: text/plain, */*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n"
-    elif i + 2 == args.length() and args[i] == "field":
-        val width = args[i + 1].parse_int::[UInt[64]]().ok()?
+    var field_peers: UInt[64] = 0
+    var field_batch = b""
+    val mixed = i + 3 == args.length() and args[i] == "mixed"
+    val headers = i + 1 == args.length() and args[i] == "headers"
+    val single_field = i + 2 == args.length() and args[i] == "field"
+    if i != args.length() and not (headers or mixed or single_field):
+        return None
+    if mixed:
+        field_peers = args[i + 1].parse_int::[UInt[64]]().ok()?
+        if field_peers == 0 or field_peers >= peers:
+            return None
+    if mixed or single_field:
+        val width = args[args.length() - 1].parse_int::[UInt[64]]().ok()?
         if width > 16314:
             return None
-        request = request + b"X-Data: " + repeated(b"x", width) + b"\r\nConnection: keep-alive\r\n"
-    elif i != args.length():
-        return None
+        val field = request + b"X-Data: " + repeated(b"x", width) + b"\r\nConnection: keep-alive\r\n"
+        if field_peers == 0:
+            request = field
+        else:
+            field_batch = repeated(field + b"\r\n", depth)
+    if mixed or headers:
+        request = request + b"User-Agent: Syntrel-Bench/1.0\r\nAccept: text/plain, */*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n"
     val body = files.read_bytes(args[2]).ok()?
-    return Some(Settings(port, peers, duration, threads, depth, stats, repeated(request + b"\r\n", depth), body))
+    return Some(Settings(port, peers, duration, threads, depth, stats, repeated(request + b"\r\n", depth), field_peers, field_batch, body))
 
 # The whole header, including the status line, is compared on cache hits.
 function valid(header: Bytes, size: UInt[64]) -> Bool:
@@ -118,6 +133,7 @@ function valid(header: Bytes, size: UInt[64]) -> Bool:
     return seen
 
 struct State:
+    field: Bool
     var rest: Bytes
     var reading_body: Bool
     var matched: UInt[64]
@@ -179,8 +195,15 @@ function millis(ns: Int) -> Text:
     val us = (ns + 500) // 1000
     return f"{us // 1000}.{us // 100 % 10}{us // 10 % 10}{us % 10}"
 
-function report(states: List[State], elapsed: UInt[64], stats: Bool) -> Option[Text]:
+function profile_stats(samples: List[UInt[64]]) -> Text:
+    val sorted = list.sorted(samples)
+    val n = sorted.length()
+    return f"{n},{millis(sorted[n * 99 // 100] as Int)}"
+
+function report(states: List[State], elapsed: UInt[64], stats: Bool, mixed: Bool) -> Option[Text]:
     var all: List[UInt[64]] = []
+    var headers: List[UInt[64]] = []
+    var fields: List[UInt[64]] = []
     var counts: List[UInt[64]] = []
     var tails: List[UInt[64]] = []
     for state in states:
@@ -189,6 +212,13 @@ function report(states: List[State], elapsed: UInt[64], stats: Bool) -> Option[T
             return None
         for ns in state.times:
             all.append(ns)
+        if mixed:
+            if state.field:
+                for ns in state.times:
+                    fields.append(ns)
+            else:
+                for ns in state.times:
+                    headers.append(ns)
         if stats:
             counts.append(n)
             tails.append(list.sorted(state.times)[n * 99 // 100])
@@ -198,29 +228,44 @@ function report(states: List[State], elapsed: UInt[64], stats: Bool) -> Option[T
     val median = millis(ordered[size // 2] as Int)
     val p99 = millis(ordered[size * 99 // 100] as Int)
     val summary = f"{size},{rate},{median},{p99}"
+    var extra = ""
+    if mixed:
+        if headers.is_empty() or fields.is_empty():
+            return None
+        extra = f",{profile_stats(headers)},{profile_stats(fields)}"
     if not stats:
-        return Some(summary)
+        return Some(f"{summary}{extra}")
     val last = counts.length() - 1
     val sorted = list.sorted(counts)
     val tail = list.sorted(tails)
     val middle = ((tail[last // 2] as Int) + (tail[(last + 1) // 2] as Int)) // 2
-    return Some(f"{summary},{sorted[0]},{sorted[last]},{millis(tail[0] as Int)},{millis(middle)},{millis(tail[last] as Int)}")
+    return Some(f"{summary},{sorted[0]},{sorted[last]},{millis(tail[0] as Int)},{millis(middle)},{millis(tail[last] as Int)}{extra}")
 
 function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], UInt[64])], net.Error]:
     var count = cfg.peers // cfg.threads
     if rank < cfg.peers % cfg.threads:
         count += 1
+    var heavy = cfg.field_peers // cfg.threads
+    if rank < cfg.field_peers % cfg.threads:
+        heavy += 1
     val client = net.client_local(timeout_ms = 10000)?
     defer:
         net.Client.close(take client)
     var peers: List[net.Peer] = []
     var positions: Map[UInt[64], UInt[64]] = Map()
     var states: List[State] = []
+    # Spread the selected peers across the connection sequence in each task.
+    var cursor = count // 2
     for i in range(0 as UInt[64], count):
+        val field = cursor >= count - heavy
+        if field:
+            cursor -= count - heavy
+        else:
+            cursor += heavy
         val peer = client.connect(cfg.port)?
         ignore positions.put(peer.id(), i)
         peers.append(peer)
-        states.append(State(b"", false, 0, cfg.depth, 0, 0, []))
+        states.append(State(field, b"", false, 0, cfg.depth, 0, 0, []))
     var header = b""
     var start: UInt[64] = 0
     for timed in [false, true]:
@@ -233,7 +278,10 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], U
         for (index, peer) in enumerate(peers):
             states[index].left = cfg.depth
             states[index].start = net.monotonic_ns()
-            client.send(peer, cfg.batch)?
+            if states[index].field:
+                client.send(peer, cfg.field_batch)?
+            else:
+                client.send(peer, cfg.batch)?
         while pending > 0:
             match client.wait()?:
                 case net.Event.Data(peer, chunk):
@@ -250,7 +298,10 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], U
                     else:
                         states[i].left = cfg.depth
                         states[i].start = now
-                        client.send(peer, cfg.batch)?
+                        if states[i].field:
+                            client.send(peer, cfg.field_batch)?
+                        else:
+                            client.send(peer, cfg.batch)?
                 case _:
                     return Ok(None)
     val elapsed = net.monotonic_ns() - start
@@ -289,11 +340,11 @@ function run(cfg: Settings) -> Result[Option[(List[State], UInt[64])], net.Error
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     match parse(args):
         case None:
-            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [pipeline N] [headers | field WIDTH]")?
+            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [pipeline N] [headers | field WIDTH | mixed COUNT WIDTH]")?
         case Some(cfg):
             match run(cfg):
                 case Ok(Some((states, elapsed))):
-                    match report(states, elapsed, cfg.stats):
+                    match report(states, elapsed, cfg.stats, cfg.field_peers > 0):
                         case Some(line):
                             stdout.write_line(line)?
                             return Ok(ExitStatus(0))
