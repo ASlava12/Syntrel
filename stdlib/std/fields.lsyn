@@ -165,6 +165,17 @@ public struct QuotedList:
     var items: List[QuotedItem] = []
 
 extend QuotedList:
+    ## Compare an existing quoted value, including its delimiters.
+    function matches(borrow self: Self, borrow value: Bytes, allow_prefixed: Bool = false) -> Bool:
+        if not self.valid:
+            return false
+        if self.wildcard:
+            return true
+        for item in self.items:
+            if (allow_prefixed or not item.prefixed) and item.value == value:
+                return true
+        return false
+
     ## A malformed occurrence invalidates the entire combined field.
     function read(inout self: Self, seen: Bool, borrow raw: Bytes, begin: UInt[64], end: UInt[64], borrow prefix: Bytes):
         if not self.valid:

@@ -49,6 +49,10 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
     if ranges:
         rules.append(fieldgen.Field("Range", fieldgen.Rule.Single))
         rules.append(fieldgen.Field("If-Range", fieldgen.Rule.Occurrence))
+    var required = "None"
+    if spec.unknown_headers == Unknown.Validate and not names.contains("if-match"):
+        rules.append(fieldgen.Field("If-Match", fieldgen.Rule.QuotedList("W/")))
+        required = "parsed.field_if_match"
     var condition = "None"
     if spec.unknown_headers == Unknown.Validate and not names.contains("if-none-match"):
         rules.append(fieldgen.Field("If-None-Match", fieldgen.Rule.QuotedList("W/")))
@@ -65,7 +69,17 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
         "",
         f"public const HEADER_LIMIT: UInt[64] = {spec.max_header_bytes}",
         "",
-        "public function parse_conditional(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span], Option[fields.Span], Option[fields.QuotedList])]:",
+        "public struct ParsedRequest:",
+        "    method: Text",
+        "    host: Text",
+        "    path: Text",
+        "    close: Bool",
+        "    selected: Option[fields.Span]",
+        "    validator: Option[fields.Span]",
+        "    if_match: Option[fields.QuotedList]",
+        "    if_none_match: Option[fields.QuotedList]",
+        "",
+        "public function parse_preconditions(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[ParsedRequest]:",
         "    if begin > end or end > raw.byte_length() or end - begin > HEADER_LIMIT - 4:",
         "        return None",
         "    if end < raw.byte_length() and raw[end] != 13:",
@@ -90,7 +104,11 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
         lines.append("                    validator = Some(fields.Span(first, stop))")
         lines.append("            case fields.Occurrence.Repeated:")
         lines.append("                pass")
-    lines.append(f"    return Some((method, target_host.value_or(name), path, parsed.field_connection, selected, validator, {condition}))")
+    lines.append(f"    return Some(ParsedRequest(method, target_host.value_or(name), path, parsed.field_connection, selected, validator, {required}, {condition}))")
+    lines.append("")
+    lines.append("public function parse_conditional(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span], Option[fields.Span], Option[fields.QuotedList])]:")
+    lines.append("    val req = parse_preconditions(raw, begin, end)?")
+    lines.append("    return Some((req.method, req.host, req.path, req.close, req.selected, req.validator, req.if_none_match))")
     lines.append("")
     lines.append("public function parse_request(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span], Option[fields.Span])]:")
     lines.append("    val (method, host, path, close, selected, validator, _) = parse_conditional(raw, begin, end)?")

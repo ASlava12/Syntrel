@@ -1,6 +1,6 @@
 module http1
 from std import reader, fields
-from http1_request import HEADER_LIMIT, parse_conditional
+from http1_request import HEADER_LIMIT, parse_preconditions
 
 # HTTP/1.1 request headers on a persistent connection. No body or forwarding.
 public struct Request:
@@ -11,34 +11,35 @@ public struct Request:
     range_value: Option[Bytes] = None
     if_range: Option[Bytes] = None
     if_none_match: Option[fields.QuotedList] = None
+    if_match: Option[fields.QuotedList] = None
 
 extend Request:
-    # Called only after selecting an existing representation.
-    function not_modified(borrow self: Self, tag: Text) -> Bool:
-        if case Some(tags) = self.if_none_match:
+    # Only for a successfully selected GET or HEAD, before Range (RFC 9110 §13.2).
+    function conditional_response(borrow self: Self, tag: Text) -> Option[Bytes]:
+        if case Some(tags) = self.if_match:
             if not tags.valid:
-                return false
-            if tags.wildcard:
-                return true
-            val expected = tag.encode_utf8()
-            for item in tags.items:
-                if item.value == expected:
-                    return true
-        return false
+                return Some(response(400, "", true, self.close))
+            if not tags.matches(tag.encode_utf8()):
+                return Some(response(412, "", true, self.close))
+        if case Some(tags) = self.if_none_match:
+            if tags.matches(tag.encode_utf8(), allow_prefixed = true):
+                return Some(not_modified(self.close, tag))
+        return None
 
 public function parse(raw: Text) -> Option[Request]:
     val bytes = raw.encode_utf8()
     return parse_bytes(bytes, 0, bytes.byte_length())
 
 function parse_bytes(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Request]:
-    val (method, host, path, close, selected, validator, tags) = parse_conditional(raw, begin, end)?
-    if case Some(span) = selected:
-        if method == "GET":
-            var condition: Option[Bytes] = None
-            if case Some(tag) = validator:
+    val req = parse_preconditions(raw, begin, end)?
+    var selected: Option[Bytes] = None
+    var condition: Option[Bytes] = None
+    if case Some(span) = req.selected:
+        if req.method == "GET":
+            selected = Some(raw[span.begin:span.end])
+            if case Some(tag) = req.validator:
                 condition = Some(raw[tag.begin:tag.end])
-            return Some(Request(method, host, path, close, Some(raw[span.begin:span.end]), condition, tags))
-    return Some(Request(method, host, path, close, if_none_match = tags))
+    return Some(Request(req.method, req.host, req.path, req.close, selected, condition, if_none_match = req.if_none_match, if_match = req.if_match))
 
 public enum Frame:
     Partial(buffer: reader.FrameBuffer)
@@ -110,6 +111,8 @@ function prefix(status: Int, close: Bool) -> Text:
             "Not Found"
         case 405:
             "Method Not Allowed"
+        case 412:
+            "Precondition Failed"
         case 421:
             "Misdirected Request"
         case _:

@@ -40,6 +40,7 @@ public struct Fields:
     field_connection: Bool
     field_range: Option[fields.Span]
     field_if_range: fields.Occurrence
+    field_if_match: Option[fields.QuotedList]
     field_if_none_match: Option[fields.QuotedList]
 
 public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Fields]:
@@ -51,6 +52,7 @@ public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
     var seen_4 = false
     var field_range: Option[fields.Span] = None
     var field_if_range = fields.Occurrence.Missing
+    var field_if_match: Option[fields.QuotedList] = None
     var field_if_none_match: Option[fields.QuotedList] = None
     while start < end:
         val (colon, stop) = fields.bounds(raw, start, end)?
@@ -76,16 +78,28 @@ public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
                 field_if_range = fields.Occurrence.Once(fields.Span(colon + 1, stop))
             else:
                 field_if_range = fields.Occurrence.Repeated
+        elif width == 8 and raw.eq_ignore_ascii_case(b"if-match", start, colon):
+            fields.read_quoted(inout field_if_match, raw, colon + 1, stop, b"W/")
         elif width == 13 and raw.eq_ignore_ascii_case(b"if-none-match", start, colon):
             fields.read_quoted(inout field_if_none_match, raw, colon + 1, stop, b"W/")
         if stop == end:
             break
         start = stop + 2
-    return Some(Fields(field_host?, field_connection, field_range, field_if_range, field_if_none_match))
+    return Some(Fields(field_host?, field_connection, field_range, field_if_range, field_if_match, field_if_none_match))
 
 public const HEADER_LIMIT: UInt[64] = 16384
 
-public function parse_conditional(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span], Option[fields.Span], Option[fields.QuotedList])]:
+public struct ParsedRequest:
+    method: Text
+    host: Text
+    path: Text
+    close: Bool
+    selected: Option[fields.Span]
+    validator: Option[fields.Span]
+    if_match: Option[fields.QuotedList]
+    if_none_match: Option[fields.QuotedList]
+
+public function parse_preconditions(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[ParsedRequest]:
     if begin > end or end > raw.byte_length() or end - begin > HEADER_LIMIT - 4:
         return None
     if end < raw.byte_length() and raw[end] != 13:
@@ -109,7 +123,11 @@ public function parse_conditional(borrow raw: Bytes, begin: UInt[64], end: UInt[
                     validator = Some(fields.Span(first, stop))
             case fields.Occurrence.Repeated:
                 pass
-    return Some((method, target_host.value_or(name), path, parsed.field_connection, selected, validator, parsed.field_if_none_match))
+    return Some(ParsedRequest(method, target_host.value_or(name), path, parsed.field_connection, selected, validator, parsed.field_if_match, parsed.field_if_none_match))
+
+public function parse_conditional(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span], Option[fields.Span], Option[fields.QuotedList])]:
+    val req = parse_preconditions(raw, begin, end)?
+    return Some((req.method, req.host, req.path, req.close, req.selected, req.validator, req.if_none_match))
 
 public function parse_request(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span], Option[fields.Span])]:
     val (method, host, path, close, selected, validator, _) = parse_conditional(raw, begin, end)?

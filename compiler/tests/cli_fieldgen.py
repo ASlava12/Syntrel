@@ -219,13 +219,17 @@ if case Some(result) = optional_fields.parse_fields(quoted, 2, quoted.byte_lengt
     val more = result.field_more.value_or(fields.QuotedList())
     assert ids.valid and not ids.wildcard
     assert ids.items == [fields.QuotedItem(b"\"a,b\"", true), fields.QuotedItem(b"\"\"", false)]
-    assert more.valid and more.wildcard
+    assert not ids.matches(b"\"a,b\"")
+    assert ids.matches(b"\"a,b\"", allow_prefixed = true)
+    assert ids.matches(b"\"\"") and not ids.matches(b"")
+    assert more.matches(b"") and more.valid and more.wildcard
 else:
     assert false
 for bad in [b"V/\"x\"", b"*,", b"*\r\nMore: *", b"\"ok\"\r\nMore: bad\r\nMore: \"ok\"", b"\"bad\"\"bad\""]:
     val raw_list = b"Y: ok\r\nMore: " + bad
     if case Some(result) = optional_fields.parse_fields(raw_list, 0, raw_list.byte_length()):
-        assert not result.field_more.value_or(fields.QuotedList()).valid
+        val invalid = result.field_more.value_or(fields.QuotedList())
+        assert not invalid.valid and not invalid.matches(b"\"ok\"", allow_prefixed = true)
     else:
         assert false
 val hints = b"Y: ok\r\nHint: abc\r\nFlag:\r\nflag: false"

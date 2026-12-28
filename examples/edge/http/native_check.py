@@ -175,7 +175,19 @@ def ranges(port, cwd, run_client):
     base = b"GET / HTTP/1.1\r\nHost: alpha.test\r\n"
     etag = tag(full).encode()
     match = b"If-None-Match: " + etag
+    required = b"If-Match: " + etag
     cases = [
+        (required, 200, full, None),
+        (b"If-Match: W/" + etag, 412, b"", None),
+        (b"If-Match: " + etag.upper(), 412, b"", None),
+        (b'If-Match: "other,tag", W/' + etag + b"\r\niF-mAtCh:\t" + etag, 200, full, None),
+        (b'If-Match: "stale"\r\n' + match + b"\r\nRange: bytes=99-", 412, b"", None),
+        (match + b'\r\nIf-Match: "stale"', 412, b"", None),
+        (required + b"\r\n" + match, 304, b"", None),
+        (b"If-Match: *\r\nRange: bytes=0-1", 206, full[:2], b"bytes 0-1/10"),
+        (required + b'\r\nIf-Range: "other"\r\nRange: bytes=2-', 200, full, None),
+        (required + b'\r\nIf-Match: *', 400, b"", None),
+        (required + b', "bad', 400, b"", None),
         (match, 304, b"", None),
         (b'If-None-Match: ,, "a,b", "", W/' + etag + b' ,\t', 304, b"", None),
         (b'If-None-Match: "abc\\"\r\nif-none-match:\tW/' + etag, 304, b"", None),
@@ -217,6 +229,8 @@ def ranges(port, cwd, run_client):
             for _, status, expected, content_range in cases:
                 line = stream.readline()
                 assert line.startswith(f"HTTP/1.1 {status} ".encode()), line
+                if status == 412:
+                    assert line == b"HTTP/1.1 412 Precondition Failed\r\n"
                 headers = http.client.parse_headers(stream)
                 assert headers.get("Content-Range") == (content_range.decode() if content_range else None), headers
                 if status == 304:
@@ -227,6 +241,21 @@ def ranges(port, cwd, run_client):
                     assert headers.get_all("ETag") == [etag.decode()]
                 assert stream.read(len(expected)) == expected
             assert not stream.read(1)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    proof = "/.well-known/acme-challenge/abc"
+    try:
+        for method, path, value, status, expected in [
+            ("HEAD", "/", "W/" + tag(full), 412, b""),
+            ("HEAD", "/", tag(full), 200, b""),
+            ("GET", "/missing", "*", 404, b"Not found"),
+            ("GET", proof, tag(full), 412, b""),
+            ("GET", proof, "*", 200, b"abc.xyz"),
+        ]:
+            conn.request(method, path, headers={"Host": "alpha.test", "If-Match": value})
+            reply = conn.getresponse()
+            assert reply.status == status and reply.read() == expected, (method, path, reply.status)
+    finally:
+        conn.close()
     for method, path, status in [("HEAD", "/", 304), ("GET", "/missing", 404),
                                  ("GET", "/.well-known/acme-challenge/abc", 304)]:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -444,6 +473,10 @@ def exercise(cmd, cwd):
                 reply = keep.getresponse()
                 assert reply.status == code and reply.getheader("ETag") == tag(b"Hello, updated")
                 assert reply.read() == payload
+                keep.request("GET", "/", headers={"Host": "alpha.test", "Range": "bytes=7-9", "If-Match": validator})
+                reply = keep.getresponse()
+                assert reply.status == (412 if code == 200 else 206)
+                assert reply.read() == (b"" if code == 200 else payload)
             # Same encoded size across hosts and generations. Only the header
             # is reusable, and HEAD must leave no extra bytes on the socket.
             long_body = "雪" * 6000

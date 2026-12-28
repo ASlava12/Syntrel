@@ -132,7 +132,11 @@ with tempfile.TemporaryDirectory() as directory:
     assert subprocess.check_output([cli, "start", driver]) == expected
     define('headers = [Header("IF-none-match", Rule.Allow)]')
     explicit = subprocess.check_output([cli, "start", driver])
-    assert b"fields.read_quoted(" not in explicit and b"field_if_range" in explicit
+    assert b"field_if_none_match" not in explicit and b"field_if_match" in explicit
+    define('headers = [Header("IF-match", Rule.Reject)]')
+    explicit = subprocess.check_output([cli, "start", driver])
+    assert b"field_if_match" not in explicit and b"field_if_none_match" in explicit
+    assert b"field_if_range" in explicit
     define('headers = [Header("Range", Rule.Allow)]')
     explicit = subprocess.check_output([cli, "start", driver])
     assert b"fields.read_quoted(" in explicit and b"field_if_range" not in explicit

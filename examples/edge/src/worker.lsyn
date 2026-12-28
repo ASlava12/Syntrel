@@ -16,8 +16,8 @@ const BATCH_BYTES: UInt[64] = 16384
 function prepare(borrow active: Config, borrow request: http1.Request) -> (Bytes, Bytes):
     val (reply, tag) = answer_tagged(active.table, active.proofs, Request(request.host, request.path, false, None))
     if reply.status == 200:
-        if request.not_modified(tag):
-            return (http1.not_modified(request.close, tag), b"")
+        if case Some(head) = request.conditional_response(tag):
+            return (head, b"")
         if case Some(value) = request.range_value:
             if request.if_range.is_none() or (not tag.is_empty() and request.if_range == Some(tag.encode_utf8())):
                 if case Some(parts) = http1_range.response(value, reply.body, request.close, tag):
