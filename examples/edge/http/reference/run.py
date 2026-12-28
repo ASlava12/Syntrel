@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import socket
 import subprocess
 import sys
@@ -49,9 +50,26 @@ parser.add_argument("--distribution", action="store_true", help="sample establis
 parser.add_argument("--workers", type=int, nargs="+", help="compare Edge and nginx at each worker count")
 parser.add_argument("--client-threads", type=int, choices=(1, 2, 4), default=1,
                     help="Syntrel client threads per run (default: 1)")
+parser.add_argument("--split-cpus", action="store_true",
+                    help="reserve one Linux CPU per client thread and run servers on the rest")
 parser.add_argument("--connections", type=int, default=128, help="connections for --workers")
 parser.add_argument("--body-bytes", type=int, default=14, help="response size for --workers")
 args = parser.parse_args()
+client_prefix = server_prefix = []
+if args.split_cpus:
+    if sys.platform != "linux" or not args.workers:
+        parser.error("--split-cpus requires --workers on Linux")
+    taskset = shutil.which("taskset")
+    if not taskset:
+        parser.error("--split-cpus requires taskset")
+    available = sorted(os.sched_getaffinity(0))
+    if len(available) <= args.client_threads:
+        parser.error("--split-cpus needs at least one CPU left for the server")
+    client_mask = ",".join(map(str, available[-args.client_threads:]))
+    server_mask = ",".join(map(str, available[:-args.client_threads]))
+    client_prefix = [taskset, "-c", client_mask]
+    server_prefix = [taskset, "-c", server_mask]
+    print(f"CPU affinity: client={client_mask} server={server_mask}", file=sys.stderr)
 if args.field_bytes is not None and not 0 <= args.field_bytes <= 16314:
     parser.error("--field-bytes must be in 0..16314")
 if args.client_threads > 1 and (not args.workers or args.client_threads > args.connections):
@@ -82,8 +100,12 @@ peer_columns = ",peer_min_requests,peer_max_requests,peer_min_p99_ms,peer_median
 extra = {}
 if args.field_bytes is not None:
     extra["field_bytes"] = args.field_bytes
+if args.split_cpus and not (args.client_cpu or args.startup):
+    extra["client_threads"] = args.client_threads
 if args.pipeline != 1:
     extra["pipeline"] = args.pipeline
+if args.split_cpus:
+    extra["split_cpus"] = ";".join(map(str, available))
 if args.tcp_timing and (not args.workers or not args.baseline or args.pipeline != 1):
     parser.error("--tcp-timing requires --workers, --baseline and one outstanding request per connection")
 timing_columns = [f"{phase}_p{q}_us" for phase in ("batch_read", "process", "write") for q in (50, 99)]
@@ -289,7 +311,7 @@ http {{
         config = {"admin": {"disabled": True}, "apps": {"http": {"servers": {"test": server}}}}
         (directory / "config.json").write_text(json.dumps(config))
         cmd = [args.caddy.resolve(), "run", "--config", "config.json"]
-    with subprocess.Popen(cmd, cwd=directory, env=env, stdout=subprocess.PIPE,
+    with subprocess.Popen(server_prefix + cmd, cwd=directory, env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as proc:
         try:
             if name in ("edge", "baseline"):
@@ -331,7 +353,7 @@ http {{
                 command.append("headers")
             elif args.field_bytes is not None:
                 command.extend(["field", str(args.field_bytes)])
-            result = load(command, proc, workers, details, port)
+            result = load(client_prefix + command, proc, workers, details, port)
             if proc.poll() is not None:
                 raise RuntimeError(proc.stderr.read())
         finally:

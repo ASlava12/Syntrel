@@ -344,6 +344,32 @@ build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --paired --balance <
 
 См. [условия и результаты](../../../../docs/implementation.md#измерения-на-linux-arm64-adr-737).
 
+### Как разделить ядра клиента и сервера
+
+На Linux с установленным `taskset` добавьте `--split-cpus` к запуску с
+`--workers`. Стенд читает список доступных CPU через `sched_getaffinity`.
+Последние N номеров отводятся клиенту, где N задаёт `--client-threads`.
+Потоки клиента разделяют эту группу. Остальные CPU доступны серверу и его
+дочерним процессам. Если серверу не остаётся ни одного CPU, стенд сообщает
+об ошибке до запуска. По умолчанию распределением управляет ОС.
+
+Например, для четырёх потоков клиента и восьми CPU сервера на машине
+с доступными CPU 0–11 выполните следующую команду.
+
+```sh
+python3 -B "$ref/run.py" "$work/edge" "$NGINX" "$work/client" \
+    --headers --launcher "$work/workers" --workers 1 2 4 8 --connections 128 \
+    --duration 2s --client-threads 4 --rounds 5 --distribution --cpu-split \
+    --client-cpu --startup --peer-stats --split-cpus > "$work/split.csv"
+build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --paired --balance < "$work/split.csv"
+```
+
+В CSV поле `split_cpus` хранит все номера CPU по возрастанию через `;`.
+Вместе с `client_threads` оно определяет обе группы. Отчёт проверяет
+порядок номеров и сравнивает только запуски с одинаковым распределением.
+В виртуальной машине это номера vCPU. Гипервизор может по-прежнему
+использовать общие физические ядра. Смотрите [замеры на 12 vCPU](../../../../docs/implementation.md#раздельные-группы-cpu-для-edge-и-клиента-adr-740).
+
 ### Как оценить память процессов
 
 Добавьте к запуску с `--workers` на Linux параметр

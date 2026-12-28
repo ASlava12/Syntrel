@@ -212,3 +212,16 @@ for opts in ([], ["--workers", "2", "--launcher", "group", "--baseline", "other"
     result = subprocess.run([sys.executable, "-B", src.with_name("run.py"), "edge", "client",
                              "--baseline-client", "old", *opts], capture_output=True, timeout=5)
     assert result.returncode == 2 and b"--baseline-client" in result.stderr, result
+
+# Reject unsupported modes before trying to start either program.
+cmd = [sys.executable, "-B", src.with_name("run.py"), "edge", "client", "--split-cpus"]
+result = subprocess.run(cmd, capture_output=True, timeout=5)
+assert result.returncode == 2 and b"error: --split-cpus" in result.stderr, result
+if sys.platform == "linux":
+    import os
+    import shutil
+    if shutil.which("taskset"):
+        cpu = str(min(os.sched_getaffinity(0)))
+        result = subprocess.run(["taskset", "-c", cpu, *cmd, "--workers", "1"],
+                                capture_output=True, timeout=5)
+        assert result.returncode == 2 and b"one CPU left" in result.stderr, result

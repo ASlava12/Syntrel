@@ -34,16 +34,19 @@ def expected(data, balance, paired):
     stalled = "stalled_connections" in reader.fieldnames
     mixed = "field_connections" in reader.fieldnames
     pipeline = "pipeline" in reader.fieldnames
+    affinity = "split_cpus" in reader.fieldnames
     for row in reader:
         key = tuple(row[name] for name in ("workers", "body_bytes", "connections"))
         if mixed:
             key += (row["field_connections"], row["field_bytes"])
         if stalled:
             key += (row["stalled_connections"],)
-        if scheduler or client or startup:
+        if scheduler or client or startup or affinity:
             key += (row["client_threads"],)
         if pipeline:
             key += (row["pipeline"],)
+        if affinity:
+            key += (row["split_cpus"],)
         series = groups.setdefault(key, {"edge": [], other: []})
         series[row["server"]].append([Decimal(row["requests_per_s"]),
                                       Decimal(row["p99_ms"]) * 1000,
@@ -95,10 +98,12 @@ def expected(data, balance, paired):
         lines[0] += ",edge_headers_p99_us,nginx_headers_p99_us,edge_field_p99_us,nginx_field_p99_us"
     if stalled:
         lines[0] = lines[0].replace(",rounds,", ",stalled_connections,rounds,")
-    if scheduler or client or startup:
+    if scheduler or client or startup or affinity:
         lines[0] = lines[0].replace(",rounds,", ",client_threads,rounds,")
     if pipeline:
         lines[0] = lines[0].replace(",rounds,", ",pipeline,rounds,")
+    if affinity:
+        lines[0] = lines[0].replace(",rounds,", ",split_cpus,rounds,")
     if paired:
         for name in ("rps", "p99", "rss"):
             for stat in ("min", "median", "max"):
@@ -212,6 +217,22 @@ with tempfile.TemporaryDirectory() as work:
     for profile in ("headers", "mixed"):
         verify([app, "--balance", "--paired"], (root / f"adr-735-{profile}.csv").read_text())
     verify([app, "--balance", "--paired"], (root / "adr-737-linux.csv").read_text())
+    for profile in ("repeat", "nginx", "single"):
+        verify([app, "--balance", "--paired"], (root / f"adr-740-{profile}.csv").read_text())
+    rows = (root / "adr-740-nginx.csv").read_text().splitlines()[:3]
+    ids = rows[1].split(",")[-1]
+    pair = "\n".join(rows) + "\n"
+    for invalid in ("", "0;1;2;3", "0;1;2;2;4", "1;0;2;3;4", "0;1;2;3;04", "0;1;2;3;4;"):
+        verify([app], pair.replace(ids, invalid), False)
+    sparse = "1;3;5;7;9"
+    verify([app], pair.replace(ids, sparse, 1), False)
+    verify([app], pair.replace(ids, sparse))
+    # No timing options. The CPU list follows the optional pipeline depth.
+    for depth in ("", ",1"):
+        affinity_data = "\n".join(",".join(row.split(",")[:19]) + suffix for row, suffix in zip(
+            rows, [",client_threads" + (",pipeline" if depth else "") + ",split_cpus",
+                   *([f",4{depth},{sparse}"] * 2)])) + "\n"
+        verify([app], affinity_data)
     for profile in ("repeat", "total"):
         verify([app, "--balance", "--paired"], (root / f"adr-739-{profile}.csv").read_text())
     for profile in ("738-compact", "738-nginx", "739-strip"):

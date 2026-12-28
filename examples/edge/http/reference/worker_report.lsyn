@@ -6,6 +6,7 @@ const HEADER = "round,workers,body_bytes,connections,server,requests,requests_pe
 
 const MIX = ",field_connections,field_bytes,headers_requests,headers_p99_ms,field_requests,field_p99_ms"
 const STARTUP = ",connect_all_ns,first_batch_all_ns"
+const AFFINITY = ",split_cpus"
 const PIPELINE = ",pipeline"
 const STALLED = ",stalled_connections"
 const CPU = ",workers_user_s,workers_system_s"
@@ -54,7 +55,7 @@ function centiseconds(field: Bytes) -> Option[Int]:
         return None
     return Some(natural(whole)? * 100 + natural(digits)?)
 
-function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool, scheduler: Bool, client_cpu: Bool, startup: Bool, mixed: Bool, stalled: Bool, pipeline: Bool) -> Option[Unit]:
+function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool, scheduler: Bool, client_cpu: Bool, startup: Bool, mixed: Bool, stalled: Bool, pipeline: Bool, affinity: Bool) -> Option[Unit]:
     var columns: UInt[64] = 19
     if mixed:
         columns += 6
@@ -66,7 +67,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     val threads_pos = columns
     if scheduler:
         columns += 3
-    elif client_cpu or startup:
+    elif client_cpu or startup or affinity:
         columns += 1
     val client_pos = columns
     if client_cpu:
@@ -76,6 +77,9 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
         columns += 2
     val depth_pos = columns
     if pipeline:
+        columns += 1
+    val affinity_pos = columns
+    if affinity:
         columns += 1
     val row = list.collect_up_to(bytes.split(raw, b","), columns + 1)
     if row.length() != columns:
@@ -102,7 +106,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     var threads: Int = 0
     var calls: Int = 0
     var switches: Int = 0
-    if scheduler or client_cpu or startup:
+    if scheduler or client_cpu or startup or affinity:
         threads = natural(row[threads_pos])?
         if threads > peers or (threads != 1 and threads != 2 and threads != 4):
             return None
@@ -179,7 +183,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
         headers_us = micros(row[22])?
         field_us = micros(row[24])?
         profile = f"{profile},{count},{width}"
-    if scheduler or client_cpu or startup:
+    if scheduler or client_cpu or startup or affinity:
         profile = f"{profile},{threads}"
     if pipeline:
         val depth = natural(row[depth_pos])?
@@ -193,6 +197,20 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
         if requests < smallest * peers or requests > largest * peers:
             return None
         profile = f"{profile},{depth}"
+    if affinity:
+        # The last IDs belong to the client, one per thread.
+        var previous = -1
+        var count = 0
+        for field in bytes.split(row[affinity_pos], b";"):
+            val cpu = natural(field)?
+            if cpu <= previous or field != f"{cpu}".encode_utf8():
+                return None
+            previous = cpu
+            count += 1
+        if count <= threads:
+            return None
+        val ids = row[affinity_pos].decode_utf8().ok()?
+        profile = f"{profile},{ids}"
     val key = f"{profile},{server}"
     var samples = match groups.get(key):
         case Some(previous):
@@ -282,6 +300,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     var mixed = false
     var stalled = false
     var pipeline = false
+    var affinity = false
     for (number, item) in enumerate(stdin.lines(), start = 1):
         val line = match item:
             case Ok(value):
@@ -289,8 +308,10 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
             case Err(_):
                 return Ok(ExitStatus(1))
         if number == 1:
-            pipeline = line.ends_with(PIPELINE)
-            val prefix = line.strip_suffix(PIPELINE).value_or(line)
+            affinity = line.ends_with(AFFINITY)
+            val base = line.strip_suffix(AFFINITY).value_or(line)
+            pipeline = base.ends_with(PIPELINE)
+            val prefix = base.strip_suffix(PIPELINE).value_or(base)
             startup = prefix.ends_with(STARTUP)
             val layout = prefix.strip_suffix(STARTUP).value_or(prefix)
             client_cpu = layout.ends_with(CLIENT)
@@ -307,7 +328,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 expected = f"{expected}{CPU}"
             if scheduler:
                 expected = f"{expected}{SCHEDULER}"
-            elif client_cpu or startup:
+            elif client_cpu or startup or affinity:
                 expected = f"{expected},client_threads"
             if client_cpu:
                 expected = f"{expected}{CLIENT}"
@@ -315,9 +336,11 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 expected = f"{expected}{STARTUP}"
             if pipeline:
                 expected = f"{expected}{PIPELINE}"
+            if affinity and not scheduler:
+                expected = f"{expected}{AFFINITY}"
             if line == expected:
                 continue
-        elif record_sample(inout groups, line.encode_utf8(), split_cpu, scheduler, client_cpu, startup, mixed, stalled, pipeline).is_some():
+        elif record_sample(inout groups, line.encode_utf8(), split_cpu, scheduler, client_cpu, startup, mixed, stalled, pipeline, affinity).is_some():
             continue
         stderr.write_line(f"Invalid worker benchmark row {number}")?
         return Ok(ExitStatus(2))
@@ -380,10 +403,12 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         shape = f"{shape},field_connections,field_bytes"
     if stalled:
         shape = f"{shape},stalled_connections"
-    if scheduler or client_cpu or startup:
+    if scheduler or client_cpu or startup or affinity:
         shape = f"{shape},client_threads"
     if pipeline:
         shape = f"{shape},pipeline"
+    if affinity:
+        shape = f"{shape}{AFFINITY}"
     var columns = f"{shape},rounds,edge_rps_wins,edge_rps,{other}_rps,rps_pct,edge_p99_us,{other}_p99_us,p99_pct,edge_rss_kib,{other}_rss_kib,rss_pct"
     if split_cpu:
         columns = f"{columns},edge_user_ns,{other}_user_ns,edge_system_ns,{other}_system_ns"
