@@ -26,6 +26,7 @@
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #endif
 
@@ -234,7 +235,66 @@ struct FileJob {
         return Reply{15,0,std::move(result.bytes)};
     }
 };
+static int inherited_fd(const char* value) {
+    if (!value) return -1;
+    const auto* end=value+std::strlen(value);
+    int fd=-1;
+    auto parsed=std::from_chars(value,end,fd);
+    if (parsed.ec!=std::errc{} || parsed.ptr!=end || fd<3 || fcntl(fd,F_GETFD)!=0) return -1;
+    return fd;
+}
+
+// A launcher may pass a shared count with an inherited listener. This is
+// advisory: no lock on the request path and no dependency on another process
+// making progress. Only connection establishment and teardown update it.
+struct ListenerGroup {
+    static constexpr size_t bytes=3*sizeof(uint64_t);
+    static_assert(__atomic_always_lock_free(sizeof(uint64_t),nullptr));
+    ListenerGroup()=default;
+    ListenerGroup(const ListenerGroup&)=delete;
+    ListenerGroup& operator=(const ListenerGroup&)=delete;
+    uint64_t* words=nullptr;
+    uint64_t workers=0;
+    bool yielded=false;
+
+    bool attach() {
+        const char* setting=std::getenv("SYNTREL_LISTEN_GROUP_FD");
+        if (!setting) return true;
+        int fd=inherited_fd(setting);
+        if (fd<0) return false;
+        struct stat st{};
+        if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_nlink!=0 || st.st_uid!=geteuid() ||
+            st.st_size!=bytes || (st.st_mode&0077)) return false;
+        uint64_t header[2];
+        if (pread(fd,header,sizeof(header),0)!=sizeof(header) ||
+            header[0]!=UINT64_C(0x53594e4752503031) || header[1]<2 || header[1]>INT_MAX) return false;
+        auto* mapping=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+        if (mapping==MAP_FAILED) return false;
+        ::close(fd);
+        words=static_cast<uint64_t*>(mapping);
+        workers=header[1];
+        return true;
+    }
+    bool defer(uint64_t local) {
+        if (!words) return false;
+        // Yield at most once per attempt, even if a sibling is paused.
+        if (yielded) { yielded=false; return false; }
+        auto total=__atomic_load_n(words+2,__ATOMIC_RELAXED);
+        yielded=local>total/workers+8;
+        return yielded;
+    }
+    void accepted() {
+        if (words) __atomic_fetch_add(words+2,1,__ATOMIC_RELAXED);
+    }
+    void released(uint64_t count) {
+        if (words) __atomic_fetch_sub(words+2,count,__ATOMIC_RELAXED);
+    }
+    ~ListenerGroup() { if (words) munmap(words,bytes); }
+};
+
 struct Reactor {
+    ListenerGroup group;
+    ~Reactor() { group.released(active); }
     std::unique_ptr<FileJob> file, idle;
     std::string path;
     FileMark observed;
@@ -358,6 +418,7 @@ struct Registry {
         r.ready.forget(id);
         sockets.erase(it);
         --r.active;
+        r.group.released(1);
         return {reason,id};
     }
     Reply wait(uint64_t owner,Socket& server,bool watch=false,
@@ -433,6 +494,10 @@ struct Registry {
             if (id==owner) {
                 // A previous batch may still contain listener readiness.
                 if (!r.accepting) continue;
+                if (r.group.defer(r.active)) {
+                    r.retry=Clock::now()+std::chrono::milliseconds(1);
+                    continue;
+                }
                 auto peer=accept_client(server.fd,true);
                 if (peer.fd<0) {
                     if (errno==EAGAIN || errno==EWOULDBLOCK || errno==ECONNABORTED || errno==ECONNRESET) continue;
@@ -453,6 +518,7 @@ struct Registry {
                     return {2};
                 }
                 ++r.active;
+                r.group.accepted();
                 accepted.arm(server,added.value);
                 continue;
             }
@@ -507,11 +573,8 @@ static int take_local_listener() {
     static std::mutex mutex;
     std::lock_guard lock(mutex);
     const char* value=std::getenv("SYNTREL_LISTEN_FD");
-    if (!value) return -1;
-    const auto* end=value+std::strlen(value);
-    int fd=-1;
-    auto parsed=std::from_chars(value,end,fd);
-    if (parsed.ec!=std::errc{} || parsed.ptr!=end || fd<3 || fcntl(fd,F_GETFD)!=0) return -1;
+    int fd=inherited_fd(value);
+    if (fd<0) return -1;
     int flags=fcntl(fd,F_GETFL);
     if (flags<0 || !(flags&O_NONBLOCK)) return -1;
     int type=0;
@@ -546,7 +609,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         s.timeout=std::chrono::milliseconds(token);
         if (!ctx) ctx=std::make_shared<Registry>();
         s.reactor=std::make_unique<Reactor>();
-        if (!s.reactor->ready.listen(s.fd,ctx->next)) return {2};
+        if (!s.reactor->group.attach() || !s.reactor->ready.listen(s.fd,ctx->next)) return {2};
         return ctx->insert(std::move(s));
     }
     if (op==0 || op==6) {

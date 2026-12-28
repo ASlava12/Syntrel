@@ -30,7 +30,7 @@ static long number(const char *s, long max) {
     return n;
 }
 
-static int launch(pid_t *pid, int listener, int out, char **cmd) {
+static int launch(pid_t *pid, int listener, int group, int out, char **cmd) {
     posix_spawn_file_actions_t files;
     posix_spawnattr_t attr;
     int err = posix_spawn_file_actions_init(&files);
@@ -39,12 +39,13 @@ static int launch(pid_t *pid, int listener, int out, char **cmd) {
     if (!err) {
         err = posix_spawn_file_actions_adddup2(&files, out, STDOUT_FILENO);
         if (!err) err = posix_spawn_file_actions_adddup2(&files, listener, 3);
+        if (!err && group >= 0) err = posix_spawn_file_actions_adddup2(&files, group, 4);
         if (!err) err = posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
 #ifdef __APPLE__
         if (!err) err = posix_spawn_file_actions_addinherit_np(&files, STDERR_FILENO);
         if (!err) err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
 #else
-        if (!err) err = posix_spawn_file_actions_addclosefrom_np(&files, 4);
+        if (!err) err = posix_spawn_file_actions_addclosefrom_np(&files, group >= 0 ? 5 : 4);
 #endif
         if (!err) err = posix_spawn(pid, cmd[0], &files, &attr, cmd, environ);
         posix_spawnattr_destroy(&attr);
@@ -101,6 +102,20 @@ int main(int argc, char **argv) {
         getsockname(fd, (struct sockaddr *)&addr, &len)) {
         perror("listen"); return 1;
     }
+    // Unlinked shared storage, touched only on connection open and close.
+    // Format matches the optional listener group in the TCP runtime.
+    FILE *group = NULL;
+    if (unsetenv("SYNTREL_LISTEN_GROUP_FD")) { perror("environment"); return 1; }
+    if (count > 1) {
+        uint64_t header[] = {UINT64_C(0x53594e4752503031), (uint64_t)count, 0};
+        group = tmpfile();
+        if (!group || fwrite(header, sizeof header, 1, group) != 1 || fflush(group) ||
+            setenv("SYNTREL_LISTEN_GROUP_FD", "4", 1)) {
+            perror("load counters unavailable, using ordinary shared listener");
+            if (group) fclose(group);
+            group = NULL;
+        }
+    }
     char ready[32];
     int length = snprintf(ready, sizeof ready, "127.0.0.1:%u\n", ntohs(addr.sin_port));
     char *cmd[] = {argv[1], "--http-inherited", argv[2], limit ? "--max-connections" : NULL, limit, NULL};
@@ -108,12 +123,13 @@ int main(int argc, char **argv) {
     while (started < count && !stopping) {
         int pair[2];
         if (pipe(pair)) { perror("pipe"); break; }
-        int err = launch(&pids[started], fd, pair[1], cmd);
+        int err = launch(&pids[started], fd, group ? fileno(group) : -1, pair[1], cmd);
         close(pair[1]);
         if (err) { close(pair[0]); errno = err; perror("start Edge"); break; }
         pipes[started++] = (struct pollfd){pair[0], POLLIN, 0};
     }
     close(fd);
+    if (group) fclose(group);
     int status = 1, remaining = started;
     // Read each readiness line independently. Drain later reload notifications
     // without presenting a single worker's update as a group-wide commit.

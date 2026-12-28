@@ -57,6 +57,7 @@ void inherited_listener() {
     lang::tcp::Context ctx;
     auto call=[&](uint64_t op,uint64_t id) { return lang::tcp::exchange(ctx,{},op,id); };
     ::unsetenv("SYNTREL_LISTEN_FD");
+    ::unsetenv("SYNTREL_LISTEN_GROUP_FD");
     require(call(26,0).status==2,"no implicit listener");
     int fd=::socket(AF_INET,SOCK_STREAM,0);
     sockaddr_in local{};
@@ -82,6 +83,57 @@ void inherited_listener() {
     require(event.status==10 && event.bytes=="x","second acceptor survives");
     require(!call(5,sibling.value).status && !call(5,server.value).status,"close both reactors");
     ::close(client);
+}
+void listener_group() {
+    lang::tcp::Context ctx;
+    auto call=[&](uint64_t op,uint64_t id) { return lang::tcp::exchange(ctx,{},op,id); };
+    auto* file=std::tmpfile();
+    require(file!=nullptr,"temporary group counters");
+    int backing=fileno(file);
+    uint64_t header[]={UINT64_C(0x53594e4752503031),2,0};
+    auto count=[&]() {
+        uint64_t n=0;
+        require(::pread(backing,&n,sizeof(n),2*sizeof(n))==sizeof(n),"read shared count");
+        return n;
+    };
+    auto start=[&]() {
+        int fd=::socket(AF_INET,SOCK_STREAM,0);
+        sockaddr_in local{};
+        local.sin_family=AF_INET;
+        local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        require(fd>=3 && !::bind(fd,reinterpret_cast<sockaddr*>(&local),sizeof(local)) &&
+                !::listen(fd,8) && !fcntl(fd,F_SETFL,O_NONBLOCK),"create group listener");
+        int group=::dup(backing);
+        require(group>=3 && !::setenv("SYNTREL_LISTEN_FD",std::to_string(fd).c_str(),1) &&
+                !::setenv("SYNTREL_LISTEN_GROUP_FD",std::to_string(group).c_str(),1),"pass group");
+        auto result=call(26,0);
+        ::unsetenv("SYNTREL_LISTEN_FD");
+        ::unsetenv("SYNTREL_LISTEN_GROUP_FD");
+        if (result.status) ::close(group);
+        else require(fcntl(group,F_GETFD)<0 && errno==EBADF,"mapping releases group descriptor");
+        return result;
+    };
+    require(start().status==2,"reject truncated group");
+    require(::write(backing,header,sizeof(header))==sizeof(header),"initialize counters");
+    auto server=start();
+    require(!server.status,"open group listener");
+    auto port=call(1,server.value).value;
+    // Simulate an unavailable sibling. A busy worker must still make progress
+    // and continue serving existing peers while the listener is deferred.
+    std::vector<int> clients;
+    for (unsigned i=0;i<24;++i) {
+        auto client=connect_local(port);
+        clients.push_back(client);
+        require(::write(client,"x",1)==1,"queue group connection");
+        auto data=call((1000ULL<<8)|13,server.value);
+        require(data.status==10 && data.bytes=="x" && count()==i+1,"bounded admission delay");
+    }
+    ::close(clients.back());
+    clients.pop_back();
+    require(call((1000ULL<<8)|13,server.value).status==12 && count()==clients.size(),"release peer count");
+    require(!call(5,server.value).status && !count(),"release remaining group count");
+    for (int fd:clients) ::close(fd);
+    std::fclose(file);
 }
 void stop_accepting() {
     lang::tcp::Context ctx;
@@ -350,6 +402,7 @@ void queued_blobs() {
 
 int main() {
     inherited_listener();
+    listener_group();
     stop_accepting();
     connection_limit();
     resized_file();
