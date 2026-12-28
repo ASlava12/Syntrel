@@ -178,6 +178,9 @@ with tempfile.TemporaryDirectory() as d:
 
     tasks = tcp.with_name("portable_tasks.lsyn")
     for name in sorted(n for n in targets if n.startswith("windows-")):
+        assert not run("emit-process", tcp, obj, name)
+        check_header(name, obj.read_bytes())
+        assert b"syntrel_tcp_" in obj.read_bytes()
         assert not run("emit-process", tasks, obj, name)
         data = obj.read_bytes()
         check_header(name, data)
@@ -214,7 +217,7 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     previous = obj.read_bytes()
     run("build", "--target", "windows-x64", "--output-timeout-ms", "1", tasks, obj, fail=True)
     assert obj.read_bytes() == previous
-    for name in ("windows-x64", "windows-386", "windows-arm64", "linux-unknown", "ios-arm64"):
+    for name in ("linux-unknown", "ios-arm64"):
         run("build", "--target", name, tcp, obj, fail=True)
         assert obj.read_bytes() == previous
 

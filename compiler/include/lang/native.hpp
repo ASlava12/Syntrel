@@ -40,7 +40,7 @@ struct NativeEntry {
     bool blob_runtime{}; // selects syntrel_entry_values if no List runtime
     bool list_runtime{}; // selects syntrel_entry_lists if no console runtime
     bool io_runtime{}; // selects syntrel_entry_io
-    bool float_runtime{},files_runtime{},capture_runtime{},task_runtime{};
+    bool float_runtime{},files_runtime{},capture_runtime{},task_runtime{},tcp_runtime{};
     friend bool operator==(const NativeEntry&, const NativeEntry&) = default;
 };
 struct NativeIR {
@@ -85,7 +85,7 @@ struct ProcessObject {
     std::string target;
     bool bigint_runtime{},blob_runtime{},list_runtime{},io_runtime{};
     std::vector<std::uint8_t> object;
-    bool float_runtime{},files_runtime{},capture_runtime{},task_runtime{};
+    bool float_runtime{},files_runtime{},capture_runtime{},task_runtime{},tcp_runtime{};
     std::vector<std::shared_ptr<const FunctionObject>> units{};
 };
 NativeObject emit_component_object(const VerifiedModule&,std::string_view entry,ProcessSource source={},bool trace=false);

@@ -1213,11 +1213,10 @@ class Generator {
                 if (is_console_write(inst.op)) entry_.io_runtime=true;
                 if (process_ && (inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline)) entry_.capture_runtime=true;
                 if (process_ && module_.getTargetTriple().isOSWindows()) {
-                    if (inst.op==Op::Tcp || inst.op==Op::TcpClient)
-                        throw Diagnostic("E_TARGET","Windows cross-build does not yet include TCP");
                     if (inst.op==Op::FilesAppendBytes || inst.op==Op::FilesReplaceBytes)
                         throw Diagnostic("E_TARGET","Windows cross-build does not yet include conditional file updates");
                 }
+                if (process_ && (inst.op==Op::Tcp || inst.op==Op::TcpClient)) entry_.tcp_runtime=true;
                 if (process_ && (inst.op==Op::Tcp || inst.op==Op::TcpClient || inst.op==Op::ReadGroup || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op))) entry_.files_runtime=true;
             }
         }
@@ -4664,7 +4663,7 @@ NativeObject emit_component_object(const VerifiedModule& module,std::string_view
 static ProcessObject process_artifact(detail::PreparedNative& generated,uint64_t other_frames=0) {
     auto bytes=object_bytes(generated,nullptr,other_frames);
     return {generated.target->getTargetTriple().str(),generated.entry.bigint_runtime,generated.entry.blob_runtime,
-        generated.entry.list_runtime,generated.entry.io_runtime,std::move(bytes),generated.entry.float_runtime,generated.entry.files_runtime,generated.entry.capture_runtime,generated.entry.task_runtime};
+        generated.entry.list_runtime,generated.entry.io_runtime,std::move(bytes),generated.entry.float_runtime,generated.entry.files_runtime,generated.entry.capture_runtime,generated.entry.task_runtime,generated.entry.tcp_runtime};
 }
 ProcessObject emit_test_object(const VerifiedModule& module,std::span<const std::string_view> names,
                                NativeOptions options,ProcessSource source) {

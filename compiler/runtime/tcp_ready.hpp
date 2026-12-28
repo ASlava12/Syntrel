@@ -2,6 +2,11 @@
 #include <array>
 #include <cerrno>
 #include <cstdint>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <map>
+#include <vector>
+#else
 #include <fcntl.h>
 #include <unistd.h>
 #if defined(__APPLE__) && !defined(SYNTREL_TCP_POLL)
@@ -14,7 +19,13 @@
 #include <vector>
 #endif
 
+#endif
 namespace lang::tcp {
+#ifdef _WIN32
+using NativeSocket=SOCKET;
+#else
+using NativeSocket=int;
+#endif
 // One event queue per server. Never store pointers into the registry
 // or identify a connection by its reusable file descriptor in a ready batch.
 class ReadyQueue {
@@ -80,7 +91,18 @@ class ReadyQueue {
         auto start=watches.upper_bound(cursor);
         append(start,watches.end());
         append(watches.begin(),start);
+#ifdef _WIN32
+        // WSAPoll rejects an empty set (paused peers or a file-only wait).
+        if (fds.empty()) {
+            ::Sleep(ms<0?INFINITE:static_cast<DWORD>(ms));
+            return 0;
+        }
+        if (fds.size()>ULONG_MAX) { errno=EINVAL; return -1; }
+        int n=::WSAPoll(fds.data(),static_cast<ULONG>(fds.size()),ms);
+        if (n<0) errno=WSAGetLastError()==WSAEINTR?EINTR:EIO;
+#else
         int n=::poll(fds.data(),fds.size(),ms);
+#endif
         if (n<=0) return n;
         size_t used=0;
         for (size_t i=0;i<fds.size() && used<batch.size();++i) if (fds[i].revents) {
@@ -108,7 +130,7 @@ public:
         if (queue>=0) ::close(queue);
 #endif
     }
-    bool listen(int fd,uint64_t id,bool enable=true,[[maybe_unused]] bool edge=false) {
+    bool listen(NativeSocket fd,uint64_t id,bool enable=true,[[maybe_unused]] bool edge=false) {
 #if defined(__APPLE__) && !defined(SYNTREL_TCP_POLL)
         return change(fd,id,enable);
 #elif defined(__linux__) && !defined(SYNTREL_TCP_POLL)
@@ -118,7 +140,7 @@ public:
         return true;
 #endif
     }
-    bool writing(int fd,uint64_t id,bool write,[[maybe_unused]] bool edge=false) {
+    bool writing(NativeSocket fd,uint64_t id,bool write,[[maybe_unused]] bool edge=false) {
 #if defined(__APPLE__) && !defined(SYNTREL_TCP_POLL)
         struct kevent64_s changes[2]{};
         changes[0].ident=changes[1].ident=fd;

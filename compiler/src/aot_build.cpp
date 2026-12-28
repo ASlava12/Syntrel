@@ -274,7 +274,8 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
         source("files.cpp");
         source("file_tasks.cpp");
         if (windows) args.emplace_back("-ladvapi32");
-        else source("tcp.cpp");
+        if (!windows || artifact.tcp_runtime) source("tcp.cpp");
+        if (windows && artifact.tcp_runtime) args.emplace_back("-lws2_32");
     }
     args.insert(args.end(),{"-o",linked.string()});
     std::vector<llvm::StringRef> refs(args.begin(),args.end());

@@ -1,3 +1,10 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
 #include "lang/tcp.hpp"
 #include "lang/files.hpp"
 #include "task_cancellation.hpp"
@@ -33,6 +40,9 @@
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+#include "tcp_ready.hpp"
+#include "tcp_windows.hpp"
 #endif
 
 namespace lang::tcp {
@@ -65,21 +75,30 @@ struct NativeBuffers {
     }
 };
 
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
 namespace {
 using Clock=std::chrono::steady_clock;
+#ifdef _WIN32
+constexpr NativeSocket invalid_socket=INVALID_SOCKET;
+void close_socket(NativeSocket fd) { ::closesocket(fd); }
+#else
+constexpr NativeSocket invalid_socket=-1;
+void close_socket(NativeSocket fd) { ::close(fd); }
 #ifdef MSG_NOSIGNAL
 constexpr int send_flags=MSG_NOSIGNAL;
 #else
 constexpr int send_flags=0;
 #endif
+ssize_t send_bytes(int fd,const char* data,size_t n) { return ::send(fd,data,n,send_flags); }
+#endif
 
 struct Descriptor {
-    int fd;
-    explicit Descriptor(int fd):fd(fd) {}
-    Descriptor(Descriptor&& other) noexcept:fd(std::exchange(other.fd,-1)) {}
-    ~Descriptor() { if (fd>=0) ::close(fd); }
+    NativeSocket fd;
+    explicit Descriptor(NativeSocket fd):fd(fd) {}
+    Descriptor(Descriptor&& other) noexcept:fd(std::exchange(other.fd,invalid_socket)) {}
+    ~Descriptor() { if (fd!=invalid_socket) close_socket(fd); }
 };
+#ifndef _WIN32
 // Observe the path, not an open descriptor: rename replaces its inode.
 struct FileMark {
     dev_t device{};
@@ -106,11 +125,17 @@ FileMark mark(const std::string& path) {
 #endif
     return {info.st_dev,info.st_ino,info.st_size,m.tv_sec,c.tv_sec,m.tv_nsec,c.tv_nsec,0};
 }
+#endif
 // At most one file operation per reactor. Only a read needs a size handshake.
 // Reuse the wake pipe and thread for consecutive writes. Input stays
 // pinned until completion under mutex, or until join on cancellation.
 struct FileJob {
+#ifdef _WIN32
+    // A worker cannot publish completion before the read size is approved.
+    std::atomic<char> pending{};
+#else
     Descriptor receive{-1}, notify{-1};
+#endif
     std::mutex mutex;
     std::condition_variable decision;
     tasks::Cancellation stop;
@@ -145,7 +170,11 @@ struct FileJob {
         approved=false;
     }
     void wake(char phase) {
+#ifdef _WIN32
+        pending.store(phase);
+#else
         while (::write(notify.fd,&phase,1)<0 && errno==EINTR) {}
+#endif
     }
     static bool permit(void* state,uint64_t size) {
         auto& self=*static_cast<FileJob*>(state);
@@ -203,9 +232,11 @@ struct FileJob {
         return true;
     }
     bool start(ReadyQueue& ready) {
+#ifndef _WIN32
         if (!detail::wake_pipe(receive.fd,notify.fd)) return false;
         // Zero is reserved for this reactor's file wake. Peer ids start at one.
         if (!ready.listen(receive.fd,0)) return false;
+#endif
         try {
             worker=std::thread([this] {run();});
         } catch (const std::system_error&) {
@@ -216,10 +247,14 @@ struct FileJob {
     }
     // nullopt resumes network waiting while the authorized read runs.
     std::optional<Reply> progress(ReadBudget budget) {
+#ifdef _WIN32
+        char phase=pending.exchange(0);
+#else
         char phase;
         ssize_t got;
         do { got=::read(receive.fd,&phase,1); } while (got<0 && errno==EINTR);
         if (got!=1) return Reply{2};
+#endif
         if (phase=='s') {
             std::lock_guard lock(mutex);
             if (size>budget.maximum) return Reply{16,SYNTREL_FILE_TOO_LARGE};
@@ -251,6 +286,15 @@ struct FileJob {
         return Reply{15,0,std::move(result.bytes)};
     }
 };
+#ifdef _WIN32
+// Shared inherited listeners are a POSIX launcher feature.
+struct ListenerGroup {
+    static constexpr unsigned workers=1;
+    bool defer(uint64_t) { return false; }
+    void accepted() {}
+    void released(uint64_t) {}
+};
+#else
 static int inherited_fd(const char* value) {
     if (!value) return -1;
     const auto* end=value+std::strlen(value);
@@ -325,6 +369,7 @@ struct ListenerGroup {
     }
     ~ListenerGroup() { if (words) munmap(words,bytes); }
 };
+#endif
 
 struct Reactor {
     ListenerGroup group;
@@ -379,7 +424,7 @@ struct Socket:Descriptor {
     // Once draining, writes cannot extend the final protocol exchange.
     bool draining=false;
     bool sending=false, finish=false, notify_sent=true, paused=false, detached=false;
-    Socket(int fd,bool listener):Descriptor(fd),listener(listener) {}
+    Socket(NativeSocket fd,bool listener):Descriptor(fd),listener(listener) {}
     bool resume_read(Reactor& r,uint64_t id) {
         if (detached && !r.ready.listen(fd,id,true,edge_read)) return false;
         detached=false;
@@ -407,6 +452,23 @@ struct Socket:Descriptor {
     }
 };
 
+#ifdef _WIN32
+Socket connect_local(uint16_t port,uint32_t timeout,int) {
+    Socket s(open_socket(),false);
+    if (!connect_local_socket(s.fd,port,timeout)) return Socket(invalid_socket,false);
+    return s;
+}
+Socket accept_client(NativeSocket fd,bool async) {
+    Socket s(::accept(fd,nullptr,nullptr),false);
+    if (s.fd==invalid_socket) socket_result(SOCKET_ERROR);
+    else if (!SetHandleInformation(reinterpret_cast<HANDLE>(s.fd),HANDLE_FLAG_INHERIT,0) ||
+             (async && (!nonblocking(s.fd) || !no_delay(s.fd)))) {
+        close_socket(std::exchange(s.fd,invalid_socket));
+        errno=EIO;
+    }
+    return s;
+}
+#else
 bool nonblocking(int fd) {
     int flags=fcntl(fd,F_GETFL);
     return flags>=0 && fcntl(fd,F_SETFL,flags|O_NONBLOCK)>=0;
@@ -482,6 +544,7 @@ Socket accept_client(int fd,bool async) {
 #endif
     return s;
 }
+#endif
 }
 struct Registry {
     using Sockets=std::map<uint64_t,Socket>;
@@ -507,12 +570,14 @@ struct Registry {
     // One scratch buffer per execution, shared by blocking and reactor reads.
     // Small replies own just their prefix. Large replies take the allocation.
     std::string input;
-    ssize_t receive(int fd) {
+    ssize_t receive(NativeSocket fd) {
         input.resize(16384);
 #ifdef __APPLE__
         // TCP needs neither a source address nor message flags. Use the
         // stream read path on Darwin for blocking and reactor sockets.
         return ::read(fd,input.data(),input.size());
+#elif defined(_WIN32)
+        return socket_result(::recv(fd,input.data(),static_cast<int>(input.size()),0));
 #else
         return ::recv(fd,input.data(),input.size(),0);
 #endif
@@ -586,7 +651,7 @@ struct Registry {
 #if defined(__linux__) && defined(TCP_INQ) && !defined(SYNTREL_TCP_POLL)
         // Keep outgoing clients, listeners and pipes level-triggered. Older
         // kernels can decline TCP_INQ without affecting the stream API.
-        if (server.fd>=0) {
+        if (server.fd!=invalid_socket) {
             int yes=1;
             accepted.edge_read=::setsockopt(accepted.fd,IPPROTO_TCP,TCP_INQ,&yes,sizeof(yes))==0;
         }
@@ -616,7 +681,7 @@ struct Registry {
                Clock::time_point until=Clock::time_point::max(),ReadBudget budget={}) {
         auto& r=*server.reactor;
         if (r.file && !budget.remaining) return {5};
-        if (server.fd<0 && !r.active && !r.file) return {4};
+        if (server.fd==invalid_socket && !r.active && !r.file) return {4};
         if (watch && r.path.empty()) return {2};
         bool attempted=false;
         // A shared nonblocking listener may have more peers queued. Keep
@@ -627,7 +692,7 @@ struct Registry {
         for (;;) {
             auto now=Clock::now();
             if (r.retry<=now) r.retry=Clock::time_point::max();
-            const bool accept=server.fd>=0 && r.retry==Clock::time_point::max() &&
+            const bool accept=server.fd!=invalid_socket && r.retry==Clock::time_point::max() &&
                               (!r.connection_limit || r.active<r.connection_limit);
             if (accept!=r.accepting) {
                 if (!r.ready.listen(server.fd,owner,accept)) return {2};
@@ -671,7 +736,15 @@ struct Registry {
                     if (tasks::cancelled()) return {2};
                     if (r.cancel_fd<0 && (ms<0 || ms>50)) ms=50;
                 }
+#ifdef _WIN32
+                // Winsock cannot wait on worker notifications or cancellation.
+                if ((r.file || tasks::start) && (ms<0 || ms>10)) ms=10;
+                int result;
+                if (r.file && r.file->pending.load()) { id=0; result=1; }
+                else result=r.ready.next(id?0:ms,id,revisit);
+#else
                 int result=r.ready.next(id?0:ms,id,revisit);
+#endif
                 from_queue=result>0;
                 if (result<0) return {2};
                 if (!result) {
@@ -709,7 +782,7 @@ struct Registry {
                     continue;
                 }
                 auto peer=accept_client(server.fd,true);
-                if (peer.fd<0) {
+                if (peer.fd==invalid_socket) {
                     if (errno==EAGAIN || errno==EWOULDBLOCK || errno==ECONNABORTED || errno==ECONNRESET) continue;
                     // A pending connection keeps the listener readable even
                     // when no descriptor is available. Service existing peers.
@@ -732,6 +805,11 @@ struct Registry {
                 if (s.written<s.length) {
                     const auto split=s.length-s.tail.size();
                     ssize_t n;
+#ifdef _WIN32
+                    // Preserve both pinned spans across short writes.
+                    if (s.written<split) n=send_bytes(s.fd,s.prefix()+s.written,split-s.written);
+                    else n=send_bytes(s.fd,s.tail.data()+(s.written-split),s.length-s.written);
+#else
                     if (s.written>=split) {
                         n=::send(s.fd,s.tail.data()+(s.written-split),s.length-s.written,send_flags);
                     } else if (s.tail.empty()) {
@@ -744,6 +822,7 @@ struct Registry {
                         message.msg_iovlen=2;
                         n=::sendmsg(s.fd,&message,send_flags);
                     }
+#endif
                     if (n>0) s.written+=static_cast<size_t>(n);
                     else if (!n || (errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)) return drop(r,id);
                     if (s.written<s.length) {
@@ -788,6 +867,7 @@ struct Registry {
     }
 };
 
+#ifndef _WIN32
 // Socket activation is explicit on both sides. The launcher owns the bind
 // and opts in by passing an inheritable descriptor. Never change O_NONBLOCK:
 // that flag is shared by all processes using this open file description.
@@ -819,6 +899,7 @@ static int take_local_listener() {
     return fcntl(fd,F_SETFD,FD_CLOEXEC)==0?fd:-1;
 }
 #endif
+#endif
 
 // Only std.net generates these operations. Each execution owns its registry.
 Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,WriteSource source,std::string_view tail,ReadBudget budget,Commit* commit) {
@@ -833,9 +914,11 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         auto ticks=std::chrono::steady_clock::now().time_since_epoch();
         return {0,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(ticks).count())};
     }
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
     if (op==33 || op==34) {
-#if defined(CLOCK_THREAD_CPUTIME_ID) && defined(CLOCK_PROCESS_CPUTIME_ID)
+#ifdef _WIN32
+        return cpu_time(op==33);
+#elif defined(CLOCK_THREAD_CPUTIME_ID) && defined(CLOCK_PROCESS_CPUTIME_ID)
         timespec ts{};
         if (clock_gettime(op==33?CLOCK_THREAD_CPUTIME_ID:CLOCK_PROCESS_CPUTIME_ID,&ts))
             return {errno==EINVAL || errno==ENOSYS?1u:2u};
@@ -846,55 +929,77 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         return {1};
 #endif
     }
+#ifdef _WIN32
+    if (!winsock()) return {1};
+#endif
     if ((op==25)!=(budget.range!=nullptr)) return {2};
     if ((op==20 || op==23)!=(commit!=nullptr) || (commit && !source.retain)) return {2};
     if (op==28) {
-        Socket s(-1,true);
+        Socket s(invalid_socket,true);
         s.timeout=std::chrono::milliseconds(token);
         s.reactor=std::make_unique<Reactor>();
         s.reactor->accepting=false;
+#ifndef _WIN32
         if (tasks::start) {
             // Task clients never run file jobs, so zero is free for their wake.
             int fd=tasks::start->cancel_fd();
             if (fd>=0 && s.reactor->ready.listen(fd,0)) s.reactor->cancel_fd=fd;
         }
+#endif
         if (!ctx) ctx=std::make_shared<Registry>();
         return ctx->insert(std::move(s));
     }
     if (op==26) {
+#ifdef _WIN32
+        return {1};
+#else
         Socket s(take_local_listener(),true);
-        if (s.fd<0) return {2};
+        if (s.fd==invalid_socket) return {2};
         s.timeout=std::chrono::milliseconds(token);
         if (!ctx) ctx=std::make_shared<Registry>();
         s.reactor=std::make_unique<Reactor>();
         if (!s.reactor->group.attach() || !s.reactor->ready.listen(s.fd,ctx->next)) return {2};
         return ctx->insert(std::move(s));
+#endif
     }
     if (op==0 || op==6) {
         const auto timeout=op==6?token>>16:0;
         if (op==6) token&=65535;
         if (token>65535) return {2};
-#ifdef __linux__
+#ifdef _WIN32
+        Socket s(open_socket(),true);
+        const int exclusive=1;
+        if (s.fd==invalid_socket || setsockopt(s.fd,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,
+                reinterpret_cast<const char*>(&exclusive),sizeof(exclusive))<0) return {2};
+#elif defined(__linux__)
         Socket s(::socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0),true);
 #else
         Socket s(::socket(AF_INET,SOCK_STREAM,0),true);
-        if (s.fd>=0 && fcntl(s.fd,F_SETFD,FD_CLOEXEC)<0) return {2};
+        if (s.fd!=invalid_socket && fcntl(s.fd,F_SETFD,FD_CLOEXEC)<0) return {2};
 #endif
-        if (s.fd<0) return {2};
+        if (s.fd==invalid_socket) return {2};
         if (op==6) {
             if (!nonblocking(s.fd)) return {2};
+#ifndef _WIN32
             // A replacement may bind after stop_accepting while accepted
             // connections still drain. Never share a live listening socket.
             int reuse=1;
             if (::setsockopt(s.fd,SOL_SOCKET,SO_REUSEADDR,&reuse,sizeof(reuse))<0) return {2};
+#endif
             s.timeout=std::chrono::milliseconds(timeout);
         }
         sockaddr_in addr{};
         addr.sin_family=AF_INET;
         addr.sin_port=htons(static_cast<uint16_t>(token));
         addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-        if (::bind(s.fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))<0)
+        if (::bind(s.fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))<0) {
+#ifdef _WIN32
+            auto error=WSAGetLastError();
+            return {error==WSAEADDRINUSE || error==WSAEACCES?3u:2u};
+#else
             return {errno==EADDRINUSE?3u:2u};
+#endif
+        }
         if (::listen(s.fd,SOMAXCONN)<0) return {2};
         if (!ctx) ctx=std::make_shared<Registry>();
         if (op==6) {
@@ -906,7 +1011,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
     if (!ctx) return {4};
     auto it=ctx->find(token);
     if (it==ctx->sockets.end()) return {4};
-    const int fd=it->second.fd;
+    const NativeSocket fd=it->second.fd;
     if (op==5) {
         if (it->second.owner) {
             auto owner=ctx->find(it->second.owner);
@@ -921,7 +1026,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
     }
     if (it->second.listener) {
         if (op==1) {
-            if (fd<0) return {4};
+            if (fd==invalid_socket) return {4};
             sockaddr_in addr{};
             socklen_t len=sizeof(addr);
             if (::getsockname(fd,reinterpret_cast<sockaddr*>(&addr),&len)<0) return {2};
@@ -929,30 +1034,30 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         }
         if (it->second.reactor) {
             auto& r=*it->second.reactor;
-            if ((op&255)==31 && fd<0 && (op>>8)<=UINT32_MAX && tasks::start) {
+            if ((op&255)==31 && fd==invalid_socket && (op>>8)<=UINT32_MAX && tasks::start) {
                 auto tick=tasks::start->arrive(op>>8);
                 if (!tick) return {2};
                 return {0,*tick};
             }
-            if ((op&255)==29 && fd<0 && (op>>24)<=UINT32_MAX) {
+            if ((op&255)==29 && fd==invalid_socket && (op>>24)<=UINT32_MAX) {
                 auto peer=connect_local(static_cast<uint16_t>(op>>8),op>>24,r.cancel_fd);
-                if (peer.fd<0) return {2};
+                if (peer.fd==invalid_socket) return {2};
                 return ctx->attach(it->second,token,std::move(peer));
             }
             if (op==7) return ctx->wait(token,it->second,source.native);
             if (op==14) return {0,r.queued};
             if (op==17) return {0,r.active};
             if (op==19) {
-                if (fd>=0) {
+                if (fd!=invalid_socket) {
                     r.ready.forget(token);
                     r.accepting=false;
                     r.retry=Clock::time_point::max();
-                    ::close(std::exchange(it->second.fd,-1));
+                    close_socket(std::exchange(it->second.fd,invalid_socket));
                 }
                 return {0};
             }
             if ((op&255)==18 && (op>>8)<=UINT32_MAX) {
-                if (fd<0) return {4};
+                if (fd==invalid_socket) return {4};
                 r.connection_limit=op>>8;
                 return {0};
             }
@@ -998,9 +1103,9 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
             if ((op&255)==13 && (op>>8)<=UINT32_MAX)
                 return ctx->wait(token,it->second,source.native,false,Clock::now()+std::chrono::milliseconds(op>>8));
         }
-        if (op!=2 || fd<0) return {4};
+        if (op!=2 || fd==invalid_socket) return {4};
         auto client=accept_client(fd,false);
-        if (client.fd<0) return {2};
+        if (client.fd==invalid_socket) return {2};
         return ctx->insert(std::move(client));
     }
     if (it->second.owner) {
@@ -1067,7 +1172,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
     }
     if (op==4) {
         while (!bytes.empty()) {
-            auto n=::send(fd,bytes.data(),bytes.size(),send_flags);
+            auto n=send_bytes(fd,bytes.data(),bytes.size());
             if (n<0 && errno==EINTR) continue;
             if (n<=0) return {2};
             bytes.remove_prefix(static_cast<size_t>(n));

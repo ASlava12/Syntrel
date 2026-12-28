@@ -93,7 +93,7 @@ def smoke(root, work):
     portable = root / "share/syntrel/examples/portable"
     for example in ("driver.c", "file_copy.lsyn", "tcp_echo.lsyn", "join_args.lsyn", "portable_tasks.lsyn"):
         assert (portable / example).is_file()
-    for unit in ("tcp.cpp", "files.cpp", "files_windows.hpp", "tasks.cpp", "process_runner.cpp"):
+    for unit in ("tcp.cpp", "tcp_windows.hpp", "files.cpp", "files_windows.hpp", "tasks.cpp", "process_runner.cpp"):
         assert (root / "share/syntrel/compiler/runtime" / unit).is_file()
     obj = work / "cross.obj"
     emitted = run(cli, "emit-object", portable / "fixed_add.lsyn", "add", obj, "windows-x64", "--report")
