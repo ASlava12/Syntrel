@@ -1,0 +1,39 @@
+module profile
+
+public enum Target:
+    Origin
+    OriginOrAbsolute
+
+public enum Unknown:
+    Validate
+    Reject
+
+public enum Rule:
+    AuthorityOnce
+    CloseTokens
+    Reject
+    Allow
+    Unique
+    RequiredOnce
+
+public struct Header:
+    name: Text
+    rule: Rule
+
+# The bodyless HTTP/1.1 profile always checks these fields.
+const STANDARD: List[Header] = [
+    Header("Host", Rule.AuthorityOnce),
+    Header("Connection", Rule.CloseTokens),
+    Header("Transfer-Encoding", Rule.Reject),
+    Header("Content-Length", Rule.Reject)]
+
+public struct Request:
+    target: Target
+    max_header_bytes: UInt[64]
+    unknown_headers: Unknown
+    headers: List[Header]
+
+## Supply only application-specific headers. Core framing rules are always present.
+public function http1(target: Target = Target.OriginOrAbsolute, max_header_bytes: UInt[64] = 16384, unknown_headers: Unknown = Unknown.Validate, headers: List[Header] = []) -> Request:
+    effects []
+    return Request(target, max_header_bytes, unknown_headers, STANDARD + headers)

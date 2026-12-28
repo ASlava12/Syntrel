@@ -55,16 +55,19 @@ function(install_sdk_tutorial)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${protocol}/standards/README.md")
     file(READ "${protocol}/standards/README.md" standards)
     string(REPLACE "](../../../compiler/" "](${repo}/compiler/" standards "${standards}")
-    foreach(page IN ITEMS README.md http/contract/README.md)
-        string(REPLACE "](../../edge/${page}" "](${repo}/examples/edge/${page}" standards "${standards}")
-    endforeach()
+    string(REPLACE "](../../edge/README.md" "](${repo}/examples/edge/README.md" standards "${standards}")
     file(WRITE "${handbook}/standards.md" "${standards}")
     install(DIRECTORY "${protocol}" DESTINATION share/syntrel/examples COMPONENT SDK
         FILES_MATCHING PATTERN "*.lsyn" PATTERN "*.json")
     install(FILES "${protocol}/README.md" DESTINATION share/syntrel/examples/protocol COMPONENT SDK)
     install(FILES "${handbook}/standards.md" DESTINATION share/syntrel/examples/protocol/standards
         COMPONENT SDK RENAME README.md)
-    foreach(wire IN ITEMS http2 websocket)
+    set(contract "${PROJECT_SOURCE_DIR}/examples/edge/http/contract")
+    install(FILES "${contract}/README.md" "${contract}/test.py"
+        DESTINATION share/syntrel/examples/edge/http/contract COMPONENT SDK)
+    install(PROGRAMS "${contract}/regenerate.sh"
+        DESTINATION share/syntrel/examples/edge/http/contract COMPONENT SDK)
+    foreach(wire IN ITEMS http2 websocket contract)
         install(DIRECTORY "${PROJECT_SOURCE_DIR}/examples/edge/http/${wire}"
             DESTINATION share/syntrel/examples/edge/http COMPONENT SDK
             FILES_MATCHING PATTERN "*.lsyn" PATTERN "package.nlpkg")

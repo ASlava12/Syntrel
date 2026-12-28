@@ -1,0 +1,5 @@
+module request
+from profile import http1, Target, Unknown, Header, Rule
+
+# Edge accepts origin-form and absolute-form targets over cleartext HTTP/1.1.
+public const REQUEST = http1(target = Target.OriginOrAbsolute, max_header_bytes = 16384)

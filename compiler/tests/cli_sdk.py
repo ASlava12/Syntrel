@@ -18,7 +18,8 @@ def check_tutorial_links(tutorial):
     # fenced and inline code, including Syntrel calls like decode::[Int](raw).
     linked = set()
     for page in [*tutorial.glob("*.md"), tutorial.parent / "examples/kv/README.md",
-                 *tutorial.parent.glob("examples/protocol/**/README.md")]:
+                 *tutorial.parent.glob("examples/protocol/**/README.md"),
+                 tutorial.parent / "examples/edge/http/contract/README.md"]:
         text = page.read_text(encoding="utf-8")
         text = re.sub(r"^`{3}[^\n]*\n.*?^`{3}[ \t]*$", "", text, flags=re.M | re.S)
         text = re.sub(r"`[^`\n]*`", "code", text)
@@ -102,6 +103,8 @@ def smoke(root, work):
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
         run(cli, "check", sample.parent / example)
     edge = sample.parent / "edge/src"
+    generator = edge.parent / "http/contract/generate.lsyn"
+    assert run(cli, "start", generator).stdout == (edge / "http1_request.lsyn").read_bytes()
     run(cli, "check", "--package", edge / "package.nlpkg", edge / "h2_local.lsyn")
     packet = run(cli, "start", sample.parent / "protocol/standards/paths_check.lsyn").stdout
     assert packet[8:24] == bytes.fromhex("20010db8000000000000000000000001")

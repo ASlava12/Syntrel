@@ -1,6 +1,7 @@
 """Check the tracked parser and run an alternate contract in the real worker."""
 import copy
 import json
+import os
 from pathlib import Path
 import select
 import shutil
@@ -12,8 +13,20 @@ import tempfile
 folder = Path(__file__).resolve().parent
 src = folder.parents[1] / "src"
 cli = Path(sys.argv[1]).resolve()
-contract = folder / "request.json"
-spec = json.loads(contract.read_bytes())
+# Historic input format is exercised only through the explicit legacy adapter.
+spec = {
+  "protocol": "HTTP/1.1",
+  "target": "origin_or_absolute",
+  "body": "forbidden",
+  "max_header_bytes": 16384,
+  "unknown_headers": "validate",
+  "headers": [
+    {"name": "Host", "rule": "authority_once"},
+    {"name": "Connection", "rule": "close_tokens"},
+    {"name": "Transfer-Encoding", "rule": "reject"},
+    {"name": "Content-Length", "rule": "reject"}
+  ]
+}
 
 
 def exercise(worker, sites):
@@ -61,7 +74,11 @@ with tempfile.TemporaryDirectory() as directory:
     generator = tmp / "generate"
     subprocess.run([cli, "build", "-O2", folder / "generate.lsyn", generator], check=True)
     expected = (src / "http1_request.lsyn").read_bytes()
-    for command in [[generator], [cli, "start", folder / "generate.lsyn"]]:
+    contract = tmp / "legacy.json"
+    contract.write_text(json.dumps(spec))
+    for command in [[generator], [cli, "start", folder / "generate.lsyn"],
+                    [cli, "start-jit", folder / "generate.lsyn"]]:
+        assert subprocess.check_output(command) == expected, "regenerate http1_request.lsyn"
         assert subprocess.check_output(command + [contract]) == expected, "regenerate http1_request.lsyn"
 
     path = tmp / "profile.json"
@@ -94,8 +111,54 @@ with tempfile.TemporaryDirectory() as directory:
         dict(name="X-Pass", rule="allow"), dict(name="X-Block", rule="reject"),
     ])
     path.write_text(json.dumps(custom))
+    # Build profiles from Syntrel source, without a JSON input or generated parser.
+    native = tmp / "http/contract"
+    native.mkdir(parents=True)
     shutil.copytree(src, tmp / "src")
-    (tmp / "src/http1_request.lsyn").write_bytes(subprocess.check_output([generator, path]))
+    parser = tmp / "src/http1_request.lsyn"
+    script = native / "regenerate.sh"
+    shutil.copyfile(folder / script.name, script)
+    env = dict(os.environ, SYNTREL=str(cli))
+    for module in folder.glob("*.lsyn"):
+        shutil.copyfile(module, native / module.name)
+    definition = native / "request.lsyn"
+    driver = native / "generate.lsyn"
+    imports = 'module request\nfrom profile import http1, Target, Unknown, Header, Rule\n\n'
+
+    def define(args):
+        definition.write_text(imports + "public const REQUEST = http1(" + args + ")\n")
+
+    define("")
+    assert subprocess.check_output([cli, "start", driver]) == expected
+    for args in ['target = "origin"', 'headers = [Header("X", Rule.Missing)]',
+                 'headers = [Header("X", "allow")]', 'max_header_bytes = -1']:
+        define(args)
+        result = subprocess.run([cli, "check", driver], capture_output=True)
+        assert result.returncode and b"request.lsyn" in result.stderr, (args, result.stderr)
+    for args in ['max_header_bytes = 4', 'max_header_bytes = 16385',
+                 'headers = [Header("hOsT", Rule.Allow)]',
+                 'headers = [Header("Content-Length", Rule.Allow)]',
+                 'headers = [Header("X", Rule.AuthorityOnce)]',
+                 'headers = [Header("X", Rule.CloseTokens)]',
+                 'headers = [Header("A B", Rule.Unique)]',
+                 'headers = [Header("X", Rule.Unique), Header("x", Rule.Allow)]']:
+        define(args)
+        result = subprocess.run([cli, "start", driver], capture_output=True)
+        assert result.returncode == 2 and result.stderr and not result.stdout, (args, result)
+    failed = subprocess.run(["sh", script], env=env, capture_output=True)
+    assert failed.returncode and parser.read_bytes() == expected
+    assert list(parser.parent.glob("http1_request.*")) == [parser]
+    define('''target = Target.Origin, max_header_bytes = 128,
+    unknown_headers = Unknown.Reject,
+    headers = [
+        Header("X-Id", Rule.RequiredOnce),
+        Header("X-Once", Rule.Unique),
+        Header("X-Pass", Rule.Allow),
+        Header("X-Block", Rule.Reject)]''')
+    generated = subprocess.check_output([cli, "start", driver])
+    assert generated == subprocess.check_output([generator, path])
+    subprocess.run(["sh", script], env=env, check=True)
+    assert parser.read_bytes() == generated
     worker = tmp / "edge"
     subprocess.run([cli, "build", "-O2", tmp / "src/worker.lsyn", worker], check=True)
     sites = tmp / "sites.json"

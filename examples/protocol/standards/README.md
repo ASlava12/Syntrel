@@ -18,7 +18,7 @@
 | [DNS, RFC 1035 §4](https://www.rfc-editor.org/rfc/rfc1035.html#section-4), [RFC 4035 §3](https://www.rfc-editor.org/rfc/rfc4035.html#section-3), [RFC 9619](https://www.rfc-editor.org/rfc/rfc9619.html) | [Запросы и ответы QUERY](dns.lsyn), четыре секции, сжатие имён, сообщения в TCP | Другие операции, специальная обработка EDNS, проверка DNSSEC |
 | [SOCKS5, RFC 1928 §3](https://www.rfc-editor.org/rfc/rfc1928.html#section-3) | [Приветствие и выбор метода](socks.lsyn). `read_offer` проверяет наличие хотя бы одного метода | Реализация методов, запросы адресов и передача трафика |
 | [WebSocket, RFC 6455 §5](https://www.rfc-editor.org/rfc/rfc6455.html#section-5) | [Заголовок](../../edge/http/websocket/wire.lsyn) и [кадры](../../edge/http/websocket/frame.lsyn) без расширений. Чтение маскированных и немаскированных кадров, запись серверных кадров | HTTP Upgrade, сборка сообщений, проверка текста и кодов закрытия |
-| [HTTP/1.1, RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html) | [Профиль Edge](../../edge/http/contract/README.md) для запросов без тела. Применяется отдельный генератор | Полный HTTP/1.1, тела запросов и проксирование |
+| [HTTP/1.1, RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html) | [Профиль Edge на Syntrel](../../edge/http/contract/request.lsyn) для запросов без тела и [генератор парсера](../../edge/http/contract/README.md) | Полный HTTP/1.1, тела запросов и проксирование |
 
 ## Как проверить
 

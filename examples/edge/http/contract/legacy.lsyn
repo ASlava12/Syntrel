@@ -1,0 +1,56 @@
+module legacy
+from std import json
+from profile import Request, Target, Unknown, Header, Rule
+
+# Compatibility adapter for explicitly supplied, pre-ADR 773 profiles.
+@derive(StrictDeserialize)
+struct Field:
+    name: Text
+    rule: Text
+
+@derive(StrictDeserialize)
+struct Contract:
+    protocol: Text
+    target: Text
+    body: Text
+    max_header_bytes: UInt[64]
+    unknown_headers: Text
+    headers: List[Field]
+
+public function read(path: Text) -> Result[Request, Text]:
+    val spec = json.read_file::[Contract](path).map_error(_ => "Cannot read the HTTP contract. Check the JSON fields and types.")?
+    if spec.protocol != "HTTP/1.1" or spec.body != "forbidden":
+        return Err("Edge supports HTTP/1.1 requests without a body")
+    val target = match spec.target:
+        case "origin":
+            Target.Origin
+        case "origin_or_absolute":
+            Target.OriginOrAbsolute
+        case _:
+            return Err("Unknown request target")
+    val unknown = match spec.unknown_headers:
+        case "validate":
+            Unknown.Validate
+        case "reject":
+            Unknown.Reject
+        case _:
+            return Err("Unknown header policy")
+    var headers: List[Header] = []
+    for field in spec.headers:
+        val rule = match field.rule:
+            case "authority_once":
+                Rule.AuthorityOnce
+            case "close_tokens":
+                Rule.CloseTokens
+            case "reject":
+                Rule.Reject
+            case "allow":
+                Rule.Allow
+            case "unique":
+                Rule.Unique
+            case "required_once":
+                Rule.RequiredOnce
+            case _:
+                return Err(f"unsupported rule for {field.name}")
+        headers.append(Header(field.name, rule))
+    return Ok(Request(target, spec.max_header_bytes, unknown, headers))

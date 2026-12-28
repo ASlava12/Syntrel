@@ -1,29 +1,13 @@
 # Build-time generator for Edge's bodyless HTTP/1.1 request profile.
-from std import json
 from std.collections import Set
+from profile import Request, Rule, Target, Unknown
+from request import REQUEST
+import legacy
 
-@derive(StrictDeserialize)
-struct Header:
-    name: Text
-    rule: Text
-
-@derive(StrictDeserialize)
-struct Contract:
-    protocol: Text
-    target: Text
-    body: Text
-    max_header_bytes: UInt[64]
-    unknown_headers: Text
-    headers: List[Header]
-
-function generate(spec: Contract) -> Result[Text, Text]:
-    val absolute = spec.target == "origin_or_absolute"
-    if spec.protocol != "HTTP/1.1" or (not absolute and spec.target != "origin") or spec.body != "forbidden":
-        return Err("Edge supports HTTP/1.1 origin or origin_or_absolute requests without a body")
+function generate(borrow spec: Request) -> Result[Text, Text]:
+    val absolute = spec.target == Target.OriginOrAbsolute
     if spec.max_header_bytes <= 4 or spec.max_header_bytes > 16384:
         return Err("max_header_bytes must be in 5..16384")
-    if spec.unknown_headers != "validate" and spec.unknown_headers != "reject":
-        return Err("unknown_headers must be validate or reject")
     var names: Set[Text] = Set()
     var declarations: List[Text] = []
     var branches: List[Text] = []
@@ -37,15 +21,15 @@ function generate(spec: Contract) -> Result[Text, Text]:
             return Err(f"duplicate rule for {name}")
         val rule = field.rule
         if name == "host":
-            if rule != "authority_once":
-                return Err("Host requires authority_once")
+            if rule != Rule.AuthorityOnce:
+                return Err("Host requires Rule.AuthorityOnce")
         elif name == "connection":
-            if rule != "close_tokens":
-                return Err("Connection requires close_tokens")
+            if rule != Rule.CloseTokens:
+                return Err("Connection requires Rule.CloseTokens")
         elif name == "transfer-encoding" or name == "content-length":
-            if rule != "reject":
+            if rule != Rule.Reject:
                 return Err(f"{name} must be rejected")
-        elif rule != "reject" and rule != "unique" and rule != "required_once" and rule != "allow":
+        elif rule == Rule.AuthorityOnce or rule == Rule.CloseTokens:
             return Err(f"unsupported rule for {name}")
         # Only validated ASCII goes into literals. Names never become identifiers.
         val keyword = if i == 0:
@@ -53,28 +37,28 @@ function generate(spec: Contract) -> Result[Text, Text]:
         else:
             "elif"
         branches.append(f"        {keyword} width == {key.byte_length()} and raw.eq_ignore_ascii_case(b\"{name}\", start, colon):")
-        if rule == "authority_once":
+        if rule == Rule.AuthorityOnce:
             branches.append("            if host.is_some():")
             branches.append("                return None")
             branches.append("            host = Some(authority(raw, colon + 1, stop)?)")
-        elif rule == "close_tokens":
+        elif rule == Rule.CloseTokens:
             branches.append("            close = close or has_close(raw, colon + 1, stop)")
-        elif rule == "reject":
+        elif rule == Rule.Reject:
             branches.append("            return None")
-        elif rule == "allow":
+        elif rule == Rule.Allow:
             branches.append("            ignore width")
         else:
             declarations.append(f"    var seen_{i} = false")
             branches.append(f"            if seen_{i}:")
             branches.append("                return None")
             branches.append(f"            seen_{i} = true")
-            if rule == "required_once":
+            if rule == Rule.RequiredOnce:
                 checks.append(f"    if not seen_{i}:")
                 checks.append("        return None")
     for name in ["host", "connection", "transfer-encoding", "content-length"]:
         if not names.contains(name):
             return Err(f"missing rule for {name}")
-    if spec.unknown_headers == "reject":
+    if spec.unknown_headers == Unknown.Reject:
         branches.append("        else:")
         branches.append("            return None")
     var lines = [
@@ -111,15 +95,17 @@ function generate(spec: Contract) -> Result[Text, Text]:
 
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
-    if args.length() != 1:
-        stderr.write_line("Usage: generate REQUEST.json")?
+    if args.length() > 1:
+        stderr.write_line("Usage: generate [legacy-profile.json]")?
         return Ok(ExitStatus(64))
-    val spec = match json.read_file::[Contract](args[0]):
-        case Ok(value):
-            value
-        case Err(_):
-            stderr.write_line("Cannot read the HTTP contract. Check the JSON fields and types.")?
-            return Ok(ExitStatus(2))
+    var spec = REQUEST
+    if args.length() == 1:
+        match legacy.read(args[0]):
+            case Ok(value):
+                spec = value
+            case Err(message):
+                stderr.write_line(message)?
+                return Ok(ExitStatus(2))
     match generate(spec):
         case Err(message):
             stderr.write_line(message)?
