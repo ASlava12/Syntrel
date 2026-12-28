@@ -14,9 +14,13 @@ struct Reply {
 };
 // Retain the immutable bytes only after peer and queue validation. The owner
 // also releases the logical payload charge when the last queued reference dies.
+struct NativeBuffers;
 struct WriteSource {
     void* state{};
     std::shared_ptr<const char> (*retain)(void*){};
+    // Only the socket queue can own native references directly. Background
+    // file work continues to use retain and its independent lifetime.
+    NativeBuffers* native{};
 };
 // Only the event-loop thread may inspect or change execution budgets.
 // Reservation ownership ends on delivery, server close or context teardown.

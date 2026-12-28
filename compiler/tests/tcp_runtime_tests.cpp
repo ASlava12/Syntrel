@@ -356,6 +356,20 @@ void queued_blobs() {
         require(::recv(clients[i],received.data(),size,MSG_WAITALL)==size && received==bytes,"shared bytes intact");
     }
     payload=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(bytes.data()),size,0);
+    auto* header=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>("abc"),3,0);
+    require(header && payload,"create distinct spans");
+    auto* quiet=syntrel_tcp_pair(ctx,header,payload,27,peers[2],&code,&number);
+    require(quiet && !code,"queue distinct spans without Sent");
+    release(quiet);
+    release(header);
+    release(payload);
+    require(syntrel_blob_live(ctx)==size+4,"queue holds header and payload independently");
+    invoke(13,server,14);
+    require(syntrel_blob_live(ctx)==1 && !invoke(14,server,0),"quiet completion releases both spans");
+    std::string wire(size+3,'?');
+    require(::recv(clients[2],wire.data(),wire.size(),MSG_WAITALL)==static_cast<ssize_t>(wire.size()) &&
+            wire=="abc"+bytes,"distinct spans survive source release");
+    payload=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(bytes.data()),size,0);
     auto* timed=syntrel_tcp_pair(ctx,payload,payload,8,peers[2],&code,&number);
     require(timed && !code,"queue pair before timeout");
     release(timed);
@@ -384,7 +398,7 @@ void queued_blobs() {
         require(::write(fd,"x",1)==1,"reconnect");
         auto peer=invoke(7,server,10);
         payload=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(bytes.data()),size,0);
-        auto* queued=syntrel_tcp_pair(ctx,payload,payload,8,peer,&code,&number);
+        auto* queued=syntrel_tcp_pair(ctx,payload,payload,27,peer,&code,&number);
         require(queued && !code,"queue pair sharing an allocation");
         release(queued);
         require(invoke(14,server,0)==2*size,"both buffers counted");

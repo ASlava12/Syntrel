@@ -13,6 +13,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <list>
+#include <variant>
 #include <algorithm>
 #include <cerrno>
 #include <utility>
@@ -31,6 +32,33 @@
 #endif
 
 namespace lang::tcp {
+struct NativeBuffers {
+    syntrel_blob_context* context;
+    syntrel_blob* first;
+    syntrel_blob* second;
+    bool failed=false;
+
+    struct Release {
+        syntrel_blob_context* context;
+        syntrel_blob* second;
+        void operator()(syntrel_blob* first) const noexcept {
+            syntrel_blob_release_pair(context,first,second);
+        }
+    };
+    using Pin=std::unique_ptr<syntrel_blob,Release>;
+    Pin pin() {
+        // A null second slot costs nothing. Equal handles are charged twice.
+        failed=syntrel_blob_retain_pair(context,first,second)!=SYNTREL_OK;
+        return Pin(failed?nullptr:first,Release{context,second});
+    }
+    static std::shared_ptr<const char> retain(void* state) {
+        auto pin=static_cast<NativeBuffers*>(state)->pin();
+        if (!pin) return {};
+        auto* ptr=reinterpret_cast<const char*>(syntrel_blob_data(pin.get()));
+        return {std::shared_ptr<syntrel_blob>(std::move(pin)),ptr};
+    }
+};
+
 #if defined(__unix__) || defined(__APPLE__)
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -326,7 +354,13 @@ struct Socket:Descriptor {
     std::chrono::milliseconds timeout{};
     Reactor::Timers::iterator timer{};
     Clock::time_point deadline=Clock::time_point::max();
-    std::shared_ptr<const char> output;
+    using Output=std::variant<std::shared_ptr<const char>,NativeBuffers::Pin>;
+    Output output;
+    const char* prefix() const {
+        if (auto* pin=std::get_if<NativeBuffers::Pin>(&output))
+            return reinterpret_cast<const char*>(syntrel_blob_data(pin->get()));
+        return std::get<0>(output).get();
+    }
     // output owns both immutable spans through one lifetime and charge.
     std::string_view tail;
     size_t length=0, written=0;
@@ -337,7 +371,7 @@ struct Socket:Descriptor {
         r.queued-=length;
         sending=false;
         tail={};
-        output.reset();
+        output.emplace<0>();
     }
     void arm(Socket& server,uint64_t id) {
         if (!server.timeout.count()) return;
@@ -538,9 +572,9 @@ struct Registry {
                     if (s.written>=split) {
                         n=::send(s.fd,s.tail.data()+(s.written-split),s.length-s.written,send_flags);
                     } else if (s.tail.empty()) {
-                        n=::send(s.fd,s.output.get()+s.written,s.length-s.written,send_flags);
+                        n=::send(s.fd,s.prefix()+s.written,s.length-s.written,send_flags);
                     } else {
-                        iovec parts[]={{const_cast<char*>(s.output.get()+s.written),split-s.written},
+                        iovec parts[]={{const_cast<char*>(s.prefix()+s.written),split-s.written},
                                        {const_cast<char*>(s.tail.data()),s.tail.size()}};
                         msghdr message{};
                         message.msg_iov=parts;
@@ -759,10 +793,15 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         if (tail.size()>SIZE_MAX-bytes.size()) return {2};
         const auto length=bytes.size()+tail.size();
         if (length>UINT64_MAX-server.reactor->queued) return {2};
-        std::shared_ptr<const char> output;
-        if (source.retain) {
-            output=source.retain(source.state);
-            if (!output) return {2};
+        Socket::Output output;
+        if (source.native) {
+            auto pin=source.native->pin();
+            if (!pin) return {2};
+            output=std::move(pin);
+        } else if (source.retain) {
+            auto owner=source.retain(source.state);
+            if (!owner) return {2};
+            output=std::move(owner);
         } else {
             // Standalone runtime callers may only have a temporary string_view.
             auto copy=std::make_shared<std::string>(bytes);
@@ -819,23 +858,7 @@ static syntrel_blob* tcp_call(syntrel_blob_context* c,syntrel_blob* data,syntrel
     lang::tcp::Reply reply;
     try {
         auto bytes=std::string_view(reinterpret_cast<const char*>(syntrel_blob_data(data)),syntrel_blob_byte_length(data));
-        struct Input {
-            syntrel_blob_context* context;
-            syntrel_blob* blobs[2];
-            bool failed=false;
-        } input{c,{data,tail}};
-        auto pin=[](void* state) -> std::shared_ptr<const char> {
-            auto& in=*static_cast<Input*>(state);
-            const auto count=in.blobs[1]?2:1;
-            if (syntrel_blob_transfer(in.context,in.blobs,count,nullptr,0)!=0) {
-                in.failed=true;
-                return {};
-            }
-            return {reinterpret_cast<const char*>(syntrel_blob_data(in.blobs[0])),
-                [in,count](const char*) {
-                    syntrel_blob_transfer(in.context,nullptr,0,in.blobs,count);
-                }};
-        };
+        lang::tcp::NativeBuffers input{c,data,tail};
         std::string_view suffix;
         if (tail) suffix={reinterpret_cast<const char*>(syntrel_blob_data(tail)),syntrel_blob_byte_length(tail)};
         auto reserve=[](void* state,uint64_t size) -> std::shared_ptr<void> {
@@ -847,7 +870,7 @@ static syntrel_blob* tcp_call(syntrel_blob_context* c,syntrel_blob* data,syntrel
         };
         auto* domain=syntrel_blob_domain(c);
         lang::tcp::ReadBudget read{domain->value_limit,remaining,domain->account,reserve,range};
-        reply=lang::tcp::exchange(lang::detail::sockets(c),bytes,op,token,{&input,pin},suffix,read);
+        reply=lang::tcp::exchange(lang::detail::sockets(c),bytes,op,token,{&input,lang::tcp::NativeBuffers::retain,&input},suffix,read);
         if (reply.status==17) return lang::detail::fail_blob(c,SYNTREL_FILE_IO_LIMIT);
         if (reply.status==18) return lang::detail::fail_blob(c,SYNTREL_BLOB_MEMORY);
         // Leave the failed transfer's status intact for checked_blob.
