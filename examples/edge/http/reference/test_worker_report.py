@@ -65,8 +65,10 @@ def expected(data, balance, paired):
                 series[row["server"]][-1].append(ns.quantize(1, rounding=ROUND_HALF_UP))
         if balance:
             loads = [int(x) for x in row["established"].split(";")]
+            index = Fraction(1000 * sum(loads)**2, len(loads) * sum(x*x for x in loads))
+            rounded = int(index + Fraction(1, 2))
             series[row["server"]][-1].extend([Decimal(max(loads)), Decimal(loads.count(0)),
-                                               Decimal(row["peer_max_p99_ms"]) * 1000])
+                                               Decimal(row["peer_max_p99_ms"]) * 1000, Decimal(rounded)])
         if mixed:
             series[row["server"]][-1].extend([Decimal(row[k]) * 1000 for k in ("headers_p99_ms", "field_p99_ms")])
     lines = ["workers,body_bytes,connections,rounds,edge_rps_wins,edge_rps,nginx_rps,rps_pct,"
@@ -80,7 +82,7 @@ def expected(data, balance, paired):
             lines[0] += f",edge_{field},nginx_{field}"
     if balance:
         lines[0] += (",edge_peak_connections,nginx_peak_connections,edge_idle_workers,nginx_idle_workers,"
-                     "edge_worst_peer_p99_us,nginx_worst_peer_p99_us")
+                     "edge_worst_peer_p99_us,nginx_worst_peer_p99_us,edge_balance_permille,nginx_balance_permille")
     if mixed:
         lines[0] = lines[0].replace(",rounds,", ",field_connections,field_bytes,rounds,")
         lines[0] += ",edge_headers_p99_us,nginx_headers_p99_us,edge_field_p99_us,nginx_field_p99_us"
@@ -129,11 +131,29 @@ with tempfile.TemporaryDirectory() as work:
         for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
             verify(cmd, data)
             verify([*cmd, "--balance"], data)
+    for profile in ("initial", "repeat", "mixed", "warm"):
+        data728 = (root / f"adr-728-{profile}.csv").read_text()
+        verify([app, "--balance", "--paired"], data728)
     paired = (root / "adr-714-128.csv").read_text()
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         verify(cmd, paired)
         verify([*cmd, "--balance"], paired)
     header, edge, nginx, *rest = data.splitlines(keepends=True)
+    # Equal peak and idle counts can conceal a different distribution.
+    # Include an exact half (1000/16) and squares beyond UInt[64].
+    def distribution(line, loads):
+        fields = line.strip().split(",")
+        fields[1], fields[3] = str(len(loads)), str(sum(loads))
+        fields[18] = ";".join(map(str, loads))
+        return ",".join(fields) + "\n"
+
+    for left, right in [([1, 1, 4, 6], [2, 2, 2, 6]),
+                        ([0] * 15 + [16], [1] * 16),
+                        ([2**63, 2**63 - 1], [0, 2**64 - 1])]:
+        trial = header + distribution(edge, left) + distribution(nginx, right)
+        for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+            verify([*cmd, "--balance"], trial)
+            verify(cmd, trial)
     verify([app], header + nginx + edge)
     baseline = nginx.replace(",nginx,", ",baseline,")
     verify([app, "--balance"], header + edge + baseline)

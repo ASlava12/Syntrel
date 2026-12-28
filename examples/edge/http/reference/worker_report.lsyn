@@ -29,6 +29,7 @@ struct Sample:
     busiest: Int
     idle: Int
     worst_us: Int
+    balance_permille: Int
     headers_us: Int
     field_us: Int
 
@@ -128,9 +129,11 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     var slots: Int = 0
     var busiest: Int = 0
     var idle: Int = 0
+    var squares: Int = 0
     for field in bytes.split(row[18], b";"):
         val count = natural(field)?
         total += count
+        squares += count * count
         if count == 0:
             idle += 1
         if count > busiest:
@@ -141,6 +144,10 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
         slow = natural(row[19])?
     if slots != workers or total != peers + slow:
         return None
+    # Jain's index over all workers, including empty ones. The validated
+    # positive peer count guarantees a nonzero denominator.
+    val denominator = workers * squares
+    val balance_permille = (1000 * total * total + denominator // 2) // denominator
     val server = row[4].decode_utf8().ok()?
     var profile = f"{workers},{size},{peers}"
     if stalled:
@@ -186,7 +193,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     if micros(row[11])? > median or median > worst:
         return None
     val sample = Sample(natural(row[6])?, micros(row[8])?, natural(row[14])?, user_ns, system_ns, calls, switches,
-        utilization, peak, busy_ns, run_ns, report_ns, busiest, idle, worst, headers_us, field_us)
+        utilization, peak, busy_ns, run_ns, report_ns, busiest, idle, worst, balance_permille, headers_us, field_us)
     if sample.rate == 0 or sample.rss == 0 or sample.p99 == 0 or micros(row[7])? > sample.p99:
         return None
     samples.append(sample)
@@ -205,6 +212,7 @@ function medians(samples: List[Sample]) -> Sample:
         middle(list.map(samples, s => s.utilization)), middle(list.map(samples, s => s.peak)),
         middle(list.map(samples, s => s.busy_ns)), middle(list.map(samples, s => s.run_ns)), middle(list.map(samples, s => s.report_ns)),
         middle(list.map(samples, s => s.busiest)), middle(list.map(samples, s => s.idle)), middle(list.map(samples, s => s.worst_us)),
+        middle(list.map(samples, s => s.balance_permille)),
         middle(list.map(samples, s => s.headers_us)), middle(list.map(samples, s => s.field_us)))
 
 function half(n: Int) -> Text:
@@ -337,6 +345,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 metrics = f"{metrics},{half(a.busy_ns)},{half(b.busy_ns)},{half(a.run_ns)},{half(b.run_ns)},{half(a.report_ns)},{half(b.report_ns)}"
             if balance:
                 metrics = f"{metrics},{half(a.busiest)},{half(b.busiest)},{half(a.idle)},{half(b.idle)},{half(a.worst_us)},{half(b.worst_us)}"
+                metrics = f"{metrics},{half(a.balance_permille)},{half(b.balance_permille)}"
             if mixed:
                 metrics = f"{metrics},{half(a.headers_us)},{half(b.headers_us)},{half(a.field_us)},{half(b.field_us)}"
             if paired:
@@ -364,6 +373,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         columns = f"{columns},edge_client_busy_ns,{other}_client_busy_ns,edge_client_run_ns,{other}_client_run_ns,edge_client_report_ns,{other}_client_report_ns"
     if balance:
         columns = f"{columns},edge_peak_connections,{other}_peak_connections,edge_idle_workers,{other}_idle_workers,edge_worst_peer_p99_us,{other}_worst_peer_p99_us"
+        columns = f"{columns},edge_balance_permille,{other}_balance_permille"
     if mixed:
         columns = f"{columns},edge_headers_p99_us,{other}_headers_p99_us,edge_field_p99_us,{other}_field_p99_us"
     if paired:
