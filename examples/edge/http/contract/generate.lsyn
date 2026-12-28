@@ -1,6 +1,7 @@
 # Build-time generator for Edge's bodyless HTTP/1.1 request profile.
 from std.collections import Set
 from std import fieldgen
+from std.fieldgen import Part
 from profile import Request, Rule, Target, Unknown
 from request import REQUEST
 import legacy
@@ -43,12 +44,13 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
     for name in ["host", "connection", "transfer-encoding", "content-length"]:
         if not names.contains(name):
             return Err(f"missing rule for {name}")
-    val parser = fieldgen.generate(rules, reject_unknown = spec.unknown_headers == Unknown.Reject)?
+    val request_line = [Part.Word("method"), Part.Word("target"), Part.Literal("HTTP/1.1")]
+    val parser = fieldgen.generate(rules, reject_unknown = spec.unknown_headers == Unknown.Reject, start_line = request_line)?
     var lines = [
         "# Generated from the Edge HTTP contract. Regenerate with generate.lsyn.",
         "module http1_request",
         "from std import fields",
-        "from http1_syntax import request_line, authority",
+        "from http1_syntax import request_target, authority",
         "",
         parser,
         "",
@@ -59,8 +61,10 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
         "        return None",
         "    if end < raw.byte_length() and raw[end] != 13:",
         "        return None",
-        f"    val (method, path, first, target_host) = request_line(raw, begin, end, {absolute})?",
-        "    val parsed = parse_fields(raw, first, end)?",
+        "    val line = parse_line(raw, begin, end)?",
+        "    val method = raw[line.field_method.begin:line.field_method.end].decode_utf8().ok()?",
+        f"    val (path, target_host) = request_target(raw, line.field_target.begin, line.field_target.end, {absolute})?",
+        "    val parsed = parse_fields(raw, line.next, end)?",
         "    val host = parsed.field_host",
         "    val name = authority(raw, host.begin, host.end).filter(value => not value.is_empty())?",
         "    return Some((method, target_host.value_or(name), path, parsed.field_connection))"]

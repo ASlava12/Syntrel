@@ -2,6 +2,35 @@
 module rtsp_fields
 from std import fields
 
+public struct StartLine:
+    next: UInt[64]
+    field_target: fields.Span
+
+public function parse_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[StartLine]:
+    if begin > end or end > raw.byte_length():
+        return None
+    var pos = begin
+    if end - pos < 7 or raw.find(b"OPTIONS", pos, pos + 7).is_none():
+        return None
+    pos += 7
+    if pos == end or raw[pos] != 32:
+        return None
+    pos += 1
+    val stop_1 = fields.word_end(raw, pos, end, false)?
+    if stop_1 == pos:
+        return None
+    val field_target = fields.Span(pos, stop_1)
+    pos = stop_1
+    if pos == end or raw[pos] != 32:
+        return None
+    pos += 1
+    if end - pos < 8 or raw.find(b"RTSP/2.0", pos, pos + 8).is_none():
+        return None
+    pos += 8
+    if end - pos < 2 or raw[pos] != 13 or raw[pos + 1] != 10:
+        return None
+    return Some(StartLine(pos + 2, field_target))
+
 public struct Fields:
     field_cseq: fields.Span
     field_user_agent: Option[fields.Span]

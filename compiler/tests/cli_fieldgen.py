@@ -24,7 +24,14 @@ with tempfile.TemporaryDirectory() as temp:
            b"X-Note: a:b\r\ncSeQ:\t999999999 \r\n\r\n")
 
     driver = work / "driver.lsyn"
-    driver.write_text(r'''from std.fieldgen import generate, Field, Rule
+    driver.write_text(r'''from std.fieldgen import generate, Field, Rule, Part, generate_line
+assert generate_line([]).is_err()
+for bad in ["", "a b", "a\n", "a\t", "é"]:
+    assert generate_line([Part.Literal(bad)]).is_err()
+    assert generate_line([Part.Word(bad)]).is_err()
+assert generate_line([Part.Word("a"), Part.Rest("A")]).is_err()
+assert generate_line([Part.Rest("x"), Part.Literal("end")]).is_err()
+val parts = [Part.Literal("HTTP/1.1"), Part.Word("status"), Part.Rest("reason")]
 assert generate([Field("X", Rule.Allow), Field("x", Rule.Reject)]).is_err()
 for bad in ["", "A B", "a\n", "a:b", "a\"b", "é", "a_b"]:
     assert generate([Field(bad, Rule.Allow)]).is_err()
@@ -32,15 +39,16 @@ for bad in ["", "A B", "a\n", "a:b", "a\"b", "é", "a_b"]:
 val rules = [Field("2-Id", Rule.Capture), Field("Type", Rule.Optional),
              Field("Accept", Rule.HasToken("yes")), Field("Must", Rule.RequiredOnce),
              Field("Once", Rule.Unique), Field("Extra", Rule.Allow), Field("Bad", Rule.Reject)]
-console.write_line(generate(rules, reject_unknown = true).value_or(""))?
+console.write_line(generate(rules, reject_unknown = true, start_line = parts).value_or(""))?
 ''')
     for module, body in [("typed", subprocess.check_output([cli, "start", driver])),
                          ("open_block", None), ("closed_block", None)]:
         if body is None:
             flag = "true" if module == "closed_block" else "false"
             src = work / "empty.lsyn"
-            src.write_text("from std.fieldgen import generate\n"
-                           f'console.write_line(generate([], reject_unknown = {flag}).value_or(""))?\n')
+            src.write_text("from std.fieldgen import generate, Part\n"
+                           r'val parts = [Part.Literal("a\\\"b")]' "\n"
+                           f'console.write_line(generate([], reject_unknown = {flag}, start_line = parts).value_or(""))?\n')
             body = subprocess.check_output([cli, "start", src])
         (work / (module + ".lsyn")).write_bytes(f"module {module}\nfrom std import fields\n".encode() + body)
     check = work / "check.lsyn"
@@ -48,6 +56,17 @@ console.write_line(generate(rules, reject_unknown = true).value_or(""))?
 import open_block
 import closed_block
 from std import fields
+assert closed_block.parse_line(b"a\\\"b\r\n", 0, 6).is_some()
+val response = b"xxHTTP/1.1 200 All good\r\nAfter: yes"
+assert typed.parse_line(response, 2, response.byte_length()) == Some(typed.StartLine(25, fields.Span(11, 14), fields.Span(15, 23)))
+for i in range(2 as UInt[64], 25 as UInt[64]):
+    assert typed.parse_line(response, 2, i).is_none()
+assert typed.parse_line(response, 2, 1).is_none()
+assert typed.parse_line(response, 2, response.byte_length() + 1).is_none()
+assert typed.parse_line(b"HTTP/1.1 200 \r\n", 0, 15) == Some(typed.StartLine(15, fields.Span(9, 12), fields.Span(13, 13)))
+for tail in [b"200 OK\n", b"200\r\n", b" 200 OK\r\n", b"200 A\tB\r\n", b"200 \xff\r\n"]:
+    val invalid = b"HTTP/1.1 " + tail
+    assert typed.parse_line(invalid, 0, invalid.byte_length()).is_none()
 val message = b"2-Id: a\r\nMust:"
 val n = message.byte_length()
 assert typed.parse_fields(b"x" + message + b"suffix", 1, n + 1) == Some(typed.Fields(fields.Span(6, 8), None, false))

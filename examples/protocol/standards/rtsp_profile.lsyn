@@ -1,6 +1,7 @@
-from std.fieldgen import Field, Rule, generate
+from std.fieldgen import Field, Rule, Part, generate
 
 # RTSP/2.0 OPTIONS without a message body.
+const LINE = [Part.Literal("OPTIONS"), Part.Word("target"), Part.Literal("RTSP/2.0")]
 const OPTIONS = [
     Field("CSeq", Rule.Capture),
     Field("User-Agent", Rule.Optional),
@@ -9,7 +10,7 @@ const OPTIONS = [
 
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
-    match generate(OPTIONS):
+    match generate(OPTIONS, start_line = LINE):
         case Err(reason):
             stderr.write_line(reason)?
             return Ok(ExitStatus(2))

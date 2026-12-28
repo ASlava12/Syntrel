@@ -16,7 +16,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert rtsp.scan(b"", 1) == Err(rtsp.Fault.InvalidStart)
     for block in [b"Other: 1", b"CSeq:", b"CSeq: \t", b"CSeq: -1", b"CSeq: +1", b"CSeq: 1234567890", b"CSeq: 1\r\ncseq: 2", b"CSeq: 1\r\nContent-Length: 1", b"CSeq: 1\r\nTransfer-Encoding: x", b"CSeq: 1\r\nUser-Agent: x\r\nUser-Agent: y", b"CSeq: 1\nX: 2", b"CSeq: 1\r\n folded", b"CSeq: 1\r\nBad\x00: x"]:
         assert rtsp.scan(b"OPTIONS * RTSP/2.0\r\n" + block + b"\r\n\r\n") == Err(rtsp.Fault.Invalid)
-    for line in [b"OPTIONS * RTSP/1.0", b"PLAY * RTSP/2.0", b"OPTIONS /path RTSP/2.0", b"OPTIONS rtsp://host/#frag RTSP/2.0", b"OPTIONS http://host/ RTSP/2.0"]:
+    for line in [b"OPTIONS  RTSP/2.0", b"OPTIONS  * RTSP/2.0", b"OPTIONS *  RTSP/2.0",
+                 b"OPTIONS *\n RTSP/2.0", b"OPTIONS *\r RTSP/2.0", b"options * RTSP/2.0",
+                 b"OPTIONS * RTSP/1.0", b"PLAY * RTSP/2.0", b"OPTIONS /path RTSP/2.0", b"OPTIONS rtsp://host/#frag RTSP/2.0", b"OPTIONS http://host/ RTSP/2.0"]:
         assert rtsp.scan(line + b"\r\nCSeq: 1\r\n\r\n") == Err(rtsp.Fault.Invalid)
     stdout.write_bytes(data)?
     return Ok(ExitStatus(0))

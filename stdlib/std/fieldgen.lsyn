@@ -2,6 +2,11 @@ module std.fieldgen
 from std import text
 from std.collections import Set
 
+public enum Part:
+    Literal(value: Text)
+    Word(name: Text)
+    Rest(name: Text)
+
 public enum Rule:
     Allow
     Reject
@@ -27,7 +32,7 @@ function identifier(name: Text) -> Text:
     return "field_" + "_".join(parts)
 
 ## Emit declarations for a module importing std.fields. Input excludes final CRLF.
-public function generate(borrow rules: List[Field], reject_unknown: Bool = false) -> Result[Text, Text]:
+public function generate(borrow rules: List[Field], reject_unknown: Bool = false, start_line: List[Part] = []) -> Result[Text, Text]:
     var names: Set[Text] = Set()
     var members: List[Text] = []
     var values: List[Text] = []
@@ -89,6 +94,8 @@ public function generate(borrow rules: List[Field], reject_unknown: Bool = false
         result = "Fields"
         output = "Fields(" + ", ".join(values) + ")"
         lines = ["public struct Fields:"] + members + [""]
+    if not start_line.is_empty():
+        lines = [generate_line(start_line)?, ""] + lines
     lines.append(f"public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[{result}]:")
     lines.append("    if begin > end or end > raw.byte_length():")
     lines.append("        return None")
@@ -110,3 +117,73 @@ public function generate(borrow rules: List[Field], reject_unknown: Bool = false
     lines = lines + checks
     lines.append(f"    return Some({output})")
     return Ok("\n".join(lines))
+
+function quoted(value: Text) -> Option[Text]:
+    val raw = value.encode_utf8()
+    if raw.is_empty():
+        return None
+    for byte in raw:
+        if byte < 33 or byte > 126:
+            return None
+    var pieces: List[Text] = []
+    for part in text.split(value, "\\"):
+        pieces.append(part)
+    var escaped: List[Text] = []
+    for part in text.split("\\\\".join(pieces), "\""):
+        escaped.append(part)
+    return Some("\\\"".join(escaped))
+
+## Parse a CRLF start line with one SP between components. Return absolute offsets.
+public function generate_line(borrow parts: List[Part]) -> Result[Text, Text]:
+    if parts.is_empty():
+        return Err("empty start line")
+    var names: Set[Text] = Set()
+    var members = ["public struct StartLine:", "    next: UInt[64]"]
+    var values = ["pos + 2"]
+    var lines = [
+        "",
+        "public function parse_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[StartLine]:",
+        "    if begin > end or end > raw.byte_length():",
+        "        return None",
+        "    var pos = begin"]
+    for (i, part) in enumerate(parts):
+        if i != 0:
+            lines.append("    if pos == end or raw[pos] != 32:")
+            lines.append("        return None")
+            lines.append("    pos += 1")
+        match part:
+            case Part.Literal(value):
+                val literal = quoted(value).ok_or(f"invalid literal at index {i}")?
+                val width = value.byte_length()
+                lines.append(f"    if end - pos < {width} or raw.find(b\"{literal}\", pos, pos + {width}).is_none():")
+                lines.append("        return None")
+                lines.append(f"    pos += {width}")
+            case _:
+                var rest = false
+                val name = match part:
+                    case Part.Word(label):
+                        label
+                    case Part.Rest(label):
+                        rest = true
+                        label
+                    case _:
+                        return Err("invalid start line component")
+                if rest and i + 1 != parts.length():
+                    return Err("Rest must be the final component")
+                val key = name.ascii_lower()
+                if not valid(key.encode_utf8()) or not names.add(key):
+                    return Err(f"invalid or duplicate capture at index {i}")
+                val id = identifier(key)
+                members.append(f"    {id}: fields.Span")
+                values.append(id)
+                lines.append(f"    val stop_{i} = fields.word_end(raw, pos, end, {rest})?")
+                if not rest:
+                    lines.append(f"    if stop_{i} == pos:")
+                    lines.append("        return None")
+                lines.append(f"    val {id} = fields.Span(pos, stop_{i})")
+                lines.append(f"    pos = stop_{i}")
+    lines.append("    if end - pos < 2 or raw[pos] != 13 or raw[pos + 1] != 10:")
+    lines.append("        return None")
+    val args = ", ".join(values)
+    lines.append(f"    return Some(StartLine({args}))")
+    return Ok("\n".join(members + lines))

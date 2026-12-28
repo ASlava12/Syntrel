@@ -68,3 +68,25 @@ public function contains_token(borrow raw: Bytes, start: UInt[64], end: UInt[64]
             break
         cursor = stop + 1
     return false
+
+function visible_ascii() -> Bytes:
+    var values = array.fill(0 as UInt[8], 94)
+    for byte in range(33 as UInt[8], 127):
+        values[byte - 33] = byte
+    return values.to_bytes()
+
+const VISIBLE = visible_ascii()
+const PRINTABLE = VISIBLE + b" "
+
+## Stop at the first non-visible byte. A final phrase can include spaces.
+public function word_end(borrow raw: Bytes, start: UInt[64], end: UInt[64], spaces: Bool = false) -> Option[UInt[64]]:
+    if start > end or end > raw.byte_length():
+        return None
+    if end < raw.byte_length() and raw[end] != 13:
+        var i = start
+        while i < end and raw[i] <= 126 and (raw[i] > 32 or (spaces and raw[i] == 32)):
+            i += 1
+        return Some(i)
+    if spaces:
+        return Some(raw.skip_any(PRINTABLE, start))
+    return Some(raw.skip_any(VISIBLE, start))

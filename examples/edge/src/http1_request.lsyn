@@ -1,7 +1,39 @@
 # Generated from the Edge HTTP contract. Regenerate with generate.lsyn.
 module http1_request
 from std import fields
-from http1_syntax import request_line, authority
+from http1_syntax import request_target, authority
+
+public struct StartLine:
+    next: UInt[64]
+    field_method: fields.Span
+    field_target: fields.Span
+
+public function parse_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[StartLine]:
+    if begin > end or end > raw.byte_length():
+        return None
+    var pos = begin
+    val stop_0 = fields.word_end(raw, pos, end, false)?
+    if stop_0 == pos:
+        return None
+    val field_method = fields.Span(pos, stop_0)
+    pos = stop_0
+    if pos == end or raw[pos] != 32:
+        return None
+    pos += 1
+    val stop_1 = fields.word_end(raw, pos, end, false)?
+    if stop_1 == pos:
+        return None
+    val field_target = fields.Span(pos, stop_1)
+    pos = stop_1
+    if pos == end or raw[pos] != 32:
+        return None
+    pos += 1
+    if end - pos < 8 or raw.find(b"HTTP/1.1", pos, pos + 8).is_none():
+        return None
+    pos += 8
+    if end - pos < 2 or raw[pos] != 13 or raw[pos + 1] != 10:
+        return None
+    return Some(StartLine(pos + 2, field_method, field_target))
 
 public struct Fields:
     field_host: fields.Span
@@ -38,8 +70,10 @@ public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) ->
         return None
     if end < raw.byte_length() and raw[end] != 13:
         return None
-    val (method, path, first, target_host) = request_line(raw, begin, end, true)?
-    val parsed = parse_fields(raw, first, end)?
+    val line = parse_line(raw, begin, end)?
+    val method = raw[line.field_method.begin:line.field_method.end].decode_utf8().ok()?
+    val (path, target_host) = request_target(raw, line.field_target.begin, line.field_target.end, true)?
+    val parsed = parse_fields(raw, line.next, end)?
     val host = parsed.field_host
     val name = authority(raw, host.begin, host.end).filter(value => not value.is_empty())?
     return Some((method, target_host.value_or(name), path, parsed.field_connection))

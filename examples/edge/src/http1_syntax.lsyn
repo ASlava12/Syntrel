@@ -1,20 +1,10 @@
 module http1_syntax
 from std import ip, uri
 
-# Allowed bytes in field names, request lines and field values.
+# Host names in the local HTTP/1.1 profile.
 const HEADER_NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
 
 const HOST = HEADER_NAME + b"._"
-const CR = b"\r"[0]
-const LF = b"\n"[0]
-
-function printable_ascii() -> Bytes:
-    var values = array.fill(0 as UInt[8], 95)
-    for byte in range(32 as UInt[8], 127):
-        values[byte - 32] = byte
-    return values.to_bytes()
-
-const PRINTABLE = printable_ascii()
 
 public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Text]:
     # std.fields guarantees printable ASCII and HTAB up to CR or EOF.
@@ -60,20 +50,12 @@ function absolute(borrow target: Bytes) -> Option[(Text, Text)]:
         ref.path.decode_utf8().ok()?
     return Some((name, path))
 
-# The frame ends at EOF or the first CR of the separator.
-public function request_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64], allow_absolute: Bool) -> Option[(Text, Text, UInt[64], Option[Text])]:
-    val line_end = raw.skip_any(PRINTABLE, begin)
-    if line_end > end or end - line_end < 2 or raw[line_end] != CR or raw[line_end + 1] != LF:
+public function request_target(borrow raw: Bytes, begin: UInt[64], end: UInt[64], allow_absolute: Bool) -> Option[(Text, Option[Text])]:
+    if begin >= end or end > raw.byte_length():
         return None
-    val method_end = raw.find(b" ", begin, line_end)?
-    val target = method_end + 1
-    val target_end = raw.find(b" ", target, line_end)?
-    if method_end == begin or line_end - target_end != 9 or raw.find(b"HTTP/1.1", target_end + 1, line_end).is_none():
-        return None
-    val method = raw[begin:method_end].decode_utf8().ok()?
-    if allow_absolute and raw[target] != 47:
-        val (name, path) = absolute(raw[target:target_end])?
-        return Some((method, path, line_end + 2, Some(name)))
-    val origin = uri.parse_origin(raw[target:target_end])?
+    if allow_absolute and raw[begin] != 47:
+        val (name, path) = absolute(raw[begin:end])?
+        return Some((path, Some(name)))
+    val origin = uri.parse_origin(raw[begin:end])?
     val path = origin.path.decode_utf8().ok()?
-    return Some((method, path, line_end + 2, None))
+    return Some((path, None))

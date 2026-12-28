@@ -1635,10 +1635,11 @@ syntrel start examples/resolve.lsyn 'https://example.org/a/b?q' '../v1' '#page' 
 Если сообщение содержит строки `Имя: значение`, разделённые CRLF, опишите их через `std.fieldgen`. Программа ниже печатает исходный код модуля Syntrel.
 
 ```lsyn
-from std.fieldgen import Field, Rule, generate
+from std.fieldgen import Field, Rule, Part, generate
 
+val start = [Part.Literal("OPTIONS"), Part.Word("target"), Part.Literal("RTSP/2.0")]
 val rules = [Field("CSeq", Rule.Capture), Field("User-Agent", Rule.Optional)]
-match generate(rules):
+match generate(rules, start_line = start):
     case Ok(source):
         console.write_line("module headers\nfrom std import fields\n")?
         console.write_line(source)?
@@ -1646,7 +1647,11 @@ match generate(rules):
         console.write_line(reason)?
 ```
 
-Сохраните вывод в `headers.lsyn` рядом с программой, которая вызывает `headers.parse_fields(data, begin, end)`. Передайте границы блока без стартовой строки и завершающего CRLF. При успехе поля `field_cseq` и `field_user_agent` содержат границы значений в исходном буфере. Для второго поля они обёрнуты в Option. Пробелы после двоеточия входят в значение.
+Сохраните вывод в `headers.lsyn`. Для запроса `OPTIONS * RTSP/2.0` вызовите `headers.parse_line(data, begin, end)`. Диапазон должен включать CRLF строки. При успехе `line.field_target` указывает на звёздочку, а `line.next` на первый байт после CRLF. Все смещения отсчитываются от начала `data`, правая граница исключается.
+
+Компоненты разделяет один пробел. `Literal` проверяет точный текст с учётом регистра, `Word` захватывает непустое слово. Оба используют печатные символы ASCII без пробелов. Для фразы в конце строки ответа можно написать `[Part.Literal("HTTP/1.1"), Part.Word("status"), Part.Rest("reason")]`. В `Rest` допустимы пробелы и пустая строка. Код статуса нужно проверить отдельно.
+
+Затем вызовите `headers.parse_fields(data, line.next, end)`, где `end` указывает на первый CR последовательности `CRLF CRLF` после последнего поля. Если нужны только поля, опустите аргумент `start_line` и передайте начало полей самостоятельно. При успехе поля `field_cseq` и `field_user_agent` содержат границы значений в исходном буфере. Для второго поля они обёрнуты в Option. Пробелы после двоеточия входят в значение.
 
 | Правило | Проверка |
 | --- | --- |

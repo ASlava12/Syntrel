@@ -393,6 +393,7 @@
 - `std.uri` разрешает относительные ссылки через `resolve` и `resolve_reference`. В учебнике есть [пример для нескольких ссылок](docs/tutorial/examples/resolve.lsyn) (ADR 772).
 - Штатный контракт HTTP/1.1 в Edge перенесён из `request.json` в [request.lsyn](examples/edge/http/contract/request.lsyn). Запускайте генератор без аргументов. Для прежних пользовательских JSON-профилей сохранён явный путь к файлу (ADR 773).
 - `std.fieldgen` генерирует разбор полей текстовых сообщений на Syntrel. Генератор используется в HTTP/1.1 Edge и [профиле OPTIONS для RTSP 2.0](examples/protocol/standards/rtsp_profile.lsyn) (ADR 774).
+- В `std.fieldgen` можно описать стартовую строку через `Part.Literal`, `Word` и `Rest`. Edge и пример RTSP используют сгенерированный разбор (ADR 775).
 
 ## 0.3.2 · 25 декабря 2026
 
