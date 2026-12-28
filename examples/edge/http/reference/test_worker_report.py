@@ -23,6 +23,7 @@ def expected(data, balance):
     scheduler = "workers_unix_calls" in reader.fieldnames
     stalled = "stalled_connections" in reader.fieldnames
     mixed = "field_connections" in reader.fieldnames
+    pipeline = "pipeline" in reader.fieldnames
     for row in reader:
         key = tuple(row[name] for name in ("workers", "body_bytes", "connections"))
         if mixed:
@@ -31,6 +32,8 @@ def expected(data, balance):
             key += (row["stalled_connections"],)
         if scheduler or client:
             key += (row["client_threads"],)
+        if pipeline:
+            key += (row["pipeline"],)
         series = groups.setdefault(key, {"edge": [], other: []})
         series[row["server"]].append([Decimal(row["requests_per_s"]),
                                       Decimal(row["p99_ms"]) * 1000,
@@ -78,6 +81,8 @@ def expected(data, balance):
         lines[0] = lines[0].replace(",rounds,", ",stalled_connections,rounds,")
     if scheduler or client:
         lines[0] = lines[0].replace(",rounds,", ",client_threads,rounds,")
+    if pipeline:
+        lines[0] = lines[0].replace(",rounds,", ",pipeline,rounds,")
     lines[0] = lines[0].replace("nginx", other)
     for key, series in sorted(groups.items()):
         wins = sum(a[0] > b[0] for a, b in zip(series["edge"], series[other]))
@@ -177,6 +182,24 @@ with tempfile.TemporaryDirectory() as work:
 
     for name in ("32", "small", "128", "repeat", "512", "mixed", "nginx"):
         verify([app, "--balance"], (root / f"adr-722-{name}.csv").read_text())
+
+    for name in ("p1", "repeat", "nginx"):
+        verify([app, "--balance"], (root / f"adr-723-{name}.csv").read_text())
+    short = (root / "adr-723-p8.csv").read_text()
+    deep = (root / "adr-723-p32.csv").read_text()
+    pipelines = short + deep.split("\n", 1)[1]
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        verify([*cmd, "--balance"], pipelines)
+    rows = short.splitlines()
+    # The portable example omits both Darwin and client CPU counters.
+    portable = [",".join(row[:19] + row[-1:]) for row in csv.reader(rows)]
+    verify([app], "\n".join(portable) + "\n")
+    for pos, value in [(-1, "0"), (-1, "bad"), (5, "17"), (9, "1"), (10, "7")]:
+        broken = rows[1].split(",")
+        broken[pos] = value
+        verify([app], "\n".join([rows[0], ",".join(broken), *rows[2:]]) + "\n", False)
+    # Reject mismatched depths even if both divide all counts.
+    verify([app], short.replace(",8\n", ",4\n", 1), False)
 
     cpu_data = (root / "adr-720-client.csv").read_text()
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):

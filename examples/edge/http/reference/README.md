@@ -118,6 +118,27 @@ build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --balance < "$work/m
 Для отчёта используйте глубину очереди по умолчанию и флаги
 `--peer-stats --distribution`. На macOS можно добавить `--cpu-split`.
 
+## Глубина конвейера HTTP
+
+Для сравнения с прежней версией Edge сохраните её сборку как
+`$work/old`. Соберите [текущий сервер и клиент](#генератор-нагрузки-на-syntrel).
+Команда ниже отправляет по восемь запросов за раз на каждом соединении.
+
+```sh
+python3 -B "$ref/run.py" "$work/edge" "$work/client" --baseline "$work/old" \
+    --launcher "$work/workers" --workers 1 8 --client-threads 2 --connections 128 \
+    --headers --distribution --peer-stats --pipeline 8 --duration 2s --rounds 4 > "$work/p8.csv"
+build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --balance < "$work/p8.csv"
+```
+
+[Результаты ADR 723](../../../../docs/implementation.md#группировка-ответов-http-adr-723)
+получены с дополнительными флагами `--scheduler --client-cpu` на macOS.
+Время каждого ответа отсчитывается от отправки группы. При глубине больше
+единицы в CSV есть последний столбец `pipeline`. Можно объединить серии
+с разной глубиной под одним заголовком. Отчёт группирует их отдельно
+и проверяет, что счётчики запросов кратны глубине. Для обычной серии
+без `pipeline` сохраните отдельный файл.
+
 ## Сравнение двух генераторов
 
 Сохраните предыдущую сборку клиента в `$work/old-client`. Соберите

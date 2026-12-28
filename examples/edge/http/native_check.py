@@ -226,6 +226,23 @@ def exercise(cmd, cwd):
             response = http.client.HTTPResponse(slow)
             response.begin()
             assert response.read() == "Hello, 雪".encode()
+        # Flush successful responses before a protocol error. No requests
+        # beyond the error may be answered, even across a batch boundary.
+        good = b"GET / HTTP/1.1\r\nHost: beta.test\r\n\r\n"
+        for count, bad, code in ((7, b"GET / HTTP/1.1\r\n\r\n", 400),
+                                 (9, good.replace(b"GET", b"POST"), 405)):
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+                conn.sendall(good * count + bad + good)
+                with conn.makefile("rb") as stream:
+                    for status in [200] * count + [code]:
+                        assert stream.readline().split()[1] == str(status).encode()
+                        headers = http.client.parse_headers(stream)
+                        body = stream.read(int(headers["Content-Length"]))
+                        if status == 200:
+                            assert body == b"Hello, Beta"
+                        else:
+                            assert headers["Connection"] == "close"
+                    assert stream.read() == b""
         # A partial next request can already be in the first read. Finish
         # it across the terminator after the first response has been sent.
         with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
@@ -313,7 +330,7 @@ def exercise(cmd, cwd):
             pipeline(b"Hello, updated")
             # Same encoded size across hosts and generations. Only the header
             # is reusable, and HEAD must leave no extra bytes on the socket.
-            long_body = "雪" * 100
+            long_body = "雪" * 6000
             (cwd / "beta-v2.json").write_text(json.dumps([
                 {"path": "/", "body": "changed"}, {"path": "/long", "body": long_body}
             ]))
@@ -321,6 +338,14 @@ def exercise(cmd, cwd):
             assert get("beta.test") == (200, "Hello, changed")
             assert get("beta.test", "/long") == (200, "Hello, " + long_body)
             assert get("beta.test", "/missing") == (404, "Not found")
+            # A large body must survive fallback between two short replies.
+            keep.sock.sendall(good + good.replace(b" / ", b" /long ") + good)
+            with keep.sock.makefile("rb") as stream:
+                for expected in [b"Hello, changed", ("Hello, " + long_body).encode(), b"Hello, changed"]:
+                    assert stream.readline() == b"HTTP/1.1 200 OK\r\n"
+                    headers = http.client.parse_headers(stream)
+                    assert int(headers["Content-Length"]) == len(expected)
+                    assert stream.read(len(expected)) == expected
             keep.request("HEAD", "/", headers={"Host": "alpha.test"})
             head = keep.getresponse()
             assert head.status == 200 and head.getheader("Content-Length") == "14"

@@ -5,6 +5,7 @@ from std.collections import Map
 const HEADER = "round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms,peer_min_requests,peer_max_requests,peer_min_p99_ms,peer_median_p99_ms,peer_max_p99_ms,workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s,established"
 
 const MIX = ",field_connections,field_bytes,headers_requests,headers_p99_ms,field_requests,field_p99_ms"
+const PIPELINE = ",pipeline"
 const STALLED = ",stalled_connections"
 const CPU = ",workers_user_s,workers_system_s"
 
@@ -49,7 +50,7 @@ function centiseconds(field: Bytes) -> Option[Int]:
         return None
     return Some(natural(whole)? * 100 + natural(digits)?)
 
-function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool, scheduler: Bool, client_cpu: Bool, mixed: Bool, stalled: Bool) -> Option[Unit]:
+function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool, scheduler: Bool, client_cpu: Bool, mixed: Bool, stalled: Bool, pipeline: Bool) -> Option[Unit]:
     var columns: UInt[64] = 19
     if mixed:
         columns += 6
@@ -66,6 +67,9 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     val client_pos = columns
     if client_cpu:
         columns += 5
+    val depth_pos = columns
+    if pipeline:
+        columns += 1
     val row = list.collect_up_to(bytes.split(raw, b","), columns + 1)
     if row.length() != columns:
         return None
@@ -157,6 +161,18 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
         profile = f"{profile},{count},{width}"
     if scheduler or client_cpu:
         profile = f"{profile},{threads}"
+    if pipeline:
+        val depth = natural(row[depth_pos])?
+        # A timed interval ends after every connection drains its last batch.
+        val smallest = natural(row[9])?
+        val largest = natural(row[10])?
+        if depth == 0 or smallest < depth or largest < smallest:
+            return None
+        if requests % depth != 0 or smallest % depth != 0 or largest % depth != 0:
+            return None
+        if requests < smallest * peers or requests > largest * peers:
+            return None
+        profile = f"{profile},{depth}"
     val key = f"{profile},{server}"
     var samples = match groups.get(key):
         case Some(previous):
@@ -213,6 +229,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     var client_cpu = false
     var mixed = false
     var stalled = false
+    var pipeline = false
     for (number, item) in enumerate(stdin.lines(), start = 1):
         val line = match item:
             case Ok(value):
@@ -220,11 +237,13 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
             case Err(_):
                 return Ok(ExitStatus(1))
         if number == 1:
-            client_cpu = line.ends_with(CLIENT)
-            scheduler = line.ends_with(SCHEDULER) or line.ends_with(f"{SCHEDULER}{CLIENT}")
-            split_cpu = scheduler or line.ends_with(CPU) or line.ends_with(f"{CPU},client_threads{CLIENT}")
-            mixed = line.starts_with(f"{HEADER}{MIX}")
-            stalled = line.starts_with(f"{HEADER}{STALLED}")
+            pipeline = line.ends_with(PIPELINE)
+            val layout = line.strip_suffix(PIPELINE).value_or(line)
+            client_cpu = layout.ends_with(CLIENT)
+            scheduler = layout.ends_with(SCHEDULER) or layout.ends_with(f"{SCHEDULER}{CLIENT}")
+            split_cpu = scheduler or layout.ends_with(CPU) or layout.ends_with(f"{CPU},client_threads{CLIENT}")
+            mixed = layout.starts_with(f"{HEADER}{MIX}")
+            stalled = layout.starts_with(f"{HEADER}{STALLED}")
             var expected = HEADER
             if mixed:
                 expected = f"{expected}{MIX}"
@@ -238,9 +257,11 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 expected = f"{expected},client_threads"
             if client_cpu:
                 expected = f"{expected}{CLIENT}"
+            if pipeline:
+                expected = f"{expected}{PIPELINE}"
             if line == expected:
                 continue
-        elif record_sample(inout groups, line.encode_utf8(), split_cpu, scheduler, client_cpu, mixed, stalled).is_some():
+        elif record_sample(inout groups, line.encode_utf8(), split_cpu, scheduler, client_cpu, mixed, stalled, pipeline).is_some():
             continue
         stderr.write_line(f"Invalid worker benchmark row {number}")?
         return Ok(ExitStatus(2))
@@ -297,6 +318,8 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         shape = f"{shape},stalled_connections"
     if scheduler or client_cpu:
         shape = f"{shape},client_threads"
+    if pipeline:
+        shape = f"{shape},pipeline"
     var columns = f"{shape},rounds,edge_rps_wins,edge_rps,{other}_rps,rps_pct,edge_p99_us,{other}_p99_us,p99_pct,edge_rss_kib,{other}_rss_kib,rss_pct"
     if split_cpu:
         columns = f"{columns},edge_user_ns,{other}_user_ns,edge_system_ns,{other}_system_ns"

@@ -82,7 +82,45 @@ enum Pending:
     Reading(buffer: reader.FrameBuffer)
     Ready(data: Bytes, start: UInt[64])
 
-# Consume at most one frame per event. Sent resumes a pipelined request.
+const BATCH_RESPONSES: UInt[64] = 8
+const BATCH_BYTES: UInt[64] = 16384
+
+# Only enter this path if the same read already contains more request bytes.
+# Bound work per event and never wait for the next frame to flush a reply.
+function send_batch(borrow server: net.Server, peer: net.Peer, data: Bytes, start: UInt[64], header: Bytes, body: Bytes, inout pending: Map[UInt[64], Pending], borrow active: Config) -> Result[Unit, net.Error]:
+    var parts = [header, body]
+    var size = header.byte_length() + body.byte_length()
+    var cursor = start
+    while cursor < data.byte_length() and parts.length() < BATCH_RESPONSES * 2 and size < BATCH_BYTES:
+        match http1.scan(data, cursor):
+            case http1.Scan.Partial(buffer):
+                ignore pending.put(peer.id(), Pending.Reading(buffer))
+                return server.send(peer, b"".join(parts), false, notify_sent = false)
+            case http1.Scan.Invalid:
+                break
+            case http1.Scan.Complete(request, after):
+                if request.method != "GET" and request.method != "HEAD":
+                    break
+                val reply = answer(active.table, active.proofs, Request(request.host, request.path, false, None))
+                val head = active.headers.header(reply.status, reply.body, request.close)
+                val payload = if request.method == "HEAD":
+                    b""
+                else:
+                    reply.body.encode_utf8()
+                size += head.byte_length() + payload.byte_length()
+                if size > BATCH_BYTES:
+                    break
+                parts.append(head)
+                parts.append(payload)
+                if request.close:
+                    return server.send(peer, b"".join(parts), true)
+                cursor = after
+    # Leave large responses and protocol errors to the ordinary single-frame path.
+    val more = cursor < data.byte_length()
+    if more:
+        ignore pending.put(peer.id(), Pending.Ready(data, cursor))
+    return server.send(peer, b"".join(parts), false, notify_sent = more)
+
 function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending], borrow active: Config) -> Result[Unit, net.Error]:
     var data = chunk
     val next = match pending.remove(peer.id()):
@@ -105,11 +143,16 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
             if request.method != "GET" and request.method != "HEAD":
                 return server.send(peer, http1.response(405, "Method not allowed", false, true), true)
             val reply = answer(active.table, active.proofs, Request(request.host, request.path, false, None))
-            # Only buffered pipeline data needs a callback after this response.
+            val header = active.headers.header(reply.status, reply.body, request.close)
             val resume_pending = not request.close and after < data.byte_length()
+            if resume_pending and reply.body.byte_length() < BATCH_BYTES - header.byte_length():
+                val body = if request.method == "HEAD":
+                    b""
+                else:
+                    reply.body.encode_utf8()
+                return send_batch(server, peer, data, after, header, body, inout pending, active)
             if resume_pending:
                 ignore pending.put(peer.id(), Pending.Ready(data, after))
-            val header = active.headers.header(reply.status, reply.body, request.close)
             if request.method == "HEAD":
                 return server.send(peer, header, request.close, notify_sent = resume_pending)
             return server.send_pair(peer, header, reply.body.encode_utf8(), request.close, notify_sent = resume_pending)
