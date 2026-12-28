@@ -1,0 +1,19 @@
+from std import numbers
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val x = numbers.parse_int(args[1]).value_or(0)
+    val y = numbers.parse_int(args[2]).value_or(0)
+    val rounds = args[3].parse_int::[UInt[64]]().value_or(0)
+    var q = x
+    var r = y
+    if args[0] == "qr":
+        for i in range(0 as UInt[64], rounds):
+            q = x // y
+            r = x % y
+    else:
+        for i in range(0 as UInt[64], rounds):
+            r = x % y
+            q = x // y
+    console.write_line(f"{q} {r}")?
+    return Ok(ExitStatus(0))

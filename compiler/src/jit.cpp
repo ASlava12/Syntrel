@@ -181,6 +181,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_big_unary);
         REGISTER(syntrel_big_add_constant);
         REGISTER(syntrel_big_product_or_division_constant);
+        REGISTER(syntrel_big_division_finish);
         REGISTER(syntrel_big_binary);
         REGISTER(syntrel_big_shift);
         REGISTER(syntrel_big_compare);

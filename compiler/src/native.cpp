@@ -2652,7 +2652,11 @@ class Generator {
     }
     llvm::Value* big_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
                                const std::unordered_map<Reg,Type>& types,llvm::Value* error_site,
-                               std::uint32_t location,Type return_type) {
+                               std::uint32_t location,Type return_type,bool pair) {
+        auto opcode=[&] {
+            if (!pair) return bigint_opcode(inst.op);
+            return static_cast<std::int32_t>(inst.op==Op::Mod?SYNTREL_BIG_MOD_PAIR:SYNTREL_BIG_DIV_PAIR);
+        };
         if (inst.literal) {
             const auto& bits=inst.literal->bits;
             auto* limit=runtime("syntrel_big_context_bits",i32(),{ptr()},{runtime_context_});
@@ -2674,7 +2678,7 @@ class Generator {
                     runtime("syntrel_big_add_constant",ptr(),{ptr(),ptr(),i32(),i32(),ptr()},
                             {runtime_context_,args[0],b_.getInt32(negative),b_.getInt32(words.size()),data}):
                     runtime("syntrel_big_product_or_division_constant",ptr(),{ptr(),i32(),ptr(),i32(),i32(),i32(),ptr()},
-                            {runtime_context_,b_.getInt32(bigint_opcode(inst.op)),args[0],b_.getInt32(negative),
+                            {runtime_context_,b_.getInt32(opcode()),args[0],b_.getInt32(negative),
                              b_.getInt32(bits.getBitWidth()),b_.getInt32(words.size()),data});
                 return checked_big(value,error_site,location,return_type);
             }
@@ -2696,12 +2700,12 @@ class Generator {
         }
         case Op::Neg:case Op::BitNot: {
             auto* value=runtime("syntrel_big_unary",ptr(),{ptr(),i32(),ptr()},
-                                {runtime_context_,b_.getInt32(bigint_opcode(inst.op)),args[0]});
+                                {runtime_context_,b_.getInt32(opcode()),args[0]});
             return checked_big(value,error_site,location,return_type);
         }
         default: {
             auto* value=runtime("syntrel_big_binary",ptr(),{ptr(),i32(),ptr(),ptr()},
-                                {runtime_context_,b_.getInt32(bigint_opcode(inst.op)),args[0],args[1]});
+                                {runtime_context_,b_.getInt32(opcode()),args[0],args[1]});
             return checked_big(value,error_site,location,return_type);
         }
         }
@@ -2838,6 +2842,7 @@ class Generator {
                 own(p.id,p.type,regs.at(p.id));
             }
             for (const auto& p:block.parameters) own(p.id,p.type,regs.at(p.id));
+            bool finish_division=false;
             std::size_t paid_until=0;
             auto plain_not=[](const Instruction& op) {
                 return op.op==Op::Not || (op.op==Op::BitNot && op.result.type.is_fixed_integer());
@@ -3167,8 +3172,20 @@ class Generator {
                     value=big_convert(args[0],types.at(inst.operands[0]),error_site,location,f.result);
                 else if (inst.op!=Op::Call && !inst.operands.empty() && types.at(inst.operands[0]).is_blob())
                     value=blob_operation(inst,args,types,error_site,location,f.result);
-                else if (inst.op!=Op::Call && !inst.operands.empty() && types.at(inst.operands[0]).is_big_integer())
-                    value=big_operation(inst,args,types,error_site,location,f.result);
+                else if (inst.op!=Op::Call && !inst.operands.empty() && types.at(inst.operands[0]).is_big_integer()) {
+                    if (finish_division) {
+                        auto* second=runtime("syntrel_big_division_finish",ptr(),{ptr()},{runtime_context_});
+                        value=checked_big(second,error_site,location,f.result);
+                        finish_division=false;
+                    } else {
+                        if ((inst.op==Op::FloorDiv || inst.op==Op::Mod) && pos+1<block.instructions.size()) {
+                            const auto& next=block.instructions[pos+1];
+                            finish_division=next.op==(inst.op==Op::Mod?Op::FloorDiv:Op::Mod) &&
+                                inst.operands==next.operands && inst.literal==next.literal;
+                        }
+                        value=big_operation(inst,args,types,error_site,location,f.result,finish_division);
+                    }
+                }
                 else switch (inst.op) {
                 case Op::Constant: value=llvm::ConstantInt::get(context_,inst.literal->bits); break;
                 case Op::Require: case Op::Ensure: case Op::Assert:

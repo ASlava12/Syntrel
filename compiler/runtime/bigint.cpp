@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -165,8 +166,8 @@ Number range_advance(const Number& current,const Number& stop,const Number& step
     return add(current,step);
 }
 // The running remainder fits the divisor. A partial adds one 32-bit limb.
-template<class Partial>
-Number divide_word(const Number& a,NumberView b,bool modulo,Magnitude out) {
+template<class Partial,bool Pair>
+Number divide_word(const Number& a,NumberView b,bool modulo,Magnitude out,Number* residue) {
     auto divisor=as_word(b.mag);
     bool negative=a.neg!=b.neg;
     Wide r=0;
@@ -179,6 +180,7 @@ Number divide_word(const Number& a,NumberView b,bool modulo,Magnitude out) {
         r=static_cast<Wide>(partial%divisor);
     }
     if (modulo) return word_result(b.neg,negative && r?divisor-r:r,std::move(out));
+    if constexpr (Pair) *residue=word_result(b.neg,negative && r?divisor-r:r,{});
     if (negative && r) increment(out);
     return {negative,std::move(out)};
 }
@@ -216,17 +218,20 @@ Word divide_digit(std::span<Word> u,Words v) {
     return static_cast<Word>(digit);
 }
 
-Number divide(const Number& a,NumberView b,bool modulo,Magnitude out) {
+// Pair mode returns the quotient and writes the remainder to residue.
+template<bool Pair=false>
+Number divide(const Number& a,NumberView b,bool modulo,Magnitude out,Number* residue=nullptr) {
     bool negative=a.neg!=b.neg;
     if (compare_mag(a.mag,b.mag)<0) {
         if (a.mag.empty()) return {};
+        if constexpr (Pair) *residue=negative?Number{b.neg,sub_mag(b.mag,a.mag)}:a;
         if (!modulo) return negative?word_result(true,1,std::move(out)):Number{};
         if (negative) return {b.neg,sub_mag(b.mag,a.mag,std::move(out))};
         return a;
     }
-    if (b.mag.size()==1) return divide_word<Wide>(a,b,modulo,std::move(out));
+    if (b.mag.size()==1) return divide_word<Wide,Pair>(a,b,modulo,std::move(out),residue);
 #if defined(__SIZEOF_INT128__)
-    if (b.mag.size()==2) return divide_word<__uint128_t>(a,b,modulo,std::move(out));
+    if (b.mag.size()==2) return divide_word<__uint128_t,Pair>(a,b,modulo,std::move(out),residue);
 #endif
     // Shift both operands so the most significant divisor bit is set.
     auto shift=std::countl_zero(b.mag.back());
@@ -251,7 +256,7 @@ Number divide(const Number& a,NumberView b,bool modulo,Magnitude out) {
     trim(u);
     if (!modulo) {
         if (negative && !u.empty()) increment(out);
-        return {negative,std::move(out)};
+        if constexpr (!Pair) return {negative,std::move(out)};
     }
     if (shift) {
         Word carry=0;
@@ -261,6 +266,10 @@ Number divide(const Number& a,NumberView b,bool modulo,Magnitude out) {
             carry=word<<(32-shift);
         }
         trim(u);
+    }
+    if constexpr (Pair) {
+        *residue={b.neg,negative && !u.empty()?sub_mag(b.mag,u):std::move(u)};
+        return {negative,std::move(out)};
     }
     if (negative && !u.empty()) return {b.neg,sub_mag(b.mag,u,std::move(out))};
     return {b.neg,std::move(u)};
@@ -347,6 +356,8 @@ struct syntrel_big_context {
     syntrel_big* head{};
     // Detached from the live list, so task publication never adopts this storage.
     std::unique_ptr<syntrel_big> spare{};
+    // Only the next instruction in this block may publish this result.
+    std::optional<Number> pending_division{};
     Magnitude scratch() {
         return spare?std::move(spare->number.mag):Magnitude{};
     }
@@ -385,6 +396,26 @@ syntrel_big* make(syntrel_big_context* ctx,Number result) {
     ctx->status=SYNTREL_OK;
     return value;
 }
+std::pair<Wide,Wide> floor_words(Wide dividend,Wide divisor,bool negative) {
+    auto q=dividend/divisor,r=dividend%divisor;
+    // A nonzero remainder guarantees room for q+1.
+    if (negative && r) { ++q; r=divisor-r; }
+    return {q,r};
+}
+syntrel_big* division_pair(syntrel_big_context* ctx,const Number& x,NumberView y,bool modulo_first) {
+    if (y.mag.empty()) return fail(ctx,SYNTREL_DIVIDE_ZERO);
+    Number first,second;
+    if (x.mag.size()<=2 && y.mag.size()<=2) {
+        bool negative=x.neg!=y.neg;
+        auto [q,r]=floor_words(as_word(x.mag),as_word(y.mag),negative);
+        first=word_result(negative,q,ctx->scratch());
+        second=word_result(y.neg,r,{});
+    } else first=divide<true>(x,y,false,ctx->scratch(),&second);
+    if (modulo_first) std::swap(first,second);
+    auto* value=make(ctx,std::move(first));
+    if (value) ctx->pending_division.emplace(std::move(second));
+    return value;
+}
 // Dynamic handles and compiler constants share the same arithmetic and limits.
 template<class Right>
 syntrel_big* product_or_division(syntrel_big_context* ctx,int32_t op,const syntrel_big* a,
@@ -404,14 +435,13 @@ syntrel_big* product_or_division(syntrel_big_context* ctx,int32_t op,const syntr
             return make(ctx,word_result(x.neg!=y.neg,as_word(x.mag)*as_word(y.mag),ctx->scratch()));
 #endif
         return make(ctx,Number{x.neg!=y.neg,multiply_mag(x.mag,y.mag)});
+    case SYNTREL_BIG_DIV_PAIR: case SYNTREL_BIG_MOD_PAIR:
+        return division_pair(ctx,x,{y.neg,y.mag},op==SYNTREL_BIG_MOD_PAIR);
     case SYNTREL_BIG_DIV: case SYNTREL_BIG_MOD:
         if (y.mag.empty()) return fail(ctx,SYNTREL_DIVIDE_ZERO);
         if (x.mag.size()<=2 && y.mag.size()<=2) {
-            auto dividend=as_word(x.mag),divisor=as_word(y.mag);
-            auto q=dividend/divisor,r=dividend%divisor;
             bool negative=x.neg!=y.neg;
-            // Floor division. A nonzero remainder guarantees room for q+1.
-            if (negative && r) { ++q; r=divisor-r; }
+            auto [q,r]=floor_words(as_word(x.mag),as_word(y.mag),negative);
             return make(ctx,op==SYNTREL_BIG_MOD?word_result(y.neg,r,ctx->scratch()):
                                                 word_result(negative,q,ctx->scratch()));
         }
@@ -509,12 +539,19 @@ syntrel_big* syntrel_big_product_or_division_constant(syntrel_big_context* ctx,i
         int32_t negative,uint32_t bits,uint32_t count,const uint32_t* words) {
     return guarded(ctx,[&]{return product_or_division(ctx,op,a,NumberView{negative!=0,{words,count}},bits);});
 }
+syntrel_big* syntrel_big_division_finish(syntrel_big_context* ctx) {
+    if (!ctx->pending_division) return fail(ctx,SYNTREL_INTERNAL);
+    auto result=std::move(*ctx->pending_division);
+    ctx->pending_division.reset();
+    return guarded(ctx,[&]{return make(ctx,std::move(result));});
+}
 syntrel_big* syntrel_big_binary(syntrel_big_context* ctx,int32_t op,const syntrel_big* a,const syntrel_big* b) {
     return guarded(ctx,[&]()->syntrel_big* {
         const auto& x=a->number; const auto& y=b->number;
         switch (op) {
         case SYNTREL_BIG_ADD: return make(ctx,add(x,y,false,ctx->scratch()));
         case SYNTREL_BIG_SUB: return make(ctx,add(x,y,true,ctx->scratch()));
+        case SYNTREL_BIG_DIV_PAIR: case SYNTREL_BIG_MOD_PAIR:
         case SYNTREL_BIG_MUL: case SYNTREL_BIG_DIV: case SYNTREL_BIG_MOD:
             return product_or_division(ctx,op,a,y,b->bits);
         case SYNTREL_BIG_AND: case SYNTREL_BIG_OR: case SYNTREL_BIG_XOR:

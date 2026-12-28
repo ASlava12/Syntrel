@@ -17,7 +17,8 @@ typedef struct syntrel_big syntrel_big;
 enum syntrel_big_op {
     SYNTREL_BIG_ADD, SYNTREL_BIG_SUB, SYNTREL_BIG_MUL,
     SYNTREL_BIG_DIV, SYNTREL_BIG_MOD, SYNTREL_BIG_NEG,
-    SYNTREL_BIG_NOT, SYNTREL_BIG_AND, SYNTREL_BIG_OR, SYNTREL_BIG_XOR
+    SYNTREL_BIG_NOT, SYNTREL_BIG_AND, SYNTREL_BIG_OR, SYNTREL_BIG_XOR,
+    SYNTREL_BIG_DIV_PAIR, SYNTREL_BIG_MOD_PAIR
 };
 syntrel_big_context* syntrel_big_context_create(uint32_t bit_limit,uint64_t live_limit);
 uint32_t syntrel_big_context_bits(const syntrel_big_context*);
@@ -48,6 +49,9 @@ syntrel_big* syntrel_big_add_constant(syntrel_big_context*,const syntrel_big*,in
  * magnitude and original signed width. The caller checks the width limit. */
 syntrel_big* syntrel_big_product_or_division_constant(syntrel_big_context*,int32_t op,const syntrel_big*,
     int32_t negative,uint32_t bits,uint32_t count,const uint32_t* words);
+/* A successful *_PAIR returns the first value in source order. Finish at
+ * the adjacent second instruction, after its releases and step check. */
+syntrel_big* syntrel_big_division_finish(syntrel_big_context*);
 syntrel_big* syntrel_big_binary(syntrel_big_context*,int32_t op,const syntrel_big*,const syntrel_big*);
 syntrel_big* syntrel_big_shift(syntrel_big_context*,int32_t left,const syntrel_big*,uint64_t count);
 /* Bounded mathematical successor. The result is within the endpoint

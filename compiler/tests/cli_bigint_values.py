@@ -127,9 +127,16 @@ val ys: List[Int] = {list(ys)}
 for i in range(0 as UInt[64], xs.length()):
     val x = xs[i]
     val y = ys[i]
-    console.write_line(f"{{x // y}} {{x % y}}")?
+    val q = x // y
+    val r = x % y
+    val r2 = x % y
+    val q2 = x // y
+    val qr = x // 18446744073709551617
+    val rr = x % 18446744073709551617
+    console.write_line(f"{{q}} {{r}} {{q2}} {{r2}} {{qr}} {{rr}}")?
 """)
-    output = "".join(f"{x//y} {x%y}\n" for x, y in pairs).encode()
+    d = 2**64 + 1
+    output = "".join(f"{x//y} {x%y} {x//y} {x%y} {x//d} {x%d}\n" for x, y in pairs).encode()
     run(cli, "build", source, app)
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         assert run(*cmd) == output

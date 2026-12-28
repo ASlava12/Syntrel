@@ -2271,7 +2271,49 @@ function zero_div(value: Int) -> Int:
     return value // 0
 function zero_mod(value: Int) -> Int:
     return value % 0
+function qr(x: Int, y: Int) -> (Int, Int):
+    val q = x // y
+    val r = x % y
+    return (q, r)
+function rq(x: Int, y: Int) -> (Int, Int):
+    val r = x % y
+    val q = x // y
+    return (q, r)
+function fixed_pair(x: Int) -> (Int, Int):
+    val q = x // 1000
+    val r = x % 1000
+    return (q, r)
+function different(x: Int) -> (Int, Int):
+    val q = x // 1000
+    val r = x % 1001
+    return (q, r)
+function changed(x: Int, y: Int) -> (Int, Int):
+    val q = x // y
+    val r = y % x
+    return (q, r)
 )LANG");
+    auto paired=[&](auto name) {
+        return emit_llvm_ir(literals,name).text.find("syntrel_big_division_finish")!=std::string::npos;
+    };
+    check(paired("qr") && paired("rq") && paired("fixed_pair"),"adjacent Int divmod fusion");
+    check(!paired("different") && !paired("changed"),"different operands cannot share division");
+    for (auto name:{"qr","rq"}) {
+        Loaded compiled(literals,name,optimization);
+        compare(literals,compiled,{big("-7"),big("0")});
+        for (unsigned steps=1;steps<=5;++steps) {
+            ExecutionLimits cap;
+            cap.steps=steps;
+            compare(literals,compiled,{big("-7"),big("3")},cap);
+        }
+        for (unsigned live:{24,31,32,48,64}) {
+            ExecutionLimits cap;
+            cap.bigint_live_bytes=live;
+            compare(literals,compiled,{big("-7"),big("3")},cap);
+        }
+        ExecutionLimits cap;
+        cap.bigint_bits=8;
+        compare(literals,compiled,{big("-128"),big("-1")},cap);
+    }
     for (auto name:{"scale","quotient","residue"}) {
         Loaded compiled(literals,name,optimization);
         ExecutionLimits cap;
