@@ -30,7 +30,20 @@ with tempfile.TemporaryDirectory() as temp:
            b"X-Note: a:b\r\ncSeQ:\t999999999 \r\n\r\n")
 
     driver = work / "driver.lsyn"
-    driver.write_text(r'''from std.fieldgen import generate, Field, Rule, Part, Item, generate_line, Line, Group, Occurs, generate_message
+    driver.write_text(r'''from std.fieldgen import generate, Field, Rule, Part, Item, Component, generate_line, Line, Group, Occurs, generate_message
+val a = Component("a", Item.Word)
+val b = Component("b", Item.Decimal(1, 3))
+val opt_c = Component("c", Item.Positive(9), true)
+for sep in ["", " ", "\n", "é", "aa", "0"]:
+    assert generate_line([Part.Joined(sep, [a, b])]).is_err()
+assert generate_line([Part.Joined("/", [a])]).is_err()
+assert generate_line([Part.Joined("/", [a, Component("A", Item.Word)])]).is_err()
+assert generate_line([Part.Word("B"), Part.Joined("/", [a, b])]).is_err()
+assert generate_line([Part.Joined("/", [opt_c, a])]).is_err()
+assert generate_line([Part.Joined("/", [a, opt_c, b])]).is_err()
+assert generate_line([Part.Joined("/", [a, Component("b", Item.OneOf(["a/b"]))])]).is_err()
+assert generate_line([Part.Joined("/", [a, Component("b", Item.Charset("a/b"))])]).is_err()
+assert generate_line([Part.Joined("/", [a, Component("b", Item.Positive(0))])]).is_err()
 val one = [Part.Word("text")]
 val req = Line("key", "x=", one)
 val opt = Line("opt", "x", one, Occurs.Optional)
@@ -121,12 +134,21 @@ console.write_line(generate(rules, reject_unknown = true, start_line = parts).va
                       'console.write_line(generate_message([root], [words, pages]).value_or(""))?\n')
     (work / "books.lsyn").write_bytes(b"module books\nfrom std import fields\n" +
                                      subprocess.check_output([cli, "start", nested]))
+    joined = work / "joined.lsyn"
+    joined.write_text('from std.fieldgen import Part, Item, Component, generate_line\n'
+                      'val fields = [Component("type", Item.OneOf(["A", "B"])), Component("id", Item.Decimal(2, 2)), '
+                      'Component("key", Item.Charset("ab"), true), Component("count", Item.Positive(9), true)]\n'
+                      'val parts = [Part.Joined(":", fields), Part.Word("unit")]\n'
+                      'console.write_line(generate_line(parts).value_or(""))?\n')
+    (work / "codes.lsyn").write_bytes(b"module codes\nfrom std import fields\n" +
+                                     subprocess.check_output([cli, "start", joined]))
     check = work / "check.lsyn"
     check.write_text(r'''import typed
 import open_block
 import pair
 import rows
 import books
+import codes
 import response_fields
 import closed_block
 from std import fields
@@ -151,6 +173,15 @@ if case Ok(result) = books.read_message(library, 0, library.byte_length()):
 else:
     assert false
 assert books.read_message(library, 0, 10) == Err(books.MessageError(10, "book.page.word"))
+assert codes.parse_line(b"A:09 x\r\n", 0, 8) == Some(codes.StartLine(8, fields.Span(0, 1), 9, None, None, fields.Span(5, 6)))
+assert codes.parse_line(b"B:10:ab x\r\n", 0, 11) == Some(codes.StartLine(11, fields.Span(0, 1), 10, Some(fields.Span(5, 7)), None, fields.Span(8, 9)))
+val code = b"xxB:10:a:9 x\r\nmore"
+assert codes.parse_line(code, 2, 14) == Some(codes.StartLine(14, fields.Span(2, 3), 10, Some(fields.Span(7, 8)), Some(9), fields.Span(11, 12)))
+for n in range(2 as UInt[64], 14 as UInt[64]):
+    assert codes.parse_line(code, 2, n).is_none()
+for bad in [b"A", b"A:1", b"A:10:", b"A:10:b:", b"A:10::2", b"A:10:c", b"A:10:b:0", b"B:10:b:10", b"A:10:b:1:2", b"C:10"]:
+    val line = bad + b" x\r\n"
+    assert codes.parse_line(line, 0, line.byte_length()).is_none()
 val options = b"xxa\\\"b AB a\r\nnext"
 assert closed_block.parse_line(options, 2, options.byte_length()) == Some(closed_block.StartLine(13, [fields.Span(7, 9), fields.Span(10, 11)]))
 for tail in [b" ", b" AB ", b" A  B", b" A A A", b" ABC", b" aB", b"\tA", b" B"]:

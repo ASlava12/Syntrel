@@ -114,3 +114,10 @@ public function decimal(borrow raw: Bytes, begin: UInt[64], end: UInt[64], minim
             return None
         value = value * 10 + digit
     return Some(value)
+
+## Canonical positive integer without a sign, zero padding, or whitespace.
+public function positive(borrow raw: Bytes, begin: UInt[64], end: UInt[64], maximum: UInt[64]) -> Option[UInt[64]]:
+    val value = decimal(raw, begin, end, 1, 20)?
+    if raw[begin] == 48 or value > maximum:
+        return None
+    return Some(value)

@@ -89,8 +89,18 @@ for bad in [extra + extra, maps + extra, maps + maps, video_map, b"a=rtpmap:96 L
 assert sdp.read_session(prefix + second + b"a=rtpmap:99 H264/90000/2\r\n").is_none()
 val before = b"xx" + prefix + first + extra
 val invalid = before + b"a=rtpmap:x L16/8000\r\n"
-assert sdp_line.read_message(invalid, 2, invalid.byte_length()) == Err(sdp_line.MessageError(before.byte_length(), "media.rtpmap"))
+assert sdp_line.read_message(invalid, 2, invalid.byte_length()) == Err(sdp_line.MessageError(before.byte_length() + 9, "media.rtpmap.payload"))
 assert sdp_line.read_message(wrapped, 2, end + 1) == Err(sdp_line.MessageError(end, "<end>"))
 assert sdp_line.read_message(wrapped, 2, 1) == Err(sdp_line.MessageError(2, "<window>"))
 assert sdp_line.read_message(prefix, 0, prefix.byte_length()) == Err(sdp_line.MessageError(prefix.byte_length(), "media"))
+val base = before + b"a=rtpmap:96 "
+val offset = base.byte_length()
+for (value, delta, path) in [(b"/1", 0, "encoding"), (b"a?/1", 0, "encoding"),
+                             (b"L16", 3, "rate"), (b"L16//1", 4, "rate"), (b"L16/01", 4, "rate"),
+                             (b"L16/4294967296", 4, "rate"), (b"L16/16000/", 10, "channels"),
+                             (b"L16/16000/65536", 10, "channels"), (b"L16/16000/01", 10, "channels")]:
+    val broken = base + value + b"\r\n"
+    val at = offset + delta.try_as::[UInt[64]]().ok().value_or(0)
+    assert sdp_line.read_message(broken, 2, broken.byte_length()) == Err(sdp_line.MessageError(at, "media.rtpmap." + path))
+assert sdp.read_session(prefix + first + b"a=rtpmap:96 L16/4294967295/65535\r\n").is_some()
 console.write_line("ok")?

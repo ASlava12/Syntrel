@@ -59,24 +59,6 @@ public function read_media(borrow data: Bytes, begin: UInt[64] = 0) -> Option[(M
     val line = sdp_line.parse_line_media(data, begin, data.byte_length())?
     return Some((media(data, line)?, line.next))
 
-# Restricted ASCII codec names, positive clock rate, optional audio channels.
-function mapping(borrow raw: Bytes, payload: UInt[7], kind: Kind) -> Option[Mapping]:
-    val first = raw.find(b"/")?
-    if first == 0 or raw.skip_any(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != first:
-        return None
-    val end = raw.byte_length()
-    val second = raw.find(b"/", first + 1).value_or(end)
-    val rate = fields.decimal(raw, first + 1, second, 1, 10)?.try_as::[UInt[32]]().ok()?
-    if rate == 0 or raw[first + 1] == 48:
-        return None
-    var channels: Option[UInt[16]] = None
-    if second < end:
-        val count = fields.decimal(raw, second + 1, end, 1, 5)?.try_as::[UInt[16]]().ok()?
-        if kind != Kind.Audio or count == 0 or raw[second + 1] == 48:
-            return None
-        channels = Some(count)
-    return Some(Mapping(payload, raw[:first], rate, channels))
-
 function stream(borrow data: Bytes, borrow group: sdp_line.Group_media) -> Option[Media]:
     val base = media(data, group.head)?
     var info: Option[Bytes] = None
@@ -96,7 +78,13 @@ function stream(borrow data: Bytes, borrow group: sdp_line.Group_media) -> Optio
             return None
         seen[payload] = true
         val span = row.field_encoding
-        mappings.append(mapping(data[span.begin:span.end], payload, base.kind)?)
+        val rate = row.field_rate.try_as::[UInt[32]]().ok()?
+        var channels: Option[UInt[16]] = None
+        if case Some(count) = row.field_channels:
+            if base.kind != Kind.Audio:
+                return None
+            channels = Some(count.try_as::[UInt[16]]().ok()?)
+        mappings.append(Mapping(payload, data[span.begin:span.end], rate, channels))
     return Some(Media(base.kind, base.port, base.formats, info, connection, mappings))
 
 ## Permanent sessions with numeric addresses and one session-level connection.

@@ -1787,9 +1787,52 @@ val result = streams.read_message(bad, 0, bad.byte_length())
 assert result == Err(streams.MessageError(21, "media.info"))
 ```
 
-Если нужна диагностика, вызовите `read_message`. Поле `offset` указывает на начало строки в байтах от начала буфера. В `expected` записан путь ожидаемой строки, `<window>` при неверных границах или `<end>` при лишних данных. Простой вызов `parse_message` по-прежнему возвращает `Option`.
+Если нужна диагностика, вызовите `read_message`. Поле `offset` указывает на начало строки или компонента в байтах от начала буфера. В `expected` записан путь ожидаемого элемента, `<window>` при неверных границах или `<end>` при лишних данных. Простой вызов `parse_message` по-прежнему возвращает `Option`.
 
 Для следующего уровня укажите путь к родителю через точку, например `Group("media.track", ...)`, если группа `media` содержит строку `track`. Порядок объявления групп не влияет на порядок строк внутри сообщения.
+
+### Как разобрать несколько значений в одном слове
+
+В `L16/16000/2` через косую черту записаны имя кодека, частота и число каналов. Последнее значение можно опустить. Опишем одну строку атрибута SDP.
+
+```lsyn
+from std.fieldgen import Component, Item, Line, Part, generate_message
+
+val encoding = Part.Joined("/", [
+    Component("codec", Item.Word),
+    Component("rate", Item.Positive(4294967295)),
+    Component("channels", Item.Positive(65535), optional = true)])
+
+val row = Line("rtpmap", "a=rtpmap:", [Part.Decimal("payload", 1, 3), encoding])
+match generate_message([row]):
+    case Ok(source):
+        console.write_line("module codecs\nfrom std import fields\n")?
+        console.write_line(source)?
+    case Err(reason):
+        console.write_line(reason)?
+```
+
+Сохраните вывод в `codecs.lsyn`. У каждого компонента появится отдельное поле.
+
+```lsyn
+import codecs
+
+val data = b"a=rtpmap:96 L16/16000/2\r\n"
+if case Ok(message) = codecs.read_message(data, 0, data.byte_length()):
+    val row = message.field_rtpmap
+    assert data[row.field_codec.begin:row.field_codec.end] == b"L16"
+    assert row.field_rate == 16000
+    assert row.field_channels == Some(2)
+else:
+    assert false
+
+val bad = b"a=rtpmap:96 L16/0\r\n"
+assert codecs.read_message(bad, 0, bad.byte_length()) == Err(codecs.MessageError(16, "rtpmap.rate"))
+```
+
+`Item.Positive` принимает целое число от 1 до указанного максимума без знака и ведущих нулей. Для чисел с ведущими нулями используйте `Item.Decimal`. В [профиле SDP](../../examples/protocol/standards/sdp_profile.lsyn) имя кодека дополнительно ограничено набором символов через `Item.Charset`.
+
+Разделитель занимает один печатный байт ASCII без пробела. Он не экранируется внутри значения. Необязательные компоненты идут в конце. При `L16/16000` поле каналов равно `None`, а при `L16/16000/` парсер ожидает число после последнего разделителя и возвращает ошибку.
 
 ### Как задать правила заголовков HTTP/1.1
 
