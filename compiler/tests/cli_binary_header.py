@@ -547,7 +547,8 @@ function main() -> Result[ExitStatus, ConsoleError]:
     modes(examples / "edge/http/http2/control_check.lsyn",
           h2_frame(8, 0, 3, struct.pack("!I", 0x7fffffff)) +
           h2_frame(6, 0, 0, opaque) + h2_frame(6, 1, 0, opaque) +
-          h2_frame(3, 0, 3, struct.pack("!I", 8)))
+          h2_frame(3, 0, 3, struct.pack("!I", 8)) +
+          h2_frame(7, 0, 0, struct.pack("!II", 3, 2) + b"x\x00\xff"))
 
     (tmp / "labels.lsyn").write_text(r'''module labels
 @derive(BinaryHeader)
@@ -600,3 +601,62 @@ function main() -> Result[ExitStatus, ConsoleError]:
         case.write_text(decl + "\n" + nested[nested.index("enum Value:"):].replace("item: Name", "item: Plain"))
         result = subprocess.run([cli, "check", case], capture_output=True)
         assert result.returncode and b"E_DERIVE" in result.stderr, result.stderr
+
+    (tmp / "taildata.lsyn").write_text('''module taildata
+@derive(BinaryHeader)
+public struct Note:
+    @rest
+    text: Text
+''')
+    case.write_text(r'''from taildata import Note
+@derive(BinaryHeader)
+struct Envelope:
+    @length(UInt[8])
+    note: Note
+    marker: UInt[8]
+
+@derive(BinaryHeader)
+struct Numbers:
+    id: UInt[8]
+    @little_endian
+    @rest
+    values: List[UInt[16]]
+
+@derive(BinaryHeader)
+struct Blob:
+    @rest
+    data: Bytes
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val packet = Envelope(Note("Я"), 7)
+    val raw = encode_Envelope(packet).value_or(b"")
+    assert scan_Envelope(raw + raw, 4, 4) == Ok(Some((packet, 8)))
+    assert scan_Envelope(b"\x00\x07") == Ok(Some((Envelope(Note(""), 7), 2)))
+    assert scan_Envelope(raw + b"\x02x\xff\x07", 4) == Err(EnvelopeReadError.InvalidUtf8(6))
+    assert scan_Blob(raw, 4, 0) == Ok(Some((Blob(b""), 4)))
+    assert scan_Blob(raw, 5, 0) == Err(BlobReadError.InvalidStart)
+    assert scan_Blob(raw, 1, ~0) == Err(BlobReadError.TooLarge)
+    assert scan_Blob(raw, 1, 4) == Ok(None)
+    assert scan_Blob(raw, 1, 4, max_bytes = 3) == Err(BlobReadError.TooLarge)
+    assert scan_Blob(raw, 1, 2, max_bytes = 3) == Ok(Some((Blob(raw[1:3]), 3)))
+    val numbers = Numbers(7, [258, 65535])
+    val encoded = encode_Numbers(numbers).value_or(b"")
+    assert read_Numbers(encoded) == Some((numbers, 5))
+    assert scan_Numbers(encoded + raw, 0, 5) == Ok(Some((numbers, 5)))
+    assert scan_Numbers(encoded, 0, 4) == Err(NumbersReadError.InvalidSize)
+    assert scan_Numbers(encoded, 0, 1) == Ok(Some((Numbers(7, []), 1)))
+    stdout.write_bytes(raw + encoded)?
+    return Ok(ExitStatus(0))
+''')
+    modes(case, b"\x02\xd0\xaf\x07" + struct.pack("<BHH", 7, 258, 65535))
+    for fields in [
+        "@rest\nx: UInt[8]", "@rest\nx: Bytes\ny: UInt[8]", "@rest\n@rest\nx: Bytes",
+        "@rest\n@count(UInt[8])\nx: List[UInt[8]]", "@rest\n@length(UInt[8])\nx: Bytes",
+        "x: Note", "@count(UInt[8])\nx: List[Note]", "@length(UInt[8])\nx: List[Note]",
+        "@rest\nx: List[Note]", "n: UInt[8]\n@when(n, 1)\nx: Option[Note]",
+    ]:
+        case.write_text("from taildata import Note\n@derive(BinaryHeader)\nstruct Bad:\n    "
+                        + fields.replace("\n", "\n    ") + "\n")
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)

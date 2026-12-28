@@ -2774,10 +2774,12 @@ public:
             for (std::size_t i=0;i<decl.fields.size();++i) {
                 const auto& field=decl.fields[i];
                 if (!decl.binary_layout.empty()) {
-                    auto require_header=[&](const Type& nested) {
+                    auto require_header=[&](const Type& nested,bool sized) {
                         auto child=declarations_.find(nested.nominal);
                         if (nested.kind!=TypeKind::Struct || child==declarations_.end() || child->second->binary_layout.empty())
                             fail("E_DERIVE","nested field requires a BinaryHeader structure",field.span);
+                        if (!sized && child->second->binary_rest)
+                            fail("E_DERIVE","a structure ending in @rest needs its own @length",field.span);
                     };
                     const auto& type=resolved_.at(decl.name)->elements.at(i);
                     if (std::find(decl.binary_switches.begin(),decl.binary_switches.end(),i)!=decl.binary_switches.end()) {
@@ -2785,14 +2787,15 @@ public:
                         for (std::size_t j=0;j<variants.size();++j) {
                             const auto& fields=variants[j].fields;
                             if (!fields.empty() && fields.front().type.kind==TypeKind::Named)
-                                require_header(type.elements.at(j).elements.at(0));
+                                require_header(type.elements.at(j).elements.at(0),true);
                         }
                     } else {
                         const bool optional=field.type.kind==TypeKind::Named && field.type.nominal=="Option";
                         const auto& raw=optional?field.type.type_arguments.at(0):
                             field.type.is_list()?field.type.elements.front():field.type;
                         if (raw.kind==TypeKind::Named && raw.type_arguments.empty())
-                            require_header(optional?type.type_arguments.at(0):type.is_list()?type.elements.front():type);
+                            require_header(optional?type.type_arguments.at(0):type.is_list()?type.elements.front():type,
+                                std::find(decl.binary_sized_children.begin(),decl.binary_sized_children.end(),i)!=decl.binary_sized_children.end());
                     }
                 }
                 if (!field.initializer) continue;

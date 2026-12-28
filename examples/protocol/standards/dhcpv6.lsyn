@@ -27,8 +27,15 @@ public struct RelayHeader:
     link: UInt[128]
     peer: UInt[128]
 
+@derive(BinaryHeader)
+struct Options:
+    @rest
+    entries: List[DhcpOption]
+
+@derive(BinaryHeader)
 public struct Message:
     header: Header
+    @rest
     options: List[DhcpOption]
 
 public enum Fault:
@@ -39,13 +46,8 @@ public enum Fault:
 public function options(borrow data: Bytes, start: UInt[64] = 0) -> Result[List[DhcpOption], Fault]:
     if start > data.byte_length():
         return Err(Fault.Invalid)
-    var cursor = start
-    var entries: List[DhcpOption] = []
-    while cursor < data.byte_length():
-        val (item, next) = scan_DhcpOption(data, cursor).map_error(_ => Fault.Invalid)?.ok_or(Fault.Invalid)?
-        entries.append(item)
-        cursor = next
-    return Ok(entries)
+    val (items, _) = scan_Options(data, start, data.byte_length() - start).map_error(_ => Fault.Invalid)?.ok_or(Fault.Invalid)?
+    return Ok(items.entries)
 
 ## Follow a chain of Relay Message options without recursive calls.
 ## The depth budget counts envelopes, independently of the hop-count field.
@@ -71,17 +73,14 @@ public function decode(borrow data: Bytes, max_depth: UInt[8] = 9) -> Result[Mes
                     pass
         raw = child.ok_or(Fault.Invalid)?
         depth += 1
-    val (header, end) = read_Header(raw).ok_or(Fault.Invalid)?
-    if header.kind == 0:
+    val (message, _) = read_Message(raw).ok_or(Fault.Invalid)?
+    if message.header.kind == 0:
         return Err(Fault.Invalid)
-    return Ok(Message(header, options(raw, end)?))
+    return Ok(message)
 
 ## Encode a direct message. Relay envelopes are not reconstructed.
 public function encode(borrow message: Message) -> Option[Bytes]:
     val kind = message.header.kind
     if kind == 0 or kind == 12 or kind == 13:
         return None
-    var parts: List[Bytes] = [encode_Header(message.header)?]
-    for item in message.options:
-        parts.append(encode_DhcpOption(item)?)
-    return Some(b"".join(parts))
+    return encode_Message(message)

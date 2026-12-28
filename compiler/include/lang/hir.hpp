@@ -283,6 +283,8 @@ struct StructureDefinition {
     std::vector<std::string> binary_layout{};
     std::vector<BinarySelector> binary_selectors{};
     std::vector<std::size_t> binary_switches{};
+    bool binary_rest{};
+    std::vector<std::size_t> binary_sized_children{};
 };
 struct VariantDefinition {
     std::string name;

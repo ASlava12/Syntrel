@@ -1,22 +1,31 @@
 module control
 import frame
 
-# RFC 9113 sections 6.4, 6.7 and 6.9. Stream lifecycle belongs to the connection.
+# RFC 9113 sections 6.4, 6.7, 6.8 and 6.9. Stream lifecycle belongs to the connection.
 @derive(BinaryHeader)
 public struct Window:
     reserved: UInt[1]
     increment: UInt[31]
 
+@derive(BinaryHeader)
+public struct GoAway:
+    reserved: UInt[1]
+    last_stream: UInt[31]
+    error_code: UInt[32]
+    @rest
+    debug: Bytes
+
 public enum Payload:
     Reset(code: UInt[32])
     Ping(opaque: UInt[64])
+    Shutdown(info: GoAway)
     Update(window: Window)
     Other(data: Bytes)
 
 @derive(BinaryHeader)
 public struct Packet:
     header: frame.Header
-    @switch(header.kind, 3: Reset, 6: Ping, 8: Update, _: Other)
+    @switch(header.kind, 3: Reset, 6: Ping, 7: Shutdown, 8: Update, _: Other)
     @length(header.size)
     payload: Payload
 
@@ -30,6 +39,11 @@ public enum Fault:
 function validate(borrow header: frame.Header, limit: UInt[24]) -> Result[Unit, Fault]:
     if header.size > limit:
         return Err(Fault.FrameSize)
+    if header.kind == 7:
+        if header.size < 8:
+            return Err(Fault.FrameSize)
+        if header.stream != 0:
+            return Err(Fault.ConnectionProtocol)
     if header.kind == 6:
         if header.size != 8:
             return Err(Fault.FrameSize)
@@ -45,6 +59,9 @@ function checked(borrow packet: Packet) -> Result[Packet, Fault]:
     val h = packet.header
     val header = frame.Header(h.size, h.kind, h.flags, 0, h.stream)
     match packet.payload:
+        case Payload.Shutdown(info):
+            val normal = GoAway(0, info.last_stream, info.error_code, info.debug)
+            return Ok(Packet(header, Payload.Shutdown(normal)))
         case Payload.Update(window):
             if window.increment == 0:
                 if h.stream == 0:

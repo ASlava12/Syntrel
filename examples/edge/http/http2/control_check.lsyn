@@ -28,5 +28,15 @@ function main() -> Result[ExitStatus, ConsoleError]:
     val other = control.Packet(frame.Header(2, 255, 0, 0, 1), control.Payload.Other(b"ab"))
     assert control.scan(control.encode(other).ok().value_or(b"")) == Ok(Some((other, 11)))
     assert control.encode(control.Packet(update.header, control.Payload.Other(b"abcd"))) == Err(control.Fault.FrameSize)
-    stdout.write_bytes(raw + request + answer + rst)?
+    val shutdown = control.Packet(frame.Header(11, 7, 0, 0, 0), control.Payload.Shutdown(control.GoAway(0, 3, 2, b"x\x00\xff")))
+    val go = control.encode(shutdown).ok().value_or(b"")
+    assert control.scan(go + request) == Ok(Some((shutdown, 20)))
+    assert control.scan(go + request, 20) == Ok(Some((ping, 37)))
+    assert control.scan(go[:9] + b"\x80" + go[10:]) == Ok(Some((shutdown, 20)))
+    assert control.scan(b"\x00\x00\x07" + go[3:9]) == Err(control.Fault.FrameSize)
+    assert control.scan(go[:8] + b"\x01") == Err(control.Fault.ConnectionProtocol)
+    assert control.scan(b"\x00\x00\x08" + go[3:17] + request) == Ok(Some((control.Packet(frame.Header(8, 7, 0, 0, 0), control.Payload.Shutdown(control.GoAway(0, 3, 2, b""))), 17)))
+    for i in range(0 as UInt[64], 20 as UInt[64]):
+        assert control.scan(go[:i]) == Ok(None)
+    stdout.write_bytes(raw + request + answer + rst + go)?
     return Ok(ExitStatus(0))

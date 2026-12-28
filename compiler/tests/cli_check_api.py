@@ -426,3 +426,13 @@ public struct Batch:
     item: Sample
 '''
     compare(wrapped, wrapped.replace("UInt[16]", "UInt[32]"), 4, "REVIEW sensor::Batch", "serialization")
+
+    tail = '''module sensor
+@derive(BinaryHeader)
+public struct Batch:
+    @rest
+    bytes: Bytes
+'''
+    compare(tail, tail, 0)
+    compare(tail.replace("@rest", "@length(UInt[16])"), tail, 3,
+            "REVIEW sensor::Batch", "serialization", "BREAK sensor::scan_Batch")

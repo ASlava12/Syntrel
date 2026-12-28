@@ -22,7 +22,7 @@ struct HeaderSize {
 };
 
 struct HeaderField {
-    bool little{},uleb128{};
+    bool little{},uleb128{},rest{};
     std::string discriminator;
     std::map<std::uint64_t,std::string> cases;
     std::string fallback;
@@ -41,17 +41,23 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
     if (decl.fields.empty() || !decl.generic_parameters.empty() || !decl.invariants.empty() || decl.noncopyable)
         throw Diagnostic("E_DERIVE","BinaryHeader requires a nonempty plain structure",decl.span);
     decl.binary_layout={"binary_header"};
+    decl.binary_rest=options.back().rest;
+    const std::string limit=decl.binary_rest?"size":"max_bytes";
+    const std::string start_args=decl.binary_rest?"start: UInt[64], size: UInt[64]":"start: UInt[64] = 0";
     const auto& name=decl.name;
     const auto error=name+"ReadError";
     const auto output="Option[("+name+", UInt[64])]";
     std::string read="enum "+error+":\n    InvalidStart\n    BadMagic\n    TooLarge\n    InvalidUtf8(offset: UInt[64])\n    InvalidSize\n"
-        "function scan_"+name+"(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = ~0) -> Result["+output+", "+error+"]:\n"
-        "    if start > data.byte_length():\n        return Err("+error+".InvalidStart)\n"
-        "    var cursor = start\n";
+        "function scan_"+name+"(borrow data: Bytes, "+start_args+", max_bytes: UInt[64] = ~0) -> Result["+output+", "+error+"]:\n"
+        "    if start > data.byte_length():\n        return Err("+error+".InvalidStart)\n";
+    if (decl.binary_rest)
+        read+="    if size > max_bytes or size > ~start:\n        return Err("+error+".TooLarge)\n"
+              "    if size > data.byte_length() - start:\n        return Ok(None)\n";
+    read+="    var cursor = start\n";
     // A field may fit in the input but not in the caller's budget, or vice
     // versa. Never add a wire length to the cursor before checking both.
     auto budget=[&](const std::string& width,const std::string& indent) {
-        read+=indent+"if "+width+" > max_bytes - (cursor - start):\n"+
+        read+=indent+"if "+width+" > "+limit+" - (cursor - start):\n"+
               indent+"    return Err("+error+".TooLarge)\n";
     };
     auto extract=[&](const std::string& dest,const std::string& expr,const std::string& indent) {
@@ -109,6 +115,12 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const auto& type=optional?f.type.type_arguments.front():f.type;
         const std::string order=opt.little?"le":"be";
         auto layout=f.name+" "+order;
+        if (opt.rest) {
+            if (i+1!=decl.fields.size() || optional || free!=8 || opt.length || opt.count ||
+                (!type.is_blob() && !type.is_list()))
+                reject("@rest requires a final mandatory byte-aligned Bytes, Text or List field without another size");
+            layout+=" rest";
+        }
         if (opt.uleb128) {
             if (free!=8 || opt.little || type.kind!=TypeKind::Unsigned ||
                 type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64)
@@ -284,8 +296,8 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         };
         const bool list=type.is_list();
         if (opt.count && !list) reject("@count requires a list");
-        if (list && bool(opt.count)==bool(opt.length))
-            reject("List[T] requires exactly one of @count or @length");
+        if (list && !opt.rest && bool(opt.count)==bool(opt.length))
+            reject("List[T] requires @count, @length or @rest");
         if (list || type.kind==TypeKind::Named) {
             if (optional && list) reject("optional lists are not supported");
             if (free!=8) reject("nested fields and lists must be byte-aligned");
@@ -302,9 +314,10 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             const auto n="n"+id, chunks="chunks"+id;
             const std::string indent=(list || optional)?"        ":"    ";
             const auto dest=list?"element"+id:optional?"field":v;
-            const bool bounded=list && opt.length;
+            const bool bounded=list && (opt.length || opt.rest);
             const auto end="end"+id, body="body"+id;
             if (!list && opt.length) {
+                decl.binary_sized_children.push_back(i);
                 write+="    val "+body+" = "+codec_function(codec,"encode_")+"("+member+")?\n";
                 emit_size(opt.length,body+".byte_length()");
                 budget(n,"    ");
@@ -324,7 +337,8 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 write+="    val "+body+" = b\"\".join("+chunks+")\n";
                 const auto stride=std::to_string(nested?1:item.bits/8);
                 if (bounded) {
-                    emit_size(opt.length,body+".byte_length()");
+                    if (opt.rest) read+="    val "+n+" = size - (cursor - start)\n";
+                    else emit_size(opt.length,body+".byte_length()");
                     budget(n,"    ");
                     read+="    if "+n+" > ~cursor:\n        return Err("+error+".TooLarge)\n";
                     if (!nested && item.bits!=8)
@@ -333,7 +347,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                           "    val "+end+" = cursor + "+n+"\n";
                 } else {
                     // Do not multiply an untrusted element count by a wire size.
-                    read+="    if "+n+" > (max_bytes - (cursor - start)) // "+stride+
+                    read+="    if "+n+" > ("+limit+" - (cursor - start)) // "+stride+
                           " or "+n+" > (~cursor) // "+stride+":\n        return Err("+error+".TooLarge)\n";
                     if (!nested)
                         read+="    if "+n+" > (data.byte_length() - cursor) // "+stride+":\n        return Ok(None)\n";
@@ -343,7 +357,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             }
             if (nested) {
                 if (optional) begin_optional();
-                read+=scan_nested(codec,indent,dest,bounded?end+" - cursor":"max_bytes - (cursor - start)",bounded);
+                read+=scan_nested(codec,indent,dest,bounded?end+" - cursor":limit+" - (cursor - start)",bounded);
                 if (bounded)
                     read+=indent+"if next"+id+" <= cursor or next"+id+" > "+end+":\n"+
                           indent+"    return Err("+error+".InvalidSize)\n";
@@ -364,11 +378,12 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             continue;
         }
         if (opt.length || type.is_blob()) {
-            if (!type.is_blob() || !opt.length || optional || free!=8)
+            if (!type.is_blob() || (!opt.length && !opt.rest) || optional || free!=8)
                 reject("@length requires an unconditional byte-aligned Text or Bytes field");
             if (opt.little && !opt.length.bits) reject("declare byte order on the length source field");
             const auto n="n"+id;
-            emit_size(opt.length,member+".byte_length()");
+            if (opt.rest) read+="    val "+n+" = size - (cursor - start)\n";
+            else emit_size(opt.length,member+".byte_length()");
             budget(n,"    ");
             if (!opt.length.bits || opt.length.bits==64)
                 read+="    if "+n+" > ~cursor:\n        return Err("+error+".TooLarge)\n";
@@ -467,8 +482,9 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
     }
     if (free!=8) throw Diagnostic("E_DERIVE","incomplete final packed byte",decl.fields.back().span);
     read+="    return Ok(Some(("+name+"("+args+"), cursor)))\n";
+    const std::string arguments=decl.binary_rest?"data, 0, data.byte_length()":"data";
     read+="function read_"+name+"(borrow data: Bytes) -> "+output+":\n"
-          "    return scan_"+name+"(data).ok()?\n";
+          "    return scan_"+name+"("+arguments+").ok()?\n";
     return read+write+"    return Some(b\"\".join(["+parts+"]))\n";
 }
 } // namespace lang::frontend
