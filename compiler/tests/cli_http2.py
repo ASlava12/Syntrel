@@ -271,10 +271,12 @@ def reload_routes(addr, server, manifest, sites):
         sock.sendall(frame(1, 5, 1, first))
         assert receive(sock)[:3] == (1, 4, 1)
         assert receive(sock) == (0, 1, 1, old)
-        sock.sendall(frame(4, body=struct.pack("!HI", 4, 3)) + frame(1, 5, 3, again))
+        previous = b'"' + hashlib.sha256(old).hexdigest().encode() + b'"'
+        partial = again + literal(b"range", b"bytes=1-7") + literal(b"if-range", previous)
+        sock.sendall(frame(4, body=struct.pack("!HI", 4, 3)) + frame(1, 5, 3, partial))
         assert receive(sock) == (4, 1, 0, b"")
         assert receive(sock)[:3] == (1, 4, 3)
-        assert receive(sock) == (0, 0, 3, old[:3])
+        assert receive(sock) == (0, 0, 3, old[1:4])
         publish([updated, updated], b"rejected")
         publish([dict(updated, routes=[dict(path="/bad%2", body="invalid")])], b"rejected")
 
@@ -286,7 +288,6 @@ def reload_routes(addr, server, manifest, sites):
 
         complete(5, again, old)
         # This stream has no response yet. Resolve its route only at END_STREAM.
-        previous = b'"' + hashlib.sha256(old).hexdigest().encode() + b'"'
         check = again + literal(b"if-none-match", previous)
         sock.sendall(frame(1, 4, 7, check) + frame(6, body=b"barrier!"))
         assert receive(sock) == (6, 1, 0, b"barrier!")
@@ -294,10 +295,10 @@ def reload_routes(addr, server, manifest, sites):
         sock.sendall(frame(8, 0, 7, struct.pack("!I", 256)) + frame(0, 1, 7))
         assert receive(sock)[:3] == (1, 4, 7)
         assert receive(sock) == (0, 1, 7, b"Hello, New")
-        complete(9, again, b"Hello, New")
+        complete(9, partial, b"Hello, New")
         complete(11, b"\x82\x86\x84" + literal(b":authority", b"beta.test"), b"Unknown site")
         sock.sendall(frame(8, 0, 3, struct.pack("!I", 256)))
-        assert receive(sock) == (0, 1, 3, old[3:])
+        assert receive(sock) == (0, 1, 3, old[4:8])
         publish(sites, b"reloaded")
         complete(13, again, old)
         sock.sendall(frame(1, 5, 15, check))
@@ -355,6 +356,55 @@ def conditional(addr, work, inspect):
         assert block.splitlines() == expected, (block, expected)
 
 
+def ranges(addr, work, inspect):
+    body = "Hello, 雪".encode()
+    tag = b'"' + hashlib.sha256(body).hexdigest().encode() + b'"'
+    validator = literal(b"if-range", tag)
+    one = literal(b"range", b"bytes=8-8")
+    past = literal(b"range", b"bytes=99-")
+    cases = [
+        (b"GET", validator + one, 206, b"bytes 8-8/10", body[8:9]),
+        (b"GET", literal(b"range", b"bytes=-3"), 206, b"bytes 7-9/10", body[-3:]),
+        (b"GET", literal(b"range", b"bytes=2-999"), 206, b"bytes 2-9/10", body[2:]),
+        (b"GET", past + validator, 416, b"bytes */10", b""),
+        (b"GET", past + literal(b"if-range", b"W/" + tag), 200, None, body),
+        (b"GET", one + validator * 2, 200, None, body),
+        (b"GET", one * 3, 200, None, body),
+        (b"GET", literal(b"range", b"bytes=0-1,4-5"), 200, None, body),
+        (b"GET", past + literal(b"if-none-match", tag), 304, None, b""),
+        (b"GET", one + literal(b"if-match", b'"old"'), 412, None, b""),
+        (b"HEAD", past, 200, None, b""),
+    ]
+    blocks = []
+    with socket.create_connection(addr, timeout=5) as sock:
+        preface(sock, struct.pack("!HI", 4, 0))
+        for index, (method, extra, status, content_range, payload) in enumerate(cases):
+            sid = 2*index + 1
+            base = literal(b":method", method) + b"\x86\x84" + literal(b":authority", b"alpha.test")
+            sock.sendall(frame(1, 5, sid, base + extra))
+            kind, flags, stream, compressed = receive(sock)
+            assert (kind, flags, stream) == (1, 4 if payload else 5, sid), sid
+            path = work / f"range-{sid}"
+            path.write_bytes(compressed)
+            blocks.append(path)
+            if payload:
+                sock.sendall(frame(8, 0, sid, struct.pack("!I", len(payload))))
+                assert receive(sock) == (0, 1, sid, payload), sid
+    decoded = subprocess.check_output([inspect, *blocks]).split(b"\n\n")
+    assert decoded.pop() == b"" and len(decoded) == len(cases)
+    for block, (method, _, status, content_range, payload) in zip(decoded, cases):
+        expected = [b":status\t" + str(status).encode()]
+        if content_range:
+            expected.append(b"content-range\t" + content_range)
+        if status != 304:
+            if status != 416:
+                expected.append(b"content-type\ttext/plain")
+            expected.append(b"content-length\t" + str(len(body if method == b"HEAD" else payload)).encode())
+        if status in (200, 206, 304):
+            expected.append(b"etag\t" + tag)
+        assert block.splitlines() == expected, (block, expected)
+
+
 def exercise_routes(work):
     src = source.parents[2] / "src"
     program = ["--package", src / "package.nlpkg", src / "h2_local.lsyn"]
@@ -385,6 +435,7 @@ def exercise_routes(work):
                 addr = ("127.0.0.1", int(port))
                 routed(addr)
                 conditional(addr, work, inspect)
+                ranges(addr, work, inspect)
                 reload_routes(addr, server, manifest, sites)
             finally:
                 server.terminate()

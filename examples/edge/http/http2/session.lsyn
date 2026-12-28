@@ -124,11 +124,20 @@ function answer(inout state: State, borrow handler: Routes, id: UInt[31], borrow
             case http.Decision.NotModified:
                 status = 304
                 body = b""
+    var content_range = ""
+    if status == 200 and method == b"GET":
+        if case Some(part) = upload.head.byte_range.response(body, tag):
+            status = part.status
+            content_range = part.content_range
+            body = part.body
     var headers = [field(b":status", f"{status}".encode_utf8())]
+    if not content_range.is_empty():
+        headers.append(field(b"content-range", content_range.encode_utf8()))
     if status != 304:
-        headers.append(field(b"content-type", b"text/plain"))
+        if status != 416:
+            headers.append(field(b"content-type", b"text/plain"))
         headers.append(field(b"content-length", f"{body.byte_length()}".encode_utf8()))
-    if (status == 200 or status == 304) and not tag.is_empty():
+    if (status == 200 or status == 206 or status == 304) and not tag.is_empty():
         headers.append(field(b"etag", tag))
     val done = status == 304 or method == b"HEAD" or body.is_empty()
     val wire = response.headers(inout state.sender, id, headers, done).map_error(_ => Fault.Protocol)?

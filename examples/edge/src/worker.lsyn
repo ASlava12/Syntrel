@@ -19,9 +19,8 @@ function prepare(borrow active: Config, borrow request: http1.Request) -> (Bytes
         if case Some(head) = request.conditional_response(tag):
             return (head, b"")
         if case Some(value) = request.range_value:
-            if request.if_range.is_none() or (not tag.is_empty() and request.if_range == Some(tag.encode_utf8())):
-                if case Some(parts) = http1_range.response(value, reply.body, request.close, tag):
-                    return parts
+            if case Some(parts) = http1_range.response(value, reply.body, request.close, tag, request.if_range):
+                return parts
     val header = active.headers.header(reply.status, reply.body, request.close, tag)
     if request.method == "HEAD":
         return (header, b"")

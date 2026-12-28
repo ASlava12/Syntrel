@@ -406,6 +406,7 @@
 - Генератор полей поддерживает `Rule.QuotedList`. Edge HTTP/1.1 проверяет If-None-Match перед Range и возвращает 304 для совпавшей метки при GET и HEAD (ADR 785).
 - Добавлен `QuotedList.matches`. Edge HTTP/1.1 проверяет If-Match до If-None-Match и Range, возвращает 412 при несовпадении сильной метки (ADR 786).
 - Добавлен модуль `std.http` для проверки If-Match и If-None-Match. Стенд Edge HTTP/2 с маршрутизацией возвращает ETag и поддерживает условные GET и HEAD (ADR 787).
+- Добавлены `std.http.select_range` и `ByteRange`. Edge поддерживает одиночные Range и If-Range по ETag в HTTP/1.1 и HTTP/2 (ADR 788).
 
 ## 0.3.2 · 25 декабря 2026
 

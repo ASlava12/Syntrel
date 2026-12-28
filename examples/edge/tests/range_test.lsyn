@@ -1,4 +1,5 @@
-from http1_range import Selection, select_range, response
+from std.http import Selection, select_range, ByteRange, RangeResponse
+from http1_range import response
 from http1 import parse, Request
 
 @test
@@ -34,3 +35,28 @@ function range_conditions():
     assert parse(start + part + "X: end") == Some(Request("GET", "a.test", "/", false, Some(b"bytes=0-1")))
     for extra in [part + part, part + part + part, part + "If-Range: x\r\n", "if-range:\r\n" + part]:
         assert parse(start + extra + "X: end") == Some(plain)
+
+@test
+function range_validator():
+    val body = b"abc"
+    var request = ByteRange()
+    request.read(b"if-range", b"\t\"v1\" ")
+    request.read(b"range", b"bytes=1-")
+    assert request.response(body, b"\"v1\"") == Some(RangeResponse(206, "bytes 1-2/3", b"bc"))
+    assert request.response(body, b"\"v2\"").is_none()
+    assert request.response(body).is_none()
+    request.read(b"if-range", b"\"v1\"")
+    assert request.response(body, b"\"v1\"").is_none()
+    var weak = ByteRange(Some(b"bytes=9-"), Some(b"W/\"v1\""))
+    assert weak.response(body, b"W/\"v1\"").is_none()
+    var past = ByteRange(Some(b"bytes=9-"))
+    assert past.response(body) == Some(RangeResponse(416, "bytes */3", b""))
+    past.read(b"range", b"bytes=1-")
+    past.read(b"range", b"bytes=2-")
+    assert past.response(body).is_none()
+
+@test
+function maximum_position():
+    val maximum: UInt[64] = 18446744073709551615
+    assert select_range(b"bytes=1-18446744073709551615", maximum) == Selection.Part(1, maximum)
+    assert select_range(b"bytes=18446744073709551615-", maximum) == Selection.Unsatisfied

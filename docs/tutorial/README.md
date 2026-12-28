@@ -1921,6 +1921,34 @@ assert conditions.evaluate(b"\"v2\"") == http.Decision.PreconditionFailed
 
 Если генератор уже разобрал оба списка по правилу `QuotedList("W/")`, создайте `http.Conditions(if_match = req.if_match, if_none_match = req.if_none_match)`. Решение `Proceed` разрешает продолжить обработку. Остальные результаты соответствуют ответам 304, 412 и 400 (`BadRequest`). Пустые байты вместо метки означают, что ресурс существует без ETag. Для отсутствующего ресурса сохраните ответ 404.
 
+### Как выдать часть файла по Range
+
+Сначала проверьте условия GET. Если результат `Proceed`, передайте размер файла в `select_range`. В заголовке обе границы включены. В результате вторая граница указывает на первый байт после выбранной части, как в срезах Syntrel.
+
+```lsyn
+from std import http
+
+val body = b"Hello"
+val selected = http.select_range(b"bytes=1-3", body.byte_length())
+assert selected == http.Selection.Part(1, 4)
+assert body[1:4] == b"ell"
+```
+
+Для файла на диске достаточно этих границ. Если всё тело уже в памяти, используйте `ByteRange.response`. Передавайте имена полей в нижнем регистре.
+
+```lsyn
+from std import http
+
+var request = http.ByteRange()
+request.read(b"range", b"bytes=-2")
+request.read(b"if-range", b"\"v1\"")
+val part = request.response(b"Hello", b"\"v1\"")
+assert part == Some(http.RangeResponse(206, "bytes 3-4/5", b"lo"))
+assert request.response(b"Hello", b"\"v2\"").is_none()
+```
+
+При `None` отправьте полное тело. При `Some(part)` передайте `part.status`, заголовок Content-Range из `part.content_range` и байты `part.body`. Для недоступного диапазона статус равен 416, а тело пустое. При 206 сохраните ETag полного представления. Для HEAD пропустите выбор диапазона.
+
 ### Как задать правила заголовков HTTP/1.1
 
 В Edge профиль запроса задаётся в [request.lsyn](../../examples/edge/http/contract/request.lsyn). Вызов `http1()` добавляет проверку Host и Connection и отклоняет поля, объявляющие тело запроса. Для собственного профиля можно дополнить список правил.

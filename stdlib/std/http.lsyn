@@ -35,3 +35,113 @@ extend Conditions:
             if tags.matches(opaque, allow_prefixed = true):
                 return Decision.NotModified
         return Decision.Proceed
+
+# RFC 9110 sections 14.1.2 and 14.2. The upper bound is exclusive internally.
+public enum Selection:
+    Full
+    Unsatisfied
+    Part(first: UInt[64], end: UInt[64])
+
+# Compare unbounded decimal positions before clamping them to the body.
+# Stripping leading zeroes also keeps arbitrarily padded small numbers valid.
+function digits(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[fields.Span]:
+    if begin >= end:
+        return None
+    var first = begin
+    while first < end - 1 and raw[first] == 48:
+        first += 1
+    for i in range(first, end):
+        if raw[i] < 48 or raw[i] > 57:
+            return None
+    return Some(fields.Span(first, end))
+
+function greater(borrow raw: Bytes, a: fields.Span, b: fields.Span) -> Bool:
+    val width = a.end - a.begin
+    if width != b.end - b.begin:
+        return width > b.end - b.begin
+    for i in range(0 as UInt[64], width):
+        if raw[a.begin + i] != raw[b.begin + i]:
+            return raw[a.begin + i] > raw[b.begin + i]
+    return false
+
+function position(borrow raw: Bytes, span: fields.Span, size: UInt[64]) -> UInt[64]:
+    # Only called for validated digits. Anything beyond UInt64 exceeds the body.
+    return fields.decimal(raw, span.begin, span.end, 1, 20).value_or(size)
+
+function single(borrow raw: Bytes, size: UInt[64]) -> Option[Selection]:
+    val (start, end) = fields.trim_ows(raw, 0, raw.byte_length())?
+    if end - start < 8 or not raw.eq_ignore_ascii_case(b"bytes=", start, start + 6):
+        return None
+    val begin = start + 6
+    val dash = raw.find(b"-", begin, end)?
+    if dash == begin:
+        val count = position(raw, digits(raw, dash + 1, end)?, size)
+        if size == 0:
+            # There is no nonempty interval to send for a positive suffix.
+            if raw.skip_any(b"0", dash + 1) < end:
+                return None
+            return Some(Selection.Unsatisfied)
+        if count == 0:
+            return Some(Selection.Unsatisfied)
+        if count >= size:
+            return Some(Selection.Part(0, size))
+        return Some(Selection.Part(size - count, size))
+    val first = digits(raw, begin, dash)?
+    var stop = size
+    if dash + 1 < end:
+        val last = digits(raw, dash + 1, end)?
+        if greater(raw, first, last):
+            return None
+        val inclusive = position(raw, last, size)
+        if inclusive < size:
+            stop = inclusive + 1
+    val offset = position(raw, first, size)
+    if offset >= size:
+        return Some(Selection.Unsatisfied)
+    return Some(Selection.Part(offset, stop))
+
+public function select_range(borrow raw: Bytes, size: UInt[64]) -> Selection:
+    return single(raw, size).value_or(Selection.Full)
+
+## Transport-neutral partial response. Retain the full representation's ETag on 206.
+public struct RangeResponse:
+    status: UInt[16]
+    content_range: Text
+    body: Bytes
+
+## Construct from parsed fields or read decoded lowercase pairs in wire order.
+public struct ByteRange:
+    var value: Option[Bytes] = None
+    var if_range: Option[Bytes] = None
+    module var repeated: Bool = false
+
+extend ByteRange:
+    function read(inout self: Self, borrow name: Bytes, borrow data: Bytes):
+        if name == b"range":
+            if self.value.is_some():
+                self.repeated = true
+            else:
+                self.value = Some(data)
+        elif name == b"if-range":
+            if self.if_range.is_some():
+                self.repeated = true
+            else:
+                self.if_range = Some(data)
+
+    ## Only call for GET after preconditions succeed. None preserves the full response.
+    function response(borrow self: Self, borrow body: Bytes, borrow tag: Bytes = b"") -> Option[RangeResponse]:
+        if self.repeated:
+            return None
+        val raw = self.value?
+        if case Some(validator) = self.if_range:
+            val (begin, end) = fields.trim_ows(validator, 0, validator.byte_length())?
+            if end - begin < 2 or validator[begin] != 34 or validator[end - 1] != 34 or validator[begin:end] != tag:
+                return None
+        val size = body.byte_length()
+        match select_range(raw, size):
+            case Selection.Full:
+                return None
+            case Selection.Unsatisfied:
+                return Some(RangeResponse(416, f"bytes */{size}", b""))
+            case Selection.Part(first, end):
+                return Some(RangeResponse(206, f"bytes {first}-{end - 1}/{size}", body[first:end]))
