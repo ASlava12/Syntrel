@@ -60,6 +60,15 @@ def check(app, directory):
         magic, length, tag = raw[:64].splitlines()[0].split(b":")
         body = raw[64:64 + int(length)]
         assert magic == b"KVI1" and int(tag) == zlib.adler32(body)
+        if size == 1:
+            # Even valid numeric spellings must match the canonical header.
+            bad = directory / "bad-header.idx"
+            for fields in (b"+" + length + b":" + tag, b"0" + length + b":" + tag,
+                           length + b":+" + tag, length + b":" + tag + b":\xff",
+                           length + b":\x00", b"\xff:" + tag):
+                bad.write_bytes((b"KVI1:" + fields + b"\n").ljust(64) + raw[64:])
+                result = subprocess.run([app, bad, "check"], capture_output=True, timeout=30)
+                assert result.returncode == 1 and b"invalid header" in result.stderr, result
         pages = json.loads(body)
         assert len(pages) == (size + 63) // 64
         items = []

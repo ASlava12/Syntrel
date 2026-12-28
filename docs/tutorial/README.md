@@ -1375,6 +1375,20 @@ numbers.parse_int_limited("7x", max_digits = 3)
 val count: Result[UInt[64], IntegerParseError] = "42".parse_int()
 ```
 
+### Как разобрать число в байтовом поле
+
+Если из файла или сокета уже пришли байты с цифрами, передайте их прямо в `parse_int`. Например, прочитаем длину из поля протокола и проверим, что она помещается в 16 бит.
+
+```lsyn
+val field = b"1024"
+val length: Result[UInt[16], IntegerParseError] = field.parse_int()
+assert length == Ok(1024)
+assert b"12\xff".parse_int::[UInt[16]]() == Err(IntegerParseError.InvalidSyntax)
+assert b"000080".parse_int::[UInt[16]](max_bytes = 5) == Err(IntegerParseError.TooLong)
+```
+
+Выбирайте метод по формату поля. В `b"42"` записаны две цифры ASCII. В `b"\x00\x2a"` то же значение записано двумя байтами в сетевом порядке. Для такого поля вызовите `b"\x00\x2a".read_be::[UInt[16]]()` и получите `Some(42)`.
+
 ### Как оставить только число или только ошибку
 
 Если неверный ввод означает пропуск, можно вернуть `Option`. Компилятор узнаёт ширину числа из типа результата функции.

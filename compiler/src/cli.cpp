@@ -1233,6 +1233,7 @@ public:
         if (member=="next_field_byte_range") return "(start: UInt[64]) -> Option[(UInt[64], UInt[64])]\nSkip Unicode whitespace and return the next half-open UTF-8 byte range. None at end or inside a scalar.";
         if (member=="encode_utf8") return "() -> Bytes";
         if (member=="decode_utf8") return "() -> "+Type::decode_result().display();
+        if (member=="parse_int" && type==Type::bytes()) return "::[T]([max_bytes: UInt[64]]) -> Result[T, IntegerParseError]\nASCII decimal Int[N] or UInt[N] with an optional sign. No UTF-8 decoding.";
         if (member=="parse_int") return "::[T]([max_bytes: UInt[64]]) -> Result[T, IntegerParseError]\nDecimal Int[N] or UInt[N] with an optional sign.";
         if (member=="parse_float") return "::[F]([max_bytes: UInt[64]]) -> Result[F, FloatParseError]";
         if (member=="try_as") return "::[T]() -> Result[T, ConversionError]";

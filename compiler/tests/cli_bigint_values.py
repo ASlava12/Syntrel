@@ -172,13 +172,70 @@ function main() -> Result[Unit]:
         result = subprocess.run(cmd, input=("\n".join(spellings)+"\n").encode(), capture_output=True, timeout=60)
         assert not result.returncode and not result.stderr and result.stdout.decode().splitlines() == expected, result
 
+    # ASCII decimal fields can be read from binary input without requiring
+    # a UTF-8 conversion. Every single byte is tested in a live expression.
+    source.write_text(r"""const LIMIT: Result[UInt[16], IntegerParseError] = b"65535".parse_int()
+
+function packet(inout calls: Int) -> Bytes:
+    assert calls == 0
+    calls += 1
+    return b"123x"
+
+function limit(inout calls: Int) -> UInt[64]:
+    assert calls == 1
+    calls += 1
+    return 3
+
+@entry
+function main():
+    assert LIMIT == Ok(65535)
+    var calls = 0
+    assert packet(inout calls).parse_int::[UInt[8]](max_bytes = limit(inout calls)) == Err(IntegerParseError.TooLong)
+    assert calls == 2
+    assert b"".parse_int::[Int[8]](0) == Err(IntegerParseError.InvalidSyntax)
+    assert b"-0".parse_int::[UInt[1]]() == Ok(0)
+    assert b"+00042".parse_int::[UInt[8]](6) == Ok(42)
+    assert b"-128".parse_int::[Int[8]]() == Ok(-128)
+    assert b"256".parse_int::[Wrapping[UInt[8]]]() == Err(IntegerParseError.OutOfRange)
+    assert b"18446744073709551616".parse_int::[UInt[65]]() == Ok(18446744073709551616)
+    assert b"18446744073709551616\\xff".parse_int::[UInt[64]]() == Err(IntegerParseError.InvalidSyntax)
+    assert b"\\xff".parse_int::[Int[16]](max_bytes = 0) == Err(IntegerParseError.TooLong)
+    var all = array.fill(255 as UInt[8], 256)
+    for n in range(0 as UInt[8], 255):
+        all[n] = n
+    for byte in all:
+        val field = b"1" + array.fill(byte, 1).to_bytes() + b"2"
+        val actual: Result[UInt[16], IntegerParseError] = field.parse_int()
+        if byte >= 48 and byte <= 57:
+            assert actual == Ok(102 + (byte as UInt[16] - 48) * 10)
+        else:
+            assert actual == Err(IntegerParseError.InvalidSyntax)
+""")
+    run(cli, "build", source, app)
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        assert run(*cmd) == b""
+
+    # Existing explicit extensions still take precedence over the fallback.
+    source.write_text("""extend Bytes:
+    function parse_int(self: Self) -> Int:
+        return 42
+
+@entry
+function main():
+    assert b"1".parse_int() == 42
+""")
+    run(cli, "start", source)
+
     for expression, error in [
         ('"1".parse_int::[Int]()', b"E_TYPE"),
         ('"1".parse_int::[Float[64]]()', b"E_TYPE"),
         ('"1".parse_int::[Int[16]](true)', b"E_TYPE"),
         ('"1".parse_int::[Int[16]](max_digits = 5)', b"E_ARGUMENT"),
         ('"1".parse_int::[Int[16]](1, 2)', b"E_ARGUMENT"),
-        ('b"1".parse_int::[Int[16]]()', b"E_NAME"),
+        ('b"1".parse_int()', b"E_INFER"),
+        ('b"1".parse_int::[Float[64]]()', b"E_TYPE"),
+        ('b"1".parse_int::[Int[16]](max_digits = 5)', b"E_ARGUMENT"),
+        ('b"1".parse_float::[Float[64]]()', b"E_NAME"),
     ]:
         source.write_text(f"val parsed = {expression}\nignore parsed\n")
         run(cli, "check", source, error=error)

@@ -144,3 +144,13 @@ function connection_tokens():
         assert parse(first + value) == Some(Request("GET", "a.test", "/", true))
     for value in ["", " \t", ",,,", "closeX", "closed", "xclose", "close now", "clo,se", "close\tX,keep-alive"]:
         assert parse(first + value) == Some(Request("GET", "a.test", "/", false))
+
+@test
+function authority_bytes():
+    val first = b"GET / HTTP/1.1\r\nHost:"
+    val last = b"\r\nX: /?#\r\n\r\n"
+    val expected = Frame.Complete(Request("GET", "a.test", "/", false), b"")
+    for value in [b"A.TEST", b" A.Test:0", b"\ta.test:65535 \t", b" a.test:00080", b"a.test \t"]:
+        assert frame(first + value + last) == expected
+    for value in [b"", b" \t", b":80", b"a.test:", b"a.test::80", b"a.test:+0", b"a.test:-0", b"a.test:65536", b"a.test:000080", b"a.test:8\t0", b"a.test :80", b"a.test:80/x", b"a.test:8\xff", b"a.test:8\x00"]:
+        assert frame(first + value + last) == Frame.Invalid

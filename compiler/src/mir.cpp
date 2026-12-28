@@ -1167,7 +1167,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::ParseInt:
         arity(1);
-        expect(args[0],Type::text(),s);
+        if (!args[0].is_blob()) fail("Integer parse expects Text or Bytes",s);
         if (!inst.result.type.is_result() || !inst.result.type.type_arguments[0].is_fixed_integer() ||
             inst.result.type.type_arguments[1]!=Type::integer_parse_error())
             fail("Integer parse expects Result[fixed integer, IntegerParseError]",s);

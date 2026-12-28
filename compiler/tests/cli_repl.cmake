@@ -1793,6 +1793,15 @@ Decimal Int[N] or UInt[N] with an optional sign.
 Result[UInt[8], IntegerParseError].Err(error = IntegerParseError.OutOfRange)
 ]=])
 
+repl([=[:help b"1".parse_int
+:complete b"1".par
+b"65536".parse_int::[UInt[16]]()
+]=] 0 [=[Bytes.parse_int::[T]([max_bytes: UInt[64]]) -> Result[T, IntegerParseError]
+ASCII decimal Int[N] or UInt[N] with an optional sign. No UTF-8 decoding.
+parse_int
+Result[UInt[16], IntegerParseError].Err(error = IntegerParseError.OutOfRange)
+]=])
+
 repl([=[:help "1".parse_float
 "1.0".parse_float::[Float[64]](max_bytes = 2)
 ]=] 0 [=[Text.parse_float::[F]([max_bytes: UInt[64]]) -> Result[F, FloatParseError]

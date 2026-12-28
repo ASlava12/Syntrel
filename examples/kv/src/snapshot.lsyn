@@ -319,7 +319,7 @@ function parse_header(prefix: Bytes, writable: Bool) -> Option[(UInt[64], UInt[6
         MAGIC
     val line = prefix.strip_prefix(magic)?.split_once(b"\n")?
     val fields = line[0].split_once(b":")?
-    val size = fields[0].decode_utf8().ok()?.parse_int::[UInt[64]]().ok()?
+    val size = fields[0].parse_int::[UInt[64]]().ok()?
     var raw = fields[1]
     var generation: UInt[64] = 0
     var flexible = false
@@ -329,8 +329,8 @@ function parse_header(prefix: Bytes, writable: Bool) -> Option[(UInt[64], UInt[6
         if case Some(rest) = number.strip_prefix(b"p:"):
             flexible = true
             number = rest
-        generation = number.decode_utf8().ok()?.parse_int::[UInt[64]]().ok()?
-    val sum = raw.decode_utf8().ok()?.parse_int::[UInt[64]]().ok()?
+        generation = number.parse_int::[UInt[64]]().ok()?
+    val sum = raw.parse_int::[UInt[64]]().ok()?
     if sum > 4294967295 or header(size, sum, writable, generation, flexible) != prefix:
         return None
     return Some((size, sum, generation, flexible))
