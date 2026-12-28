@@ -213,10 +213,10 @@ function millis(ns: Int) -> Text:
     val us = (ns + 500) // 1000
     return f"{us // 1000}.{us // 100 % 10}{us // 10 % 10}{us % 10}"
 
-function profile_stats(samples: List[UInt[64]]) -> Text:
-    val sorted = list.sorted(samples)
-    val n = sorted.length()
-    return f"{n},{millis(sorted[n * 99 // 100] as Int)}"
+function profile_stats(samples: List[UInt[64]]) -> Option[Text]:
+    val n = samples.length()
+    val tail = list.nth_sorted(samples, n * 99 // 100)?
+    return Some(f"{n},{millis(tail as Int)}")
 
 function report(states: List[State], elapsed: UInt[64], stats: Bool, mixed: Bool) -> Option[Text]:
     var all: List[UInt[64]] = []
@@ -239,18 +239,17 @@ function report(states: List[State], elapsed: UInt[64], stats: Bool, mixed: Bool
                     headers.append(ns)
         if stats:
             counts.append(n)
-            tails.append(list.sorted(state.times)[n * 99 // 100])
-    val ordered = list.sorted(all)
-    val size = ordered.length()
+            tails.append(list.nth_sorted(state.times, n * 99 // 100)?)
+    val size = all.length()
     val rate = ((size as Int) * 1000000000 + (elapsed as Int) // 2) // (elapsed as Int)
-    val median = millis(ordered[size // 2] as Int)
-    val p99 = millis(ordered[size * 99 // 100] as Int)
+    val median = millis(list.nth_sorted(all, size // 2)? as Int)
+    val p99 = millis(list.nth_sorted(all, size * 99 // 100)? as Int)
     val summary = f"{size},{rate},{median},{p99}"
     var extra = ""
     if mixed:
         if headers.is_empty() or fields.is_empty():
             return None
-        extra = f",{profile_stats(headers)},{profile_stats(fields)}"
+        extra = f",{profile_stats(headers)?},{profile_stats(fields)?}"
     if not stats:
         return Some(f"{summary}{extra}")
     val last = counts.length() - 1

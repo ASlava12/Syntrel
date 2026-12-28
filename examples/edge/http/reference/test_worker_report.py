@@ -141,6 +141,8 @@ with tempfile.TemporaryDirectory() as work:
         verify([app, "--balance", "--paired"], data728)
     for profile in ("burst", "repeat", "small", "mixed", "large", "survey", "nginx"):
         verify([app, "--balance", "--paired"], (root / f"adr-732-{profile}.csv").read_text())
+    for profile in ("summary", "mixed", "nginx"):
+        verify([app, "--balance", "--paired"], (root / f"adr-733-{profile}.csv").read_text())
     for profile in ("cooldown", "warm", "nginx"):
         trial = (root / f"adr-731-{profile}.csv").read_text()
         verify([app, "--balance", "--paired"], trial)
@@ -343,9 +345,9 @@ assert task_counters.deltas({"a": (2**31 - 1, -3), "b": (41, 12)},
                             {"b": (51, 22), "a": (-2**31, 1)}) == {"a": (1, 4), "b": (10, 10)}
 
 def verify_worker_counters(series):
-    with (root / f"adr-732-{series}-workers.csv").open() as details:
+    with (root / f"adr-{series}-workers.csv").open() as details:
         rows = list(csv.DictReader(details))
-    with (root / f"adr-732-{series}.csv").open() as summary:
+    with (root / f"adr-{series}.csv").open() as summary:
         for record in csv.DictReader(summary):
             group = [r for r in rows if all(r[k] == record[k] for k in ("round", "workers", "server"))]
             assert len(group) == int(record["workers"])
@@ -356,8 +358,9 @@ def verify_worker_counters(series):
     assert not rows
 
 
-verify_worker_counters("survey")
-verify_worker_counters("nginx")
+verify_worker_counters("732-survey")
+verify_worker_counters("732-nginx")
+verify_worker_counters("733-nginx")
 assert task_counters.totals({"a": (2**31 - 1, -3), "b": (41, 12)},
                             {"b": (51, 22), "a": (-2**31, 1)}) == (11, 14)
 for before, after in [({}, {}), ({"a": (0, 0)}, {"b": (0, 0)})]:

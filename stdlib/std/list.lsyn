@@ -186,6 +186,53 @@ public function sorted_with[T](values: List[T], before: (T, T) -> Bool effects [
 public function sorted[T](values: List[T]) -> List[T]:
     return sorted_with(values, (a, b) => a < b)
 
+## Return the item at zero-based index in stable sorted order, or None outside the list.
+## The comparison must define a strict weak ordering.
+public function nth_sorted_with[T](values: List[T], index: UInt[64], before: (T, T) -> Bool effects []) -> Option[T]:
+    if index >= values.length():
+        return None
+    var items = values
+    var rank = index
+    var skew: UInt[64] = 0
+    while items.length() > 1:
+        val n = items.length()
+        val pivot = items[n // 2]
+        var lower: List[T] = []
+        var upper: List[T] = []
+        for item in items:
+            if before(item, pivot):
+                lower.append(item)
+            elif before(pivot, item):
+                upper.append(item)
+        val stop = n - upper.length()
+        # Even a malformed comparator must not leave the same list forever.
+        if stop == lower.length():
+            return None
+        if rank < lower.length():
+            items = lower
+        elif rank >= stop:
+            rank -= stop
+            items = upper
+        else:
+            # Equivalent records keep their input order, including the pivot.
+            rank -= lower.length()
+            for item in items:
+                if not before(item, pivot) and not before(pivot, item):
+                    if rank == 0:
+                        return Some(item)
+                    rank -= 1
+            return None
+        # Bound the cost even when the middle pivot repeatedly picks an extreme.
+        if items.length() > n - n // 4:
+            skew += 1
+            if skew == 4:
+                return Some(sorted_with(items, before)[rank])
+    return Some(items[0])
+
+## Return the item at zero-based index in ascending order, or None outside the list.
+public function nth_sorted[T](values: List[T], index: UInt[64]) -> Option[T]:
+    return nth_sorted_with(values, index, (a, b) => a < b)
+
 ## Return the two central items in stable order, or None for an empty list.
 ## For odd lengths both items are the same. The comparator must define a strict weak ordering.
 public function median_bounds_with[T](values: List[T], before: (T, T) -> Bool effects []) -> Option[(T, T)]:

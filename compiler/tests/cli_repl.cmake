@@ -740,6 +740,8 @@ lower_bound_by
 map
 median_bounds
 median_bounds_with
+nth_sorted
+nth_sorted_with
 partition_point
 replace_at
 sorted

@@ -19,3 +19,30 @@ val left = Entry(2, "left")
 val right = Entry(2, "right")
 val rows = [Entry(9, "tail"), left, Entry(0, "head"), right]
 assert list.median_bounds_with(rows, (a, b) => a.key < b.key) == Some((left, right))
+
+assert list.nth_sorted(empty, 0).is_none()
+assert list.nth_sorted(values, values.length()).is_none()
+assert list.nth_sorted(values, 18446744073709551615).is_none()
+assert list.nth_sorted(wide, 1) == Some(wide[0])
+assert list.nth_sorted([7], 0) == Some(7)
+assert list.nth_sorted_with(rows, 1, (a, b) => a.key < b.key) == Some(left)
+assert list.nth_sorted_with(rows, 2, (a, b) => a.key < b.key) == Some(right)
+assert rows == [Entry(9, "tail"), left, Entry(0, "head"), right]
+
+# The middle item is the minimum after each partition. Exercise the sort fallback.
+val skewed = [15, 13, 11, 9, 7, 5, 3, 1, 0, 2, 4, 6, 8, 10, 12, 14]
+val repeated = [-2, 7, 2, 2, 1, 7, 2, -2, 7]
+for sample in [skewed, repeated, [4, 4, 4], [1, 2, 3, 4]]:
+    val ordered = list.sorted(sample)
+    for (i, element) in enumerate(ordered):
+        assert list.nth_sorted(sample, i) == Some(element)
+        assert list.nth_sorted_with(sample, i, (a, b) => b < a) == Some(ordered[ordered.length() - 1 - i])
+assert list.nth_sorted_with([1, 1], 0, (a, b) => a <= b).is_none()
+
+for n in range(1 as UInt[64], 14 as UInt[64]):
+    var records: List[(UInt[64], UInt[64])] = []
+    for i in range(0 as UInt[64], n):
+        records.append(((i * 23 + n * i * i) % 11, i))
+    val order = list.sorted_by(records, r => r[0])
+    for (i, row) in enumerate(order):
+        assert list.nth_sorted_with(records, i, (a, b) => a[0] < b[0]) == Some(row)

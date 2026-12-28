@@ -24,3 +24,7 @@ assert times == [21, 10, 12, 15]
 val players = [("Борис", 9), ("Анна", 10), ("Ира", 9), ("Олег", 7)]
 val center = list.median_bounds_with(players, (a, b) => a[1] < b[1])
 assert center == Some((("Борис", 9), ("Ира", 9)))
+
+assert list.nth_sorted(times, 2) == Some(15)
+assert list.nth_sorted(times, times.length()) == None
+assert list.nth_sorted_with(players, 2, (a, b) => a[1] < b[1]) == Some(("Ира", 9))
