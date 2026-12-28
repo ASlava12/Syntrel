@@ -33,13 +33,15 @@ function unmask(borrow payload: Bytes, mask: UInt[32]) -> Bytes:
         offset += i
     return b"".join(chunks)
 
-## Return the first frame and its end offset, or None for an incomplete buffer.
-public function scan(borrow data: Bytes, from_client: Bool, limit: UInt[64]) -> Result[Option[(Frame, UInt[64])], Fault]:
-    val (header, start) = match wire.read_Header(data):
-        case Some(pair):
+## Read at offset and return the absolute end, or None for an incomplete buffer.
+public function scan(borrow data: Bytes, from_client: Bool, limit: UInt[64], offset: UInt[64] = 0) -> Result[Option[(Frame, UInt[64])], Fault]:
+    val (header, start) = match wire.scan_Header(data, offset, 14):
+        case Ok(Some(pair)):
             pair
-        case None:
+        case Ok(None):
             return Ok(None)
+        case Err(_):
+            return Err(Fault.Invalid)
     if header.reserved != 0 or (header.masked == 1) != from_client:
         return Err(Fault.Invalid)
     val size = match header.extended64:

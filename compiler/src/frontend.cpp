@@ -2051,6 +2051,7 @@ public:
             }
             std::optional<Span> entry;
             bool test=false;
+            std::optional<std::string> binary_magic;
             bool binary=false,serialize=false,deserialize=false,strict_deserialize=false,noncopyable=false,resource=false;
             std::optional<hir::LoadPolicy> load;
             auto begin=peek().begin;
@@ -2066,6 +2067,13 @@ public:
                 } else if (attr.text=="noncopyable") {
                     if (noncopyable) fail("E_ATTRIBUTE","duplicate @noncopyable",attr);
                     noncopyable=true;
+                } else if (attr.text=="magic") {
+                    if (binary_magic) fail("E_DERIVE","duplicate @magic",attr);
+                    require("(");
+                    auto literal=require(Kind::Bytes,"@magic expects a Bytes literal");
+                    binary_magic=blob_literal(literal).data.bytes();
+                    if (binary_magic->empty()) fail("E_DERIVE","@magic must not be empty",literal);
+                    require(")");
                 } else if (attr.text=="derive") {
                     require("(");
                     do {
@@ -2110,6 +2118,7 @@ public:
                 if (exported) unit->exported.insert(def.name);
                 declarations.push_back(std::move(def));
             };
+            if (binary_magic && !binary) fail("E_DERIVE","@magic requires @derive(BinaryHeader)",peek());
             if ((binary || serialize || deserialize) && !at("struct")) fail("E_DERIVE","@derive requires a structure",peek());
             if (resource && !at("struct")) fail("E_ATTRIBUTE","@resource requires a structure",peek());
             if (noncopyable && !at("struct")) fail("E_ATTRIBUTE","@noncopyable requires a structure",peek());
@@ -2139,7 +2148,7 @@ public:
                 decl.noncopyable=noncopyable || resource;
                 decl.resource=resource;
                 if (binary) {
-                    auto source=binary_header_source(decl,options);
+                    auto source=binary_header_source(decl,options,binary_magic);
                     hir::Program generated;
                     Parser parser(source,file_,limits_);
                     // Use the declaring module for name lookup and anchor generated
@@ -2149,6 +2158,10 @@ public:
                         token.end=decl.span.begin;
                     }
                     parser.run(generated);
+                    for (auto& error:generated.enums) {
+                        error.span=decl.span;
+                        append(out.enums,std::move(error));
+                    }
                     for (auto& def:generated.functions) {
                         def.source_extent.reset();
                         def.span=decl.span;

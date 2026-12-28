@@ -1678,6 +1678,8 @@ function test_process():
 
 [`@derive(BinaryHeader)`](../examples/protocol/README.md) добавляет для структуры `T` функции `read_T(borrow data: Bytes) -> Option[(T, UInt[64])]` и `encode_T(borrow value: T) -> Option[Bytes]` с той же видимостью. Порядок полей определяет двоичную раскладку. Атрибуты `@little_endian`, `@when(field, value)` и `@length(UInt[N])` задают порядок байтов, условное присутствие целого и ширину длины текста или байтов соответственно (ADR 747).
 
+Для той же структуры доступны `scan_T(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = ~0) -> Result[Option[(T, UInt[64])], TReadError]` и тип ошибок `TReadError`. Позиция продолжения и смещение ошибки UTF-8 абсолютные. Необязательный атрибут структуры `@magic(b"KV1")` задаёт непустую последовательность байтов перед первым полем. Подробнее в [примерах чтения](../examples/protocol/README.md#чтение-из-общего-буфера) (ADR 748).
+
 [Чтение массива строк](implementation.md#чтение-массива-строк-json-adr-301) через `json.decode_string_array(value, max_items)` возвращает `Result[List[Text], json.ArrayDecodeError]`. Оба аргумента обязательны. Типы аргументов — Text и UInt[64]. При нарушении формата InvalidArray содержит байтовое смещение начала проблемного элемента или разделителя от нуля. TooManyItems содержит переданный предел.
 
 Все ограничения разбора JSON необязательны. При написании обёрток [константа `json.UNLIMITED`](implementation.md#необязательные-ограничения-json-в-приложениях-adr-493) типа `UInt[64]` задаёт тот же режим, что и пропущенный параметр. Значение `0` задаёт нулевой предел.

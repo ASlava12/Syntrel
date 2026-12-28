@@ -151,9 +151,28 @@ with tempfile.TemporaryDirectory() as work:
     tmp = Path(work)
     generator = tmp / "generate"
     subprocess.run([cli, "build", "-O2", folder / "generate.lsyn", generator], check=True)
-    tracked = (kv / "src/wire.lsyn").read_bytes()
-    for cmd in [[generator], [cli, "start", folder / "generate.lsyn"]]:
-        assert subprocess.check_output(cmd + [kv / "wire.json"]) == tracked, "regenerate KV wire.lsyn"
+    # Keep the optional schema generator interoperable with the native KV header.
+    contract = folder / "kv.json"
+    old = subprocess.check_output([generator, contract])
+    assert old == subprocess.check_output([cli, "start", folder / "generate.lsyn", contract])
+    (tmp / "legacy.lsyn").write_bytes(old.replace(b"module wire", b"module legacy", 1))
+    (tmp / "wire.lsyn").write_bytes((kv / "src/wire.lsyn").read_bytes())
+    run_modes(tmp, r'''import wire
+import legacy
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    assert wire.HEADER == legacy.HEADER and wire.LIMIT == legacy.LIMIT
+    for size in [0 as UInt[64], 1, 255, 256, 65535, 65536, 8388608]:
+        val header = wire.prefix(size).value_or(b"")
+        assert legacy.prefix(size) == Some(header)
+        assert wire.length(header) == Ok(size)
+        assert legacy.length(header) == Ok(size)
+    assert wire.prefix(8388609) == None
+    assert wire.length(b"KV2\x00\x00\x00\x00") == Err(wire.Fault.Invalid)
+    assert wire.length(b"KV1\xff\xff\xff\xff") == Err(wire.Fault.TooLarge)
+    return Ok(ExitStatus(0))
+''')
     for change in [dict(max_payload=65536), dict(length="int"), dict(extra=True),
                    dict(magic='x"'), dict(magic="\\n"), dict(max_payload=-1)]:
         path = tmp / "bad.json"

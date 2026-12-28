@@ -1,0 +1,31 @@
+@derive(BinaryHeader)
+@magic(b"\x00SC")
+struct Record:
+    kind: UInt[3]
+    flags: UInt[5]
+    @when(kind, 3)
+    extra: Option[UInt[16]]
+    @length(UInt[8])
+    name: Text
+    @length(UInt[32])
+    @little_endian
+    body: Bytes
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val tag = (i >> 5).try_as::[UInt[3]]().ok().value_or(0)
+        val flags = (i & 31).try_as::[UInt[5]]().ok().value_or(0)
+        val extra: Option[UInt[16]] = if tag == 3:
+            Some(256)
+        else:
+            None
+        val row = Record(tag, flags, extra, "Я", b"x")
+        val packet = encode_Record(row).value_or(b"")
+        assert packet[3] as UInt[64] == i
+        val n = packet.byte_length()
+        assert scan_Record(packet + packet, n, n) == Ok(Some((row, 2 * n)))
+        for j in range(0 as UInt[64], n):
+            assert scan_Record(packet + packet[:j], n, n) == Ok(None)
+            assert scan_Record(packet + packet, n, j) == Err(RecordReadError.TooLarge)
+    return Ok(ExitStatus(0))

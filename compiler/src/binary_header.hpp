@@ -8,15 +8,39 @@ struct HeaderField {
     std::optional<std::pair<std::string,std::uint64_t>> when;
 };
 
-// Build two ordinary functions for the existing parser and type checker. Only
+// Build ordinary definitions for the existing parser and type checker. Only
 // identifiers from name(), canonical integers and fixed spellings enter the
 // template. No raw attribute text, source fragments or imports are accepted.
 inline std::string binary_header_source(const hir::StructureDefinition& decl,
-                                        const std::vector<HeaderField>& options) {
+                                        const std::vector<HeaderField>& options,
+                                        const std::optional<std::string>& magic) {
     if (decl.fields.empty() || !decl.generic_parameters.empty() || !decl.invariants.empty() || decl.noncopyable)
         throw Diagnostic("E_DERIVE","BinaryHeader requires a nonempty plain structure",decl.span);
     const auto& name=decl.name;
-    std::string read="function read_"+name+"(borrow data: Bytes) -> Option[("+name+", UInt[64])]:\n    var cursor: UInt[64] = 0\n";
+    const auto error=name+"ReadError";
+    const auto output="Option[("+name+", UInt[64])]";
+    std::string read="enum "+error+":\n    InvalidStart\n    BadMagic\n    TooLarge\n    InvalidUtf8(offset: UInt[64])\n"
+        "function scan_"+name+"(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = ~0) -> Result["+output+", "+error+"]:\n"
+        "    if start > data.byte_length():\n        return Err("+error+".InvalidStart)\n"
+        "    var cursor = start\n";
+    // A field may fit in the input but not in the caller's budget, or vice
+    // versa. Never add a wire length to the cursor before checking both.
+    auto budget=[&](const std::string& width,const std::string& indent) {
+        read+=indent+"if "+width+" > max_bytes - (cursor - start):\n"+
+              indent+"    return Err("+error+".TooLarge)\n";
+    };
+    auto extract=[&](const std::string& dest,const std::string& expr,const std::string& indent) {
+        read+=indent+"val "+dest+" = match "+expr+":\n"+
+              indent+"    case Some(found):\n"+indent+"        found\n"+
+              indent+"    case None:\n"+indent+"        return Ok(None)\n";
+    };
+    auto load_field=[&](const std::string& dest,const std::string& expr,unsigned bytes,
+                        const std::string& indent="    ") {
+        auto width=std::to_string(bytes);
+        budget(width,indent);
+        extract(dest,expr,indent);
+        read+=indent+"cursor += "+width+"\n";
+    };
     std::string write="function encode_"+name+"(borrow value: "+name+") -> Option[Bytes]:\n";
     std::string args,parts,packed,byte;
     std::map<std::string,std::pair<std::string,unsigned>> sources;
@@ -25,6 +49,26 @@ inline std::string binary_header_source(const hir::StructureDefinition& decl,
         if (!parts.empty()) parts+=", ";
         parts+=value;
     };
+    if (magic) {
+        // Re-encode the decoded bytes. Quotes, newlines and NUL are data.
+        constexpr char hex[]="0123456789abcdef";
+        std::string literal="b\"";
+        for (unsigned char b:*magic) {
+            literal+="\\x";
+            literal+=hex[b>>4];
+            literal+=hex[b&15];
+        }
+        literal+='"';
+        part(literal);
+        auto width=std::to_string(magic->size());
+        budget(width,"    ");
+        read+="    val signature = "+literal+"\n"
+              "    if data.byte_length() - cursor < "+width+":\n"
+              "        if signature.starts_with(data[cursor:]):\n            return Ok(None)\n"
+              "        return Err("+error+".BadMagic)\n"
+              "    if data[cursor:cursor + "+width+"] != signature:\n        return Err("+error+".BadMagic)\n"
+              "    cursor += "+width+"\n";
+    }
     for (std::size_t i=0;i<decl.fields.size();++i) {
         const auto& f=decl.fields[i];
         const auto& opt=options.at(i);
@@ -42,10 +86,19 @@ inline std::string binary_header_source(const hir::StructureDefinition& decl,
             if (!type.is_blob() || !opt.length || optional || free!=8)
                 reject("@length requires an unconditional byte-aligned Text or Bytes field");
             const auto width="UInt["+std::to_string(opt.length)+"]", n="n"+id;
-            read+="    val "+n+" = data.read_"+order+"_at::["+width+"](cursor)? as UInt[64]\n";
-            read+="    cursor += "+std::to_string(opt.length/8)+"\n";
-            read+="    if "+n+" > data.byte_length() - cursor:\n        return None\n";
-            read+="    val "+v+" = data[cursor:cursor + "+n+"]"+(type.is_text()?".decode_utf8().ok()?":"")+"\n";
+            load_field("length"+id,"data.read_"+order+"_at::["+width+"](cursor)",opt.length/8);
+            read+="    val "+n+" = length"+id+" as UInt[64]\n";
+            budget(n,"    ");
+            if (opt.length==64)
+                read+="    if "+n+" > ~cursor:\n        return Err("+error+".TooLarge)\n";
+            read+="    if "+n+" > data.byte_length() - cursor:\n        return Ok(None)\n";
+            const auto slice="data[cursor:cursor + "+n+"]";
+            if (type.is_text()) {
+                read+="    val "+v+" = match "+slice+".decode_utf8():\n"
+                      "        case Ok(text):\n            text\n"
+                      "        case Err(EncodingError.InvalidUtf8(offset)):\n"
+                      "            return Err("+error+".InvalidUtf8(cursor + offset))\n";
+            } else read+="    val "+v+" = "+slice+"\n";
             read+="    cursor += "+n+"\n";
             write+="    val "+n+" = "+member+".byte_length().try_as::["+width+"]().ok()?\n";
             part(n+".to_"+order+"_bytes()");
@@ -62,7 +115,7 @@ inline std::string binary_header_source(const hir::StructureDefinition& decl,
                 reject("packed fields must be unconditional UInt values fitting the current byte");
             if (free==8) {
                 byte="byte"+id;
-                read+="    val "+byte+" = data.get(cursor)?\n    cursor += 1\n";
+                load_field(byte,"data.get(cursor)",1);
                 packed.clear();
             }
             free-=bits;
@@ -70,7 +123,7 @@ inline std::string binary_header_source(const hir::StructureDefinition& decl,
             // The first field of a group reads the byte. Reuse it for all members.
             if (!packed.empty()) packed+=" | ";
             packed+="(("+member+" as UInt[8]) << "+shift+")";
-            read+="    val "+v+" = (("+byte+" >> "+shift+") & "+mask+").try_as::[UInt["+std::to_string(bits)+"]]().ok()?\n";
+            extract(v,"(("+byte+" >> "+shift+") & "+mask+").try_as::[UInt["+std::to_string(bits)+"]]().ok()","    ");
             if (!free) {
                 part("("+packed+").to_be_bytes()");
                 free=8;
@@ -79,11 +132,10 @@ inline std::string binary_header_source(const hir::StructureDefinition& decl,
         }
         if (free!=8) reject("complete the packed byte before a byte-aligned field");
         if (bits!=8 && bits!=16 && bits!=32 && bits!=64) reject("expected 8, 16, 32 or 64 bits");
-        const auto load="data.read_"+order+"_at::["+type.display()+"](cursor)?";
-        const auto advance="cursor += "+std::to_string(bits/8)+"\n";
+        const auto load="data.read_"+order+"_at::["+type.display()+"](cursor)";
         const auto store=".to_"+order+"_bytes()";
         if (!optional) {
-            read+="    val "+v+" = "+load+"\n    "+advance;
+            load_field(v,load,bits/8);
             part(member+store);
             continue;
         }
@@ -93,13 +145,17 @@ inline std::string binary_header_source(const hir::StructureDefinition& decl,
         const auto& [source,width]=found->second;
         if (width<64 && expected>=(std::uint64_t{1}<<width)) reject("@when value does not fit its field");
         auto test=" == "+std::to_string(expected)+":\n";
-        read+="    val "+v+" = if "+source+test+"        val field = "+load+"\n        "+advance+
-              "        Some(field)\n    else:\n        None\n";
+        read+="    val "+v+" = if "+source+test;
+        load_field("field",load,bits/8,"        ");
+        read+="        Some(field)\n    else:\n        None\n";
         write+="    val b"+id+" = if value."+key+test+"        "+member+"?"+store+
                "\n    else:\n        if "+member+".is_some():\n            return None\n        b\"\"\n";
         part("b"+id);
     }
     if (free!=8) throw Diagnostic("E_DERIVE","incomplete final packed byte",decl.fields.back().span);
-    return read+"    return Some(("+name+"("+args+"), cursor))\n"+write+"    return Some(b\"\".join(["+parts+"]))\n";
+    read+="    return Ok(Some(("+name+"("+args+"), cursor)))\n";
+    read+="function read_"+name+"(borrow data: Bytes) -> "+output+":\n"
+          "    return scan_"+name+"(data).ok()?\n";
+    return read+write+"    return Some(b\"\".join(["+parts+"]))\n";
 }
 } // namespace lang::frontend

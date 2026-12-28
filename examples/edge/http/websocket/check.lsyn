@@ -26,6 +26,11 @@ function main() -> Result[ExitStatus, ConsoleError]:
     for i in range(0 as UInt[64], hello.byte_length()):
         assert frame.scan(hello[:i], true, 5) == Ok(None)
     assert frame.scan(hello + hello, true, 5) == Ok(Some((message, 11)))
+    assert frame.scan(hello + hello, true, 5, 11) == Ok(Some((message, 22)))
+    assert frame.scan(hello, true, 5, 11) == Ok(None)
+    assert frame.scan(hello, true, 5, 12) == Err(frame.Fault.Invalid)
+    assert wire.scan_Header(hello, max_bytes = 5) == Err(wire.HeaderReadError.TooLarge)
+    assert wire.scan_Header(hello, max_bytes = 6) == Ok(wire.read_Header(hello))
     assert frame.scan(hello, true, 4) == Err(frame.Fault.TooLarge)
     assert frame.scan(hello, false, 5) == Err(frame.Fault.Invalid)
     assert frame.scan(b"\x81\x00", true, 5) == Err(frame.Fault.Invalid)
@@ -37,6 +42,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
         assert wire.read_Header(extended[:i]) == None
     val header = wire.Header(1, 0, 2, 1, 127, None, Some(65536), Some(16909060))
     assert wire.read_Header(extended) == Some((header, 14))
+    assert wire.scan_Header(hello + extended, 11, 14) == Ok(Some((header, 25)))
+    assert wire.scan_Header(hello + extended[:10], 11, 13) == Err(wire.HeaderReadError.TooLarge)
+    assert wire.scan_Header(hello + extended[:10], 11, 14) == Ok(None)
     assert wire.encode_Header(header) == Some(extended)
     assert frame.scan(extended, true, 65535) == Err(frame.Fault.TooLarge)
     var data = b"x"

@@ -33,9 +33,41 @@ build-lsyn/compiler/syntrel start examples/edge/http/websocket/check.lsyn
 
 Второй пример проверяет [заголовок WebSocket](../edge/http/websocket/wire.lsyn) и [обработку кадров](../edge/http/websocket/frame.lsyn). Для обоих примеров достаточно компилятора. Отдельной схемы и шага генерации нет.
 
+### Чтение из общего буфера
+
+Для нескольких пакетов в одном буфере используйте `scan_Packet`. Параметр `start` задаёт начало текущего пакета, `max_bytes` ограничивает число байтов от этой позиции. По умолчанию чтение начинается с нуля и использует максимально возможный лимит `UInt[64]`.
+
+```lsyn
+val data = b"xx\xc5\x34\x12\xff\xfe!"
+val packet = Packet(3, 5, 4660, Some(-2))
+assert scan_Packet(data, start = 2, max_bytes = 5) == Ok(Some((packet, 7)))
+assert scan_Packet(data[:6], 2, 5) == Ok(None)
+assert scan_Packet(data, 2, 4) == Err(PacketReadError.TooLarge)
+```
+
+| Результат | Как обработать |
+| --- | --- |
+| `Ok(Some((packet, next)))` | Продолжить с позиции `next` в том же буфере |
+| `Ok(None)` | Добавить байты и повторить с тем же `start` |
+| `Err(PacketReadError.InvalidStart)` | Проверить позицию начала, она за концом буфера |
+| `Err(PacketReadError.TooLarge)` | Требуемое поле не помещается в лимит пакета |
+| `Err(PacketReadError.BadMagic)` | Полученные байты расходятся с сигнатурой |
+| `Err(PacketReadError.InvalidUtf8(offset))` | В полном текстовом поле найден некорректный UTF-8. Смещение отсчитывается от начала всего буфера |
+
+Для [заголовка KV](../kv/src/wire.lsyn) сигнатура задаётся в самой структуре
+
+```lsyn
+@derive(BinaryHeader)
+@magic(b"KV1")
+struct Prefix:
+    size: UInt[32]
+```
+
+`encode_Prefix(Prefix(2))` даёт `Some(b"KV1\x00\x00\x00\x02")`. Сигнатура входит в лимит и в число прочитанных байтов. Поле `size` здесь обычное число. Лимит следующего за заголовком тела проверяет KV. Для `@length` декодер сам проверяет объявленную длину до ожидания тела.
+
 ## Отдельная схема для сообщений с полем длины
 
-[Генератор на Syntrel](generate.lsyn) читает строгий JSON и выпускает модуль `wire`. Для [KV](../kv/wire.json) контракт выглядит так
+[Генератор на Syntrel](generate.lsyn) поддерживает прежний формат JSON. [Схема KV](kv.json) сохранена для сравнения с нативным кодеком. Сервер собирается без неё.
 
 ```json
 {"magic":"KV1","length":"u32be","max_payload":8388608}
@@ -49,13 +81,10 @@ build-lsyn/compiler/syntrel start examples/edge/http/websocket/check.lsyn
 
 ## Сборка
 
-Готовый [модуль KV](../kv/src/wire.lsyn) уже в репозитории. После изменения контракта выполните из корня проекта
+Для проверки совместимости из корня проекта выполните
 
 ```sh
 cli=build-lsyn/compiler/syntrel
-tmp=$(mktemp examples/kv/src/wire.XXXXXXXX)
-"$cli" start examples/protocol/generate.lsyn examples/kv/wire.json > "$tmp" &&
-    chmod 644 "$tmp" && mv "$tmp" examples/kv/src/wire.lsyn
 python3 -B examples/protocol/test.py "$cli"
 ```
 
