@@ -109,6 +109,31 @@ for x in dividends:
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         assert run(*cmd) == output
 
+    # For q*divisor - 1 the tentative digit can be one too large even
+    # after checking the next limb. Exercise add-back and sign correction.
+    base = 1 << 32
+    pairs = []
+    for d in (base + 1, base**2 - 1, base**2 + 1, 2**95 + 7, 2**96 - 1, 2**257 + 5):
+        for q in (base - 1, base, base + 1, base**3 + 1):
+            for delta in (-1, 0, 1):
+                pairs.extend((sx * (q*d + delta), sy*d) for sx in (-1, 1) for sy in (-1, 1))
+    division_rng = random.Random(700)
+    for shift in range(32):
+        d = (1 << (127-shift)) | division_rng.getrandbits(127-shift)
+        pairs.append((division_rng.getrandbits(1024), d))
+    xs, ys = zip(*pairs)
+    source.write_text(f"""val xs: List[Int] = {list(xs)}
+val ys: List[Int] = {list(ys)}
+for i in range(0 as UInt[64], xs.length()):
+    val x = xs[i]
+    val y = ys[i]
+    console.write_line(f"{{x // y}} {{x % y}}")?
+""")
+    output = "".join(f"{x//y} {x%y}\n" for x, y in pairs).encode()
+    run(cli, "build", source, app)
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        assert run(*cmd) == output
+
     rng = random.Random(338)
     widths = (1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 65535, 65536, 65537, 131073)
     numbers = [(1 << n) + rng.getrandbits(n) for n in widths]

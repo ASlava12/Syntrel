@@ -164,57 +164,106 @@ Number range_advance(const Number& current,const Number& stop,const Number& step
     if (compare_mag(step.mag,distance.mag)>=0) return stop;
     return add(current,step);
 }
-std::pair<Magnitude,Magnitude> div_mag(const Magnitude& a,Words b) {
-    if (compare_mag(a,b)<0) return {{},a};
-    Magnitude q(a.size(),0),r;
-    if (b.size()==1) {
-        Wide remainder=0;
-        for (std::size_t i=a.size();i>0;--i) {
-            Wide partial=(remainder<<32)|a[i-1];
-            q[i-1]=static_cast<Word>(partial/b[0]);
-            remainder=partial%b[0];
-        }
-        if (remainder) r.push_back(static_cast<Word>(remainder));
-#if defined(__SIZEOF_INT128__)
-    } else if (b.size()==2) {
-        // remainder < divisor, so each 96-bit partial yields one 32-bit digit.
-        auto divisor=as_word(b);
-        Wide remainder=0;
-        for (auto i=a.size();i>0;--i) {
-            auto partial=(static_cast<__uint128_t>(remainder)<<32)|a[i-1];
-            q[i-1]=static_cast<Word>(partial/divisor);
-            remainder=static_cast<Wide>(partial%divisor);
-        }
-        if (remainder) r.push_back(static_cast<Word>(remainder));
-        if (remainder>>32) r.push_back(static_cast<Word>(remainder>>32));
-#endif
-    } else {
-        // Restoring division with reusable remainder storage. No new vector
-        // per bit, no dependence on target-wide division instructions.
-        r.reserve(b.size()+1);
-        for (uint32_t i=magnitude_bits(a);i>0;--i) {
-            uint32_t bit=i-1;
-            Word carry=(a[bit/32]>>(bit%32))&1u;
-            for (auto& w:r) {
-                Word next=w>>31;
-                w=(w<<1)|carry;
-                carry=next;
-            }
-            if (carry) r.push_back(carry);
-            if (compare_mag(r,b)>=0) {
-                sub_in_place(r,b);
-                q[bit/32]|=Word(1)<<(bit%32);
-            }
+// The running remainder fits the divisor. A partial adds one 32-bit limb.
+template<class Partial>
+Number divide_word(const Number& a,NumberView b,bool modulo,Magnitude out) {
+    auto divisor=as_word(b.mag);
+    bool negative=a.neg!=b.neg;
+    Wide r=0;
+    auto digits=a.mag.size();
+    if (b.mag.size()==2) r=a.mag[--digits];
+    if (!modulo) out.resize(digits);
+    for (auto i=digits;i>0;--i) {
+        auto partial=(static_cast<Partial>(r)<<32)|a.mag[i-1];
+        if (!modulo) out[i-1]=static_cast<Word>(partial/divisor);
+        r=static_cast<Wide>(partial%divisor);
+    }
+    if (modulo) return word_result(b.neg,negative && r?divisor-r:r,std::move(out));
+    if (negative && r) increment(out);
+    return {negative,std::move(out)};
+}
+
+// One quotient digit of normalized long division (Knuth's Algorithm D).
+// u contains the current n+1 digit window, with u[n] <= v[n-1].
+Word divide_digit(std::span<Word> u,Words v) {
+    constexpr Wide base=Wide{1}<<32;
+    auto n=v.size();
+    Wide top=(static_cast<Wide>(u[n])<<32)|u[n-1];
+    Wide digit=std::min(top/v[n-1],base-1);
+    Wide rem=top-digit*v[n-1];
+    while (rem<base && digit*v[n-2]>(rem<<32)+u[n-2]) {
+        --digit;
+        rem+=v[n-1];
+    }
+    Wide borrow=0;
+    for (std::size_t k=0;k<n;++k) {
+        Wide product=digit*v[k]+borrow;
+        Word low=static_cast<Word>(product);
+        borrow=(product>>32)+(u[k]<low);
+        u[k]-=low;
+    }
+    // The top-three-digit estimate can still be one too high. Restore
+    // the low n digits. The high digit is discarded with this window.
+    if (u[n]<borrow) {
+        --digit;
+        Wide carry=0;
+        for (std::size_t k=0;k<n;++k) {
+            Wide sum=carry+u[k]+v[k];
+            u[k]=static_cast<Word>(sum);
+            carry=sum>>32;
         }
     }
-    trim(q); trim(r); return {std::move(q),std::move(r)};
+    return static_cast<Word>(digit);
 }
-Number divide(const Number& a,NumberView b,bool remainder) {
-    auto [q,r]=div_mag(a.mag,b.mag);
-    bool sign=a.neg!=b.neg;
-    if (sign && !r.empty()) { increment(q); r=sub_mag(b.mag,r); }
-    Number out=remainder?Number{b.neg,std::move(r)}:Number{sign,std::move(q)};
-    normalize(out); return out;
+
+Number divide(const Number& a,NumberView b,bool modulo,Magnitude out) {
+    bool negative=a.neg!=b.neg;
+    if (compare_mag(a.mag,b.mag)<0) {
+        if (a.mag.empty()) return {};
+        if (!modulo) return negative?word_result(true,1,std::move(out)):Number{};
+        if (negative) return {b.neg,sub_mag(b.mag,a.mag,std::move(out))};
+        return a;
+    }
+    if (b.mag.size()==1) return divide_word<Wide>(a,b,modulo,std::move(out));
+#if defined(__SIZEOF_INT128__)
+    if (b.mag.size()==2) return divide_word<__uint128_t>(a,b,modulo,std::move(out));
+#endif
+    // Shift both operands so the most significant divisor bit is set.
+    auto shift=std::countl_zero(b.mag.back());
+    Magnitude normalized,u;
+    Words v=b.mag;
+    if (shift) {
+        normalized=left_mag(b.mag,shift);
+        v=normalized;
+        u=left_mag(a.mag,shift);
+        u.resize(a.mag.size()+1);
+    } else {
+        u.resize(a.mag.size()+1);
+        std::copy(a.mag.begin(),a.mag.end(),u.begin());
+    }
+    auto n=v.size(),digits=u.size()-n;
+    if (!modulo) out.resize(digits);
+    for (auto j=digits;j>0;--j) {
+        auto digit=divide_digit(std::span<Word>(u).subspan(j-1,n+1),v);
+        if (!modulo) out[j-1]=digit;
+    }
+    u.resize(n);
+    trim(u);
+    if (!modulo) {
+        if (negative && !u.empty()) increment(out);
+        return {negative,std::move(out)};
+    }
+    if (shift) {
+        Word carry=0;
+        for (auto i=u.size();i>0;--i) {
+            auto word=u[i-1];
+            u[i-1]=(word>>shift)|carry;
+            carry=word<<(32-shift);
+        }
+        trim(u);
+    }
+    if (negative && !u.empty()) return {b.neg,sub_mag(b.mag,u,std::move(out))};
+    return {b.neg,std::move(u)};
 }
 Number right(const Number& a,uint64_t n) {
     if (a.mag.empty()) return {};
@@ -366,7 +415,7 @@ syntrel_big* product_or_division(syntrel_big_context* ctx,int32_t op,const syntr
             return make(ctx,op==SYNTREL_BIG_MOD?word_result(y.neg,r,ctx->scratch()):
                                                 word_result(negative,q,ctx->scratch()));
         }
-        return make(ctx,divide(x,{y.neg,y.mag},op==SYNTREL_BIG_MOD));
+        return make(ctx,divide(x,{y.neg,y.mag},op==SYNTREL_BIG_MOD,ctx->scratch()));
     default: return fail(ctx,SYNTREL_INTERNAL);
     }
 }
