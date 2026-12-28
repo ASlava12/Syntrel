@@ -19,7 +19,9 @@ parser.add_argument("client", type=Path)
 parser.add_argument("--rounds", default=3, type=int)
 parser.add_argument("--duration", default="2s")
 parser.add_argument("--baseline", type=Path, help="previous Edge executable to include in each round")
-parser.add_argument("--headers", action="store_true", help="send six HTTP headers instead of Host alone")
+profile = parser.add_mutually_exclusive_group()
+profile.add_argument("--field-bytes", type=int, help="use the parser benchmark profile with an X-Data field of this size")
+profile.add_argument("--headers", action="store_true", help="send six HTTP headers instead of Host alone")
 parser.add_argument("--launcher", type=Path, help="compiled Edge workers launcher")
 parser.add_argument("--baseline-launcher", type=Path, help="compare two launchers with the same Edge build")
 parser.add_argument("--distribution", action="store_true", help="sample established connections per worker with lsof")
@@ -27,6 +29,9 @@ parser.add_argument("--workers", type=int, nargs="+", help="compare Edge and ngi
 parser.add_argument("--connections", type=int, default=128, help="connections for --workers")
 parser.add_argument("--body-bytes", type=int, default=14, help="response size for --workers")
 args = parser.parse_args()
+if args.field_bytes is not None and not 0 <= args.field_bytes <= 16314:
+    parser.error("--field-bytes must be in 0..16314")
+field_column = ",field_bytes" if args.field_bytes is not None else ""
 if (args.distribution or args.baseline_launcher) and not args.workers:
     parser.error("--distribution and --baseline-launcher require --workers")
 if args.workers:
@@ -168,10 +173,12 @@ http {{
             command = [args.client.resolve(), str(port), str(peers), directory / "body", args.duration]
             if args.headers:
                 command.append("headers")
+            elif args.field_bytes is not None:
+                command.extend(["field", str(args.field_bytes)])
             result = load(command, proc, workers)
             if proc.poll() is not None:
                 raise RuntimeError(proc.stderr.read())
-            return result.strip()
+            return result.strip() + (f",{args.field_bytes}" if field_column else "")
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -180,7 +187,7 @@ http {{
 
 if args.workers:
     print("round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms,"
-          "workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s" + (",established" if args.distribution else ""), flush=True)
+          "workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s" + (",established" if args.distribution else "") + field_column, flush=True)
     other = "baseline" if paired else "nginx"
     for i in range(args.rounds):
         counts = args.workers if i % 2 == 0 else reversed(args.workers)
@@ -191,7 +198,7 @@ if args.workers:
                     print(i + 1, count, args.body_bytes, args.connections, name, row, sep=",", flush=True)
     sys.exit()
 
-print("round,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms", flush=True)
+print("round,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms" + field_column, flush=True)
 profiles = [(14, 32)] if paired else [(14, 1), (14, 32), (2048, 32)]
 names = ["baseline", "edge"] if paired else ["edge", "nginx", "caddy1", "caddy"]
 if args.baseline and not paired:

@@ -1,0 +1,24 @@
+# Build beside http1.lsyn. Measure parsing independently of TCP and routing.
+import http1
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() != 2:
+        return Ok(ExitStatus(64))
+    val width = args[0].parse_int::[UInt[64]]().value_or(0)
+    val rounds = args[1].parse_int::[UInt[64]]().value_or(0)
+    # The request uses 70 of the 16384 header bytes outside X-Data.
+    if width > 16314 or rounds == 0:
+        return Ok(ExitStatus(64))
+    var source = b"x"
+    for i in range(0, 14):
+        source = source + source
+    val raw = b"GET / HTTP/1.1\r\nHost: alpha.test\r\nX-Data: " + source[:width] + b"\r\nConnection: keep-alive\r\n\r\n"
+    for i in range(0 as UInt[64], rounds):
+        match http1.frame(raw):
+            case http1.Frame.Complete(req, rest):
+                assert req.method == "GET" and req.path == "/" and req.host == "alpha.test"
+                assert not req.close and rest.is_empty()
+            case _:
+                assert false
+    return Ok(ExitStatus(0))

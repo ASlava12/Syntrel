@@ -1,0 +1,32 @@
+function blocks(raw: Bytes, allowed: Bytes, delimiters: Bytes):
+    for start in range(0 as UInt[64], raw.byte_length() + 2):
+        assert raw.skip_any(b"\x00\x01\xfe\xff", start) == raw.skip_any(allowed, start)
+        assert raw.find_any(b"\x7e\x7f", start) == raw.find_any(delimiters, start)
+    assert raw.skip_any(b"\x00\x01\xfe\xff", 18446744073709551615) == raw.byte_length()
+    assert raw.find_any(b"\x7e\x7f", 18446744073709551615) == None
+
+@entry
+function main() -> ExitStatus:
+    var run = b"\x00\xff\x01\xfe"
+    for i in range(0, 4):
+        run = run + run
+    # Short tails, complete vector blocks, unaligned starts and each possible
+    # position of the first stop inside a block, with more blocks after it.
+    for stop in range(0 as UInt[64], 65):
+        val prefix = run[:stop]
+        blocks(prefix, b"\x00\x01\xfe\xff", b"\x7e\x7f")
+        blocks(prefix + b"\x7f\x7e" + run, b"\x00\x01\xfe\xff", b"\x7e\x7f")
+    var all_bytes = array.fill(255 as UInt[8], 256)
+    for i in range(0 as UInt[8], 255):
+        all_bytes[i] = i
+    blocks(all_bytes.to_bytes(), b"\x00\x01\xfe\xff", b"\x7e\x7f")
+    var high = b"\xff\xfe"
+    for i in range(0, 5):
+        high = high + high
+    assert high.skip_any(b"\xfe\xff") == 64
+    assert high.find_any(b"\x00\x01") == None
+    assert high.skip_any(b"\xfe\xff", 18446744073709551615) == 64
+    assert high.find_any(b"\x00\x01", 18446744073709551615) == None
+    assert run.skip_any(b"\xfe\xff") == 0
+    assert run.find_any(b"\x02\x03") == None
+    return ExitStatus(0)

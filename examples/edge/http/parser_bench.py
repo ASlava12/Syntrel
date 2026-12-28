@@ -1,0 +1,28 @@
+"""Compare two AOT builds of parser.lsyn on the same HTTP frames."""
+import argparse
+import csv
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("before", type=Path)
+parser.add_argument("after", type=Path)
+args = parser.parse_args()
+out = csv.writer(sys.stdout, lineterminator="\n")
+out.writerow(("round", "field_bytes", "requests", "build", "ns_per_request"))
+programs = [("before", args.before.resolve()), ("after", args.after.resolve())]
+sizes = [(8, 750000), (128, 750000), (1024, 500000), (8192, 100000)]
+for _, binary in programs:
+    subprocess.run([binary, "128", "1000"], check=True, timeout=30)
+for trial in range(6):
+    for width, count in sizes:
+        for name, binary in programs:
+            start = time.perf_counter_ns()
+            subprocess.run([binary, str(width), str(count)], check=True, timeout=60)
+            elapsed = time.perf_counter_ns() - start
+            out.writerow((trial + 1, width, count, name, round(elapsed / count, 2)))
+            sys.stdout.flush()
+    programs.reverse()
+    sizes.reverse()

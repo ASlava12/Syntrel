@@ -180,6 +180,12 @@ for arch in aarch64 x86_64; do
         "$cxx" -static "$tmp/$label-pure-process.o" "$tmp/$arch-process-launcher.o" "$tmp/$arch-process-runner.o" -o "$tmp/$label-pure-process"
         echo "Running Linux $label-pure-process"
         run_cross "$arch" "$label-pure-process"
+        "$build/compiler/syntrel" emit-process "-$profile" "$here/compiler/tests/fixtures/byte_blocks.lsyn" \
+            "$tmp/$label-byte-blocks.o" "$arch-unknown-linux-musl"
+        "$cxx" -static -pthread "$tmp/$label-byte-blocks.o" "$tmp/$arch-blob-runtime.o" \
+            "$tmp/$arch-runtime.o" "$tmp/$arch-process-launcher.o" "$tmp/$arch-process-runner.o" -o "$tmp/$label-byte-blocks"
+        echo "Running Linux $label-byte-blocks"
+        run_cross "$arch" "$label-byte-blocks"
         # musl may initially report only the mapped part of the main stack.
         for depth in 5000 10000000; do
             name="$label-stack-$depth"

@@ -168,6 +168,10 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     for command in modes(probe, directory):
         run([*command, path])
 
+    # Also run this fixture on both Linux architectures in run-cross-check.sh.
+    for command in modes(Path(__file__).parent / "fixtures" / "byte_blocks.lsyn", directory):
+        run(command)
+
     # The table is part of the instruction, not a second live Bytes value.
     probe.write_text('''val raw = b"x"
 assert raw.skip_any(b"xyz") == 1

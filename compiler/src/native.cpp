@@ -2119,6 +2119,48 @@ class Generator {
         return result;
     }
 
+    // Skip full blocks only when every byte lets the scalar scan continue.
+    // The first mixed block and the tail use the same scalar lookup as before.
+    llvm::Value* scan_byte_blocks(llvm::Value* data,llvm::Value* length,llvm::Value* start,
+                                  std::string_view table,bool skip) {
+        llvm::SmallVector<std::pair<unsigned,unsigned>,2> ranges;
+        for (unsigned i=0;i<table.size();) {
+            if (table[i]!=static_cast<char>(skip)) { ++i; continue; }
+            if (ranges.size()==2) return start;
+            auto first=i++;
+            while (i<table.size() && table[i]==static_cast<char>(skip)) ++i;
+            ranges.emplace_back(first,i-first);
+        }
+        if (ranges.empty() || ranges.front().second==256) return start;
+        constexpr unsigned width=16;
+        auto* entry=b_.GetInsertBlock();
+        auto* f=entry->getParent();
+        auto* test=llvm::BasicBlock::Create(context_,"block.test",f);
+        auto* scan=llvm::BasicBlock::Create(context_,"block.scan",f);
+        auto* tail=llvm::BasicBlock::Create(context_,"block.tail",f);
+        // Clamp even UINT64_MAX before subtracting. Every step stays <= length.
+        auto* initial=b_.CreateSelect(b_.CreateICmpULT(start,length),start,length);
+        b_.CreateBr(test);
+        b_.SetInsertPoint(test);
+        auto* index=b_.CreatePHI(i64(),2);
+        index->addIncoming(initial,entry);
+        b_.CreateCondBr(b_.CreateICmpUGE(b_.CreateSub(length,index),b_.getInt64(width)),scan,tail);
+        b_.SetInsertPoint(scan);
+        auto* address=b_.CreateGEP(b_.getInt8Ty(),data,index);
+        auto* block=b_.CreateAlignedLoad(llvm::FixedVectorType::get(b_.getInt8Ty(),width),address,llvm::Align(1));
+        auto splat=[&](unsigned n) { return b_.CreateVectorSplat(width,b_.getInt8(n)); };
+        llvm::Value* match=nullptr;
+        for (auto [first,count]:ranges) {
+            // Wrapping subtraction maps [first,first+count) onto [0,count).
+            auto* inside=b_.CreateICmpULT(b_.CreateSub(block,splat(first)),splat(count));
+            match=match?b_.CreateOr(match,inside):inside;
+        }
+        index->addIncoming(b_.CreateAdd(index,b_.getInt64(width)),scan);
+        b_.CreateCondBr(b_.CreateAndReduce(match),test,tail);
+        b_.SetInsertPoint(tail);
+        return index;
+    }
+
     // Identical literal sets share one read-only table per module.
     std::unordered_map<llvm::Constant*,llvm::Constant*> byte_tables_;
     llvm::Value* scan_byte_set(llvm::Value* value,llvm::Value* start,std::string_view bytes,bool skip) {
@@ -2127,6 +2169,7 @@ class Generator {
         if (!table) table=metadata(init,"byte.membership");
         auto* length=runtime("syntrel_blob_byte_length",i64(),{ptr()},{value});
         auto* data=runtime("syntrel_blob_data",ptr(),{ptr()},{value});
+        start=scan_byte_blocks(data,length,start,bytes,skip);
         auto* entry=b_.GetInsertBlock();
         auto* f=entry->getParent();
         auto* test=llvm::BasicBlock::Create(context_,"bytes.test",f);
