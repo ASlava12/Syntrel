@@ -1,0 +1,27 @@
+from std import net
+from ws import Message, Action, Protocol
+import ws_server
+
+struct Counter:
+    var count: UInt[64] = 0
+
+function number(inout state: Counter, message: Message) -> Action:
+    effects [mutate]
+    state.count += 1
+    return Action.Send(Message.TextMessage(f"message {state.count}"))
+
+function size(inout state: Counter, message: Message) -> Action:
+    effects [mutate]
+    val length = match message:
+        case Message.TextMessage(value):
+            value.byte_length()
+        case Message.BinaryMessage(value):
+            value.byte_length()
+    state.count += length
+    return Action.Send(Message.TextMessage(f"bytes {state.count}"))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, net.Error]:
+    return ws_server.serve_protocols(args, [
+        Protocol(Some(b"count.v1"), Counter(), number),
+        Protocol(Some(b"bytes.v1"), Counter(), size)])

@@ -58,6 +58,10 @@ public struct Upgrade:
     header: Bytes
     protocol: Option[Bytes]
 
+public function valid_protocol(borrow name: Bytes) -> Bool:
+    var tokens: List[Bytes] = []
+    return fields.append_tokens(inout tokens, name, 0, name.byte_length()) and tokens == [name]
+
 ## Call after checking the route and origin. A missing match omits the protocol field.
 public function accept(borrow request: offer.Offer, borrow supported: List[Bytes] = []) -> Option[Upgrade]:
     if not offer.valid_key(request.key):
@@ -66,8 +70,7 @@ public function accept(borrow request: offer.Offer, borrow supported: List[Bytes
     var extra = b""
     if case Some(name) = selected:
         # Offer is publicly constructible. Require exactly one token without OWS.
-        var tokens: List[Bytes] = []
-        if not fields.append_tokens(inout tokens, name, 0, name.byte_length()) or tokens != [name]:
+        if not valid_protocol(name):
             return None
         extra = b"Sec-WebSocket-Protocol: " + name + b"\r\n"
     val start = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "

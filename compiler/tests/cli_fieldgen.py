@@ -21,6 +21,7 @@ with tempfile.TemporaryDirectory() as temp:
     module = (websocket / "offer_fields.lsyn").read_bytes()
     verify(websocket / "offer_profile.lsyn", module)
     verify(websocket / "offer_check.lsyn", b"")
+    verify(websocket / "registry_check.lsyn", b"")
     # Exercise the generated list independently of WebSocket uniqueness.
     (work / "offer_fields.lsyn").write_bytes(module)
     repeated = work / "repeat.lsyn"

@@ -160,6 +160,59 @@ def commands(addr, server, manifest, native):
             assert 4 <= time.monotonic() - start < 7
 
 
+def protocols(addr, server, manifest, native):
+    def opening(*lines):
+        return request[:-2] + b"".join(b"Sec-WebSocket-Protocol: " + name + b"\r\n"
+                                       for name in lines) + b"\r\n"
+
+    def agree(peer, chosen, *lines):
+        peer.sendall(opening(*lines))
+        expected = reply[:-2] + b"Sec-WebSocket-Protocol: " + chosen + b"\r\n\r\n"
+        assert read(peer, len(expected)) == expected
+
+    def expect(peer, text):
+        expected = packet(129, text, False)
+        assert read(peer, len(expected)) == expected
+
+    for choices in [(), (b"other",), (b"COUNT.v1",), (b"count.v1", b"count.v1")]:
+        with connect(addr) as peer:
+            peer.sendall(opening(*choices))
+            assert read(peer, 12) == b"HTTP/1.1 403"
+
+    with connect(addr) as a, connect(addr) as b, connect(addr) as c:
+        agree(a, b"count.v1", b"other, count.v1", b"bytes.v1")
+        agree(b, b"bytes.v1", b"bytes.v1, count.v1")
+        agree(c, b"count.v1", b"count.v1")
+        a.sendall(packet(129, b"one") + packet(130, b"two"))
+        expect(a, b"message 1")
+        expect(a, b"message 2")
+        c.sendall(packet(129))
+        expect(c, b"message 1")
+        tree = "🌳".encode()
+        b.sendall(packet(1, tree[:2]) + packet(137, b"!") + packet(128, tree[2:]))
+        assert read(b, 3) == packet(138, b"!", False)
+        expect(b, b"bytes 4")
+        b.sendall(packet(130, b"\x00\xff"))
+        expect(b, b"bytes 6")
+        # A new snapshot with the same grant preserves the live session.
+        candidate = manifest.with_suffix(".next")
+        candidate.write_text(json.dumps(sites, indent=2))
+        candidate.replace(manifest)
+        assert line(server) == b"reloaded"
+        a.sendall(packet(129, b"after reload"))
+        expect(a, b"message 3")
+        c.sendall(packet(129, b"still separate"))
+        expect(c, b"message 2")
+        for peer in (a, b, c):
+            peer.sendall(packet(136))
+            assert read(peer, 2) == b"\x88\x00" and peer.recv(1) == b""
+
+    with connect(addr) as peer:
+        agree(peer, b"count.v1", b"count.v1")
+        peer.sendall(packet(129, b"again"))
+        expect(peer, b"message 1")
+
+
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     # Verify the effect boundary of the actual Handler alias.
@@ -175,9 +228,20 @@ ignore handler
 ''')
     result = subprocess.run([cli, "check", bad], capture_output=True, timeout=15)
     assert result.returncode == 1 and b"E_EFFECT" in result.stderr, result
+    bad.write_text('''from ws import Message, Action, Stateful
+function noisy(inout count: UInt[64], message: Message) -> Action:
+    count += 1
+    ignore stdout.write_line("event")
+    return Action.Send(message)
+val handler: Stateful[UInt[64]] = noisy
+ignore handler
+''')
+    result = subprocess.run([cli, "check", bad], capture_output=True, timeout=15)
+    assert result.returncode == 1 and b"E_EFFECT" in result.stderr, result
     app = work / "ws"
     manifest = work / "sites.json"
-    for entry, run in [("ws_local.lsyn", exercise), ("ws_commands.lsyn", commands)]:
+    for entry, run in [("ws_protocols.lsyn", protocols), ("ws_local.lsyn", exercise),
+                       ("ws_commands.lsyn", commands)]:
         program = ["--package", src / "package.nlpkg", src / entry]
         subprocess.run([cli, "build", *program[:2], "-O2", program[2], app], check=True, timeout=60)
         for invalid in ("null", "https://alpha.test/path", "https://alice@alpha.test", "*"):

@@ -1,0 +1,50 @@
+import ws
+from ws import Action, Message, Protocol
+
+const ORIGIN = b"https://alpha.test"
+const HEADER = b"GET / HTTP/1.1\r\nHost: alpha.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nOrigin: https://alpha.test\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13"
+const FIELD = b"\r\nSec-WebSocket-Protocol: "
+const ONE = b"\x81\x81\x00\x00\x00\x00a"
+const TWO = b"\x81\x81\x00\x00\x00\x00b"
+
+function remember(inout history: List[Text], message: Message) -> Action:
+    effects [mutate]
+    if case Message.TextMessage(value) = message:
+        history.append(value)
+    if history.length() == 2:
+        return Action.Skip
+    return Action.Send(Message.TextMessage("".join(history)))
+
+@entry
+function main() -> ExitStatus:
+    val history = ["x"]
+    val plain = Protocol(None, history, remember)
+    val named = Protocol(Some(b"one"), history, remember)
+    val empty: List[Protocol[List[Text]]] = []
+    assert ws.registry(empty).is_none()
+    assert ws.registry([plain, plain]).is_none()
+    assert ws.registry([named, named]).is_none()
+    for bad in [b"", b" a", b"x ", b"x,y", b"x\n", b"a/b"]:
+        assert ws.registry([Protocol(Some(bad), history, remember)]).is_none()
+    if case Some(protocols) = ws.registry([plain, named]):
+        for header in [HEADER, HEADER + FIELD + b"ONE"]:
+            if case Some((reply, chosen)) = ws.select_protocol(protocols, header, ORIGIN):
+                assert chosen.name == None
+                assert reply.find(FIELD).is_none()
+            else:
+                assert false
+        assert ws.select_protocol(protocols, HEADER, b"other").is_none()
+        if case Some((reply, chosen)) = ws.select_protocol(protocols, HEADER + FIELD + b"other, one", ORIGIN):
+            assert reply.ends_with(FIELD + b"one\r\n\r\n")
+            assert chosen.name == Some(b"one")
+            var client = ws.Client()
+            var state = chosen.initial
+            val output = ws.process_with(inout client, ONE + TWO, inout state, chosen.handler)
+            assert output == ws.Output(b"\x81\x03xab", false, false)
+            assert state == ["x", "a", "b"] and chosen.initial == ["x"]
+            assert history == ["x"]
+        else:
+            assert false
+    else:
+        assert false
+    return ExitStatus(0)

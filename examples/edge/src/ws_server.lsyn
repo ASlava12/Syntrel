@@ -36,15 +36,15 @@ function endpoint(host: Text, path: Text, origin: Text, owner: Text) -> Option[E
             return None
     return Some(Endpoint(canonical, path, raw, owner))
 
-enum Pending:
+enum Pending[S]:
     Reading(buffer: reader.FrameBuffer)
     Ready(data: Bytes, start: UInt[64])
-    Upgraded(client: ws.Client)
+    Upgraded(client: ws.Client, state: S, handler: ws.Stateful[S])
 
-struct Connections:
+struct Connections[S]:
     policy: Endpoint
-    handler: ws.Handler
-    var pending: Map[UInt[64], Pending] = Map()
+    protocols: ws.Registry[S]
+    var pending: Map[UInt[64], Pending[S]] = Map()
 
 function allowed(borrow policy: Endpoint, borrow active: Config) -> Bool:
     return owns_route(active.table, policy.host, policy.path, policy.owner)
@@ -65,17 +65,18 @@ function upgrading(borrow header: Bytes) -> Bool:
 function reject(borrow server: net.Server, peer: net.Peer) -> Result[Unit, net.Error]:
     return server.send(peer, http1.response(400, "Bad request", false, true), true)
 
-function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending], borrow policy: Endpoint, handler: ws.Handler, borrow active: Config) -> Result[Unit, net.Error]:
+function advance[S](borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending[S]], borrow policy: Endpoint, borrow protocols: ws.Registry[S], borrow active: Config) -> Result[Unit, net.Error]:
     var data = chunk
     var start: UInt[64] = 0
     var buffer = match pending.remove(peer.id()):
-        case Some(Pending.Upgraded(current)):
+        case Some(Pending.Upgraded(current, prior, handler)):
             var client = current
-            val output = ws.process(inout client, chunk, handler, allowed(policy, active))
+            var state = prior
+            val output = ws.process_with(inout client, chunk, inout state, handler, allowed(policy, active))
             if not output.finish:
                 if ws.closing(client):
                     server.begin_drain(peer)?
-                ignore pending.put(peer.id(), Pending.Upgraded(client))
+                ignore pending.put(peer.id(), Pending::[S].Upgraded(client, state, handler))
             if output.finish or not output.data.is_empty():
                 return server.send(peer, output.data, output.finish, notify_sent = output.resume)
             return Ok(())
@@ -93,7 +94,7 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
         case Err(_):
             return reject(server, peer)
         case Ok(None):
-            ignore pending.put(peer.id(), Pending.Reading(buffer))
+            ignore pending.put(peer.id(), Pending::[S].Reading(buffer))
             return Ok(())
         case Ok(Some(pair)):
             pair
@@ -107,8 +108,8 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
         if next != data.byte_length():
             return reject(server, peer)
         if request.host == policy.host and request.path == policy.path and allowed(policy, active):
-            if case Some(reply) = ws.upgrade(header, policy.origin):
-                ignore pending.put(peer.id(), Pending.Upgraded(ws.Client()))
+            if case Some((reply, selected)) = ws.select_protocol(protocols, header, policy.origin):
+                ignore pending.put(peer.id(), Pending::[S].Upgraded(ws.Client(), selected.initial, selected.handler))
                 return server.send(peer, reply, false, notify_sent = false)
         return server.send(peer, http1.response(403, "Forbidden", false, true), true)
     if request.method != "GET" and request.method != "HEAD":
@@ -116,25 +117,25 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
     val (head, body) = prepare(active, request)
     val more = not request.close and next < data.byte_length()
     if more:
-        ignore pending.put(peer.id(), Pending.Ready(data, next))
+        ignore pending.put(peer.id(), Pending::[S].Ready(data, next))
     if body.is_empty():
         return server.send(peer, head, request.close, notify_sent = more)
     return server.send_pair(peer, head, body, request.close, notify_sent = more)
 
-impl Service for Connections:
+impl[S] Service for Connections[S]:
     function handle(inout self: Self, borrow server: net.Server, event: net.Event, borrow active: Config) -> Result[Unit, net.Error]:
         match event:
             case net.Event.Data(peer, chunk):
-                return advance(server, peer, chunk, inout self.pending, self.policy, self.handler, active)
+                return advance(server, peer, chunk, inout self.pending, self.policy, self.protocols, active)
             case net.Event.Sent(peer):
-                return advance(server, peer, b"", inout self.pending, self.policy, self.handler, active)
+                return advance(server, peer, b"", inout self.pending, self.policy, self.protocols, active)
             case net.Event.Closed(peer):
                 ignore self.pending.remove(peer.id())
             case net.Event.TimedOut(peer):
                 ignore self.pending.remove(peer.id())
         return Ok(())
 
-public function serve(args: List[Text], handler: ws.Handler) -> Result[ExitStatus, net.Error]:
+public function serve_protocols[S](args: List[Text], entries: List[ws.Protocol[S]]) -> Result[ExitStatus, net.Error]:
     if args.length() != 5:
         return Ok(ExitStatus(64))
     val policy = match endpoint(args[1], args[2], args[3], args[4]):
@@ -142,5 +143,13 @@ public function serve(args: List[Text], handler: ws.Handler) -> Result[ExitStatu
             value
         case None:
             return Ok(ExitStatus(64))
-    var clients = Connections(policy, handler)
+    val protocols = match ws.registry(entries):
+        case Some(value):
+            value
+        case None:
+            return Ok(ExitStatus(64))
+    var clients = Connections(policy, protocols)
     return local_http(inout clients, args[0], 64, false)
+
+public function serve(args: List[Text], handler: ws.Handler) -> Result[ExitStatus, net.Error]:
+    return serve_protocols(args, [ws.Protocol(None, handler, ws.forward)])

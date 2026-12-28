@@ -3,13 +3,17 @@ import offer
 import response
 import session
 import frame
+from std.collections import Set
 
 # The HTTP worker checks the route and owner before calling this function.
+function negotiate(borrow header: Bytes, borrow origin: Bytes, borrow names: List[Bytes]) -> Option[response.Upgrade]:
+    val (request, _) = offer.scan(header + b"\r\n\r\n").ok()??
+    if request.origin != Some(origin):
+        return None
+    return response.accept(request, names)
+
 public function upgrade(borrow header: Bytes, borrow origin: Bytes) -> Option[Bytes]:
-    if case Some((request, _)) = offer.scan(header + b"\r\n\r\n").ok()?:
-        if request.origin == Some(origin):
-            return Some(response.accept(request)?.header)
-    return None
+    return Some(negotiate(header, origin, [])?.header)
 
 const MAX_MESSAGE: UInt[64] = 65536
 
@@ -23,6 +27,47 @@ public enum Action:
     Close(code: UInt[16], reason: Text)
 
 public type Handler = (Message) -> Action effects []
+
+public type Stateful[S] = (inout S, Message) -> Action effects [mutate]
+
+## Each peer receives a separate value of initial after successful negotiation.
+public struct Protocol[S]:
+    name: Option[Bytes]
+    initial: S
+    handler: Stateful[S]
+
+public struct Registry[S]:
+    module names: List[Bytes]
+    module entries: List[Protocol[S]]
+
+## None explicitly permits clients without a mutually supported protocol.
+public function registry[S](entries: List[Protocol[S]]) -> Option[Registry[S]]:
+    if entries.is_empty():
+        return None
+    var names: List[Bytes] = []
+    var seen: Set[Bytes] = Set()
+    var fallback = false
+    for entry in entries:
+        if case Some(name) = entry.name:
+            if not response.valid_protocol(name) or not seen.add(name):
+                return None
+            names.append(name)
+        elif fallback:
+            return None
+        else:
+            fallback = true
+    return Some(Registry(names, entries))
+
+public function select_protocol[S](borrow protocols: Registry[S], borrow header: Bytes, borrow origin: Bytes) -> Option[(Bytes, Protocol[S])]:
+    val reply = negotiate(header, origin, protocols.names)?
+    for entry in protocols.entries:
+        if entry.name == reply.protocol:
+            return Some((reply.header, entry))
+    return None
+
+public function forward(inout handler: Handler, message: Message) -> Action:
+    effects [mutate]
+    return handler(message)
 
 public function reflect(message: Message) -> Action:
     effects []
@@ -64,7 +109,7 @@ function respond(inout state: session.State, action: Action) -> Bytes:
     return session.close(inout state, 1011).value_or(b"")
 
 ## One write per event. Resume buffered frames only after the write drains.
-public function process(inout client: Client, borrow input: Bytes, handler: Handler, authorized: Bool = true) -> Output:
+public function process_with[S](inout client: Client, borrow input: Bytes, inout state: S, handler: Stateful[S], authorized: Bool = true) -> Output:
     val held = client.buffer.byte_length() - client.offset
     if held > MAX_MESSAGE + 14 + 16384 or input.byte_length() > MAX_MESSAGE + 14 + 16384 - held:
         if closing(client):
@@ -100,9 +145,9 @@ public function process(inout client: Client, borrow input: Bytes, handler: Hand
                 var wire = b""
                 match event:
                     case session.Event.TextMessage(value):
-                        wire = respond(inout client.state, handler(Message.TextMessage(value)))
+                        wire = respond(inout client.state, handler(inout state, Message.TextMessage(value)))
                     case session.Event.BinaryMessage(value):
-                        wire = respond(inout client.state, handler(Message.BinaryMessage(value)))
+                        wire = respond(inout client.state, handler(inout state, Message.BinaryMessage(value)))
                     case session.Event.Ping(reply):
                         wire = reply
                     case session.Event.Pong(_) | session.Event.Progress:
@@ -116,6 +161,10 @@ public function process(inout client: Client, borrow input: Bytes, handler: Hand
                     client.offset = cursor
                 return Output(wire, false, cursor < data.byte_length())
     return Output(b"", false, false)
+
+public function process(inout client: Client, borrow input: Bytes, handler: Handler, authorized: Bool = true) -> Output:
+    var callback = handler
+    return process_with(inout client, input, inout callback, forward, authorized)
 
 public function echo(inout client: Client, borrow input: Bytes) -> Output:
     return process(inout client, input, reflect)
