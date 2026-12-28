@@ -17,7 +17,7 @@ body = b"\x00\xffresult"
 head = b"HTTP/1.1 200 OK\r\ncOntEnt-Length: 8\r\n\r\n"
 
 
-def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds):
+def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds, startup=False):
     with sock:
         sock.settimeout(10)
         frames = 0
@@ -55,7 +55,13 @@ def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds):
                 time.sleep(0.06)
             prefix = head.replace(b": 8", f": {len(payload)}".encode())
             reply = (prefix + payload) * depth
-            if frames == 0:
+            if startup and frames == 0 and index == 0:
+                # The metric must include the final byte of the whole first
+                # batch even if all other peers already completed theirs.
+                sock.sendall(reply[:-1])
+                time.sleep(0.06)
+                sock.sendall(reply[-1:])
+            elif frames == 0:
                 sock.sendall(reply[:12])
                 sock.sendall(reply[12:len(prefix) + 2])
                 sock.sendall(reply[len(prefix) + 2:])
@@ -64,7 +70,7 @@ def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds):
             frames += depth
 
 
-def check(command, count=1, depth=1, stats=False, profile=(), broken=None, payload=body, delayed=False, threads=1, cpu=False):
+def check(command, count=1, depth=1, stats=False, profile=(), broken=None, payload=body, delayed=False, threads=1, cpu=False, startup=False):
     path.write_bytes(payload)
     extra = headers if profile == ("headers",) else b""
     kinds = [None] * count if profile and profile[0] == "mixed" else None
@@ -81,12 +87,14 @@ def check(command, count=1, depth=1, stats=False, profile=(), broken=None, paylo
             args.append("peer-stats")
         if cpu:
             args.append("client-cpu")
+        if startup:
+            args.append("startup")
         if depth != 1:
             args.extend(["pipeline", str(depth)])
         with subprocess.Popen([*command, *args, *profile], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
             warm = threading.Event() if threads > 1 and depth == 1 else None
             jobs = [pool.submit(serve, listener.accept()[0], base + extra + b"\r\n", depth,
-                                broken, payload, delayed, i, warm, kinds) for i in range(count)]
+                                broken, payload, delayed, i, warm, kinds, startup) for i in range(count)]
             try:
                 out, err = p.communicate(timeout=20)
             finally:
@@ -98,6 +106,10 @@ def check(command, count=1, depth=1, stats=False, profile=(), broken=None, paylo
                 return
             assert p.returncode == 0 and not err, (command, out, err)
             fields = out.strip().split(b",")
+            if startup:
+                connected, served = map(int, fields[-2:])
+                assert 0 < connected <= served and served >= 50000000, fields
+                fields = fields[:-2]
             if cpu:
                 elapsed, busy, peak, run, summary = map(int, fields[-5:])
                 fields = fields[:-5]
@@ -165,6 +177,9 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([cli, "build", "-O2", src, client], check=True, timeout=30)
     for cmd in ([cli, "start", src], [cli, "start-jit", src], [client]):
         check_stalled(cmd)
+        check(cmd, startup=True)
+        check(cmd, 3, threads=2, startup=True)
+        check(cmd, 7, 3, True, ("mixed", "3", "512"), threads=4, cpu=True, startup=True)
         check(cmd, delayed=True, cpu=True)
         check(cmd, 5, threads=2, cpu=True)
         check(cmd, 7, 3, True, ("mixed", "3", "512"), threads=4, cpu=True)

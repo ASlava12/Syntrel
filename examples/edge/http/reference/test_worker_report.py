@@ -26,6 +26,7 @@ def expected(data, balance, paired):
     groups = {}
     reader = csv.DictReader(data.splitlines())
     split = "workers_user_s" in reader.fieldnames
+    startup = "connect_all_ns" in reader.fieldnames
     client = "client_busy_ns" in reader.fieldnames
     scheduler = "workers_unix_calls" in reader.fieldnames
     stalled = "stalled_connections" in reader.fieldnames
@@ -37,7 +38,7 @@ def expected(data, balance, paired):
             key += (row["field_connections"], row["field_bytes"])
         if stalled:
             key += (row["stalled_connections"],)
-        if scheduler or client:
+        if scheduler or client or startup:
             key += (row["client_threads"],)
         if pipeline:
             key += (row["pipeline"],)
@@ -63,6 +64,8 @@ def expected(data, balance, paired):
             for field in ("client_busy_ns", "client_run_ns", "client_report_ns"):
                 ns = Decimal(row[field]) / requests
                 series[row["server"]][-1].append(ns.quantize(1, rounding=ROUND_HALF_UP))
+        if startup:
+            series[row["server"]][-1].extend([Decimal(row[k]) for k in ("connect_all_ns", "first_batch_all_ns")])
         if balance:
             loads = [int(x) for x in row["established"].split(";")]
             index = Fraction(1000 * sum(loads)**2, len(loads) * sum(x*x for x in loads))
@@ -80,6 +83,8 @@ def expected(data, balance, paired):
     if client:
         for field in ("client_permille", "peak_permille", "client_busy_ns", "client_run_ns", "client_report_ns"):
             lines[0] += f",edge_{field},nginx_{field}"
+    if startup:
+        lines[0] += ",edge_connect_all_ns,nginx_connect_all_ns,edge_first_batch_all_ns,nginx_first_batch_all_ns"
     if balance:
         lines[0] += (",edge_peak_connections,nginx_peak_connections,edge_idle_workers,nginx_idle_workers,"
                      "edge_worst_peer_p99_us,nginx_worst_peer_p99_us,edge_balance_permille,nginx_balance_permille")
@@ -88,7 +93,7 @@ def expected(data, balance, paired):
         lines[0] += ",edge_headers_p99_us,nginx_headers_p99_us,edge_field_p99_us,nginx_field_p99_us"
     if stalled:
         lines[0] = lines[0].replace(",rounds,", ",stalled_connections,rounds,")
-    if scheduler or client:
+    if scheduler or client or startup:
         lines[0] = lines[0].replace(",rounds,", ",client_threads,rounds,")
     if pipeline:
         lines[0] = lines[0].replace(",rounds,", ",pipeline,rounds,")
@@ -134,6 +139,31 @@ with tempfile.TemporaryDirectory() as work:
     for profile in ("initial", "repeat", "mixed", "warm"):
         data728 = (root / f"adr-728-{profile}.csv").read_text()
         verify([app, "--balance", "--paired"], data728)
+    for profile in ("cooldown", "warm", "nginx"):
+        trial = (root / f"adr-731-{profile}.csv").read_text()
+        verify([app, "--balance", "--paired"], trial)
+    # Startup can be recorded independently of the scheduler and CPU clocks.
+    startup_rows = list(csv.reader((root / "adr-731-cooldown.csv").read_text().splitlines()))[:3]
+
+    def startup_series(cpu=False, scheduler=False, client=False):
+        names = startup_rows[0]
+        omit = set()
+        if not (cpu or scheduler):
+            omit.update(("workers_user_s", "workers_system_s"))
+        if not scheduler:
+            omit.update(("workers_unix_calls", "workers_context_switches"))
+        if not client:
+            omit.update(k for k in names if k.startswith("client_") and k != "client_threads")
+        return "".join(",".join(v for k, v in zip(names, row) if k not in omit) + "\n" for row in startup_rows)
+
+    for client_cpu in (False, True):
+        for split, scheduler in ((False, False), (True, False), (True, True)):
+            verify([app, "--paired"], startup_series(split, scheduler, client_cpu))
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        verify([*cmd, "--balance"], startup_series())
+    head, a, b = startup_series().splitlines(keepends=True)
+    for pair in ("0,1", "2,1", "1,", "-1,1", "1,18446744073709551616"):
+        verify([app], head + a.rsplit(",", 2)[0] + "," + pair + "\n" + b, False)
     paired = (root / "adr-714-128.csv").read_text()
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         verify(cmd, paired)

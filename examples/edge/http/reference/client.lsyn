@@ -10,6 +10,7 @@ struct Settings:
     depth: UInt[64]
     stats: Bool
     cpu: Bool
+    startup: Bool
     batch: Bytes
     field_peers: UInt[64]
     field_batch: Bytes
@@ -84,6 +85,9 @@ function parse(args: List[Text]) -> Option[Settings]:
     val cpu = i < args.length() and args[i] == "client-cpu"
     if cpu:
         i += 1
+    val startup = i < args.length() and args[i] == "startup"
+    if startup:
+        i += 1
     var depth: UInt[64] = 1
     if i + 1 < args.length() and args[i] == "pipeline":
         depth = args[i + 1].parse_int::[UInt[64]]().ok()?
@@ -122,7 +126,7 @@ function parse(args: List[Text]) -> Option[Settings]:
     if mixed or headers or stall:
         request = request + b"User-Agent: Syntrel-Bench/1.0\r\nAccept: text/plain, */*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n"
     val body = files.read_bytes(args[2]).ok()?
-    return Some(Settings(port, peers, duration, threads, depth, stats, cpu, repeated(request + b"\r\n", depth), field_peers, field_batch, stalled, slow_body, body))
+    return Some(Settings(port, peers, duration, threads, depth, stats, cpu, startup, repeated(request + b"\r\n", depth), field_peers, field_batch, stalled, slow_body, body))
 
 # The whole header, including the status line, is compared on cache hits.
 function valid(header: Bytes, size: UInt[64]) -> Bool:
@@ -302,6 +306,9 @@ struct Measurement:
     elapsed: UInt[64]
     busy: UInt[64]
     peak: UInt[64]
+    opened: UInt[64]
+    connected: UInt[64]
+    served: UInt[64]
 
 function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[Measurement], net.Error]:
     var count = cfg.peers // cfg.threads
@@ -317,6 +324,11 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[Measurement], n
     var positions: Map[UInt[64], UInt[64]] = Map()
     var states: List[State] = []
     # Spread the selected peers across the connection sequence in each task.
+    var opened: UInt[64] = 0
+    var connected: UInt[64] = 0
+    var served: UInt[64] = 0
+    if cfg.startup:
+        opened = net.monotonic_ns()
     var cursor = count // 2
     for i in range(0 as UInt[64], count):
         val field = cursor >= count - heavy
@@ -325,6 +337,8 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[Measurement], n
         else:
             cursor += heavy
         val peer = client.connect(cfg.port)?
+        if cfg.startup and i + 1 == count:
+            connected = net.monotonic_ns()
         ignore positions.put(peer.id(), i)
         peers.append(peer)
         states.append(State(field, b"", false, 0, cfg.depth, 0, 0, []))
@@ -369,6 +383,9 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[Measurement], n
                         continue
                     val now = net.monotonic_ns()
                     if not timed:
+                        # The final first batch to finish sets the thread's timestamp.
+                        if cfg.startup and state.warm == 0:
+                            served = now
                         state.warm += cfg.depth
                     if (timed and now - start >= cfg.duration) or (not timed and state.warm >= 100):
                         pending -= 1
@@ -388,7 +405,7 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[Measurement], n
         busy = net.thread_cpu_ns()? - cpu_start
     if slow > 0 and not drain_readers(client, cfg.slow_body, paused, inout partial)?:
         return Ok(None)
-    return Ok(Some(Measurement(states, elapsed, busy, busy)))
+    return Ok(Some(Measurement(states, elapsed, busy, busy, opened, connected, served)))
 
 # Keep each connection's observations intact until the global sort.
 function merge(a: Option[Measurement], b: Option[Measurement]) -> Option[Measurement]:
@@ -403,7 +420,17 @@ function merge(a: Option[Measurement], b: Option[Measurement]) -> Option[Measure
     var peak = left.peak
     if right.peak > peak:
         peak = right.peak
-    return Some(Measurement(states, elapsed, left.busy + right.busy, peak))
+    # All threads use the same monotonic clock. Their starts may differ.
+    var opened = left.opened
+    if right.opened < opened:
+        opened = right.opened
+    var connected = left.connected
+    if right.connected > connected:
+        connected = right.connected
+    var served = left.served
+    if right.served > served:
+        served = right.served
+    return Some(Measurement(states, elapsed, left.busy + right.busy, peak, opened, connected, served))
 
 function run(cfg: Settings) -> Result[Option[Measurement], net.Error]:
     effects [io, suspend]
@@ -436,18 +463,23 @@ function benchmark(cfg: Settings) -> Result[Option[Text], net.Error]:
     var measured: UInt[64] = 0
     if cfg.cpu:
         measured = net.process_cpu_ns()?
-    val line = report(sample.states, sample.elapsed, cfg.stats, cfg.field_peers > 0)
+    var row = match report(sample.states, sample.elapsed, cfg.stats, cfg.field_peers > 0):
+        case Some(value):
+            value
+        case None:
+            return Ok(None)
     if cfg.cpu:
         val summary = net.process_cpu_ns()? - measured
-        if case Some(row) = line:
-            return Ok(Some(f"{row},{sample.elapsed},{sample.busy},{sample.peak},{measured - before},{summary}"))
-    return Ok(line)
+        row = f"{row},{sample.elapsed},{sample.busy},{sample.peak},{measured - before},{summary}"
+    if cfg.startup:
+        row = f"{row},{sample.connected - sample.opened},{sample.served - sample.opened}"
+    return Ok(Some(row))
 
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     match parse(args):
         case None:
-            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [client-cpu] [pipeline N] [headers | field WIDTH | mixed COUNT WIDTH | stalled COUNT BODY]")?
+            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [client-cpu] [startup] [pipeline N] [headers | field WIDTH | mixed COUNT WIDTH | stalled COUNT BODY]")?
         case Some(cfg):
             match benchmark(cfg):
                 case Ok(Some(line)):

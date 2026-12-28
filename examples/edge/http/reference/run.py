@@ -36,6 +36,8 @@ parser.add_argument("--launcher", type=Path, help="compiled Edge workers launche
 parser.add_argument("--baseline-client", type=Path, help="compare two load generators with the same Edge build")
 parser.add_argument("--baseline-launcher", type=Path, help="compare two launchers with the same Edge build")
 parser.add_argument("--cpu-split", action="store_true", help="include worker user and system CPU seconds (macOS)")
+parser.add_argument("--startup", action="store_true",
+                    help="time from the first connection attempt until all handshakes and first response batches finish")
 parser.add_argument("--client-cpu", action="store_true", help="measure CPU used by the Syntrel load generator")
 parser.add_argument("--scheduler", action="store_true",
                     help="include worker Unix calls, context switches and CPU split (macOS)")
@@ -86,6 +88,10 @@ if args.client_cpu:
     if not args.scheduler:
         extra_columns += ",client_threads"
     extra_columns += ",client_elapsed_ns,client_busy_ns,client_peak_ns,client_run_ns,client_report_ns"
+if args.startup:
+    if args.workers and not (args.scheduler or args.client_cpu):
+        extra_columns += ",client_threads"
+    extra_columns += ",connect_all_ns,first_batch_all_ns"
 extra_columns += "".join("," + key for key in extra)
 if args.tcp_timing:
     extra_columns += "," + ",".join(timing_columns)
@@ -174,6 +180,14 @@ def load(command, proc, count):
             raise RuntimeError("worker group changed during the run")
     if args.scheduler:
         breakdown += f",{args.client_threads},{calls},{switches}"
+    startup = ""
+    if args.startup:
+        result, connected, served = result.rsplit(",", 2)
+        if not 0 < int(connected) <= int(served):
+            raise ValueError("invalid connection or first response time")
+        if not (args.scheduler or args.client_cpu):
+            startup += f",{args.client_threads}"
+        startup += f",{connected},{served}"
     if args.client_cpu:
         result, elapsed, busy, peak, run, summary = result.rsplit(",", 5)
         if not args.scheduler:
@@ -188,7 +202,7 @@ def load(command, proc, count):
         mix = f",{field_peers},{width},{headers_n},{headers_tail},{field_n},{field_tail}"
     if args.stalled is not None:
         mix = f",{args.stalled}"
-    return f"{result},{sum(rss.values())},{supervisor},{sum(cpu.values()):.2f},{min(cpu.values()):.2f}{peers}{mix}{breakdown}"
+    return f"{result},{sum(rss.values())},{supervisor},{sum(cpu.values()):.2f},{min(cpu.values()):.2f}{peers}{mix}{breakdown}{startup}"
 
 
 def measure(directory, name, size, peers, workers=1):
@@ -277,6 +291,8 @@ http {{
                 command.append("peer-stats")
             if args.client_cpu:
                 command.append("client-cpu")
+            if args.startup:
+                command.append("startup")
             if args.pipeline != 1:
                 command.extend(["pipeline", str(args.pipeline)])
             if args.stalled is not None:

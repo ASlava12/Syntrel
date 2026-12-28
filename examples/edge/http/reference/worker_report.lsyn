@@ -5,6 +5,7 @@ from std.collections import Map
 const HEADER = "round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms,peer_min_requests,peer_max_requests,peer_min_p99_ms,peer_median_p99_ms,peer_max_p99_ms,workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s,established"
 
 const MIX = ",field_connections,field_bytes,headers_requests,headers_p99_ms,field_requests,field_p99_ms"
+const STARTUP = ",connect_all_ns,first_batch_all_ns"
 const PIPELINE = ",pipeline"
 const STALLED = ",stalled_connections"
 const CPU = ",workers_user_s,workers_system_s"
@@ -26,6 +27,8 @@ struct Sample:
     busy_ns: Int
     run_ns: Int
     report_ns: Int
+    connect_ns: Int
+    first_batch_ns: Int
     busiest: Int
     idle: Int
     worst_us: Int
@@ -51,7 +54,7 @@ function centiseconds(field: Bytes) -> Option[Int]:
         return None
     return Some(natural(whole)? * 100 + natural(digits)?)
 
-function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool, scheduler: Bool, client_cpu: Bool, mixed: Bool, stalled: Bool, pipeline: Bool) -> Option[Unit]:
+function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool, scheduler: Bool, client_cpu: Bool, startup: Bool, mixed: Bool, stalled: Bool, pipeline: Bool) -> Option[Unit]:
     var columns: UInt[64] = 19
     if mixed:
         columns += 6
@@ -63,11 +66,14 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     val threads_pos = columns
     if scheduler:
         columns += 3
-    elif client_cpu:
+    elif client_cpu or startup:
         columns += 1
     val client_pos = columns
     if client_cpu:
         columns += 5
+    val startup_pos = columns
+    if startup:
+        columns += 2
     val depth_pos = columns
     if pipeline:
         columns += 1
@@ -96,7 +102,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     var threads: Int = 0
     var calls: Int = 0
     var switches: Int = 0
-    if scheduler or client_cpu:
+    if scheduler or client_cpu or startup:
         threads = natural(row[threads_pos])?
         if threads > peers or (threads != 1 and threads != 2 and threads != 4):
             return None
@@ -125,6 +131,13 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
         busy_ns = (busy + requests // 2) // requests
         run_ns = (run + requests // 2) // requests
         report_ns = (summary + requests // 2) // requests
+    var connect_ns: Int = 0
+    var first_batch_ns: Int = 0
+    if startup:
+        connect_ns = natural(row[startup_pos])?
+        first_batch_ns = natural(row[startup_pos + 1])?
+        if connect_ns == 0 or first_batch_ns < connect_ns:
+            return None
     var total: Int = 0
     var slots: Int = 0
     var busiest: Int = 0
@@ -166,7 +179,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
         headers_us = micros(row[22])?
         field_us = micros(row[24])?
         profile = f"{profile},{count},{width}"
-    if scheduler or client_cpu:
+    if scheduler or client_cpu or startup:
         profile = f"{profile},{threads}"
     if pipeline:
         val depth = natural(row[depth_pos])?
@@ -193,7 +206,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     if micros(row[11])? > median or median > worst:
         return None
     val sample = Sample(natural(row[6])?, micros(row[8])?, natural(row[14])?, user_ns, system_ns, calls, switches,
-        utilization, peak, busy_ns, run_ns, report_ns, busiest, idle, worst, balance_permille, headers_us, field_us)
+        utilization, peak, busy_ns, run_ns, report_ns, connect_ns, first_batch_ns, busiest, idle, worst, balance_permille, headers_us, field_us)
     if sample.rate == 0 or sample.rss == 0 or sample.p99 == 0 or micros(row[7])? > sample.p99:
         return None
     samples.append(sample)
@@ -211,6 +224,7 @@ function medians(samples: List[Sample]) -> Sample:
         middle(list.map(samples, s => s.unix_calls)), middle(list.map(samples, s => s.switches)),
         middle(list.map(samples, s => s.utilization)), middle(list.map(samples, s => s.peak)),
         middle(list.map(samples, s => s.busy_ns)), middle(list.map(samples, s => s.run_ns)), middle(list.map(samples, s => s.report_ns)),
+        middle(list.map(samples, s => s.connect_ns)), middle(list.map(samples, s => s.first_batch_ns)),
         middle(list.map(samples, s => s.busiest)), middle(list.map(samples, s => s.idle)), middle(list.map(samples, s => s.worst_us)),
         middle(list.map(samples, s => s.balance_permille)),
         middle(list.map(samples, s => s.headers_us)), middle(list.map(samples, s => s.field_us)))
@@ -264,6 +278,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     var split_cpu = false
     var scheduler = false
     var client_cpu = false
+    var startup = false
     var mixed = false
     var stalled = false
     var pipeline = false
@@ -275,10 +290,12 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 return Ok(ExitStatus(1))
         if number == 1:
             pipeline = line.ends_with(PIPELINE)
-            val layout = line.strip_suffix(PIPELINE).value_or(line)
+            val prefix = line.strip_suffix(PIPELINE).value_or(line)
+            startup = prefix.ends_with(STARTUP)
+            val layout = prefix.strip_suffix(STARTUP).value_or(prefix)
             client_cpu = layout.ends_with(CLIENT)
             scheduler = layout.ends_with(SCHEDULER) or layout.ends_with(f"{SCHEDULER}{CLIENT}")
-            split_cpu = scheduler or layout.ends_with(CPU) or layout.ends_with(f"{CPU},client_threads{CLIENT}")
+            split_cpu = scheduler or layout.ends_with(CPU) or layout.ends_with(f"{CPU},client_threads{CLIENT}") or layout.ends_with(f"{CPU},client_threads")
             mixed = layout.starts_with(f"{HEADER}{MIX}")
             stalled = layout.starts_with(f"{HEADER}{STALLED}")
             var expected = HEADER
@@ -290,15 +307,17 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 expected = f"{expected}{CPU}"
             if scheduler:
                 expected = f"{expected}{SCHEDULER}"
-            elif client_cpu:
+            elif client_cpu or startup:
                 expected = f"{expected},client_threads"
             if client_cpu:
                 expected = f"{expected}{CLIENT}"
+            if startup:
+                expected = f"{expected}{STARTUP}"
             if pipeline:
                 expected = f"{expected}{PIPELINE}"
             if line == expected:
                 continue
-        elif record_sample(inout groups, line.encode_utf8(), split_cpu, scheduler, client_cpu, mixed, stalled, pipeline).is_some():
+        elif record_sample(inout groups, line.encode_utf8(), split_cpu, scheduler, client_cpu, startup, mixed, stalled, pipeline).is_some():
             continue
         stderr.write_line(f"Invalid worker benchmark row {number}")?
         return Ok(ExitStatus(2))
@@ -343,6 +362,8 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
             if client_cpu:
                 metrics = f"{metrics},{half(a.utilization)},{half(b.utilization)},{half(a.peak)},{half(b.peak)}"
                 metrics = f"{metrics},{half(a.busy_ns)},{half(b.busy_ns)},{half(a.run_ns)},{half(b.run_ns)},{half(a.report_ns)},{half(b.report_ns)}"
+            if startup:
+                metrics = f"{metrics},{half(a.connect_ns)},{half(b.connect_ns)},{half(a.first_batch_ns)},{half(b.first_batch_ns)}"
             if balance:
                 metrics = f"{metrics},{half(a.busiest)},{half(b.busiest)},{half(a.idle)},{half(b.idle)},{half(a.worst_us)},{half(b.worst_us)}"
                 metrics = f"{metrics},{half(a.balance_permille)},{half(b.balance_permille)}"
@@ -359,7 +380,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         shape = f"{shape},field_connections,field_bytes"
     if stalled:
         shape = f"{shape},stalled_connections"
-    if scheduler or client_cpu:
+    if scheduler or client_cpu or startup:
         shape = f"{shape},client_threads"
     if pipeline:
         shape = f"{shape},pipeline"
@@ -371,6 +392,8 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     if client_cpu:
         columns = f"{columns},edge_client_permille,{other}_client_permille,edge_peak_permille,{other}_peak_permille"
         columns = f"{columns},edge_client_busy_ns,{other}_client_busy_ns,edge_client_run_ns,{other}_client_run_ns,edge_client_report_ns,{other}_client_report_ns"
+    if startup:
+        columns = f"{columns},edge_connect_all_ns,{other}_connect_all_ns,edge_first_batch_all_ns,{other}_first_batch_all_ns"
     if balance:
         columns = f"{columns},edge_peak_connections,{other}_peak_connections,edge_idle_workers,{other}_idle_workers,edge_worst_peer_p99_us,{other}_worst_peer_p99_us"
         columns = f"{columns},edge_balance_permille,{other}_balance_permille"
