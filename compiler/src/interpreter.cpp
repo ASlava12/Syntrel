@@ -1191,7 +1191,9 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     bind(frame,inst.result.id,Value::blob(a.type,a.data.bytes()+b.data.bytes()),budget,inst.span);break;
                 }
                 case Op::Index: case Op::GetIndex: {
-                    auto element=sequence::index(a.data,a.type.is_text(),normalized_index(*args[1]));
+                    if (inst.literal) budget.verify_bits(*inst.literal,inst.span);
+                    const auto& index=inst.literal?*inst.literal:*args[1];
+                    auto element=sequence::index(a.data,a.type.is_text(),normalized_index(index));
                     if (!element) {
                         if (inst.op==Op::Index) throw Diagnostic("E_INDEX",sequence_bounds_message(false,a.type.is_text()),inst.span);
                         bind(frame,inst.result.id,Value::variant(inst.result.type,0,{}),budget,inst.span);

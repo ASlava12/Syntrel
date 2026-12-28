@@ -70,6 +70,22 @@
 
 [Потоковое чтение файлов](implementation.md#потоковое-чтение-файлов-adr-195) доступно через `files.lines(path)` и `files.chunks(path)`. [Размер блока](implementation.md#автоматический-размер-блока-adr-336) выбирается автоматически.
 
+Какой элемент вернёт `get(0)`? Для `Text` это первое скалярное значение
+Unicode, для `Bytes` — первый байт. Сравните результаты [функции
+`first`](../examples/working/sequences.lsyn) на трёх входах.
+
+```sh
+syntrel run examples/working/sequences.lsyn first 'A'
+syntrel run examples/working/sequences.lsyn first '🌲'
+syntrel run examples/working/sequences.lsyn first ''
+```
+
+У `A` код первого байта равен 65. Для `🌲` первое скалярное значение
+содержит сам символ, а первый из четырёх байтов UTF-8 равен 240.
+На пустой строке оба поля содержат `None`. Если существование элемента
+гарантировано, его можно прочитать через `text[0]`. Выход за границы
+при таком обращении вызывает ошибку.
+
 [Чтение UTF-8](implementation.md#потоковое-чтение-utf-8-adr-196) через `files.text_chunks(path)` возвращает блоки из целых скалярных значений Unicode. Запустите [пример](../examples/working/utf8_check.lsyn) командой `build/compiler/syntrel start examples/working/utf8_check.lsyn README.md`.
 
 [Стандартный ввод](implementation.md#стандартный-ввод-и-конвейеры-ос-adr-197) читается блоками через `stdin.chunks()` и `stdin.text_chunks()`. Пример конвейера — `printf 'hello\n' | build/compiler/syntrel start examples/working/wc.lsyn`.

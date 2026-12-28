@@ -905,6 +905,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
     if (inst.op!=Op::TaskGroup && !inst.task_callees.empty()) fail("unexpected task targets",s);
     if (inst.op!=Op::Constant && inst.literal && !has_pattern_operand(inst.op) &&
         !supports_integer_literal(inst.op) && inst.op!=Op::Equal && inst.op!=Op::NotEqual && !is_ordering(inst.op) &&
+        inst.op!=Op::Index && inst.op!=Op::GetIndex &&
         inst.op!=Op::FindAnyByte && inst.op!=Op::SkipAnyByte)
         fail("literal attached to non-constant instruction",s);
     if (inst.op != Op::Call && inst.op!=Op::FunctionRef && inst.op!=Op::ClosureCreate && !inst.callee.empty()) fail("callee attached to non-call instruction", s);
@@ -1221,8 +1222,13 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         expect(inst.result.type,args[0],s);
         break;
     case Op::Index: case Op::GetIndex: {
-        arity(2);
-        if ((!args[0].is_blob() && !args[0].is_collection()) || !args[1].is_integer()) fail("invalid sequence index operand",s);
+        arity(inst.literal?1:2);
+        if (inst.literal) {
+            if (!args[0].is_blob() || !inst.literal->type.is_big_integer() || !inst.literal->well_formed())
+                fail("literal index requires Text or Bytes and a canonical Int",s);
+            check_literal_bits(*inst.literal,limits,s);
+        } else if ((!args[0].is_blob() && !args[0].is_collection()) || !args[1].is_integer())
+            fail("invalid sequence index operand",s);
         auto element=args[0].sequence_element();
         expect(inst.result.type,inst.op==Op::GetIndex?Type::option(element):element,s);break;
     }

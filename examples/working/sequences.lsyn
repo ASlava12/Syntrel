@@ -16,3 +16,7 @@ function reverse_bytes(data: Bytes) -> Bytes:
 
 function character_from_pair(pair: (Char, Char)) -> Char:
     return pair[1]
+
+# A single Unicode scalar can occupy several bytes in UTF-8.
+function first(text: Text) -> record(scalar: Option[Char], byte: Option[UInt[8]]):
+    return record(scalar = text.get(0), byte = text.encode_utf8().get(0))

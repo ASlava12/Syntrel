@@ -1874,6 +1874,16 @@ function accept_label(label: NonEmptyLabel) -> Text:
     return label.value
 function greet(name: Text) -> Text:
     return "Привет, " + name + " 🌍"
+function byte_first(data: Bytes) -> UInt[8]:
+    return data[0]
+function byte_far(data: Bytes) -> Option[UInt[8]]:
+    return data.get(18446744073709551616)
+function scalar_second(data: Text) -> Char:
+    return data[1]
+function scalar_far(data: Text) -> Option[Char]:
+    return data.get(18446744073709551616)
+function scalar_negative(data: Text) -> Option[Char]:
+    return data.get(-18446744073709551616)
 function byte_at(data: Bytes, i: Int) -> UInt[8]:
     return data[i]
 function byte_option(data: Bytes, i: Int) -> Option[UInt[8]]:
@@ -1938,6 +1948,25 @@ function classify(value: Text) -> UInt[8]:
     std::vector<Value> binary{bytes(""),bytes("a"),bytes("é"),bytes("😀"),bytes(std::string("a\0b",3)),
         bytes("\xff"),bytes("\xc0\xaf"),bytes("\xed\xa0\x80"),bytes("\xf4\x90\x80\x80"),bytes("\xe2\x82"),bytes("\x7f")};
     ExecutionLimits limits{1000,40,300,512,256,512};
+    for (auto name:{"byte_first","byte_far","scalar_second","scalar_far"}) {
+        Loaded direct(m,name,optimization);
+        const auto ir=emit_llvm_ir(m,name,NativeOptions{{},optimization}).text;
+        check(ir.find("syntrel_big_from_bits")==std::string::npos &&
+              ir.find("syntrel_big_count")==std::string::npos &&
+              ir.find("syntrel_big_context_bits")!=std::string::npos,"literal index without materialization");
+        const auto& inputs=std::string_view(name).starts_with("byte")?binary:strings;
+        auto cap=limits;
+        cap.bigint_live_bytes=0;
+        for (const auto& input:inputs) compare(m,direct,{input},cap);
+        cap.bigint_bits=1;
+        compare(m,direct,{inputs.back()},cap);
+    }
+    // Unary minus evaluates its positive operand first, requiring 66 bits here.
+    Loaded negative_index(m,"scalar_negative",optimization);
+    compare(m,negative_index,{strings.back()},limits);
+    auto narrow_index=limits;
+    narrow_index.bigint_bits=65;
+    compare(m,negative_index,{strings.back()},narrow_index);
     compare(m,literals,{},limits);
     for (const auto& x:strings) {
         for (auto* fn:{&greet,&inspect,&classify}) compare(m,*fn,{x},limits);

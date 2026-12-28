@@ -914,7 +914,9 @@ private:
             const bool equality=op==Op::Equal || op==Op::NotEqual;
             const bool comparison=(equality && e.args[0].type.is_blob()) ||
                 ((equality || is_ordering(op)) && e.args[0].type.is_big_integer());
-            if ((comparison || has_pattern_operand(op)) && (e.args[1].kind==ExprKind::Literal ||
+            const bool blob_index=(op==Op::Index || op==Op::GetIndex) &&
+                e.args[0].type.is_blob() && e.args[1].type.is_big_integer();
+            if ((comparison || has_pattern_operand(op) || blob_index) && (e.args[1].kind==ExprKind::Literal ||
                 ((comparison || op==Op::EqIgnoreAsciiCase) && e.args.size()==2 && e.args[0].kind==ExprKind::Literal))) {
                 const auto index=e.args[1].kind==ExprKind::Literal?1u:0u;
                 // The static operand is always on the right in MIR.

@@ -1032,6 +1032,7 @@ class Generator {
             for (auto p : f.blocks[n].parameters) check_width(p.type,f.span);
             for (const auto& inst : f.blocks[n].instructions) {
                 check_width(inst.result.type,inst.span);
+                if (inst.literal && inst.literal->type.is_big_integer()) entry_.bigint_runtime=true;
                 if (inst.op==Op::TaskGroup) entry_.task_runtime=true;
                 if (inst.op==Op::StdinBegin && process_) entry_.blob_runtime=true;
                 if (inst.op==Op::ClosureCreate) entry_.list_runtime=true;
@@ -2340,7 +2341,15 @@ class Generator {
                                 error_site,location,return_type);
         case Op::Index: case Op::GetIndex: {
             const auto& source=types.at(inst.operands[0]);
-            auto* idx=normalized_index(args[1],types.at(inst.operands[1]));
+            llvm::Value* idx;
+            if (inst.literal) {
+                const auto& bits=inst.literal->bits;
+                auto* limit=runtime("syntrel_big_context_bits",i32(),{ptr()},{runtime_context_});
+                guard(b_.CreateICmpUGE(limit,b_.getInt32(bits.getBitWidth())),
+                      error_site,location,SYNTREL_BIGINT_BITS,return_type);
+                const auto magnitude=(bits.isNegative()?-bits:bits).getLimitedValue(INT64_MAX);
+                idx=b_.getInt64(bits.isNegative()?-magnitude:magnitude);
+            } else idx=normalized_index(args[1],types.at(inst.operands[1]));
             if (!source.is_text()) {
                 // A negative normalized index is larger than every legal byte length.
                 auto* valid=b_.CreateICmpULT(idx,blob_length(value));

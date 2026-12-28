@@ -216,6 +216,35 @@ void arithmetic_literals() {
         rejects("E_MIR",[&]{VerifiedModule::verify({{f}});});
     }
 }
+void literal_indexes() {
+    const auto byte=Type::natural(8);
+    auto read=op(1,byte,Op::Index,{0});
+    read.literal=big(0);
+    Function f{"read",{{0,Type::bytes()}},byte,{{{},{read},ret(1)}},site};
+    auto m=VerifiedModule::verify({{f}});
+    ExecutionLimits cap;
+    cap.bigint_live_bytes=0;
+    auto input=Value::blob(Type::bytes(),"A");
+    check(interpret(m,"read",{input},cap).bits==65,"constant byte index needs no live Int");
+    auto& inst=f.blocks[0].instructions[0];
+    inst.literal=big(128);
+    VerifyLimits limits;
+    limits.bigint_bits=8;
+    rejects("E_LIMIT",[&]{VerifiedModule::verify({{f}},limits);});
+    cap.bigint_bits=8;
+    auto large=VerifiedModule::verify({{f}});
+    rejects("E_LIMIT",[&]{interpret(large,"read",{input},cap);});
+    cap.bigint_bits=9;
+    rejects("E_INDEX",[&]{interpret(large,"read",{input},cap);});
+    inst.operands={0,0};
+    rejects("E_MIR",[&]{VerifiedModule::verify({{f}});});
+    inst.operands={0};
+    inst.literal=u32(1);
+    rejects("E_MIR",[&]{VerifiedModule::verify({{f}});});
+    inst.literal=big(0);
+    f.parameters[0].type=Type::list(byte);
+    rejects("E_MIR",[&]{VerifiedModule::verify({{f}});});
+}
 void literal_comparisons() {
     auto compare=op(1,B,Op::Less,{0});
     compare.literal=big(-129);
@@ -268,7 +297,7 @@ void conversions() {
 }
 int main() {
     try {
-        representation(); small_oracle(); python_oracle(); limits(); lifetimes(); arithmetic_literals(); literal_comparisons(); conversions();
+        representation(); small_oracle(); python_oracle(); limits(); lifetimes(); arithmetic_literals(); literal_indexes(); literal_comparisons(); conversions();
         std::cout<<"Arbitrary Int: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';
