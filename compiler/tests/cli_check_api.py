@@ -360,3 +360,17 @@ public struct Batch:
     for changed in [binary.replace("T2", "T3"), binary.replace("UInt[16]", "UInt[32]"),
                     binary.replace("    readings:", "    @little_endian\n    readings:")]:
         compare(binary, changed, 4, "REVIEW sensor::Batch", "serialization")
+
+    dependent = '''module sensor
+@derive(BinaryHeader)
+public struct Batch:
+    a: UInt[16]
+    b: UInt[16]
+    @count(a)
+    readings: List[Int[16]]
+    @length(b)
+    note: Text
+'''
+    for changed in [dependent.replace("@count(a)", "@count(b)"),
+                    dependent.replace("@length(b)", "@length(a)")]:
+        compare(dependent, changed, 4, "REVIEW sensor::Batch", "serialization")

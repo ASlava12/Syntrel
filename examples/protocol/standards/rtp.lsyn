@@ -1,0 +1,56 @@
+module rtp
+
+# RFC 3550 sections 5.1 and 5.3.1. The extension counts 32-bit words.
+@derive(BinaryHeader)
+public struct Extension:
+    profile: UInt[16]
+    @count(UInt[16])
+    words: List[UInt[32]]
+
+@derive(BinaryHeader)
+public struct Header:
+    version: UInt[2]
+    padded: UInt[1]
+    extended: UInt[1]
+    cc: UInt[4]
+    marker: UInt[1]
+    payload_type: UInt[7]
+    sequence: UInt[16]
+    timestamp: UInt[32]
+    ssrc: UInt[32]
+    @count(cc)
+    sources: List[UInt[32]]
+    @when(extended, 1)
+    extension: Option[Extension]
+
+public struct Packet:
+    header: Header
+    payload: Bytes
+    padding: Bytes
+
+function valid_padding(borrow bytes: Bytes, flag: UInt[1]) -> Bool:
+    if flag == 0:
+        return bytes.is_empty()
+    val size = bytes.byte_length()
+    return size > 0 and size <= 255 and (bytes[size - 1] as UInt[64]) == size
+
+## The transport supplies the boundary of one RTP v2 packet.
+public function decode(borrow raw: Bytes) -> Option[Packet]:
+    val (header, start) = read_Header(raw)?
+    if header.version != 2:
+        return None
+    val size = raw.byte_length()
+    var end = size
+    if header.padded == 1:
+        if start == size:
+            return None
+        val count = raw[size - 1] as UInt[64]
+        if count == 0 or count > size - start:
+            return None
+        end -= count
+    return Some(Packet(header, raw[start:end], raw[end:]))
+
+public function encode(borrow packet: Packet) -> Option[Bytes]:
+    if packet.header.version != 2 or not valid_padding(packet.padding, packet.header.padded):
+        return None
+    return Some(encode_Header(packet.header)? + packet.payload + packet.padding)

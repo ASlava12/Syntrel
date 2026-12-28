@@ -1864,15 +1864,19 @@ class Parser {
                     continue;
                 }
                 if (header && (attribute.text=="length" || attribute.text=="count")) {
-                    auto& bits=attribute.text=="count"?header->back().count:header->back().length;
+                    auto& size=attribute.text=="count"?header->back().count:header->back().length;
                     auto label="@"+std::string(attribute.text);
-                    if (bits) fail("E_DERIVE","duplicate "+label,attribute);
+                    if (size) fail("E_DERIVE","duplicate "+label,attribute);
                     require("(");
-                    auto size=type();
-                    if (size.kind!=TypeKind::Unsigned || size.overflow!=OverflowPolicy::Checked ||
-                        (size.bits!=8 && size.bits!=16 && size.bits!=32 && size.bits!=64))
-                        fail("E_DERIVE",label+" requires UInt[8], UInt[16], UInt[32] or UInt[64]",attribute);
-                    bits=size.bits;
+                    if (peek().kind==Kind::Name && peek(1).text==")") {
+                        size.source=name().text;
+                    } else {
+                        auto prefix=type();
+                        if (prefix.kind!=TypeKind::Unsigned || prefix.overflow!=OverflowPolicy::Checked ||
+                            (prefix.bits!=8 && prefix.bits!=16 && prefix.bits!=32 && prefix.bits!=64))
+                            fail("E_DERIVE",label+" requires an earlier UInt field or UInt[8/16/32/64]",attribute);
+                        size.bits=prefix.bits;
+                    }
                     require(")");
                     end_line();
                     continue;

@@ -2,9 +2,16 @@
 #include "lang/frontend.hpp"
 
 namespace lang::frontend {
+struct HeaderSize {
+    unsigned bits{};
+    std::string source;
+    explicit operator bool() const { return bits || !source.empty(); }
+    std::string identity() const { return bits?std::to_string(bits):"field "+source; }
+};
+
 struct HeaderField {
     bool little{};
-    unsigned length{},count{};
+    HeaderSize length,count;
     std::optional<std::pair<std::string,std::uint64_t>> when;
 };
 
@@ -86,22 +93,56 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const auto& type=optional?f.type.type_arguments.front():f.type;
         const std::string order=opt.little?"le":"be";
         auto layout=f.name+" "+order;
-        if (opt.count) layout+=" count "+std::to_string(opt.count);
-        if (opt.length) layout+=" length "+std::to_string(opt.length);
+        if (opt.count) layout+=" count "+opt.count.identity();
+        if (opt.length) layout+=" length "+opt.length.identity();
         if (opt.when) layout+=" when "+opt.when->first+" "+std::to_string(opt.when->second);
         decl.binary_layout.push_back(std::move(layout));
+        // A named size consumes no additional bytes. Check the original
+        // value on write, including when several fields share one source.
+        auto emit_size=[&](const HeaderSize& size,bool list) {
+            const auto n="n"+id;
+            const auto measured=member+(list?".length()":".byte_length()");
+            if (size.bits) {
+                const auto width="UInt["+std::to_string(size.bits)+"]";
+                load_field("length"+id,"data.read_"+order+"_at::["+width+"](cursor)",size.bits/8);
+                read+="    val "+n+" = length"+id+" as UInt[64]\n";
+                write+="    val "+n+" = "+measured+".try_as::["+width+"]().ok()?\n";
+                part(n+".to_"+order+"_bytes()");
+            } else {
+                auto source=sources.find(size.source);
+                if (source==sources.end())
+                    reject(std::string(list?"@count":"@length")+" requires an earlier unconditional UInt field");
+                read+="    val "+n+" = "+source->second.first+" as UInt[64]\n";
+                write+="    if "+measured+" != (value."+size.source+" as UInt[64]):\n        return None\n";
+            }
+        };
+        auto begin_optional=[&] {
+            const auto& [key,expected]=*opt.when;
+            auto found=sources.find(key);
+            if (found==sources.end()) reject("@when requires an earlier unconditional UInt field");
+            const auto& [source,width]=found->second;
+            if (width<64 && expected>=(std::uint64_t{1}<<width)) reject("@when value does not fit its field");
+            auto test=" == "+std::to_string(expected)+":\n";
+            read+="    val "+v+" = if "+source+test;
+            write+="    val b"+id+" = if value."+key+test;
+        };
+        auto end_optional=[&](const std::string& encoded) {
+            read+="        Some(field)\n    else:\n        None\n";
+            write+="        "+encoded+"\n    else:\n        if "+member+".is_some():\n            return None\n        b\"\"\n";
+            part("b"+id);
+        };
         if (type.is_list()!=bool(opt.count))
             reject("@count and List[T] must be used together");
         if (type.is_list() || type.kind==TypeKind::Named) {
-            if (optional || free!=8 || opt.length)
-                reject("nested fields and lists must be unconditional, byte-aligned and without @length");
+            if ((optional && type.is_list()) || free!=8 || opt.length)
+                reject("nested fields and lists must be byte-aligned, without @length or optional lists");
             const bool list=type.is_list();
             const auto& item=list?type.elements.front():type;
             const bool nested=item.kind==TypeKind::Named && item.type_arguments.empty();
             if (!nested && !(item.is_fixed_integer() && item.overflow==OverflowPolicy::Checked &&
                              (item.bits==8 || item.bits==16 || item.bits==32 || item.bits==64)))
                 reject("@count requires a list of byte-aligned integers or BinaryHeader structures");
-            if (!list && opt.little)
+            if (opt.little && (!list || (nested && !opt.count.bits)))
                 reject("declare byte order on the fields of the nested structure");
             const auto ty=nested?item.nominal:item.display();
             const auto codec=nested?resolve(ty):ty;
@@ -109,12 +150,10 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             const auto module=dot==std::string::npos?"":codec.substr(0,dot+1);
             const auto child=codec.substr(module.size());
             const auto n="n"+id, chunks="chunks"+id;
-            const std::string indent=list?"        ":"    ";
-            const auto dest=list?"element"+id:v;
+            const std::string indent=(list || optional)?"        ":"    ";
+            const auto dest=list?"element"+id:optional?"field":v;
             if (list) {
-                const auto width="UInt["+std::to_string(opt.count)+"]";
-                load_field("length"+id,"data.read_"+order+"_at::["+width+"](cursor)",opt.count/8);
-                read+="    val "+n+" = length"+id+" as UInt[64]\n";
+                emit_size(opt.count,true);
                 // At least one byte per nested item. Never reserve memory based
                 // on an untrusted count or multiply that count by a wire size.
                 const auto stride=std::to_string(nested?1:item.bits/8);
@@ -124,12 +163,11 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                     read+="    if "+n+" > (data.byte_length() - cursor) // "+stride+":\n        return Ok(None)\n";
                 read+="    var "+v+": List["+ty+"] = []\n"
                       "    while "+v+".length() < "+n+":\n";
-                write+="    val "+n+" = "+member+".length().try_as::["+width+"]().ok()?\n"
-                       "    var "+chunks+": List[Bytes] = []\n"
+                write+="    var "+chunks+": List[Bytes] = []\n"
                        "    for item in "+member+":\n";
-                part(n+".to_"+order+"_bytes()");
             }
             if (nested) {
+                if (optional) begin_optional();
                 const auto cause=codec+"ReadError";
                 read+=indent+"val ("+dest+", next"+id+") = match "+module+"scan_"+child+
                       "(data, cursor, max_bytes - (cursor - start)):\n"+
@@ -139,8 +177,9 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                     read+=indent+"    case Err("+cause+"."+variant+"):\n"+
                           indent+"        return Err("+error+"."+variant+")\n";
                 read+=indent+"cursor = next"+id+"\n";
-                const auto encoded=module+"encode_"+child+"("+(list?"item":member)+")?";
+                const auto encoded=module+"encode_"+child+"("+(list?"item":optional?member+"?":member)+")?";
                 if (list) write+="        "+chunks+".append("+encoded+")\n";
+                else if (optional) end_optional(encoded);
                 else part(encoded);
             } else {
                 load_field(dest,"data.read_"+order+"_at::["+ty+"](cursor)",item.bits/8,indent);
@@ -155,11 +194,11 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         if (opt.length || type.is_blob()) {
             if (!type.is_blob() || !opt.length || optional || free!=8)
                 reject("@length requires an unconditional byte-aligned Text or Bytes field");
-            const auto width="UInt["+std::to_string(opt.length)+"]", n="n"+id;
-            load_field("length"+id,"data.read_"+order+"_at::["+width+"](cursor)",opt.length/8);
-            read+="    val "+n+" = length"+id+" as UInt[64]\n";
+            if (opt.little && !opt.length.bits) reject("declare byte order on the length source field");
+            const auto n="n"+id;
+            emit_size(opt.length,false);
             budget(n,"    ");
-            if (opt.length==64)
+            if (!opt.length.bits || opt.length.bits==64)
                 read+="    if "+n+" > ~cursor:\n        return Err("+error+".TooLarge)\n";
             read+="    if "+n+" > data.byte_length() - cursor:\n        return Ok(None)\n";
             const auto slice="data[cursor:cursor + "+n+"]";
@@ -170,8 +209,6 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                       "            return Err("+error+".InvalidUtf8(cursor + offset))\n";
             } else read+="    val "+v+" = "+slice+"\n";
             read+="    cursor += "+n+"\n";
-            write+="    val "+n+" = "+member+".byte_length().try_as::["+width+"]().ok()?\n";
-            part(n+".to_"+order+"_bytes()");
             part(member+(type.is_text()?".encode_utf8()":""));
             continue;
         }
@@ -209,18 +246,9 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             part(member+store);
             continue;
         }
-        const auto& [key,expected]=*opt.when;
-        auto found=sources.find(key);
-        if (found==sources.end()) reject("@when requires an earlier unconditional UInt field");
-        const auto& [source,width]=found->second;
-        if (width<64 && expected>=(std::uint64_t{1}<<width)) reject("@when value does not fit its field");
-        auto test=" == "+std::to_string(expected)+":\n";
-        read+="    val "+v+" = if "+source+test;
+        begin_optional();
         load_field("field",load,bits/8,"        ");
-        read+="        Some(field)\n    else:\n        None\n";
-        write+="    val b"+id+" = if value."+key+test+"        "+member+"?"+store+
-               "\n    else:\n        if "+member+".is_some():\n            return None\n        b\"\"\n";
-        part("b"+id);
+        end_optional(member+"?"+store);
     }
     if (free!=8) throw Diagnostic("E_DERIVE","incomplete final packed byte",decl.fields.back().span);
     read+="    return Ok(Some(("+name+"("+args+"), cursor)))\n";

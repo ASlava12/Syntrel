@@ -2756,10 +2756,12 @@ public:
             for (std::size_t i=0;i<decl.fields.size();++i) {
                 const auto& field=decl.fields[i];
                 if (!decl.binary_layout.empty()) {
-                    const auto& raw=field.type.is_list()?field.type.elements.front():field.type;
+                    const bool optional=field.type.kind==TypeKind::Named && field.type.nominal=="Option";
+                    const auto& raw=optional?field.type.type_arguments.at(0):
+                        field.type.is_list()?field.type.elements.front():field.type;
                     if (raw.kind==TypeKind::Named && raw.type_arguments.empty()) {
                         const auto& type=resolved_.at(decl.name)->elements.at(i);
-                        const auto& nested=type.is_list()?type.elements.front():type;
+                        const auto& nested=optional?type.type_arguments.at(0):type.is_list()?type.elements.front():type;
                         auto child=declarations_.find(nested.nominal);
                         if (child==declarations_.end() || child->second->binary_layout.empty())
                             fail("E_DERIVE","nested field requires a BinaryHeader structure",field.span);

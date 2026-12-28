@@ -134,10 +134,67 @@ function main() -> Result[ExitStatus, ConsoleError]:
     case.write_text(case.read_text().replace("import inner", "from inner import Value as Sample")
                     .replace("inner.Value", "Sample").replace("first:", "binary_import_Sample:"))
     modes(case)
+    # RFC 826 and RFC 3550. Independent goldens, no network traffic.
+    arp = struct.pack("!HHBBH6s4s6s4s", 1, 0x0800, 6, 4, 1, bytes.fromhex("020000000001"),
+                      bytes([192, 0, 2, 1]), bytes(6), bytes([198, 51, 100, 2]))
+    rtp = struct.pack("!BBHIIIIHHI", 0xb2, 0xe0, 65535, 0x01020304, 42,
+                      0x11223344, 0x55667788, 0x1234, 1, 0xdeadbeef) + b"test\x00\x02"
+    modes(examples / "protocol/standards/sizes_check.lsyn", arp + rtp)
+    case.write_text(r'''from inner import Value as Sample
+
+@derive(BinaryHeader)
+struct Fields:
+    @little_endian
+    width: UInt[16]
+    total: UInt[8]
+    @length(width)
+    label: Text
+    @count(total)
+    rows: List[Sample]
+    @length(width)
+    rest: Bytes
+    @count(total)
+    @little_endian
+    ids: List[UInt[16]]
+    @when(total, 1)
+    extra: Option[Sample]
+
+@derive(BinaryHeader)
+struct Big:
+    n: UInt[64]
+    @length(n)
+    data: Bytes
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val row = Sample("x")
+    val value = Fields(2, 1, "Я", [row], b"ab", [0x1234], Some(row))
+    val raw = b"\x02\x00\x01\xd0\xafV\x01xab\x34\x12V\x01x"
+    assert encode_Fields(value) == Some(raw)
+    assert scan_Fields(raw + raw, 15, 15) == Ok(Some((value, 30)))
+    assert scan_Fields(raw + raw[:14] + b"\xff", 15) == Err(FieldsReadError.InvalidUtf8(29))
+    assert scan_Fields(raw[:12] + b"!", 0) == Err(FieldsReadError.BadMagic)
+    for i in range(0 as UInt[64], 15 as UInt[64]):
+        assert scan_Fields(raw[:i]) == Ok(None)
+        assert scan_Fields(raw, max_bytes = i) == Err(FieldsReadError.TooLarge)
+    assert encode_Fields(Fields(1, 1, "Я", [row], b"a", [0], Some(row))) == None
+    assert encode_Fields(Fields(2, 1, "Я", [], b"ab", [0], Some(row))) == None
+    assert encode_Fields(Fields(2, 1, "Я", [row], b"ab", [], Some(row))) == None
+    assert encode_Fields(Fields(0, 0, "", [], b"", [], None)) == Some(b"\x00\x00\x00")
+    assert scan_Big(b"\xff\xff\xff\xff\xff\xff\xff\xff") == Err(BigReadError.TooLarge)
+    return Ok(ExitStatus(0))
+''')
+    modes(case)
     case.write_text("struct Plain:\n    id: UInt[8]\n@derive(BinaryHeader)\nstruct Outer:\n    item: Plain\n")
     result = subprocess.run([cli, "check", case], capture_output=True)
     assert result.returncode and b"E_DERIVE" in result.stderr, result.stderr
     for fields in [
+        "@length(x)\nx: Bytes", "@count(n)\nitems: List[UInt[16]]\nn: UInt[8]",
+        "n: Int[8]\n@length(n)\nx: Text", "n: UInt[8]\n@count(n)\nx: Bytes",
+        "n: UInt[8]\n@length(n)\n@length(UInt[16])\nx: Text",
+        "n: UInt[8]\n@count(UInt[8])\n@count(n)\nx: List[UInt[16]]",
+        "n: UInt[8]\n@when(n, 1)\nk: Option[UInt[16]]\n@count(k)\nx: List[UInt[16]]",
+        "n: UInt[8]\n@little_endian\n@length(n)\nx: Text",
         "x: List[UInt[8]]", "@count(UInt[8])\nx: UInt[8]", "@count(UInt[8])\nx: List[UInt[3]]",
         "@count(UInt[8])\nx: List[Text]", "@count(Int[16])\nx: List[UInt[8]]",
         "@count(UInt[8])\n@count(UInt[8])\nx: List[UInt[8]]",

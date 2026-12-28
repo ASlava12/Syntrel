@@ -1,0 +1,29 @@
+module arp
+
+# RFC 826. Lengths are shared by the sender and target address pairs.
+@derive(BinaryHeader)
+public struct Packet:
+    hardware_type: UInt[16]
+    protocol_type: UInt[16]
+    hardware_size: UInt[8]
+    protocol_size: UInt[8]
+    operation: UInt[16]
+    @length(hardware_size)
+    sender_hardware: Bytes
+    @length(protocol_size)
+    sender_protocol: Bytes
+    @length(hardware_size)
+    target_hardware: Bytes
+    @length(protocol_size)
+    target_protocol: Bytes
+
+## Check the Ethernet/IPv4 request or reply profile. Leave link padding unread.
+public function read_ipv4(borrow raw: Bytes) -> Option[(Packet, UInt[64])]:
+    val (packet, next) = scan_Packet(raw, max_bytes = 28).ok()??
+    if packet.hardware_type != 1 or packet.protocol_type != 0x0800:
+        return None
+    if packet.hardware_size != 6 or packet.protocol_size != 4:
+        return None
+    if packet.operation != 1 and packet.operation != 2:
+        return None
+    return Some((packet, next))

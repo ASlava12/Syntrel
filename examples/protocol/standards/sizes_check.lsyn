@@ -1,0 +1,63 @@
+import arp
+import rtp
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val mac = b"\x02\x00\x00\x00\x00\x01"
+    val ip = b"\xc0\x00\x02\x01"
+    val zero = b"\x00\x00\x00\x00\x00\x00"
+    val target = b"\xc6\x33\x64\x02"
+    val request = arp.Packet(1, 0x0800, 6, 4, 1, mac, ip, zero, target)
+    val raw = arp.encode_Packet(request).value_or(b"")
+    assert raw.byte_length() == 28
+    assert arp.read_ipv4(raw + b"pad") == Some((request, 28))
+    assert arp.scan_Packet(raw + raw, 28, 28) == Ok(Some((request, 56)))
+    assert arp.scan_Packet(raw, max_bytes = 27) == Err(arp.PacketReadError.TooLarge)
+    assert arp.encode_Packet(arp.Packet(1, 0x0800, 6, 4, 1, mac, ip, zero, ip[:3])) == None
+    assert arp.encode_Packet(arp.Packet(1, 0x0800, 6, 4, 1, mac, ip, mac[:5], ip)) == None
+    for i in range(0 as UInt[64], 28 as UInt[64]):
+        assert arp.scan_Packet(raw[:i]) == Ok(None)
+    assert arp.read_ipv4(raw[:7] + b"\x03" + raw[8:]) == None
+    val other = arp.Packet(99, 123, 1, 2, 1, b"a", b"bc", b"d", b"ef")
+    val bytes = arp.encode_Packet(other).value_or(b"")
+    assert arp.read_Packet(bytes) == Some((other, 14))
+    assert arp.read_ipv4(bytes) == None
+    stdout.write_bytes(raw)?
+
+    val ids: List[UInt[32]] = [0x11223344, 0x55667788]
+    val extension = rtp.Extension(0x1234, [0xdeadbeef])
+    val header = rtp.Header(2, 1, 1, 2, 1, 96, 65535, 0x01020304, 42, ids, Some(extension))
+    val packet = rtp.Packet(header, b"test", b"\x00\x02")
+    val encoded = rtp.encode(packet).value_or(b"")
+    assert encoded.byte_length() == 34
+    assert rtp.decode(encoded) == Some(packet)
+    assert rtp.read_Header(encoded) == Some((header, 28))
+    for i in range(0 as UInt[64], 28 as UInt[64]):
+        assert rtp.scan_Header(encoded[:i]) == Ok(None)
+        assert rtp.scan_Header(encoded, max_bytes = i) == Err(rtp.HeaderReadError.TooLarge)
+    assert rtp.scan_Header(encoded[:12], max_bytes = 19) == Err(rtp.HeaderReadError.TooLarge)
+    assert rtp.scan_Header(encoded[:24], max_bytes = 27) == Err(rtp.HeaderReadError.TooLarge)
+    assert rtp.encode_Header(rtp.Header(2, 0, 0, 1, 0, 0, 1, 2, 3, ids, None)) == None
+    assert rtp.encode_Header(rtp.Header(2, 0, 1, 2, 0, 0, 1, 2, 3, ids, None)) == None
+    assert rtp.encode_Header(rtp.Header(2, 0, 0, 2, 0, 0, 1, 2, 3, ids, Some(extension))) == None
+    assert rtp.decode(encoded[:28]) == None
+    assert rtp.decode(encoded[:28] + b"\x00") == None
+    assert rtp.decode(encoded[:28] + b"\x02") == None
+    assert rtp.encode(rtp.Packet(header, b"", b"\x02")) == None
+    val bare = rtp.Header(2, 0, 0, 0, 0, 96, 1, 2, 3, [], None)
+    val empty = rtp.Packet(bare, b"", b"")
+    val short = rtp.encode(empty).value_or(b"")
+    assert short.byte_length() == 12 and rtp.decode(short) == Some(empty)
+    val zero_words = rtp.Header(2, 0, 1, 0, 0, 96, 1, 2, 3, [], Some(rtp.Extension(7, [])))
+    assert rtp.read_Header(rtp.encode_Header(zero_words).value_or(b"")) == Some((zero_words, 16))
+    assert rtp.decode(b"\x40" + short[1:]) == None
+    var many: List[UInt[32]] = []
+    for i in range(0 as UInt[32], 15 as UInt[32]):
+        many.append(i)
+    val maximum = rtp.Header(2, 0, 0, 15, 0, 96, 1, 2, 3, many, None)
+    val large = rtp.encode_Header(maximum).value_or(b"")
+    assert rtp.read_Header(large) == Some((maximum, 72))
+    many.append(15)
+    assert rtp.encode_Header(rtp.Header(2, 0, 0, 15, 0, 96, 1, 2, 3, many, None)) == None
+    stdout.write_bytes(encoded)?
+    return Ok(ExitStatus(0))
