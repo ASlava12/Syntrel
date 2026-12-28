@@ -1,12 +1,12 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
-#include <variant>
 #include <string_view>
 
 struct syntrel_blob {
@@ -14,16 +14,46 @@ struct syntrel_blob {
     // including across a task handoff. Only private buffers enter BlobCache.
     using Shared=std::shared_ptr<const std::string>;
     static constexpr std::size_t share_min=65536;
+private:
     std::string_view data;
-    std::variant<std::string,Shared> storage;
-    std::string& buffer() { return std::get<std::string>(storage); }
-    const Shared* shared() const { return std::get_if<Shared>(&storage); }
+    // The published length is the discriminator. A fresh or cached node
+    // has an empty view and owns a string, even if a builder throws.
+    union {
+        std::string bytes;
+        Shared owner;
+    };
+public:
+    syntrel_blob():bytes() {}
+    ~syntrel_blob() {
+        if (shared()) std::destroy_at(&owner);
+        else std::destroy_at(&bytes);
+    }
+    std::string_view view() const noexcept { return data; }
+    void recycle() noexcept {
+        assert(!shared());
+        bytes.clear();
+        data={};
+    }
+    std::string& buffer() {
+        assert(!shared());
+        return bytes;
+    }
+    const Shared* shared() const noexcept { return data.size()>=share_min?&owner:nullptr; }
+    void publish_range(Shared source,std::string_view view) noexcept {
+        assert(!shared() && view.size()>=share_min);
+        std::destroy_at(&bytes);
+        std::construct_at(&owner,std::move(source));
+        data=view;
+    }
     void publish() {
-        auto& bytes=buffer();
-        if (bytes.size()>=share_min) {
-            storage=std::make_shared<const std::string>(std::move(bytes));
-            data=**shared();
-        } else data=bytes;
+        if (bytes.size()<share_min) {
+            data=bytes;
+            return;
+        }
+        // Complete the only throwing operation before switching members.
+        auto source=std::make_shared<const std::string>(std::move(bytes));
+        std::string_view view=*source;
+        publish_range(std::move(source),view);
     }
     // The owner alone changes the reference count. Readers only populate
     // a vacant high word, and cannot overwrite a carry from retain().

@@ -74,8 +74,7 @@ syntrel_blob* range_copy(syntrel_blob_context* c,const syntrel_blob* source,std:
         auto* owner=source->shared();
         if (owner && (*owner)->capacity()-bytes.size()<=bytes.size()/8) {
             return create_node(c,bytes.size(),[&](syntrel_blob& value) {
-                value.storage=*owner;
-                value.data=bytes;
+                value.publish_range(*owner,bytes);
             },scalars);
         }
     }
@@ -91,8 +90,7 @@ void unlink(syntrel_blob_context* c,syntrel_blob* v) {
         delete v;
         return;
     }
-    v->buffer().clear();
-    v->data={};
+    v->recycle();
     v->previous=v->next=nullptr;
     if (small) c->spare[c->available++].reset(v);
     else c->buffers.put(std::unique_ptr<syntrel_blob>(v));
@@ -132,7 +130,7 @@ syntrel_blob* lang::detail::adopt_blob(syntrel_blob_context* context,std::string
 static lang::utf8::Scan scan_blob(const syntrel_blob* value) {
     auto known=value->cached_scalars();
     if (known!=UINT64_MAX) return {static_cast<std::size_t>(known),{}};
-    auto result=lang::utf8::scan(value->data);
+    auto result=lang::utf8::scan(value->view());
     if (!result.error) value->remember(result.scalars);
     return result;
 }
@@ -162,8 +160,8 @@ const syntrel_payload_domain* syntrel_blob_domain(syntrel_blob_context* c) {retu
 int32_t syntrel_blob_status(const syntrel_blob_context* c) {return c->status;}
 uint64_t syntrel_blob_live(const syntrel_blob_context* c) {return c->account.live;}
 uint64_t syntrel_blob_peak(const syntrel_blob_context* c) {return c->account.peak;}
-uint64_t syntrel_blob_payload(const syntrel_blob* v) {return v?charge(v->data.size()):0;}
-uint64_t syntrel_blob_encoded_size(const syntrel_blob* v) {return 8+v->data.size();}
+uint64_t syntrel_blob_payload(const syntrel_blob* v) {return v?charge(v->view().size()):0;}
+uint64_t syntrel_blob_encoded_size(const syntrel_blob* v) {return 8+v->view().size();}
 syntrel_blob* syntrel_blob_from_bytes(syntrel_blob_context* c,const uint8_t* bytes,uint64_t size,int32_t text) {
     if (size && !bytes) return fail(c,SYNTREL_BAD_ARGUMENT);
     if (size>maximum_blob_bytes) return fail(c,SYNTREL_BLOB_BYTES);
@@ -187,10 +185,10 @@ syntrel_blob* syntrel_blob_decode(syntrel_blob_context* c,const uint8_t* bytes,u
     return value;
 }
 int32_t syntrel_blob_encode(const syntrel_blob* v,uint8_t* bytes,uint64_t capacity) {
-    auto size=static_cast<uint64_t>(v->data.size());
+    auto size=static_cast<uint64_t>(v->view().size());
     if (!bytes || capacity<8+size) return SYNTREL_OUTPUT_SIZE;
     for (unsigned i=0;i<8;++i) bytes[i]=static_cast<uint8_t>(size>>(8*i));
-    if (size) std::memcpy(bytes+8,v->data.data(),static_cast<std::size_t>(size));
+    if (size) std::memcpy(bytes+8,v->view().data(),static_cast<std::size_t>(size));
     return SYNTREL_OK;
 }
 syntrel_blob* syntrel_blob_join_list(syntrel_blob_context* c,const syntrel_blob* separator,
@@ -199,17 +197,17 @@ syntrel_blob* syntrel_blob_join_list(syntrel_blob_context* c,const syntrel_blob*
     auto part=[&](std::size_t index)->std::string_view {
         syntrel_blob* value;
         std::memcpy(&value,slots+index*sizeof(value),sizeof(value));
-        return value->data;
+        return value->view();
     };
-    auto size=lang::sequence::join_size(count,separator->data,c->maximum,part);
+    auto size=lang::sequence::join_size(count,separator->view(),c->maximum,part);
     if (!size) return fail(c,SYNTREL_BLOB_BYTES);
     return create(c,*size,[&](std::string& data) {
-        lang::sequence::append_join(data,*size,count,separator->data,part);
+        lang::sequence::append_join(data,*size,count,separator->view(),part);
     });
 }
 syntrel_blob* syntrel_blob_join(syntrel_blob_context* c,syntrel_blob* const* parts,uint64_t count) {
     if (!parts || count<2 || count>lang::maximum_text_join_parts) return fail(c,SYNTREL_INTERNAL);
-    auto part=[&](std::size_t index)->std::string_view {return parts[index]->data;};
+    auto part=[&](std::size_t index)->std::string_view {return parts[index]->view();};
     auto size=lang::sequence::join_size(count,{},c->maximum,part);
     if (!size) return fail(c,SYNTREL_BLOB_BYTES);
     return create(c,*size,[&](std::string& data) {
@@ -227,15 +225,15 @@ syntrel_blob* syntrel_blob_from_integer(syntrel_blob_context* c,const uint8_t* b
     }
 }
 syntrel_blob* syntrel_blob_concat(syntrel_blob_context* c,const syntrel_blob* a,const syntrel_blob* b) {
-    if (a->data.size()>c->maximum || b->data.size()>c->maximum-a->data.size()) return fail(c,SYNTREL_BLOB_BYTES);
-    auto size=a->data.size()+b->data.size();
-    return create(c,size,[&](std::string& data){data.reserve(size);data.append(a->data);data.append(b->data);});
+    if (a->view().size()>c->maximum || b->view().size()>c->maximum-a->view().size()) return fail(c,SYNTREL_BLOB_BYTES);
+    auto size=a->view().size()+b->view().size();
+    return create(c,size,[&](std::string& data){data.reserve(size);data.append(a->view());data.append(b->view());});
 }
 int32_t syntrel_blob_compare(const syntrel_blob* a,const syntrel_blob* b) {
-    int order=a->data.compare(b->data);return order<0?-1:order>0?1:0;
+    int order=a->view().compare(b->view());return order<0?-1:order>0?1:0;
 }
 uint32_t syntrel_blob_index(const syntrel_blob* v,int64_t index,int32_t text) {
-    return lang::sequence::index(v->data,text!=0,index).value_or(UINT32_MAX);
+    return lang::sequence::index(v->view(),text!=0,index).value_or(UINT32_MAX);
 }
 // Only inspect short slices whose count fits the inline cache. Overlapping
 // loads stay within the selected range. A high bit leaves UTF-8 unchecked.
@@ -256,9 +254,9 @@ static uint64_t short_ascii_count(const char* bytes,uint64_t size) {
     return (bytes[0]|bytes[1]|bytes[2])&0x80?UINT64_MAX:size;
 }
 static syntrel_blob* byte_segment(syntrel_blob_context* c,syntrel_blob* v,uint64_t start,uint64_t size) {
-    if (!start && size==v->data.size())
+    if (!start && size==v->view().size())
         return syntrel_blob_retain_one(c,v)==SYNTREL_OK?v:nullptr;
-    auto* bytes=v->data.data()+start;
+    auto* bytes=v->view().data()+start;
     return range_copy(c,v,{bytes,size},short_ascii_count(bytes,size));
 }
 syntrel_blob* syntrel_blob_slice(syntrel_blob_context* c,syntrel_blob* v,uint32_t mask,
@@ -267,24 +265,24 @@ syntrel_blob* syntrel_blob_slice(syntrel_blob_context* c,syntrel_blob* v,uint32_
     // A unit-stride Bytes slice is already in byte coordinates. Keep the
     // shared bounds rules, but skip scalar planning and the piece visitor.
     if (!text && (!(mask&4) || step==1)) {
-        auto p=lang::sequence::plan(v->data.size(),mask,start,stop,1);
+        auto p=lang::sequence::plan(v->view().size(),mask,start,stop,1);
         if (p.error!=lang::sequence::Error::None) return fail(c,SYNTREL_SLICE_BOUNDS);
         return byte_segment(c,v,p.first,p.count);
     }
-    auto units=v->data.size();
+    auto units=v->view().size();
     if (text) {
         auto checked=scan_blob(v);
         if (checked.error) return fail(c,SYNTREL_BAD_ARGUMENT);
         units=checked.scalars;
     }
-    auto [p,unicode]=lang::sequence::blob_plan(v->data,units,mask,start,stop,step);
+    auto [p,unicode]=lang::sequence::blob_plan(v->view(),units,mask,start,stop,step);
     if (p.error!=lang::sequence::Error::None)
         return fail(c,p.error==lang::sequence::Error::Bounds?SYNTREL_SLICE_BOUNDS:SYNTREL_SLICE_STEP);
     if (p.stride==1) return byte_segment(c,v,p.first,p.count);
-    auto size=lang::sequence::output_size(v->data,unicode,p);
+    auto size=lang::sequence::output_size(v->view(),unicode,p);
     return create(c,size,[&](std::string& data) {
         data.reserve(size);
-        lang::sequence::walk(v->data,unicode,p,[&](auto piece){data.append(piece);});
+        lang::sequence::walk(v->view(),unicode,p,[&](auto piece){data.append(piece);});
     });
 }
 syntrel_blob* syntrel_blob_from_scalar(syntrel_blob_context* c,uint32_t value) {
@@ -292,61 +290,61 @@ syntrel_blob* syntrel_blob_from_scalar(syntrel_blob_context* c,uint32_t value) {
     auto size=value<0x80?1u:value<0x800?2u:value<0x10000?3u:4u;
     return create(c,size,[&](std::string& text){lang::utf8::append_scalar(text,value);});
 }
-const uint8_t* syntrel_blob_data(const syntrel_blob* v) {return reinterpret_cast<const uint8_t*>(v->data.data());}
+const uint8_t* syntrel_blob_data(const syntrel_blob* v) {return reinterpret_cast<const uint8_t*>(v->view().data());}
 uint64_t syntrel_blob_find_text_offset(const syntrel_blob* v,const syntrel_blob* pattern,uint64_t bound,int32_t reverse) {
-    return lang::sequence::find_text_offset(v->data,pattern->data,bound,reverse!=0).value_or(UINT64_MAX);
+    return lang::sequence::find_text_offset(v->view(),pattern->view(),bound,reverse!=0).value_or(UINT64_MAX);
 }
 uint64_t syntrel_blob_rfind(const syntrel_blob* v,const syntrel_blob* pattern,uint64_t stop) {
-    return lang::sequence::rfind_bytes(v->data,pattern->data,stop).value_or(UINT64_MAX);
+    return lang::sequence::rfind_bytes(v->view(),pattern->view(),stop).value_or(UINT64_MAX);
 }
 uint64_t syntrel_blob_find(const syntrel_blob* v,const syntrel_blob* pattern,uint64_t start) {
-    return lang::sequence::find_bytes(v->data,pattern->data,start).value_or(UINT64_MAX);
+    return lang::sequence::find_bytes(v->view(),pattern->view(),start).value_or(UINT64_MAX);
 }
 int32_t syntrel_blob_parse_int(const syntrel_blob* v,uint32_t width,uint32_t is_signed,uint8_t* out) {
     if (!v || !width || !out) return -1;
-    try {return lang::decimal::parse_fixed(v->data,width,is_signed!=0,out);}
+    try {return lang::decimal::parse_fixed(v->view(),width,is_signed!=0,out);}
     catch (const std::bad_alloc&) {return -1;}
     catch (const std::length_error&) {return -1;}
 }
 int32_t syntrel_blob_matches_edge(const syntrel_blob* text,const syntrel_blob* part,int32_t suffix) {
-    return lang::sequence::matches_edge(text->data,part->data,suffix!=0);
+    return lang::sequence::matches_edge(text->view(),part->view(),suffix!=0);
 }
 static std::string_view literal_view(const uint8_t* bytes,uint64_t size) {
     return size?std::string_view(reinterpret_cast<const char*>(bytes),size):std::string_view{};
 }
 uint64_t syntrel_blob_find_range(const syntrel_blob* v,const syntrel_blob* part,uint64_t start,uint64_t stop,int32_t reverse) {
-    return lang::sequence::find_range(v->data,part->data,start,stop,reverse!=0).value_or(UINT64_MAX);
+    return lang::sequence::find_range(v->view(),part->view(),start,stop,reverse!=0).value_or(UINT64_MAX);
 }
 uint64_t syntrel_blob_find_range_literal(const syntrel_blob* v,const uint8_t* bytes,uint64_t size,
                                          uint64_t start,uint64_t stop,int32_t reverse) {
-    return lang::sequence::find_range(v->data,literal_view(bytes,size),start,stop,reverse!=0).value_or(UINT64_MAX);
+    return lang::sequence::find_range(v->view(),literal_view(bytes,size),start,stop,reverse!=0).value_or(UINT64_MAX);
 }
 uint64_t syntrel_blob_find_literal(const syntrel_blob* v,const uint8_t* bytes,uint64_t size,
                                    uint64_t bound,int32_t reverse,int32_t text) {
     auto part=literal_view(bytes,size);
-    auto hit=text?lang::sequence::find_text_offset(v->data,part,bound,reverse!=0):
-             reverse?lang::sequence::rfind_bytes(v->data,part,bound):lang::sequence::find_bytes(v->data,part,bound);
+    auto hit=text?lang::sequence::find_text_offset(v->view(),part,bound,reverse!=0):
+             reverse?lang::sequence::rfind_bytes(v->view(),part,bound):lang::sequence::find_bytes(v->view(),part,bound);
     return hit.value_or(UINT64_MAX);
 }
 int32_t syntrel_blob_matches_literal(const syntrel_blob* v,const uint8_t* bytes,uint64_t size,int32_t suffix) {
-    return lang::sequence::matches_edge(v->data,literal_view(bytes,size),suffix!=0);
+    return lang::sequence::matches_edge(v->view(),literal_view(bytes,size),suffix!=0);
 }
 static int32_t strip_pattern(syntrel_blob_context* c,syntrel_blob* text,std::string_view part,
                            int32_t suffix,syntrel_blob** rest) {
     *rest=nullptr;
-    if (!lang::sequence::matches_edge(text->data,part,suffix!=0)) return c->status=SYNTREL_OK;
+    if (!lang::sequence::matches_edge(text->view(),part,suffix!=0)) return c->status=SYNTREL_OK;
     if (part.empty()) {
         auto status=syntrel_blob_transfer(c,&text,1,nullptr,0);
         if (status==SYNTREL_OK) *rest=text;
         return status;
     }
-    const auto length=text->data.size()-part.size();
-    *rest=create(c,length,[&](std::string& out){out.assign(text->data,suffix?0:part.size(),length);});
+    const auto length=text->view().size()-part.size();
+    *rest=create(c,length,[&](std::string& out){out.assign(text->view(),suffix?0:part.size(),length);});
     return c->status;
 }
 int32_t syntrel_blob_strip(syntrel_blob_context* c,syntrel_blob* text,const syntrel_blob* part,
                            int32_t suffix,syntrel_blob** rest) {
-    return strip_pattern(c,text,part->data,suffix,rest);
+    return strip_pattern(c,text,part->view(),suffix,rest);
 }
 int32_t syntrel_blob_strip_literal(syntrel_blob_context* c,syntrel_blob* text,const uint8_t* bytes,
                                    uint64_t size,int32_t suffix,syntrel_blob** rest) {
@@ -355,14 +353,14 @@ int32_t syntrel_blob_strip_literal(syntrel_blob_context* c,syntrel_blob* text,co
 static int32_t split_pattern(syntrel_blob_context* c,const syntrel_blob* text,std::string_view sep,
                                 int32_t last,syntrel_blob** left,syntrel_blob** right) {
     *left=*right=nullptr;
-    auto hit=lang::sequence::split_once(text->data,sep,last!=0);
+    auto hit=lang::sequence::split_once(text->view(),sep,last!=0);
     if (!hit) return c->status=SYNTREL_OK;
     const auto after=*hit+sep.size();
-    auto* a=create(c,*hit,[&](std::string& out){out.assign(text->data,0,*hit);});
+    auto* a=create(c,*hit,[&](std::string& out){out.assign(text->view(),0,*hit);});
     if (!a) return c->status;
-    auto* b=create(c,text->data.size()-after,[&](std::string& out){out.assign(text->data,after);});
+    auto* b=create(c,text->view().size()-after,[&](std::string& out){out.assign(text->view(),after);});
     if (!b) {
-        c->account.live-=charge(a->data.size());
+        c->account.live-=charge(a->view().size());
         unlink(c,a);
         return c->status;
     }
@@ -372,7 +370,7 @@ static int32_t split_pattern(syntrel_blob_context* c,const syntrel_blob* text,st
 }
 int32_t syntrel_blob_split_once(syntrel_blob_context* c,const syntrel_blob* text,const syntrel_blob* sep,
                                 int32_t last,syntrel_blob** left,syntrel_blob** right) {
-    return split_pattern(c,text,sep->data,last,left,right);
+    return split_pattern(c,text,sep->view(),last,left,right);
 }
 int32_t syntrel_blob_split_literal(syntrel_blob_context* c,const syntrel_blob* text,const uint8_t* bytes,
                                    uint64_t size,int32_t last,syntrel_blob** left,syntrel_blob** right) {
@@ -380,12 +378,12 @@ int32_t syntrel_blob_split_literal(syntrel_blob_context* c,const syntrel_blob* t
 }
 int32_t syntrel_blob_text_slice(syntrel_blob_context* c,syntrel_blob* text,uint64_t start,uint64_t stop,syntrel_blob** out) {
     *out=nullptr;
-    if (!lang::sequence::text_byte_range(text->data,start,stop)) return c->status=SYNTREL_OK;
+    if (!lang::sequence::text_byte_range(text->view(),start,stop)) return c->status=SYNTREL_OK;
     *out=byte_segment(c,text,start,stop-start);
     return c->status;
 }
 syntrel_blob* syntrel_blob_trim(syntrel_blob_context* c,syntrel_blob* text) {
-    auto [start,stop]=lang::sequence::text_bounds(text->data,0,true);
+    auto [start,stop]=lang::sequence::text_bounds(text->view(),0,true);
     return byte_segment(c,text,start,stop-start);
 }
 static uint64_t uppercase_mask(const char* data) {
@@ -405,7 +403,7 @@ static bool already_lower(std::string_view bytes) {
     return !(uppercase_mask(bytes.data()) | uppercase_mask(bytes.data()+bytes.size()-8));
 }
 syntrel_blob* syntrel_blob_ascii_lower(syntrel_blob_context* c,syntrel_blob* text) {
-    const auto& bytes=text->data;
+    const auto bytes=text->view();
     if (bytes.size()<=16 && already_lower(bytes))
         return syntrel_blob_retain_one(c,text)==SYNTREL_OK?text:nullptr;
     return create(c,bytes.size(),[&](std::string& out) {
@@ -414,76 +412,76 @@ syntrel_blob* syntrel_blob_ascii_lower(syntrel_blob_context* c,syntrel_blob* tex
     });
 }
 int32_t syntrel_blob_eq_ascii_range(const syntrel_blob* a,const syntrel_blob* b,uint64_t start,uint64_t stop) {
-    return lang::sequence::eq_ignore_ascii_case(a->data,b->data,start,stop);
+    return lang::sequence::eq_ignore_ascii_case(a->view(),b->view(),start,stop);
 }
 int32_t syntrel_blob_eq_ascii_range_literal(const syntrel_blob* a,const uint8_t* bytes,uint64_t size,
                                           uint64_t start,uint64_t stop) {
-    return lang::sequence::eq_ignore_ascii_case(a->data,literal_view(bytes,size),start,stop);
+    return lang::sequence::eq_ignore_ascii_case(a->view(),literal_view(bytes,size),start,stop);
 }
 int32_t syntrel_blob_eq_literal(const syntrel_blob* a,const uint8_t* bytes,uint64_t size) {
-    return a->data==literal_view(bytes,size);
+    return a->view()==literal_view(bytes,size);
 }
 int32_t syntrel_blob_eq_ascii_literal(const syntrel_blob* a,const uint8_t* bytes,uint64_t size) {
-    return lang::sequence::eq_ignore_ascii_case(a->data,literal_view(bytes,size));
+    return lang::sequence::eq_ignore_ascii_case(a->view(),literal_view(bytes,size));
 }
 int32_t syntrel_blob_eq_ignore_ascii_case(const syntrel_blob* a,const syntrel_blob* b) {
-    return lang::sequence::eq_ignore_ascii_case(a->data,b->data);
+    return lang::sequence::eq_ignore_ascii_case(a->view(),b->view());
 }
 syntrel_blob* syntrel_blob_json_quote(syntrel_blob_context* c,const syntrel_blob* text) {
-    auto size=lang::json_string::quote(text->data);
+    auto size=lang::json_string::quote(text->view());
     return create(c,size,[&](std::string& out) {
         out.reserve(size);
-        lang::json_string::quote(text->data,&out);
+        lang::json_string::quote(text->view(),&out);
     });
 }
 syntrel_blob* syntrel_blob_json_read(syntrel_blob_context* c,const syntrel_blob* data,uint64_t start,uint64_t* next) {
     *next=0;
-    auto token=lang::json_string::read(data->data,start);
+    auto token=lang::json_string::read(data->view(),start);
     if (!token) return fail(c,SYNTREL_OK);
     if (token->verbatim(start)) {
-        auto* value=range_copy(c,data,data->data.substr(start+1,token->bytes),UINT64_MAX);
+        auto* value=range_copy(c,data,data->view().substr(start+1,token->bytes),UINT64_MAX);
         if (value) *next=token->next;
         return value;
     }
     auto* value=create(c,token->bytes,[&](std::string& out) {
         out.reserve(token->bytes);
-        lang::json_string::read(data->data,start,&out);
+        lang::json_string::read(data->view(),start,&out);
     });
     if (value) *next=token->next;
     return value;
 }
 uint64_t syntrel_blob_skip_any(const syntrel_blob* v,const syntrel_blob* values,uint64_t start) {
-    return lang::sequence::skip_any_byte(v->data,values->data,start);
+    return lang::sequence::skip_any_byte(v->view(),values->view(),start);
 }
 uint64_t syntrel_blob_find_any(const syntrel_blob* v,const syntrel_blob* needles,uint64_t start) {
-    return lang::sequence::find_any_byte(v->data,needles->data,start).value_or(UINT64_MAX);
+    return lang::sequence::find_any_byte(v->view(),needles->view(),start).value_or(UINT64_MAX);
 }
 uint64_t syntrel_blob_count_byte(const syntrel_blob* v,uint32_t byte) {
-    return std::count_if(v->data.begin(),v->data.end(),[byte](unsigned char c){return c==byte;});
+    return std::count_if(v->view().begin(),v->view().end(),[byte](unsigned char c){return c==byte;});
 }
-uint64_t syntrel_blob_byte_length(const syntrel_blob* v) {return v->data.size();}
+uint64_t syntrel_blob_byte_length(const syntrel_blob* v) {return v->view().size();}
 uint64_t syntrel_blob_text_next(const syntrel_blob* v,uint64_t offset) {
-    auto next=lang::sequence::text_next(v->data,offset);
+    auto next=lang::sequence::text_next(v->view(),offset);
     return next && next->next<=(UINT64_MAX>>21)?(next->next<<21)|next->scalar:UINT64_MAX;
 }
 uint32_t syntrel_blob_text_next_wide(const syntrel_blob* v,uint64_t offset,uint64_t* end) {
-    auto next=lang::sequence::text_next(v->data,offset);
+    auto next=lang::sequence::text_next(v->view(),offset);
     if (!next) return UINT32_MAX;
     *end=next->next;
     return next->scalar;
 }
 uint64_t syntrel_blob_previous_field(const syntrel_blob* v,uint64_t end,uint64_t* stop) {
-    const auto range=lang::sequence::previous_field(v->data,end);
+    const auto range=lang::sequence::previous_field(v->view(),end);
     *stop=range.second;
     return range.first;
 }
 uint64_t syntrel_blob_text_bounds_wide(const syntrel_blob* v,uint64_t offset,uint32_t trim,uint64_t* end) {
-    const auto [start,stop]=lang::sequence::text_bounds(v->data,offset,trim!=0);
+    const auto [start,stop]=lang::sequence::text_bounds(v->view(),offset,trim!=0);
     *end=stop;
     return start;
 }
 uint64_t syntrel_blob_text_bounds(const syntrel_blob* v,uint64_t offset,uint32_t trim) {
-    const auto [start,stop]=lang::sequence::text_bounds(v->data,offset,trim!=0);
+    const auto [start,stop]=lang::sequence::text_bounds(v->view(),offset,trim!=0);
     if (stop>UINT32_MAX) return UINT64_MAX;
     return (static_cast<uint64_t>(start)<<32)|stop;
 }
@@ -541,7 +539,7 @@ extern "C" const void* syntrel_blob_task_ops() {
         [](void* ctx,Memory& m,const void* input)->void* {
             auto* c=static_cast<syntrel_blob_context*>(ctx);
             auto* source=static_cast<const syntrel_blob*>(input);
-            auto* v=syntrel_blob_from_bytes(c,syntrel_blob_data(source),source->data.size(),0);
+            auto* v=syntrel_blob_from_bytes(c,syntrel_blob_data(source),source->view().size(),0);
             if (!v) m.status=c->status;
             return v;
         },

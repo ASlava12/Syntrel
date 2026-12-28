@@ -245,6 +245,31 @@ void json_strings() {
     auto* text=make(exact.get(),"\t",true);
     check(syntrel_blob_json_quote(exact.get(),text) && syntrel_blob_live(exact.get())==9,"quote exact budget");
 }
+void storage_boundary() {
+    constexpr auto limit=syntrel_blob::share_min;
+    auto ctx=context(limit+1,3*limit);
+    auto* c=ctx.get();
+    for (auto size:{size_t(0),limit-1,limit,limit+1}) {
+        auto* v=make(c,std::string(size,'a'));
+        check(v && v->view().size()==size && bool(v->shared())==(size>=limit),
+              "published size selects storage at the exact boundary");
+        check(!syntrel_blob_release_one(c,v) && !syntrel_blob_live(c),"release both storage kinds");
+    }
+    syntrel_blob node;
+    node.buffer().reserve(limit);
+    node.buffer().assign("short");
+    node.publish();
+    check(!node.shared() && node.view()=="short","capacity does not select shared storage");
+    node.recycle();
+    check(node.view().empty() && node.buffer().empty(),"recycling clears the published view");
+    node.buffer().assign(limit,'b');
+    node.publish();
+    check(node.shared() && node.view()==**node.shared(),"private buffer becomes a shared range");
+    // Simulate unwinding after the builder filled the buffer but before publication.
+    syntrel_blob unfinished;
+    unfinished.buffer().assign(limit,'c');
+    check(!unfinished.shared(),"unpublished buffer stays private");
+}
 void large_ranges() {
     constexpr size_t n=2*syntrel_blob::share_min;
     std::string body(n,'x');
@@ -255,20 +280,25 @@ void large_ranges() {
     auto* c=ctx.get();
     auto* source=make(c,raw);
     auto* token=syntrel_blob_json_read(c,source,1,&next);
-    check(token && next==n+3 && token->data==body && token->data.data()==source->data.data()+2,
+    check(token && next==n+3 && token->view()==body && token->view().data()==source->view().data()+2,
           "dominant plain JSON string shares validated bytes");
+    std::weak_ptr<const std::string> backing=*token->shared();
     check(syntrel_blob_live(c)==raw.size()+n && !syntrel_blob_release_one(c,source) &&
-          syntrel_blob_live(c)==n && token->data==body,"independent charge and lifetime");
+          syntrel_blob_live(c)==n && token->view()==body,"independent charge and lifetime");
     auto* first=syntrel_blob_slice(c,token,1,n/16,0,0,1);
-    check(first && first->data.data()==token->data.data()+n/16 && first->data.ends_with("é"),
+    check(first && first->view().data()==token->view().data()+n/16 && first->view().ends_with("é"),
           "contiguous Text slice shares UTF-8 storage");
     auto* second=syntrel_blob_slice(c,first,1,n/16,0,0,0);
-    check(second && second->data.data()!=first->data.data()+n/16 &&
-          second->data==std::string_view(body).substr(n/8),"nested slices bound retention against original capacity");
+    check(second && second->view().data()!=first->view().data()+n/16 &&
+          second->view()==std::string_view(body).substr(n/8),"nested slices bound retention against original capacity");
     auto* small=syntrel_blob_slice(c,first,3,0,8,0,0);
-    check(small && small->data=="xxxxxxxx" && !small->shared(),"short field has private storage");
-    for (auto* part:{first,token,second,small}) check(!syntrel_blob_release_one(c,part),"release range");
-    check(!syntrel_blob_live(c),"release last shared range");
+    check(small && small->view()=="xxxxxxxx" && !small->shared(),"short field has private storage");
+    check(!syntrel_blob_release_one(c,token) && !backing.expired() && first->view().ends_with("é"),
+          "last view keeps original bytes alive");
+    check(!syntrel_blob_release_one(c,first) && backing.expired(),
+          "destroy shared storage when the last view is released");
+    for (auto* part:{second,small}) check(!syntrel_blob_release_one(c,part),"release copy");
+    check(!syntrel_blob_live(c),"all range charges returned");
     auto tight=context(raw.size(),raw.size()+n-1);
     source=make(tight.get(),raw);
     check(!syntrel_blob_json_read(tight.get(),source,1,&next) && !next &&
@@ -276,7 +306,7 @@ void large_ranges() {
     auto escaped=context(n+8,3*n);
     auto* input=make(escaped.get(),"\""+body+"\\n\"");
     auto* decoded=syntrel_blob_json_read(escaped.get(),input,0,&next);
-    check(decoded && next==n+4 && decoded->data==body+"\n","large escaped string is decoded");
+    check(decoded && next==n+4 && decoded->view()==body+"\n","large escaped string is decoded");
 }
 void find_any() {
     auto ctx=context(1024,4096);
@@ -535,9 +565,9 @@ void ownership() {
                 bytes[pos]=static_cast<char>(byte);
                 auto* source=make(ascii.get(),bytes);
                 auto* lower=syntrel_blob_ascii_lower(ascii.get(),source);
-                check(lower && source->data==bytes,"ASCII lower preserves input");
+                check(lower && source->view()==bytes,"ASCII lower preserves input");
                 bytes[pos]=lang::sequence::ascii_lower(bytes[pos]);
-                check(lower->data==bytes,"ASCII lower matches scalar conversion at every offset");
+                check(lower->view()==bytes,"ASCII lower matches scalar conversion at every offset");
                 check(!syntrel_blob_release_pair(ascii.get(),source,lower) &&
                       !syntrel_blob_live(ascii.get()),"ASCII lower pair released");
             }
@@ -550,7 +580,7 @@ void ownership() {
         auto* alias=syntrel_blob_ascii_lower(ascii.get(),source);
         check(alias && alias==source && syntrel_blob_live(ascii.get())==2*charge &&
               syntrel_blob_peak(ascii.get())==2*charge,"unchanged ASCII lower charges each owner");
-        check(!syntrel_blob_release_one(ascii.get(),source) && alias->data==bytes &&
+        check(!syntrel_blob_release_one(ascii.get(),source) && alias->view()==bytes &&
               !syntrel_blob_release_one(ascii.get(),alias) && !syntrel_blob_live(ascii.get()),
               "unchanged ASCII lower survives source release");
     }
@@ -597,7 +627,7 @@ void contiguous_slices() {
         check(!syntrel_blob_slice(ctx.get(),source,0,0,0,0,text) &&
               syntrel_blob_status(ctx.get())==SYNTREL_BLOB_MEMORY &&
               syntrel_blob_live(ctx.get())==16,"full slice obeys live budget");
-        check(!syntrel_blob_release_one(ctx.get(),source) && alias->data=="aé😀z" &&
+        check(!syntrel_blob_release_one(ctx.get(),source) && alias->view()=="aé😀z" &&
               !syntrel_blob_release_one(ctx.get(),alias) && !syntrel_blob_live(ctx.get()),
               "full slice survives source release");
     }
@@ -610,7 +640,7 @@ void contiguous_slices() {
             raw[1+pos]=static_cast<char>(byte);
             auto* input=make(ctx.get(),raw);
             auto* part=syntrel_blob_slice(ctx.get(),input,3,1,n+1,0,0);
-            check(part && part->data==raw.substr(1,n),"exact contiguous byte range");
+            check(part && part->view()==raw.substr(1,n),"exact contiguous byte range");
             auto cached=byte<128 && n>=3 && n<=16;
             check(part->cached_scalars()==(cached?n:UINT64_MAX),"only ASCII slices prefill count");
             check(syntrel_blob_utf8_error_offset(part)==(byte<128?UINT64_MAX:pos),
@@ -871,6 +901,6 @@ void cursor() {
 
 }
 int main() {
-    try {integer_text();unicode();scalar_cache();json_strings();large_ranges();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {integer_text();unicode();scalar_cache();json_strings();storage_boundary();large_ranges();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }
