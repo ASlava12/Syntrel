@@ -110,6 +110,8 @@ def smoke(root, work):
     assert run(cli, "start", generator).stdout == (edge / "http1_request.lsyn").read_bytes()
     run(cli, "check", "--package", edge / "package.nlpkg", edge / "h2_local.lsyn")
     standards = sample.parent / "protocol/standards"
+    assert run(cli, "start", standards / "sdp_profile.lsyn").stdout == (standards / "sdp_line.lsyn").read_bytes()
+    assert run(cli, "start", standards / "sdp_check.lsyn").stdout == b"ok\n"
     assert run(cli, "start", standards / "rtsp_profile.lsyn").stdout == (standards / "rtsp_fields.lsyn").read_bytes()
     assert run(cli, "start", standards / "rtsp_check.lsyn").stdout.startswith(b"OPTIONS * RTSP/2.0\r\n")
     packet = run(cli, "start", standards / "paths_check.lsyn").stdout

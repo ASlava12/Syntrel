@@ -21,6 +21,8 @@ with tempfile.TemporaryDirectory() as temp:
     response_module = (client / "response_fields.lsyn").read_bytes()
     verify(client / "response_profile.lsyn", response_module)
     (work / "response_fields.lsyn").write_bytes(response_module)
+    verify(standards / "sdp_profile.lsyn", (standards / "sdp_line.lsyn").read_bytes())
+    verify(standards / "sdp_check.lsyn", b"ok\n")
     verify(standards / "rtsp_profile.lsyn", (standards / "rtsp_fields.lsyn").read_bytes())
     verify(standards / "rtsp_check.lsyn",
            b"OPTIONS * RTSP/2.0\r\nCSeq: 1\r\n\r\n"
@@ -28,10 +30,19 @@ with tempfile.TemporaryDirectory() as temp:
            b"X-Note: a:b\r\ncSeQ:\t999999999 \r\n\r\n")
 
     driver = work / "driver.lsyn"
-    driver.write_text(r'''from std.fieldgen import generate, Field, Rule, Part, generate_line
+    driver.write_text(r'''from std.fieldgen import generate, Field, Rule, Part, Item, generate_line
 assert generate_line([]).is_err()
+assert generate_line([Part.OneOf("x", [])]).is_err()
+assert generate_line([Part.OneOf("x", ["a", "a"])]).is_err()
+assert generate_line([Part.Repeat("x", Item.Word, 1, 2), Part.Word("z")]).is_err()
+assert generate_line([Part.Repeat("x", Item.Word, 0, 0)]).is_err()
+assert generate_line([Part.Repeat("x", Item.Word, 2, 1)]).is_err()
+assert generate_line([Part.Repeat("x", Item.Decimal(0, 3), 0, 1)]).is_err()
+assert generate_line([Part.Repeat("x", Item.OneOf([]), 0, 1)]).is_err()
+assert generate_line([Part.OneOf("x", ["A"]), Part.Repeat("X", Item.Word, 0, 1)]).is_err()
 for bad in ["", "a b", "a\n", "a\t", "é"]:
     assert generate_line([Part.Literal(bad)]).is_err()
+    assert generate_line([Part.OneOf("x", ["ok", bad])]).is_err()
     assert generate_line([Part.Word(bad)]).is_err()
 assert generate_line([Part.Word("a"), Part.Rest("A")]).is_err()
 assert generate_line([Part.Rest("x"), Part.Literal("end")]).is_err()
@@ -55,18 +66,38 @@ console.write_line(generate(rules, reject_unknown = true, start_line = parts).va
         if body is None:
             flag = "true" if module == "closed_block" else "false"
             src = work / "empty.lsyn"
-            src.write_text("from std.fieldgen import generate, Part\n"
-                           r'val parts = [Part.Literal("a\\\"b")]' "\n"
+            parts = (r'[Part.Literal("a\\\"b"), Part.Repeat("opts", Item.OneOf(["A", "AB", "a"]), 0, 2)]'
+                     if module == "closed_block" else '[Part.Repeat("args", Item.Word, 1, 2)]')
+            src.write_text("from std.fieldgen import generate, Part, Item\n"
+                           f"val parts = {parts}\n"
                            f'console.write_line(generate([], reject_unknown = {flag}, start_line = parts).value_or(""))?\n')
             body = subprocess.check_output([cli, "start", src])
         (work / (module + ".lsyn")).write_bytes(f"module {module}\nfrom std import fields\n".encode() + body)
+    fixed = work / "fixed.lsyn"
+    fixed.write_text('from std.fieldgen import Part, Item, generate_line\n'
+                     'val parts = [Part.Repeat("pair", Item.Decimal(1, 2), 2, 2), Part.Word("unit")]\n'
+                     'console.write_line(generate_line(parts).value_or(""))?\n')
+    (work / "pair.lsyn").write_bytes(b"module pair\nfrom std import fields\n" +
+                                    subprocess.check_output([cli, "start", fixed]))
     check = work / "check.lsyn"
     check.write_text(r'''import typed
 import open_block
+import pair
 import response_fields
 import closed_block
 from std import fields
+assert pair.parse_line(b"1 22 kg\r\n", 0, 9) == Some(pair.StartLine(9, [1, 22], fields.Span(5, 7)))
+for wrong in [b"1 kg\r\n", b"1 2 3 kg\r\n", b"1 2\r\n", b"1 222 kg\r\n"]:
+    assert pair.parse_line(wrong, 0, wrong.byte_length()).is_none()
 assert closed_block.parse_line(b"a\\\"b\r\n", 0, 6).is_some()
+val options = b"xxa\\\"b AB a\r\nnext"
+assert closed_block.parse_line(options, 2, options.byte_length()) == Some(closed_block.StartLine(13, [fields.Span(7, 9), fields.Span(10, 11)]))
+for tail in [b" ", b" AB ", b" A  B", b" A A A", b" ABC", b" aB", b"\tA", b" B"]:
+    val bad = b"a\\\"b" + tail + b"\r\n"
+    assert closed_block.parse_line(bad, 0, bad.byte_length()).is_none()
+assert open_block.parse_line(b"go x\r\n", 0, 6) == Some(open_block.StartLine(6, [fields.Span(0, 2), fields.Span(3, 4)]))
+for invalid in [b"\r\n", b" x\r\n", b"x \r\n", b"x  y\r\n", b"x y z\r\n", b"x\ty\r\n", b"x\n"]:
+    assert open_block.parse_line(invalid, 0, invalid.byte_length()).is_none()
 val response = b"xxHTTP/1.1 200 All good\r\nAfter: yes"
 assert typed.parse_line(response, 2, response.byte_length()) == Some(typed.StartLine(25, 200, fields.Span(15, 23)))
 for i in range(2 as UInt[64], 25 as UInt[64]):

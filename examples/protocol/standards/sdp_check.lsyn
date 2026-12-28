@@ -1,0 +1,31 @@
+from std import list
+import sdp
+import rtp
+
+# RFC 8866 sections 5 and 6.6.
+val first = b"m=audio 49230 RTP/AVP 96 97 98\r\n"
+val second = b"m=video 51372 RTP/AVP 99\r\n"
+val data = first + second
+val split = first.byte_length()
+val audio = sdp.Media(sdp.Kind.Audio, 49230, [96, 97, 98])
+val video = sdp.Media(sdp.Kind.Video, 51372, [99])
+assert sdp.read_media(data) == Some((audio, split))
+assert sdp.read_media(data, split) == Some((video, data.byte_length()))
+for i in range(0 as UInt[64], split):
+    assert sdp.read_media(data[:i]).is_none()
+val raw = b"\x80\x61\x00\x01\x00\x00\x00\x02\x00\x00\x00\x03x"
+if case Some(packet) = rtp.decode(raw):
+    assert list.contains(audio.formats, packet.header.payload_type)
+    assert not list.contains(video.formats, packet.header.payload_type)
+else:
+    assert false
+for line in [b"m=text 0 RTP/AVP 0", b"m=Audio 9 RTP/AVP 0", b"m=audio 65536 RTP/AVP 0",
+             b"m=audio 9 rtp/avp 0", b"m=audio 9 RTP/AVP", b"m=audio 9 RTP/AVP 128",
+             b"m=video 9 RTP/AVP 0000", b"m=video 9 RTP/AVP 0  1", b"m=audio 9 RTP/AVP 0 "]:
+    assert sdp.read_media(line + b"\r\n").is_none()
+var many = b"m=audio 65535 RTP/AVP"
+for i in range(0, 128):
+    many = many + b" 127"
+assert sdp.read_media(many + b"\r\n").is_some()
+assert sdp.read_media(many + b" 0\r\n").is_none()
+console.write_line("ok")?

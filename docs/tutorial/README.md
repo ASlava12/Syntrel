@@ -1667,6 +1667,48 @@ match generate(rules, start_line = start):
 
 Полный пример включает [описание полей RTSP](../../examples/protocol/standards/rtsp_profile.lsyn), [сгенерированный модуль](../../examples/protocol/standards/rtsp_fields.lsyn) и [проверку строки запроса и номера CSeq](../../examples/protocol/standards/rtsp.lsyn).
 
+### Как выбрать один вариант и прочитать список
+
+В строке SDP `m=audio 49230 RTP/AVP 96 97 98` после названия транспорта стоят три номера форматов. У другой строки может быть один номер. Запишем границы списка в контракте.
+
+```lsyn
+from std.fieldgen import Part, Item, generate_line
+
+val media = [
+    Part.OneOf("media", ["m=audio", "m=video"]),
+    Part.Decimal("port", 1, 5),
+    Part.Literal("RTP/AVP"),
+    Part.Repeat("formats", Item.Decimal(1, 3), 1, 128)]
+
+match generate_line(media):
+    case Ok(source):
+        console.write_line("module media_line\nfrom std import fields\n")?
+        console.write_line(source)?
+    case Err(reason):
+        console.write_line(reason)?
+```
+
+Сохраните вывод в `media_line.lsyn` и рядом запустите вторую программу.
+
+```lsyn
+import media_line
+
+val data = b"m=audio 49230 RTP/AVP 96 97 98\r\n"
+if case Some(line) = media_line.parse_line(data, 0, data.byte_length()):
+    assert data[line.field_media.begin:line.field_media.end] == b"m=audio"
+    assert line.field_port == 49230
+    assert line.field_formats == [96, 97, 98]
+    assert line.next == data.byte_length()
+else:
+    assert false
+```
+
+`OneOf` сравнивает целое слово с учётом регистра. Внутри `Repeat` можно использовать `Item.Word`, `Item.OneOf` и `Item.Decimal`. Первые два дают список границ в буфере, последний даёт список чисел. В примере каждое число занимает от одной до трёх цифр, а список содержит от 1 до 128 элементов.
+
+При одинаковых границах числа повторов за списком можно указать другие компоненты. Список переменной длины должен быть последним. Минимум 0 допускает пропуск всего списка вместе с пробелом перед ним.
+
+[Пример SDP](../../examples/protocol/standards/sdp.lsyn) дополнительно проверяет, что порт помещается в 16 бит, а каждый номер формата в 7 бит. [Проверка с RTP](../../examples/protocol/standards/sdp_check.lsyn) показывает, как сопоставить список с заголовком двоичного пакета.
+
 ### Как задать правила заголовков HTTP/1.1
 
 В Edge профиль запроса задаётся в [request.lsyn](../../examples/edge/http/contract/request.lsyn). Вызов `http1()` добавляет проверку Host и Connection и отклоняет поля, объявляющие тело запроса. Для собственного профиля можно дополнить список правил.

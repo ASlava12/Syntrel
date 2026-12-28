@@ -1,0 +1,24 @@
+module sdp
+import sdp_line
+
+public enum Kind:
+    Audio
+    Video
+
+public struct Media:
+    kind: Kind
+    port: UInt[16]
+    formats: List[UInt[7]]
+
+## Read one m= line, preserving the advertised payload preference order.
+public function read_media(borrow data: Bytes, begin: UInt[64] = 0) -> Option[(Media, UInt[64])]:
+    val line = sdp_line.parse_line(data, begin, data.byte_length())?
+    val kind = if data.find(b"m=audio", line.field_media.begin, line.field_media.end).is_some():
+        Kind.Audio
+    else:
+        Kind.Video
+    val port = line.field_port.try_as::[UInt[16]]().ok()?
+    var formats: List[UInt[7]] = []
+    for value in line.field_formats:
+        formats.append(value.try_as::[UInt[7]]().ok()?)
+    return Some((Media(kind, port, formats), line.next))

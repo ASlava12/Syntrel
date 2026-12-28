@@ -2,7 +2,15 @@ module std.fieldgen
 from std import text
 from std.collections import Set
 
+## One nonempty, SP-delimited item of a repeated sequence.
+public enum Item:
+    Word
+    Decimal(minimum: UInt[64], maximum: UInt[64])
+    OneOf(choices: List[Text])
+
 public enum Part:
+    OneOf(name: Text, choices: List[Text])
+    Repeat(name: Text, item: Item, minimum: UInt[64], maximum: UInt[64])
     Literal(value: Text)
     Word(name: Text)
     Decimal(name: Text, minimum: UInt[64], maximum: UInt[64])
@@ -144,6 +152,32 @@ function quoted(value: Text) -> Option[Text]:
         escaped.append(part)
     return Some("\\\"".join(escaped))
 
+# Emit the same token checks for single captures and list elements.
+function token_code(item: Item, stop: Text) -> Result[(Text, List[Text], Text), Text]:
+    var checks: List[Text] = []
+    match item:
+        case Item.Word:
+            checks.append(f"if {stop} == pos:")
+            checks.append("    return None")
+        case Item.Decimal(low, high):
+            if low == 0 or high < low:
+                return Err("invalid decimal width")
+            return Ok(("UInt[64]", checks, f"fields.decimal(raw, pos, {stop}, {low}, {high})?"))
+        case Item.OneOf(choices):
+            if choices.is_empty():
+                return Err("empty set of alternatives")
+            var seen: Set[Text] = Set()
+            var tests: List[Text] = []
+            for value in choices:
+                val literal = quoted(value).ok_or("invalid alternative")?
+                if not seen.add(value):
+                    return Err("duplicate alternative")
+                val width = value.byte_length()
+                tests.append(f"({stop} - pos == {width} and raw.find(b\"{literal}\", pos, {stop}).is_some())")
+            checks.append("if not (" + " or ".join(tests) + "):")
+            checks.append("    return None")
+    return Ok(("fields.Span", checks, f"fields.Span(pos, {stop})"))
+
 ## Parse a CRLF start line with one SP between components. Return absolute offsets.
 public function generate_line(borrow parts: List[Part]) -> Result[Text, Text]:
     if parts.is_empty():
@@ -158,7 +192,10 @@ public function generate_line(borrow parts: List[Part]) -> Result[Text, Text]:
         "        return None",
         "    var pos = begin"]
     for (i, part) in enumerate(parts):
-        if i != 0:
+        var repeat = false
+        if case Part.Repeat(_, _, _, _) = part:
+            repeat = true
+        if i != 0 and not repeat:
             lines.append("    if pos == end or raw[pos] != 32:")
             lines.append("        return None")
             lines.append("    pos += 1")
@@ -171,38 +208,68 @@ public function generate_line(borrow parts: List[Part]) -> Result[Text, Text]:
                 lines.append(f"    pos += {width}")
             case _:
                 var rest = false
-                var width: Option[(UInt[64], UInt[64])] = None
+                var item = Item.Word
+                var minimum: UInt[64] = 0
+                var maximum: UInt[64] = 0
                 val name = match part:
                     case Part.Word(label):
                         label
+                    case Part.OneOf(label, choices):
+                        item = Item.OneOf(choices)
+                        label
                     case Part.Decimal(label, low, high):
-                        if low == 0 or high < low:
-                            return Err(f"invalid decimal width at index {i}")
-                        width = Some((low, high))
+                        item = Item.Decimal(low, high)
+                        label
+                    case Part.Repeat(label, element, low, high):
+                        if high == 0 or low > high:
+                            return Err(f"invalid repetition bounds at index {i}")
+                        item = element
+                        minimum = low
+                        maximum = high
                         label
                     case Part.Rest(label):
                         rest = true
                         label
                     case _:
                         return Err("invalid start line component")
-                if rest and i + 1 != parts.length():
-                    return Err("Rest must be the final component")
+                if (rest or minimum != maximum) and i + 1 != parts.length():
+                    return Err("Rest and variable-length Repeat must be final")
                 val key = name.ascii_lower()
                 if not valid(key.encode_utf8()) or not names.add(key):
                     return Err(f"invalid or duplicate capture at index {i}")
                 val id = identifier(key)
                 values.append(id)
-                lines.append(f"    val stop_{i} = fields.word_end(raw, pos, end, {rest})?")
-                if case Some((low, high)) = width:
-                    members.append(f"    {id}: UInt[64]")
-                    lines.append(f"    val {id} = fields.decimal(raw, pos, stop_{i}, {low}, {high})?")
-                else:
-                    members.append(f"    {id}: fields.Span")
-                    if not rest:
-                        lines.append(f"    if stop_{i} == pos:")
+                val stop = f"stop_{i}"
+                val (kind, checks, result) = token_code(item, stop)?
+                if repeat:
+                    members.append(f"    {id}: List[{kind}]")
+                    lines.append(f"    var {id}: List[{kind}] = []")
+                    lines.append(f"    while pos < end and raw[pos] != 13 and {id}.length() < {maximum}:")
+                    if i == 0:
+                        lines.append(f"        if not {id}.is_empty():")
+                        lines.append("            if raw[pos] != 32:")
+                        lines.append("                return None")
+                        lines.append("            pos += 1")
+                    else:
+                        lines.append("        if raw[pos] != 32:")
+                        lines.append("            return None")
+                        lines.append("        pos += 1")
+                    lines.append(f"        val {stop} = fields.word_end(raw, pos, end, false)?")
+                    for check in checks:
+                        lines.append("        " + check)
+                    lines.append(f"        {id}.append({result})")
+                    lines.append(f"        pos = {stop}")
+                    if minimum > 0:
+                        lines.append(f"    if {id}.length() < {minimum}:")
                         lines.append("        return None")
-                    lines.append(f"    val {id} = fields.Span(pos, stop_{i})")
-                lines.append(f"    pos = stop_{i}")
+                else:
+                    members.append(f"    {id}: {kind}")
+                    lines.append(f"    val {stop} = fields.word_end(raw, pos, end, {rest})?")
+                    if not rest:
+                        for check in checks:
+                            lines.append("    " + check)
+                    lines.append(f"    val {id} = {result}")
+                    lines.append(f"    pos = {stop}")
     lines.append("    if end - pos < 2 or raw[pos] != 13 or raw[pos + 1] != 10:")
     lines.append("        return None")
     val args = ", ".join(values)

@@ -395,6 +395,7 @@
 - `std.fieldgen` генерирует разбор полей текстовых сообщений на Syntrel. Генератор используется в HTTP/1.1 Edge и [профиле OPTIONS для RTSP 2.0](examples/protocol/standards/rtsp_profile.lsyn) (ADR 774).
 - В `std.fieldgen` можно описать стартовую строку через `Part.Literal`, `Word` и `Rest`. Edge и пример RTSP используют сгенерированный разбор (ADR 775).
 - Правила `Part.Decimal` и `Rule.Decimal` в `std.fieldgen` возвращают `UInt[64]`. Их используют генератор нагрузки Edge и профиль RTSP OPTIONS (ADR 776).
+- В `std.fieldgen` появились `Part.OneOf` и `Part.Repeat`. [Пример SDP](examples/protocol/standards/sdp_profile.lsyn) описывает строки аудио и видео для RTP/AVP (ADR 777).
 
 ## 0.3.2 · 25 декабря 2026
 
