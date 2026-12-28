@@ -135,6 +135,9 @@ static lang::utf8::Scan scan_blob(const syntrel_blob* value) {
     return result;
 }
 extern "C" {
+syntrel_blob_context* syntrel_blob_context_create_v2(uint64_t maximum,uint64_t live) {
+    return syntrel_blob_context_create(maximum,live);
+}
 syntrel_blob_context* syntrel_blob_context_create(uint64_t maximum,uint64_t live) {
     if (maximum>maximum_blob_bytes) return nullptr;
     auto* c=new(std::nothrow) syntrel_blob_context{maximum,{live,0,0}};

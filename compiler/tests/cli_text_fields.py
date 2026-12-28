@@ -384,6 +384,40 @@ assert "{'A'*n}" != key
 """)
         for cmd in commands(probe, "--blob-live-bytes", str(n)):
             run(cmd, b"", b"")
+    # Direct byte access must use the current range even after allocation
+    # reuse. Exercise a shared slice and indices beyond a machine word.
+    probe.write_text(r"""function verify(b: Bytes, i: Int, expected: Option[UInt[8]]):
+    assert b.get(i) == expected
+    if case Some(x) = expected:
+        assert b[i] == x
+
+@entry
+function main():
+    val raw = b"\x00\xffz"
+    verify(raw, -18446744073709551616, None)
+    verify(raw, 18446744073709551616, None)
+    verify(raw, -1, None)
+    verify(raw, 0, Some(0))
+    verify(raw, 1, Some(255))
+    verify(raw, 3, None)
+    verify(b"", 0, None)
+    var data = b"ab"
+    for i in range(0, 16):
+        data = data + data
+    val part = data[1:131071]
+    data = b""
+    verify(part, 0, Some(98))
+    verify(part, 131069, Some(97))
+    verify(part, 131070, None)
+    for i in range(1, 128):
+        data = raw + data
+        verify(data, i * 3 - 2, Some(255))
+        verify(data, i * 3, None)
+""")
+    for cmd in commands(probe):
+        run(cmd, b"", b"")
+    subprocess.run([cli, "build", "-O2", probe, root / "optimized"], check=True, timeout=30)
+    run([root / "optimized"], b"", b"")
     # Match literals do not add another live payload. Keep the subject
     # temporary so there is no second binding across the branch.
     probe.write_text(r"""function read(inout calls: Int) -> Bytes:

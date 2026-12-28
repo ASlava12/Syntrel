@@ -1,4 +1,5 @@
 #pragma once
+#include "lang/blob_runtime.h"
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -14,21 +15,19 @@ struct syntrel_blob {
     // including across a task handoff. Only private buffers enter BlobCache.
     using Shared=std::shared_ptr<const std::string>;
     static constexpr std::size_t share_min=65536;
-private:
-    std::string_view data;
+    syntrel_blob_prefix data{};
     // The published length is the discriminator. A fresh or cached node
     // has an empty view and owns a string, even if a builder throws.
     union {
         std::string bytes;
         Shared owner;
     };
-public:
     syntrel_blob():bytes() {}
     ~syntrel_blob() {
         if (shared()) std::destroy_at(&owner);
         else std::destroy_at(&bytes);
     }
-    std::string_view view() const noexcept { return data; }
+    std::string_view view() const noexcept { return {data.bytes,data.length}; }
     void recycle() noexcept {
         assert(!shared());
         bytes.clear();
@@ -38,16 +37,16 @@ public:
         assert(!shared());
         return bytes;
     }
-    const Shared* shared() const noexcept { return data.size()>=share_min?&owner:nullptr; }
+    const Shared* shared() const noexcept { return data.length>=share_min?&owner:nullptr; }
     void publish_range(Shared source,std::string_view view) noexcept {
         assert(!shared() && view.size()>=share_min);
         std::destroy_at(&bytes);
         std::construct_at(&owner,std::move(source));
-        data=view;
+        data={view.data(),view.size()};
     }
     void publish() {
         if (bytes.size()<share_min) {
-            data=bytes;
+            data={bytes.data(),bytes.size()};
             return;
         }
         // Complete the only throwing operation before switching members.
@@ -65,7 +64,7 @@ public:
     // allow fewer than 2^63 refs. There is also room for temporary pins
     // from a transfer (at most SIZE_MAX / sizeof(pointer) on 64-bit).
     // For shorter values keep both words available for references.
-    bool cacheable() const { return data.size()>=3; }
+    bool cacheable() const { return data.length>=3; }
     void reset(std::uint64_t count) {
         low=1;
         high.store(cacheable() && count<cached?cached|std::uint32_t(count):0,
@@ -88,7 +87,7 @@ public:
         return !upper || (cacheable() && (upper&cached));
     }
     std::uint64_t cached_scalars() const {
-        if (data.empty()) return 0;
+        if (!data.length) return 0;
         auto upper=high.load(std::memory_order_relaxed);
         if (cacheable() && (upper&cached)) return upper&~cached;
         return UINT64_MAX;
@@ -100,6 +99,8 @@ public:
     }
     syntrel_blob *previous{},*next{};
 };
+
+static_assert(offsetof(syntrel_blob,data)==0);
 
 namespace lang::detail {
 // Released heap-backed strings, oldest first. A shared capacity budget

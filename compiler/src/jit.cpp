@@ -200,7 +200,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
     }
     if (blob) {
 #define REGISTER(name) add(#name,&name)
-        REGISTER(syntrel_blob_context_create);
+        REGISTER(syntrel_blob_context_create_v2);
         REGISTER(syntrel_blob_context_destroy);
         REGISTER(syntrel_blob_status);
         REGISTER(syntrel_blob_live);

@@ -600,13 +600,13 @@ class Generator {
         auto operand=[&](std::uint32_t index,FieldMeasure measure) {
             auto* field=b_.CreateExtractValue(value,{index});
             if (measure==FieldMeasure::Value) return field;
-            return runtime(measure==FieldMeasure::ScalarLength?"syntrel_blob_scalar_length":"syntrel_blob_byte_length",
-                           i64(),{ptr()},{field});
+            if (measure==FieldMeasure::ScalarLength) return runtime("syntrel_blob_scalar_length",i64(),{ptr()},{field});
+            return blob_length(field);
         };
         for (const auto& atom:t.invariants) {
             auto* a=operand(atom.left,atom.left_measure);
             if (atom.checks_emptiness()) {
-                auto* size=runtime("syntrel_blob_byte_length",i64(),{ptr()},{a});
+                auto* size=blob_length(a);
                 auto* empty=b_.CreateICmpEQ(size,b_.getInt64(0));
                 valid=b_.CreateAnd(valid,atom.relation==Relation::Empty?empty:b_.CreateNot(empty));
                 continue;
@@ -700,6 +700,15 @@ class Generator {
     llvm::ConstantInt* status(std::int32_t s) { return b_.getInt32(s); }
     llvm::Constant* zero(Type t) { return llvm::Constant::getNullValue(ty(t)); }
     llvm::Constant* null() { return llvm::ConstantPointerNull::get(ptr()); }
+    // Mirror syntrel_blob_prefix. Use ordinary loads so releasing and
+    // recycling the handle can never leave stale metadata in generated code.
+    llvm::Value* blob_data(llvm::Value* blob) {
+        return b_.CreateLoad(ptr(),blob);
+    }
+    llvm::Value* blob_length(llvm::Value* blob) {
+        auto* prefix=llvm::StructType::get(ptr(),i64());
+        return b_.CreateLoad(i64(),b_.CreateStructGEP(prefix,blob,1));
+    }
     llvm::Value* runtime(std::string_view name,llvm::Type* result,std::initializer_list<llvm::Type*> signature,
                          std::initializer_list<llvm::Value*> args) {
         auto callee=module_.getOrInsertFunction(llvm::StringRef(name),llvm::FunctionType::get(result,signature,false));
@@ -1482,14 +1491,14 @@ class Generator {
         auto* start=b_.GetInsertBlock();
         auto* read=llvm::BasicBlock::Create(context_,"bytes.read",start->getParent());
         auto* done=llvm::BasicBlock::Create(context_,"bytes.done",start->getParent());
-        auto* size=runtime("syntrel_blob_byte_length",i64(),{ptr()},{source});
+        auto* size=blob_length(source);
         // Avoid offset + count overflow. Only form a field address on the valid path.
         auto* valid=offset?b_.CreateAnd(b_.CreateICmpUGE(size,b_.getInt64(count)),
                                        b_.CreateICmpULE(offset,b_.CreateSub(size,b_.getInt64(count)))):
                            b_.CreateICmpEQ(size,b_.getInt64(count));
         b_.CreateCondBr(valid,read,done);
         b_.SetInsertPoint(read);
-        auto* data=runtime("syntrel_blob_data",ptr(),{ptr()},{source});
+        auto* data=blob_data(source);
         if (offset) data=b_.CreateGEP(b_.getInt8Ty(),data,offset);
         auto* width=b_.getIntNTy(count*8);
         auto* packed=byte_order(b_.CreateAlignedLoad(width,data,llvm::Align(1)),little);
@@ -1996,8 +2005,8 @@ class Generator {
                     b_.SetInsertPoint(ready);
                 } else open(wait);
             } else {
-                auto* path=runtime("syntrel_blob_data",ptr(),{ptr()},{args[0]});
-                auto* length=runtime("syntrel_blob_byte_length",i64(),{ptr()},{args[0]});
+                auto* path=blob_data(args[0]);
+                auto* length=blob_length(args[0]);
                 auto* opened=runtime("syntrel_stream_begin",i32(),{ptr(),ptr(),i64(),i64()},
                                      {blob_context_,path,length,size});
                 guard(b_.CreateIsNotNull(opened),error_site,location,SYNTREL_BLOB_MEMORY,return_type);
@@ -2050,8 +2059,8 @@ class Generator {
                                 llvm::Value* error_site,uint32_t location,const Type& return_type) {
         const auto& result=inst.result.type;
         if (!entry_.files_runtime) return result_error(result,status(SYNTREL_FILE_UNAVAILABLE-1));
-        auto data=[&](llvm::Value* blob){return runtime("syntrel_blob_data",ptr(),{ptr()},{blob});};
-        auto size=[&](llvm::Value* blob){return runtime("syntrel_blob_byte_length",i64(),{ptr()},{blob});};
+        auto data=[&](llvm::Value* blob){return blob_data(blob);};
+        auto size=[&](llvm::Value* blob){return blob_length(blob);};
         auto* path=data(args[0]);
         auto* path_size=size(args[0]);
         auto check_status=[&](llvm::Value* code) {
@@ -2133,7 +2142,7 @@ class Generator {
             return b_.CreateICmpNE(runtime("syntrel_blob_eq_ascii_literal",i32(),{ptr(),ptr(),i64()},
                                            {value,key,size}),b_.getInt32(0));
         }
-        auto* length=runtime("syntrel_blob_byte_length",i64(),{ptr()},{value});
+        auto* length=blob_length(value);
         auto* same=start?b_.CreateAnd(b_.CreateICmpULE(start,stop),b_.CreateAnd(
             b_.CreateICmpULE(stop,length),b_.CreateICmpEQ(b_.CreateSub(stop,start),size))):
             b_.CreateICmpEQ(length,size);
@@ -2143,7 +2152,7 @@ class Generator {
         auto* done=llvm::BasicBlock::Create(context_,"ascii.done",entry->getParent());
         b_.CreateCondBr(same,test,done);
         b_.SetInsertPoint(test);
-        auto* data=runtime("syntrel_blob_data",ptr(),{ptr()},{value});
+        auto* data=blob_data(value);
         if (start) data=b_.CreateGEP(b_.getInt8Ty(),data,start);
         llvm::Value* equal=b_.getTrue();
         for (std::size_t at=0;at<bytes.size();) {
@@ -2218,8 +2227,8 @@ class Generator {
         auto* init=llvm::ConstantDataArray::getString(context_,llvm::StringRef(bytes),false);
         auto& table=byte_tables_[init];
         if (!table) table=metadata(init,"byte.membership");
-        auto* length=runtime("syntrel_blob_byte_length",i64(),{ptr()},{value});
-        auto* data=runtime("syntrel_blob_data",ptr(),{ptr()},{value});
+        auto* length=blob_length(value);
+        auto* data=blob_data(value);
         start=scan_byte_blocks(data,length,start,bytes,skip);
         auto* entry=b_.GetInsertBlock();
         auto* f=entry->getParent();
@@ -2274,9 +2283,33 @@ class Generator {
         case Op::Index: case Op::GetIndex: {
             const auto& source=types.at(inst.operands[0]);
             auto* idx=normalized_index(args[1],types.at(inst.operands[1]));
-            auto* raw=runtime("syntrel_blob_index",i32(),{ptr(),i64(),i32()},{value,idx,b_.getInt32(source.is_text())});
+            if (!source.is_text()) {
+                // A negative normalized index is larger than every legal byte length.
+                auto* valid=b_.CreateICmpULT(idx,blob_length(value));
+                auto read=[&]() {
+                    return b_.CreateLoad(b_.getInt8Ty(),b_.CreateGEP(b_.getInt8Ty(),blob_data(value),idx));
+                };
+                if (inst.op==Op::Index) {
+                    guard(valid,error_site,location,SYNTREL_INDEX,return_type);
+                    return read();
+                }
+                auto* entry=b_.GetInsertBlock();
+                auto* hit=llvm::BasicBlock::Create(context_,"byte.some",entry->getParent());
+                auto* done=llvm::BasicBlock::Create(context_,"byte.done",entry->getParent());
+                b_.CreateCondBr(valid,hit,done);
+                b_.SetInsertPoint(hit);
+                auto* none=zero(inst.result.type);
+                auto* some=b_.CreateInsertValue(b_.CreateInsertValue(none,b_.getInt32(1),{0}),read(),{2,0});
+                b_.CreateBr(done);
+                b_.SetInsertPoint(done);
+                auto* result=b_.CreatePHI(ty(inst.result.type),2);
+                result->addIncoming(none,entry);
+                result->addIncoming(some,hit);
+                return result;
+            }
+            auto* raw=runtime("syntrel_blob_index",i32(),{ptr(),i64(),i32()},{value,idx,b_.getInt32(1)});
             auto* valid=b_.CreateICmpNE(raw,b_.getInt32(UINT32_MAX));
-            auto element=source.is_text()?Type::character():Type::natural(8);
+            auto element=Type::character();
             auto* data=b_.CreateTrunc(raw,ty(element));
             if (inst.op==Op::Index) {
                 guard(valid,error_site,location,SYNTREL_INDEX,return_type);
@@ -2398,7 +2431,7 @@ class Generator {
             const bool reverse=inst.op==Op::RFindBytes;
             const auto position=inst.literal?1u:2u;
             auto* bound=args.size()>position?args[position]:
-                reverse?runtime("syntrel_blob_byte_length",i64(),{ptr()},{value}):b_.getInt64(0);
+                reverse?blob_length(value):b_.getInt64(0);
             auto symbol=reverse?"syntrel_blob_rfind":inst.op==Op::FindBytes?"syntrel_blob_find":"syntrel_blob_find_any";
             auto* hit=args.size()==position+2?
                 (pattern?runtime("syntrel_blob_find_range_literal",i64(),{ptr(),ptr(),i64(),i64(),i64(),i32()},
@@ -2463,7 +2496,7 @@ class Generator {
         case Op::CountByte:
             return runtime("syntrel_blob_count_byte",i64(),{ptr(),i32()},{value,b_.CreateZExt(args[1],i32())});
         case Op::ByteLength:
-            return runtime("syntrel_blob_byte_length",i64(),{ptr()},{value});
+            return blob_length(value);
         case Op::ScalarLength:
             return runtime("syntrel_blob_scalar_length",i64(),{ptr()},{value});
         case Op::EncodeUtf8:
@@ -2475,8 +2508,8 @@ class Generator {
             return file_operation(inst,args,is_file_write(inst.op) && types.at(inst.operands[1]).is_list(),error_site,location,return_type);
         case Op::ConsoleWrite: case Op::ConsoleWriteLine: case Op::ConsoleWriteBytes:
         case Op::StderrWrite: case Op::StderrWriteLine: case Op::StderrWriteBytes: {
-            auto* bytes=runtime("syntrel_blob_data",ptr(),{ptr()},{value});
-            auto* size=runtime("syntrel_blob_byte_length",i64(),{ptr()},{value});
+            auto* bytes=blob_data(value);
+            auto* size=blob_length(value);
             auto* progress=entry_alloca(i64(),"console.progress");
             auto* code=runtime("syntrel_console_write_to",i32(),{ptr(),i32(),ptr(),i64(),i32(),ptr()},
                 {console_context_,b_.getInt32(writes_stderr(inst.op)?SYNTREL_CONSOLE_STDERR:SYNTREL_CONSOLE_STDOUT),
@@ -3031,9 +3064,9 @@ class Generator {
                 }
                 else if (inst.op==Op::BytesToArray) {
                     const auto& array=inst.result.type;
-                    auto* size=runtime("syntrel_blob_byte_length",i64(),{ptr()},{args[0]});
+                    auto* size=blob_length(args[0]);
                     guard(b_.CreateICmpEQ(size,b_.getInt64(array.extent)),error_site,location,SYNTREL_INDEX,f.result);
-                    auto* data=runtime("syntrel_blob_data",ptr(),{ptr()},{args[0]});
+                    auto* data=blob_data(args[0]);
                     value=array.indirect_array()?heap_array(array,data,false,error_site,location,f.result):
                           array.extent?load_slot(array,data):zero(array);
                 }
@@ -3076,8 +3109,8 @@ class Generator {
                 else if (inst.op==Op::ParseFloat) {
                     const auto& result=inst.result.type;
                     const auto& target=result.type_arguments[0];
-                    auto* data=runtime("syntrel_blob_data",ptr(),{ptr()},{args[0]});
-                    auto* size=runtime("syntrel_blob_byte_length",i64(),{ptr()},{args[0]});
+                    auto* data=blob_data(args[0]);
+                    auto* size=blob_length(args[0]);
                     b_.CreateStore(b_.getInt64(0),float_parse_bits_);
                     auto* code=runtime("syntrel_float_parse",i32(),{ptr(),i64(),i32(),ptr()},
                         {data,size,b_.getInt32(target.bits),float_parse_bits_});
@@ -3880,7 +3913,7 @@ class Generator {
             runtime_context_=ctx;
         }
         if (entry_.blob_runtime) {
-            auto* candidate=runtime("syntrel_blob_context_create",ptr(),{i64(),i64()},{blob_limit,blob_live});
+            auto* candidate=runtime("syntrel_blob_context_create_v2",ptr(),{i64(),i64()},{blob_limit,blob_live});
             big_wrapper_guard(b_.CreateIsNotNull(candidate),status(SYNTREL_BLOB_MEMORY),ctx,peak);
             blob_context_=candidate;
         }

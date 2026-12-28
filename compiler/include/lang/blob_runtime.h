@@ -10,6 +10,13 @@ extern "C" {
  * per owned reference; physical bytes are shared until the last release. */
 typedef struct syntrel_blob_context syntrel_blob_context;
 typedef struct syntrel_blob syntrel_blob;
+/* Internal ABI for native code. A live blob starts with this immutable pair.
+ * The versioned constructor prevents linking direct reads to older runtimes. */
+typedef struct syntrel_blob_prefix {
+    const char* bytes;
+    uint64_t length;
+} syntrel_blob_prefix;
+syntrel_blob_context* syntrel_blob_context_create_v2(uint64_t value_limit,uint64_t live_limit);
 syntrel_blob_context* syntrel_blob_context_create(uint64_t value_limit,uint64_t live_limit);
 void syntrel_blob_context_destroy(syntrel_blob_context*);
 int32_t syntrel_blob_status(const syntrel_blob_context*);

@@ -1,0 +1,11 @@
+# Read binary fields from a runtime argument. Return a checked sum.
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val data = args[0].encode_utf8()
+    val rounds = args[1].parse_int::[UInt[64]]().value_or(0)
+    var total: UInt[64] = 0
+    for i in range(0 as UInt[64], rounds):
+        for j in range(0 as UInt[64], data.byte_length()):
+            total += data[j] as UInt[64]
+    stdout.write_line(f"{total}")?
+    return Ok(())

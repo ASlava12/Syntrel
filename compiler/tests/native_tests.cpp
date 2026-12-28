@@ -1874,6 +1874,10 @@ function accept_label(label: NonEmptyLabel) -> Text:
     return label.value
 function greet(name: Text) -> Text:
     return "Привет, " + name + " 🌍"
+function byte_at(data: Bytes, i: Int) -> UInt[8]:
+    return data[i]
+function byte_option(data: Bytes, i: Int) -> Option[UInt[8]]:
+    return data.get(i)
 function inspect(value: Text) -> (UInt[64], UInt[64], Bytes):
     return (value.byte_length(), value.scalar_length(), value.encode_utf8())
 function decode(value: Bytes) -> Result[Text, EncodingError]:
@@ -1912,6 +1916,14 @@ function classify(value: Text) -> UInt[8]:
         case _:
             0 as UInt[8]
 )LANG");
+    Loaded byte_at(m,"byte_at",optimization),byte_option(m,"byte_option",optimization);
+    for (auto name:{"byte_at","byte_option"}) {
+        auto ir=emit_llvm_ir(m,name,NativeOptions{{},optimization}).text;
+        check(ir.find("syntrel_blob_context_create_v2")!=std::string::npos &&
+              ir.find("syntrel_blob_index")==std::string::npos &&
+              ir.find("syntrel_blob_data")==std::string::npos &&
+              ir.find("syntrel_blob_byte_length")==std::string::npos,"direct checked byte access");
+    }
     Loaded accept_label(m,"accept_label",optimization),greet(m,"greet",optimization),inspect(m,"inspect",optimization),decode(m,"decode",optimization),
         order(m,"order",optimization),literals(m,"literals",optimization),repeated(m,"repeated",optimization),
         mixed(m,"mixed",optimization),echo(m,"echo",optimization),checked(m,"checked",optimization),
@@ -1947,6 +1959,10 @@ function classify(value: Text) -> UInt[8]:
         }
     }
     for (const auto& x:binary) {
+        for (auto i:{big("-18446744073709551616"),big(-1),big(0),big(1),big(3),big("18446744073709551616")}) {
+            compare(m,byte_at,{x,i},limits);
+            compare(m,byte_option,{x,i},limits);
+        }
         compare(m,decode,{x},limits);compare(m,select,{x},limits);
         for (const auto& y:binary) compare(m,order,{x,y},limits);
         for (unsigned cap:{0,1,2,4,8,16}) {
