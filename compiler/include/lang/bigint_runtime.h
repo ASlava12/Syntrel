@@ -44,6 +44,10 @@ syntrel_big* syntrel_big_unary(syntrel_big_context*,int32_t op,const syntrel_big
  * The sign includes subtraction. The caller checks the source literal width. */
 syntrel_big* syntrel_big_add_constant(syntrel_big_context*,const syntrel_big*,int32_t negative,
                                       uint32_t count,const uint32_t* words);
+/* MUL, DIV or MOD with compiler-verified least-significant word first
+ * magnitude and original signed width. The caller checks the width limit. */
+syntrel_big* syntrel_big_product_or_division_constant(syntrel_big_context*,int32_t op,const syntrel_big*,
+    int32_t negative,uint32_t bits,uint32_t count,const uint32_t* words);
 syntrel_big* syntrel_big_binary(syntrel_big_context*,int32_t op,const syntrel_big*,const syntrel_big*);
 syntrel_big* syntrel_big_shift(syntrel_big_context*,int32_t left,const syntrel_big*,uint64_t count);
 /* Bounded mathematical successor. The result is within the endpoint

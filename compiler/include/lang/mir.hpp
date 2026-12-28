@@ -336,6 +336,9 @@ constexpr bool writes_stderr(Op op) {
     return op==Op::StderrWrite || op==Op::StderrWriteLine || op==Op::StderrWriteBytes;
 }
 constexpr bool writes_bytes(Op op) {return op==Op::ConsoleWriteBytes || op==Op::StderrWriteBytes;}
+constexpr bool supports_integer_literal(Op op) {
+    return op==Op::Add || op==Op::Sub || op==Op::Mul || op==Op::FloorDiv || op==Op::Mod;
+}
 constexpr bool is_ordering(Op op) {
     return op==Op::Less || op==Op::LessEqual || op==Op::Greater || op==Op::GreaterEqual;
 }

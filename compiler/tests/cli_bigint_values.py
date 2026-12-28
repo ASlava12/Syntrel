@@ -66,6 +66,30 @@ with tempfile.TemporaryDirectory() as work:
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         assert run(*cmd) == output
 
+    # Static multiplicative operands, both operand orders and compound updates.
+    lines = ["function scale(x: Int) -> Result[Unit, ConsoleError]:"]
+    for n in offsets:
+        expressions = [f"x * {n}", f"{n} * x"]
+        if n:
+            expressions.extend([f"x // {n}", f"x % {n}"])
+        for expr in expressions:
+            lines.append(f'    console.write_line(f"{{{expr}}}")?')
+    lines.extend(["    var y = x * 3 // 2 % 11", "    y *= 31", "    y //= 7", "    y %= 13",
+                  '    console.write_line(f"{y}")?', "    return Ok(())", ""])
+    values = []
+    for x in sorted({sign * n + delta for n in offsets for sign in (-1, 1) for delta in (-1, 0, 1)}):
+        lines.append(f"scale({x})?")
+        for n in offsets:
+            values.extend((x * n, n * x))
+            if n:
+                values.extend((x // n, x % n))
+        values.append(x * 3 // 2 % 11 * 31 // 7 % 13)
+    source.write_text("\n".join(lines) + "\n")
+    output = "".join(f"{n}\n" for n in values).encode()
+    run(cli, "build", source, app)
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        assert run(*cmd) == output
+
     # Exercise native word arithmetic, promotion and the multi-limb fallback.
     factors = [1, 3, 2**32 - 1, 2**32, 2**32 + 3, 2**63 - 1, 2**63, 2**64 - 1,
                2**64, 2**65 + 1, 2**130 + 13, 2**257 - 1]

@@ -2658,7 +2658,7 @@ class Generator {
             auto* limit=runtime("syntrel_big_context_bits",i32(),{ptr()},{runtime_context_});
             guard(b_.CreateICmpUGE(limit,b_.getInt32(bits.getBitWidth())),
                   error_site,location,SYNTREL_BIGINT_BITS,return_type);
-            if (inst.op==Op::Add || inst.op==Op::Sub) {
+            if (supports_integer_literal(inst.op)) {
                 auto mag=bits.isNegative()?-bits:bits;
                 auto width=mag.getActiveBits();
                 std::vector<std::uint32_t> words;
@@ -2667,11 +2667,15 @@ class Generator {
                 llvm::Constant* data=null();
                 if (!words.empty()) {
                     auto* init=llvm::ConstantDataArray::get(context_,words);
-                    data=new llvm::GlobalVariable(module_,init->getType(),true,llvm::GlobalValue::PrivateLinkage,init,"add.magnitude");
+                    data=new llvm::GlobalVariable(module_,init->getType(),true,llvm::GlobalValue::PrivateLinkage,init,"arithmetic.magnitude");
                 }
                 bool negative=width && (bits.isNegative()!=(inst.op==Op::Sub));
-                auto* value=runtime("syntrel_big_add_constant",ptr(),{ptr(),ptr(),i32(),i32(),ptr()},
-                                    {runtime_context_,args[0],b_.getInt32(negative),b_.getInt32(words.size()),data});
+                auto* value=(inst.op==Op::Add || inst.op==Op::Sub)?
+                    runtime("syntrel_big_add_constant",ptr(),{ptr(),ptr(),i32(),i32(),ptr()},
+                            {runtime_context_,args[0],b_.getInt32(negative),b_.getInt32(words.size()),data}):
+                    runtime("syntrel_big_product_or_division_constant",ptr(),{ptr(),i32(),ptr(),i32(),i32(),i32(),ptr()},
+                            {runtime_context_,b_.getInt32(bigint_opcode(inst.op)),args[0],b_.getInt32(negative),
+                             b_.getInt32(bits.getBitWidth()),b_.getInt32(words.size()),data});
                 return checked_big(value,error_site,location,return_type);
             }
         }

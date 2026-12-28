@@ -776,7 +776,9 @@ private:
         return result;
     }
     static bool literal_arithmetic(ExprKind kind,const Type& type,const Expression& rhs) {
-        return (kind==ExprKind::Add || kind==ExprKind::Sub) && type.is_big_integer() && rhs.kind==ExprKind::Literal;
+        return type.is_big_integer() && rhs.kind==ExprKind::Literal &&
+            (kind==ExprKind::Add || kind==ExprKind::Sub || kind==ExprKind::Mul ||
+             kind==ExprKind::FloorDiv || kind==ExprKind::Mod);
     }
     Slot arithmetic_constant(ExprKind kind,Slot lhs,const Expression& rhs,const Span& at) {
         auto result=operation(opcode(kind),rhs.type,{lhs},at);
@@ -904,7 +906,7 @@ private:
             if (e.args.size()==2) {
                 if (literal_arithmetic(e.kind,e.type,e.args[1]))
                     return arithmetic_constant(e.kind,expr(e.args[0]),e.args[1],e.span);
-                if (e.kind==ExprKind::Add && literal_arithmetic(e.kind,e.type,e.args[0]))
+                if ((e.kind==ExprKind::Add || e.kind==ExprKind::Mul) && literal_arithmetic(e.kind,e.type,e.args[0]))
                     return arithmetic_constant(e.kind,expr(e.args[1]),e.args[0],e.span);
             }
             auto op=opcode(e.kind);

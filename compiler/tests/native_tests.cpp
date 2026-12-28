@@ -2261,7 +2261,35 @@ void ergonomic_native(NativeOptimization optimization) {
     return 200 >= value
 function offset(value: Int) -> Int:
     return value - 128
+function scale(value: Int) -> Int:
+    return 128 * value
+function quotient(value: Int) -> Int:
+    return value // 128
+function residue(value: Int) -> Int:
+    return value % 128
+function zero_div(value: Int) -> Int:
+    return value // 0
+function zero_mod(value: Int) -> Int:
+    return value % 0
 )LANG");
+    for (auto name:{"scale","quotient","residue"}) {
+        Loaded compiled(literals,name,optimization);
+        ExecutionLimits cap;
+        cap.bigint_live_bytes=16;
+        check(std::holds_alternative<Value>(capture([&]{return interpret(literals,name,{big("-1")},cap);})),
+              "static arithmetic does not allocate the literal");
+        compare(literals,compiled,{big("-1")},cap);
+        cap.bigint_bits=8;
+        check(!std::holds_alternative<Value>(capture([&]{return interpret(literals,name,{big("-1")},cap);})),
+              "static arithmetic checks literal width even when result fits");
+        compare(literals,compiled,{big("-1")},cap);
+    }
+    for (auto name:{"zero_div","zero_mod"}) {
+        Loaded compiled(literals,name,optimization);
+        check(!std::holds_alternative<Value>(capture([&]{return interpret(literals,name,{big("7")});})),
+              "static zero divisor fails");
+        compare(literals,compiled,{big("7")});
+    }
     Loaded offset(literals,"offset",optimization);
     ExecutionLimits room;
     room.bigint_live_bytes=16;

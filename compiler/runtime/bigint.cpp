@@ -19,6 +19,10 @@ using Word=uint32_t;
 using Wide=uint64_t;
 using Magnitude=std::vector<Word>;
 using Words=std::span<const Word>;
+struct NumberView {
+    bool neg;
+    Words mag;
+};
 using lang::maximum_bigint_bits;
 struct Number {
     bool neg{};
@@ -26,11 +30,11 @@ struct Number {
 };
 void trim(Magnitude& m) { while (!m.empty() && m.back()==0) m.pop_back(); }
 void normalize(Number& n) { trim(n.mag); if (n.mag.empty()) n.neg=false; }
-uint32_t magnitude_bits(const Magnitude& a) {
+uint32_t magnitude_bits(Words a) {
     if (a.empty()) return 0;
     return static_cast<uint32_t>((a.size()-1)*32+std::bit_width(a.back()));
 }
-bool power_of_two(const Magnitude& a) {
+bool power_of_two(Words a) {
     unsigned found=0;
     for (Word w:a) {
         if (!w) continue;
@@ -112,7 +116,7 @@ int compare_number(const Number& a,const Number& b) {
     int order=compare_mag(a.mag,b.mag);
     return a.neg?-order:order;
 }
-Magnitude left_mag(const Magnitude& a,uint32_t n) {
+Magnitude left_mag(Words a,uint32_t n) {
     if (a.empty()) return {};
     auto whole=n/32, bits=n%32;
     Magnitude out(a.size()+whole+(bits?1:0),0);
@@ -125,7 +129,7 @@ Magnitude left_mag(const Magnitude& a,uint32_t n) {
     if (bits) out[a.size()+whole]=static_cast<Word>(carry);
     trim(out); return out;
 }
-Magnitude multiply_mag(const Magnitude& a,const Magnitude& b) {
+Magnitude multiply_mag(Words a,Words b) {
     if (a.empty() || b.empty()) return {};
     // Powers of two occur repeatedly during exponentiation by squaring.
     if (power_of_two(a)) return left_mag(b,magnitude_bits(a)-1);
@@ -160,7 +164,7 @@ Number range_advance(const Number& current,const Number& stop,const Number& step
     if (compare_mag(step.mag,distance.mag)>=0) return stop;
     return add(current,step);
 }
-std::pair<Magnitude,Magnitude> div_mag(const Magnitude& a,const Magnitude& b) {
+std::pair<Magnitude,Magnitude> div_mag(const Magnitude& a,Words b) {
     if (compare_mag(a,b)<0) return {{},a};
     Magnitude q(a.size(),0),r;
     if (b.size()==1) {
@@ -205,7 +209,7 @@ std::pair<Magnitude,Magnitude> div_mag(const Magnitude& a,const Magnitude& b) {
     }
     trim(q); trim(r); return {std::move(q),std::move(r)};
 }
-Number divide(const Number& a,const Number& b,bool remainder) {
+Number divide(const Number& a,NumberView b,bool remainder) {
     auto [q,r]=div_mag(a.mag,b.mag);
     bool sign=a.neg!=b.neg;
     if (sign && !r.empty()) { increment(q); r=sub_mag(b.mag,r); }
@@ -332,6 +336,40 @@ syntrel_big* make(syntrel_big_context* ctx,Number result) {
     ctx->status=SYNTREL_OK;
     return value;
 }
+// Dynamic handles and compiler constants share the same arithmetic and limits.
+template<class Right>
+syntrel_big* product_or_division(syntrel_big_context* ctx,int32_t op,const syntrel_big* a,
+                                  const Right& y,uint32_t bits) {
+    const auto& x=a->number;
+    switch (op) {
+    case SYNTREL_BIG_MUL:
+        if (!x.mag.empty() && !y.mag.empty() && static_cast<uint64_t>(a->bits)+bits>ctx->bits+3u)
+            return fail(ctx,SYNTREL_BIGINT_BITS);
+#if defined(__SIZEOF_INT128__)
+        if (x.mag.size()<=2 && y.mag.size()<=2) {
+            auto product=static_cast<__uint128_t>(as_word(x.mag))*as_word(y.mag);
+            return make(ctx,word_result(x.neg!=y.neg,static_cast<Wide>(product),ctx->scratch(),product>>64));
+        }
+#else
+        if (x.mag.size()<=1 && y.mag.size()<=1)
+            return make(ctx,word_result(x.neg!=y.neg,as_word(x.mag)*as_word(y.mag),ctx->scratch()));
+#endif
+        return make(ctx,Number{x.neg!=y.neg,multiply_mag(x.mag,y.mag)});
+    case SYNTREL_BIG_DIV: case SYNTREL_BIG_MOD:
+        if (y.mag.empty()) return fail(ctx,SYNTREL_DIVIDE_ZERO);
+        if (x.mag.size()<=2 && y.mag.size()<=2) {
+            auto dividend=as_word(x.mag),divisor=as_word(y.mag);
+            auto q=dividend/divisor,r=dividend%divisor;
+            bool negative=x.neg!=y.neg;
+            // Floor division. A nonzero remainder guarantees room for q+1.
+            if (negative && r) { ++q; r=divisor-r; }
+            return make(ctx,op==SYNTREL_BIG_MOD?word_result(y.neg,r,ctx->scratch()):
+                                                word_result(negative,q,ctx->scratch()));
+        }
+        return make(ctx,divide(x,{y.neg,y.mag},op==SYNTREL_BIG_MOD));
+    default: return fail(ctx,SYNTREL_INTERNAL);
+    }
+}
 template<class F> syntrel_big* guarded(syntrel_big_context* ctx,F&& fn) noexcept {
     try { return fn(); }
     catch (const std::bad_alloc&) { return fail(ctx,SYNTREL_BIGINT_MEMORY); }
@@ -418,37 +456,18 @@ syntrel_big* syntrel_big_add_constant(syntrel_big_context* ctx,const syntrel_big
                                       uint32_t count,const uint32_t* words) {
     return guarded(ctx,[&]{return make(ctx,add_words(a->number,negative!=0,{words,count},ctx->scratch()));});
 }
+syntrel_big* syntrel_big_product_or_division_constant(syntrel_big_context* ctx,int32_t op,const syntrel_big* a,
+        int32_t negative,uint32_t bits,uint32_t count,const uint32_t* words) {
+    return guarded(ctx,[&]{return product_or_division(ctx,op,a,NumberView{negative!=0,{words,count}},bits);});
+}
 syntrel_big* syntrel_big_binary(syntrel_big_context* ctx,int32_t op,const syntrel_big* a,const syntrel_big* b) {
     return guarded(ctx,[&]()->syntrel_big* {
         const auto& x=a->number; const auto& y=b->number;
         switch (op) {
         case SYNTREL_BIG_ADD: return make(ctx,add(x,y,false,ctx->scratch()));
         case SYNTREL_BIG_SUB: return make(ctx,add(x,y,true,ctx->scratch()));
-        case SYNTREL_BIG_MUL:
-            if (!x.mag.empty() && !y.mag.empty() && static_cast<uint64_t>(a->bits)+b->bits>ctx->bits+3u)
-                return fail(ctx,SYNTREL_BIGINT_BITS);
-#if defined(__SIZEOF_INT128__)
-            if (x.mag.size()<=2 && y.mag.size()<=2) {
-                auto product=static_cast<__uint128_t>(as_word(x.mag))*as_word(y.mag);
-                return make(ctx,word_result(x.neg!=y.neg,static_cast<Wide>(product),ctx->scratch(),product>>64));
-            }
-#else
-            if (x.mag.size()<=1 && y.mag.size()<=1)
-                return make(ctx,word_result(x.neg!=y.neg,as_word(x.mag)*as_word(y.mag),ctx->scratch()));
-#endif
-            return make(ctx,Number{x.neg!=y.neg,multiply_mag(x.mag,y.mag)});
-        case SYNTREL_BIG_DIV: case SYNTREL_BIG_MOD:
-            if (y.mag.empty()) return fail(ctx,SYNTREL_DIVIDE_ZERO);
-            if (x.mag.size()<=2 && y.mag.size()<=2) {
-                auto dividend=as_word(x.mag),divisor=as_word(y.mag);
-                auto q=dividend/divisor,r=dividend%divisor;
-                bool negative=x.neg!=y.neg;
-                // Floor division. A nonzero remainder guarantees room for q+1.
-                if (negative && r) { ++q; r=divisor-r; }
-                return make(ctx,op==SYNTREL_BIG_MOD?word_result(y.neg,r,ctx->scratch()):
-                                                    word_result(negative,q,ctx->scratch()));
-            }
-            return make(ctx,divide(x,y,op==SYNTREL_BIG_MOD));
+        case SYNTREL_BIG_MUL: case SYNTREL_BIG_DIV: case SYNTREL_BIG_MOD:
+            return product_or_division(ctx,op,a,y,b->bits);
         case SYNTREL_BIG_AND: case SYNTREL_BIG_OR: case SYNTREL_BIG_XOR:
             return make(ctx,bitwise(x,&y,op));
         default: return fail(ctx,SYNTREL_INTERNAL);

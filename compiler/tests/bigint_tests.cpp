@@ -196,12 +196,13 @@ void lifetimes() {
     rejects("E_LIMIT",[&]{interpret(calls,"caller",{big(77)},ExecutionLimits{1000,16,65536,8});});
 }
 void arithmetic_literals() {
-    for (auto kind:{Op::Add,Op::Sub}) {
+    for (auto [kind,expected]:{std::pair{Op::Add,0}, {Op::Sub,258}, {Op::Mul,-16641},
+                              {Op::FloorDiv,-1}, {Op::Mod,0}}) {
         auto inst=op(1,A,kind,{0});
         inst.literal=big(-129);
         Function f{"calc",{{0,A}},A,{{{},{inst},ret(1)}},site};
         auto m=VerifiedModule::verify({{f}});
-        check(interpret(m,"calc",{big(129)})==big(kind==Op::Add?0:258),"signed literal arithmetic");
+        check(interpret(m,"calc",{big(129)})==big(expected),"signed literal arithmetic");
         VerifyLimits limits;
         limits.bigint_bits=8;
         rejects("E_LIMIT",[&]{VerifiedModule::verify({{f}},limits);});
