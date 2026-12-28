@@ -372,6 +372,7 @@
 - В `BinaryHeader` атрибуты `@length` и `@count` принимают [имя предыдущего поля](examples/protocol/README.md#размер-из-ранее-прочитанного-поля). Условие `@when` поддерживает вложенные структуры. Добавлены примеры ARP и RTP (ADR 751).
 - В `BinaryHeader` можно ссылаться на вложенные поля и упаковывать битовые поля через границы байтов. Добавлены [IPv6 и отчёты RTCP](examples/protocol/standards/README.md) (ADR 752).
 - В `BinaryHeader` добавлены [вычисляемые размеры](examples/protocol/README.md#вычисляемый-размер), примеры IPv4 и UDP и отдельный кодек кадров HTTP/2 в Edge. В исчерпывающий `match` по сгенерированному `TReadError` нужно добавить вариант `InvalidSize` (ADR 753).
+- В `BinaryHeader` атрибут `@length` поддерживает списки с размером в байтах, включая записи переменной длины. В Edge добавлен [кодек HTTP/2 SETTINGS](examples/edge/http/http2/settings.lsyn) (ADR 754).
 
 ## 0.3.2 · 25 декабря 2026
 

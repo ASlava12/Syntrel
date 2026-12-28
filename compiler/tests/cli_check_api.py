@@ -391,3 +391,5 @@ public struct Batch:
     computed = nested.replace("counts.a", "counts.a * 4 - counts.b")
     for expr in ["counts.a * 2 - counts.b", "counts.a * 4 + counts.b", "counts.a * 4 - 1"]:
         compare(computed, nested.replace("counts.a", expr), 4, "REVIEW sensor::Batch", "serialization")
+
+    compare(nested, nested.replace("@count", "@length"), 4, "REVIEW sensor::Batch", "serialization")

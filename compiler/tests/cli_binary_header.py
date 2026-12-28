@@ -338,3 +338,62 @@ function main() -> Result[ExitStatus, ConsoleError]:
                         f"    @length({expr})\n    body: Bytes\n    later: UInt[8]\n")
         result = subprocess.run([cli, "check", case], capture_output=True)
         assert result.returncode and b"E_DERIVE" in result.stderr, (expr, result.stderr)
+
+    entries = [(5, 65535), (0xfffe, 7), (5, 16385), (4, 0x7fffffff)]
+    settings = struct.pack("!3sBBI", (6 * len(entries)).to_bytes(3, "big"), 4, 0, 0)
+    settings += b"".join(struct.pack("!HI", *pair) for pair in entries)
+    modes(examples / "edge/http/http2/settings_check.lsyn",
+          settings + struct.pack("!3sBBI", bytes(3), 4, 1, 0))
+
+    case.write_text(r'''@derive(BinaryHeader)
+struct Label:
+    @length(UInt[8])
+    text: Text
+
+@derive(BinaryHeader)
+struct Table:
+    @little_endian
+    @length(UInt[16])
+    labels: List[Label]
+    marker: UInt[8]
+
+@derive(BinaryHeader)
+struct Words:
+    size: UInt[64]
+    @little_endian
+    @length(size - 8)
+    items: List[UInt[24]]
+
+@derive(BinaryHeader)
+struct Small:
+    @length(UInt[8])
+    values: List[UInt[16]]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val table = Table([Label(""), Label("Я"), Label("a")], 255)
+    val raw = encode_Table(table).value_or(b"")
+    assert scan_Table(raw + raw, 9, 9) == Ok(Some((table, 18)))
+    assert scan_Table(b"\x00\x00\xff") == Ok(Some((Table([], 255), 3)))
+    for i in range(0 as UInt[64], 9 as UInt[64]):
+        assert scan_Table(raw[:i]) == Ok(None)
+        assert scan_Table(raw, max_bytes = i) == Err(TableReadError.TooLarge)
+    assert scan_Table(b"\x01\x00\x01") == Err(TableReadError.InvalidSize)
+    assert scan_Table(b"\x01\x00\x01ab" + raw) == Err(TableReadError.InvalidSize)
+    assert scan_Table(b"xx\x02\x00\x01\xff!", 2) == Err(TableReadError.InvalidUtf8(5))
+    val words = Words(14, [0xabcdef, 1])
+    val encoded = encode_Words(words).value_or(b"")
+    assert scan_Words(encoded) == Ok(Some((words, 14)))
+    assert encode_Words(Words(11, [])) == None
+    assert scan_Words(b"\xff\xff\xff\xff\xff\xff\xff\xff", max_bytes = 12) == Err(WordsReadError.TooLarge)
+    assert scan_Small(b"\x03") == Err(SmallReadError.InvalidSize)
+    assert scan_Small(b"\x02\xff") == Ok(None)
+    var values: List[UInt[16]] = []
+    for i in range(0 as UInt[16], 128 as UInt[16]):
+        values.append(i)
+    assert encode_Small(Small(values)) == None
+    stdout.write_bytes(raw + encoded)?
+    return Ok(ExitStatus(0))
+''')
+    modes(case, b"\x06\x00\x00\x02\xd0\xaf\x01a\xff" + struct.pack("!Q", 14)
+          + bytes.fromhex("efcdab 010000"))

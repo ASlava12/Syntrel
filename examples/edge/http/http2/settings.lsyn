@@ -1,0 +1,87 @@
+module settings
+import frame
+
+# RFC 9113 section 6.5. Retain the wire order, including duplicates.
+@derive(BinaryHeader)
+public struct Setting:
+    identifier: UInt[16]
+    value: UInt[32]
+
+@derive(BinaryHeader)
+struct Wire:
+    header: frame.Header
+    @length(header.size)
+    entries: List[Setting]
+
+public struct Settings:
+    ack: Bool
+    entries: List[Setting]
+
+public enum Fault:
+    InvalidStart
+    InvalidLimit
+    Protocol
+    FrameSize
+    FlowControl
+
+function validate(borrow entries: List[Setting], from_client: Bool) -> Result[Bool, Fault]:
+    for item in entries:
+        if item.identifier == 2 and (item.value > 1 or (not from_client and item.value == 1)):
+            return Err(Fault.Protocol)
+        if item.identifier == 4 and item.value > 0x7fffffff:
+            return Err(Fault.FlowControl)
+        if item.identifier == 5 and (item.value < 16384 or item.value > 0xffffff):
+            return Err(Fault.Protocol)
+    return Ok(true)
+
+## Scan one SETTINGS frame. The default direction is client to server.
+public function scan(borrow data: Bytes, start: UInt[64] = 0, limit: UInt[24] = 16384, from_client: Bool = true) -> Result[Option[(Settings, UInt[64])], Fault]:
+    if limit < 16384:
+        return Err(Fault.InvalidLimit)
+    val header = match frame.scan_Header(data, start).map_error(_ => Fault.InvalidStart)?:
+        case None:
+            return Ok(None)
+        case Some((h, _)):
+            h
+    if header.kind != 4 or header.stream != 0:
+        return Err(Fault.Protocol)
+    val ack = (header.flags & 1) == 1
+    if header.size > limit or header.size % 6 != 0 or (ack and header.size != 0):
+        return Err(Fault.FrameSize)
+    val budget = 9 + (header.size as UInt[64])
+    val (wire, next) = match scan_Wire(data, start, budget).map_error(_ => Fault.FrameSize)?:
+        case None:
+            return Ok(None)
+        case Some(pair):
+            pair
+    validate(wire.entries, from_client)?
+    return Ok(Some((Settings(ack, wire.entries), next)))
+
+## By default encode for a server sending to its peer.
+public function encode(borrow message: Settings, limit: UInt[24] = 16384, from_client: Bool = false) -> Result[Bytes, Fault]:
+    if limit < 16384:
+        return Err(Fault.InvalidLimit)
+    val count = message.entries.length()
+    if count > (limit as UInt[64]) // 6 or (message.ack and count != 0):
+        return Err(Fault.FrameSize)
+    validate(message.entries, from_client)?
+    val size = (count * 6).try_as::[UInt[24]]().ok().ok_or(Fault.FrameSize)?
+    val flags: UInt[8] = if message.ack:
+        1
+    else:
+        0
+    return encode_Wire(Wire(frame.Header(size, 4, flags, 0, 0), message.entries)).ok_or(Fault.FrameSize)
+
+## Apply only SETTINGS_MAX_FRAME_SIZE. Unknown parameters have no effect.
+public function peer_limit(borrow message: Settings, current: UInt[24] = 16384) -> Result[UInt[24], Fault]:
+    if current < 16384:
+        return Err(Fault.InvalidLimit)
+    if message.ack and message.entries.length() != 0:
+        return Err(Fault.FrameSize)
+    var limit = current
+    for item in message.entries:
+        if item.identifier == 5:
+            if item.value < 16384 or item.value > 0xffffff:
+                return Err(Fault.Protocol)
+            limit = item.value.try_as::[UInt[24]]().ok().ok_or(Fault.Protocol)?
+    return Ok(limit)

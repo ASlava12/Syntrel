@@ -1,0 +1,47 @@
+import frame
+import settings
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val message = settings.Settings(false, [settings.Setting(5, 65535), settings.Setting(0xfffe, 7),
+        settings.Setting(5, 16385), settings.Setting(4, 0x7fffffff)])
+    val raw = settings.encode(message).ok().value_or(b"")
+    val ack = settings.Settings(true, [])
+    val reply = settings.encode(ack).ok().value_or(b"")
+    assert settings.scan(raw + reply) == Ok(Some((message, 33)))
+    assert settings.scan(raw + reply, 33) == Ok(Some((ack, 42)))
+    for i in range(0 as UInt[64], 33 as UInt[64]):
+        assert settings.scan(raw[:i]) == Ok(None)
+    assert settings.scan(raw, 34) == Err(settings.Fault.InvalidStart)
+    assert settings.scan(raw, limit = 100) == Err(settings.Fault.InvalidLimit)
+    assert settings.scan(raw[:4] + b"\x80\x80" + raw[6:]) == Ok(Some((message, 33)))
+    assert settings.scan(raw[:4] + b"\x01" + raw[5:9]) == Err(settings.Fault.FrameSize)
+    assert settings.scan(raw[:8] + b"\x01") == Err(settings.Fault.Protocol)
+    assert settings.scan(b"\x00\x00\x05" + raw[3:9]) == Err(settings.Fault.FrameSize)
+    assert settings.scan(b"\x00\x40\x02" + raw[3:9]) == Err(settings.Fault.FrameSize)
+    assert settings.scan(raw[:11] + b"\x00\x00\x3f\xff" + raw[15:]) == Err(settings.Fault.Protocol)
+    assert settings.scan(raw[:9] + b"\x00\x04\x80\x00\x00\x00" + raw[15:]) == Err(settings.Fault.FlowControl)
+    val push = settings.Settings(false, [settings.Setting(2, 1)])
+    assert settings.encode(push) == Err(settings.Fault.Protocol)
+    val client = settings.encode(push, from_client = true).ok().value_or(b"")
+    assert settings.scan(client) == Ok(Some((push, 15)))
+    assert settings.scan(client, from_client = false) == Err(settings.Fault.Protocol)
+    assert settings.encode(settings.Settings(true, message.entries)) == Err(settings.Fault.FrameSize)
+    assert settings.encode(settings.Settings(false, [settings.Setting(5, 0x1000000)])) == Err(settings.Fault.Protocol)
+    val received = match settings.scan(raw):
+        case Ok(Some((value, _))):
+            value
+        case _:
+            ack
+    val limit = settings.peer_limit(received).ok().value_or(16384)
+    assert limit == 16385
+    assert settings.peer_limit(ack, limit) == Ok(limit)
+    assert settings.peer_limit(settings.Settings(true, message.entries)) == Err(settings.Fault.FrameSize)
+    var body = b"x"
+    for i in range(0, 14):
+        body = body + body
+    val data = frame.Frame(0, 0, 1, body + b"x")
+    assert frame.encode(data) == Err(frame.Fault.TooLarge)
+    assert frame.encode(data, limit).is_ok()
+    stdout.write_bytes(raw + reply)?
+    return Ok(ExitStatus(0))

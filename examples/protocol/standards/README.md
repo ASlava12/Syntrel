@@ -8,7 +8,7 @@
 | [IPv6, RFC 8200 §3](https://www.rfc-editor.org/rfc/rfc8200.html#section-3) | [Пакет IPv6](ipv6.lsyn) с заголовком 40 байт и проверкой длины данных | Разбор заголовков расширений, сборка фрагментов, джамбограммы |
 | [IPv4, RFC 791 §3.1](https://www.rfc-editor.org/rfc/rfc791.html#section-3.1) | [Пакет](ipv4.lsyn) с переменной длиной заголовка, опциями и данными | Содержимое опций, проверка контрольной суммы и сборка фрагментов |
 | [UDP, RFC 768](https://www.rfc-editor.org/rfc/rfc768.html) | [Датаграмма](udp.lsyn) с длиной, включающей заголовок | Проверка контрольной суммы, джамбограммы |
-| [HTTP/2, RFC 9113 §4.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-4.1) | [Кадр Edge](../../edge/http/http2/frame.lsyn) с лимитом полезной нагрузки | Проверки отдельных типов кадров, HPACK, управление потоками и соединением |
+| [HTTP/2, RFC 9113 §4.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-4.1) | [Кадр Edge](../../edge/http/http2/frame.lsyn) с лимитом полезной нагрузки, [SETTINGS и ACK](../../edge/http/http2/settings.lsyn) по [§6.5](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5) | Другие типы кадров, HPACK, управление потоками и соединением |
 | [RTCP, RFC 3550 §6.4](https://www.rfc-editor.org/rfc/rfc3550.html#section-6.4) | [Отдельные отчёты SR и RR](rtcp.lsyn) с блоками статистики и меткой времени NTP | Дополнение, расширения профиля, другие типы пакетов и проверка состава всей датаграммы |
 | [RTP, RFC 3550 §5](https://www.rfc-editor.org/rfc/rfc3550.html#section-5) | [Пакет RTP v2](rtp.lsyn), до 15 идентификаторов CSRC, опциональное расширение, полезные данные и дополнение | Декодирование данных конкретных профилей, управление сеансом |
 | [NTPv4, RFC 5905 §6–7](https://www.rfc-editor.org/rfc/rfc5905.html#section-7.3) | [Заголовок](ntp.lsyn) в 48 байт с четырьмя метками времени. `read_v4` проверяет версию и режим клиента либо сервера | Расширения, аутентификация, выбор эры и синхронизация часов |
@@ -27,6 +27,7 @@ build-lsyn/compiler/syntrel start examples/protocol/standards/sizes_check.lsyn |
 build-lsyn/compiler/syntrel start examples/protocol/standards/paths_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/protocol/standards/lengths_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/edge/http/http2/check.lsyn | hexdump -C
+build-lsyn/compiler/syntrel start examples/edge/http/http2/settings_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/edge/http/websocket/check.lsyn
 ctest --test-dir build-lsyn -R '^cli_(binary_header|dns|edge_contract|edge_http)$' --output-on-failure
 ```
