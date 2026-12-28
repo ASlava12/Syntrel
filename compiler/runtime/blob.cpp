@@ -1,4 +1,5 @@
 #include "blob_storage.hpp"
+#include "blob_cache.hpp"
 #include "task_memory.hpp"
 #include "lang/blob_runtime.h"
 #include "lang/utf8.hpp"
@@ -14,11 +15,6 @@
 #include <memory>
 #include <stdexcept>
 
-struct syntrel_blob {
-    std::string data;
-    std::uint64_t refs{1};
-    syntrel_blob *previous{},*next{};
-};
 struct syntrel_blob_context {
     std::uint64_t maximum;
     syntrel_payload_account account;
@@ -30,9 +26,7 @@ struct syntrel_blob_context {
     std::array<std::unique_ptr<syntrel_blob>,16> spare{};
     unsigned available{};
     // Separate storage so an empty result never inherits a heap buffer.
-    static constexpr size_t max_cached_capacity=512;
-    std::array<std::unique_ptr<syntrel_blob>,4> buffers{};
-    unsigned victim{};
+    lang::detail::BlobCache buffers;
     lang::tcp::Context sockets{};
     std::shared_ptr<lang::files::Readers> streams{};
 };
@@ -46,12 +40,7 @@ bool fits(syntrel_blob_context* c,uint64_t size) {
     return true;
 }
 std::unique_ptr<syntrel_blob> take_node(syntrel_blob_context* c,uint64_t size) {
-    if (size>std::string{}.capacity() && size<=c->max_cached_capacity) {
-        for (auto& node:c->buffers) if (node) {
-            auto capacity=node->data.capacity();
-            if (size<=capacity && capacity<=2*size) return std::move(node);
-        }
-    }
+    if (auto node=c->buffers.take(size)) return node;
     return c->available?std::move(c->spare[--c->available]):std::make_unique<syntrel_blob>();
 }
 template<class Build>
@@ -76,7 +65,7 @@ void unlink(syntrel_blob_context* c,syntrel_blob* v) {
     if (v->next) v->next->previous=v->previous;
     auto capacity=v->data.capacity();
     const bool small=capacity<=std::string{}.capacity();
-    if (capacity>c->max_cached_capacity || (small && c->available==c->spare.size())) {
+    if (capacity>lang::detail::BlobCache::limit || (small && c->available==c->spare.size())) {
         delete v;
         return;
     }
@@ -84,10 +73,7 @@ void unlink(syntrel_blob_context* c,syntrel_blob* v) {
     v->refs=0;
     v->previous=v->next=nullptr;
     if (small) c->spare[c->available++].reset(v);
-    else {
-        for (auto& slot:c->buffers) if (!slot) { slot.reset(v); return; }
-        c->buffers[c->victim++%c->buffers.size()].reset(v);
-    }
+    else c->buffers.put(std::unique_ptr<syntrel_blob>(v));
 }
 // Specialize the common small batches while sharing the validation and
 // commit order with the general case. A null slot costs nothing.

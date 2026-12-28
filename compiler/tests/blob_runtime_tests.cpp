@@ -1,7 +1,9 @@
 #include "../runtime/blob_storage.hpp"
+#include "../runtime/blob_cache.hpp"
 #include "lang/blob_runtime.h"
 #include "lang/utf8.hpp"
 #include "lang/sequence.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <memory>
@@ -486,6 +488,43 @@ void fields() {
         check(syntrel_blob_live(ctx.get())==data.size() && syntrel_blob_peak(ctx.get())==data.size(),"zero payload allocation");
     }
 }
+void cache_limits() {
+    using lang::detail::BlobCache;
+    BlobCache cache;
+    auto put=[&](size_t size) {
+        auto node=std::make_unique<syntrel_blob>();
+        node->data.reserve(size);
+        auto capacity=node->data.capacity();
+        cache.put(std::move(node));
+        check(cache.capacity()<=BlobCache::limit,"cached strings stay within the shared budget");
+        return capacity;
+    };
+    auto large=put(384);
+    auto small=put(256);
+    auto chosen=cache.take(256);
+    check(chosen && chosen->data.capacity()==small && cache.capacity()==large,"smallest fitting buffer");
+    check(!cache.take(1) && !cache.take(64) && !cache.take(UINT64_MAX),"reject disproportionate sizes");
+    auto oversized=put(BlobCache::limit+1);
+    check(oversized>BlobCache::limit && cache.capacity()==large,"oversized release preserves the cache");
+    auto remaining=cache.take(384);
+    check(remaining && !cache.capacity(),"taking the last buffer resets accounting");
+    auto first=put(64);
+    auto second=put(128);
+    auto third=put(192);
+    auto fourth=put(256);
+    auto fifth=put(320);
+    check(cache.capacity()==second+third+fourth+fifth && first<second,"fifth buffer evicts oldest");
+    auto big=put(1792);
+    check(cache.capacity()==big && !cache.take(128),"one release can evict several buffers");
+    auto only=cache.take(1792);
+    check(only && !cache.capacity(),"eviction leaves no stale charge");
+    size_t kept=0;
+    for (unsigned i=0;i<4;++i) {
+        auto capacity=put(512);
+        kept=std::min(kept+1,BlobCache::limit/capacity);
+        check(cache.capacity()==kept*capacity,"account for string capacity including rounding");
+    }
+}
 void reuse() {
     auto owner=context(4096,8192);
     auto* c=owner.get();
@@ -570,6 +609,6 @@ void cursor() {
 
 }
 int main() {
-    try {unicode();json_strings();find_bytes();find_any();adopt();direct_transfers();single_transfers();ownership();encoding();sequences();fields();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {unicode();json_strings();find_bytes();find_any();adopt();direct_transfers();single_transfers();ownership();encoding();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }

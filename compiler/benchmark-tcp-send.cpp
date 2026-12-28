@@ -1,5 +1,5 @@
 // Single-threaded probe of ordinary scalar operator new calls in warmed-up
-// native TCP sends or reads (--receive). Link the files and blob runtime archives without LTO.
+// native TCP sends or reads (--receive or --mixed). Link the files and blob runtime archives without LTO.
 #include "lang/file_runtime.h"
 #include <cstdio>
 #include <cstdlib>
@@ -19,7 +19,8 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p,size_t) noexcept { std::free(p); }
 
 int main(int argc,char** argv) {
-    if (argc>2 || (argc==2 && std::strcmp(argv[1],"--receive"))) return 1;
+    const bool mixed=argc==2 && !std::strcmp(argv[1],"--mixed");
+    if (argc>2 || (argc==2 && !mixed && std::strcmp(argv[1],"--receive"))) return 1;
     auto* ctx=syntrel_blob_context_create(1024,4096);
     if (!ctx) return 1;
     auto* empty=syntrel_blob_from_bytes(ctx,nullptr,0,0);
@@ -46,9 +47,11 @@ int main(int argc,char** argv) {
     if (argc==2) {
         std::puts("bytes,rounds,allocations");
         unsigned char input[1024]{};
-        for (size_t size=64;size<=sizeof input;size*=2) {
-            for (unsigned i=0;i<=rounds;++i) {
-                if (i==1) allocations=0;
+        for (size_t fixed=64;fixed<=sizeof input;fixed*=2) {
+            const unsigned warmup=mixed?4:1;
+            for (unsigned i=0;i<rounds+warmup;++i) {
+                if (i==warmup) allocations=0;
+                const size_t size=mixed?(128u<<(i%4)):fixed;
                 input[size-1]=static_cast<unsigned char>(i);
                 if (::write(fd,input,size)!=static_cast<ssize_t>(size)) return 1;
                 uint64_t status=0,id=0;
@@ -58,7 +61,11 @@ int main(int argc,char** argv) {
                     std::memcmp(syntrel_blob_data(data),input,size) ||
                     syntrel_blob_release_one(ctx,data)!=SYNTREL_OK || syntrel_blob_live(ctx)!=3) return 1;
             }
-            std::printf("%zu,%u,%zu\n",size,rounds,allocations);
+            if (mixed) {
+                std::printf("128/256/512/1024,%u,%zu\n",rounds,allocations);
+                break;
+            }
+            std::printf("%zu,%u,%zu\n",fixed,rounds,allocations);
         }
         call(5,server,0);
         ::close(fd);
