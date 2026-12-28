@@ -242,8 +242,9 @@ function report(states: List[State], elapsed: UInt[64], stats: Bool, mixed: Bool
             tails.append(list.nth_sorted(state.times, n * 99 // 100)?)
     val size = all.length()
     val rate = ((size as Int) * 1000000000 + (elapsed as Int) // 2) // (elapsed as Int)
-    val median = millis(list.nth_sorted(all, size // 2)? as Int)
-    val p99 = millis(list.nth_sorted(all, size * 99 // 100)? as Int)
+    val (middle_ns, tail_ns) = list.nth_sorted_pair(all, size // 2, size * 99 // 100)?
+    val median = millis(middle_ns as Int)
+    val p99 = millis(tail_ns as Int)
     val summary = f"{size},{rate},{median},{p99}"
     var extra = ""
     if mixed:

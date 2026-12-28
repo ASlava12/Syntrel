@@ -46,3 +46,34 @@ for n in range(1 as UInt[64], 14 as UInt[64]):
     val order = list.sorted_by(records, r => r[0])
     for (i, row) in enumerate(order):
         assert list.nth_sorted_with(records, i, (a, b) => a[0] < b[0]) == Some(row)
+        if n <= 6:
+            for (j, other) in enumerate(order):
+                assert list.nth_sorted_pair_with(records, i, j, (a, b) => a[0] < b[0]) == Some((row, other))
+    assert list.median_bounds_with(records, (a, b) => a[0] < b[0]) == Some((order[(n - 1) // 2], order[n // 2]))
+
+assert list.nth_sorted_pair(empty, 0, 0).is_none()
+assert list.nth_sorted_pair(values, 0, 4).is_none()
+assert list.nth_sorted_pair(values, 18446744073709551615, 0).is_none()
+assert list.nth_sorted_pair(wide, 1, 0) == Some((wide[0], wide[1]))
+assert list.nth_sorted_pair(skewed, 15, 9) == Some((15, 9))
+assert list.nth_sorted_pair_with(rows, 2, 1, (a, b) => a.key < b.key) == Some((right, left))
+assert list.nth_sorted_pair_with(rows, 0, 3, (a, b) => b.key < a.key) == Some((rows[0], rows[2]))
+assert list.nth_sorted_pair_with(rows, 1, 1, (a, b) => a.key < b.key) == Some((left, left))
+assert rows == [Entry(9, "tail"), left, Entry(0, "head"), right]
+
+var large: List[UInt[64]] = []
+for k in range(0 as UInt[64], 101 as UInt[64]):
+    large.append((k * 17 + 3) % 101)
+assert list.nth_sorted_pair(large, 50, 99) == Some((50, 99))
+assert list.median_bounds(large) == Some((50, 50))
+
+# Equal endpoints repeatedly leave almost all items on the same side.
+var mirrored: List[(UInt[64], UInt[64])] = []
+for k in range(0 as UInt[64], 101 as UInt[64]):
+    if k <= 50:
+        mirrored.append((k, k))
+    else:
+        mirrored.append((100 - k, k))
+assert list.nth_sorted_pair_with(mirrored, 50, 51, (a, b) => a[0] < b[0]) == Some((mirrored[25], mirrored[75]))
+assert list.nth_sorted_pair_with(mirrored, 99, 2, (a, b) => a[0] < b[0]) == Some((mirrored[51], mirrored[1]))
+assert list.nth_sorted_pair_with(mirrored, 100, 0, (a, b) => false) == Some((mirrored[100], mirrored[0]))

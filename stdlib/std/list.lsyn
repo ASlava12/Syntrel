@@ -186,17 +186,27 @@ public function sorted_with[T](values: List[T], before: (T, T) -> Bool effects [
 public function sorted[T](values: List[T]) -> List[T]:
     return sorted_with(values, (a, b) => a < b)
 
-## Return the item at zero-based index in stable sorted order, or None outside the list.
-## The comparison must define a strict weak ordering.
-public function nth_sorted_with[T](values: List[T], index: UInt[64], before: (T, T) -> Bool effects []) -> Option[T]:
-    if index >= values.length():
-        return None
+# The ranks are ordered and in bounds. Recursion only occurs when they
+# separate, with identical ranks in each child, so depth is at most two.
+function select_pair[T](values: List[T], first: UInt[64], last: UInt[64], before: (T, T) -> Bool effects []) -> Option[(T, T)]:
     var items = values
-    var rank = index
+    var lo = first
+    var hi = last
     var skew: UInt[64] = 0
     while items.length() > 1:
         val n = items.length()
-        val pivot = items[n // 2]
+        var pivot = items[n // 2]
+        if n >= 32:
+            # Use the median of three without rearranging equal records.
+            var a = items[0]
+            var b = items[n - 1]
+            if before(b, a):
+                a = b
+                b = items[0]
+            if before(pivot, a):
+                pivot = a
+            elif before(b, pivot):
+                pivot = b
         var lower: List[T] = []
         var upper: List[T] = []
         for item in items:
@@ -204,30 +214,63 @@ public function nth_sorted_with[T](values: List[T], index: UInt[64], before: (T,
                 lower.append(item)
             elif before(pivot, item):
                 upper.append(item)
+        val start = lower.length()
         val stop = n - upper.length()
-        # Even a malformed comparator must not leave the same list forever.
-        if stop == lower.length():
+        if stop == start:
             return None
-        if rank < lower.length():
+        if hi < start:
             items = lower
-        elif rank >= stop:
-            rank -= stop
+        elif lo >= stop:
+            lo -= stop
+            hi -= stop
             items = upper
         else:
-            # Equivalent records keep their input order, including the pivot.
-            rank -= lower.length()
-            for item in items:
-                if not before(item, pivot) and not before(pivot, item):
-                    if rank == 0:
-                        return Some(item)
-                    rank -= 1
-            return None
-        # Bound the cost even when the middle pivot repeatedly picks an extreme.
+            var a = pivot
+            var b = pivot
+            if lo < start:
+                a = select_pair(lower, lo, lo, before)?[0]
+            if hi >= stop:
+                b = select_pair(upper, hi - stop, hi - stop, before)?[0]
+            # Visit equivalent records in input order only when needed.
+            if lo >= start or hi < stop:
+                var pos = start
+                for item in items:
+                    if not before(item, pivot) and not before(pivot, item):
+                        if pos == lo:
+                            a = item
+                        if pos == hi:
+                            b = item
+                        if pos == hi or (pos == lo and hi >= stop):
+                            break
+                        pos += 1
+            return Some((a, b))
         if items.length() > n - n // 4:
             skew += 1
             if skew == 4:
-                return Some(sorted_with(items, before)[rank])
-    return Some(items[0])
+                val ordered = sorted_with(items, before)
+                return Some((ordered[lo], ordered[hi]))
+    return Some((items[0], items[0]))
+
+## Select two zero-based positions in stable sorted order. Preserve the requested order.
+## Return None if either index is outside the list. Use a strict weak ordering.
+public function nth_sorted_pair_with[T](values: List[T], first: UInt[64], second: UInt[64], before: (T, T) -> Bool effects []) -> Option[(T, T)]:
+    if first >= values.length() or second >= values.length():
+        return None
+    if first <= second:
+        return select_pair(values, first, second, before)
+    val (a, b) = select_pair(values, second, first, before)?
+    return Some((b, a))
+
+## Return two items at the requested zero-based positions in ascending order, or None.
+public function nth_sorted_pair[T](values: List[T], first: UInt[64], second: UInt[64]) -> Option[(T, T)]:
+    return nth_sorted_pair_with(values, first, second, (a, b) => a < b)
+
+## Return the item at zero-based index in stable sorted order, or None outside the list.
+## The comparison must define a strict weak ordering.
+public function nth_sorted_with[T](values: List[T], index: UInt[64], before: (T, T) -> Bool effects []) -> Option[T]:
+    if index >= values.length():
+        return None
+    return Some(select_pair(values, index, index, before)?[0])
 
 ## Return the item at zero-based index in ascending order, or None outside the list.
 public function nth_sorted[T](values: List[T], index: UInt[64]) -> Option[T]:
@@ -239,8 +282,7 @@ public function median_bounds_with[T](values: List[T], before: (T, T) -> Bool ef
     val n = values.length()
     if n == 0:
         return None
-    val ordered = sorted_with(values, before)
-    return Some((ordered[(n - 1) // 2], ordered[n // 2]))
+    return select_pair(values, (n - 1) // 2, n // 2, before)
 
 ## Return the central pair in ascending order without averaging or rounding.
 ## An empty list returns None. Odd lengths return the middle item twice.
