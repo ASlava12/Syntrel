@@ -1,6 +1,7 @@
 #pragma once
 #include "lang/utf8.hpp"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <utility>
 #include <cstdint>
@@ -17,19 +18,26 @@ inline bool eq_ignore_ascii_case(std::string_view left,std::string_view right) {
     if (left.size()!=right.size()) return false;
 #if defined(__clang__) || defined(__GNUC__)
     using Block=unsigned char __attribute__((vector_size(16)));
-    if (left.size()>=sizeof(Block)) {
-        auto folded=[](const char* p) {
-            Block bytes;
-            std::memcpy(&bytes,p,sizeof(bytes));
-            // Unsigned subtraction wraps bytes below 'A' outside 0..25.
-            auto upper=(bytes-'A')<=('Z'-'A');
-            return bytes | (std::bit_cast<Block>(upper) & 32);
-        };
-        auto same=[&](std::size_t offset) {
-            auto diff=folded(left.data()+offset)^folded(right.data()+offset);
-            std::uint64_t halves[2];
-            std::memcpy(halves,&diff,sizeof(diff));
+    auto folded=[](auto bytes) {
+        // Unsigned subtraction wraps bytes below 'A' outside 0..25.
+        auto upper=(bytes-'A')<=('Z'-'A');
+        return bytes | (std::bit_cast<decltype(bytes)>(upper) & 32);
+    };
+    auto equal=[&](auto a,auto b) {
+        auto diff=folded(a)^folded(b);
+        if constexpr (sizeof(diff)==4) return !std::bit_cast<std::uint32_t>(diff);
+        else if constexpr (sizeof(diff)==8) return !std::bit_cast<std::uint64_t>(diff);
+        else {
+            auto halves=std::bit_cast<std::array<std::uint64_t,2>>(diff);
             return !(halves[0] | halves[1]);
+        }
+    };
+    if (left.size()>=sizeof(Block)) {
+        auto same=[&](std::size_t offset) {
+            Block a,b;
+            std::memcpy(&a,left.data()+offset,sizeof(a));
+            std::memcpy(&b,right.data()+offset,sizeof(b));
+            return equal(a,b);
         };
         // A final unaligned block may overlap the previous one but never
         // crosses the end of either view, including bounded Bytes ranges.
@@ -37,9 +45,24 @@ inline bool eq_ignore_ascii_case(std::string_view left,std::string_view right) {
         for (std::size_t i=0;i<last;i+=sizeof(Block)) if (!same(i)) return false;
         return same(last);
     }
-#endif
+    // Pack the first and last half-block into one register, even when
+    // they overlap. Both loads stay inside the view.
+    auto ends=[](std::string_view view,auto bytes) {
+        constexpr auto half=sizeof(bytes)/2;
+        std::memcpy(&bytes,view.data(),half);
+        std::memcpy(reinterpret_cast<char*>(&bytes)+half,view.data()+view.size()-half,half);
+        return bytes;
+    };
+    if (left.size()<2) return left.empty() || ascii_lower(left.front())==ascii_lower(right.front());
+    using Tiny=unsigned char __attribute__((vector_size(4)));
+    using Small=unsigned char __attribute__((vector_size(8)));
+    if (left.size()>=8) return equal(ends(left,Block{}),ends(right,Block{}));
+    if (left.size()>=4) return equal(ends(left,Small{}),ends(right,Small{}));
+    return equal(ends(left,Tiny{}),ends(right,Tiny{}));
+#else
     return std::equal(left.begin(),left.end(),right.begin(),
         [](char a,char b){return ascii_lower(a)==ascii_lower(b);});
+#endif
 }
 
 inline bool eq_ignore_ascii_case(std::string_view left,std::string_view right,

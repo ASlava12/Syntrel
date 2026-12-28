@@ -8,8 +8,12 @@ import time
 apps = [("before", Path(sys.argv[1]).resolve()), ("after", Path(sys.argv[2]).resolve())]
 out = csv.writer(sys.stdout, lineterminator="\n")
 out.writerow(["length", "case", "pair", "build", "ns_per_call"])
-for n, mode in [(4, "match"), (16, "match"), (17, "match"), (32, "match"),
-                (64, "match"), (256, "match"), (64, "first"), (64, "last")]:
+cases = [(4, "match"), (16, "match"), (17, "match"), (32, "match"),
+         (64, "match"), (256, "match"), (64, "first"), (64, "last")]
+if sys.argv[3:] == ["--short"]:
+    cases = [(n, "match") for n in [*range(1, 18), 32, 64, 256]]
+    cases += [(n, mode) for n in (4, 7, 8, 15, 64) for mode in ("first", "last")]
+for n, mode in cases:
     pattern = ("Content-Encoding" * 16)[:n]
     value = pattern.swapcase()
     if mode == "first":

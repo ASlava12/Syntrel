@@ -119,13 +119,22 @@ void unicode() {
 void ascii_comparison() {
     using lang::sequence::eq_ignore_ascii_case;
     auto fold=[](int n) {return n>=65 && n<=90?n+32:n;};
-    std::string left(32,'A'),right(32,'a');
-    for (int a=0;a<256;++a) for (int b=0;b<256;++b) {
-        auto i=(a+3*b)%32;
-        left[i]=static_cast<char>(a);
-        right[i]=static_cast<char>(b);
-        check(eq_ignore_ascii_case(left,right)==(fold(a)==fold(b)),"all ASCII fold pairs");
-        left[i]='A';right[i]='a';
+    for (size_t n:{1,2,3,4,7,8,15,16,32}) {
+        // Exact allocations let ASan detect reads past short inputs even
+        // when a std::string would have spare capacity.
+        auto left=std::make_unique<char[]>(n);
+        auto right=std::make_unique<char[]>(n);
+        std::fill_n(left.get(),n,'A');
+        std::fill_n(right.get(),n,'a');
+        std::string_view x(left.get(),n),y(right.get(),n);
+        check(!eq_ignore_ascii_case(x,y.substr(1)),"unequal ASCII lengths");
+        for (int a=0;a<256;++a) for (int b=0;b<256;++b) {
+            auto i=(a+3*b)%n;
+            left[i]=static_cast<char>(a);
+            right[i]=static_cast<char>(b);
+            check(eq_ignore_ascii_case(x,y)==(fold(a)==fold(b)),"all ASCII fold pairs");
+            left[i]='A';right[i]='a';
+        }
     }
     for (size_t n=0;n<=81;++n) {
         std::string pattern(n,'Z');
