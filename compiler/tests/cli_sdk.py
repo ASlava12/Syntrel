@@ -108,7 +108,8 @@ def smoke(root, work):
     edge = sample.parent / "edge/src"
     generator = edge.parent / "http/contract/generate.lsyn"
     assert run(cli, "start", generator).stdout == (edge / "http1_request.lsyn").read_bytes()
-    run(cli, "check", "--package", edge / "package.nlpkg", edge / "h2_local.lsyn")
+    for entry in ("h2_local.lsyn", "ws_local.lsyn"):
+        run(cli, "check", "--package", edge / "package.nlpkg", edge / entry)
     standards = sample.parent / "protocol/standards"
     assert run(cli, "start", standards / "sdp_profile.lsyn").stdout == (standards / "sdp_line.lsyn").read_bytes()
     assert run(cli, "start", standards / "sdp_check.lsyn").stdout == b"ok\n"

@@ -1,0 +1,76 @@
+module ws
+import offer
+import response
+import session
+import frame
+
+# The HTTP worker checks the route and owner before calling this function.
+public function upgrade(borrow header: Bytes, borrow origin: Bytes) -> Option[Bytes]:
+    if case Some((request, _)) = offer.scan(header + b"\r\n\r\n").ok()?:
+        if request.origin == Some(origin):
+            return Some(response.accept(request)?.header)
+    return None
+
+const MAX_MESSAGE: UInt[64] = 65536
+
+public struct Client:
+    module var state: session.State = session.create(MAX_MESSAGE)
+    module var buffer: Bytes = b""
+    module var offset: UInt[64] = 0
+
+public struct Output:
+    data: Bytes
+    finish: Bool
+    resume: Bool
+
+function stop(code: UInt[16]) -> Output:
+    return Output(frame.encode_server(frame.Frame(true, 8, code.to_be_bytes())).value_or(b""), true, false)
+
+## One write per event. Resume buffered frames only after the write drains.
+public function echo(inout client: Client, borrow input: Bytes) -> Output:
+    val held = client.buffer.byte_length() - client.offset
+    if held > MAX_MESSAGE + 14 + 16384 or input.byte_length() > MAX_MESSAGE + 14 + 16384 - held:
+        return stop(1009)
+    # Sent resumes the same buffer without copying the suffix for every frame.
+    var cursor = client.offset
+    var data = client.buffer
+    if not input.is_empty():
+        if held == 0:
+            data = input
+        else:
+            data = client.buffer[cursor:] + input
+        cursor = 0
+    client.buffer = b""
+    client.offset = 0
+    while cursor < data.byte_length():
+        match session.receive(inout client.state, data, cursor):
+            case session.Step.NeedMore:
+                client.buffer = data[cursor:]
+                return Output(b"", false, false)
+            case session.Step.Failed(_, reply):
+                return Output(reply, true, false)
+            case session.Step.Closed:
+                return Output(b"", true, false)
+            case session.Step.Consumed(event, next):
+                cursor = next
+                var wire = b""
+                match event:
+                    case session.Event.TextMessage(value):
+                        wire = frame.encode_server(frame.Frame(true, 1, value.encode_utf8())).value_or(b"")
+                    case session.Event.BinaryMessage(value):
+                        wire = frame.encode_server(frame.Frame(true, 2, value)).value_or(b"")
+                    case session.Event.Ping(reply):
+                        wire = reply
+                    case session.Event.Pong(_) | session.Event.Progress:
+                        continue
+                    case session.Event.Close(_, reply):
+                        return Output(reply, true, false)
+                if cursor < data.byte_length():
+                    client.buffer = data
+                    client.offset = cursor
+                return Output(wire, false, cursor < data.byte_length())
+    return Output(b"", false, false)
+
+## Route removal ends the session at the next network event.
+public function revoke() -> Output:
+    return stop(1008)

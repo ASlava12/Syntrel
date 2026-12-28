@@ -1,0 +1,139 @@
+"""Loopback HTTP/1.1 + WebSocket, including reload and a bounded echo path."""
+from pathlib import Path
+import json
+import select
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+cli = Path(sys.argv[1]).resolve()
+src = Path(__file__).resolve().parents[2] / "examples/edge/src"
+origin = b"https://alpha.test"
+sites = [dict(host=host, owner=owner, routes=[dict(path="/", body="home"),
+                                              dict(path="/chat", body="chat")])
+         for host, owner in [("alpha.test", "alice"), ("beta.test", "bob")]]
+request = (b"GET /chat HTTP/1.1\r\nHost: ALPHA.test\r\nUpgrade: websocket\r\n"
+           b"Connection: Upgrade\r\nOrigin: " + origin +
+           b"\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+reply = (b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+         b"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+
+
+def packet(op, data=b"", masked=True):
+    size = len(data)
+    length = min(size, 126) if size < 65536 else 127
+    head = bytes([op, length | (128 if masked else 0)])
+    if length >= 126:
+        head += size.to_bytes(2 if length == 126 else 8, "big")
+    if not masked:
+        return head + data
+    key = b"\x37\xfa\x21\x3d"
+    return head + key + bytes(b ^ key[i % 4] for i, b in enumerate(data))
+
+
+def read(peer, n):
+    result = bytearray()
+    while len(result) < n:
+        part = peer.recv(n - len(result))
+        assert part, (len(result), n, result[:150])
+        result.extend(part)
+    return bytes(result)
+
+
+def connect(addr):
+    return socket.create_connection(addr, timeout=7)
+
+
+def upgrade(peer):
+    peer.sendall(request)
+    assert read(peer, len(reply)) == reply
+
+
+def line(server):
+    assert select.select([server.stdout], [], [], 15)[0], "no server notification"
+    return server.stdout.readline().strip()
+
+
+def exercise(addr, server, manifest, native):
+    for bad in [request.replace(b"ALPHA", b"beta"), request.replace(b"/chat", b"/"),
+                request.replace(origin, b"https://other.test"), request.replace(origin, b"null"),
+                request.replace(b"Origin: " + origin + b"\r\n", b"")]:
+        with connect(addr) as peer:
+            peer.sendall(bad)
+            assert read(peer, 12) == b"HTTP/1.1 403"
+    with connect(addr) as peer:
+        # A normal request and an upgrade can share a keep-alive connection.
+        peer.sendall(b"GET / HTTP/1.1\r\nHost: alpha.test\r\n\r\n" + request[:21])
+        with peer.makefile("rb", buffering=0) as stream:
+            assert stream.readline().startswith(b"HTTP/1.1 200")
+            while True:
+                field = stream.readline()
+                assert field
+                if field == b"\r\n":
+                    break
+            assert read(peer, 11) == b"Hello, home"
+        peer.sendall(request[21:])
+        assert read(peer, len(reply)) == reply
+        tree = "🌳".encode()
+        message = packet(1, tree[:2]) + packet(137, b"hi") + packet(128, tree[2:])
+        peer.sendall(message[:3])
+        peer.sendall(message[3:] + packet(130, b"\xff"))
+        expected = packet(138, b"hi", False) + packet(129, tree, False) + packet(130, b"\xff", False)
+        assert read(peer, len(expected)) == expected
+        if native:
+            peer.sendall(packet(129, b"x") * 256)
+            assert read(peer, 768) == packet(129, b"x", False) * 256
+            data = bytes(range(256)) * 256
+            peer.sendall(packet(130, data))
+            expected = packet(130, data, False)
+            assert read(peer, len(expected)) == expected
+        peer.sendall(packet(136, b"\x03\xe8"))
+        assert read(peer, 4) == b"\x88\x02\x03\xe8" and peer.recv(1) == b""
+    with connect(addr) as peer:
+        upgrade(peer)
+        peer.sendall(b"\x82\xff" + (65537).to_bytes(8, "big") + bytes(4))
+        assert read(peer, 4) == b"\x88\x02\x03\xf1" and peer.recv(1) == b""
+    if native:
+        with connect(addr) as peer:
+            upgrade(peer)
+            start = time.monotonic()
+            assert peer.recv(1) == b""
+            assert time.monotonic() - start >= 4
+    with connect(addr) as peer:
+        upgrade(peer)
+        peer.sendall(b"\x81\x00")
+        assert read(peer, 4) == b"\x88\x02\x03\xea" and peer.recv(1) == b""
+    with connect(addr) as peer:
+        upgrade(peer)
+        candidate = manifest.with_suffix(".next")
+        candidate.write_text(json.dumps([dict(sites[0], owner="bob"), sites[1]]))
+        candidate.replace(manifest)
+        assert line(server) == b"reloaded"
+        peer.sendall(packet(129, b"hi"))
+        assert read(peer, 4) == b"\x88\x02\x03\xf0" and peer.recv(1) == b""
+    with connect(addr) as peer:
+        peer.sendall(request)
+        assert read(peer, 12) == b"HTTP/1.1 403"
+
+
+with tempfile.TemporaryDirectory() as directory:
+    work = Path(directory)
+    app = work / "ws"
+    manifest = work / "sites.json"
+    program = ["--package", src / "package.nlpkg", src / "ws_local.lsyn"]
+    subprocess.run([cli, "build", *program[:2], "-O2", program[2], app], check=True, timeout=60)
+    for invalid in ("null", "https://alpha.test/path", "https://alice@alpha.test", "*"):
+        rejected = subprocess.run([app, manifest, "alpha.test", "/chat", invalid, "alice"], timeout=5)
+        assert rejected.returncode == 64
+    for command in [[app], [cli, "start", *program], [cli, "start-jit", *program]]:
+        manifest.write_text(json.dumps(sites))
+        with subprocess.Popen([*command, manifest, "alpha.test", "/chat", origin.decode(), "alice"],
+                              stdout=subprocess.PIPE) as server:
+            try:
+                host, port = line(server).split(b":")
+                assert host == b"127.0.0.1"
+                exercise(("127.0.0.1", int(port)), server, manifest, command == [app])
+            finally:
+                server.terminate()

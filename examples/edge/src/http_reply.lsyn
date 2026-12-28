@@ -1,0 +1,18 @@
+module http_reply
+import http1
+import http1_range
+from sites import Request, answer_tagged, Config
+
+# Both single and pipelined responses must select the same representation.
+public function prepare(borrow active: Config, borrow request: http1.Request) -> (Bytes, Bytes):
+    val (reply, tag) = answer_tagged(active.table, active.proofs, Request(request.host, request.path, false, None))
+    if reply.status == 200:
+        if case Some(head) = request.conditional_response(tag):
+            return (head, b"")
+        if case Some(value) = request.range_value:
+            if case Some(parts) = http1_range.response(value, reply.body, request.close, tag, request.if_range):
+                return parts
+    val header = active.headers.header(reply.status, reply.body, request.close, tag)
+    if request.method == "HEAD":
+        return (header, b"")
+    return (header, reply.body.encode_utf8())

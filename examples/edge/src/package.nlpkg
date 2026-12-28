@@ -1,3 +1,4 @@
 package edge
 version 0.1.0
 dependency h2 0.1.0 ../http/http2/package.nlpkg
+dependency websocket 0.1.0 ../http/websocket/package.nlpkg

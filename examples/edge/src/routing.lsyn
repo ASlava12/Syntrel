@@ -115,6 +115,12 @@ public function add_site(inout draft: Snapshot, host: Text, owner: Text, table: 
         return Err(Problem.DuplicateHost)
     return Ok(())
 
+## Check the active grant as well as the route before upgrading a peer.
+public function owns_route(borrow current: Snapshot, host: Text, path: Text, owner: Text) -> Bool:
+    if case Some(site) = current.sites.get(host):
+        return site.owner == owner and site.routes.contains(path)
+    return false
+
 # Exact matches on pre-parsed request fields. No implicit default tenant.
 public function dispatch(borrow current: Snapshot, sni: Text, host: Text, path: Text) -> Response:
     effects []

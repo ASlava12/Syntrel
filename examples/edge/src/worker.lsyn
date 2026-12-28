@@ -1,9 +1,9 @@
 from std import json, net, reader
 import http1
-import http1_range
+from http_reply import prepare
 from std.collections import Map
 from reload import Service, local_http
-from sites import Request, Ready, answer, answer_tagged, Config, load
+from sites import Request, Ready, answer, Config, load
 
 enum Pending:
     Reading(buffer: reader.FrameBuffer)
@@ -11,20 +11,6 @@ enum Pending:
 
 const BATCH_RESPONSES: UInt[64] = 8
 const BATCH_BYTES: UInt[64] = 16384
-
-# Both single and pipelined responses must select the same representation.
-function prepare(borrow active: Config, borrow request: http1.Request) -> (Bytes, Bytes):
-    val (reply, tag) = answer_tagged(active.table, active.proofs, Request(request.host, request.path, false, None))
-    if reply.status == 200:
-        if case Some(head) = request.conditional_response(tag):
-            return (head, b"")
-        if case Some(value) = request.range_value:
-            if case Some(parts) = http1_range.response(value, reply.body, request.close, tag, request.if_range):
-                return parts
-    val header = active.headers.header(reply.status, reply.body, request.close, tag)
-    if request.method == "HEAD":
-        return (header, b"")
-    return (header, reply.body.encode_utf8())
 
 # Only enter this path if the same read already contains more request bytes.
 # Bound work per event and never wait for the next frame to flush a reply.

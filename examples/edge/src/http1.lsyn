@@ -33,7 +33,7 @@ public function parse(raw: Text) -> Option[Request]:
     val bytes = raw.encode_utf8()
     return parse_bytes(bytes, 0, bytes.byte_length())
 
-function parse_bytes(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Request]:
+public function parse_bytes(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Request]:
     val req = parse_preconditions(raw, begin, end)?
     var selected: Option[Bytes] = None
     var condition: Option[Bytes] = None
@@ -110,6 +110,8 @@ function prefix(status: Int, close: Bool) -> Text:
     val reason = match status:
         case 200:
             "OK"
+        case 403:
+            "Forbidden"
         case 404:
             "Not Found"
         case 405:
