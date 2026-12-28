@@ -220,7 +220,7 @@ syntrel run examples/working/sequences.lsyn first ''
 
 [Накопительная сумма](../examples/working/running_total.lsyn) сохраняет исходные числа и обновляет итоги через [индексное присваивание списку](implementation.md#индексная-запись-и-конкатенация-списков-adr-184).
 
-[Подсчёт частот](../examples/working/frequencies.lsyn) использует [словарь из std.collections](implementation.md#словари-и-множества-adr-185) и выводит слова в порядке ключей.
+[Подсчёт частот](../examples/working/frequencies.lsyn) использует [frequencies из std.collections](implementation.md#поиск-примеров-по-задаче-adr-806) и выводит слова в порядке ключей. Для подсчёта по вычисляемому ключу есть frequencies_by. Функции unique и unique_by удаляют повторы и сохраняют порядок первых появлений. Выполните `syntrel find --example std.collections.unique_by`, чтобы получить готовый пример.
 
 [Коды HTTP](../examples/working/status_codes.lsyn) используют [литерал словаря](implementation.md#литералы-словарей-adr-186) с выводом типов ключей и значений.
 

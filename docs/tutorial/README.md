@@ -2153,7 +2153,39 @@ from std.bytes import base64_decode
 assert base64_decode(b"YQ==") == Some(b"a")
 ```
 
-Сохраните пример в main.lsyn и запустите `syntrel start`. Для поиска примера протокола попробуйте `syntrel find coap`. Совпадать должны все слова. Регистр латинских букв ASCII не важен.
+Сохраните пример в main.lsyn и запустите `syntrel start`. Для поиска примера протокола попробуйте `syntrel find coap`. Совпадать должны все слова. Поиск использует простое сопоставление Unicode без учёта регистра.
+
+### Как найти пример по задаче
+
+Попробуйте `syntrel find "посчитать частоту слов"` или `syntrel find "count words"`. Поиск учитывает названия, комментарии и словарь задач. Если у функции есть готовый пример, в выводе будет команда для его получения.
+
+В пустом каталоге выполните следующие команды.
+
+```sh
+syntrel find --example std.collections.frequencies > counts.lsyn
+syntrel start counts.lsyn
+```
+
+Программа проверяет результат через `assert` и при успехе ничего не печатает. Чтобы увидеть частоты, добавьте в конец файла следующий цикл.
+
+```syntrel
+for (word, count) in counts.entries():
+    console.write_line(f"{word}: {count}")?
+```
+
+Функция `frequencies` возвращает индекс с количеством вхождений каждого значения. Метод `entries()` выдаёт пары в порядке ключей. Для подсчёта по вычисляемому ключу используйте `frequencies_by`.
+
+```syntrel
+from std.collections import frequencies_by, unique, unique_by
+
+val names = ["Anna", "Bob", "ANNA", "Bob"]
+val counts = frequencies_by(names, name => name.ascii_lower())
+assert counts.get("anna") == Some(2)
+assert unique(names) == ["Anna", "Bob", "ANNA"]
+assert unique_by(names, name => name.ascii_lower()) == ["Anna", "Bob"]
+```
+
+Функции `unique` и `unique_by` сохраняют первое значение для каждого ключа в порядке обхода. Все четыре функции обходят конечный источник один раз. Ключи должны поддерживать согласованное сравнение и равенство. Для обработки бесконечного потока сначала ограничьте выборку. Метод `ascii_lower()` меняет только латинские буквы ASCII.
 
 ### Как найти метод и понять, меняет ли он значение
 

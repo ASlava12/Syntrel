@@ -1,0 +1,7 @@
+# std.bytes.base64_decode
+# декодировать разобрать base64 в байты decode base64 bytes
+
+from std.bytes import base64_decode
+
+assert base64_decode(b"YQ==") == Some(b"a")
+assert base64_decode(b"???") == None

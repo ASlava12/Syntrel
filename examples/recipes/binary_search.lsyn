@@ -1,0 +1,8 @@
+# std.list.binary_search
+# двоичный бинарный поиск найти индекс первого вхождения в отсортированном списке binary search sorted list first index
+
+from std.list import binary_search
+
+val numbers = [1, 3, 3, 7]
+assert binary_search(numbers, 3) == Some(1)
+assert binary_search(numbers, 4) == None

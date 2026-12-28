@@ -1,0 +1,8 @@
+# std.collections.frequencies
+# посчитать подсчитать частоту частоты слов в списке количество вхождений элементов гистограмма словарь частот для списка count words frequency occurrences histogram list
+
+from std.collections import frequencies
+
+val counts = frequencies(["red", "blue", "red"])
+assert counts.get("red") == Some(2)
+assert counts.get("green") == None

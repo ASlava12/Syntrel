@@ -1,0 +1,7 @@
+# std.collections.frequencies_by
+# посчитать частоты по ключу сгруппировать подсчитать группы без учёта регистра count occurrences by key ignore case group sizes
+
+from std.collections import frequencies_by
+
+val counts = frequencies_by(["A", "B", "a"], name => name.ascii_lower())
+assert counts.get("a") == Some(2)

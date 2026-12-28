@@ -335,3 +335,29 @@ extend[K, V] Index[K, V]:
         page[i] = (key, value)
         self.pages[pos] = page
         return true
+
+## Count occurrences of each ordered key in a finite iterable. Evaluate key once per item.
+public function frequencies_by[T, K, S: Iterable[C], C: Iterator[T]](source: S, key: (T) -> K effects []) -> Index[K, UInt[64]]:
+    var counts: Index[K, UInt[64]] = Index()
+    for item in source:
+        val k = key(item)
+        val count = counts.get(k).value_or(0)
+        ignore counts.put(k, count + 1)
+    return counts
+
+## Count occurrences of each value. The index snapshot is ordered by value.
+public function frequencies[S: Iterable[C], C: Iterator[T], T](source: S) -> Index[T, UInt[64]]:
+    return frequencies_by(source, item => item)
+
+## Keep the first item for each ordered key in traversal order.
+public function unique_by[T, K, S: Iterable[C], C: Iterator[T]](source: S, key: (T) -> K effects []) -> List[T]:
+    var seen: Index[K, Bool] = Index()
+    var result: List[T] = []
+    for item in source:
+        if seen.insert(key(item), true):
+            result.append(item)
+    return result
+
+## Remove duplicates without reordering the first occurrences.
+public function unique[S: Iterable[C], C: Iterator[T], T](source: S) -> List[T]:
+    return unique_by(source, item => item)

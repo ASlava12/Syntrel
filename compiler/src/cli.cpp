@@ -2376,6 +2376,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel init [directory]\n"
              <<"  syntrel find <term>...\n"
              <<"  syntrel find --tsv [term...]\n"
+             <<"  syntrel find --example <term>...\n"
              <<"  syntrel --version [--json]\n"
              <<"  --trace on check, repl, test, run, jit, start, start-jit or build shows up to 32 callers on failure\n"
              <<"  syntrel repl [--steps N] [--jit] [--root directory]\n"
@@ -2426,6 +2427,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
     if (command=="find") out<<"  Search public standard declarations and protocol examples offline. All terms must match.\n"
+        "  Use --example to print one runnable program without executing it.\n"
         "  Kinds: std, method, associated, core (no import), profile. Search for Map.put or Option.map.\n"
         "  TSV columns: kind, name, import or path, declaration or scope, note or exclusions.\n";
     if (command=="init") out<<"  Create main.lsyn here or in a new directory. Existing entries are preserved.\n";
@@ -2468,13 +2470,17 @@ int main(int argc,char** argv) {
         }
         if (driver=="find") {
             const bool tsv=argc>2 && std::string_view(argv[2])=="--tsv";
+            const bool example=argc>2 && std::string_view(argv[2])=="--example";
             std::vector<std::string> terms;
-            for (int i=tsv?3:2;i<argc;++i) {
+            for (int i=(tsv || example)?3:2;i<argc;++i) {
                 if (!*argv[i] || argv[i][0]=='-') { usage(); return 2; }
-                terms.push_back(catalog::fold(argv[i]));
+                std::istringstream words(argv[i]);
+                std::string word;
+                if (!(words>>word)) { usage(); return 2; }
+                do { terms.push_back(catalog::fold(word)); } while (words>>word);
             }
             if (terms.empty() && !tsv) { usage(); return 2; }
-            catalog::find(std::cout,terms,tsv);
+            catalog::find(std::cout,terms,tsv,example);
             return 0;
         }
         if (driver=="init") {

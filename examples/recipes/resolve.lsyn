@@ -1,0 +1,6 @@
+# std.uri.resolve
+# разрешить относительную ссылку получить абсолютный адрес url uri resolve relative link absolute url
+
+from std.uri import resolve
+
+assert resolve(b"https://example.org/a/b", b"../c") == Some(b"https://example.org/c")

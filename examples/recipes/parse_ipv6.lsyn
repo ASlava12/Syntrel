@@ -1,0 +1,7 @@
+# std.ip.parse_ipv6
+# проверить разобрать адрес ipv6 validate parse ipv6 address
+
+from std.ip import parse_ipv6
+
+assert parse_ipv6(b"::1") == Some(1)
+assert parse_ipv6(b"1::2::3") == None

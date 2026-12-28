@@ -1,0 +1,7 @@
+# std.collections.unique_by
+# убрать удалить повторы дубликаты по ключу без учёта регистра оставить первое значение remove duplicates by key deduplicate ignore case
+
+from std.collections import unique_by
+
+val names = ["Anna", "Bob", "ANNA"]
+assert unique_by(names, name => name.ascii_lower()) == ["Anna", "Bob"]

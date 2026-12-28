@@ -1,0 +1,7 @@
+# std.list.sorted_by
+# сортировка отсортировать записи по ключу полю sort records by field key
+
+from std.list import sorted_by
+
+val rows = [("b", 2), ("c", 1), ("a", 2)]
+assert sorted_by(rows, row => row[1]) == [("c", 1), ("b", 2), ("a", 2)]

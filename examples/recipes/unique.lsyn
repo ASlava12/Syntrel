@@ -1,0 +1,6 @@
+# std.collections.unique
+# убрать удалить повторы дубликаты из списка уникальные элементы значения без повторов сохранить порядок remove duplicates unique elements deduplicate list preserve order
+
+from std.collections import unique
+
+assert unique(["b", "a", "b", "c"]) == ["b", "a", "c"]

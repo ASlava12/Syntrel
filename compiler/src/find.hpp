@@ -1,6 +1,8 @@
 #pragma once
 #include "standard_sources.hpp"
 #include "lang/frontend.hpp"
+#include "lang/utf8.hpp"
+#include <llvm/Support/Unicode.h>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -16,10 +18,27 @@ inline constexpr Profile profiles[] = {
 #include "protocol_profiles.inc"
 };
 
-inline std::string fold(std::string text) {
-    for (auto& ch:text)
-        if (ch>='A' && ch<='Z') ch=char(ch-'A'+'a');
-    return text;
+struct Recipe {
+    std::string_view name,words,body;
+};
+
+inline constexpr Recipe recipes[] = {
+#include "recipes.inc"
+};
+
+inline std::string fold(std::string_view text) {
+    if (!utf8::valid(text)) throw Diagnostic("E_ARGUMENT","invalid UTF-8 search term");
+    std::string result;
+    result.reserve(text.size());
+    for (std::size_t i=0;i<text.size();i+=utf8::width(text,i))
+        utf8::append_scalar(result,llvm::sys::unicode::foldCharSimple(utf8::decode_scalar(text,i)));
+    return result;
+}
+
+inline bool matches(const std::vector<std::string>& terms,std::string_view key) {
+    for (const auto& term:terms)
+        if (key.find(term)==std::string::npos) return false;
+    return true;
 }
 
 // Keep descriptions in a single TSV field even for wrapped contracts.
@@ -51,19 +70,30 @@ inline void methods(std::string_view module,std::string_view source,const hir::P
 }
 
 // Only the CLI's embedded sources and validated SDK examples are consulted.
-inline void find(std::ostream& out,const std::vector<std::string>& terms,bool tsv) {
+inline void find(std::ostream& out,const std::vector<std::string>& terms,bool tsv,bool example) {
+    std::vector<const Recipe*> candidates;
     auto show=[&](std::string_view kind,const std::string& name,const std::string& use,
                   const std::string& declaration,const std::string& note) {
         // An unsupported feature in the last column must not advertise a profile.
-        const auto key=fold(name+" "+use+" "+declaration+(kind!="profile"?" "+note:""));
-        for (const auto& term:terms)
-            if (key.find(term)==std::string::npos) return;
+        const Recipe* recipe=nullptr;
+        for (const auto& item:recipes)
+            if (item.name==name) { recipe=&item; break; }
+        if (example && !recipe) return;
+        auto key=name+" "+use+" "+declaration+(kind!="profile"?" "+note:"");
+        if (recipe) key+=" "+std::string(recipe->words);
+        if (!terms.empty() && !matches(terms,fold(key))) return;
+        if (example) {
+            candidates.push_back(recipe);
+            return;
+        }
         if (tsv) {
-            out<<kind<<'\t'<<name<<'\t'<<use<<'\t'<<declaration<<'\t'<<note<<'\n';
+            out<<kind<<'\t'<<name<<'\t'<<use<<'\t'<<declaration<<'\t'<<note
+               <<(recipe?" [example]":"")<<'\n';
         } else {
             out<<kind<<"  "<<name<<"\n";
             if (!use.empty()) out<<"  "<<use<<"\n";
             out<<"  "<<declaration<<"\n";
+            if (recipe) out<<"  syntrel find --example "<<name<<"\n";
             if (!note.empty()) out<<"  "<<(kind=="profile"?"Outside scope: ":"")<<note<<"\n";
         }
     };
@@ -94,6 +124,28 @@ inline void find(std::ostream& out,const std::vector<std::string>& terms,bool ts
         methods(module,source,unit.program,&unit.exported,show);
     }
     methods("core",hir::core_methods_source(),hir::core_methods_program(),nullptr,show);
+    if (example) {
+        // Prefer a complete symbol over other substring matches (sorted vs sorted_by).
+        if (terms.size()==1) {
+            const Recipe* exact=nullptr;
+            for (auto item:candidates) {
+                if (fold(item->name)==terms.front()) { out<<item->body; return; }
+                if (fold(item->name.substr(item->name.rfind('.')+1))==terms.front()) {
+                    if (exact) { exact=nullptr; break; }
+                    exact=item;
+                }
+            }
+            if (exact) { out<<exact->body; return; }
+        }
+        if (candidates.empty()) throw Diagnostic("E_ARGUMENT","no matching example");
+        if (candidates.size()>1) {
+            std::string message="ambiguous example, specify one of";
+            for (auto item:candidates) message+=" "+std::string(item->name);
+            throw Diagnostic("E_ARGUMENT",message);
+        }
+        out<<candidates.front()->body;
+        return;
+    }
     for (auto p:profiles)
         show("profile",std::string(p.name),std::string(p.path),std::string(p.scope),std::string(p.limitations));
 }

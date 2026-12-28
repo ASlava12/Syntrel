@@ -1,0 +1,6 @@
+# std.text.split_once
+# разделить строку по первому разделителю ключ значение split string at first separator key value
+
+from std.text import split_once
+
+assert split_once("name=a=b", "=") == Some(("name", "a=b"))

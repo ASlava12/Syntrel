@@ -141,9 +141,13 @@ syntrel find std.list sorted
 syntrel find Map.put
 syntrel find Option.map
 syntrel find coap
+syntrel find "посчитать частоту слов"
+syntrel find --example "удалить дубликаты из списка"
 ```
 
 Команда работает локально. Для функции или метода можно скопировать строку импорта в программу. Например, `Map.put` потребует `from std.collections import Map`. Методы ядра с пометкой `core` доступны сразу. Результат `profile` указывает на пример в каталоге `examples` репозитория или под `share/syntrel` в установленном SDK. Рядом приведены поддерживаемые операции и ограничения.
+
+Если у результата есть пример, команда `syntrel find --example` с полным именем выводит готовую программу. Например, `syntrel find --example std.collections.unique` показывает, как убрать повторы с сохранением порядка. [Исходники примеров](examples/recipes) входят в сборку CLI.
 
 ## Куда дальше
 

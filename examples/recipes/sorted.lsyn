@@ -1,0 +1,6 @@
+# std.list.sorted
+# сортировка отсортировать список чисел по возрастанию sort numbers ascending
+
+from std.list import sorted
+
+assert sorted([3, 1, 2]) == [1, 2, 3]
