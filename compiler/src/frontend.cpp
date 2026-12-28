@@ -1847,6 +1847,16 @@ class Parser {
             }
             std::optional<std::string> wire;
             if (header) header->emplace_back();
+            auto header_constant=[&](const std::string& label) {
+                auto n=require(Kind::Number,"expected unsigned "+label+" value");
+                try {
+                    // The signed arbitrary integer parser includes a sign bit.
+                    return numeric::parse_integer(n.text,65,span(n)).bits.getLimitedValue();
+                } catch (const Diagnostic& error) {
+                    if (error.code!="E_LIMIT") throw;
+                    fail("E_DERIVE",label+" value exceeds UInt[64]",n);
+                }
+            };
             while (take("@")) {
                 auto attribute=name();
                 if (header && attribute.text=="when") {
@@ -1855,10 +1865,7 @@ class Parser {
                     require("(");
                     auto field=path(name());
                     require(",");
-                    auto n=require(Kind::Number,"expected unsigned @when value");
-                    auto value=numeric::parse_integer(n.text,65,span(n));
-                    if (value.bits.getActiveBits()>64) fail("E_DERIVE","@when value exceeds UInt[64]",n);
-                    when=std::pair{std::string(field.text),value.bits.getLimitedValue()};
+                    when=std::pair{std::string(field.text),header_constant("@when")};
                     require(")");
                     end_line();
                     continue;
@@ -1868,8 +1875,24 @@ class Parser {
                     auto label="@"+std::string(attribute.text);
                     if (size) fail("E_DERIVE","duplicate "+label,attribute);
                     require("(");
-                    if (peek().kind==Kind::Name && (peek(1).text==")" || peek(1).text==".")) {
+                    if (peek().kind==Kind::Name && peek(1).text!="[") {
                         size.source=path(name()).text;
+                        auto scale=[&]() -> std::uint64_t {
+                            if (!take("*")) return 1;
+                            auto factor=header_constant(label);
+                            if (!factor) fail("E_DERIVE","size multiplier must be positive",attribute);
+                            return factor;
+                        };
+                        size.scale=scale();
+                        if (peek().text=="+" || peek().text=="-") {
+                            size.subtract=take("-");
+                            if (!size.subtract) require("+");
+                            if (peek().kind==Kind::Name) {
+                                size.other=path(name()).text;
+                                size.other_scale=scale();
+                            } else size.offset=header_constant(label);
+                        }
+                        if (peek().text!=")") fail("E_DERIVE","expected field, optional scale and offset",attribute);
                     } else {
                         auto prefix=type();
                         if (prefix.kind!=TypeKind::Unsigned || prefix.overflow!=OverflowPolicy::Checked ||

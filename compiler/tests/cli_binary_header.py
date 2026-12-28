@@ -289,3 +289,52 @@ function main() -> Result[ExitStatus, ConsoleError]:
     return Ok(ExitStatus(0))
 ''')
     modes(case, int(bits, 2).to_bytes(len(bits)//8, "big"))
+
+    ip = struct.pack("!BBHHHBBHII4s", 0x46, 0, 36, 0x1234, 0x4000, 64, 17, 0,
+                     0xc0000201, 0xc6336402, b"\x01\x01\x00\x00")
+    total = sum(struct.unpack("!12H", ip))
+    checksum = 65535 - ((total & 65535) + (total >> 16))
+    udp = struct.pack("!HHHH", 12345, 9000, 12, 0) + b"test"
+    modes(examples / "protocol/standards/lengths_check.lsyn",
+          ip[:10] + struct.pack("!H", checksum) + ip[12:] + udp)
+    h2 = struct.pack("!3sBBI", b"\x00\x00\x03", 0, 1, 0x7fffffff) + b"abc"
+    modes(examples / "edge/http/http2/check.lsyn", h2 + struct.pack("!3sBBI", bytes(3), 4, 0, 0))
+
+    case.write_text(r'''@derive(BinaryHeader)
+struct Group:
+    a: UInt[64]
+    b: UInt[64]
+    @count(a * 2 + b * 3)
+    items: List[UInt[8]]
+
+@derive(BinaryHeader)
+struct Buffer:
+    n: UInt[64]
+    @length(n + 1)
+    data: Bytes
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val group = Group(1, 1, [1, 2, 3, 4, 5])
+    val raw = encode_Group(group).value_or(b"")
+    assert scan_Group(raw) == Ok(Some((group, 21)))
+    val top: UInt[64] = ~0
+    val zeros = (0 as UInt[64]).to_be_bytes()
+    assert scan_Group(top.to_be_bytes() + zeros) == Err(GroupReadError.TooLarge)
+    assert scan_Group(zeros + top.to_be_bytes()) == Err(GroupReadError.TooLarge)
+    assert scan_Group((top >> 1).to_be_bytes() + raw[8:16]) == Err(GroupReadError.TooLarge)
+    assert encode_Group(Group(top, 0, [])) == None
+    assert encode_Group(Group(0, top, [])) == None
+    assert encode_Group(Group(top >> 1, 1, [])) == None
+    assert encode_Buffer(Buffer(top, b"")) == None
+    assert scan_Buffer(top.to_be_bytes()) == Err(BufferReadError.TooLarge)
+    assert scan_Buffer(zeros + b"x") == Ok(Some((Buffer(0, b"x"), 9)))
+    return Ok(ExitStatus(0))
+''')
+    modes(case)
+    for expr in ["n * 0", "n * 18446744073709551616", "n + 18446744073709551616",
+                 "n - later", "n + n * 0", "n + n + n", "n / 2", "n + n.bad"]:
+        case.write_text(f"@derive(BinaryHeader)\nstruct Bad:\n    n: UInt[8]\n"
+                        f"    @length({expr})\n    body: Bytes\n    later: UInt[8]\n")
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (expr, result.stderr)

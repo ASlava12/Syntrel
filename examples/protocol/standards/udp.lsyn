@@ -1,0 +1,15 @@
+module udp
+
+# RFC 768. Verification of the checksum requires the IP pseudo-header.
+@derive(BinaryHeader)
+public struct Header:
+    source: UInt[16]
+    destination: UInt[16]
+    length: UInt[16]
+    checksum: UInt[16]
+
+@derive(BinaryHeader)
+public struct Datagram:
+    header: Header
+    @length(header.length - 8)
+    payload: Bytes

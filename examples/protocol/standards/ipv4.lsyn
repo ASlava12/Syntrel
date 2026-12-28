@@ -1,0 +1,37 @@
+module ipv4
+
+# RFC 791 section 3.1. Includes option padding in the header.
+@derive(BinaryHeader)
+public struct Header:
+    version: UInt[4]
+    ihl: UInt[4]
+    service: UInt[8]
+    total_length: UInt[16]
+    identification: UInt[16]
+    flags: UInt[3]
+    fragment_offset: UInt[13]
+    ttl: UInt[8]
+    protocol: UInt[8]
+    checksum: UInt[16]
+    source: UInt[32]
+    destination: UInt[32]
+    @length(ihl * 4 - 20)
+    options: Bytes
+
+@derive(BinaryHeader)
+public struct Packet:
+    header: Header
+    @length(header.total_length - header.ihl * 4)
+    payload: Bytes
+
+## Exactly one datagram. Options and payload remain opaque.
+public function decode(borrow data: Bytes) -> Option[Packet]:
+    val (packet, end) = read_Packet(data)?
+    if packet.header.version != 4 or end != data.byte_length():
+        return None
+    return Some(packet)
+
+public function encode(borrow packet: Packet) -> Option[Bytes]:
+    if packet.header.version != 4:
+        return None
+    return encode_Packet(packet)

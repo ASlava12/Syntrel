@@ -1,0 +1,53 @@
+module frame
+
+# RFC 9113 section 4.1. The connection layer handles frame type semantics.
+@derive(BinaryHeader)
+public struct Header:
+    size: UInt[24]
+    kind: UInt[8]
+    flags: UInt[8]
+    reserved: UInt[1]
+    stream: UInt[31]
+
+@derive(BinaryHeader)
+public struct Wire:
+    header: Header
+    @length(header.size)
+    payload: Bytes
+
+public struct Frame:
+    kind: UInt[8]
+    flags: UInt[8]
+    stream: UInt[31]
+    payload: Bytes
+
+public enum Fault:
+    InvalidStart
+    InvalidLimit
+    TooLarge
+
+## Pass the local SETTINGS_MAX_FRAME_SIZE for incoming frames.
+public function scan(borrow data: Bytes, start: UInt[64] = 0, limit: UInt[24] = 16384) -> Result[Option[(Frame, UInt[64])], Fault]:
+    if limit < 16384:
+        return Err(Fault.InvalidLimit)
+    val budget = 9 + (limit as UInt[64])
+    return match scan_Wire(data, start, budget):
+        case Err(WireReadError.InvalidStart):
+            Err(Fault.InvalidStart)
+        case Err(_):
+            Err(Fault.TooLarge)
+        case Ok(None):
+            Ok(None)
+        case Ok(Some((wire, next))):
+            val h = wire.header
+            Ok(Some((Frame(h.kind, h.flags, h.stream, wire.payload), next)))
+
+## Pass the peer's SETTINGS_MAX_FRAME_SIZE for outgoing frames.
+public function encode(borrow value: Frame, limit: UInt[24] = 16384) -> Result[Bytes, Fault]:
+    if limit < 16384:
+        return Err(Fault.InvalidLimit)
+    val size = value.payload.byte_length().try_as::[UInt[24]]().ok().ok_or(Fault.TooLarge)?
+    if size > limit:
+        return Err(Fault.TooLarge)
+    val header = Header(size, value.kind, value.flags, 0, value.stream)
+    return encode_Wire(Wire(header, value.payload)).ok_or(Fault.TooLarge)

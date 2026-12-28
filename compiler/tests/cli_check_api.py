@@ -387,3 +387,7 @@ public struct Batch:
     readings: List[Int[16]]
 '''
     compare(nested, nested.replace("counts.a", "counts.b"), 4, "REVIEW sensor::Batch", "serialization")
+
+    computed = nested.replace("counts.a", "counts.a * 4 - counts.b")
+    for expr in ["counts.a * 2 - counts.b", "counts.a * 4 + counts.b", "counts.a * 4 - 1"]:
+        compare(computed, nested.replace("counts.a", expr), 4, "REVIEW sensor::Batch", "serialization")

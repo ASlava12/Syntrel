@@ -6,8 +6,19 @@ namespace lang::frontend {
 struct HeaderSize {
     unsigned bits{};
     std::string source;
+    std::string other;
+    std::uint64_t scale{1},other_scale{1},offset{};
+    bool subtract{};
     explicit operator bool() const { return bits || !source.empty(); }
-    std::string identity() const { return bits?std::to_string(bits):"field "+source; }
+    std::string identity() const {
+        if (bits) return std::to_string(bits);
+        auto result="field "+source;
+        if (scale!=1) result+=" * "+std::to_string(scale);
+        if (offset || !other.empty())
+            result+=(subtract?" - ":" + ")+(other.empty()?std::to_string(offset):other);
+        if (other_scale!=1) result+=" * "+std::to_string(other_scale);
+        return result;
+    }
 };
 
 struct HeaderField {
@@ -29,7 +40,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
     const auto& name=decl.name;
     const auto error=name+"ReadError";
     const auto output="Option[("+name+", UInt[64])]";
-    std::string read="enum "+error+":\n    InvalidStart\n    BadMagic\n    TooLarge\n    InvalidUtf8(offset: UInt[64])\n"
+    std::string read="enum "+error+":\n    InvalidStart\n    BadMagic\n    TooLarge\n    InvalidUtf8(offset: UInt[64])\n    InvalidSize\n"
         "function scan_"+name+"(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = ~0) -> Result["+output+", "+error+"]:\n"
         "    if start > data.byte_length():\n        return Err("+error+".InvalidStart)\n"
         "    var cursor = start\n";
@@ -119,8 +130,35 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 write+="    val "+n+" = "+measured+".try_as::["+width+"]().ok()?\n";
                 part(n+".to_"+order+"_bytes()");
             } else {
-                read+="    val "+n+" = "+selector(size.source)+" as UInt[64]\n";
-                write+="    if "+measured+" != (value."+size.source+" as UInt[64]):\n        return None\n";
+                const auto source=selector(size.source);
+                const auto other=size.other.empty()?std::string{}:selector(size.other);
+                // Check intermediate results before operating, including on encode.
+                auto compute=[&](std::string& code,bool reading) {
+                    auto guard=[&](const std::string& condition,const std::string& variant) {
+                        auto failure=reading?"Err("+error+"."+variant+")":std::string("None");
+                        code+="    if "+condition+":\n        return "+failure+"\n";
+                    };
+                    auto term=[&](const std::string& dest,const std::string& field,std::uint64_t scale) {
+                        auto base=scale==1?dest:"base"+dest;
+                        code+="    val "+base+" = "+field+" as UInt[64]\n";
+                        if (scale!=1) {
+                            guard(base+" > "+std::to_string(UINT64_MAX/scale),"TooLarge");
+                            code+="    val "+dest+" = "+base+" * "+std::to_string(scale)+"\n";
+                        }
+                    };
+                    const bool combine=size.offset || !other.empty();
+                    const auto left=combine?"left"+id:n;
+                    term(left,reading?source:"value."+size.source,size.scale);
+                    if (!combine) return;
+                    const auto right=other.empty()?std::to_string(size.offset):"right"+id;
+                    if (!other.empty()) term(right,reading?other:"value."+size.other,size.other_scale);
+                    if (size.subtract) guard(left+" < "+right,"InvalidSize");
+                    else guard(right+" > ~"+left,"TooLarge");
+                    code+="    val "+n+" = "+left+(size.subtract?" - ":" + ")+right+"\n";
+                };
+                compute(read,true);
+                compute(write,false);
+                write+="    if "+measured+" != "+n+":\n        return None\n";
             }
         };
         auto begin_optional=[&] {
@@ -177,7 +215,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                       "(data, cursor, max_bytes - (cursor - start)):\n"+
                       indent+"    case Ok(Some(pair)):\n"+indent+"        pair\n"+
                       indent+"    case Ok(None):\n"+indent+"        return Ok(None)\n";
-                for (std::string variant:{"InvalidStart","TooLarge","BadMagic","InvalidUtf8(offset)"})
+                for (std::string variant:{"InvalidStart","TooLarge","BadMagic","InvalidUtf8(offset)","InvalidSize"})
                     read+=indent+"    case Err("+cause+"."+variant+"):\n"+
                           indent+"        return Err("+error+"."+variant+")\n";
                 read+=indent+"cursor = next"+id+"\n";

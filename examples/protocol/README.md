@@ -96,6 +96,22 @@ public struct Packet:
 
 В [RTCP](standards/rtcp.lsyn) тот же синтаксис позволяет выбрать часть отчёта через `@when(common.kind, 200)` и прочитать список блоков через `@count(common.count)`.
 
+### Вычисляемый размер
+
+Если длина в заголовке включает сам заголовок, вычтите его размер. В [UDP](standards/udp.lsyn) он всегда равен восьми байтам.
+
+```lsyn
+@derive(BinaryHeader)
+public struct Datagram:
+    header: Header
+    @length(header.length - 8)
+    payload: Bytes
+```
+
+В [IPv4](standards/ipv4.lsyn) размер заголовка указан в словах по четыре байта. Поэтому `@length(ihl * 4 - 20)` задаёт размер опций вместе с дополнением, а `@length(header.total_length - header.ihl * 4)` задаёт размер данных. Аналогично `@count(last_index + 1)` переводит индекс последнего элемента в число элементов списка с нулевой нумерацией.
+
+При записи укажите согласованные значения всех полей. Кодировщик вернёт `None`, если вычисленный размер расходится с фактическим или арифметика выходит за пределы `UInt[64]`. [Запускаемый пример](standards/lengths_check.lsyn) показывает чтение UDP из пакета IPv4.
+
 В [ARP](standards/arp.lsyn) две длины управляют четырьмя адресами. В [RTP](standards/rtp.lsyn) четырёхбитный `cc` задаёт размер списка идентификаторов, а `@when(extended, 1)` включает вложенную структуру с собственным списком 32-битных слов.
 
 ### Чтение из общего буфера
@@ -115,7 +131,8 @@ assert scan_Packet(data, 2, 4) == Err(PacketReadError.TooLarge)
 | `Ok(Some((packet, next)))` | Продолжить с позиции `next` в том же буфере |
 | `Ok(None)` | Добавить байты и повторить с тем же `start` |
 | `Err(PacketReadError.InvalidStart)` | Проверить позицию начала, она за концом буфера |
-| `Err(PacketReadError.TooLarge)` | Требуемое поле не помещается в лимит пакета |
+| `Err(PacketReadError.TooLarge)` | Поле не помещается в лимит пакета или вычисление размера превышает UInt[64] |
+| `Err(PacketReadError.InvalidSize)` | При вычитании получился бы отрицательный размер |
 | `Err(PacketReadError.BadMagic)` | Полученные байты расходятся с сигнатурой |
 | `Err(PacketReadError.InvalidUtf8(offset))` | В полном текстовом поле найден некорректный UTF-8. Смещение отсчитывается от начала всего буфера |
 

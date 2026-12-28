@@ -1,0 +1,27 @@
+import frame
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val data = frame.Frame(0, 1, 0x7fffffff, b"abc")
+    val raw = frame.encode(data).ok().value_or(b"")
+    assert frame.scan(raw) == Ok(Some((data, 12)))
+    assert frame.scan(raw[:5] + b"\xff" + raw[6:]) == Ok(Some((data, 12)))
+    for i in range(0 as UInt[64], 12 as UInt[64]):
+        assert frame.scan(raw[:i]) == Ok(None)
+    val settings = frame.Frame(4, 0, 0, b"")
+    val empty = frame.encode(settings).ok().value_or(b"")
+    assert frame.scan(raw + empty, 12) == Ok(Some((settings, 21)))
+    assert frame.scan(empty, 10) == Err(frame.Fault.InvalidStart)
+    assert frame.scan(empty, limit = 100) == Err(frame.Fault.InvalidLimit)
+    assert frame.scan(b"\x00\x40\x01" + raw[3:9]) == Err(frame.Fault.TooLarge)
+    assert frame.scan(b"\xff\xff\xff" + raw[3:9], limit = 0xffffff) == Ok(None)
+    var body = b"x"
+    for i in range(0, 14):
+        body = body + body
+    assert frame.encode(frame.Frame(0, 0, 1, body)).is_ok()
+    val large = frame.Frame(0, 0, 1, body + b"x")
+    assert frame.encode(large) == Err(frame.Fault.TooLarge)
+    val encoded = frame.encode(large, 16385).ok().value_or(b"")
+    assert frame.scan(encoded, limit = 16385) == Ok(Some((large, 16394)))
+    stdout.write_bytes(raw + empty)?
+    return Ok(ExitStatus(0))

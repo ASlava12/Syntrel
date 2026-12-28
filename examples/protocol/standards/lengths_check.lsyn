@@ -1,0 +1,26 @@
+import ipv4
+import udp
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val datagram = udp.Datagram(udp.Header(12345, 9000, 12, 0), b"test")
+    val payload = udp.encode_Datagram(datagram).value_or(b"")
+    val header = ipv4.Header(4, 6, 0, 36, 0x1234, 2, 0, 64, 17, 0x3a5d,
+        0xc0000201, 0xc6336402, b"\x01\x01\x00\x00")
+    val packet = ipv4.Packet(header, payload)
+    val raw = ipv4.encode(packet).value_or(b"")
+    assert ipv4.decode(raw) == Some(packet)
+    assert ipv4.decode(raw + raw) == None
+    assert ipv4.scan_Packet(raw + raw, 36, 36) == Ok(Some((packet, 72)))
+    assert udp.scan_Datagram(raw, 24, 12) == Ok(Some((datagram, 36)))
+    for i in range(0 as UInt[64], 36 as UInt[64]):
+        assert ipv4.scan_Packet(raw[:i]) == Ok(None)
+        assert ipv4.scan_Packet(raw, max_bytes = i) == Err(ipv4.PacketReadError.TooLarge)
+    assert ipv4.scan_Packet(b"\x44" + raw[1:20]) == Err(ipv4.PacketReadError.InvalidSize)
+    assert ipv4.scan_Packet(raw[:2] + b"\x00\x17" + raw[4:24]) == Err(ipv4.PacketReadError.InvalidSize)
+    assert ipv4.encode(ipv4.Packet(header, b"")) == None
+    assert udp.scan_Datagram(payload[:4] + b"\x00\x07\x00\x00") == Err(udp.DatagramReadError.InvalidSize)
+    assert udp.encode_Datagram(udp.Datagram(udp.Header(0, 1, 7, 0), b"")) == None
+    assert udp.encode_Datagram(udp.Datagram(udp.Header(0, 1, 8, 0), b"")) == Some(b"\x00\x00\x00\x01\x00\x08\x00\x00")
+    stdout.write_bytes(raw)?
+    return Ok(ExitStatus(0))
