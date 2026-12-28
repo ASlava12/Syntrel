@@ -427,7 +427,7 @@ def superseded_snapshot(cwd):
     # next candidate is incomplete, then replace the manifest mid-build.
     tree = cwd / "src"
     shutil.copytree(root / "src", tree)
-    instrumented = tree / "worker.lsyn"
+    instrumented = tree / "reload.lsyn"
     code = instrumented.read_text()
     marker = "        # Alternate one grant"
     assert code.count(marker) == 1
@@ -455,7 +455,7 @@ def superseded_snapshot(cwd):
         lines.append(line)
     instrumented.write_text("".join(lines) + marker + grants)
     app = cwd / "instrumented"
-    subprocess.run([cli, "build", instrumented, app], check=True, timeout=90)
+    subprocess.run([cli, "build", tree / "worker.lsyn", app], check=True, timeout=90)
     path = cwd / "sites.json"
     original = path.read_bytes()
     def replace(data):

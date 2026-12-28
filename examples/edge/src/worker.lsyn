@@ -1,9 +1,8 @@
 from std import json, net, reader
 import http1
 from std.collections import Map
-from routing import add_route, RouteTable, Route
-from banner import render
-from sites import Header, Request, Ready, answer, Config, blank, stage, load
+from reload import Service, local_http
+from sites import Request, Ready, answer, Config, load
 
 enum Pending:
     Reading(buffer: reader.FrameBuffer)
@@ -84,46 +83,12 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
                 return server.send(peer, header, request.close, notify_sent = resume_pending)
             return server.send_pair(peer, header, reply.body.encode_utf8(), request.close, notify_sent = resume_pending)
 
-function local_http(manifest: Text, limit: UInt[32], inherited: Bool) -> Result[ExitStatus, net.Error]:
-    val server = if inherited:
-        net.serve_inherited_local(timeout_ms = 5000)?
-    else:
-        net.serve_local(timeout_ms = 5000)?
-    defer:
-        net.Server.close(take server)
-    server.set_connection_limit(limit)?
-    # Keep one snapshot slot. A caller waiting for the event loop to return
-    # would keep the initial route bodies alive through every reload.
-    var active = blank()
-    var pending: Map[UInt[64], Pending] = Map()
-    while true:
-        server.watch_file(manifest)?
-        match read_snapshot(server, manifest, inout pending, active, false)?:
-            case SnapshotRead.Loaded(config):
-                active = config
-                break
-            case SnapshotRead.Invalid(status):
-                if not server.file_changed()?:
-                    return Ok(status)
-            case SnapshotRead.Changed:
-                continue
-    val port = server.port()?
-    if stdout.write_line(f"127.0.0.1:{port}").is_err():
-        return Err(net.Error.IoFailure)
-    while true:
-        match server.wait_or_change()?:
-            case None:
-                match read_snapshot(server, manifest, inout pending, active, true)?:
-                    case SnapshotRead.Loaded(candidate):
-                        active = candidate
-                        ignore stdout.write_line("reloaded")
-                    case SnapshotRead.Invalid(_):
-                        ignore stdout.write_line("rejected")
-                    case SnapshotRead.Changed:
-                        continue
-            case Some(event):
-                service(server, event, inout pending, active)?
-    return Ok(ExitStatus(0))
+struct Connections:
+    var pending: Map[UInt[64], Pending]
+
+impl Service for Connections:
+    function handle(inout self: Self, borrow server: net.Server, event: net.Event, borrow active: Config) -> Result[Unit, net.Error]:
+        return service(server, event, inout self.pending, active)
 
 function service(borrow server: net.Server, event: net.Event, inout pending: Map[UInt[64], Pending], borrow active: Config) -> Result[Unit, net.Error]:
     match event:
@@ -136,112 +101,6 @@ function service(borrow server: net.Server, event: net.Event, inout pending: Map
         case net.Event.TimedOut(peer):
             ignore pending.remove(peer.id())
     return Ok(())
-
-# Before announcing readiness no network events may be served. Later the
-# active snapshot keeps serving requests while the replacement is read.
-function snapshot_file(borrow server: net.Server, path: Text, inout pending: Map[UInt[64], Pending], borrow active: Config, online: Bool) -> Result[Option[Bytes], net.Error]:
-    if not online:
-        return Ok(files.read_bytes(path).ok())
-    if server.start_read(path).is_err():
-        return Ok(None)
-    while true:
-        match server.wait_read()?:
-            case net.ReadEvent.Network(event):
-                service(server, event, inout pending, active)?
-            case net.ReadEvent.Loaded(data):
-                return Ok(Some(data))
-            case net.ReadEvent.Failed(_):
-                return Ok(None)
-    return Ok(None)
-
-enum SnapshotRead:
-    Loaded(config: Config)
-    Invalid(status: ExitStatus)
-    Changed
-
-function yield_route(borrow server: net.Server, inout pending: Map[UInt[64], Pending], borrow active: Config) -> Result[Unit, net.Error]:
-    match server.wait_for(0)?:
-        case None:
-            pass
-        case Some(event):
-            service(server, event, inout pending, active)?
-    return Ok(())
-
-function append_static(inout table: RouteTable, entry: Route) -> Bool:
-    return add_route(inout table, Route(entry.path, render(entry.body))).is_ok()
-
-function read_snapshot(borrow server: net.Server, manifest: Text, inout pending: Map[UInt[64], Pending], borrow active: Config, online: Bool) -> Result[SnapshotRead, net.Error]:
-    val bytes = snapshot_file(server, manifest, inout pending, active, online)?
-    if server.file_changed()?:
-        return Ok(SnapshotRead.Changed)
-    var input = match bytes:
-        case Some(data):
-            match json.group_reader_bytes(data, "routes"):
-                case Ok(source):
-                    source
-                case Err(_):
-                    return Ok(SnapshotRead.Invalid(ExitStatus(2)))
-        case None:
-            return Ok(SnapshotRead.Invalid(ExitStatus(2)))
-    var draft = blank()
-    var table = RouteTable()
-    while true:
-        val (grant, inline_routes) = match json.read_group::[Header, Route](inout input):
-            case Err(_):
-                return Ok(SnapshotRead.Invalid(ExitStatus(2)))
-            case Ok(None):
-                if server.file_changed()?:
-                    return Ok(SnapshotRead.Changed)
-                return Ok(SnapshotRead.Loaded(draft))
-            case Ok(Some(json.Group.Item(entry))):
-                if not append_static(inout table, entry):
-                    return Ok(SnapshotRead.Invalid(ExitStatus(5)))
-                if online:
-                    yield_route(server, inout pending, active)?
-                continue
-            case Ok(Some(json.Group.End(header, present))):
-                (header, present)
-        match (grant.file, inline_routes):
-            case (Some(path), false):
-                val content = snapshot_file(server, path, inout pending, active, online)?
-                if server.file_changed()?:
-                    return Ok(SnapshotRead.Changed)
-                var routes = match content:
-                    case Some(data):
-                        match json.array_reader_bytes(data):
-                            case Ok(source):
-                                source
-                            case Err(_):
-                                return Ok(SnapshotRead.Invalid(ExitStatus(4)))
-                    case None:
-                        return Ok(SnapshotRead.Invalid(ExitStatus(4)))
-                while true:
-                    match json.read_item::[Route](inout routes):
-                        case Err(_):
-                            return Ok(SnapshotRead.Invalid(ExitStatus(4)))
-                        case Ok(None):
-                            break
-                        case Ok(Some(entry)):
-                            if not append_static(inout table, entry):
-                                return Ok(SnapshotRead.Invalid(ExitStatus(5)))
-                            if online:
-                                yield_route(server, inout pending, active)?
-            case (None, true):
-                pass
-            case _:
-                return Ok(SnapshotRead.Invalid(ExitStatus(4)))
-        match stage(manifest, grant, table, inout draft):
-            case Err(problem):
-                return Ok(SnapshotRead.Invalid(problem.status))
-            case Ok(_):
-                pass
-        table = RouteTable()
-        # Alternate one grant with one ready event. Neither side can starve.
-        if online:
-            yield_route(server, inout pending, active)?
-        if server.file_changed()?:
-            return Ok(SnapshotRead.Changed)
-    return Ok(SnapshotRead.Changed)
 
 # Only an operator with local filesystem access publishes a complete generation.
 function publish_file(source: Text, destination: Text) -> Result[ExitStatus, json.LineWriteError]:
@@ -287,7 +146,8 @@ function main(args: List[Text]) -> Result[ExitStatus, json.LineWriteError]:
                     limit = value
                 case Err(_):
                     return Ok(ExitStatus(64))
-        match local_http(manifest, limit, inherited):
+        var connections = Connections(Map())
+        match local_http(inout connections, manifest, limit, inherited):
             case Ok(status):
                 return Ok(status)
             case Err(_):

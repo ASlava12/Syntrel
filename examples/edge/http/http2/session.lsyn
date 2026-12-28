@@ -17,7 +17,6 @@ public struct Pending:
 public type Handler = (Text, Text) -> (UInt[16], Bytes) effects []
 
 public struct State:
-    module handler: Option[Handler]
     module var buffer: Bytes
     module var preface: Bool
     module var ready: Bool
@@ -29,8 +28,8 @@ public struct State:
     module var reading: Index[UInt[31], incoming.Body]
     module var debt: UInt[64]
 
-public function create(handler: Option[Handler]) -> State:
-    return State(handler, b"", false, false, false, 0, hpack_decode.decoder(), response.connection(), Index(), Index(), 0)
+public function create() -> State:
+    return State(b"", false, false, false, 0, hpack_decode.decoder(), response.connection(), Index(), Index(), 0)
 
 public enum Fault:
     Protocol
@@ -80,11 +79,11 @@ function resume(inout state: State) -> Result[Bytes, Fault]:
         parts.append(flush(inout state, id)?)
     return Ok(b"".join(parts))
 
-function answer(inout state: State, id: UInt[31], borrow upload: incoming.Body) -> Result[Bytes, Fault]:
+function answer(inout state: State, borrow handler: Option[Handler], id: UInt[31], borrow upload: incoming.Body) -> Result[Bytes, Fault]:
     if upload.head.expected.value_or(upload.count) != upload.count:
         return reset(inout state, id, 1)
     val method = upload.head.method
-    val routed = state.handler.is_some()
+    val routed = handler.is_some()
     if method != b"GET" and method != b"HEAD" and (routed or method != b"POST"):
         val allow = if routed:
             b"GET, HEAD"
@@ -93,7 +92,7 @@ function answer(inout state: State, id: UInt[31], borrow upload: incoming.Body) 
         return response.headers(inout state.sender, id, [field(b":status", b"405"), field(b"allow", allow)], true).map_error(_ => Fault.Protocol)
     var status: UInt[16] = 200
     var body = b"Edge\n"
-    match state.handler:
+    match handler:
         case Some(dispatch):
             val raw = upload.head.path
             val end = raw.find(b"?", 0).value_or(raw.byte_length())
@@ -112,7 +111,7 @@ function answer(inout state: State, id: UInt[31], borrow upload: incoming.Body) 
     ignore state.pending.put(id, Pending(body, 0))
     return Ok(wire + flush(inout state, id)?)
 
-function consume(inout state: State, borrow part: fragments.Piece, width: UInt[64], inout due: List[UInt[31]]) -> Result[Bytes, Fault]:
+function consume(inout state: State, borrow handler: Option[Handler], borrow part: fragments.Piece, width: UInt[64], inout due: List[UInt[31]]) -> Result[Bytes, Fault]:
     val id = part.stream
     if id > state.last or (id & 1) == 0:
         return Err(Fault.Protocol)
@@ -137,13 +136,13 @@ function consume(inout state: State, borrow part: fragments.Piece, width: UInt[6
     if upload.count > upload.head.expected.value_or(upload.count):
         return reset(inout state, id, 1)
     if (part.flags & 1) != 0:
-        return answer(inout state, id, upload)
+        return answer(inout state, handler, id, upload)
     if upload.debt >= 32768 and upload.debt - width < 32768:
         due.append(id)
     ignore state.reading.put(id, upload)
     return Ok(b"")
 
-function receive_headers(inout state: State, borrow block: fragments.Block) -> Result[Bytes, Fault]:
+function receive_headers(inout state: State, borrow handler: Option[Handler], borrow block: fragments.Block) -> Result[Bytes, Fault]:
     val id = block.stream
     val current = state.reading.remove(id)
     if current.is_none():
@@ -154,7 +153,7 @@ function receive_headers(inout state: State, borrow block: fragments.Block) -> R
         case Some(upload):
             if not block.end_stream or not request.trailers(fields):
                 return reset(inout state, id, 1)
-            return answer(inout state, id, upload)
+            return answer(inout state, handler, id, upload)
         case None:
             pass
     if state.pending.length() + state.reading.length() >= 64:
@@ -166,10 +165,10 @@ function receive_headers(inout state: State, borrow block: fragments.Block) -> R
             found
     val upload = incoming.Body(head, 0, 0)
     if block.end_stream:
-        return answer(inout state, id, upload)
+        return answer(inout state, handler, id, upload)
     if head.method == b"CONNECT":
         # A tunnel client waits for a response before sending DATA (RFC 9113 §8.1).
-        val rejected = answer(inout state, id, upload)?
+        val rejected = answer(inout state, handler, id, upload)?
         return Ok(rejected + reset(inout state, id, 0)?)
     ignore state.reading.put(id, upload)
     return Ok(b"")
@@ -224,7 +223,7 @@ function settings_fault(problem: settings.Fault) -> Fault:
         case _:
             Fault.Protocol
 
-function process(inout state: State, borrow data: Bytes, inout parts: List[Bytes]) -> Result[Bool, Fault]:
+function process(inout state: State, borrow handler: Option[Handler], borrow data: Bytes, inout parts: List[Bytes]) -> Result[Bool, Fault]:
     var due: List[UInt[31]] = []
     var cursor: UInt[64] = 0
     if not state.preface:
@@ -254,7 +253,7 @@ function process(inout state: State, borrow data: Bytes, inout parts: List[Bytes
                 case None:
                     break
                 case Some((block, next)):
-                    parts.append(receive_headers(inout state, block)?)
+                    parts.append(receive_headers(inout state, handler, block)?)
                     cursor = next
                     continue
         if h.kind == 4:
@@ -290,7 +289,7 @@ function process(inout state: State, borrow data: Bytes, inout parts: List[Bytes
             break
         if h.kind == 0:
             val (part, next) = fragments.scan(data, cursor).map_error(e => frame_error(e))?.ok_or(Fault.FrameSize)?
-            parts.append(consume(inout state, part, width, inout due)?)
+            parts.append(consume(inout state, handler, part, width, inout due)?)
         if h.kind == 2 and (h.stream == 0 or width != 5):
             return Err(Fault.Protocol)
         cursor = first + width
@@ -309,10 +308,10 @@ function process(inout state: State, borrow data: Bytes, inout parts: List[Bytes
     return Ok(false)
 
 ## Return queued bytes and whether the transport must close after sending them.
-public function feed(inout state: State, borrow chunk: Bytes) -> (Bytes, Bool):
+public function feed(inout state: State, borrow handler: Option[Handler], borrow chunk: Bytes) -> (Bytes, Bool):
     val data = state.buffer + chunk
     var parts: List[Bytes] = []
-    val finish = match process(inout state, data, inout parts):
+    val finish = match process(inout state, handler, data, inout parts):
         case Ok(close):
             close
         case Err(problem):

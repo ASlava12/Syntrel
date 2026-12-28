@@ -1,5 +1,6 @@
-from listener import serve
-from sites import load, answer, Request, Config
+from listener import Clients, service
+from reload import Service, local_http
+from sites import answer, Request, Config
 from std import net
 
 function route(borrow config: Config, host: Text, path: Text) -> (UInt[16], Bytes):
@@ -7,13 +8,16 @@ function route(borrow config: Config, host: Text, path: Text) -> (UInt[16], Byte
     val reply = answer(config.table, config.proofs, Request(host, path, false, None))
     return (reply.status, reply.body.encode_utf8())
 
+struct Connections:
+    var clients: Clients
+
+impl Service for Connections:
+    function handle(inout self: Self, borrow server: net.Server, event: net.Event, borrow active: Config) -> Result[Unit, net.Error]:
+        return service(inout self.clients, server, event, Some((host, path) => route(active, host, path)))
+
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, net.Error]:
     if args.length() != 1:
         return Ok(ExitStatus(64))
-    val config = match load(args[0]):
-        case Err(problem):
-            return Ok(problem.status)
-        case Ok(value):
-            value
-    return serve(Some((host, path) => route(config, host, path)))
+    var connections = Connections(Clients())
+    return local_http(inout connections, args[0], 64, false)

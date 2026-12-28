@@ -1,6 +1,7 @@
 """Loopback HTTP/2 prior-knowledge test. Only Python's standard library is needed."""
 from pathlib import Path
 import json
+import select
 import socket
 import struct
 import subprocess
@@ -234,6 +235,53 @@ def routed(addr):
             assert receive(sock) == (0, 1, sid, body)
 
 
+def reload_routes(addr, server, manifest, sites):
+    def publish(entries, expected):
+        candidate = manifest.with_suffix(".next")
+        candidate.write_text(json.dumps(entries))
+        candidate.replace(manifest)
+        assert select.select([server.stdout], [], [], 5)[0], "no reload notification"
+        actual = server.stdout.readline().strip()
+        assert actual == expected, actual
+
+    updated = dict(host="alpha.test", owner="alice", routes=[dict(path="/", body="New")])
+    old = "Hello, 雪".encode()
+    with socket.create_connection(addr, timeout=5) as sock:
+        preface(sock)
+        # Keep a dynamic authority reference and a partially sent body across reload.
+        first = b"\x82\x86\x84" + literal(b":authority", b"alpha.test", indexed=True)
+        again = b"\x82\x86\x84\xbe"
+        sock.sendall(frame(1, 5, 1, first))
+        assert receive(sock)[:3] == (1, 4, 1)
+        assert receive(sock) == (0, 1, 1, old)
+        sock.sendall(frame(4, body=struct.pack("!HI", 4, 3)) + frame(1, 5, 3, again))
+        assert receive(sock) == (4, 1, 0, b"")
+        assert receive(sock)[:3] == (1, 4, 3)
+        assert receive(sock) == (0, 0, 3, old[:3])
+        publish([updated, updated], b"rejected")
+
+        def complete(sid, block, expected):
+            sock.sendall(frame(1, 5, sid, block) + frame(8, 0, sid, struct.pack("!I", 256)))
+            assert receive(sock)[:3] == (1, 4, sid)
+            assert receive(sock) == (0, 0, sid, expected[:3])
+            assert receive(sock) == (0, 1, sid, expected[3:])
+
+        complete(5, again, old)
+        # This stream has no response yet. Resolve its route only at END_STREAM.
+        sock.sendall(frame(1, 4, 7, again) + frame(6, body=b"barrier!"))
+        assert receive(sock) == (6, 1, 0, b"barrier!")
+        publish([updated], b"reloaded")
+        sock.sendall(frame(8, 0, 7, struct.pack("!I", 256)) + frame(0, 1, 7))
+        assert receive(sock)[:3] == (1, 4, 7)
+        assert receive(sock) == (0, 1, 7, b"Hello, New")
+        complete(9, again, b"Hello, New")
+        complete(11, b"\x82\x86\x84" + literal(b":authority", b"beta.test"), b"Unknown site")
+        sock.sendall(frame(8, 0, 3, struct.pack("!I", 256)))
+        assert receive(sock) == (0, 1, 3, old[3:])
+        publish(sites, b"reloaded")
+        complete(13, again, old)
+
+
 def exercise_routes(work):
     src = source.parents[2] / "src"
     program = ["--package", src / "package.nlpkg", src / "h2_local.lsyn"]
@@ -256,7 +304,9 @@ def exercise_routes(work):
             try:
                 host, port = server.stdout.readline().strip().split(b":")
                 assert host == b"127.0.0.1"
-                routed(("127.0.0.1", int(port)))
+                addr = ("127.0.0.1", int(port))
+                routed(addr)
+                reload_routes(addr, server, manifest, sites)
             finally:
                 server.terminate()
 

@@ -105,10 +105,11 @@ with tempfile.TemporaryDirectory() as temp:
         control.chmod(0o700)
     else:
         # Same parser and HTTP path. Omit the between-grant and route polls.
-        code = source.read_text()
-        start = code.index("    match server.wait_for(0)?:", code.index("function yield_route("))
+        loader = tree / "reload.lsyn"
+        code = loader.read_text()
+        start = code.index("    match server.wait_for(0)?:", code.index("function yield_route["))
         end = code.index("    return Ok(())", start)
-        source.write_text(code[:start] + code[end:])
+        loader.write_text(code[:start] + code[end:])
         subprocess.run([args.cli.resolve(), "build", source, control], check=True)
     print("mode,requests,activation_ms,max_request_ms")
     results = {normal: [], control: []}
