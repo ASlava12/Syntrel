@@ -295,7 +295,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         DESTINATION ${kit}/include/lang COMPONENT SDK)
     install(FILES runtime/tasks.cpp runtime/process_main.cpp runtime/process_runner.cpp runtime/process_runner.hpp
         runtime/call_trace.cpp runtime/console.cpp runtime/files.cpp runtime/file_tasks.cpp runtime/tcp.cpp
-        runtime/file_writer.hpp runtime/task_scope.hpp runtime/task_start.hpp runtime/tcp_ready.hpp runtime/wake_pipe.hpp
+        runtime/file_writer.hpp runtime/files_windows.hpp runtime/task_scope.hpp runtime/task_start.hpp runtime/tcp_ready.hpp runtime/wake_pipe.hpp
         DESTINATION ${kit}/runtime COMPONENT SDK)
     install(FILES include/lang/task_runtime.h include/lang/call_trace.hpp include/lang/console_runtime.h include/lang/file_runtime.h
         include/lang/files.hpp include/lang/native_status.hpp include/lang/process_abi.h include/lang/process_deadline.hpp

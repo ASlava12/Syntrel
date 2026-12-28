@@ -1,0 +1,35 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, FileError]:
+    if args.length() == 0:
+        for part in stdin.chunks(timeout_ms = 25):
+            match part:
+                case Err(FileError.TimedOut):
+                    return Ok(ExitStatus(0))
+                case _:
+                    return Ok(ExitStatus(3))
+        return Ok(ExitStatus(4))
+    val path = args[0]
+    files.write_bytes(path, [b"ab", b"", b"\x00\xff", b"cd"], sync_data = true)?
+    assert files.read_at(path, 1, 4)? == b"b\x00\xffc"
+    assert files.read_at(path, 4, ~0)? == b"cd"
+    assert files.read_at(path, ~0, 4)? == b""
+    files.write_text(path, "a🌳\r\nline\n")?
+    val (left, right) = with val group = tasks.scope():
+        val first = group.spawn(() => files.read_text(path))
+        val second = group.spawn(() => files.read_bytes(path))
+        (group.join(first)?, group.join(second)?)
+    assert left.encode_utf8() == right
+    var index = 0
+    for part in files.lines(path):
+        val row = part?
+        if index == 0:
+            assert row == "a🌳"
+        else:
+            assert row == "line"
+        index += 1
+    assert index == 2
+    var joined = ""
+    for chunk in files.text_chunks(path, 2):
+        joined = joined + chunk?
+    assert joined == left
+    return Ok(ExitStatus(0))

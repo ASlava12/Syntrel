@@ -208,8 +208,6 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     std::string triple,cpu;
     const bool windows=target.isOSWindows() && target.isWindowsGNUEnvironment();
     if (windows) {
-        if (artifact.files_runtime)
-            throw Diagnostic("E_TARGET","Windows cross-build does not yet include files, stdin or TCP");
         switch (target.getArch()) {
         case llvm::Triple::x86: triple="x86-windows-gnu"; break;
         case llvm::Triple::x86_64: triple="x86_64-windows-gnu"; break;
@@ -272,7 +270,12 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     if (artifact.bigint_runtime) source("bigint.cpp");
     if (artifact.blob_runtime || artifact.files_runtime) source("blob.cpp");
     if (artifact.list_runtime) { source("list.cpp"); source("list_wire.cpp"); }
-    if (artifact.files_runtime) { source("files.cpp"); source("file_tasks.cpp"); source("tcp.cpp"); }
+    if (artifact.files_runtime) {
+        source("files.cpp");
+        source("file_tasks.cpp");
+        if (windows) args.emplace_back("-ladvapi32");
+        else source("tcp.cpp");
+    }
     args.insert(args.end(),{"-o",linked.string()});
     std::vector<llvm::StringRef> refs(args.begin(),args.end());
     std::string failure;

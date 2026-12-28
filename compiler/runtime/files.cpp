@@ -7,6 +7,9 @@
 #include <vector>
 #include <new>
 #include <stdexcept>
+#ifdef _WIN32
+#include "files_windows.hpp"
+#endif
 
 #if defined(__unix__) || defined(__APPLE__)
 #include "file_writer.hpp"
@@ -55,7 +58,11 @@ struct Reader {
     std::unique_ptr<char[]> scratch;
     std::size_t capacity{};
     syntrel_file_status status{SYNTREL_FILE_UNAVAILABLE};
+#ifdef _WIN32
+    win::Handle fd;
+#else
     int fd{-1};
+#endif
     Reader()=default;
     Reader(const Reader&)=delete;
     ~Reader() {
@@ -117,11 +124,12 @@ void end_parent(Streams& streams) {
     active.back().swap(active[active.size()-2]);
     end(streams);
 }
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+#ifndef _WIN32
 namespace {
 struct Descriptor {
     int value;
-    explicit Descriptor(int fd):value(fd) {}
+    explicit Descriptor(int fd=-1):value(fd) {}
     Descriptor(const Descriptor&)=delete;
     Descriptor& operator=(const Descriptor&)=delete;
     ~Descriptor() {if (value>=0) ::close(value);}
@@ -208,12 +216,19 @@ static syntrel_file_status open_regular(std::string_view path,int& fd,struct sta
     return S_ISREG(info.st_mode)?SYNTREL_FILE_OK:SYNTREL_FILE_NOT_REGULAR;
 }
 
+using FileInfo=struct stat;
+#else
+using FileInfo=win::FileInfo;
+struct Descriptor { win::Handle value; };
+using win::open_regular;
+#endif
+
 bool begin(Streams& streams,std::string_view path,uint64_t size,uint64_t maximum) {
     try {
         if (!streams) streams=std::make_shared<Readers>();
         auto reader=std::make_unique<Reader>();
         reader->size=size;reader->maximum=maximum;
-        struct stat info{};
+        FileInfo info{};
         reader->status=!size || size>maximum?SYNTREL_FILE_TOO_LARGE:open_regular(path,reader->fd,info);
         streams->active.push_back(std::move(reader));
         return true;
@@ -230,6 +245,11 @@ bool begin_stdin(Streams& streams,uint64_t size,uint64_t maximum,bool allowed,st
         if (allowed && !tasks::cancellation && !streams->stdin_active) {
             if (!size || size>maximum) reader->status=SYNTREL_FILE_TOO_LARGE;
             else {
+#ifdef _WIN32
+                reader->status=win::open_stdin(reader->fd,reader->short_reads);
+                reader->standard=reader->status==SYNTREL_FILE_OK;
+                reader->timeout_ms=timeout_ms;
+#else
                 reader->fd=retry([]{return ::fcntl(STDIN_FILENO,F_DUPFD_CLOEXEC,3);});
                 if (reader->fd>=0) {
                     reader->standard=true;
@@ -240,6 +260,7 @@ bool begin_stdin(Streams& streams,uint64_t size,uint64_t maximum,bool allowed,st
                         !S_ISREG(info.st_mode);
                     reader->status=SYNTREL_FILE_OK;
                 } else if (errno!=EBADF) reader->status=from_errno(errno);
+#endif
             }
         }
         streams->active.push_back(std::move(reader));
@@ -254,6 +275,7 @@ static Deadline deadline_for(const Reader& reader) {
     if (!reader.timeout_ms || !reader.short_reads) return {};
     return Clock::now()+std::chrono::milliseconds(*reader.timeout_ms);
 }
+#ifndef _WIN32
 // One deadline per yielded chunk, including retries and UTF-8 continuations.
 // Never change O_NONBLOCK on a descriptor shared with the host.
 static syntrel_file_status wait_input(int fd,Clock::time_point deadline) {
@@ -273,6 +295,7 @@ static syntrel_file_status wait_input(int fd,Clock::time_point deadline) {
         if (Clock::now()>=deadline) return SYNTREL_FILE_TIMED_OUT;
     }
 }
+#endif
 // Only published bytes count against live payload limits. Do not retain a
 // large read allocation for a tiny result (short file, invalid text tail,
 // or a file truncated after fstat). Avoid copying ordinary growth slack.
@@ -313,6 +336,11 @@ static ReadResult read_block(Readers& streams,Reader& reader,uint64_t size,uint6
             }
         } else data.resize(count);
         auto* destination=buffered?reader.scratch.get():data.data();
+#ifdef _WIN32
+        DWORD got{};
+        if (auto status=win::receive(reader.fd,destination,count,got,deadline);status!=SYNTREL_FILE_OK)
+            return {status};
+#else
         ssize_t got;
         for (;;) {
             if (deadline) {
@@ -324,6 +352,7 @@ static ReadResult read_block(Readers& streams,Reader& reader,uint64_t size,uint6
             if (errno!=EINTR && !(deadline && (errno==EAGAIN || errno==EWOULDBLOCK))) return {from_errno(errno)};
             if (deadline && Clock::now()>=*deadline) return {SYNTREL_FILE_TIMED_OUT};
         }
+#endif
         if (!got) return {SYNTREL_FILE_OK};
         if (!limit) return {remaining?SYNTREL_FILE_MEMORY:SYNTREL_FILE_BUDGET};
         if (remaining!=UINT64_MAX) remaining-=static_cast<uint64_t>(got);
@@ -521,8 +550,8 @@ ReadResult next_text(Streams& streams,uint64_t space,uint64_t& remaining) {
 
 ReadResult read_at(std::string_view path,uint64_t offset,uint64_t count,uint64_t maximum,uint64_t headroom,uint64_t& remaining,ReadGate gate) {
     try {
-        Descriptor file(-1);
-        struct stat info{};
+        Descriptor file;
+        FileInfo info{};
         if (auto status=open_regular(path,file.value,info);status!=SYNTREL_FILE_OK) return {status};
         if (info.st_size<0) return {SYNTREL_FILE_IO_FAILURE};
         const auto size=static_cast<uint64_t>(info.st_size);
@@ -539,8 +568,14 @@ ReadResult read_at(std::string_view path,uint64_t offset,uint64_t count,uint64_t
         while (pos<length) {
             if (tasks::cancelled()) return {SYNTREL_FILE_UNAVAILABLE};
             auto chunk=std::min<size_t>(data.size()-pos,65536);
+#ifdef _WIN32
+            DWORD n{};
+            if (!pos && !win::seek(file.value,offset)) return {SYNTREL_FILE_IO_FAILURE};
+            if (auto status=win::receive(file.value,data.data()+pos,chunk,n);status!=SYNTREL_FILE_OK) return {status};
+#else
             auto n=retry([&]{return ::pread(file.value,data.data()+pos,chunk,static_cast<off_t>(offset+pos));});
             if (n<0) return {from_errno(errno)};
+#endif
             // A short final read after fstat means the file shrank mid-operation.
             if (!n) return {SYNTREL_FILE_IO_FAILURE};
             pos+=static_cast<size_t>(n);
@@ -553,8 +588,8 @@ ReadResult read_at(std::string_view path,uint64_t offset,uint64_t count,uint64_t
 
 ReadResult read(std::string_view path,uint64_t maximum,uint64_t headroom,uint64_t& remaining,bool text,ReadGate gate) {
     try {
-        Descriptor file(-1);
-        struct stat info{};
+        Descriptor file;
+        FileInfo info{};
         if (auto status=open_regular(path,file.value,info);status!=SYNTREL_FILE_OK) return {status};
 
         if (gate.allow) {
@@ -580,8 +615,13 @@ ReadResult read(std::string_view path,uint64_t maximum,uint64_t headroom,uint64_
             if (tasks::cancelled()) return {SYNTREL_FILE_UNAVAILABLE};
             auto available=limit-data.size();
             auto chunk=available?std::min<uint64_t>(available,sizeof(buffer)):1;
+#ifdef _WIN32
+            DWORD got{};
+            if (auto status=win::receive(file.value,buffer,chunk,got);status!=SYNTREL_FILE_OK) return {status};
+#else
             auto got=retry([&]{return ::read(file.value,buffer,chunk);});
             if (got<0) return {from_errno(errno)};
+#endif
             if (!got) break;
             if (!available) return {exceeded()};
             if (remaining!=UINT64_MAX) remaining-=static_cast<uint64_t>(got);
@@ -612,6 +652,24 @@ static std::optional<uint64_t> measure(Blocks blocks,uint64_t remaining) {
     return size;
 }
 
+#ifdef _WIN32
+syntrel_file_status write_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,bool sync_data) {
+    try {
+        auto destination=win::local_path(path);
+        if (destination.empty()) return SYNTREL_FILE_INVALID_PATH;
+        auto size=measure(blocks,remaining);
+        if (!size) return SYNTREL_FILE_BUDGET;
+        if (remaining!=UINT64_MAX) remaining-=*size;
+        return win::publish(destination,blocks,sync_data);
+    } catch (const std::bad_alloc&) {return SYNTREL_FILE_MEMORY;}
+      catch (const std::length_error&) {return SYNTREL_FILE_MEMORY;}
+}
+syntrel_file_status write(std::string_view path,std::string_view bytes,uint64_t& remaining,bool sync_data) {
+    return write_blocks(path,single(bytes),remaining,sync_data);
+}
+syntrel_file_status commit_blocks(std::string_view,Blocks,uint64_t&,uint64_t,std::string_view,bool) {return SYNTREL_FILE_UNAVAILABLE;}
+syntrel_file_status append(std::string_view,std::string_view,uint64_t&,uint64_t,std::string_view,bool) {return SYNTREL_FILE_UNAVAILABLE;}
+#else
 static syntrel_file_status send_all(int fd,Blocks blocks,detail::WriteCall send_bytes) {
     // POSIX guarantees at least 16 slots. A partial write may stop inside any slot.
     std::size_t next=0;
@@ -933,6 +991,7 @@ static syntrel_file_status publish(std::string_view path,Blocks blocks,uint64_t&
     } catch (const std::bad_alloc&) {return SYNTREL_FILE_MEMORY;}
       catch (const std::length_error&) {return SYNTREL_FILE_MEMORY;}
 }
+#endif
 #else
 bool begin_stdin(Streams&,uint64_t,uint64_t,bool,std::optional<uint32_t>) {return true;}
 bool begin(Streams&,std::string_view,uint64_t,uint64_t) {return true;}

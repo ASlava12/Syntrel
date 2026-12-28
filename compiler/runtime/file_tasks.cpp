@@ -5,7 +5,7 @@
 #include "task_scope.hpp"
 
 namespace lang::files {
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
 void read_group_masked(const std::string_view* paths,uint32_t count,uint32_t text_mask,uint32_t checked,
                 uint64_t maximum,uint64_t headroom,uint64_t& remaining,ReadResult* results) {
     tasks::Cancellation stop;
