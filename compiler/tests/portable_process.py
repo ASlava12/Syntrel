@@ -1,4 +1,4 @@
-"""Run Linux application probes directly or through a QEMU user-mode runner."""
+"""Run Linux and Android console probes directly or through a QEMU user-mode runner."""
 from pathlib import Path
 import select
 import socket
@@ -66,6 +66,14 @@ if __name__ == "__main__":
     exercise([*prefix, root / "server"])
     files([*prefix, root / "files"])
     with tempfile.TemporaryDirectory() as work:
+        # Identical low 32 bits distinguish a real large offset from truncation.
+        sparse = Path(work) / "sparse"
+        with sparse.open("wb") as f:
+            f.seek(3)
+            f.write(b"head")
+            f.seek(2**32 + 3)
+            f.write(b"tail")
+        subprocess.run([*prefix, root / "portable_offset", sparse], check=True, timeout=20)
         path = Path(work) / "stream"
         path.write_bytes(b"abcd")
         for exe, args in [("stream_scope", [path, "missing"]), ("tcp_tasks", [])]:

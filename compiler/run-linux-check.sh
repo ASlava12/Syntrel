@@ -1,8 +1,8 @@
 #!/bin/sh
-# Usage: sh compiler/run-linux-check.sh <syntrel> <linux-target> [qemu-user]
+# Usage: sh compiler/run-linux-check.sh <syntrel> <linux-ARCH|android-ARCH> [qemu-user]
 set -eu
 cli=${1:?expected a path to syntrel}
-target=${2:?expected linux-ARCH}
+target=${2:?expected linux-ARCH or android-ARCH}
 shift 2
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
@@ -13,7 +13,10 @@ build() {
 build "$here/tests/fixtures/tcp_echo.lsyn" "$tmp/server"
 build "$here/../examples/working/file_copy.lsyn" "$tmp/files"
 build --steps 1 --trace --wall-ms 5000 "$here/../examples/working/file_copy.lsyn" "$tmp/limited"
-for unit in stream_scope tcp_tasks; do
+for unit in stream_scope tcp_tasks portable_offset; do
     build "$here/tests/fixtures/$unit.lsyn" "$tmp/$unit"
 done
+case "$target" in
+    android-*) python3 -B "$here/tests/android_elf.py" "$target" "$tmp"/* ;;
+esac
 python3 -B "$here/tests/portable_process.py" "$tmp" "$@"

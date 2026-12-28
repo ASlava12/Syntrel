@@ -1,0 +1,7 @@
+@entry
+function main(args: List[Text]) -> Result[Unit, FileError]:
+    val offset: UInt[64] = 4294967299
+    assert files.read_at(args[0], offset, 4)? == b"tail"
+    assert files.read_at(args[0], 3, 4)? == b"head"
+    assert files.read_at(args[0], offset + 4, 1)? == b""
+    return Ok(())

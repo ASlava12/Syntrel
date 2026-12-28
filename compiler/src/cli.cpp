@@ -2428,7 +2428,7 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
-    if (command=="build") out<<"  --target accepts linux-* and windows-* names from syntrel targets and uses Zig for linking.\n";
+    if (command=="build") out<<"  --target accepts linux-* and windows-* (Zig) or android-* (Android NDK) from syntrel targets.\n";
     if (command=="emit-object" || command=="emit-entry")
         out<<"  Use a name from 'syntrel targets' or an LLVM triple. The default is the host.\n"
              "  --report lists ABI, runtime requirements and undefined symbols. No linking is performed.\n";
@@ -2653,8 +2653,8 @@ int main(int argc,char** argv) {
                         throw Diagnostic("E_ARGUMENT","expected one --target name");
                     std::string_view name=argv[first];
                     build_target=objects::resolve_process(name);
-                    if ((!name.starts_with("linux-") && !name.starts_with("windows-")) || build_target==name)
-                        throw Diagnostic("E_TARGET","choose a linux-* or windows-* name from syntrel targets");
+                    if ((!name.starts_with("linux-") && !name.starts_with("windows-") && !name.starts_with("android-")) || build_target==name)
+                        throw Diagnostic("E_TARGET","choose a linux-*, windows-* or android-* name from syntrel targets");
                 } else if ((emit_process || command=="build") && option.starts_with("-O")) {
                     if (optimization) throw Diagnostic("E_ARGUMENT","duplicate optimization level");
                     optimization=parse_optimization(option);

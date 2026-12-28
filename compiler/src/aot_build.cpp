@@ -1,9 +1,7 @@
 #include "aot_build.hpp"
 #include "lang/call_trace.hpp"
 #include "lang/child_process.hpp"
-#if defined(LANG_INSTALLED_SDK) && defined(__APPLE__)
 #include <cstdlib>
-#endif
 #include "lang/bundle_abi.h"
 #include "source_project.hpp"
 #include <llvm/Support/SHA256.h>
@@ -201,12 +199,43 @@ std::optional<std::uint64_t> measured_size(const fs::path& path) {
     if (ec) return {};
     return size;
 }
-// Zig supplies the target libc, C++ library and linker. All language runtime
-// code comes from the same sources used by the host compiler.
+// Prefer an explicitly selected NDK. Never silently substitute the host
+// compiler or a different installed version when that selection is invalid.
+std::string android_driver(const llvm::Triple& target) {
+    std::string name;
+    switch (target.getArch()) {
+    case llvm::Triple::x86: name="i686-linux-android"; break;
+    case llvm::Triple::x86_64: name="x86_64-linux-android"; break;
+    case llvm::Triple::arm: name="armv7a-linux-androideabi"; break;
+    case llvm::Triple::aarch64: name="aarch64-linux-android"; break;
+    default: throw Diagnostic("E_TARGET","unsupported Android architecture: "+target.str());
+    }
+    name+="24-clang++";
+    for (auto key:{"ANDROID_NDK_HOME","ANDROID_NDK_ROOT"}) {
+        const char* root=std::getenv(key);
+        if (!root || !*root) continue;
+#ifdef __APPLE__
+        constexpr auto host="darwin-x86_64";
+#else
+        constexpr auto host="linux-x86_64";
+#endif
+        auto path=fs::path(root)/"toolchains/llvm/prebuilt"/host/"bin"/name;
+        std::error_code ec;
+        if (!fs::is_regular_file(path,ec) || !llvm::sys::fs::can_execute(path.string()))
+            throw Diagnostic("E_TOOLCHAIN",std::string(key)+" does not provide "+path.string());
+        return path.string();
+    }
+    if (auto driver=llvm::sys::findProgramByName(name)) return *driver;
+    throw Diagnostic("E_TOOLCHAIN","set ANDROID_NDK_HOME or put "+name+" on PATH");
+}
+
+// Zig or the NDK supplies libc, the C++ library and the linker. The language
+// runtime uses the same sources as the host compiler.
 void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed) {
     llvm::Triple target(artifact.target);
     std::string triple,cpu;
     const bool windows=target.isOSWindows() && target.isWindowsGNUEnvironment();
+    const bool android=target.isOSLinux() && target.isAndroid();
     if (windows) {
         switch (target.getArch()) {
         case llvm::Triple::x86: triple="x86-windows-gnu"; break;
@@ -214,9 +243,9 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
         case llvm::Triple::aarch64: triple="aarch64-windows-gnu"; break;
         default: throw Diagnostic("E_TARGET","unsupported Windows architecture: "+artifact.target);
         }
-    } else if (!target.isOSLinux() || target.isAndroid()) {
-        throw Diagnostic("E_TARGET","expected a Linux or Windows executable target");
-    } else switch (target.getArch()) {
+    } else if (!target.isOSLinux()) {
+        throw Diagnostic("E_TARGET","expected a Linux, Windows or Android executable target");
+    } else if (!android) switch (target.getArch()) {
     case llvm::Triple::x86: triple="x86-linux-musl"; break;
     case llvm::Triple::systemz: triple="s390x-linux-musl"; break;
     case llvm::Triple::ppc64: triple="powerpc64-linux-musl"; break;
@@ -234,8 +263,14 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     }
     if (artifact.float_runtime || artifact.capture_runtime)
         throw Diagnostic("E_TARGET","cross-build does not yet include float or process capture");
-    auto zig=llvm::sys::findProgramByName("zig");
-    if (!zig) throw Diagnostic("E_TOOLCHAIN","cross-build requires zig on PATH");
+    std::vector<std::string> args;
+    if (android) {
+        args={android_driver(target),"-D_FILE_OFFSET_BITS=64"};
+    } else {
+        auto zig=llvm::sys::findProgramByName("zig");
+        if (!zig) throw Diagnostic("E_TOOLCHAIN","cross-build requires zig on PATH");
+        args={*zig,"c++","-target",triple};
+    }
 #ifdef LANG_INSTALLED_SDK
     const auto kit=sdk_root()/"share/syntrel/compiler";
 #else
@@ -247,11 +282,11 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     out.write(reinterpret_cast<const char*>(artifact.object.data()),static_cast<std::streamsize>(artifact.object.size()));
     out.close();
     if (!out) throw Diagnostic("E_IO","cannot write temporary process object");
-    std::vector<std::string> args{*zig,"c++","-target",triple,"-std=c++20","-Os","-static",
-        "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-s","-I"+(kit/"include").string(),object.string()};
+    args.insert(args.end(),{"-std=c++20","-Os","-static",
+        "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-s","-I"+(kit/"include").string(),object.string()});
     // Avoid fixed load addresses for static x64 programs under translation.
     if (windows) args.emplace_back("-municode");
-    else if (target.getArch()==llvm::Triple::x86_64) args.insert(args.end(),{"-fPIE","-pie"});
+    else if (!android && target.getArch()==llvm::Triple::x86_64) args.insert(args.end(),{"-fPIE","-pie"});
     // sequence.hpp uses a per-lane comparison mask, not a scalar bool.
     if (target.getArch()==llvm::Triple::ppc64 || target.getArch()==llvm::Triple::ppc64le)
         args.emplace_back("-faltivec-src-compat=gcc");
@@ -283,7 +318,7 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     // On a cold cache the toolchain may emit megabytes of libc++ warnings.
     // Keep successful builds quiet and retain the failing command's diagnostics.
     auto log=temp.path("toolchain.log").string();
-    auto status=llvm::sys::ExecuteAndWait(*zig,refs,std::nullopt,
+    auto status=llvm::sys::ExecuteAndWait(args.front(),refs,std::nullopt,
         {std::nullopt,std::nullopt,llvm::StringRef(log)},0,0,&failure);
     if (status) {
         std::ifstream messages(log,std::ios::binary);

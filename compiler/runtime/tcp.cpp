@@ -101,9 +101,11 @@ struct Descriptor {
 #ifndef _WIN32
 // Observe the path, not an open descriptor: rename replaces its inode.
 struct FileMark {
-    dev_t device{};
-    ino_t inode{};
-    off_t size{};
+    // 32-bit Bionic exposes wider stat fields than dev_t and ino_t.
+    using Stat=struct stat;
+    decltype(Stat::st_dev) device{};
+    decltype(Stat::st_ino) inode{};
+    decltype(Stat::st_size) size{};
     time_t modified{}, changed{};
     long modified_ns{}, changed_ns{};
     int error{};

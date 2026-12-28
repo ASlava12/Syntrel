@@ -152,7 +152,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
 #ifdef SYNTREL_LLVM_ARM
     arm32=portable && triple.getArch()==llvm::Triple::arm &&
         triple.getSubArch()==llvm::Triple::ARMSubArch_v7 && triple.isOSLinux() &&
-        triple.isOSBinFormatELF() && ((packed && triple.isAndroid()) || triple.getEnvironment()==llvm::Triple::GNUEABIHF);
+        triple.isOSBinFormatELF() && (triple.isAndroid() || triple.getEnvironment()==llvm::Triple::GNUEABIHF);
 #endif
     bool router=false;
 #ifdef SYNTREL_LLVM_MIPS
@@ -161,7 +161,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
 #endif
     const bool linuxElf=portable && triple.isOSLinux() && triple.isOSBinFormatELF();
     const bool x86=triple.getArch()==llvm::Triple::x86 && triple.getArchName()=="i686" &&
-        ((linuxElf && triple.getEnvironment()==llvm::Triple::GNU) || (windows && triple.isWindowsGNUEnvironment()));
+        ((linuxElf && (triple.getEnvironment()==llvm::Triple::GNU || triple.isAndroid())) || (windows && triple.isWindowsGNUEnvironment()));
     bool linux64=false;
 #ifdef SYNTREL_LLVM_MIPS
     linux64=linuxElf && triple.isMIPS64() && triple.getEnvironment()==llvm::Triple::GNUABI64;

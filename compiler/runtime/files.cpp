@@ -159,8 +159,10 @@ syntrel_file_status write_error(int code) {
 // A name alone does not establish ownership. Remember the objects created
 // by this attempt, including the payload while its descriptor is still open.
 struct EntryIdentity {
-    dev_t device{};
-    ino_t inode{};
+    // 32-bit Bionic exposes wider stat fields than dev_t and ino_t.
+    using Stat=struct stat;
+    decltype(Stat::st_dev) device{};
+    decltype(Stat::st_ino) inode{};
     void remember(const struct stat& info) {device=info.st_dev;inode=info.st_ino;}
     bool matches(const struct stat& info) const {return device==info.st_dev && inode==info.st_ino;}
     bool at(int dir,const char* name) const {

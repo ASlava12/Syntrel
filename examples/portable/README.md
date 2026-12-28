@@ -180,6 +180,55 @@ python windows_process.py run win-test
 создаёт канал Windows и держит его открытым без данных до срабатывания
 тайм-аута чтения.
 
+## Консольное приложение для Android
+
+Для сборки понадобится Android NDK. Проверена версия 28.2.13676358 на macOS.
+Укажите путь к установленной версии NDK. Пример для стандартного каталога
+Android Studio на macOS из корня репозитория
+
+```sh
+export ANDROID_NDK_HOME="$HOME/Library/Android/sdk/ndk/28.2.13676358"
+syntrel build --target android-arm64 examples/working/file_copy.lsyn copy-android
+```
+
+В установленном SDK исходник находится в
+`share/syntrel/examples/portable/file_copy.lsyn`. Сборщик сначала проверит
+ANDROID_NDK_HOME, затем ANDROID_NDK_ROOT. Если обе переменные пусты,
+он ищет нужный компилятор NDK в PATH. При ошибке в явно заданном пути
+сборка остановится с E_TOOLCHAIN.
+
+| Цель | ABI Android | Компилятор в PATH |
+|---|---|---|
+| android-arm64 | arm64-v8a | aarch64-linux-android24-clang++ |
+| android-arm | armeabi-v7a | armv7a-linux-androideabi24-clang++ |
+| android-x64 | x86_64 | x86_64-linux-android24-clang++ |
+| android-386 | x86 | i686-linux-android24-clang++ |
+
+Результат — статический исполняемый файл ELF с Bionic для API 24.
+Он принимает аргументы из командной строки. Например, в оболочке
+с правом запуска и записи в текущий каталог вызовите
+`./copy-android input.txt output.txt --text`. Программа проверит UTF-8
+и запишет копию. Сборка APK, графический интерфейс и интеграция с
+жизненным циклом Android остаются отдельными задачами. Для подключения
+функции к нативному проекту см. шаги 3–5 ниже.
+
+Для проверки на Linux с Python 3 и QEMU user mode после настройки NDK
+запустите из корня репозитория
+
+```sh
+sh compiler/run-linux-check.sh syntrel android-arm64 qemu-aarch64
+```
+
+Сценарий проверяет формат ELF, метку API, локальный TCP, замену файлов,
+чтение за границей 4 ГиБ, задачи и лимиты. Каталог для временных файлов
+должен поддерживать разреженные файлы. В ограниченном контейнере
+32-битные программы могут завершиться при старте Bionic. Для проверки
+x86 и ARMv7 использована виртуальная машина Linux. Для всех четырёх ABI
+нужна дополнительная проверка в Android.
+
+Как и на Linux, для `build --target` пока недоступны Float, захват вывода
+дочерних процессов и `--session`.
+
 ## Статическое приложение для Linux
 
 Чтобы собрать целую программу для Linux, установите Zig на машине сборки

@@ -154,6 +154,7 @@ syntrel find --example "удалить дубликаты из списка"
 - [Карта документации](docs/README.md) и [справочник по возможностям](docs/guide.md).
 - [Приложения для Linux и роутеров](examples/portable/README.md#статическое-приложение-для-linux) — статическая сборка для 13 архитектур Linux через `syntrel build --target`.
 - [Консольные программы Windows](examples/portable/README.md#консольное-приложение-для-windows) — сборка .exe для x64, ARM64 и x86, [файлы и stdin](examples/portable/README.md#копирование-файлов-в-windows), [журнал KV](examples/portable/README.md#журнал-kv-в-windows), [TCP и Edge](examples/portable/README.md#локальный-http-в-windows).
+- [Консольные программы Android](examples/portable/README.md#консольное-приложение-для-android) — сборка через Android NDK для ARM64, ARMv7, x64 и x86.
 - [Одна функция для пяти ОС](examples/portable/README.md) — сборка объектов для macOS, Windows, Linux, Android и iOS и вызов из C.
 - [KV](examples/kv/README.md) — локальное хранилище с журналом, контрольными точками и TCP-сервером.
 - [Edge](examples/edge/README.md) — экспериментальный веб-сервер с маршрутизацией и обновлением конфигурации.

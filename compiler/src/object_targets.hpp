@@ -43,6 +43,7 @@ inline constexpr Target targets[] = {
     {"windows-386", "i686-w64-windows-gnu"},
     {"windows-arm64-gnu", "aarch64-w64-windows-gnu"},
     {"windows-x64-gnu", "x86_64-w64-windows-gnu"},
+    {"android-386", "i686-linux-android24"},
     {"android-arm64", "aarch64-linux-android24"},
     {"android-x64", "x86_64-linux-android24"},
     {"ios-arm64", "arm64-apple-ios15.0"},

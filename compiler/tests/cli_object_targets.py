@@ -55,7 +55,7 @@ def check_header(name, data):
         assert struct.unpack_from("<H", data)[0] == machine
     elif name.startswith(("linux-", "android-")):
         order = ">" if name in big_endian else "<"
-        wide = name != "linux-386"
+        wide = not name.endswith("-386")
         assert data[:6] == b"\x7fELF" + bytes([2 if wide else 1, 2 if order == ">" else 1])
         machine, flags = elf.get(name, (183 if arm else 62, 0))
         assert struct.unpack_from(order + "HH", data, 16) == (1, machine)
@@ -88,11 +88,11 @@ arm32 = {"linux-arm", "android-arm"} if has_arm else set()
 big_endian = {"linux-mips", "linux-mips64", "linux-ppc64", "linux-s390x"}
 elf = {"linux-riscv64": (243, 5), "linux-loong64": (258, 0x43),
        "linux-ppc64le": (21, 2), "linux-ppc64": (21, 2),  # ELFv2
-       "linux-386": (3, 0), "linux-s390x": (22, 0),
+       "linux-386": (3, 0), "android-386": (3, 0), "linux-s390x": (22, 0),
        "linux-mips64": (8, 0x80000006), "linux-mips64le": (8, 0x80000006)}
 optional = {"RISCV": {"linux-riscv64"}, "LoongArch": {"linux-loong64"},
             "PowerPC": {"linux-ppc64le", "linux-ppc64"}, "SystemZ": {"linux-s390x"}}
-extra = {"linux-386"}
+extra = {"linux-386", "android-386"}
 if has_mips:
     extra.update(("linux-mips64", "linux-mips64le"))
 if len(sys.argv) > 3:
@@ -148,9 +148,7 @@ with tempfile.TemporaryDirectory() as d:
 
     # Process metadata and the patched stack frame word use target byte order.
     tcp = Path(__file__).resolve().parent / "fixtures/tcp_echo.lsyn"
-    for name in sorted(extra | arm32 | mips | {"linux-x64", "linux-arm64"}):
-        if name.startswith("android"):
-            continue
+    for name in sorted(extra | arm32 | mips | {"linux-x64", "linux-arm64", "android-x64", "android-arm64"}):
         assert not run("emit-process", tcp, obj, name)
         data = obj.read_bytes()
         assert b"syntrel_process_entry" in data and b"syntrel_tcp" in data
@@ -158,7 +156,7 @@ with tempfile.TemporaryDirectory() as d:
         if name in extra:
             check_header(name, data)
         order = ">" if name in big_endian else "<"
-        wide = name not in arm32 | mips | {"linux-386"}
+        wide = name not in arm32 | mips | {"linux-386", "android-386"}
         assert data[4:6] == bytes([2 if wide else 1, 2 if order == ">" else 1])
         word = order + ("Q" if wide else "I")
         shoff, = struct.unpack_from(word, data, 40 if wide else 32)
@@ -229,7 +227,14 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
                               tcp, obj], env={**os.environ, "PATH": d}, capture_output=True)
     assert missing.returncode == 1 and b"E_TOOLCHAIN" in missing.stderr and b"zig" in missing.stderr, missing
     assert obj.read_bytes() == previous
-    for name in mips | (arm32 - {"android-arm"}):
+    for name in sorted(n for n in targets if n.startswith("android-")):
+        env = {**os.environ, "PATH": d, "ANDROID_NDK_ROOT": "", "ANDROID_NDK_HOME": ""}
+        missing = subprocess.run([str(Path(sys.argv[1]).resolve()), "build", "--target", name, tcp, obj],
+                                 env=env, capture_output=True)
+        assert missing.returncode == 1 and b"E_TOOLCHAIN" in missing.stderr, missing
+        assert b"android" in missing.stderr and b"24-clang++" in missing.stderr
+        assert obj.read_bytes() == previous
+    for name in mips | arm32 | {"android-386", "linux-386"}:
         p = subprocess.run([sys.argv[1], "emit-process", "--blob-bytes", "2147483647",
                             tcp, obj, name], capture_output=True)
         assert p.returncode == 1 and b"E_LIMIT" in p.stderr and obj.read_bytes() == previous, p
@@ -249,6 +254,15 @@ done
 exit 8
 """)
         tool.chmod(0o700)
+        # An invalid explicit NDK must not fall through to a compiler on PATH.
+        android = Path(d) / "i686-linux-android24-clang++"
+        android.symlink_to(tool)
+        for root, expected in ((d, b"E_TOOLCHAIN"), ("", b"E_LINK")):
+            env = {**os.environ, "PATH": d, "ANDROID_NDK_ROOT": "", "ANDROID_NDK_HOME": root}
+            failed = subprocess.run([str(Path(sys.argv[1]).resolve()), "build", "--target", "android-386",
+                                     tcp, obj], env=env, capture_output=True)
+            assert failed.returncode == 1 and expected in failed.stderr, failed
+            assert obj.read_bytes() == previous and not list(Path(d).glob(".syntrel-link*"))
         failed = subprocess.run([str(Path(sys.argv[1]).resolve()), "build", "--target", "linux-x64",
                                  tcp, obj], env={**os.environ, "PATH": d}, capture_output=True)
         assert failed.returncode == 1 and b"E_LINK" in failed.stderr, failed
