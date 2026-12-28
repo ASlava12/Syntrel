@@ -272,6 +272,10 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(DIRECTORY "${PROJECT_SOURCE_DIR}/stdlib/" DESTINATION share/syntrel/stdlib
         COMPONENT SDK FILES_MATCHING PATTERN "*.lsyn")
     include("${CMAKE_CURRENT_SOURCE_DIR}/sdk-tutorial.cmake")
+    install(FILES "${PROJECT_SOURCE_DIR}/examples/working/fixed_add.lsyn"
+        "${PROJECT_SOURCE_DIR}/examples/portable/driver.c"
+        "${PROJECT_SOURCE_DIR}/examples/portable/README.md"
+        DESTINATION share/syntrel/examples/portable COMPONENT SDK)
     install(FILES "${PROJECT_SOURCE_DIR}/examples/working/log_summary.lsyn"
         "${PROJECT_SOURCE_DIR}/examples/working/ctest_summary.lsyn"
         "${PROJECT_SOURCE_DIR}/examples/working/line_window.lsyn"

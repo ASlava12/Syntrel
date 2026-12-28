@@ -101,11 +101,16 @@ void initialize_targets() {
     }();
     (void)initialized;
 }
-std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntrel_bundle_cpu specialization) {
+std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntrel_bundle_cpu specialization,bool packed) {
     initialize_targets();
     llvm::Triple triple(llvm::Triple::normalize(options.target.empty()?llvm::sys::getDefaultTargetTriple():options.target));
-    if ((triple.getArch()!=llvm::Triple::aarch64 && triple.getArch()!=llvm::Triple::x86_64)
-        || !(triple.isMacOSX() || triple.isOSLinux()))
+    const bool arm=triple.getArch()==llvm::Triple::aarch64;
+    const bool ios=packed && triple.getOS()==llvm::Triple::IOS && triple.isOSBinFormatMachO()
+        && (triple.isSimulatorEnvironment() || (arm && triple.getEnvironment()==llvm::Triple::UnknownEnvironment));
+    const bool windows=packed && triple.isOSWindows() && triple.isOSBinFormatCOFF()
+        && (triple.isWindowsMSVCEnvironment() || triple.isWindowsGNUEnvironment());
+    if ((!arm && triple.getArch()!=llvm::Triple::x86_64)
+        || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;
     const auto* target=llvm::TargetRegistry::lookupTarget(triple,message);
@@ -129,7 +134,10 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     auto level=options.optimization==NativeOptimization::O0?llvm::CodeGenOptLevel::None:llvm::CodeGenOptLevel::Default;
     auto result=std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
         triple,cpu,features,llvm::TargetOptions{},llvm::Reloc::PIC_,std::nullopt,level));
-    if (!result || !result->createDataLayout().isLittleEndian()) codegen_error("unsupported target data layout");
+    if (!result) codegen_error("unable to create target machine");
+    const auto layout=result->createDataLayout();
+    if (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=64)
+        throw Diagnostic("E_TARGET","native ABI requires a little-endian 64-bit target: "+triple.str());
     return result;
 }
 void verify_llvm(llvm::Module& module) {
@@ -4318,10 +4326,10 @@ public:
 } // namespace
 
 namespace {
-detail::PreparedNative new_module(const NativeOptions& options,syntrel_bundle_cpu cpu=SYNTREL_BUNDLE_GENERIC) {
+detail::PreparedNative new_module(const NativeOptions& options,syntrel_bundle_cpu cpu=SYNTREL_BUNDLE_GENERIC,bool packed=false) {
     detail::PreparedNative generated;
     generated.context=std::make_unique<llvm::LLVMContext>();
-    generated.target=machine(options,cpu);
+    generated.target=machine(options,cpu,packed);
     generated.module=std::make_unique<llvm::Module>("syntrel",*generated.context);
     generated.module->setTargetTriple(generated.target->getTargetTriple());
     generated.module->setDataLayout(generated.target->createDataLayout());
@@ -4334,7 +4342,7 @@ detail::PreparedNative prepare(const NativeGraph& code,const Function& root,cons
     // published or executed while generating the argument decoder.
     return compiler_stack::run([&] {
         compiler_stack::Guard stack;
-        auto generated=new_module(options,cpu);
+        auto generated=new_module(options,cpu,!process && !source && mode==detail::ResultBuffer::Caller);
         generated.entry=Generator(*generated.context,*generated.module,code,root,options,process,source).run(mode,{},&stack);
         verify_llvm(*generated.module);
         optimize(*generated.module,*generated.target,options.optimization);
@@ -4430,6 +4438,22 @@ NativeIR emit_llvm_ir(const VerifiedModule& module,std::string_view entry,Native
     llvm::raw_string_ostream out(text);
     generated.module->print(out,nullptr);
     return {generated.target->getTargetTriple().str(),std::move(generated.entry),out.str()};
+}
+std::vector<std::string> object_imports(const NativeObject& object) {
+    llvm::StringRef bytes(reinterpret_cast<const char*>(object.object.data()),object.object.size());
+    auto image=llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(bytes,"syntrel"));
+    if (!image) codegen_error(llvm::toString(image.takeError()));
+    std::vector<std::string> imports;
+    for (const auto& symbol:(*image)->symbols()) {
+        auto flags=symbol.getFlags();
+        if (!flags) codegen_error(llvm::toString(flags.takeError()));
+        if (!(*flags & llvm::object::SymbolRef::SF_Undefined)) continue;
+        auto name=symbol.getName();
+        if (!name) codegen_error(llvm::toString(name.takeError()));
+        imports.push_back(name->str());
+    }
+    std::sort(imports.begin(),imports.end());
+    return imports;
 }
 NativeObject emit_object(const VerifiedModule& module,std::string_view entry,NativeOptions options) {
     auto generated=detail::prepare_native(module,entry,options);

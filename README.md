@@ -152,6 +152,7 @@ syntrel find --example "удалить дубликаты из списка"
 ## Куда дальше
 
 - [Карта документации](docs/README.md) и [справочник по возможностям](docs/guide.md).
+- [Одна функция для пяти ОС](examples/portable/README.md) — сборка объектов для macOS, Windows, Linux, Android и iOS и вызов из C.
 - [KV](examples/kv/README.md) — локальное хранилище с журналом, контрольными точками и TCP-сервером.
 - [Edge](examples/edge/README.md) — экспериментальный веб-сервер с маршрутизацией и обновлением конфигурации.
 - [Устройство компилятора](docs/compiler-architecture.md), [принятые решения](docs/adr.md) и [правила работы](docs/guide.md#правила-работы).

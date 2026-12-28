@@ -1,0 +1,68 @@
+"""Check object headers without requiring the destination platform's SDK."""
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+def run(*args, fail=False):
+    p = subprocess.run([sys.argv[1], *args], capture_output=True)
+    if fail:
+        assert p.returncode and b"E_TARGET" in p.stderr and not p.stdout, p
+    else:
+        assert p.returncode == 0, p
+    return p.stdout.decode()
+
+
+def check_header(name, data):
+    arm = name.endswith("-arm64")
+    assert b"syntrel_entry" in data
+    if name.startswith("windows-"):
+        assert struct.unpack_from("<H", data)[0] == (0xaa64 if arm else 0x8664)
+    elif name.startswith(("linux-", "android-")):
+        assert data.startswith(b"\x7fELF\x02\x01")
+        assert struct.unpack_from("<HH", data, 16) == (1, 183 if arm else 62)
+    else:
+        magic, cpu, _, kind, count = struct.unpack_from("<5I", data)
+        assert (magic, cpu, kind) == (0xfeedfacf, 0x100000c if arm else 0x1000007, 1)
+        platform = 1 if name.startswith("macos-") else 7 if "simulator" in name else 2
+        offset = 32
+        for _ in range(count):
+            cmd, size = struct.unpack_from("<II", data, offset)
+            if cmd == 0x32:  # LC_BUILD_VERSION
+                assert struct.unpack_from("<II", data, offset + 8) == (platform, (11 if platform == 1 else 15) << 16)
+                return
+            offset += size
+        raise AssertionError(name)
+
+
+rows = run("targets").splitlines()
+targets = dict(line.split("\t") for line in rows)
+assert len(rows) == len(targets)
+assert set(targets) == {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
+                        for arch in ("arm64", "x64")} | {"windows-x64-gnu", "ios-arm64"}
+source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
+with tempfile.TemporaryDirectory() as d:
+    obj = Path(d) / "add.o"
+    for name, triple in targets.items():
+        report = run("emit-object", source, "add", obj, name, "--report")
+        data = obj.read_bytes()
+        check_header(name, data)
+        normalized = triple.replace("-linux-android", "-unknown-linux-android")
+        assert report.splitlines() == [f"target\t{normalized}", "entry\tsyntrel_entry", f"object_bytes\t{len(data)}"]
+        assert not run("emit-object", source, "add", obj, triple)
+        assert data == obj.read_bytes()
+
+    fixture = Path(d) / "sample.lsyn"
+    fixture.write_text("function size(data: Bytes) -> UInt[64]:\n    return data.byte_length()\n")
+    for name, prefix in [("ios-arm64", "_"), ("windows-x64", ""), ("android-arm64", "")]:
+        rows = run("emit-object", fixture, "size", obj, name, "--report").splitlines()
+        assert "entry\tsyntrel_entry_values" in rows and "runtime\tblob" in rows
+        assert f"undefined\t{prefix}syntrel_blob_context_create_v2" in rows
+    fixture.write_text("@entry\nfunction main() -> ExitStatus:\n    return ExitStatus(0)\n")
+    assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, "ios-arm64", "--report")
+    original = obj.read_bytes()
+    for bad in ("x86_64-unknown-linux-gnux32", "i686-pc-windows-msvc", "x86_64-apple-ios15.0", "wasm32-unknown-unknown"):
+        run("emit-entry", fixture, obj, bad, "--report", fail=True)
+        assert original == obj.read_bytes()

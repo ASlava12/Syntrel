@@ -54,6 +54,8 @@ struct NativeObject {
     std::vector<std::uint8_t> object;
 };
 NativeIR emit_llvm_ir(const VerifiedModule& module, std::string_view entry, NativeOptions options = {});
+// Undefined link symbols in a generated object, with platform decoration.
+std::vector<std::string> object_imports(const NativeObject& object);
 NativeObject emit_object(const VerifiedModule& module, std::string_view entry, NativeOptions options = {});
 
 // Transient library codegen probe. Internal calling convention, no packed

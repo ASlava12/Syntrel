@@ -1,0 +1,44 @@
+#pragma once
+#include "native_call.hpp"
+#include <ostream>
+
+namespace lang::objects {
+struct Target {
+    std::string_view name, triple;
+};
+
+// Baselines for the packed ABI. The host application's deployment target
+// must match or exceed the object minimum, including the simulator variant.
+inline constexpr Target targets[] = {
+    {"macos-arm64", "arm64-apple-macosx11.0"},
+    {"macos-x64", "x86_64-apple-macosx11.0"},
+    {"linux-arm64", "aarch64-unknown-linux-gnu"},
+    {"linux-x64", "x86_64-unknown-linux-gnu"},
+    {"windows-arm64", "aarch64-pc-windows-msvc"},
+    {"windows-x64", "x86_64-pc-windows-msvc"},
+    {"windows-x64-gnu", "x86_64-w64-windows-gnu"},
+    {"android-arm64", "aarch64-linux-android24"},
+    {"android-x64", "x86_64-linux-android24"},
+    {"ios-arm64", "arm64-apple-ios15.0"},
+    {"ios-simulator-arm64", "arm64-apple-ios15.0-simulator"},
+    {"ios-simulator-x64", "x86_64-apple-ios15.0-simulator"},
+};
+
+inline std::string resolve(std::string_view name) {
+    for (auto target:targets)
+        if (target.name==name) return std::string(target.triple);
+    return std::string(name);
+}
+
+inline void report(std::ostream& out,const NativeObject& object) {
+    const auto& e=object.entry;
+    out<<"target\t"<<object.target<<"\nentry\t"<<detail::native_entry_symbol(e)
+       <<"\nobject_bytes\t"<<object.object.size()<<'\n';
+    for (const auto& [needed,name]:std::initializer_list<std::pair<bool,const char*>>{
+        {e.bigint_runtime,"bigint"}, {e.blob_runtime,"blob"}, {e.list_runtime,"list"},
+        {e.float_runtime,"float"}, {e.io_runtime,"console"}, {e.files_runtime,"files"},
+        {e.capture_runtime,"capture"}, {e.task_runtime,"tasks"}})
+        if (needed) out<<"runtime\t"<<name<<'\n';
+    for (const auto& symbol:object_imports(object)) out<<"undefined\t"<<symbol<<'\n';
+}
+} // namespace lang::objects

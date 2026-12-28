@@ -10,19 +10,7 @@ function(run_checked)
     endif()
 endfunction()
 run_checked("${CLI}" emit-object "${SOURCE}" add "${tmp}/add.o")
-file(WRITE "${tmp}/driver.c" [=[
-#include <lang/native_abi.h>
-#include <stdio.h>
-int main(void) {
-    uint8_t args[8]={20,0,0,0,22,0,0,0}, output[4]={0};
-    uint32_t site=99;
-    int32_t status=syntrel_entry(args,8,output,4,100,10,&site);
-    if (status || site || output[0]!=42 || output[1] || output[2] || output[3]) return 1;
-    puts("42");
-    return 0;
-}
-]=])
-run_checked("${CC}" -I "${INCLUDE_DIR}" "${tmp}/driver.c" "${tmp}/add.o" -o "${tmp}/add")
+run_checked("${CC}" -I "${INCLUDE_DIR}" "${DRIVER}" "${tmp}/add.o" -o "${tmp}/add")
 run_checked("${tmp}/add")
 file(REMOVE_RECURSE "${tmp}")
 message(STATUS "Source -> native object -> linked executable returned expected 42")

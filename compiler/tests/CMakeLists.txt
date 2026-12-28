@@ -74,6 +74,7 @@ set_tests_properties(cli_fixed_add PROPERTIES PASS_REGULAR_EXPRESSION "^42")
 
 if(UNIX)
     add_test(NAME cli_aot COMMAND "${CMAKE_COMMAND}"
+        "-DDRIVER=${PROJECT_SOURCE_DIR}/examples/portable/driver.c"
         "-DCLI=$<TARGET_FILE:syntrel>"
         "-DSOURCE=${PROJECT_SOURCE_DIR}/examples/working/fixed_add.lsyn"
         "-DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/compiler/include"
@@ -750,6 +751,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_find COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_find.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_find PROPERTIES TIMEOUT 60)
+    add_test(NAME cli_object_targets COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_object_targets.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_object_targets PROPERTIES TIMEOUT 90)
     add_test(NAME cli_recipes COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_recipes.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_recipes PROPERTIES TIMEOUT 120)

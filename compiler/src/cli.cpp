@@ -1,3 +1,4 @@
+#include "object_targets.hpp"
 #include "find.hpp"
 #include "symbol_display.hpp"
 #include "spelling_hint.hpp"
@@ -2407,9 +2408,10 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel run-component <expected source> <function> <library> [typed arguments...]\n"
              <<"  syntrel component-session <expected source> <function> <library> <declared|one-shot|pinned|cold=ms> [typed arguments...]\n"
              <<"  syntrel emit-process [-O0|-O2] [limits] <file> <output> [target triple]\n"
-             <<"  syntrel emit-entry <file> <output> [target triple]\n"
+             <<"  syntrel targets                    List packed object targets and LLVM triples\n"
+             <<"  syntrel emit-entry <file> <output> [target] [--report]\n"
              <<"  syntrel emit-ir <file> <function>\n"
-             <<"  syntrel emit-object <file> <function> <output> [target triple]\n";
+             <<"  syntrel emit-object <file> <function> <output> [target] [--report]\n";
 }
 bool command_help(std::ostream& out,std::string_view command) {
     std::ostringstream all;
@@ -2426,6 +2428,9 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
+    if (command=="emit-object" || command=="emit-entry")
+        out<<"  Use a name from 'syntrel targets' or an LLVM triple. The default is the host.\n"
+             "  --report lists ABI, runtime requirements and undefined symbols. No linking is performed.\n";
     if (command=="find") out<<"  Search public standard declarations and protocol examples offline. All terms must match.\n"
         "  Use --example to print one runnable program without executing it.\n"
         "  Kinds: std, method, associated, core (no import), profile. Search for Map.put or Option.map.\n"
@@ -2467,6 +2472,11 @@ int main(int argc,char** argv) {
                 std::cout<<"{\"llvm_runtime\":\""<<runtime<<"\",\"release\":"<<sdk::metadata<<"}\n";
             } else std::cout<<"LLVM headers: "<<LLVM_VERSION_STRING<<"; LLVM runtime: "<<runtime<<'\n';
             return runtime==std::to_string(LLVM_VERSION_MAJOR)+"."+std::to_string(LLVM_VERSION_MINOR)+"."+std::to_string(LLVM_VERSION_PATCH)?0:1;
+        }
+        if (driver=="targets") {
+            if (argc!=2) { usage(); return 2; }
+            for (auto target:objects::targets) std::cout<<target.name<<'\t'<<target.triple<<'\n';
+            return 0;
         }
         if (driver=="find") {
             const bool tsv=argc>2 && std::string_view(argv[2])=="--tsv";
@@ -2713,6 +2723,9 @@ int main(int argc,char** argv) {
             build_bundle(argv[output],profiles,project,packages?&*packages:nullptr,specialize,execution);
             return 0;
         }
+        const bool report=(command=="emit-object" || command=="emit-entry") && argc>2 &&
+                          std::string_view(argv[argc-1])=="--report";
+        if (report) --argc;
         const bool component=command=="check-component" || command=="build-component" || command=="run-component" || command=="component-session";
         if (((command=="build-component" || command=="check-component") && argc!=5)
             || (command=="run-component" && argc<5)
@@ -2804,10 +2817,16 @@ int main(int argc,char** argv) {
         } else {
             auto options=process_options;
             int output_index=entry?3:4;
-            if (argc==output_index+2) options.target=argv[output_index+1];
+            if (argc==output_index+2)
+                options.target=emit_process?argv[output_index+1]:objects::resolve(argv[output_index+1]);
             project.protect_output(argv[output_index]);
+            std::ostringstream details;
             auto bytes=[&] {
-                if (!emit_process) return emit_object(module,name,options).object;
+                if (!emit_process) {
+                    auto object=emit_object(module,name,options);
+                    if (report) objects::report(details,object);
+                    return std::move(object.object);
+                }
                 auto dependencies=project_dependencies(project,path);
                 return emit_process_object(module,options,{path,project.source(path),dependencies}).object;
             }();
@@ -2816,6 +2835,7 @@ int main(int argc,char** argv) {
             out.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
             out.close();
             if (!out) throw Diagnostic("E_IO","cannot write object output");
+            if (report) std::cout<<details.str();
         }
         return 0;
     } catch (const Diagnostic& d) {

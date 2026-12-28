@@ -90,6 +90,11 @@ def smoke(root, work):
     assert metadata["formats"] == dict(module="lang-source-utf8-1", package_lock=1, registry=1)
     for name, digest in metadata["interface_sha256"].items():
         assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
+    portable = root / "share/syntrel/examples/portable"
+    assert (portable / "driver.c").is_file()
+    obj = work / "cross.obj"
+    emitted = run(cli, "emit-object", portable / "fixed_add.lsyn", "add", obj, "windows-x64", "--report")
+    assert b"entry\tsyntrel_entry\n" in emitted.stdout and obj.read_bytes()[:2] == b"\x64\x86"
     catalog = run(cli, "find", "--tsv").stdout.decode().splitlines()
     profiles = [line.split("\t")[2] for line in catalog if line.startswith("profile\t")]
     assert "examples/edge/src/coap.lsyn" in profiles
