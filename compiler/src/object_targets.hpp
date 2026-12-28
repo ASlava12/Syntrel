@@ -10,6 +10,10 @@ struct Target {
 // Baselines for the packed ABI. The host application's deployment target
 // must match or exceed the object minimum, including the simulator variant.
 inline constexpr Target targets[] = {
+#ifdef SYNTREL_LLVM_WEBASSEMBLY
+    {"js-wasm", "wasm32-unknown-unknown"},
+    {"wasip1-wasm", "wasm32-unknown-wasi"},
+#endif
     {"macos-arm64", "arm64-apple-macosx11.0"},
     {"macos-x64", "x86_64-apple-macosx11.0"},
     {"linux-386", "i686-unknown-linux-gnu"},

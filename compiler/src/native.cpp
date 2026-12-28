@@ -106,6 +106,12 @@ void initialize_targets() {
         LLVMInitializeMipsTargetMC();
         LLVMInitializeMipsAsmPrinter();
 #endif
+#ifdef SYNTREL_LLVM_WEBASSEMBLY
+        LLVMInitializeWebAssemblyTargetInfo();
+        LLVMInitializeWebAssemblyTarget();
+        LLVMInitializeWebAssemblyTargetMC();
+        LLVMInitializeWebAssemblyAsmPrinter();
+#endif
 #ifdef SYNTREL_LLVM_RISCV
         LLVMInitializeRISCVTargetInfo();
         LLVMInitializeRISCVTarget();
@@ -154,6 +160,10 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     const bool bsd=(packed || openbsd_process) && (triple.isOSFreeBSD() || triple.isOSNetBSD() ||
         triple.isOSOpenBSD() || triple.isOSDragonFly()) &&
         std::ranges::any_of(objects::targets,[&](auto t){return t.triple==triple.str();});
+    bool wasm=false;
+#ifdef SYNTREL_LLVM_WEBASSEMBLY
+    wasm=packed && (triple.str()=="wasm32-unknown-unknown" || triple.str()=="wasm32-unknown-wasi");
+#endif
     bool arm32=false;
 #ifdef SYNTREL_LLVM_ARM
     arm32=portable && triple.getArch()==llvm::Triple::arm &&
@@ -195,7 +205,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         default: break;
         }
     }
-    if (!bsd && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
+    if (!wasm && !bsd && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
         || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows)))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;
@@ -254,7 +264,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         settings.MCOptions.ABIName="elfv2";
     }
     auto result=std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
-        triple,cpu,features,settings,llvm::Reloc::PIC_,std::nullopt,level));
+        triple,cpu,features,settings,wasm?llvm::Reloc::Static:llvm::Reloc::PIC_,std::nullopt,level));
     if (!result) codegen_error("unable to create target machine");
     const auto layout=result->createDataLayout();
     if (router && layout.getPointerSizeInBits()!=32)
@@ -263,7 +273,9 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         throw Diagnostic("E_TARGET","ARMv7 requires little-endian 32-bit pointers");
     if (x86 && (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=32))
         throw Diagnostic("E_TARGET","i686 requires little-endian 32-bit pointers");
-    if (!router && !arm32 && !x86 &&
+    if (wasm && (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=32))
+        throw Diagnostic("E_TARGET","wasm32 requires little-endian 32-bit pointers");
+    if (!wasm && !router && !arm32 && !x86 &&
         (layout.isLittleEndian()!=triple.isLittleEndian() || layout.getPointerSizeInBits()!=64))
         throw Diagnostic("E_TARGET","invalid 64-bit target layout: "+triple.str());
     return result;

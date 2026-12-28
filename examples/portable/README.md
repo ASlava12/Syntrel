@@ -629,3 +629,45 @@ cmake --build "$out/android-arm"
 раз, включая варианты для симулятора. Прочерк означает отсутствие профиля.
 Go нужен только для этого сравнения. Отдельно проверяйте компоновку, запуск
 и библиотеки, необходимые конкретному приложению.
+
+## WebAssembly для JavaScript и WASI
+
+Проверьте, что `syntrel targets` показывает `js-wasm` и `wasip1-wasm`.
+Для них нужен LLVM с WebAssembly. Из корня репозитория выполните
+следующие шаги с Zig, Node.js и Wasmtime.
+
+### 1. Вызов из JavaScript
+
+```sh
+syntrel emit-object examples/working/fixed_add.lsyn add add.o js-wasm --report
+zig wasm-ld --no-entry --export=syntrel_entry --export-memory --export=__heap_base \
+    add.o -o add.wasm
+node examples/portable/wasm.mjs add.wasm
+```
+
+Первая команда создаёт объект для линковщика. Вторая собирает модуль без
+импортов. [Пример](wasm.mjs) записывает два числа в память и получает 42.
+Далее он проверяет переполнение, лимиты шагов и глубины вызова, длины
+буферов и повторный вызов после ошибки. Смещения в памяти передаются как
+Number, длины и лимиты как BigInt. Хост отвечает за допустимые адреса
+и размеры областей памяти. Этот пример использует свободное место от
+`__heap_base` в модуле без динамического распределения памяти.
+
+### 2. Запуск через WASI Preview 1
+
+```sh
+syntrel emit-object examples/working/fixed_add.lsyn add add-wasi.o wasip1-wasm
+zig cc -target wasm32-wasi -Os -Icompiler/include examples/portable/driver.c \
+    add-wasi.o -o add-wasi.wasm
+wasmtime add-wasi.wasm
+```
+
+Здесь точку входа предоставляет драйвер C. Ожидается `42, checked overflow`.
+В установленном SDK все три файла примера находятся в
+`share/syntrel/examples/portable`, заголовки в `include`.
+
+Для проверки обоих вариантов и функции HTTP/2 из Edge одной командой
+запустите `compiler/run-wasm-abi-check.sh build-lsyn/compiler/syntrel`.
+Оба профиля поддерживают выдачу объектов через emit-object и emit-entry.
+Самостоятельные процессы через build пока недоступны. Для функций с
+дополнительными библиотеками смотрите зависимости в выводе --report.

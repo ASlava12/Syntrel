@@ -896,7 +896,7 @@ void cross_and_executable() {
         }
         check(first && second,"optimized library lost a public root");
     }
-    reject("E_TARGET",[&]{emit_object(m,"start",NativeOptions{"wasm32-unknown-unknown",NativeOptimization::O2});});
+    reject("E_TARGET",[&]{emit_object(m,"start",NativeOptions{"wasm64-unknown-unknown",NativeOptimization::O2});});
     reject("E_FUNCTION",[&]{emit_object(m,"missing");});
     const auto callback=Type::callable({I},I);
     Function identity{"identity",{{0,callback}},callback,{{{},{},ret(0)}},site};

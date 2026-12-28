@@ -306,6 +306,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         DESTINATION share/syntrel/examples/portable COMPONENT SDK)
     include("${CMAKE_CURRENT_SOURCE_DIR}/sdk-tutorial.cmake")
     install(FILES "${PROJECT_SOURCE_DIR}/examples/working/fixed_add.lsyn"
+        "${PROJECT_SOURCE_DIR}/examples/portable/wasm.mjs"
         "${PROJECT_SOURCE_DIR}/examples/portable/driver.c"
         "${PROJECT_SOURCE_DIR}/examples/portable/README.md"
         DESTINATION share/syntrel/examples/portable COMPONENT SDK)
