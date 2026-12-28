@@ -1,6 +1,7 @@
 #pragma once
 #include "lang/utf8.hpp"
 #include <algorithm>
+#include <bit>
 #include <utility>
 #include <cstdint>
 #include <cstring>
@@ -13,7 +14,31 @@ inline char ascii_lower(char c) {
     return c>='A' && c<='Z'?static_cast<char>(c+('a'-'A')):c;
 }
 inline bool eq_ignore_ascii_case(std::string_view left,std::string_view right) {
-    return left.size()==right.size() && std::equal(left.begin(),left.end(),right.begin(),
+    if (left.size()!=right.size()) return false;
+#if defined(__clang__) || defined(__GNUC__)
+    using Block=unsigned char __attribute__((vector_size(16)));
+    if (left.size()>=sizeof(Block)) {
+        auto folded=[](const char* p) {
+            Block bytes;
+            std::memcpy(&bytes,p,sizeof(bytes));
+            // Unsigned subtraction wraps bytes below 'A' outside 0..25.
+            auto upper=(bytes-'A')<=('Z'-'A');
+            return bytes | (std::bit_cast<Block>(upper) & 32);
+        };
+        auto same=[&](std::size_t offset) {
+            auto diff=folded(left.data()+offset)^folded(right.data()+offset);
+            std::uint64_t halves[2];
+            std::memcpy(halves,&diff,sizeof(diff));
+            return !(halves[0] | halves[1]);
+        };
+        // A final unaligned block may overlap the previous one but never
+        // crosses the end of either view, including bounded Bytes ranges.
+        auto last=left.size()-sizeof(Block);
+        for (std::size_t i=0;i<last;i+=sizeof(Block)) if (!same(i)) return false;
+        return same(last);
+    }
+#endif
+    return std::equal(left.begin(),left.end(),right.begin(),
         [](char a,char b){return ascii_lower(a)==ascii_lower(b);});
 }
 

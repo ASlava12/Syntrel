@@ -1,0 +1,12 @@
+# Dynamic header name and pattern. Keep the range unaligned.
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val raw = args[0].encode_utf8()
+    val key = args[1].encode_utf8()
+    val rounds = args[2].parse_int::[UInt[64]]().value_or(0)
+    var hits: UInt[64] = 0
+    for i in range(0 as UInt[64], rounds):
+        if raw.eq_ignore_ascii_case(key, 1, raw.byte_length()):
+            hits += 1
+    stdout.write_line(f"{hits}")?
+    return Ok(())

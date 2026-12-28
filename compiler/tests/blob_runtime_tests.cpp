@@ -116,6 +116,32 @@ void unicode() {
         check(syntrel_blob_transfer(ctx.get(),nullptr,0,&value,1)==SYNTREL_OK && !syntrel_blob_live(ctx.get()),"release Bytes");
     }
 }
+void ascii_comparison() {
+    using lang::sequence::eq_ignore_ascii_case;
+    auto fold=[](int n) {return n>=65 && n<=90?n+32:n;};
+    std::string left(32,'A'),right(32,'a');
+    for (int a=0;a<256;++a) for (int b=0;b<256;++b) {
+        auto i=(a+3*b)%32;
+        left[i]=static_cast<char>(a);
+        right[i]=static_cast<char>(b);
+        check(eq_ignore_ascii_case(left,right)==(fold(a)==fold(b)),"all ASCII fold pairs");
+        left[i]='A';right[i]='a';
+    }
+    for (size_t n=0;n<=81;++n) {
+        std::string pattern(n,'Z');
+        for (size_t pad=0;pad<16;++pad) {
+            std::string input(pad,'!');
+            input.append(n,'z');
+            check(eq_ignore_ascii_case(input,pattern,pad,input.size()),"unaligned ASCII match");
+            check(!eq_ignore_ascii_case(input,pattern,pad,input.size()+1),"range beyond view");
+            for (size_t i=pad;i<input.size();++i) {
+                input[i]='[';
+                check(!eq_ignore_ascii_case(input,pattern,pad,input.size()),"mismatch in any lane or tail");
+                input[i]='z';
+            }
+        }
+    }
+}
 void find_bytes() {
     // Use exact allocations so sanitizers see even a one-byte overread.
     for (const auto& pattern : {std::string("\x00\xff",2),std::string("\xff\0\xff\0",4),
@@ -901,6 +927,6 @@ void cursor() {
 
 }
 int main() {
-    try {integer_text();unicode();scalar_cache();json_strings();storage_boundary();large_ranges();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {integer_text();unicode();scalar_cache();json_strings();storage_boundary();large_ranges();ascii_comparison();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }
