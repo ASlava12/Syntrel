@@ -212,10 +212,12 @@ with tempfile.TemporaryDirectory() as work:
     for profile in ("headers", "mixed"):
         verify([app, "--balance", "--paired"], (root / f"adr-735-{profile}.csv").read_text())
     verify([app, "--balance", "--paired"], (root / "adr-737-linux.csv").read_text())
-    for profile in ("compact", "nginx"):
-        series = (root / f"adr-738-{profile}.csv").read_text()
+    for profile in ("repeat", "total"):
+        verify([app, "--balance", "--paired"], (root / f"adr-739-{profile}.csv").read_text())
+    for profile in ("738-compact", "738-nginx", "739-strip"):
+        series = (root / f"adr-{profile}.csv").read_text()
         verify([app, "--balance", "--paired"], series)
-        with (root / f"adr-738-{profile}-memory.csv").open() as details:
+        with (root / f"adr-{profile}-memory.csv").open() as details:
             rows = list(csv.DictReader(details))
         for record in csv.DictReader(series.splitlines()):
             group = [r for r in rows if all(r[k] == record[k] for k in ("round", "workers", "server"))]

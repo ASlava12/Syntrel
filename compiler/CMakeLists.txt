@@ -152,6 +152,13 @@ set(_runtime_targets lang_process_launcher lang_timed_launcher lang_bigint_runti
 if(TARGET lang_bundle_launcher)
     list(APPEND _runtime_targets lang_bundle_launcher)
 endif()
+# ELF linkers discard whole sections. Keep the optional entry points of
+# each runtime archive separable even when they share a translation unit.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    foreach(runtime IN LISTS _runtime_targets)
+        target_compile_options(${runtime} PRIVATE -ffunction-sections -fdata-sections)
+    endforeach()
+endif()
 add_dependencies(syntrel ${_runtime_targets})
 set(LANG_HOST_LINKER_DRIVER "${CMAKE_CXX_COMPILER}" CACHE FILEPATH "Host C++ driver for standalone programs (must match configured runtime ABI)")
 # Apple's ld requires a seekable input. Matching Mach-O LLD also accepts

@@ -31,6 +31,14 @@ if(UNIX)
         fail("Closed stdout did not produce typed Err: ${status} ${err}")
     endif()
 endif()
+# The console needs the Blob runtime, but never searches a byte range.
+# Verify removal within an archive member, beyond omitting entire runtimes.
+if(APPLE OR CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    execute_process(COMMAND "${NM}" "${echo}" OUTPUT_VARIABLE symbols RESULT_VARIABLE status ERROR_VARIABLE err)
+    if(NOT status STREQUAL "0" OR symbols MATCHES "syntrel_blob_find_range")
+        fail("Unused Blob search in console program: ${err}")
+    endif()
+endif()
 # Source is not required at runtime, nor are the compiler or LLVM.
 set(pure_source "${tmp}/pure file.lsyn")
 set(pure "${tmp}/pure")

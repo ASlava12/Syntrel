@@ -1,0 +1,13 @@
+platform,program,before_bytes,after_bytes
+mac,console,196712,98744
+mac,text_cli,235176,118536
+mac,log_summary,275144,193064
+mac,client,534728,470472
+mac,worker_report,480216,414712
+mac,worker,849704,787400
+linux,console,223504,84288
+linux,text_cli,293264,152096
+linux,log_summary,362048,223192
+linux,client,712336,576552
+linux,worker_report,630120,491688
+linux,worker,1041528,906376

@@ -286,6 +286,15 @@ void link_artifact(const ProcessObject& artifact,const fs::path& output,
 #ifdef LANG_SESSION_LLD
     if (piped) arguments.emplace_back("--ld-path="+lld);
 #endif
+    // Standalone launchers have explicit roots. Shared components also
+    // expose entry points looked up by name, so keep their export policy.
+    if (!shared) {
+#if defined(__APPLE__)
+        arguments.emplace_back("-Wl,-dead_strip");
+#elif defined(__linux__)
+        arguments.emplace_back("-Wl,--gc-sections");
+#endif
+    }
     // Match the compiler's configured C++ runtime and relevant toolchain
     // flags. Tokenization is only of build-time configuration, never
     // source strings, output paths, or a shell command.
