@@ -1,0 +1,19 @@
+struct Linked:
+    var items: Option[List[Text]]
+    var revision: UInt[64]
+    var limit: UInt[64]
+    invariant revision <= limit
+
+function fill(inout items: Option[List[Text]], inout revision: UInt[64], inout limit: UInt[64]):
+    items = Some(["entry"])
+    revision = 2
+    limit = 2
+
+function clear(inout items: Option[List[Text]], inout limit: UInt[64]):
+    items = None
+    limit = 0
+
+var linked = Linked(None, 0, 0)
+fill(inout linked.items, inout linked.revision, inout linked.limit)
+assert linked.revision == 2 and linked.limit == 2 and linked.items.is_some()
+clear(inout linked.items, inout linked.limit)

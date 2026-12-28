@@ -1719,12 +1719,43 @@ private:
         if (!mutates) return invoke(e.type);
         std::vector<Type> types{e.type};
         for (auto i:order) if (places[i]) types.push_back(places[i]->type);
+        // A post-call ReplaceField would keep the entire parent alive during
+        // mutation. Save only untouched siblings, after all argument effects.
+        std::map<LocalId,std::vector<const PreparedPlace*>> groups;
+        for (const auto& place:places) if (place && !place->path.empty())
+            groups[place->root].push_back(&*place);
+        std::map<LocalId,std::vector<Slot>> siblings;
+        for (const auto& [root,group]:groups) {
+            const auto& type=input_.locals.at(root).type;
+            if (!type.is_named_product() || !owned_inout(ParameterMode::Inout,type)) continue;
+            std::vector<bool> changed(type.elements.size());
+            bool direct=true, transferable=false;
+            for (const auto* place:group) {
+                if (place->path.size()!=1 || !place->path.front().field) { direct=false; break; }
+                changed[*place->path.front().field]=true;
+                transferable|=list_carrier(place->type);
+            }
+            if (!direct || !transferable) continue;
+            auto& saved=siblings[root];
+            saved.resize(type.elements.size());
+            for (std::uint32_t j=0;j<saved.size();++j) if (!changed[j])
+                saved[j]=operation(Op::Project,type.elements[j],{temporary(state_.values.at(root))},e.span,{},j);
+        }
         auto output=invoke(Type::tuple(std::move(types)));
         std::vector<Update> updates;
         std::uint32_t field=1;
         for (auto i:order) if (places[i]) {
             auto value=operation(Op::Project,places[i]->type,{temporary(state_.values.at(output))},e.span,{},field++);
-            updates.push_back({std::move(*places[i]),value});
+            auto saved=siblings.find(places[i]->root);
+            if (saved!=siblings.end()) saved->second[*places[i]->path.front().field]=value;
+            else updates.push_back({std::move(*places[i]),value});
+        }
+        for (auto& [root,fields]:siblings) {
+            const auto& group=groups.at(root);
+            const auto& at=group.size()==1 ? group.front()->path.front().span : e.span;
+            auto rebuilt=operation(Op::Product,input_.locals.at(root).type,fields,at);
+            state_.values.insert_or_assign(root,state_.values.at(rebuilt));
+            remove(rebuilt);
         }
         write_back(updates,e.span);
         return operation(Op::Project,e.type,{output},e.span,{},0);

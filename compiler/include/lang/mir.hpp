@@ -374,8 +374,24 @@ inline bool has_list_payload(const Type& type) {
     }
     return found;
 }
+// An absent optional payload has no owner. When present it can transfer
+// exactly as the wrapped list or list-with-metadata would on its own.
+inline bool list_carrier(const Type& type) {
+    if (type.is_list() || has_list_payload(type)) return true;
+    if (!type.is_sum() || type.nominal!="Option" || type.type_arguments.size()!=1) return false;
+    const auto& value=type.type_arguments.front();
+    return value.is_list() || has_list_payload(value);
+}
 inline bool owned_inout(ParameterMode mode,const Type& type) {
-    return mode==ParameterMode::Inout && (type.is_list() || has_list_payload(type)) && !type.contains_reader();
+    if (mode!=ParameterMode::Inout || type.contains_reader()) return false;
+    if (list_carrier(type)) return true;
+    if (!type.is_named_product()) return false;
+    bool found=false;
+    for (const auto& field:type.elements) {
+        if (list_carrier(field)) found=true;
+        else if (!field.is_fixed_number() && field.kind!=TypeKind::Bool && !field.is_blob()) return false;
+    }
+    return found;
 }
 inline bool forwards_local_list(Op op,const Type& result) {
     return (op==Op::Product && wraps_list(result)) || (op==Op::Project && result.is_list());

@@ -1,0 +1,69 @@
+from std import fields, http
+
+function add(inout target: Option[fields.QuotedList], value: Bytes):
+    fields.read_quoted(inout target, value, 0, value.byte_length(), b"W/")
+
+function apply(fn: (inout Option[fields.QuotedList], Bytes) -> Unit effects [mutate], inout target: Option[fields.QuotedList], value: Bytes):
+    fn(inout target, value)
+
+var tags: Option[fields.QuotedList] = None
+for i in range(0, 512):
+    apply(add, inout tags, b"\"a,b\"")
+assert tags.value_or(fields.QuotedList()).items.length() == 512
+
+var c = http.Conditions()
+c.read(b"if-match", b"\"good\"")
+for i in range(0, 512):
+    c.read(b"if-none-match", b"W/\"a,b\"")
+assert c.evaluate(b"\"good\"") == http.Decision.Proceed
+val snapshot = c
+c.read(b"if-none-match", b"\"good\"")
+assert c.evaluate(b"\"good\"") == http.Decision.NotModified
+assert snapshot.evaluate(b"\"good\"") == http.Decision.Proceed
+assert snapshot.evaluate(b"\"other\"") == http.Decision.PreconditionFailed
+
+struct Pair:
+    var left: Option[fields.QuotedList]
+    var right: Option[fields.QuotedList]
+    var revision: UInt[64]
+
+function bump(inout revision: UInt[64]) -> Bytes:
+    revision += 1
+    return b"\"new\""
+
+function update(inout first: Option[fields.QuotedList], inout second: Option[fields.QuotedList], value: Bytes):
+    add(inout first, value)
+    add(inout second, b"*")
+
+var pair = Pair(None, None, 0)
+update(inout pair.left, inout pair.right, bump(inout pair.revision))
+assert pair.revision == 1
+assert pair.left.value_or(fields.QuotedList()).items.length() == 1
+assert pair.right.value_or(fields.QuotedList()).wildcard
+
+function unwrap(take prior: Option[List[Text]]) -> List[Text]:
+    return match prior:
+        case Some(items):
+            items
+        case None:
+            []
+
+function append_text(inout target: Option[List[Text]], value: Text):
+    val prior = target
+    target = None
+    var items = unwrap(take prior)
+    items.append(value)
+    target = Some(items)
+
+struct Labels:
+    var names: Option[List[Text]]
+    var alias: Option[List[Text]]
+
+var labels = Labels(None, None)
+for i in range(0, 256):
+    append_text(inout labels.names, "a")
+labels.alias = labels.names
+append_text(inout labels.names, "b")
+append_text(inout labels.names, "c")
+assert labels.alias.value_or([]).length() == 256
+assert labels.names.value_or([]).length() == 258

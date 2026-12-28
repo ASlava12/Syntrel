@@ -212,10 +212,12 @@ foreach(mode start start-jit)
 endforeach()
 # Local list provenance survives a one-field wrapper, branches and loops.
 # A saved snapshot still owns its old value after a write.
-foreach(fixture list_wrapper inout_lists list_insert list_remove list_metadata list_blob_metadata list_projection list_median index_directory)
+foreach(fixture list_wrapper inout_lists inout_optional list_insert list_remove list_metadata list_blob_metadata list_projection list_median index_directory)
     set(work 1048576)
     if(fixture STREQUAL "index_directory")
         set(work 12582912)
+    elseif(fixture STREQUAL "inout_optional")
+        set(work 262144)
     endif()
     set(wrapper_test "${CMAKE_CURRENT_LIST_DIR}/fixtures/${fixture}.lsyn")
     foreach(mode start start-jit)
@@ -224,6 +226,13 @@ foreach(fixture list_wrapper inout_lists list_insert list_remove list_metadata l
     run(0 "" "^$" "${CLI}" build --list-work-bytes "${work}" "${wrapper_test}" "${dir}/${fixture}")
     run(0 "" "^$" "${dir}/${fixture}")
 endforeach()
+# Validate the complete record once all inout fields have returned.
+set(linked "${CMAKE_CURRENT_LIST_DIR}/fixtures/inout_optional_invariant.lsyn")
+foreach(mode start start-jit)
+    run(1 "" "E_INVARIANT.*:19:1" "${CLI}" "${mode}" "${linked}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${linked}" "${dir}/linked")
+run(1 "" "E_INVARIANT.*:19:1" "${dir}/linked")
 # Indexing the tuple needs its full transient budget even when selecting a Bool.
 file(WRITE "${probe}" [=[val pairs = [("abc", "def", 1, true)]
 val held = b"xyz"
