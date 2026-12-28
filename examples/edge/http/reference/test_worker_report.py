@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+import task_counters
+
 root = Path(__file__).parent
 cli = sys.argv[1]
 source = root / "worker_report.lsyn"
@@ -17,6 +19,7 @@ def expected(data, balance):
     groups = {}
     reader = csv.DictReader(data.splitlines())
     split = "workers_user_s" in reader.fieldnames
+    scheduler = "workers_unix_calls" in reader.fieldnames
     stalled = "stalled_connections" in reader.fieldnames
     mixed = "field_connections" in reader.fieldnames
     for row in reader:
@@ -25,6 +28,8 @@ def expected(data, balance):
             key += (row["field_connections"], row["field_bytes"])
         if stalled:
             key += (row["stalled_connections"],)
+        if scheduler:
+            key += (row["client_threads"],)
         series = groups.setdefault(key, {"edge": [], other: []})
         series[row["server"]].append([Decimal(row["requests_per_s"]),
                                       Decimal(row["p99_ms"]) * 1000,
@@ -33,6 +38,10 @@ def expected(data, balance):
             for field in ("workers_user_s", "workers_system_s"):
                 ns = Decimal(row[field]) * 10**9 / Decimal(row["requests"])
                 series[row["server"]][-1].append(ns.quantize(1, rounding=ROUND_HALF_UP))
+        if scheduler:
+            for field in ("workers_unix_calls", "workers_context_switches"):
+                rate = Decimal(row[field]) * 1000 / Decimal(row["requests"])
+                series[row["server"]][-1].append(rate.quantize(1, rounding=ROUND_HALF_UP))
         if balance:
             loads = [int(x) for x in row["established"].split(";")]
             series[row["server"]][-1].extend([Decimal(max(loads)), Decimal(loads.count(0)),
@@ -43,6 +52,8 @@ def expected(data, balance):
              "edge_p99_us,nginx_p99_us,p99_pct,edge_rss_kib,nginx_rss_kib,rss_pct"]
     if split:
         lines[0] += ",edge_user_ns,nginx_user_ns,edge_system_ns,nginx_system_ns"
+    if scheduler:
+        lines[0] += ",edge_unix_calls_per_1k,nginx_unix_calls_per_1k,edge_switches_per_1k,nginx_switches_per_1k"
     if balance:
         lines[0] += (",edge_peak_connections,nginx_peak_connections,edge_idle_workers,nginx_idle_workers,"
                      "edge_worst_peer_p99_us,nginx_worst_peer_p99_us")
@@ -51,6 +62,8 @@ def expected(data, balance):
         lines[0] += ",edge_headers_p99_us,nginx_headers_p99_us,edge_field_p99_us,nginx_field_p99_us"
     if stalled:
         lines[0] = lines[0].replace(",rounds,", ",stalled_connections,rounds,")
+    if scheduler:
+        lines[0] = lines[0].replace(",rounds,", ",client_threads,rounds,")
     lines[0] = lines[0].replace("nginx", other)
     for key, series in sorted(groups.items()):
         wins = sum(a[0] > b[0] for a, b in zip(series["edge"], series[other]))
@@ -144,3 +157,45 @@ with tempfile.TemporaryDirectory() as work:
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         verify([*cmd, "--balance"], series)
     verify([app], stalled.replace(",136,8\n", ",136,7\n"), False)
+
+    scheduler = (root / "adr-719-scale.csv").read_text()
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        verify(cmd, scheduler)
+        verify([*cmd, "--balance"], scheduler)
+    verify([app, "--balance"], (root / "adr-719-cold.csv").read_text())
+    threads = (root / "adr-719-threads.csv").read_text()
+    verify([app, "--balance"], threads)
+    collapsed = list(csv.reader(threads.splitlines()))
+    for fields in collapsed[1:]:
+        fields[-3] = "2"
+    verify([app], "".join(",".join(row) + "\n" for row in collapsed), False)
+    head, a, b, *_ = scheduler.splitlines(keepends=True)
+    # Halfway values round up, and zero context switches is valid.
+    fields = a.strip().split(",")
+    fields[5] = "2000"
+    fields[-2:] = ["1", "0"]
+    verify([app], head + ",".join(fields) + "\n" + b)
+    for count in ("0", "3", "8", "bad"):
+        row = a.strip().split(",")
+        row[-3] = count
+        verify([app], head + ",".join(row) + "\n" + b, False)
+    for value in ("-1,2", "1,", "1", "2,3,4", "0.01,2"):
+        verify([app], head + a.rsplit(",", 2)[0] + "," + value + "\n" + b, False)
+    verify([app], head.replace(",workers_user_s,workers_system_s", "") + a + b, False)
+
+assert task_counters.totals({"a": (2**31 - 1, -3), "b": (41, 12)},
+                            {"b": (51, 22), "a": (-2**31, 1)}) == (11, 14)
+for before, after in [({}, {}), ({"a": (0, 0)}, {"b": (0, 0)})]:
+    try:
+        task_counters.totals(before, after)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("invalid worker set")
+if sys.platform == "darwin":
+    import os
+    pids = [str(os.getpid())]
+    initial = task_counters.snapshot(pids)
+    os.stat(source)
+    calls, _ = task_counters.totals(initial, task_counters.snapshot(pids))
+    assert calls > 0

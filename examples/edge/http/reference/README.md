@@ -116,6 +116,32 @@ build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --balance < "$work/m
 Для отчёта используйте глубину очереди по умолчанию и флаги
 `--peer-stats --distribution`. На macOS можно добавить `--cpu-split`.
 
+## Переключения контекста на macOS
+
+Параметр `--scheduler` включает `--cpu-split` и добавляет в CSV число потоков
+клиента, сумму системных вызовов Unix и сумму переключений контекста рабочих
+процессов. Для повторения используйте [сборку с клиентом Syntrel](#генератор-нагрузки-на-syntrel).
+
+```sh
+python3 -B "$ref/run.py" "$work/edge" "$NGINX" "$work/client" \
+    --launcher "$work/workers" --workers 1 2 4 8 --client-threads 2 --connections 128 \
+    --headers --distribution --peer-stats --scheduler --duration 2s --rounds 4 > "$work/scheduler.csv"
+build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --balance < "$work/scheduler.csv"
+```
+
+[Сборщик](task_counters.py) читает `pti_syscalls_unix` и `pti_csw` через
+`proc_pidinfo` перед запуском клиента и после его завершения. Изменения
+считаются отдельно для каждого PID с учётом переполнения 32-битного счётчика.
+Смена рабочих процессов прерывает замер. Вызовы Mach, клиент и управляющий
+процесс в эти суммы не входят.
+
+Отчёт делит счётчики за весь запуск, включая прогрев и закрытие соединений,
+на число запросов в измеряемом интервале и умножает на 1000. Затем округляет
+до целого и берёт медиану по раундам. Сравнивайте серии одинаковой длительности
+и с одинаковым прогревом. В CSV с `--scheduler` отчёт различает значения
+`client_threads`. При объединении серий сохраняйте одну строку заголовков.
+[Результаты измерений](../../../../docs/implementation.md#переключения-контекста-в-edge-adr-719).
+
 ## Распределение соединений
 
 [Отчёт на Syntrel](worker_report.lsyn) распознаёт сравнение двух версий
