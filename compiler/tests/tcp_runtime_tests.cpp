@@ -302,6 +302,57 @@ void first_write() {
 }
 // Exercise the compiler-facing ABI, including releases independent of the MIR
 // register that originally owned the payload.
+void native_reads() {
+    auto* ctx=syntrel_blob_context_create(256,257);
+    require(ctx!=nullptr,"receive context");
+    auto* empty=syntrel_blob_from_bytes(ctx,nullptr,0,0);
+    uint64_t code=0,value=0;
+    auto call=[&](uint64_t op,uint64_t id) {
+        return syntrel_tcp_exchange(ctx,empty,op,id,&code,&value);
+    };
+    auto release=[&](syntrel_blob* blob) {
+        require(blob && !syntrel_blob_release_one(ctx,blob),"release native event");
+    };
+    release(call(6,0));
+    const auto server=value;
+    release(call(1,server));
+    int fd=connect_local(value);
+    uint64_t peer=0;
+    auto receive=[&](uint64_t op,char tag) {
+        std::string bytes(128,tag);
+        bytes[10]='\0';
+        require(::write(fd,bytes.data(),bytes.size())==128,"send native input");
+        std::vector<syntrel_blob*> parts;
+        std::string_view remaining(bytes);
+        while (!remaining.empty()) {
+            auto* part=call(op,server);
+            if (!peer) peer=value;
+            require(part && code==10 && value==peer,"native data event");
+            std::string_view chunk(reinterpret_cast<const char*>(syntrel_blob_data(part)),
+                                   syntrel_blob_byte_length(part));
+            require(!chunk.empty() && remaining.starts_with(chunk),"native input bytes");
+            parts.push_back(part);
+            remaining.remove_prefix(chunk.size());
+        }
+        return parts;
+    };
+    auto first=receive(7,'a');
+    auto second=receive(13+(1000ULL<<8),'b');
+    require(::write(fd,"!",1)==1,"queue one byte over budget");
+    code=value=0;
+    require(!call(7,server) && code==10 && value==peer && syntrel_blob_status(ctx)==SYNTREL_BLOB_MEMORY &&
+            syntrel_blob_live(ctx)==257,"failed input preserves live bytes and event identity");
+    for (auto* part:second) release(part);
+    auto third=receive(7,'c');
+    require(syntrel_blob_index(first.front(),0,0)=='a',"first input outlives scratch reuse");
+    for (auto* part:first) release(part);
+    for (auto* part:third) release(part);
+    release(call(5,server));
+    release(empty);
+    require(!syntrel_blob_live(ctx),"release native inputs");
+    syntrel_blob_context_destroy(ctx);
+    ::close(fd);
+}
 void queued_blobs() {
     constexpr uint64_t size=4096;
     auto* ctx=syntrel_blob_context_create(size,3*size+2);
@@ -428,6 +479,7 @@ int main() {
     resized_file();
     receive_ownership();
     first_write();
+    native_reads();
     queued_blobs();
     // Disconnect before the event loop accepts the first socket. A queued
     // reset must not stop the listener or discard the next connection.

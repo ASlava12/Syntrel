@@ -510,6 +510,28 @@ void reuse() {
         check(syntrel_blob_live(c)==8 && syntrel_blob_peak(c)==4104,"recycled storage has no live charge");
     }
     check(syntrel_blob_release_pair(c,anchor,anchor)==0 && !syntrel_blob_live(c),"release shared anchor");
+    std::string source(96,'a');
+    source[5]='\0';
+    auto* a=make(c,source);
+    auto* b=make(c,source);
+    for (int i=0;i<32;++i) {
+        drop(make(c,std::string(200,'z')));
+        auto* joined=syntrel_blob_concat(c,a,b);
+        check(joined && syntrel_blob_byte_length(joined)==192 &&
+              std::string_view(reinterpret_cast<const char*>(syntrel_blob_data(joined)),192)==source+source,
+              "recycled heap storage starts empty and preserves embedded zeros");
+        drop(joined);
+    }
+    drop(a);
+    drop(b);
+    check(!syntrel_blob_live(c),"cached heap storage has no live references");
+    auto tight=context(256,256);
+    auto* seed=make(tight.get(),std::string(256,'z'));
+    check(seed && !syntrel_blob_release_one(tight.get(),seed),"seed heap cache");
+    auto* held=make(tight.get(),"x");
+    check(held && !make(tight.get(),std::string(256,'q')) &&
+          syntrel_blob_status(tight.get())==SYNTREL_BLOB_MEMORY && syntrel_blob_live(tight.get())==1,
+          "cached heap storage cannot bypass the live limit");
     auto small=context(8,6);
     c=small.get();
     auto* text=make(c,"a:bb");

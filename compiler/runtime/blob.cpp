@@ -29,6 +29,10 @@ struct syntrel_blob_context {
     // Spare nodes belong to this context and never retain large buffers.
     std::array<std::unique_ptr<syntrel_blob>,16> spare{};
     unsigned available{};
+    // Separate storage so an empty result never inherits a heap buffer.
+    static constexpr size_t max_cached_capacity=512;
+    std::array<std::unique_ptr<syntrel_blob>,4> buffers{};
+    unsigned victim{};
     lang::tcp::Context sockets{};
     std::shared_ptr<lang::files::Readers> streams{};
 };
@@ -41,11 +45,20 @@ bool fits(syntrel_blob_context* c,uint64_t size) {
     if (charge(size)>c->account.limit-c->account.live) { fail(c,SYNTREL_BLOB_MEMORY);return false; }
     return true;
 }
+std::unique_ptr<syntrel_blob> take_node(syntrel_blob_context* c,uint64_t size) {
+    if (size>std::string{}.capacity() && size<=c->max_cached_capacity) {
+        for (auto& node:c->buffers) if (node) {
+            auto capacity=node->data.capacity();
+            if (size<=capacity && capacity<=2*size) return std::move(node);
+        }
+    }
+    return c->available?std::move(c->spare[--c->available]):std::make_unique<syntrel_blob>();
+}
 template<class Build>
 syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build) {
     if (!fits(c,size)) return nullptr;
     try {
-        auto value=c->available?std::move(c->spare[--c->available]):std::make_unique<syntrel_blob>();
+        auto value=take_node(c,size);
         build(value->data);
         value->refs=1;
         value->next=c->head;
@@ -61,12 +74,20 @@ syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build) {
 void unlink(syntrel_blob_context* c,syntrel_blob* v) {
     if (v->previous) v->previous->next=v->next;else c->head=v->next;
     if (v->next) v->next->previous=v->previous;
-    if (c->available<c->spare.size() && v->data.capacity()<=std::string{}.capacity()) {
-        v->data.clear();
-        v->refs=0;
-        v->previous=v->next=nullptr;
-        c->spare[c->available++].reset(v);
-    } else delete v;
+    auto capacity=v->data.capacity();
+    const bool small=capacity<=std::string{}.capacity();
+    if (capacity>c->max_cached_capacity || (small && c->available==c->spare.size())) {
+        delete v;
+        return;
+    }
+    v->data.clear();
+    v->refs=0;
+    v->previous=v->next=nullptr;
+    if (small) c->spare[c->available++].reset(v);
+    else {
+        for (auto& slot:c->buffers) if (!slot) { slot.reset(v); return; }
+        c->buffers[c->victim++%c->buffers.size()].reset(v);
+    }
 }
 // Specialize the common small batches while sharing the validation and
 // commit order with the general case. A null slot costs nothing.

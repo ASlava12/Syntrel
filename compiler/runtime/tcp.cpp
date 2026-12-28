@@ -37,6 +37,8 @@ struct NativeBuffers {
     syntrel_blob* first;
     syntrel_blob* second;
     bool failed=false;
+    // A present null result preserves the allocation error and event metadata.
+    std::optional<syntrel_blob*> received{};
 
     struct Release {
         syntrel_blob_context* context;
@@ -441,7 +443,13 @@ struct Registry {
         input.resize(16384);
         return ::recv(fd,input.data(),input.size(),0);
     }
-    std::string received(size_t n) {
+    std::string received(size_t n,NativeBuffers* native) {
+        if (native && n<input.size()/2) {
+            // Copy directly into the final owned Bytes before reusing input.
+            native->received=syntrel_blob_from_bytes(native->context,
+                reinterpret_cast<const uint8_t*>(input.data()),n,0);
+            return {};
+        }
         if (n<input.size()/2) return std::string(input.data(),n);
         input.resize(n);
         return std::move(input);
@@ -464,7 +472,7 @@ struct Registry {
         r.group.released(1);
         return {reason,id};
     }
-    Reply wait(uint64_t owner,Socket& server,bool watch=false,
+    Reply wait(uint64_t owner,Socket& server,NativeBuffers* native,bool watch=false,
                Clock::time_point until=Clock::time_point::max(),ReadBudget budget={}) {
         auto& r=*server.reactor;
         if (r.file && !budget.remaining) return {5};
@@ -606,7 +614,7 @@ struct Registry {
             auto n=receive(s.fd);
             if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) continue;
             if (n<=0) return drop(r,id);
-            return {10,id,received(static_cast<size_t>(n))};
+            return {10,id,received(static_cast<size_t>(n),native)};
         }
     }
 };
@@ -716,7 +724,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         }
         if (it->second.reactor) {
             auto& r=*it->second.reactor;
-            if (op==7) return ctx->wait(token,it->second);
+            if (op==7) return ctx->wait(token,it->second,source.native);
             if (op==14) return {0,r.queued};
             if (op==17) return {0,r.active};
             if (op==19) {
@@ -758,7 +766,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
                 }
                 if (!r.file) return {2};
                 if (r.file->writing!=(op!=16) || r.file->replacing!=(op==24)) return {5};
-                return ctx->wait(token,it->second,false,Clock::time_point::max(),budget);
+                return ctx->wait(token,it->second,source.native,false,Clock::time_point::max(),budget);
             }
             if (op==10) {
                 if (bytes.empty() || bytes.find('\0')!=std::string_view::npos) return {2};
@@ -766,14 +774,14 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
                 r.remember(mark(r.path));
                 return {0};
             }
-            if (op==11) return ctx->wait(token,it->second,true);
+            if (op==11) return ctx->wait(token,it->second,source.native,true);
             if (op==12) {
                 if (r.path.empty()) return {2};
                 return {0,mark(r.path)!=r.observed};
             }
             // Upper bits carry a UInt[32] duration, including zero for polling.
             if ((op&255)==13 && (op>>8)<=UINT32_MAX)
-                return ctx->wait(token,it->second,false,Clock::now()+std::chrono::milliseconds(op>>8));
+                return ctx->wait(token,it->second,source.native,false,Clock::now()+std::chrono::milliseconds(op>>8));
         }
         if (op!=2 || fd<0) return {4};
         auto client=accept_client(fd,false);
@@ -835,7 +843,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         ssize_t n;
         do { n=ctx->receive(fd); } while (n<0 && errno==EINTR);
         if (n<0) return {2};
-        return {0,0,ctx->received(static_cast<size_t>(n))};
+        return {0,0,ctx->received(static_cast<size_t>(n),source.native)};
     }
     if (op==4) {
         while (!bytes.empty()) {
@@ -875,6 +883,11 @@ static syntrel_blob* tcp_call(syntrel_blob_context* c,syntrel_blob* data,syntrel
         if (reply.status==18) return lang::detail::fail_blob(c,SYNTREL_BLOB_MEMORY);
         // Leave the failed transfer's status intact for checked_blob.
         if (input.failed) return nullptr;
+        if (input.received) {
+            *status=reply.status;
+            *value=reply.value;
+            return *input.received;
+        }
     } catch (const std::bad_alloc&) { reply.status=2; }
     *status=reply.status;
     *value=reply.value;
