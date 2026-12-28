@@ -49,7 +49,7 @@ int32_t syntrel_blob_split_once(syntrel_blob_context*,const syntrel_blob*,const 
                                 int32_t last,syntrel_blob** left,syntrel_blob** right);
 int32_t syntrel_blob_text_slice(syntrel_blob_context*,syntrel_blob*,uint64_t,uint64_t,syntrel_blob**);
 syntrel_blob* syntrel_blob_trim(syntrel_blob_context*,syntrel_blob*);
-syntrel_blob* syntrel_blob_ascii_lower(syntrel_blob_context*,const syntrel_blob*);
+syntrel_blob* syntrel_blob_ascii_lower(syntrel_blob_context*,syntrel_blob*);
 /* Borrowed constant patterns. The length excludes any trailing terminator. */
 uint64_t syntrel_blob_find_range(const syntrel_blob*,const syntrel_blob*,uint64_t start,uint64_t stop,int32_t reverse);
 uint64_t syntrel_blob_find_range_literal(const syntrel_blob*,const uint8_t*,uint64_t,uint64_t start,uint64_t stop,int32_t reverse);

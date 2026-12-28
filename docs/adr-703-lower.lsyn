@@ -1,0 +1,8 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val x = args[0]
+    val rounds = args[1].parse_int::[UInt[64]]().value_or(0)
+    val expected = x.ascii_lower()
+    for i in range(0 as UInt[64], rounds):
+        assert x.ascii_lower() == expected
+    return Ok(ExitStatus(0))

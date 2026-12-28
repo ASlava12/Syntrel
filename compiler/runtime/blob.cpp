@@ -327,9 +327,28 @@ syntrel_blob* syntrel_blob_trim(syntrel_blob_context* c,syntrel_blob* text) {
     auto [start,stop]=lang::sequence::text_bounds(text->data,0,true);
     return text_segment(c,text,start,stop);
 }
-syntrel_blob* syntrel_blob_ascii_lower(syntrel_blob_context* c,const syntrel_blob* text) {
-    return create(c,text->data.size(),[&](std::string& out) {
-        out=text->data;
+static uint64_t uppercase_mask(const char* data) {
+    uint64_t word;
+    std::memcpy(&word,data,sizeof(word));
+    // Clear high bits before adding so carries cannot cross byte boundaries.
+    constexpr uint64_t high=0x8080808080808080ULL;
+    const auto low=word & ~high;
+    const auto ge_a=low+0x3f3f3f3f3f3f3f3fULL;
+    const auto gt_z=low+0x2525252525252525ULL;
+    return high & ~word & ge_a & ~gt_z;
+}
+static bool already_lower(std::string_view bytes) {
+    if (bytes.size()<8)
+        return std::none_of(bytes.begin(),bytes.end(),[](char ch){return ch>='A' && ch<='Z';});
+    // Two in-bounds loads cover 8..16 bytes, including any overlap.
+    return !(uppercase_mask(bytes.data()) | uppercase_mask(bytes.data()+bytes.size()-8));
+}
+syntrel_blob* syntrel_blob_ascii_lower(syntrel_blob_context* c,syntrel_blob* text) {
+    const auto& bytes=text->data;
+    if (bytes.size()<=16 && already_lower(bytes))
+        return syntrel_blob_retain_one(c,text)==SYNTREL_OK?text:nullptr;
+    return create(c,bytes.size(),[&](std::string& out) {
+        out=bytes;
         for (auto& ch:out) ch=lang::sequence::ascii_lower(ch);
     });
 }

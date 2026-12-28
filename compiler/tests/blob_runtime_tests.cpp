@@ -370,6 +370,33 @@ void ownership() {
         check(!syntrel_blob_transfer(ascii.get(),nullptr,0,refs,2) && !syntrel_blob_live(ascii.get()),
               "ASCII lower owners released independently");
     }
+    {
+        auto ascii=context(17,34);
+        for (size_t size=1;size<=17;++size) for (size_t pos=0;pos<size;++pos) {
+            for (int byte=0;byte<=255;++byte) {
+                std::string bytes(size,'x');
+                bytes[pos]=static_cast<char>(byte);
+                auto* source=make(ascii.get(),bytes);
+                auto* lower=syntrel_blob_ascii_lower(ascii.get(),source);
+                check(lower && source->data==bytes,"ASCII lower preserves input");
+                bytes[pos]=lang::sequence::ascii_lower(bytes[pos]);
+                check(lower->data==bytes,"ASCII lower matches scalar conversion at every offset");
+                check(!syntrel_blob_release_pair(ascii.get(),source,lower) &&
+                      !syntrel_blob_live(ascii.get()),"ASCII lower pair released");
+            }
+        }
+    }
+    for (auto bytes:{std::string(""),std::string("aé\0z",5),std::string("éééééééé"),std::string(16,'a')}) {
+        auto ascii=context(16,32);
+        auto* source=make(ascii.get(),bytes,true);
+        auto charge=syntrel_blob_live(ascii.get());
+        auto* alias=syntrel_blob_ascii_lower(ascii.get(),source);
+        check(alias && alias==source && syntrel_blob_live(ascii.get())==2*charge &&
+              syntrel_blob_peak(ascii.get())==2*charge,"unchanged ASCII lower charges each owner");
+        check(!syntrel_blob_release_one(ascii.get(),source) && alias->data==bytes &&
+              !syntrel_blob_release_one(ascii.get(),alias) && !syntrel_blob_live(ascii.get()),
+              "unchanged ASCII lower survives source release");
+    }
     auto ctx=context(4,8);
     auto* a=make(ctx.get(),"ab"),*b=make(ctx.get(),"cd");
     check(a && b && syntrel_blob_live(ctx.get())==4,"initial references");
