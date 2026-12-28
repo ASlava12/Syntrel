@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <new>
 #include <span>
 #include <stdexcept>
@@ -50,8 +51,8 @@ int compare_mag(Words a,Words b) {
         if (a[i-1]!=b[i-1]) return a[i-1]<b[i-1]?-1:1;
     return 0;
 }
-Magnitude add_mag(Words a,Words b) {
-    Magnitude out(std::max(a.size(),b.size()),0);
+Magnitude add_mag(Words a,Words b,Magnitude out) {
+    out.resize(std::max(a.size(),b.size()));
     Wide carry=0;
     for (std::size_t i=0;i<out.size();++i) {
         Wide sum=carry+(i<a.size()?a[i]:0u)+(i<b.size()?b[i]:0u);
@@ -72,21 +73,24 @@ void sub_in_place(Magnitude& a,Words b) {
     }
     trim(a);
 }
-Magnitude sub_mag(Words a,Words b) {
-    Magnitude out(a.begin(),a.end()); sub_in_place(out,b); return out;
+Magnitude sub_mag(Words a,Words b,Magnitude out={}) {
+    out.assign(a.begin(),a.end());
+    sub_in_place(out,b);
+    return out;
 }
 void increment(Magnitude& a) {
     for (auto& w:a) { ++w; if (w) return; }
     a.push_back(1);
 }
-Number add_words(const Number& a,bool negative,Words b) {
-    if (a.neg==negative) return {a.neg,add_mag(a.mag,b)};
+Number add_words(const Number& a,bool negative,Words b,Magnitude scratch={}) {
+    if (a.neg==negative) return {a.neg,add_mag(a.mag,b,std::move(scratch))};
     auto order=compare_mag(a.mag,b);
     if (!order) return {};
-    return order>0?Number{a.neg,sub_mag(a.mag,b)}:Number{negative,sub_mag(b,a.mag)};
+    return order>0?Number{a.neg,sub_mag(a.mag,b,std::move(scratch))}:
+                   Number{negative,sub_mag(b,a.mag,std::move(scratch))};
 }
-Number add(const Number& a,const Number& b,bool subtract=false) {
-    return add_words(a,(b.neg!=subtract) && !b.mag.empty(),b.mag);
+Number add(const Number& a,const Number& b,bool subtract=false,Magnitude scratch={}) {
+    return add_words(a,(b.neg!=subtract) && !b.mag.empty(),b.mag,std::move(scratch));
 }
 int compare_number(const Number& a,const Number& b) {
     if (a.neg!=b.neg) return a.neg?-1:1;
@@ -261,6 +265,11 @@ struct syntrel_big_context {
     syntrel_payload_domain domain{};
     int32_t status{SYNTREL_OK};
     syntrel_big* head{};
+    // Detached from the live list, so task publication never adopts this storage.
+    std::unique_ptr<syntrel_big> spare{};
+    Magnitude scratch() {
+        return spare?std::move(spare->number.mag):Magnitude{};
+    }
 };
 namespace {
 syntrel_big* fail(syntrel_big_context* ctx,int32_t status) { ctx->status=status; return nullptr; }
@@ -268,7 +277,12 @@ void unlink(syntrel_big_context* ctx,syntrel_big* value) {
     if (value->prev) value->prev->next=value->next;
     else ctx->head=value->next;
     if (value->next) value->next->prev=value->prev;
-    delete value;
+    // Retain at most one small allocation, only after the last alias is gone.
+    if (!value->refs && !ctx->spare && value->number.mag.capacity()<=8) {
+        value->prev=value->next=nullptr;
+        value->number.mag.clear();
+        ctx->spare.reset(value);
+    } else delete value;
 }
 syntrel_big* make(syntrel_big_context* ctx,Number result) {
     normalize(result);
@@ -282,7 +296,8 @@ syntrel_big* make(syntrel_big_context* ctx,Number result) {
         Magnitude exact(result.mag.begin(),result.mag.end());
         result.mag.swap(exact);
     }
-    auto* value=new syntrel_big{std::move(result),width,1,nullptr,ctx->head};
+    auto* value=ctx->spare?ctx->spare.release():new syntrel_big;
+    *value=syntrel_big{std::move(result),width,1,nullptr,ctx->head};
     if (ctx->head) ctx->head->prev=value;
     ctx->head=value;
     ctx->account.live+=bytes;
@@ -374,14 +389,14 @@ syntrel_big* syntrel_big_unary(syntrel_big_context* ctx,int32_t op,const syntrel
 }
 syntrel_big* syntrel_big_add_constant(syntrel_big_context* ctx,const syntrel_big* a,int32_t negative,
                                       uint32_t count,const uint32_t* words) {
-    return guarded(ctx,[&]{return make(ctx,add_words(a->number,negative!=0,{words,count}));});
+    return guarded(ctx,[&]{return make(ctx,add_words(a->number,negative!=0,{words,count},ctx->scratch()));});
 }
 syntrel_big* syntrel_big_binary(syntrel_big_context* ctx,int32_t op,const syntrel_big* a,const syntrel_big* b) {
     return guarded(ctx,[&]()->syntrel_big* {
         const auto& x=a->number; const auto& y=b->number;
         switch (op) {
-        case SYNTREL_BIG_ADD: return make(ctx,add(x,y));
-        case SYNTREL_BIG_SUB: return make(ctx,add(x,y,true));
+        case SYNTREL_BIG_ADD: return make(ctx,add(x,y,false,ctx->scratch()));
+        case SYNTREL_BIG_SUB: return make(ctx,add(x,y,true,ctx->scratch()));
         case SYNTREL_BIG_MUL:
             if (!x.mag.empty() && !y.mag.empty() && static_cast<uint64_t>(a->bits)+b->bits>ctx->bits+3u)
                 return fail(ctx,SYNTREL_BIGINT_BITS);

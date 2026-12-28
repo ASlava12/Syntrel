@@ -54,13 +54,46 @@ void ownership() {
     check(syntrel_big_transfer(ctx.get(),mixed,4,&active,1)==SYNTREL_OK && syntrel_big_live(ctx.get())==16,"mixed active alias transfer");
     check(syntrel_big_transfer(ctx.get(),inactive,3,mixed,4)==SYNTREL_OK && syntrel_big_live(ctx.get())==0,"mixed active slots released exactly once per occurrence");
     // Reuse exactly the same context for many allocations: live payload
-    // should not accumulate and old physical nodes must have been deleted.
+    // must not accumulate when detached storage is reused.
     for (unsigned i=0;i<10000;++i) {
         auto* v=syntrel_big_from_bits(ctx.get(),3,0,&three);
         check(v!=nullptr,"repeated create");
         check(syntrel_big_transfer(ctx.get(),nullptr,0,&v,1)==SYNTREL_OK,"repeated release");
     }
     check(syntrel_big_live(ctx.get())==0 && syntrel_big_peak(ctx.get())==24,"bounded repeated operations");
+}
+void recycled_storage() {
+    auto owner=context(65,16);
+    auto* ctx=owner.get();
+    uint8_t one=1;
+    auto* a=syntrel_big_from_bits(ctx,1,0,&one);
+    auto* minus=syntrel_big_from_bits(ctx,1,1,&one);
+    check(a && minus && syntrel_big_compare(minus,a)<0,"distinct live signed operands");
+    auto address=reinterpret_cast<uintptr_t>(minus);
+    check(syntrel_big_transfer(ctx,&a,1,&minus,1)==SYNTREL_OK,"replace negative with second alias");
+    uint32_t step=1;
+    check(!syntrel_big_add_constant(ctx,a,0,1,&step) && syntrel_big_status(ctx)==SYNTREL_BIGINT_MEMORY,
+          "cached storage does not bypass live budget");
+    check(syntrel_big_transfer(ctx,nullptr,0,&a,1)==SYNTREL_OK,"release only one alias");
+    uint32_t wide[]={0,0,1};
+    check(!syntrel_big_add_constant(ctx,a,0,3,wide) && syntrel_big_status(ctx)==SYNTREL_BIGINT_BITS,
+          "failed growth while reusing scratch");
+    check(syntrel_big_live(ctx)==8 && syntrel_big_peak(ctx)==16,"failed operations leave accounting unchanged");
+    auto other=context(65,16);
+    auto* independent=syntrel_big_from_bits(other.get(),1,0,&one);
+    check(independent && reinterpret_cast<uintptr_t>(independent)!=address,"detached node is private to context");
+    auto* sum=syntrel_big_binary(ctx,SYNTREL_BIG_ADD,a,a);
+    check(sum && reinterpret_cast<uintptr_t>(sum)==address && syntrel_big_status(ctx)==SYNTREL_OK,
+          "recycle detached node after failed operations");
+    check(syntrel_big_count(sum)==2 && syntrel_big_compare(a,independent)==0,"old sign reset and surviving alias intact");
+    check(syntrel_big_transfer(ctx,nullptr,0,&a,1)==SYNTREL_OK,"last alias released");
+    for (unsigned i=0;i<10000;++i) {
+        auto* next=syntrel_big_add_constant(ctx,sum,i%2==0,1,&step);
+        check(next && syntrel_big_count(next)==1+i%2 && syntrel_big_live(ctx)==16,"alternating recycled sums");
+        check(syntrel_big_transfer(ctx,nullptr,0,&sum,1)==SYNTREL_OK,"release previous sum");
+        sum=next;
+    }
+    check(syntrel_big_transfer(ctx,nullptr,0,&sum,1)==SYNTREL_OK && !syntrel_big_live(ctx),"release final sum");
 }
 void wide_values() {
     auto ctx=context(lang::maximum_bigint_bits,16);
@@ -236,7 +269,7 @@ void bounded_ranges() {
 }
 int main() {
     try {
-        ownership(); wide_values(); encoding_and_limits(); limb_boundaries(); constant_comparisons(); bounded_ranges();
+        ownership(); recycled_storage(); wide_values(); encoding_and_limits(); limb_boundaries(); constant_comparisons(); bounded_ranges();
         std::cout<<"BigInt runtime ownership: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';
