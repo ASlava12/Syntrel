@@ -2155,6 +2155,31 @@ assert base64_decode(b"YQ==") == Some(b"a")
 
 Сохраните пример в main.lsyn и запустите `syntrel start`. Для поиска примера протокола попробуйте `syntrel find coap`. Совпадать должны все слова. Регистр латинских букв ASCII не важен.
 
+### Как найти метод и понять, меняет ли он значение
+
+Выполните `syntrel find Map.put`, затем `syntrel find Map.get`. Оба результата предлагают импорт типа `Map`. Скопируйте его один раз.
+
+```syntrel
+from std.collections import Map
+
+var counts: Map[Text, Int] = Map()
+assert counts.put("x", 1) == None
+assert counts.put("x", 2) == Some(1)
+assert counts.get("x").map(n => n + 1) == Some(3)
+```
+
+Метод `put` принимает `inout self`, поэтому словарь объявлен через `var`. Второй вызов возвращает старое значение. Метод `get` принимает `borrow self` и возвращает `Option[Int]`. Найдите `Option.map` через `syntrel find core.Option.map`. Этот метод доступен без импорта.
+
+Для поиска по режиму передачи добавьте слово к запросу, например `syntrel find std.net.Server take`. Метод `close` принимает `take self`. После вызова `Server.close(take server)` повторное обращение к прежнему значению даст ошибку `E_MOVE`.
+
+Связанная функция `Set.from_values` не требует готового множества. Чтобы вызвать её, импортируйте `Set` и укажите тип элемента.
+
+```syntrel
+from std.collections import Set
+
+assert Set::[Int].from_values([1, 2, 1]).length() == 2
+```
+
 ### Как записать число без ведущих нулей
 
 Если размер поля задаёт сам протокол, используйте функции из std.bytes. В примере CoAP опция Accept занимает до двух байтов.

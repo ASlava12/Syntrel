@@ -96,6 +96,8 @@ def smoke(root, work):
     for relative in profiles:
         assert (root / "share/syntrel" / relative).is_file(), relative
     assert b"from std.bytes import decode_uint_be" in run(cli, "find", "decode_uint_be").stdout
+    assert b"from std.collections import Map" in run(cli, "find", "Map.put").stdout
+    assert b"Option[Result[T, E]]" in run(cli, "find", "core.Option.transpose").stdout
     binary = work / "binary.lsyn"
     binary.write_text('from std import bytes, list\nassert list.collect(bytes.rsplit(b"a:b", b":")) == [b"b", b"a"]\n')
     for command in ("start", "start-jit"):

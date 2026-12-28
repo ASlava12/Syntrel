@@ -2426,6 +2426,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
     if (command=="find") out<<"  Search public standard declarations and protocol examples offline. All terms must match.\n"
+        "  Kinds: std, method, associated, core (no import), profile. Search for Map.put or Option.map.\n"
         "  TSV columns: kind, name, import or path, declaration or scope, note or exclusions.\n";
     if (command=="init") out<<"  Create main.lsyn here or in a new directory. Existing entries are preserved.\n";
     if (command=="test") out<<test_help;

@@ -2398,16 +2398,12 @@ static std::string documented_source(std::string_view source,std::size_t begin,s
     return result;
 }
 
-static std::string describe_header(std::string_view source,const Span& site,
-                                   std::string_view resolved={},bool contracts=false) {
-    auto begin=site.begin;
-    auto tokens=lex(source,site.file,local_input);
-    auto last=std::find_if(tokens.begin(),tokens.end(),[&](const Token& token) {
-        return token.begin>=begin && token.kind==Kind::Newline;
-    });
+static std::string signature_at(std::string_view source,const Span& site,
+                                const std::vector<Token>& tokens,std::vector<Token>::const_iterator last,
+                                std::string_view resolved={}) {
+    const auto begin=site.begin;
     if (last==tokens.end() || begin>=last->begin)
         throw Diagnostic("E_REPL_COMMAND","signature is unavailable",site);
-    if (!contracts) return documented_source(source,begin,last->begin);
     std::string result(resolved.empty()?source.substr(begin,last->begin-begin):resolved);
     // Only the leading clause lines belong to the contract. Logical newlines
     // preserve grouped expressions and exclude comments between clauses.
@@ -2421,6 +2417,37 @@ static std::string describe_header(std::string_view source,const Span& site,
         result+=source.substr(start,(it-1)->end-start);
         if (it!=tokens.end()) ++it;
     }
+    return result;
+}
+
+std::map<std::size_t,std::string> method_signatures(std::string_view source,const hir::Program& program) {
+    std::map<std::size_t,std::string> result;
+    if (program.method_groups.empty()) return result;
+    const auto tokens=lex(source,program.method_groups.front().span.file,local_input);
+    // Groups and their methods are in source order in the unlinked parser output.
+    auto line=tokens.begin();
+    for (const auto& group:program.method_groups) {
+        for (const auto& method:group.methods) {
+            line=std::find_if(line,tokens.end(),[&](const Token& token) {
+                return token.begin>=method.span.begin && token.kind==Kind::Newline;
+            });
+            result.emplace(method.span.begin,signature_at(source,method.span,tokens,line));
+        }
+    }
+    return result;
+}
+
+static std::string describe_header(std::string_view source,const Span& site,
+                                   std::string_view resolved={},bool contracts=false) {
+    auto begin=site.begin;
+    auto tokens=lex(source,site.file,local_input);
+    auto last=std::find_if(tokens.begin(),tokens.end(),[&](const Token& token) {
+        return token.begin>=begin && token.kind==Kind::Newline;
+    });
+    if (last==tokens.end() || begin>=last->begin)
+        throw Diagnostic("E_REPL_COMMAND","signature is unavailable",site);
+    if (!contracts) return documented_source(source,begin,last->begin);
+    auto result=signature_at(source,site,tokens,last,resolved);
     auto docs=documentation(source,begin);
     if (!docs.empty()) result+='\n'+docs;
     return result;
