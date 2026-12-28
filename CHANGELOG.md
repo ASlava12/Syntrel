@@ -427,6 +427,7 @@
 - Добавлены `frequencies`, `frequencies_by`, `unique` и `unique_by` в std.collections. Команда `syntrel find` поддерживает русские и английские запросы по задачам и выдаёт проверенные программы через `--example` (ADR 806).
 - Добавлены `syntrel targets`, выбор цели и отчёт о зависимостях для `emit-object` и `emit-entry`. В SDK включён пример вызова общей функции из C для пяти ОС (ADR 807).
 - В SDK добавлен проект CMake Syntrel::Values и пример разбора WebSocket из Edge с проверкой лимитов (ADR 808).
+- Добавлены linux-mips и linux-mipsle для функций без runtime, проверка на QEMU и сравнение целей с Go (ADR 809).
 
 ## 0.3.2 · 25 декабря 2026
 

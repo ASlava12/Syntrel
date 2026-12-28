@@ -14,6 +14,10 @@ inline constexpr Target targets[] = {
     {"macos-x64", "x86_64-apple-macosx11.0"},
     {"linux-arm64", "aarch64-unknown-linux-gnu"},
     {"linux-x64", "x86_64-unknown-linux-gnu"},
+#ifdef SYNTREL_LLVM_MIPS
+    {"linux-mipsle", "mipsel-unknown-linux-gnu"},
+    {"linux-mips", "mips-unknown-linux-gnu"},
+#endif
     {"windows-arm64", "aarch64-pc-windows-msvc"},
     {"windows-x64", "x86_64-pc-windows-msvc"},
     {"windows-x64-gnu", "x86_64-w64-windows-gnu"},

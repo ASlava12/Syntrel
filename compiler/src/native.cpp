@@ -93,6 +93,12 @@ void initialize_targets() {
         LLVMInitializeAArch64Target();
         LLVMInitializeAArch64TargetMC();
         LLVMInitializeAArch64AsmPrinter();
+#ifdef SYNTREL_LLVM_MIPS
+        LLVMInitializeMipsTargetInfo();
+        LLVMInitializeMipsTarget();
+        LLVMInitializeMipsTargetMC();
+        LLVMInitializeMipsAsmPrinter();
+#endif
         LLVMInitializeX86TargetInfo();
         LLVMInitializeX86Target();
         LLVMInitializeX86TargetMC();
@@ -109,7 +115,12 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         && (triple.isSimulatorEnvironment() || (arm && triple.getEnvironment()==llvm::Triple::UnknownEnvironment));
     const bool windows=packed && triple.isOSWindows() && triple.isOSBinFormatCOFF()
         && (triple.isWindowsMSVCEnvironment() || triple.isWindowsGNUEnvironment());
-    if ((!arm && triple.getArch()!=llvm::Triple::x86_64)
+    bool router=false;
+#ifdef SYNTREL_LLVM_MIPS
+    router=packed && triple.isMIPS32() && triple.isOSLinux() &&
+        triple.getEnvironment()==llvm::Triple::GNU && triple.isOSBinFormatELF();
+#endif
+    if ((!arm && triple.getArch()!=llvm::Triple::x86_64 && !router)
         || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;
@@ -132,11 +143,20 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     default: throw Diagnostic("E_TARGET","invalid bundle CPU specialization");
     }
     auto level=options.optimization==NativeOptimization::O0?llvm::CodeGenOptLevel::None:llvm::CodeGenOptLevel::Default;
+    llvm::TargetOptions settings;
+    if (router) {
+        cpu="mips32r2";
+        features="+soft-float";
+        settings.FloatABIType=llvm::FloatABI::Soft;
+        settings.MCOptions.ABIName="o32";
+    }
     auto result=std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
-        triple,cpu,features,llvm::TargetOptions{},llvm::Reloc::PIC_,std::nullopt,level));
+        triple,cpu,features,settings,llvm::Reloc::PIC_,std::nullopt,level));
     if (!result) codegen_error("unable to create target machine");
     const auto layout=result->createDataLayout();
-    if (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=64)
+    if (router && layout.getPointerSizeInBits()!=32)
+        throw Diagnostic("E_TARGET","MIPS O32 requires 32-bit pointers");
+    if (!router && (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=64))
         throw Diagnostic("E_TARGET","native ABI requires a little-endian 64-bit target: "+triple.str());
     return result;
 }
@@ -3747,7 +3767,7 @@ class Generator {
         check(b_.CreateICmpUGE(b_.CreateSub(args_size,at),b_.getInt64(count)),status(SYNTREL_BAD_ARGUMENT));
         auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(count*8));
         auto* address=b_.CreateGEP(b_.getInt8Ty(),args,at);
-        auto* packed=b_.CreateAlignedLoad(packed_type,address,llvm::Align(1));
+        auto* packed=byte_order(b_.CreateAlignedLoad(packed_type,address,llvm::Align(1)),true);
         if (t==Type::unit() || t.is_storage_product()) check(b_.CreateICmpEQ(packed,llvm::ConstantInt::get(packed_type,0)),status(SYNTREL_BAD_ARGUMENT));
         else if (width(t)!=count*8)
             check(b_.CreateICmpULE(packed,llvm::ConstantInt::get(packed_type,
@@ -3827,7 +3847,7 @@ class Generator {
             big_wrapper_guard(b_.CreateICmpEQ(code,status(0)),code,ctx,peak);
         } else {
             auto* packed_type=llvm::IntegerType::get(context_,static_cast<unsigned>(byte_count(t)*8));
-            b_.CreateAlignedStore(b_.CreateZExtOrTrunc(value,packed_type),address,llvm::Align(1));
+            b_.CreateAlignedStore(byte_order(b_.CreateZExtOrTrunc(value,packed_type),true),address,llvm::Align(1));
         }
         return b_.CreateAdd(offset,count);
     }
@@ -4315,6 +4335,11 @@ public:
         tests_=tests;
         guarded_stack_|=mode==detail::ResultBuffer::Jit;
         bodies();
+        if (module_.getTargetTriple().isMIPS32() &&
+            (entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime ||
+             entry_.float_runtime || entry_.io_runtime || entry_.files_runtime ||
+             entry_.capture_runtime || entry_.task_runtime))
+            throw Diagnostic("E_TARGET","MIPS O32 currently supports only packed functions without runtime dependencies");
         if (process_ || entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime) big_wrapper(mode);
         else wrapper(mode);
         if (entry_.float_runtime) float_wrapper();

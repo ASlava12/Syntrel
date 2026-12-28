@@ -18,7 +18,23 @@ def run(*args, fail=False):
 def check_header(name, data):
     arm = name.endswith("-arm64")
     assert b"syntrel_entry" in data
-    if name.startswith("windows-"):
+    if name in mips:
+        little = name.endswith("le")
+        endian = "<" if little else ">"
+        assert data[:6] == b"\x7fELF\x01" + bytes([1 if little else 2])
+        assert struct.unpack_from(endian + "HH", data, 16) == (1, 8)
+        flags, = struct.unpack_from(endian + "I", data, 36)
+        assert flags & 0xf000f000 == 0x70001000  # MIPS32r2 O32
+        shoff, = struct.unpack_from(endian + "I", data, 32)
+        stride, count = struct.unpack_from(endian + "HH", data, 46)
+        for i in range(count):
+            header = shoff + i * stride
+            if struct.unpack_from(endian + "I", data, header + 4)[0] == 0x7000002a:
+                offset, = struct.unpack_from(endian + "I", data, header + 16)
+                assert data[offset + 7] == 3  # Val_GNU_MIPS_ABI_FP_SOFT
+                return
+        raise AssertionError("missing .MIPS.abiflags")
+    elif name.startswith("windows-"):
         assert struct.unpack_from("<H", data)[0] == (0xaa64 if arm else 0x8664)
     elif name.startswith(("linux-", "android-")):
         assert data.startswith(b"\x7fELF\x02\x01")
@@ -40,7 +56,9 @@ def check_header(name, data):
 rows = run("targets").splitlines()
 targets = dict(line.split("\t") for line in rows)
 assert len(rows) == len(targets)
-assert set(targets) == {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
+has_mips = sys.argv[2] == "Mips" if len(sys.argv) > 2 else "linux-mips" in targets
+mips = {"linux-mips", "linux-mipsle"} if has_mips else set()
+assert set(targets) == mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
                         for arch in ("arm64", "x64")} | {"windows-x64-gnu", "ios-arm64"}
 source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
 with tempfile.TemporaryDirectory() as d:
@@ -56,6 +74,10 @@ with tempfile.TemporaryDirectory() as d:
 
     fixture = Path(d) / "sample.lsyn"
     fixture.write_text("function size(data: Bytes) -> UInt[64]:\n    return data.byte_length()\n")
+    for name in mips:
+        before = obj.read_bytes()
+        run("emit-object", fixture, "size", obj, name, "--report", fail=True)
+        assert obj.read_bytes() == before
     for name, prefix in [("ios-arm64", "_"), ("windows-x64", ""), ("android-arm64", "")]:
         rows = run("emit-object", fixture, "size", obj, name, "--report").splitlines()
         assert "entry\tsyntrel_entry_values" in rows and "runtime\tblob" in rows

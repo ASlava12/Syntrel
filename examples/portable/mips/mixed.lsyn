@@ -1,0 +1,2 @@
+function convert(a: UInt[24], b: UInt[16]) -> (UInt[16], UInt[24]):
+    return (b, a + 1)
