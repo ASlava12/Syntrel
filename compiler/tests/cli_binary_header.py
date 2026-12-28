@@ -660,3 +660,47 @@ function main() -> Result[ExitStatus, ConsoleError]:
                         + fields.replace("\n", "\n    ") + "\n")
         result = subprocess.run([cli, "check", case], capture_output=True)
         assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)
+
+    first = struct.pack("!BIB", 2, 0x80000001, 31) + b"\x82\x00\x00"
+    modes(examples / "edge/http/http2/fragments_check.lsyn",
+          h2_frame(1, 0x29, 3, first) + h2_frame(9, 0, 3, b"") +
+          h2_frame(9, 0x2c, 3, b"\x86\x84") + h2_frame(0, 0x29, 3, b"\x00abc"))
+
+    flags = '''@derive(BinaryHeader)
+struct Bits:
+    flags: UInt[3]
+    rest: UInt[5]
+
+@derive(BinaryHeader)
+struct Packet:
+    header: Bits
+    @when(header.flags & 5, 1)
+    first: Option[UInt[8]]
+    @when(header.flags & 2, 0)
+    second: Option[UInt[8]]
+'''
+    case.write_text(flags + r'''
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for i in range(0 as UInt[8], 8 as UInt[8]):
+        val bits = Bits(i.try_as::[UInt[3]]().ok().value_or(0), 0)
+        val a: Option[UInt[8]] = if i == 1 or i == 3:
+            Some(11)
+        else:
+            None
+        val b: Option[UInt[8]] = if i == 0 or i == 1 or i == 4 or i == 5:
+            Some(22)
+        else:
+            None
+        val packet = Packet(bits, a, b)
+        val raw = encode_Packet(packet).value_or(b"")
+        assert scan_Packet(raw) == Ok(Some((packet, raw.byte_length())))
+        stdout.write_bytes(raw)?
+    return Ok(ExitStatus(0))
+''')
+    modes(case, b"".join(bytes([i << 5]) + (b"\x0b" if i & 5 == 1 else b"") +
+                         (b"\x16" if not i & 2 else b"") for i in range(8)))
+    for expr in ["0, 0", "8, 0", "5, 2", "18446744073709551616, 0"]:
+        case.write_text(flags.replace("5, 1", expr))
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (expr, result.stderr)

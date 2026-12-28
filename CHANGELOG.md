@@ -377,6 +377,7 @@
 - В `BinaryHeader` добавлен [выбор варианта по коду](examples/protocol/README.md#выбор-варианта-по-коду) через `@switch`. Пример DHCPv6 сохраняет неизвестные опции прямых сообщений (ADR 756).
 - В `BinaryHeader` можно ограничить длину отдельной структуры и использовать её в [варианте перечисления](examples/protocol/README.md#вложенная-структура-заданной-длины). В Edge добавлен разбор RST_STREAM, PING и WINDOW_UPDATE (ADR 757).
 - В `BinaryHeader` появился [`@rest`](examples/protocol/README.md#остаток-сообщения) для байтов, текста и списка до конца сообщения. В Edge добавлен разбор GOAWAY. В DHCPv6 список опций читает и записывает сгенерированный код (ADR 758).
+- В `BinaryHeader` добавлена [маска для `@when`](examples/protocol/README.md#независимые-флаги). В Edge можно собрать блок HEADERS и CONTINUATION на одном потоке (ADR 759).
 
 ## 0.3.2 · 25 декабря 2026
 

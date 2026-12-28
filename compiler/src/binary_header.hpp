@@ -27,6 +27,7 @@ struct HeaderField {
     std::map<std::uint64_t,std::string> cases;
     std::string fallback;
     HeaderSize length,count;
+    std::optional<std::uint64_t> mask;
     std::optional<std::pair<std::string,std::uint64_t>> when;
 };
 
@@ -129,7 +130,11 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         }
         if (opt.count) layout+=" count "+opt.count.identity();
         if (opt.length) layout+=" length "+opt.length.identity();
-        if (opt.when) layout+=" when "+opt.when->first+" "+std::to_string(opt.when->second);
+        if (opt.when) {
+            layout+=" when "+opt.when->first;
+            if (opt.mask) layout+=" & "+std::to_string(*opt.mask);
+            layout+=" "+std::to_string(opt.when->second);
+        }
         decl.binary_layout.push_back(std::move(layout));
         // Bind the root before exposing this field. Imported and nested
         // members are validated once the HIR has resolved module identities.
@@ -284,10 +289,15 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         }
         auto begin_optional=[&] {
             const auto& [key,expected]=*opt.when;
-            const auto source=selector(key,expected);
-            auto test=" == "+std::to_string(expected)+":\n";
-            read+="    val "+v+" = if "+source+test;
-            write+="    val b"+id+" = if value."+key+test;
+            // The parser already checked that expected is a subset of the
+            // mask. Checking the mask width therefore covers both operands.
+            const auto source=selector(key,opt.mask.value_or(expected));
+            auto test=[&](const std::string& field) {
+                auto operand=opt.mask?"("+field+" & "+std::to_string(*opt.mask)+")":field;
+                return operand+" == "+std::to_string(expected)+":\n";
+            };
+            read+="    val "+v+" = if "+test(source);
+            write+="    val b"+id+" = if "+test("value."+key);
         };
         auto end_optional=[&](const std::string& encoded) {
             read+="        Some(field)\n    else:\n        None\n";

@@ -1,0 +1,160 @@
+module fragments
+import frame
+
+# RFC 9113 sections 6.1, 6.2 and 6.10. The fragment remains HPACK-encoded.
+@derive(BinaryHeader)
+public struct Priority:
+    exclusive: UInt[1]
+    dependency: UInt[31]
+    weight_minus_one: UInt[8]
+
+@derive(BinaryHeader)
+struct DataWire:
+    header: frame.Header
+    @when(header.flags & 0x08, 0x08)
+    padding: Option[UInt[8]]
+    @rest
+    body: Bytes
+
+@derive(BinaryHeader)
+struct HeadersWire:
+    header: frame.Header
+    @when(header.flags & 0x08, 0x08)
+    padding: Option[UInt[8]]
+    @when(header.flags & 0x20, 0x20)
+    priority: Option[Priority]
+    @rest
+    body: Bytes
+
+public struct Piece:
+    kind: UInt[8]
+    flags: UInt[8]
+    stream: UInt[31]
+    padding: Option[UInt[8]]
+    priority: Option[Priority]
+    content: Bytes
+
+public enum Fault:
+    InvalidStart
+    InvalidLimit
+    FrameSize
+    Protocol
+    BlockLimit
+
+function overhead(kind: UInt[8], flags: UInt[8]) -> UInt[64]:
+    var n: UInt[64] = 0
+    if kind != 9 and (flags & 8) != 0:
+        n += 1
+    if kind == 1 and (flags & 32) != 0:
+        n += 5
+    return n
+
+function piece(borrow h: frame.Header, pad: Option[UInt[8]], priority: Option[Priority], borrow body: Bytes) -> Result[Piece, Fault]:
+    val count = pad.value_or(0) as UInt[64]
+    if count > body.byte_length():
+        return Err(Fault.Protocol)
+    return Ok(Piece(h.kind, h.flags, h.stream, pad, priority, body[:body.byte_length() - count]))
+
+## Decode a single DATA, HEADERS or CONTINUATION frame without interpreting HPACK.
+public function scan(borrow data: Bytes, start: UInt[64] = 0, limit: UInt[24] = 16384) -> Result[Option[(Piece, UInt[64])], Fault]:
+    if limit < 16384:
+        return Err(Fault.InvalidLimit)
+    val (h, first) = match frame.scan_Header(data, start).map_error(_ => Fault.InvalidStart)?:
+        case None:
+            return Ok(None)
+        case Some(found):
+            found
+    return decode_piece(data, start, h, first, limit)
+
+function decode_piece(borrow data: Bytes, start: UInt[64], borrow h: frame.Header, first: UInt[64], limit: UInt[24]) -> Result[Option[(Piece, UInt[64])], Fault]:
+    if h.stream == 0 or (h.kind != 0 and h.kind != 1 and h.kind != 9):
+        return Err(Fault.Protocol)
+    val size = h.size as UInt[64]
+    if h.size > limit or size < overhead(h.kind, h.flags):
+        return Err(Fault.FrameSize)
+    if size > data.byte_length() - first:
+        return Ok(None)
+    if h.kind == 9:
+        return Ok(Some((Piece(9, h.flags, h.stream, None, None, data[first:first + size]), first + size)))
+    if h.kind == 0:
+        val (wire, next) = scan_DataWire(data, start, size + 9).map_error(_ => Fault.FrameSize)?.ok_or(Fault.FrameSize)?
+        return Ok(Some((piece(h, wire.padding, None, wire.body)?, next)))
+    val (wire, next) = scan_HeadersWire(data, start, size + 9).map_error(_ => Fault.FrameSize)?.ok_or(Fault.FrameSize)?
+    return Ok(Some((piece(h, wire.padding, wire.priority, wire.body)?, next)))
+
+public function encode(borrow part: Piece, limit: UInt[24] = 16384) -> Result[Bytes, Fault]:
+    if limit < 16384:
+        return Err(Fault.InvalidLimit)
+    if part.stream == 0 or (part.kind != 0 and part.kind != 1 and part.kind != 9):
+        return Err(Fault.Protocol)
+    if part.kind != 1 and part.priority.is_some():
+        return Err(Fault.Protocol)
+    if part.kind == 9 and part.padding.is_some():
+        return Err(Fault.Protocol)
+    val count = part.padding.value_or(0) as UInt[64]
+    val extra = overhead(part.kind, part.flags) + count
+    if part.content.byte_length() > (limit as UInt[64]) - extra:
+        return Err(Fault.FrameSize)
+    val size = (part.content.byte_length() + extra).try_as::[UInt[24]]().ok().ok_or(Fault.FrameSize)?
+    val h = frame.Header(size, part.kind, part.flags, 0, part.stream)
+    if part.kind == 9:
+        return frame.encode_Wire(frame.Wire(h, part.content)).ok_or(Fault.Protocol)
+    var padding = b""
+    for i in range(0 as UInt[64], count):
+        padding = padding + b"\x00"
+    val body = part.content + padding
+    if part.kind == 0:
+        return encode_DataWire(DataWire(h, part.padding, body)).ok_or(Fault.Protocol)
+    return encode_HeadersWire(HeadersWire(h, part.padding, part.priority, body)).ok_or(Fault.Protocol)
+
+public struct Block:
+    stream: UInt[31]
+    end_stream: Bool
+    priority: Option[Priority]
+    compressed: Bytes
+
+## Read one HEADERS sequence. Charge the wire size so empty continuations cost nine bytes.
+public function scan_block(borrow data: Bytes, start: UInt[64] = 0, limit: UInt[24] = 16384, max_bytes: UInt[64] = ~0) -> Result[Option[(Block, UInt[64])], Fault]:
+    if start > data.byte_length():
+        return Err(Fault.InvalidStart)
+    if limit < 16384:
+        return Err(Fault.InvalidLimit)
+    var cursor = start
+    var stream: UInt[31] = 0
+    var end_stream = false
+    var priority: Option[Priority] = None
+    var chunks: List[Bytes] = []
+    while true:
+        val remaining = max_bytes - (cursor - start)
+        if remaining < 9:
+            return Err(Fault.BlockLimit)
+        val (header, first) = match frame.scan_Header(data, cursor).map_error(_ => Fault.InvalidStart)?:
+            case None:
+                return Ok(None)
+            case Some(pair):
+                pair
+        if stream == 0:
+            if header.kind != 1 or header.stream == 0:
+                return Err(Fault.Protocol)
+        else:
+            if header.kind != 9 or header.stream != stream:
+                return Err(Fault.Protocol)
+        if header.size > limit:
+            return Err(Fault.FrameSize)
+        if (header.size as UInt[64]) > remaining - 9:
+            return Err(Fault.BlockLimit)
+        val (part, next) = match decode_piece(data, cursor, header, first, limit)?:
+            case None:
+                return Ok(None)
+            case Some(found):
+                found
+        if stream == 0:
+            stream = part.stream
+            end_stream = (part.flags & 1) != 0
+            priority = part.priority
+        if not part.content.is_empty():
+            chunks.append(part.content)
+        cursor = next
+        if (part.flags & 4) != 0:
+            break
+    return Ok(Some((Block(stream, end_stream, priority, b"".join(chunks)), cursor)))

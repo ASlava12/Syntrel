@@ -1,0 +1,39 @@
+import fragments
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val priority = fragments.Priority(1, 1, 31)
+    val first = fragments.Piece(1, 0x29, 3, Some(2), Some(priority), b"\x82")
+    val middle = fragments.Piece(9, 0, 3, None, None, b"")
+    val last = fragments.Piece(9, 0x2c, 3, None, None, b"\x86\x84")
+    val a = fragments.encode(first).ok().value_or(b"")
+    val b = fragments.encode(middle).ok().value_or(b"")
+    val c = fragments.encode(last).ok().value_or(b"")
+    val raw = a + b + c
+    assert a.byte_length() == 18
+    assert fragments.scan(raw) == Ok(Some((first, 18)))
+    assert fragments.scan(raw, 27) == Ok(Some((last, 38)))
+    val block = fragments.Block(3, true, Some(priority), b"\x82\x86\x84")
+    assert fragments.scan_block(raw + raw, 38, max_bytes = 38) == Ok(Some((block, 76)))
+    for i in range(0 as UInt[64], 38 as UInt[64]):
+        assert fragments.scan_block(raw[:i]) == Ok(None)
+        assert fragments.scan_block(raw, max_bytes = i) == Err(fragments.Fault.BlockLimit)
+    assert fragments.scan_block(b + c) == Err(fragments.Fault.Protocol)
+    assert fragments.scan_block(a + a[:9]) == Err(fragments.Fault.Protocol)
+    assert fragments.scan_block(a + c[:8] + b"\x05") == Err(fragments.Fault.Protocol)
+    assert fragments.scan_block(a + b, max_bytes = 27) == Err(fragments.Fault.BlockLimit)
+    assert fragments.scan(a[:9] + b"\x04" + a[10:]) == Err(fragments.Fault.Protocol)
+    assert fragments.scan(b"\x00\x00\x05" + a[3:9]) == Err(fragments.Fault.FrameSize)
+    assert fragments.scan(a[:8] + b"\x00") == Err(fragments.Fault.Protocol)
+    val single = fragments.Piece(1, 4, 3, None, None, b"\x82")
+    assert fragments.scan_block(fragments.encode(single).ok().value_or(b"")) == Ok(Some((fragments.Block(3, false, None, b"\x82"), 10)))
+    val data = fragments.Piece(0, 0x29, 3, Some(0), None, b"abc")
+    val payload = fragments.encode(data).ok().value_or(b"")
+    assert fragments.scan(payload) == Ok(Some((data, 13)))
+    assert fragments.scan(payload[:9] + b"\x04abc") == Err(fragments.Fault.Protocol)
+    assert fragments.encode(fragments.Piece(0, 8, 3, None, None, b"")) == Err(fragments.Fault.Protocol)
+    assert fragments.encode(fragments.Piece(1, 0, 3, None, Some(priority), b"")) == Err(fragments.Fault.Protocol)
+    assert fragments.encode(fragments.Piece(1, 32, 3, None, None, b"")) == Err(fragments.Fault.Protocol)
+    assert fragments.encode(fragments.Piece(9, 4, 3, Some(1), None, b"")) == Err(fragments.Fault.Protocol)
+    stdout.write_bytes(raw + payload)?
+    return Ok(ExitStatus(0))

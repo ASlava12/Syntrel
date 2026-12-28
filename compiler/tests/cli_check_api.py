@@ -436,3 +436,13 @@ public struct Batch:
     compare(tail, tail, 0)
     compare(tail.replace("@rest", "@length(UInt[16])"), tail, 3,
             "REVIEW sensor::Batch", "serialization", "BREAK sensor::scan_Batch")
+
+    masked = '''module sensor
+@derive(BinaryHeader)
+public struct Sample:
+    flags: UInt[8]
+    @when(flags & 3, 1)
+    value: Option[UInt[16]]
+'''
+    compare(masked, masked.replace("& 3", "& 0x03"), 0)
+    compare(masked, masked.replace("& 3", "& 1"), 4, "REVIEW sensor::Sample", "serialization")

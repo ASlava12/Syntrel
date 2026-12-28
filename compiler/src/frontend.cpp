@@ -1887,8 +1887,16 @@ class Parser {
                     if (when) fail("E_DERIVE","duplicate @when",attribute);
                     require("(");
                     auto field=path(name());
+                    auto& mask=header->back().mask;
+                    if (take("&")) {
+                        mask=header_constant("@when mask");
+                        if (!*mask) fail("E_DERIVE","@when mask cannot be zero",attribute);
+                    }
                     require(",");
-                    when=std::pair{std::string(field.text),header_constant("@when")};
+                    auto expected=header_constant("@when");
+                    if (mask && (expected & ~*mask))
+                        fail("E_DERIVE","@when value sets bits outside the mask",attribute);
+                    when=std::pair{std::string(field.text),expected};
                     require(")");
                     end_line();
                     continue;
