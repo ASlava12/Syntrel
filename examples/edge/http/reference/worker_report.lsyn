@@ -10,6 +10,9 @@ struct Sample:
     rss: Int
     user_ns: Int
     system_ns: Int
+    busiest: Int
+    idle: Int
+    worst_us: Int
 
 function natural(field: Bytes) -> Option[Int]:
     if field.is_empty() or field[0] < 48 or field[0] > 57:
@@ -33,7 +36,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     val row = list.collect_up_to(bytes.split(raw, b","), 22)
     if (split_cpu and row.length() != 21) or (not split_cpu and row.length() != 19):
         return None
-    if (row[4] != b"edge" and row[4] != b"nginx"):
+    if row[4] != b"edge" and row[4] != b"nginx" and row[4] != b"baseline":
         return None
     val workers = natural(row[1])?
     val size = natural(row[2])?
@@ -54,8 +57,15 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
         system_ns = (system * 10000000 + requests // 2) // requests
     var total: Int = 0
     var slots: Int = 0
+    var busiest: Int = 0
+    var idle: Int = 0
     for field in bytes.split(row[18], b";"):
-        total += natural(field)?
+        val count = natural(field)?
+        total += count
+        if count == 0:
+            idle += 1
+        if count > busiest:
+            busiest = count
         slots += 1
     if slots != workers or total != peers:
         return None
@@ -68,7 +78,11 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
             []
     if natural(row[0])? != (samples.length() as Int) + 1:
         return None
-    val sample = Sample(natural(row[6])?, micros(row[8])?, natural(row[14])?, user_ns, system_ns)
+    val worst = micros(row[13])?
+    val median = micros(row[12])?
+    if micros(row[11])? > median or median > worst:
+        return None
+    val sample = Sample(natural(row[6])?, micros(row[8])?, natural(row[14])?, user_ns, system_ns, busiest, idle, worst)
     if sample.rate == 0 or sample.rss == 0 or sample.p99 == 0 or micros(row[7])? > sample.p99:
         return None
     samples.append(sample)
@@ -83,7 +97,8 @@ function middle(values: List[Int]) -> Int:
 
 function medians(samples: List[Sample]) -> Sample:
     return Sample(middle(list.map(samples, s => s.rate)), middle(list.map(samples, s => s.p99)), middle(list.map(samples, s => s.rss)),
-        middle(list.map(samples, s => s.user_ns)), middle(list.map(samples, s => s.system_ns)))
+        middle(list.map(samples, s => s.user_ns)), middle(list.map(samples, s => s.system_ns)),
+        middle(list.map(samples, s => s.busiest)), middle(list.map(samples, s => s.idle)), middle(list.map(samples, s => s.worst_us)))
 
 function half(n: Int) -> Text:
     if n % 2 == 0:
@@ -95,7 +110,11 @@ function percent(n: Int, base: Int) -> Text:
     return f"{tenths // 10}.{tenths % 10}"
 
 @entry
-function main() -> Result[ExitStatus, ConsoleError]:
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val balance = args.length() == 1 and args[0] == "--balance"
+    if not balance and not args.is_empty():
+        stderr.write_line("Usage: worker_report [--balance]")?
+        return Ok(ExitStatus(2))
     var groups: Map[Text, List[Sample]] = Map()
     var split_cpu = false
     for (number, item) in enumerate(stdin.lines(), start = 1):
@@ -118,15 +137,23 @@ function main() -> Result[ExitStatus, ConsoleError]:
         stderr.write_line("No samples")?
         return Ok(ExitStatus(2))
     val entries = groups.entries()
+    var other = "nginx"
+    for (key, _) in entries:
+        if key.ends_with(",baseline"):
+            other = "baseline"
+            break
     val rounds = entries[0][1].length()
     var output: List[Text] = []
     for (key, samples) in entries:
         val (profile, server) = key.rsplit_once(",").value_or(("", ""))
-        if samples.length() != rounds or not groups.contains(f"{profile},edge") or not groups.contains(f"{profile},nginx"):
+        if server != "edge" and server != other:
+            stderr.write_line("Mixed nginx and baseline comparisons")?
+            return Ok(ExitStatus(2))
+        if samples.length() != rounds or not groups.contains(f"{profile},edge") or not groups.contains(f"{profile},{other}"):
             stderr.write_line(f"Incomplete series for {profile}")?
             return Ok(ExitStatus(2))
         if server == "edge":
-            val reference = groups.get(f"{profile},nginx").value_or([])
+            val reference = groups.get(f"{profile},{other}").value_or([])
             if reference.length() != rounds:
                 stderr.write_line(f"Incomplete series for {profile}")?
                 return Ok(ExitStatus(2))
@@ -139,16 +166,18 @@ function main() -> Result[ExitStatus, ConsoleError]:
             val rate = f"{half(a.rate)},{half(b.rate)},{percent(a.rate, b.rate)}"
             val p99 = f"{half(a.p99)},{half(b.p99)},{percent(a.p99, b.p99)}"
             val rss = f"{half(a.rss)},{half(b.rss)},{percent(a.rss, b.rss)}"
-            val metrics = f"{profile},{rounds},{wins},{rate},{p99},{rss}"
+            var metrics = f"{profile},{rounds},{wins},{rate},{p99},{rss}"
             if split_cpu:
-                output.append(f"{metrics},{half(a.user_ns)},{half(b.user_ns)},{half(a.system_ns)},{half(b.system_ns)}")
-            else:
-                output.append(metrics)
-    val columns = "workers,body_bytes,connections,rounds,edge_rps_wins,edge_rps,nginx_rps,rps_pct,edge_p99_us,nginx_p99_us,p99_pct,edge_rss_kib,nginx_rss_kib,rss_pct"
+                metrics = f"{metrics},{half(a.user_ns)},{half(b.user_ns)},{half(a.system_ns)},{half(b.system_ns)}"
+            if balance:
+                metrics = f"{metrics},{half(a.busiest)},{half(b.busiest)},{half(a.idle)},{half(b.idle)},{half(a.worst_us)},{half(b.worst_us)}"
+            output.append(metrics)
+    var columns = f"workers,body_bytes,connections,rounds,edge_rps_wins,edge_rps,{other}_rps,rps_pct,edge_p99_us,{other}_p99_us,p99_pct,edge_rss_kib,{other}_rss_kib,rss_pct"
     if split_cpu:
-        stdout.write_line(f"{columns},edge_user_ns,nginx_user_ns,edge_system_ns,nginx_system_ns")?
-    else:
-        stdout.write_line(columns)?
+        columns = f"{columns},edge_user_ns,{other}_user_ns,edge_system_ns,{other}_system_ns"
+    if balance:
+        columns = f"{columns},edge_peak_connections,{other}_peak_connections,edge_idle_workers,{other}_idle_workers,edge_worst_peer_p99_us,{other}_worst_peer_p99_us"
+    stdout.write_line(columns)?
     for line in output:
         stdout.write_line(line)?
     return Ok(ExitStatus(0))

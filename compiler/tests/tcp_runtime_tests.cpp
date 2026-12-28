@@ -85,13 +85,13 @@ void inherited_listener() {
     require(!call(5,sibling.value).status && !call(5,server.value).status,"close both reactors");
     ::close(client);
 }
-void listener_group() {
+void listener_group(uint64_t workers) {
     lang::tcp::Context ctx;
     auto call=[&](uint64_t op,uint64_t id) { return lang::tcp::exchange(ctx,{},op,id); };
     auto* file=std::tmpfile();
     require(file!=nullptr,"temporary group counters");
     int backing=fileno(file);
-    uint64_t header[]={UINT64_C(0x53594e4752503031),2,0};
+    uint64_t header[]={UINT64_C(0x53594e4752503031),workers,0};
     auto count=[&]() {
         uint64_t n=0;
         require(::pread(backing,&n,sizeof(n),2*sizeof(n))==sizeof(n),"read shared count");
@@ -578,7 +578,8 @@ void queued_blobs() {
 
 int main() {
     inherited_listener();
-    listener_group();
+    listener_group(2);
+    listener_group(8);
     outbound_local();
     registry_lifetime();
     stop_accepting();

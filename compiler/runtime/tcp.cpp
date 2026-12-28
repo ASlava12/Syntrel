@@ -277,6 +277,18 @@ static int inherited_fd(const char* value) {
     return fd;
 }
 
+// Keep small batches on fewer event loops without letting the busiest
+// worker grow arbitrarily far ahead. This is a yield point, not a limit.
+constexpr uint64_t accept_threshold(uint64_t total,uint64_t workers) {
+    auto mean=total/workers;
+    if (workers<=4) return mean+8;
+    auto extra=std::min<uint64_t>({mean,total/4-mean,16});
+    return mean+8+extra;
+}
+static_assert(accept_threshold(128,2)==72 && accept_threshold(128,4)==40);
+static_assert(accept_threshold(32,8)==16 && accept_threshold(128,8)==40);
+static_assert(accept_threshold(512,8)==88 && accept_threshold(128,32)==16);
+
 // A launcher may pass a shared count with an inherited listener. This is
 // advisory: no lock on the request path and no dependency on another process
 // making progress. Only connection establishment and teardown update it.
@@ -313,7 +325,7 @@ struct ListenerGroup {
         // Yield at most once per attempt, even if a sibling is paused.
         if (yielded) { yielded=false; return false; }
         auto total=__atomic_load_n(words+2,__ATOMIC_RELAXED);
-        yielded=local>total/workers+8;
+        yielded=local>accept_threshold(total,workers);
         return yielded;
     }
     void accepted() {
