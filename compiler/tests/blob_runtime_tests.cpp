@@ -37,6 +37,41 @@ void integer_text() {
           "decimal live budget");
 }
 void unicode() {
+    // Every legal scalar and every proper nonempty prefix of its encoding.
+    std::string encoded;
+    for (uint32_t c=0;c<=0x10ffff;++c) {
+        if (!lang::utf8::scalar(c)) continue;
+        encoded.clear();
+        lang::utf8::append_scalar(encoded,c);
+        auto full=lang::utf8::scan(encoded);
+        check(!full.error && full.scalars==1 && !full.missing,"UTF-8 scalar accepted");
+        for (size_t n=1;n<encoded.size();++n) {
+            auto prefix=lang::utf8::scan(std::string_view(encoded).substr(0,n));
+            check(prefix.error==0 && !prefix.scalars && prefix.missing==encoded.size()-n,
+                  "UTF-8 scalar prefix reports exact pending bytes");
+        }
+    }
+    // Exact allocations expose any overread of the last word under ASan.
+    for (size_t size=1;size<=96;++size) {
+        auto data=std::make_unique<char[]>(size);
+        std::fill_n(data.get(),size,'a');
+        for (size_t start=0;start<8 && start<size;++start) {
+            std::string_view input(data.get()+start,size-start);
+            auto plain=lang::utf8::scan(input);
+            check(!plain.error && plain.scalars==input.size(),"unaligned ASCII run");
+            for (size_t pos=start;pos<size;++pos) {
+                data[pos]=static_cast<char>(0xff);
+                auto bad=lang::utf8::scan(input);
+                check(bad.error==pos-start && bad.scalars==pos-start && !bad.missing,
+                      "invalid UTF-8 at every word and block offset");
+                data[pos]='a';
+            }
+        }
+    }
+    for (auto bytes:{"\xe0\x9f","\xed\xa0","\xf0\x8f","\xf4\x90","\xf1\x80x","\xf1\x80\x80x"}) {
+        auto invalid=lang::utf8::scan(bytes);
+        check(invalid.error==0 && !invalid.missing,"invalid prefix cannot be completed");
+    }
     for (unsigned length=0;length<=64;++length) {
         std::string prefix(length,'x');
         if (length) prefix[length/2]='\0';

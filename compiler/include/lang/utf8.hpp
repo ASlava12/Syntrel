@@ -20,6 +20,13 @@ struct Scan {
     unsigned missing{};
 };
 inline Scan scan(std::string_view text) {
+    // Two possibly overlapping loads cover the whole short string.
+    if (text.size()>=8 && text.size()<=16) {
+        std::uint64_t first,last;
+        std::memcpy(&first,text.data(),sizeof(first));
+        std::memcpy(&last,text.data()+text.size()-sizeof(last),sizeof(last));
+        if (!((first|last) & UINT64_C(0x8080808080808080))) return {text.size(),{}};
+    }
     std::size_t count=0;
     for (std::size_t i=0;i<text.size();) {
         auto start=i;
@@ -32,24 +39,35 @@ inline Scan scan(std::string_view text) {
                 std::memcpy(&word,text.data()+i,sizeof(word));
                 if (word & UINT64_C(0x8080808080808080)) break;
                 i+=sizeof(word);
+                // Only try wider loads once a full ASCII word has matched.
+                // On a mixed block, resume at the same offset with one word.
+                std::uint64_t words[4];
+                while (text.size()-i>=sizeof(words)) {
+                    std::memcpy(words,text.data()+i,sizeof(words));
+                    if ((words[0]|words[1]|words[2]|words[3]) & UINT64_C(0x8080808080808080)) break;
+                    i+=sizeof(words);
+                }
             }
             count+=i-start;
             continue;
         }
-        unsigned n=0; std::uint32_t value=0,min=0;
-        if (c>=0xc2 && c<=0xdf) { n=1;value=c&31;min=0x80; }
-        else if (c>=0xe0 && c<=0xef) { n=2;value=c&15;min=0x800; }
-        else if (c>=0xf0 && c<=0xf4) { n=3;value=c&7;min=0x10000; }
-        else return {count,start};
+        // Lead and first continuation bounds below exclude overlong forms,
+        // surrogate code points and values above U+10FFFF without decoding.
+        if (c<0xc2 || c>0xf4) return {count,start};
+        if (c<0xe0) {
+            if (i==text.size()) return {count,start,1};
+            if ((text[i++]&0xc0)!=0x80) return {count,start};
+            ++count;
+            continue;
+        }
+        unsigned n=c<0xf0?2:3;
         for (unsigned j=0;j<n;++j) {
             if (i==text.size()) return {count,start,n-j};
             auto next=static_cast<unsigned char>(text[i++]);
             if (!j && ((c==0xe0 && next<0xa0) || (c==0xed && next>0x9f) ||
                        (c==0xf0 && next<0x90) || (c==0xf4 && next>0x8f))) return {count,start};
             if ((next&0xc0)!=0x80) return {count,start};
-            value=(value<<6)|(next&63);
         }
-        if (value<min || !scalar(value)) return {count,start};
         ++count;
     }
     return {count,{}};

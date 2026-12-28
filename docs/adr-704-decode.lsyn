@@ -1,0 +1,14 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() != 2:
+        return Ok(ExitStatus(64))
+    val raw = args[0].encode_utf8()
+    val expected = args[0].scalar_length()
+    val rounds = args[1].parse_int::[UInt[64]]().value_or(0)
+    for i in range(0 as UInt[64], rounds):
+        match raw.decode_utf8():
+            case Ok(text):
+                assert text.scalar_length() == expected
+            case Err(_):
+                assert false
+    return Ok(ExitStatus(0))
