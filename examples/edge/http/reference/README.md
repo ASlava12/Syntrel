@@ -2130,3 +2130,32 @@ for n in 18 2; do
     "$cli" start "$ref/worker_report.lsyn" < "$work/cpu-$n.csv"
 done
 ```
+
+## Поиск первой позиции по векторной маске (ADR 789)
+
+Сравнивались компилятор из `1457b96` и сборка с изменением в `native.cpp`. Обе версии собирают одни и те же исходники Edge с `-O2`. Стенд macOS на Apple M5 Pro. Для повтора скопируйте парсер и модули HTTP по методике ADR 679, задайте путь к старому компилятору в `old_cli` и выполните из корня проекта
+
+```sh
+work=$(mktemp -d)
+cp examples/edge/src/http1*.lsyn examples/edge/http/parser.lsyn "$work/"
+cli=build-lsyn/compiler/syntrel
+"$old_cli" build -O2 "$work/parser.lsyn" "$work/before"
+"$cli" build -O2 "$work/parser.lsyn" "$work/after"
+python3 examples/edge/http/parser_bench.py "$work/before" "$work/after" --rounds 6
+python3 examples/edge/http/parser_bench.py "$work/before" "$work/after" --rounds 10 --reverse
+"$old_cli" build -O2 examples/edge/src/worker.lsyn "$work/old"
+"$cli" build -O2 examples/edge/src/worker.lsyn "$work/new"
+"$old_cli" build -O2 examples/edge/http/reference/client.lsyn "$work/client"
+python3 -B examples/edge/http/reference/run.py "$work/new" "$work/client" --baseline "$work/old" --rounds 8 --duration 1s
+```
+
+[Медианы времени на запрос](adr-789-parser.csv) по двум сериям. Раунды 1–6 и 7–16 начинались в разном порядке.
+
+| Байт в X-Data | До, нс | После, нс | Изменение |
+|---:|---:|---:|---:|
+| 8 | 412,77 | 412,16 | −0,15% |
+| 128 | 412,02 | 414,02 | +0,49% |
+| 1024 | 514,49 | 505,00 | −1,84% |
+| 8192 | 1411,64 | 1391,91 | −1,40% |
+
+Для 8 и 128 байт направление эффекта менялось между сериями. Ускорение коротких запросов из этих измерений не следует. В [восьми парах по TCP](adr-789-tcp.csv) с одним процессом, 32 соединениями и телом 14 байт медиана изменилась с 231 219 до 233 138 запросов/с (+0,83%), медиана p99 с 0,2635 до 0,261 мс. Это локальное сравнение двух сборок Edge.

@@ -16,6 +16,23 @@ function main() -> ExitStatus:
         val prefix = run[:stop]
         blocks(prefix, b"\x00\x01\xfe\xff", b"\x7e\x7f")
         blocks(prefix + b"\x7f\x7e" + run, b"\x00\x01\xfe\xff", b"\x7e\x7f")
+    # First stop in every lane, including the last full block. Exercise both
+    # directions and high bits without relying on the dynamic implementation.
+    var letters = b"abc"
+    for i in range(0, 5):
+        letters = letters + letters
+    for lane in range(0 as UInt[64], 16):
+        for base in range(0 as UInt[64], 16):
+            val begin = base + 16
+            val stop = begin + lane
+            val raw = letters[:stop] + b"\x80" + letters[:15 - lane]
+            assert raw.skip_any(b"abc", base) == stop
+            assert raw.find_any(b"\x80", base) == Some(stop)
+            assert raw.skip_any(b"abc", begin) == stop
+            assert raw.find_any(b"\x80", begin) == Some(stop)
+        val mixed = letters[:lane] + b"\x80\x80\x80\x80" + letters
+        assert mixed.skip_any(b"abc") == lane
+        assert mixed.find_any(b"\x80") == Some(lane)
     var all_bytes = array.fill(255 as UInt[8], 256)
     for i in range(0 as UInt[8], 255):
         all_bytes[i] = i

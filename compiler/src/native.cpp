@@ -2201,9 +2201,9 @@ class Generator {
     }
 
     // Skip full blocks only when every byte lets the scalar scan continue.
-    // The first mixed block and the tail use the same scalar lookup as before.
+    // A mixed block already tells us the exact stopping lane. Only the tail needs scalar loads.
     llvm::Value* scan_byte_blocks(llvm::Value* data,llvm::Value* length,llvm::Value* start,
-                                  std::string_view table,bool skip) {
+                                  std::string_view table,bool skip,llvm::PHINode* result) {
         llvm::SmallVector<std::pair<unsigned,unsigned>,2> ranges;
         for (unsigned i=0;i<table.size();) {
             if (table[i]!=static_cast<char>(skip)) { ++i; continue; }
@@ -2237,7 +2237,27 @@ class Generator {
             match=match?b_.CreateOr(match,inside):inside;
         }
         index->addIncoming(b_.CreateAdd(index,b_.getInt64(width)),scan);
-        b_.CreateCondBr(b_.CreateAndReduce(match),test,tail);
+        auto* found=llvm::BasicBlock::Create(context_,"block.found",f);
+        b_.CreateCondBr(b_.CreateAndReduce(match),test,found);
+        b_.SetInsertPoint(found);
+        // Both supported targets are little-endian. On AArch64 narrow each
+        // pair of 00/ff bytes to two nibbles (SHRN); x86 has a byte movemask.
+        auto* stops=b_.CreateNot(match);
+        const bool arm=module_.getTargetTriple().getArch()==llvm::Triple::aarch64;
+        llvm::Value* mask;
+        if (arm) {
+            auto* lanes=b_.CreateSExt(stops,block->getType());
+            auto* pairs=b_.CreateBitCast(lanes,llvm::FixedVectorType::get(b_.getInt16Ty(),8));
+            auto* packed=b_.CreateTrunc(b_.CreateLShr(pairs,4),llvm::FixedVectorType::get(b_.getInt8Ty(),8));
+            mask=b_.CreateBitCast(packed,i64());
+        } else {
+            mask=b_.CreateBitCast(stops,b_.getInt16Ty());
+        }
+        auto* cttz=llvm::Intrinsic::getOrInsertDeclaration(&module_,llvm::Intrinsic::cttz,{mask->getType()});
+        auto* bit=b_.CreateCall(cttz,{mask,b_.getTrue()});
+        auto* lane=arm?b_.CreateLShr(bit,2):b_.CreateZExt(bit,i64());
+        result->addIncoming(b_.CreateAdd(index,lane),found);
+        b_.CreateBr(result->getParent());
         b_.SetInsertPoint(tail);
         return index;
     }
@@ -2250,12 +2270,13 @@ class Generator {
         if (!table) table=metadata(init,"byte.membership");
         auto* length=blob_length(value);
         auto* data=blob_data(value);
-        start=scan_byte_blocks(data,length,start,bytes,skip);
+        auto* done=llvm::BasicBlock::Create(context_,"bytes.done",b_.GetInsertBlock()->getParent());
+        auto* offset=llvm::PHINode::Create(i64(),3,"bytes.offset",done);
+        start=scan_byte_blocks(data,length,start,bytes,skip,offset);
         auto* entry=b_.GetInsertBlock();
         auto* f=entry->getParent();
         auto* test=llvm::BasicBlock::Create(context_,"bytes.test",f);
         auto* scan=llvm::BasicBlock::Create(context_,"bytes.scan",f);
-        auto* done=llvm::BasicBlock::Create(context_,"bytes.done",f);
         b_.CreateBr(test);
         b_.SetInsertPoint(test);
         auto* index=b_.CreatePHI(i64(),2);
@@ -2268,7 +2289,6 @@ class Generator {
         index->addIncoming(b_.CreateAdd(index,b_.getInt64(1)),scan);
         b_.CreateCondBr(b_.CreateICmpEQ(member,b_.getInt8(skip?1:0)),test,done);
         b_.SetInsertPoint(done);
-        auto* offset=b_.CreatePHI(i64(),2);
         offset->addIncoming(skip?length:b_.getInt64(UINT64_MAX),test);
         offset->addIncoming(index,scan);
         return offset;
