@@ -1,5 +1,5 @@
 module http1
-from std import reader, fields
+from std import reader, fields, http
 from http1_request import HEADER_LIMIT, parse_preconditions
 
 # HTTP/1.1 request headers on a persistent connection. No body or forwarding.
@@ -16,15 +16,18 @@ public struct Request:
 extend Request:
     # Only for a successfully selected GET or HEAD, before Range (RFC 9110 §13.2).
     function conditional_response(borrow self: Self, tag: Text) -> Option[Bytes]:
-        if case Some(tags) = self.if_match:
-            if not tags.valid:
+        if self.if_match.is_none() and self.if_none_match.is_none():
+            return None
+        val conditions = http.Conditions(self.if_match, self.if_none_match)
+        match conditions.evaluate(tag.encode_utf8()):
+            case http.Decision.Proceed:
+                return None
+            case http.Decision.BadRequest:
                 return Some(response(400, "", true, self.close))
-            if not tags.matches(tag.encode_utf8()):
+            case http.Decision.PreconditionFailed:
                 return Some(response(412, "", true, self.close))
-        if case Some(tags) = self.if_none_match:
-            if tags.matches(tag.encode_utf8(), allow_prefixed = true):
+            case http.Decision.NotModified:
                 return Some(not_modified(self.close, tag))
-        return None
 
 public function parse(raw: Text) -> Option[Request]:
     val bytes = raw.encode_utf8()

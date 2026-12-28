@@ -1,6 +1,6 @@
 module request
 import hpack_decode
-from std import ip, uri
+from std import ip, uri, http
 
 # RFC 9113 sections 8.2 and 8.3. Keep HTTP errors separate from HPACK errors.
 const NAME = b"abcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
@@ -13,6 +13,7 @@ public struct Head:
     port: UInt[16]
     path: Text
     expected: Option[UInt[64]]
+    conditions: http.Conditions = http.Conditions()
 
 function valid_value(borrow raw: Bytes) -> Bool:
     if raw.is_empty():
@@ -74,6 +75,7 @@ public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
     var expected: Option[UInt[64]] = None
     var explicit_port = false
     var ordinary = false
+    var conditions = http.Conditions()
     for item in fields:
         val name = item.name
         val value = item.value
@@ -109,6 +111,8 @@ public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
                 if expected.is_some() or value.is_empty() or value.skip_any(b"0123456789", 0) != value.byte_length():
                     return None
                 expected = Some(value.parse_int::[UInt[64]]().ok()?)
+            else:
+                conditions.read(name, value)
     if origin.is_some() and host.is_some() and origin != host:
         return None
     val verb = method?
@@ -127,4 +131,4 @@ public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
     if origin.is_none():
         origin = host
     val (domain, port) = origin?
-    return Some(Head(verb, domain, port, resource, expected))
+    return Some(Head(verb, domain, port, resource, expected, conditions))

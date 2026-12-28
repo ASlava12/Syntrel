@@ -1,5 +1,6 @@
 """Loopback HTTP/2 prior-knowledge test. Only Python's standard library is needed."""
 from pathlib import Path
+import hashlib
 import json
 import select
 import socket
@@ -285,7 +286,9 @@ def reload_routes(addr, server, manifest, sites):
 
         complete(5, again, old)
         # This stream has no response yet. Resolve its route only at END_STREAM.
-        sock.sendall(frame(1, 4, 7, again) + frame(6, body=b"barrier!"))
+        previous = b'"' + hashlib.sha256(old).hexdigest().encode() + b'"'
+        check = again + literal(b"if-none-match", previous)
+        sock.sendall(frame(1, 4, 7, check) + frame(6, body=b"barrier!"))
         assert receive(sock) == (6, 1, 0, b"barrier!")
         publish([updated], b"reloaded")
         sock.sendall(frame(8, 0, 7, struct.pack("!I", 256)) + frame(0, 1, 7))
@@ -297,6 +300,59 @@ def reload_routes(addr, server, manifest, sites):
         assert receive(sock) == (0, 1, 3, old[3:])
         publish(sites, b"reloaded")
         complete(13, again, old)
+        sock.sendall(frame(1, 5, 15, check))
+        assert receive(sock)[:3] == (1, 5, 15)
+
+
+def conditional(addr, work, inspect):
+    body = "Hello, 雪".encode()
+    tag = b'"' + hashlib.sha256(body).hexdigest().encode() + b'"'
+    weak = literal(b"if-none-match", b"W/" + tag, indexed=True)
+    required = literal(b"if-match", tag)
+    stale = literal(b"if-match", b'"old"')
+    any_tag = literal(b"if-none-match", b"*")
+    proof = b"/.well-known/acme-challenge/abc"
+    # The first inserted request header lives at dynamic index 62.
+    cases = [
+        (b"HEAD", b"/", b"", 200, tag, len(body)),
+        (b"GET", b"/", literal(b"if-none-match", b'"a,b"') + weak, 304, tag, None),
+        (b"HEAD", b"/", b"\xbe", 304, tag, None),
+        (b"GET", b"/", b"\xbe" + stale, 412, None, 0),
+        (b"GET", b"/", literal(b"if-match", b"W/" + tag), 412, None, 0),
+        (b"GET", b"/", required + any_tag, 304, tag, None),
+        (b"GET", b"/", required + literal(b"if-match", b"*"), 400, None, 0),
+        (b"GET", proof, any_tag, 304, None, None),
+        (b"HEAD", proof, required, 412, None, 0),
+        (b"HEAD", b"/missing", any_tag, 404, None, len(b"Not found")),
+        (b"GET", b"/", required, 200, tag, len(body)),
+    ]
+    blocks = []
+    with socket.create_connection(addr, timeout=5) as sock:
+        preface(sock, struct.pack("!HI", 4, 0))
+        for i, (method, path, extra, status, etag, size) in enumerate(cases):
+            sid = 2*i + 1
+            base = literal(b":method", method) + b"\x86" + literal(b":path", path)
+            block = base + literal(b":authority", b"alpha.test") + extra
+            if i == 1:
+                sock.sendall(frame(1, 1, sid, block[:-3]) + frame(9, 4, sid, block[-3:]))
+            else:
+                sock.sendall(frame(1, 5, sid, block))
+            kind, flags, stream, compressed = receive(sock)
+            assert (kind, flags, stream) == (1, 4 if i == len(cases)-1 else 5, sid), sid
+            file = work / f"response-{sid}"
+            file.write_bytes(compressed)
+            blocks.append(file)
+        sock.sendall(frame(8, 0, sid, struct.pack("!I", len(body))))
+        assert receive(sock) == (0, 1, sid, body)
+    decoded = subprocess.check_output([inspect, *blocks]).split(b"\n\n")
+    assert decoded.pop() == b"" and len(decoded) == len(cases)
+    for block, (_, _, _, status, etag, size) in zip(decoded, cases):
+        expected = [b":status\t" + str(status).encode()]
+        if size is not None:
+            expected += [b"content-type\ttext/plain", b"content-length\t" + str(size).encode()]
+        if etag:
+            expected.append(b"etag\t" + etag)
+        assert block.splitlines() == expected, (block, expected)
 
 
 def exercise_routes(work):
@@ -312,6 +368,8 @@ def exercise_routes(work):
         dict(host="beta.test", owner="bob", file=str(beta)),
         dict(host="[2001:0DB8:0:0:0:0:0:1]", owner="alice", routes=[dict(path="/", body="IPv6")]),
     ]
+    inspect = work / "inspect"
+    subprocess.run([cli, "build", "-O2", source.with_name("inspect_headers.lsyn"), inspect], check=True)
     app = work / "routed"
     subprocess.run([cli, "build", "--package", program[1], "-O2", program[2], app], check=True)
     alias = dict(host="[2001:db8::1]", owner="bob", routes=[])
@@ -326,6 +384,7 @@ def exercise_routes(work):
                 assert host == b"127.0.0.1"
                 addr = ("127.0.0.1", int(port))
                 routed(addr)
+                conditional(addr, work, inspect)
                 reload_routes(addr, server, manifest, sites)
             finally:
                 server.terminate()

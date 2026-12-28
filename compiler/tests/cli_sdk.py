@@ -55,7 +55,7 @@ def smoke(root, work):
     archives = root / metadata["runtime"]
     assert (root / metadata["stdlib"] / "std/json.lsyn").is_file()
     assert (root / metadata["stdlib"] / "std/reader.lsyn").is_file()
-    for module in ("fields", "fieldgen", "digest"):
+    for module in ("fields", "fieldgen", "digest", "http"):
         assert (root / metadata["stdlib"] / f"std/{module}.lsyn").is_file()
         assert f"share/syntrel/stdlib/std/{module}.lsyn" in metadata["interface_sha256"]
     assert (root / metadata["stdlib"] / "std/uri.lsyn").is_file()

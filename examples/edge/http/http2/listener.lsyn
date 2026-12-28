@@ -6,11 +6,11 @@ import session
 public struct Clients:
     module var sessions: Map[UInt[64], session.State] = Map()
 
-public function service(inout clients: Clients, borrow server: net.Server, event: net.Event, borrow handler: Option[session.Handler]) -> Result[Unit, net.Error]:
+public function service(inout clients: Clients, borrow server: net.Server, event: net.Event, borrow handler: Option[session.Handler], tagged: Option[session.TaggedHandler] = None) -> Result[Unit, net.Error]:
     match event:
         case net.Event.Data(peer, chunk):
             var state = clients.sessions.remove(peer.id()).value_or(session.create())
-            val (wire, finish) = session.feed(inout state, handler, chunk)
+            val (wire, finish) = session.feed(inout state, handler, chunk, tagged)
             if not finish:
                 ignore clients.sessions.put(peer.id(), state)
             if finish or not wire.is_empty():

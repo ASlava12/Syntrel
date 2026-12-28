@@ -1,0 +1,37 @@
+module std.http
+from std import fields
+
+## Preconditions on an existing representation for GET and HEAD (RFC 9110 §13).
+public enum Decision:
+    Proceed
+    NotModified
+    PreconditionFailed
+    BadRequest
+
+## Accept generated fields directly, or collect decoded lowercase name/value pairs.
+public struct Conditions:
+    var if_match: Option[fields.QuotedList] = None
+    var if_none_match: Option[fields.QuotedList] = None
+
+extend Conditions:
+    function read(inout self: Self, borrow name: Bytes, borrow value: Bytes):
+        if name == b"if-match":
+            fields.read_quoted(inout self.if_match, value, 0, value.byte_length(), b"W/")
+        elif name == b"if-none-match":
+            fields.read_quoted(inout self.if_none_match, value, 0, value.byte_length(), b"W/")
+
+    ## Supply the quoted ETag, or empty bytes for an existing untagged resource.
+    function evaluate(borrow self: Self, borrow tag: Bytes) -> Decision:
+        if case Some(tags) = self.if_match:
+            if not tags.valid:
+                return Decision.BadRequest
+            if not tags.wildcard and (tag.starts_with(b"W/") or not tags.matches(tag)):
+                return Decision.PreconditionFailed
+        if case Some(tags) = self.if_none_match:
+            val opaque = if tag.starts_with(b"W/"):
+                tag[2:]
+            else:
+                tag
+            if tags.matches(opaque, allow_prefixed = true):
+                return Decision.NotModified
+        return Decision.Proceed

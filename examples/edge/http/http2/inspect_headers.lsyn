@@ -1,0 +1,20 @@
+# Decode response blocks from one connection in wire order.
+import hpack_decode
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    var decoder = hpack_decode.decoder()
+    for path in args:
+        val block = match files.read_bytes(path):
+            case Ok(data):
+                data
+            case Err(_):
+                return Ok(ExitStatus(1))
+        match hpack_decode.decode(inout decoder, block):
+            case Err(_):
+                return Ok(ExitStatus(2))
+            case Ok(headers):
+                for header in headers:
+                    stdout.write_bytes(header.name + b"\t" + header.value + b"\n")?
+                stdout.write_bytes(b"\n")?
+    return Ok(ExitStatus(0))

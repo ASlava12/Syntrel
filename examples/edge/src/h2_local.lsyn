@@ -1,19 +1,19 @@
 from listener import Clients, service
 from reload import Service, local_http
-from sites import answer, Request, Config
+from sites import answer_tagged, Request, Config
 from std import net
 
-function route(borrow config: Config, host: Text, path: Text) -> (UInt[16], Bytes):
+function route(borrow config: Config, host: Text, path: Text) -> (UInt[16], Bytes, Bytes):
     effects []
-    val reply = answer(config.table, config.proofs, Request(host, path, false, None))
-    return (reply.status, reply.body.encode_utf8())
+    val (reply, tag) = answer_tagged(config.table, config.proofs, Request(host, path, false, None))
+    return (reply.status, reply.body.encode_utf8(), tag.encode_utf8())
 
 struct Connections:
     var clients: Clients
 
 impl Service for Connections:
     function handle(inout self: Self, borrow server: net.Server, event: net.Event, borrow active: Config) -> Result[Unit, net.Error]:
-        return service(inout self.clients, server, event, Some((host, path) => route(active, host, path)))
+        return service(inout self.clients, server, event, None, tagged = Some((host, path) => route(active, host, path)))
 
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, net.Error]:

@@ -1,0 +1,21 @@
+from std import http
+
+@test
+function weak_current_tag():
+    var check = http.Conditions()
+    check.read(b"if-none-match", b"\"old\", \"same\"")
+    assert check.evaluate(b"W/\"same\"") == http.Decision.NotModified
+    check.read(b"if-match", b"\"same\"")
+    assert check.evaluate(b"W/\"same\"") == http.Decision.PreconditionFailed
+    assert check.evaluate(b"\"same\"") == http.Decision.NotModified
+    assert check.evaluate(b"") == http.Decision.PreconditionFailed
+
+@test
+function existing_resource():
+    var check = http.Conditions()
+    check.read(b"if-match", b"*")
+    assert check.evaluate(b"") == http.Decision.Proceed
+    check.read(b"if-none-match", b"*")
+    assert check.evaluate(b"") == http.Decision.NotModified
+    check.read(b"if-match", b"*")
+    assert check.evaluate(b"") == http.Decision.BadRequest

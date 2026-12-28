@@ -1903,6 +1903,24 @@ console.write_line(generate(rules).value_or(""))?
 
 Метод `tags.matches(b"\"old\"")` ищет метку в кавычках без префикса. В этом примере он вернёт `false`, потому что перед `"old"` стоит `W/`. При вызове `tags.matches(b"\"old\"", allow_prefixed = true)` результат будет `true`. Именно так Edge различает условия If-Match и If-None-Match. Одиночная звёздочка совпадает с любым существующим представлением. Сначала убедитесь, что ресурс найден.
 
+### Как проверить условия GET и HEAD
+
+После выбора существующего ресурса передайте его ETag в `std.http.Conditions.evaluate`. Если заголовки уже распакованы, как в HTTP/2, вызовите `read` для каждой пары в исходном порядке. Имена полей передавайте в нижнем регистре.
+
+```lsyn
+from std import http
+
+var conditions = http.Conditions()
+conditions.read(b"if-none-match", b"W/\"v2\"")
+assert conditions.evaluate(b"\"v2\"") == http.Decision.NotModified
+assert conditions.evaluate(b"\"v3\"") == http.Decision.Proceed
+
+conditions.read(b"if-match", b"\"v1\"")
+assert conditions.evaluate(b"\"v2\"") == http.Decision.PreconditionFailed
+```
+
+Если генератор уже разобрал оба списка по правилу `QuotedList("W/")`, создайте `http.Conditions(if_match = req.if_match, if_none_match = req.if_none_match)`. Решение `Proceed` разрешает продолжить обработку. Остальные результаты соответствуют ответам 304, 412 и 400 (`BadRequest`). Пустые байты вместо метки означают, что ресурс существует без ETag. Для отсутствующего ресурса сохраните ответ 404.
+
 ### Как задать правила заголовков HTTP/1.1
 
 В Edge профиль запроса задаётся в [request.lsyn](../../examples/edge/http/contract/request.lsyn). Вызов `http1()` добавляет проверку Host и Connection и отклоняет поля, объявляющие тело запроса. Для собственного профиля можно дополнить список правил.
