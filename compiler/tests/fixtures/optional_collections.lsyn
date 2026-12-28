@@ -1,0 +1,32 @@
+struct Record:
+    method: Text
+    host: Text
+    path: Text
+    start: Option[Bytes]
+    stop: Option[Bytes]
+    first: Option[List[Text]]
+    second: Option[List[Text]]
+
+function copy(value: Record) -> Record:
+    return value
+
+@entry
+function main():
+    val name = "abcdefgh"
+    var saved = Record(name, name, name, None, None, None, None)
+    for i in range(0, 40):
+        val prior = copy(saved)
+        var first: Option[List[Text]] = None
+        var second: Option[List[Text]] = None
+        if i % 4 == 1:
+            first = Some([name, name])
+            second = first
+        elif i % 4 == 2:
+            first = Some([name])
+        elif i % 4 == 3:
+            second = Some([name])
+        saved = copy(Record(name, name, name, Some(b"x"), None, first, second))
+        assert saved.method == name and saved.first == first and saved.second == second
+        assert prior.path == name
+        if i > 0:
+            assert prior.first.is_some() == (i % 4 == 2 or i % 4 == 3)

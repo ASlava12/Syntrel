@@ -844,6 +844,7 @@ class Generator {
             auto at=[&](const auto& group,size_t i)->llvm::Value* {return i<group.size()?group[i]:null();};
             auto single=[](const Handles& h) {return h.big.size()<=1 && h.blob.size()<=1 && h.list.size()<=1;};
             llvm::Value* code;
+            llvm::BasicBlock* join=nullptr;
             if (!one_way && single(acquire) && single(release)) {
                 code=runtime("syntrel_list_exchange",i32(),{ptr(),ptr(),ptr(),ptr(),ptr(),ptr(),ptr()},
                     {list_context_,at(acquire.big,0),at(acquire.blob,0),at(acquire.list,0),
@@ -856,15 +857,39 @@ class Generator {
                     {ptr(),ptr(),ptr(),ptr(),ptr(),ptr()},
                     {list_context_,at(batch.big,0),at(batch.blob,0),at(batch.blob,1),at(batch.list,0),at(batch.list,1)});
             } else {
+                // Absent optional collections have null handles. A one-way
+                // record transfer then touches only the Text/Bytes account.
+                // Bound the extra code and keep all exchanges atomic.
+                if (one_way && !big && batch.blob.size()>=3 && batch.blob.size()<=8 && batch.list.size()<=2) {
+                    auto* f=b_.GetInsertBlock()->getParent();
+                    auto* plain=llvm::BasicBlock::Create(context_,"transfer.blobs",f);
+                    auto* mixed=llvm::BasicBlock::Create(context_,"transfer.mixed",f);
+                    join=llvm::BasicBlock::Create(context_,"transfer.done",f);
+                    llvm::Value* absent=b_.getTrue();
+                    for (auto* list:batch.list) absent=b_.CreateAnd(absent,b_.CreateIsNull(list));
+                    b_.CreateCondBr(absent,plain,mixed);
+                    b_.SetInsertPoint(plain);
+                    transfer_blobs(acquire,release,error_site,location,result);
+                    b_.CreateBr(join);
+                    b_.SetInsertPoint(mixed);
+                }
                 auto* a=pack_refs(acquire,acquire_scratch_);auto* r=pack_refs(release,release_scratch_);
                 code=runtime("syntrel_list_transfer",i32(),{ptr(),ptr(),i64(),ptr(),i64()},
                     {list_context_,a,b_.getInt64(acquire.size()),r,b_.getInt64(release.size())});
             }
             guard_code_dynamic(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+            if (join) {
+                b_.CreateBr(join);
+                b_.SetInsertPoint(join);
+            }
             return;
         }
         transfer_kind("syntrel_big_transfer",runtime_context_,acquire.big,release.big,error_site,location,result);
         if (blobs && small_batch(blob_context_,acquire.blob,release.blob,"syntrel_blob_")) return;
+        transfer_blobs(acquire,release,error_site,location,result);
+    }
+    void transfer_blobs(const Handles& acquire,const Handles& release,llvm::Value* error_site,
+                        llvm::Value* location,Type result) {
         // Keep small records in argument registers, including the case
         // where a prior owner is surrendered to fund the new references.
         const bool drop=acquire.blob.empty();
