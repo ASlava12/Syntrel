@@ -2078,15 +2078,21 @@ class Generator {
         phi->addIncoming(ok,success);phi->addIncoming(err,bad);
         return phi;
     }
-    llvm::Value* compare_ascii_literal(llvm::Value* value,std::string_view bytes) {
+    llvm::Value* compare_ascii_literal(llvm::Value* value,std::string_view bytes,
+                                       llvm::Value* start=nullptr,llvm::Value* stop=nullptr) {
         auto* size=b_.getInt64(bytes.size());
         // Bound generated code for long keys, still without allocating a runtime Text.
         if (bytes.size()>32) {
             auto* key=metadata(llvm::ConstantDataArray::getString(context_,llvm::StringRef(bytes),false),"ascii.key");
+            if (start) return b_.CreateICmpNE(runtime("syntrel_blob_eq_ascii_range_literal",i32(),
+                {ptr(),ptr(),i64(),i64(),i64()},{value,key,size,start,stop}),b_.getInt32(0));
             return b_.CreateICmpNE(runtime("syntrel_blob_eq_ascii_literal",i32(),{ptr(),ptr(),i64()},
                                            {value,key,size}),b_.getInt32(0));
         }
-        auto* same=b_.CreateICmpEQ(runtime("syntrel_blob_byte_length",i64(),{ptr()},{value}),size);
+        auto* length=runtime("syntrel_blob_byte_length",i64(),{ptr()},{value});
+        auto* same=start?b_.CreateAnd(b_.CreateICmpULE(start,stop),b_.CreateAnd(
+            b_.CreateICmpULE(stop,length),b_.CreateICmpEQ(b_.CreateSub(stop,start),size))):
+            b_.CreateICmpEQ(length,size);
         if (bytes.empty()) return same;
         auto* entry=b_.GetInsertBlock();
         auto* test=llvm::BasicBlock::Create(context_,"ascii.compare",entry->getParent());
@@ -2094,6 +2100,7 @@ class Generator {
         b_.CreateCondBr(same,test,done);
         b_.SetInsertPoint(test);
         auto* data=runtime("syntrel_blob_data",ptr(),{ptr()},{value});
+        if (start) data=b_.CreateGEP(b_.getInt8Ty(),data,start);
         llvm::Value* equal=b_.getTrue();
         for (std::size_t at=0;at<bytes.size();) {
             // Read only complete words. Only letter positions admit two input bytes.
@@ -2313,6 +2320,11 @@ class Generator {
             return checked_blob(runtime("syntrel_blob_ascii_lower",ptr(),{ptr(),ptr()},{blob_context_,value}),
                                 error_site,location,return_type);
         case Op::EqIgnoreAsciiCase:
+            if (inst.literal && args.size()==3)
+                return compare_ascii_literal(value,inst.literal->data.bytes(),args[1],args[2]);
+            if (args.size()==4)
+                return b_.CreateICmpNE(runtime("syntrel_blob_eq_ascii_range",i32(),{ptr(),ptr(),i64(),i64()},
+                                               {value,args[1],args[2],args[3]}),b_.getInt32(0));
             if (inst.literal) return compare_ascii_literal(value,inst.literal->data.bytes());
             return b_.CreateICmpNE(runtime("syntrel_blob_eq_ignore_ascii_case",i32(),{ptr(),ptr()},
                                            {value,args[1]}),b_.getInt32(0));

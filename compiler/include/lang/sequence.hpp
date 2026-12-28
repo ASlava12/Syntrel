@@ -17,6 +17,11 @@ inline bool eq_ignore_ascii_case(std::string_view left,std::string_view right) {
         [](char a,char b){return ascii_lower(a)==ascii_lower(b);});
 }
 
+inline bool eq_ignore_ascii_case(std::string_view left,std::string_view right,
+                                 std::uint64_t start,std::uint64_t stop) {
+    return start<=stop && stop<=left.size() && eq_ignore_ascii_case(left.substr(start,stop-start),right);
+}
+
 // Check the complete output before allocating it, including separators between empty parts.
 template<class Part>
 inline std::optional<std::size_t> join_size(std::size_t count,std::string_view separator,

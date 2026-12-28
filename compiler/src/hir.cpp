@@ -6170,9 +6170,12 @@ private:
         }
         if (!method && receiver.type.is_blob()) {
             if (auto kind=binary_blob_method(input.name)) {
-                if (input.args.size()!=2 || !input.labels.empty() || !input.specialization.empty() ||
-                    !input.owner_specialization.empty() || input.args[1].argument_mode!=ParameterMode::Value)
-                    fail("E_ARGUMENT",receiver.type.display()+"."+input.name+" takes one positional "+receiver.type.display(),input.span);
+                const bool bounded=*kind==ExprKind::EqIgnoreAsciiCase && receiver.type==Type::bytes();
+                if ((input.args.size()!=2 && !(bounded && input.args.size()==4)) || !input.labels.empty() ||
+                    !input.specialization.empty() || !input.owner_specialization.empty() ||
+                    input.args[1].argument_mode!=ParameterMode::Value)
+                    fail("E_ARGUMENT",receiver.type.display()+"."+input.name+" takes one positional "+receiver.type.display()+
+                         (bounded?" and optional UInt[64] start and stop":""),input.span);
                 auto type=receiver.type;
                 auto other=expr(input.args[1],nesting+1,&type);
                 expect(other.type,type,other.span);
@@ -6181,7 +6184,15 @@ private:
                     result=Type::option(Type::tuple({type,type}));
                 else if (*kind==ExprKind::StripPrefix || *kind==ExprKind::StripSuffix)
                     result=Type::option(type);
-                return {*kind,result,{std::move(receiver),std::move(other)},{},{},{},input.span};
+                Expression out{*kind,result,{std::move(receiver),std::move(other)},{},{},{},input.span};
+                auto u64=Type::natural(64);
+                for (std::size_t i=2;i<input.args.size();++i) {
+                    if (input.args[i].argument_mode!=ParameterMode::Value)
+                        fail("E_ARGUMENT","Bytes.eq_ignore_ascii_case requires ordinary offsets",input.span);
+                    out.args.push_back(expr(input.args[i],nesting+1,&u64));
+                    expect(out.args.back().type,u64,out.args.back().span);
+                }
+                return out;
             }
         }
         if (!method && receiver.type.is_text() && input.name=="slice_bytes") {

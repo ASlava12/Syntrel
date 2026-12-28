@@ -1495,8 +1495,8 @@ Bytes.rsplit_once(separator: Bytes) -> Option[(Bytes, Bytes)]
 Split at the last match. Empty or absent separator gives None.
 Bytes.strip_suffix(suffix: Bytes) -> Option[Bytes]
 Remove one exact match. None if absent.
-Bytes.eq_ignore_ascii_case(other: Bytes) -> Bool
-Compare ignoring ASCII letter case only.
+Bytes.eq_ignore_ascii_case(other: Bytes[, start: UInt[64], stop: UInt[64]]) -> Bool
+Compare ignoring ASCII letter case only. Invalid ranges give false.
 ]=])
 
 repl([=[:complete "a".split_o

@@ -357,6 +357,12 @@ void ownership() {
         auto* lower=syntrel_blob_ascii_lower(ascii.get(),source);
         check(lower && syntrel_blob_live(ascii.get())==8 &&
               syntrel_blob_eq_ignore_ascii_case(source,lower),"ASCII case at exact live limit");
+        const uint8_t suffix[]={'z'};
+        check(syntrel_blob_eq_ascii_range(source,lower,0,4) &&
+              syntrel_blob_eq_ascii_range_literal(source,suffix,1,3,4) &&
+              !syntrel_blob_eq_ascii_range_literal(source,suffix,1,UINT64_MAX,0) &&
+              !syntrel_blob_eq_ascii_range(source,lower,1,5) &&
+              syntrel_blob_live(ascii.get())==8,"ASCII range comparison at exact live limit");
         check(!syntrel_blob_ascii_lower(ascii.get(),lower) &&
               syntrel_blob_status(ascii.get())==SYNTREL_BLOB_MEMORY &&
               syntrel_blob_live(ascii.get())==8,"ASCII lower failure keeps both inputs");

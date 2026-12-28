@@ -333,6 +333,13 @@ syntrel_blob* syntrel_blob_ascii_lower(syntrel_blob_context* c,const syntrel_blo
         for (auto& ch:out) ch=lang::sequence::ascii_lower(ch);
     });
 }
+int32_t syntrel_blob_eq_ascii_range(const syntrel_blob* a,const syntrel_blob* b,uint64_t start,uint64_t stop) {
+    return lang::sequence::eq_ignore_ascii_case(a->data,b->data,start,stop);
+}
+int32_t syntrel_blob_eq_ascii_range_literal(const syntrel_blob* a,const uint8_t* bytes,uint64_t size,
+                                          uint64_t start,uint64_t stop) {
+    return lang::sequence::eq_ignore_ascii_case(a->data,literal_view(bytes,size),start,stop);
+}
 int32_t syntrel_blob_eq_ascii_literal(const syntrel_blob* a,const uint8_t* bytes,uint64_t size) {
     return lang::sequence::eq_ignore_ascii_case(a->data,literal_view(bytes,size));
 }

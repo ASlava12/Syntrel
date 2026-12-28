@@ -410,6 +410,15 @@ function verify(data: Bytes, sep: Bytes, first: Option[(Bytes, Bytes)], last: Op
     assert data.strip_suffix(sep) == suffix
     assert data.contains(sep) == (sep.is_empty() or first.is_some())
     assert data.eq_ignore_ascii_case(sep) == same
+    assert data.eq_ignore_ascii_case(sep, 0, data.byte_length()) == same
+    assert (b"!" + data + b"!").eq_ignore_ascii_case(sep, 1, data.byte_length() + 1) == same
+    assert b"!ab!".eq_ignore_ascii_case(sep, 1, 3) == b"ab".eq_ignore_ascii_case(sep)
+    assert not data.eq_ignore_ascii_case(sep, 0, ~0)
+
+const MATCH = b"XhOsT:".eq_ignore_ascii_case(b"Host", 1, 5)
+function offset(inout calls: UInt[64]) -> UInt[64]:
+    calls += 1
+    return calls
 
 @entry
 function main():
@@ -422,9 +431,24 @@ function main():
     assert b"a\x00\x80".contains(b"\x00\x80")
     assert b"\xffA\x00".eq_ignore_ascii_case(b"\xffa\x00")
     assert not b"\xc0".eq_ignore_ascii_case(b"\xe0")
+    assert MATCH
+    var calls: UInt[64] = 0
+    assert b"!A".eq_ignore_ascii_case(b"a", offset(inout calls), offset(inout calls))
+    assert calls == 2
+    assert b"!A".eq_ignore_ascii_case(b"", 2, 2)
+    assert not b"!A".eq_ignore_ascii_case(b"", 3, 3)
+    assert not b"!A".eq_ignore_ascii_case(b"", 2, 1)
+    assert not b"!A".eq_ignore_ascii_case(b"a", ~0, 0)
+    assert not b"!A".eq_ignore_ascii_case(b"A", 1, 3)
+    assert not b"!A".eq_ignore_ascii_case(b"!a", 1, 2)
+    assert not b"!@[".eq_ignore_ascii_case(b"`{", 1, 3)
+    assert b"!\xffA\x00".eq_ignore_ascii_case(b"\xffa\x00", 1, 4)
+    assert b"!AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".eq_ignore_ascii_case(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, 34)
+    assert not b"!A".eq_ignore_ascii_case(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, 34)
     var n: UInt[8] = 0
     while true:
         val byte = array.fill(n, 1).to_bytes()
+        assert (b"!" + byte).eq_ignore_ascii_case(b"A", 1, 2) == (n == 65 or n == 97)
         assert byte.eq_ignore_ascii_case(b"A") == (n == 65 or n == 97)
         assert b"\xff".eq_ignore_ascii_case(byte) == (n == 255)
         if n == 255:
@@ -922,6 +946,10 @@ function main() -> Result[ExitStatus, FileError]:
         ('b"a".strip_prefix("a")', b"E_TYPE"),
         ('b"a".contains("a")', b"E_TYPE"),
         ('b"a".eq_ignore_ascii_case("a")', b"E_TYPE"),
+        ('b"a".eq_ignore_ascii_case(b"a", 0)', b"E_ARGUMENT"),
+        ('b"a".eq_ignore_ascii_case(b"a", true, 1)', b"E_TYPE"),
+        ('b"a".eq_ignore_ascii_case(b"a", 0, false)', b"E_TYPE"),
+        ('"a".eq_ignore_ascii_case("a", 0, 1)', b"E_ARGUMENT"),
         ('b"a".split_once("a")', b"E_TYPE"),
         ('b"a".rsplit_once()', b"E_ARGUMENT"),
         ('b"a".split_once(separator = b"a")', b"E_ARGUMENT"),

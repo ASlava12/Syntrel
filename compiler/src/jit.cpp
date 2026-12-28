@@ -240,6 +240,8 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_blob_matches_literal);
         REGISTER(syntrel_blob_strip_literal);
         REGISTER(syntrel_blob_split_literal);
+        REGISTER(syntrel_blob_eq_ascii_range);
+        REGISTER(syntrel_blob_eq_ascii_range_literal);
         REGISTER(syntrel_blob_eq_ascii_literal);
         REGISTER(syntrel_blob_text_bounds);
         REGISTER(syntrel_blob_text_bounds_wide);

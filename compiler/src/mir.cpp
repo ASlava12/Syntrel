@@ -1227,7 +1227,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
     case Op::FindBytes: case Op::RFindBytes: {
         const bool search=inst.op==Op::FindBytes || inst.op==Op::RFindBytes;
         const auto count=inst.literal?1u:2u;
-        if (search && args.size()==count+2 && args[0]==Type::bytes()) {
+        if ((search || inst.op==Op::EqIgnoreAsciiCase) && args.size()==count+2 && args[0]==Type::bytes()) {
             expect(args[count],Type::natural(64),s);
             expect(args[count+1],Type::natural(64),s);
         } else if (search && args.size()==count+1) expect(args[count],Type::natural(64),s);

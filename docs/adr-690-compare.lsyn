@@ -1,0 +1,12 @@
+# Compare a header name at a nonzero offset in a runtime input.
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val raw = args[0].encode_utf8()
+    val stop = raw.find(b":").value_or(0)
+    val rounds = args[1].parse_int::[UInt[64]]().value_or(0)
+    var matches: UInt[64] = 0
+    for i in range(0 as UInt[64], rounds):
+        if raw.eq_ignore_ascii_case(b"connection", 1, stop):
+            matches += 1
+    stdout.write_line(f"{matches}")?
+    return Ok(())

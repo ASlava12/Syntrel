@@ -1302,10 +1302,15 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     bind(frame,inst.result.id,Value::blob(Type::text(),std::move(output)),budget,inst.span);
                     break;
                 }
-                case Op::EqIgnoreAsciiCase:
-                    bind(frame,inst.result.id,Value::boolean(sequence::eq_ignore_ascii_case(
-                        a.data,inst.literal?inst.literal->data:args[1]->data)),budget,inst.span);
+                case Op::EqIgnoreAsciiCase: {
+                    const auto& pattern=inst.literal?inst.literal->data:args[1]->data;
+                    const auto pos=inst.literal?1u:2u;
+                    bool equal=args.size()==pos?sequence::eq_ignore_ascii_case(a.data,pattern):
+                        sequence::eq_ignore_ascii_case(a.data,pattern,args[pos]->bits.getZExtValue(),
+                                                       args[pos+1]->bits.getZExtValue());
+                    bind(frame,inst.result.id,Value::boolean(equal),budget,inst.span);
                     break;
+                }
                 case Op::PreviousField: case Op::TextBounds: {
                     bool trim=args.size()==1;
                     auto offset=trim?0:args[1]->bits.getZExtValue();

@@ -891,10 +891,10 @@ private:
             return value;
         }
         default: {
-            // Only equality is symmetric. Keep receiver and optional search bounds in source order.
+            // Only whole-value equality is symmetric. Keep receiver and optional search bounds in source order.
             const auto op=opcode(e.kind);
             if (has_pattern_operand(op) && (e.args[1].kind==ExprKind::Literal ||
-                (op==Op::EqIgnoreAsciiCase && e.args[0].kind==ExprKind::Literal))) {
+                (op==Op::EqIgnoreAsciiCase && e.args.size()==2 && e.args[0].kind==ExprKind::Literal))) {
                 const auto index=e.args[1].kind==ExprKind::Literal?1u:0u;
                 std::vector<Slot> args;
                 args.push_back(argument_value(e.args[1-index],args));

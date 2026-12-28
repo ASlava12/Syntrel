@@ -1223,6 +1223,7 @@ public:
         if (member=="strip_prefix" || member=="strip_suffix")
             return std::string(member=="strip_prefix"?"(prefix":"(suffix")+": "+type.display()+") -> Option["+type.display()+"]\nRemove one exact match. None if absent.";
         if (member=="ascii_lower") return "() -> Text\nLowercase ASCII A-Z only. Other characters are unchanged.";
+        if (member=="eq_ignore_ascii_case" && type==Type::bytes()) return "(other: Bytes[, start: UInt[64], stop: UInt[64]]) -> Bool\nCompare ignoring ASCII letter case only. Invalid ranges give false.";
         if (member=="eq_ignore_ascii_case") return "(other: "+type.display()+") -> Bool\nCompare ignoring ASCII letter case only.";
         if (member=="trim") return "() -> Text\nRemove leading and trailing Unicode whitespace.";
         if (member=="find_byte_offset") return "(pattern: Text[, start: UInt[64]]) -> Option[UInt[64]]\nFirst UTF-8 byte offset at or after start. Invalid boundaries give None.";

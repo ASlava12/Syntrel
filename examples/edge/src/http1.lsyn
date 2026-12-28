@@ -55,7 +55,7 @@ function has_close(raw: Bytes, start: UInt[64], end: UInt[64]) -> Bool:
     while cursor < end:
         val first = raw.skip_any(b" \t", cursor)
         val stop = raw.find(b",", first, end).value_or(end)
-        if stop - first >= 5 and raw[first:first + 5].eq_ignore_ascii_case(b"close") and raw.skip_any(b" \t", first + 5) == stop:
+        if stop - first >= 5 and raw.eq_ignore_ascii_case(b"close", first, first + 5) and raw.skip_any(b" \t", first + 5) == stop:
             return true
         if stop == end:
             break
@@ -95,15 +95,15 @@ function parse_bytes(raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Reque
         if stop != end and (end - stop <= 2 or raw[stop] != CR or raw[stop + 1] != LF):
             return None
         val width = colon - start
-        if width == HOST_SIZE and raw[start:colon].eq_ignore_ascii_case(HOST):
+        if width == HOST_SIZE and raw.eq_ignore_ascii_case(HOST, start, colon):
             if host.is_some():
                 return None
             host = Some(authority(raw, colon + 1, stop)?)
-        if width == CONNECTION_SIZE and raw[start:colon].eq_ignore_ascii_case(CONNECTION):
+        if width == CONNECTION_SIZE and raw.eq_ignore_ascii_case(CONNECTION, start, colon):
             close = close or has_close(raw, colon + 1, stop)
-        if width == TRANSFER_ENCODING_SIZE and raw[start:colon].eq_ignore_ascii_case(TRANSFER_ENCODING):
+        if width == TRANSFER_ENCODING_SIZE and raw.eq_ignore_ascii_case(TRANSFER_ENCODING, start, colon):
             return None
-        if width == CONTENT_LENGTH_SIZE and raw[start:colon].eq_ignore_ascii_case(CONTENT_LENGTH):
+        if width == CONTENT_LENGTH_SIZE and raw.eq_ignore_ascii_case(CONTENT_LENGTH, start, colon):
             return None
         if stop == end:
             break
