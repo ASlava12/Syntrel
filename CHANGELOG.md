@@ -368,6 +368,7 @@
 - [`@derive(BinaryHeader)`](examples/protocol/README.md) создаёт функции чтения и записи прямо из структуры Syntrel. Поддерживаются битовые поля, условные целые, текст и байты с длиной (ADR 747).
 - `BinaryHeader` поддерживает сигнатуру `@magic` и [чтение с позиции и лимитом](examples/protocol/README.md#чтение-из-общего-буфера). Заголовок KV теперь объявлен прямо в Syntrel (ADR 748).
 - `BinaryHeader` поддерживает вложенные структуры и списки с `@count`. В [каталог стандартов](examples/protocol/standards/README.md) добавлены заголовки NTPv4 и DNS, приветствие и выбор метода SOCKS5 (ADR 749).
+- В [примере DNS](examples/protocol/standards/README.md#пример-dns) доступны чтение и запись запросов и ответов QUERY, сжатие имён и обработка нескольких кадров в TCP-буфере (ADR 750).
 
 ## 0.3.2 · 25 декабря 2026
 

@@ -1,0 +1,105 @@
+import dns
+
+function response() -> dns.Header:
+    return dns.Header(4660, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0)
+
+function roundtrip(borrow message: dns.Message) -> Bool:
+    val packet = dns.encode(message).ok().value_or(b"")
+    return dns.decode(packet) == Ok(message)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val host = [b"www", b"example", b"org"]
+    val fields = dns.QuestionFields(1, 1)
+    val question = dns.Question(host, fields)
+    val address = dns.Record(host, 1, 1, 300, dns.Data.Raw(b"\xc0\x00\x02\x01"))
+    val message = dns.Message(response(), [question], [address], [], [])
+    val raw = dns.encode(message).ok().value_or(b"")
+    assert raw.byte_length() == 49
+    assert dns.encode(dns.query(4660, host)) == Ok(b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + raw[12:33])
+    assert dns.decode(raw[:5] + b"\x02" + raw[6:]) == Err(dns.Fault.InvalidHeader)
+    assert roundtrip(dns.query(1, [], 2))
+    assert dns.decode(raw) == Ok(message)
+    assert raw[33:35] == b"\xc0\x0c"
+    for i in range(0 as UInt[64], raw.byte_length()):
+        assert dns.decode(raw[:i]).is_err()
+    assert dns.decode(raw + b"!") == Err(dns.Fault.Trailing)
+    stdout.write_bytes(raw)?
+    val tcp = b"\x00\x31" + raw
+    assert dns.encode_tcp(message) == Ok(tcp)
+    for i in range(0 as UInt[64], tcp.byte_length()):
+        assert dns.scan_tcp(tcp + tcp[:i], 51) == Ok(None)
+    assert dns.scan_tcp(tcp + tcp) == Ok(Some((message, 51)))
+    assert dns.scan_tcp(tcp + tcp, 51) == Ok(Some((message, 102)))
+    assert dns.scan_tcp(b"\x00\x30" + raw + tcp) == Err(dns.Fault.Truncated)
+    assert dns.scan_tcp(tcp, 52).is_err()
+
+    val zone = [b"example", b"org"]
+    val alias = [b"edge", b"example", b"org"]
+    val nameserver = [b"ns", b"example", b"org"]
+    val times = dns.SoaTimes(1, 7200, 600, 86400, 300)
+    val cname = dns.Record(host, 5, 1, 60, dns.Data.Target(alias))
+    val target = dns.Record(alias, 1, 1, 120, dns.Data.Raw(b"\xc0\x00\x02\x02"))
+    val ns = dns.Record(zone, 2, 1, 3600, dns.Data.Target(nameserver))
+    val soa = dns.Record(zone, 6, 1, 600, dns.Data.Authority(nameserver, [b"admin"] + zone, times))
+    val glue = dns.Record(nameserver, 28, 1, 60, dns.Data.Raw(b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01"))
+    val unknown = dns.Record([], 65280, 1, 1, dns.Data.Raw(b"\xc0\x0c"))
+    val header = dns.Header(1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2)
+    val full = dns.Message(header, [question], [cname, target], [ns, soa], [glue, unknown])
+    assert roundtrip(full)
+    val multi = dns.encode(full).ok().value_or(b"")
+    for i in range(0 as UInt[64], multi.byte_length()):
+        assert dns.decode(multi[:i]).is_err()
+    stdout.write_bytes(dns.encode(full).ok().value_or(b""))?
+    val mx = dns.Record(zone, 15, 1, 60, dns.Data.Mail(10, alias))
+    val minfo = dns.Record(zone, 14, 1, 60, dns.Data.Pair(nameserver, alias))
+    val ptr = dns.Record(host, 12, 1, 60, dns.Data.Target([b"a.b", b"\x00\xff"]))
+    assert roundtrip(dns.Message(header, [question], [mx, minfo], [ns, soa], [ptr, unknown]))
+
+    # A pointer to a previously completed pointer is valid. The pointer
+    # consumes two bytes even though the expanded suffix is much longer.
+    val two = raw[:7] + b"\x02" + raw[8:] + b"\xc0\x21" + raw[35:]
+    assert dns.decode(two).is_ok()
+    for bad in [b"\xc0\x00", b"\xc0\x0d", b"\xc0\x21", b"\xc0\x23"]:
+        assert dns.decode(raw[:33] + bad + raw[35:]) == Err(dns.Fault.BadPointer)
+    assert dns.decode(raw[:12] + b"\x01a\xc0\x0c" + raw[29:]) == Err(dns.Fault.BadPointer)
+    assert dns.decode(raw[:12] + b"\x40" + raw[13:]) == Err(dns.Fault.BadName)
+    assert dns.decode(raw[:43] + b"\x00\x03" + raw[45:48]) == Err(dns.Fault.BadData)
+    val start = raw[:35] + b"\x00\x05" + raw[37:43]
+    assert dns.decode(start + b"\x00\x01\xc0\x0c").is_err()
+    assert dns.decode(start + b"\x00\x03\xc0\x0c!").is_err()
+    assert dns.encode(dns.Message(header, [], [], [], [])) == Err(dns.Fault.InvalidHeader)
+    val label = array.fill(97 as UInt[8], 63).to_bytes()
+    val longest = [label, label, label, label[:61]]
+    assert roundtrip(dns.Message(response(), [dns.Question(longest, fields)], [address], [], []))
+    val overflow = [label, label, label, label[:62]]
+    assert dns.encode(dns.Message(response(), [dns.Question(overflow, fields)], [address], [], [])) == Err(dns.Fault.BadName)
+    val maximum = dns.encode(dns.Message(response(), [dns.Question(longest, fields)], [address], [], [])).ok().value_or(b"")
+    assert dns.decode(maximum[:271] + b"\x01a\xc0\x0c" + raw[35:]) == Err(dns.Fault.BadName)
+    # The 16-bit TCP length excludes the prefix itself.
+    var block = b"x"
+    for i in range(0 as UInt[64], 16 as UInt[64]):
+        block = block + block
+    assert dns.decode(block) == Err(dns.Fault.TooLarge)
+    # The second owner's offset is exactly 23 + padding. Only the first
+    # position is representable by a 14-bit pointer in the third record.
+    val three = dns.Header(1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0)
+    for position in [16383 as UInt[64], 16384]:
+        val pad = dns.Record([], 65280, 1, 0, dns.Data.Raw(block[:position - 23]))
+        val repeated = dns.Message(three, [], [pad, address, address], [], [])
+        val packed = dns.encode(repeated).ok().value_or(b"")
+        assert dns.decode(packed) == Ok(repeated)
+        val third = position + 31
+        if position == 16383:
+            assert packed[third:third + 2] == b"\xff\xff"
+        else:
+            assert packed[third:third + 4] == b"\x03www"
+    val h = dns.Header(1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0)
+    val big = dns.Record([], 65280, 1, 0, dns.Data.Raw(block[:65512]))
+    val large = dns.Message(h, [], [big], [], [])
+    val stream = dns.encode_tcp(large).ok().value_or(b"")
+    assert stream.byte_length() == 65537
+    assert dns.scan_tcp(stream) == Ok(Some((large, 65537)))
+    val over = dns.Record([], 65280, 1, 0, dns.Data.Raw(block[:65513]))
+    assert dns.encode(dns.Message(h, [], [over], [], [])) == Err(dns.Fault.TooLarge)
+    return Ok(ExitStatus(0))

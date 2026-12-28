@@ -1,4 +1,5 @@
 module dns
+from std.collections import Index
 
 # RFC 1035 section 4.1.1 and the AD/CD bits used by RFC 4035.
 @derive(BinaryHeader)
@@ -22,6 +23,319 @@ public struct Header:
 ## Read only the fixed header. Section counts do not imply available records.
 public function read_standard(borrow data: Bytes) -> Option[(Header, UInt[64])]:
     val (header, next) = read_Header(data)?
-    if header.reserved != 0:
+    # RFC 9619 limits QUERY messages to zero or one question.
+    if header.reserved != 0 or (header.opcode == 0 and header.questions > 1):
         return None
     return Some((header, next))
+
+# A name is a sequence of binary labels. The empty sequence denotes the root.
+public type Name = List[Bytes]
+
+@derive(BinaryHeader)
+public struct QuestionFields:
+    kind: UInt[16]
+    category: UInt[16]
+
+public struct Question:
+    name: Name
+    fields: QuestionFields
+
+@derive(BinaryHeader)
+struct RecordHeader:
+    kind: UInt[16]
+    category: UInt[16]
+    ttl: UInt[32]
+    size: UInt[16]
+
+@derive(BinaryHeader)
+public struct SoaTimes:
+    serial: UInt[32]
+    refresh: UInt[32]
+    retry: UInt[32]
+    expire: UInt[32]
+    minimum: UInt[32]
+
+# Names inside RDATA must be relocated when a message is re-encoded.
+public enum Data:
+    Raw(bytes: Bytes)
+    Target(name: Name)
+    Mail(preference: UInt[16], exchange: Name)
+    Pair(responsible: Name, errors: Name)
+    Authority(primary: Name, mailbox: Name, times: SoaTimes)
+
+public struct Record:
+    owner: Name
+    kind: UInt[16]
+    category: UInt[16]
+    ttl: UInt[32]
+    data: Data
+
+public struct Message:
+    header: Header
+    questions: List[Question]
+    answers: List[Record]
+    authorities: List[Record]
+    additional: List[Record]
+
+## Build a recursive Internet query. The caller supplies the message ID.
+public function query(id: UInt[16], name: Name, kind: UInt[16] = 1) -> Message:
+    val header = Header(id, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0)
+    return Message(header, [Question(name, QuestionFields(kind, 1))], [], [], [])
+
+public enum Fault:
+    TooLarge
+    Truncated
+    InvalidHeader
+    BadName
+    BadPointer
+    BadData
+    Trailing
+
+const LIMIT: UInt[64] = 65535
+const POINTER_LIMIT: UInt[64] = 16384
+
+function single_name(kind: UInt[16]) -> Bool:
+    return kind == 2 or kind == 3 or kind == 4 or kind == 5 or kind == 7 or kind == 8 or kind == 9 or kind == 12
+
+function raw_allowed(kind: UInt[16], category: UInt[16], size: UInt[64]) -> Bool:
+    if single_name(kind) or kind == 6 or kind == 14 or kind == 15:
+        return false
+    if category == 1 and kind == 1:
+        return size == 4
+    if category == 1 and kind == 28:
+        return size == 16
+    return true
+
+@derive(BinaryHeader)
+struct LabelHead:
+    form: UInt[2]
+    value: UInt[6]
+    @when(form, 3)
+    low: Option[UInt[8]]
+
+struct Decoder:
+    var cursor: UInt[64] = 12
+    var suffixes: Index[UInt[64], (Name, UInt[64])] = Index()
+
+# Only commit offsets after the complete name has been checked. A pointer
+# consumes two bytes here, irrespective of the size of its expanded target.
+function read_name(inout state: Decoder, borrow raw: Bytes, end: UInt[64]) -> Result[Name, Fault]:
+    var labels: Name = []
+    var offsets: List[UInt[64]] = []
+    var expanded: UInt[64] = 0
+    while true:
+        val at = state.cursor
+        if at >= end:
+            return Err(Fault.Truncated)
+        val (head, next) = scan_LabelHead(raw, at, end - at).map_error(_ => Fault.BadName)?.ok_or(Fault.Truncated)?
+        val width = head.value as UInt[64]
+        offsets.append(at)
+        state.cursor = next
+        if case Some(low) = head.low:
+            val target = width * 256 + (low as UInt[64])
+            val (suffix, size) = state.suffixes.get(target).ok_or(Fault.BadPointer)?
+            if expanded + size > 255:
+                return Err(Fault.BadName)
+            labels = labels + suffix
+            expanded += size
+            break
+        if head.form != 0:
+            return Err(Fault.BadName)
+        if width == 0:
+            expanded += 1
+            break
+        if expanded + width + 1 >= 255:
+            return Err(Fault.BadName)
+        if width > end - state.cursor:
+            return Err(Fault.Truncated)
+        labels.append(raw[state.cursor:state.cursor + width])
+        state.cursor += width
+        expanded += width + 1
+    for (i, start) in enumerate(offsets):
+        if start >= POINTER_LIMIT:
+            break
+        ignore state.suffixes.insert(start, (labels[i:], expanded))
+        if i < labels.length():
+            expanded -= 1 + labels[i].byte_length()
+    return Ok(labels)
+
+function read_data(inout state: Decoder, borrow raw: Bytes, head: RecordHeader, end: UInt[64]) -> Result[Data, Fault]:
+    val kind = head.kind
+    if single_name(kind):
+        return Ok(Data.Target(read_name(inout state, raw, end)?))
+    if kind == 15:
+        if end - state.cursor < 2:
+            return Err(Fault.BadData)
+        val preference = raw.read_be_at::[UInt[16]](state.cursor).ok_or(Fault.BadData)?
+        state.cursor += 2
+        return Ok(Data.Mail(preference, read_name(inout state, raw, end)?))
+    if kind == 6 or kind == 14:
+        val first = read_name(inout state, raw, end)?
+        val second = read_name(inout state, raw, end)?
+        if kind == 14:
+            return Ok(Data.Pair(first, second))
+        if end - state.cursor != 20:
+            return Err(Fault.BadData)
+        val (times, next) = scan_SoaTimes(raw, state.cursor, 20).map_error(_ => Fault.BadData)?.ok_or(Fault.BadData)?
+        state.cursor = next
+        return Ok(Data.Authority(first, second, times))
+    if not raw_allowed(kind, head.category, end - state.cursor):
+        return Err(Fault.BadData)
+    val payload = raw[state.cursor:end]
+    state.cursor = end
+    return Ok(Data.Raw(payload))
+
+function records(inout state: Decoder, borrow raw: Bytes, count: UInt[16]) -> Result[List[Record], Fault]:
+    var rows: List[Record] = []
+    while rows.length() < (count as UInt[64]):
+        val owner = read_name(inout state, raw, raw.byte_length())?
+        val (head, next) = scan_RecordHeader(raw, state.cursor).map_error(_ => Fault.BadData)?.ok_or(Fault.Truncated)?
+        if (head.size as UInt[64]) > raw.byte_length() - next:
+            return Err(Fault.Truncated)
+        val end = next + (head.size as UInt[64])
+        state.cursor = next
+        val data = read_data(inout state, raw, head, end)?
+        if state.cursor != end:
+            return Err(Fault.BadData)
+        rows.append(Record(owner, head.kind, head.category, head.ttl, data))
+    return Ok(rows)
+
+## Decode exactly one DNS message, without a TCP length prefix.
+public function decode(borrow raw: Bytes) -> Result[Message, Fault]:
+    if raw.byte_length() > LIMIT:
+        return Err(Fault.TooLarge)
+    if raw.byte_length() < 12:
+        return Err(Fault.Truncated)
+    val (header, next) = read_standard(raw).ok_or(Fault.InvalidHeader)?
+    if header.opcode != 0:
+        return Err(Fault.InvalidHeader)
+    var state = Decoder(next)
+    var questions: List[Question] = []
+    while questions.length() < (header.questions as UInt[64]):
+        val name = read_name(inout state, raw, raw.byte_length())?
+        val (fields, stop) = scan_QuestionFields(raw, state.cursor).map_error(_ => Fault.BadData)?.ok_or(Fault.Truncated)?
+        state.cursor = stop
+        questions.append(Question(name, fields))
+    val answers = records(inout state, raw, header.answers)?
+    val authorities = records(inout state, raw, header.authorities)?
+    val additional = records(inout state, raw, header.additional)?
+    if state.cursor != raw.byte_length():
+        return Err(Fault.Trailing)
+    return Ok(Message(header, questions, answers, authorities, additional))
+
+struct Encoder:
+    var parts: List[Bytes] = []
+    var size: UInt[64] = 0
+    var names: Index[Bytes, UInt[16]] = Index()
+
+function emit(inout state: Encoder, bytes: Bytes) -> Result[Unit, Fault]:
+    if bytes.byte_length() > LIMIT - state.size:
+        return Err(Fault.TooLarge)
+    state.parts.append(bytes)
+    state.size += bytes.byte_length()
+    return Ok(())
+
+# Length-prefixed keys distinguish binary labels even when they contain dots.
+# The first matching suffix is the longest. Preserve the case of every byte.
+function write_name(inout state: Encoder, borrow labels: Name) -> Result[Unit, Fault]:
+    var parts: List[Bytes] = []
+    var size: UInt[64] = 1
+    for label in labels:
+        val width = label.byte_length()
+        if width == 0 or width > 63 or size + width + 1 > 255:
+            return Err(Fault.BadName)
+        val count = width.try_as::[UInt[8]]().ok().ok_or(Fault.BadName)?
+        parts.append(count.to_be_bytes() + label)
+        size += width + 1
+    parts.append(b"\x00")
+    val full = b"".join(parts)
+    var offset: UInt[64] = 0
+    while offset + 1 < size:
+        val suffix = full[offset:]
+        if case Some(target) = state.names.get(suffix):
+            return emit(inout state, (target | 49152).to_be_bytes())
+        if state.size < POINTER_LIMIT:
+            val position = state.size.try_as::[UInt[16]]().ok().ok_or(Fault.TooLarge)?
+            ignore state.names.insert(suffix, position)
+        val next = offset + 1 + (full[offset] as UInt[64])
+        emit(inout state, full[offset:next])?
+        offset = next
+    return emit(inout state, b"\x00")
+
+function write_data(inout state: Encoder, borrow row: Record) -> Result[Unit, Fault]:
+    match row.data:
+        case Data.Raw(bytes):
+            if not raw_allowed(row.kind, row.category, bytes.byte_length()):
+                return Err(Fault.BadData)
+            return emit(inout state, bytes)
+        case Data.Target(name):
+            if not single_name(row.kind):
+                return Err(Fault.BadData)
+            return write_name(inout state, name)
+        case Data.Mail(preference, exchange):
+            if row.kind != 15:
+                return Err(Fault.BadData)
+            emit(inout state, preference.to_be_bytes())?
+            return write_name(inout state, exchange)
+        case Data.Pair(first, second):
+            if row.kind != 14:
+                return Err(Fault.BadData)
+            write_name(inout state, first)?
+            return write_name(inout state, second)
+        case Data.Authority(primary, mailbox, times):
+            if row.kind != 6:
+                return Err(Fault.BadData)
+            write_name(inout state, primary)?
+            write_name(inout state, mailbox)?
+            return emit(inout state, encode_SoaTimes(times).ok_or(Fault.BadData)?)
+
+function write_records(inout state: Encoder, borrow rows: List[Record]) -> Result[Unit, Fault]:
+    for row in rows:
+        write_name(inout state, row.owner)?
+        # Reserve the fixed fields so offsets inside RDATA are final.
+        val slot = state.parts.length()
+        emit(inout state, b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")?
+        val start = state.size
+        write_data(inout state, row)?
+        val width = (state.size - start).try_as::[UInt[16]]().ok().ok_or(Fault.TooLarge)?
+        val fields = RecordHeader(row.kind, row.category, row.ttl, width)
+        state.parts[slot] = encode_RecordHeader(fields).ok_or(Fault.BadData)?
+    return Ok(())
+
+public function encode(borrow message: Message) -> Result[Bytes, Fault]:
+    val header = message.header
+    if header.reserved != 0 or header.opcode != 0 or header.questions > 1:
+        return Err(Fault.InvalidHeader)
+    if message.questions.length() != (header.questions as UInt[64]) or message.answers.length() != (header.answers as UInt[64]):
+        return Err(Fault.InvalidHeader)
+    if message.authorities.length() != (header.authorities as UInt[64]) or message.additional.length() != (header.additional as UInt[64]):
+        return Err(Fault.InvalidHeader)
+    var state = Encoder()
+    emit(inout state, encode_Header(header).ok_or(Fault.InvalidHeader)?)?
+    for question in message.questions:
+        write_name(inout state, question.name)?
+        emit(inout state, encode_QuestionFields(question.fields).ok_or(Fault.BadData)?)?
+    write_records(inout state, message.answers)?
+    write_records(inout state, message.authorities)?
+    write_records(inout state, message.additional)?
+    return Ok(b"".join(state.parts))
+
+# RFC 1035 section 4.2.2. Compression offsets start after the length word.
+@derive(BinaryHeader)
+struct Envelope:
+    @length(UInt[16])
+    packet: Bytes
+
+public function encode_tcp(borrow message: Message) -> Result[Bytes, Fault]:
+    return encode_Envelope(Envelope(encode(message)?)).ok_or(Fault.TooLarge)
+
+## Ok(None) requests more stream bytes. An incomplete message inside a
+## complete envelope is an error, even if another frame follows it.
+public function scan_tcp(borrow stream: Bytes, start: UInt[64] = 0) -> Result[Option[(Message, UInt[64])], Fault]:
+    match scan_Envelope(stream, start):
+        case Ok(None):
+            return Ok(None)
+        case Ok(Some((envelope, next))):
+            return Ok(Some((decode(envelope.packet)?, next)))
+        case Err(_):
+            return Err(Fault.InvalidHeader)
