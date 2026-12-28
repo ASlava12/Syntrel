@@ -149,9 +149,9 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         && (triple.isSimulatorEnvironment() || (arm && triple.getEnvironment()==llvm::Triple::UnknownEnvironment));
     const bool windows=portable && triple.isOSWindows() && triple.isOSBinFormatCOFF()
         && ((packed && triple.isWindowsMSVCEnvironment()) || triple.isWindowsGNUEnvironment());
-    // BSD currently supports only the named packed C ABI profiles. In
-    // particular, do not infer a process runtime from an ELF architecture.
-    const bool bsd=packed && (triple.isOSFreeBSD() || triple.isOSNetBSD() ||
+    // Keep process support separate from the broader BSD packed ABI.
+    const bool openbsd_process=abi==OutputABI::Process && triple.str()=="x86_64-unknown-openbsd";
+    const bool bsd=(packed || openbsd_process) && (triple.isOSFreeBSD() || triple.isOSNetBSD() ||
         triple.isOSOpenBSD() || triple.isOSDragonFly()) &&
         std::ranges::any_of(objects::targets,[&](auto t){return t.triple==triple.str();});
     bool arm32=false;

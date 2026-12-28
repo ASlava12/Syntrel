@@ -9,6 +9,10 @@
 #else
 #include <pthread.h>
 #include <sys/resource.h>
+#ifdef __OpenBSD__
+#include <signal.h>
+#include <pthread_np.h>
+#endif
 #endif
 #if defined(__linux__) && !defined(__GLIBC__)
 #include <cstdio>
@@ -69,9 +73,19 @@ inline std::uint64_t stack_floor(std::uint64_t frame) noexcept {
     const auto here=reinterpret_cast<std::uintptr_t>(&region);
     if (here<=bottom) return UINT64_MAX;
     size=here-bottom;
-#elif defined(__APPLE__)
+#elif defined(__OpenBSD__) || defined(__APPLE__)
+#ifdef __OpenBSD__
+    // On a downward-growing stack OpenBSD reports the upper bound.
+    stack_t segment{};
+    if (pthread_stackseg_np(self,&segment)) return UINT64_MAX;
+    const auto top=reinterpret_cast<std::uintptr_t>(segment.ss_sp);
+    size=segment.ss_size;
+    const auto here=reinterpret_cast<std::uintptr_t>(&segment);
+    if (here>=top || top-here>=size) return UINT64_MAX;
+#else
     const auto top=reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(self));
     size=pthread_get_stacksize_np(self);
+#endif
     if (pthread_main_np()) {
         rlimit limit{};
         if (getrlimit(RLIMIT_STACK,&limit)==0)

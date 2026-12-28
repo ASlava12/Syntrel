@@ -229,12 +229,32 @@ std::string android_driver(const llvm::Triple& target) {
     throw Diagnostic("E_TOOLCHAIN","set ANDROID_NDK_HOME or put "+name+" on PATH");
 }
 
-// Zig or the NDK supplies libc, the C++ library and the linker. The language
-// runtime uses the same sources as the host compiler.
+std::vector<std::string> openbsd_driver(const llvm::Triple& target) {
+    const char* root=std::getenv("OPENBSD_SYSROOT");
+    if (!root || !*root)
+        throw Diagnostic("E_TOOLCHAIN","set OPENBSD_SYSROOT to an OpenBSD amd64 sysroot");
+    const auto usr=fs::path(root)/"usr";
+    for (auto unit:{"include/stdio.h","include/c++/v1/vector","lib/rcrt0.o","lib/crtbegin.o",
+                    "lib/crtend.o","lib/libc.a","lib/libc++.a","lib/libc++abi.a",
+                    "lib/libcompiler_rt.a","lib/libpthread.a","lib/libm.a"}) {
+        std::error_code ec;
+        if (!fs::is_regular_file(usr/unit,ec))
+            throw Diagnostic("E_TOOLCHAIN","OPENBSD_SYSROOT does not provide "+(usr/unit).string());
+    }
+    auto clang=llvm::sys::findProgramByName("clang++");
+    auto lld=llvm::sys::findProgramByName("ld.lld");
+    if (!clang || !lld)
+        throw Diagnostic("E_TOOLCHAIN","OpenBSD cross-build requires clang++ and ld.lld on PATH");
+    return {*clang,"--target="+target.str(),"--sysroot="+std::string(root),"--ld-path="+*lld,
+            "-isystem",(usr/"include/c++/v1").string()};
+}
+
+// The target toolchain supplies libc, the C++ library and the linker.
 void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed) {
     llvm::Triple target(artifact.target);
     std::string triple,cpu;
     const bool windows=target.isOSWindows() && target.isWindowsGNUEnvironment();
+    const bool openbsd=target.isOSOpenBSD() && target.getArch()==llvm::Triple::x86_64;
     const bool android=target.isOSLinux() && target.isAndroid();
     if (windows) {
         switch (target.getArch()) {
@@ -243,9 +263,9 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
         case llvm::Triple::aarch64: triple="aarch64-windows-gnu"; break;
         default: throw Diagnostic("E_TARGET","unsupported Windows architecture: "+artifact.target);
         }
-    } else if (!target.isOSLinux()) {
-        throw Diagnostic("E_TARGET","expected a Linux, Windows or Android executable target");
-    } else if (!android) switch (target.getArch()) {
+    } else if (!openbsd && !target.isOSLinux()) {
+        throw Diagnostic("E_TARGET","unsupported executable target: "+artifact.target);
+    } else if (!android && !openbsd) switch (target.getArch()) {
     case llvm::Triple::x86: triple="x86-linux-musl"; break;
     case llvm::Triple::systemz: triple="s390x-linux-musl"; break;
     case llvm::Triple::ppc64: triple="powerpc64-linux-musl"; break;
@@ -264,7 +284,9 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     if (artifact.float_runtime || artifact.capture_runtime)
         throw Diagnostic("E_TARGET","cross-build does not yet include float or process capture");
     std::vector<std::string> args;
-    if (android) {
+    if (openbsd) {
+        args=openbsd_driver(target);
+    } else if (android) {
         args={android_driver(target),"-D_FILE_OFFSET_BITS=64"};
     } else {
         auto zig=llvm::sys::findProgramByName("zig");
@@ -286,7 +308,7 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
         "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-s","-I"+(kit/"include").string(),object.string()});
     // Avoid fixed load addresses for static x64 programs under translation.
     if (windows) args.emplace_back("-municode");
-    else if (!android && target.getArch()==llvm::Triple::x86_64) args.insert(args.end(),{"-fPIE","-pie"});
+    else if (!openbsd && !android && target.getArch()==llvm::Triple::x86_64) args.insert(args.end(),{"-fPIE","-pie"});
     // sequence.hpp uses a per-lane comparison mask, not a scalar bool.
     if (target.getArch()==llvm::Triple::ppc64 || target.getArch()==llvm::Triple::ppc64le)
         args.emplace_back("-faltivec-src-compat=gcc");
@@ -312,6 +334,7 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
         if (!windows || artifact.tcp_runtime) source("tcp.cpp");
         if (windows && artifact.tcp_runtime) args.emplace_back("-lws2_32");
     }
+    if (openbsd) args.insert(args.end(),{"-lc++abi","-lpthread"});
     args.insert(args.end(),{"-o",linked.string()});
     std::vector<llvm::StringRef> refs(args.begin(),args.end());
     std::string failure;

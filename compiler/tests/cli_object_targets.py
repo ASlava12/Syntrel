@@ -162,16 +162,16 @@ with tempfile.TemporaryDirectory() as d:
 
     # Process metadata and the patched stack frame word use target byte order.
     tcp = Path(__file__).resolve().parent / "fixtures/tcp_echo.lsyn"
-    for name in sorted(bsd):
+    for name in sorted(bsd - {"openbsd-x64"}):
         run("emit-process", tcp, obj, name, fail=True)
         run("build", "--target", name, tcp, obj, fail=True)
         assert obj.read_bytes() == original
-    for name in sorted(extra | arm32 | mips | {"linux-x64", "linux-arm64", "android-x64", "android-arm64"}):
+    for name in sorted(extra | arm32 | mips | {"openbsd-x64", "linux-x64", "linux-arm64", "android-x64", "android-arm64"}):
         assert not run("emit-process", tcp, obj, name)
         data = obj.read_bytes()
         assert b"syntrel_process_entry" in data and b"syntrel_tcp" in data
         assert data[:4] == b"\x7fELF"
-        if name in extra:
+        if name in extra | bsd:
             check_header(name, data)
         order = ">" if name in big_endian else "<"
         wide = name not in arm32 | mips | {"linux-386", "android-386"}
@@ -245,6 +245,11 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
                               tcp, obj], env={**os.environ, "PATH": d}, capture_output=True)
     assert missing.returncode == 1 and b"E_TOOLCHAIN" in missing.stderr and b"zig" in missing.stderr, missing
     assert obj.read_bytes() == previous
+    for root in ("", d):
+        missing = subprocess.run([sys.argv[1], "build", "--target", "openbsd-x64", tcp, obj],
+                                 env={**os.environ, "OPENBSD_SYSROOT": root}, capture_output=True)
+        assert missing.returncode == 1 and b"E_TOOLCHAIN" in missing.stderr, missing
+        assert b"OPENBSD_SYSROOT" in missing.stderr and obj.read_bytes() == previous
     for name in sorted(n for n in targets if n.startswith("android-")):
         env = {**os.environ, "PATH": d, "ANDROID_NDK_ROOT": "", "ANDROID_NDK_HOME": ""}
         missing = subprocess.run([str(Path(sys.argv[1]).resolve()), "build", "--target", name, tcp, obj],

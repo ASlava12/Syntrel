@@ -1,4 +1,8 @@
 #include "process_runner.hpp"
+#ifdef __OpenBSD__
+#include "lang/stack_bounds.hpp"
+#include <thread>
+#endif
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -33,6 +37,24 @@ int wmain(int argc,wchar_t** argv) {
 }
 #else
 int main(int argc,char** argv) {
+#ifdef __OpenBSD__
+    // RAMDISK_CD lacks the main-stack query used by pthread_stackseg_np.
+    // Use a pthread with known bounds instead of guessing from RLIMIT_STACK.
+    if (lang::detail::stack_floor(0)==UINT64_MAX) {
+        int status=1;
+        try {
+            std::thread worker([&] {
+                status=lang::process_host::run_process(syntrel_process_info,syntrel_process_entry,argc-1,argv+1);
+            });
+            worker.join();
+        } catch (const std::system_error&) {
+            return lang::process_host::process_error("E_LIMIT","cannot start thread with known stack bounds");
+        } catch (const std::bad_alloc&) {
+            return lang::process_host::process_error("E_LIMIT","cannot allocate application thread");
+        }
+        return status;
+    }
+#endif
     return lang::process_host::run_process(syntrel_process_info,syntrel_process_entry,argc-1,argv+1);
 }
 #endif
