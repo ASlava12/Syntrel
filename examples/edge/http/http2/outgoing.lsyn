@@ -81,3 +81,6 @@ public function send(inout peer: Sender, stream: UInt[31], borrow fields: List[h
     val limit = peer.frame_limit
     val budget = peer.field_limit
     return headers(inout peer.encoder, stream, fields, end_stream, limit, budget)
+
+public function frame_size(borrow peer: Sender) -> UInt[24]:
+    return peer.frame_limit

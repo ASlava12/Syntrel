@@ -381,6 +381,7 @@
 - В `BinaryHeader` появился [`@prefix_int`](examples/protocol/README.md#целое-с-префиксом-hpack). В Edge добавлен разбор представлений HPACK до разрешения индексов и распаковки строк (ADR 760).
 - В примере Edge появился [декодер блоков HPACK](examples/edge/http/http2/hpack_decode.lsyn) с распаковкой Хаффмана, статической и динамической таблицами (ADR 761).
 - В примере Edge добавлено [кодирование блоков заголовков HTTP/2](examples/edge/http/http2/outgoing.lsyn) с учётом настроек другой стороны (ADR 762).
+- В примере Edge реализован [учёт окон отправки HTTP/2](examples/edge/http/http2/response.lsyn), включая изменения SETTINGS, возобновление после WINDOW_UPDATE и отмену ответа через RST_STREAM (ADR 763).
 
 ## 0.3.2 · 25 декабря 2026
 

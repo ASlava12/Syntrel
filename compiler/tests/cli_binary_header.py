@@ -760,3 +760,8 @@ function main() -> Result[ExitStatus, ConsoleError]:
         assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)
 
     modes(examples / "edge/http/http2/hpack_decode_check.lsyn", bytes(range(256)))
+
+    modes(examples / "edge/http/http2/response_check.lsyn",
+          h2_frame(1, 4, 1, b"\x88") + h2_frame(0, 0, 1, b"abcde") +
+          h2_frame(1, 4, 3, b"\x88") + h2_frame(0, 0, 3, b"12") +
+          h2_frame(0, 1, 1, b"f") + h2_frame(0, 1, 3, b"3"))

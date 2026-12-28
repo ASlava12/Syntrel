@@ -1,0 +1,152 @@
+module response
+from std.collections import Index
+import control
+import fragments
+import hpack_decode
+import outgoing
+import settings
+
+# Server outbound half of client-initiated streams (RFC 9113 sections 5 and 6.9).
+public struct Stream:
+    module started: Bool
+    module delta: Int[64]
+
+public struct Connection:
+    module var sender: outgoing.Sender
+    module var latest: UInt[31]
+    module var streams: Index[UInt[31], Stream]
+    module var available: Int[64]
+    module var initial: Int[64]
+
+public enum Fault:
+    Protocol
+    StreamProtocol(id: UInt[31])
+    FlowControl
+    StreamFlowControl(id: UInt[31])
+    Closed
+    InvalidOffset
+    Headers
+    Frame
+
+const MAX: Int[64] = 2147483647
+
+public function connection() -> Connection:
+    return Connection(outgoing.sender(), 0, Index(), 65535, 65535)
+
+## Register an incoming request before any response or window updates for it.
+public function accept(inout conn: Connection, stream: UInt[31]) -> Result[Unit, Fault]:
+    if stream <= conn.latest or (stream & 1) == 0:
+        return Err(Fault.Protocol)
+    conn.latest = stream
+    ignore conn.streams.put(stream, Stream(false, 0))
+    return Ok(())
+
+public function window(borrow conn: Connection, stream: UInt[31] = 0) -> Option[Int[64]]:
+    if stream == 0:
+        return Some(conn.available)
+    val state = conn.streams.get(stream)?
+    return Some(conn.initial + state.delta)
+
+## Check even transient SETTINGS increases before publishing any change.
+public function apply(inout conn: Connection, borrow message: settings.Settings) -> Result[Unit, Fault]:
+    var initial = conn.initial
+    var peak = initial
+    for item in message.entries:
+        if item.identifier == 4:
+            initial = item.value as Int[64]
+            if initial > MAX:
+                return Err(Fault.FlowControl)
+            if initial > peak:
+                peak = initial
+    if peak > conn.initial:
+        for (id, stream) in conn.streams.entries():
+            if peak + stream.delta > MAX:
+                return Err(Fault.FlowControl)
+    outgoing.apply(inout conn.sender, message).map_error(_ => Fault.Protocol)?
+    conn.initial = initial
+    return Ok(())
+
+## Consume validated WINDOW_UPDATE and RST_STREAM. Ignore late updates on closed streams.
+public function receive(inout conn: Connection, borrow packet: control.Packet) -> Result[Unit, Fault]:
+    val id = packet.header.stream
+    if id != 0 and ((id & 1) == 0 or id > conn.latest):
+        return Err(Fault.Protocol)
+    match packet.payload:
+        case control.Payload.Reset(_):
+            if id == 0:
+                return Err(Fault.Protocol)
+            ignore conn.streams.remove(id)
+        case control.Payload.Update(update):
+            val change = update.increment as Int[64]
+            if id == 0:
+                if change == 0:
+                    return Err(Fault.Protocol)
+                if conn.available + change > MAX:
+                    return Err(Fault.FlowControl)
+                conn.available += change
+            else:
+                val stream = match conn.streams.get(id):
+                    case None:
+                        return Ok(())
+                    case Some(value):
+                        value
+                if change == 0:
+                    return Err(Fault.StreamProtocol(id))
+                if conn.initial + stream.delta + change > MAX:
+                    return Err(Fault.StreamFlowControl(id))
+                ignore conn.streams.put(id, Stream(stream.started, stream.delta + change))
+        case _:
+            return Err(Fault.Protocol)
+    return Ok(())
+
+## Send the final response headers exactly once. HEADERS do not consume either window.
+public function headers(inout conn: Connection, stream: UInt[31], borrow fields: List[hpack_decode.Field], end_stream: Bool = false) -> Result[Bytes, Fault]:
+    val state = conn.streams.get(stream).ok_or(Fault.Closed)?
+    if state.started:
+        return Err(Fault.Protocol)
+    val wire = outgoing.send(inout conn.sender, stream, fields, end_stream).map_error(_ => Fault.Headers)?
+    if end_stream:
+        ignore conn.streams.remove(stream)
+    else:
+        ignore conn.streams.put(stream, Stream(true, state.delta))
+    return Ok(wire)
+
+## Emit at most one DATA frame. None means blocked or no bytes pending.
+## Resume from the returned offset in the same body after writing the entire frame.
+public function send(inout conn: Connection, stream: UInt[31], borrow body: Bytes, offset: UInt[64] = 0, end_stream: Bool = true) -> Result[Option[(Bytes, UInt[64])], Fault]:
+    val state = conn.streams.get(stream).ok_or(Fault.Closed)?
+    if not state.started:
+        return Err(Fault.Protocol)
+    if offset > body.byte_length():
+        return Err(Fault.InvalidOffset)
+    val limit = outgoing.frame_size(conn.sender)
+    var credit = conn.initial + state.delta
+    if credit > conn.available:
+        credit = conn.available
+    if credit > (limit as Int[64]):
+        credit = limit as Int[64]
+    var count = body.byte_length() - offset
+    if count == 0:
+        if not end_stream:
+            return Ok(None)
+    else:
+        if credit <= 0:
+            return Ok(None)
+        val positive = credit.try_as::[UInt[64]]().ok().ok_or(Fault.Frame)?
+        if count > positive:
+            count = positive
+    val next = offset + count
+    val done = end_stream and next == body.byte_length()
+    val flags: UInt[8] = if done:
+        1
+    else:
+        0
+    val data = fragments.Piece(0, flags, stream, None, None, body[offset:next])
+    val wire = fragments.encode(data, limit).map_error(_ => Fault.Frame)?
+    val sent = count.try_as::[Int[64]]().ok().ok_or(Fault.Frame)?
+    conn.available -= sent
+    if done:
+        ignore conn.streams.remove(stream)
+    else:
+        ignore conn.streams.put(stream, Stream(true, state.delta - sent))
+    return Ok(Some((wire, next)))

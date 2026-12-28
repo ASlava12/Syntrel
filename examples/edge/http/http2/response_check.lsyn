@@ -1,0 +1,105 @@
+import response
+import frame
+import settings
+import control
+import fragments
+import hpack_decode
+
+function update(id: UInt[31], count: UInt[31]) -> control.Packet:
+    return control.Packet(frame.Header(4, 8, 0, 0, id), control.Payload.Update(control.Window(0, count)))
+
+function initial(count: UInt[32]) -> settings.Settings:
+    return settings.Settings(false, [settings.Setting(4, count)])
+
+function begin(inout conn: response.Connection, id: UInt[31]) -> Bytes:
+    assert response.accept(inout conn, id).is_ok()
+    return response.headers(inout conn, id, [hpack_decode.Field(b":status", b"200", false)]).ok().value_or(b"")
+
+function negative() -> Bytes:
+    var conn = response.connection()
+    val head = begin(inout conn, 1)
+    assert response.window(conn) == Some(65535)
+    val (first, pos) = response.send(inout conn, 1, b"abcde", end_stream = false).ok().value_or(None).value_or((b"", 0))
+    assert pos == 5
+    assert response.apply(inout conn, initial(2)).is_ok()
+    assert response.window(conn, 1) == Some(-3)
+    assert response.window(conn) == Some(65530)
+    assert response.send(inout conn, 1, b"f") == Ok(None)
+    val second = begin(inout conn, 3)
+    assert response.window(conn, 3) == Some(2)
+    val (other, offset) = response.send(inout conn, 3, b"123").ok().value_or(None).value_or((b"", 0))
+    assert offset == 2 and response.window(conn, 3) == Some(0)
+    assert response.receive(inout conn, update(1, 3)).is_ok()
+    assert response.send(inout conn, 1, b"f") == Ok(None)
+    val packet = control.encode(update(1, 1)).ok().value_or(b"")
+    match control.scan(packet):
+        case Ok(Some((parsed, _))):
+            assert response.receive(inout conn, parsed).is_ok()
+        case _:
+            assert false
+    val (last, end) = response.send(inout conn, 1, b"abcdef", 5).ok().value_or(None).value_or((b"", 0))
+    assert end == 6 and response.window(conn, 1) == None
+    assert response.receive(inout conn, update(1, 9)).is_ok()
+    assert response.window(conn, 1) == None
+    assert response.send(inout conn, 1, b"") == Err(response.Fault.Closed)
+    assert response.apply(inout conn, initial(3)).is_ok()
+    val (tail, stop) = response.send(inout conn, 3, b"123", offset).ok().value_or(None).value_or((b"", 0))
+    assert stop == 3 and response.window(conn) == Some(65526)
+    return head + first + second + other + last + tail
+
+function shared() -> Unit:
+    var conn = response.connection()
+    ignore begin(inout conn, 1)
+    ignore begin(inout conn, 3)
+    ignore begin(inout conn, 5)
+    assert response.apply(inout conn, settings.Settings(false, [settings.Setting(5, 20000)])).is_ok()
+    var body = b"x"
+    for i in range(0, 16):
+        body = body + body
+    var offset: UInt[64] = 0
+    for target in [20000 as UInt[64], 40000, 60000, 65535]:
+        val (wire, next) = response.send(inout conn, 1, body, offset).ok().value_or(None).value_or((b"", 0))
+        assert next == target and wire.byte_length() == 9 + next - offset
+        assert wire[4] == 0
+        offset = next
+    assert response.window(conn) == Some(0)
+    assert response.send(inout conn, 3, b"z") == Ok(None)
+    assert response.receive(inout conn, update(1, 1)).is_ok()
+    assert response.send(inout conn, 1, body, offset) == Ok(None)
+    assert response.send(inout conn, 5, b"", end_stream = false) == Ok(None)
+    assert response.send(inout conn, 5, b"") == Ok(Some((b"\x00\x00\x00\x00\x01\x00\x00\x00\x05", 0)))
+    assert response.receive(inout conn, update(0, 1)).is_ok()
+    val (wire, end) = response.send(inout conn, 1, body, offset).ok().value_or(None).value_or((b"", 0))
+    assert end == 65536
+    assert fragments.scan(wire) == Ok(Some((fragments.Piece(0, 1, 1, None, None, b"x"), 10)))
+    assert response.window(conn) == Some(0)
+
+function errors() -> Unit:
+    var conn = response.connection()
+    assert response.accept(inout conn, 0) == Err(response.Fault.Protocol)
+    assert response.accept(inout conn, 2) == Err(response.Fault.Protocol)
+    assert response.accept(inout conn, 1).is_ok()
+    assert response.send(inout conn, 1, b"x") == Err(response.Fault.Protocol)
+    assert response.accept(inout conn, 1) == Err(response.Fault.Protocol)
+    assert response.receive(inout conn, update(3, 1)) == Err(response.Fault.Protocol)
+    assert response.receive(inout conn, update(1, 2147418112)).is_ok()
+    assert response.window(conn, 1) == Some(2147483647)
+    assert response.receive(inout conn, update(1, 1)) == Err(response.Fault.StreamFlowControl(1))
+    assert response.receive(inout conn, update(0, 2147418113)) == Err(response.Fault.FlowControl)
+    val changes = settings.Settings(false, [settings.Setting(4, 65536), settings.Setting(4, 1)])
+    assert response.apply(inout conn, changes) == Err(response.Fault.FlowControl)
+    assert response.window(conn, 1) == Some(2147483647)
+    assert response.window(conn) == Some(65535)
+    val reset = control.Packet(frame.Header(4, 3, 0, 0, 1), control.Payload.Reset(8))
+    assert response.receive(inout conn, reset).is_ok()
+    assert response.headers(inout conn, 1, []) == Err(response.Fault.Closed)
+    assert response.accept(inout conn, 3).is_ok()
+    assert response.headers(inout conn, 3, [], true).is_ok()
+    assert response.window(conn, 3) == None
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    stdout.write_bytes(negative())?
+    shared()
+    errors()
+    return Ok(ExitStatus(0))
