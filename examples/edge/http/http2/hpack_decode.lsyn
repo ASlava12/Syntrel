@@ -1,0 +1,158 @@
+module hpack_decode
+import hpack
+import hpack_tables
+
+public enum Fault:
+    Compression
+    Limit
+
+public struct Field:
+    name: Bytes
+    value: Bytes
+    never_index: Bool
+
+public struct Decoder:
+    module var entries: List[Field]
+    module var used: UInt[64]
+    module var capacity: UInt[64]
+    module var allowed: UInt[64]
+    module var required: Option[UInt[64]]
+
+public function decoder() -> Decoder:
+    return Decoder([], 0, 4096, 4096, None)
+
+## Apply an acknowledged local SETTINGS_HEADER_TABLE_SIZE.
+public function configure(inout state: Decoder, maximum: UInt[32]) -> Unit:
+    val size = maximum as UInt[64]
+    if size < state.required.value_or(state.capacity):
+        state.required = Some(size)
+    state.allowed = size
+
+public function table_size(borrow state: Decoder) -> UInt[64]:
+    return state.used
+
+## RFC 7541 section 5.2. A partial final code may only be up to seven ones.
+public function huffman(borrow data: Bytes, limit: UInt[64] = ~0) -> Result[Bytes, Fault]:
+    val tree = hpack_tables.edges()
+    var chunks: List[Bytes] = []
+    var block = array.fill(0 as UInt[8], 256)
+    var count: UInt[64] = 0
+    var node: UInt[64] = 0
+    var tail: UInt[8] = 0
+    var ones = true
+    for i in range(0 as UInt[64], data.byte_length()):
+        var octet = data[i]
+        for j in range(0, 8):
+            val bit = octet >> 7
+            octet = (octet & 127) << 1
+            tail += 1
+            ones = ones and bit == 1
+            val offset = node * 4 + (bit as UInt[64]) * 2
+            node = tree.read_be_at::[UInt[16]](offset).ok_or(Fault.Compression)? as UInt[64]
+            if node >= 256:
+                if node == 512:
+                    return Err(Fault.Compression)
+                if count == limit:
+                    return Err(Fault.Limit)
+                block[count % 256] = (node - 256).try_as::[UInt[8]]().ok().ok_or(Fault.Compression)?
+                count += 1
+                if count % 256 == 0:
+                    chunks.append(block.to_bytes())
+                node = 0
+                tail = 0
+                ones = true
+    if tail > 7 or not ones:
+        return Err(Fault.Compression)
+    if count % 256 != 0:
+        chunks.append(block.to_bytes()[:count % 256])
+    return Ok(b"".join(chunks))
+
+function literal(borrow item: hpack.Literal, remaining: UInt[64]) -> Result[Bytes, Fault]:
+    if item.huffman == 1:
+        return huffman(item.data, remaining)
+    if item.size > remaining:
+        return Err(Fault.Limit)
+    return Ok(item.data)
+
+function lookup(borrow state: Decoder, index: UInt[64]) -> Result[Field, Fault]:
+    if index <= 61:
+        val (name, value) = hpack_tables.lookup(index).ok_or(Fault.Compression)?
+        return Ok(Field(name, value, false))
+    val offset = index - 62
+    if offset >= state.entries.length():
+        return Err(Fault.Compression)
+    return Ok(state.entries[state.entries.length() - offset - 1])
+
+function cost(borrow item: Field) -> UInt[64]:
+    return 32 + item.name.byte_length() + item.value.byte_length()
+
+function trim(inout state: Decoder, target: UInt[64]) -> Unit:
+    var drop: UInt[64] = 0
+    while state.used > target:
+        state.used -= cost(state.entries[drop])
+        drop += 1
+    if drop > 0:
+        state.entries = state.entries[drop:]
+
+function insert(inout state: Decoder, borrow item: Field) -> Unit:
+    val width = cost(item)
+    if width > state.capacity:
+        trim(inout state, 0)
+        return
+    trim(inout state, state.capacity - width)
+    state.entries.append(item)
+    state.used += width
+
+## One complete field block. On error discard the connection, including its compression state.
+public function decode(inout state: Decoder, borrow data: Bytes, max_bytes: UInt[64] = 65536) -> Result[List[Field], Fault]:
+    var next = state
+    var fields: List[Field] = []
+    var remaining = max_bytes
+    var cursor: UInt[64] = 0
+    var updates: UInt[8] = 0
+    while cursor < data.byte_length():
+        val (instruction, end) = hpack.read(data, cursor).map_error(_ => Fault.Compression)?
+        cursor = end
+        match instruction:
+            case hpack.Instruction.Capacity(size):
+                if not fields.is_empty() or size > next.required.value_or(next.allowed):
+                    return Err(Fault.Compression)
+                # RFC 7541 section 4.2: smallest capacity first, final capacity second.
+                if updates >= 2 or (updates == 1 and size < next.capacity):
+                    return Err(Fault.Compression)
+                updates += 1
+                next.required = None
+                next.capacity = size
+                trim(inout next, size)
+            case hpack.Instruction.Lookup(index):
+                if next.required.is_some():
+                    return Err(Fault.Compression)
+                val entry = lookup(next, index)?
+                if cost(entry) > remaining:
+                    return Err(Fault.Limit)
+                remaining -= cost(entry)
+                fields.append(entry)
+            case hpack.Instruction.Field(mode, index, explicit, encoded):
+                if next.required.is_some():
+                    return Err(Fault.Compression)
+                if remaining < 32:
+                    return Err(Fault.Limit)
+                remaining -= 32
+                val name = match explicit:
+                    case Some(label):
+                        literal(label, remaining)?
+                    case None:
+                        lookup(next, index)?.name
+                if name.byte_length() > remaining:
+                    return Err(Fault.Limit)
+                remaining -= name.byte_length()
+                val value = literal(encoded, remaining)?
+                remaining -= value.byte_length()
+                val entry = Field(name, value, mode == hpack.Mode.Never)
+                if mode == hpack.Mode.Insert:
+                    insert(inout next, entry)
+                fields.append(entry)
+    if next.required.is_some():
+        return Err(Fault.Compression)
+    state = next
+    return Ok(fields)

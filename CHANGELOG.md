@@ -379,6 +379,7 @@
 - В `BinaryHeader` появился [`@rest`](examples/protocol/README.md#остаток-сообщения) для байтов, текста и списка до конца сообщения. В Edge добавлен разбор GOAWAY. В DHCPv6 список опций читает и записывает сгенерированный код (ADR 758).
 - В `BinaryHeader` добавлена [маска для `@when`](examples/protocol/README.md#независимые-флаги). В Edge можно собрать блок HEADERS и CONTINUATION на одном потоке (ADR 759).
 - В `BinaryHeader` появился [`@prefix_int`](examples/protocol/README.md#целое-с-префиксом-hpack). В Edge добавлен разбор представлений HPACK до разрешения индексов и распаковки строк (ADR 760).
+- В примере Edge появился [декодер блоков HPACK](examples/edge/http/http2/hpack_decode.lsyn) с распаковкой Хаффмана, статической и динамической таблицами (ADR 761).
 
 ## 0.3.2 · 25 декабря 2026
 

@@ -758,3 +758,5 @@ function main() -> Result[ExitStatus, ConsoleError]:
                         + fields.replace("\n", "\n    ") + "\n")
         result = subprocess.run([cli, "check", case], capture_output=True)
         assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)
+
+    modes(examples / "edge/http/http2/hpack_decode_check.lsyn", bytes(range(256)))
