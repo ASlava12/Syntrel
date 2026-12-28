@@ -341,9 +341,21 @@ extend FrameBuffer:
     ## Return (payload, unused suffix) for the first frame and reset.
     ## None retains the fragment. TooLong leaves the buffer unchanged.
     function push(inout self: Self, chunk: Bytes) -> Result[Option[(Bytes, Bytes)], FrameError]:
+        match self.push_at(chunk, 0)?:
+            case None:
+                return Ok(None)
+            case Some((payload, next)):
+                return Ok(Some((payload, chunk[next:])))
+
+    ## Like push, but consume from start and return the absolute offset after
+    ## the separator. An offset at or past the end supplies no new bytes.
+    function push_at(inout self: Self, chunk: Bytes, start: UInt[64] = 0) -> Result[Option[(Bytes, UInt[64])], FrameError]:
+        if start >= chunk.byte_length():
+            return Ok(None)
+        val available = chunk.byte_length() - start
         val room = self.limit - self.size
-        val stop = if chunk.byte_length() < room:
-            chunk.byte_length()
+        val stop = if available < room:
+            available
         else:
             room
         val width = self.separator.byte_length()
@@ -353,41 +365,42 @@ extend FrameBuffer:
         # prefix is longer than the bytes consumed from this chunk.
         if stop >= width:
             while prefix > i and prefix < width:
-                prefix = advance_match(self.separator, self.fallback, prefix, chunk[i])
+                prefix = advance_match(self.separator, self.fallback, prefix, chunk[start + i])
                 i += 1
         if prefix < width and stop >= width:
-            # Search from zero, including any local prefix left by fallback.
+            # Search from start, including any local prefix left by fallback.
             # On a miss only the last width - 1 bytes can start a new match.
             prefix = 0
-            if self.size == 0 and stop == chunk.byte_length():
-                if case Some(pair) = chunk.split_once(self.separator):
-                    return Ok(Some(pair))
-                i = stop - (width - 1)
-            else:
-                match chunk.find(self.separator, 0, stop):
-                    case Some(start):
-                        i = start + width
-                        prefix = width
-                    case None:
-                        i = stop - (width - 1)
+            match chunk.find(self.separator, start, start + stop):
+                case Some(position):
+                    i = position - start + width
+                    prefix = width
+                case None:
+                    i = stop - (width - 1)
         while i < stop and prefix < width:
-            prefix = advance_match(self.separator, self.fallback, prefix, chunk[i])
+            prefix = advance_match(self.separator, self.fallback, prefix, chunk[start + i])
             i += 1
         if prefix == width:
+            if self.size == 0:
+                return Ok(Some((chunk[start:start + i - width], start + i)))
             val payload = if i >= width:
-                b"".join(self.parts + [chunk[:i - width]])
+                b"".join(self.parts + [chunk[start:start + i - width]])
             else:
                 b"".join(self.parts)[:self.size - (width - i)]
             self.parts = []
             self.size = 0
             self.matched = 0
             self.chunks = 0
-            return Ok(Some((payload, chunk[i:])))
+            return Ok(Some((payload, start + i)))
         # A file may end exactly at the limit without a separator. In this
         # mode the next nonempty chunk proves that the record is too long.
-        if stop == room and (not self.allow_tail or stop < chunk.byte_length()):
+        if stop == room and (not self.allow_tail or stop < available):
             return Err(FrameError.TooLong)
         if stop > 0:
+            val fragment = if start == 0:
+                chunk
+            else:
+                chunk[start:]
             self.matched = prefix
             self.size += stop
             self.chunks += 1
@@ -399,9 +412,9 @@ extend FrameBuffer:
                 runs = runs // 2
                 keep -= 1
             if keep == self.parts.length():
-                self.parts.append(chunk)
+                self.parts.append(fragment)
             else:
-                val merged = b"".join(self.parts[keep:] + [chunk])
+                val merged = b"".join(self.parts[keep:] + [fragment])
                 self.parts = self.parts[:keep] + [merged]
         return Ok(None)
 
@@ -463,30 +476,11 @@ extend Records:
                     if not self.buffer.allow_tail:
                         return Err(RecordError::[E].Incomplete)
                     return Ok(Some(self.take_buffered()))
-            # Keep an offset instead of copying the suffix for every short record.
-            if self.buffer.size == 0:
-                val available = self.chunk.byte_length() - self.offset
-                val stop = if available > self.buffer.limit:
-                    self.offset + self.buffer.limit
-                else:
-                    self.chunk.byte_length()
-                if case Some(end) = self.chunk.find(self.buffer.separator, self.offset, stop):
-                    val after = end + self.buffer.separator.byte_length()
-                    val item = self.chunk[self.offset:end]
-                    self.offset = after
-                    return Ok(Some(item))
-                if available > self.buffer.limit:
-                    return Err(RecordError::[E].TooLong)
-            val remaining = if self.offset == 0:
-                self.chunk
-            else:
-                self.chunk[self.offset:]
-            match self.buffer.push(remaining):
+            match self.buffer.push_at(self.chunk, self.offset):
                 case Err(_):
                     return Err(RecordError::[E].TooLong)
-                case Ok(Some((item, rest))):
-                    self.chunk = rest
-                    self.offset = 0
+                case Ok(Some((item, next))):
+                    self.offset = next
                     return Ok(Some(item))
                 case Ok(None):
                     self.chunk = b""

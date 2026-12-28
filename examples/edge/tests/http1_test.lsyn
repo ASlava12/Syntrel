@@ -1,4 +1,4 @@
-from http1 import Frame, Request, frame, parse, response, resume
+from http1 import Frame, Request, frame, parse, response, resume, Scan, scan, resume_scan
 
 @test
 function text_and_binary_headers():
@@ -14,10 +14,13 @@ function pipeline():
     val first = b"GET /?query HTTP/1.1\r\nHost: A.Test:8080\r\n\r\n"
     val last = b"HEAD /b HTTP/1.1\r\nHost: b.test\r\nConnection: keep-alive, Close\r\n\r\n"
     assert frame(first + last) == Frame.Complete(Request("GET", "a.test", "/", false), last)
+    assert scan(first + last, first.byte_length()) == Scan.Complete(Request("HEAD", "b.test", "/b", true), first.byte_length() + last.byte_length())
+    assert scan(last, last.byte_length() + 1) == Scan.Invalid
     assert frame(last) == Frame.Complete(Request("HEAD", "b.test", "/b", true), b"")
     for i in range(0 as UInt[64], first.byte_length()):
         match frame(first[:i]):
             case Frame.Partial(buffer):
+                assert resume_scan(buffer, last + first[i:] + last, last.byte_length()) == Scan.Complete(Request("GET", "a.test", "/", false), last.byte_length() + first.byte_length() - i)
                 assert resume(buffer, first[i:] + last) == Frame.Complete(Request("GET", "a.test", "/", false), last)
             case _:
                 assert false
@@ -32,6 +35,8 @@ function limit_per_frame():
     val prefix = b"GET / HTTP/1.1\r\nHost: a.test\r\nX: "
     val header = prefix + pad[:16384 - prefix.byte_length() - 4] + b"\r\n\r\n"
     assert frame(header + header) == Frame.Complete(Request("GET", "a.test", "/", false), header)
+    assert scan(header + header, 16384) == Scan.Complete(Request("GET", "a.test", "/", false), 32768)
+    assert scan(header + prefix + pad + b"\r\n\r\n", 16384) == Scan.Invalid
     assert frame(pad) == Frame.Invalid
     assert frame(prefix + pad + b"\r\n\r\n") == Frame.Invalid
 

@@ -20,11 +20,17 @@ function main() -> Result[ExitStatus, ConsoleError]:
             assert buffer.byte_length() == 0
     assert buffer.push(b"abababab") == Ok(Some((b"", b"abab")))
     assert buffer.push(b"abaxaba") == Ok(None)
+    assert buffer.push_at(b"skip", 18446744073709551615) == Ok(None)
+    assert buffer.push_at(b"skipx", 4) == Err(FrameError.TooLong)
+    assert buffer.byte_length() == 7
     var copy = buffer
     assert buffer.push(b"x") == Err(FrameError.TooLong)
     assert buffer == copy
     assert buffer.push(b"bmore") == Ok(Some((b"abax", b"more")))
     assert copy.push(b"b") == Ok(Some((b"abax", b"")))
+    val packet = b"xxabab12ababTAIL"
+    assert buffer.push_at(packet, 2) == Ok(Some((b"", 6)))
+    assert buffer.push_at(packet, 6) == Ok(Some((b"12", 12)))
     var binary = match reader.frame_buffer(b"\x00"):
         case Ok(stream):
             stream
@@ -54,4 +60,6 @@ function main() -> Result[ExitStatus, ConsoleError]:
                     for offset in range(0 as UInt[64], end):
                         assert frames.push(all_bytes[:offset]) == Ok(None)
                         assert frames.push(all_bytes[offset:]) == Ok(Some((all_bytes[:pos], all_bytes[end:])))
+                        assert frames.push_at(b"ignore" + all_bytes[:offset], 6) == Ok(None)
+                        assert frames.push_at(b"ignore" + all_bytes, offset + 6) == Ok(Some((all_bytes[:pos], end + 6)))
     return Ok(ExitStatus(0))

@@ -80,33 +80,35 @@ function read_problem(path: Text, error: json.ReadError) -> Text:
 
 enum Pending:
     Reading(buffer: reader.FrameBuffer)
-    Ready(data: Bytes)
+    Ready(data: Bytes, start: UInt[64])
 
 # Consume at most one frame per event. Sent resumes a pipelined request.
 function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending], borrow table: Snapshot, borrow proofs: Map[Text, Proof]) -> Result[Unit, net.Error]:
+    var data = chunk
     val next = match pending.remove(peer.id()):
         case Some(Pending.Reading(buffer)):
-            http1.resume(buffer, chunk)
-        case Some(Pending.Ready(data)):
-            http1.frame(data)
+            http1.resume_scan(buffer, data)
+        case Some(Pending.Ready(saved, start)):
+            data = saved
+            http1.scan(data, start)
         case None:
             if chunk.is_empty():
                 return Ok(())
-            http1.frame(chunk)
+            http1.scan(data)
     match next:
-        case http1.Frame.Partial(buffer):
+        case http1.Scan.Partial(buffer):
             ignore pending.put(peer.id(), Pending.Reading(buffer))
             return Ok(())
-        case http1.Frame.Invalid:
+        case http1.Scan.Invalid:
             return server.send(peer, http1.response(400, "Bad request", false, true), true)
-        case http1.Frame.Complete(request, rest):
+        case http1.Scan.Complete(request, after):
             if request.method != "GET" and request.method != "HEAD":
                 return server.send(peer, http1.response(405, "Method not allowed", false, true), true)
             val reply = answer(table, proofs, Request(request.host, request.path, false, None))
             # Only buffered pipeline data needs a callback after this response.
-            val resume_pending = not request.close and not rest.is_empty()
+            val resume_pending = not request.close and after < data.byte_length()
             if resume_pending:
-                ignore pending.put(peer.id(), Pending.Ready(rest))
+                ignore pending.put(peer.id(), Pending.Ready(data, after))
             val header = http1.response(reply.status, reply.body, true, request.close)
             if request.method == "HEAD":
                 return server.send(peer, header, request.close, notify_sent = resume_pending)

@@ -107,40 +107,62 @@ public enum Frame:
 
 const HEADER_LIMIT: UInt[64] = 16384
 
-function decode(header: Bytes, rest: Bytes) -> Frame:
+# The cursor is relative to the supplied chunk, even after a fragmented header.
+public enum Scan:
+    Partial(buffer: reader.FrameBuffer)
+    Invalid
+    Complete(request: Request, next: UInt[64])
+
+function decode(header: Bytes, next: UInt[64]) -> Scan:
     match parse_bytes(header):
         case None:
-            return Frame.Invalid
+            return Scan.Invalid
         case Some(request):
-            return Frame.Complete(request, rest)
+            return Scan.Complete(request, next)
 
-public function resume(buffer: reader.FrameBuffer, chunk: Bytes) -> Frame:
+public function resume_scan(buffer: reader.FrameBuffer, chunk: Bytes, start: UInt[64] = 0) -> Scan:
     var stream = buffer
-    match stream.push(chunk):
+    match stream.push_at(chunk, start):
         case Err(_):
-            return Frame.Invalid
+            return Scan.Invalid
         case Ok(None):
-            return Frame.Partial(stream)
-        case Ok(Some((header, rest))):
-            return decode(header, rest)
+            return Scan.Partial(stream)
+        case Ok(Some((header, next))):
+            return decode(header, next)
 
-public function frame(bytes: Bytes) -> Frame:
-    # Complete requests need no persistent state.
+public function scan(bytes: Bytes, start: UInt[64] = 0) -> Scan:
+    if start > bytes.byte_length():
+        return Scan.Invalid
     val separator = b"\r\n\r\n"
-    match bytes.find(separator):
+    match bytes.find(separator, start):
         case None:
-            if bytes.byte_length() >= HEADER_LIMIT:
-                return Frame.Invalid
+            if bytes.byte_length() - start >= HEADER_LIMIT:
+                return Scan.Invalid
             match reader.frame_buffer(separator, max_bytes = HEADER_LIMIT):
                 case Ok(buffer):
-                    return resume(buffer, bytes)
+                    return resume_scan(buffer, bytes, start)
                 case Err(_):
-                    return Frame.Invalid
+                    return Scan.Invalid
         case Some(end):
             val stop = end + separator.byte_length()
-            if stop > HEADER_LIMIT:
-                return Frame.Invalid
-            return decode(bytes[:end], bytes[stop:])
+            if stop - start > HEADER_LIMIT:
+                return Scan.Invalid
+            return decode(bytes[start:end], stop)
+
+function with_rest(result: Scan, bytes: Bytes) -> Frame:
+    match result:
+        case Scan.Invalid:
+            return Frame.Invalid
+        case Scan.Partial(buffer):
+            return Frame.Partial(buffer)
+        case Scan.Complete(request, next):
+            return Frame.Complete(request, bytes[next:])
+
+public function frame(bytes: Bytes) -> Frame:
+    return with_rest(scan(bytes), bytes)
+
+public function resume(buffer: reader.FrameBuffer, chunk: Bytes) -> Frame:
+    return with_rest(resume_scan(buffer, chunk), chunk)
 
 function prefix(status: Int, close: Bool) -> Text:
     val reason = match status:

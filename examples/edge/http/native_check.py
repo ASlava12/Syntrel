@@ -226,17 +226,22 @@ def exercise(cmd, cwd):
                 res = keep.getresponse()
                 return res.status, res.read().decode()
             assert get("alpha.test") == (200, "Hello, 雪")
-            def pipeline(body):
+            def pipeline(body, repeats=1):
                 wire = b"%s / HTTP/1.1\r\nHost: alpha.test\r\n\r\n"
-                keep.sock.sendall(b"".join(wire % method for method in (b"GET", b"HEAD", b"GET")))
+                methods = (b"GET", b"HEAD", b"GET") * repeats
+                requests = b"".join(wire % method for method in methods)
+                keep.sock.sendall(requests[:-1])
                 with keep.sock.makefile("rb") as stream:
-                    for expected in (body, b"", body):
+                    for index, method in enumerate(methods):
+                        if index == len(methods) - 1:
+                            keep.sock.sendall(requests[-1:])
+                        expected = body if method == b"GET" else b""
                         assert stream.readline() == b"HTTP/1.1 200 OK\r\n"
                         headers = http.client.parse_headers(stream)
                         assert int(headers["Content-Length"]) == len(body)
                         assert headers["Connection"] == "keep-alive"
                         assert stream.read(len(expected)) == expected
-            pipeline("Hello, 雪".encode())
+            pipeline("Hello, 雪".encode(), 180)
             before = keep.sock
             challenge = "/.well-known/acme-challenge/abc"
             new = [dict(original[0], file="alpha-v2.json"), dict(original[1], file="beta-v2.json")]

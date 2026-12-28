@@ -1,4 +1,4 @@
-// Fixed local benchmark. Each connection has one outstanding GET at a time.
+// Fixed local benchmark. Each connection drains a batch before sending the next.
 package main
 
 import (
@@ -29,18 +29,28 @@ func main() {
 	duration, err := time.ParseDuration(os.Args[4])
 	check(err)
 	req := []byte("GET / HTTP/1.1\r\nHost: alpha.test\r\n\r\n")
-	if len(os.Args) > 5 {
-		switch os.Args[5] {
+	profile := os.Args[5:]
+	depth := 1
+	if len(profile) >= 2 && profile[0] == "pipeline" {
+		depth, err = strconv.Atoi(profile[1])
+		check(err)
+		if depth < 1 {
+			panic("pipeline must be positive")
+		}
+		profile = profile[2:]
+	}
+	if len(profile) > 0 {
+		switch profile[0] {
 		case "headers":
 			req = []byte("GET / HTTP/1.1\r\nHost: alpha.test\r\n" +
 				"User-Agent: Syntrel-Bench/1.0\r\nAccept: text/plain, */*;q=0.8\r\n" +
 				"Accept-Language: en-US,en;q=0.9\r\nCache-Control: no-cache\r\n" +
 				"Connection: keep-alive\r\n\r\n")
 		case "field":
-			if len(os.Args) != 7 {
+			if len(profile) != 2 {
 				panic("expected field width")
 			}
-			width, err := strconv.Atoi(os.Args[6])
+			width, err := strconv.Atoi(profile[1])
 			check(err)
 			if width < 0 || width > 16314 {
 				panic("field width must be 0..16314")
@@ -51,6 +61,9 @@ func main() {
 		default:
 			panic("unknown request profile")
 		}
+	}
+	if depth > 1 {
+		req = bytes.Repeat(req, depth)
 	}
 	var ready, done sync.WaitGroup
 	ready.Add(peers)
@@ -67,9 +80,7 @@ func main() {
 			check(c.SetDeadline(time.Now().Add(duration + 10*time.Second)))
 			r := bufio.NewReader(c)
 			dst := make([]byte, len(body))
-			fetch := func() {
-				_, e := c.Write(req)
-				check(e)
+			readResponse := func() {
 				line, e := r.ReadSlice('\n')
 				check(e)
 				if !bytes.HasPrefix(line, []byte("HTTP/1.1 200 ")) {
@@ -96,16 +107,24 @@ func main() {
 					panic("wrong body")
 				}
 			}
-			for j := 0; j < 100; j++ {
-				fetch()
+			for j := 0; j < 100; j += depth {
+				_, e := c.Write(req)
+				check(e)
+				for k := 0; k < depth; k++ {
+					readResponse()
+				}
 			}
 			ts := make([]int64, 0, 500000/peers)
 			ready.Done()
 			<-start
 			for time.Now().Before(until) {
 				t := time.Now()
-				fetch()
-				ts = append(ts, time.Since(t).Nanoseconds())
+				_, e := c.Write(req)
+				check(e)
+				for k := 0; k < depth; k++ {
+					readResponse()
+					ts = append(ts, time.Since(t).Nanoseconds())
+				}
 			}
 			samples[i] = ts
 		}(i)
