@@ -1,6 +1,6 @@
 module http1
 from std import reader
-from http1_request import HEADER_LIMIT, parse_head
+from http1_request import HEADER_LIMIT, parse_request
 
 # HTTP/1.1 request headers on a persistent connection. No body or forwarding.
 public struct Request:
@@ -8,13 +8,17 @@ public struct Request:
     host: Text
     path: Text
     close: Bool
+    range_value: Option[Bytes] = None
 
 public function parse(raw: Text) -> Option[Request]:
     val bytes = raw.encode_utf8()
     return parse_bytes(bytes, 0, bytes.byte_length())
 
 function parse_bytes(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Request]:
-    val (method, host, path, close) = parse_head(raw, begin, end)?
+    val (method, host, path, close, selected) = parse_request(raw, begin, end)?
+    if case Some(span) = selected:
+        if method == "GET":
+            return Some(Request(method, host, path, close, Some(raw[span.begin:span.end])))
     return Some(Request(method, host, path, close))
 
 public enum Frame:

@@ -43,6 +43,8 @@ public enum Rule:
     Reject
     Unique
     RequiredOnce
+    Present
+    Single
     Capture
     Optional
     Decimal(minimum: UInt[64], maximum: UInt[64])
@@ -113,6 +115,22 @@ public function generate(borrow rules: List[Field], reject_unknown: Bool = false
                 branches.append("            return None")
             case Rule.Allow:
                 branches.append("            ignore width")
+            case Rule.Present:
+                members.append(f"    {id}: Bool")
+                values.append(id)
+                locals.append(f"    var {id} = false")
+                branches.append(f"            {id} = true")
+            case Rule.Single:
+                # A repeated hint is ignored in full, even on a third occurrence.
+                members.append(f"    {id}: Option[fields.Span]")
+                values.append(id)
+                locals.append(f"    var seen_{i} = false")
+                locals.append(f"    var {id}: Option[fields.Span] = None")
+                branches.append(f"            if seen_{i}:")
+                branches.append(f"                {id} = None")
+                branches.append("            else:")
+                branches.append(f"                seen_{i} = true")
+                branches.append(f"                {id} = Some(fields.Span(colon + 1, stop))")
             case Rule.HasToken(value):
                 val token = value.ascii_lower()
                 if not valid(token.encode_utf8()):

@@ -1,5 +1,6 @@
 from std import json, net, reader
 import http1
+import http1_range
 from std.collections import Map
 from reload import Service, local_http
 from sites import Request, Ready, answer, Config, load
@@ -10,6 +11,18 @@ enum Pending:
 
 const BATCH_RESPONSES: UInt[64] = 8
 const BATCH_BYTES: UInt[64] = 16384
+
+# Both single and pipelined responses must select the same representation.
+function prepare(borrow active: Config, borrow request: http1.Request) -> (Bytes, Bytes):
+    val reply = answer(active.table, active.proofs, Request(request.host, request.path, false, None))
+    if reply.status == 200:
+        if case Some(value) = request.range_value:
+            if case Some(parts) = http1_range.response(value, reply.body, request.close):
+                return parts
+    val header = active.headers.header(reply.status, reply.body, request.close)
+    if request.method == "HEAD":
+        return (header, b"")
+    return (header, reply.body.encode_utf8())
 
 # Only enter this path if the same read already contains more request bytes.
 # Bound work per event and never wait for the next frame to flush a reply.
@@ -27,12 +40,7 @@ function send_batch(borrow server: net.Server, peer: net.Peer, data: Bytes, star
             case http1.Scan.Complete(request, after):
                 if request.method != "GET" and request.method != "HEAD":
                     break
-                val reply = answer(active.table, active.proofs, Request(request.host, request.path, false, None))
-                val head = active.headers.header(reply.status, reply.body, request.close)
-                val payload = if request.method == "HEAD":
-                    b""
-                else:
-                    reply.body.encode_utf8()
+                val (head, payload) = prepare(active, request)
                 size += head.byte_length() + payload.byte_length()
                 if size > BATCH_BYTES:
                     break
@@ -68,20 +76,15 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
         case http1.Scan.Complete(request, after):
             if request.method != "GET" and request.method != "HEAD":
                 return server.send(peer, http1.response(405, "Method not allowed", false, true), true)
-            val reply = answer(active.table, active.proofs, Request(request.host, request.path, false, None))
-            val header = active.headers.header(reply.status, reply.body, request.close)
+            val (header, body) = prepare(active, request)
             val resume_pending = not request.close and after < data.byte_length()
-            if resume_pending and reply.body.byte_length() < BATCH_BYTES - header.byte_length():
-                val body = if request.method == "HEAD":
-                    b""
-                else:
-                    reply.body.encode_utf8()
+            if resume_pending and body.byte_length() < BATCH_BYTES - header.byte_length():
                 return send_batch(server, peer, data, after, header, body, inout pending, active)
             if resume_pending:
                 ignore pending.put(peer.id(), Pending.Ready(data, after))
-            if request.method == "HEAD":
+            if body.is_empty():
                 return server.send(peer, header, request.close, notify_sent = resume_pending)
-            return server.send_pair(peer, header, reply.body.encode_utf8(), request.close, notify_sent = resume_pending)
+            return server.send_pair(peer, header, body, request.close, notify_sent = resume_pending)
 
 struct Connections:
     var pending: Map[UInt[64], Pending]

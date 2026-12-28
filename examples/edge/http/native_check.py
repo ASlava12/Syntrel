@@ -163,6 +163,59 @@ def connection_limit(app, cwd):
         proc.wait(timeout=10)
 
 
+def ranges(port, cwd, run_client):
+    full = "Hello, 雪".encode()
+    base = b"GET / HTTP/1.1\r\nHost: alpha.test\r\n"
+    cases = [
+        (b"Range: bytes=0-4", 206, b"Hello", b"bytes 0-4/10"),
+        (b"rAnGe:\tBYTES=8-8 ", 206, full[8:9], b"bytes 8-8/10"),
+        (b"Range: bytes=7-", 206, full[7:], b"bytes 7-9/10"),
+        (b"Range: bytes=-1", 206, full[-1:], b"bytes 9-9/10"),
+        (b"Range: bytes=9-999", 206, full[9:], b"bytes 9-9/10"),
+        (b"Range: bytes=10-", 416, b"", b"bytes */10"),
+        (b"Range: bytes=-0", 416, b"", b"bytes */10"),
+        (b"Range: bytes=3-1", 200, full, None),
+        (b"Range: bytes=0-1,4-5", 200, full, None),
+        (b"Range: bytes=0-1\r\nIf-Range: \"old\"", 200, full, None),
+        (b"Range: bytes=1-2\r\nRANGE: bytes=4-6", 200, full, None),
+    ]
+    # Fragment the first header, then cross the worker's batch boundary.
+    requests = [base + field + b"\r\n\r\n" for field, *_ in cases]
+    requests[-1] = requests[-1][:-2] + b"Connection: close\r\n\r\n"
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.sendall(requests[0][:-5])
+        assert not select.select([sock], [], [], 0.02)[0]
+        sock.sendall(requests[0][-5:] + b"".join(requests[1:]))
+        with sock.makefile("rb") as stream:
+            for _, status, expected, content_range in cases:
+                line = stream.readline()
+                assert line.startswith(f"HTTP/1.1 {status} ".encode()), line
+                headers = http.client.parse_headers(stream)
+                assert headers.get("Content-Range") == (content_range.decode() if content_range else None), headers
+                assert int(headers["Content-Length"]) == len(expected)
+                assert stream.read(len(expected)) == expected
+            assert not stream.read(1)
+    for method, path, status in [("HEAD", "/", 200), ("GET", "/missing", 404)]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(method, path, headers={"Host": "alpha.test", "Range": "bytes=0-1"})
+            reply = conn.getresponse()
+            assert reply.status == status and reply.getheader("Content-Range") is None
+            if method == "HEAD":
+                assert int(reply.getheader("Content-Length")) == len(full)
+            assert reply.read() == (b"" if method == "HEAD" else b"Not found")
+        finally:
+            conn.close()
+    if run_client:
+        expected = cwd / "complete"
+        expected.write_bytes(full)
+        client = cwd / "range-client"
+        subprocess.run([cli, "build", "-O2", root / "http/reference/client.lsyn", client], check=True, timeout=60)
+        result = subprocess.run([client, str(port), "4", expected, "0.05s", "threads", "2",
+                                 "pipeline", "4", "range", "6", "8"], capture_output=True, timeout=20)
+        assert not result.returncode and int(result.stdout.split(b",")[0]) > 0, result
+
+
 def exercise(cmd, cwd):
     proc = subprocess.Popen([*cmd, "--http-local", "sites.json"], cwd=cwd,
                             stdout=subprocess.PIPE)
@@ -171,6 +224,8 @@ def exercise(cmd, cwd):
         address = proc.stdout.readline().decode().strip()
         assert address.startswith("127.0.0.1:"), (address, proc.poll())
         port = int(address.split(":")[1])
+
+        ranges(port, cwd, len(cmd) == 1)
 
         def request(*parts, head=False):
             with socket.create_connection(("127.0.0.1", port), timeout=10) as client:

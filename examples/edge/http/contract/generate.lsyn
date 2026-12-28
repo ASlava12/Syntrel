@@ -44,6 +44,11 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
     for name in ["host", "connection", "transfer-encoding", "content-length"]:
         if not names.contains(name):
             return Err(f"missing rule for {name}")
+    # Closed profiles and explicit application rules retain control of both headers.
+    val ranges = spec.unknown_headers == Unknown.Validate and not names.contains("range") and not names.contains("if-range")
+    if ranges:
+        rules.append(fieldgen.Field("Range", fieldgen.Rule.Single))
+        rules.append(fieldgen.Field("If-Range", fieldgen.Rule.Present))
     val request_line = [Part.Word("method"), Part.Word("target"), Part.Literal("HTTP/1.1")]
     val parser = fieldgen.generate(rules, reject_unknown = spec.unknown_headers == Unknown.Reject, start_line = request_line)?
     var lines = [
@@ -56,7 +61,7 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
         "",
         f"public const HEADER_LIMIT: UInt[64] = {spec.max_header_bytes}",
         "",
-        "public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool)]:",
+        "public function parse_request(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span])]:",
         "    if begin > end or end > raw.byte_length() or end - begin > HEADER_LIMIT - 4:",
         "        return None",
         "    if end < raw.byte_length() and raw[end] != 13:",
@@ -67,7 +72,15 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
         "    val parsed = parse_fields(raw, line.next, end)?",
         "    val host = parsed.field_host",
         "    val name = authority(raw, host.begin, host.end).filter(value => not value.is_empty())?",
-        "    return Some((method, target_host.value_or(name), path, parsed.field_connection))"]
+        "    var selected: Option[fields.Span] = None"]
+    if ranges:
+        lines.append("    if not parsed.field_if_range:")
+        lines.append("        selected = parsed.field_range")
+    lines.append("    return Some((method, target_host.value_or(name), path, parsed.field_connection, selected))")
+    lines.append("")
+    lines.append("public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool)]:")
+    lines.append("    val (method, host, path, close, _) = parse_request(raw, begin, end)?")
+    lines.append("    return Some((method, host, path, close))")
     return Ok("\n".join(lines))
 
 @entry

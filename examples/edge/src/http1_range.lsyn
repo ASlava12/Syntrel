@@ -1,0 +1,85 @@
+module http1_range
+from std import fields
+
+# RFC 9110 sections 14.1.2 and 14.2. The upper bound is exclusive internally.
+public enum Selection:
+    Full
+    Unsatisfied
+    Part(first: UInt[64], end: UInt[64])
+
+# Compare unbounded decimal positions before clamping them to the body.
+# Stripping leading zeroes also keeps arbitrarily padded small numbers valid.
+function digits(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[fields.Span]:
+    if begin >= end:
+        return None
+    var first = begin
+    while first < end - 1 and raw[first] == 48:
+        first += 1
+    for i in range(first, end):
+        if raw[i] < 48 or raw[i] > 57:
+            return None
+    return Some(fields.Span(first, end))
+
+function greater(borrow raw: Bytes, a: fields.Span, b: fields.Span) -> Bool:
+    val width = a.end - a.begin
+    if width != b.end - b.begin:
+        return width > b.end - b.begin
+    for i in range(0 as UInt[64], width):
+        if raw[a.begin + i] != raw[b.begin + i]:
+            return raw[a.begin + i] > raw[b.begin + i]
+    return false
+
+function position(borrow raw: Bytes, span: fields.Span, size: UInt[64]) -> UInt[64]:
+    # Only called for validated digits. Anything beyond UInt64 exceeds the body.
+    return fields.decimal(raw, span.begin, span.end, 1, 20).value_or(size)
+
+function single(borrow raw: Bytes, size: UInt[64]) -> Option[Selection]:
+    val (start, end) = fields.trim_ows(raw, 0, raw.byte_length())?
+    if end - start < 8 or not raw.eq_ignore_ascii_case(b"bytes=", start, start + 6):
+        return None
+    val begin = start + 6
+    val dash = raw.find(b"-", begin, end)?
+    if dash == begin:
+        val count = position(raw, digits(raw, dash + 1, end)?, size)
+        if size == 0:
+            # There is no nonempty interval to send for a positive suffix.
+            if raw.skip_any(b"0", dash + 1) < end:
+                return None
+            return Some(Selection.Unsatisfied)
+        if count == 0:
+            return Some(Selection.Unsatisfied)
+        if count >= size:
+            return Some(Selection.Part(0, size))
+        return Some(Selection.Part(size - count, size))
+    val first = digits(raw, begin, dash)?
+    var stop = size
+    if dash + 1 < end:
+        val last = digits(raw, dash + 1, end)?
+        if greater(raw, first, last):
+            return None
+        val inclusive = position(raw, last, size)
+        if inclusive < size:
+            stop = inclusive + 1
+    val offset = position(raw, first, size)
+    if offset >= size:
+        return Some(Selection.Unsatisfied)
+    return Some(Selection.Part(offset, stop))
+
+public function select_range(borrow raw: Bytes, size: UInt[64]) -> Selection:
+    return single(raw, size).value_or(Selection.Full)
+
+public function response(borrow raw: Bytes, body: Text, close: Bool) -> Option[(Bytes, Bytes)]:
+    val size = body.byte_length()
+    val connection = if close:
+        "close"
+    else:
+        "keep-alive"
+    match select_range(raw, size):
+        case Selection.Full:
+            return None
+        case Selection.Unsatisfied:
+            val head = f"HTTP/1.1 416 Range Not Satisfiable\r\nConnection: {connection}\r\nContent-Range: bytes */{size}\r\nContent-Length: 0\r\n\r\n"
+            return Some((head.encode_utf8(), b""))
+        case Selection.Part(first, end):
+            val head = f"HTTP/1.1 206 Partial Content\r\nConnection: {connection}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Range: bytes {first}-{end - 1}/{size}\r\nContent-Length: {end - first}\r\n\r\n"
+            return Some((head.encode_utf8(), body.encode_utf8()[first:end]))

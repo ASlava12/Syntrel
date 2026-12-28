@@ -38,6 +38,8 @@ public function parse_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) ->
 public struct Fields:
     field_host: fields.Span
     field_connection: Bool
+    field_range: Option[fields.Span]
+    field_if_range: Bool
 
 public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Fields]:
     if begin > end or end > raw.byte_length():
@@ -45,6 +47,9 @@ public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
     var start = begin
     var field_host: Option[fields.Span] = None
     var field_connection = false
+    var seen_4 = false
+    var field_range: Option[fields.Span] = None
+    var field_if_range = false
     while start < end:
         val (colon, stop) = fields.bounds(raw, start, end)?
         val width = colon - start
@@ -58,14 +63,22 @@ public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
             return None
         elif width == 14 and raw.eq_ignore_ascii_case(b"content-length", start, colon):
             return None
+        elif width == 5 and raw.eq_ignore_ascii_case(b"range", start, colon):
+            if seen_4:
+                field_range = None
+            else:
+                seen_4 = true
+                field_range = Some(fields.Span(colon + 1, stop))
+        elif width == 8 and raw.eq_ignore_ascii_case(b"if-range", start, colon):
+            field_if_range = true
         if stop == end:
             break
         start = stop + 2
-    return Some(Fields(field_host?, field_connection))
+    return Some(Fields(field_host?, field_connection, field_range, field_if_range))
 
 public const HEADER_LIMIT: UInt[64] = 16384
 
-public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool)]:
+public function parse_request(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span])]:
     if begin > end or end > raw.byte_length() or end - begin > HEADER_LIMIT - 4:
         return None
     if end < raw.byte_length() and raw[end] != 13:
@@ -76,4 +89,11 @@ public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) ->
     val parsed = parse_fields(raw, line.next, end)?
     val host = parsed.field_host
     val name = authority(raw, host.begin, host.end).filter(value => not value.is_empty())?
-    return Some((method, target_host.value_or(name), path, parsed.field_connection))
+    var selected: Option[fields.Span] = None
+    if not parsed.field_if_range:
+        selected = parsed.field_range
+    return Some((method, target_host.value_or(name), path, parsed.field_connection, selected))
+
+public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool)]:
+    val (method, host, path, close, _) = parse_request(raw, begin, end)?
+    return Some((method, host, path, close))

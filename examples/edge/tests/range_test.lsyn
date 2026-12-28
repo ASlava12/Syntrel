@@ -1,0 +1,36 @@
+from http1_range import Selection, select_range, response
+from http1 import parse, Request
+
+@test
+function ranges():
+    for value in [b"bytes=2-4", b"bYtes=2-", b"\tbytes=-03 ", b"bytes=02-999", b"bytes=2-18446744073709551616"]:
+        assert select_range(value, 5) == Selection.Part(2, 5)
+    assert select_range(b"bytes=1-2", 5) == Selection.Part(1, 3)
+    assert select_range(b"bytes=-18446744073709551616", 5) == Selection.Part(0, 5)
+    assert select_range(b"bytes=000000000000000000000000001-3", 5) == Selection.Part(1, 4)
+    for value in [b"bytes=5-", b"bytes=-0", b"bytes=6-8", b"bytes=18446744073709551616-"]:
+        assert select_range(value, 5) == Selection.Unsatisfied
+    assert select_range(b"bytes=0-0", 0) == Selection.Unsatisfied
+    assert select_range(b"bytes=-1", 0) == Selection.Full
+    assert select_range(b"bytes=-0", 0) == Selection.Unsatisfied
+    for value in [b"bytes=3-2", b"bytes=18446744073709551619-18446744073709551618", b"bytes=-", b"bytes=+1-3",
+                  b"bytes=--2", b"bytes=1-2,3-4", b"items=1-2", b"bytes= 0-1", b"bytes=1- 2", b"bytes=1--2"]:
+        assert select_range(value, 5) == Selection.Full
+
+@test
+function ranges_are_bytes():
+    if case Some((head, body)) = response(b"bytes=1-1", "雪", true):
+        assert head.contains(b"Content-Range: bytes 1-1/3\r\n")
+        assert head.contains(b"Content-Length: 1\r\n")
+        assert body == b"\x9b"
+    else:
+        assert false
+
+@test
+function range_conditions():
+    val start = "GET / HTTP/1.1\r\nHost: a.test\r\n"
+    val plain = Request("GET", "a.test", "/", false)
+    val part = "Range:bytes=0-1\r\n"
+    assert parse(start + part + "X: end") == Some(Request("GET", "a.test", "/", false, Some(b"bytes=0-1")))
+    for extra in [part + part, part + part + part, part + "If-Range: x\r\n", "if-range:\r\n" + part]:
+        assert parse(start + extra + "X: end") == Some(plain)
