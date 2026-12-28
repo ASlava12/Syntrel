@@ -1,5 +1,6 @@
 """Loopback HTTP/2 prior-knowledge test. Only Python's standard library is needed."""
 from pathlib import Path
+import json
 import socket
 import struct
 import subprocess
@@ -195,7 +196,73 @@ def exercise(addr):
     fatal(addr, frame(4) + frame(8, body=struct.pack("!I", 0x7fffffff)), 3)
 
 
+def routed(addr):
+    def get(sid, host, path=b"/", method=b"GET"):
+        block = literal(b":method", method) + b"\x86" + literal(b":path", path)
+        return frame(1, 5, sid, block + literal(b":authority", host))
+
+    with socket.create_connection(addr, timeout=5) as sock:
+        preface(sock)
+        alpha, beta = b"Alpha.test:80", b"beta.test"
+        cases = [
+            (alpha, b"/?q=1", "Hello, 雪".encode(), 200),
+            (beta, b"/", b"Hello, Beta", 200),
+            (alpha, b"/status", b"Hello, ready", 200),
+            (beta, b"/status", b"Not found", 404),
+            (b"other.test", b"/", b"Unknown site", 421),
+            (alpha, b"/.well-known/acme-challenge/abc", b"abc.xyz", 200),
+            (beta, b"/.well-known/acme-challenge/abc", b"Not found", 404),
+        ]
+        for n, (host, path, body, status) in enumerate(cases):
+            sid = 2 * n + 1
+            sock.sendall(get(sid, host, path))
+            kind, flags, stream, block = receive(sock)
+            assert (kind, flags, stream) == (1, 4, sid)
+            if status in (200, 404):
+                assert block[0] == {200: 0x88, 404: 0x8d}[status]
+            assert receive(sock) == (0, 1, sid, body)
+        sock.sendall(get(15, alpha, method=b"HEAD") + get(17, beta, method=b"POST"))
+        assert receive(sock)[:3] == (1, 5, 15)
+        assert receive(sock)[:3] == (1, 5, 17)
+    with socket.create_connection(addr, timeout=5) as sock:
+        preface(sock, struct.pack("!HI", 4, 0))
+        sock.sendall(get(1, alpha) + get(3, beta))
+        assert receive(sock)[:3] == (1, 4, 1)
+        assert receive(sock)[:3] == (1, 4, 3)
+        for sid, body in [(3, b"Hello, Beta"), (1, "Hello, 雪".encode())]:
+            sock.sendall(frame(8, 0, sid, struct.pack("!I", len(body))))
+            assert receive(sock) == (0, 1, sid, body)
+
+
+def exercise_routes(work):
+    src = source.parents[2] / "src"
+    program = ["--package", src / "package.nlpkg", src / "h2_local.lsyn"]
+    manifest = work / "sites.json"
+    beta = work / "beta.json"
+    beta.write_text(json.dumps([{"path": "/", "body": "Beta"}]))
+    sites = [
+        dict(host="alpha.test", owner="alice", proof=dict(token="abc", answer="abc.xyz"),
+             routes=[dict(path="/", body="雪"), dict(path="/status", body="ready")]),
+        dict(host="beta.test", owner="bob", file=str(beta)),
+    ]
+    app = work / "routed"
+    subprocess.run([cli, "build", "--package", program[1], "-O2", program[2], app], check=True)
+    manifest.write_text(json.dumps(sites + [sites[0]]))
+    invalid = subprocess.run([app, manifest], capture_output=True, timeout=5)
+    assert invalid.returncode != 0 and not invalid.stdout
+    manifest.write_text(json.dumps(sites))
+    for command in [[cli, "start", *program], [cli, "start-jit", *program], [app]]:
+        with subprocess.Popen([*command, manifest], stdout=subprocess.PIPE) as server:
+            try:
+                host, port = server.stdout.readline().strip().split(b":")
+                assert host == b"127.0.0.1"
+                routed(("127.0.0.1", int(port)))
+            finally:
+                server.terminate()
+
+
 with tempfile.TemporaryDirectory() as work:
+    exercise_routes(Path(work))
     app = Path(work) / "server"
     subprocess.run([cli, "build", "-O2", source, app], check=True)
     for command in [[cli, "start", source], [cli, "start-jit", source], [app]]:

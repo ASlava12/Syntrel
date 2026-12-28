@@ -1,30 +1,6 @@
 from std import net
-from std.collections import Map
-import session
+import listener
 
 @entry
 function main() -> Result[ExitStatus, net.Error]:
-    val server = net.serve_local(timeout_ms = 5000)?
-    defer:
-        net.Server.close(take server)
-    server.set_connection_limit(64)?
-    val port = server.port()?
-    if stdout.write_line(f"127.0.0.1:{port}").is_err():
-        return Err(net.Error.IoFailure)
-    var clients: Map[UInt[64], session.State] = Map()
-    while true:
-        match server.wait()?:
-            case net.Event.Data(peer, chunk):
-                var state = clients.remove(peer.id()).value_or(session.create())
-                val (wire, finish) = session.feed(inout state, chunk)
-                if not finish:
-                    ignore clients.put(peer.id(), state)
-                if finish or not wire.is_empty():
-                    server.send(peer, wire, finish, notify_sent = false)?
-            case net.Event.Closed(peer):
-                ignore clients.remove(peer.id())
-            case net.Event.TimedOut(peer):
-                ignore clients.remove(peer.id())
-            case net.Event.Sent(_):
-                pass
-    return Ok(ExitStatus(0))
+    return listener.serve(None)

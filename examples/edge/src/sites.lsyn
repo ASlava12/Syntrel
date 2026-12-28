@@ -1,0 +1,155 @@
+module sites
+from std import json
+import http1
+from std.collections import Map
+from routing import empty_snapshot, add_site, add_route, RouteTable, Problem, dispatch_http, CHALLENGE, Route, Snapshot, Response
+from banner import render
+from proof import valid_answer
+
+@derive(Serialize, StrictDeserialize)
+public struct Proof:
+    token: Text
+    answer: Text
+
+# Only the operator supplies the manifest and filesystem paths.
+@derive(StrictDeserialize)
+struct Grant:
+    host: Text
+    owner: Text
+    file: Option[Text]
+    routes: Option[List[Route]]
+    proof: Option[Proof]
+
+# The group cursor delivers routes separately, even when they precede host.
+@derive(StrictDeserialize)
+public struct Header:
+    host: Text
+    owner: Text
+    file: Option[Text]
+    proof: Option[Proof]
+
+@derive(Serialize)
+public struct PublishedSite:
+    host: Text
+    owner: Text
+    routes: List[Route]
+    proof: Option[Proof]
+
+@derive(StrictDeserialize)
+public struct Request:
+    host: Text
+    path: Text
+    managed: Bool
+    proof: Option[Proof]
+
+@derive(Serialize)
+public struct Ready:
+    status: Int
+    body: Text
+    hosts: List[Text]
+    owners: List[Text]
+
+@derive(Serialize)
+public struct Reply:
+    status: UInt[16]
+    body: Text
+
+public function answer(borrow table: Snapshot, borrow proofs: Map[Text, Proof], request: Request) -> Reply:
+    effects []
+    if request.path.starts_with(CHALLENGE):
+        val selected = if request.managed:
+            request.proof
+        else:
+            proofs.get(request.host)
+        if case Some(proof) = selected if request.path == CHALLENGE + proof.token:
+            return Reply(200, proof.answer)
+        return Reply(404, "Not found")
+    match dispatch_http(table, request.host, request.path):
+        case Response.Misdirected:
+            return Reply(421, "Unknown site")
+        case Response.Missing:
+            return Reply(404, "Not found")
+        case Response.Reply(body):
+            return Reply(200, body)
+
+function read_problem(path: Text, error: json.ReadError) -> Text:
+    match error:
+        case json.ReadError.Binding(json.BindError.UnknownField(key, offset)):
+            return f"{path} at byte {offset}: unknown field {key}"
+        case _:
+            return f"{path}: cannot read configuration"
+
+public struct Config:
+    var table: Snapshot
+    var proofs: Map[Text, Proof]
+    var hosts: List[Text]
+    var owners: List[Text]
+    var bundle: List[PublishedSite]
+    headers: http1.ResponseHeaders = http1.ResponseHeaders()
+
+public struct LoadError:
+    status: ExitStatus
+    message: Text
+
+function begin_load(manifest: Text) -> Result[json.ArrayReader, LoadError]:
+    val input = match files.read_text(manifest):
+        case Ok(value):
+            value
+        case Err(_):
+            return Err(LoadError(ExitStatus(2), f"{manifest}: cannot read configuration"))
+    return json.array_reader(input).map_error(e => LoadError(ExitStatus(2), read_problem(manifest, json.ReadError.Binding(e))))
+
+public function blank() -> Config:
+    return Config(empty_snapshot(), Map(), [], [], [])
+
+# Both startup and reload stage the same validated representation.
+public function stage(manifest: Text, grant: Header, table: RouteTable, inout draft: Config) -> Result[Unit, LoadError]:
+    if case Some(proof) = grant.proof:
+        if not valid_answer(proof.token, proof.answer):
+            return Err(LoadError(ExitStatus(7), f"{manifest}: invalid proof for {grant.host}"))
+        ignore draft.proofs.put(grant.host, proof)
+    match add_site(inout draft.table, grant.host, grant.owner, table):
+        case Err(Problem.DuplicateHost) | Err(Problem.InvalidGrant):
+            return Err(LoadError(ExitStatus(3), f"{manifest}: invalid or duplicate grant"))
+        case Err(_):
+            return Err(LoadError(ExitStatus(5), f"{manifest}: invalid or duplicate route for {grant.host}"))
+        case Ok(_):
+            pass
+    draft.hosts.append(grant.host)
+    draft.owners.append(grant.owner)
+    return Ok(())
+
+public function load(manifest: Text, collect: Bool = false, checking: Bool = false) -> Result[Config, LoadError]:
+    var input = begin_load(manifest)?
+    var draft = blank()
+    while true:
+        val grant = match json.read_item::[Grant](inout input):
+            case Ok(None):
+                break
+            case Ok(Some(value)):
+                value
+            case Err(error):
+                return Err(LoadError(ExitStatus(2), read_problem(manifest, json.ReadError.Binding(error))))
+        val routes = match (grant.file, grant.routes):
+            case (Some(path), None):
+                match json.read_file::[List[Route]](path):
+                    case Ok(items):
+                        items
+                    case Err(error):
+                        return Err(LoadError(ExitStatus(4), read_problem(path, error)))
+            case (None, Some(items)):
+                items
+            case _:
+                return Err(LoadError(ExitStatus(4), f"{manifest}: choose file or routes for {grant.host}"))
+        if collect:
+            draft.bundle.append(PublishedSite(grant.host, grant.owner, routes, grant.proof))
+        var table = RouteTable()
+        for entry in routes:
+            val selected = if collect or checking:
+                entry
+            else:
+                Route(entry.path, render(entry.body))
+            if add_route(inout table, selected).is_err():
+                return Err(LoadError(ExitStatus(5), f"{manifest}: invalid or duplicate route for {grant.host}"))
+        stage(manifest, Header(grant.host, grant.owner, grant.file, grant.proof), table, inout draft)?
+    return Ok(draft)

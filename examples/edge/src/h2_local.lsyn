@@ -1,0 +1,19 @@
+from listener import serve
+from sites import load, answer, Request, Config
+from std import net
+
+function route(borrow config: Config, host: Text, path: Text) -> (UInt[16], Bytes):
+    effects []
+    val reply = answer(config.table, config.proofs, Request(host, path, false, None))
+    return (reply.status, reply.body.encode_utf8())
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, net.Error]:
+    if args.length() != 1:
+        return Ok(ExitStatus(64))
+    val config = match load(args[0]):
+        case Err(problem):
+            return Ok(problem.status)
+        case Ok(value):
+            value
+    return serve(Some((host, path) => route(config, host, path)))

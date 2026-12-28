@@ -14,7 +14,10 @@ public struct Pending:
     module body: Bytes
     module offset: UInt[64]
 
+public type Handler = (Text, Text) -> (UInt[16], Bytes) effects []
+
 public struct State:
+    module handler: Option[Handler]
     module var buffer: Bytes
     module var preface: Bool
     module var ready: Bool
@@ -26,8 +29,8 @@ public struct State:
     module var reading: Index[UInt[31], incoming.Body]
     module var debt: UInt[64]
 
-public function create() -> State:
-    return State(b"", false, false, false, 0, hpack_decode.decoder(), response.connection(), Index(), Index(), 0)
+public function create(handler: Option[Handler]) -> State:
+    return State(handler, b"", false, false, false, 0, hpack_decode.decoder(), response.connection(), Index(), Index(), 0)
 
 public enum Fault:
     Protocol
@@ -81,15 +84,30 @@ function answer(inout state: State, id: UInt[31], borrow upload: incoming.Body) 
     if upload.head.expected.value_or(upload.count) != upload.count:
         return reset(inout state, id, 1)
     val method = upload.head.method
-    if method != b"GET" and method != b"HEAD" and method != b"POST":
-        return response.headers(inout state.sender, id, [field(b":status", b"405"), field(b"allow", b"GET, HEAD, POST")], true).map_error(_ => Fault.Protocol)
-    val head = method == b"HEAD"
+    val routed = state.handler.is_some()
+    if method != b"GET" and method != b"HEAD" and (routed or method != b"POST"):
+        val allow = if routed:
+            b"GET, HEAD"
+        else:
+            b"GET, HEAD, POST"
+        return response.headers(inout state.sender, id, [field(b":status", b"405"), field(b"allow", allow)], true).map_error(_ => Fault.Protocol)
+    var status: UInt[16] = 200
     var body = b"Edge\n"
-    if method == b"POST":
-        body = f"{upload.count}\n".encode_utf8()
-    val headers = [field(b":status", b"200"), field(b"content-type", b"text/plain"), field(b"content-length", f"{body.byte_length()}".encode_utf8())]
-    val wire = response.headers(inout state.sender, id, headers, head).map_error(_ => Fault.Protocol)?
-    if head:
+    match state.handler:
+        case Some(dispatch):
+            val raw = upload.head.path
+            val end = raw.find(b"?", 0).value_or(raw.byte_length())
+            val path = raw[:end].decode_utf8().ok().ok_or(Fault.Protocol)?
+            val (code, payload) = dispatch(upload.head.host, path)
+            status = code
+            body = payload
+        case None:
+            if method == b"POST":
+                body = f"{upload.count}\n".encode_utf8()
+    val headers = [field(b":status", f"{status}".encode_utf8()), field(b"content-type", b"text/plain"), field(b"content-length", f"{body.byte_length()}".encode_utf8())]
+    val done = method == b"HEAD" or body.is_empty()
+    val wire = response.headers(inout state.sender, id, headers, done).map_error(_ => Fault.Protocol)?
+    if done:
         return Ok(wire)
     ignore state.pending.put(id, Pending(body, 0))
     return Ok(wire + flush(inout state, id)?)
