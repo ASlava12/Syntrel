@@ -9,10 +9,10 @@
 #include <limits>
 #include <memory>
 #include <new>
-#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -180,7 +180,7 @@ Number divide_word(const Number& a,NumberView b,bool modulo,Magnitude out,Number
         r=static_cast<Wide>(partial%divisor);
     }
     if (modulo) return word_result(b.neg,negative && r?divisor-r:r,std::move(out));
-    if constexpr (Pair) *residue=word_result(b.neg,negative && r?divisor-r:r,{});
+    if constexpr (Pair) *residue=word_result(b.neg,negative && r?divisor-r:r,std::move(residue->mag));
     if (negative && r) increment(out);
     return {negative,std::move(out)};
 }
@@ -268,7 +268,7 @@ Number divide(const Number& a,NumberView b,bool modulo,Magnitude out,Number* res
         trim(u);
     }
     if constexpr (Pair) {
-        *residue={b.neg,negative && !u.empty()?sub_mag(b.mag,u):std::move(u)};
+        *residue={b.neg,negative && !u.empty()?sub_mag(b.mag,u,std::move(residue->mag)):std::move(u)};
         return {negative,std::move(out)};
     }
     if (negative && !u.empty()) return {b.neg,sub_mag(b.mag,u,std::move(out))};
@@ -355,11 +355,16 @@ struct syntrel_big_context {
     int32_t status{SYNTREL_OK};
     syntrel_big* head{};
     // Detached from the live list, so task publication never adopts this storage.
-    std::unique_ptr<syntrel_big> spare{};
-    // Only the next instruction in this block may publish this result.
-    std::optional<Number> pending_division{};
+    static constexpr std::size_t spare_words=8;
+    std::unique_ptr<syntrel_big> spare{},second_spare{};
+    // Delay allocating the second small result until after the next step check.
+    struct PendingWord { bool negative; Wide magnitude; };
+    std::variant<std::monostate,PendingWord,Number> pending_division{};
     Magnitude scratch() {
         return spare?std::move(spare->number.mag):Magnitude{};
+    }
+    Magnitude second_scratch() {
+        return second_spare?std::move(second_spare->number.mag):Magnitude{};
     }
 };
 namespace {
@@ -368,12 +373,14 @@ void unlink(syntrel_big_context* ctx,syntrel_big* value) {
     if (value->prev) value->prev->next=value->next;
     else ctx->head=value->next;
     if (value->next) value->next->prev=value->prev;
-    // Retain at most one small allocation, only after the last alias is gone.
-    if (!value->refs && !ctx->spare && value->number.mag.capacity()<=8) {
+    // Keep room for both divmod results, only after the last alias is gone.
+    if (!value->refs && value->number.mag.capacity()<=syntrel_big_context::spare_words) {
         value->prev=value->next=nullptr;
         value->number.mag.clear();
-        ctx->spare.reset(value);
-    } else delete value;
+        if (!ctx->spare) { ctx->spare.reset(value); return; }
+        if (!ctx->second_spare) { ctx->second_spare.reset(value); return; }
+    }
+    delete value;
 }
 syntrel_big* make(syntrel_big_context* ctx,Number result) {
     normalize(result);
@@ -404,16 +411,36 @@ std::pair<Wide,Wide> floor_words(Wide dividend,Wide divisor,bool negative) {
 }
 syntrel_big* division_pair(syntrel_big_context* ctx,const Number& x,NumberView y,bool modulo_first) {
     if (y.mag.empty()) return fail(ctx,SYNTREL_DIVIDE_ZERO);
-    Number first,second;
     if (x.mag.size()<=2 && y.mag.size()<=2) {
         bool negative=x.neg!=y.neg;
         auto [q,r]=floor_words(as_word(x.mag),as_word(y.mag),negative);
-        first=word_result(negative,q,ctx->scratch());
-        second=word_result(y.neg,r,{});
-    } else first=divide<true>(x,y,false,ctx->scratch(),&second);
+        // A zero needs no limbs. Save the allocated buffer for its partner.
+        if (ctx->spare && ctx->second_spare && (!q || !r)) {
+            bool first_zero=(modulo_first?r:q)==0;
+            auto first=ctx->spare->number.mag.capacity(),second=ctx->second_spare->number.mag.capacity();
+            if (first_zero?first>second:first<second) ctx->spare.swap(ctx->second_spare);
+        }
+        auto* value=make(ctx,word_result(modulo_first?y.neg:negative,modulo_first?r:q,ctx->scratch()));
+        if (value) ctx->pending_division=syntrel_big_context::PendingWord{modulo_first?negative:y.neg,modulo_first?q:r};
+        return value;
+    }
+    Number second;
+    auto quotient=ctx->scratch();
+    if (y.mag.size()<=2) {
+        second.mag=ctx->second_scratch();
+        // Release order need not match result order. Only the quotient
+        // can need more than two limbs for a word divisor.
+        if (second.mag.capacity()>quotient.capacity()) second.mag.swap(quotient);
+    } else if (x.neg!=y.neg && y.mag.size()<=syntrel_big_context::spare_words) {
+        // A wide quotient may not fit the cache. Use the available buffer
+        // for the corrected remainder instead of growing it on every step.
+        if (x.mag.size()>=y.mag.size()+syntrel_big_context::spare_words) second.mag.swap(quotient);
+        else second.mag=ctx->second_scratch();
+    }
+    auto first=divide<true>(x,y,false,std::move(quotient),&second);
     if (modulo_first) std::swap(first,second);
     auto* value=make(ctx,std::move(first));
-    if (value) ctx->pending_division.emplace(std::move(second));
+    if (value) ctx->pending_division=std::move(second);
     return value;
 }
 // Dynamic handles and compiler constants share the same arithmetic and limits.
@@ -540,9 +567,19 @@ syntrel_big* syntrel_big_product_or_division_constant(syntrel_big_context* ctx,i
     return guarded(ctx,[&]{return product_or_division(ctx,op,a,NumberView{negative!=0,{words,count}},bits);});
 }
 syntrel_big* syntrel_big_division_finish(syntrel_big_context* ctx) {
-    if (!ctx->pending_division) return fail(ctx,SYNTREL_INTERNAL);
-    auto result=std::move(*ctx->pending_division);
-    ctx->pending_division.reset();
+    // Only the second instruction needs the extra slot. Keep ordinary
+    // allocations on the same single-slot path as unpaired arithmetic.
+    if (!ctx->spare) ctx->spare=std::move(ctx->second_spare);
+    auto& pending=ctx->pending_division;
+    if (auto* word=std::get_if<syntrel_big_context::PendingWord>(&pending)) {
+        auto result=*word;
+        pending=std::monostate{};
+        return guarded(ctx,[&]{return make(ctx,word_result(result.negative,result.magnitude,ctx->scratch()));});
+    }
+    auto* number=std::get_if<Number>(&pending);
+    if (!number) return fail(ctx,SYNTREL_INTERNAL);
+    auto result=std::move(*number);
+    pending=std::monostate{};
     return guarded(ctx,[&]{return make(ctx,std::move(result));});
 }
 syntrel_big* syntrel_big_binary(syntrel_big_context* ctx,int32_t op,const syntrel_big* a,const syntrel_big* b) {

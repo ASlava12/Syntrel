@@ -95,6 +95,37 @@ void recycled_storage() {
     }
     check(syntrel_big_transfer(ctx,nullptr,0,&sum,1)==SYNTREL_OK && !syntrel_big_live(ctx),"release final sum");
 }
+void paired_storage() {
+    auto owner=context(64,32);
+    auto* ctx=owner.get();
+    uint8_t minus_seven=249,three=3;
+    auto* x=syntrel_big_from_bits(ctx,8,1,&minus_seven);
+    auto* y=syntrel_big_from_bits(ctx,8,1,&three);
+    check(x && y,"paired inputs");
+    for (unsigned i=0;i<32;++i) {
+        bool qr=i%2==0,exact=i%4<2;
+        auto* first=syntrel_big_binary(ctx,qr?SYNTREL_BIG_DIV_PAIR:SYNTREL_BIG_MOD_PAIR,exact?y:x,y);
+        check(first && syntrel_big_live(ctx)==24,"second payload is deferred");
+        auto* second=syntrel_big_division_finish(ctx);
+        check(second && first!=second && syntrel_big_live(ctx)==32,"distinct live paired results");
+        auto* q=qr?first:second;
+        auto* r=qr?second:first;
+        check(encode(q)==(exact?std::vector<uint8_t>{2,0,0,0,1}:std::vector<uint8_t>{3,0,0,0,5}),
+              "quotient sign and width reset");
+        check(encode(r)==(exact?std::vector<uint8_t>{1,0,0,0,0}:std::vector<uint8_t>{3,0,0,0,2}),
+              "canonical zero and positive remainder");
+        syntrel_big* drop[]={i%8<4?q:r,i%8<4?r:q};
+        check(!syntrel_big_transfer(ctx,nullptr,0,drop,2) && syntrel_big_live(ctx)==16,"release both results");
+    }
+    auto* first=syntrel_big_binary(ctx,SYNTREL_BIG_DIV_PAIR,x,y);
+    check(first && !syntrel_big_transfer(ctx,&first,1,nullptr,0),"alias first result before finish");
+    check(!syntrel_big_division_finish(ctx) && syntrel_big_status(ctx)==SYNTREL_BIGINT_MEMORY &&
+          syntrel_big_live(ctx)==32,"second payload respects remaining budget");
+    check(!syntrel_big_division_finish(ctx) && syntrel_big_status(ctx)==SYNTREL_INTERNAL,"failure clears pending word");
+    syntrel_big* aliases[]={first,first};
+    check(!syntrel_big_transfer(ctx,nullptr,0,aliases,2),"drop both aliases");
+    check(syntrel_big_binary(ctx,SYNTREL_BIG_MOD_PAIR,x,y)!=nullptr,"context destruction with pending word");
+}
 void wide_values() {
     auto ctx=context(lang::maximum_bigint_bits,16);
     uint8_t one=1;
@@ -280,7 +311,7 @@ void bounded_ranges() {
 }
 int main() {
     try {
-        ownership(); recycled_storage(); wide_values(); encoding_and_limits(); limb_boundaries(); constant_comparisons(); bounded_ranges();
+        ownership(); recycled_storage(); paired_storage(); wide_values(); encoding_and_limits(); limb_boundaries(); constant_comparisons(); bounded_ranges();
         std::cout<<"BigInt runtime ownership: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';
