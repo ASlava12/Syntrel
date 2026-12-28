@@ -85,6 +85,9 @@ int32_t syntrel_blob_retain_one(syntrel_blob_context*,syntrel_blob*);
 int32_t syntrel_blob_release_one(syntrel_blob_context*,syntrel_blob*);
 int32_t syntrel_blob_retain_pair(syntrel_blob_context*,syntrel_blob*,syntrel_blob*);
 int32_t syntrel_blob_release_pair(syntrel_blob_context*,syntrel_blob*,syntrel_blob*);
+/* Null slots are unused. The optional release funds the same transaction. */
+int32_t syntrel_blob_acquire_four(syntrel_blob_context*,syntrel_blob*,syntrel_blob*,syntrel_blob*,syntrel_blob*,syntrel_blob* release);
+int32_t syntrel_blob_release_four(syntrel_blob_context*,syntrel_blob*,syntrel_blob*,syntrel_blob*,syntrel_blob*);
 int32_t syntrel_blob_transfer(syntrel_blob_context*,syntrel_blob* const*,uint64_t,syntrel_blob* const*,uint64_t);
 #ifdef __cplusplus
 }

@@ -258,6 +258,8 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_blob_release_one);
         REGISTER(syntrel_blob_retain_pair);
         REGISTER(syntrel_blob_release_pair);
+        REGISTER(syntrel_blob_acquire_four);
+        REGISTER(syntrel_blob_release_four);
         REGISTER(syntrel_blob_transfer);
         if (list) REGISTER(syntrel_blob_domain);
 #undef REGISTER

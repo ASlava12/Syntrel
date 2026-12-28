@@ -482,6 +482,16 @@ int32_t syntrel_blob_release_pair(syntrel_blob_context* c,syntrel_blob* a,syntre
     syntrel_blob* values[]={a,b};
     return transfer_refs<0,2>(c,nullptr,values);
 }
+int32_t syntrel_blob_acquire_four(syntrel_blob_context* c,syntrel_blob* a,syntrel_blob* b,
+                                   syntrel_blob* d,syntrel_blob* e,syntrel_blob* release) {
+    syntrel_blob* values[]={a,b,d,e};
+    return transfer_refs<4,1>(c,values,&release);
+}
+int32_t syntrel_blob_release_four(syntrel_blob_context* c,syntrel_blob* a,syntrel_blob* b,
+                                   syntrel_blob* d,syntrel_blob* e) {
+    syntrel_blob* values[]={a,b,d,e};
+    return transfer_refs<0,4>(c,nullptr,values);
+}
 int32_t syntrel_blob_transfer(syntrel_blob_context* c,syntrel_blob* const* acquire,uint64_t n,syntrel_blob* const* release,uint64_t m) {
     if (n==1 && m==0) return transfer_refs<1,0>(c,acquire,release);
     if (n==0 && m==1) return transfer_refs<0,1>(c,acquire,release);

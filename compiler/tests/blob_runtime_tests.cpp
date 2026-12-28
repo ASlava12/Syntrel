@@ -346,6 +346,37 @@ void adopt() {
     check(syntrel_blob_transfer(ctx.get(),nullptr,0,&blob,1)==SYNTREL_OK && !syntrel_blob_live(ctx.get()),
           "adopted payload released once");
 }
+void record_transfers() {
+    // All four incoming slots and the surrendered owner can alias, be
+    // absent, or refer to either a nonempty or a zero-byte value.
+    for (unsigned pattern=0;pattern<243;++pattern) for (unsigned limit=4;limit<=16;++limit) {
+        auto run=[&](bool direct) {
+            auto owner=context(3,limit);
+            auto* c=owner.get();
+            syntrel_blob* values[]={nullptr,make(c,"abc",true),make(c,"")};
+            syntrel_blob* batch[4];
+            unsigned code=pattern;
+            for (auto& slot:batch) {
+                slot=values[code%3];
+                code/=3;
+            }
+            auto* outgoing=values[code];
+            auto status=direct?syntrel_blob_acquire_four(c,batch[0],batch[1],batch[2],batch[3],outgoing):
+                               syntrel_blob_transfer(c,batch,4,&outgoing,1);
+            auto result=std::tuple{status,syntrel_blob_status(c),syntrel_blob_live(c),syntrel_blob_peak(c)};
+            if (status==SYNTREL_OK) {
+                values[code]=nullptr;
+                auto dropped=direct?syntrel_blob_release_four(c,batch[0],batch[1],batch[2],batch[3]):
+                                    syntrel_blob_transfer(c,nullptr,0,batch,4);
+                check(dropped==SYNTREL_OK,"release all record fields");
+            }
+            check(!syntrel_blob_release_pair(c,values[1],values[2]) && !syntrel_blob_live(c),
+                  "release remaining owners after commit or rollback");
+            return result;
+        };
+        check(run(true)==run(false),"direct record ABI matches array transfer");
+    }
+}
 void direct_transfers() {
     // All pairs, including two references to the same allocation. Budgets cover
     // cases in which only the first retain would fit, so a failed pair must roll back.
@@ -806,6 +837,6 @@ void cursor() {
 
 }
 int main() {
-    try {integer_text();unicode();scalar_cache();json_strings();find_bytes();find_any();adopt();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {integer_text();unicode();scalar_cache();json_strings();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }

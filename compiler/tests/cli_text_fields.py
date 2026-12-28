@@ -25,6 +25,25 @@ with tempfile.TemporaryDirectory() as work:
     mixed = Path(__file__).parent / "fixtures" / "projection_inputs.lsyn"
     for cmd in commands(mixed):
         run(cmd, b"", b"")
+    # Three references travel together at each call. Check both the
+    # incoming batch limit and the peak when reading the longest field.
+    probe.write_text("""struct Fields:
+    method: Text
+    host: Text
+    path: Bytes
+
+function size(fields: Fields) -> UInt[64]:
+    return fields.method.byte_length() + fields.host.byte_length() + fields.path.byte_length()
+val fields = Fields("GET", "alpha.test", b"/")
+for i in range(0, 100):
+    assert size(fields) == 14
+assert fields.host == "alpha.test"
+""")
+    for cmd in commands(probe, "--blob-live-bytes", "38"):
+        run(cmd, b"", b"")
+    for cmd in commands(probe, "--blob-live-bytes", "27"):
+        result = subprocess.run(cmd, capture_output=True, timeout=30)
+        assert result.returncode and b"live payload budget exhausted" in result.stderr, result
     # A final projection of an owned parameter transfers one occurrence,
     # including inside a callback. The other parameter must still be released.
     probe.write_text("""struct Pair:

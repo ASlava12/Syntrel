@@ -1,0 +1,17 @@
+struct Fields:
+    method: Text
+    host: Text
+    path: Bytes
+
+function size(fields: Fields) -> UInt[64]:
+    return fields.method.byte_length() + fields.host.byte_length() + fields.path.byte_length()
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val rounds = args[0].parse_int::[UInt[64]]().value_or(0)
+    val fields = Fields("GET", "alpha.test", b"/")
+    var total: UInt[64] = 0
+    for i in range(0 as UInt[64], rounds):
+        total += size(fields)
+    assert total == rounds * 14
+    return Ok(ExitStatus(0))

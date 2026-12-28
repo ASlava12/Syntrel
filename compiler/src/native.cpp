@@ -836,6 +836,20 @@ class Generator {
         }
         transfer_kind("syntrel_big_transfer",runtime_context_,acquire.big,release.big,error_site,location,result);
         if (blobs && small_batch(blob_context_,acquire.blob,release.blob,"syntrel_blob_")) return;
+        // Keep small records in argument registers, including the case
+        // where a prior owner is surrendered to fund the new references.
+        const bool drop=acquire.blob.empty();
+        const auto& group=drop?release.blob:acquire.blob;
+        if (group.size()>=3 && group.size()<=4 && (drop || release.blob.size()<=1)) {
+            auto* fourth=group.size()==4?group[3]:null();
+            auto* code=drop?
+                runtime("syntrel_blob_release_four",i32(),{ptr(),ptr(),ptr(),ptr(),ptr()},
+                    {blob_context_,group[0],group[1],group[2],fourth}):
+                runtime("syntrel_blob_acquire_four",i32(),{ptr(),ptr(),ptr(),ptr(),ptr(),ptr()},
+                    {blob_context_,group[0],group[1],group[2],fourth,release.blob.empty()?null():release.blob[0]});
+            guard_code_dynamic(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+            return;
+        }
         transfer_kind("syntrel_blob_transfer",blob_context_,acquire.blob,release.blob,error_site,location,result);
     }
     void transfer(const Handles& acquire,const Handles& release,llvm::Value* error_site,std::uint32_t location,Type result) {
