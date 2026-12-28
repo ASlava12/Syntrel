@@ -767,3 +767,80 @@ function main() -> Result[ExitStatus, ConsoleError]:
           h2_frame(1, 4, 1, b"\x88") + h2_frame(0, 0, 1, b"abcde") +
           h2_frame(1, 4, 3, b"\x88") + h2_frame(0, 0, 3, b"12") +
           h2_frame(0, 1, 1, b"f") + h2_frame(0, 1, 3, b"3"))
+
+    # Independent reference bytes for two extensions sharing one byte.
+    def option_part(n):
+        if n < 13:
+            return n, b""
+        if n < 269:
+            return 13, bytes([n - 13])
+        return 14, (n - 269).to_bytes(2, "big")
+
+    values = [0, 12, 13, 14, 268, 269, 270, 65804]
+    expected = bytearray()
+    for delta in values:
+        for size in values:
+            a, da = option_part(delta)
+            b, db = option_part(size)
+            expected.extend(bytes([a * 16 + b]) + da + db)
+    case.write_text(r'''
+@derive(BinaryHeader)
+struct Prefix:
+    @extended(4, 13, UInt[8], UInt[16], offset)
+    delta: UInt[32]
+    @extended(4, 13, UInt[8], UInt[16], offset)
+    size: UInt[32]
+
+@derive(BinaryHeader)
+struct Mixed:
+    @extended(4, 13, UInt[8], UInt[16], offset)
+    n: UInt[32]
+    flags: UInt[4]
+    @length(n)
+    data: Bytes
+
+@derive(BinaryHeader)
+struct Absolute:
+    @extended(8, 126, UInt[16], UInt[64])
+    n: UInt[64]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val values: List[UInt[32]] = [0, 12, 13, 14, 268, 269, 270, 65804]
+    for a in values:
+        for b in values:
+            val item = Prefix(a, b)
+            val raw = encode_Prefix(item).value_or(b"")
+            val end = raw.byte_length()
+            assert scan_Prefix(raw + raw, end, end) == Ok(Some((item, end + end)))
+            for i in range(0 as UInt[64], end):
+                assert scan_Prefix(raw[:i]) == Ok(None)
+                assert scan_Prefix(raw, max_bytes = i) == Err(PrefixReadError.TooLarge)
+            stdout.write_bytes(raw)?
+    assert scan_Prefix(b"\xf0") == Err(PrefixReadError.InvalidSize)
+    assert scan_Prefix(b"\x0f") == Err(PrefixReadError.InvalidSize)
+    assert encode_Prefix(Prefix(65805, 0)).is_none()
+    val mixed = Mixed(13, 10, b"0123456789abc")
+    val data = b"\xda\x000123456789abc"
+    assert encode_Mixed(mixed) == Some(data)
+    assert read_Mixed(data) == Some((mixed, 15))
+    assert encode_Mixed(Mixed(13, 10, b"")).is_none()
+    assert scan_Mixed(data, max_bytes = 14) == Err(MixedReadError.TooLarge)
+    assert scan_Absolute(b"\x7e\x00\x7d") == Err(AbsoluteReadError.InvalidSize)
+    assert scan_Absolute(b"\x7f\x00\x00\x00\x00\x00\x00\xff\xff") == Err(AbsoluteReadError.InvalidSize)
+    assert scan_Absolute(b"\x80") == Err(AbsoluteReadError.InvalidSize)
+    assert encode_Absolute(Absolute(~0)) == Some(b"\x7f\xff\xff\xff\xff\xff\xff\xff\xff")
+    return Ok(ExitStatus(0))
+''')
+    modes(case, expected)
+
+    attr = "@extended(4, 13, UInt[8], UInt[16], offset)"
+    for bad in [attr.replace("13", "15"), attr.replace("4,", "9,"),
+                attr.replace("16", "8"), attr.replace("16", "64"),
+                attr.replace("UInt[8]", "Int[8]"), attr + "\n" + attr,
+                "@little_endian\n" + attr, "@uleb128\n" + attr,
+                "@prefix_int\n" + attr, "flag: UInt[5]\n" + attr]:
+        case.write_text("@derive(BinaryHeader)\nstruct Bad:\n    " +
+                        bad.replace("\n", "\n    ") + "\n    n: UInt[32]\n    pad: UInt[4]\n")
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (bad, result.stderr)

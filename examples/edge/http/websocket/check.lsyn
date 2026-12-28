@@ -40,7 +40,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
     val extended = b"\x82\xff\x00\x00\x00\x00\x00\x01\x00\x00\x01\x02\x03\x04"
     for i in range(0 as UInt[64], extended.byte_length()):
         assert wire.read_Header(extended[:i]) == None
-    val header = wire.Header(1, 0, 2, 1, 127, None, Some(65536), Some(16909060))
+    val header = wire.Header(1, 0, 2, 1, 65536, Some(16909060))
     assert wire.read_Header(extended) == Some((header, 14))
     assert wire.scan_Header(hello + extended, 11, 14) == Ok(Some((header, 25)))
     assert wire.scan_Header(hello + extended[:10], 11, 13) == Err(wire.HeaderReadError.TooLarge)

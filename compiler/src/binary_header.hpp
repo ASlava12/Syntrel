@@ -21,7 +21,13 @@ struct HeaderSize {
     }
 };
 
+struct HeaderExtension {
+    unsigned bits,tag,small,large;
+    bool offset;
+};
+
 struct HeaderField {
+    std::optional<HeaderExtension> extended;
     bool little{},uleb128{},rest{},prefix_int{};
     std::string discriminator;
     std::map<std::uint64_t,std::string> cases;
@@ -77,9 +83,16 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
     std::string args,parts,packed,byte;
     std::map<std::string,std::size_t> sources;
     unsigned free=8;
+    std::vector<std::string> extensions;
     auto part=[&](std::string value) {
         if (!parts.empty()) parts+=", ";
         parts+=value;
+    };
+    auto finish_byte=[&]() {
+        part("("+packed+").to_be_bytes()");
+        for (const auto& field:extensions) part(field);
+        extensions.clear();
+        free=8;
     };
     if (magic) {
         // Re-encode the decoded bytes. Quotes, newlines and NUL are data.
@@ -116,6 +129,15 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const auto& type=optional?f.type.type_arguments.front():f.type;
         const std::string order=opt.little?"le":"be";
         auto layout=f.name+" "+order;
+        if (opt.extended) {
+            const auto& e=*opt.extended;
+            if (optional || opt.little || opt.uleb128 || opt.prefix_int || opt.length || opt.count ||
+                opt.rest || !opt.discriminator.empty() || e.bits>free || type.kind!=TypeKind::Unsigned ||
+                type.overflow!=OverflowPolicy::Checked || type.bits>64 || type.bits<e.bits)
+                reject("@extended needs a mandatory UInt up to 64 bits and a prefix fitting the current byte");
+            layout+=" extended "+std::to_string(e.bits)+" "+std::to_string(e.tag)+" "+
+                std::to_string(e.small)+" "+std::to_string(e.large)+(e.offset?" offset":"");
+        }
         if (opt.rest) {
             if (i+1!=decl.fields.size() || optional || free!=8 || opt.length || opt.count ||
                 (!type.is_blob() && !type.is_list()))
@@ -123,7 +145,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             layout+=" rest";
         }
         if (opt.prefix_int) {
-            if (optional || opt.little || opt.uleb128 || type.kind!=TypeKind::Unsigned ||
+            if (!extensions.empty() || optional || opt.little || opt.uleb128 || type.kind!=TypeKind::Unsigned ||
                 type.overflow!=OverflowPolicy::Checked || type.bits<free || type.bits>64)
                 reject("@prefix_int requires a mandatory UInt fitting the prefix, up to 64 bits, without other encodings");
             layout+=" prefix_int "+std::to_string(free);
@@ -420,6 +442,53 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const unsigned bits=type.bits;
         const bool positive=type.kind==TypeKind::Unsigned;
         if (!optional && positive) sources.emplace(f.name,i);
+        // A prefix byte can contain several tags. Read it once, consume
+        // extensions in declaration order and emit them after the packed byte.
+        if (opt.extended) {
+            const auto& e=*opt.extended;
+            if (free==8) {
+                byte="byte"+id;
+                load_field(byte,"data.get(cursor)",1);
+                packed.clear();
+            }
+            free-=e.bits;
+            const auto shift=std::to_string(free), mask=std::to_string((1u<<e.bits)-1);
+            const auto first=std::to_string(e.tag), second=std::to_string(e.tag+1);
+            const auto boundary=std::to_string((std::uint64_t{1}<<e.small)+(e.offset?e.tag:0));
+            const auto tag="tag"+id, number="number"+id, extra="extra"+id;
+            read+="    val "+tag+" = ("+byte+" >> "+shift+") & "+mask+"\n"
+                  "    var "+number+" = "+tag+" as UInt[64]\n";
+            write+="    val "+number+" = "+member+" as UInt[64]\n"
+                   "    var "+tag+": UInt[8] = 0\n"
+                   "    var "+extra+" = b\"\"\n"
+                   "    if "+number+" < "+first+":\n"
+                   "        "+tag+" = "+number+".try_as::[UInt[8]]().ok()?\n";
+            for (bool high : {false,true}) {
+                const auto width=high?e.large:e.small;
+                const auto ty="UInt["+std::to_string(width)+"]";
+                const auto& code=high?second:first;
+                const auto& base=high?boundary:first;
+                const auto raw="raw"+id+(high?"b":"a");
+                read+=std::string(high?"    elif ":"    if ")+tag+" == "+code+":\n";
+                load_field(raw,"data.read_be_at::["+ty+"](cursor)",width/8,"        ");
+                read+="        "+number+" = ("+raw+" as UInt[64])"+(e.offset?" + "+base:"")+"\n";
+                if (!e.offset)
+                    read+="        if "+number+" < "+base+":\n            return Err("+error+".InvalidSize)\n";
+                write+=high?"    else:\n":"    elif "+number+" < "+boundary+":\n";
+                write+="        "+tag+" = "+code+"\n"
+                       "        "+extra+" = ("+number+(e.offset?" - "+base:"")+").try_as::["+ty+"]().ok()?.to_be_bytes()\n";
+            }
+            if (e.tag+1<(1u<<e.bits)-1)
+                read+="    elif "+tag+" > "+second+":\n        return Err("+error+".InvalidSize)\n";
+            read+="    val "+v+" = match "+number+".try_as::["+type.display()+"]():\n"
+                  "        case Ok(n):\n            n\n"
+                  "        case Err(_):\n            return Err("+error+".InvalidSize)\n";
+            if (!packed.empty()) packed+=" | ";
+            packed+="("+tag+" << "+shift+")";
+            extensions.push_back(extra);
+            if (!free) finish_byte();
+            continue;
+        }
         if (opt.uleb128 || opt.prefix_int) {
             if (optional) begin_optional();
             const std::string indent=optional?"        ":"    ";
@@ -505,10 +574,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                     packed+="(((("+member+" as UInt[64]) >> "+position+") & "+mask+").try_as::[UInt[8]]().ok()? << "+shift+")";
                     decoded+="(((("+byte+" >> "+shift+") & "+mask+") as UInt[64]) << "+position+")";
                 }
-                if (!free) {
-                    part("("+packed+").to_be_bytes()");
-                    free=8;
-                }
+                if (!free) finish_byte();
             }
             extract(v,"("+decoded+").try_as::[UInt["+std::to_string(bits)+"]]().ok()","    ");
             continue;

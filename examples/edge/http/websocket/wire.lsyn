@@ -6,10 +6,7 @@ public struct Header:
     reserved: UInt[3]
     opcode: UInt[4]
     masked: UInt[1]
-    size: UInt[7]
-    @when(size, 126)
-    extended16: Option[UInt[16]]
-    @when(size, 127)
-    extended64: Option[UInt[64]]
+    @extended(7, 126, UInt[16], UInt[64])
+    size: UInt[63]
     @when(masked, 1)
     mask: Option[UInt[32]]

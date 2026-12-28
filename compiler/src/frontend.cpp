@@ -1859,6 +1859,33 @@ class Parser {
             };
             while (take("@")) {
                 auto attribute=name();
+                if (header && attribute.text=="extended") {
+                    auto& ext=header->back().extended;
+                    if (ext) fail("E_DERIVE","duplicate @extended",attribute);
+                    require("(");
+                    auto bits=header_constant("@extended");
+                    require(",");
+                    auto tag=header_constant("@extended");
+                    if (!bits || bits>8 || !tag || tag>=(1u<<bits)-1)
+                        fail("E_DERIVE","@extended needs two consecutive tags fitting a 1..8 bit prefix",attribute);
+                    auto width=[&]() {
+                        require(",");
+                        auto t=type();
+                        if (t.kind!=TypeKind::Unsigned || t.overflow!=OverflowPolicy::Checked ||
+                            (t.bits!=8 && t.bits!=16 && t.bits!=32 && t.bits!=64))
+                            fail("E_DERIVE","@extended expects UInt[8/16/32/64] extensions",attribute);
+                        return t.bits;
+                    };
+                    auto small=width(), large=width();
+                    bool offset=take(",");
+                    if (offset) require("offset");
+                    if (small>=large || (offset && large==64))
+                        fail("E_DERIVE","@extended needs increasing widths and offsets must fit UInt[64]",attribute);
+                    require(")");
+                    ext=HeaderExtension{unsigned(bits),unsigned(tag),small,large,offset};
+                    end_line();
+                    continue;
+                }
                 if (header && attribute.text=="switch") {
                     auto& opt=header->back();
                     if (!opt.discriminator.empty()) fail("E_DERIVE","duplicate @switch",attribute);

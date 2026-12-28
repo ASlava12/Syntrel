@@ -449,3 +449,8 @@ public struct Sample:
 
     compare(fixed, fixed.replace("    value:", "    @prefix_int\n    value:"),
             4, "REVIEW sensor::Sample", "serialization")
+
+    extended = fixed.replace("    value:", "    @extended(8, 13, UInt[8], UInt[16])\n    value:")
+    compare(extended, extended.replace("13,", "0x0d,"), 0)
+    compare(extended, extended.replace("16])", "16], offset)"),
+            4, "REVIEW sensor::Sample", "serialization")

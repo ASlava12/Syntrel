@@ -26,26 +26,13 @@ struct Packet:
 
 # RFC 7252 §3.1. Both extensions precede the option value.
 @derive(BinaryHeader)
-struct Prefix:
-    delta: UInt[4]
-    size: UInt[4]
-    @when(delta, 13)
-    delta8: Option[UInt[8]]
-    @when(delta, 14)
-    delta16: Option[UInt[16]]
-    @when(size, 13)
-    size8: Option[UInt[8]]
-    @when(size, 14)
-    size16: Option[UInt[16]]
-
-function expand(n: UInt[4], small: Option[UInt[8]], large: Option[UInt[16]]) -> Option[UInt[64]]:
-    if n == 15:
-        return None
-    if n == 14:
-        return Some(269 + (large? as UInt[64]))
-    if n == 13:
-        return Some(13 + (small? as UInt[64]))
-    return Some(n as UInt[64])
+struct Field:
+    @extended(4, 13, UInt[8], UInt[16], offset)
+    delta: UInt[32]
+    @extended(4, 13, UInt[8], UInt[16], offset)
+    size: UInt[32]
+    @length(size)
+    value: Bytes
 
 public struct Peer:
     var ready: Bool = false
@@ -61,17 +48,16 @@ function options(code: UInt[8], borrow data: Bytes) -> Option[Options]:
     var cursor: UInt[64] = 0
     var number: UInt[64] = 0
     while cursor < data.byte_length():
-        val (prefix, start) = scan_Prefix(data, cursor).ok()??
-        number += expand(prefix.delta, prefix.delta8, prefix.delta16)?
-        val size = expand(prefix.size, prefix.size8, prefix.size16)?
-        if number > 65535 or size > data.byte_length() - start:
+        val (field, next) = scan_Field(data, cursor).ok()??
+        number += field.delta as UInt[64]
+        if number > 65535:
             return None
-        cursor = start + size
+        cursor = next
         if code == CSM and number == 2:
-            if size > 4 or result.limit.is_some():
+            if field.size > 4 or result.limit.is_some():
                 return None
             var limit: UInt[64] = 0
-            for octet in data[start:cursor]:
+            for octet in field.value:
                 limit = limit * 256 + (octet as UInt[64])
             result.limit = Some(limit)
         elif code == GET and number == 11:

@@ -44,19 +44,7 @@ public function scan(borrow data: Bytes, from_client: Bool, limit: UInt[64], off
             return Err(Fault.Invalid)
     if header.reserved != 0 or (header.masked == 1) != from_client:
         return Err(Fault.Invalid)
-    val size = match header.extended64:
-        case Some(n):
-            if n < 65536 or n > 9223372036854775807:
-                return Err(Fault.Invalid)
-            n
-        case None:
-            match header.extended16:
-                case Some(n):
-                    if n < 126:
-                        return Err(Fault.Invalid)
-                    n as UInt[64]
-                case None:
-                    header.size as UInt[64]
+    val size = header.size as UInt[64]
     if not valid(header.fin == 1, header.opcode, size):
         return Err(Fault.Invalid)
     if size > limit:
@@ -81,10 +69,5 @@ public function encode_server(borrow frame: Frame) -> Option[Bytes]:
         1
     else:
         0
-    val header = if size < 126:
-        wire.Header(fin, 0, frame.opcode, 0, size.try_as::[UInt[7]]().ok()?, None, None, None)
-    elif size < 65536:
-        wire.Header(fin, 0, frame.opcode, 0, 126, size.try_as::[UInt[16]]().ok(), None, None)
-    else:
-        wire.Header(fin, 0, frame.opcode, 0, 127, None, Some(size), None)
+    val header = wire.Header(fin, 0, frame.opcode, 0, size.try_as::[UInt[63]]().ok()?, None)
     return Some(wire.encode_Header(header)? + frame.data)
