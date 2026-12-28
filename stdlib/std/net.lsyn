@@ -154,6 +154,13 @@ public function serve_local(port: UInt[16] = 0, timeout_ms: UInt[32] = 0) -> Res
     check_status(status)?
     return Ok(Server(token))
 
+## Take ownership of the nonblocking TCP listener on 127.0.0.1 passed by
+## the launcher through SYNTREL_LISTEN_FD. Never bind a fallback port.
+public function serve_inherited_local(timeout_ms: UInt[32] = 0) -> Result[Server, Error]:
+    val (status, token, _) = exchange(b"", 26, timeout_ms as UInt[64])
+    check_status(status)?
+    return Ok(Server(token))
+
 function event(owner: UInt[64], status: UInt[64], id: UInt[64], bytes: Bytes) -> Result[Event, Error]:
     val peer = Peer(owner, id)
     if status == 10:

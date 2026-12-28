@@ -184,8 +184,11 @@ function load(manifest: Text, collect: Bool = false, checking: Bool = false) -> 
         stage(manifest, Header(grant.host, grant.owner, grant.file, grant.proof), table, inout draft)?
     return Ok(draft)
 
-function local_http(manifest: Text, limit: UInt[32]) -> Result[ExitStatus, net.Error]:
-    val server = net.serve_local(timeout_ms = 5000)?
+function local_http(manifest: Text, limit: UInt[32], inherited: Bool) -> Result[ExitStatus, net.Error]:
+    val server = if inherited:
+        net.serve_inherited_local(timeout_ms = 5000)?
+    else:
+        net.serve_local(timeout_ms = 5000)?
     defer:
         net.Server.close(take server)
     server.set_connection_limit(limit)?
@@ -354,8 +357,10 @@ function main(args: List[Text]) -> Result[ExitStatus, json.LineWriteError]:
     if args.length() == 3 and args[0] == "--publish":
         return publish_file(args[1], args[2])
     val checking = args.length() == 2 and args[0] == "--check"
-    val limited = args.length() == 4 and args[0] == "--http-local" and args[2] == "--max-connections"
-    val local = limited or (args.length() == 2 and args[0] == "--http-local")
+    val inherited = args.length() >= 2 and args[0] == "--http-inherited"
+    val http = inherited or (args.length() >= 2 and args[0] == "--http-local")
+    val limited = args.length() == 4 and http and args[2] == "--max-connections"
+    val local = limited or (args.length() == 2 and http)
     if not checking and not local and args.length() != 1:
         return Ok(ExitStatus(64))
     val manifest = if checking or local:
@@ -370,7 +375,7 @@ function main(args: List[Text]) -> Result[ExitStatus, json.LineWriteError]:
                     limit = value
                 case Err(_):
                     return Ok(ExitStatus(64))
-        match local_http(manifest, limit):
+        match local_http(manifest, limit, inherited):
             case Ok(status):
                 return Ok(status)
             case Err(_):

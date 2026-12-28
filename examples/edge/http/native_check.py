@@ -4,6 +4,7 @@ import http.client
 from contextlib import ExitStack
 import resource
 import json
+import os
 import select
 import shutil
 import socket
@@ -16,6 +17,83 @@ import time
 root = Path(__file__).resolve().parents[1]
 cli = Path(sys.argv[1]).resolve()
 source = root / "src/worker.lsyn"
+
+
+def shared_listener(app, cwd):
+    # No implicit bind or promotion of an arbitrary descriptor to a server.
+    cmd = [app, "--http-inherited", "sites.json"]
+    def reject(value, descriptors=()):
+        env = dict(os.environ, SYNTREL_LISTEN_FD=value)
+        proc = subprocess.run(cmd, pass_fds=descriptors, cwd=cwd, env=env,
+                              capture_output=True, timeout=5)
+        assert proc.returncode == 8 and not proc.stdout, proc
+
+    for bad in ("", "0", "1", "2", "-1", "3x", "999999999999999"):
+        reject(bad)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.setblocking(False)
+        reject(str(sock.fileno()), (sock.fileno(),))
+        sock.listen()
+        sock.setblocking(True)
+        reject(str(sock.fileno()), (sock.fileno(),))
+    with socket.socket(type=socket.SOCK_DGRAM) as sock:
+        sock.setblocking(False)
+        reject(str(sock.fileno()), (sock.fileno(),))
+
+    # Three simultaneous keep-alive connections with a per-process limit of
+    # one prove that three distinct reactors actually accepted requests.
+    if len(sys.argv) > 2:
+        launcher = Path(sys.argv[2]).resolve()
+    else:
+        launcher = cwd / "edge-workers"
+        subprocess.run(["cc", "-std=c11", "-O2", root / "http/workers.c", "-o", launcher], check=True)
+    for count in ("0", "-1", "invalid"):
+        proc = subprocess.run([launcher, app, "sites.json", "--workers", count], cwd=cwd,
+                              capture_output=True, timeout=5)
+        assert proc.returncode == 64 and not proc.stdout
+    proc = subprocess.run([launcher, app, "missing.json", "--workers", "2"], cwd=cwd,
+                          capture_output=True, timeout=10)
+    assert proc.returncode == 1 and not proc.stdout
+    group = [launcher, app, "sites.json", "--workers", "3", "--max-connections", "1"]
+    with ExitStack() as stack:
+        supervisor = stack.enter_context(subprocess.Popen(group, cwd=cwd, stdout=subprocess.PIPE))
+        def stop():
+            supervisor.terminate()
+            assert supervisor.wait(timeout=5) == 0
+        stack.callback(stop)
+        assert select.select([supervisor.stdout], [], [], 10)[0]
+        ready = supervisor.stdout.readline()
+        assert ready.startswith(b"127.0.0.1:"), ready
+        addr = ("127.0.0.1", int(ready.split(b":")[1]))
+        clients = [stack.enter_context(socket.create_connection(addr, timeout=3)) for _ in range(3)]
+        def body(client):
+            client.sendall(b"GET / HTTP/1.1\r\nHost: alpha.test\r\n\r\n")
+            response = http.client.HTTPResponse(client)
+            response.begin()
+            assert response.status == 200
+            return response.read()
+        manifest = cwd / "sites.json"
+        initial = manifest.read_bytes()
+        def publish(value):
+            tmp = cwd / "shared.tmp"
+            tmp.write_bytes(value)
+            tmp.replace(manifest)
+        for client in clients:
+            assert body(client) == "Hello, 雪".encode()
+        publish(json.dumps([{"host": "alpha.test", "owner": "operator",
+                             "routes": [{"path": "/", "body": "shared"}]}]).encode())
+        deadline = time.monotonic() + 5
+        for client in clients:
+            while body(client) != b"Hello, shared":
+                assert time.monotonic() < deadline
+                time.sleep(.02)
+        publish(initial)
+    # The launcher must reap children and release the listening socket.
+    with socket.socket() as check:
+        check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        check.bind(addr)
+        check.listen()
 
 
 def connection_limit(app, cwd):
@@ -409,10 +487,11 @@ with tempfile.TemporaryDirectory() as work:
     (cwd / "sites.json").write_text(json.dumps(manifest))
     (cwd / "site.json").write_text(json.dumps([{"path": "/", "body": "雪"}]))
     (cwd / "beta.json").write_bytes((root / "beta.json").read_bytes())
-    for mode in ("start", "start-jit"):
-        exercise([cli, mode, source], cwd)
     app = cwd / "edge"
     subprocess.run([cli, "build", source, app], check=True, timeout=90)
+    shared_listener(app, cwd)
+    for mode in ("start", "start-jit"):
+        exercise([cli, mode, source], cwd)
     exercise([app], cwd)
     connection_limit(app, cwd)
     descriptor_pressure(app, cwd)

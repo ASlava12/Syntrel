@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <set>
 #include <sys/socket.h>
@@ -51,6 +52,36 @@ void resized_file() {
     }
     ::close(fd);
     ::unlink(path);
+}
+void inherited_listener() {
+    lang::tcp::Context ctx;
+    auto call=[&](uint64_t op,uint64_t id) { return lang::tcp::exchange(ctx,{},op,id); };
+    ::unsetenv("SYNTREL_LISTEN_FD");
+    require(call(26,0).status==2,"no implicit listener");
+    int fd=::socket(AF_INET,SOCK_STREAM,0);
+    sockaddr_in local{};
+    local.sin_family=AF_INET;
+    local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    require(fd>=3 && !::bind(fd,reinterpret_cast<sockaddr*>(&local),sizeof(local)) &&
+            !::listen(fd,8) && !fcntl(fd,F_SETFL,O_NONBLOCK),"create inherited listener");
+    require(!::setenv("SYNTREL_LISTEN_FD",std::to_string(fd).c_str(),1),"pass listener");
+    require(!fcntl(fd,F_SETFD,FD_CLOEXEC) && call(26,0).status==2,"private listener rejected");
+    require(!fcntl(fd,F_SETFD,0),"make inheritable");
+    auto server=call(26,2000);
+    require(!server.status && (fcntl(fd,F_GETFD)&FD_CLOEXEC),"claim listener");
+    require(call(26,0).status==2,"no double adoption");
+    int other=::dup(fd);
+    require(other>=0 && !::setenv("SYNTREL_LISTEN_FD",std::to_string(other).c_str(),1),"duplicate for sibling");
+    auto sibling=call(26,2000);
+    ::unsetenv("SYNTREL_LISTEN_FD");
+    require(!sibling.status && !call(19,server.value).status,"retire one acceptor");
+    require(fcntl(fd,F_GETFD)<0 && errno==EBADF,"close owned descriptor");
+    int client=connect_local(call(1,sibling.value).value);
+    require(::write(client,"x",1)==1,"write to sibling");
+    auto event=call((2000ULL<<8)|13,sibling.value);
+    require(event.status==10 && event.bytes=="x","second acceptor survives");
+    require(!call(5,sibling.value).status && !call(5,server.value).status,"close both reactors");
+    ::close(client);
 }
 void stop_accepting() {
     lang::tcp::Context ctx;
@@ -318,6 +349,7 @@ void queued_blobs() {
 }
 
 int main() {
+    inherited_listener();
     stop_accepting();
     connection_limit();
     resized_file();

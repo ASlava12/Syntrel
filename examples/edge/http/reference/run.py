@@ -1,11 +1,13 @@
 """Loopback HTTP/1.1 comparison. Omit nginx and caddy with --baseline to compare two Edge builds."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import select
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -18,15 +20,63 @@ parser.add_argument("--rounds", default=3, type=int)
 parser.add_argument("--duration", default="2s")
 parser.add_argument("--baseline", type=Path, help="previous Edge executable to include in each round")
 parser.add_argument("--headers", action="store_true", help="send six HTTP headers instead of Host alone")
+parser.add_argument("--launcher", type=Path, help="compiled Edge workers launcher")
+parser.add_argument("--workers", type=int, nargs="+", help="compare Edge and nginx at each worker count")
+parser.add_argument("--connections", type=int, default=128, help="connections for --workers")
+parser.add_argument("--body-bytes", type=int, default=14, help="response size for --workers")
 args = parser.parse_args()
+if args.workers:
+    if (not args.launcher or args.nginx is None or args.caddy is not None or args.baseline or min(args.workers) < 1
+            or args.connections < 1 or args.body_bytes < 7 or args.rounds < 1):
+        parser.error("use edge nginx client --launcher PATH --workers N ... with positive counts and >=7 bytes")
 paired = args.nginx is None
-if (args.nginx is None) != (args.caddy is None) or (paired and not args.baseline):
+if not args.workers and ((args.nginx is None) != (args.caddy is None) or (paired and not args.baseline)):
     parser.error("supply both nginx and caddy or use --baseline with only edge and client")
 if args.rounds < 1:
     parser.error("--rounds must be positive")
 
 
-def measure(directory, name, size, peers):
+def process_sample(parent, count):
+    rows = subprocess.check_output(["ps", "-ax", "-o", "pid=,ppid=,rss=,time="], text=True)
+    supervisor = None
+    rss = {}
+    cpu = {}
+    for row in rows.splitlines():
+        pid, ppid, memory, elapsed = row.split()
+        if int(pid) == parent:
+            supervisor = int(memory)
+        if int(ppid) == parent:
+            rss[pid] = int(memory)
+            seconds = 0.0
+            for value in elapsed.split(":"):
+                seconds = seconds * 60 + float(value)
+            cpu[pid] = seconds
+    if supervisor is None:
+        raise RuntimeError("supervisor exited during sampling")
+    if len(rss) != count:
+        raise RuntimeError(f"expected {count} workers, got {len(rss)}")
+    return supervisor, rss, cpu
+
+
+def load(command, proc, count):
+    if not args.workers:
+        return subprocess.check_output(command, timeout=60, text=True).strip()
+    # Sample RSS half a second after launching the client, before it closes its sockets.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(subprocess.check_output, command, timeout=60, text=True)
+        time.sleep(.5)
+        supervisor, rss, _ = process_sample(proc.pid, count)
+        if future.done():
+            future.result()
+            raise ValueError("use --duration 1s or longer for worker measurements")
+        result = future.result().strip()
+        _, _, cpu = process_sample(proc.pid, count)
+        if rss.keys() != cpu.keys():
+            raise RuntimeError("worker group changed during the run")
+    return f"{result},{sum(rss.values())},{supervisor},{sum(cpu.values()):.2f},{min(cpu.values()):.2f}"
+
+
+def measure(directory, name, size, peers, workers=1):
     env = dict(os.environ, HOME=str(directory), XDG_CONFIG_HOME=str(directory),
                XDG_DATA_HOME=str(directory))
     env.pop("GOMAXPROCS", None)
@@ -43,12 +93,15 @@ def measure(directory, name, size, peers):
         (directory / "sites.json").write_text(json.dumps(sites))
         executable = args.baseline if name == "baseline" else args.edge
         cmd = [executable.resolve(), "--http-local", "sites.json"]
+        if args.workers:
+            cmd = [args.launcher.resolve(), executable.resolve(), "sites.json",
+                   "--workers", str(workers)]
     elif name == "nginx":
         (directory / "logs").mkdir(exist_ok=True)
         (directory / "nginx.conf").write_text(f"""
 daemon off;
-master_process off;
-worker_processes 1;
+master_process {"on" if args.workers else "off"};
+worker_processes {workers};
 error_log stderr warn;
 events {{ worker_connections 1024; }}
 http {{
@@ -72,8 +125,12 @@ http {{
                           stderr=subprocess.PIPE) as proc:
         try:
             if name in ("edge", "baseline"):
-                assert select.select([proc.stdout], [], [], 10)[0]
-                port = int(proc.stdout.readline().split(b":")[1])
+                if not select.select([proc.stdout], [], [], 30)[0]:
+                    raise TimeoutError("Edge startup")
+                ready = proc.stdout.readline()
+                if not ready:
+                    raise RuntimeError(proc.stderr.read())
+                port = int(ready.split(b":")[1])
             else:
                 deadline = time.monotonic() + 10
                 while True:
@@ -86,15 +143,30 @@ http {{
                         if time.monotonic() > deadline:
                             raise TimeoutError(name)
                         time.sleep(.02)
-            result = subprocess.check_output([args.client.resolve(), str(port), str(peers),
-                                              directory / "body", args.duration] + (["headers"] if args.headers else []),
-                                             timeout=60, text=True)
+            command = [args.client.resolve(), str(port), str(peers), directory / "body", args.duration]
+            if args.headers:
+                command.append("headers")
+            result = load(command, proc, workers)
+            if proc.poll() is not None:
+                raise RuntimeError(proc.stderr.read())
             return result.strip()
         finally:
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=10)
 
+
+if args.workers:
+    print("round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms,"
+          "workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s", flush=True)
+    for i in range(args.rounds):
+        counts = args.workers if i % 2 == 0 else reversed(args.workers)
+        for count in counts:
+            for name in (("nginx", "edge") if i % 2 else ("edge", "nginx")):
+                with tempfile.TemporaryDirectory() as work:
+                    row = measure(Path(work), name, args.body_bytes, args.connections, count)
+                    print(i + 1, count, args.body_bytes, args.connections, name, row, sep=",", flush=True)
+    sys.exit()
 
 print("round,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms", flush=True)
 profiles = [(14, 32)] if paired else [(14, 1), (14, 32), (2048, 32)]

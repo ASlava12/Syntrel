@@ -10,12 +10,17 @@
 #include <map>
 #include <chrono>
 #include <climits>
+#include <charconv>
+#include <cstdlib>
 #include <set>
 #include <algorithm>
 #include <cerrno>
 #include <utility>
 #if defined(__unix__) || defined(__APPLE__)
 #include <fcntl.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
 #include "tcp_ready.hpp"
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -494,6 +499,40 @@ struct Registry {
         }
     }
 };
+
+// Socket activation is explicit on both sides. The launcher owns the bind
+// and opts in by passing an inheritable descriptor. Never change O_NONBLOCK:
+// that flag is shared by all processes using this open file description.
+static int take_local_listener() {
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    const char* value=std::getenv("SYNTREL_LISTEN_FD");
+    if (!value) return -1;
+    const auto* end=value+std::strlen(value);
+    int fd=-1;
+    auto parsed=std::from_chars(value,end,fd);
+    if (parsed.ec!=std::errc{} || parsed.ptr!=end || fd<3 || fcntl(fd,F_GETFD)!=0) return -1;
+    int flags=fcntl(fd,F_GETFL);
+    if (flags<0 || !(flags&O_NONBLOCK)) return -1;
+    int type=0;
+    socklen_t size=sizeof(type);
+    if (getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&size)<0 || type!=SOCK_STREAM) return -1;
+#ifdef __APPLE__
+    // Darwin defines SO_ACCEPTCONN but getsockopt can return ENOPROTOOPT.
+    socket_fdinfo info{};
+    if (proc_pidfdinfo(getpid(),fd,PROC_PIDFDSOCKETINFO,&info,sizeof(info))!=sizeof(info) ||
+        info.psi.soi_kind!=SOCKINFO_TCP || info.psi.soi_proto.pri_tcp.tcpsi_state!=TSI_S_LISTEN) return -1;
+#else
+    int listening=0;
+    size=sizeof(listening);
+    if (getsockopt(fd,SOL_SOCKET,SO_ACCEPTCONN,&listening,&size)<0 || !listening) return -1;
+#endif
+    sockaddr_in local{};
+    size=sizeof(local);
+    if (getsockname(fd,reinterpret_cast<sockaddr*>(&local),&size)<0 || size!=sizeof(local) ||
+        local.sin_family!=AF_INET || local.sin_addr.s_addr!=htonl(INADDR_LOOPBACK)) return -1;
+    return fcntl(fd,F_SETFD,FD_CLOEXEC)==0?fd:-1;
+}
 #endif
 
 // Only std.net generates these operations. Each execution owns its registry.
@@ -501,6 +540,15 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
 #if defined(__unix__) || defined(__APPLE__)
     if ((op==25)!=(budget.range!=nullptr)) return {2};
     if ((op==20 || op==23)!=(commit!=nullptr) || (commit && !source.retain)) return {2};
+    if (op==26) {
+        Socket s(take_local_listener(),true);
+        if (s.fd<0) return {2};
+        s.timeout=std::chrono::milliseconds(token);
+        if (!ctx) ctx=std::make_shared<Registry>();
+        s.reactor=std::make_unique<Reactor>();
+        if (!s.reactor->ready.listen(s.fd,ctx->next)) return {2};
+        return ctx->insert(std::move(s));
+    }
     if (op==0 || op==6) {
         const auto timeout=op==6?token>>16:0;
         if (op==6) token&=65535;
