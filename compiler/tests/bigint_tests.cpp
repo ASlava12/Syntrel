@@ -195,6 +195,26 @@ void lifetimes() {
     check(interpret(calls,"caller",{big(77)},ExecutionLimits{1000,16,65536,16})==big(77),"callee payload released on return");
     rejects("E_LIMIT",[&]{interpret(calls,"caller",{big(77)},ExecutionLimits{1000,16,65536,8});});
 }
+void arithmetic_literals() {
+    for (auto kind:{Op::Add,Op::Sub}) {
+        auto inst=op(1,A,kind,{0});
+        inst.literal=big(-129);
+        Function f{"calc",{{0,A}},A,{{{},{inst},ret(1)}},site};
+        auto m=VerifiedModule::verify({{f}});
+        check(interpret(m,"calc",{big(129)})==big(kind==Op::Add?0:258),"signed literal arithmetic");
+        VerifyLimits limits;
+        limits.bigint_bits=8;
+        rejects("E_LIMIT",[&]{VerifiedModule::verify({{f}},limits);});
+        auto& bad=f.blocks[0].instructions[0];
+        bad.operands={0,0};
+        rejects("E_MIR",[&]{VerifiedModule::verify({{f}});});
+        bad.operands={0};
+        bad.literal=u32(1);
+        rejects("E_MIR",[&]{VerifiedModule::verify({{f}});});
+        f.parameters[0].type=f.result=bad.result.type=U32;
+        rejects("E_MIR",[&]{VerifiedModule::verify({{f}});});
+    }
+}
 void literal_comparisons() {
     auto compare=op(1,B,Op::Less,{0});
     compare.literal=big(-129);
@@ -247,7 +267,7 @@ void conversions() {
 }
 int main() {
     try {
-        representation(); small_oracle(); python_oracle(); limits(); lifetimes(); literal_comparisons(); conversions();
+        representation(); small_oracle(); python_oracle(); limits(); lifetimes(); arithmetic_literals(); literal_comparisons(); conversions();
         std::cout<<"Arbitrary Int: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

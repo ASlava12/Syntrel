@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <limits>
 #include <new>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -16,6 +17,7 @@ namespace {
 using Word=uint32_t;
 using Wide=uint64_t;
 using Magnitude=std::vector<Word>;
+using Words=std::span<const Word>;
 using lang::maximum_bigint_bits;
 struct Number {
     bool neg{};
@@ -42,13 +44,13 @@ uint32_t signed_bits(const Number& n) {
     return bits+static_cast<uint32_t>(!n.neg || !power_of_two(n.mag));
 }
 uint64_t payload(uint32_t bits) { return ((static_cast<uint64_t>(bits)+63)/64)*8; }
-int compare_mag(const Magnitude& a,const Magnitude& b) {
+int compare_mag(Words a,Words b) {
     if (a.size()!=b.size()) return a.size()<b.size()?-1:1;
     for (std::size_t i=a.size();i>0;--i)
         if (a[i-1]!=b[i-1]) return a[i-1]<b[i-1]?-1:1;
     return 0;
 }
-Magnitude add_mag(const Magnitude& a,const Magnitude& b) {
+Magnitude add_mag(Words a,Words b) {
     Magnitude out(std::max(a.size(),b.size()),0);
     Wide carry=0;
     for (std::size_t i=0;i<out.size();++i) {
@@ -60,7 +62,7 @@ Magnitude add_mag(const Magnitude& a,const Magnitude& b) {
     return out;
 }
 // Preconditions: a >= b, nonnegative magnitudes.
-void sub_in_place(Magnitude& a,const Magnitude& b) {
+void sub_in_place(Magnitude& a,Words b) {
     Wide borrow=0;
     for (std::size_t i=0;i<a.size();++i) {
         Wide sub=borrow+(i<b.size()?b[i]:0u);
@@ -70,19 +72,21 @@ void sub_in_place(Magnitude& a,const Magnitude& b) {
     }
     trim(a);
 }
-Magnitude sub_mag(const Magnitude& a,const Magnitude& b) {
-    auto out=a; sub_in_place(out,b); return out;
+Magnitude sub_mag(Words a,Words b) {
+    Magnitude out(a.begin(),a.end()); sub_in_place(out,b); return out;
 }
 void increment(Magnitude& a) {
     for (auto& w:a) { ++w; if (w) return; }
     a.push_back(1);
 }
-Number add(const Number& a,const Number& b,bool subtract=false) {
-    bool bn=(b.neg!=subtract) && !b.mag.empty();
-    if (a.neg==bn) return {a.neg,add_mag(a.mag,b.mag)};
-    auto order=compare_mag(a.mag,b.mag);
+Number add_words(const Number& a,bool negative,Words b) {
+    if (a.neg==negative) return {a.neg,add_mag(a.mag,b)};
+    auto order=compare_mag(a.mag,b);
     if (!order) return {};
-    return order>0?Number{a.neg,sub_mag(a.mag,b.mag)}:Number{bn,sub_mag(b.mag,a.mag)};
+    return order>0?Number{a.neg,sub_mag(a.mag,b)}:Number{negative,sub_mag(b,a.mag)};
+}
+Number add(const Number& a,const Number& b,bool subtract=false) {
+    return add_words(a,(b.neg!=subtract) && !b.mag.empty(),b.mag);
 }
 int compare_number(const Number& a,const Number& b) {
     if (a.neg!=b.neg) return a.neg?-1:1;
@@ -367,6 +371,10 @@ syntrel_big* syntrel_big_unary(syntrel_big_context* ctx,int32_t op,const syntrel
         if (op==SYNTREL_BIG_NOT) return make(ctx,bitwise(a->number,nullptr,op));
         return fail(ctx,SYNTREL_INTERNAL);
     });
+}
+syntrel_big* syntrel_big_add_constant(syntrel_big_context* ctx,const syntrel_big* a,int32_t negative,
+                                      uint32_t count,const uint32_t* words) {
+    return guarded(ctx,[&]{return make(ctx,add_words(a->number,negative!=0,{words,count}));});
 }
 syntrel_big* syntrel_big_binary(syntrel_big_context* ctx,int32_t op,const syntrel_big* a,const syntrel_big* b) {
     return guarded(ctx,[&]()->syntrel_big* {

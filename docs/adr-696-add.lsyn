@@ -1,0 +1,10 @@
+from std import numbers
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    var n = numbers.parse_int(args[0]).value_or(0)
+    val rounds = args[1].parse_int::[UInt[64]]().value_or(0)
+    for i in range(0 as UInt[64], rounds):
+        n += 1
+    console.write_line(f"{n}")?
+    return Ok(ExitStatus(0))

@@ -40,6 +40,10 @@ syntrel_big* syntrel_big_from_bits(syntrel_big_context*,uint32_t width,int32_t i
 syntrel_big* syntrel_big_decode(syntrel_big_context*,const uint8_t* bytes,uint64_t size,uint64_t* offset);
 int32_t syntrel_big_encode(const syntrel_big*,uint8_t* bytes,uint64_t capacity);
 syntrel_big* syntrel_big_unary(syntrel_big_context*,int32_t op,const syntrel_big*);
+/* Compiler-verified magnitude in least-significant word first order.
+ * The sign includes subtraction. The caller checks the source literal width. */
+syntrel_big* syntrel_big_add_constant(syntrel_big_context*,const syntrel_big*,int32_t negative,
+                                      uint32_t count,const uint32_t* words);
 syntrel_big* syntrel_big_binary(syntrel_big_context*,int32_t op,const syntrel_big*,const syntrel_big*);
 syntrel_big* syntrel_big_shift(syntrel_big_context*,int32_t left,const syntrel_big*,uint64_t count);
 /* Bounded mathematical successor. The result is within the endpoint

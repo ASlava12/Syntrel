@@ -46,6 +46,26 @@ with tempfile.TemporaryDirectory() as work:
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         assert run(*cmd) == output
 
+    # Exercise carry, borrow, cancellation and sign changes across limb boundaries.
+    offsets = (0, 1, 2**32 - 1, 2**64, 2**128 + 7, 2**257 - 1)
+    lines = ["function calc(x: Int) -> Result[Unit, ConsoleError]:"]
+    for n in offsets:
+        for expr in (f"x + {n}", f"{n} + x", f"x - {n}", f"{n} - x"):
+            lines.append(f'    console.write_line(f"{{{expr}}}")?')
+    lines.extend(["    var y = x + 1 - 2 + 3", "    y += 4294967295", "    y -= 4294967297",
+                  '    console.write_line(f"{y}")?', "    return Ok(())", ""])
+    values = []
+    for x in sorted({sign * n + delta for n in offsets for sign in (-1, 1) for delta in (-1, 0, 1)}):
+        lines.append(f"calc({x})?")
+        for n in offsets:
+            values.extend((x + n, n + x, x - n, n - x))
+        values.append(x)
+    source.write_text("\n".join(lines) + "\n")
+    output = "".join(f"{n}\n" for n in values).encode()
+    run(cli, "build", source, app)
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        assert run(*cmd) == output
+
     rng = random.Random(338)
     widths = (1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 65535, 65536, 65537, 131073)
     numbers = [(1 << n) + rng.getrandbits(n) for n in widths]

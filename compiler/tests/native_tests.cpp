@@ -2259,7 +2259,23 @@ function length_preserves_evaluation() -> UInt[64]:
 void ergonomic_native(NativeOptimization optimization) {
     auto literals=source_program(R"LANG(function fits(value: Int) -> Bool:
     return 200 >= value
+function offset(value: Int) -> Int:
+    return value - 128
 )LANG");
+    Loaded offset(literals,"offset",optimization);
+    ExecutionLimits room;
+    room.bigint_live_bytes=16;
+    check(interpret(literals,"offset",{big("127")},room)==big("-1"),"only operand and result occupy live payload");
+    compare(literals,offset,{big("127")},room);
+    room.bigint_live_bytes=15;
+    compare(literals,offset,{big("127")},room);
+    room.bigint_live_bytes=16;
+    room.bigint_bits=8;
+    check(!std::holds_alternative<Value>(capture([&]{return interpret(literals,"offset",{big("127")},room);})),
+          "subtraction checks original positive literal width before negating");
+    compare(literals,offset,{big("127")},room);
+    room.bigint_bits=9;
+    compare(literals,offset,{big("-129")},room);
     Loaded fits(literals,"fits",optimization);
     ExecutionLimits limited;
     limited.bigint_live_bytes=8;

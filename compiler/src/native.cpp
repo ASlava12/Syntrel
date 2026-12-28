@@ -2653,13 +2653,30 @@ class Generator {
     llvm::Value* big_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
                                const std::unordered_map<Reg,Type>& types,llvm::Value* error_site,
                                std::uint32_t location,Type return_type) {
+        if (inst.literal) {
+            const auto& bits=inst.literal->bits;
+            auto* limit=runtime("syntrel_big_context_bits",i32(),{ptr()},{runtime_context_});
+            guard(b_.CreateICmpUGE(limit,b_.getInt32(bits.getBitWidth())),
+                  error_site,location,SYNTREL_BIGINT_BITS,return_type);
+            if (inst.op==Op::Add || inst.op==Op::Sub) {
+                auto mag=bits.isNegative()?-bits:bits;
+                auto width=mag.getActiveBits();
+                std::vector<std::uint32_t> words;
+                for (unsigned i=0;i<width;i+=32)
+                    words.push_back(mag.extractBitsAsZExtValue(std::min(32u,width-i),i));
+                llvm::Constant* data=null();
+                if (!words.empty()) {
+                    auto* init=llvm::ConstantDataArray::get(context_,words);
+                    data=new llvm::GlobalVariable(module_,init->getType(),true,llvm::GlobalValue::PrivateLinkage,init,"add.magnitude");
+                }
+                bool negative=width && (bits.isNegative()!=(inst.op==Op::Sub));
+                auto* value=runtime("syntrel_big_add_constant",ptr(),{ptr(),ptr(),i32(),i32(),ptr()},
+                                    {runtime_context_,args[0],b_.getInt32(negative),b_.getInt32(words.size()),data});
+                return checked_big(value,error_site,location,return_type);
+            }
+        }
         switch (inst.op) {
         case Op::Equal:case Op::NotEqual:case Op::Less:case Op::LessEqual:case Op::Greater:case Op::GreaterEqual: {
-            if (inst.literal) {
-                auto* limit=runtime("syntrel_big_context_bits",i32(),{ptr()},{runtime_context_});
-                guard(b_.CreateICmpUGE(limit,b_.getInt32(inst.literal->bits.getBitWidth())),
-                      error_site,location,SYNTREL_BIGINT_BITS,return_type);
-            }
             auto* order=inst.literal?compare_big_constant(args[0],inst.literal->bits):
                 runtime("syntrel_big_compare",i32(),{ptr(),ptr()},{args[0],args[1]});
             auto predicate=inst.op==Op::Equal?llvm::CmpInst::ICMP_EQ:

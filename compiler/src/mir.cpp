@@ -904,7 +904,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
     } else if (inst.joins.checked) fail("unexpected task joins",s);
     if (inst.op!=Op::TaskGroup && !inst.task_callees.empty()) fail("unexpected task targets",s);
     if (inst.op!=Op::Constant && inst.literal && !has_pattern_operand(inst.op) &&
-        inst.op!=Op::Equal && inst.op!=Op::NotEqual && !is_ordering(inst.op) &&
+        inst.op!=Op::Add && inst.op!=Op::Sub && inst.op!=Op::Equal && inst.op!=Op::NotEqual && !is_ordering(inst.op) &&
         inst.op!=Op::FindAnyByte && inst.op!=Op::SkipAnyByte)
         fail("literal attached to non-constant instruction",s);
     if (inst.op != Op::Call && inst.op!=Op::FunctionRef && inst.op!=Op::ClosureCreate && !inst.callee.empty()) fail("callee attached to non-call instruction", s);
@@ -1106,12 +1106,21 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
             || !inst.index || *inst.index>=args[0].elements[*inst.variant].elements.size()) fail("invalid enum payload projection",s);
         expect(inst.result.type,args[0].elements[*inst.variant].elements[*inst.index],s);
         break;
-    case Op::Add:
-        if (args.size()==2 && (args[0].is_blob() || args[0].is_list())) {
+    case Op::Add: case Op::Sub:
+        if (inst.literal) {
+            arity(1);
+            if (!args[0].is_big_integer()) fail("literal arithmetic requires Int",s);
+            expect(inst.result.type,args[0],s);
+            expect(inst.literal->type,args[0],s);
+            if (!inst.literal->well_formed()) fail("invalid arithmetic literal",s);
+            check_literal_bits(*inst.literal,limits,s);
+            break;
+        }
+        if (inst.op==Op::Add && args.size()==2 && (args[0].is_blob() || args[0].is_list())) {
             expect(args[1],args[0],s);expect(inst.result.type,args[0],s);break;
         }
         [[fallthrough]];
-    case Op::Sub: case Op::Mul: case Op::FloatDiv: case Op::FloatPower:
+    case Op::Mul: case Op::FloatDiv: case Op::FloatPower:
     case Op::FloorDiv: case Op::Mod: case Op::BitAnd: case Op::BitOr: case Op::BitXor:
         arity(2);
         if (inst.op==Op::FloatPower && !args[0].is_float()) fail("floating power requires Float operands",s);

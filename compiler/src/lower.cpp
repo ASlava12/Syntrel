@@ -775,6 +775,14 @@ private:
         remove(base);remove(exponent);
         return result;
     }
+    static bool literal_arithmetic(ExprKind kind,const Type& type,const Expression& rhs) {
+        return (kind==ExprKind::Add || kind==ExprKind::Sub) && type.is_big_integer() && rhs.kind==ExprKind::Literal;
+    }
+    Slot arithmetic_constant(ExprKind kind,Slot lhs,const Expression& rhs,const Span& at) {
+        auto result=operation(opcode(kind),rhs.type,{lhs},at);
+        output_.blocks.at(state_.block).instructions.back().literal=rhs.literal;
+        return result;
+    }
     Slot compound_value(ExprKind kind,const Type& type,Slot lhs,Slot rhs,const Span& at) {
         if (kind==ExprKind::Power) return power(lhs,rhs,at);
         return operation(opcode(kind),type,{lhs,rhs},at);
@@ -841,7 +849,9 @@ private:
                 }
                 if (e.kind==ExprKind::PrefixChain) {
                     if (step.kind!=ExprKind::Pos) result=operation(opcode(step.kind),e.type,{result},step.span);
-                } else result=operation(opcode(step.kind),e.type,{result,expr(e.args[i+1])},step.span);
+                } else if (literal_arithmetic(step.kind,e.type,e.args[i+1]))
+                    result=arithmetic_constant(step.kind,result,e.args[i+1],step.span);
+                else result=operation(opcode(step.kind),e.type,{result,expr(e.args[i+1])},step.span);
             }
             return result;
         }
@@ -891,6 +901,12 @@ private:
             return value;
         }
         default: {
+            if (e.args.size()==2) {
+                if (literal_arithmetic(e.kind,e.type,e.args[1]))
+                    return arithmetic_constant(e.kind,expr(e.args[0]),e.args[1],e.span);
+                if (e.kind==ExprKind::Add && literal_arithmetic(e.kind,e.type,e.args[0]))
+                    return arithmetic_constant(e.kind,expr(e.args[1]),e.args[0],e.span);
+            }
             auto op=opcode(e.kind);
             const bool equality=op==Op::Equal || op==Op::NotEqual;
             const bool comparison=(equality && e.args[0].type.is_blob()) ||
@@ -1716,8 +1732,14 @@ private:
             return;
         }
         auto prepared=prepare_place(statement_place(s),compound.has_value());
-        auto value=expr(s.expressions[0]);
-        if (compound) value=compound_value(*compound,prepared.type,*prepared.leaf,value,s.span);
+        const auto& rhs=s.expressions[0];
+        Slot value;
+        if (compound && literal_arithmetic(*compound,prepared.type,rhs))
+            value=arithmetic_constant(*compound,*prepared.leaf,rhs,s.span);
+        else {
+            value=expr(rhs);
+            if (compound) value=compound_value(*compound,prepared.type,*prepared.leaf,value,s.span);
+        }
         std::vector<Update> updates{{std::move(prepared),value}};
         write_back(updates,s.span);
     }
