@@ -5,7 +5,6 @@ from std import ip, uri
 const HEADER_NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
 
 const HOST = HEADER_NAME + b"._"
-const COLON = b":"[0]
 const CR = b"\r"[0]
 const LF = b"\n"[0]
 
@@ -16,10 +15,9 @@ function printable_ascii() -> Bytes:
     return values.to_bytes()
 
 const PRINTABLE = printable_ascii()
-const FIELD_VALUE = PRINTABLE + b"\t"
 
 public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Text]:
-    # FIELD_VALUE guarantees printable ASCII and HTAB up to CR or EOF.
+    # std.fields guarantees printable ASCII and HTAB up to CR or EOF.
     val start = raw.skip_any(b" \t", begin)
     val stop = raw.find_any(b" \t/@#?\r", start).value_or(end)
     if stop == start or raw.skip_any(b" \t", stop) != end:
@@ -41,19 +39,6 @@ public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> 
     if raw.skip_any(HOST, start) != host_end:
         return None
     return Some(raw[start:host_end].decode_utf8().ok()?.ascii_lower())
-
-# Connection is a comma-separated list. Inspect only candidates of length five.
-public function has_close(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Bool:
-    var cursor = start
-    while cursor < end:
-        val first = raw.skip_any(b" \t", cursor)
-        val stop = raw.find(b",", first, end).value_or(end)
-        if stop - first >= 5 and raw.eq_ignore_ascii_case(b"close", first, first + 5) and raw.skip_any(b" \t", first + 5) == stop:
-            return true
-        if stop == end:
-            break
-        cursor = stop + 1
-    return false
 
 # Absolute-form requests on this cleartext origin server never open an upstream connection.
 function absolute(borrow target: Bytes) -> Option[(Text, Text)]:
@@ -92,12 +77,3 @@ public function request_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64], 
     val origin = uri.parse_origin(raw[target:target_end])?
     val path = origin.path.decode_utf8().ok()?
     return Some((method, path, line_end + 2, None))
-
-public function field_bounds(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Option[(UInt[64], UInt[64])]:
-    val colon = raw.skip_any(HEADER_NAME, start)
-    if colon == start or colon >= end or raw[colon] != COLON:
-        return None
-    val stop = raw.skip_any(FIELD_VALUE, colon + 1)
-    if stop > end or (stop != end and (end - stop <= 2 or raw[stop] != CR or raw[stop + 1] != LF)):
-        return None
-    return Some((colon, stop))

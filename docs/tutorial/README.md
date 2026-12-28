@@ -1630,6 +1630,35 @@ syntrel start examples/resolve.lsyn 'https://example.org/a/b?q' '../v1' '#page' 
 
 Последняя ссылка меняет хост на `cdn.example.org`. Программа только печатает адреса. Если клиенту разрешены запросы к определённым узлам, проверяйте схему и адрес назначения после разрешения ссылки.
 
+### Как описать поля текстового протокола
+
+Если сообщение содержит строки `Имя: значение`, разделённые CRLF, опишите их через `std.fieldgen`. Программа ниже печатает исходный код модуля Syntrel.
+
+```lsyn
+from std.fieldgen import Field, Rule, generate
+
+val rules = [Field("CSeq", Rule.Capture), Field("User-Agent", Rule.Optional)]
+match generate(rules):
+    case Ok(source):
+        console.write_line("module headers\nfrom std import fields\n")?
+        console.write_line(source)?
+    case Err(reason):
+        console.write_line(reason)?
+```
+
+Сохраните вывод в `headers.lsyn` рядом с программой, которая вызывает `headers.parse_fields(data, begin, end)`. Передайте границы блока без стартовой строки и завершающего CRLF. При успехе поля `field_cseq` и `field_user_agent` содержат границы значений в исходном буфере. Для второго поля они обёрнуты в Option. Пробелы после двоеточия входят в значение.
+
+| Правило | Проверка |
+| --- | --- |
+| `Capture` и `Optional` | Ровно одно или не более одного вхождения с сохранением границ |
+| `RequiredOnce` и `Unique` | Те же ограничения на число вхождений без сохранения значения |
+| `HasToken("close")` | Наличие отдельного элемента в списках через запятую, без учёта регистра |
+| `Allow` и `Reject` | Разрешить любое число вхождений или запретить поле |
+
+По умолчанию неизвестные поля проходят синтаксическую проверку. Для закрытого списка укажите `reject_unknown = true`. Имена и искомые токены допускают латинские буквы ASCII, цифры и дефис. Профиль значений ограничен печатными символами ASCII и табуляцией. Переносы внутри значения не поддерживаются.
+
+Полный пример включает [описание полей RTSP](../../examples/protocol/standards/rtsp_profile.lsyn), [сгенерированный модуль](../../examples/protocol/standards/rtsp_fields.lsyn) и [проверку строки запроса и номера CSeq](../../examples/protocol/standards/rtsp.lsyn).
+
 ### Как задать правила заголовков HTTP/1.1
 
 В Edge профиль запроса задаётся в [request.lsyn](../../examples/edge/http/contract/request.lsyn). Вызов `http1()` добавляет проверку Host и Connection и отклоняет поля, объявляющие тело запроса. Для собственного профиля можно дополнить список правил.

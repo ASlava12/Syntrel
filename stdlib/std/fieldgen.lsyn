@@ -1,0 +1,112 @@
+module std.fieldgen
+from std import text
+from std.collections import Set
+
+public enum Rule:
+    Allow
+    Reject
+    Unique
+    RequiredOnce
+    Capture
+    Optional
+    HasToken(token: Text)
+
+public struct Field:
+    name: Text
+    rule: Rule
+
+function valid(borrow key: Bytes) -> Bool:
+    return not key.is_empty() and key.skip_any(b"abcdefghijklmnopqrstuvwxyz0123456789-") == key.byte_length()
+
+# Names consist only of ASCII letters, digits and hyphens. Prefixing avoids
+# keywords and replacing hyphens is injective because '_' is outside NAME.
+function identifier(name: Text) -> Text:
+    var parts: List[Text] = []
+    for part in text.split(name, "-"):
+        parts.append(part)
+    return "field_" + "_".join(parts)
+
+## Emit declarations for a module importing std.fields. Input excludes final CRLF.
+public function generate(borrow rules: List[Field], reject_unknown: Bool = false) -> Result[Text, Text]:
+    var names: Set[Text] = Set()
+    var members: List[Text] = []
+    var values: List[Text] = []
+    var locals: List[Text] = []
+    var branches: List[Text] = []
+    var checks: List[Text] = []
+    for (i, field) in enumerate(rules):
+        val name = field.name.ascii_lower()
+        val key = name.encode_utf8()
+        if not valid(key):
+            return Err(f"invalid field name at index {i}")
+        if not names.add(name):
+            return Err(f"duplicate rule for {name}")
+        val id = identifier(name)
+        val keyword = if i == 0:
+            "if"
+        else:
+            "elif"
+        branches.append(f"        {keyword} width == {key.byte_length()} and raw.eq_ignore_ascii_case(b\"{name}\", start, colon):")
+        match field.rule:
+            case Rule.Reject:
+                branches.append("            return None")
+            case Rule.Allow:
+                branches.append("            ignore width")
+            case Rule.HasToken(value):
+                val token = value.ascii_lower()
+                if not valid(token.encode_utf8()):
+                    return Err(f"invalid token for {name}")
+                members.append(f"    {id}: Bool")
+                values.append(id)
+                locals.append(f"    var {id} = false")
+                branches.append(f"            {id} = {id} or fields.contains_token(raw, colon + 1, stop, b\"{token}\")")
+            case Rule.Capture | Rule.Optional:
+                locals.append(f"    var {id}: Option[fields.Span] = None")
+                branches.append(f"            if {id}.is_some():")
+                branches.append("                return None")
+                branches.append(f"            {id} = Some(fields.Span(colon + 1, stop))")
+                if field.rule == Rule.Capture:
+                    members.append(f"    {id}: fields.Span")
+                    values.append(id + "?")
+                else:
+                    members.append(f"    {id}: Option[fields.Span]")
+                    values.append(id)
+            case Rule.Unique | Rule.RequiredOnce:
+                locals.append(f"    var seen_{i} = false")
+                branches.append(f"            if seen_{i}:")
+                branches.append("                return None")
+                branches.append(f"            seen_{i} = true")
+                if field.rule == Rule.RequiredOnce:
+                    checks.append(f"    if not seen_{i}:")
+                    checks.append("        return None")
+    if reject_unknown and not rules.is_empty():
+        branches.append("        else:")
+        branches.append("            return None")
+    var lines: List[Text] = []
+    var result = "Unit"
+    var output = "()"
+    if not members.is_empty():
+        result = "Fields"
+        output = "Fields(" + ", ".join(values) + ")"
+        lines = ["public struct Fields:"] + members + [""]
+    lines.append(f"public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[{result}]:")
+    lines.append("    if begin > end or end > raw.byte_length():")
+    lines.append("        return None")
+    if reject_unknown and rules.is_empty():
+        lines.append("    if begin != end:")
+        lines.append("        return None")
+        lines.append("    return Some(())")
+        return Ok("\n".join(lines))
+    lines.append("    var start = begin")
+    lines = lines + locals
+    lines.append("    while start < end:")
+    lines.append("        val (colon, stop) = fields.bounds(raw, start, end)?")
+    if not rules.is_empty():
+        lines.append("        val width = colon - start")
+    lines = lines + branches
+    lines.append("        if stop == end:")
+    lines.append("            break")
+    lines.append("        start = stop + 2")
+    lines = lines + checks
+    lines.append(f"    return Some({output})")
+    return Ok("\n".join(lines))

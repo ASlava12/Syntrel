@@ -55,6 +55,9 @@ def smoke(root, work):
     archives = root / metadata["runtime"]
     assert (root / metadata["stdlib"] / "std/json.lsyn").is_file()
     assert (root / metadata["stdlib"] / "std/reader.lsyn").is_file()
+    for module in ("fields", "fieldgen"):
+        assert (root / metadata["stdlib"] / f"std/{module}.lsyn").is_file()
+        assert f"share/syntrel/stdlib/std/{module}.lsyn" in metadata["interface_sha256"]
     assert (root / metadata["stdlib"] / "std/uri.lsyn").is_file()
     assert "share/syntrel/stdlib/std/uri.lsyn" in metadata["interface_sha256"]
     assert (root / metadata["stdlib"] / "std/ip.lsyn").is_file()
@@ -106,7 +109,10 @@ def smoke(root, work):
     generator = edge.parent / "http/contract/generate.lsyn"
     assert run(cli, "start", generator).stdout == (edge / "http1_request.lsyn").read_bytes()
     run(cli, "check", "--package", edge / "package.nlpkg", edge / "h2_local.lsyn")
-    packet = run(cli, "start", sample.parent / "protocol/standards/paths_check.lsyn").stdout
+    standards = sample.parent / "protocol/standards"
+    assert run(cli, "start", standards / "rtsp_profile.lsyn").stdout == (standards / "rtsp_fields.lsyn").read_bytes()
+    assert run(cli, "start", standards / "rtsp_check.lsyn").stdout.startswith(b"OPTIONS * RTSP/2.0\r\n")
+    packet = run(cli, "start", standards / "paths_check.lsyn").stdout
     assert packet[8:24] == bytes.fromhex("20010db8000000000000000000000001")
     run(cli, "build", sample.parent / "edge/http/reference/client.lsyn", work / "edge-client")
     rows = run(cli, "start", sample.parent / "row_totals.lsyn", stdin=b"1||2\n4|x\n\n0|-7\n", status=2)

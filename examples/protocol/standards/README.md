@@ -18,6 +18,7 @@
 | [DNS, RFC 1035 §4](https://www.rfc-editor.org/rfc/rfc1035.html#section-4), [RFC 4035 §3](https://www.rfc-editor.org/rfc/rfc4035.html#section-3), [RFC 9619](https://www.rfc-editor.org/rfc/rfc9619.html) | [Запросы и ответы QUERY](dns.lsyn), четыре секции, сжатие имён, сообщения в TCP | Другие операции, специальная обработка EDNS, проверка DNSSEC |
 | [SOCKS5, RFC 1928 §3](https://www.rfc-editor.org/rfc/rfc1928.html#section-3) | [Приветствие и выбор метода](socks.lsyn). `read_offer` проверяет наличие хотя бы одного метода | Реализация методов, запросы адресов и передача трафика |
 | [WebSocket, RFC 6455 §5](https://www.rfc-editor.org/rfc/rfc6455.html#section-5) | [Заголовок](../../edge/http/websocket/wire.lsyn) и [кадры](../../edge/http/websocket/frame.lsyn) без расширений. Чтение маскированных и немаскированных кадров, запись серверных кадров | HTTP Upgrade, сборка сообщений, проверка текста и кодов закрытия |
+| [RTSP 2.0, RFC 7826 §13.1](https://www.rfc-editor.org/rfc/rfc7826.html#section-13.1) | [Контракт полей](rtsp_profile.lsyn) и [разбор OPTIONS](rtsp.lsyn) без тела, CSeq, User-Agent и смещение следующего сообщения | Ответы, сеансы, медиапотоки, тела и остальные методы |
 | [HTTP/1.1, RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html) | [Профиль Edge на Syntrel](../../edge/http/contract/request.lsyn) для запросов без тела и [генератор парсера](../../edge/http/contract/README.md) | Полный HTTP/1.1, тела запросов и проксирование |
 
 ## Как проверить
@@ -39,10 +40,21 @@ build-lsyn/compiler/syntrel start examples/edge/http/http2/hpack_check.lsyn | he
 build-lsyn/compiler/syntrel start examples/edge/http/http2/hpack_decode_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/edge/http/http2/response_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/edge/http/websocket/check.lsyn
-ctest --test-dir build-lsyn -R '^cli_(binary_header|dns|edge_contract|edge_http)$' --output-on-failure
+build-lsyn/compiler/syntrel start examples/protocol/standards/rtsp_check.lsyn
+ctest --test-dir build-lsyn -R '^cli_(binary_header|dns|fieldgen|edge_contract|edge_http)$' --output-on-failure
 ```
 
 [Первая программа](check.lsyn) записывает в stdout подряд 48 байт NTP, 12 байт DNS, 4 байта приветствия SOCKS5 и 2 байта выбора метода. Это искусственная последовательность для сверки с [независимой упаковкой](../../../compiler/tests/cli_binary_header.py) на Python. [Вторая программа](sizes_check.lsyn) записывает 28 байт ARP и 34 байта RTP. [Третья программа](paths_check.lsyn) записывает пакет IPv6 длиной 44 байта и два отчёта RTCP длиной 52 и 8 байт. Все проверки используют локальные данные.
+
+## Пример RTSP
+
+[Программа проверки](rtsp_check.lsyn) читает два запроса из одного буфера. В первом цель равна `*`, во втором указан URI со схемой `rtsps`. Номер CSeq обязателен и содержит от одной до девяти десятичных цифр. Значение User-Agent необязательно. Пример принимает только однострочные поля ASCII без пробелов перед двоеточием. Оба поля с длиной и кодированием тела запрещены. Лимит сообщения по умолчанию составляет 16 КиБ.
+
+[Готовый парсер](rtsp_fields.lsyn) включён в поставку. После изменения контракта сравните результат генерации с ним из корня репозитория.
+
+```sh
+build-lsyn/compiler/syntrel start examples/protocol/standards/rtsp_profile.lsyn | diff - examples/protocol/standards/rtsp_fields.lsyn
+```
 
 ## Пример DNS
 

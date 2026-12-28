@@ -1,0 +1,67 @@
+module rtsp
+from std import fields, uri
+import rtsp_fields
+
+public struct Options:
+    target: Bytes
+    cseq: UInt[32]
+    user_agent: Option[Bytes]
+
+public enum Fault:
+    InvalidStart
+    TooLarge
+    Invalid
+
+function trim(borrow data: Bytes, span: fields.Span) -> Bytes:
+    val start = data.skip_any(b" \t", span.begin)
+    var end = span.end
+    while end > start and (data[end - 1] == 32 or data[end - 1] == 9):
+        end -= 1
+    return data[start:end]
+
+function valid_target(borrow raw: Bytes) -> Bool:
+    if raw == b"*":
+        return true
+    if case Some(ref) = uri.parse_absolute(raw):
+        if case Some(site) = ref.authority:
+            val scheme = ref.scheme.value_or(b"")
+            return not site.host.is_empty() and (scheme.eq_ignore_ascii_case(b"rtsp", 0, scheme.byte_length()) or scheme.eq_ignore_ascii_case(b"rtsps", 0, scheme.byte_length()))
+    return false
+
+function decode(borrow data: Bytes, start: UInt[64], end: UInt[64]) -> Option[Options]:
+    val line = data.find(b"\r\n", start, end)?
+    val prefix = b"OPTIONS "
+    val suffix = b" RTSP/2.0"
+    if line - start <= prefix.byte_length() + suffix.byte_length():
+        return None
+    val first = start + prefix.byte_length()
+    val last = line - suffix.byte_length()
+    if data[start:first] != prefix or data[last:line] != suffix:
+        return None
+    val target = data[first:last]
+    if not valid_target(target):
+        return None
+    val found = rtsp_fields.parse_fields(data, line + 2, end)?
+    val digits = trim(data, found.field_cseq)
+    if digits.is_empty() or digits.byte_length() > 9 or digits.skip_any(b"0123456789") != digits.byte_length():
+        return None
+    val seq = digits.parse_int::[UInt[32]]().ok()?
+    return Some(Options(target, seq, found.field_user_agent.map(span => trim(data, span))))
+
+## A complete first message, its next offset, or None while awaiting more bytes.
+public function scan(borrow data: Bytes, start: UInt[64] = 0, limit: UInt[64] = 16384) -> Result[Option[(Options, UInt[64])], Fault]:
+    if start > data.byte_length():
+        return Err(Fault.InvalidStart)
+    val available = data.byte_length() - start
+    val stop = if available > limit:
+        start + limit
+    else:
+        data.byte_length()
+    match data.find(b"\r\n\r\n", start, stop):
+        case None:
+            if available >= limit:
+                return Err(Fault.TooLarge)
+            return Ok(None)
+        case Some(end):
+            val message = decode(data, start, end).ok_or(Fault.Invalid)?
+            return Ok(Some((message, end + 4)))

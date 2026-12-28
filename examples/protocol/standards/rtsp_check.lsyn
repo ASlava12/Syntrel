@@ -1,0 +1,22 @@
+import rtsp
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val first = b"OPTIONS * RTSP/2.0\r\nCSeq: 1\r\n\r\n"
+    val second = b"OPTIONS rtsps://[::1]:322/a%2Fb?q RTSP/2.0\r\nUser-Agent: Test/1.0 \r\nX-Note: a:b\r\ncSeQ:\t999999999 \r\n\r\n"
+    val data = first + second
+    val split = first.byte_length()
+    val one = rtsp.Options(b"*", 1, None)
+    val two = rtsp.Options(b"rtsps://[::1]:322/a%2Fb?q", 999999999, Some(b"Test/1.0"))
+    assert rtsp.scan(data, limit = split) == Ok(Some((one, split)))
+    assert rtsp.scan(data, split) == Ok(Some((two, data.byte_length())))
+    for i in range(0 as UInt[64], second.byte_length()):
+        assert rtsp.scan(data[:split + i], split) == Ok(None)
+        assert rtsp.scan(data, split, i) == Err(rtsp.Fault.TooLarge)
+    assert rtsp.scan(b"", 1) == Err(rtsp.Fault.InvalidStart)
+    for block in [b"Other: 1", b"CSeq:", b"CSeq: \t", b"CSeq: -1", b"CSeq: +1", b"CSeq: 1234567890", b"CSeq: 1\r\ncseq: 2", b"CSeq: 1\r\nContent-Length: 1", b"CSeq: 1\r\nTransfer-Encoding: x", b"CSeq: 1\r\nUser-Agent: x\r\nUser-Agent: y", b"CSeq: 1\nX: 2", b"CSeq: 1\r\n folded", b"CSeq: 1\r\nBad\x00: x"]:
+        assert rtsp.scan(b"OPTIONS * RTSP/2.0\r\n" + block + b"\r\n\r\n") == Err(rtsp.Fault.Invalid)
+    for line in [b"OPTIONS * RTSP/1.0", b"PLAY * RTSP/2.0", b"OPTIONS /path RTSP/2.0", b"OPTIONS rtsp://host/#frag RTSP/2.0", b"OPTIONS http://host/ RTSP/2.0"]:
+        assert rtsp.scan(line + b"\r\nCSeq: 1\r\n\r\n") == Err(rtsp.Fault.Invalid)
+    stdout.write_bytes(data)?
+    return Ok(ExitStatus(0))

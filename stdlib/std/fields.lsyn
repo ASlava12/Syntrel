@@ -1,0 +1,70 @@
+module std.fields
+
+# Restricted ASCII field profile. No line folding or whitespace before ':'.
+const NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
+
+function alphabet() -> Bytes:
+    var values = array.fill(0 as UInt[8], 95)
+    for byte in range(32 as UInt[8], 127):
+        values[byte - 32] = byte
+    return values.to_bytes() + b"\t"
+
+const VALUE = alphabet()
+
+public struct Span:
+    begin: UInt[64]
+    end: UInt[64]
+
+# The usual window ends at CR or EOF. Keep arbitrary subranges independent
+# of bytes beyond the caller's end, even when followed by printable data.
+function skip(borrow raw: Bytes, borrow alphabet: Bytes, start: UInt[64], end: UInt[64]) -> UInt[64]:
+    var i = start
+    while i < end and alphabet.find(raw[i].to_be_bytes(), 0).is_some():
+        i += 1
+    return i
+
+## Field values retain whitespace. Offsets refer to the caller's byte buffer.
+public function bounds(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Option[(UInt[64], UInt[64])]:
+    if start >= end or end > raw.byte_length():
+        return None
+    val bounded = end < raw.byte_length() and raw[end] != 13
+    val colon = if bounded:
+        skip(raw, NAME, start, end)
+    else:
+        raw.skip_any(NAME, start)
+    if colon == start or colon >= end or raw[colon] != 58:
+        return None
+    val stop = if bounded:
+        skip(raw, VALUE, colon + 1, end)
+    else:
+        raw.skip_any(VALUE, colon + 1)
+    if stop > end or (stop != end and (end - stop <= 2 or raw[stop] != 13 or raw[stop + 1] != 10)):
+        return None
+    return Some((colon, stop))
+
+## Match a whole item of a comma-separated ASCII token list, ignoring case.
+public function contains_token(borrow raw: Bytes, start: UInt[64], end: UInt[64], borrow token: Bytes) -> Bool:
+    if token.is_empty() or end > raw.byte_length():
+        return false
+    val bounded = end < raw.byte_length() and raw[end] != 13
+    var cursor = start
+    while cursor < end:
+        val first = if bounded:
+            skip(raw, b" \t", cursor, end)
+        else:
+            raw.skip_any(b" \t", cursor)
+        if first >= end:
+            return false
+        val stop = raw.find(b",", first, end).value_or(end)
+        if stop - first >= token.byte_length():
+            val after = first + token.byte_length()
+            if raw.eq_ignore_ascii_case(token, first, after):
+                if bounded:
+                    if skip(raw, b" \t", after, end) == stop:
+                        return true
+                elif raw.skip_any(b" \t", after) == stop:
+                    return true
+        if stop == end:
+            break
+        cursor = stop + 1
+    return false
