@@ -1,0 +1,12 @@
+{
+  "magic": "T1",
+  "length": "u32be",
+  "max_payload": 1048576,
+  "fields": [
+    {"name": "version", "kind": "u8"},
+    {"name": "sequence", "kind": "u32be"},
+    {"name": "temperature", "kind": "i16le"},
+    {"name": "station", "kind": "text16be"},
+    {"name": "sample", "kind": "bytes32le"}
+  ]
+}

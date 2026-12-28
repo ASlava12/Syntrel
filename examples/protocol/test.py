@@ -1,6 +1,7 @@
 """Generate and execute codecs against an independent byte-level oracle."""
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,100 @@ function main() -> Result[ExitStatus, ConsoleError]:
     subprocess.run([tmp / "check"], check=True)
 
 
+def run_modes(tmp, source):
+    main = tmp / "check.lsyn"
+    main.write_text(source)
+    for mode in ("start", "start-jit"):
+        subprocess.run([cli, mode, main], check=True)
+    subprocess.run([cli, "build", "-O2", main, tmp / "check"], check=True)
+    subprocess.run([tmp / "check"], check=True)
+
+
+def typed(tmp, generator):
+    path = folder / "telemetry.json"
+    code = subprocess.check_output([generator, path])
+    assert code == (folder / "wire.lsyn").read_bytes()
+    assert code == subprocess.check_output([cli, "start", folder / "generate.lsyn", path])
+    (tmp / "wire.lsyn").write_bytes(code)
+    assert subprocess.check_output([cli, "start", folder / "telemetry.lsyn"]).decode() == "Север -125\n"
+
+    station = "雪🌡".encode()
+    sample = b"\0\xffT1"
+    fixed = struct.pack(">BI", 254, 0x01020304) + struct.pack("<h", -125)
+    body = fixed + struct.pack(">H", len(station)) + station + struct.pack("<I", len(sample)) + sample
+    packet = b"T1" + struct.pack(">I", len(body)) + body
+    run_modes(tmp, f'''import wire
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val expected = wire.Message(254, 16909060, -125, "雪🌡", {literal(sample)})
+    val packet = {literal(packet)}
+    val data = {literal(body)}
+    assert wire.encode(expected) == Some(packet)
+    assert wire.decode(packet) == Ok(expected)
+    assert wire.decode(packet + packet) == Err(wire.Fault.Invalid)
+    assert wire.decode(b"XX" + packet[2:]) == Err(wire.Fault.Invalid)
+    assert wire.decode_body(data) == Some(expected)
+    for i in range(0 as UInt[64], data.byte_length()):
+        assert wire.decode_body(data[:i]) == None
+    assert wire.decode_body(data + b"x") == None
+    assert wire.decode_body(data[:9] + b"\\xff" + data[10:]) == None
+    assert wire.decode_body(data[:16] + b"\\xff\\xff\\xff\\xff") == None
+    var decoder = wire.Decoder()
+    for i in range(0 as UInt[64], packet.byte_length()):
+        assert wire.decode(packet[:i]) == Err(wire.Fault.Invalid)
+        assert decoder.push_message(packet[:i]) == Ok(None)
+        assert decoder.push_message(packet[i:] + packet) == Ok(Some((expected, packet)))
+    assert decoder.push_message(b"T1\\x00\\x00\\x00\\x01x" + packet) == Err(wire.Fault.Invalid)
+    val empty = wire.Message(0, 0, 0, "", b"")
+    assert wire.decode_body({literal(bytes(13))}) == Some(empty)
+    var text = "a"
+    for i in range(0 as UInt[64], 16 as UInt[64]):
+        text = text + text
+    assert wire.encode(wire.Message(0, 0, 0, text, b"")) == None
+    return Ok(ExitStatus(0))
+''')
+
+    # Generate independent fixed-width golden vectors, including signed minima.
+    fields, values, raw = [], [], bytearray()
+    for bits in (8, 16, 32, 64):
+        for signed in (False, True):
+            for order in ([""] if bits == 8 else ["be", "le"]):
+                kind = ("i" if signed else "u") + str(bits) + order
+                fields.append(dict(name="field_" + kind, kind=kind))
+                value = -(1 << (bits - 1)) if signed else (1 << bits) - 1
+                values.append(str(value))
+                raw.extend(value.to_bytes(bits // 8, "little" if order == "le" else "big", signed=signed))
+    spec = tmp / "typed.json"
+    spec.write_text(json.dumps(dict(magic="", length="u16le", max_payload=len(raw), fields=fields)))
+    (tmp / "wire.lsyn").write_bytes(subprocess.check_output([generator, spec]))
+    run_modes(tmp, f'''import wire
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val expected = wire.Message({", ".join(values)})
+    assert wire.encode(expected) == Some({literal(struct.pack("<H", len(raw)) + raw)})
+    assert wire.decode_body({literal(raw)}) == Some(expected)
+    return Ok(ExitStatus(0))
+''')
+
+    # Both variable-length kinds also work in the opposite byte orders.
+    fields = [dict(name="data", kind="bytes16be"), dict(name="size", kind="text32le")]
+    spec.write_text(json.dumps(dict(magic="", length="u16be", max_payload=9, fields=fields)))
+    (tmp / "wire.lsyn").write_bytes(subprocess.check_output([generator, spec]))
+    run_modes(tmp, '''import wire
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val value = wire.Message(b"x", "Я")
+    val body = b"\\x00\\x01x\\x02\\x00\\x00\\x00\\xd0\\xaf"
+    assert wire.encode(value) == Some(b"\\x00\\x09" + body)
+    assert wire.encode(wire.Message(b"xx", "Я")) == None
+    assert wire.decode_body(body) == Some(value)
+    return Ok(ExitStatus(0))
+''')
+
+
 with tempfile.TemporaryDirectory() as work:
     tmp = Path(work)
     generator = tmp / "generate"
@@ -68,3 +163,13 @@ with tempfile.TemporaryDirectory() as work:
     for fmt in ["u16be", "u16le", "u32be", "u32le"]:
         exercise(tmp, generator, fmt, "" if fmt.endswith("le") else "KV1",
                  65535 if "16" in fmt else 4294967295)
+
+    typed(tmp, generator)
+    field = dict(name="id", kind="u16be")
+    for bad in [[], [field, field], [dict(field, name="if")], [dict(field, name="4a")],
+                [dict(field, name="a\nb")], [dict(field, kind="u8le")], [dict(field, kind="i32")],
+                [dict(field, extra=True)], [dict(name="x")], [dict(field, kind="bytes64le")],
+                [dict(field, kind="u64be")]]:
+        path.write_text(json.dumps(dict(magic="", length="u16be", max_payload=4, fields=bad)))
+        result = subprocess.run([generator, path], capture_output=True)
+        assert result.returncode == 2 and result.stderr and not result.stdout, bad

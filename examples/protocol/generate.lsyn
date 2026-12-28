@@ -1,11 +1,152 @@
 # Generate a length-prefixed binary codec as a standalone Syntrel module.
 from std import json
+from std.collections import Set
+
+@derive(StrictDeserialize)
+struct Field:
+    name: Text
+    kind: Text
 
 @derive(StrictDeserialize)
 struct Contract:
     magic: Text
     length: Text
     max_payload: UInt[64]
+    fields: Option[List[Field]]
+
+struct Layout:
+    value_type: Text
+    wire_type: Text
+    order: Text
+    width: UInt[64]
+
+# Only fixed type spellings and byte orders may appear in generated source.
+function layout(kind: Text) -> Option[Layout]:
+    val order = if kind.ends_with("le"):
+        "le"
+    else:
+        "be"
+    val scalar = if kind == "u8" or kind == "i8":
+        kind
+    else:
+        kind.strip_suffix(order)?
+    val (base, width) = match scalar:
+        case "u8" | "i8":
+            if kind != scalar:
+                return None
+            ("8", 1 as UInt[64])
+        case "u16" | "i16" | "text16" | "bytes16":
+            ("16", 2 as UInt[64])
+        case "u32" | "i32" | "text32" | "bytes32":
+            ("32", 4 as UInt[64])
+        case "u64" | "i64":
+            ("64", 8 as UInt[64])
+        case _:
+            return None
+    val wire_type = if scalar.starts_with("i"):
+        f"Int[{base}]"
+    else:
+        f"UInt[{base}]"
+    val value_type = if scalar.starts_with("text"):
+        "Text"
+    elif scalar.starts_with("bytes"):
+        "Bytes"
+    else:
+        wire_type
+    return Some(Layout(value_type, wire_type, order, width))
+
+function valid_name(name: Text) -> Bool:
+    val raw = name.encode_utf8()
+    if raw.is_empty() or raw.skip_any(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_") == 0:
+        return false
+    if raw.skip_any(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") != raw.byte_length():
+        return false
+    val reserved = " val var function return if elif else while for in break continue pass match case do with defer unsafe ignore assert struct enum type distinct record interface extends impl extend dyn public package module private import from as init deinit borrow inout take share requires ensures effects captures invariant where comptime lazy and or not true false _ "
+    return not reserved.contains(f" {name} ")
+
+function typed(fields: List[Field], limit: UInt[64]) -> Result[Text, Text]:
+    if fields.is_empty():
+        return Err("fields must contain at least one field")
+    var names: Set[Text] = Set()
+    var declarations = ["public struct Message:"]
+    var writers: List[Text] = []
+    var readers = ["public function decode_body(borrow data: Bytes) -> Option[Message]:",
+        "    if data.byte_length() > LIMIT:",
+        "        return None",
+        "    var cursor: UInt[64] = 0"]
+    var parts: List[Text] = ["prefix(size)?"]
+    var values: List[Text] = []
+    var minimum: UInt[64] = 0
+    var variable = false
+    for (i, field) in enumerate(fields):
+        val name = field.name
+        if not valid_name(name) or not names.add(name):
+            return Err(f"invalid or duplicate field name at index {i}")
+        val item = layout(field.kind).ok_or(f"unknown kind for {name}")?
+        minimum += item.width
+        if minimum > limit:
+            return Err("fields cannot fit in max_payload")
+        declarations.append(f"    {name}: {item.value_type}")
+        val read = f"data.read_{item.order}_at::[{item.wire_type}](cursor)?"
+        val write = f"to_{item.order}_bytes()"
+        values.append(f"v{i}")
+        if item.value_type == item.wire_type:
+            parts.append(f"message.{name}.{write}")
+            readers.append(f"    val v{i} = {read}")
+            readers.append(f"    cursor += {item.width}")
+        else:
+            variable = true
+            val suffix = if item.value_type == "Text":
+                ".encode_utf8()"
+            else:
+                ""
+            writers.append(f"    val n{i} = message.{name}.byte_length()")
+            writers.append(f"    if n{i} > LIMIT - size:")
+            writers.append("        return None")
+            writers.append(f"    size += n{i}")
+            parts.append(f"n{i}.try_as::[{item.wire_type}]().ok()?.{write}")
+            parts.append(f"message.{name}{suffix}")
+            readers.append(f"    val n{i} = {read} as UInt[64]")
+            readers.append(f"    cursor += {item.width}")
+            readers.append(f"    if n{i} > data.byte_length() - cursor:")
+            readers.append("        return None")
+            val conversion = if item.value_type == "Text":
+                ".decode_utf8().ok()?"
+            else:
+                ""
+            readers.append(f"    val v{i} = data[cursor:cursor + n{i}]{conversion}")
+            readers.append(f"    cursor += n{i}")
+    val binding = if variable:
+        "var"
+    else:
+        "val"
+    val initial = f"    {binding} size: UInt[64] = {minimum}"
+    val output = ",\n        ".join(parts)
+    writers.append(f"    return Some(b\"\".join([\n        {output}]))")
+    readers.append("    if cursor != data.byte_length():")
+    readers.append("        return None")
+    val args = ", ".join(values)
+    readers.append(f"    return Some(Message({args}))")
+    val encoder = ["", "public function encode(borrow message: Message) -> Option[Bytes]:", initial]
+    val stream = [
+        "public function decode(borrow packet: Bytes) -> Result[Message, Fault]:",
+        "    if packet.byte_length() < HEADER:",
+        "        return Err(Fault.Invalid)",
+        "    val size = length(packet[:HEADER])?",
+        "    if size != packet.byte_length() - HEADER:",
+        "        return Err(Fault.Invalid)",
+        "    return decode_body(packet[HEADER:]).ok_or(Fault.Invalid)",
+        "",
+        "extend Decoder:",
+        "    function push_message(inout self: Self, chunk: Bytes) -> Result[Option[(Message, Bytes)], Fault]:",
+        "        match self.push(chunk)?:",
+        "            case None:",
+        "                return Ok(None)",
+        "            case Some((data, rest)):",
+        "                val value = decode_body(data).ok_or(Fault.Invalid)?",
+        "                return Ok(Some((value, rest)))"]
+    val code = declarations + encoder + writers + [""] + readers + [""] + stream
+    return Ok("\n".join(code))
 
 function generate(spec: Contract) -> Result[Text, Text]:
     val magic = spec.magic.encode_utf8()
@@ -82,7 +223,10 @@ function generate(spec: Contract) -> Result[Text, Text]:
         "        else:",
         "            self.body = None",
         "        return Ok(result)"]
-    return Ok("\n".join(lines))
+    val frame = "\n".join(lines)
+    if case Some(fields) = spec.fields:
+        return Ok(frame + "\n\n" + typed(fields, spec.max_payload)?)
+    return Ok(frame)
 
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:

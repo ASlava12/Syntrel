@@ -1,0 +1,21 @@
+# Build alongside wire.lsyn generated from telemetry.json.
+import wire
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val message = wire.Message(1, 16909060, -125, "Север", b"\x00\xff")
+    val packet = match wire.encode(message):
+        case Some(data):
+            data
+        case None:
+            return Ok(ExitStatus(1))
+
+    var decoder = wire.Decoder()
+    assert decoder.push_message(packet[:3]) == Ok(None)
+    match decoder.push_message(packet[3:]):
+        case Ok(Some((reading, tail))):
+            assert reading == message and tail.is_empty()
+            console.write_line(f"{reading.station} {reading.temperature}")?
+        case _:
+            return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))
