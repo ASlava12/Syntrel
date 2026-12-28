@@ -328,6 +328,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         add("syntrel_child_capture",&syntrel_child_capture);
         add("syntrel_child_capture_input",&syntrel_child_capture_input);
     }
+    add("syntrel_task_cancel_flag",&syntrel_task_cancel_flag);
     add("syntrel_task_cancelled",&syntrel_task_cancelled);
     add("syntrel_tasks_managed",&syntrel_tasks_managed);
     add("syntrel_task_context",&syntrel_task_context);

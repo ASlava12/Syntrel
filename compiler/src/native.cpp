@@ -2897,6 +2897,10 @@ class Generator {
         }
         b_.SetInsertPoint(blocks[0]);
         setup_scratch(f,reached);
+        // Task workers stay on one thread until they return. Cache only the
+        // address. Each reachable block must still observe cancellation.
+        auto* cancel_flag=code_.workers.contains(f.name)?
+            runtime("syntrel_task_cancel_flag",ptr(),{},{}):nullptr;
         // The error slot is zero on successful calls. For direct calls into
         // core only, consume a caller site on entry and restore that invariant
         // before any further calls, including callbacks into user code.
@@ -2939,8 +2943,10 @@ class Generator {
         for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n]) {
             b_.SetInsertPoint(blocks[n]);
             const auto& block=f.blocks[n];
-            if (code_.workers.contains(f.name)) {
-                auto* cancelled=runtime("syntrel_task_cancelled",i32(),{},{});
+            if (cancel_flag) {
+                auto* cancelled=b_.CreateAlignedLoad(i32(),cancel_flag,llvm::Align(4));
+                cancelled->setAtomic(llvm::AtomicOrdering::Monotonic);
+                cancelled->setVolatile(true); // Keep each cancellation point observable.
                 guard(b_.CreateICmpEQ(cancelled,status(0)),error_site,0,SYNTREL_TASK_LIMIT,f.result);
             }
             auto release_it=block.releases.begin();

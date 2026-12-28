@@ -4,6 +4,8 @@
 extern "C" {
 #endif
 uint32_t syntrel_task_cancelled(void);
+/* Non-null. Read atomically and never retain beyond the current invocation. */
+const uint32_t* syntrel_task_cancel_flag(void);
 typedef uint32_t (*syntrel_task_callback)(void*,uint32_t);
 uint32_t syntrel_tasks_run(syntrel_task_callback worker,void* context,uint32_t count);
 const void* syntrel_big_task_ops(void);

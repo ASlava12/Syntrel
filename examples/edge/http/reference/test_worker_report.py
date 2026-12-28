@@ -145,6 +145,8 @@ with tempfile.TemporaryDirectory() as work:
         verify([app, "--balance", "--paired"], (root / f"adr-733-{profile}.csv").read_text())
     for profile in ("summary", "mixed"):
         verify([app, "--balance", "--paired"], (root / f"adr-734-{profile}.csv").read_text())
+    for profile in ("headers", "mixed"):
+        verify([app, "--balance", "--paired"], (root / f"adr-735-{profile}.csv").read_text())
     for profile in ("cooldown", "warm", "nginx"):
         trial = (root / f"adr-731-{profile}.csv").read_text()
         verify([app, "--balance", "--paired"], trial)

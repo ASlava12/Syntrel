@@ -113,7 +113,7 @@ struct FileJob {
     Descriptor receive{-1}, notify{-1};
     std::mutex mutex;
     std::condition_variable decision;
-    std::atomic<bool> stop=false;
+    tasks::Cancellation stop;
     bool approved=false, writing=false;
     uint64_t size=0;
     uint64_t credits=UINT64_MAX;
@@ -133,7 +133,7 @@ struct FileJob {
         if (worker.joinable()) {
             {
                 std::lock_guard lock(mutex);
-                stop=true;
+                stop.request();
             }
             decision.notify_one();
             worker.join();
@@ -150,18 +150,18 @@ struct FileJob {
     static bool permit(void* state,uint64_t size) {
         auto& self=*static_cast<FileJob*>(state);
         std::unique_lock lock(self.mutex);
-        if (self.stop) return false;
+        if (self.stop.requested()) return false;
         self.size=size;
         self.wake('s');
-        self.decision.wait(lock,[&]{return self.approved || self.stop;});
-        return self.approved && !self.stop;
+        self.decision.wait(lock,[&]{return self.approved || self.stop.requested();});
+        return self.approved && !self.stop.requested();
     }
     void run() {
         tasks::cancellation=&stop;
         std::unique_lock lock(mutex);
         for (;;) {
-            decision.wait(lock,[&]{return submitted || stop;});
-            if (stop) break;
+            decision.wait(lock,[&]{return submitted || stop.requested();});
+            if (stop.requested()) break;
             submitted=false;
             const std::string_view input(input_owner.get(),input_size);
             lock.unlock();

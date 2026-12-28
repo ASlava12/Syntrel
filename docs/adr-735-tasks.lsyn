@@ -1,0 +1,21 @@
+from std import net
+
+function work(seed: UInt[64]) -> UInt[64]:
+    var n: UInt[64] = 0
+    var value = seed
+    while n < 8000000:
+        if value % 7 < 3:
+            value += 5
+        else:
+            value += 2
+        n += 1
+    return value
+
+for i in range(0 as UInt[64], 9 as UInt[64]):
+    val start = net.monotonic_ns()
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => work(i))
+        val second = group.spawn(() => work(i + 1))
+        (group.join(first), group.join(second))
+    val end = net.monotonic_ns()
+    stdout.write_line(f"{i},{a},{b},{end - start}")?

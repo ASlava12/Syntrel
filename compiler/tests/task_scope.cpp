@@ -235,6 +235,8 @@ int main() {
     },[&](unsigned i) {++joins;return i==0;},[&]{cancelled=true;});
     if (timed_out || !cleaned || joins!=1) return 1;
 
+    const auto* inactive=syntrel_task_cancel_flag();
+    if (!inactive || *inactive) return 5;
     struct Probe {
         std::atomic<bool> running{},stopped{};
         std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -245,13 +247,18 @@ int main() {
             while (!p.running && std::chrono::steady_clock::now()<p.deadline) std::this_thread::yield();
             return p.running?1:0;
         }
+        const auto* flag=syntrel_task_cancel_flag();
+        if (!flag) return 1;
+        auto cached=[flag] {return __atomic_load_n(flag,__ATOMIC_RELAXED);};
+        if (cached()) return 1;
         p.running=true;
-        while (!syntrel_task_cancelled() && std::chrono::steady_clock::now()<p.deadline)
+        while (!cached() && std::chrono::steady_clock::now()<p.deadline)
             std::this_thread::yield();
-        p.stopped=syntrel_task_cancelled();
+        p.stopped=cached() && syntrel_task_cancelled();
         return 0;
     };
     if (syntrel_tasks_run(worker,&probe,2) || !probe.stopped || syntrel_task_cancelled()) return 5;
+    if (syntrel_task_cancel_flag()!=inactive || *inactive) return 5;
     char path[]="group-XXXXXX";
     int fd=mkstemp(path);
     if (fd<0) return 2;

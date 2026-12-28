@@ -12,10 +12,17 @@ extern "C" uint32_t syntrel_task_cancelled() {
     return lang::tasks::cancelled();
 }
 
+extern "C" const uint32_t* syntrel_task_cancel_flag() {
+    // Functions reachable from a worker can also run on the main thread.
+    static const lang::tasks::Cancellation inactive;
+    auto* active=lang::tasks::cancellation;
+    return active?active->address():inactive.address();
+}
+
 extern "C" uint32_t syntrel_tasks_run(syntrel_task_callback worker,void* context,uint32_t count) {
     if (!worker || !context || count<2 || count>16) return SYNTREL_BAD_ARGUMENT;
     try {
-        std::atomic<bool> stop{false};
+        lang::tasks::Cancellation stop;
         bool failed[16]{};
         lang::tasks::Start start(count);
         lang::tasks::run_group(count,[&](unsigned i){
@@ -25,7 +32,7 @@ extern "C" uint32_t syntrel_tasks_run(syntrel_task_callback worker,void* context
             lang::tasks::start=nullptr;
             start.leave();
             lang::tasks::cancellation=nullptr;
-        },[&](unsigned i){return failed[i];},[&]{stop=true;start.leave();});
+        },[&](unsigned i){return failed[i];},[&]{stop.request();start.leave();});
         return SYNTREL_OK;
     } catch (...) {
         return SYNTREL_TASK_LIMIT;

@@ -366,4 +366,38 @@ foreach(mode start start-jit)
 endforeach()
 run(0 "" "^$" "${CLI}" build "${probe}" "${dir}/script")
 run(1 "" "Err[(]Invalid[)]" "${dir}/script")
+# Cancellation must reach a running loop, preserve the first error and
+# leave a direct call and a subsequent group free of stale cancellation.
+file(WRITE "${probe}" [=[enum Issue:
+    Stop
+
+function count(limit: UInt[64]) -> UInt[64]:
+    var n: UInt[64] = 0
+    while n < limit:
+        n += 1
+    return n
+
+function check(limit: UInt[64]) -> Result[UInt[64], Issue]:
+    if count(limit) > 0:
+        return Err(Issue.Stop)
+    return Ok(0)
+
+function pair(delay: UInt[64], limit: UInt[64]) -> Result[UInt[64], Issue]:
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => check(delay))
+        val second = group.spawn(() => count(limit))
+        (group.join(first)?, group.join(second))
+    return Ok(a + b)
+
+@entry
+function main():
+    assert pair(100000, 1000000000000) == Err(Issue.Stop)
+    assert count(17) == 17
+    assert pair(0, 23) == Ok(23)
+]=])
+foreach(mode start start-jit)
+    run(0 "" "^$" "${CLI}" "${mode}" "${probe}")
+endforeach()
+run(0 "" "^$" "${CLI}" build -O2 "${probe}" "${dir}/cancel")
+run(0 "" "^$" "${dir}/cancel")
 file(REMOVE_RECURSE "${dir}")

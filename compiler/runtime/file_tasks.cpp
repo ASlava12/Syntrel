@@ -8,7 +8,7 @@ namespace lang::files {
 #if defined(__unix__) || defined(__APPLE__)
 void read_group_masked(const std::string_view* paths,uint32_t count,uint32_t text_mask,uint32_t checked,
                 uint64_t maximum,uint64_t headroom,uint64_t& remaining,ReadResult* results) {
-    std::atomic<bool> stop{false};
+    tasks::Cancellation stop;
     uint64_t credits[16]{};
     const auto initial=remaining;
     if (initial!=UINT64_MAX) remaining=0;
@@ -23,7 +23,7 @@ void read_group_masked(const std::string_view* paths,uint32_t count,uint32_t tex
             // worker finished before the first propagated error.
             if (initial!=UINT64_MAX) remaining+=credits[i];
             return ((checked & (1u<<i)) && results[i].status!=SYNTREL_FILE_OK) || results[i].status>=SYNTREL_FILE_BUDGET;
-        },[&]{stop=true;});
+        },[&]{stop.request();});
     } catch (...) {
         for (uint32_t i=0;i<count;++i) results[i]={SYNTREL_FILE_MEMORY};
     }
