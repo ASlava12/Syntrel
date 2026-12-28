@@ -420,6 +420,7 @@
 - В Edge добавлен `ws_server.serve_protocols` для выбора обработчика по подпротоколу WebSocket. У каждого соединения своё типизированное состояние (ADR 799).
 - В Edge добавлены адаптер `ws.binary` для кодеков BinaryHeader, необязательное первое сообщение и пример CoAP поверх WebSocket (ADR 800).
 - В BinaryHeader появился [`@extended`](examples/protocol/README.md#расширенные-целые) для целых с двумя расширениями. На него переведены длина кадра WebSocket и опции CoAP в Edge (ADR 801).
+- В BinaryHeader добавлен `@until` для списка перед полезной нагрузкой. Пример CoAP в Edge поддерживает PUT и GET ресурса /value в пределах соединения (ADR 802).
 
 ## 0.3.2 · 25 декабря 2026
 

@@ -1859,6 +1859,17 @@ class Parser {
             };
             while (take("@")) {
                 auto attribute=name();
+                if (header && attribute.text=="until") {
+                    auto& marker=header->back().until;
+                    if (marker) fail("E_DERIVE","duplicate @until",attribute);
+                    require("(");
+                    auto value=header_constant("@until");
+                    if (value>255) fail("E_DERIVE","@until expects a byte",attribute);
+                    marker=unsigned(value);
+                    require(")");
+                    end_line();
+                    continue;
+                }
                 if (header && attribute.text=="extended") {
                     auto& ext=header->back().extended;
                     if (ext) fail("E_DERIVE","duplicate @extended",attribute);

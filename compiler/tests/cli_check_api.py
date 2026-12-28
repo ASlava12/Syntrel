@@ -454,3 +454,7 @@ public struct Sample:
     compare(extended, extended.replace("13,", "0x0d,"), 0)
     compare(extended, extended.replace("16])", "16], offset)"),
             4, "REVIEW sensor::Sample", "serialization")
+
+    marked = fixed.replace("    value: UInt[32]", "    @until(255)\n    value: List[UInt[8]]\n    @rest\n    payload: Bytes")
+    compare(marked, marked.replace("255", "0xff"), 0)
+    compare(marked, marked.replace("255", "0"), 4, "REVIEW sensor::Sample", "serialization")

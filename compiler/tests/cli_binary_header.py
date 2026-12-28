@@ -844,3 +844,62 @@ function main() -> Result[ExitStatus, ConsoleError]:
                         bad.replace("\n", "\n    ") + "\n    n: UInt[32]\n    pad: UInt[4]\n")
         result = subprocess.run([cli, "check", case], capture_output=True)
         assert result.returncode and b"E_DERIVE" in result.stderr, (bad, result.stderr)
+
+    case.write_text(r'''
+@derive(BinaryHeader)
+struct Field:
+    @length(UInt[8])
+    data: Bytes
+
+@derive(BinaryHeader)
+struct Body:
+    @until(0xff)
+    fields: List[Field]
+    @rest
+    payload: Bytes
+
+@derive(BinaryHeader)
+struct Envelope:
+    @length(UInt[8])
+    body: Body
+    tail: UInt[8]
+
+@derive(BinaryHeader)
+struct Words:
+    @until(0)
+    entries: List[UInt[16]]
+    @rest
+    text: Text
+
+@entry
+function main() -> ExitStatus:
+    assert read_Body(b"") == Some((Body([], b""), 0))
+    assert encode_Body(Body([], b"")) == Some(b"")
+    assert read_Body(b"\xff\xff") == Some((Body([], b"\xff"), 2))
+    val body = Body([Field(b"\xff"), Field(b"")], b"\xffx")
+    val raw = b"\x01\xff\x00\xff\xffx"
+    assert encode_Body(body) == Some(raw)
+    assert read_Body(raw) == Some((body, 6))
+    assert read_Body(raw[:3]) == Some((Body(body.fields, b""), 3))
+    assert scan_Body(raw, 0, 4) == Err(BodyReadError.InvalidSize)
+    assert scan_Body(raw, 0, 1) == Err(BodyReadError.InvalidSize)
+    assert scan_Body(raw, 0, 7) == Ok(None)
+    assert scan_Body(raw, 0, 6, 5) == Err(BodyReadError.TooLarge)
+    assert read_Envelope(b"\x06" + raw + b"\x07") == Some((Envelope(body, 7), 8))
+    assert scan_Envelope(b"\x01\xffx") == Err(EnvelopeReadError.InvalidSize)
+    assert encode_Words(Words([1], "")).is_none()
+    assert encode_Words(Words([256], "a")) == Some(b"\x01\x00\x00a")
+    assert read_Words(b"\x01\x00\x00a") == Some((Words([256], "a"), 4))
+    assert scan_Words(b"\x01x", 0, 1) == Err(WordsReadError.InvalidSize)
+    assert scan_Words(b"x\x00\xff", 1, 2) == Err(WordsReadError.InvalidUtf8(2))
+    return ExitStatus(0)
+''')
+    modes(case)
+    for fields in ["@until(256)\nx: List[UInt[8]]", "@until(1)\nx: Bytes",
+                   "@until(0)\n@until(1)\nx: List[UInt[8]]",
+                   "@until(1)\n@count(UInt[8])\nx: List[UInt[8]]",
+                   "@until(1)\nx: List[UInt[8]]\ny: UInt[8]"]:
+        case.write_text("@derive(BinaryHeader)\nstruct Bad:\n    "
+                        + fields.replace("\n", "\n    ") + "\n    @rest\n    payload: Bytes\n")
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)

@@ -28,6 +28,7 @@ struct HeaderExtension {
 
 struct HeaderField {
     std::optional<HeaderExtension> extended;
+    std::optional<unsigned> until;
     bool little{},uleb128{},rest{},prefix_int{};
     std::string discriminator;
     std::map<std::uint64_t,std::string> cases;
@@ -137,6 +138,12 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 reject("@extended needs a mandatory UInt up to 64 bits and a prefix fitting the current byte");
             layout+=" extended "+std::to_string(e.bits)+" "+std::to_string(e.tag)+" "+
                 std::to_string(e.small)+" "+std::to_string(e.large)+(e.offset?" offset":"");
+        }
+        if (opt.until) {
+            if (!type.is_list() || optional || opt.length || opt.count || opt.rest ||
+                i+2!=decl.fields.size() || !options.back().rest || !decl.fields.back().type.is_blob())
+                reject("@until requires a mandatory list followed by @rest Bytes or Text");
+            layout+=" until "+std::to_string(*opt.until);
         }
         if (opt.rest) {
             if (i+1!=decl.fields.size() || optional || free!=8 || opt.length || opt.count ||
@@ -334,8 +341,8 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         };
         const bool list=type.is_list();
         if (opt.count && !list) reject("@count requires a list");
-        if (list && !opt.rest && bool(opt.count)==bool(opt.length))
-            reject("List[T] requires @count, @length or @rest");
+        if (list && !opt.rest && !opt.until && bool(opt.count)==bool(opt.length))
+            reject("List[T] requires @count, @length, @until or @rest");
         if (list || type.kind==TypeKind::Named) {
             if (optional && list) reject("optional lists are not supported");
             if (free!=8) reject("nested fields and lists must be byte-aligned");
@@ -352,7 +359,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             const auto n="n"+id, chunks="chunks"+id;
             const std::string indent=(list || optional)?"        ":"    ";
             const auto dest=list?"element"+id:optional?"field":v;
-            const bool bounded=list && (opt.length || opt.rest);
+            const bool bounded=list && (opt.length || opt.rest || opt.until);
             const auto end="end"+id, body="body"+id;
             if (!list && opt.length) {
                 decl.binary_sized_children.push_back(i);
@@ -370,16 +377,25 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 if (!bounded) emit_size(opt.count,member+".length()");
                 write+="    var "+chunks+": List[Bytes] = []\n"
                        "    for item in "+member+":\n";
-                if (nested) write+="        "+chunks+".append("+codec_function(codec,"encode_")+"(item)?)\n";
-                else write+="        "+chunks+".append(item.to_"+order+"_bytes())\n";
+                auto encoded=nested?codec_function(codec,"encode_")+"(item)?":"item.to_"+order+"_bytes()";
+                if (opt.until) {
+                    // A marker can only be recognized at an item boundary.
+                    const auto marker=std::to_string(*opt.until);
+                    write+="        val chunk = "+encoded+"\n"
+                           "        if chunk.is_empty() or chunk[0] == "+marker+":\n"
+                           "            return None\n"
+                           "        "+chunks+".append(chunk)\n"
+                           "    if not value."+decl.fields.back().name+".is_empty():\n"
+                           "        "+chunks+".append(("+marker+" as UInt[8]).to_be_bytes())\n";
+                } else write+="        "+chunks+".append("+encoded+")\n";
                 write+="    val "+body+" = b\"\".join("+chunks+")\n";
                 const auto stride=std::to_string(nested?1:item.bits/8);
                 if (bounded) {
-                    if (opt.rest) read+="    val "+n+" = size - (cursor - start)\n";
+                    if (opt.rest || opt.until) read+="    val "+n+" = size - (cursor - start)\n";
                     else emit_size(opt.length,body+".byte_length()");
                     budget(n,"    ");
                     read+="    if "+n+" > ~cursor:\n        return Err("+error+".TooLarge)\n";
-                    if (!nested && item.bits!=8)
+                    if (!opt.until && !nested && item.bits!=8)
                         read+="    if "+n+" % "+stride+" != 0:\n        return Err("+error+".InvalidSize)\n";
                     read+="    if "+n+" > data.byte_length() - cursor:\n        return Ok(None)\n"
                           "    val "+end+" = cursor + "+n+"\n";
@@ -392,6 +408,16 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 }
                 read+="    var "+v+": List["+ty+"] = []\n"
                       "    while "+(bounded?"cursor < "+end:v+".length() < "+n)+":\n";
+                if (opt.until) {
+                    read+="        if data[cursor] == "+std::to_string(*opt.until)+":\n"
+                          "            cursor += 1\n"
+                          "            if cursor == "+end+":\n"
+                          "                return Err("+error+".InvalidSize)\n"
+                          "            break\n";
+                    if (!nested && item.bits!=8)
+                        read+="        if "+end+" - cursor < "+stride+":\n"
+                              "            return Err("+error+".InvalidSize)\n";
+                }
             }
             if (nested) {
                 if (optional) begin_optional();

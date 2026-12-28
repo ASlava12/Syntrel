@@ -186,8 +186,26 @@ def coap(addr, server, manifest, native):
                               (b"\x00\xe2\xed\x00\x01\x00" + bytes(13), b"\x00\xe3")]:
             exchange(peer, packet(130, query), packet(130, answer, False))
 
+        path = b"\xb5value"
+        get = b"\x01\x01a" + path
+        put = b"\x01\x03b" + path
+        content = b"\x01\x45a\xc1\x2a"
+        data = b"\xffx\x00\xff"
+        for query, answer in [(get, content),
+                              (put + b"\x11\x2a\xff" + data, b"\x01\x44b"),
+                              (put + b"\x11\xff\xffbad", b"\x01\x8fb"),
+                              (get, content + b"\xff" + data),
+                              (get + b"\x01x", b"\x01\x84a")]:
+            exchange(peer, packet(130, query), packet(130, answer, False))
+        with connect(addr) as other:
+            begin(other)
+            exchange(other, packet(130, csm) + packet(130, get), packet(130, content, False))
+        exchange(peer, packet(130, put) + packet(130, get),
+                 packet(130, b"\x01\x44b", False) + packet(130, content, False))
+
     for wire, code in [(packet(130, b"\x00\x01"), 1002),
                        (packet(130, b"\x09\xe1" + bytes(9)), 1002),
+                       (packet(130, csm) + packet(130, put + b"\xff"), 1002),
                        (packet(130, csm + b"\xd0"), 1002),
                        (packet(130, csm + b"\x0f"), 1002),
                        (packet(130, csm) + packet(130, b"\x00\xe4"), 1000), (packet(129, b"text"), 1003),
