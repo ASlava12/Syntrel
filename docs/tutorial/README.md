@@ -1709,6 +1709,48 @@ else:
 
 [Пример SDP](../../examples/protocol/standards/sdp.lsyn) дополнительно проверяет, что порт помещается в 16 бит, а каждый номер формата в 7 бит. [Проверка с RTP](../../examples/protocol/standards/sdp_check.lsyn) показывает, как сопоставить список с заголовком двоичного пакета.
 
+### Как собрать сообщение из нескольких строк
+
+Когда важен порядок строк, задайте его списком `Line`. Например, прочитаем фрагмент SDP с названием, необязательным описанием и одной или несколькими строками времени. В этом учебном примере принимается только постоянный сеанс с `t=0 0`.
+
+```lsyn
+from std.fieldgen import Line, Part, Occurs, generate_message
+
+val title = [Part.Rest("text")]
+val schema = [
+    Line("name", "s=", title),
+    Line("info", "i=", title, Occurs.Optional),
+    Line("time", "t=", [Part.Literal("0"), Part.Literal("0")], Occurs.Repeat(1, 4))]
+
+match generate_message(schema):
+    case Ok(source):
+        console.write_line("module fragment\nfrom std import fields\n")?
+        console.write_line(source)?
+    case Err(reason):
+        console.write_line(reason)?
+```
+
+Сохраните вывод в `fragment.lsyn` и рядом запустите программу.
+
+```lsyn
+import fragment
+
+val data = b"s=Demo session\r\nt=0 0\r\n"
+if case Some(result) = fragment.parse_message(data, 0, data.byte_length()):
+    val title = result.field_name.field_text
+    assert data[title.begin:title.end] == b"Demo session"
+    assert result.field_info.is_none()
+    assert result.field_time.length() == 1
+else:
+    assert false
+```
+
+Первый компонент начинается сразу после префикса. По умолчанию строка обязательна и встречается один раз. `Occurs.Optional` даёт `Option`, а `Occurs.Repeat` даёт список. Если необязательная строка началась, ошибка в ней отклоняет всё сообщение.
+
+Передайте в `parse_message` точные границы сообщения, включая последний CRLF. Парсер требует полного совпадения. Для чтения только первой строки вызовите `fragment.parse_line_name(data, 0, data.byte_length())`. Результат содержит абсолютное смещение `next`.
+
+В [контракте сеанса SDP](../../examples/protocol/standards/sdp_profile.lsyn) повторяются строки медиапотоков. [Обработчик](../../examples/protocol/standards/sdp.lsyn) отдельно проверяет адреса и диапазоны значений.
+
 ### Как задать правила заголовков HTTP/1.1
 
 В Edge профиль запроса задаётся в [request.lsyn](../../examples/edge/http/contract/request.lsyn). Вызов `http1()` добавляет проверку Host и Connection и отклоняет поля, объявляющие тело запроса. Для собственного профиля можно дополнить список правил.

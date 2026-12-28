@@ -30,7 +30,23 @@ with tempfile.TemporaryDirectory() as temp:
            b"X-Note: a:b\r\ncSeQ:\t999999999 \r\n\r\n")
 
     driver = work / "driver.lsyn"
-    driver.write_text(r'''from std.fieldgen import generate, Field, Rule, Part, Item, generate_line
+    driver.write_text(r'''from std.fieldgen import generate, Field, Rule, Part, Item, generate_line, Line, Occurs, generate_message
+val one = [Part.Word("text")]
+val req = Line("key", "x=", one)
+val opt = Line("opt", "x", one, Occurs.Optional)
+val many = Line("many", "x=", one, Occurs.Repeat(1, 2))
+assert generate_message([]).is_err()
+assert generate_message([req, Line("KEY", "y=", one)]).is_err()
+assert generate_message([Line("key", "x\n", one)]).is_err()
+assert generate_message([Line("key", "", one)]).is_err()
+assert generate_message([Line("bad name", "x", one)]).is_err()
+assert generate_message([Line("bad", "x", [])]).is_err()
+assert generate_message([Line("bad", "x", one, Occurs.Repeat(1, 0))]).is_err()
+assert generate_message([opt, req]).is_err()
+assert generate_message([many, opt]).is_err()
+assert generate_message([opt, Line("y", "y", one, Occurs.Repeat(0, 3)), req]).is_err()
+assert generate_message([req, many]).is_ok()
+assert generate_message([opt, Line("y", "y", one), req]).is_ok()
 assert generate_line([]).is_err()
 assert generate_line([Part.OneOf("x", [])]).is_err()
 assert generate_line([Part.OneOf("x", ["a", "a"])]).is_err()
@@ -79,10 +95,19 @@ console.write_line(generate(rules, reject_unknown = true, start_line = parts).va
                      'console.write_line(generate_line(parts).value_or(""))?\n')
     (work / "pair.lsyn").write_bytes(b"module pair\nfrom std import fields\n" +
                                     subprocess.check_output([cli, "start", fixed]))
+    ordered = work / "ordered.lsyn"
+    ordered.write_text('from std.fieldgen import Line, Part, Occurs, generate_message\n'
+                       'val n = [Part.Decimal("number", 1, 2)]\n'
+                       'val rows = [Line("nums", "n=", n, Occurs.Repeat(0, 2)), '
+                       'Line("stop", "end=", n), Line("tail", "n=", n, Occurs.Optional)]\n'
+                       'console.write_line(generate_message(rows).value_or(""))?\n')
+    (work / "rows.lsyn").write_bytes(b"module rows\nfrom std import fields\n" +
+                                    subprocess.check_output([cli, "start", ordered]))
     check = work / "check.lsyn"
     check.write_text(r'''import typed
 import open_block
 import pair
+import rows
 import response_fields
 import closed_block
 from std import fields
@@ -90,6 +115,11 @@ assert pair.parse_line(b"1 22 kg\r\n", 0, 9) == Some(pair.StartLine(9, [1, 22], 
 for wrong in [b"1 kg\r\n", b"1 2 3 kg\r\n", b"1 2\r\n", b"1 222 kg\r\n"]:
     assert pair.parse_line(wrong, 0, wrong.byte_length()).is_none()
 assert closed_block.parse_line(b"a\\\"b\r\n", 0, 6).is_some()
+assert rows.parse_message(b"end=1\r\n", 0, 7) == Some(rows.Message([], rows.Line_stop(7, 1), None))
+val block = b"n=1\r\nn=2\r\nend=3\r\nn=4\r\n"
+assert rows.parse_message(block, 0, block.byte_length()) == Some(rows.Message([rows.Line_nums(5, 1), rows.Line_nums(10, 2)], rows.Line_stop(17, 3), Some(rows.Line_tail(22, 4))))
+for wrong in [b"end=1\r\nn=x\r\n", b"n=1\r\n" + block, b"n=1\r\n", b"end=1\r\nend=2\r\n"]:
+    assert rows.parse_message(wrong, 0, wrong.byte_length()).is_none()
 val options = b"xxa\\\"b AB a\r\nnext"
 assert closed_block.parse_line(options, 2, options.byte_length()) == Some(closed_block.StartLine(13, [fields.Span(7, 9), fields.Span(10, 11)]))
 for tail in [b" ", b" AB ", b" A  B", b" A A A", b" ABC", b" aB", b"\tA", b" B"]:

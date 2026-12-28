@@ -1,5 +1,6 @@
 module sdp
 import sdp_line
+from std import fields, ip
 
 public enum Kind:
     Audio
@@ -10,10 +11,31 @@ public struct Media:
     port: UInt[16]
     formats: List[UInt[7]]
 
-## Read one m= line, preserving the advertised payload preference order.
-public function read_media(borrow data: Bytes, begin: UInt[64] = 0) -> Option[(Media, UInt[64])]:
-    val line = sdp_line.parse_line(data, begin, data.byte_length())?
-    val kind = if data.find(b"m=audio", line.field_media.begin, line.field_media.end).is_some():
+public enum Address:
+    V4(value: UInt[32])
+    V6(value: UInt[128])
+
+public struct Origin:
+    user: Bytes
+    id: UInt[64]
+    revision: UInt[64]
+    address: Address
+
+public struct Session:
+    origin: Origin
+    name: Bytes
+    info: Option[Bytes]
+    connection: Address
+    media: List[Media]
+
+function address(borrow data: Bytes, family: fields.Span, value: fields.Span) -> Option[Address]:
+    val raw = data[value.begin:value.end]
+    if data.find(b"IP4", family.begin, family.end).is_some():
+        return Some(Address.V4(ip.parse_ipv4(raw)?))
+    return Some(Address.V6(ip.parse_ipv6(raw)?))
+
+function media(borrow data: Bytes, borrow line: sdp_line.Line_media) -> Option[Media]:
+    val kind = if data.find(b"audio", line.field_media.begin, line.field_media.end).is_some():
         Kind.Audio
     else:
         Kind.Video
@@ -21,4 +43,32 @@ public function read_media(borrow data: Bytes, begin: UInt[64] = 0) -> Option[(M
     var formats: List[UInt[7]] = []
     for value in line.field_formats:
         formats.append(value.try_as::[UInt[7]]().ok()?)
-    return Some((Media(kind, port, formats), line.next))
+    return Some(Media(kind, port, formats))
+
+## Read one m= line, preserving the advertised payload preference order.
+public function read_media(borrow data: Bytes, begin: UInt[64] = 0) -> Option[(Media, UInt[64])]:
+    val line = sdp_line.parse_line_media(data, begin, data.byte_length())?
+    return Some((media(data, line)?, line.next))
+
+## Permanent sessions with numeric addresses and one session-level connection.
+public function read_session(borrow data: Bytes) -> Option[Session]:
+    val message = sdp_line.parse_message(data, 0, data.byte_length())?
+    val source = message.field_origin
+    val owner = address(data, source.field_family, source.field_address)?
+    val user = data[source.field_user.begin:source.field_user.end]
+    val origin = Origin(user, source.field_id, source.field_revision, owner)
+    val title = message.field_name.field_text
+    if title.begin == title.end:
+        return None
+    var info: Option[Bytes] = None
+    if case Some(line) = message.field_info:
+        val details = line.field_text
+        if details.begin == details.end:
+            return None
+        info = Some(data[details.begin:details.end])
+    val link = message.field_connection
+    val target = address(data, link.field_family, link.field_address)?
+    var streams: List[Media] = []
+    for entry in message.field_media:
+        streams.append(media(data, entry)?)
+    return Some(Session(origin, data[title.begin:title.end], info, target, streams))

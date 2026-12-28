@@ -16,6 +16,18 @@ public enum Part:
     Decimal(name: Text, minimum: UInt[64], maximum: UInt[64])
     Rest(name: Text)
 
+public enum Occurs:
+    Once
+    Optional
+    Repeat(minimum: UInt[64], maximum: UInt[64])
+
+## A literal prefix followed immediately by the first part.
+public struct Line:
+    name: Text
+    prefix: Text
+    parts: List[Part]
+    count: Occurs = Occurs.Once
+
 public enum Rule:
     Allow
     Reject
@@ -35,11 +47,11 @@ function valid(borrow key: Bytes) -> Bool:
 
 # Names consist only of ASCII letters, digits and hyphens. Prefixing avoids
 # keywords and replacing hyphens is injective because '_' is outside NAME.
-function identifier(name: Text) -> Text:
+function identifier(name: Text, prefix: Text = "field_") -> Text:
     var parts: List[Text] = []
     for part in text.split(name, "-"):
         parts.append(part)
-    return "field_" + "_".join(parts)
+    return prefix + "_".join(parts)
 
 ## Emit declarations for a module importing std.fields. Input excludes final CRLF.
 public function generate(borrow rules: List[Field], reject_unknown: Bool = false, start_line: List[Part] = []) -> Result[Text, Text]:
@@ -180,17 +192,26 @@ function token_code(item: Item, stop: Text) -> Result[(Text, List[Text], Text), 
 
 ## Parse a CRLF start line with one SP between components. Return absolute offsets.
 public function generate_line(borrow parts: List[Part]) -> Result[Text, Text]:
+    return emit_line(parts, "StartLine", "parse_line", "")
+
+function emit_line(borrow parts: List[Part], kind_name: Text, parser: Text, prefix: Text) -> Result[Text, Text]:
     if parts.is_empty():
         return Err("empty start line")
     var names: Set[Text] = Set()
-    var members = ["public struct StartLine:", "    next: UInt[64]"]
+    var members = [f"public struct {kind_name}:", "    next: UInt[64]"]
     var values = ["pos + 2"]
     var lines = [
         "",
-        "public function parse_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[StartLine]:",
+        f"public function {parser}(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[{kind_name}]:",
         "    if begin > end or end > raw.byte_length():",
         "        return None",
         "    var pos = begin"]
+    if not prefix.is_empty():
+        val literal = quoted(prefix).ok_or("invalid line prefix")?
+        val width = prefix.byte_length()
+        lines.append(f"    if end - pos < {width} or raw.find(b\"{literal}\", pos, pos + {width}).is_none():")
+        lines.append("        return None")
+        lines.append(f"    pos += {width}")
     for (i, part) in enumerate(parts):
         var repeat = false
         if case Part.Repeat(_, _, _, _) = part:
@@ -273,5 +294,74 @@ public function generate_line(borrow parts: List[Part]) -> Result[Text, Text]:
     lines.append("    if end - pos < 2 or raw[pos] != 13 or raw[pos + 1] != 10:")
     lines.append("        return None")
     val args = ", ".join(values)
-    lines.append(f"    return Some(StartLine({args}))")
+    lines.append(f"    return Some({kind_name}({args}))")
     return Ok("\n".join(members + lines))
+
+## Compile an ordered CRLF message. The caller supplies its exact byte window.
+public function generate_message(borrow schema: List[Line]) -> Result[Text, Text]:
+    if schema.is_empty():
+        return Err("empty message schema")
+    var names: Set[Text] = Set()
+    var pending: List[Text] = []
+    var definitions: List[Text] = []
+    var members = ["public struct Message:"]
+    var values: List[Text] = []
+    var lines = [
+        "",
+        "public function parse_message(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Message]:",
+        "    if begin > end or end > raw.byte_length():",
+        "        return None",
+        "    var pos = begin"]
+    for (i, line) in enumerate(schema):
+        val key = line.name.ascii_lower()
+        if not valid(key.encode_utf8()) or not names.add(key):
+            return Err(f"invalid or duplicate line name at index {i}")
+        val literal = quoted(line.prefix).ok_or(f"invalid line prefix at index {i}")?
+        # Only lines reachable by skipping or finishing a variable run compete.
+        for prior in pending:
+            if prior.starts_with(line.prefix) or line.prefix.starts_with(prior):
+                return Err(f"ambiguous line prefixes at {line.name}")
+        val id = identifier(key)
+        val kind = identifier(key, "Line_")
+        val parser = identifier(key, "parse_line_")
+        val width = line.prefix.byte_length()
+        val present = f"end - pos >= {width} and raw.find(b\"{literal}\", pos, pos + {width}).is_some()"
+        val call = f"{parser}(raw, pos, end)?"
+        definitions.append(emit_line(line.parts, kind, parser, line.prefix)?)
+        values.append(id)
+        match line.count:
+            case Occurs.Once:
+                pending = []
+                members.append(f"    {id}: {kind}")
+                lines.append(f"    val {id} = {call}")
+                lines.append(f"    pos = {id}.next")
+            case Occurs.Optional:
+                pending.append(line.prefix)
+                members.append(f"    {id}: Option[{kind}]")
+                lines.append(f"    var {id}: Option[{kind}] = None")
+                lines.append(f"    if {present}:")
+                lines.append(f"        val item = {call}")
+                lines.append("        pos = item.next")
+                lines.append(f"        {id} = Some(item)")
+            case Occurs.Repeat(low, high):
+                if high == 0 or low > high:
+                    return Err(f"invalid line count for {line.name}")
+                if low > 0:
+                    pending = []
+                if low != high:
+                    pending.append(line.prefix)
+                members.append(f"    {id}: List[{kind}]")
+                lines.append(f"    var {id}: List[{kind}] = []")
+                lines.append(f"    while {id}.length() < {high} and {present}:")
+                lines.append(f"        val item = {call}")
+                lines.append("        pos = item.next")
+                lines.append(f"        {id}.append(item)")
+                if low > 0:
+                    lines.append(f"    if {id}.length() < {low}:")
+                    lines.append("        return None")
+    lines.append("    if pos != end:")
+    lines.append("        return None")
+    val args = ", ".join(values)
+    lines.append(f"    return Some(Message({args}))")
+    definitions.append("\n".join(members + lines))
+    return Ok("\n\n".join(definitions))

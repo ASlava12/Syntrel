@@ -1,5 +1,6 @@
 from std import list
 import sdp
+import sdp_line
 import rtp
 
 # RFC 8866 sections 5 and 6.6.
@@ -28,4 +29,42 @@ for i in range(0, 128):
     many = many + b" 127"
 assert sdp.read_media(many + b"\r\n").is_some()
 assert sdp.read_media(many + b" 0\r\n").is_none()
+val version = b"v=0\r\n"
+val origin = b"o=- 42 3 IN IP4 192.0.2.1\r\n"
+val title = b"s=Demo session\r\n"
+val info = b"i=Two streams\r\n"
+val link = b"c=IN IP6 ::1\r\n"
+val time = b"t=0 0\r\n"
+val header = version + origin + title
+val prefix = header + info + link + time
+val session = prefix + data
+val owner = sdp.Origin(b"-", 42, 3, sdp.Address.V4(0xc0000201))
+val target = sdp.Address.V6(1)
+assert sdp.read_session(session) == Some(sdp.Session(owner, b"Demo session", Some(b"Two streams"), target, [audio, video]))
+assert sdp.read_session(header + link + time + second) == Some(sdp.Session(owner, b"Demo session", None, target, [video]))
+val wrapped = b"xx" + session + b"zz"
+val end = 2 + session.byte_length()
+if case Some(parsed) = sdp_line.parse_message(wrapped, 2, end):
+    val text = parsed.field_name.field_text
+    assert wrapped[text.begin:text.end] == b"Demo session"
+    assert parsed.field_media[1].next == end
+else:
+    assert false
+assert sdp_line.parse_message(wrapped, 2, end + 1).is_none()
+assert sdp_line.parse_message(wrapped, 2, end + 3).is_none()
+assert sdp_line.parse_message(wrapped, 2, 1).is_none()
+for i in range(0 as UInt[64], session.byte_length()):
+    assert sdp_line.parse_message(wrapped, 2, 2 + i).is_some() == (i == prefix.byte_length() + split)
+for bad in [prefix, session + b"\r\n", session + b"m=audio 9 RTP/AVP 128\r\n",
+            origin + version + title + link + time + data, header + info + info + link + time + data,
+            header + link + info + time + data, header + link + data + time,
+            header + b"i=\r\n" + link + time + data, version + origin + b"s=\r\n" + link + time + data,
+            header + b"c=IN IP4 ::1\r\n" + time + data, header + b"c=IN IP6 192.0.2.1\r\n" + time + data,
+            header + b"i=bad\tinfo\r\n" + link + time + data, header + link + b"t=0 0\n" + data]:
+    assert sdp.read_session(bad).is_none()
+var full = prefix
+for i in range(0, 64):
+    full = full + first
+assert sdp.read_session(full).is_some()
+assert sdp.read_session(full + second).is_none()
 console.write_line("ok")?
