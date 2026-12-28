@@ -1,7 +1,7 @@
 module reload
 from std import json, net
 from sites import Header, Config, blank, stage
-from routing import add_route, RouteTable, Route
+from routing import StaticRoute, add_static, RouteTable, Route
 from banner import render
 
 public interface Service:
@@ -77,8 +77,18 @@ function yield_route[S: Service](borrow server: net.Server, inout pending: S, bo
             pending.handle(server, event, active)?
     return Ok(())
 
-function append_static(inout table: RouteTable, entry: Route) -> Bool:
-    return add_route(inout table, Route(entry.path, render(entry.body)), tagged = true).is_ok()
+function append_static[S: Service](inout table: RouteTable, entry: Route, borrow server: net.Server, inout pending: S, borrow active: Config, online: Bool) -> Result[Option[SnapshotRead], net.Error]:
+    var item = StaticRoute(Route(entry.path, render(entry.body)))
+    if online:
+        while item.step():
+            yield_route(server, inout pending, active)?
+            if server.file_changed()?:
+                return Ok(Some(SnapshotRead.Changed))
+    if add_static(inout table, item).is_err():
+        return Ok(Some(SnapshotRead.Invalid(ExitStatus(5))))
+    if online:
+        yield_route(server, inout pending, active)?
+    return Ok(None)
 
 function read_snapshot[S: Service](borrow server: net.Server, manifest: Text, inout pending: S, borrow active: Config, online: Bool) -> Result[SnapshotRead, net.Error]:
     val bytes = snapshot_file(server, manifest, inout pending, active, online)?
@@ -104,10 +114,8 @@ function read_snapshot[S: Service](borrow server: net.Server, manifest: Text, in
                     return Ok(SnapshotRead.Changed)
                 return Ok(SnapshotRead.Loaded(draft))
             case Ok(Some(json.Group.Item(entry))):
-                if not append_static(inout table, entry):
-                    return Ok(SnapshotRead.Invalid(ExitStatus(5)))
-                if online:
-                    yield_route(server, inout pending, active)?
+                if case Some(stop) = append_static(inout table, entry, server, inout pending, active, online)?:
+                    return Ok(stop)
                 continue
             case Ok(Some(json.Group.End(header, present))):
                 (header, present)
@@ -132,10 +140,8 @@ function read_snapshot[S: Service](borrow server: net.Server, manifest: Text, in
                         case Ok(None):
                             break
                         case Ok(Some(entry)):
-                            if not append_static(inout table, entry):
-                                return Ok(SnapshotRead.Invalid(ExitStatus(5)))
-                            if online:
-                                yield_route(server, inout pending, active)?
+                            if case Some(stop) = append_static(inout table, entry, server, inout pending, active, online)?:
+                                return Ok(stop)
             case (None, true):
                 pass
             case _:

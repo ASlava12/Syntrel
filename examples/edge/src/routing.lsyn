@@ -67,15 +67,35 @@ function replace(borrow current: Snapshot, actor: Text, host: Text, expected: In
 public struct RouteTable:
     module var entries: Index[Text, Representation] = Index()
 
-public function add_route(inout table: RouteTable, entry: Route, tagged: Bool = false) -> Result[Unit, Problem]:
+public function add_route(inout table: RouteTable, entry: Route) -> Result[Unit, Problem]:
+    return insert_route(inout table, entry, "")
+
+public struct StaticRoute:
+    entry: Route
+    module var offset: UInt[64] = 0
+    module var hash: digest.Sha256 = digest.Sha256()
+
+extend StaticRoute:
+    # Leave the final chunk for insertion. Startup can skip stepping altogether.
+    function step(inout self: Self) -> Bool:
+        val data = self.entry.body.encode_utf8()
+        if data.byte_length() - self.offset <= 16384:
+            return false
+        val end = self.offset + 16384
+        self.hash.update(data[self.offset:end])
+        self.offset = end
+        return true
+
+public function add_static(inout table: RouteTable, borrow item: StaticRoute) -> Result[Unit, Problem]:
+    var hash = item.hash
+    hash.update(item.entry.body.encode_utf8()[item.offset:])
+    return insert_route(inout table, item.entry, "\"" + hash.hex() + "\"")
+
+function insert_route(inout table: RouteTable, entry: Route, tag: Text) -> Result[Unit, Problem]:
     if not uri.valid_path(entry.path.encode_utf8()):
         return Err(Problem.InvalidPath)
     if entry.path.starts_with(CHALLENGE):
         return Err(Problem.InvalidPath)
-    val tag = if tagged:
-        "\"" + digest.sha256_hex(entry.body.encode_utf8()) + "\""
-    else:
-        ""
     if not table.entries.insert(entry.path, Representation(entry.body, tag)):
         return Err(Problem.DuplicatePath)
     return Ok(())

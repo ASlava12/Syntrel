@@ -65,8 +65,7 @@ function compress(inout state: Array[Word, 8], borrow data: Bytes, offset: UInt[
     state[6] += g
     state[7] += h
 
-## Return the 32 digest bytes in network order.
-public function sha256(borrow data: Bytes) -> Bytes:
+function initial() -> Array[Word, 8]:
     var state = array.fill(0 as Word, 8)
     state[0] = 0x6a09e667
     state[1] = 0xbb67ae85
@@ -76,27 +75,63 @@ public function sha256(borrow data: Bytes) -> Bytes:
     state[5] = 0x9b05688c
     state[6] = 0x1f83d9ab
     state[7] = 0x5be0cd19
-    val size = data.byte_length()
-    var offset: UInt[64] = 0
-    while size - offset >= 64:
-        compress(inout state, data, offset)
-        offset += 64
-    # Copy only the final partial block, reserving eight bytes for the bit count.
-    val padding = (119 - (size - offset)) % 64
-    val zeros = array.fill(0 as UInt[8], 64).to_bytes()
-    val tail = data[offset:] + b"\x80" + zeros[:padding] + (size * 8).to_be_bytes()
-    compress(inout state, tail, 0)
-    if tail.byte_length() == 128:
-        compress(inout state, tail, 64)
-    var chunks: List[Bytes] = []
-    for i in range(0 as UInt[64], 8):
-        chunks.append(state[i].to_be_bytes())
-    return b"".join(chunks)
+    return state
+
+## Hash a sequence of chunks. Reading the digest leaves the stream open.
+public struct Sha256:
+    module var state: Array[Wrapping[UInt[32]], 8] = initial()
+    module var size: UInt[64] = 0
+    module var pending: Bytes = b""
+
+extend Sha256:
+    function update(inout self: Self, borrow data: Bytes):
+        val n = data.byte_length()
+        if n == 0:
+            return
+        self.size += n
+        var offset: UInt[64] = 0
+        if not self.pending.is_empty():
+            val needed = 64 - self.pending.byte_length()
+            if n < needed:
+                self.pending = self.pending + data
+                return
+            val block = self.pending + data[:needed]
+            compress(inout self.state, block, 0)
+            offset = needed
+        while n - offset >= 64:
+            compress(inout self.state, data, offset)
+            offset += 64
+        self.pending = data[offset:]
+
+    ## Apply final padding to a copy of the running state.
+    function value(borrow self: Self) -> Bytes:
+        var state = self.state
+        val padding = (119 - self.pending.byte_length()) % 64
+        val zeros = array.fill(0 as UInt[8], 64).to_bytes()
+        val tail = self.pending + b"\x80" + zeros[:padding] + (self.size * 8).to_be_bytes()
+        compress(inout state, tail, 0)
+        if tail.byte_length() == 128:
+            compress(inout state, tail, 64)
+        var chunks: List[Bytes] = []
+        for i in range(0 as UInt[64], 8):
+            chunks.append(state[i].to_be_bytes())
+        return b"".join(chunks)
+
+    function hex(borrow self: Self) -> Text:
+        return hexadecimal(self.value())
+
+## Return the 32 digest bytes in network order.
+public function sha256(borrow data: Bytes) -> Bytes:
+    var hash = Sha256()
+    hash.update(data)
+    return hash.value()
 
 ## Return a lowercase, 64-character hexadecimal SHA-256 digest.
 public function sha256_hex(borrow data: Bytes) -> Text:
+    return hexadecimal(sha256(data))
+
+function hexadecimal(borrow hash: Bytes) -> Text:
     val alphabet = b"0123456789abcdef"
-    val hash = sha256(data)
     var result = array.fill(0 as UInt[8], 64)
     for i in range(0 as UInt[64], 32):
         result[i * 2] = alphabet[hash[i] >> 4]

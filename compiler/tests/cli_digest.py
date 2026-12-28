@@ -17,6 +17,24 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         if case Ok(data) = files.read_bytes(path):
             stdout.write_bytes(digest.sha256(data))?
             stdout.write_line(digest.sha256_hex(data))?
+            var state = digest.Sha256()
+            var offset = data.byte_length() // 2
+            state.update(data[:offset])
+            state.update(b"")
+            val prefix = state.value()
+            assert state.value() == prefix
+            stdout.write_bytes(prefix)?
+            var step: UInt[64] = 1
+            while offset < data.byte_length():
+                val end = if step < data.byte_length() - offset:
+                    offset + step
+                else:
+                    data.byte_length()
+                state.update(data[offset:end])
+                offset = end
+                step = step % 131 + 1
+            stdout.write_bytes(state.value())?
+            stdout.write_line(state.hex())?
         else:
             return Ok(ExitStatus(1))
     return Ok(ExitStatus(0))
@@ -33,6 +51,8 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
             path.write_bytes(data)
             paths.append(path)
             digest = hashlib.sha256(data)
+            expected.extend(digest.digest() + digest.hexdigest().encode() + b"\n")
+            expected.extend(hashlib.sha256(data[:len(data)//2]).digest())
             expected.extend(digest.digest() + digest.hexdigest().encode() + b"\n")
         result = subprocess.check_output([*command, *paths], timeout=30)
         assert result == expected, command

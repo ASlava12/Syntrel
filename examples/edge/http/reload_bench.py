@@ -16,12 +16,18 @@ parser.add_argument("cli", type=Path, help="syntrel compiler")
 parser.add_argument("--sites", type=int, default=2000)
 parser.add_argument("--runs", type=int, default=5)
 parser.add_argument("--routes", type=int, default=1, help="routes per domain")
+parser.add_argument("--extra-bytes", type=int, default=0,
+                    help="add one static body of this size to the first site")
 parser.add_argument("--external", action="store_true", help="use separate route files")
 parser.add_argument("--baseline", type=Path, help="compare with an existing compiled worker")
 parser.add_argument("--order", choices=("sorted", "reverse", "random"), default="sorted")
 args = parser.parse_args()
 if min(args.sites, args.runs, args.routes) < 1:
     parser.error("counts must be positive")
+
+
+if args.extra_bytes < 0:
+    parser.error("extra bytes must be nonnegative")
 
 
 def site(index, version):
@@ -34,6 +40,8 @@ def trial(work, worker):
     live.write_text(json.dumps([site(0, 0)]))
     candidate = work / "next.json"
     entries = [site(i, 1) for i in range(args.sites)]
+    if args.extra_bytes:
+        entries[0]["routes"].append({"path": "/large", "body": "a" * args.extra_bytes})
     for i, entry in enumerate(entries):
         entry["routes"].extend({"path": f"/r{j:08}", "body": str(j)} for j in range(1, args.routes))
         if args.order == "reverse":
@@ -76,6 +84,8 @@ def trial(work, worker):
                 if end - start > 20:
                     raise TimeoutError("replacement")
             assert before is client.sock and fetch() == b"Hello, 1"
+            if args.extra_bytes:
+                assert fetch("/large") == b"Hello, " + b"a" * args.extra_bytes
             if args.sites > 1:
                 assert fetch(host=f"a{args.sites-1:08}.test") == b"Hello, 1"
             if args.routes > 1:
@@ -99,7 +109,7 @@ with tempfile.TemporaryDirectory() as temp:
     source = tree / "worker.lsyn"
     normal = work / "normal"
     control = work / "control"
-    subprocess.run([args.cli.resolve(), "build", source, normal], check=True)
+    subprocess.run([args.cli.resolve(), "build", "-O2", source, normal], check=True)
     if args.baseline:
         shutil.copyfile(args.baseline, control)
         control.chmod(0o700)
@@ -110,7 +120,7 @@ with tempfile.TemporaryDirectory() as temp:
         start = code.index("    match server.wait_for(0)?:", code.index("function yield_route["))
         end = code.index("    return Ok(())", start)
         loader.write_text(code[:start] + code[end:])
-        subprocess.run([args.cli.resolve(), "build", source, control], check=True)
+        subprocess.run([args.cli.resolve(), "build", "-O2", source, control], check=True)
     print("mode,requests,activation_ms,max_request_ms")
     results = {normal: [], control: []}
     for i in range(args.runs):

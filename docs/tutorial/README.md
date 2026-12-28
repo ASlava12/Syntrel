@@ -1938,6 +1938,18 @@ assert digest.sha256(data).byte_length() == 32
 assert digest.sha256_hex(data) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 ```
 
+Если байты поступают частями, передавайте каждую часть в `update`. Методы `value()` и `hex()` возвращают результат для уже полученных байтов. После чтения можно продолжить вычисление.
+
+```lsyn
+from std import digest
+
+var hash = digest.Sha256()
+hash.update(b"a")
+assert hash.value() == digest.sha256(b"a")
+hash.update(b"bc")
+assert hash.hex() == digest.sha256_hex(b"abc")
+```
+
 [Сервер Edge](../../examples/edge/src/routing.lsyn) вычисляет метку ETag при загрузке статического маршрута. Хешируется готовое тело после вызова `render` и кодирования в UTF-8. Если клиент запрашивает диапазон с прежней меткой, сервер сравнивает её с меткой текущей версии тела.
 
 ### Как вычислить контрольную сумму по частям

@@ -402,6 +402,7 @@
 - `Rule.Value` и `Rule.OptionalValue` разбирают значения полей по списку `Part`. В клиенте Edge появился режим `range FIRST LAST` для проверки ответа 206 с Content-Range (ADR 781).
 - `std.fieldgen` поддерживает `Rule.Single` и `Rule.Present`. Прямой сервер Edge HTTP/1.1 обрабатывает один диапазон байтов для GET и возвращает 206 или 416 (ADR 782).
 - Добавлены `std.digest.sha256`, `sha256_hex` и `std.fieldgen.Rule.Occurrence`. Прямой сервер Edge HTTP/1.1 выдаёт ETag статических ответов и проверяет If-Range по сильной метке (ADR 783).
+- В `std.digest` появился потоковый `Sha256`. При перезагрузке Edge обслуживает соединения между порциями по 16 КиБ и прерывает расчёт ETag при новой замене файла (ADR 784).
 
 ## 0.3.2 · 25 декабря 2026
 

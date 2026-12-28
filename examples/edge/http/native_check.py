@@ -499,6 +499,7 @@ def exercise(cmd, cwd):
                 assert first.status == 200 and first.read(7) == b"Hello, "
                 publish(original, b"reloaded")
                 assert request(b"GET / HTTP/1.1\r\nHost: alpha.test\r\n\r\n") == (200, "Hello, 雪")
+                assert first.getheader("ETag") == tag(b"Hello, " + large.encode())
                 assert first.read() == large.encode()
                 blocked.sendall(b"GET / HTTP/1.1\r\nHost: alpha.test\r\nConnection: close\r\n\r\n")
                 second = http.client.HTTPResponse(blocked)
@@ -533,14 +534,17 @@ def superseded_snapshot(cwd):
         ignore line
         break
 """
-    # Both external and embedded routes have the same scheduling point.
+    hash_barrier = route_barrier.replace('entry.path == "/pause1" or entry.path == "/pause5"',
+                                         'entry.path == "/hash"').replace('"route"', '"hash"')
+    # Pause inside the digest loop and at the common end of each route.
     lines = []
     routes, grants = code.split(marker)
     assert routes.count("yield_route(server,") == 2
     for line in routes.splitlines(keepends=True):
         if line.strip().startswith("yield_route(server,"):
             indent = line[:len(line) - len(line.lstrip())]
-            lines.extend(indent + item for item in route_barrier.splitlines(keepends=True))
+            pause = hash_barrier if lines[-1].strip() == "while item.step():" else route_barrier
+            lines.extend(indent + item for item in pause.splitlines(keepends=True))
         lines.append(line)
     instrumented.write_text("".join(lines) + marker + grants)
     app = cwd / "instrumented"
@@ -567,7 +571,9 @@ def superseded_snapshot(cwd):
                 reply = http.client.HTTPResponse(conn)
                 reply.begin()
                 assert reply.status == 200
-                return reply.read()
+                body = reply.read()
+                assert reply.getheader("ETag") == tag(body)
+                return body
             conn.sendall(request)
             assert answer() == "Hello, 雪".encode()
             replace([grant("stale.test", "draft"), grant("alpha.test", "stale")] +
@@ -588,7 +594,22 @@ def superseded_snapshot(cwd):
             assert notice() == b"rejected"
             conn.sendall(request)
             assert answer() == b"Hello, newest"
-            previous = b"Hello, newest"
+            candidate = grant("alpha.test", "partial")
+            candidate["routes"].append({"path": "/hash", "body": "雪" * 40000})
+            replace([candidate])
+            assert notice() == b"hash"
+            conn.sendall(request)
+            # Reading and writing may require separate network events.
+            for _ in range(4):
+                server.stdin.write(b"continue\n")
+                assert notice() == b"hash"
+            assert answer() == b"Hello, newest"
+            replace([grant("alpha.test", "fresh")])
+            server.stdin.write(b"continue\n")
+            assert notice() == b"reloaded"
+            conn.sendall(request)
+            previous = b"Hello, fresh"
+            assert answer() == previous
             for inline in (True, False):
                 version = "inline" if inline else "external"
                 routes = [{"path": "/", "body": version}] + [
