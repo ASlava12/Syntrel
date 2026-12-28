@@ -225,6 +225,10 @@ void encoding_and_limits() {
     check(!syntrel_big_decode(ctx.get(),malformed.data(),malformed.size(),&offset)
           && offset==0,"nonzero encoded padding");
     std::vector<uint8_t> valid{8,0,0,0,128};
+#if SIZE_MAX == UINT32_MAX
+    check(!syntrel_big_decode(ctx.get(),valid.data(),(1ull<<32)+valid.size(),&offset) &&
+          !offset && syntrel_big_status(ctx.get())==SYNTREL_BAD_ARGUMENT,"oversized 32-bit wire buffer");
+#endif
     auto* decoded=syntrel_big_decode(ctx.get(),valid.data(),valid.size(),&offset);
     check(decoded && offset==5 && syntrel_big_compare(decoded,a)==0,"decode offset and value");
     // Deliberately leave live values. Destruction is the critical-failure

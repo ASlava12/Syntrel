@@ -145,6 +145,39 @@ sh examples/portable/mips/check.sh "$syn"
 Проверка в QEMU не подтверждает совместимость с конкретной моделью.
 Поддержка MIPS пока не охватывает среду выполнения для Bytes и List.
 
+## 7. Запустите разбор WebSocket на ARMv7
+
+При наличии ARM в LLVM доступны `linux-arm` (ARMv7-A, GNU hard-float) и
+`android-arm` (armeabi-v7a, API 24). Обе цели используют VFPv3-D16.
+Различия в соглашениях о вызовах требуют отдельного объекта для каждой ОС.
+
+Из корня репозитория выполните следующие команды. Вторая команда требует
+Linux с arm-linux-gnueabihf-gcc, arm-linux-gnueabihf-g++, статическими
+библиотеками и qemu-arm. Для нестандартных путей задайте ARM_CC, ARM_CXX
+и QEMU_ARM. Объект можно передать на машину с этими инструментами отдельно.
+
+```sh
+"$syn" emit-object examples/edge/http/websocket/portable.lsyn inspect "$out/frame-arm.o" linux-arm --report
+sh compiler/run-arm-check.sh "$out/frame-arm.o"
+```
+
+Сценарий запускает в QEMU разбор кадра Edge и тесты runtime для Int, Text,
+Bytes и List. Входные размеры ABI остаются 64-битными. Длина входа или
+ёмкость выхода, превышающая UINT32_MAX, возвращает SYNTREL_BAD_ARGUMENT
+до чтения данных. Для одного значения Bytes или Text допустим лимит до
+2 147 483 646 байт. Реальное выделение памяти зависит от устройства.
+
+Для Android повторите шаг 5 с отдельным каталогом сборки и ABI armeabi-v7a.
+
+```sh
+"$syn" emit-object "$probe" inspect "$out/frame-armv7.o" android-arm --report
+cmake -S "$base/compiler/portable" -B "$out/android-arm" \
+    -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static \
+    -DSYNTREL_FRAME_OBJECT="$out/frame-armv7.o"
+cmake --build "$out/android-arm"
+```
+
 ## Сравнение с перечнем платформ Go
 
 Из корня репозитория запустите `python3 compiler/compare-go-targets.py "$syn"`.

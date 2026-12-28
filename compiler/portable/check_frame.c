@@ -1,8 +1,9 @@
 #include <lang/native_abi.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
-static int check(uint8_t *input, size_t length, uint64_t capacity, uint64_t memory,
+static int check(uint8_t *input, uint64_t length, uint64_t capacity, uint64_t memory,
                  int32_t expected, uint8_t kind, const char *payload) {
     uint8_t out[16], want[16];
     uint32_t site = 0;
@@ -20,7 +21,7 @@ static int check(uint8_t *input, size_t length, uint64_t capacity, uint64_t memo
     }
     if (status != expected || memcmp(out, want, sizeof out) ||
         (expected == SYNTREL_OK && (site || !peak || peak > memory))) {
-        fprintf(stderr, "length=%zu expected=%d status=%d site=%u kind=%u\n",
+        fprintf(stderr, "length=%" PRIu64 " expected=%d status=%d site=%u kind=%u\n",
                 length, (int)expected, (int)status, (unsigned)site, (unsigned)out[0]);
         return 1;
     }
@@ -39,6 +40,17 @@ int main(void) {
     if (check(data, sizeof data, 13, 8192, SYNTREL_OUTPUT_SIZE, 0, "")) return 3;
     if (check(data, sizeof data, 16, 8, SYNTREL_BLOB_MEMORY, 0, "")) return 4;
     if (check(data, sizeof data - 1, 16, 8192, SYNTREL_BAD_ARGUMENT, 0, "")) return 5;
+#if UINTPTR_MAX == UINT32_MAX
+    /* Reject lengths that cannot fit even before the runtime reads the input. */
+    const uint64_t high = UINT64_C(1) << 32;
+    if (check(data, high + sizeof data, 16, 8192, SYNTREL_BAD_ARGUMENT, 0, "")) return 7;
+    if (check(data, sizeof data, high + 16, 8192, SYNTREL_BAD_ARGUMENT, 0, "")) return 8;
+    uint8_t out[16] = {0};
+    uint32_t site = 9;
+    if (syntrel_entry_lists(data, sizeof data, out, sizeof out, 100000, 64,
+            256, 65536, INT32_MAX, 8192, 128, 65536, 65536,
+            NULL, NULL, NULL, NULL, &site) != SYNTREL_BLOB_CONFIGURATION || site || out[0]) return 9;
+#endif
     data[8] |= 0x40; /* Reserved bit. */
     if (check(data, sizeof data, 16, 8192, SYNTREL_OK, 2, "")) return 6;
     puts("Edge WebSocket: Hello, truncation, invalid frame, limits OK");

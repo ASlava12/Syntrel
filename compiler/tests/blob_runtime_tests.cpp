@@ -661,6 +661,10 @@ void encoding() {
     auto ctx=context(8,32);
     const std::vector<uint8_t> input{3,0,0,0,0,0,0,0,0,255,1};
     uint64_t offset=0;
+#if SIZE_MAX == UINT32_MAX
+    check(!syntrel_blob_decode(ctx.get(),input.data(),(1ull<<32)+input.size(),&offset,0) &&
+          !offset && syntrel_blob_status(ctx.get())==SYNTREL_BAD_ARGUMENT,"oversized 32-bit wire buffer");
+#endif
     auto* value=syntrel_blob_decode(ctx.get(),input.data(),input.size(),&offset,0);
     check(value && offset==input.size(),"binary decode with NUL");
     std::vector<uint8_t> output(input.size(),0xa5),saved=output;

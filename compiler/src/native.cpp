@@ -89,6 +89,12 @@ std::uint64_t byte_count(const Type& t) {
 
 void initialize_targets() {
     static const bool initialized=[] {
+#ifdef SYNTREL_LLVM_ARM
+        LLVMInitializeARMTargetInfo();
+        LLVMInitializeARMTarget();
+        LLVMInitializeARMTargetMC();
+        LLVMInitializeARMAsmPrinter();
+#endif
         LLVMInitializeAArch64TargetInfo();
         LLVMInitializeAArch64Target();
         LLVMInitializeAArch64TargetMC();
@@ -115,12 +121,18 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         && (triple.isSimulatorEnvironment() || (arm && triple.getEnvironment()==llvm::Triple::UnknownEnvironment));
     const bool windows=packed && triple.isOSWindows() && triple.isOSBinFormatCOFF()
         && (triple.isWindowsMSVCEnvironment() || triple.isWindowsGNUEnvironment());
+    bool arm32=false;
+#ifdef SYNTREL_LLVM_ARM
+    arm32=packed && triple.getArch()==llvm::Triple::arm &&
+        triple.getSubArch()==llvm::Triple::ARMSubArch_v7 && triple.isOSLinux() &&
+        triple.isOSBinFormatELF() && (triple.isAndroid() || triple.getEnvironment()==llvm::Triple::GNUEABIHF);
+#endif
     bool router=false;
 #ifdef SYNTREL_LLVM_MIPS
     router=packed && triple.isMIPS32() && triple.isOSLinux() &&
         triple.getEnvironment()==llvm::Triple::GNU && triple.isOSBinFormatELF();
 #endif
-    if ((!arm && triple.getArch()!=llvm::Triple::x86_64 && !router)
+    if ((!arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
         || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;
@@ -144,6 +156,10 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     }
     auto level=options.optimization==NativeOptimization::O0?llvm::CodeGenOptLevel::None:llvm::CodeGenOptLevel::Default;
     llvm::TargetOptions settings;
+    if (arm32) {
+        features="+vfp3d16,-neon,-d32";
+        settings.FloatABIType=triple.isAndroid()?llvm::FloatABI::Soft:llvm::FloatABI::Hard;
+    }
     if (router) {
         cpu="mips32r2";
         features="+soft-float";
@@ -156,7 +172,9 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     const auto layout=result->createDataLayout();
     if (router && layout.getPointerSizeInBits()!=32)
         throw Diagnostic("E_TARGET","MIPS O32 requires 32-bit pointers");
-    if (!router && (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=64))
+    if (arm32 && (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=32))
+        throw Diagnostic("E_TARGET","ARMv7 requires little-endian 32-bit pointers");
+    if (!router && !arm32 && (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=64))
         throw Diagnostic("E_TARGET","native ABI requires a little-endian 64-bit target: "+triple.str());
     return result;
 }
@@ -4054,6 +4072,7 @@ class Generator {
             wrapper_guard(b_.CreateICmpULT(test_index,b_.getInt32(tests_.size())),SYNTREL_BAD_ARGUMENT);
             args_size=b_.getInt64(0);
         }
+        check_buffer_sizes(args_size,output_size);
         auto* valid_ptr=b_.CreateIsNotNull(output);
         if (entry_.args_bytes) valid_ptr=b_.CreateAnd(valid_ptr,b_.CreateIsNotNull(args));
         wrapper_guard(valid_ptr,SYNTREL_BAD_ARGUMENT);
@@ -4066,8 +4085,9 @@ class Generator {
             else wrapper_guard(b_.CreateICmpEQ(output_size,b_.getInt64(entry_.result_bytes)),SYNTREL_BAD_ARGUMENT);
         }
 
+        const bool narrow=module_.getDataLayout().getPointerSizeInBits()==32;
         if (blob_parameters)
-            wrapper_guard(b_.CreateICmpULE(blob_limit,b_.getInt64(maximum_blob_bytes)),SYNTREL_BLOB_CONFIGURATION);
+            wrapper_guard(b_.CreateICmpULE(blob_limit,b_.getInt64(narrow?INT32_MAX-1:maximum_blob_bytes)),SYNTREL_BLOB_CONFIGURATION);
         if (entry_.list_runtime)
             wrapper_guard(b_.CreateICmpULE(list_elements,b_.getInt64(maximum_list_elements)),SYNTREL_LIST_CONFIGURATION);
         llvm::Value* ctx=nullptr;
@@ -4189,6 +4209,13 @@ class Generator {
         clean_context(ctx,peak);
         b_.CreateRet(status(0));
     }
+    void check_buffer_sizes(llvm::Value* args_size,llvm::Value* output_size) {
+        // The wire uses u64 lengths even on targets with 32-bit pointers.
+        if (module_.getDataLayout().getPointerSizeInBits()==32) {
+            wrapper_guard(b_.CreateICmpULE(args_size,b_.getInt64(UINT32_MAX)),SYNTREL_BAD_ARGUMENT);
+            wrapper_guard(b_.CreateICmpULE(output_size,b_.getInt64(UINT32_MAX)),SYNTREL_BAD_ARGUMENT);
+        }
+    }
     void wrapper(detail::ResultBuffer mode) {
         runtime_context_=blob_context_=list_context_=nullptr;slot_scratch_.clear();
         auto* signature=llvm::FunctionType::get(i32(),{ptr(),i64(),ptr(),i64(),i64(),i64(),ptr()},false);
@@ -4210,6 +4237,7 @@ class Generator {
             b_.CreateICmpEQ(args_size,b_.getInt64(entry_.args_bytes));
         auto* valid_result=entry_.result.variable_encoding()?b_.CreateICmpUGE(output_size,b_.getInt64(entry_.result_bytes)):
             b_.CreateICmpEQ(output_size,b_.getInt64(entry_.result_bytes));
+        check_buffer_sizes(args_size,output_size);
         auto* valid_ptr=b_.CreateIsNotNull(output);
         if (entry_.args_bytes) valid_ptr=b_.CreateAnd(valid_ptr,b_.CreateIsNotNull(args));
         wrapper_guard(b_.CreateAnd(valid_ptr,valid_args),SYNTREL_BAD_ARGUMENT);

@@ -428,6 +428,7 @@
 - Добавлены `syntrel targets`, выбор цели и отчёт о зависимостях для `emit-object` и `emit-entry`. В SDK включён пример вызова общей функции из C для пяти ОС (ADR 807).
 - В SDK добавлен проект CMake Syntrel::Values и пример разбора WebSocket из Edge с проверкой лимитов (ADR 808).
 - Добавлены linux-mips и linux-mipsle для функций без runtime, проверка на QEMU и сравнение целей с Go (ADR 809).
+- Добавлены linux-arm и android-arm для ARMv7 и проверки 32-битных размеров буферов. В Linux CI запускаются тесты ARMv7 и MIPS через QEMU (ADR 810).
 
 ## 0.3.2 · 25 декабря 2026
 

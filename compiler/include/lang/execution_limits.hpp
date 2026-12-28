@@ -14,7 +14,9 @@ inline constexpr std::size_t default_list_elements=65536;
 inline constexpr std::size_t maximum_text_join_parts=256;
 inline constexpr std::size_t list_logical_header_charge=32, list_logical_slot_base_charge=32;
 // UINT64_MAX denotes overflow in the logical payload accounting.
-inline constexpr std::size_t maximum_list_elements=
+// A logical budget can exceed the physical address space of a 32-bit target.
+// Allocation limits are checked separately before accessing any slot.
+inline constexpr std::uint64_t maximum_list_elements=
     (UINT64_MAX-1-list_logical_header_charge)/list_logical_slot_base_charge;
 // Shared default resource policy: interpreter, JIT, native process launcher.
 // No LLVM types or host runtime dependencies.
@@ -31,7 +33,7 @@ struct ExecutionLimits {
         // grow on demand, subject to allocation checks in each runtime.
         limits.bigint_bits=maximum_bigint_bits;
         limits.blob_bytes=maximum_blob_bytes;
-        limits.list_elements=maximum_list_elements;
+        limits.list_elements=static_cast<std::size_t>(maximum_list_elements>SIZE_MAX?SIZE_MAX:maximum_list_elements);
         limits.bigint_live_bytes=limits.blob_live_bytes=limits.list_live_bytes=SIZE_MAX;
         return limits;
     }

@@ -18,7 +18,23 @@ def run(*args, fail=False):
 def check_header(name, data):
     arm = name.endswith("-arm64")
     assert b"syntrel_entry" in data
-    if name in mips:
+    if name in arm32:
+        assert data[:6] == b"\x7fELF\x01\x01"
+        assert struct.unpack_from("<HH", data, 16) == (1, 40)
+        flags, = struct.unpack_from("<I", data, 36)
+        assert flags >> 24 == 5  # EABI5
+        shoff, = struct.unpack_from("<I", data, 32)
+        stride, count = struct.unpack_from("<HH", data, 46)
+        for i in range(count):
+            header = shoff + i * stride
+            if struct.unpack_from("<I", data, header + 4)[0] == 0x70000003:
+                offset, size = struct.unpack_from("<II", data, header + 16)
+                attrs = data[offset:offset+size]
+                assert b"aeabi\0" in attrs and b"\x06\x0a" in attrs  # v7
+                assert (b"\x1c\x01" in attrs) == (name == "linux-arm")  # VFP args
+                return
+        raise AssertionError("missing .ARM.attributes")
+    elif name in mips:
         little = name.endswith("le")
         endian = "<" if little else ">"
         assert data[:6] == b"\x7fELF\x01" + bytes([1 if little else 2])
@@ -58,7 +74,9 @@ targets = dict(line.split("\t") for line in rows)
 assert len(rows) == len(targets)
 has_mips = sys.argv[2] == "Mips" if len(sys.argv) > 2 else "linux-mips" in targets
 mips = {"linux-mips", "linux-mipsle"} if has_mips else set()
-assert set(targets) == mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
+has_arm = sys.argv[3] == "ARM" if len(sys.argv) > 3 else "linux-arm" in targets
+arm32 = {"linux-arm", "android-arm"} if has_arm else set()
+assert set(targets) == arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
                         for arch in ("arm64", "x64")} | {"windows-x64-gnu", "ios-arm64"}
 source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
 with tempfile.TemporaryDirectory() as d:
@@ -67,13 +85,16 @@ with tempfile.TemporaryDirectory() as d:
         report = run("emit-object", source, "add", obj, name, "--report")
         data = obj.read_bytes()
         check_header(name, data)
-        normalized = triple.replace("-linux-android", "-unknown-linux-android")
+        normalized = triple if "-unknown-" in triple else triple.replace("-linux-android", "-unknown-linux-android")
         assert report.splitlines() == [f"target\t{normalized}", "entry\tsyntrel_entry", f"object_bytes\t{len(data)}"]
         assert not run("emit-object", source, "add", obj, triple)
         assert data == obj.read_bytes()
 
     fixture = Path(d) / "sample.lsyn"
     fixture.write_text("function size(data: Bytes) -> UInt[64]:\n    return data.byte_length()\n")
+    for name in arm32:
+        report = run("emit-object", fixture, "size", obj, name, "--report")
+        assert "runtime\tblob\n" in report
     for name in mips:
         before = obj.read_bytes()
         run("emit-object", fixture, "size", obj, name, "--report", fail=True)
@@ -85,6 +106,6 @@ with tempfile.TemporaryDirectory() as d:
     fixture.write_text("@entry\nfunction main() -> ExitStatus:\n    return ExitStatus(0)\n")
     assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, "ios-arm64", "--report")
     original = obj.read_bytes()
-    for bad in ("x86_64-unknown-linux-gnux32", "i686-pc-windows-msvc", "x86_64-apple-ios15.0", "wasm32-unknown-unknown"):
+    for bad in ("armv7-unknown-linux-gnueabi", "armv7m-unknown-linux-gnueabihf", "x86_64-unknown-linux-gnux32", "i686-pc-windows-msvc", "x86_64-apple-ios15.0", "wasm32-unknown-unknown"):
         run("emit-entry", fixture, obj, bad, "--report", fail=True)
         assert original == obj.read_bytes()

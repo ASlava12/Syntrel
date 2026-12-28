@@ -27,7 +27,7 @@ struct syntrel_blob {
         if (shared()) std::destroy_at(&owner);
         else std::destroy_at(&bytes);
     }
-    std::string_view view() const noexcept { return {data.bytes,data.length}; }
+    std::string_view view() const noexcept { return {data.bytes,static_cast<std::size_t>(data.length)}; }
     void recycle() noexcept {
         assert(!shared());
         bytes.clear();

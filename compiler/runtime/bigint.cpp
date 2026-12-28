@@ -304,7 +304,7 @@ void twos_negate(Magnitude& m,uint32_t width) {
     mask_width(m,width);
 }
 Magnitude twos(const Number& a,uint32_t width) {
-    Magnitude out((static_cast<std::size_t>(width)+31)/32,0);
+    Magnitude out((static_cast<uint64_t>(width)+31)/32,0);
     std::copy(a.mag.begin(),a.mag.end(),out.begin());
     if (a.neg) twos_negate(out,width);
     return out;
@@ -330,7 +330,7 @@ Number bitwise(const Number& a,const Number* b,int32_t op) {
 }
 // Callers validate width and zero padding before reading the little-endian input.
 Number from_bytes(uint32_t width,bool sign,const uint8_t* bytes,Magnitude scratch={}) {
-    auto size=(static_cast<std::size_t>(width)+7)/8;
+    auto size=(static_cast<uint64_t>(width)+7)/8;
     if (width<=64) {
         Wide raw=0;
         if (width==64 && std::endian::native==std::endian::little)
@@ -341,7 +341,7 @@ Number from_bytes(uint32_t width,bool sign,const uint8_t* bytes,Magnitude scratc
         if (negative) raw=(-raw)&(UINT64_MAX>>(64-width));
         return word_result(negative,raw,std::move(scratch));
     }
-    scratch.assign((static_cast<std::size_t>(width)+31)/32,0);
+    scratch.assign((static_cast<uint64_t>(width)+31)/32,0);
     for (std::size_t i=0;i<size;++i) scratch[i/4]|=static_cast<Word>(bytes[i])<<((i%4)*8);
     return from_twos(std::move(scratch),width,sign);
 }
@@ -529,7 +529,7 @@ syntrel_big* syntrel_big_from_bits(syntrel_big_context* ctx,uint32_t width,int32
 }
 syntrel_big* syntrel_big_decode(syntrel_big_context* ctx,const uint8_t* bytes,uint64_t size,uint64_t* offset) {
     return guarded(ctx,[&]()->syntrel_big* {
-        if (!bytes || !offset || *offset>size || size-*offset<4) return fail(ctx,SYNTREL_BAD_ARGUMENT);
+        if (!bytes || !offset || size>SIZE_MAX || *offset>size || size-*offset<4) return fail(ctx,SYNTREL_BAD_ARGUMENT);
         auto start=*offset;
         uint32_t width=0;
         for (unsigned i=0;i<4;++i) width|=static_cast<uint32_t>(bytes[start+i])<<(8*i);

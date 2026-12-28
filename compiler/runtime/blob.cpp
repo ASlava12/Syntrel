@@ -178,7 +178,7 @@ syntrel_blob* syntrel_blob_from_bytes(syntrel_blob_context* c,const uint8_t* byt
     return create(c,size,[&](std::string& data){data.assign(view);},scalars);
 }
 syntrel_blob* syntrel_blob_decode(syntrel_blob_context* c,const uint8_t* bytes,uint64_t size,uint64_t* offset,int32_t text) {
-    if (!bytes || !offset || *offset>size || size-*offset<8) return fail(c,SYNTREL_BAD_ARGUMENT);
+    if (!bytes || !offset || size>SIZE_MAX || *offset>size || size-*offset<8) return fail(c,SYNTREL_BAD_ARGUMENT);
     auto start=*offset;
     uint64_t count=0;
     for (unsigned i=0;i<8;++i) count|=static_cast<uint64_t>(bytes[start+i])<<(8*i);
@@ -260,7 +260,7 @@ static syntrel_blob* byte_segment(syntrel_blob_context* c,syntrel_blob* v,uint64
     if (!start && size==v->view().size())
         return syntrel_blob_retain_one(c,v)==SYNTREL_OK?v:nullptr;
     auto* bytes=v->view().data()+start;
-    return range_copy(c,v,{bytes,size},short_ascii_count(bytes,size));
+    return range_copy(c,v,{bytes,static_cast<std::size_t>(size)},short_ascii_count(bytes,size));
 }
 syntrel_blob* syntrel_blob_slice(syntrel_blob_context* c,syntrel_blob* v,uint32_t mask,
                                    int64_t start,int64_t stop,int64_t step,int32_t text) {

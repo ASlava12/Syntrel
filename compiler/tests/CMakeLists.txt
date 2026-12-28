@@ -752,7 +752,7 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_find.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_find PROPERTIES TIMEOUT 60)
     add_test(NAME cli_object_targets COMMAND "${Python3_EXECUTABLE}" -B
-        "${CMAKE_CURRENT_SOURCE_DIR}/cli_object_targets.py" "$<TARGET_FILE:syntrel>" "${SYNTREL_MIPS}")
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_object_targets.py" "$<TARGET_FILE:syntrel>" "${SYNTREL_MIPS}" "${SYNTREL_ARM}")
     set_tests_properties(cli_object_targets PROPERTIES TIMEOUT 90)
     add_test(NAME cli_recipes COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_recipes.py" "$<TARGET_FILE:syntrel>")

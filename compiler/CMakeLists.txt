@@ -22,6 +22,9 @@ target_link_libraries(lang_core PUBLIC lang_console_runtime ${LANG_LLVM_CORE_LIB
 target_compile_options(lang_core PRIVATE -Wall -Wextra -Wpedantic)
 
 add_library(lang_native STATIC src/native.cpp src/native_abi.cpp src/component.cpp src/component_inspect.cpp)
+if(SYNTREL_ARM)
+    target_compile_definitions(lang_native PUBLIC SYNTREL_LLVM_ARM=1)
+endif()
 if(SYNTREL_MIPS)
     target_compile_definitions(lang_native PUBLIC SYNTREL_LLVM_MIPS=1)
 endif()
