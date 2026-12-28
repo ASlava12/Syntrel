@@ -34,6 +34,26 @@ function rendezvous(skip: Bool) -> Result[Bool, net.Error]:
         (group.join(first)?, group.join(second)?)
     return Ok(a == b)
 
+function pending(port: UInt[16], fail: Bool) -> Result[Bool, net.Error]:
+    val client = net.client_local(timeout_ms = 30000)?
+    defer:
+        net.Client.close(take client)
+    ignore client.connect(port)?
+    ignore client.synchronize()?
+    if fail:
+        assert client.wait_for(5)? == None
+        return Err(net.Error.Busy)
+    ignore client.wait()?
+    return Ok(false)
+
+function cancel_waits(port: UInt[16]) -> Result[Bool, net.Error]:
+    val (a, b, c) = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => pending(port, true))
+        val second = group.spawn(() => pending(port, false))
+        val third = group.spawn(() => pending(port, false))
+        (group.join(first)?, group.join(second)?, group.join(third)?)
+    return Ok(a and b and c)
+
 function run() -> Result[Unit, net.Error]:
     val client = net.client_local()?
     defer:
@@ -73,6 +93,7 @@ function run() -> Result[Unit, net.Error]:
         val second = group.spawn(() => try_send(port, peer))
         (group.join(first)?, group.join(second)?)
     assert a and b
+    assert cancel_waits(port) == Err(net.Error.Busy)
     assert rendezvous(false)?
     assert rendezvous(true) == Err(net.Error.IoFailure)
     return Ok(())

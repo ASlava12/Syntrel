@@ -32,7 +32,7 @@ extern "C" uint32_t syntrel_tasks_run(syntrel_task_callback worker,void* context
             lang::tasks::start=nullptr;
             start.leave();
             lang::tasks::cancellation=nullptr;
-        },[&](unsigned i){return failed[i];},[&]{stop.request();start.leave();});
+        },[&](unsigned i){return failed[i];},[&]{stop.request();start.cancel();});
         return SYNTREL_OK;
     } catch (...) {
         return SYNTREL_TASK_LIMIT;

@@ -1,4 +1,5 @@
 #include "lang/tcp.hpp"
+#include "lang/task_runtime.h"
 #include "lang/files.hpp"
 #include "lang/file_runtime.h"
 #include <cerrno>
@@ -179,6 +180,44 @@ void listener_group(uint64_t workers) {
     for (int fd:clients) ::close(fd);
     std::fclose(file);
 }
+long long cancel_waiters() {
+    using Clock=std::chrono::steady_clock;
+    lang::tcp::Context server;
+    const auto listener=lang::tcp::exchange(server,{},6,0).value;
+    struct Probe {
+        uint64_t port;
+        Clock::time_point failed;
+    } probe{lang::tcp::exchange(server,{},1,listener).value,{}};
+    require(probe.port!=0,"task cancellation listener");
+    auto work=[](void* context,uint32_t index)->uint32_t {
+        auto& p=*static_cast<Probe*>(context);
+        lang::tcp::Context sockets;
+        auto client=lang::tcp::exchange(sockets,{},28,3000);
+        auto call=[&](uint64_t op) {
+            return lang::tcp::exchange(sockets,{},op,client.value);
+        };
+        require(!client.status,"task client");
+        if (index>=2)
+            require(!call((2000ULL<<24)|(p.port<<8)|29).status,"task connect");
+        require(!call((2000ULL<<8)|31).status,"task rendezvous");
+        // A successful departure must not trigger cancellation.
+        if (index==0) return 0;
+        if (index==1) {
+            std::this_thread::sleep_for(5ms);
+            p.failed=Clock::now();
+            return 1;
+        }
+        require(call(7).status==2 && syntrel_task_cancelled(),"cancel every waiting client");
+        require(!call(5).status,"close after cancellation");
+        return 0;
+    };
+    require(!syntrel_tasks_run(work,&probe,4),"task group");
+    auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-probe.failed);
+    for (int i=0;i<2;++i)
+        require(lang::tcp::exchange(server,{},(1000ULL<<8)|13,listener).status==12,"cancelled peer closed");
+    return elapsed.count();
+}
+
 void outbound_local() {
     lang::tcp::Context ctx;
     auto call=[&](uint64_t op,uint64_t id,std::string_view data={}) {
@@ -646,7 +685,12 @@ void queued_blobs() {
 }
 }
 
-int main() {
+int main(int argc,char** argv) {
+    if (argc==2 && std::string_view(argv[1])=="--cancel") {
+        for (int i=0;i<12;++i) std::printf("%lld\n",cancel_waiters());
+        return 0;
+    }
+    cancel_waiters();
     inherited_listener();
     listener_group(2);
     listener_group(4);

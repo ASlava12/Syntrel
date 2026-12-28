@@ -203,25 +203,7 @@ struct FileJob {
         return true;
     }
     bool start(ReadyQueue& ready) {
-        int fds[2];
-#ifdef __linux__
-        if (::pipe2(fds,O_CLOEXEC)<0) return false;
-#else
-        if (::pipe(fds)<0) return false;
-#endif
-        receive.fd=fds[0];
-        notify.fd=fds[1];
-#ifndef __linux__
-        if (fcntl(receive.fd,F_SETFD,FD_CLOEXEC)<0 || fcntl(notify.fd,F_SETFD,FD_CLOEXEC)<0) return false;
-#endif
-        // Keep closed standard streams closed, including when a caller
-        // starts a read after closing stdin.
-        for (auto* end:{&receive,&notify}) if (end->fd<=STDERR_FILENO) {
-            int copy=fcntl(end->fd,F_DUPFD_CLOEXEC,3);
-            if (copy<0) return false;
-            ::close(end->fd);
-            end->fd=copy;
-        }
+        if (!detail::wake_pipe(receive.fd,notify.fd)) return false;
         // Zero is reserved for this reactor's file wake. Peer ids start at one.
         if (!ready.listen(receive.fd,0)) return false;
         try {
@@ -356,6 +338,7 @@ struct Reactor {
     uint64_t queued=0;
     uint64_t active=0,connection_limit=0;
     bool accepting=true;
+    int cancel_fd=-1; // Borrowed from the current task group.
     ReadyQueue ready;
     // One deferred first attempt covers the usual read -> reply -> wait loop.
     // Concurrent extra writes go through the normal writable queue, without
@@ -422,7 +405,7 @@ bool nonblocking(int fd) {
     return flags>=0 && fcntl(fd,F_SETFL,flags|O_NONBLOCK)>=0;
 }
 
-Socket connect_local(uint16_t port,uint32_t timeout) {
+Socket connect_local(uint16_t port,uint32_t timeout,int cancel_fd) {
     Socket s(::socket(AF_INET,SOCK_STREAM,0),false);
     auto failed=[] { return Socket(-1,false); };
     if (!port || s.fd<0 || fcntl(s.fd,F_SETFD,FD_CLOEXEC)<0 || !nonblocking(s.fd)) return failed();
@@ -438,12 +421,13 @@ Socket connect_local(uint16_t port,uint32_t timeout) {
     if (::connect(s.fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0) return s;
     if (errno!=EINPROGRESS) return failed();
     auto until=Clock::now()+std::chrono::milliseconds(timeout);
-    pollfd pending{s.fd,POLLOUT,0};
+    pollfd pending[]={{s.fd,POLLOUT,0},{cancel_fd,POLLIN,0}};
     for (;;) {
         auto left=std::chrono::ceil<std::chrono::milliseconds>(until-Clock::now()).count();
         if (tasks::cancelled()) return failed();
-        int cap=tasks::start?50:INT_MAX;
-        int n=::poll(&pending,1,static_cast<int>(std::clamp<decltype(left)>(left,0,cap)));
+        int cap=tasks::start && cancel_fd<0?50:INT_MAX;
+        int n=::poll(pending,cancel_fd>=0?2:1,static_cast<int>(std::clamp<decltype(left)>(left,0,cap)));
+        if (n>0 && pending[1].revents) return failed();
         if (n>0) break;
         if ((n<0 && errno!=EINTR) || Clock::now()>=until) return failed();
     }
@@ -639,7 +623,7 @@ struct Registry {
                 // ready peers, the listener and file jobs. Never block with work pending.
                 if (tasks::start) {
                     if (tasks::cancelled()) return {2};
-                    if (ms<0 || ms>50) ms=50;
+                    if (r.cancel_fd<0 && (ms<0 || ms>50)) ms=50;
                 }
                 int result=r.ready.next(id?0:ms,id);
                 if (result<0) return {2};
@@ -653,6 +637,7 @@ struct Registry {
             const bool first=id && id==r.first_write;
             if (first) r.first_write=0;
             r.prefer_ready=first;
+            if (!id && r.cancel_fd>=0) return {2};
             if (!id && r.file) {
                 auto reply=r.file->progress(budget);
                 if (!reply) continue;
@@ -814,6 +799,11 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         s.timeout=std::chrono::milliseconds(token);
         s.reactor=std::make_unique<Reactor>();
         s.reactor->accepting=false;
+        if (tasks::start) {
+            // Task clients never run file jobs, so zero is free for their wake.
+            int fd=tasks::start->cancel_fd();
+            if (fd>=0 && s.reactor->ready.listen(fd,0)) s.reactor->cancel_fd=fd;
+        }
         if (!ctx) ctx=std::make_shared<Registry>();
         return ctx->insert(std::move(s));
     }
@@ -891,7 +881,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
                 return {0,*tick};
             }
             if ((op&255)==29 && fd<0 && (op>>24)<=UINT32_MAX) {
-                auto peer=connect_local(static_cast<uint16_t>(op>>8),op>>24);
+                auto peer=connect_local(static_cast<uint16_t>(op>>8),op>>24,r.cancel_fd);
                 if (peer.fd<0) return {2};
                 return ctx->attach(it->second,token,std::move(peer));
             }

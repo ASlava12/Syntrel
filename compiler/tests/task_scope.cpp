@@ -1,4 +1,7 @@
 #include "../runtime/task_scope.hpp"
+#include "../runtime/task_start.hpp"
+#include <poll.h>
+#include <cerrno>
 #include "lang/files.hpp"
 #include "lang/utf8.hpp"
 #include "lang/task_runtime.h"
@@ -215,7 +218,31 @@ static bool standard_input() {
     return lang::files::next(streams,6,remaining).bytes=="12345\n" && remaining==0;
 }
 
+static bool cancel_notification() {
+    lang::tasks::Start early(2);
+    early.cancel();
+    if (early.cancel_fd()!=-1) return false;
+    int fd;
+    {
+        lang::tasks::Start group(3);
+        fd=group.cancel_fd();
+        if (fd<=STDERR_FILENO || group.cancel_fd()!=fd || fcntl(fd,F_GETFD)!=FD_CLOEXEC) return false;
+        pollfd wake{fd,POLLIN,0};
+        group.leave();
+        if (::poll(&wake,1,0)!=0) return false;
+        group.cancel();
+        group.cancel();
+        // Both existing and late observers must still see the same signal.
+        for (int i=0;i<3;++i) {
+            wake.revents=0;
+            if (::poll(&wake,1,0)!=1 || !(wake.revents&POLLIN)) return false;
+        }
+    }
+    return fcntl(fd,F_GETFD)==-1 && errno==EBADF;
+}
+
 int main() {
+    if (!cancel_notification()) return 6;
     if (!text_streams()) return 10;
     if (!standard_input()) return 11;
     // The first task cannot complete until the second has started.
