@@ -127,6 +127,17 @@ void encoding_and_limits() {
     auto* z=syntrel_big_from_bits(ctx.get(),1,0,zero);
     check(syntrel_big_binary(ctx.get(),SYNTREL_BIG_DIV,a,z)==nullptr
           && syntrel_big_status(ctx.get())==SYNTREL_DIVIDE_ZERO,"division zero");
+    check(!syntrel_big_binary(ctx.get(),SYNTREL_BIG_MOD,a,z) &&
+          syntrel_big_status(ctx.get())==SYNTREL_DIVIDE_ZERO,"modulo zero");
+    auto* minus_one=syntrel_big_from_bits(ctx.get(),1,1,one);
+    auto live=syntrel_big_live(ctx.get());
+    for (auto op:{SYNTREL_BIG_DIV,SYNTREL_BIG_MUL}) {
+        check(!syntrel_big_binary(ctx.get(),op,a,minus_one) &&
+              syntrel_big_status(ctx.get())==SYNTREL_BIGINT_BITS,"positive endpoint exceeds signed width");
+        check(syntrel_big_live(ctx.get())==live,"failed word operation leaves live payload unchanged");
+    }
+    auto* exact=syntrel_big_binary(ctx.get(),SYNTREL_BIG_MOD,a,minus_one);
+    check(exact && syntrel_big_compare(exact,z)==0,"modulo does not materialize out-of-budget quotient");
     check(syntrel_big_shift(ctx.get(),1,b,1000)==nullptr
           && syntrel_big_status(ctx.get())==SYNTREL_BIGINT_BITS,"large shift rejected before materialization");
     auto* shifted_zero=syntrel_big_shift(ctx.get(),1,z,UINT64_MAX);

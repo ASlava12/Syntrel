@@ -66,6 +66,25 @@ with tempfile.TemporaryDirectory() as work:
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         assert run(*cmd) == output
 
+    # Exercise native word arithmetic, promotion and the multi-limb fallback.
+    factors = [1, 3, 2**32 - 1, 2**32, 2**32 + 3, 2**63 - 1, 2**63, 2**64 - 1,
+               2**64, 2**65 + 1, 2**130 + 13, 2**257 - 1]
+    divisors = [sign * n for n in factors for sign in (-1, 1)]
+    dividends = [0, *divisors]
+    source.write_text(f"""val dividends: List[Int] = {dividends}
+val divisors: List[Int] = {divisors}
+for x in dividends:
+    for y in divisors:
+        val product = x * y
+        val quotient = x // y
+        val remainder = x % y
+        console.write_line(f"{{product}} {{quotient}} {{remainder}}")?
+""")
+    output = "".join(f"{x*y} {x//y} {x%y}\n" for x in dividends for y in divisors).encode()
+    run(cli, "build", source, app)
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        assert run(*cmd) == output
+
     rng = random.Random(338)
     widths = (1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 65535, 65536, 65537, 131073)
     numbers = [(1 << n) + rng.getrandbits(n) for n in widths]

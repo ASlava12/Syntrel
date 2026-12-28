@@ -1,0 +1,22 @@
+from std import numbers
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val x = numbers.parse_int(args[1]).value_or(0)
+    val y = numbers.parse_int(args[2]).value_or(0)
+    val rounds = args[3].parse_int::[UInt[64]]().value_or(0)
+    var result = x
+    if args[0] == "mul":
+        for i in range(0 as UInt[64], rounds):
+            result = x * y
+    elif args[0] == "div":
+        for i in range(0 as UInt[64], rounds):
+            result = x // y
+    elif args[0] == "mod":
+        for i in range(0 as UInt[64], rounds):
+            result = x % y
+    else:
+        for i in range(0 as UInt[64], rounds):
+            result = x + y
+    console.write_line(f"{result}")?
+    return Ok(ExitStatus(0))

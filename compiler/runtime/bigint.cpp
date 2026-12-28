@@ -82,6 +82,21 @@ void increment(Magnitude& a) {
     for (auto& w:a) { ++w; if (w) return; }
     a.push_back(1);
 }
+// The caller has checked that the canonical magnitude has at most two limbs.
+Wide as_word(Words m) {
+    return (m.empty()?0:static_cast<Wide>(m[0]))|(m.size()==2?static_cast<Wide>(m[1])<<32:0);
+}
+Number word_result(bool negative,Wide low,Magnitude out,Wide high=0) {
+    if (!high && !low) return {};
+    out.resize(high?(high>>32?4:3):(low>>32?2:1));
+    out[0]=static_cast<Word>(low);
+    if (out.size()>1) out[1]=static_cast<Word>(low>>32);
+    if (high) {
+        out[2]=static_cast<Word>(high);
+        if (out.size()==4) out[3]=static_cast<Word>(high>>32);
+    }
+    return {negative,std::move(out)};
+}
 Number add_words(const Number& a,bool negative,Words b,Magnitude scratch={}) {
     if (a.neg==negative) return {a.neg,add_mag(a.mag,b,std::move(scratch))};
     auto order=compare_mag(a.mag,b);
@@ -156,6 +171,19 @@ std::pair<Magnitude,Magnitude> div_mag(const Magnitude& a,const Magnitude& b) {
             remainder=partial%b[0];
         }
         if (remainder) r.push_back(static_cast<Word>(remainder));
+#if defined(__SIZEOF_INT128__)
+    } else if (b.size()==2) {
+        // remainder < divisor, so each 96-bit partial yields one 32-bit digit.
+        auto divisor=as_word(b);
+        Wide remainder=0;
+        for (auto i=a.size();i>0;--i) {
+            auto partial=(static_cast<__uint128_t>(remainder)<<32)|a[i-1];
+            q[i-1]=static_cast<Word>(partial/divisor);
+            remainder=static_cast<Wide>(partial%divisor);
+        }
+        if (remainder) r.push_back(static_cast<Word>(remainder));
+        if (remainder>>32) r.push_back(static_cast<Word>(remainder>>32));
+#endif
     } else {
         // Restoring division with reusable remainder storage. No new vector
         // per bit, no dependence on target-wide division instructions.
@@ -248,8 +276,7 @@ bool valid_padding(uint32_t width,const uint8_t* bytes) {
 }
 bool bit(const uint8_t* bytes,uint32_t i) { return ((bytes[i/8]>>(i%8))&1u)!=0; }
 uint64_t limited(const Magnitude& m) {
-    if (m.size()>2) return std::numeric_limits<uint64_t>::max();
-    return (m.empty()?0:static_cast<Wide>(m[0]))|(m.size()==2?static_cast<Wide>(m[1])<<32:0);
+    return m.size()>2?std::numeric_limits<uint64_t>::max():as_word(m);
 }
 }
 struct syntrel_big {
@@ -400,9 +427,27 @@ syntrel_big* syntrel_big_binary(syntrel_big_context* ctx,int32_t op,const syntre
         case SYNTREL_BIG_MUL:
             if (!x.mag.empty() && !y.mag.empty() && static_cast<uint64_t>(a->bits)+b->bits>ctx->bits+3u)
                 return fail(ctx,SYNTREL_BIGINT_BITS);
+#if defined(__SIZEOF_INT128__)
+            if (x.mag.size()<=2 && y.mag.size()<=2) {
+                auto product=static_cast<__uint128_t>(as_word(x.mag))*as_word(y.mag);
+                return make(ctx,word_result(x.neg!=y.neg,static_cast<Wide>(product),ctx->scratch(),product>>64));
+            }
+#else
+            if (x.mag.size()<=1 && y.mag.size()<=1)
+                return make(ctx,word_result(x.neg!=y.neg,as_word(x.mag)*as_word(y.mag),ctx->scratch()));
+#endif
             return make(ctx,Number{x.neg!=y.neg,multiply_mag(x.mag,y.mag)});
         case SYNTREL_BIG_DIV: case SYNTREL_BIG_MOD:
             if (y.mag.empty()) return fail(ctx,SYNTREL_DIVIDE_ZERO);
+            if (x.mag.size()<=2 && y.mag.size()<=2) {
+                auto dividend=as_word(x.mag),divisor=as_word(y.mag);
+                auto q=dividend/divisor,r=dividend%divisor;
+                bool negative=x.neg!=y.neg;
+                // Floor division. A nonzero remainder guarantees room for q+1.
+                if (negative && r) { ++q; r=divisor-r; }
+                return make(ctx,op==SYNTREL_BIG_MOD?word_result(y.neg,r,ctx->scratch()):
+                                                    word_result(negative,q,ctx->scratch()));
+            }
             return make(ctx,divide(x,y,op==SYNTREL_BIG_MOD));
         case SYNTREL_BIG_AND: case SYNTREL_BIG_OR: case SYNTREL_BIG_XOR:
             return make(ctx,bitwise(x,&y,op));
