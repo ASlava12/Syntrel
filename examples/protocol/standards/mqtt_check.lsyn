@@ -1,0 +1,35 @@
+import mqtt
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val ping = mqtt.Packet(mqtt.Header(12, 0, 0), b"")
+    val request = mqtt.encode(ping).value_or(b"")
+    assert request == b"\xc0\x00"
+    assert mqtt.scan(b"\xd0\x00") == Ok(Some((mqtt.Packet(mqtt.Header(13, 0, 0), b""), 2)))
+    var data = b"x"
+    for i in range(0, 7):
+        data = data + data
+    # QoS 0 PUBLISH, topic "a", zero property bytes and 124 payload bytes.
+    val body = b"\x00\x01a\x00" + data[:124]
+    val publish = mqtt.Packet(mqtt.Header(3, 0, 128), body)
+    val raw = mqtt.encode(publish).value_or(b"")
+    assert raw[:3] == b"\x30\x80\x01"
+    assert mqtt.scan(raw + request) == Ok(Some((publish, 131)))
+    assert mqtt.scan(raw + request, 131, 2) == Ok(Some((ping, 133)))
+    for i in range(0 as UInt[64], 131 as UInt[64]):
+        assert mqtt.scan(raw[:i]) == Ok(None)
+        assert mqtt.scan(raw, max_bytes = i) == Err(mqtt.Fault.TooLarge)
+    assert mqtt.scan(raw[:3], max_bytes = 130) == Err(mqtt.Fault.TooLarge)
+    assert mqtt.scan(b"\x30\xff\xff\xff\x7f") == Ok(None)
+    assert mqtt.scan(b"\x30\x80\x80\x80\x80") == Err(mqtt.Fault.InvalidHeader)
+    assert mqtt.scan(b"\xc0\x80\x00") == Err(mqtt.Fault.InvalidHeader)
+    assert mqtt.scan(b"\xc0\x01") == Err(mqtt.Fault.InvalidHeader)
+    assert mqtt.scan(b"\x38\x01") == Err(mqtt.Fault.InvalidHeader)
+    assert mqtt.scan(b"\x36\x01") == Err(mqtt.Fault.InvalidHeader)
+    assert mqtt.scan(b"\x80\x04") == Err(mqtt.Fault.InvalidHeader)
+    assert mqtt.scan(b"\x00\x00") == Err(mqtt.Fault.InvalidHeader)
+    assert mqtt.scan(raw, 132) == Err(mqtt.Fault.InvalidStart)
+    assert mqtt.encode(mqtt.Packet(mqtt.Header(3, 0, 127), body)) == None
+    assert mqtt.encode(mqtt.Packet(mqtt.Header(12, 1, 0), b"")) == None
+    stdout.write_bytes(raw + request)?
+    return Ok(ExitStatus(0))

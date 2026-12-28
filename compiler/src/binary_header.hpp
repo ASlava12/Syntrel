@@ -22,7 +22,7 @@ struct HeaderSize {
 };
 
 struct HeaderField {
-    bool little{};
+    bool little{},uleb128{};
     HeaderSize length,count;
     std::optional<std::pair<std::string,std::uint64_t>> when;
 };
@@ -105,6 +105,12 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const auto& type=optional?f.type.type_arguments.front():f.type;
         const std::string order=opt.little?"le":"be";
         auto layout=f.name+" "+order;
+        if (opt.uleb128) {
+            if (free!=8 || opt.little || type.kind!=TypeKind::Unsigned ||
+                type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64)
+                reject("@uleb128 requires a byte-aligned UInt[1..64] without @little_endian");
+            layout+=" uleb128";
+        }
         if (opt.count) layout+=" count "+opt.count.identity();
         if (opt.length) layout+=" length "+opt.length.identity();
         if (opt.when) layout+=" when "+opt.when->first+" "+std::to_string(opt.when->second);
@@ -283,6 +289,37 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const unsigned bits=type.bits;
         const bool positive=type.kind==TypeKind::Unsigned;
         if (!optional && positive) sources.emplace(f.name,i);
+        if (opt.uleb128) {
+            if (optional) begin_optional();
+            const std::string indent=optional?"        ":"    ";
+            const auto inner=indent+"    ";
+            const auto acc="acc"+id, shift="shift"+id, octet="octet"+id;
+            const auto left="left"+id, buffer="encoded"+id;
+            // The final permitted group has 1..7 payload bits. Its mask also
+            // rejects a continuation before another read or an oversized shift.
+            const auto last=(bits-1)/7*7;
+            const auto mask=(1u<<(bits-last))-1;
+            read+=indent+"var "+acc+": UInt[64] = 0\n"+
+                  indent+"var "+shift+": UInt[64] = 0\n"+
+                  indent+"while true:\n";
+            load_field(octet,"data.get(cursor)",1,inner);
+            read+=inner+"if ("+shift+" == "+std::to_string(last)+" and "+octet+" > "+std::to_string(mask)+
+                  ") or ("+shift+" != 0 and "+octet+" == 0):\n"+
+                  inner+"    return Err("+error+".InvalidSize)\n"+
+                  inner+acc+" = "+acc+" | ((("+octet+" & 127) as UInt[64]) << "+shift+")\n"+
+                  inner+"if "+octet+" < 128:\n"+inner+"    break\n"+
+                  inner+shift+" += 7\n";
+            extract(optional?"field":v,acc+".try_as::["+type.display()+"]().ok()",indent);
+            write+=indent+"var "+left+" = "+(optional?"("+member+"?)":member)+" as UInt[64]\n"+
+                   indent+"var "+buffer+" = b\"\"\n"+
+                   indent+"while "+left+" >= 128:\n"+
+                   inner+buffer+" = "+buffer+" + (("+left+" & 127) | 128).try_as::[UInt[8]]().ok()?.to_be_bytes()\n"+
+                   inner+left+" = "+left+" >> 7\n";
+            const auto encoded=buffer+" + "+left+".try_as::[UInt[8]]().ok()?.to_be_bytes()";
+            if (optional) end_optional(encoded);
+            else part(encoded);
+            continue;
+        }
         if (free!=8 || bits%8!=0) {
             if (!positive || optional || opt.little || bits>64)
                 reject("packed fields require unconditional UInt of at most 64 bits, most significant bit first");

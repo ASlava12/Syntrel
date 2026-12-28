@@ -1,0 +1,54 @@
+module mqtt
+
+# MQTT 5.0 sections 1.5.5 and 2.1. The body includes the variable header.
+@derive(BinaryHeader)
+public struct Header:
+    kind: UInt[4]
+    flags: UInt[4]
+    @uleb128
+    remaining: UInt[28]
+
+@derive(BinaryHeader)
+public struct Packet:
+    header: Header
+    @length(header.remaining)
+    body: Bytes
+
+public enum Fault:
+    InvalidStart
+    InvalidHeader
+    TooLarge
+
+function valid(borrow h: Header) -> Bool:
+    if h.kind == 0:
+        return false
+    if h.kind == 3:
+        val qos = (h.flags >> 1) & 3
+        return qos != 3 and (qos != 0 or (h.flags & 8) == 0)
+    if h.kind == 6 or h.kind == 8 or h.kind == 10:
+        return h.flags == 2
+    if (h.kind == 12 or h.kind == 13) and h.remaining != 0:
+        return false
+    return h.flags == 0
+
+## The byte budget includes the first byte and the encoded Remaining Length.
+public function scan(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = 268435460) -> Result[Option[(Packet, UInt[64])], Fault]:
+    val header = match scan_Header(data, start, max_bytes):
+        case Err(HeaderReadError.InvalidStart):
+            return Err(Fault.InvalidStart)
+        case Err(HeaderReadError.TooLarge):
+            return Err(Fault.TooLarge)
+        case Err(_):
+            return Err(Fault.InvalidHeader)
+        case Ok(None):
+            return Ok(None)
+        case Ok(Some((h, _))):
+            h
+    if not valid(header):
+        return Err(Fault.InvalidHeader)
+    return scan_Packet(data, start, max_bytes).map_error(_ => Fault.TooLarge)
+
+public function encode(borrow packet: Packet) -> Option[Bytes]:
+    if not valid(packet.header):
+        return None
+    return encode_Packet(packet)

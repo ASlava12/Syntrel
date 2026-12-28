@@ -199,6 +199,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
         "@count(UInt[8])\nx: List[Text]", "@count(Int[16])\nx: List[UInt[8]]",
         "@count(UInt[8])\n@count(UInt[8])\nx: List[UInt[8]]",
         "@count(UInt[8])\n@length(UInt[8])\nx: List[UInt[8]]",
+        "@uleb128\nx: Int[32]", "@uleb128\nx: UInt[65]", "@uleb128\nx: Bytes",
+        "@uleb128\n@little_endian\nx: UInt[32]", "@uleb128\n@uleb128\nx: UInt[16]",
+        "a: UInt[4]\n@uleb128\nx: UInt[4]", "@uleb128\n@count(UInt[8])\nx: List[UInt[8]]",
         "pass", "x: UInt[7]", "x: UInt[4]\ny: UInt[5]", "x: UInt[1]\ny: UInt[8]",
         "x: Int[4]\ny: UInt[4]", "x: UInt[9]", "x: Option[UInt[8]]",
         "x: UInt[8]\n@when(x, 256)\ny: Option[UInt[16]]",
@@ -397,3 +400,82 @@ function main() -> Result[ExitStatus, ConsoleError]:
 ''')
     modes(case, b"\x06\x00\x00\x02\xd0\xaf\x01a\xff" + struct.pack("!Q", 14)
           + bytes.fromhex("efcdab 010000"))
+
+    modes(examples / "protocol/standards/mqtt_check.lsyn",
+          bytes.fromhex("30 80 01 00 01 61 00") + b"x" * 124 + b"\xc0\x00")
+
+    def uleb(value):
+        out = bytearray()
+        while value >= 128:
+            value, digit = divmod(value, 128)
+            out.append(digit + 128)
+        return bytes(out + bytes([value]))
+
+    values = [0, 1, 624485, 2**64 - 1]
+    for shift in range(7, 64, 7):
+        values.extend([2**shift - 1, 2**shift])
+    case.write_text(r'''@derive(BinaryHeader)
+struct Number:
+    @uleb128
+    value: UInt[64]
+
+@derive(BinaryHeader)
+struct Group:
+    @uleb128
+    n: UInt[8]
+    @count(n)
+    items: List[Number]
+    @when(n, 2)
+    @uleb128
+    tag: Option[UInt[9]]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val values: List[UInt[64]] = [VALUES]
+    for number in values:
+        val raw = encode_Number(Number(number)).value_or(b"")
+        val end = raw.byte_length()
+        assert scan_Number(raw + raw, end, end) == Ok(Some((Number(number), end + end)))
+        for i in range(0 as UInt[64], end):
+            assert scan_Number(raw[:i]) == Ok(None)
+            assert scan_Number(raw, max_bytes = i) == Err(NumberReadError.TooLarge)
+        stdout.write_bytes(raw)?
+    val prefix = b"\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+    assert scan_Number(prefix) == Ok(None)
+    assert scan_Number(prefix + b"\x02") == Err(NumberReadError.InvalidSize)
+    assert scan_Number(prefix + b"\x80") == Err(NumberReadError.InvalidSize)
+    assert scan_Number(prefix + b"\x00") == Err(NumberReadError.InvalidSize)
+    assert scan_Number(b"\x81\x00") == Err(NumberReadError.InvalidSize)
+    val group = Group(2, [Number(128), Number(0)], Some(511))
+    val encoded = encode_Group(group).value_or(b"")
+    assert scan_Group(encoded) == Ok(Some((group, 6)))
+    assert scan_Group(b"\x00") == Ok(Some((Group(0, [], None), 1)))
+    assert scan_Group(b"\x80\x02") == Err(GroupReadError.InvalidSize)
+    assert scan_Group(b"\x02\x00\x01\x80\x04") == Err(GroupReadError.InvalidSize)
+    assert encode_Group(Group(0, [], Some(1))) == None
+    stdout.write_bytes(encoded)?
+    return Ok(ExitStatus(0))
+'''.replace("VALUES", ", ".join(map(str, values))))
+    modes(case, b"".join(map(uleb, values)) + bytes.fromhex("02 8001 00 ff03"))
+
+    # At every declared width the final group must reject the first
+    # excess payload bit (or a continuation when all seven bits fit).
+    declarations, checks = [], []
+    expected = bytearray()
+    for width in range(1, 65):
+        name = f"U{width}"
+        declarations.append(f"@derive(BinaryHeader)\nstruct {name}:\n    @uleb128\n    n: UInt[{width}]\n")
+        top = (1 << width) - 1
+        raw = uleb(top)
+        expected.extend(raw)
+        invalid = "".join(f"\\x{x:02x}" for x in raw[:-1] + bytes([raw[-1] + 1]))
+        checks.append(f'''    val top{width} = {name}({top})
+    val raw{width} = encode_{name}(top{width}).value_or(b"")
+    assert scan_{name}(raw{width}) == Ok(Some((top{width}, {len(raw)})))
+    assert scan_{name}(b"{invalid}") == Err({name}ReadError.InvalidSize)
+    stdout.write_bytes(raw{width})?
+''')
+    case.write_text("".join(declarations) + "@entry\nfunction main() -> Result[ExitStatus, ConsoleError]:\n"
+                    + "".join(checks) + "    return Ok(ExitStatus(0))\n")
+    for mode in ("start", "start-jit"):
+        assert subprocess.check_output([cli, mode, case]) == expected

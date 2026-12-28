@@ -393,3 +393,11 @@ public struct Batch:
         compare(computed, nested.replace("counts.a", expr), 4, "REVIEW sensor::Batch", "serialization")
 
     compare(nested, nested.replace("@count", "@length"), 4, "REVIEW sensor::Batch", "serialization")
+
+    fixed = '''module sensor
+@derive(BinaryHeader)
+public struct Sample:
+    value: UInt[32]
+'''
+    compare(fixed, fixed.replace("    value:", "    @uleb128\n    value:"),
+            4, "REVIEW sensor::Sample", "serialization")

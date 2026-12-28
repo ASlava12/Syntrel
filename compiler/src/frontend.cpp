@@ -1904,9 +1904,10 @@ class Parser {
                     end_line();
                     continue;
                 }
-                if (header && attribute.text=="little_endian") {
-                    if (header->back().little) fail("E_DERIVE","duplicate @little_endian",attribute);
-                    header->back().little=true;
+                if (header && (attribute.text=="little_endian" || attribute.text=="uleb128")) {
+                    auto& flag=attribute.text=="uleb128"?header->back().uleb128:header->back().little;
+                    if (flag) fail("E_DERIVE","duplicate @"+std::string(attribute.text),attribute);
+                    flag=true;
                     end_line();
                     continue;
                 }
