@@ -174,7 +174,19 @@ def ranges(port, cwd, run_client):
     full = "Hello, 雪".encode()
     base = b"GET / HTTP/1.1\r\nHost: alpha.test\r\n"
     etag = tag(full).encode()
+    match = b"If-None-Match: " + etag
     cases = [
+        (match, 304, b"", None),
+        (b'If-None-Match: ,, "a,b", "", W/' + etag + b' ,\t', 304, b"", None),
+        (b'If-None-Match: "abc\\"\r\nif-none-match:\tW/' + etag, 304, b"", None),
+        (b"If-None-Match: *\r\nRange: bytes=99-", 304, b"", None),
+        (match + b"\r\nRange: bytes=0-1\r\nIf-Range: " + etag, 304, b"", None),
+        (b"If-None-Match: " + etag.upper() + b"\r\nRange: bytes=0-1", 206, full[:2], b"bytes 0-1/10"),
+        (match + b', "unfinished', 200, full, None),
+        (match + b'\r\nIf-None-Match: *', 200, full, None),
+        (b'If-None-Match: *, ' + etag, 200, full, None),
+        (b'If-None-Match: w/' + etag, 200, full, None),
+        (b'If-None-Match: "bad space", ' + etag, 200, full, None),
         (b"Range: bytes=1-2\r\nIf-Range:\t" + etag + b" ", 206, full[1:3], b"bytes 1-2/10"),
         (b"If-Range: " + etag + b"\r\nRange: bytes=99-", 416, b"", b"bytes */10"),
         (b"Range: bytes=99-\r\nIf-Range: " + etag.upper(), 200, full, None),
@@ -193,6 +205,7 @@ def ranges(port, cwd, run_client):
         (b"Range: bytes=0-1\r\nIf-Range: \"old\"", 200, full, None),
         (b"Range: bytes=1-2\r\nRANGE: bytes=4-6", 200, full, None),
     ]
+    cases.append((match, 304, b"", None))
     # Fragment the first header, then cross the worker's batch boundary.
     requests = [base + field + b"\r\n\r\n" for field, *_ in cases]
     requests[-1] = requests[-1][:-2] + b"Connection: close\r\n\r\n"
@@ -206,11 +219,25 @@ def ranges(port, cwd, run_client):
                 assert line.startswith(f"HTTP/1.1 {status} ".encode()), line
                 headers = http.client.parse_headers(stream)
                 assert headers.get("Content-Range") == (content_range.decode() if content_range else None), headers
-                assert int(headers["Content-Length"]) == len(expected)
-                if status in (200, 206):
+                if status == 304:
+                    assert "Content-Length" not in headers and "Transfer-Encoding" not in headers
+                else:
+                    assert int(headers["Content-Length"]) == len(expected)
+                if status in (200, 206, 304):
                     assert headers.get_all("ETag") == [etag.decode()]
                 assert stream.read(len(expected)) == expected
             assert not stream.read(1)
+    for method, path, status in [("HEAD", "/", 304), ("GET", "/missing", 404),
+                                 ("GET", "/.well-known/acme-challenge/abc", 304)]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(method, path, headers={"Host": "alpha.test", "If-None-Match": "*"})
+            reply = conn.getresponse()
+            assert reply.status == status, (method, path, reply.status)
+            assert reply.getheader("ETag") == (tag(full) if path == "/" else None)
+            assert reply.read() == (b"" if status == 304 else b"Not found")
+        finally:
+            conn.close()
     for method, path, status in [("HEAD", "/", 200), ("GET", "/missing", 404)]:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:

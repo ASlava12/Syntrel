@@ -130,6 +130,12 @@ with tempfile.TemporaryDirectory() as directory:
 
     define("")
     assert subprocess.check_output([cli, "start", driver]) == expected
+    define('headers = [Header("IF-none-match", Rule.Allow)]')
+    explicit = subprocess.check_output([cli, "start", driver])
+    assert b"fields.read_quoted(" not in explicit and b"field_if_range" in explicit
+    define('headers = [Header("Range", Rule.Allow)]')
+    explicit = subprocess.check_output([cli, "start", driver])
+    assert b"fields.read_quoted(" in explicit and b"field_if_range" not in explicit
     for args in ['target = "origin"', 'headers = [Header("X", Rule.Missing)]',
                  'headers = [Header("X", "allow")]', 'max_header_bytes = -1']:
         define(args)

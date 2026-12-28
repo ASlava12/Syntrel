@@ -50,6 +50,7 @@ public enum Rule:
     Optional
     Decimal(minimum: UInt[64], maximum: UInt[64])
     HasToken(token: Text)
+    QuotedList(prefix: Text)
 
 public struct Field:
     name: Text
@@ -121,6 +122,17 @@ public function generate(borrow rules: List[Field], reject_unknown: Bool = false
                 values.append(id)
                 locals.append(f"    var {id} = false")
                 branches.append(f"            {id} = true")
+            case Rule.QuotedList(prefix):
+                var literal = ""
+                if not prefix.is_empty():
+                    val raw = prefix.encode_utf8()
+                    if raw.find(b",", 0).is_some() or raw.find(b"\"", 0).is_some() or raw[0] == 42:
+                        return Err("ambiguous quoted list prefix")
+                    literal = quoted(prefix).ok_or("invalid quoted list prefix")?
+                members.append(f"    {id}: Option[fields.QuotedList]")
+                values.append(id)
+                locals.append(f"    var {id}: Option[fields.QuotedList] = None")
+                branches.append(f"            fields.read_quoted(inout {id}, raw, colon + 1, stop, b\"{literal}\")")
             case Rule.Occurrence:
                 members.append(f"    {id}: fields.Occurrence")
                 values.append(id)

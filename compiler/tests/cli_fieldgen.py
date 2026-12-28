@@ -49,6 +49,8 @@ assert generate_line([Part.Joined("/", [a, Component("b", Item.Charset("a/b"))])
 assert generate_line([Part.Joined("/", [a, Component("b", Item.Positive(0))])]).is_err()
 assert generate_line([Part.Joined("-/", [a, b])]).is_err()
 assert generate_line([Part.Joined("-/", [a, b, Component("last", Item.Charset("a/b"))])]).is_err()
+for bad in ["a b", "a,b", "a\n", "*", "a\"", "é"]:
+    assert generate([Field("X", Rule.QuotedList(bad))]).is_err()
 assert generate([Field("X", Rule.Value([]))]).is_err()
 assert generate([Field("X", Rule.OptionalValue([Part.Word("a"), Part.Word("A")]))]).is_err()
 val one = [Part.Word("text")]
@@ -152,7 +154,7 @@ console.write_line(generate(rules, reject_unknown = true, start_line = parts).va
     opt = work / "opt.lsyn"
     opt.write_text('from std.fieldgen import Part, Item, Component, Rule, Field, generate\n'
                    'val pair = Part.Joined("/", [Component("name", Item.Word), Component("count", Item.Charset("123"))])\n'
-                   'val rules = [Field("X", Rule.OptionalValue([pair])), Field("Y", Rule.Value([Part.Literal("ok")])), Field("Hint", Rule.Single), Field("Flag", Rule.Present)]\n'
+                   'val rules = [Field("X", Rule.OptionalValue([pair])), Field("Y", Rule.Value([Part.Literal("ok")])), Field("Hint", Rule.Single), Field("Flag", Rule.Present), Field("Ids", Rule.QuotedList("V/")), Field("More", Rule.QuotedList(""))]\n'
                    'console.write_line(generate(rules).value_or(""))?\n')
     (work / "optional_fields.lsyn").write_bytes(b"module optional_fields\nfrom std import fields\n" +
                                                subprocess.check_output([cli, "start", opt]))
@@ -209,7 +211,23 @@ for tail in [b"0/9-10", b"0-9-10", b"0/9/10", b"-9/10", b"0-/10", b"0-9/", b"0-9
     val bad = b"bytes " + tail
     assert range_fields.parse_value_content_range(bad, 0, bad.byte_length()).is_none()
 val only = b"Y: ok"
-assert optional_fields.parse_fields(only, 0, 5) == Some(optional_fields.Fields(None, optional_fields.Value_y(fields.Span(3, 5)), None, false))
+assert optional_fields.parse_fields(only, 0, 5) == Some(optional_fields.Fields(None, optional_fields.Value_y(fields.Span(3, 5)), None, false, None, None))
+val quoted = b"??Y: ok\r\nIds: ,V/\"a,b\", \r\nIDS: \"\"\r\nMore: *??"
+if case Some(result) = optional_fields.parse_fields(quoted, 2, quoted.byte_length() - 2):
+    assert result.field_ids.is_some() and result.field_more.is_some()
+    val ids = result.field_ids.value_or(fields.QuotedList())
+    val more = result.field_more.value_or(fields.QuotedList())
+    assert ids.valid and not ids.wildcard
+    assert ids.items == [fields.QuotedItem(b"\"a,b\"", true), fields.QuotedItem(b"\"\"", false)]
+    assert more.valid and more.wildcard
+else:
+    assert false
+for bad in [b"V/\"x\"", b"*,", b"*\r\nMore: *", b"\"ok\"\r\nMore: bad\r\nMore: \"ok\"", b"\"bad\"\"bad\""]:
+    val raw_list = b"Y: ok\r\nMore: " + bad
+    if case Some(result) = optional_fields.parse_fields(raw_list, 0, raw_list.byte_length()):
+        assert not result.field_more.value_or(fields.QuotedList()).valid
+    else:
+        assert false
 val hints = b"Y: ok\r\nHint: abc\r\nFlag:\r\nflag: false"
 if case Some(result) = optional_fields.parse_fields(hints, 0, hints.byte_length()):
     assert result.field_hint == Some(fields.Span(12, 16)) and result.field_flag

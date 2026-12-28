@@ -1,6 +1,6 @@
 module http1
-from std import reader
-from http1_request import HEADER_LIMIT, parse_request
+from std import reader, fields
+from http1_request import HEADER_LIMIT, parse_conditional
 
 # HTTP/1.1 request headers on a persistent connection. No body or forwarding.
 public struct Request:
@@ -10,20 +10,35 @@ public struct Request:
     close: Bool
     range_value: Option[Bytes] = None
     if_range: Option[Bytes] = None
+    if_none_match: Option[fields.QuotedList] = None
+
+extend Request:
+    # Called only after selecting an existing representation.
+    function not_modified(borrow self: Self, tag: Text) -> Bool:
+        if case Some(tags) = self.if_none_match:
+            if not tags.valid:
+                return false
+            if tags.wildcard:
+                return true
+            val expected = tag.encode_utf8()
+            for item in tags.items:
+                if item.value == expected:
+                    return true
+        return false
 
 public function parse(raw: Text) -> Option[Request]:
     val bytes = raw.encode_utf8()
     return parse_bytes(bytes, 0, bytes.byte_length())
 
 function parse_bytes(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Request]:
-    val (method, host, path, close, selected, validator) = parse_request(raw, begin, end)?
+    val (method, host, path, close, selected, validator, tags) = parse_conditional(raw, begin, end)?
     if case Some(span) = selected:
         if method == "GET":
             var condition: Option[Bytes] = None
             if case Some(tag) = validator:
                 condition = Some(raw[tag.begin:tag.end])
-            return Some(Request(method, host, path, close, Some(raw[span.begin:span.end]), condition))
-    return Some(Request(method, host, path, close))
+            return Some(Request(method, host, path, close, Some(raw[span.begin:span.end]), condition, tags))
+    return Some(Request(method, host, path, close, if_none_match = tags))
 
 public enum Frame:
     Partial(buffer: reader.FrameBuffer)
@@ -141,3 +156,14 @@ extend ResponseHeaders:
         if close or status != 200:
             return response(status as Int, body, true, close)
         return f"{self.keep}{body.byte_length()}{self.end}".encode_utf8()
+
+public function not_modified(close: Bool, tag: Text) -> Bytes:
+    val connection = if close:
+        "close"
+    else:
+        "keep-alive"
+    val extra = if tag.is_empty():
+        ""
+    else:
+        f"ETag: {tag}\r\n"
+    return f"HTTP/1.1 304 Not Modified\r\nConnection: {connection}\r\n{extra}\r\n".encode_utf8()

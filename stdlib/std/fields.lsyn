@@ -153,3 +153,66 @@ public function matches(borrow raw: Bytes, start: UInt[64], end: UInt[64], borro
     if end == raw.byte_length() or alphabet.find(raw[end].to_be_bytes()).is_none():
         return raw.skip_any(alphabet, start) == end
     return skip(raw, alphabet, start, end) == end
+
+## Comma-separated opaque ASCII strings. Quotes are retained, backslash is data.
+public struct QuotedItem:
+    value: Bytes
+    prefixed: Bool
+
+public struct QuotedList:
+    var valid: Bool = true
+    var wildcard: Bool = false
+    var items: List[QuotedItem] = []
+
+extend QuotedList:
+    ## A malformed occurrence invalidates the entire combined field.
+    function read(inout self: Self, seen: Bool, borrow raw: Bytes, begin: UInt[64], end: UInt[64], borrow prefix: Bytes):
+        if not self.valid:
+            return
+        self.valid = false
+        if self.wildcard or begin > end or end > raw.byte_length():
+            return
+        val first = skip(raw, b" \t", begin, end)
+        if first < end and raw[first] == 42:
+            self.wildcard = not seen and skip(raw, b" \t", first + 1, end) == end
+            self.valid = self.wildcard
+            return
+        var pos = first
+        while pos < end:
+            if raw[pos] == 44:
+                pos = skip(raw, b" \t", pos + 1, end)
+                continue
+            val marked = raw[pos] != 34
+            if marked:
+                val width = prefix.byte_length()
+                if width == 0 or width >= end - pos or raw[pos:pos + width] != prefix:
+                    return
+                pos += width
+            if raw[pos] != 34:
+                return
+            val start = pos
+            pos += 1
+            while pos < end and raw[pos] != 34:
+                if raw[pos] < 33 or raw[pos] > 126:
+                    return
+                pos += 1
+            if pos == end:
+                return
+            pos += 1
+            self.items.append(QuotedItem(raw[start:pos], marked))
+            pos = skip(raw, b" \t", pos, end)
+            if pos < end and raw[pos] != 44:
+                return
+        self.valid = true
+
+## Allocate a list only when the field occurs.
+public function read_quoted(inout current: Option[QuotedList], borrow raw: Bytes, begin: UInt[64], end: UInt[64], borrow prefix: Bytes):
+    val seen = current.is_some()
+    var result = match current:
+        case Some(value):
+            value
+        case None:
+            QuotedList()
+    current = None
+    result.read(seen, raw, begin, end, prefix)
+    current = Some(result)
