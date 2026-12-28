@@ -17,6 +17,10 @@ def verify(src, expected, *args):
 
 with tempfile.TemporaryDirectory() as temp:
     work = Path(temp)
+    client = standards.parents[1] / "edge/http/reference"
+    response_module = (client / "response_fields.lsyn").read_bytes()
+    verify(client / "response_profile.lsyn", response_module)
+    (work / "response_fields.lsyn").write_bytes(response_module)
     verify(standards / "rtsp_profile.lsyn", (standards / "rtsp_fields.lsyn").read_bytes())
     verify(standards / "rtsp_check.lsyn",
            b"OPTIONS * RTSP/2.0\r\nCSeq: 1\r\n\r\n"
@@ -31,7 +35,12 @@ for bad in ["", "a b", "a\n", "a\t", "é"]:
     assert generate_line([Part.Word(bad)]).is_err()
 assert generate_line([Part.Word("a"), Part.Rest("A")]).is_err()
 assert generate_line([Part.Rest("x"), Part.Literal("end")]).is_err()
-val parts = [Part.Literal("HTTP/1.1"), Part.Word("status"), Part.Rest("reason")]
+assert generate_line([Part.Decimal("bad", 0, 3)]).is_err()
+assert generate_line([Part.Decimal("bad", 4, 3)]).is_err()
+assert generate_line([Part.Decimal("a", 1, 2), Part.Word("A")]).is_err()
+assert generate([Field("Bad", Rule.Decimal(0, 1))]).is_err()
+assert generate([Field("Bad", Rule.Decimal(3, 2))]).is_err()
+val parts = [Part.Literal("HTTP/1.1"), Part.Decimal("status", 3, 3), Part.Rest("reason")]
 assert generate([Field("X", Rule.Allow), Field("x", Rule.Reject)]).is_err()
 for bad in ["", "A B", "a\n", "a:b", "a\"b", "é", "a_b"]:
     assert generate([Field(bad, Rule.Allow)]).is_err()
@@ -54,19 +63,33 @@ console.write_line(generate(rules, reject_unknown = true, start_line = parts).va
     check = work / "check.lsyn"
     check.write_text(r'''import typed
 import open_block
+import response_fields
 import closed_block
 from std import fields
 assert closed_block.parse_line(b"a\\\"b\r\n", 0, 6).is_some()
 val response = b"xxHTTP/1.1 200 All good\r\nAfter: yes"
-assert typed.parse_line(response, 2, response.byte_length()) == Some(typed.StartLine(25, fields.Span(11, 14), fields.Span(15, 23)))
+assert typed.parse_line(response, 2, response.byte_length()) == Some(typed.StartLine(25, 200, fields.Span(15, 23)))
 for i in range(2 as UInt[64], 25 as UInt[64]):
     assert typed.parse_line(response, 2, i).is_none()
 assert typed.parse_line(response, 2, 1).is_none()
 assert typed.parse_line(response, 2, response.byte_length() + 1).is_none()
-assert typed.parse_line(b"HTTP/1.1 200 \r\n", 0, 15) == Some(typed.StartLine(15, fields.Span(9, 12), fields.Span(13, 13)))
-for tail in [b"200 OK\n", b"200\r\n", b" 200 OK\r\n", b"200 A\tB\r\n", b"200 \xff\r\n"]:
+assert typed.parse_line(b"HTTP/1.1 200 \r\n", 0, 15) == Some(typed.StartLine(15, 200, fields.Span(13, 13)))
+for tail in [b"20 OK\r\n", b"0200 OK\r\n", b"+20 OK\r\n", b"2a0 OK\r\n", b"200 OK\n", b"200\r\n", b" 200 OK\r\n", b"200 A\tB\r\n", b"200 \xff\r\n"]:
     val invalid = b"HTTP/1.1 " + tail
     assert typed.parse_line(invalid, 0, invalid.byte_length()).is_none()
+assert fields.decimal(b"x \t0008 \ty", 1, 9, 1, 4, true) == Some(8)
+assert fields.decimal(b"0008", 0, 4, 1, 3).is_none()
+assert fields.decimal(b" 8", 0, 2, 1, 2).is_none()
+assert fields.decimal(b"0", 0, 1, 1, 1) == Some(0)
+assert fields.decimal(b"0", 0, 2, 1, 1).is_none()
+assert fields.decimal(b"0", 1, 0, 1, 1).is_none()
+assert fields.decimal(b"18446744073709551615", 0, 20, 1, 20) == Some(18446744073709551615 as UInt[64])
+for bad in [b"", b"\t ", b"1 0", b"1\t0", b"+8", b"-8", b"8,8", b"8\x00", b"18446744073709551616", b"999999999999999999999"]:
+    assert fields.decimal(bad, 0, bad.byte_length(), 1, 30, true).is_none()
+val padded = b"!!Content-Length:\t000000000000000000000000008 \t??"
+assert response_fields.parse_fields(padded, 2, padded.byte_length() - 2) == Some(response_fields.Fields(8))
+for block in [b"Other: 8", b"Content-Length:", b"Content-Length: +8\r\nContent-Length: 8", b"Content-Length: 8\r\ncontent-length: 8", b"Content-Length: 18446744073709551616"]:
+    assert response_fields.parse_fields(block, 0, block.byte_length()).is_none()
 val message = b"2-Id: a\r\nMust:"
 val n = message.byte_length()
 assert typed.parse_fields(b"x" + message + b"suffix", 1, n + 1) == Some(typed.Fields(fields.Span(6, 8), None, false))

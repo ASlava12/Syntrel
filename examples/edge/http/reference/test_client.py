@@ -198,6 +198,11 @@ with tempfile.TemporaryDirectory() as work:
     check([client], 4, 8, True, ("field", "16314"))
     for bad in (head + b"x" * 8, head.replace(b"200", b"404") + body,
                 head.replace(b": 8", b": 7") + body, head + body[:3],
+                head.replace(b": 8", b": 18446744073709551624") + body,
+                head.replace(b": 8", b": 8, 8") + body,
+                head.replace(b": 8", b": +8") + body,
+                head.replace(b"200", b"0200") + body,
+                head.replace(b"200", b"20x") + body,
                 head[:-2] + b"Content-Length: 8\r\n\r\n" + body,
                 head[:-2] + b"Transfer-Encoding: chunked\r\n\r\n" + body):
         check([client], broken=bad)

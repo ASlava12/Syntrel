@@ -32,14 +32,14 @@ public function parse_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) ->
     return Some(StartLine(pos + 2, field_target))
 
 public struct Fields:
-    field_cseq: fields.Span
+    field_cseq: UInt[64]
     field_user_agent: Option[fields.Span]
 
 public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Fields]:
     if begin > end or end > raw.byte_length():
         return None
     var start = begin
-    var field_cseq: Option[fields.Span] = None
+    var field_cseq: Option[UInt[64]] = None
     var field_user_agent: Option[fields.Span] = None
     while start < end:
         val (colon, stop) = fields.bounds(raw, start, end)?
@@ -47,7 +47,7 @@ public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
         if width == 4 and raw.eq_ignore_ascii_case(b"cseq", start, colon):
             if field_cseq.is_some():
                 return None
-            field_cseq = Some(fields.Span(colon + 1, stop))
+            field_cseq = Some(fields.decimal(raw, colon + 1, stop, 1, 9, true)?)
         elif width == 10 and raw.eq_ignore_ascii_case(b"user-agent", start, colon):
             if field_user_agent.is_some():
                 return None

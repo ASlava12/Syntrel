@@ -114,7 +114,9 @@ def smoke(root, work):
     assert run(cli, "start", standards / "rtsp_check.lsyn").stdout.startswith(b"OPTIONS * RTSP/2.0\r\n")
     packet = run(cli, "start", standards / "paths_check.lsyn").stdout
     assert packet[8:24] == bytes.fromhex("20010db8000000000000000000000001")
-    run(cli, "build", sample.parent / "edge/http/reference/client.lsyn", work / "edge-client")
+    reference = sample.parent / "edge/http/reference"
+    assert run(cli, "start", reference / "response_profile.lsyn").stdout == (reference / "response_fields.lsyn").read_bytes()
+    run(cli, "build", reference / "client.lsyn", work / "edge-client")
     rows = run(cli, "start", sample.parent / "row_totals.lsyn", stdin=b"1||2\n4|x\n\n0|-7\n", status=2)
     assert rows.stdout == b"1: 3 (2)\n4: -7 (2)\n" and rows.stderr == b"2: InvalidSyntax\n", rows
     for folder in (tutorial / "examples", tutorial / "examples/weather"):

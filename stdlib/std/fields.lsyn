@@ -90,3 +90,27 @@ public function word_end(borrow raw: Bytes, start: UInt[64], end: UInt[64], spac
     if spaces:
         return Some(raw.skip_any(PRINTABLE, start))
     return Some(raw.skip_any(VISIBLE, start))
+
+## Unsigned decimal in an exact byte window. Only field values allow outer SP/HTAB.
+public function decimal(borrow raw: Bytes, begin: UInt[64], end: UInt[64], minimum: UInt[64], maximum: UInt[64], padding: Bool = false) -> Option[UInt[64]]:
+    if begin >= end or end > raw.byte_length() or minimum == 0 or minimum > maximum:
+        return None
+    var first = begin
+    var stop = end
+    if padding:
+        while first < stop and (raw[first] == 32 or raw[first] == 9):
+            first += 1
+        while first < stop and (raw[stop - 1] == 32 or raw[stop - 1] == 9):
+            stop -= 1
+    if stop - first < minimum or stop - first > maximum:
+        return None
+    var value: UInt[64] = 0
+    for i in range(first, stop):
+        val byte = raw[i]
+        if byte < 48 or byte > 57:
+            return None
+        val digit = (byte - 48) as UInt[64]
+        if value > 1844674407370955161 or (value == 1844674407370955161 and digit > 5):
+            return None
+        value = value * 10 + digit
+    return Some(value)

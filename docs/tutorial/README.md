@@ -1638,7 +1638,7 @@ syntrel start examples/resolve.lsyn 'https://example.org/a/b?q' '../v1' '#page' 
 from std.fieldgen import Field, Rule, Part, generate
 
 val start = [Part.Literal("OPTIONS"), Part.Word("target"), Part.Literal("RTSP/2.0")]
-val rules = [Field("CSeq", Rule.Capture), Field("User-Agent", Rule.Optional)]
+val rules = [Field("CSeq", Rule.Decimal(1, 9)), Field("User-Agent", Rule.Optional)]
 match generate(rules, start_line = start):
     case Ok(source):
         console.write_line("module headers\nfrom std import fields\n")?
@@ -1649,12 +1649,15 @@ match generate(rules, start_line = start):
 
 Сохраните вывод в `headers.lsyn`. Для запроса `OPTIONS * RTSP/2.0` вызовите `headers.parse_line(data, begin, end)`. Диапазон должен включать CRLF строки. При успехе `line.field_target` указывает на звёздочку, а `line.next` на первый байт после CRLF. Все смещения отсчитываются от начала `data`, правая граница исключается.
 
-Компоненты разделяет один пробел. `Literal` проверяет точный текст с учётом регистра, `Word` захватывает непустое слово. Оба используют печатные символы ASCII без пробелов. Для фразы в конце строки ответа можно написать `[Part.Literal("HTTP/1.1"), Part.Word("status"), Part.Rest("reason")]`. В `Rest` допустимы пробелы и пустая строка. Код статуса нужно проверить отдельно.
+Компоненты разделяет один пробел. `Literal` проверяет точный текст с учётом регистра, `Word` захватывает непустое слово. Оба используют печатные символы ASCII без пробелов. Для фразы в конце строки ответа можно написать `[Part.Literal("HTTP/1.1"), Part.Decimal("status", 3, 3), Part.Rest("reason")]`. В `Rest` допустимы пробелы и пустая строка. Для строки `HTTP/1.1 200 OK` результат `line.field_status` равен числу 200. Генератор проверяет три цифры. Какие коды принимать, решает программа.
 
-Затем вызовите `headers.parse_fields(data, line.next, end)`, где `end` указывает на первый CR последовательности `CRLF CRLF` после последнего поля. Если нужны только поля, опустите аргумент `start_line` и передайте начало полей самостоятельно. При успехе поля `field_cseq` и `field_user_agent` содержат границы значений в исходном буфере. Для второго поля они обёрнуты в Option. Пробелы после двоеточия входят в значение.
+Затем вызовите `headers.parse_fields(data, line.next, end)`, где `end` указывает на первый CR последовательности `CRLF CRLF` после последнего поля. Если нужны только поля, опустите аргумент `start_line` и передайте начало полей самостоятельно. При успехе `field_cseq` содержит число типа `UInt[64]`, а `field_user_agent` содержит `Option[fields.Span]`. У границ исходного значения сохраняются пробелы после двоеточия.
+
+Оба варианта `Decimal` задают минимальное и максимальное количество цифр включительно. Начальные нули входят в длину. Например, `CSeq: 007` даёт 7, а `CSeq: +7` отклоняется. У поля по краям числа допустимы пробелы и табуляция. Переполнение `UInt[64]` всегда приводит к отказу.
 
 | Правило | Проверка |
 | --- | --- |
+| `Decimal(1, 9)` | Ровно одно поле с числом из 1–9 цифр ASCII |
 | `Capture` и `Optional` | Ровно одно или не более одного вхождения с сохранением границ |
 | `RequiredOnce` и `Unique` | Те же ограничения на число вхождений без сохранения значения |
 | `HasToken("close")` | Наличие отдельного элемента в списках через запятую, без учёта регистра |

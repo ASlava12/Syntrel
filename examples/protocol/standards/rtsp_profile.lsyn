@@ -3,7 +3,7 @@ from std.fieldgen import Field, Rule, Part, generate
 # RTSP/2.0 OPTIONS without a message body.
 const LINE = [Part.Literal("OPTIONS"), Part.Word("target"), Part.Literal("RTSP/2.0")]
 const OPTIONS = [
-    Field("CSeq", Rule.Capture),
+    Field("CSeq", Rule.Decimal(1, 9)),
     Field("User-Agent", Rule.Optional),
     Field("Content-Length", Rule.Reject),
     Field("Transfer-Encoding", Rule.Reject)]

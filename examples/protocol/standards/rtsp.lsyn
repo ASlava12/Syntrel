@@ -34,10 +34,7 @@ function decode(borrow data: Bytes, start: UInt[64], end: UInt[64]) -> Option[Op
     if not valid_target(target):
         return None
     val found = rtsp_fields.parse_fields(data, line.next, end)?
-    val digits = trim(data, found.field_cseq)
-    if digits.is_empty() or digits.byte_length() > 9 or digits.skip_any(b"0123456789") != digits.byte_length():
-        return None
-    val seq = digits.parse_int::[UInt[32]]().ok()?
+    val seq = found.field_cseq.try_as::[UInt[32]]().ok()?
     return Some(Options(target, seq, found.field_user_agent.map(span => trim(data, span))))
 
 ## A complete first message, its next offset, or None while awaiting more bytes.

@@ -67,15 +67,13 @@ function(install_sdk_tutorial)
         DESTINATION share/syntrel/examples/edge/http/contract COMPONENT SDK)
     install(PROGRAMS "${contract}/regenerate.sh"
         DESTINATION share/syntrel/examples/edge/http/contract COMPONENT SDK)
-    foreach(wire IN ITEMS http2 websocket contract)
+    foreach(wire IN ITEMS http2 websocket contract reference)
         install(DIRECTORY "${PROJECT_SOURCE_DIR}/examples/edge/http/${wire}"
             DESTINATION share/syntrel/examples/edge/http COMPONENT SDK
             FILES_MATCHING PATTERN "*.lsyn" PATTERN "package.nlpkg")
     endforeach()
     install(FILES "${PROJECT_SOURCE_DIR}/examples/edge/src/package.nlpkg"
         DESTINATION share/syntrel/examples/edge/src COMPONENT SDK)
-    install(FILES "${PROJECT_SOURCE_DIR}/examples/edge/http/reference/client.lsyn"
-        DESTINATION share/syntrel/examples/edge/http/reference COMPONENT SDK)
     foreach(project IN ITEMS kv edge)
         install(DIRECTORY "${PROJECT_SOURCE_DIR}/examples/${project}/src"
             DESTINATION "share/syntrel/examples/${project}" COMPONENT SDK FILES_MATCHING PATTERN "*.lsyn")

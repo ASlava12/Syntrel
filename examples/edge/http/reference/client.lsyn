@@ -1,4 +1,5 @@
 # HTTP/1.1 loopback load generator. One event queue per client thread.
+import response_fields
 from std import net, list
 from std.collections import Map
 
@@ -129,26 +130,16 @@ function parse(args: List[Text]) -> Option[Settings]:
     return Some(Settings(port, peers, duration, threads, depth, stats, cpu, startup, repeated(request + b"\r\n", depth), field_peers, field_batch, stalled, slow_body, body))
 
 # The whole header, including the status line, is compared on cache hits.
-function valid(header: Bytes, size: UInt[64]) -> Bool:
-    if not header.starts_with(b"HTTP/1.1 200 "):
+function valid(borrow header: Bytes, size: UInt[64]) -> Bool:
+    # consume has already located the CRLF CRLF delimiter.
+    if header.byte_length() < 4:
         return false
-    var pos = header.find(b"\r\n").value_or(header.byte_length()) + 2
-    var seen = false
-    while pos < header.byte_length() - 2:
-        val stop = header.find(b"\r\n", pos).value_or(header.byte_length())
-        val colon = header.find(b":", pos, stop).value_or(stop)
-        if colon == pos or colon == stop or header.eq_ignore_ascii_case(b"transfer-encoding", pos, colon):
-            return false
-        if header.eq_ignore_ascii_case(b"content-length", pos, colon):
-            val begin = header.skip_any(b" \t", colon + 1)
-            val end = header.skip_any(b"0123456789", begin)
-            if seen or begin == end or header.skip_any(b" \t", end) != stop:
-                return false
-            if header[begin:end].parse_int::[UInt[64]]().ok() != Some(size):
-                return false
-            seen = true
-        pos = stop + 2
-    return seen
+    val end = header.byte_length() - 4
+    if case Some(line) = response_fields.parse_line(header, 0, end):
+        if line.field_status == 200:
+            if case Some(found) = response_fields.parse_fields(header, line.next, end):
+                return found.field_content_length == size
+    return false
 
 struct State:
     field: Bool
