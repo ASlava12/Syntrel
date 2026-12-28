@@ -136,6 +136,32 @@ void listener_group() {
     for (int fd:clients) ::close(fd);
     std::fclose(file);
 }
+void outbound_local() {
+    lang::tcp::Context ctx;
+    auto call=[&](uint64_t op,uint64_t id,std::string_view data={}) {
+        return lang::tcp::exchange(ctx,data,op,id);
+    };
+    auto start=call(30,0);
+    auto server=call(6,0).value;
+    auto port=call(1,server).value;
+    auto client=call(28,1000).value;
+    auto dial=(1000ULL<<24)|(port<<8)|29;
+    require(call(29,client).status==2 && call(7,client).status==4,"empty client");
+    auto peer=call(dial,client);
+    require(!peer.status && !call(8,peer.value,"ping").status,"outgoing connect and queue");
+    require(call(7,client).status==11,"outgoing sent");
+    auto request=call((1000ULL<<8)|13,server);
+    require(request.status==10 && request.bytes=="ping","loopback request");
+    require(!call(8,request.value,"pong").status && call(7,server).status==11,"loopback reply");
+    auto answer=call(7,client);
+    require(answer.status==10 && answer.value==peer.value && answer.bytes=="pong","client event");
+    require(!call(5,client).status && call(8,peer.value,"stale").status==4,"client lifetime");
+    require(!call(5,server).status,"server close");
+    auto other=call(28,1000).value;
+    require(call(dial,other).status==2 && call(7,other).status==4,"failed connect leaves no peer");
+    auto end=call(30,0);
+    require(!start.status && !end.status && end.value>=start.value,"monotonic timer");
+}
 void registry_lifetime() {
     lang::tcp::Context ctx;
     auto call=[&](uint64_t op,uint64_t id,std::string_view data={}) {
@@ -553,6 +579,7 @@ void queued_blobs() {
 int main() {
     inherited_listener();
     listener_group();
+    outbound_local();
     registry_lifetime();
     stop_accepting();
     connection_limit();

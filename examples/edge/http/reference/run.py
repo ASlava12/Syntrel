@@ -159,6 +159,9 @@ def measure(directory, name, size, peers, workers=1):
                    "--workers", str(workers)]
     elif name == "nginx":
         (directory / "logs").mkdir(exist_ok=True)
+        # Long literals exceed nginx's configuration token buffer. The client
+        # and nginx can use the same body file for the large-response profile.
+        response = f'return 200 "{body}";' if size <= 4092 else "root .; try_files /body =404;"
         (directory / "nginx.conf").write_text(f"""
 daemon off;
 master_process {"on" if args.workers else "off"};
@@ -169,7 +172,7 @@ http {{
     access_log off;
     keepalive_requests 10000000;
     server {{ listen {addr} default_server; server_name _; return 421; }}
-    server {{ listen {addr}; server_name alpha.test; location = / {{ return 200 "{body}"; }} }}
+    server {{ listen {addr}; server_name alpha.test; location = / {{ {response} }} }}
 }}
 """)
         cmd = [args.nginx.resolve(), "-p", str(directory) + "/", "-c", "nginx.conf"]

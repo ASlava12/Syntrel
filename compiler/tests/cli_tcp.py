@@ -50,6 +50,20 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([cli, "build", tutorial, app], check=True, timeout=60)
     exercise([app], tutorial=True)
 
+    client = tutorial.with_name("tcp_client.lsyn")
+    with subprocess.Popen([app], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as echo:
+        try:
+            assert select.select([echo.stdout], [], [], 10)[0]
+            port = echo.stdout.readline().strip().split(b":")[1].decode()
+            reply = subprocess.run([cli, "start", client, port], capture_output=True, timeout=15)
+            assert reply.returncode == 0 and not reply.stderr, reply
+            label, ticks, unit = reply.stdout.split()
+            assert label == b"ping:" and int(ticks) >= 0 and unit == b"ns"
+            assert echo.wait(timeout=5) == 0
+        finally:
+            if echo.poll() is None:
+                echo.kill()
+
     invalid = Path(work) / "invalid.lsyn"
     for diagnostic, code in [
         ("E_RESOURCE", """function leak() -> Result[Unit, net.Error]:

@@ -1,0 +1,264 @@
+# HTTP/1.1 loopback load generator. One event queue for all connections.
+from std import net, list
+from std.collections import Map
+
+struct Settings:
+    port: UInt[16]
+    peers: UInt[64]
+    duration: UInt[64]
+    depth: UInt[64]
+    stats: Bool
+    batch: Bytes
+    body: Bytes
+
+function duration_ns(text: Text) -> Option[UInt[64]]:
+    val raw = text.encode_utf8()
+    var scale: UInt[64] = 1000000000
+    var suffix: UInt[64] = 1
+    if raw.ends_with(b"ms"):
+        scale = 1000000
+        suffix = 2
+    elif raw.ends_with(b"us"):
+        scale = 1000
+        suffix = 2
+    elif raw.ends_with(b"ns"):
+        scale = 1
+        suffix = 2
+    elif raw.ends_with(b"m"):
+        scale = 60000000000
+    elif not raw.ends_with(b"s"):
+        return None
+    val number = raw[0:raw.byte_length() - suffix]
+    val (whole, part) = number.split_once(b".").value_or((number, b""))
+    if part.byte_length() > 9 or number.ends_with(b"."):
+        return None
+    var fraction: Int = 0
+    var divisor: Int = 1
+    for digit in part:
+        if digit < 48 or digit > 57:
+            return None
+        fraction = fraction * 10 + (digit as Int) - 48
+        divisor *= 10
+    val seconds = whole.parse_int::[UInt[64]]().ok()? as Int
+    val ns = seconds * (scale as Int) + fraction * (scale as Int) // divisor
+    if ns <= 0 or ns > 18446744073709551615:
+        return None
+    return ns.try_as::[UInt[64]]().ok()
+
+function repeated(data: Bytes, count: UInt[64]) -> Bytes:
+    var n = count
+    var piece = data
+    var output = b""
+    while n > 0:
+        if n % 2 == 1:
+            output = output + piece
+        n = n // 2
+        if n > 0:
+            piece = piece + piece
+    return output
+
+function parse(args: List[Text]) -> Option[Settings]:
+    if args.length() < 4:
+        return None
+    val port = args[0].parse_int::[UInt[16]]().ok()?
+    val peers = args[1].parse_int::[UInt[64]]().ok()?
+    val duration = duration_ns(args[3])?
+    if port == 0 or peers == 0:
+        return None
+    var i: UInt[64] = 4
+    val stats = i < args.length() and args[i] == "peer-stats"
+    if stats:
+        i += 1
+    var depth: UInt[64] = 1
+    if i + 1 < args.length() and args[i] == "pipeline":
+        depth = args[i + 1].parse_int::[UInt[64]]().ok()?
+        if depth == 0:
+            return None
+        i += 2
+    var request = b"GET / HTTP/1.1\r\nHost: alpha.test\r\n"
+    if i + 1 == args.length() and args[i] == "headers":
+        request = request + b"User-Agent: Syntrel-Bench/1.0\r\nAccept: text/plain, */*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n"
+    elif i + 2 == args.length() and args[i] == "field":
+        val width = args[i + 1].parse_int::[UInt[64]]().ok()?
+        if width > 16314:
+            return None
+        request = request + b"X-Data: " + repeated(b"x", width) + b"\r\nConnection: keep-alive\r\n"
+    elif i != args.length():
+        return None
+    val body = files.read_bytes(args[2]).ok()?
+    return Some(Settings(port, peers, duration, depth, stats, repeated(request + b"\r\n", depth), body))
+
+# The whole header, including the status line, is compared on cache hits.
+function valid(header: Bytes, size: UInt[64]) -> Bool:
+    if not header.starts_with(b"HTTP/1.1 200 "):
+        return false
+    var pos = header.find(b"\r\n").value_or(header.byte_length()) + 2
+    var seen = false
+    while pos < header.byte_length() - 2:
+        val stop = header.find(b"\r\n", pos).value_or(header.byte_length())
+        val colon = header.find(b":", pos, stop).value_or(stop)
+        if colon == pos or colon == stop or header.eq_ignore_ascii_case(b"transfer-encoding", pos, colon):
+            return false
+        if header.eq_ignore_ascii_case(b"content-length", pos, colon):
+            val begin = header.skip_any(b" \t", colon + 1)
+            val end = header.skip_any(b"0123456789", begin)
+            if seen or begin == end or header.skip_any(b" \t", end) != stop:
+                return false
+            if header[begin:end].parse_int::[UInt[64]]().ok() != Some(size):
+                return false
+            seen = true
+        pos = stop + 2
+    return seen
+
+struct State:
+    var rest: Bytes
+    var reading_body: Bool
+    var matched: UInt[64]
+    var left: UInt[64]
+    var start: UInt[64]
+    var warm: UInt[64]
+    var times: List[UInt[64]]
+
+function consume(inout state: State, chunk: Bytes, body: Bytes, inout header: Bytes, timed: Bool) -> Bool:
+    var raw = chunk
+    if not state.rest.is_empty():
+        raw = state.rest + chunk
+        state.rest = b""
+    var pos: UInt[64] = 0
+    while pos < raw.byte_length():
+        if state.left == 0:
+            return false
+        var end = pos
+        if not state.reading_body:
+            end = pos + header.byte_length()
+            if header.is_empty() or end > raw.byte_length() or raw.find(header, pos, end).is_none():
+                match raw.find(b"\r\n\r\n", pos):
+                    case None:
+                        if raw.byte_length() - pos > 16384:
+                            return false
+                        break
+                    case Some(mark):
+                        end = mark + 4
+                        if end - pos > 16384:
+                            return false
+                        header = raw[pos:end]
+                        if not valid(header, body.byte_length()):
+                            return false
+        val remaining = body.byte_length() - state.matched
+        val available = raw.byte_length() - end
+        if available < remaining:
+            if available > 0 and raw.find(body[state.matched:state.matched + available], end).is_none():
+                return false
+            state.reading_body = true
+            state.matched += available
+            return true
+        val after = end + remaining
+        if state.reading_body:
+            if raw.find(body[state.matched:body.byte_length()], end, after).is_none():
+                return false
+            state.reading_body = false
+            state.matched = 0
+        elif remaining > 0 and raw.find(body, end, after).is_none():
+            return false
+        if timed:
+            state.times.append(net.monotonic_ns() - state.start)
+        state.left -= 1
+        pos = after
+    if pos < raw.byte_length():
+        state.rest = raw[pos:raw.byte_length()]
+    return true
+
+function millis(ns: Int) -> Text:
+    val us = (ns + 500) // 1000
+    return f"{us // 1000}.{us // 100 % 10}{us // 10 % 10}{us % 10}"
+
+function report(states: List[State], elapsed: UInt[64], stats: Bool) -> Option[Text]:
+    var all: List[UInt[64]] = []
+    var counts: List[UInt[64]] = []
+    var tails: List[UInt[64]] = []
+    for state in states:
+        val n = state.times.length()
+        if n == 0:
+            return None
+        for ns in state.times:
+            all.append(ns)
+        if stats:
+            counts.append(n)
+            tails.append(list.sorted(state.times)[n * 99 // 100])
+    val ordered = list.sorted(all)
+    val size = ordered.length()
+    val rate = ((size as Int) * 1000000000 + (elapsed as Int) // 2) // (elapsed as Int)
+    val median = millis(ordered[size // 2] as Int)
+    val p99 = millis(ordered[size * 99 // 100] as Int)
+    val summary = f"{size},{rate},{median},{p99}"
+    if not stats:
+        return Some(summary)
+    val last = counts.length() - 1
+    val sorted = list.sorted(counts)
+    val tail = list.sorted(tails)
+    val middle = ((tail[last // 2] as Int) + (tail[(last + 1) // 2] as Int)) // 2
+    return Some(f"{summary},{sorted[0]},{sorted[last]},{millis(tail[0] as Int)},{millis(middle)},{millis(tail[last] as Int)}")
+
+function measure(cfg: Settings) -> Result[Option[(List[State], UInt[64])], net.Error]:
+    val client = net.client_local(timeout_ms = 10000)?
+    defer:
+        net.Client.close(take client)
+    var peers: List[net.Peer] = []
+    var positions: Map[UInt[64], UInt[64]] = Map()
+    var states: List[State] = []
+    for i in range(0 as UInt[64], cfg.peers):
+        val peer = client.connect(cfg.port)?
+        ignore positions.put(peer.id(), i)
+        peers.append(peer)
+        states.append(State(b"", false, 0, cfg.depth, 0, 0, []))
+    var header = b""
+    var start: UInt[64] = 0
+    for timed in [false, true]:
+        var pending = cfg.peers
+        if timed:
+            start = net.monotonic_ns()
+        for (index, peer) in enumerate(peers):
+            states[index].left = cfg.depth
+            states[index].start = net.monotonic_ns()
+            client.send(peer, cfg.batch)?
+        while pending > 0:
+            match client.wait()?:
+                case net.Event.Data(peer, chunk):
+                    val i = positions.get(peer.id()).value_or(cfg.peers)
+                    if i == cfg.peers or not consume(inout states[i], chunk, cfg.body, inout header, timed):
+                        return Ok(None)
+                    if states[i].left != 0:
+                        continue
+                    val now = net.monotonic_ns()
+                    if not timed:
+                        states[i].warm += cfg.depth
+                    if (timed and now - start >= cfg.duration) or (not timed and states[i].warm >= 100):
+                        pending -= 1
+                    else:
+                        states[i].left = cfg.depth
+                        states[i].start = now
+                        client.send(peer, cfg.batch)?
+                case _:
+                    return Ok(None)
+    val elapsed = net.monotonic_ns() - start
+    return Ok(Some((states, elapsed)))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    match parse(args):
+        case None:
+            stderr.write_line("Usage: client PORT PEERS BODY DURATION [peer-stats] [pipeline N] [headers | field WIDTH]")?
+        case Some(cfg):
+            match measure(cfg):
+                case Ok(Some((states, elapsed))):
+                    match report(states, elapsed, cfg.stats):
+                        case Some(line):
+                            stdout.write_line(line)?
+                            return Ok(ExitStatus(0))
+                        case None:
+                            stderr.write_line("No samples for a connection")?
+                case Ok(None):
+                    stderr.write_line("Invalid HTTP response, unexpected disconnect or timeout")?
+                case Err(_):
+                    stderr.write_line("Loopback TCP failure")?
+    return Ok(ExitStatus(1))

@@ -1,0 +1,26 @@
+from std import net
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus]:
+    if args.length() != 1:
+        stderr.write_line("Usage: tcp_client PORT")?
+        return Ok(ExitStatus(2))
+    val port = args[0].parse_int::[UInt[16]]()?
+    val client = net.client_local(timeout_ms = 3000)?
+    defer:
+        net.Client.close(take client)
+    val peer = client.connect(port)?
+    val start = net.monotonic_ns()
+    client.send(peer, b"ping")?
+    var reply = b""
+    while reply.byte_length() < 4:
+        match client.wait()?:
+            case net.Event.Data(_, chunk):
+                reply = reply + chunk
+            case _:
+                return Ok(ExitStatus(1))
+    if reply != b"ping":
+        return Ok(ExitStatus(1))
+    val elapsed = net.monotonic_ns() - start
+    stdout.write_line(f"ping: {elapsed} ns")?
+    return Ok(ExitStatus(0))

@@ -24,6 +24,8 @@
 #endif
 #include "tcp_ready.hpp"
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/stat.h>
@@ -397,6 +399,35 @@ bool nonblocking(int fd) {
     return flags>=0 && fcntl(fd,F_SETFL,flags|O_NONBLOCK)>=0;
 }
 
+Socket connect_local(uint16_t port,uint32_t timeout) {
+    Socket s(::socket(AF_INET,SOCK_STREAM,0),false);
+    auto failed=[] { return Socket(-1,false); };
+    if (!port || s.fd<0 || fcntl(s.fd,F_SETFD,FD_CLOEXEC)<0 || !nonblocking(s.fd)) return failed();
+    int yes=1;
+#ifdef SO_NOSIGPIPE
+    if (setsockopt(s.fd,SOL_SOCKET,SO_NOSIGPIPE,&yes,sizeof(yes))<0) return failed();
+#endif
+    if (setsockopt(s.fd,IPPROTO_TCP,TCP_NODELAY,&yes,sizeof(yes))<0) return failed();
+    sockaddr_in addr{};
+    addr.sin_family=AF_INET;
+    addr.sin_port=htons(port);
+    addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    if (::connect(s.fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0) return s;
+    if (errno!=EINPROGRESS) return failed();
+    auto until=Clock::now()+std::chrono::milliseconds(timeout);
+    pollfd pending{s.fd,POLLOUT,0};
+    for (;;) {
+        auto left=std::chrono::ceil<std::chrono::milliseconds>(until-Clock::now()).count();
+        int n=::poll(&pending,1,static_cast<int>(std::clamp<decltype(left)>(left,0,INT_MAX)));
+        if (n>0) break;
+        if ((n<0 && errno!=EINTR) || Clock::now()>=until) return failed();
+    }
+    int error=0;
+    socklen_t len=sizeof(error);
+    if (getsockopt(s.fd,SOL_SOCKET,SO_ERROR,&error,&len)<0 || error) return failed();
+    return s;
+}
+
 Socket accept_client(int fd,bool async) {
 #ifdef __APPLE__
     // On Darwin accept can dequeue and reset a client before reporting EMFILE.
@@ -486,6 +517,22 @@ struct Registry {
         const auto token=next++;
         sockets.emplace(token,std::move(socket));
         return {0,token};
+    }
+    Reply attach(Socket& server,uint64_t owner,Socket peer) {
+        auto& r=*server.reactor;
+        peer.owner=owner;
+        auto added=insert(std::move(peer));
+        if (added.status) return added;
+        auto inserted=find(added.value);
+        auto& accepted=inserted->second;
+        if (!r.ready.listen(accepted.fd,added.value)) {
+            erase(inserted);
+            return {2};
+        }
+        ++r.active;
+        r.group.accepted();
+        accepted.arm(server,added.value);
+        return added;
     }
     Reply drop(Reactor& r,uint64_t id,uint64_t reason=12) {
         auto it=find(id);
@@ -587,18 +634,8 @@ struct Registry {
                     }
                     return {2};
                 }
-                peer.owner=owner;
-                auto added=insert(std::move(peer));
+                auto added=attach(server,owner,std::move(peer));
                 if (added.status) return added;
-                auto inserted=find(added.value);
-                auto& accepted=inserted->second;
-                if (!r.ready.listen(accepted.fd,added.value)) {
-                    erase(inserted);
-                    return {2};
-                }
-                ++r.active;
-                r.group.accepted();
-                accepted.arm(server,added.value);
                 continue;
             }
             if (s.sending) {
@@ -691,9 +728,21 @@ static int take_local_listener() {
 
 // Only std.net generates these operations. Each execution owns its registry.
 Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,WriteSource source,std::string_view tail,ReadBudget budget,Commit* commit) {
+    if (op==30) {
+        auto ticks=std::chrono::steady_clock::now().time_since_epoch();
+        return {0,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(ticks).count())};
+    }
 #if defined(__unix__) || defined(__APPLE__)
     if ((op==25)!=(budget.range!=nullptr)) return {2};
     if ((op==20 || op==23)!=(commit!=nullptr) || (commit && !source.retain)) return {2};
+    if (op==28) {
+        Socket s(-1,true);
+        s.timeout=std::chrono::milliseconds(token);
+        s.reactor=std::make_unique<Reactor>();
+        s.reactor->accepting=false;
+        if (!ctx) ctx=std::make_shared<Registry>();
+        return ctx->insert(std::move(s));
+    }
     if (op==26) {
         Socket s(take_local_listener(),true);
         if (s.fd<0) return {2};
@@ -762,6 +811,11 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         }
         if (it->second.reactor) {
             auto& r=*it->second.reactor;
+            if ((op&255)==29 && fd<0 && (op>>24)<=UINT32_MAX) {
+                auto peer=connect_local(static_cast<uint16_t>(op>>8),op>>24);
+                if (peer.fd<0) return {2};
+                return ctx->attach(it->second,token,std::move(peer));
+            }
             if (op==7) return ctx->wait(token,it->second,source.native);
             if (op==14) return {0,r.queued};
             if (op==17) return {0,r.active};

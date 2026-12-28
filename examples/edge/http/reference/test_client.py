@@ -1,0 +1,106 @@
+"""Check the Syntrel generator against an independent loopback responder."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+cli = sys.argv[1]
+src = Path(__file__).with_name("client.lsyn")
+base = b"GET / HTTP/1.1\r\nHost: alpha.test\r\n"
+headers = (b"User-Agent: Syntrel-Bench/1.0\r\nAccept: text/plain, */*;q=0.8\r\n"
+           b"Accept-Language: en-US,en;q=0.9\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n")
+body = b"\x00\xffresult"
+head = b"HTTP/1.1 200 OK\r\ncOntEnt-Length: 8\r\n\r\n"
+
+
+def serve(sock, request, depth, broken, payload, delayed):
+    with sock:
+        sock.settimeout(10)
+        frames = 0
+        batch = request * depth
+        while True:
+            data = bytearray()
+            while len(data) < len(batch):
+                chunk = sock.recv(len(batch) - len(data))
+                if not chunk:
+                    assert not data
+                    return frames
+                data.extend(chunk)
+            assert data == batch
+            if broken and frames >= 100:
+                sock.sendall(broken)
+                return frames
+            if delayed and frames == 100:
+                time.sleep(0.06)
+            prefix = head.replace(b": 8", f": {len(payload)}".encode())
+            reply = (prefix + payload) * depth
+            if frames == 0:
+                sock.sendall(reply[:12])
+                sock.sendall(reply[12:len(prefix) + 2])
+                sock.sendall(reply[len(prefix) + 2:])
+            else:
+                sock.sendall(reply)
+            frames += depth
+
+
+def check(command, count=1, depth=1, stats=False, profile=(), broken=None, payload=body, delayed=False):
+    path.write_bytes(payload)
+    extra = headers if profile == ("headers",) else b""
+    if profile and profile[0] == "field":
+        extra = b"X-Data: " + b"x" * int(profile[1]) + b"\r\nConnection: keep-alive\r\n"
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=count) as pool:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(10)
+        args = [str(listener.getsockname()[1]), str(count), path, "0.025s"]
+        if stats:
+            args.append("peer-stats")
+        if depth != 1:
+            args.extend(["pipeline", str(depth)])
+        with subprocess.Popen([*command, *args, *profile], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+            jobs = [pool.submit(serve, listener.accept()[0], base + extra + b"\r\n", depth, broken, payload, delayed)
+                    for _ in range(count)]
+            try:
+                out, err = p.communicate(timeout=20)
+            finally:
+                if p.poll() is None:
+                    p.kill()
+            totals = [job.result() for job in jobs]
+            if broken:
+                assert p.returncode == 1 and not out and b"Invalid HTTP" in err, (out, err)
+                return
+            assert p.returncode == 0 and not err, (command, out, err)
+            fields = out.strip().split(b",")
+            assert len(fields) == (9 if stats else 4)
+            measured = [n - ((100 + depth - 1) // depth) * depth for n in totals]
+            assert min(measured) > 0 and int(fields[0]) == sum(measured)
+            assert int(fields[1]) > 0 and 0 <= float(fields[2]) <= float(fields[3])
+            if delayed:
+                assert measured == [1] and float(fields[3]) >= 50, fields
+            if stats:
+                assert [int(x) for x in fields[4:6]] == [min(measured), max(measured)]
+                assert float(fields[6]) <= float(fields[7]) <= float(fields[8])
+
+
+with tempfile.TemporaryDirectory() as work:
+    path = Path(work) / "expected"
+    client = Path(work) / "client"
+    subprocess.run([cli, "build", "-O2", src, client], check=True, timeout=30)
+    for cmd in ([cli, "start", src], [cli, "start-jit", src], [client]):
+        check(cmd, 2, 3, True, ("headers",))
+    check([client])
+    check([client], delayed=True)
+    check([client], depth=2, payload=bytes(range(256)) * 256)
+    check([client], payload=b"")
+    check([client], 4, 8, True, ("field", "16314"))
+    for bad in (head + b"x" * 8, head.replace(b"200", b"404") + body,
+                head.replace(b": 8", b": 7") + body, head + body[:3],
+                head[:-2] + b"Content-Length: 8\r\n\r\n" + body,
+                head[:-2] + b"Transfer-Encoding: chunked\r\n\r\n" + body):
+        check([client], broken=bad)
+    for opts in (["0s"], ["1ms", "field", "16315"], ["1s", "pipeline", "0"]):
+        p = subprocess.run([client, "1", "1", path, *opts], capture_output=True, timeout=5)
+        assert p.returncode == 1 and b"Usage:" in p.stderr and not p.stdout

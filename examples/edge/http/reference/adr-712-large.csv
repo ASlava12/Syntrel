@@ -1,0 +1,3 @@
+round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms,peer_min_requests,peer_max_requests,peer_min_p99_ms,peer_median_p99_ms,peer_max_p99_ms,workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s,established,workers_user_s,workers_system_s
+1,1,65536,128,edge,11008,5452,23.431,24.632,86,86,24.436,24.666,25.940,2512,1632,0.25,0.25,128,0.03,0.22
+1,1,65536,128,nginx,11040,5499,23.224,24.064,86,87,23.955,26.237,27.876,2688,3824,0.65,0.65,128,0.06,0.59

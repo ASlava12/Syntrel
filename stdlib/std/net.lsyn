@@ -326,3 +326,42 @@ extend Server:
             return check_status(status)
         val (status, _, _) = exchange_pair(first, 8, peer.token, second)
         return check_status(status)
+
+## Monotonic nanoseconds for measuring intervals, with an unspecified origin.
+public function monotonic_ns() -> UInt[64]:
+    val (_, ticks, _) = exchange(b"", 30, 0)
+    return ticks
+
+## A group of outgoing loopback connections sharing one event queue.
+@resource
+public struct Client:
+    module token: UInt[64]
+
+public function client_local(timeout_ms: UInt[32] = 0) -> Result[Client, Error]:
+    val (status, token, _) = exchange(b"", 28, timeout_ms as UInt[64])
+    check_status(status)?
+    return Ok(Client(token))
+
+extend Client:
+    ## Wait for the loopback handshake only. Subsequent I/O uses the event queue.
+    function connect(borrow self: Self, port: UInt[16], timeout_ms: UInt[32] = 3000) -> Result[Peer, Error]:
+        val op = ((timeout_ms as UInt[64]) << 24) + ((port as UInt[64]) << 8) + 29
+        val (status, id, _) = exchange(b"", op, self.token)
+        check_status(status)?
+        return Ok(Peer(self.token, id))
+
+    function send(borrow self: Self, peer: Peer, data: Bytes, notify_sent: Bool = false) -> Result[Unit, Error]:
+        if peer.owner != self.token:
+            return Err(Error.Closed)
+        if notify_sent:
+            val (status, _, _) = exchange(data, 8, peer.token)
+            return check_status(status)
+        val (status, _, _) = exchange(data, 27, peer.token)
+        return check_status(status)
+
+    function wait(borrow self: Self) -> Result[Event, Error]:
+        val (status, id, bytes) = exchange(b"", 7, self.token)
+        return event(self.token, status, id, bytes)
+
+    function close(take self: Self):
+        ignore exchange(b"", 5, self.token)
