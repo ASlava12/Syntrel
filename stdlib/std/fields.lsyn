@@ -15,6 +15,12 @@ public struct Span:
     begin: UInt[64]
     end: UInt[64]
 
+## Keep absence distinct from repeated, ambiguous input.
+public enum Occurrence:
+    Missing
+    Once(span: Span)
+    Repeated
+
 # The usual window ends at CR or EOF. Keep arbitrary subranges independent
 # of bytes beyond the caller's end, even when followed by printable data.
 function skip(borrow raw: Bytes, borrow alphabet: Bytes, start: UInt[64], end: UInt[64]) -> UInt[64]:

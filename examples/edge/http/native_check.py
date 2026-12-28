@@ -1,6 +1,7 @@
 """Test Edge without a gateway or TLS tooling."""
 from pathlib import Path
 import http.client
+import hashlib
 from contextlib import ExitStack
 import resource
 import json
@@ -17,6 +18,10 @@ import time
 root = Path(__file__).resolve().parents[1]
 cli = Path(sys.argv[1]).resolve()
 source = root / "src/worker.lsyn"
+
+
+def tag(data):
+    return '"' + hashlib.sha256(data).hexdigest() + '"'
 
 
 def gateway_replies(cmd, cwd):
@@ -87,7 +92,9 @@ def shared_listener(app, cwd):
             response = http.client.HTTPResponse(client)
             response.begin()
             assert response.status == 200
-            return response.read()
+            payload = response.read()
+            assert response.getheader("ETag") == tag(payload)
+            return payload
         manifest = cwd / "sites.json"
         initial = manifest.read_bytes()
         def publish(value):
@@ -166,7 +173,14 @@ def connection_limit(app, cwd):
 def ranges(port, cwd, run_client):
     full = "Hello, 雪".encode()
     base = b"GET / HTTP/1.1\r\nHost: alpha.test\r\n"
+    etag = tag(full).encode()
     cases = [
+        (b"Range: bytes=1-2\r\nIf-Range:\t" + etag + b" ", 206, full[1:3], b"bytes 1-2/10"),
+        (b"If-Range: " + etag + b"\r\nRange: bytes=99-", 416, b"", b"bytes */10"),
+        (b"Range: bytes=99-\r\nIf-Range: " + etag.upper(), 200, full, None),
+        (b"Range: bytes=1-2\r\nIf-Range: W/" + etag, 200, full, None),
+        (b"Range: bytes=1-2\r\nIf-Range: " + etag + b"\r\nif-range: " + etag, 200, full, None),
+        (b"Range: bytes=1-2\r\nIf-Range: Sun, 06 Nov 1994 08:49:37 GMT", 200, full, None),
         (b"Range: bytes=0-4", 206, b"Hello", b"bytes 0-4/10"),
         (b"rAnGe:\tBYTES=8-8 ", 206, full[8:9], b"bytes 8-8/10"),
         (b"Range: bytes=7-", 206, full[7:], b"bytes 7-9/10"),
@@ -193,6 +207,8 @@ def ranges(port, cwd, run_client):
                 headers = http.client.parse_headers(stream)
                 assert headers.get("Content-Range") == (content_range.decode() if content_range else None), headers
                 assert int(headers["Content-Length"]) == len(expected)
+                if status in (200, 206):
+                    assert headers.get_all("ETag") == [etag.decode()]
                 assert stream.read(len(expected)) == expected
             assert not stream.read(1)
     for method, path, status in [("HEAD", "/", 200), ("GET", "/missing", 404)]:
@@ -203,6 +219,7 @@ def ranges(port, cwd, run_client):
             assert reply.status == status and reply.getheader("Content-Range") is None
             if method == "HEAD":
                 assert int(reply.getheader("Content-Length")) == len(full)
+                assert reply.getheader("ETag") == tag(full)
             assert reply.read() == (b"" if method == "HEAD" else b"Not found")
         finally:
             conn.close()
@@ -358,6 +375,7 @@ def exercise(cmd, cwd):
                         assert stream.readline() == b"HTTP/1.1 200 OK\r\n"
                         headers = http.client.parse_headers(stream)
                         assert headers.get_all("Content-Length") == [str(len(body))]
+                        assert headers.get_all("ETag") == [tag(body)]
                         assert headers["Connection"] == "keep-alive"
                         assert stream.read(len(expected)) == expected
             pipeline("Hello, 雪".encode(), 180)
@@ -393,6 +411,12 @@ def exercise(cmd, cwd):
                 assert res.status == 404 and res.read() == b"Not found"
             assert get("alpha.test") == (200, "Hello, updated")
             pipeline(b"Hello, updated")
+            for validator, code, payload in [(tag("Hello, 雪".encode()), 200, b"Hello, updated"),
+                                             (tag(b"Hello, updated"), 206, b"upd")]:
+                keep.request("GET", "/", headers={"Host": "alpha.test", "Range": "bytes=7-9", "If-Range": validator})
+                reply = keep.getresponse()
+                assert reply.status == code and reply.getheader("ETag") == tag(b"Hello, updated")
+                assert reply.read() == payload
             # Same encoded size across hosts and generations. Only the header
             # is reusable, and HEAD must leave no extra bytes on the socket.
             long_body = "雪" * 6000

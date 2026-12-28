@@ -3,7 +3,7 @@ import http1
 import http1_range
 from std.collections import Map
 from reload import Service, local_http
-from sites import Request, Ready, answer, Config, load
+from sites import Request, Ready, answer, answer_tagged, Config, load
 
 enum Pending:
     Reading(buffer: reader.FrameBuffer)
@@ -14,12 +14,13 @@ const BATCH_BYTES: UInt[64] = 16384
 
 # Both single and pipelined responses must select the same representation.
 function prepare(borrow active: Config, borrow request: http1.Request) -> (Bytes, Bytes):
-    val reply = answer(active.table, active.proofs, Request(request.host, request.path, false, None))
+    val (reply, tag) = answer_tagged(active.table, active.proofs, Request(request.host, request.path, false, None))
     if reply.status == 200:
         if case Some(value) = request.range_value:
-            if case Some(parts) = http1_range.response(value, reply.body, request.close):
-                return parts
-    val header = active.headers.header(reply.status, reply.body, request.close)
+            if request.if_range.is_none() or (not tag.is_empty() and request.if_range == Some(tag.encode_utf8())):
+                if case Some(parts) = http1_range.response(value, reply.body, request.close, tag):
+                    return parts
+    val header = active.headers.header(reply.status, reply.body, request.close, tag)
     if request.method == "HEAD":
         return (header, b"")
     return (header, reply.body.encode_utf8())

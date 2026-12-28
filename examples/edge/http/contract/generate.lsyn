@@ -48,7 +48,7 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
     val ranges = spec.unknown_headers == Unknown.Validate and not names.contains("range") and not names.contains("if-range")
     if ranges:
         rules.append(fieldgen.Field("Range", fieldgen.Rule.Single))
-        rules.append(fieldgen.Field("If-Range", fieldgen.Rule.Present))
+        rules.append(fieldgen.Field("If-Range", fieldgen.Rule.Occurrence))
     val request_line = [Part.Word("method"), Part.Word("target"), Part.Literal("HTTP/1.1")]
     val parser = fieldgen.generate(rules, reject_unknown = spec.unknown_headers == Unknown.Reject, start_line = request_line)?
     var lines = [
@@ -61,7 +61,7 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
         "",
         f"public const HEADER_LIMIT: UInt[64] = {spec.max_header_bytes}",
         "",
-        "public function parse_request(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span])]:",
+        "public function parse_request(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span], Option[fields.Span])]:",
         "    if begin > end or end > raw.byte_length() or end - begin > HEADER_LIMIT - 4:",
         "        return None",
         "    if end < raw.byte_length() and raw[end] != 13:",
@@ -72,14 +72,24 @@ function generate(borrow spec: Request) -> Result[Text, Text]:
         "    val parsed = parse_fields(raw, line.next, end)?",
         "    val host = parsed.field_host",
         "    val name = authority(raw, host.begin, host.end).filter(value => not value.is_empty())?",
-        "    var selected: Option[fields.Span] = None"]
+        "    var selected: Option[fields.Span] = None",
+        "    var validator: Option[fields.Span] = None"]
     if ranges:
-        lines.append("    if not parsed.field_if_range:")
-        lines.append("        selected = parsed.field_range")
-    lines.append("    return Some((method, target_host.value_or(name), path, parsed.field_connection, selected))")
+        lines.append("    if parsed.field_range.is_some():")
+        lines.append("        match parsed.field_if_range:")
+        lines.append("            case fields.Occurrence.Missing:")
+        lines.append("                selected = parsed.field_range")
+        lines.append("            case fields.Occurrence.Once(span):")
+        lines.append("                val (first, stop) = fields.trim_ows(raw, span.begin, span.end)?")
+        lines.append("                if stop - first >= 2 and raw[first] == 34 and raw[stop - 1] == 34:")
+        lines.append("                    selected = parsed.field_range")
+        lines.append("                    validator = Some(fields.Span(first, stop))")
+        lines.append("            case fields.Occurrence.Repeated:")
+        lines.append("                pass")
+    lines.append("    return Some((method, target_host.value_or(name), path, parsed.field_connection, selected, validator))")
     lines.append("")
     lines.append("public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool)]:")
-    lines.append("    val (method, host, path, close, _) = parse_request(raw, begin, end)?")
+    lines.append("    val (method, host, path, close, _, _) = parse_request(raw, begin, end)?")
     lines.append("    return Some((method, host, path, close))")
     return Ok("\n".join(lines))
 

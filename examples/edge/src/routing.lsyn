@@ -1,5 +1,5 @@
 module routing
-from std import uri
+from std import uri, digest
 from std.collections import Index
 
 @derive(Serialize, StrictDeserialize)
@@ -7,10 +7,14 @@ public struct Route:
     path: Text
     body: Text
 
+public struct Representation:
+    body: Text
+    etag: Text
+
 public struct Site:
     module owner: Text
     module revision: Int
-    module routes: Index[Text, Text]
+    module routes: Index[Text, Representation]
 
 public struct Snapshot:
     module var sites: Index[Text, Site]
@@ -61,18 +65,22 @@ function replace(borrow current: Snapshot, actor: Text, host: Text, expected: In
 
 # Entries can only be inserted through the same checks as publish.
 public struct RouteTable:
-    module var entries: Index[Text, Text] = Index()
+    module var entries: Index[Text, Representation] = Index()
 
-public function add_route(inout table: RouteTable, entry: Route) -> Result[Unit, Problem]:
+public function add_route(inout table: RouteTable, entry: Route, tagged: Bool = false) -> Result[Unit, Problem]:
     if not uri.valid_path(entry.path.encode_utf8()):
         return Err(Problem.InvalidPath)
     if entry.path.starts_with(CHALLENGE):
         return Err(Problem.InvalidPath)
-    if not table.entries.insert(entry.path, entry.body):
+    val tag = if tagged:
+        "\"" + digest.sha256_hex(entry.body.encode_utf8()) + "\""
+    else:
+        ""
+    if not table.entries.insert(entry.path, Representation(entry.body, tag)):
         return Err(Problem.DuplicatePath)
     return Ok(())
 
-function make_routes(entries: List[Route]) -> Result[Index[Text, Text], Problem]:
+function make_routes(entries: List[Route]) -> Result[Index[Text, Representation], Problem]:
     effects []
     var table = RouteTable()
     for entry in entries:
@@ -97,15 +105,20 @@ public function dispatch(borrow current: Snapshot, sni: Text, host: Text, path: 
 # Plain HTTP has no TLS identity. Only exact provisioned authorities are routed.
 public function dispatch_http(borrow current: Snapshot, host: Text, path: Text) -> Response:
     effects []
+    val (reply, _) = dispatch_tagged(current, host, path)
+    return reply
+
+public function dispatch_tagged(borrow current: Snapshot, host: Text, path: Text) -> (Response, Text):
+    effects []
     match current.sites.get(host):
         case None:
-            return Response.Misdirected
+            return (Response.Misdirected, "")
         case Some(site):
             match site.routes.get(path):
-                case Some(body):
-                    return Response.Reply(body)
+                case Some(item):
+                    return (Response.Reply(item.body), item.etag)
                 case None:
-                    return Response.Missing
+                    return (Response.Missing, "")
 
 # One owner of the mutable pointer. Publish only after every check succeeds.
 public function publish(inout current: Snapshot, actor: Text, host: Text, expected: Int, entries: List[Route]) -> Result[Int, Problem]:

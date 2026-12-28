@@ -2,7 +2,7 @@ module sites
 from std import json, ip
 import http1
 from std.collections import Map
-from routing import empty_snapshot, add_site, add_route, RouteTable, Problem, dispatch_http, CHALLENGE, Route, Snapshot, Response
+from routing import empty_snapshot, add_site, add_route, RouteTable, Problem, dispatch_tagged, CHALLENGE, Route, Snapshot, Response
 from banner import render
 from proof import valid_answer
 
@@ -56,21 +56,27 @@ public struct Reply:
 
 public function answer(borrow table: Snapshot, borrow proofs: Map[Text, Proof], request: Request) -> Reply:
     effects []
+    val (reply, _) = answer_tagged(table, proofs, request)
+    return reply
+
+public function answer_tagged(borrow table: Snapshot, borrow proofs: Map[Text, Proof], request: Request) -> (Reply, Text):
+    effects []
     if request.path.starts_with(CHALLENGE):
         val selected = if request.managed:
             request.proof
         else:
             proofs.get(request.host)
         if case Some(proof) = selected if request.path == CHALLENGE + proof.token:
-            return Reply(200, proof.answer)
-        return Reply(404, "Not found")
-    match dispatch_http(table, request.host, request.path):
+            return (Reply(200, proof.answer), "")
+        return (Reply(404, "Not found"), "")
+    val (response, tag) = dispatch_tagged(table, request.host, request.path)
+    match response:
         case Response.Misdirected:
-            return Reply(421, "Unknown site")
+            return (Reply(421, "Unknown site"), "")
         case Response.Missing:
-            return Reply(404, "Not found")
+            return (Reply(404, "Not found"), "")
         case Response.Reply(body):
-            return Reply(200, body)
+            return (Reply(200, body), tag)
 
 function read_problem(path: Text, error: json.ReadError) -> Text:
     match error:

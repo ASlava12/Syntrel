@@ -9,16 +9,20 @@ public struct Request:
     path: Text
     close: Bool
     range_value: Option[Bytes] = None
+    if_range: Option[Bytes] = None
 
 public function parse(raw: Text) -> Option[Request]:
     val bytes = raw.encode_utf8()
     return parse_bytes(bytes, 0, bytes.byte_length())
 
 function parse_bytes(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Request]:
-    val (method, host, path, close, selected) = parse_request(raw, begin, end)?
+    val (method, host, path, close, selected, validator) = parse_request(raw, begin, end)?
     if case Some(span) = selected:
         if method == "GET":
-            return Some(Request(method, host, path, close, Some(raw[span.begin:span.end])))
+            var condition: Option[Bytes] = None
+            if case Some(tag) = validator:
+                condition = Some(raw[tag.begin:tag.end])
+            return Some(Request(method, host, path, close, Some(raw[span.begin:span.end]), condition))
     return Some(Request(method, host, path, close))
 
 public enum Frame:
@@ -127,7 +131,13 @@ public struct ResponseHeaders:
     module end: Text = "\r\n\r\n"
 
 extend ResponseHeaders:
-    function header(borrow self: Self, status: UInt[16], body: Text, close: Bool) -> Bytes:
+    function header(borrow self: Self, status: UInt[16], body: Text, close: Bool, etag: Text = "") -> Bytes:
+        if status == 200 and not etag.is_empty():
+            val start = if close:
+                OK_CLOSE
+            else:
+                self.keep
+            return f"{start}{body.byte_length()}\r\nETag: {etag}{self.end}".encode_utf8()
         if close or status != 200:
             return response(status as Int, body, true, close)
         return f"{self.keep}{body.byte_length()}{self.end}".encode_utf8()

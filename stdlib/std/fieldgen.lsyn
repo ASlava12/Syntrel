@@ -44,6 +44,7 @@ public enum Rule:
     Unique
     RequiredOnce
     Present
+    Occurrence
     Single
     Capture
     Optional
@@ -120,6 +121,14 @@ public function generate(borrow rules: List[Field], reject_unknown: Bool = false
                 values.append(id)
                 locals.append(f"    var {id} = false")
                 branches.append(f"            {id} = true")
+            case Rule.Occurrence:
+                members.append(f"    {id}: fields.Occurrence")
+                values.append(id)
+                locals.append(f"    var {id} = fields.Occurrence.Missing")
+                branches.append(f"            if {id} == fields.Occurrence.Missing:")
+                branches.append(f"                {id} = fields.Occurrence.Once(fields.Span(colon + 1, stop))")
+                branches.append("            else:")
+                branches.append(f"                {id} = fields.Occurrence.Repeated")
             case Rule.Single:
                 # A repeated hint is ignored in full, even on a third occurrence.
                 members.append(f"    {id}: Option[fields.Span]")

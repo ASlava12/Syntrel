@@ -39,7 +39,7 @@ public struct Fields:
     field_host: fields.Span
     field_connection: Bool
     field_range: Option[fields.Span]
-    field_if_range: Bool
+    field_if_range: fields.Occurrence
 
 public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Fields]:
     if begin > end or end > raw.byte_length():
@@ -49,7 +49,7 @@ public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
     var field_connection = false
     var seen_4 = false
     var field_range: Option[fields.Span] = None
-    var field_if_range = false
+    var field_if_range = fields.Occurrence.Missing
     while start < end:
         val (colon, stop) = fields.bounds(raw, start, end)?
         val width = colon - start
@@ -70,7 +70,10 @@ public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
                 seen_4 = true
                 field_range = Some(fields.Span(colon + 1, stop))
         elif width == 8 and raw.eq_ignore_ascii_case(b"if-range", start, colon):
-            field_if_range = true
+            if field_if_range == fields.Occurrence.Missing:
+                field_if_range = fields.Occurrence.Once(fields.Span(colon + 1, stop))
+            else:
+                field_if_range = fields.Occurrence.Repeated
         if stop == end:
             break
         start = stop + 2
@@ -78,7 +81,7 @@ public function parse_fields(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
 
 public const HEADER_LIMIT: UInt[64] = 16384
 
-public function parse_request(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span])]:
+public function parse_request(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span], Option[fields.Span])]:
     if begin > end or end > raw.byte_length() or end - begin > HEADER_LIMIT - 4:
         return None
     if end < raw.byte_length() and raw[end] != 13:
@@ -90,10 +93,20 @@ public function parse_request(borrow raw: Bytes, begin: UInt[64], end: UInt[64])
     val host = parsed.field_host
     val name = authority(raw, host.begin, host.end).filter(value => not value.is_empty())?
     var selected: Option[fields.Span] = None
-    if not parsed.field_if_range:
-        selected = parsed.field_range
-    return Some((method, target_host.value_or(name), path, parsed.field_connection, selected))
+    var validator: Option[fields.Span] = None
+    if parsed.field_range.is_some():
+        match parsed.field_if_range:
+            case fields.Occurrence.Missing:
+                selected = parsed.field_range
+            case fields.Occurrence.Once(span):
+                val (first, stop) = fields.trim_ows(raw, span.begin, span.end)?
+                if stop - first >= 2 and raw[first] == 34 and raw[stop - 1] == 34:
+                    selected = parsed.field_range
+                    validator = Some(fields.Span(first, stop))
+            case fields.Occurrence.Repeated:
+                pass
+    return Some((method, target_host.value_or(name), path, parsed.field_connection, selected, validator))
 
 public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool)]:
-    val (method, host, path, close, _) = parse_request(raw, begin, end)?
+    val (method, host, path, close, _, _) = parse_request(raw, begin, end)?
     return Some((method, host, path, close))

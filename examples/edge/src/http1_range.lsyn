@@ -68,7 +68,7 @@ function single(borrow raw: Bytes, size: UInt[64]) -> Option[Selection]:
 public function select_range(borrow raw: Bytes, size: UInt[64]) -> Selection:
     return single(raw, size).value_or(Selection.Full)
 
-public function response(borrow raw: Bytes, body: Text, close: Bool) -> Option[(Bytes, Bytes)]:
+public function response(borrow raw: Bytes, body: Text, close: Bool, etag: Text = "") -> Option[(Bytes, Bytes)]:
     val size = body.byte_length()
     val connection = if close:
         "close"
@@ -81,5 +81,9 @@ public function response(borrow raw: Bytes, body: Text, close: Bool) -> Option[(
             val head = f"HTTP/1.1 416 Range Not Satisfiable\r\nConnection: {connection}\r\nContent-Range: bytes */{size}\r\nContent-Length: 0\r\n\r\n"
             return Some((head.encode_utf8(), b""))
         case Selection.Part(first, end):
-            val head = f"HTTP/1.1 206 Partial Content\r\nConnection: {connection}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Range: bytes {first}-{end - 1}/{size}\r\nContent-Length: {end - first}\r\n\r\n"
+            val validator = if etag.is_empty():
+                ""
+            else:
+                f"ETag: {etag}\r\n"
+            val head = f"HTTP/1.1 206 Partial Content\r\nConnection: {connection}\r\n{validator}Content-Type: text/plain; charset=utf-8\r\nContent-Range: bytes {first}-{end - 1}/{size}\r\nContent-Length: {end - first}\r\n\r\n"
             return Some((head.encode_utf8(), body.encode_utf8()[first:end]))

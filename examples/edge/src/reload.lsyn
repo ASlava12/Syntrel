@@ -78,7 +78,7 @@ function yield_route[S: Service](borrow server: net.Server, inout pending: S, bo
     return Ok(())
 
 function append_static(inout table: RouteTable, entry: Route) -> Bool:
-    return add_route(inout table, Route(entry.path, render(entry.body))).is_ok()
+    return add_route(inout table, Route(entry.path, render(entry.body)), tagged = true).is_ok()
 
 function read_snapshot[S: Service](borrow server: net.Server, manifest: Text, inout pending: S, borrow active: Config, online: Bool) -> Result[SnapshotRead, net.Error]:
     val bytes = snapshot_file(server, manifest, inout pending, active, online)?
