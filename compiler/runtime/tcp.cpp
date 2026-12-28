@@ -437,7 +437,25 @@ Socket accept_client(int fd,bool async) {
 }
 }
 struct Registry {
-    std::map<uint64_t,Socket> sockets;
+    using Sockets=std::map<uint64_t,Socket>;
+    Sockets sockets;
+    // The usual read -> queue response -> wait path alternates between
+    // the same two IDs. Insertions preserve map iterators. Clear both
+    // before erasing anything, including a listener's entire peer set.
+    Sockets::iterator listener=sockets.end(),client=sockets.end();
+    Sockets::iterator find(uint64_t id) {
+        if (client!=sockets.end() && client->first==id) return client;
+        if (listener!=sockets.end() && listener->first==id) return listener;
+        auto it=sockets.find(id);
+        if (it!=sockets.end()) (it->second.listener?listener:client)=it;
+        return it;
+    }
+    void erase(Sockets::iterator it) {
+        listener=client=sockets.end();
+        if (it->second.listener)
+            std::erase_if(sockets,[id=it->first](const auto& pair){return pair.second.owner==id;});
+        sockets.erase(it);
+    }
     uint64_t next=1;
     // One scratch buffer per execution, shared by blocking and reactor reads.
     // Small replies own just their prefix. Large replies take the allocation.
@@ -470,13 +488,13 @@ struct Registry {
         return {0,token};
     }
     Reply drop(Reactor& r,uint64_t id,uint64_t reason=12) {
-        auto it=sockets.find(id);
+        auto it=find(id);
         if (it->second.deadline!=Clock::time_point::max())
             r.timers.erase(it->second.timer);
         if (r.first_write==id) r.first_write=0;
         it->second.release_write(r);
         r.ready.forget(id);
-        sockets.erase(it);
+        erase(it);
         --r.active;
         r.group.released(1);
         return {reason,id};
@@ -547,7 +565,7 @@ struct Registry {
                 return std::move(*reply);
             }
             // A timer may have retired an id still present in this batch.
-            auto it=sockets.find(id);
+            auto it=find(id);
             if (it==sockets.end()) continue;
             auto& s=it->second;
             if (Clock::now()>=s.deadline) return drop(r,id,13);
@@ -572,9 +590,10 @@ struct Registry {
                 peer.owner=owner;
                 auto added=insert(std::move(peer));
                 if (added.status) return added;
-                auto& accepted=sockets.at(added.value);
+                auto inserted=find(added.value);
+                auto& accepted=inserted->second;
                 if (!r.ready.listen(accepted.fd,added.value)) {
-                    sockets.erase(added.value);
+                    erase(inserted);
                     return {2};
                 }
                 ++r.active;
@@ -718,19 +737,19 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         return ctx->insert(std::move(s));
     }
     if (!ctx) return {4};
-    auto it=ctx->sockets.find(token);
+    auto it=ctx->find(token);
     if (it==ctx->sockets.end()) return {4};
     const int fd=it->second.fd;
     if (op==5) {
         if (it->second.owner) {
-            ctx->drop(*ctx->sockets.at(it->second.owner).reactor,token);
+            auto owner=ctx->find(it->second.owner);
+            if (owner==ctx->sockets.end()) return {4};
+            ctx->drop(*owner->second.reactor,token);
             return {0};
         }
         if (auto& reactor=it->second.reactor; reactor && reactor->file)
             reactor->file->finish(budget.remaining);
-        if (it->second.listener)
-            std::erase_if(ctx->sockets,[token](const auto& pair){return pair.second.owner==token;});
-        ctx->sockets.erase(it);
+        ctx->erase(it);
         return {0};
     }
     if (it->second.listener) {
@@ -816,7 +835,9 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         }
         if (op!=8 && op!=9 && op!=27) return {4};
         if (peer.sending) return {5};
-        auto& server=ctx->sockets.at(peer.owner);
+        auto owner=ctx->find(peer.owner);
+        if (owner==ctx->sockets.end()) return {4};
+        auto& server=owner->second;
         if (tail.size()>SIZE_MAX-bytes.size()) return {2};
         const auto length=bytes.size()+tail.size();
         if (length>UINT64_MAX-server.reactor->queued) return {2};

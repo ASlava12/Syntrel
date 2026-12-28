@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -134,6 +135,41 @@ void listener_group() {
     require(!call(5,server.value).status && !count(),"release remaining group count");
     for (int fd:clients) ::close(fd);
     std::fclose(file);
+}
+void registry_lifetime() {
+    lang::tcp::Context ctx;
+    auto call=[&](uint64_t op,uint64_t id,std::string_view data={}) {
+        return lang::tcp::exchange(ctx,data,op,id);
+    };
+    constexpr uint64_t wait=(2000ULL<<8)|13;
+    auto connect_peer=[&](uint64_t server) {
+        int fd=connect_local(call(1,server).value);
+        require(::write(fd,"a",1)==1,"write registry probe");
+        auto event=call(wait,server);
+        require(event.status==10 && event.bytes=="a","read registry probe");
+        return std::pair{fd,event.value};
+    };
+    auto first=call(6,0).value;
+    auto [a,x]=connect_peer(first);
+    auto second=call(6,0).value;
+    auto [b,y]=connect_peer(second);
+    require(!call(8,y,"B").status && !call(8,x,"A").status,"interleaved queues");
+    require(!call(5,first).status && call(8,x,"stale").status==4 &&
+            call(1,first).status==4,"forget listener and queued peer together");
+    ::close(a);
+    auto sent=call(wait,second);
+    char byte{};
+    require(sent.status==11 && sent.value==y && ::read(b,&byte,1)==1 && byte=='B',
+            "other listener retains its own queued response");
+    require(!call(5,y).status && call(5,y).status==4,"explicit peer removal invalidates id");
+    ::close(b);
+    auto [fresh,z]=connect_peer(second);
+    require(z!=x && z!=y && call(8,x,"old").status==4 && call(8,y,"old").status==4,
+            "old ids cannot address replacement socket");
+    require(!call(8,z,"Z").status && call(wait,second).status==11 &&
+            ::read(fresh,&byte,1)==1 && byte=='Z',"replacement receives only its own response");
+    require(!call(5,second).status,"close remaining listener");
+    ::close(fresh);
 }
 void stop_accepting() {
     lang::tcp::Context ctx;
@@ -517,6 +553,7 @@ void queued_blobs() {
 int main() {
     inherited_listener();
     listener_group();
+    registry_lifetime();
     stop_accepting();
     connection_limit();
     resized_file();
