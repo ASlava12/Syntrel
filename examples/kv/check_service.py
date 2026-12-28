@@ -16,12 +16,12 @@ from bench_blocks import fixture
 
 
 @contextlib.contextmanager
-def serve(app, db, mode=None, file_limit=None):
+def serve(app, db, mode=None, file_limit=None, framed=False):
     cmd = [app] if mode is None else [app, mode, Path(__file__).resolve().parent / "src/main.lsyn"]
     def limit_file():
         resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
 
-    with subprocess.Popen([*cmd, db, "serve"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    with subprocess.Popen([*cmd, db, "serve-framed" if framed else "serve"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           preexec_fn=limit_file if file_limit is not None else None) as child:
         try:
             assert select.select([child.stdout], [], [], 30)[0], "no startup address"
@@ -49,6 +49,48 @@ def request(client, **fields):
     conn, reader = client
     conn.sendall(frame(**fields))
     return json.loads(reader.readline())
+
+
+def check_framed(app, db, mode=None):
+    def prefix(size):
+        return b"KV1" + size.to_bytes(4, "big")
+
+    def packet(**fields):
+        data = json.dumps(fields, ensure_ascii=False, indent=2).encode()
+        return prefix(len(data)) + data
+
+    def reply(reader):
+        header = reader.read(7)
+        assert len(header) == 7 and header.startswith(b"KV1"), header
+        size = int.from_bytes(header[3:], "big")
+        assert size <= 8388608
+        return json.loads(reader.read(size))
+
+    with serve(app, db, mode, framed=True) as addr:
+        with connect(addr) as (conn, reader):
+            put = packet(op="put", key="k", value="KV1\n雪")
+            get = packet(op="get", key="k")
+            conn.sendall(put[:2])
+            assert not select.select([conn], [], [], 0.03)[0]
+            conn.sendall(put[2:-1])
+            assert not select.select([conn], [], [], 0.03)[0]
+            conn.sendall(put[-1:] + get + get)
+            assert reply(reader) == {"ok": True}
+            for _ in range(2):
+                assert reply(reader) == {"value": "KV1\n雪"}
+            if mode is None:
+                for size in (65535, 65536, 1048575):
+                    payload = b'{"op":"get","key":"missing"}'.ljust(size)
+                    conn.sendall(prefix(size) + payload)
+                    assert reply(reader) == {"value": None}
+        for data, error in [(b"BAD" + prefix(0)[3:], "invalid"), (prefix(0), "invalid"),
+                            (prefix(1048576), "too-large"), (prefix(4294967295), "too-large"), (prefix(2) + b"xx", "invalid")]:
+            with connect(addr) as (conn, reader):
+                conn.sendall(data + packet(op="delete", key="k"))
+                assert reply(reader) == {"error": error}
+                assert reader.read(1) == b""
+    with serve(app, db, mode) as addr, connect(addr) as client:
+        assert request(client, op="get", key="k") == {"value": "KV1\n雪"}
 
 
 def failed_append(app, db):
@@ -325,7 +367,9 @@ if __name__ == "__main__":
         subprocess.run([sys.executable, "-B", Path(__file__).with_name("soak_service.py"), app,
                         "--rounds", "128", "--restarts", "2"], check=True, timeout=30)
         check(app, Path(work) / "journal")
+        check_framed(app, Path(work) / "binary")
         for mode in ("start", "start-jit"):
+            check_framed(sys.argv[1], Path(work) / ("binary-" + mode), mode)
             with serve(sys.argv[1], Path(work) / mode, mode) as addr, connect(addr) as client:
                 assert request(client, op="put", key="a", value="text") == {"ok": True}
                 assert request(client, op="get", key="a") == {"value": "text"}

@@ -301,6 +301,49 @@ public enum FrameError:
     EmptySeparator
     TooLong
 
+function add_fragment(inout parts: List[Bytes], inout chunks: UInt[64], fragment: Bytes) -> Unit:
+    chunks += 1
+    # One part per set bit of chunks, oldest first. Merge only the
+    # trailing runs carried by this increment, even with shared snapshots.
+    var runs = chunks
+    var keep = parts.length()
+    while runs % 2 == 0:
+        runs = runs // 2
+        keep -= 1
+    if keep == parts.length():
+        parts.append(fragment)
+    else:
+        val merged = b"".join(parts[keep:] + [fragment])
+        parts = parts[:keep] + [merged]
+
+## Collect a block of exactly width bytes. A zero width consumes no input.
+public struct BlockBuffer:
+    width: UInt[64]
+    module var size: UInt[64] = 0
+    module var chunks: UInt[64] = 0
+    module var parts: List[Bytes] = []
+
+extend BlockBuffer:
+    function byte_length(borrow self: Self) -> UInt[64]:
+        return self.size
+
+    ## Return (block, unused suffix) and reset. None retains all input.
+    function push(inout self: Self, chunk: Bytes) -> Option[(Bytes, Bytes)]:
+        val need = self.width - self.size
+        if chunk.byte_length() < need:
+            if not chunk.is_empty():
+                self.size += chunk.byte_length()
+                add_fragment(inout self.parts, inout self.chunks, chunk)
+            return None
+        val block = if self.size == 0:
+            chunk[:need]
+        else:
+            b"".join(self.parts + [chunk[:need]])
+        self.parts = []
+        self.size = 0
+        self.chunks = 0
+        return Some((block, chunk[need:]))
+
 ## Pending bytes for one delimited record. The limit includes the separator.
 public struct FrameBuffer:
     module separator: Bytes
@@ -403,19 +446,7 @@ extend FrameBuffer:
                 chunk[start:]
             self.matched = prefix
             self.size += stop
-            self.chunks += 1
-            # One part per set bit of chunks, oldest first. Merge only the
-            # trailing runs carried by this increment, even with shared snapshots.
-            var runs = self.chunks
-            var keep = self.parts.length()
-            while runs % 2 == 0:
-                runs = runs // 2
-                keep -= 1
-            if keep == self.parts.length():
-                self.parts.append(fragment)
-            else:
-                val merged = b"".join(self.parts[keep:] + [fragment])
-                self.parts = self.parts[:keep] + [merged]
+            add_fragment(inout self.parts, inout self.chunks, fragment)
         return Ok(None)
 
 public enum RecordError[E]:

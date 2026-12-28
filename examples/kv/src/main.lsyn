@@ -68,10 +68,10 @@ function main(args: List[Text]) -> ExitStatus:
 
 function execute(args: List[Text], retry: Bool) -> ExitStatus:
     if args.length() < 2:
-        return fail("usage: kv FILE put KEY VALUE | get KEY | get-many KEY... | delete KEY | batch | check | recover DEST | snapshot DEST | checkpoint DEST | serve [PORT]", ExitStatus(64))
+        return fail("usage: kv FILE put KEY VALUE | get KEY | get-many KEY... | delete KEY | batch | check | recover DEST | snapshot DEST | checkpoint DEST | serve [PORT] | serve-framed [PORT]", ExitStatus(64))
     val path = args[0]
     val op = args[1]
-    if op == "serve" and args.length() <= 3:
+    if (op == "serve" or op == "serve-framed") and args.length() <= 3:
         var port: UInt[16] = 0
         if args.length() == 3:
             match args[2].parse_int::[UInt[16]]():
@@ -79,7 +79,7 @@ function execute(args: List[Text], retry: Bool) -> ExitStatus:
                     port = number
                 case Err(_):
                     return fail("invalid port", ExitStatus(64))
-        match service.run(path, port):
+        match service.run(path, port, op == "serve-framed"):
             case Ok(status):
                 return status
             case Err(_):

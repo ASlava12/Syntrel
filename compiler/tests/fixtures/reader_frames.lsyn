@@ -3,6 +3,20 @@ from std.reader import FrameError
 
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
+    var block = reader.BlockBuffer(4)
+    for i in range(0 as UInt[64], 4 as UInt[64]):
+        assert block.push(b"abcd"[:i]) == None
+        assert block.push(b"") == None
+        assert block.byte_length() == i
+        assert block.push(b"abcde"[i:]) == Some((b"abcd", b"e"))
+        assert block.byte_length() == 0
+    var empty = reader.BlockBuffer(0)
+    assert empty.push(b"tail") == Some((b"", b"tail"))
+    var many = reader.BlockBuffer(257)
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        assert many.push(b"x") == None
+    val (body, rest) = many.push(b"yz").value_or((b"", b""))
+    assert body.byte_length() == 257 and body[256] == b"y"[0] and rest == b"z"
     assert reader.frame_buffer(b"") == Err(FrameError.EmptySeparator)
     assert reader.frame_buffer(b"abc", max_bytes = 2) == Err(FrameError.TooLong)
     var buffer = match reader.frame_buffer(b"abab", max_bytes = 8):

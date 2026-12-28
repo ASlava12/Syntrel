@@ -831,6 +831,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_worker_report COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/examples/edge/http/reference/test_worker_report.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_worker_report PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_binary_contract COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/examples/protocol/test.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_binary_contract PROPERTIES TIMEOUT 90)
     add_test(NAME cli_edge_contract COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/examples/edge/http/contract/test.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_edge_contract PROPERTIES TIMEOUT 90)

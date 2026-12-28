@@ -1,0 +1,5 @@
+{
+  "magic": "KV1",
+  "length": "u32be",
+  "max_payload": 8388608
+}

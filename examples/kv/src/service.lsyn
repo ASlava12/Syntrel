@@ -1,5 +1,6 @@
 module service
 import snapshot
+import wire
 from journal import Store, Change, load, plan_rotation
 from std import net, reader, json
 from std.collections import Map
@@ -14,6 +15,7 @@ struct Request:
 
 struct Database:
     path: Text
+    framed: Bool
     var prefix: Bytes
     var store: Store
     var dirty: Bool = false
@@ -29,14 +31,14 @@ function current(borrow db: Database) -> Bool:
         return false
     return not db.prefix.starts_with(snapshot.CHECKPOINT) or files.read_at(db.path, 0, snapshot.HEADER).ok() == Some(db.prefix)
 
-function read_db(path: Text) -> Option[Database]:
+function read_db(path: Text, framed: Bool) -> Option[Database]:
     val prefix = files.read_at(path, 0, snapshot.HEADER).ok()?
     if prefix.starts_with(snapshot.MAGIC):
         return None
     val store = load(path, prefix, true, false).ok()?
     if store.has_tail():
         return None
-    val db = Database(path, prefix, store)
+    val db = Database(path, framed, prefix, store)
     if current(db):
         return Some(db)
     return None
@@ -97,7 +99,36 @@ function stage(inout draft: Store, req: Request) -> Option[Bytes]:
 
 enum Pending:
     Reading(buffer: reader.FrameBuffer)
+    Receiving(decoder: wire.Decoder)
     Ready(data: Bytes)
+
+const TOO_LARGE = b"{\"error\":\"too-large\"}"
+
+function send_reply(borrow server: net.Server, peer: net.Peer, framed: Bool, reply: Bytes, close: Bool = false) -> Result[Unit, net.Error]:
+    if not framed:
+        return server.send_pair(peer, reply, b"\n", close)
+    val payload = if reply.byte_length() > wire.LIMIT:
+        TOO_LARGE
+    else:
+        reply
+    val header = wire.prefix(payload.byte_length()).ok_or(net.Error.IoFailure)?
+    return server.send_pair(peer, header, payload, close)
+
+function dispatch(borrow server: net.Server, peer: net.Peer, line: Bytes, rest: Bytes, inout pending: Map[UInt[64], Pending], borrow db: Database, inout queue: List[Command]) -> Result[Unit, net.Error]:
+    val request = match json.deserialize_bytes::[Request](line, max_depth = 8):
+        case Err(_):
+            return send_reply(server, peer, db.framed, INVALID, true)
+        case Ok(value):
+            value
+    if not rest.is_empty():
+        ignore pending.put(peer.id(), Pending.Ready(rest))
+    # A read may pass an outstanding write only while the committed index
+    # still matches the on-disk generation.
+    if reading(request) and current(db):
+        return send_reply(server, peer, db.framed, query(db, request))
+    server.pause_read(peer)?
+    queue.append(Command(peer, request))
+    return Ok(())
 
 function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending], borrow db: Database, inout queue: List[Command]) -> Result[Unit, net.Error]:
     var data = chunk
@@ -106,6 +137,22 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
         data = rest
     if data.is_empty():
         return Ok(())
+    if db.framed:
+        var decoder = match previous:
+            case Some(Pending.Receiving(saved)):
+                saved
+            case _:
+                wire.Decoder(1048575)
+        match decoder.push(data):
+            case Err(wire.Fault.Invalid):
+                return send_reply(server, peer, true, INVALID, true)
+            case Err(wire.Fault.TooLarge):
+                return send_reply(server, peer, true, TOO_LARGE, true)
+            case Ok(None):
+                ignore pending.put(peer.id(), Pending.Receiving(decoder))
+                return Ok(())
+            case Ok(Some((payload, rest))):
+                return dispatch(server, peer, payload, rest, inout pending, db, inout queue)
     var buffer = match previous:
         case Some(Pending.Reading(partial)):
             partial
@@ -118,19 +165,7 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
             ignore pending.put(peer.id(), Pending.Reading(buffer))
             return Ok(())
         case Ok(Some((line, rest))):
-            match json.deserialize_bytes::[Request](line, max_depth = 8):
-                case Err(_):
-                    return server.send_pair(peer, INVALID, b"\n", true)
-                case Ok(request):
-                    if not rest.is_empty():
-                        ignore pending.put(peer.id(), Pending.Ready(rest))
-                    # A read may pass an outstanding write only while the
-                    # committed index still matches the on-disk generation.
-                    if reading(request) and current(db):
-                        return server.send_pair(peer, query(db, request), b"\n")
-                    server.pause_read(peer)?
-                    queue.append(Command(peer, request))
-                    return Ok(())
+            return dispatch(server, peer, line, rest, inout pending, db, inout queue)
 
 function network(borrow server: net.Server, event: net.Event, inout pending: Map[UInt[64], Pending], borrow db: Database, inout queue: List[Command]) -> Result[Unit, net.Error]:
     match event:
@@ -144,8 +179,8 @@ function network(borrow server: net.Server, event: net.Event, inout pending: Map
             ignore pending.remove(peer.id())
     return Ok(())
 
-function respond(borrow server: net.Server, peer: net.Peer, reply: Bytes) -> Result[Unit, net.Error]:
-    match server.send_pair(peer, reply, b"\n"):
+function respond(borrow server: net.Server, framed: Bool, peer: net.Peer, reply: Bytes) -> Result[Unit, net.Error]:
+    match send_reply(server, peer, framed, reply):
         case Err(net.Error.Closed):
             # The peer deadline can expire while a durable write is pending.
             return Ok(())
@@ -233,15 +268,15 @@ function drain(borrow server: net.Server, inout db: Database, inout pending: Map
     while i < work.length():
         val first = work[i]
         if not current(db):
-            match read_db(db.path):
+            match read_db(db.path, db.framed):
                 case Some(fresh):
                     db = fresh
                 case None:
-                    respond(server, first.peer, UNAVAILABLE)?
+                    respond(server, db.framed, first.peer, UNAVAILABLE)?
                     i += 1
                     continue
         if reading(first.request):
-            respond(server, first.peer, query(db, first.request))?
+            respond(server, db.framed, first.peer, query(db, first.request))?
             i += 1
             continue
         val checkpoint = db.prefix.starts_with(snapshot.CHECKPOINT)
@@ -262,7 +297,7 @@ function drain(borrow server: net.Server, inout db: Database, inout pending: Map
             if (checkpoint and draft.due()) or draft.byte_length() - db.store.byte_length() >= 1048576:
                 break
         if rows.is_empty():
-            respond(server, first.peer, INVALID)?
+            respond(server, db.framed, first.peer, INVALID)?
             i += 1
             continue
         if checkpoint and db.store.due():
@@ -271,7 +306,7 @@ function drain(borrow server: net.Server, inout db: Database, inout pending: Map
             # published view even if the header and file size still match.
             if reply != SAVED:
                 db.dirty = true
-            respond(server, first.peer, reply)?
+            respond(server, db.framed, first.peer, reply)?
             continue
         val reply = append_group(server, db, rows, inout pending, inout queue)?
         if reply == SAVED:
@@ -279,13 +314,13 @@ function drain(borrow server: net.Server, inout db: Database, inout pending: Map
         else:
             db.dirty = true
         for position in range(start, i):
-            respond(server, work[position].peer, reply)?
+            respond(server, db.framed, work[position].peer, reply)?
     return Ok(())
 
-public function run(path: Text, port: UInt[16]) -> Result[ExitStatus, net.Error]:
+public function run(path: Text, port: UInt[16], framed: Bool = false) -> Result[ExitStatus, net.Error]:
     if files.read_at(path, 0, 1).err() == Some(FileError.NotFound):
         ignore files.append_bytes(path, b"", expected_size = 0)
-    var db = match read_db(path):
+    var db = match read_db(path, framed):
         case Some(initial):
             initial
         case None:
