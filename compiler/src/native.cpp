@@ -155,9 +155,9 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         && (triple.isSimulatorEnvironment() || (arm && triple.getEnvironment()==llvm::Triple::UnknownEnvironment));
     const bool windows=portable && triple.isOSWindows() && triple.isOSBinFormatCOFF()
         && ((packed && triple.isWindowsMSVCEnvironment()) || triple.isWindowsGNUEnvironment());
-    // Keep process support separate from the broader BSD packed ABI.
+    // Keep process support separate from the broader BSD and Solaris packed ABI.
     const bool openbsd_process=abi==OutputABI::Process && triple.str()=="x86_64-unknown-openbsd";
-    const bool bsd=(packed || openbsd_process) && (triple.isOSFreeBSD() || triple.isOSNetBSD() ||
+    const bool systemElf=(packed || openbsd_process) && (triple.isOSSolaris() || triple.isOSFreeBSD() || triple.isOSNetBSD() ||
         triple.isOSOpenBSD() || triple.isOSDragonFly()) &&
         std::ranges::any_of(objects::targets,[&](auto t){return t.triple==triple.str();});
     bool wasm=false;
@@ -168,7 +168,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
 #ifdef SYNTREL_LLVM_ARM
     arm32=portable && triple.getArch()==llvm::Triple::arm &&
         triple.getSubArch()==llvm::Triple::ARMSubArch_v7 && triple.isOSBinFormatELF() &&
-        (bsd || (triple.isOSLinux() && (triple.isAndroid() || triple.getEnvironment()==llvm::Triple::GNUEABIHF)));
+        (systemElf || (triple.isOSLinux() && (triple.isAndroid() || triple.getEnvironment()==llvm::Triple::GNUEABIHF)));
 #endif
     bool router=false;
 #ifdef SYNTREL_LLVM_MIPS
@@ -177,7 +177,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
 #endif
     const bool linuxElf=portable && triple.isOSLinux() && triple.isOSBinFormatELF();
     const bool x86=triple.getArch()==llvm::Triple::x86 && triple.getArchName()=="i686" &&
-        (bsd || (linuxElf && (triple.getEnvironment()==llvm::Triple::GNU || triple.isAndroid())) ||
+        (systemElf || (linuxElf && (triple.getEnvironment()==llvm::Triple::GNU || triple.isAndroid())) ||
          (windows && triple.isWindowsGNUEnvironment()));
     bool linux64=false;
 #ifdef SYNTREL_LLVM_MIPS
@@ -205,7 +205,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         default: break;
         }
     }
-    if (!wasm && !bsd && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
+    if (!wasm && !systemElf && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
         || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows)))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;

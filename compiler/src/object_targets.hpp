@@ -42,6 +42,9 @@ inline constexpr Target targets[] = {
     {"linux-ppc64", "powerpc64-unknown-linux-musl"},
     {"linux-ppc64le", "powerpc64le-unknown-linux-gnu"},
 #endif
+    // LLVM uses the Solaris OS family for illumos as well.
+    {"illumos-x64", "x86_64-unknown-solaris"},
+    {"solaris-x64", "x86_64-unknown-solaris2.11"},
     {"dragonfly-x64", "x86_64-unknown-dragonfly"},
     {"freebsd-386", "i686-unknown-freebsd"},
     {"freebsd-x64", "x86_64-unknown-freebsd"},

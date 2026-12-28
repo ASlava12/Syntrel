@@ -671,3 +671,36 @@ wasmtime add-wasi.wasm
 Оба профиля поддерживают выдачу объектов через emit-object и emit-entry.
 Самостоятельные процессы через build пока недоступны. Для функций с
 дополнительными библиотеками смотрите зависимости в выводе --report.
+
+## illumos и Solaris x64
+
+Для вызова из C используйте `illumos-x64` или `solaris-x64`.
+Оба профиля выпускают ELF64 для AMD64 с меткой ОС Solaris.
+Из корня репозитория выполните
+
+```sh
+syntrel emit-object examples/working/fixed_add.lsyn add add.o illumos-x64 --report
+```
+
+Перенесите add.o, examples/portable/driver.c и каталог compiler/include
+на целевую систему. Для компилятора C с поддержкой -m64 выполните
+
+```sh
+cc -m64 -Iinclude driver.c add.o -o check
+./check
+```
+
+Если есть только библиотека libc.so.1 целевой системы, можно собрать
+два теста на машине разработчика с clang и ld.lld. Укажите путь к копии
+64-битной библиотеки из /lib/amd64. Для OmniOS из корня репозитория выполните
+
+```sh
+compiler/build-sunos-check.sh build-lsyn/compiler/syntrel illumos-x64 /path/to/libc.so.1 out
+```
+
+Скопируйте файлы из out в OmniOS и запустите `./add && ./overhead && echo OK`.
+Тесты возвращают 0 при успехе. Первый проверяет сложение и переполнение,
+второй перебирает 768 комбинаций типа кадра и флагов для функции HTTP/2
+из Edge. Этот путь проверен в OmniOS r151060 под QEMU. В Oracle Solaris
+пока проверена только кросс-компиляция объектов и их частичная линковка
+с кодом на C. Команда build для этих ОС пока недоступна.

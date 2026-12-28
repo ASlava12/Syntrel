@@ -18,6 +18,8 @@ def run(*args, fail=False):
 
 def check_header(name, data):
     arm = name.endswith("-arm64")
+    if name in sunos:
+        assert data[7] == 6  # ELFOSABI_SOLARIS
     if name in bsd:
         assert data[7] == {"freebsd": 9, "openbsd": 12}.get(name.split("-")[0], 0)
     if name in arm32 or (name in bsd and name.endswith("-arm")):
@@ -57,7 +59,7 @@ def check_header(name, data):
     elif name.startswith("windows-"):
         machine = {"arm64": 0xaa64, "x64": 0x8664, "386": 0x14c}[name.split("-")[1]]
         assert struct.unpack_from("<H", data)[0] == machine
-    elif name in bsd or name.startswith(("linux-", "android-")):
+    elif name in bsd | sunos or name.startswith(("linux-", "android-")):
         order = ">" if name in big_endian else "<"
         wide = not name.endswith("-386")
         assert data[:6] == b"\x7fELF" + bytes([2 if wide else 1, 2 if order == ">" else 1])
@@ -96,6 +98,7 @@ elf = {"linux-riscv64": (243, 5), "linux-loong64": (258, 0x43),
        "linux-mips64": (8, 0x80000006), "linux-mips64le": (8, 0x80000006)}
 optional = {"RISCV": {"linux-riscv64"}, "LoongArch": {"linux-loong64"},
             "PowerPC": {"linux-ppc64le", "linux-ppc64"}, "SystemZ": {"linux-s390x"}}
+sunos = {"illumos-x64", "solaris-x64"}
 has_wasm = "WebAssembly" in sys.argv[4:] if len(sys.argv) > 3 else "js-wasm" in targets
 wasm = {"js-wasm", "wasip1-wasm"} if has_wasm else set()
 extra = {"linux-386", "android-386"}
@@ -117,7 +120,8 @@ if "linux-riscv64" in extra:
     bsd.add("openbsd-riscv64")
     elf["openbsd-riscv64"] = (243, 5)
 elf.update({name: (3, 0) for name in bsd if name.endswith("-386")})
-assert set(targets) == wasm | bsd | extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
+packed = wasm | sunos | bsd
+assert set(targets) == packed | extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
                         for arch in ("arm64", "x64")} | {"windows-x64-gnu", "windows-arm64-gnu", "windows-386", "ios-arm64"}
 source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
 with tempfile.TemporaryDirectory() as d:
@@ -134,7 +138,7 @@ with tempfile.TemporaryDirectory() as d:
 
     fixture = Path(d) / "sample.lsyn"
     fixture.write_text("function size(data: Bytes) -> UInt[64]:\n    return data.byte_length()\n")
-    for name in wasm | bsd | extra | arm32 | mips:
+    for name in packed | extra | arm32 | mips:
         report = run("emit-object", fixture, "size", obj, name, "--report")
         assert "runtime\tblob\n" in report
     for name, prefix in [("ios-arm64", "_"), ("windows-x64", ""), ("android-arm64", "")]:
@@ -147,18 +151,19 @@ with tempfile.TemporaryDirectory() as d:
         run("emit-object", fixture, "pass_float", obj, name, "--report", fail=True)
         assert obj.read_bytes() == before
     probe = source.parents[1] / "edge/http/websocket/portable.lsyn"
-    for name in sorted(wasm | mips | bsd):
+    for name in sorted(packed | mips):
         rows = run("emit-object", probe, "inspect", obj, name, "--report").splitlines()
         assert "entry\tsyntrel_entry_lists" in rows
         assert {line for line in rows if line.startswith("runtime\t")} == {
             "runtime\tbigint", "runtime\tblob", "runtime\tlist"}
     fixture.write_text("@entry\nfunction main() -> ExitStatus:\n    return ExitStatus(0)\n")
     assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, "ios-arm64", "--report")
-    for name in sorted(wasm | extra | bsd):
+    for name in sorted(packed | extra):
         assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, name, "--report")
         check_header(name, obj.read_bytes())
     original = obj.read_bytes()
-    for bad in ("x86_64-unknown-freebsd-gnux32", "armv7-unknown-netbsd-eabi",
+    for bad in ("x86_64-unknown-solaris-gnux32", "aarch64-unknown-solaris2.11",
+                "x86_64-unknown-illumos", "x86_64-unknown-freebsd-gnux32", "armv7-unknown-netbsd-eabi",
                 "powerpc64le-unknown-openbsd", "aarch64-unknown-dragonfly", "mips64-unknown-linux-gnuabin32", "s390x-unknown-linux-gnux32",
                 "i386-unknown-linux-gnu", "riscv64-unknown-linux-android24", "loongarch64-unknown-linux-gnux32",
                 "powerpc64-unknown-linux-gnu", "riscv32-unknown-linux-gnu", "armv7-unknown-linux-gnueabi", "armv7m-unknown-linux-gnueabihf", "x86_64-unknown-linux-gnux32", "i686-pc-windows-msvc", "x86_64-apple-ios15.0", "wasm64-unknown-unknown", "wasm32-unknown-emscripten"):
@@ -167,7 +172,7 @@ with tempfile.TemporaryDirectory() as d:
 
     # Process metadata and the patched stack frame word use target byte order.
     tcp = Path(__file__).resolve().parent / "fixtures/tcp_echo.lsyn"
-    for name in sorted(wasm | (bsd - {"openbsd-x64"})):
+    for name in sorted(packed - {"openbsd-x64"}):
         run("emit-process", tcp, obj, name, fail=True)
         run("build", "--target", name, tcp, obj, fail=True)
         assert obj.read_bytes() == original
