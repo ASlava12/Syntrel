@@ -1,0 +1,18 @@
+from std import net
+from ws import Message, Action
+import ws_server
+
+# The application only sees complete messages. Control frames stay in ws.
+function handle(message: Message) -> Action:
+    effects []
+    return match message:
+        case Message.TextMessage(value):
+            if value == "/quit":
+                return Action.Close(1000, "bye")
+            Action.Send(Message.TextMessage("Hello, " + value))
+        case Message.BinaryMessage(_):
+            Action.Skip
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, net.Error]:
+    return ws_server.serve(args, handle)

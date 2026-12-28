@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import select
+import shutil
 import socket
 import subprocess
 import sys
@@ -112,28 +113,83 @@ def exercise(addr, server, manifest, native):
         candidate.replace(manifest)
         assert line(server) == b"reloaded"
         peer.sendall(packet(129, b"hi"))
-        assert read(peer, 4) == b"\x88\x02\x03\xf0" and peer.recv(1) == b""
+        assert read(peer, 4) == b"\x88\x02\x03\xf0"
+        peer.sendall(packet(136, b"\x03\xf0"))
+        assert peer.recv(1) == b""
     with connect(addr) as peer:
         peer.sendall(request)
         assert read(peer, 12) == b"HTTP/1.1 403"
 
 
+def commands(addr, server, manifest, native):
+    close = packet(136, b"\x03\xe8bye", False)
+    quit_message = packet(129, b"/quit")
+    pong = packet(138, b"ok", False)
+    with connect(addr) as peer:
+        upgrade(peer)
+        # Skipped input must not strand the next complete frame.
+        peer.sendall(packet(130, b"\x00\xff") + packet(1, b"ab") + packet(128, b"c"))
+        expected = packet(129, b"Hello, abc", False)
+        assert read(peer, len(expected)) == expected
+        peer.sendall(quit_message + packet(129, b"ignored") + packet(137, b"ok"))
+        assert read(peer, len(close + pong)) == close + pong
+        peer.sendall(packet(136, b"\x03\xe8"))
+        assert peer.recv(1) == b""
+    with connect(addr) as peer:
+        upgrade(peer)
+        peer.sendall(quit_message + packet(136))
+        assert read(peer, len(close)) == close and peer.recv(1) == b""
+    if native:
+        # A reply that exceeds the limit must never enter the send queue.
+        with connect(addr) as peer:
+            upgrade(peer)
+            peer.sendall(packet(129, b"x" * 65536))
+            assert read(peer, 4) == packet(136, b"\x03\xf3", False)
+            peer.sendall(packet(136))
+            assert peer.recv(1) == b""
+        with connect(addr) as peer:
+            upgrade(peer)
+            peer.sendall(quit_message)
+            assert read(peer, len(close)) == close
+            start = time.monotonic()
+            # A Pong after three seconds must not reset the five-second timer.
+            time.sleep(3)
+            peer.sendall(packet(137, b"ok"))
+            assert read(peer, len(pong)) == pong
+            assert peer.recv(1) == b""
+            assert 4 <= time.monotonic() - start < 7
+
+
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
+    # Verify the effect boundary of the actual Handler alias.
+    modules = work / "websocket"
+    shutil.copytree(src.parent / "http/websocket", modules)
+    bad = modules / "bad.lsyn"
+    bad.write_text('''from ws import Message, Action, Handler
+function noisy(message: Message) -> Action:
+    ignore stdout.write_line("event")
+    return Action.Send(message)
+val handler: Handler = noisy
+ignore handler
+''')
+    result = subprocess.run([cli, "check", bad], capture_output=True, timeout=15)
+    assert result.returncode == 1 and b"E_EFFECT" in result.stderr, result
     app = work / "ws"
     manifest = work / "sites.json"
-    program = ["--package", src / "package.nlpkg", src / "ws_local.lsyn"]
-    subprocess.run([cli, "build", *program[:2], "-O2", program[2], app], check=True, timeout=60)
-    for invalid in ("null", "https://alpha.test/path", "https://alice@alpha.test", "*"):
-        rejected = subprocess.run([app, manifest, "alpha.test", "/chat", invalid, "alice"], timeout=5)
-        assert rejected.returncode == 64
-    for command in [[app], [cli, "start", *program], [cli, "start-jit", *program]]:
-        manifest.write_text(json.dumps(sites))
-        with subprocess.Popen([*command, manifest, "alpha.test", "/chat", origin.decode(), "alice"],
-                              stdout=subprocess.PIPE) as server:
-            try:
-                host, port = line(server).split(b":")
-                assert host == b"127.0.0.1"
-                exercise(("127.0.0.1", int(port)), server, manifest, command == [app])
-            finally:
-                server.terminate()
+    for entry, run in [("ws_local.lsyn", exercise), ("ws_commands.lsyn", commands)]:
+        program = ["--package", src / "package.nlpkg", src / entry]
+        subprocess.run([cli, "build", *program[:2], "-O2", program[2], app], check=True, timeout=60)
+        for invalid in ("null", "https://alpha.test/path", "https://alice@alpha.test", "*"):
+            rejected = subprocess.run([app, manifest, "alpha.test", "/chat", invalid, "alice"], timeout=5)
+            assert rejected.returncode == 64
+        for command in [[app], [cli, "start", *program], [cli, "start-jit", *program]]:
+            manifest.write_text(json.dumps(sites))
+            with subprocess.Popen([*command, manifest, "alpha.test", "/chat", origin.decode(), "alice"],
+                                  stdout=subprocess.PIPE) as server:
+                try:
+                    host, port = line(server).split(b":")
+                    assert host == b"127.0.0.1"
+                    run(("127.0.0.1", int(port)), server, manifest, command == [app])
+                finally:
+                    server.terminate()

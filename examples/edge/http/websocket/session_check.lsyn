@@ -1,5 +1,10 @@
 import session
 from session import Step, Event
+import ws
+
+function invalid_close(message: ws.Message) -> ws.Action:
+    effects []
+    return ws.Action.Close(1005, "invalid")
 
 @entry
 function main() -> ExitStatus:
@@ -100,4 +105,12 @@ function main() -> ExitStatus:
     for i in range(0, 9):
         suffix = suffix + suffix
     assert session.receive(inout long, end) == Step.Consumed(Event.BinaryMessage(b"a" + suffix), 6)
+
+    # Invalid application status becomes one server error Close.
+    var client = ws.Client()
+    val sent = ws.process(inout client, b"\x81\x80\x00\x00\x00\x00", invalid_close)
+    assert sent == ws.Output(b"\x88\x02\x03\xf3", false, false)
+    assert ws.closing(client)
+    val received = ws.process(inout client, b"\x88\x80\x00\x00\x00\x00", invalid_close)
+    assert received == ws.Output(b"", true, false)
     return ExitStatus(0)

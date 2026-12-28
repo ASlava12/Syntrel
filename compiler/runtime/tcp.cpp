@@ -373,6 +373,8 @@ struct Socket:Descriptor {
     size_t length=0, written=0;
     // The epoll read watch for this socket can use TCP_INQ.
     bool edge_read=false;
+    // Once draining, writes cannot extend the final protocol exchange.
+    bool draining=false;
     bool sending=false, finish=false, notify_sent=true, paused=false, detached=false;
     Socket(int fd,bool listener):Descriptor(fd),listener(listener) {}
     bool resume_read(Reactor& r,uint64_t id) {
@@ -389,7 +391,7 @@ struct Socket:Descriptor {
         output.emplace<0>();
     }
     void arm(Socket& server,uint64_t id) {
-        if (!server.timeout.count()) return;
+        if (draining || !server.timeout.count()) return;
         auto& timers=server.reactor->timers;
         auto next=Clock::now()+server.timeout;
         if (deadline==Clock::time_point::max()) {
@@ -1005,11 +1007,17 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
             peer.paused=true;
             return {0};
         }
-        if (op!=8 && op!=9 && op!=27 && op!=32) return {4};
+        if (op!=8 && op!=9 && op!=27 && op!=32 && op!=35) return {4};
         if (peer.sending) return {5};
         auto owner=ctx->find(peer.owner);
         if (owner==ctx->sockets.end()) return {4};
         auto& server=owner->second;
+        if (op==35) {
+            if (!server.timeout.count()) return {1};
+            peer.arm(server,token);
+            peer.draining=true;
+            return {0};
+        }
         if (op==32) return {peer.resume_read(*server.reactor,token)?0u:2u};
         if (tail.size()>SIZE_MAX-bytes.size()) return {2};
         const auto length=bytes.size()+tail.size();

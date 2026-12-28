@@ -13,6 +13,21 @@ public function upgrade(borrow header: Bytes, borrow origin: Bytes) -> Option[By
 
 const MAX_MESSAGE: UInt[64] = 65536
 
+public enum Message:
+    TextMessage(value: Text)
+    BinaryMessage(value: Bytes)
+
+public enum Action:
+    Send(message: Message)
+    Skip
+    Close(code: UInt[16], reason: Text)
+
+public type Handler = (Message) -> Action effects []
+
+public function reflect(message: Message) -> Action:
+    effects []
+    return Action.Send(message)
+
 public struct Client:
     module var state: session.State = session.create(MAX_MESSAGE)
     module var buffer: Bytes = b""
@@ -26,10 +41,34 @@ public struct Output:
 function stop(code: UInt[16]) -> Output:
     return Output(frame.encode_server(frame.Frame(true, 8, code.to_be_bytes())).value_or(b""), true, false)
 
+public function closing(borrow client: Client) -> Bool:
+    return session.closing(client.state)
+
+# A handler cannot supply raw frames, reserved status codes or oversized output.
+function respond(inout state: session.State, action: Action) -> Bytes:
+    match action:
+        case Action.Skip:
+            return b""
+        case Action.Close(code, reason):
+            if case Some(reply) = session.close(inout state, code, reason):
+                return reply
+        case Action.Send(message):
+            val part = match message:
+                case Message.TextMessage(value):
+                    frame.Frame(true, 1, value.encode_utf8())
+                case Message.BinaryMessage(value):
+                    frame.Frame(true, 2, value)
+            if part.data.byte_length() <= MAX_MESSAGE:
+                if case Some(reply) = frame.encode_server(part):
+                    return reply
+    return session.close(inout state, 1011).value_or(b"")
+
 ## One write per event. Resume buffered frames only after the write drains.
-public function echo(inout client: Client, borrow input: Bytes) -> Output:
+public function process(inout client: Client, borrow input: Bytes, handler: Handler, authorized: Bool = true) -> Output:
     val held = client.buffer.byte_length() - client.offset
     if held > MAX_MESSAGE + 14 + 16384 or input.byte_length() > MAX_MESSAGE + 14 + 16384 - held:
+        if closing(client):
+            return Output(b"", true, false)
         return stop(1009)
     # Sent resumes the same buffer without copying the suffix for every frame.
     var cursor = client.offset
@@ -42,6 +81,11 @@ public function echo(inout client: Client, borrow input: Bytes) -> Output:
         cursor = 0
     client.buffer = b""
     client.offset = 0
+    if not authorized and not closing(client):
+        client.buffer = data
+        client.offset = cursor
+        val reply = session.close(inout client.state, 1008).value_or(b"")
+        return Output(reply, false, cursor < data.byte_length())
     while cursor < data.byte_length():
         match session.receive(inout client.state, data, cursor):
             case session.Step.NeedMore:
@@ -56,21 +100,26 @@ public function echo(inout client: Client, borrow input: Bytes) -> Output:
                 var wire = b""
                 match event:
                     case session.Event.TextMessage(value):
-                        wire = frame.encode_server(frame.Frame(true, 1, value.encode_utf8())).value_or(b"")
+                        wire = respond(inout client.state, handler(Message.TextMessage(value)))
                     case session.Event.BinaryMessage(value):
-                        wire = frame.encode_server(frame.Frame(true, 2, value)).value_or(b"")
+                        wire = respond(inout client.state, handler(Message.BinaryMessage(value)))
                     case session.Event.Ping(reply):
                         wire = reply
                     case session.Event.Pong(_) | session.Event.Progress:
                         continue
                     case session.Event.Close(_, reply):
                         return Output(reply, true, false)
+                if wire.is_empty():
+                    continue
                 if cursor < data.byte_length():
                     client.buffer = data
                     client.offset = cursor
                 return Output(wire, false, cursor < data.byte_length())
     return Output(b"", false, false)
 
-## Route removal ends the session at the next network event.
+public function echo(inout client: Client, borrow input: Bytes) -> Output:
+    return process(inout client, input, reflect)
+
+## Immediate termination for callers that cannot wait for the peer.
 public function revoke() -> Output:
     return stop(1008)

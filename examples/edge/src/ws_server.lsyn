@@ -1,0 +1,146 @@
+module ws_server
+import ws
+import http1
+from http1_syntax import authority
+from http1_request import HEADER_LIMIT
+from http_reply import prepare
+from reload import Service, local_http
+from routing import CHALLENGE, owns_route
+from sites import Config
+from std import net, reader, uri, fields
+from std.collections import Map
+
+struct Endpoint:
+    module host: Text
+    module path: Text
+    module origin: Bytes
+    module owner: Text
+
+function endpoint(host: Text, path: Text, origin: Text, owner: Text) -> Option[Endpoint]:
+    if owner.is_empty() or host.is_empty() or path.starts_with(CHALLENGE) or not uri.valid_path(path.encode_utf8()):
+        return None
+    val name = host.encode_utf8()
+    val parsed = uri.parse_authority(name)?
+    if parsed.port.is_some() or parsed.userinfo.is_some():
+        return None
+    val canonical = authority(name, 0, name.byte_length())?
+    val raw = origin.encode_utf8()
+    val address = uri.parse_absolute(raw)?
+    val site = address.authority?
+    if site.userinfo.is_some() or site.host.is_empty() or not address.path.is_empty() or address.query.is_some() or address.fragment.is_some():
+        return None
+    if address.scheme != Some(b"http") and address.scheme != Some(b"https"):
+        return None
+    if case Some(port) = site.port:
+        if port.parse_int::[UInt[16]]().is_err():
+            return None
+    return Some(Endpoint(canonical, path, raw, owner))
+
+enum Pending:
+    Reading(buffer: reader.FrameBuffer)
+    Ready(data: Bytes, start: UInt[64])
+    Upgraded(client: ws.Client)
+
+struct Connections:
+    policy: Endpoint
+    handler: ws.Handler
+    var pending: Map[UInt[64], Pending] = Map()
+
+function allowed(borrow policy: Endpoint, borrow active: Config) -> Bool:
+    return owns_route(active.table, policy.host, policy.path, policy.owner)
+
+# The HTTP parser has already validated each line. Only inspect field names.
+function upgrading(borrow header: Bytes) -> Bool:
+    val end = header.byte_length()
+    var start = header.find(b"\r\n").value_or(end) + 2
+    while start < end:
+        if case Some((colon, stop)) = fields.bounds(header, start, end):
+            if header.eq_ignore_ascii_case(b"upgrade", start, colon):
+                return true
+            start = stop + 2
+        else:
+            return false
+    return false
+
+function reject(borrow server: net.Server, peer: net.Peer) -> Result[Unit, net.Error]:
+    return server.send(peer, http1.response(400, "Bad request", false, true), true)
+
+function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending], borrow policy: Endpoint, handler: ws.Handler, borrow active: Config) -> Result[Unit, net.Error]:
+    var data = chunk
+    var start: UInt[64] = 0
+    var buffer = match pending.remove(peer.id()):
+        case Some(Pending.Upgraded(current)):
+            var client = current
+            val output = ws.process(inout client, chunk, handler, allowed(policy, active))
+            if not output.finish:
+                if ws.closing(client):
+                    server.begin_drain(peer)?
+                ignore pending.put(peer.id(), Pending.Upgraded(client))
+            if output.finish or not output.data.is_empty():
+                return server.send(peer, output.data, output.finish, notify_sent = output.resume)
+            return Ok(())
+        case Some(Pending.Reading(saved)):
+            saved
+        case Some(Pending.Ready(rest, cursor)):
+            data = rest
+            start = cursor
+            reader.frame_buffer(b"\r\n\r\n", HEADER_LIMIT).map_error(_ => net.Error.IoFailure)?
+        case None:
+            if chunk.is_empty():
+                return Ok(())
+            reader.frame_buffer(b"\r\n\r\n", HEADER_LIMIT).map_error(_ => net.Error.IoFailure)?
+    val (header, next) = match buffer.push_at(data, start):
+        case Err(_):
+            return reject(server, peer)
+        case Ok(None):
+            ignore pending.put(peer.id(), Pending.Reading(buffer))
+            return Ok(())
+        case Ok(Some(pair)):
+            pair
+    val request = match http1.parse_bytes(header, 0, header.byte_length()):
+        case Some(value):
+            value
+        case None:
+            return reject(server, peer)
+    if upgrading(header):
+        # The client must wait for 101 before sending the first frame.
+        if next != data.byte_length():
+            return reject(server, peer)
+        if request.host == policy.host and request.path == policy.path and allowed(policy, active):
+            if case Some(reply) = ws.upgrade(header, policy.origin):
+                ignore pending.put(peer.id(), Pending.Upgraded(ws.Client()))
+                return server.send(peer, reply, false, notify_sent = false)
+        return server.send(peer, http1.response(403, "Forbidden", false, true), true)
+    if request.method != "GET" and request.method != "HEAD":
+        return server.send(peer, http1.response(405, "Method not allowed", false, true), true)
+    val (head, body) = prepare(active, request)
+    val more = not request.close and next < data.byte_length()
+    if more:
+        ignore pending.put(peer.id(), Pending.Ready(data, next))
+    if body.is_empty():
+        return server.send(peer, head, request.close, notify_sent = more)
+    return server.send_pair(peer, head, body, request.close, notify_sent = more)
+
+impl Service for Connections:
+    function handle(inout self: Self, borrow server: net.Server, event: net.Event, borrow active: Config) -> Result[Unit, net.Error]:
+        match event:
+            case net.Event.Data(peer, chunk):
+                return advance(server, peer, chunk, inout self.pending, self.policy, self.handler, active)
+            case net.Event.Sent(peer):
+                return advance(server, peer, b"", inout self.pending, self.policy, self.handler, active)
+            case net.Event.Closed(peer):
+                ignore self.pending.remove(peer.id())
+            case net.Event.TimedOut(peer):
+                ignore self.pending.remove(peer.id())
+        return Ok(())
+
+public function serve(args: List[Text], handler: ws.Handler) -> Result[ExitStatus, net.Error]:
+    if args.length() != 5:
+        return Ok(ExitStatus(64))
+    val policy = match endpoint(args[1], args[2], args[3], args[4]):
+        case Some(value):
+            value
+        case None:
+            return Ok(ExitStatus(64))
+    var clients = Connections(policy, handler)
+    return local_http(inout clients, args[0], 64, false)

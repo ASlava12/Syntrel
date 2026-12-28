@@ -49,6 +49,9 @@ function fail(inout state: State, code: UInt[16]) -> Step:
         return Step.Failed(code, b"")
     return Step.Failed(code, close_frame(code.to_be_bytes()))
 
+public function closing(borrow state: State) -> Bool:
+    return state.closing and not state.closed
+
 ## Initiate closing once. Keep receiving controls until peer Close or transport timeout.
 public function close(inout state: State, code: UInt[16] = 1000, reason: Text = "") -> Option[Bytes]:
     if state.closing or state.closed or not status(code) or code == 1010:

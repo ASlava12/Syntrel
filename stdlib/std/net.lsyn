@@ -303,6 +303,15 @@ extend Server:
         check_status(status)?
         return Ok(size)
 
+    ## Start one final timeout interval for this peer. Further calls and writes
+    ## cannot extend it. Returns Unavailable when the server has no timeout,
+    ## or Busy while a write is pending. The server still reports TimedOut.
+    function begin_drain(borrow self: Self, peer: Peer) -> Result[Unit, Error]:
+        if peer.owner != self.token:
+            return Err(Error.Closed)
+        val (status, _, _) = exchange(b"", 35, peer.token)
+        return check_status(status)
+
     ## One outstanding write per peer. With notify_sent=false wait for the next
     ## Data from this peer instead of Sent. finish=true always closes the peer.
     function send(borrow self: Self, peer: Peer, data: Bytes, finish: Bool = false, notify_sent: Bool = true) -> Result[Unit, Error]:

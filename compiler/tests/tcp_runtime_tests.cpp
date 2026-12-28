@@ -316,6 +316,7 @@ void stop_accepting() {
     require(::write(a,"a",1)==1,"old client");
     auto peer=call((2000ULL<<8)|13,server);
     require(peer.status==10 && peer.bytes=="a","first event");
+    require(call(35,peer.value).status==1,"drain requires a finite timeout");
     require(!call(19,server).status,"stop accepting");
     auto fresh=call(6,port);
     require(!fresh.status,"reuse port while draining");
@@ -834,10 +835,19 @@ int main(int argc,char** argv) {
     }
     // Refresh the oldest peer after registry growth. Its deadline must
     // move behind every untouched peer, even with buffered read events.
+    // Fix another peer's deadline just before the refresh. Even after
+    // repeated drain and send it must still expire before refreshed.
+    const auto draining=*peers.rbegin();
+    require(!call(35,draining).status,"begin final interval");
     const auto refreshed=*peers.begin();
     require(call(8,refreshed,"ok").status==0,"refresh oldest peer");
+    require(call(35,refreshed).status==5,"cannot start drain mid-write");
     auto sent_first=wait();
     require(sent_first.status==11 && sent_first.value==refreshed,"complete refresh");
+    require(!call(35,draining).status,"repeat drain");
+    require(!call(8,draining,"final").status,"draining peer can still write");
+    auto final_write=wait();
+    require(final_write.status==11 && final_write.value==draining,"complete final write");
     for (int fd:clients) require(::write(fd,"b",1)==1,"batch write");
     auto one=wait();
     require(one.status==10 && one.bytes=="b","ready batch");
@@ -848,6 +858,7 @@ int main(int argc,char** argv) {
         auto event=wait();
         require(event.status==13 && peers.erase(event.value)==1,"expire exactly once");
         require((event.value==refreshed)==peers.empty(),"refreshed peer expires last");
+        require(call(35,event.value).status==4,"cannot drain a stale peer");
         require(call(8,event.value,"late").status==4,"stale peer");
     }
     for (int fd:clients) ::close(fd);
