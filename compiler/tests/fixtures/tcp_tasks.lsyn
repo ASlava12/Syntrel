@@ -17,9 +17,13 @@ function sync(skip: Bool) -> Result[UInt[64], net.Error]:
     val client = net.client_local()?
     defer:
         net.Client.close(take client)
+    val thread_start = net.thread_cpu_ns()?
+    val process_start = net.process_cpu_ns()?
     val before = net.monotonic_ns()
     val tick = client.synchronize(timeout_ms = 30000)?
     assert tick >= before and tick <= net.monotonic_ns()
+    assert net.thread_cpu_ns()? >= thread_start
+    assert net.process_cpu_ns()? >= process_start
     assert client.synchronize() == Err(net.Error.IoFailure)
     return Ok(tick)
 

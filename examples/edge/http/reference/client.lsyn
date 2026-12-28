@@ -9,6 +9,7 @@ struct Settings:
     threads: UInt[64]
     depth: UInt[64]
     stats: Bool
+    cpu: Bool
     batch: Bytes
     field_peers: UInt[64]
     field_batch: Bytes
@@ -80,6 +81,9 @@ function parse(args: List[Text]) -> Option[Settings]:
     val stats = i < args.length() and args[i] == "peer-stats"
     if stats:
         i += 1
+    val cpu = i < args.length() and args[i] == "client-cpu"
+    if cpu:
+        i += 1
     var depth: UInt[64] = 1
     if i + 1 < args.length() and args[i] == "pipeline":
         depth = args[i + 1].parse_int::[UInt[64]]().ok()?
@@ -118,7 +122,7 @@ function parse(args: List[Text]) -> Option[Settings]:
     if mixed or headers or stall:
         request = request + b"User-Agent: Syntrel-Bench/1.0\r\nAccept: text/plain, */*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n"
     val body = files.read_bytes(args[2]).ok()?
-    return Some(Settings(port, peers, duration, threads, depth, stats, repeated(request + b"\r\n", depth), field_peers, field_batch, stalled, slow_body, body))
+    return Some(Settings(port, peers, duration, threads, depth, stats, cpu, repeated(request + b"\r\n", depth), field_peers, field_batch, stalled, slow_body, body))
 
 # The whole header, including the status line, is compared on cache hits.
 function valid(header: Bytes, size: UInt[64]) -> Bool:
@@ -293,7 +297,13 @@ function drain_readers(borrow client: net.Client, body: Bytes, paused: List[net.
                 return Ok(false)
     return Ok(true)
 
-function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], UInt[64])], net.Error]:
+struct Measurement:
+    states: List[State]
+    elapsed: UInt[64]
+    busy: UInt[64]
+    peak: UInt[64]
+
+function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[Measurement], net.Error]:
     var count = cfg.peers // cfg.threads
     if rank < cfg.peers % cfg.threads:
         count += 1
@@ -320,6 +330,7 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], U
         states.append(State(field, b"", false, 0, cfg.depth, 0, 0, []))
     var header = b""
     var start: UInt[64] = 0
+    var cpu_start: UInt[64] = 0
     var paused: List[net.Peer] = []
     var partial: Map[UInt[64], State] = Map()
     var slow = cfg.stalled // cfg.threads
@@ -334,6 +345,8 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], U
                 start = net.monotonic_ns()
             else:
                 start = client.synchronize()?
+            if cfg.cpu:
+                cpu_start = net.thread_cpu_ns()?
         for (index, peer) in enumerate(peers):
             states[index].left = cfg.depth
             states[index].start = net.monotonic_ns()
@@ -364,22 +377,29 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], U
                 case _:
                     return Ok(None)
     val elapsed = net.monotonic_ns() - start
+    var busy: UInt[64] = 0
+    if cfg.cpu:
+        busy = net.thread_cpu_ns()? - cpu_start
     if slow > 0 and not drain_readers(client, cfg.slow_body, paused, inout partial)?:
         return Ok(None)
-    return Ok(Some((states, elapsed)))
+    return Ok(Some(Measurement(states, elapsed, busy, busy)))
 
 # Keep each connection's observations intact until the global sort.
-function merge(a: Option[(List[State], UInt[64])], b: Option[(List[State], UInt[64])]) -> Option[(List[State], UInt[64])]:
-    val (left, first) = a?
-    val (right, second) = b?
-    var states = left
-    for state in right:
+function merge(a: Option[Measurement], b: Option[Measurement]) -> Option[Measurement]:
+    val left = a?
+    val right = b?
+    var states = left.states
+    for state in right.states:
         states.append(state)
-    if first > second:
-        return Some((states, first))
-    return Some((states, second))
+    var elapsed = left.elapsed
+    if right.elapsed > elapsed:
+        elapsed = right.elapsed
+    var peak = left.peak
+    if right.peak > peak:
+        peak = right.peak
+    return Some(Measurement(states, elapsed, left.busy + right.busy, peak))
 
-function run(cfg: Settings) -> Result[Option[(List[State], UInt[64])], net.Error]:
+function run(cfg: Settings) -> Result[Option[Measurement], net.Error]:
     effects [io, suspend]
     if cfg.threads == 1:
         return measure(cfg, 0)
@@ -397,20 +417,36 @@ function run(cfg: Settings) -> Result[Option[(List[State], UInt[64])], net.Error
         (group.join(a)?, group.join(b)?, group.join(c)?, group.join(d)?)
     return Ok(merge(merge(first, second), merge(third, fourth)))
 
+function benchmark(cfg: Settings) -> Result[Option[Text], net.Error]:
+    effects [io, suspend]
+    var before: UInt[64] = 0
+    if cfg.cpu:
+        before = net.process_cpu_ns()?
+    val sample = match run(cfg)?:
+        case Some(value):
+            value
+        case None:
+            return Ok(None)
+    var measured: UInt[64] = 0
+    if cfg.cpu:
+        measured = net.process_cpu_ns()?
+    val line = report(sample.states, sample.elapsed, cfg.stats, cfg.field_peers > 0)
+    if cfg.cpu:
+        val summary = net.process_cpu_ns()? - measured
+        if case Some(row) = line:
+            return Ok(Some(f"{row},{sample.elapsed},{sample.busy},{sample.peak},{measured - before},{summary}"))
+    return Ok(line)
+
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     match parse(args):
         case None:
-            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [pipeline N] [headers | field WIDTH | mixed COUNT WIDTH | stalled COUNT BODY]")?
+            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [client-cpu] [pipeline N] [headers | field WIDTH | mixed COUNT WIDTH | stalled COUNT BODY]")?
         case Some(cfg):
-            match run(cfg):
-                case Ok(Some((states, elapsed))):
-                    match report(states, elapsed, cfg.stats, cfg.field_peers > 0):
-                        case Some(line):
-                            stdout.write_line(line)?
-                            return Ok(ExitStatus(0))
-                        case None:
-                            stderr.write_line("No samples for a connection")?
+            match benchmark(cfg):
+                case Ok(Some(line)):
+                    stdout.write_line(line)?
+                    return Ok(ExitStatus(0))
                 case Ok(None):
                     stderr.write_line("Invalid HTTP response, unexpected disconnect or timeout")?
                 case Err(_):

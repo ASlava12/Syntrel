@@ -344,6 +344,18 @@ public function monotonic_ns() -> UInt[64]:
     val (_, ticks, _) = client_exchange(b"", 30, 0)
     return ticks
 
+## CPU nanoseconds consumed by the calling OS thread. Compare on the same thread.
+public function thread_cpu_ns() -> Result[UInt[64], Error]:
+    val (status, ticks, _) = client_exchange(b"", 33, 0)
+    check_status(status)?
+    return Ok(ticks)
+
+## CPU nanoseconds across the process, including its other threads.
+public function process_cpu_ns() -> Result[UInt[64], Error]:
+    val (status, ticks, _) = client_exchange(b"", 34, 0)
+    check_status(status)?
+    return Ok(ticks)
+
 ## A group of outgoing loopback connections sharing one event queue.
 @resource
 public struct Client:

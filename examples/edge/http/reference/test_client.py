@@ -64,7 +64,7 @@ def serve(sock, request, depth, broken, payload, delayed, index, warm, kinds):
             frames += depth
 
 
-def check(command, count=1, depth=1, stats=False, profile=(), broken=None, payload=body, delayed=False, threads=1):
+def check(command, count=1, depth=1, stats=False, profile=(), broken=None, payload=body, delayed=False, threads=1, cpu=False):
     path.write_bytes(payload)
     extra = headers if profile == ("headers",) else b""
     kinds = [None] * count if profile and profile[0] == "mixed" else None
@@ -79,6 +79,8 @@ def check(command, count=1, depth=1, stats=False, profile=(), broken=None, paylo
             args.extend(["threads", str(threads)])
         if stats:
             args.append("peer-stats")
+        if cpu:
+            args.append("client-cpu")
         if depth != 1:
             args.extend(["pipeline", str(depth)])
         with subprocess.Popen([*command, *args, *profile], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
@@ -96,6 +98,14 @@ def check(command, count=1, depth=1, stats=False, profile=(), broken=None, paylo
                 return
             assert p.returncode == 0 and not err, (command, out, err)
             fields = out.strip().split(b",")
+            if cpu:
+                elapsed, busy, peak, run, summary = map(int, fields[-5:])
+                fields = fields[:-5]
+                assert elapsed >= 25000000 and 0 < peak <= busy <= peak * threads
+                assert run > 0 and summary >= 0
+                assert int(fields[1]) == (int(fields[0]) * 10**9 + elapsed // 2) // elapsed
+                if delayed:
+                    assert elapsed >= 50000000 and peak < elapsed, (elapsed, peak)
             assert len(fields) == (9 if stats else 4) + (4 if kinds else 0)
             measured = [n - ((100 + depth - 1) // depth) * depth for n in totals]
             assert min(measured) > 0 and int(fields[0]) == sum(measured)
@@ -155,6 +165,9 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([cli, "build", "-O2", src, client], check=True, timeout=30)
     for cmd in ([cli, "start", src], [cli, "start-jit", src], [client]):
         check_stalled(cmd)
+        check(cmd, delayed=True, cpu=True)
+        check(cmd, 5, threads=2, cpu=True)
+        check(cmd, 7, 3, True, ("mixed", "3", "512"), threads=4, cpu=True)
         check(cmd, 2, 3, True, ("headers",))
         check(cmd, 5, 3, True, ("headers",), threads=2)
         check(cmd, 5, 3, True, ("headers",), threads=4)

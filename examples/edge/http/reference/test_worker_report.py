@@ -19,6 +19,7 @@ def expected(data, balance):
     groups = {}
     reader = csv.DictReader(data.splitlines())
     split = "workers_user_s" in reader.fieldnames
+    client = "client_busy_ns" in reader.fieldnames
     scheduler = "workers_unix_calls" in reader.fieldnames
     stalled = "stalled_connections" in reader.fieldnames
     mixed = "field_connections" in reader.fieldnames
@@ -28,7 +29,7 @@ def expected(data, balance):
             key += (row["field_connections"], row["field_bytes"])
         if stalled:
             key += (row["stalled_connections"],)
-        if scheduler:
+        if scheduler or client:
             key += (row["client_threads"],)
         series = groups.setdefault(key, {"edge": [], other: []})
         series[row["server"]].append([Decimal(row["requests_per_s"]),
@@ -42,6 +43,16 @@ def expected(data, balance):
             for field in ("workers_unix_calls", "workers_context_switches"):
                 rate = Decimal(row[field]) * 1000 / Decimal(row["requests"])
                 series[row["server"]][-1].append(rate.quantize(1, rounding=ROUND_HALF_UP))
+        if client:
+            elapsed = Decimal(row["client_elapsed_ns"])
+            requests = Decimal(row["requests"])
+            for field, denom in [("client_busy_ns", elapsed * int(row["client_threads"])),
+                                 ("client_peak_ns", elapsed)]:
+                utilization = Decimal(row[field]) * 1000 / denom
+                series[row["server"]][-1].append(utilization.quantize(1, rounding=ROUND_HALF_UP))
+            for field in ("client_busy_ns", "client_run_ns", "client_report_ns"):
+                ns = Decimal(row[field]) / requests
+                series[row["server"]][-1].append(ns.quantize(1, rounding=ROUND_HALF_UP))
         if balance:
             loads = [int(x) for x in row["established"].split(";")]
             series[row["server"]][-1].extend([Decimal(max(loads)), Decimal(loads.count(0)),
@@ -54,6 +65,9 @@ def expected(data, balance):
         lines[0] += ",edge_user_ns,nginx_user_ns,edge_system_ns,nginx_system_ns"
     if scheduler:
         lines[0] += ",edge_unix_calls_per_1k,nginx_unix_calls_per_1k,edge_switches_per_1k,nginx_switches_per_1k"
+    if client:
+        for field in ("client_permille", "peak_permille", "client_busy_ns", "client_run_ns", "client_report_ns"):
+            lines[0] += f",edge_{field},nginx_{field}"
     if balance:
         lines[0] += (",edge_peak_connections,nginx_peak_connections,edge_idle_workers,nginx_idle_workers,"
                      "edge_worst_peer_p99_us,nginx_worst_peer_p99_us")
@@ -62,7 +76,7 @@ def expected(data, balance):
         lines[0] += ",edge_headers_p99_us,nginx_headers_p99_us,edge_field_p99_us,nginx_field_p99_us"
     if stalled:
         lines[0] = lines[0].replace(",rounds,", ",stalled_connections,rounds,")
-    if scheduler:
+    if scheduler or client:
         lines[0] = lines[0].replace(",rounds,", ",client_threads,rounds,")
     lines[0] = lines[0].replace("nginx", other)
     for key, series in sorted(groups.items()):
@@ -157,6 +171,23 @@ with tempfile.TemporaryDirectory() as work:
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         verify([*cmd, "--balance"], series)
     verify([app], stalled.replace(",136,8\n", ",136,7\n"), False)
+
+    cpu_data = (root / "adr-720-client.csv").read_text()
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        verify([*cmd, "--balance"], cpu_data)
+    # Client measurements are also available without Darwin worker counters.
+    for keep_split in (True, False):
+        plain = list(csv.reader(cpu_data.splitlines()))
+        for row in plain:
+            del row[22:24]
+            if not keep_split:
+                del row[19:21]
+        verify([app], "".join(",".join(row) + "\n" for row in plain))
+    head, a, b, *_ = cpu_data.splitlines(keepends=True)
+    for index, value in [(-5, "0"), (-5, "1"), (-4, "0"), (-3, "0"), (-2, "-1"), (-1, "")]:
+        row = a.strip().split(",")
+        row[index] = value
+        verify([app], head + ",".join(row) + "\n" + b, False)
 
     scheduler = (root / "adr-719-scale.csv").read_text()
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):

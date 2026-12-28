@@ -35,6 +35,7 @@ parser.add_argument("--pipeline", type=int, default=1, help="GET requests per ba
 parser.add_argument("--launcher", type=Path, help="compiled Edge workers launcher")
 parser.add_argument("--baseline-launcher", type=Path, help="compare two launchers with the same Edge build")
 parser.add_argument("--cpu-split", action="store_true", help="include worker user and system CPU seconds (macOS)")
+parser.add_argument("--client-cpu", action="store_true", help="measure CPU used by the Syntrel load generator")
 parser.add_argument("--scheduler", action="store_true",
                     help="include worker Unix calls, context switches and CPU split (macOS)")
 parser.add_argument("--distribution", action="store_true", help="sample established connections per worker with lsof")
@@ -55,6 +56,8 @@ if args.mixed and (not args.workers or not 0 < args.mixed[0] < args.connections
     parser.error("--mixed requires --workers, 0 < COUNT < connections and 0 <= WIDTH <= 16314")
 if args.pipeline < 1:
     parser.error("--pipeline must be positive")
+if args.client_cpu and not args.workers:
+    parser.error("--client-cpu requires --workers")
 if args.scheduler:
     if not args.workers or sys.platform != "darwin":
         parser.error("--scheduler requires --workers on macOS")
@@ -78,6 +81,10 @@ if args.cpu_split:
     extra_columns += ",workers_user_s,workers_system_s"
 if args.scheduler:
     extra_columns += ",client_threads,workers_unix_calls,workers_context_switches"
+if args.client_cpu:
+    if not args.scheduler:
+        extra_columns += ",client_threads"
+    extra_columns += ",client_elapsed_ns,client_busy_ns,client_peak_ns,client_run_ns,client_report_ns"
 extra_columns += "".join("," + key for key in extra)
 if args.tcp_timing:
     extra_columns += "," + ",".join(timing_columns)
@@ -166,6 +173,11 @@ def load(command, proc, count):
             raise RuntimeError("worker group changed during the run")
     if args.scheduler:
         breakdown += f",{args.client_threads},{calls},{switches}"
+    if args.client_cpu:
+        result, elapsed, busy, peak, run, summary = result.rsplit(",", 5)
+        if not args.scheduler:
+            breakdown += f",{args.client_threads}"
+        breakdown += f",{elapsed},{busy},{peak},{run},{summary}"
     mix = ""
     if args.mixed:
         result, headers_n, headers_tail, field_n, field_tail = result.rsplit(",", 4)
@@ -261,6 +273,8 @@ http {{
                 command.extend(["threads", str(args.client_threads)])
             if args.peer_stats:
                 command.append("peer-stats")
+            if args.client_cpu:
+                command.append("client-cpu")
             if args.pipeline != 1:
                 command.extend(["pipeline", str(args.pipeline)])
             if args.stalled is not None:

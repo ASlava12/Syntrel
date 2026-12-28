@@ -20,6 +20,7 @@
 #include <utility>
 #if defined(__unix__) || defined(__APPLE__)
 #include <fcntl.h>
+#include <time.h>
 #ifdef __APPLE__
 #include <libproc.h>
 #endif
@@ -767,8 +768,8 @@ static int take_local_listener() {
 Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,WriteSource source,std::string_view tail,ReadBudget budget,Commit* commit) {
     if (tasks::start) {
         // A task owns a fresh registry. Only client creation, client I/O,
-        // the interval clock and group start may run inside it.
-        if (op!=28 && op!=5 && op!=7 && op!=8 && op!=27 && op!=30 &&
+        // interval clocks and group start may run inside it.
+        if (op!=28 && op!=5 && op!=7 && op!=8 && op!=27 && op!=30 && op!=33 && op!=34 &&
             op!=22 && op!=32 && (op&255)!=13 && (op&255)!=29 && (op&255)!=31) return {1};
         if (tasks::cancelled() && op!=5 && op!=30) return {2};
     }
@@ -777,6 +778,18 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         return {0,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(ticks).count())};
     }
 #if defined(__unix__) || defined(__APPLE__)
+    if (op==33 || op==34) {
+#if defined(CLOCK_THREAD_CPUTIME_ID) && defined(CLOCK_PROCESS_CPUTIME_ID)
+        timespec ts{};
+        if (clock_gettime(op==33?CLOCK_THREAD_CPUTIME_ID:CLOCK_PROCESS_CPUTIME_ID,&ts))
+            return {errno==EINVAL || errno==ENOSYS?1u:2u};
+        constexpr uint64_t scale=1000000000;
+        if (ts.tv_sec<0 || static_cast<uint64_t>(ts.tv_sec)>(UINT64_MAX-ts.tv_nsec)/scale) return {2};
+        return {0,static_cast<uint64_t>(ts.tv_sec)*scale+static_cast<uint64_t>(ts.tv_nsec)};
+#else
+        return {1};
+#endif
+    }
     if ((op==25)!=(budget.range!=nullptr)) return {2};
     if ((op==20 || op==23)!=(commit!=nullptr) || (commit && !source.retain)) return {2};
     if (op==28) {

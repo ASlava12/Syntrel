@@ -141,6 +141,11 @@ void outbound_local() {
     auto call=[&](uint64_t op,uint64_t id,std::string_view data={}) {
         return lang::tcp::exchange(ctx,data,op,id);
     };
+    for (auto op:{33,34}) {
+        auto first=call(op,0);
+        auto last=call(op,0);
+        require(!first.status && !last.status && last.value>=first.value,"nondecreasing CPU time");
+    }
     auto start=call(30,0);
     auto server=call(6,0).value;
     auto port=call(1,server).value;

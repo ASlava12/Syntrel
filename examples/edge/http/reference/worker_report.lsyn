@@ -10,6 +10,8 @@ const CPU = ",workers_user_s,workers_system_s"
 
 const SCHEDULER = ",client_threads,workers_unix_calls,workers_context_switches"
 
+const CLIENT = ",client_elapsed_ns,client_busy_ns,client_peak_ns,client_run_ns,client_report_ns"
+
 struct Sample:
     rate: Int
     p99: Int
@@ -18,6 +20,11 @@ struct Sample:
     system_ns: Int
     unix_calls: Int
     switches: Int
+    utilization: Int
+    peak: Int
+    busy_ns: Int
+    run_ns: Int
+    report_ns: Int
     busiest: Int
     idle: Int
     worst_us: Int
@@ -42,7 +49,7 @@ function centiseconds(field: Bytes) -> Option[Int]:
         return None
     return Some(natural(whole)? * 100 + natural(digits)?)
 
-function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool, scheduler: Bool, mixed: Bool, stalled: Bool) -> Option[Unit]:
+function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_cpu: Bool, scheduler: Bool, client_cpu: Bool, mixed: Bool, stalled: Bool) -> Option[Unit]:
     var columns: UInt[64] = 19
     if mixed:
         columns += 6
@@ -51,8 +58,14 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     val cpu_pos = columns
     if split_cpu:
         columns += 2
+    val threads_pos = columns
     if scheduler:
         columns += 3
+    elif client_cpu:
+        columns += 1
+    val client_pos = columns
+    if client_cpu:
+        columns += 5
     val row = list.collect_up_to(bytes.split(raw, b","), columns + 1)
     if row.length() != columns:
         return None
@@ -78,13 +91,35 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     var threads: Int = 0
     var calls: Int = 0
     var switches: Int = 0
-    if scheduler:
-        threads = natural(row[cpu_pos + 2])?
+    if scheduler or client_cpu:
+        threads = natural(row[threads_pos])?
         if threads > peers or (threads != 1 and threads != 2 and threads != 4):
             return None
+    if scheduler:
         # Whole trial counters, normalized per thousand timed requests.
         calls = (natural(row[cpu_pos + 3])? * 1000 + requests // 2) // requests
         switches = (natural(row[cpu_pos + 4])? * 1000 + requests // 2) // requests
+    var utilization: Int = 0
+    var peak: Int = 0
+    var busy_ns: Int = 0
+    var run_ns: Int = 0
+    var report_ns: Int = 0
+    if client_cpu:
+        val elapsed = natural(row[client_pos])?
+        val busy = natural(row[client_pos + 1])?
+        val maximum = natural(row[client_pos + 2])?
+        val run = natural(row[client_pos + 3])?
+        val summary = natural(row[client_pos + 4])?
+        if elapsed == 0 or maximum > busy or busy > maximum * threads:
+            return None
+        if natural(row[6])? != (requests * 1000000000 + elapsed // 2) // elapsed:
+            return None
+        val capacity = elapsed * threads
+        utilization = (busy * 1000 + capacity // 2) // capacity
+        peak = (maximum * 1000 + elapsed // 2) // elapsed
+        busy_ns = (busy + requests // 2) // requests
+        run_ns = (run + requests // 2) // requests
+        report_ns = (summary + requests // 2) // requests
     var total: Int = 0
     var slots: Int = 0
     var busiest: Int = 0
@@ -120,7 +155,7 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
         headers_us = micros(row[22])?
         field_us = micros(row[24])?
         profile = f"{profile},{count},{width}"
-    if scheduler:
+    if scheduler or client_cpu:
         profile = f"{profile},{threads}"
     val key = f"{profile},{server}"
     var samples = match groups.get(key):
@@ -134,7 +169,8 @@ function record_sample(inout groups: Map[Text, List[Sample]], raw: Bytes, split_
     val median = micros(row[12])?
     if micros(row[11])? > median or median > worst:
         return None
-    val sample = Sample(natural(row[6])?, micros(row[8])?, natural(row[14])?, user_ns, system_ns, calls, switches, busiest, idle, worst, headers_us, field_us)
+    val sample = Sample(natural(row[6])?, micros(row[8])?, natural(row[14])?, user_ns, system_ns, calls, switches,
+        utilization, peak, busy_ns, run_ns, report_ns, busiest, idle, worst, headers_us, field_us)
     if sample.rate == 0 or sample.rss == 0 or sample.p99 == 0 or micros(row[7])? > sample.p99:
         return None
     samples.append(sample)
@@ -151,6 +187,8 @@ function medians(samples: List[Sample]) -> Sample:
     return Sample(middle(list.map(samples, s => s.rate)), middle(list.map(samples, s => s.p99)), middle(list.map(samples, s => s.rss)),
         middle(list.map(samples, s => s.user_ns)), middle(list.map(samples, s => s.system_ns)),
         middle(list.map(samples, s => s.unix_calls)), middle(list.map(samples, s => s.switches)),
+        middle(list.map(samples, s => s.utilization)), middle(list.map(samples, s => s.peak)),
+        middle(list.map(samples, s => s.busy_ns)), middle(list.map(samples, s => s.run_ns)), middle(list.map(samples, s => s.report_ns)),
         middle(list.map(samples, s => s.busiest)), middle(list.map(samples, s => s.idle)), middle(list.map(samples, s => s.worst_us)),
         middle(list.map(samples, s => s.headers_us)), middle(list.map(samples, s => s.field_us)))
 
@@ -172,6 +210,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     var groups: Map[Text, List[Sample]] = Map()
     var split_cpu = false
     var scheduler = false
+    var client_cpu = false
     var mixed = false
     var stalled = false
     for (number, item) in enumerate(stdin.lines(), start = 1):
@@ -181,8 +220,9 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
             case Err(_):
                 return Ok(ExitStatus(1))
         if number == 1:
-            scheduler = line.ends_with(SCHEDULER)
-            split_cpu = scheduler or line.ends_with(CPU)
+            client_cpu = line.ends_with(CLIENT)
+            scheduler = line.ends_with(SCHEDULER) or line.ends_with(f"{SCHEDULER}{CLIENT}")
+            split_cpu = scheduler or line.ends_with(CPU) or line.ends_with(f"{CPU},client_threads{CLIENT}")
             mixed = line.starts_with(f"{HEADER}{MIX}")
             stalled = line.starts_with(f"{HEADER}{STALLED}")
             var expected = HEADER
@@ -194,9 +234,13 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 expected = f"{expected}{CPU}"
             if scheduler:
                 expected = f"{expected}{SCHEDULER}"
+            elif client_cpu:
+                expected = f"{expected},client_threads"
+            if client_cpu:
+                expected = f"{expected}{CLIENT}"
             if line == expected:
                 continue
-        elif record_sample(inout groups, line.encode_utf8(), split_cpu, scheduler, mixed, stalled).is_some():
+        elif record_sample(inout groups, line.encode_utf8(), split_cpu, scheduler, client_cpu, mixed, stalled).is_some():
             continue
         stderr.write_line(f"Invalid worker benchmark row {number}")?
         return Ok(ExitStatus(2))
@@ -238,6 +282,9 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 metrics = f"{metrics},{half(a.user_ns)},{half(b.user_ns)},{half(a.system_ns)},{half(b.system_ns)}"
             if scheduler:
                 metrics = f"{metrics},{half(a.unix_calls)},{half(b.unix_calls)},{half(a.switches)},{half(b.switches)}"
+            if client_cpu:
+                metrics = f"{metrics},{half(a.utilization)},{half(b.utilization)},{half(a.peak)},{half(b.peak)}"
+                metrics = f"{metrics},{half(a.busy_ns)},{half(b.busy_ns)},{half(a.run_ns)},{half(b.run_ns)},{half(a.report_ns)},{half(b.report_ns)}"
             if balance:
                 metrics = f"{metrics},{half(a.busiest)},{half(b.busiest)},{half(a.idle)},{half(b.idle)},{half(a.worst_us)},{half(b.worst_us)}"
             if mixed:
@@ -248,13 +295,16 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         shape = f"{shape},field_connections,field_bytes"
     if stalled:
         shape = f"{shape},stalled_connections"
-    if scheduler:
+    if scheduler or client_cpu:
         shape = f"{shape},client_threads"
     var columns = f"{shape},rounds,edge_rps_wins,edge_rps,{other}_rps,rps_pct,edge_p99_us,{other}_p99_us,p99_pct,edge_rss_kib,{other}_rss_kib,rss_pct"
     if split_cpu:
         columns = f"{columns},edge_user_ns,{other}_user_ns,edge_system_ns,{other}_system_ns"
     if scheduler:
         columns = f"{columns},edge_unix_calls_per_1k,{other}_unix_calls_per_1k,edge_switches_per_1k,{other}_switches_per_1k"
+    if client_cpu:
+        columns = f"{columns},edge_client_permille,{other}_client_permille,edge_peak_permille,{other}_peak_permille"
+        columns = f"{columns},edge_client_busy_ns,{other}_client_busy_ns,edge_client_run_ns,{other}_client_run_ns,edge_client_report_ns,{other}_client_report_ns"
     if balance:
         columns = f"{columns},edge_peak_connections,{other}_peak_connections,edge_idle_workers,{other}_idle_workers,edge_worst_peer_p99_us,{other}_worst_peer_p99_us"
     if mixed:
