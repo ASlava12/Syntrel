@@ -652,6 +652,10 @@ static std::optional<uint64_t> measure(Blocks blocks,uint64_t remaining) {
     return size;
 }
 
+syntrel_file_status append(std::string_view path,std::string_view bytes,uint64_t& remaining,uint64_t expected,
+                           std::string_view prefix,bool replace) {
+    return commit_blocks(path,single(bytes),remaining,expected,prefix,replace);
+}
 #ifdef _WIN32
 syntrel_file_status write_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,bool sync_data) {
     try {
@@ -667,8 +671,17 @@ syntrel_file_status write_blocks(std::string_view path,Blocks blocks,uint64_t& r
 syntrel_file_status write(std::string_view path,std::string_view bytes,uint64_t& remaining,bool sync_data) {
     return write_blocks(path,single(bytes),remaining,sync_data);
 }
-syntrel_file_status commit_blocks(std::string_view,Blocks,uint64_t&,uint64_t,std::string_view,bool) {return SYNTREL_FILE_UNAVAILABLE;}
-syntrel_file_status append(std::string_view,std::string_view,uint64_t&,uint64_t,std::string_view,bool) {return SYNTREL_FILE_UNAVAILABLE;}
+syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,uint64_t expected,
+                                  std::string_view prefix,bool replace) {
+    try {
+        auto name=win::local_path(path);
+        if (name.empty()) return SYNTREL_FILE_INVALID_PATH;
+        auto size=measure(blocks,remaining);
+        if (!size) return SYNTREL_FILE_BUDGET;
+        return win::commit(name,blocks,*size,remaining,expected,prefix,replace);
+    } catch (const std::bad_alloc&) {return SYNTREL_FILE_MEMORY;}
+      catch (const std::length_error&) {return SYNTREL_FILE_MEMORY;}
+}
 #else
 static syntrel_file_status send_all(int fd,Blocks blocks,detail::WriteCall send_bytes) {
     // POSIX guarantees at least 16 slots. A partial write may stop inside any slot.
@@ -709,10 +722,6 @@ static syntrel_file_status send_all(int fd,Blocks blocks,detail::WriteCall send_
 
 static syntrel_file_status publish(std::string_view,Blocks,uint64_t&,detail::WriteCall,detail::SyncCall,int);
 
-syntrel_file_status append(std::string_view path,std::string_view bytes,uint64_t& remaining,uint64_t expected,
-                           std::string_view prefix,bool replace) {
-    return commit_blocks(path,single(bytes),remaining,expected,prefix,replace);
-}
 syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,uint64_t expected,
                                   std::string_view prefix,bool replace) {
     if (!valid_path(path)) return SYNTREL_FILE_INVALID_PATH;

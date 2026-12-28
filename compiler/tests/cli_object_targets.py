@@ -201,6 +201,7 @@ with tempfile.TemporaryDirectory() as d:
     fixture.write_text("""@entry
 function main(args: List[Text]) -> Result[ExitStatus, FileError]:
     assert files.append_bytes(args[0], b"x", 0)?
+    assert files.replace_bytes(args[0], [b"y"], 1, b"x")?
     return Ok(ExitStatus(0))
 """)
     for name in ("windows-386", "windows-x64", "windows-arm64"):
@@ -211,8 +212,10 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
                        b"syntrel_files_group_masked", b"syntrel_stream_pull"):
             assert symbol in data, (name, symbol)
         assert b"syntrel_tcp_" not in data
-        run("emit-process", fixture, obj, name, fail=True)
-        assert obj.read_bytes() == data
+        assert not run("emit-process", fixture, obj, name)
+        data = obj.read_bytes()
+        check_header(name, data)
+        assert b"syntrel_files_append" in data and b"syntrel_files_commit_blocks" in data
 
     previous = obj.read_bytes()
     run("build", "--target", "windows-x64", "--output-timeout-ms", "1", tasks, obj, fail=True)

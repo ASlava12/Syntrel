@@ -41,8 +41,7 @@ syntrel build --target windows-x64 examples/working/join_args.lsyn join.exe
 Поддерживаются консольный вывод, аргументы, Int, Text, Bytes, списки,
 группы задач, файлы, stdin, локальный TCP, проверка стека, трассировка и лимиты шагов
 и времени. Для Float, захвата вывода дочерних процессов, отдельного
-тайм-аута вывода и условных операций `files.append_bytes` и
-`files.replace_bytes` Windows-сборка пока выдаёт E_TARGET.
+тайм-аута вывода Windows-сборка пока выдаёт E_TARGET.
 Для сборки с `--target` режим `--session` недоступен.
 
 При сборке приложения `build` и `emit-process` используют MinGW.
@@ -81,6 +80,39 @@ FlushFileBuffers перед переименованием.
 параллельные задания. Для stdin можно передать файл или канал. Тайм-аут
 чтения поддерживается для канала Windows с PeekNamedPipe. Терминал с
 заданным тайм-аутом возвращает `FileError.Unavailable`.
+
+### Журнал KV в Windows
+
+Соберите [KV](../kv/README.md) из корня репозитория.
+
+```sh
+syntrel build --target windows-x64 examples/kv/src/main.lsyn kv.exe
+```
+
+Перенесите kv.exe в пустой каталог Windows. В PowerShell выполните
+
+```powershell
+.\kv.exe store.log put city Казань
+.\kv.exe store.log get city
+.\kv.exe store.log put city Омск
+.\kv.exe store.log recover compact.log
+.\kv.exe compact.log get city
+```
+
+Первое чтение выдаст Казань, второе — Омск. Для собственного журнала
+используйте `files.append_bytes`, а для замены снимка — `files.replace_bytes`.
+Передайте ожидаемый размер и заголовок с номером поколения. При результате
+`false` перечитайте файл и пересчитайте изменение. Все процессы должны
+использовать этот протокол. Обычная запись через `files.write_bytes` в
+блокировке не участвует. Для условной замены файл должен принадлежать
+текущему пользователю и иметь единственную жёсткую ссылку.
+
+Для проверки соберите тесты командой
+`python3 compiler/tests/windows_commit.py build syntrel windows-x64 win-commit`.
+Перенесите каталог win-commit и compiler/tests/windows_commit.py на Windows.
+На локальном томе с поддержкой жёстких ссылок запустите
+`python windows_commit.py run win-commit`. Тест одновременно запускает четыре
+процесса и проверяет, что запись выполняет только один.
 
 ### Локальный HTTP в Windows
 

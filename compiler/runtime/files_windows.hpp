@@ -165,7 +165,29 @@ struct Staging {
     }) {}
 };
 
-inline syntrel_file_status publish(const std::wstring& name,Blocks blocks,bool sync_data) {
+inline syntrel_file_status send_blocks(HANDLE file,Blocks blocks,bool sync_data,bool cancellable) {
+    for (size_t i=0;i<blocks.count;++i) {
+        auto bytes=blocks.at(blocks.source,i);
+        while (!bytes.empty()) {
+            if (cancellable && tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
+            DWORD written=0;
+            if (!WriteFile(file,bytes.data(),static_cast<DWORD>(std::min<size_t>(bytes.size(),65536)),
+                           &written,nullptr)) return error();
+            if (!written) return SYNTREL_FILE_IO_FAILURE;
+            bytes.remove_prefix(written);
+        }
+    }
+    if (sync_data && !FlushFileBuffers(file)) return error();
+    return SYNTREL_FILE_OK;
+}
+
+inline bool same_file(const BY_HANDLE_FILE_INFORMATION& a,const BY_HANDLE_FILE_INFORMATION& b) {
+    return a.dwVolumeSerialNumber==b.dwVolumeSerialNumber && a.nFileIndexHigh==b.nFileIndexHigh &&
+           a.nFileIndexLow==b.nFileIndexLow;
+}
+
+inline syntrel_file_status publish(const std::wstring& name,Blocks blocks,bool sync_data,
+                                   Handle* original=nullptr) {
     const auto parent=name.substr(0,name.rfind(L'\\')+1);
     if (parent.size()==name.size()) return SYNTREL_FILE_INVALID_PATH;
     DWORD attrs=GetFileAttributesW(name.c_str());
@@ -189,18 +211,8 @@ inline syntrel_file_status publish(const std::wstring& name,Blocks blocks,bool s
         if (code!=ERROR_FILE_EXISTS && code!=ERROR_ALREADY_EXISTS) return error(code);
     }
     if (!stage.pending) return SYNTREL_FILE_IO_FAILURE;
-    for (size_t i=0;i<blocks.count;++i) {
-        auto bytes=blocks.at(blocks.source,i);
-        while (!bytes.empty()) {
-            if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
-            DWORD written=0;
-            if (!WriteFile(stage.file.value,bytes.data(),static_cast<DWORD>(std::min<size_t>(bytes.size(),65536)),
-                           &written,nullptr)) return error();
-            if (!written) return SYNTREL_FILE_IO_FAILURE;
-            bytes.remove_prefix(written);
-        }
-    }
-    if (sync_data && !FlushFileBuffers(stage.file.value)) return error();
+    auto sent=send_blocks(stage.file.value,blocks,sync_data,true);
+    if (sent!=SYNTREL_FILE_OK) return sent;
     DWORD length=static_cast<DWORD>(name.size()*sizeof(wchar_t));
     std::vector<BYTE> storage(sizeof(FILE_RENAME_INFO)+length);
     auto* rename=reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
@@ -211,6 +223,23 @@ inline syntrel_file_status publish(const std::wstring& name,Blocks blocks,bool s
     std::memcpy(rename,&replace_posix,sizeof replace_posix);
     rename->FileNameLength=length;
     std::memcpy(rename->FileName,name.data(),length);
+    if (original) {
+        // Keep writes and deletion excluded while preparing the replacement.
+        // A parent directory may have moved in the meantime.
+        BY_HANDLE_FILE_INFORMATION before{},current{};
+        Handle check;
+        check.value=CreateFileW(name.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                                nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        if (check.value==INVALID_HANDLE_VALUE)
+            return GetLastError()==ERROR_FILE_NOT_FOUND?SYNTREL_FILE_SIZE_CHANGED:error();
+        if (!GetFileInformationByHandle(original->value,&before) ||
+            !GetFileInformationByHandle(check.value,&current)) return error();
+        if (!same_file(before,current)) return SYNTREL_FILE_SIZE_CHANGED;
+        if (before.nNumberOfLinks!=1) return SYNTREL_FILE_PERMISSION_DENIED;
+        // A legacy rename requires all our handles to the old file closed.
+        if (!CloseHandle(original->value)) return error();
+        original->value=INVALID_HANDLE_VALUE;
+    }
     auto held=process_host::DeadlineCleanup::guard();
     if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
     auto bytes=static_cast<DWORD>(storage.size());
@@ -226,5 +255,92 @@ inline syntrel_file_status publish(const std::wstring& name,Blocks blocks,bool s
     }
     stage.pending=false;
     return SYNTREL_FILE_OK;
+}
+
+// Use the same lock for aliases of one file. No open handle is required
+// while waiting or renaming, including on systems without FileRenameInfoEx.
+struct CommitLock {
+    Handle mutex;
+    bool held=false;
+    ~CommitLock() { if (held) ReleaseMutex(mutex.value); }
+    syntrel_file_status acquire(const BY_HANDLE_FILE_INFORMATION& id) {
+        auto key=L"Global\\Syntrel.commit."+std::to_wstring(id.dwVolumeSerialNumber)+L"."+
+                 std::to_wstring(id.nFileIndexHigh)+L"."+std::to_wstring(id.nFileIndexLow);
+        mutex.value=CreateMutexW(nullptr,FALSE,key.c_str());
+        if (!mutex.value) return error();
+        while (!tasks::cancelled()) {
+            auto result=WaitForSingleObject(mutex.value,tasks::cancellation?2:INFINITE);
+            if (result==WAIT_TIMEOUT) continue;
+            if (result!=WAIT_OBJECT_0 && result!=WAIT_ABANDONED) return error();
+            held=true;
+            // A writer may have died partway through an append.
+            return result==WAIT_ABANDONED?SYNTREL_FILE_IO_FAILURE:SYNTREL_FILE_OK;
+        }
+        return SYNTREL_FILE_UNAVAILABLE;
+    }
+};
+
+inline bool owned(HANDLE file,PrivateFile& security) {
+    alignas(SECURITY_DESCRIPTOR) BYTE buffer[sizeof(SECURITY_DESCRIPTOR)+SECURITY_MAX_SID_SIZE]{};
+    DWORD size=0;
+    PSID owner=nullptr;
+    BOOL inherited=FALSE;
+    return GetKernelObjectSecurity(file,OWNER_SECURITY_INFORMATION,buffer,sizeof buffer,&size) &&
+           GetSecurityDescriptorOwner(buffer,&owner,&inherited) && owner &&
+           EqualSid(owner,reinterpret_cast<TOKEN_USER*>(security.user)->User.Sid);
+}
+
+inline syntrel_file_status commit(const std::wstring& name,Blocks blocks,uint64_t size,uint64_t& remaining,
+                                  uint64_t expected,std::string_view prefix,bool replace) {
+    constexpr DWORD flags=FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS;
+    constexpr DWORD share=FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE;
+    const bool create=!expected && !replace && prefix.empty();
+    PrivateFile security;
+    if ((create || replace) && !security.prepare()) return SYNTREL_FILE_PERMISSION_DENIED;
+    BY_HANDLE_FILE_INFORMATION id{};
+    {
+        Handle probe;
+        probe.value=CreateFileW(name.c_str(),FILE_READ_ATTRIBUTES,share,create?&security.attributes:nullptr,
+                                create?OPEN_ALWAYS:OPEN_EXISTING,flags,nullptr);
+        if (probe.value==INVALID_HANDLE_VALUE) return error();
+        if (GetFileType(probe.value)!=FILE_TYPE_DISK) return SYNTREL_FILE_NOT_REGULAR;
+        if (!GetFileInformationByHandle(probe.value,&id)) return error();
+        if (id.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
+            return SYNTREL_FILE_NOT_REGULAR;
+    }
+    CommitLock lock;
+    if (auto status=lock.acquire(id);status!=SYNTREL_FILE_OK) return status;
+    Handle file;
+    DWORD access=GENERIC_WRITE|(prefix.empty()?0:GENERIC_READ);
+    file.value=CreateFileW(name.c_str(),access,FILE_SHARE_READ,nullptr,OPEN_EXISTING,flags,nullptr);
+    if (file.value==INVALID_HANDLE_VALUE)
+        return GetLastError()==ERROR_FILE_NOT_FOUND?SYNTREL_FILE_SIZE_CHANGED:error();
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file.value,&info)) return error();
+    if (info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
+        return SYNTREL_FILE_NOT_REGULAR;
+    if (!same_file(id,info) || ((uint64_t{info.nFileSizeHigh}<<32)|info.nFileSizeLow)!=expected ||
+        prefix.size()>expected) return SYNTREL_FILE_SIZE_CHANGED;
+    if (prefix.size()>remaining-size) return SYNTREL_FILE_BUDGET;
+    while (!prefix.empty()) {
+        char buffer[4096];
+        DWORD got=0;
+        auto status=receive(file,buffer,std::min(sizeof buffer,prefix.size()),got);
+        if (status!=SYNTREL_FILE_OK) return status;
+        if (remaining!=UINT64_MAX) remaining-=got;
+        if (!got || prefix.substr(0,got)!=std::string_view(buffer,got)) return SYNTREL_FILE_SIZE_CHANGED;
+        prefix.remove_prefix(got);
+    }
+    if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
+    if (!replace) {
+        if (size>INT64_MAX-expected) return SYNTREL_FILE_TOO_LARGE;
+        if (!seek(file,expected)) return error();
+        if (remaining!=UINT64_MAX) remaining-=size;
+        // Do not interrupt an append after its first bytes reach the log.
+        return send_blocks(file.value,blocks,true,false);
+    }
+    if (info.nNumberOfLinks!=1 || !owned(file.value,security)) return SYNTREL_FILE_PERMISSION_DENIED;
+    if (remaining!=UINT64_MAX) remaining-=size;
+    return publish(name,blocks,true,&file);
 }
 }

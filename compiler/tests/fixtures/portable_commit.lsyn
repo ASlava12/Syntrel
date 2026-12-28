@@ -1,0 +1,31 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, FileError]:
+    val path = args[0]
+    val mode = args[1]
+    if mode == "check":
+        assert files.append_bytes(path, b"abc", 0)?
+        assert not files.append_bytes(path, b"stale", 0)?
+        assert not files.replace_bytes(path, b"bad", 3, b"abcd")?
+        assert not files.replace_bytes(path, b"bad", 3, b"abd")?
+        assert files.append_bytes(path, [b"", b"\x00", b"x"], 3, b"abc")?
+        assert files.read_bytes(path)? == b"abc\x00x"
+        assert files.replace_bytes(path, [b"new", b"", b"!"], 5, b"abc")?
+        assert files.read_bytes(path)? == b"new!"
+        assert files.append_bytes(path, [], 4)?
+        return Ok(ExitStatus(0))
+    if args.length() > 2:
+        ignore stdout.write_line("ready")
+        var released = false
+        for part in stdin.chunks(1):
+            released = part? == b"x"
+            break
+        assert released
+    val ok = if mode == "create":
+        files.append_bytes(path, b"old", 0)?
+    elif mode == "append":
+        files.append_bytes(path, b"x", 3, b"old")?
+    else:
+        files.replace_bytes(path, [b"n", b"ew"], 3, b"old")?
+    if ok:
+        return Ok(ExitStatus(0))
+    return Ok(ExitStatus(3))
