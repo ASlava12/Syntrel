@@ -273,30 +273,59 @@ void find_any() {
     check(syntrel_blob_transfer(ctx.get(),nullptr,0,&blob,1)==SYNTREL_OK,"release input");
 }
 void scalar_cache() {
+    // Seed counts directly to exercise carries without billions of retains.
+    syntrel_blob node;
+    for (unsigned length:{0u,1u,2u,3u,128u}) {
+        node.data.assign(length,'x');
+        node.reset(length);
+        node.low=UINT32_MAX;
+        node.retain();
+        check(!node.low && node.high==1,"carry replaces any cached length");
+        node.remember(length);
+        check(node.high==1,"validation cannot overwrite high references");
+        node.retain();
+        check(!node.release() && !node.low && node.high==1,"low zero is not the final owner");
+        check(!node.release() && node.low==UINT32_MAX && node.high==0,"borrow restores low word");
+        node.remember(length);
+        check((node.high!=0)==(length>=3),"vacant word can cache again");
+        if (length<3) {
+            node.low=UINT32_MAX;
+            node.high=0x7fffffffu;
+            node.retain();
+            check(!node.low && node.high==0x80000000u && !node.release() &&
+                  node.high==0x7fffffffu,"tiny values keep the entire reference range");
+        }
+    }
+    node.reset(UINT64_MAX);
+    node.remember(UINT64_C(1)<<31);
+    check(node.cached_scalars()==UINT64_MAX,"unrepresentable counts stay uncached");
+    node.remember(INT32_MAX);
+    check(node.cached_scalars()==INT32_MAX && node.release(),"maximum cache entry");
+
     // Recycle both inline strings and heap buffers of the same size.
     for (size_t size:{8u,256u}) {
         auto owner=context(size,size);
         auto* c=owner.get();
         std::string bytes(size,'x');
         auto* first=make(c,bytes,true);
-        check(first && first->scalars==size,"validated Text publishes count");
+        check(first && first->cached_scalars()==size,"validated Text publishes count");
         check(!syntrel_blob_release_one(c,first),"release validated Text");
         bytes.back()=static_cast<char>(0xff);
         auto* invalid=make(c,bytes);
-        check(invalid==first && invalid->scalars==UINT64_MAX,"reuse clears cached count");
+        check(invalid==first && invalid->cached_scalars()==UINT64_MAX,"reuse clears cached count");
         for (int i=0;i<2;++i)
             check(syntrel_blob_utf8_error_offset(invalid)==size-1 &&
-                  invalid->scalars==UINT64_MAX,"invalid suffix never publishes prefix count");
+                  invalid->cached_scalars()==UINT64_MAX,"invalid suffix never publishes prefix count");
         check(!syntrel_blob_release_one(c,invalid),"release invalid Bytes");
         bytes.replace(size-2,2,"é");
         auto* valid=make(c,bytes);
-        check(valid && valid->scalars==UINT64_MAX && syntrel_blob_is_utf8(valid) &&
-              valid->scalars==size-1 && syntrel_blob_scalar_length(valid)==size-1,
+        check(valid && valid->cached_scalars()==UINT64_MAX && syntrel_blob_is_utf8(valid) &&
+              valid->cached_scalars()==size-1 && syntrel_blob_scalar_length(valid)==size-1,
               "successful decode publishes the scalar count on Bytes");
         check(syntrel_blob_live(c)==size && syntrel_blob_peak(c)==size &&
               !syntrel_blob_release_one(c,valid),"metadata leaves logical charge unchanged");
         auto* empty=make(c,"",true);
-        check(empty && empty->scalars==0 && syntrel_blob_scalar_length(empty)==0 &&
+        check(empty && empty->cached_scalars()==0 && syntrel_blob_scalar_length(empty)==0 &&
               !syntrel_blob_release_one(c,empty),"zero scalars is a known count");
     }
 }

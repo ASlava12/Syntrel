@@ -49,8 +49,7 @@ syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build,ui
     try {
         auto value=take_node(c,size);
         build(value->data);
-        value->scalars.store(scalars,std::memory_order_relaxed);
-        value->refs=1;
+        value->reset(scalars);
         value->next=c->head;
         if (c->head) c->head->previous=value.get();
         c->head=value.get();
@@ -71,7 +70,6 @@ void unlink(syntrel_blob_context* c,syntrel_blob* v) {
         return;
     }
     v->data.clear();
-    v->refs=0;
     v->previous=v->next=nullptr;
     if (small) c->spare[c->available++].reset(v);
     else c->buffers.put(std::unique_ptr<syntrel_blob>(v));
@@ -94,8 +92,8 @@ int32_t transfer_refs(syntrel_blob_context* c,syntrel_blob* const* acquire,syntr
         if (bytes>c->account.limit-post) return c->status=SYNTREL_BLOB_MEMORY;
         post+=bytes;
     }
-    for (uint64_t i=0;i<retained;++i) if (acquire[i]) ++acquire[i]->refs;
-    for (uint64_t i=0;i<dropped;++i) if (release[i] && --release[i]->refs==0) unlink(c,release[i]);
+    for (uint64_t i=0;i<retained;++i) if (acquire[i]) acquire[i]->retain();
+    for (uint64_t i=0;i<dropped;++i) if (release[i] && release[i]->release()) unlink(c,release[i]);
     c->account.live=post;c->account.peak=std::max(c->account.peak,post);
     return c->status=SYNTREL_OK;
 }
@@ -109,10 +107,10 @@ syntrel_blob* lang::detail::adopt_blob(syntrel_blob_context* context,std::string
     return create(context,bytes.size(),[&](std::string& data){data=std::move(bytes);},scalars);
 }
 static lang::utf8::Scan scan_blob(const syntrel_blob* value) {
-    auto known=value->scalars.load(std::memory_order_relaxed);
+    auto known=value->cached_scalars();
     if (known!=UINT64_MAX) return {static_cast<std::size_t>(known),{}};
     auto result=lang::utf8::scan(value->data);
-    if (!result.error) value->scalars.store(result.scalars,std::memory_order_relaxed);
+    if (!result.error) value->remember(result.scalars);
     return result;
 }
 extern "C" {
@@ -122,8 +120,8 @@ syntrel_blob_context* syntrel_blob_context_create(uint64_t maximum,uint64_t live
     if (c) {
         static const syntrel_payload_ops ops{
             [](const void* v){return syntrel_blob_payload(static_cast<const syntrel_blob*>(v));},
-            [](void* v){++static_cast<syntrel_blob*>(v)->refs;},
-            [](void* ctx,void* v){auto* p=static_cast<syntrel_blob*>(v);if (--p->refs==0) unlink(static_cast<syntrel_blob_context*>(ctx),p);}
+            [](void* v){static_cast<syntrel_blob*>(v)->retain();},
+            [](void* ctx,void* v){auto* p=static_cast<syntrel_blob*>(v);if (p->release()) unlink(static_cast<syntrel_blob_context*>(ctx),p);}
         };
         c->domain={c,&c->account,&ops,maximum};
     }
