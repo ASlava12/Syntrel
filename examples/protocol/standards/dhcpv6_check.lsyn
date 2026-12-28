@@ -1,0 +1,35 @@
+import dhcpv6
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val elapsed = dhcpv6.DhcpOption(8, dhcpv6.Value.ElapsedTime(513))
+    val other = dhcpv6.DhcpOption(65000, dhcpv6.Value.Other(b"\x00\xffx"))
+    val rapid = dhcpv6.DhcpOption(14, dhcpv6.Value.RapidCommit)
+    val message = dhcpv6.Message(dhcpv6.Header(1, 0xabcdef), [elapsed, other, rapid])
+    val raw = dhcpv6.encode(message).value_or(b"")
+    assert dhcpv6.decode(raw, 0) == Ok(message)
+    assert dhcpv6.scan_DhcpOption(raw, 4, 6) == Ok(Some((elapsed, 10)))
+    assert dhcpv6.scan_DhcpOption(raw, 10, 7) == Ok(Some((other, 17)))
+    assert dhcpv6.scan_DhcpOption(raw, 17, 4) == Ok(Some((rapid, 21)))
+    assert dhcpv6.scan_DhcpOption(b"\x00\x07\x00\x01\xff") == Ok(Some((dhcpv6.DhcpOption(7, dhcpv6.Value.Preference(255)), 5)))
+    for i in range(0 as UInt[64], 7 as UInt[64]):
+        assert dhcpv6.scan_DhcpOption(raw[10:10 + i]) == Ok(None)
+        assert dhcpv6.scan_DhcpOption(raw, 10, i) == Err(dhcpv6.DhcpOptionReadError.TooLarge)
+    assert dhcpv6.scan_DhcpOption(b"\x00\x08\xff\xff") == Err(dhcpv6.DhcpOptionReadError.InvalidSize)
+    assert dhcpv6.scan_DhcpOption(b"\x00\x08\x00\x02") == Ok(None)
+    assert dhcpv6.scan_DhcpOption(b"\x00\x08\x00\x01x" + raw) == Err(dhcpv6.DhcpOptionReadError.InvalidSize)
+    assert dhcpv6.scan_DhcpOption(b"\x00\x0e\x00\x01x") == Err(dhcpv6.DhcpOptionReadError.InvalidSize)
+    assert dhcpv6.encode_DhcpOption(dhcpv6.DhcpOption(8, dhcpv6.Value.Other(b"ab"))) == None
+    assert dhcpv6.encode_DhcpOption(dhcpv6.DhcpOption(9, dhcpv6.Value.ElapsedTime(1))) == None
+    assert dhcpv6.decode(raw + b"\x00") == Err(dhcpv6.Fault.Invalid)
+    val relay = dhcpv6.encode_RelayHeader(dhcpv6.RelayHeader(12, 0, 0, 1)).value_or(b"")
+    val child = dhcpv6.encode_DhcpOption(dhcpv6.DhcpOption(9, dhcpv6.Value.Relay(raw))).value_or(b"")
+    assert dhcpv6.decode(relay) == Err(dhcpv6.Fault.Invalid)
+    assert dhcpv6.decode(relay + child + child) == Err(dhcpv6.Fault.Invalid)
+    var wrapped = raw
+    for i in range(0, 3):
+        wrapped = relay + dhcpv6.encode_DhcpOption(dhcpv6.DhcpOption(9, dhcpv6.Value.Relay(wrapped))).value_or(b"")
+    assert dhcpv6.decode(wrapped, 3) == Ok(message)
+    assert dhcpv6.decode(wrapped, 2) == Err(dhcpv6.Fault.Depth)
+    stdout.write_bytes(raw + relay + child)?
+    return Ok(ExitStatus(0))

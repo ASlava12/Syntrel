@@ -401,3 +401,17 @@ public struct Sample:
 '''
     compare(fixed, fixed.replace("    value:", "    @uleb128\n    value:"),
             4, "REVIEW sensor::Sample", "serialization")
+
+    tagged = '''module sensor
+public enum Reading:
+    Temperature(value: Int[16])
+    Other(data: Bytes)
+@derive(BinaryHeader)
+public struct Sample:
+    kind: UInt[8]
+    @switch(kind, 1: Temperature, _: Other)
+    @length(UInt[8])
+    value: Reading
+'''
+    compare(tagged, tagged.replace("1: Temperature", "2: Temperature"),
+            4, "REVIEW sensor::Sample", "serialization")

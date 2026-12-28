@@ -374,6 +374,7 @@
 - В `BinaryHeader` добавлены [вычисляемые размеры](examples/protocol/README.md#вычисляемый-размер), примеры IPv4 и UDP и отдельный кодек кадров HTTP/2 в Edge. В исчерпывающий `match` по сгенерированному `TReadError` нужно добавить вариант `InvalidSize` (ADR 753).
 - В `BinaryHeader` атрибут `@length` поддерживает списки с размером в байтах, включая записи переменной длины. В Edge добавлен [кодек HTTP/2 SETTINGS](examples/edge/http/http2/settings.lsyn) (ADR 754).
 - Добавлен [`@uleb128`](examples/protocol/README.md#целые-переменной-длины) для полей `BinaryHeader`, включая длину пакета MQTT 5 (ADR 755).
+- В `BinaryHeader` добавлен [выбор варианта по коду](examples/protocol/README.md#выбор-варианта-по-коду) через `@switch`. Пример DHCPv6 сохраняет неизвестные опции прямых сообщений (ADR 756).
 
 ## 0.3.2 · 25 декабря 2026
 

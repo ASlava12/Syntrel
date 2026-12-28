@@ -81,6 +81,30 @@ struct Wire:
 
 [Каталог стандартов](standards/README.md) показывает реальные раскладки NTPv4, DNS, SOCKS5 и WebSocket.
 
+### Выбор варианта по коду
+
+Для записи вида «код, длина, данные» опишите варианты данных в `enum`. В [DHCPv6](standards/dhcpv6.lsyn) опция 7 содержит один байт, опция 8 — два байта, а у опции 14 нет данных.
+
+```lsyn
+public enum Value:
+    Preference(priority: UInt[8])
+    ElapsedTime(hundredths: UInt[16])
+    Relay(message: Bytes)
+    RapidCommit
+    Other(data: Bytes)
+
+@derive(BinaryHeader)
+public struct DhcpOption:
+    code: UInt[16]
+    @switch(code, 7: Preference, 8: ElapsedTime, 9: Relay, 14: RapidCommit, _: Other)
+    @length(UInt[16])
+    value: Value
+```
+
+Первый аргумент `@switch` указывает на ранее прочитанный `UInt`, в том числе через путь к полю. Каждому коду сопоставьте один вариант. Вариант после `_:` принимает `Bytes` и хранит неизвестные данные. Сам код остаётся в поле `code`. Запись `DhcpOption(8, Value.Other(bytes))` вернёт `None`, поскольку код 8 требует `ElapsedTime`.
+
+Длину можно взять из поля через `@length(header.size)` либо записать отдельным префиксом. Если известный вариант требует фиксированное число байтов, сканер отклонит неверный размер сразу после чтения длины. [Запускаемый пример](standards/dhcpv6_check.lsyn) проверяет неизвестную опцию между двумя известными и ограничение глубины ретрансляции.
+
 ### Целые переменной длины
 
 В [MQTT 5](standards/mqtt.lsyn) длина оставшейся части пакета занимает от одного до четырёх байтов. Ширина типа задаёт предел значения, а `@uleb128` выбирает кодировку.

@@ -23,6 +23,9 @@ struct HeaderSize {
 
 struct HeaderField {
     bool little{},uleb128{};
+    std::string discriminator;
+    std::map<std::uint64_t,std::string> cases;
+    std::string fallback;
     HeaderSize length,count;
     std::optional<std::pair<std::string,std::uint64_t>> when;
 };
@@ -33,6 +36,7 @@ struct HeaderField {
 inline std::string binary_header_source(hir::StructureDefinition& decl,
                                         const std::vector<HeaderField>& options,
                                         const std::optional<std::string>& magic,
+                                        const std::vector<hir::EnumDefinition>& enums,
                                         const auto& resolve) {
     if (decl.fields.empty() || !decl.generic_parameters.empty() || !decl.invariants.empty() || decl.noncopyable)
         throw Diagnostic("E_DERIVE","BinaryHeader requires a nonempty plain structure",decl.span);
@@ -166,6 +170,73 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 write+="    if "+measured+" != "+n+":\n        return None\n";
             }
         };
+        if (!opt.discriminator.empty()) {
+            if (!opt.length || opt.count || optional || free!=8 || type.kind!=TypeKind::Named ||
+                !type.type_arguments.empty())
+                reject("@switch requires @length and a mandatory byte-aligned enum field");
+            const auto& ty=type.nominal;
+            auto enumeration=std::find_if(enums.begin(),enums.end(),[&](const auto& e){return e.name==ty;});
+            if (enumeration==enums.end() || !enumeration->generic_parameters.empty())
+                reject("@switch requires a non-generic enum declared in this module");
+            decl.binary_switches.push_back(i);
+            auto& descriptor=decl.binary_layout.back();
+            descriptor+=" switch "+opt.discriminator;
+            const auto source=selector(opt.discriminator,opt.cases.rbegin()->first);
+            const auto tag="value."+opt.discriminator, body="body"+id, n="n"+id;
+            std::string branches;
+            const auto need_data="            if "+n+" > data.byte_length() - cursor:\n                return Ok(None)\n";
+            std::map<std::string,bool> used;
+            write+="    val "+body+" = match "+member+":\n";
+            auto branch=[&](const std::string& code,const std::string& variant,bool fallback) {
+                auto it=std::find_if(enumeration->variants.begin(),enumeration->variants.end(),
+                                     [&](const auto& item){return item.name==variant;});
+                if (it==enumeration->variants.end() || !used.emplace(variant,true).second)
+                    reject("unknown or repeated @switch variant '"+variant+"'");
+                const auto& fields=it->fields;
+                if (fields.size()>1 || (fallback && (fields.empty() || fields.front().type.kind!=TypeKind::Bytes)))
+                    reject("@switch variants take at most one value and fallback requires Bytes");
+                const auto ctor=ty+"."+variant;
+                descriptor+=" "+code+":"+variant;
+                branches+="        case "+code+":\n";
+                write+="        case "+ctor+(fields.empty()?"":"(payload)")+":\n";
+                if (fallback) {
+                    // Unknown payloads must not bypass the checks for known tags.
+                    for (const auto& entry:opt.cases)
+                        write+="            if "+tag+" == "+std::to_string(entry.first)+":\n                return None\n";
+                } else write+="            if "+tag+" != "+code+":\n                return None\n";
+                auto exact=[&](unsigned width) {
+                    branches+="            if "+n+" != "+std::to_string(width)+":\n"
+                              "                return Err("+error+".InvalidSize)\n";
+                };
+                if (fields.empty()) {
+                    exact(0);
+                    branches+="            "+ctor+"\n";
+                    write+="            b\"\"\n";
+                    return;
+                }
+                const auto& payload=fields.front().type;
+                descriptor+="("+payload.display()+")";
+                if (payload.kind==TypeKind::Bytes) {
+                    branches+=need_data+"            "+ctor+"(data[cursor:cursor + "+n+"])\n";
+                    write+="            payload\n";
+                } else if (payload.is_fixed_integer() && payload.overflow==OverflowPolicy::Checked &&
+                           payload.bits>=8 && payload.bits%8==0) {
+                    exact(payload.bits/8);
+                    branches+=need_data+"            val number = data.read_"+order+"_at::["+payload.display()+
+                              "](cursor).ok_or("+error+".InvalidSize)?\n            "+ctor+"(number)\n";
+                    write+="            payload.to_"+order+"_bytes()\n";
+                } else reject("@switch expects Bytes, a byte-aligned integer or an empty variant");
+            };
+            for (const auto& [code,variant]:opt.cases) branch(std::to_string(code),variant,false);
+            branch("_",opt.fallback,true);
+            if (used.size()!=enumeration->variants.size()) reject("@switch must cover every enum variant");
+            emit_size(opt.length,body+".byte_length()");
+            budget(n,"    ");
+            read+="    if "+n+" > ~cursor:\n        return Err("+error+".TooLarge)\n"
+                  "    val "+v+" = match "+source+":\n"+branches+"    cursor += "+n+"\n";
+            part(body);
+            continue;
+        }
         auto begin_optional=[&] {
             const auto& [key,expected]=*opt.when;
             const auto source=selector(key,expected);

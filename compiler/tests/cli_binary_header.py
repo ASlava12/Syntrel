@@ -479,3 +479,63 @@ function main() -> Result[ExitStatus, ConsoleError]:
                     + "".join(checks) + "    return Ok(ExitStatus(0))\n")
     for mode in ("start", "start-jit"):
         assert subprocess.check_output([cli, mode, case]) == expected
+
+    # DHCPv6 wire layout, independent of the generated enum mapping.
+    dhcp = (bytes.fromhex("01 ab cd ef") + struct.pack("!HHH", 8, 2, 513)
+            + struct.pack("!HH3sHH", 65000, 3, b"\x00\xffx", 14, 0))
+    relay = bytes([12, 0]) + bytes(31) + b"\x01" + struct.pack("!HH", 9, len(dhcp))
+    modes(examples / "protocol/standards/dhcpv6_check.lsyn", dhcp + relay + dhcp)
+
+    switch = r'''@derive(BinaryHeader)
+struct Meta:
+    kind: UInt[8]
+    size: UInt[8]
+
+enum Value:
+    Number(x: Int[24])
+    Raw(data: Bytes)
+
+@derive(BinaryHeader)
+struct Item:
+    header: Meta
+    @switch(header.kind, 1: Number, _: Raw)
+    @little_endian
+    @length(header.size)
+    data: Value
+
+@derive(BinaryHeader)
+struct Table:
+    @length(UInt[8])
+    items: List[Item]
+'''
+    case.write_text(switch + r'''
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val first = Item(Meta(1, 3), Value.Number(-2))
+    val other = Item(Meta(3, 0), Value.Raw(b""))
+    val table = Table([first, other])
+    val raw = encode_Table(table).value_or(b"")
+    assert scan_Table(raw) == Ok(Some((table, 8)))
+    assert scan_Table(b"\x04\x01\x03\xfe\xff\xff") == Err(TableReadError.InvalidSize)
+    assert encode_Item(Item(Meta(1, 4), Value.Number(0))) == None
+    assert encode_Item(Item(Meta(1, 3), Value.Raw(b"abc"))) == None
+    stdout.write_bytes(raw)?
+    return Ok(ExitStatus(0))
+''')
+    modes(case, bytes.fromhex("07 0103 feffff 0300"))
+    for bad in [
+        switch.replace("1: Number", "256: Number"),
+        switch.replace("1: Number", "1: Number, 1: Raw"),
+        switch.replace("1: Number", "1: Number, 2: Number"),
+        switch.replace("1: Number", "1: Missing"),
+        switch.replace(", _: Raw", ""),
+        switch.replace("header.kind", "header.bad"),
+        switch.replace("data: Bytes", "data: UInt[8]"),
+        switch.replace("x: Int[24]", "x: UInt[3]"),
+        switch.replace("    @length(header.size)\n", ""),
+        switch.replace("    Number(", "    Extra\n    Number("),
+        switch.replace("data: Value", "data: Meta"),
+    ]:
+        case.write_text(bad)
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (bad, result.stderr)

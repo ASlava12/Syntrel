@@ -2767,13 +2767,13 @@ public:
                 if (field->kind!=TypeKind::Unsigned || field->bits>64 || field->overflow!=OverflowPolicy::Checked)
                     fail("E_DERIVE","expected mandatory UInt field at '"+selector.path+"'",selector.span);
                 if (selector.expected && field->bits<64 && *selector.expected>=(std::uint64_t{1}<<field->bits))
-                    fail("E_DERIVE","@when value does not fit '"+selector.path+"'",selector.span);
+                    fail("E_DERIVE","selector value does not fit '"+selector.path+"'",selector.span);
             }
             std::map<std::string_view,std::size_t> indices;
             for (std::size_t i=0;i<decl.fields.size();++i) indices.emplace(decl.fields[i].name,i);
             for (std::size_t i=0;i<decl.fields.size();++i) {
                 const auto& field=decl.fields[i];
-                if (!decl.binary_layout.empty()) {
+                if (!decl.binary_layout.empty() && std::find(decl.binary_switches.begin(),decl.binary_switches.end(),i)==decl.binary_switches.end()) {
                     const bool optional=field.type.kind==TypeKind::Named && field.type.nominal=="Option";
                     const auto& raw=optional?field.type.type_arguments.at(0):
                         field.type.is_list()?field.type.elements.front():field.type;

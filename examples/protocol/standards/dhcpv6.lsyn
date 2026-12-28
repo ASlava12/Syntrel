@@ -1,0 +1,87 @@
+module dhcpv6
+
+# RFC 9915 section 21. Preserve options outside this profile byte for byte.
+public enum Value:
+    Preference(priority: UInt[8])
+    ElapsedTime(hundredths: UInt[16])
+    Relay(message: Bytes)
+    RapidCommit
+    Other(data: Bytes)
+
+@derive(BinaryHeader)
+public struct DhcpOption:
+    code: UInt[16]
+    @switch(code, 7: Preference, 8: ElapsedTime, 9: Relay, 14: RapidCommit, _: Other)
+    @length(UInt[16])
+    value: Value
+
+@derive(BinaryHeader)
+public struct Header:
+    kind: UInt[8]
+    transaction: UInt[24]
+
+@derive(BinaryHeader)
+public struct RelayHeader:
+    kind: UInt[8]
+    hops: UInt[8]
+    link: UInt[128]
+    peer: UInt[128]
+
+public struct Message:
+    header: Header
+    options: List[DhcpOption]
+
+public enum Fault:
+    Invalid
+    Depth
+
+## The datagram defines the end of the option sequence.
+public function options(borrow data: Bytes, start: UInt[64] = 0) -> Result[List[DhcpOption], Fault]:
+    if start > data.byte_length():
+        return Err(Fault.Invalid)
+    var cursor = start
+    var entries: List[DhcpOption] = []
+    while cursor < data.byte_length():
+        val (item, next) = scan_DhcpOption(data, cursor).map_error(_ => Fault.Invalid)?.ok_or(Fault.Invalid)?
+        entries.append(item)
+        cursor = next
+    return Ok(entries)
+
+## Follow a chain of Relay Message options without recursive calls.
+## The depth budget counts envelopes, independently of the hop-count field.
+public function decode(borrow data: Bytes, max_depth: UInt[8] = 9) -> Result[Message, Fault]:
+    var raw = data
+    var depth: UInt[8] = 0
+    while true:
+        val kind = raw.get(0).ok_or(Fault.Invalid)?
+        if kind != 12 and kind != 13:
+            break
+        if depth >= max_depth:
+            return Err(Fault.Depth)
+        val (_, start) = read_RelayHeader(raw).ok_or(Fault.Invalid)?
+        val entries = options(raw, start)?
+        var child: Option[Bytes] = None
+        for item in entries:
+            match item.value:
+                case Value.Relay(message):
+                    if child.is_some():
+                        return Err(Fault.Invalid)
+                    child = Some(message)
+                case _:
+                    pass
+        raw = child.ok_or(Fault.Invalid)?
+        depth += 1
+    val (header, end) = read_Header(raw).ok_or(Fault.Invalid)?
+    if header.kind == 0:
+        return Err(Fault.Invalid)
+    return Ok(Message(header, options(raw, end)?))
+
+## Encode a direct message. Relay envelopes are not reconstructed.
+public function encode(borrow message: Message) -> Option[Bytes]:
+    val kind = message.header.kind
+    if kind == 0 or kind == 12 or kind == 13:
+        return None
+    var parts: List[Bytes] = [encode_Header(message.header)?]
+    for item in message.options:
+        parts.append(encode_DhcpOption(item)?)
+    return Some(b"".join(parts))

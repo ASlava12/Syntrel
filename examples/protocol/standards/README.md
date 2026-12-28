@@ -8,6 +8,7 @@
 | [IPv6, RFC 8200 §3](https://www.rfc-editor.org/rfc/rfc8200.html#section-3) | [Пакет IPv6](ipv6.lsyn) с заголовком 40 байт и проверкой длины данных | Разбор заголовков расширений, сборка фрагментов, джамбограммы |
 | [IPv4, RFC 791 §3.1](https://www.rfc-editor.org/rfc/rfc791.html#section-3.1) | [Пакет](ipv4.lsyn) с переменной длиной заголовка, опциями и данными | Содержимое опций, проверка контрольной суммы и сборка фрагментов |
 | [UDP, RFC 768](https://www.rfc-editor.org/rfc/rfc768.html) | [Датаграмма](udp.lsyn) с длиной, включающей заголовок | Проверка контрольной суммы, джамбограммы |
+| [DHCPv6, RFC 9915 §§8, 9, 21](https://www.rfc-editor.org/rfc/rfc9915.html#section-21) | [Заголовки и опции](dhcpv6.lsyn) Preference, Elapsed Time, Relay Message и Rapid Commit. Остальные опции сохраняются как байты. Декодер снимает оболочки ретрансляции с лимитом глубины | Проверка набора опций для каждого сообщения, восстановление цепочки ретрансляции и состояние аренды |
 | [MQTT 5.0, §1.5.5 и §2.1](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html) | [Границы пакета](mqtt.lsyn), обязательные флаги, Remaining Length, PINGREQ и PINGRESP | Переменные заголовки, свойства, содержимое PUBLISH и состояние сеанса |
 | [HTTP/2, RFC 9113 §4.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-4.1) | [Кадр Edge](../../edge/http/http2/frame.lsyn) с лимитом полезной нагрузки, [SETTINGS и ACK](../../edge/http/http2/settings.lsyn) по [§6.5](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5) | Другие типы кадров, HPACK, управление потоками и соединением |
 | [RTCP, RFC 3550 §6.4](https://www.rfc-editor.org/rfc/rfc3550.html#section-6.4) | [Отдельные отчёты SR и RR](rtcp.lsyn) с блоками статистики и меткой времени NTP | Дополнение, расширения профиля, другие типы пакетов и проверка состава всей датаграммы |
@@ -28,6 +29,7 @@ build-lsyn/compiler/syntrel start examples/protocol/standards/sizes_check.lsyn |
 build-lsyn/compiler/syntrel start examples/protocol/standards/paths_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/protocol/standards/lengths_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/protocol/standards/mqtt_check.lsyn | hexdump -C
+build-lsyn/compiler/syntrel start examples/protocol/standards/dhcpv6_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/edge/http/http2/check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/edge/http/http2/settings_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/edge/http/websocket/check.lsyn

@@ -282,6 +282,7 @@ struct StructureDefinition {
     // Canonical BinaryHeader attributes, in wire order. Empty without the derive.
     std::vector<std::string> binary_layout{};
     std::vector<BinarySelector> binary_selectors{};
+    std::vector<std::size_t> binary_switches{};
 };
 struct VariantDefinition {
     std::string name;

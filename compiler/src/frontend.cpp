@@ -1859,6 +1859,29 @@ class Parser {
             };
             while (take("@")) {
                 auto attribute=name();
+                if (header && attribute.text=="switch") {
+                    auto& opt=header->back();
+                    if (!opt.discriminator.empty()) fail("E_DERIVE","duplicate @switch",attribute);
+                    require("(");
+                    opt.discriminator=path(name()).text;
+                    while (take(",")) {
+                        if (take("_")) {
+                            require(":");
+                            if (!opt.fallback.empty()) fail("E_DERIVE","duplicate fallback",attribute);
+                            opt.fallback=name().text;
+                        } else {
+                            auto tag=header_constant("@switch");
+                            require(":");
+                            if (!opt.cases.emplace(tag,std::string(name().text)).second)
+                                fail("E_DERIVE","duplicate @switch tag",attribute);
+                        }
+                    }
+                    require(")");
+                    if (opt.cases.empty() || opt.fallback.empty())
+                        fail("E_DERIVE","@switch requires at least one tag and a _: fallback",attribute);
+                    end_line();
+                    continue;
+                }
                 if (header && attribute.text=="when") {
                     auto& when=header->back().when;
                     if (when) fail("E_DERIVE","duplicate @when",attribute);
@@ -2237,7 +2260,7 @@ public:
                 if (added) unit->imports.push_back({import.module,{}, {q->second,import.local.span}});
                 return key+"."+import.member->text;
             };
-            auto source=binary_header_source(decl,pending.options,pending.magic,resolve);
+            auto source=binary_header_source(decl,pending.options,pending.magic,out.enums,resolve);
             hir::Program generated;
             Parser parser(source,file_,limits_);
             // Use the declaring module for name lookup and anchor generated
