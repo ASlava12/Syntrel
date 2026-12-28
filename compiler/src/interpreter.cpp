@@ -1337,22 +1337,25 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 case Op::SkipAnyByte:
                 case Op::FindAnyByte:
                     if (inst.literal) {
-                        auto start=args.size()==2?args[1]->bits.getZExtValue():0;
-                        auto offset=std::min<std::uint64_t>(start,a.data.size());
+                        auto start=args.size()>=2?args[1]->bits.getZExtValue():0;
+                        auto end=args.size()==3?args[2]->bits.getZExtValue():a.data.size();
+                        if (end>a.data.size()) end=inst.op==Op::SkipAnyByte?a.data.size():0;
+                        auto offset=std::min<std::uint64_t>(start,end);
                         const auto& table=inst.literal->data.bytes();
                         const bool skip=inst.op==Op::SkipAnyByte;
                         const auto& bytes=a.data.bytes();
-                        while (offset<bytes.size() && table[static_cast<unsigned char>(bytes[offset])]==skip)
+                        while (offset<end && table[static_cast<unsigned char>(bytes[offset])]==skip)
                             ++offset;
                         auto index=Value::integer(Type::natural(64),llvm::APInt(64,offset));
                         if (skip) bind(frame,inst.result.id,std::move(index),budget,inst.span);
-                        else bind(frame,inst.result.id,offset==a.data.size()?Value::variant(inst.result.type,0,{}):
+                        else bind(frame,inst.result.id,offset==end?Value::variant(inst.result.type,0,{}):
                                   Value::variant(inst.result.type,1,{std::move(index)}),budget,inst.span);
                         break;
                     }
                     if (inst.op==Op::SkipAnyByte) {
-                        auto start=args.size()==3?args[2]->bits.getZExtValue():0;
-                        auto end=sequence::skip_any_byte(a.data,args[1]->data,start);
+                        auto start=args.size()>=3?args[2]->bits.getZExtValue():0;
+                        auto stop=args.size()==4?args[3]->bits.getZExtValue():a.data.size();
+                        auto end=sequence::skip_any_range(a.data,args[1]->data,start,stop);
                         bind(frame,inst.result.id,Value::integer(inst.result.type,llvm::APInt(64,end)),budget,inst.span);
                         break;
                     }
@@ -1364,7 +1367,9 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     auto bound=args.size()>pos?args[pos]->bits.getZExtValue():(reverse?a.data.size():0);
                     auto search=reverse?sequence::rfind_bytes:inst.op==Op::FindBytes?sequence::find_bytes:sequence::find_any_byte;
                     auto hit=args.size()==pos+2?
-                        sequence::find_range(a.data,pattern,bound,args[pos+1]->bits.getZExtValue(),reverse):
+                        (inst.op==Op::FindAnyByte?
+                            sequence::find_any_range(a.data,pattern,bound,args[pos+1]->bits.getZExtValue()):
+                            sequence::find_range(a.data,pattern,bound,args[pos+1]->bits.getZExtValue(),reverse)):
                         a.type.is_text()?sequence::find_text_offset(a.data,pattern,bound,reverse):
                                               search(a.data,pattern,bound);
                     auto result=hit?Value::variant(inst.result.type,1,{Value::integer(Type::natural(64),llvm::APInt(64,*hit))}):

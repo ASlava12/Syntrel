@@ -462,8 +462,14 @@ syntrel_blob* syntrel_blob_json_read(syntrel_blob_context* c,const syntrel_blob*
     if (value) *next=token->next;
     return value;
 }
+uint64_t syntrel_blob_skip_any_range(const syntrel_blob* v,const syntrel_blob* set,uint64_t start,uint64_t stop) {
+    return lang::sequence::skip_any_range(v->view(),set->view(),start,stop);
+}
 uint64_t syntrel_blob_skip_any(const syntrel_blob* v,const syntrel_blob* values,uint64_t start) {
     return lang::sequence::skip_any_byte(v->view(),values->view(),start);
+}
+uint64_t syntrel_blob_find_any_range(const syntrel_blob* v,const syntrel_blob* set,uint64_t start,uint64_t stop) {
+    return lang::sequence::find_any_range(v->view(),set->view(),start,stop).value_or(UINT64_MAX);
 }
 uint64_t syntrel_blob_find_any(const syntrel_blob* v,const syntrel_blob* needles,uint64_t start) {
     return lang::sequence::find_any_byte(v->view(),needles->view(),start).value_or(UINT64_MAX);

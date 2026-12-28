@@ -226,7 +226,9 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_blob_find_text_offset);
         REGISTER(syntrel_blob_rfind);
         REGISTER(syntrel_blob_find_any);
+        REGISTER(syntrel_blob_find_any_range);
         REGISTER(syntrel_blob_skip_any);
+        REGISTER(syntrel_blob_skip_any_range);
         REGISTER(syntrel_blob_json_quote);
         REGISTER(syntrel_blob_json_read);
         REGISTER(syntrel_blob_count_byte);

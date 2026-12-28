@@ -1293,8 +1293,8 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         expect(inst.result.type,Type::option(Type::tuple({Type::text(),Type::natural(64)})),s);break;
     case Op::FindAnyByte: case Op::SkipAnyByte:
         if (inst.literal) {
-            if (args.size()==2) expect(args[1],Type::natural(64),s);
-            else arity(1);
+            if (args.empty() || args.size()>3) arity(1);
+            for (std::size_t i=1;i<args.size();++i) expect(args[i],Type::natural(64),s);
             expect(args[0],Type::bytes(),s);
             expect(inst.literal->type,Type::bytes(),s);
             if (!inst.literal->well_formed() || inst.literal->data.size()!=256 ||
@@ -1304,8 +1304,8 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
             expect(inst.result.type,inst.op==Op::SkipAnyByte?Type::natural(64):Type::option(Type::natural(64)),s);
             break;
         }
-        if (args.size()==3) expect(args[2],Type::natural(64),s);
-        else arity(2);
+        if (args.size()<2 || args.size()>4) arity(2);
+        for (std::size_t i=2;i<args.size();++i) expect(args[i],Type::natural(64),s);
         expect(args[0],Type::bytes(),s);expect(args[1],Type::bytes(),s);
         expect(inst.result.type,inst.op==Op::SkipAnyByte?Type::natural(64):Type::option(Type::natural(64)),s);break;
     case Op::CountByte:

@@ -5,6 +5,35 @@ function blocks(raw: Bytes, allowed: Bytes, delimiters: Bytes):
     assert raw.skip_any(b"\x00\x01\xfe\xff", 18446744073709551615) == raw.byte_length()
     assert raw.find_any(b"\x7e\x7f", 18446744073709551615) == None
 
+function windows(raw: Bytes, allowed: Bytes, delimiters: Bytes):
+    val size = raw.byte_length()
+    val max = 18446744073709551615 as UInt[64]
+    assert raw.find_any(delimiters, 0, max) == None
+    assert raw.find_any(b"\x7e\x80", 0, max) == None
+    assert raw.skip_any(allowed, 0, max) == 33
+    assert raw.skip_any(b"abc", 0, max) == 33
+    assert raw.skip_any(b"abc", max, 1) == 1
+    assert raw.find_any(delimiters, max, 1) == None
+    assert raw.skip_any(b"", 2, 4) == 2
+    assert raw.find_any(b"", 2, 4) == None
+    assert raw.find_any(b"\x80", 0, 33) == None
+    assert raw.find_any(b"\x80", 1, 34) == Some(33 as UInt[64])
+    for start in range(0 as UInt[64], 36):
+        for stop in range(0 as UInt[64], size + 1):
+            var pos = start
+            if pos > stop:
+                pos = stop
+            while pos < stop and raw[pos] != 128 and raw[pos] != 126:
+                pos += 1
+            assert raw.skip_any(b"abc", start, stop) == pos
+            assert raw.skip_any(allowed, start, stop) == pos
+            val hit = if pos == stop:
+                None
+            else:
+                Some(pos)
+            assert raw.find_any(b"\x7e\x80", start, stop) == hit
+            assert raw.find_any(delimiters, start, stop) == hit
+
 @entry
 function main() -> ExitStatus:
     var run = b"\x00\xff\x01\xfe"
@@ -21,6 +50,7 @@ function main() -> ExitStatus:
     var letters = b"abc"
     for i in range(0, 5):
         letters = letters + letters
+    windows(letters[:33] + b"\x80" + letters[:16] + b"~", b"abc", b"\x7e\x80")
     for lane in range(0 as UInt[64], 16):
         for base in range(0 as UInt[64], 16):
             val begin = base + 16

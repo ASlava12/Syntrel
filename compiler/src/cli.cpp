@@ -1243,8 +1243,8 @@ public:
         if (member=="join") return "(parts: List["+type.display()+"]) -> "+type.display();
         if (member=="rfind") return "(pattern: Bytes[, stop: UInt[64]]) -> Option[UInt[64]]\nBytes.rfind(pattern: Bytes, start: UInt[64], stop: UInt[64]) -> Option[UInt[64]]\nLast complete match in [start, stop). Defaults to the whole input.";
         if (member=="find") return "(pattern: Bytes[, start: UInt[64]]) -> Option[UInt[64]]\nBytes.find(pattern: Bytes, start: UInt[64], stop: UInt[64]) -> Option[UInt[64]]";
-        if (member=="skip_any") return "(values: Bytes[, start: UInt[64]]) -> UInt[64]\nFirst byte outside values at or after start, or the byte length.";
-        if (member=="find_any") return "(values: Bytes[, start: UInt[64]]) -> Option[UInt[64]]";
+        if (member=="skip_any") return "(values: Bytes[, start: UInt[64][, stop: UInt[64]]]) -> UInt[64]\nFirst byte outside values in [start, stop), or stop capped at the byte length.";
+        if (member=="find_any") return "(values: Bytes[, start: UInt[64][, stop: UInt[64]]]) -> Option[UInt[64]]\nFirst matching byte in [start, stop). Invalid ranges give None.";
         if (member=="code_point") return "() -> UInt[32]";
         if (member=="to_text") return "() -> Text";
         return " (builtin)";

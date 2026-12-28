@@ -938,7 +938,7 @@ private:
                 for (unsigned char c:e.args[1].literal->data.bytes()) table[c]=1;
                 std::vector<Slot> args;
                 args.push_back(argument_value(e.args[0],args));
-                if (e.args.size()==3) args.push_back(argument_value(e.args[2],args));
+                for (std::size_t i=2;i<e.args.size();++i) args.push_back(argument_value(e.args[i],args));
                 auto result=operation(opcode(e.kind),e.type,args,e.span);
                 output_.blocks.at(state_.block).instructions.back().literal=Value::blob(Type::bytes(),std::move(table));
                 return result;

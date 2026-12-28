@@ -126,6 +126,16 @@ inline std::uint64_t skip_any_byte(std::string_view data,std::string_view values
     return i;
 }
 
+inline std::optional<std::uint64_t> find_any_range(std::string_view data,std::string_view values,
+                                                   std::uint64_t start,std::uint64_t stop) {
+    if (stop>data.size()) return std::nullopt;
+    return find_any_byte(data.substr(0,stop),values,start);
+}
+inline std::uint64_t skip_any_range(std::string_view data,std::string_view values,
+                                    std::uint64_t start,std::uint64_t stop) {
+    return skip_any_byte(data.substr(0,std::min<std::uint64_t>(stop,data.size())),values,start);
+}
+
 // Two-Way substring search. The critical cut and period let us skip already
 // matched bytes without allocating a table proportional to the pattern.
 // The caller chooses forward or reverse iterators and handles lengths 0

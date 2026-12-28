@@ -6276,7 +6276,7 @@ private:
             const bool reverse=input.name=="rfind" || input.name=="rfind_byte_offset";
             const auto pattern=receiver.type;
             auto name=pattern.display()+"."+input.name;
-            const bool range=input.name=="find" || input.name=="rfind";
+            const bool range=pattern==Type::bytes();
             if (input.args.size()<2 || input.args.size()>(range?4u:3u) || !input.labels.empty() ||
                 !input.specialization.empty() || !input.owner_specialization.empty())
                 fail("E_ARGUMENT",name+" takes positional "+pattern.display()+" and optional UInt[64] "+(reverse?"stop":"start")+

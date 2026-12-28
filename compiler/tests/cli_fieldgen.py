@@ -223,6 +223,15 @@ for code in range(0 as UInt[64], 256):
             assert parsed.valid == (code >= 33 and code <= 126 and code != 34)
         else:
             assert false
+# Bytes following the window still belong to the same alphabet.
+assert fields.bounds(b"[Name: abcdef]", 1, 10) == Some((5 as UInt[64], 10 as UInt[64]))
+assert fields.bounds(b"[Name: abcdef]", 1, 5) == None
+assert fields.word_end(b"[abcdef]", 1, 4) == Some(4 as UInt[64])
+assert fields.matches(b"[abcdef]", 1, 4, b"abcd")
+assert fields.delimiter(b"[ab:c,]", 1, 3, b",:") == 3
+assert fields.delimiter(b"[ab:c,]", 1, 6, b",:") == 3
+assert fields.contains_token(b"[X, Close   Y]", 1, 10, b"close")
+assert not fields.contains_token(b"[X, Close   Y]", 1, 8, b"close")
 var sequence: Option[fields.QuotedList] = None
 sequence = fields.collect_quoted(take sequence, b"\"a\"", 0, 3, b"W/")
 val snapshot = sequence

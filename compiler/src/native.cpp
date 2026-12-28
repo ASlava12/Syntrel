@@ -2289,11 +2289,14 @@ class Generator {
 
     // Identical literal sets share one read-only table per module.
     std::unordered_map<llvm::Constant*,llvm::Constant*> byte_tables_;
-    llvm::Value* scan_byte_set(llvm::Value* value,llvm::Value* start,std::string_view bytes,bool skip) {
+    llvm::Value* scan_byte_set(llvm::Value* value,llvm::Value* start,std::string_view bytes,bool skip,
+                               llvm::Value* stop=nullptr) {
         auto* init=llvm::ConstantDataArray::getString(context_,llvm::StringRef(bytes),false);
         auto& table=byte_tables_[init];
         if (!table) table=metadata(init,"byte.membership");
         auto* length=blob_length(value);
+        // A skip saturates at the available prefix. An invalid search misses.
+        if (stop) length=b_.CreateSelect(b_.CreateICmpULE(stop,length),stop,skip?length:b_.getInt64(0));
         auto* data=blob_data(value);
         auto* done=llvm::BasicBlock::Create(context_,"bytes.done",b_.GetInsertBlock()->getParent());
         auto* offset=llvm::PHINode::Create(i64(),3,"bytes.offset",done);
@@ -2545,7 +2548,10 @@ class Generator {
             auto* bound=args.size()>position?args[position]:
                 reverse?blob_length(value):b_.getInt64(0);
             auto symbol=reverse?"syntrel_blob_rfind":inst.op==Op::FindBytes?"syntrel_blob_find":"syntrel_blob_find_any";
-            auto* hit=args.size()==position+2?
+            auto* hit=inst.op==Op::FindAnyByte && args.size()==position+2?
+                (inst.literal?scan_byte_set(value,bound,inst.literal->data.bytes(),false,args[position+1]):
+                    runtime("syntrel_blob_find_any_range",i64(),{ptr(),ptr(),i64(),i64()},{value,args[1],bound,args[3]})):
+                args.size()==position+2?
                 (pattern && inst.literal->data.bytes().size()==1?
                     find_byte_range(value,bound,args[position+1],reverse,inst.literal->data.bytes().front()):
                  pattern?runtime("syntrel_blob_find_range_literal",i64(),{ptr(),ptr(),i64(),i64(),i64(),i32()},
@@ -2604,7 +2610,10 @@ class Generator {
             return b_.CreateSelect(b_.CreateIsNull(text),none,some);
         }
         case Op::SkipAnyByte:
-            if (inst.literal) return scan_byte_set(value,args.size()==2?args[1]:b_.getInt64(0),inst.literal->data.bytes(),true);
+            if (inst.literal) return scan_byte_set(value,args.size()>=2?args[1]:b_.getInt64(0),
+                                                    inst.literal->data.bytes(),true,args.size()==3?args[2]:nullptr);
+            if (args.size()==4) return runtime("syntrel_blob_skip_any_range",i64(),{ptr(),ptr(),i64(),i64()},
+                                              {value,args[1],args[2],args[3]});
             return runtime("syntrel_blob_skip_any",i64(),{ptr(),ptr(),i64()},
                 {value,args[1],args.size()==3?args[2]:b_.getInt64(0)});
         case Op::CountByte:

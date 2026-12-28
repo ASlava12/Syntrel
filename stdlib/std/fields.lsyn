@@ -21,30 +21,15 @@ public enum Occurrence:
     Once(span: Span)
     Repeated
 
-# The usual window ends at CR or EOF. Keep arbitrary subranges independent
-# of bytes beyond the caller's end, even when followed by printable data.
-function skip(borrow raw: Bytes, borrow alphabet: Bytes, start: UInt[64], end: UInt[64]) -> UInt[64]:
-    var i = start
-    while i < end and alphabet.find(raw[i].to_be_bytes(), 0).is_some():
-        i += 1
-    return i
-
 ## Field values retain whitespace. Offsets refer to the caller's byte buffer.
 public function bounds(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Option[(UInt[64], UInt[64])]:
     if start >= end or end > raw.byte_length():
         return None
-    val bounded = end < raw.byte_length() and raw[end] != 13
-    val colon = if bounded:
-        skip(raw, NAME, start, end)
-    else:
-        raw.skip_any(NAME, start)
+    val colon = raw.skip_any(NAME, start, end)
     if colon == start or colon >= end or raw[colon] != 58:
         return None
-    val stop = if bounded:
-        skip(raw, VALUE, colon + 1, end)
-    else:
-        raw.skip_any(VALUE, colon + 1)
-    if stop > end or (stop != end and (end - stop <= 2 or raw[stop] != 13 or raw[stop + 1] != 10)):
+    val stop = raw.skip_any(VALUE, colon + 1, end)
+    if stop != end and (end - stop <= 2 or raw[stop] != 13 or raw[stop + 1] != 10):
         return None
     return Some((colon, stop))
 
@@ -52,23 +37,16 @@ public function bounds(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Opt
 public function contains_token(borrow raw: Bytes, start: UInt[64], end: UInt[64], borrow token: Bytes) -> Bool:
     if token.is_empty() or end > raw.byte_length():
         return false
-    val bounded = end < raw.byte_length() and raw[end] != 13
     var cursor = start
     while cursor < end:
-        val first = if bounded:
-            skip(raw, b" \t", cursor, end)
-        else:
-            raw.skip_any(b" \t", cursor)
+        val first = raw.skip_any(b" \t", cursor, end)
         if first >= end:
             return false
         val stop = raw.find(b",", first, end).value_or(end)
         if stop - first >= token.byte_length():
             val after = first + token.byte_length()
             if raw.eq_ignore_ascii_case(token, first, after):
-                if bounded:
-                    if skip(raw, b" \t", after, end) == stop:
-                        return true
-                elif raw.skip_any(b" \t", after) == stop:
+                if raw.skip_any(b" \t", after, stop) == stop:
                     return true
         if stop == end:
             break
@@ -88,14 +66,9 @@ const PRINTABLE = VISIBLE + b" "
 public function word_end(borrow raw: Bytes, start: UInt[64], end: UInt[64], spaces: Bool = false) -> Option[UInt[64]]:
     if start > end or end > raw.byte_length():
         return None
-    if end < raw.byte_length() and raw[end] != 13:
-        var i = start
-        while i < end and raw[i] <= 126 and (raw[i] > 32 or (spaces and raw[i] == 32)):
-            i += 1
-        return Some(i)
     if spaces:
-        return Some(raw.skip_any(PRINTABLE, start))
-    return Some(raw.skip_any(VISIBLE, start))
+        return Some(raw.skip_any(PRINTABLE, start, end))
+    return Some(raw.skip_any(VISIBLE, start, end))
 
 ## Unsigned decimal in an exact byte window. Only field values allow outer SP/HTAB.
 public function decimal(borrow raw: Bytes, begin: UInt[64], end: UInt[64], minimum: UInt[64], maximum: UInt[64], padding: Bool = false) -> Option[UInt[64]]:
@@ -142,24 +115,16 @@ public function trim_ows(borrow raw: Bytes, left: UInt[64], right: UInt[64]) -> 
 
 ## First delimiter in a bounded word, or the end of the word.
 public function delimiter(borrow raw: Bytes, start: UInt[64], end: UInt[64], borrow separators: Bytes) -> UInt[64]:
-    var stop = end
-    for byte in separators:
-        stop = raw.find(byte.to_be_bytes(), start, stop).value_or(stop)
-    return stop
+    return raw.find_any(separators, start, end).value_or(end)
 
 public function matches(borrow raw: Bytes, start: UInt[64], end: UInt[64], borrow alphabet: Bytes) -> Bool:
     if start >= end or end > raw.byte_length():
         return false
-    if end == raw.byte_length() or alphabet.find(raw[end].to_be_bytes()).is_none():
-        return raw.skip_any(alphabet, start) == end
-    return skip(raw, alphabet, start, end) == end
+    return raw.skip_any(alphabet, start, end) == end
 
 # Skip whitespace only within the caller's window, including embedded values.
 function skip_ows(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> UInt[64]:
-    var pos = start
-    while pos < end and (raw[pos] == 32 or raw[pos] == 9):
-        pos += 1
-    return pos
+    return raw.skip_any(b" \t", start, end)
 
 # Visible ASCII except the closing quote. A backslash is an ordinary byte.
 const OPAQUE = b"!" + VISIBLE[2:]
@@ -213,13 +178,7 @@ extend QuotedList:
                 return
             val start = pos
             pos += 1
-            if end == raw.byte_length() or raw[end] == 13:
-                pos = raw.skip_any(OPAQUE, pos)
-            else:
-                while pos < end and raw[pos] != 34:
-                    if raw[pos] < 33 or raw[pos] > 126:
-                        return
-                    pos += 1
+            pos = raw.skip_any(OPAQUE, pos, end)
             if pos == end or raw[pos] != 34:
                 return
             pos += 1

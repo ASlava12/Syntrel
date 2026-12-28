@@ -44,8 +44,10 @@ const uint8_t* syntrel_blob_data(const syntrel_blob*); /* loan, never retains */
 uint64_t syntrel_blob_find(const syntrel_blob*,const syntrel_blob* pattern,uint64_t start);
 uint64_t syntrel_blob_find_text_offset(const syntrel_blob*,const syntrel_blob* pattern,uint64_t bound,int32_t reverse);
 uint64_t syntrel_blob_rfind(const syntrel_blob*,const syntrel_blob* pattern,uint64_t stop);
+uint64_t syntrel_blob_find_any_range(const syntrel_blob*,const syntrel_blob*,uint64_t start,uint64_t stop);
 uint64_t syntrel_blob_find_any(const syntrel_blob*,const syntrel_blob* needles,uint64_t start);
 /* First byte outside values, or byte length at/past the end. */
+uint64_t syntrel_blob_skip_any_range(const syntrel_blob*,const syntrel_blob*,uint64_t start,uint64_t stop);
 uint64_t syntrel_blob_skip_any(const syntrel_blob*,const syntrel_blob* values,uint64_t start);
 int32_t syntrel_blob_parse_int(const syntrel_blob*,uint32_t width,uint32_t is_signed,uint8_t* out);
 int32_t syntrel_blob_matches_edge(const syntrel_blob*,const syntrel_blob*,int32_t suffix);

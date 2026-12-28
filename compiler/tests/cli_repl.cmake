@@ -1004,8 +1004,8 @@ b"a".skip_any(true)
 b"a".skip_any(b"a", false)
 b"a".skip_any()
 ]=] 1 [=[skip_any
-Bytes.skip_any(values: Bytes[, start: UInt[64]]) -> UInt[64]
-First byte outside values at or after start, or the byte length.
+Bytes.skip_any(values: Bytes[, start: UInt[64][, stop: UInt[64]]]) -> UInt[64]
+First byte outside values in [start, stop), or stop capped at the byte length.
 2
 ]=] "E_TYPE.*expected Bytes" "E_TYPE.*expected UInt.64." "E_ARGUMENT.*positional")
 
