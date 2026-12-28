@@ -1,0 +1,13 @@
+{
+  "protocol": "HTTP/1.1",
+  "target": "origin",
+  "body": "forbidden",
+  "max_header_bytes": 16384,
+  "unknown_headers": "validate",
+  "headers": [
+    {"name": "Host", "rule": "authority_once"},
+    {"name": "Connection", "rule": "close_tokens"},
+    {"name": "Transfer-Encoding", "rule": "reject"},
+    {"name": "Content-Length", "rule": "reject"}
+  ]
+}

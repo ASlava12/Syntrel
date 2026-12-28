@@ -1,0 +1,128 @@
+# Build-time generator for Edge's bodyless HTTP/1.1 request profile.
+from std import json
+from std.collections import Set
+
+@derive(StrictDeserialize)
+struct Header:
+    name: Text
+    rule: Text
+
+@derive(StrictDeserialize)
+struct Contract:
+    protocol: Text
+    target: Text
+    body: Text
+    max_header_bytes: UInt[64]
+    unknown_headers: Text
+    headers: List[Header]
+
+function generate(spec: Contract) -> Result[Text, Text]:
+    if spec.protocol != "HTTP/1.1" or spec.target != "origin" or spec.body != "forbidden":
+        return Err("Edge supports HTTP/1.1 origin requests without a body")
+    if spec.max_header_bytes <= 4 or spec.max_header_bytes > 16384:
+        return Err("max_header_bytes must be in 5..16384")
+    if spec.unknown_headers != "validate" and spec.unknown_headers != "reject":
+        return Err("unknown_headers must be validate or reject")
+    var names: Set[Text] = Set()
+    var declarations: List[Text] = []
+    var branches: List[Text] = []
+    var checks: List[Text] = []
+    for (i, field) in enumerate(spec.headers):
+        val name = field.name.ascii_lower()
+        val key = name.encode_utf8()
+        if key.is_empty() or key.skip_any(b"abcdefghijklmnopqrstuvwxyz0123456789-") != key.byte_length():
+            return Err(f"invalid header name at index {i}")
+        if not names.add(name):
+            return Err(f"duplicate rule for {name}")
+        val rule = field.rule
+        if name == "host":
+            if rule != "authority_once":
+                return Err("Host requires authority_once")
+        elif name == "connection":
+            if rule != "close_tokens":
+                return Err("Connection requires close_tokens")
+        elif name == "transfer-encoding" or name == "content-length":
+            if rule != "reject":
+                return Err(f"{name} must be rejected")
+        elif rule != "reject" and rule != "unique" and rule != "required_once" and rule != "allow":
+            return Err(f"unsupported rule for {name}")
+        # Only validated ASCII goes into literals. Names never become identifiers.
+        val keyword = if i == 0:
+            "if"
+        else:
+            "elif"
+        branches.append(f"        {keyword} width == {key.byte_length()} and raw.eq_ignore_ascii_case(b\"{name}\", start, colon):")
+        if rule == "authority_once":
+            branches.append("            if host.is_some():")
+            branches.append("                return None")
+            branches.append("            host = Some(authority(raw, colon + 1, stop)?)")
+        elif rule == "close_tokens":
+            branches.append("            close = close or has_close(raw, colon + 1, stop)")
+        elif rule == "reject":
+            branches.append("            return None")
+        elif rule == "allow":
+            branches.append("            ignore width")
+        else:
+            declarations.append(f"    var seen_{i} = false")
+            branches.append(f"            if seen_{i}:")
+            branches.append("                return None")
+            branches.append(f"            seen_{i} = true")
+            if rule == "required_once":
+                checks.append(f"    if not seen_{i}:")
+                checks.append("        return None")
+    for name in ["host", "connection", "transfer-encoding", "content-length"]:
+        if not names.contains(name):
+            return Err(f"missing rule for {name}")
+    if spec.unknown_headers == "reject":
+        branches.append("        else:")
+        branches.append("            return None")
+    var lines = [
+        "# Generated from the Edge HTTP contract. Regenerate with generate.lsyn.",
+        "module http1_request",
+        "from http1_syntax import request_line, field_bounds, authority, has_close",
+        "",
+        f"public const HEADER_LIMIT: UInt[64] = {spec.max_header_bytes}",
+        "",
+        "public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool)]:",
+        "    if begin > end or end > raw.byte_length() or end - begin > HEADER_LIMIT - 4:",
+        "        return None",
+        "    if end < raw.byte_length() and raw[end] != 13:",
+        "        return None",
+        "    val (method, path, first) = request_line(raw, begin, end)?",
+        "    var start = first",
+        "    var host: Option[Text] = None",
+        "    var close = false"]
+    for line in declarations:
+        lines.append(line)
+    lines.append("    while start < end:")
+    lines.append("        val (colon, stop) = field_bounds(raw, start, end)?")
+    lines.append("        val width = colon - start")
+    for line in branches:
+        lines.append(line)
+    lines.append("        if stop == end:")
+    lines.append("            break")
+    lines.append("        start = stop + 2")
+    for line in checks:
+        lines.append(line)
+    lines.append("    val name = host.filter(value => not value.is_empty())?")
+    lines.append("    return Some((method, name, path, close))")
+    return Ok("\n".join(lines))
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() != 1:
+        stderr.write_line("Usage: generate REQUEST.json")?
+        return Ok(ExitStatus(64))
+    val spec = match json.read_file::[Contract](args[0]):
+        case Ok(value):
+            value
+        case Err(_):
+            stderr.write_line("Cannot read the HTTP contract. Check the JSON fields and types.")?
+            return Ok(ExitStatus(2))
+    match generate(spec):
+        case Err(message):
+            stderr.write_line(message)?
+            return Ok(ExitStatus(2))
+        case Ok(source):
+            console.write_line(source)?
+            return Ok(ExitStatus(0))

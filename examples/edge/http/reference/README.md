@@ -1276,7 +1276,7 @@ Apple M5 Pro, macOS, 128 постоянных соединений HTTP/1.1 на
 
 ```sh
 work=$(mktemp -d)
-cp examples/edge/src/http1.lsyn examples/edge/http/parser.lsyn "$work/"
+cp examples/edge/src/http1*.lsyn examples/edge/http/parser.lsyn "$work/"
 "$old_cli" build "$work/parser.lsyn" "$work/before"
 build-lsyn/compiler/syntrel build "$work/parser.lsyn" "$work/after"
 python3 -B examples/edge/http/parser_bench.py "$work/before" "$work/after"
@@ -1477,7 +1477,7 @@ work=$(mktemp -d)
 mkdir "$work/old"
 git show 287aa01:examples/edge/src/http1.lsyn > "$work/old/http1.lsyn"
 sed 's/^module http1$/module prior/' "$work/old/http1.lsyn" > "$work/prior.lsyn"
-cp examples/edge/src/http1.lsyn examples/edge/http/parser_compare.lsyn "$work/"
+cp examples/edge/src/http1*.lsyn examples/edge/http/parser_compare.lsyn "$work/"
 build-lsyn/compiler/syntrel build "$work/parser_compare.lsyn" "$work/check"
 "$work/check"
 cp examples/edge/http/parser.lsyn "$work/old/"

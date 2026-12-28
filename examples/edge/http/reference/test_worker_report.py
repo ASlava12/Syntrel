@@ -217,6 +217,7 @@ with tempfile.TemporaryDirectory() as work:
     for profile in ("headers", "mixed"):
         verify([app, "--balance", "--paired"], (root / f"adr-735-{profile}.csv").read_text())
     verify([app, "--balance", "--paired"], (root / "adr-737-linux.csv").read_text())
+    verify([app, "--balance", "--paired"], (root / "adr-744-edge.csv").read_text())
     for revision in (742, 743):
         for profile in ("candidate", "reference"):
             verify([app, "--balance", "--paired"], (root / f"adr-{revision}-{profile}.csv").read_text())

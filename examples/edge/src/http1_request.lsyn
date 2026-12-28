@@ -1,0 +1,33 @@
+# Generated from the Edge HTTP contract. Regenerate with generate.lsyn.
+module http1_request
+from http1_syntax import request_line, field_bounds, authority, has_close
+
+public const HEADER_LIMIT: UInt[64] = 16384
+
+public function parse_head(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool)]:
+    if begin > end or end > raw.byte_length() or end - begin > HEADER_LIMIT - 4:
+        return None
+    if end < raw.byte_length() and raw[end] != 13:
+        return None
+    val (method, path, first) = request_line(raw, begin, end)?
+    var start = first
+    var host: Option[Text] = None
+    var close = false
+    while start < end:
+        val (colon, stop) = field_bounds(raw, start, end)?
+        val width = colon - start
+        if width == 4 and raw.eq_ignore_ascii_case(b"host", start, colon):
+            if host.is_some():
+                return None
+            host = Some(authority(raw, colon + 1, stop)?)
+        elif width == 10 and raw.eq_ignore_ascii_case(b"connection", start, colon):
+            close = close or has_close(raw, colon + 1, stop)
+        elif width == 17 and raw.eq_ignore_ascii_case(b"transfer-encoding", start, colon):
+            return None
+        elif width == 14 and raw.eq_ignore_ascii_case(b"content-length", start, colon):
+            return None
+        if stop == end:
+            break
+        start = stop + 2
+    val name = host.filter(value => not value.is_empty())?
+    return Some((method, name, path, close))

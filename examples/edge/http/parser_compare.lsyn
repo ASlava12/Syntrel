@@ -1,4 +1,4 @@
-# Build beside http1.lsyn and a prior version renamed to module prior.
+# Build beside http1*.lsyn and a prior version renamed to module prior.
 import http1
 import prior
 

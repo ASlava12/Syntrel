@@ -1,0 +1,71 @@
+module http1_syntax
+
+# Allowed bytes in field names, request lines and field values.
+const HEADER_NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
+
+const COLON = b":"[0]
+const CR = b"\r"[0]
+const LF = b"\n"[0]
+
+function printable_ascii() -> Bytes:
+    var values = array.fill(0 as UInt[8], 95)
+    for byte in range(32 as UInt[8], 127):
+        values[byte - 32] = byte
+    return values.to_bytes()
+
+const PRINTABLE = printable_ascii()
+const FIELD_VALUE = PRINTABLE + b"\t"
+
+public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Text]:
+    # FIELD_VALUE guarantees printable ASCII and HTAB up to CR or EOF.
+    val start = raw.skip_any(b" \t", begin)
+    val stop = raw.find_any(b" \t/@#?\r", start).value_or(end)
+    if stop == start or raw.skip_any(b" \t", stop) != end:
+        return None
+    val host_end = raw.find(b":", start, stop).value_or(stop)
+    if host_end != stop:
+        # HTTP forbids either sign. Check the length before taking the slice.
+        val port = host_end + 1
+        if port == stop or stop - port > 5 or raw[port] == b"+"[0] or raw[port] == b"-"[0]:
+            return None
+        ignore raw[port:stop].parse_int::[UInt[16]]().ok()?
+    return Some(raw[start:host_end].decode_utf8().ok()?.ascii_lower())
+
+# Connection is a comma-separated list. Inspect only candidates of length five.
+public function has_close(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Bool:
+    var cursor = start
+    while cursor < end:
+        val first = raw.skip_any(b" \t", cursor)
+        val stop = raw.find(b",", first, end).value_or(end)
+        if stop - first >= 5 and raw.eq_ignore_ascii_case(b"close", first, first + 5) and raw.skip_any(b" \t", first + 5) == stop:
+            return true
+        if stop == end:
+            break
+        cursor = stop + 1
+    return false
+
+# The frame ends at EOF or the first CR of the separator.
+public function request_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, UInt[64])]:
+    val line_end = raw.skip_any(PRINTABLE, begin)
+    if line_end > end or end - line_end < 2 or raw[line_end] != CR or raw[line_end + 1] != LF:
+        return None
+    val method_end = raw.find(b" ", begin, line_end)?
+    val target = method_end + 1
+    val target_end = raw.find(b" ", target, line_end)?
+    if method_end == begin or raw[target] != b"/"[0] or line_end - target_end != 9 or raw.find(b"HTTP/1.1", target_end + 1, line_end).is_none():
+        return None
+    if raw.find(b"#", target, target_end).is_some():
+        return None
+    val path_end = raw.find(b"?", target, target_end).value_or(target_end)
+    val method = raw[begin:method_end].decode_utf8().ok()?
+    val path = raw[target:path_end].decode_utf8().ok()?
+    return Some((method, path, line_end + 2))
+
+public function field_bounds(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Option[(UInt[64], UInt[64])]:
+    val colon = raw.skip_any(HEADER_NAME, start)
+    if colon == start or colon >= end or raw[colon] != COLON:
+        return None
+    val stop = raw.skip_any(FIELD_VALUE, colon + 1)
+    if stop > end or (stop != end and (end - stop <= 2 or raw[stop] != CR or raw[stop + 1] != LF)):
+        return None
+    return Some((colon, stop))

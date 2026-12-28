@@ -1,4 +1,4 @@
-# Build beside http1.lsyn. Measure parsing independently of TCP and routing.
+# Build beside http1*.lsyn. Measure parsing independently of TCP and routing.
 import http1
 
 @entry
