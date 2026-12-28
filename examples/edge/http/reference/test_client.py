@@ -189,3 +189,11 @@ with tempfile.TemporaryDirectory() as work:
     for opts in (["1s", "threads", "2"], ["1s", "threads", "0"], ["0s"], ["1ms", "field", "16315"], ["1s", "pipeline", "0"]):
         p = subprocess.run([client, "1", "1", path, *opts], capture_output=True, timeout=5)
         assert p.returncode == 1 and b"Usage:" in p.stderr and not p.stdout
+
+# Compare clients or servers one at a time. Reject ambiguous combinations
+# before attempting to execute any of these placeholder paths.
+for opts in ([], ["--workers", "2", "--launcher", "group", "--baseline", "other"],
+             ["--workers", "2", "--launcher", "group", "--baseline-launcher", "other"]):
+    result = subprocess.run([sys.executable, "-B", src.with_name("run.py"), "edge", "client",
+                             "--baseline-client", "old", *opts], capture_output=True, timeout=5)
+    assert result.returncode == 2 and b"--baseline-client" in result.stderr, result

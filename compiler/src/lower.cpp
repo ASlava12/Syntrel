@@ -659,7 +659,7 @@ private:
         const auto& bounds=input_.locals.at(*e.local).view;
         return bounds?&*bounds:nullptr;
     }
-    // Copy only fixed scalar siblings from the current root, after any
+    // Project scalar and immutable blob siblings from the current root, after any
     // side effects in the index or RHS. The list slot is filled by the caller.
     std::vector<Slot> list_metadata(Slot source,const Type& type,std::uint32_t field,const Span& at) {
         std::vector<Slot> values(type.elements.size());

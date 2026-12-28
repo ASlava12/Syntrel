@@ -362,7 +362,7 @@ constexpr bool creates_local_list(Op op) {
 inline bool wraps_list(const Type& type) {
     return type.is_named_product() && type.elements.size()==1 && type.elements.front().is_list();
 }
-// A list with fixed scalar metadata can also transfer as an owned input.
+// A list with scalar or immutable blob metadata can also transfer as an owned input.
 // Keep this distinct from wraps_list: a product's first operand need not
 // be its list, and a scalar update must preserve the other fields.
 inline bool has_list_payload(const Type& type) {
@@ -370,7 +370,7 @@ inline bool has_list_payload(const Type& type) {
     bool found=false;
     for (const auto& field:type.elements) {
         if (field.is_list() && !found) found=true;
-        else if (!field.is_fixed_number() && field.kind!=TypeKind::Bool) return false;
+        else if (!field.is_fixed_number() && field.kind!=TypeKind::Bool && !field.is_blob()) return false;
     }
     return found;
 }

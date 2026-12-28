@@ -698,6 +698,7 @@ repl([=[val counts = {"a": 1}
 :help counts.get
 from std import list
 :help list
+:help list.replace_at
 :help list.map
 from std.list import fold as reduce
 :help reduce
@@ -738,6 +739,7 @@ lower_bound
 lower_bound_by
 map
 partition_point
+replace_at
 sorted
 sorted_by
 sorted_with
@@ -745,6 +747,9 @@ try_fold
 try_map
 upper_bound
 upper_bound_by
+function replace_at[T](inout values: List[T], index: UInt[64], replacement: T) -> T:
+    effects [mutate]
+Replace an existing element without shifting its neighbors and return the old value.
 function map[T, U](values: List[T], transform: (T) -> U effects []) -> List[U]:
 function fold[T, A](values: List[T], initial: A, combine: (A, T) -> A effects []) -> A:
 function square(

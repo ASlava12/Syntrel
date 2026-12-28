@@ -33,6 +33,7 @@ parser.add_argument("--tcp-timing", action="store_true", help="compare a timing 
 parser.add_argument("--peer-stats", action="store_true", help="include request count range and p99 distribution across connections")
 parser.add_argument("--pipeline", type=int, default=1, help="GET requests per batch on each connection")
 parser.add_argument("--launcher", type=Path, help="compiled Edge workers launcher")
+parser.add_argument("--baseline-client", type=Path, help="compare two load generators with the same Edge build")
 parser.add_argument("--baseline-launcher", type=Path, help="compare two launchers with the same Edge build")
 parser.add_argument("--cpu-split", action="store_true", help="include worker user and system CPU seconds (macOS)")
 parser.add_argument("--client-cpu", action="store_true", help="measure CPU used by the Syntrel load generator")
@@ -89,14 +90,14 @@ extra_columns += "".join("," + key for key in extra)
 if args.tcp_timing:
     extra_columns += "," + ",".join(timing_columns)
 extra_values = "".join(f",{value}" for value in extra.values())
-if (args.distribution or args.baseline_launcher) and not args.workers:
-    parser.error("--distribution and --baseline-launcher require --workers")
+if (args.distribution or args.baseline_launcher or args.baseline_client) and not args.workers:
+    parser.error("--distribution, --baseline-client and --baseline-launcher require --workers")
 if args.workers:
-    comparisons = (args.nginx, args.baseline, args.baseline_launcher)
+    comparisons = (args.nginx, args.baseline, args.baseline_launcher, args.baseline_client)
     if (not args.launcher or sum(path is not None for path in comparisons) != 1
             or args.caddy is not None or min(args.workers) < 1
             or args.connections < 1 or args.body_bytes < 7 or args.rounds < 1):
-        parser.error("use edge [nginx] client --launcher PATH --workers N ... with nginx, --baseline PATH or --baseline-launcher PATH")
+        parser.error("use edge [nginx] client --launcher PATH --workers N ... with nginx, --baseline PATH, --baseline-client PATH or --baseline-launcher PATH")
 paired = args.nginx is None
 if not args.workers and ((args.nginx is None) != (args.caddy is None) or (paired and not args.baseline)):
     parser.error("supply both nginx and caddy or use --baseline with only edge and client")
@@ -268,7 +269,8 @@ http {{
                         if time.monotonic() > deadline:
                             raise TimeoutError(name)
                         time.sleep(.02)
-            command = [args.client.resolve(), str(port), str(peers), directory / "body", args.duration]
+            client = args.baseline_client if name == "baseline" and args.baseline_client else args.client
+            command = [client.resolve(), str(port), str(peers), directory / "body", args.duration]
             if args.client_threads > 1:
                 command.extend(["threads", str(args.client_threads)])
             if args.peer_stats:

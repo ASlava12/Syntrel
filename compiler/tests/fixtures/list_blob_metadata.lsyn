@@ -1,0 +1,68 @@
+from std import list
+
+struct Batch:
+    var name: Text
+    var items: List[Text]
+    var rest: Bytes
+    var seen: UInt[64]
+
+function push(inout batch: Batch, value: Text):
+    batch.items.append(value)
+    batch.seen += 1
+
+function apply(fn: (inout Batch, Text) -> Unit effects [mutate], inout batch: Batch, value: Text):
+    fn(inout batch, value)
+
+function change(inout name: Text, inout rest: Bytes) -> Text:
+    val previous = name
+    name = name + "!"
+    rest = rest + b"."
+    return previous
+
+var data = Batch("ёж", [], b"abc", 0)
+for i in range(0, 1024):
+    apply(push, inout data, f"v{i}")
+assert data.seen == 1024 and data.items.length() == 1024
+val saved = data
+data.items.append(change(inout data.name, inout data.rest))
+data.items.insert(0, change(inout data.name, inout data.rest))
+data.items[1] = change(inout data.name, inout data.rest)
+assert data.name == "ёж!!!" and data.rest == b"abc..."
+assert data.items[0] == "ёж!" and data.items[1] == "ёж!!"
+assert data.items.remove_at(1025) == "ёж"
+assert saved.name == "ёж" and saved.rest == b"abc" and saved.items[0] == "v0"
+for i in range(0, 1024):
+    data.items[i] = "changed"
+    assert saved.items[i] == f"v{i}"
+
+val empty = Batch("", [], b"", 0)
+var slots = [empty, empty, empty]
+for i in range(0, 64):
+    var current = list.replace_at(inout slots, 1, empty)
+    push(inout current, f"v{i}")
+    slots[1] = current
+assert slots[0] == empty and slots[2] == empty
+assert slots[1].items == saved.items[0:64]
+
+var rows = [["one"], ["two"]]
+val snapshot = rows
+var first = list.replace_at(inout rows, 0, ["new"])
+first.append("three")
+assert snapshot == [["one"], ["two"]]
+assert rows == [["new"], ["two"]] and first == ["one", "three"]
+
+# The old Text can also be the element being appended. A deferred update
+# must see the latest metadata without changing a caller's snapshot.
+function finish(inout batch: Batch):
+    defer:
+        batch.items.append(batch.name)
+        batch.rest = b"done"
+    batch.items.append(batch.name)
+    batch.name = "finished"
+
+var final = Batch("original", ["first"], b"initial", 1)
+val original = final
+finish(inout final)
+assert final.items == ["first", "original", "finished"]
+assert final.name == "finished" and final.rest == b"done"
+assert original.items == ["first"] and original.name == "original" and original.rest == b"initial"

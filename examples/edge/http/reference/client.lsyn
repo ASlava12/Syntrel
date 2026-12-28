@@ -336,6 +336,7 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[Measurement], n
     var slow = cfg.stalled // cfg.threads
     if rank < cfg.stalled % cfg.threads:
         slow += 1
+    val vacant = State(false, b"", false, 0, 0, 0, 0, [])
     for timed in [false, true]:
         var pending = count
         if timed:
@@ -358,22 +359,27 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[Measurement], n
             match client.wait()?:
                 case net.Event.Data(peer, chunk):
                     val i = positions.get(peer.id()).value_or(count)
-                    if i == count or not consume(inout states[i], chunk, cfg.body, inout header, timed):
+                    if i == count:
                         return Ok(None)
-                    if states[i].left != 0:
+                    var state = list.replace_at(inout states, i, vacant)
+                    if not consume(inout state, chunk, cfg.body, inout header, timed):
+                        return Ok(None)
+                    if state.left != 0:
+                        states[i] = state
                         continue
                     val now = net.monotonic_ns()
                     if not timed:
-                        states[i].warm += cfg.depth
-                    if (timed and now - start >= cfg.duration) or (not timed and states[i].warm >= 100):
+                        state.warm += cfg.depth
+                    if (timed and now - start >= cfg.duration) or (not timed and state.warm >= 100):
                         pending -= 1
                     else:
-                        states[i].left = cfg.depth
-                        states[i].start = now
-                        if states[i].field:
+                        state.left = cfg.depth
+                        state.start = now
+                        if state.field:
                             client.send(peer, cfg.field_batch)?
                         else:
                             client.send(peer, cfg.batch)?
+                    states[i] = state
                 case _:
                     return Ok(None)
     val elapsed = net.monotonic_ns() - start

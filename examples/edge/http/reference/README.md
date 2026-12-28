@@ -118,6 +118,26 @@ build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --balance < "$work/m
 Для отчёта используйте глубину очереди по умолчанию и флаги
 `--peer-stats --distribution`. На macOS можно добавить `--cpu-split`.
 
+## Сравнение двух генераторов
+
+Сохраните предыдущую сборку клиента в `$work/old-client`. Соберите
+[новый клиент и сервер](#генератор-нагрузки-на-syntrel). Для обеих версий
+генератора используется один и тот же бинарный файл Edge. Каждый запуск
+получает новую группу процессов.
+
+```sh
+python3 -B "$ref/run.py" "$work/edge" "$work/client" --baseline-client "$work/old-client" \
+    --launcher "$work/workers" --workers 2 --client-threads 1 --connections 128 \
+    --headers --distribution --peer-stats --client-cpu --duration 5s --rounds 4 > "$work/clients.csv"
+build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --balance < "$work/clients.csv"
+```
+
+В CSV метка `edge` обозначает запуск с текущим клиентом, `baseline` — с предыдущим.
+Обе версии должны поддерживать выбранные параметры. Для повторения
+[измерений ADR 721](../../../../docs/implementation.md#список-рядом-с-text-и-bytes-adr-721)
+на macOS добавьте `--scheduler`. Рост RPS в таком тесте показывает, сколько
+запросов удаётся выполнить с новым клиентом при неизменном сервере.
+
 ## Загрузка клиента
 
 Соберите [генератор на Syntrel](#генератор-нагрузки-на-syntrel). Для сравнения

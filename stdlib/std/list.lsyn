@@ -196,3 +196,10 @@ public function sorted_by[T, K](values: List[T], key: (T) -> K effects []) -> Li
     for (_, value) in ordered:
         output.append(value)
     return output
+
+## Replace an existing element without shifting its neighbors and return the old value.
+public function replace_at[T](inout values: List[T], index: UInt[64], replacement: T) -> T:
+    effects [mutate]
+    val previous = values[index]
+    values[index] = replacement
+    return previous
