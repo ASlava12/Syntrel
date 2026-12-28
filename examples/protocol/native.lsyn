@@ -1,0 +1,43 @@
+# The same T1 packet as telemetry.lsyn, declared entirely in Syntrel.
+@derive(BinaryHeader)
+struct Telemetry:
+    version: UInt[8]
+    sequence: UInt[32]
+    @little_endian
+    temperature: Int[16]
+    @length(UInt[16])
+    station: Text
+    @length(UInt[32])
+    @little_endian
+    sample: Bytes
+
+function encode(borrow value: Telemetry) -> Option[Bytes]:
+    val body = encode_Telemetry(value)?
+    if body.byte_length() > 1048576:
+        return None
+    val length = body.byte_length().try_as::[UInt[32]]().ok()?
+    return Some(b"T1" + length.to_be_bytes() + body)
+
+function decode(borrow packet: Bytes) -> Option[Telemetry]:
+    if not packet.starts_with(b"T1"):
+        return None
+    val size = packet.read_be_at::[UInt[32]](2)? as UInt[64]
+    if size > 1048576 or packet.byte_length() != 6 + size:
+        return None
+    val (value, used) = read_Telemetry(packet[6:])?
+    if used != size:
+        return None
+    return Some(value)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val reading = Telemetry(1, 16909060, -125, "Север", b"\x00\xff")
+    val packet = match encode(reading):
+        case Some(bytes):
+            bytes
+        case None:
+            return Ok(ExitStatus(1))
+    assert decode(packet) == Some(reading)
+    assert decode(packet + b"x") == None
+    stdout.write_bytes(packet)?
+    return Ok(ExitStatus(0))

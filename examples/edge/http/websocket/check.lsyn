@@ -1,0 +1,61 @@
+import frame
+import wire
+
+@derive(BinaryHeader)
+struct Packet:
+    flag: UInt[2]
+    code: UInt[6]
+    @little_endian
+    number: UInt[16]
+    @when(flag, 3)
+    @little_endian
+    delta: Option[Int[16]]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val packet = Packet(3, 5, 4660, Some(-2))
+    val raw = b"\xc5\x34\x12\xfe\xff"
+    assert read_Packet(raw + b"!") == Some((packet, 5))
+    assert encode_Packet(packet) == Some(raw)
+    assert encode_Packet(Packet(3, 5, 0, None)) == None
+    assert encode_Packet(Packet(0, 5, 0, Some(-1))) == None
+    assert read_Packet(b"\x05\x00\x00") == Some((Packet(0, 5, 0, None), 3))
+
+    val hello = b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58"
+    val message = frame.Frame(true, 1, b"Hello")
+    for i in range(0 as UInt[64], hello.byte_length()):
+        assert frame.scan(hello[:i], true, 5) == Ok(None)
+    assert frame.scan(hello + hello, true, 5) == Ok(Some((message, 11)))
+    assert frame.scan(hello, true, 4) == Err(frame.Fault.TooLarge)
+    assert frame.scan(hello, false, 5) == Err(frame.Fault.Invalid)
+    assert frame.scan(b"\x81\x00", true, 5) == Err(frame.Fault.Invalid)
+    assert frame.encode_server(message) == Some(b"\x81\x05Hello")
+    for bad in [b"\x81\x7e\x00\x7d", b"\x81\x7f\x00\x00\x00\x00\x00\x00\xff\xff", b"\x81\x7f\x80\x00\x00\x00\x00\x00\x00\x00", b"\x89\x7e\x00\x7e", b"\x09\x00", b"\x88\x01", b"\x83\x00", b"\xc1\x00"]:
+        assert frame.scan(bad, false, 65536) == Err(frame.Fault.Invalid)
+    val extended = b"\x82\xff\x00\x00\x00\x00\x00\x01\x00\x00\x01\x02\x03\x04"
+    for i in range(0 as UInt[64], extended.byte_length()):
+        assert wire.read_Header(extended[:i]) == None
+    val header = wire.Header(1, 0, 2, 1, 127, None, Some(65536), Some(16909060))
+    assert wire.read_Header(extended) == Some((header, 14))
+    assert wire.encode_Header(header) == Some(extended)
+    assert frame.scan(extended, true, 65535) == Err(frame.Fault.TooLarge)
+    var data = b"x"
+    for i in range(0 as UInt[64], 16 as UInt[64]):
+        data = data + data
+    var masked = b"yz{|"
+    for i in range(0 as UInt[64], 6 as UInt[64]):
+        masked = masked + masked
+    val long = b"\x82\xfe\x01\x01\x01\x02\x03\x04" + masked + b"y"
+    assert frame.scan(long, true, 257) == Ok(Some((frame.Frame(true, 2, data[:257]), 265)))
+    for n in [125 as UInt[64], 126, 65535, 65536]:
+        val value = frame.Frame(true, 2, data[:n])
+        val encoded = frame.encode_server(value).value_or(b"")
+        val width: UInt[64] = if n < 126:
+            2
+        elif n < 65536:
+            4
+        else:
+            10
+        assert encoded.byte_length() == n + width
+        assert frame.scan(encoded, false, n) == Ok(Some((value, n + width)))
+    return Ok(ExitStatus(0))

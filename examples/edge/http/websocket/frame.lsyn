@@ -1,0 +1,88 @@
+module frame
+import wire
+
+# Frame layer only, without negotiated extensions or message reassembly.
+public enum Fault:
+    Invalid
+    TooLarge
+
+public struct Frame:
+    final: Bool
+    opcode: UInt[4]
+    data: Bytes
+
+function valid(final: Bool, opcode: UInt[4], size: UInt[64]) -> Bool:
+    if opcode <= 2:
+        return true
+    if not final or size > 125:
+        return false
+    return (opcode == 8 and size != 1) or opcode == 9 or opcode == 10
+
+# Work in multiples of four so the mask restarts at each block.
+function unmask(borrow payload: Bytes, mask: UInt[32]) -> Bytes:
+    val key = mask.to_be_bytes()
+    var chunks: List[Bytes] = []
+    var offset: UInt[64] = 0
+    while offset < payload.byte_length():
+        var block = array.fill(0 as UInt[8], 256)
+        var i: UInt[64] = 0
+        while i < 256 and i < payload.byte_length() - offset:
+            block[i] = payload[offset + i] ^ key[i % 4]
+            i += 1
+        chunks.append(block.to_bytes()[:i])
+        offset += i
+    return b"".join(chunks)
+
+## Return the first frame and its end offset, or None for an incomplete buffer.
+public function scan(borrow data: Bytes, from_client: Bool, limit: UInt[64]) -> Result[Option[(Frame, UInt[64])], Fault]:
+    val (header, start) = match wire.read_Header(data):
+        case Some(pair):
+            pair
+        case None:
+            return Ok(None)
+    if header.reserved != 0 or (header.masked == 1) != from_client:
+        return Err(Fault.Invalid)
+    val size = match header.extended64:
+        case Some(n):
+            if n < 65536 or n > 9223372036854775807:
+                return Err(Fault.Invalid)
+            n
+        case None:
+            match header.extended16:
+                case Some(n):
+                    if n < 126:
+                        return Err(Fault.Invalid)
+                    n as UInt[64]
+                case None:
+                    header.size as UInt[64]
+    if not valid(header.fin == 1, header.opcode, size):
+        return Err(Fault.Invalid)
+    if size > limit:
+        return Err(Fault.TooLarge)
+    if size > data.byte_length() - start:
+        return Ok(None)
+    val stop = start + size
+    val payload = data[start:stop]
+    val body = match header.mask:
+        case Some(mask):
+            unmask(payload, mask)
+        case None:
+            payload
+    return Ok(Some((Frame(header.fin == 1, header.opcode, body), stop)))
+
+## Encode an unmasked server frame using the shortest length form.
+public function encode_server(borrow frame: Frame) -> Option[Bytes]:
+    val size = frame.data.byte_length()
+    if not valid(frame.final, frame.opcode, size) or size > 9223372036854775807:
+        return None
+    val fin: UInt[1] = if frame.final:
+        1
+    else:
+        0
+    val header = if size < 126:
+        wire.Header(fin, 0, frame.opcode, 0, size.try_as::[UInt[7]]().ok()?, None, None, None)
+    elif size < 65536:
+        wire.Header(fin, 0, frame.opcode, 0, 126, size.try_as::[UInt[16]]().ok(), None, None)
+    else:
+        wire.Header(fin, 0, frame.opcode, 0, 127, None, Some(size), None)
+    return Some(wire.encode_Header(header)? + frame.data)

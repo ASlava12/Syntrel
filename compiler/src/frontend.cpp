@@ -1,4 +1,5 @@
 #include "compiler_stack.hpp"
+#include "binary_header.hpp"
 #include "lang/frontend.hpp"
 #include "lang/numeric.hpp"
 #include "lang/utf8.hpp"
@@ -1825,7 +1826,7 @@ class Parser {
         require("]");
         return result;
     }
-    hir::StructureDefinition structure(bool serialize,bool deserialize) {
+    hir::StructureDefinition structure(bool serialize,bool deserialize,std::vector<HeaderField>* header) {
         require("struct"); auto id=name();
         if (builtin_types.contains(id.text)) fail("E_NAME","cannot redeclare a built-in type",id);
         auto generics=generic_parameters();
@@ -1845,8 +1846,42 @@ class Parser {
                 end_line();continue;
             }
             std::optional<std::string> wire;
-            if (take("@")) {
+            if (header) header->emplace_back();
+            while (take("@")) {
                 auto attribute=name();
+                if (header && attribute.text=="when") {
+                    auto& when=header->back().when;
+                    if (when) fail("E_DERIVE","duplicate @when",attribute);
+                    require("(");
+                    auto field=name();
+                    require(",");
+                    auto n=require(Kind::Number,"expected unsigned @when value");
+                    auto value=numeric::parse_integer(n.text,65,span(n));
+                    if (value.bits.getActiveBits()>64) fail("E_DERIVE","@when value exceeds UInt[64]",n);
+                    when=std::pair{std::string(field.text),value.bits.getLimitedValue()};
+                    require(")");
+                    end_line();
+                    continue;
+                }
+                if (header && attribute.text=="length") {
+                    if (header->back().length) fail("E_DERIVE","duplicate @length",attribute);
+                    require("(");
+                    auto size=type();
+                    if (size.kind!=TypeKind::Unsigned || size.overflow!=OverflowPolicy::Checked ||
+                        (size.bits!=8 && size.bits!=16 && size.bits!=32 && size.bits!=64))
+                        fail("E_DERIVE","@length requires UInt[8], UInt[16], UInt[32] or UInt[64]",attribute);
+                    header->back().length=size.bits;
+                    require(")");
+                    end_line();
+                    continue;
+                }
+                if (header && attribute.text=="little_endian") {
+                    if (header->back().little) fail("E_DERIVE","duplicate @little_endian",attribute);
+                    header->back().little=true;
+                    end_line();
+                    continue;
+                }
+                if (wire) fail("E_DERIVE","duplicate @wire_name",attribute);
                 if (attribute.text!="wire_name") fail("E_UNSUPPORTED","unknown field attribute",attribute);
                 if (!serialize && !deserialize) fail("E_DERIVE","@wire_name requires @derive(Serialize) or @derive(Deserialize) on the structure",attribute);
                 require("(");
@@ -2016,7 +2051,7 @@ public:
             }
             std::optional<Span> entry;
             bool test=false;
-            bool serialize=false,deserialize=false,strict_deserialize=false,noncopyable=false,resource=false;
+            bool binary=false,serialize=false,deserialize=false,strict_deserialize=false,noncopyable=false,resource=false;
             std::optional<hir::LoadPolicy> load;
             auto begin=peek().begin;
             while (take("@")) {
@@ -2035,6 +2070,11 @@ public:
                     require("(");
                     do {
                         auto trait=name();
+                        if (trait.text=="BinaryHeader") {
+                            if (binary) fail("E_DERIVE","duplicate @derive trait",trait);
+                            binary=true;
+                            continue;
+                        }
                         if (trait.text!="Serialize" && trait.text!="Deserialize" && trait.text!="StrictDeserialize")
                             fail("E_UNSUPPORTED","unsupported derivation",trait);
                         auto& enabled=trait.text=="Serialize"?serialize:deserialize;
@@ -2070,7 +2110,7 @@ public:
                 if (exported) unit->exported.insert(def.name);
                 declarations.push_back(std::move(def));
             };
-            if ((serialize || deserialize) && !at("struct")) fail("E_DERIVE","@derive requires a structure",peek());
+            if ((binary || serialize || deserialize) && !at("struct")) fail("E_DERIVE","@derive requires a structure",peek());
             if (resource && !at("struct")) fail("E_ATTRIBUTE","@resource requires a structure",peek());
             if (noncopyable && !at("struct")) fail("E_ATTRIBUTE","@noncopyable requires a structure",peek());
             if (at("const") && peek(1).kind==Kind::Name && !reserved.contains(peek(1).text)) {
@@ -2093,10 +2133,28 @@ public:
                 append(out.constants,std::move(decl));
             }
             else if (at("struct")) {
-                auto decl=structure(serialize,deserialize);
+                std::vector<HeaderField> options;
+                auto decl=structure(serialize,deserialize,binary?&options:nullptr);
                 decl.strict_deserialize=strict_deserialize;
                 decl.noncopyable=noncopyable || resource;
                 decl.resource=resource;
+                if (binary) {
+                    auto source=binary_header_source(decl,options);
+                    hir::Program generated;
+                    Parser parser(source,file_,limits_);
+                    // Use the declaring module for name lookup and anchor generated
+                    // expressions at the structure instead of synthetic offsets.
+                    for (auto& token:parser.tokens_) {
+                        token.begin=decl.span.begin;
+                        token.end=decl.span.begin;
+                    }
+                    parser.run(generated);
+                    for (auto& def:generated.functions) {
+                        def.source_extent.reset();
+                        def.span=decl.span;
+                        append(out.functions,std::move(def));
+                    }
+                }
                 append(out.structures,std::move(decl));
             }
             else if (at("enum")) append(out.enums,enumeration());
