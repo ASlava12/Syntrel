@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <new>
@@ -327,11 +328,22 @@ Number bitwise(const Number& a,const Number* b,int32_t op) {
     mask_width(out,width);
     return from_twos(std::move(out),width,true);
 }
-Number from_bytes(uint32_t width,bool sign,const uint8_t* bytes) {
-    Magnitude out((static_cast<std::size_t>(width)+31)/32,0);
+// Callers validate width and zero padding before reading the little-endian input.
+Number from_bytes(uint32_t width,bool sign,const uint8_t* bytes,Magnitude scratch={}) {
     auto size=(static_cast<std::size_t>(width)+7)/8;
-    for (std::size_t i=0;i<size;++i) out[i/4]|=static_cast<Word>(bytes[i])<<((i%4)*8);
-    return from_twos(std::move(out),width,sign);
+    if (width<=64) {
+        Wide raw=0;
+        if (width==64 && std::endian::native==std::endian::little)
+            std::memcpy(&raw,bytes,sizeof(raw));
+        else
+            for (std::size_t i=0;i<size;++i) raw|=static_cast<Wide>(bytes[i])<<(8*i);
+        const bool negative=sign && (raw>>(width-1));
+        if (negative) raw=(-raw)&(UINT64_MAX>>(64-width));
+        return word_result(negative,raw,std::move(scratch));
+    }
+    scratch.assign((static_cast<std::size_t>(width)+31)/32,0);
+    for (std::size_t i=0;i<size;++i) scratch[i/4]|=static_cast<Word>(bytes[i])<<((i%4)*8);
+    return from_twos(std::move(scratch),width,sign);
 }
 bool valid_padding(uint32_t width,const uint8_t* bytes) {
     return width%8==0 || bytes[(width-1)/8]<(1u<<(width%8));
@@ -512,7 +524,7 @@ uint64_t syntrel_big_encoded_size(const syntrel_big* value) { return 4+(static_c
 syntrel_big* syntrel_big_from_bits(syntrel_big_context* ctx,uint32_t width,int32_t sign,const uint8_t* bytes) {
     return guarded(ctx,[&]()->syntrel_big* {
         if (!width || width>maximum_bigint_bits || !bytes || !valid_padding(width,bytes)) return fail(ctx,SYNTREL_BAD_ARGUMENT);
-        return make(ctx,from_bytes(width,sign!=0,bytes));
+        return make(ctx,from_bytes(width,sign!=0,bytes,ctx->scratch()));
     });
 }
 syntrel_big* syntrel_big_decode(syntrel_big_context* ctx,const uint8_t* bytes,uint64_t size,uint64_t* offset) {
@@ -526,7 +538,7 @@ syntrel_big* syntrel_big_decode(syntrel_big_context* ctx,const uint8_t* bytes,ui
         auto* data=bytes+start+4;
         if (!valid_padding(width,data) || (width>1 && bit(data,width-1)==bit(data,width-2))) return fail(ctx,SYNTREL_BAD_ARGUMENT);
         if (width>ctx->bits) return fail(ctx,SYNTREL_BIGINT_BITS);
-        auto* value=make(ctx,from_bytes(width,true,data));
+        auto* value=make(ctx,from_bytes(width,true,data,ctx->scratch()));
         if (value) *offset=start+4+count;
         return value;
     });
@@ -542,6 +554,12 @@ int32_t syntrel_big_encode(const syntrel_big* value,uint8_t* bytes,uint64_t capa
 void syntrel_big_write_fixed(const syntrel_big* value,uint32_t width,uint8_t* bytes) {
     auto count=(static_cast<uint64_t>(width)+7)/8;
     const auto& n=value->number;
+    if (width==64 && n.mag.size()<=2 && std::endian::native==std::endian::little) {
+        Wide raw=as_word(n.mag);
+        if (n.neg) raw=-raw;
+        std::memcpy(bytes,&raw,sizeof(raw));
+        return;
+    }
     unsigned carry=1;
     for (uint64_t i=0;i<count;++i) {
         unsigned byte=i/4<n.mag.size()?static_cast<uint8_t>(n.mag[i/4]>>((i%4)*8)):0;

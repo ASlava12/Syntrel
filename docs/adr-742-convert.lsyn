@@ -1,0 +1,9 @@
+# Convert successive fixed-width counters to Int, checking every result.
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val rounds = args[0].parse_int::[UInt[64]]().value_or(0)
+    assert rounds > 0
+    for i in range(0 as UInt[64], rounds):
+        val n = i as Int
+        assert n.try_as::[UInt[64]]().ok() == Some(i)
+    return Ok(ExitStatus(0))

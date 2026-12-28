@@ -62,6 +62,48 @@ void ownership() {
     }
     check(syntrel_big_live(ctx.get())==0 && syntrel_big_peak(ctx.get())==24,"bounded repeated operations");
 }
+void fixed_imports() {
+    auto owner=context(65,32);
+    auto* ctx=owner.get();
+    std::mt19937_64 random(742);
+    for (uint32_t width=1;width<=64;++width) {
+        const auto mask=UINT64_MAX>>(64-width);
+        const auto top=uint64_t{1}<<(width-1);
+        for (auto raw:std::vector<uint64_t>{0,1,top-1,top,mask,random()&mask}) {
+            std::vector<uint8_t> bytes;
+            for (unsigned shift=0;shift<width;shift+=8)
+                bytes.push_back(static_cast<uint8_t>(raw>>shift));
+            for (int sign:{0,1}) {
+                auto* n=syntrel_big_from_bits(ctx,width,sign,bytes.data());
+                const bool negative=sign && raw>=top;
+                check(n && syntrel_big_negative(n)==negative &&
+                      syntrel_big_count(n)==(negative?mask-raw+1:raw),"fixed input sign and magnitude");
+                uint8_t output[10]{};
+                output[0]=output[9]=0xa5;
+                syntrel_big_write_fixed(n,64,output+1);
+                const auto extended=negative?(raw|~mask):raw;
+                for (unsigned i=0;i<8;++i)
+                    check(output[i+1]==static_cast<uint8_t>(extended>>(8*i)),"unaligned 64-bit export");
+                check(output[0]==0xa5 && output[9]==0xa5,"fixed output bounds");
+                auto wire=encode(n);
+                uint64_t offset=0;
+                auto* copy=syntrel_big_decode(ctx,wire.data(),wire.size(),&offset);
+                check(copy && offset==wire.size() && syntrel_big_compare(n,copy)==0,"canonical import");
+                syntrel_big* drop[]={n,copy};
+                check(syntrel_big_transfer(ctx,nullptr,0,drop,2)==SYNTREL_OK &&
+                      !syntrel_big_live(ctx),"release converted values");
+            }
+        }
+        if (width%8) {
+            uint8_t invalid[8]{};
+            invalid[width/8]=static_cast<uint8_t>(1u<<(width%8));
+            check(!syntrel_big_from_bits(ctx,width,1,invalid) &&
+                  syntrel_big_status(ctx)==SYNTREL_BAD_ARGUMENT && !syntrel_big_live(ctx),
+                  "reject nonzero padding before reuse");
+        }
+    }
+    check(syntrel_big_peak(ctx)==32,"unsigned maximum requires 65 signed bits");
+}
 void recycled_storage() {
     auto owner=context(65,16);
     auto* ctx=owner.get();
@@ -311,7 +353,7 @@ void bounded_ranges() {
 }
 int main() {
     try {
-        ownership(); recycled_storage(); paired_storage(); wide_values(); encoding_and_limits(); limb_boundaries(); constant_comparisons(); bounded_ranges();
+        ownership(); fixed_imports(); recycled_storage(); paired_storage(); wide_values(); encoding_and_limits(); limb_boundaries(); constant_comparisons(); bounded_ranges();
         std::cout<<"BigInt runtime ownership: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';
