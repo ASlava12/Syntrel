@@ -1,0 +1,12 @@
+from std import numbers
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val status = numbers.parse_int(args[0]).value_or(0)
+    val rounds = args[1].parse_int::[UInt[64]]().value_or(0)
+    var hits: UInt[64] = 0
+    for i in range(0 as UInt[64], rounds):
+        if status == 200:
+            hits += 1
+    console.write_line(f"{hits}")?
+    return Ok(ExitStatus(0))

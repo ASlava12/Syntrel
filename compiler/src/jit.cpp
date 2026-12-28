@@ -168,6 +168,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
     if (bigint) {
 #define REGISTER(name) add(#name,&name)
         REGISTER(syntrel_big_context_create);
+        REGISTER(syntrel_big_context_bits);
         REGISTER(syntrel_big_context_destroy);
         REGISTER(syntrel_big_status);
         REGISTER(syntrel_big_live);

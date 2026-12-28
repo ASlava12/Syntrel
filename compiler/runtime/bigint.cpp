@@ -307,6 +307,7 @@ syntrel_big_context* syntrel_big_context_create(uint32_t bit_limit,uint64_t live
     }
     return ctx;
 }
+uint32_t syntrel_big_context_bits(const syntrel_big_context* ctx) { return ctx->bits; }
 void syntrel_big_context_destroy(syntrel_big_context* ctx) {
     if (!ctx) return;
     while (ctx->head) unlink(ctx,ctx->head);

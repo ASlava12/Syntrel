@@ -1,5 +1,6 @@
 """Cross-check wide Int literals, arguments and decimal rendering with Python."""
 from pathlib import Path
+import operator
 import random
 import subprocess
 import sys
@@ -20,6 +21,31 @@ def run(*cmd, error=None):
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "numbers.lsyn"
     app = Path(work) / "numbers"
+    # Exercise both operand orders with a dynamic argument and Python as oracle.
+    boundaries = [-2**80, -2**63, -1, 0, 200, 2**63 - 1, 2**80 + 3]
+    operations = [("==", operator.eq), ("!=", operator.ne), ("<", operator.lt),
+                  ("<=", operator.le), (">", operator.gt), (">=", operator.ge)]
+    lines = ["function inspect(x: Int) -> Result[Unit, ConsoleError]:"]
+    for literal in boundaries:
+        for symbol, _ in operations:
+            for expr in (f"x {symbol} {literal}", f"{literal} {symbol} x"):
+                lines.append(f'    console.write_line(f"{{{expr}}}")?')
+    lines.extend(["    val hit = match x:", "        case 200:", "            true",
+                  "        case _:", "            false", '    console.write_line(f"{hit}")?',
+                  "    return Ok(())", ""])
+    expected = []
+    for x in boundaries:
+        lines.append(f"inspect({x})?")
+        for literal in boundaries:
+            for _, test in operations:
+                expected.extend([test(x, literal), test(literal, x)])
+        expected.append(x == 200)
+    source.write_text("\n".join(lines) + "\n")
+    output = "".join(f"{str(v).lower()}\n" for v in expected).encode()
+    run(cli, "build", source, app)
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        assert run(*cmd) == output
+
     rng = random.Random(338)
     widths = (1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 65535, 65536, 65537, 131073)
     numbers = [(1 << n) + rng.getrandbits(n) for n in widths]

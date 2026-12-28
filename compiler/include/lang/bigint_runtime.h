@@ -20,6 +20,7 @@ enum syntrel_big_op {
     SYNTREL_BIG_NOT, SYNTREL_BIG_AND, SYNTREL_BIG_OR, SYNTREL_BIG_XOR
 };
 syntrel_big_context* syntrel_big_context_create(uint32_t bit_limit,uint64_t live_limit);
+uint32_t syntrel_big_context_bits(const syntrel_big_context*);
 void syntrel_big_context_destroy(syntrel_big_context*);
 int32_t syntrel_big_status(const syntrel_big_context*);
 uint64_t syntrel_big_live(const syntrel_big_context*);

@@ -2655,7 +2655,13 @@ class Generator {
                                std::uint32_t location,Type return_type) {
         switch (inst.op) {
         case Op::Equal:case Op::NotEqual:case Op::Less:case Op::LessEqual:case Op::Greater:case Op::GreaterEqual: {
-            auto* order=runtime("syntrel_big_compare",i32(),{ptr(),ptr()},{args[0],args[1]});
+            if (inst.literal) {
+                auto* limit=runtime("syntrel_big_context_bits",i32(),{ptr()},{runtime_context_});
+                guard(b_.CreateICmpUGE(limit,b_.getInt32(inst.literal->bits.getBitWidth())),
+                      error_site,location,SYNTREL_BIGINT_BITS,return_type);
+            }
+            auto* order=inst.literal?compare_big_constant(args[0],inst.literal->bits):
+                runtime("syntrel_big_compare",i32(),{ptr(),ptr()},{args[0],args[1]});
             auto predicate=inst.op==Op::Equal?llvm::CmpInst::ICMP_EQ:
                 inst.op==Op::NotEqual?llvm::CmpInst::ICMP_NE:inst.op==Op::Less?llvm::CmpInst::ICMP_SLT:
                 inst.op==Op::LessEqual?llvm::CmpInst::ICMP_SLE:inst.op==Op::Greater?llvm::CmpInst::ICMP_SGT:llvm::CmpInst::ICMP_SGE;

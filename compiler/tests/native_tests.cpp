@@ -2257,6 +2257,19 @@ function length_preserves_evaluation() -> UInt[64]:
 }
 
 void ergonomic_native(NativeOptimization optimization) {
+    auto literals=source_program(R"LANG(function fits(value: Int) -> Bool:
+    return 200 >= value
+)LANG");
+    Loaded fits(literals,"fits",optimization);
+    ExecutionLimits limited;
+    limited.bigint_live_bytes=8;
+    check(interpret(literals,"fits",{big("1")},limited)==Value::boolean(true),"static Int has no live payload");
+    compare(literals,fits,{big("1")},limited);
+    limited.bigint_bits=8;
+    check(!std::holds_alternative<Value>(capture([&]{return interpret(literals,"fits",{big("1")},limited);})),
+          "static Int obeys signed bit limit");
+    compare(literals,fits,{big("1")},limited);
+
     auto m=source_program(R"LANG(function sub(left: Int, right: Int) -> Int:
     return left - right
 function increment(value: Int) -> Int:

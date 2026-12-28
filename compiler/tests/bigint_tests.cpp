@@ -195,6 +195,24 @@ void lifetimes() {
     check(interpret(calls,"caller",{big(77)},ExecutionLimits{1000,16,65536,16})==big(77),"callee payload released on return");
     rejects("E_LIMIT",[&]{interpret(calls,"caller",{big(77)},ExecutionLimits{1000,16,65536,8});});
 }
+void literal_comparisons() {
+    auto compare=op(1,B,Op::Less,{0});
+    compare.literal=big(-129);
+    Function f{"below",{{0,A}},B,{{{},{compare},ret(1)}},site};
+    auto m=VerifiedModule::verify({{f}});
+    check(interpret(m,"below",{big(-130)})==Value::boolean(true),"negative comparison literal");
+    VerifyLimits limits;
+    limits.bigint_bits=8;
+    rejects("E_LIMIT",[&]{VerifiedModule::verify({{f}},limits);});
+    auto& inst=f.blocks[0].instructions[0];
+    inst.operands={0,0};
+    rejects("E_MIR",[&]{VerifiedModule::verify({{f}});});
+    inst.operands={0};
+    inst.literal=u32(1);
+    rejects("E_MIR",[&]{VerifiedModule::verify({{f}});});
+    f.parameters[0].type=U32;
+    rejects("E_MIR",[&]{VerifiedModule::verify({{f}});});
+}
 void conversions() {
     auto fixed=Type::integer(8),uns=Type::natural(8);
     check(numeric::domain_included(fixed,A) && numeric::domain_included(uns,A) && !numeric::domain_included(A,fixed),"domain inclusion");
@@ -229,7 +247,7 @@ void conversions() {
 }
 int main() {
     try {
-        representation(); small_oracle(); python_oracle(); limits(); lifetimes(); conversions();
+        representation(); small_oracle(); python_oracle(); limits(); lifetimes(); literal_comparisons(); conversions();
         std::cout<<"Arbitrary Int: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

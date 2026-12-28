@@ -904,7 +904,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
     } else if (inst.joins.checked) fail("unexpected task joins",s);
     if (inst.op!=Op::TaskGroup && !inst.task_callees.empty()) fail("unexpected task targets",s);
     if (inst.op!=Op::Constant && inst.literal && !has_pattern_operand(inst.op) &&
-        inst.op!=Op::Equal && inst.op!=Op::NotEqual &&
+        inst.op!=Op::Equal && inst.op!=Op::NotEqual && !is_ordering(inst.op) &&
         inst.op!=Op::FindAnyByte && inst.op!=Op::SkipAnyByte)
         fail("literal attached to non-constant instruction",s);
     if (inst.op != Op::Call && inst.op!=Op::FunctionRef && inst.op!=Op::ClosureCreate && !inst.callee.empty()) fail("callee attached to non-call instruction", s);
@@ -1133,23 +1133,21 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         expect(inst.result.type,args[0],s);
         break;
     case Op::Less: case Op::LessEqual: case Op::Greater: case Op::GreaterEqual:
-        arity(2);
-        if (!args[0].is_integer() && !args[0].is_float() && !args[0].is_blob() && !args[0].is_char()) fail("ordering requires same-type numbers, Text, Bytes or Char",s);
-        expect(args[1],args[0],s);
-        expect(inst.result.type,Type::boolean(),s);
-        break;
     case Op::Equal: case Op::NotEqual:
+        arity(inst.literal?1:2);
+        if (is_ordering(inst.op)) {
+            if (!args[0].is_integer() && !args[0].is_float() && !args[0].is_blob() && !args[0].is_char())
+                fail("ordering requires same-type numbers, Text, Bytes or Char",s);
+        } else if (!args[0].equality_defined()) fail("function values do not define equality",s);
         if (inst.literal) {
-            arity(1);
-            if (!args[0].is_blob()) fail("literal equality requires Text or Bytes",s);
+            if (!args[0].is_big_integer() && !(args[0].is_blob() && !is_ordering(inst.op)))
+                fail("unsupported literal comparison",s);
             expect(inst.literal->type,args[0],s);
-            if (!inst.literal->well_formed()) fail("invalid equality literal",s);
+            if (!inst.literal->well_formed()) fail("invalid comparison literal",s);
             check_literal_bits(*inst.literal,limits,s);
             expect(inst.result.type,Type::boolean(),s);
             break;
         }
-        arity(2);
-        if (!args[0].equality_defined()) fail("function values do not define equality",s);
         expect(args[1], args[0], s);
         expect(inst.result.type, Type::boolean(), s);
         break;

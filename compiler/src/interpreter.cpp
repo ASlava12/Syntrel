@@ -1618,6 +1618,10 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 bool equal=language_equal(*args[0],*args[1]);
                 bind(frame,inst.result.id,Value::boolean(inst.op==Op::Equal?equal:!equal),budget,inst.span);
             } else {
+                if (inst.literal && args[0]->type.is_big_integer()) {
+                    budget.verify_bits(*inst.literal,inst.span);
+                    args.push_back(&*inst.literal);
+                }
                 if (code.constant && args[0]->type.is_big_integer()) {
                     auto extra=extra_integer_steps(inst.op,args);
                     if (extra>limits.steps)

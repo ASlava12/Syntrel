@@ -336,6 +336,9 @@ constexpr bool writes_stderr(Op op) {
     return op==Op::StderrWrite || op==Op::StderrWriteLine || op==Op::StderrWriteBytes;
 }
 constexpr bool writes_bytes(Op op) {return op==Op::ConsoleWriteBytes || op==Op::StderrWriteBytes;}
+constexpr bool is_ordering(Op op) {
+    return op==Op::Less || op==Op::LessEqual || op==Op::Greater || op==Op::GreaterEqual;
+}
 constexpr bool has_pattern_operand(Op op) {
     return op==Op::EqIgnoreAsciiCase || op==Op::StartsWith || op==Op::EndsWith || op==Op::ContainsText ||
            op==Op::SplitOnce || op==Op::RSplitOnce || op==Op::StripPrefix || op==Op::StripSuffix ||
