@@ -101,6 +101,7 @@ target_compile_options(lang_cli PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(syntrel src/aot_build.cpp)
 target_link_libraries(syntrel PRIVATE lang_cli)
 # Share embedded source modules between diagnostics and the CLI. Only imported modules enter the project.
+include("${CMAKE_CURRENT_SOURCE_DIR}/protocol-profiles.cmake")
 set(std_sources "")
 foreach(module text bytes numbers json result option list collections reader iter net ip uri fields fieldgen digest http)
     set(source "${PROJECT_SOURCE_DIR}/stdlib/std/${module}.lsyn")

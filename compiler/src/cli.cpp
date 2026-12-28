@@ -1,3 +1,4 @@
+#include "find.hpp"
 #include "symbol_display.hpp"
 #include "spelling_hint.hpp"
 #include "method_hints.hpp"
@@ -2354,6 +2355,7 @@ void help(std::ostream& out,bool full=false) {
     out<<"syntrel\n";
     if (!full) {
         out
+       <<"  syntrel find <term>...                        Find standard APIs and protocol examples\n"
        <<"  syntrel init [directory]                       Create a starter main.lsyn\n"
        <<"  syntrel start [file|directory] [arguments...]   Run a program\n"
        <<"  syntrel build <file|directory> <executable>     Build an executable\n"
@@ -2372,6 +2374,8 @@ void help(std::ostream& out,bool full=false) {
              <<"  I/O for start, start-jit, build and build-bundle: --file-io-bytes N --output-bytes N --output-timeout-ms N\n"
              <<"  Optional application limits: --wall-ms N --process-attempts N\n"
              <<"  syntrel init [directory]\n"
+             <<"  syntrel find <term>...\n"
+             <<"  syntrel find --tsv [term...]\n"
              <<"  syntrel --version [--json]\n"
              <<"  --trace on check, repl, test, run, jit, start, start-jit or build shows up to 32 callers on failure\n"
              <<"  syntrel repl [--steps N] [--jit] [--root directory]\n"
@@ -2421,6 +2425,8 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
+    if (command=="find") out<<"  Search public standard declarations and protocol examples offline. All terms must match.\n"
+        "  TSV columns: kind, name, import or path, declaration or scope, note or exclusions.\n";
     if (command=="init") out<<"  Create main.lsyn here or in a new directory. Existing entries are preserved.\n";
     if (command=="test") out<<test_help;
     return found;
@@ -2458,6 +2464,17 @@ int main(int argc,char** argv) {
                 std::cout<<"{\"llvm_runtime\":\""<<runtime<<"\",\"release\":"<<sdk::metadata<<"}\n";
             } else std::cout<<"LLVM headers: "<<LLVM_VERSION_STRING<<"; LLVM runtime: "<<runtime<<'\n';
             return runtime==std::to_string(LLVM_VERSION_MAJOR)+"."+std::to_string(LLVM_VERSION_MINOR)+"."+std::to_string(LLVM_VERSION_PATCH)?0:1;
+        }
+        if (driver=="find") {
+            const bool tsv=argc>2 && std::string_view(argv[2])=="--tsv";
+            std::vector<std::string> terms;
+            for (int i=tsv?3:2;i<argc;++i) {
+                if (!*argv[i] || argv[i][0]=='-') { usage(); return 2; }
+                terms.push_back(catalog::fold(argv[i]));
+            }
+            if (terms.empty() && !tsv) { usage(); return 2; }
+            catalog::find(std::cout,terms,tsv);
+            return 0;
         }
         if (driver=="init") {
             if (argc>3 || (argc==3 && (!*argv[2] || argv[2][0]=='-'))) {

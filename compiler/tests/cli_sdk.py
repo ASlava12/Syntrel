@@ -90,6 +90,12 @@ def smoke(root, work):
     assert metadata["formats"] == dict(module="lang-source-utf8-1", package_lock=1, registry=1)
     for name, digest in metadata["interface_sha256"].items():
         assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
+    catalog = run(cli, "find", "--tsv").stdout.decode().splitlines()
+    profiles = [line.split("\t")[2] for line in catalog if line.startswith("profile\t")]
+    assert "examples/edge/src/coap.lsyn" in profiles
+    for relative in profiles:
+        assert (root / "share/syntrel" / relative).is_file(), relative
+    assert b"from std.bytes import decode_uint_be" in run(cli, "find", "decode_uint_be").stdout
     binary = work / "binary.lsyn"
     binary.write_text('from std import bytes, list\nassert list.collect(bytes.rsplit(b"a:b", b":")) == [b"b", b"a"]\n')
     for command in ("start", "start-jit"):

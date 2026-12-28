@@ -747,6 +747,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_float_decimal COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_float_decimal.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_float_decimal PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_find COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_find.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_find PROPERTIES TIMEOUT 60)
     add_test(NAME cli_integer_bytes COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_integer_bytes.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_integer_bytes PROPERTIES TIMEOUT 120)
