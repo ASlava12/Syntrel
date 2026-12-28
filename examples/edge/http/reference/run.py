@@ -24,6 +24,8 @@ parser.add_argument("--duration", default="2s")
 parser.add_argument("--baseline", type=Path, help="previous Edge executable to include in each round")
 profile = parser.add_mutually_exclusive_group()
 profile.add_argument("--field-bytes", type=int, help="use the parser benchmark profile with an X-Data field of this size")
+profile.add_argument("--stalled", type=int, metavar="COUNT",
+                     help="pause COUNT additional large responses while measuring ordinary peers")
 profile.add_argument("--mixed", type=int, nargs=2, metavar=("COUNT", "WIDTH"),
                      help="COUNT peers send an X-Data field of WIDTH bytes, the rest send six headers")
 profile.add_argument("--headers", action="store_true", help="send six HTTP headers instead of Host alone")
@@ -44,6 +46,8 @@ if args.field_bytes is not None and not 0 <= args.field_bytes <= 16314:
     parser.error("--field-bytes must be in 0..16314")
 if args.client_threads > 1 and (not args.workers or args.client_threads > args.connections):
     parser.error("multiple client threads require --workers and at least one connection per thread")
+if args.stalled is not None and (not args.workers or args.stalled < 0):
+    parser.error("--stalled requires --workers and a nonnegative COUNT")
 if args.mixed and (not args.workers or not 0 < args.mixed[0] < args.connections
                    or not 0 <= args.mixed[1] <= 16314):
     parser.error("--mixed requires --workers, 0 < COUNT < connections and 0 <= WIDTH <= 16314")
@@ -61,6 +65,8 @@ if args.tcp_timing and (not args.workers or not args.baseline or args.pipeline !
     parser.error("--tcp-timing requires --workers, --baseline and one outstanding request per connection")
 timing_columns = [f"{phase}_p{q}_us" for phase in ("batch_read", "process", "write") for q in (50, 99)]
 extra_columns = ",field_connections,field_bytes,headers_requests,headers_p99_ms,field_requests,field_p99_ms" if args.mixed else ""
+if args.stalled is not None:
+    extra_columns += ",stalled_connections"
 if args.cpu_split:
     extra_columns += ",workers_user_s,workers_system_s"
 extra_columns += "".join("," + key for key in extra)
@@ -123,7 +129,7 @@ def distribution(pids):
             pid = line[1:]
         elif line.startswith("f"):
             counts[pid] += 1
-    if sum(counts.values()) != args.connections:
+    if sum(counts.values()) != args.connections + (args.stalled or 0):
         raise RuntimeError(f"incomplete connection sample: {counts}")
     return ";".join(str(n) for n in sorted(counts.values()))
 
@@ -151,6 +157,8 @@ def load(command, proc, count):
         if int(headers_n) + int(field_n) != int(result.split(",", 1)[0]):
             raise ValueError("mixed client counts do not match request total")
         mix = f",{field_peers},{width},{headers_n},{headers_tail},{field_n},{field_tail}"
+    if args.stalled is not None:
+        mix = f",{args.stalled}"
     return f"{result},{sum(rss.values())},{supervisor},{sum(cpu.values()):.2f},{min(cpu.values()):.2f}{peers}{mix}{breakdown}"
 
 
@@ -166,8 +174,15 @@ def measure(directory, name, size, peers, workers=1):
     addr = f"127.0.0.1:{port}"
     body = "Hello, " + "x" * (size - 7)
     (directory / "body").write_text(body)
+    slow_location = ""
+    if args.stalled is not None:
+        slow = "z" * (4 * 1024 * 1024)
+        (directory / "slowbody").write_text("Hello, " + slow)
+        slow_location = "location = /slow { root .; try_files /slowbody =404; }"
     if name in ("edge", "baseline"):
         sites = [{"host": "alpha.test", "owner": "operator", "routes": [{"path": "/", "body": body[7:]}]}]
+        if args.stalled is not None:
+            sites[0]["routes"].append({"path": "/slow", "body": slow})
         (directory / "sites.json").write_text(json.dumps(sites))
         executable = args.baseline if name == "baseline" and args.baseline else args.edge
         cmd = [executable.resolve(), "--http-local", "sites.json"]
@@ -190,7 +205,7 @@ http {{
     access_log off;
     keepalive_requests 10000000;
     server {{ listen {addr} default_server; server_name _; return 421; }}
-    server {{ listen {addr}; server_name alpha.test; location = / {{ {response} }} }}
+    server {{ listen {addr}; server_name alpha.test; location = / {{ {response} }} {slow_location} }}
 }}
 """)
         cmd = [args.nginx.resolve(), "-p", str(directory) + "/", "-c", "nginx.conf"]
@@ -232,7 +247,9 @@ http {{
                 command.append("peer-stats")
             if args.pipeline != 1:
                 command.extend(["pipeline", str(args.pipeline)])
-            if args.mixed:
+            if args.stalled is not None:
+                command.extend(["stalled", str(args.stalled), directory / "slowbody"])
+            elif args.mixed:
                 command.extend(["mixed", str(args.mixed[0]), str(args.mixed[1])])
             elif args.headers:
                 command.append("headers")

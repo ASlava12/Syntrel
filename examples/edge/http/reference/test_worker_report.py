@@ -17,11 +17,14 @@ def expected(data, balance):
     groups = {}
     reader = csv.DictReader(data.splitlines())
     split = "workers_user_s" in reader.fieldnames
+    stalled = "stalled_connections" in reader.fieldnames
     mixed = "field_connections" in reader.fieldnames
     for row in reader:
         key = tuple(row[name] for name in ("workers", "body_bytes", "connections"))
         if mixed:
             key += (row["field_connections"], row["field_bytes"])
+        if stalled:
+            key += (row["stalled_connections"],)
         series = groups.setdefault(key, {"edge": [], other: []})
         series[row["server"]].append([Decimal(row["requests_per_s"]),
                                       Decimal(row["p99_ms"]) * 1000,
@@ -46,8 +49,10 @@ def expected(data, balance):
     if mixed:
         lines[0] = lines[0].replace(",rounds,", ",field_connections,field_bytes,rounds,")
         lines[0] += ",edge_headers_p99_us,nginx_headers_p99_us,edge_field_p99_us,nginx_field_p99_us"
+    if stalled:
+        lines[0] = lines[0].replace(",rounds,", ",stalled_connections,rounds,")
     lines[0] = lines[0].replace("nginx", other)
-    for key, series in groups.items():
+    for key, series in sorted(groups.items()):
         wins = sum(a[0] > b[0] for a, b in zip(series["edge"], series[other]))
         fields = [*key, str(len(series["edge"])), str(wins)]
         for i in range(3):
@@ -132,3 +137,10 @@ with tempfile.TemporaryDirectory() as work:
     verify([app, "--balance"], mixed + more.split("\n", 1)[1])
     verify([app], (root / "adr-715-nginx.csv").read_text())
     verify([app], (root / "adr-715-wide.csv").read_text())
+
+    control = (root / "adr-716-s0.csv").read_text()
+    stalled = (root / "adr-716-s8.csv").read_text()
+    series = control + stalled.split("\n", 1)[1]
+    for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        verify([*cmd, "--balance"], series)
+    verify([app], stalled.replace(",136,8\n", ",136,7\n"), False)

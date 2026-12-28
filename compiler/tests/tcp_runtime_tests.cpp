@@ -149,13 +149,35 @@ void outbound_local() {
     require(call(29,client).status==2 && call(7,client).status==4,"empty client");
     auto peer=call(dial,client);
     require(!peer.status && !call(8,peer.value,"ping").status,"outgoing connect and queue");
+    require(call(22,peer.value).status==5 && call(32,peer.value).status==5,"cannot pause a write");
     require(call(7,client).status==11,"outgoing sent");
+    require(!call(22,peer.value).status && !call(32,peer.value).status,"resume before readiness");
     auto request=call((1000ULL<<8)|13,server);
     require(request.status==10 && request.bytes=="ping","loopback request");
     require(!call(8,request.value,"pong").status && call(7,server).status==11,"loopback reply");
+    constexpr auto brief=(10ULL<<8)|13;
+    require(!call(22,peer.value).status && !call(22,peer.value).status,"repeat pause");
+    require(call(brief,client).status==14,"paused client with readable data");
+    require(!call(32,peer.value).status && !call(32,peer.value).status,"repeat resume");
     auto answer=call(7,client);
     require(answer.status==10 && answer.value==peer.value && answer.bytes=="pong","client event");
-    require(!call(5,client).status && call(8,peer.value,"stale").status==4,"client lifetime");
+    require(call(13,client).status==14,"no duplicate read");
+    require(!call(22,request.value).status && !call(8,peer.value,"x").status &&
+            call(7,client).status==11 && call(brief,server).status==14,"paused server");
+    require(!call(32,request.value).status && call((1000ULL<<8)|13,server).bytes=="x",
+            "resume server without sending");
+    require(!call(22,peer.value).status && !call(5,request.value).status &&
+            call(brief,client).status==14,"paused EOF");
+    require(!call(32,peer.value).status && call(7,client).status==12 &&
+            call(32,peer.value).status==4,"resume delivers EOF and retires peer");
+    auto expiring=call(28,50).value;
+    auto idle=call(dial,expiring);
+    require(!idle.status && !call(22,idle.value).status,"pause idle client");
+    auto timeout=call((1000ULL<<8)|13,expiring);
+    require(timeout.status==13 && timeout.value==idle.value && call(32,idle.value).status==4,
+            "paused client keeps its deadline");
+    auto fresh=call(dial,client);
+    require(!fresh.status && !call(5,client).status && call(8,fresh.value,"stale").status==4,"client lifetime");
     require(!call(5,server).status,"server close");
     auto other=call(28,1000).value;
     require(call(dial,other).status==2 && call(7,other).status==4,"failed connect leaves no peer");

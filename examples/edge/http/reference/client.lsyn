@@ -12,6 +12,8 @@ struct Settings:
     batch: Bytes
     field_peers: UInt[64]
     field_batch: Bytes
+    stalled: UInt[64]
+    slow_body: Bytes
     body: Bytes
 
 function duration_ns(text: Text) -> Option[UInt[64]]:
@@ -87,10 +89,18 @@ function parse(args: List[Text]) -> Option[Settings]:
     var request = b"GET / HTTP/1.1\r\nHost: alpha.test\r\n"
     var field_peers: UInt[64] = 0
     var field_batch = b""
+    var stalled: UInt[64] = 0
+    var slow_body = b""
+    val stall = i + 3 == args.length() and args[i] == "stalled"
+    if stall:
+        stalled = args[i + 1].parse_int::[UInt[64]]().ok()?
+        slow_body = files.read_bytes(args[i + 2]).ok()?
+        if slow_body.byte_length() <= 16384:
+            return None
     val mixed = i + 3 == args.length() and args[i] == "mixed"
     val headers = i + 1 == args.length() and args[i] == "headers"
     val single_field = i + 2 == args.length() and args[i] == "field"
-    if i != args.length() and not (headers or mixed or single_field):
+    if i != args.length() and not (headers or mixed or single_field or stall):
         return None
     if mixed:
         field_peers = args[i + 1].parse_int::[UInt[64]]().ok()?
@@ -105,10 +115,10 @@ function parse(args: List[Text]) -> Option[Settings]:
             request = field
         else:
             field_batch = repeated(field + b"\r\n", depth)
-    if mixed or headers:
+    if mixed or headers or stall:
         request = request + b"User-Agent: Syntrel-Bench/1.0\r\nAccept: text/plain, */*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n"
     val body = files.read_bytes(args[2]).ok()?
-    return Some(Settings(port, peers, duration, threads, depth, stats, repeated(request + b"\r\n", depth), field_peers, field_batch, body))
+    return Some(Settings(port, peers, duration, threads, depth, stats, repeated(request + b"\r\n", depth), field_peers, field_batch, stalled, slow_body, body))
 
 # The whole header, including the status line, is compared on cache hits.
 function valid(header: Bytes, size: UInt[64]) -> Bool:
@@ -241,6 +251,48 @@ function report(states: List[State], elapsed: UInt[64], stats: Bool, mixed: Bool
     val middle = ((tail[last // 2] as Int) + (tail[(last + 1) // 2] as Int)) // 2
     return Some(f"{summary},{sorted[0]},{sorted[last]},{millis(tail[0] as Int)},{millis(middle)},{millis(tail[last] as Int)}{extra}")
 
+# Read the first fragment on every extra connection. Keep its parser
+# state separate from measured peers so the drain cannot affect their p99.
+function stall_readers(borrow client: net.Client, port: UInt[16], count: UInt[64], body: Bytes,
+        inout paused: List[net.Peer], inout partial: Map[UInt[64], State]) -> Result[Bool, net.Error]:
+    for i in range(0 as UInt[64], count):
+        val peer = client.connect(port)?
+        client.send(peer, b"GET /slow HTTP/1.1\r\nHost: alpha.test\r\n\r\n")?
+    var header = b""
+    while paused.length() < count:
+        match client.wait_for(3000)?:
+            case Some(net.Event.Data(peer, chunk)):
+                var state = State(false, b"", false, 0, 1, 0, 0, [])
+                if not consume(inout state, chunk, body, inout header, false) or state.left == 0:
+                    return Ok(false)
+                client.pause_read(peer)?
+                paused.append(peer)
+                ignore partial.put(peer.id(), state)
+            case _:
+                return Ok(false)
+    return Ok(true)
+
+function drain_readers(borrow client: net.Client, body: Bytes, paused: List[net.Peer],
+        inout partial: Map[UInt[64], State]) -> Result[Bool, net.Error]:
+    for peer in paused:
+        client.resume_read(peer)?
+    var header = b""
+    while not partial.is_empty():
+        match client.wait_for(3000)?:
+            case Some(net.Event.Data(peer, chunk)):
+                var state = match partial.remove(peer.id()):
+                    case Some(previous):
+                        previous
+                    case None:
+                        return Ok(false)
+                if not consume(inout state, chunk, body, inout header, false):
+                    return Ok(false)
+                if state.left > 0:
+                    ignore partial.put(peer.id(), state)
+            case _:
+                return Ok(false)
+    return Ok(true)
+
 function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], UInt[64])], net.Error]:
     var count = cfg.peers // cfg.threads
     if rank < cfg.peers % cfg.threads:
@@ -268,9 +320,16 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], U
         states.append(State(field, b"", false, 0, cfg.depth, 0, 0, []))
     var header = b""
     var start: UInt[64] = 0
+    var paused: List[net.Peer] = []
+    var partial: Map[UInt[64], State] = Map()
+    var slow = cfg.stalled // cfg.threads
+    if rank < cfg.stalled % cfg.threads:
+        slow += 1
     for timed in [false, true]:
         var pending = count
         if timed:
+            if slow > 0 and not stall_readers(client, cfg.port, slow, cfg.slow_body, inout paused, inout partial)?:
+                return Ok(None)
             if cfg.threads == 1:
                 start = net.monotonic_ns()
             else:
@@ -305,6 +364,8 @@ function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], U
                 case _:
                     return Ok(None)
     val elapsed = net.monotonic_ns() - start
+    if slow > 0 and not drain_readers(client, cfg.slow_body, paused, inout partial)?:
+        return Ok(None)
     return Ok(Some((states, elapsed)))
 
 # Keep each connection's observations intact until the global sort.
@@ -340,7 +401,7 @@ function run(cfg: Settings) -> Result[Option[(List[State], UInt[64])], net.Error
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     match parse(args):
         case None:
-            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [pipeline N] [headers | field WIDTH | mixed COUNT WIDTH]")?
+            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [pipeline N] [headers | field WIDTH | mixed COUNT WIDTH | stalled COUNT BODY]")?
         case Some(cfg):
             match run(cfg):
                 case Ok(Some((states, elapsed))):

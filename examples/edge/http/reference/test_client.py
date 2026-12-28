@@ -114,15 +114,52 @@ def check(command, count=1, depth=1, stats=False, profile=(), broken=None, paylo
                 assert float(fields[6]) <= float(fields[7]) <= float(fields[8])
 
 
+def check_stalled(command, corrupt=False):
+    # The last byte is beyond the first read. A corrupted tail must fail
+    # after the measured peer has already completed its requests.
+    path.write_bytes(body)
+    slow = path.with_name("slow")
+    payload = bytes(range(256)) * 1024
+    slow.write_bytes(payload)
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(10)
+        args = [str(listener.getsockname()[1]), "1", path, "25ms", "stalled", "1", slow]
+        with subprocess.Popen([*command, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+            try:
+                fast = pool.submit(serve, listener.accept()[0], base + headers + b"\r\n",
+                                   1, None, body, False, 0, None, None)
+                with listener.accept()[0] as blocked:
+                    blocked.settimeout(10)
+                    request = base.replace(b"GET / ", b"GET /slow ") + b"\r\n"
+                    with blocked.makefile("rb") as stream:
+                        assert stream.read(len(request)) == request
+                    prefix = head.replace(b": 8", f": {len(payload)}".encode())
+                    blocked.sendall(prefix + payload[:-1] + (b"!" if corrupt else payload[-1:]))
+                    out, err = p.communicate(timeout=20)
+                measured = fast.result() - 100
+                assert measured > 0
+                if corrupt:
+                    assert p.returncode == 1 and not out and b"Invalid HTTP" in err, (out, err)
+                else:
+                    assert p.returncode == 0 and not err and int(out.split(b",")[0]) == measured, (out, err)
+            finally:
+                if p.poll() is None:
+                    p.kill()
+
+
 with tempfile.TemporaryDirectory() as work:
     path = Path(work) / "expected"
     client = Path(work) / "client"
     subprocess.run([cli, "build", "-O2", src, client], check=True, timeout=30)
     for cmd in ([cli, "start", src], [cli, "start-jit", src], [client]):
+        check_stalled(cmd)
         check(cmd, 2, 3, True, ("headers",))
         check(cmd, 5, 3, True, ("headers",), threads=2)
         check(cmd, 5, 3, True, ("headers",), threads=4)
         check(cmd, 7, 3, True, ("mixed", "3", "512"), threads=4)
+    check_stalled([client], corrupt=True)
     check([client], 5, 1, False, ("mixed", "4", "0"))
     check([client])
     check([client], delayed=True)

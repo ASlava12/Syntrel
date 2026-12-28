@@ -386,6 +386,12 @@ struct Socket:Descriptor {
     size_t length=0, written=0;
     bool sending=false, finish=false, notify_sent=true, paused=false, detached=false;
     Socket(int fd,bool listener):Descriptor(fd),listener(listener) {}
+    bool resume_read(Reactor& r,uint64_t id) {
+        if (detached && !r.ready.listen(fd,id)) return false;
+        detached=false;
+        paused=false;
+        return true;
+    }
     void release_write(Reactor& r) {
         if (!sending) return;
         r.queued-=length;
@@ -763,7 +769,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         // A task owns a fresh registry. Only client creation, client I/O,
         // the interval clock and group start may run inside it.
         if (op!=28 && op!=5 && op!=7 && op!=8 && op!=27 && op!=30 &&
-            (op&255)!=29 && (op&255)!=31) return {1};
+            op!=22 && op!=32 && (op&255)!=13 && (op&255)!=29 && (op&255)!=31) return {1};
         if (tasks::cancelled() && op!=5 && op!=30) return {2};
     }
     if (op==30) {
@@ -930,11 +936,12 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
             peer.paused=true;
             return {0};
         }
-        if (op!=8 && op!=9 && op!=27) return {4};
+        if (op!=8 && op!=9 && op!=27 && op!=32) return {4};
         if (peer.sending) return {5};
         auto owner=ctx->find(peer.owner);
         if (owner==ctx->sockets.end()) return {4};
         auto& server=owner->second;
+        if (op==32) return {peer.resume_read(*server.reactor,token)?0u:2u};
         if (tail.size()>SIZE_MAX-bytes.size()) return {2};
         const auto length=bytes.size()+tail.size();
         if (length>UINT64_MAX-server.reactor->queued) return {2};
@@ -955,11 +962,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
             output=std::shared_ptr<const char>(copy,copy->data());
         }
         auto& r=*server.reactor;
-        if (peer.paused) {
-            if (peer.detached && !r.ready.listen(fd,token)) return {2};
-            peer.detached=false;
-            peer.paused=false;
-        }
+        if (peer.paused && !peer.resume_read(r,token)) return {2};
         if (!r.first_write) r.first_write=token;
         else if (!r.ready.writing(fd,token,true)) {
             ctx->drop(r,token);

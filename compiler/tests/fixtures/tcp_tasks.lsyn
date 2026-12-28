@@ -3,8 +3,13 @@ function try_send(port: UInt[16], other: net.Peer) -> Result[Bool, net.Error]:
     val client = net.client_local()?
     defer:
         net.Client.close(take client)
+    val local = client.connect(port)?
     ignore client.connect(port)?
-    ignore client.connect(port)?
+    assert client.pause_read(other) == Err(net.Error.Closed)
+    assert client.resume_read(other) == Err(net.Error.Closed)
+    client.pause_read(local)?
+    assert client.wait_for(1)? == None
+    client.resume_read(local)?
     return Ok(client.send(other, b"wrong") == Err(net.Error.Closed))
 function sync(skip: Bool) -> Result[UInt[64], net.Error]:
     if skip:
@@ -34,6 +39,31 @@ function run() -> Result[Unit, net.Error]:
         net.Server.close(take server)
     val port = server.port()?
     val peer = client.connect(port)?
+    client.send(peer, b"a", notify_sent = true)?
+    match client.wait()?:
+        case net.Event.Sent(sent):
+            pass
+        case _:
+            return Err(net.Error.IoFailure)
+    val remote = match server.wait()?:
+        case net.Event.Data(sender, _):
+            sender
+        case _:
+            return Err(net.Error.IoFailure)
+    server.pause_read(remote)?
+    client.send(peer, b"b", notify_sent = true)?
+    match client.wait()?:
+        case net.Event.Sent(sent):
+            pass
+        case _:
+            return Err(net.Error.IoFailure)
+    assert server.wait_for(10)? == None
+    server.resume_read(remote)?
+    match server.wait()?:
+        case net.Event.Data(_, data):
+            assert data == b"b"
+        case _:
+            return Err(net.Error.IoFailure)
     val (a, b) = with val group = tasks.scope(deterministic = true):
         val first = group.spawn(() => try_send(port, peer))
         val second = group.spawn(() => try_send(port, peer))

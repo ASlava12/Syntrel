@@ -245,11 +245,18 @@ extend Server:
             return Ok(ReplaceEvent.Failed(file_failure(id)))
         return Ok(ReplaceEvent.Network(event(self.token, status, id, bytes)?))
 
-    ## Stop reading until the next send. The connection deadline still applies.
+    ## Stop reading until resume_read or the next send. The deadline still applies.
     function pause_read(borrow self: Self, peer: Peer) -> Result[Unit, Error]:
         if peer.owner != self.token:
             return Err(Error.Closed)
         val (status, _, _) = exchange(b"", 22, peer.token)
+        return check_status(status)
+
+    ## Restore read readiness without sending or extending the deadline.
+    function resume_read(borrow self: Self, peer: Peer) -> Result[Unit, Error]:
+        if peer.owner != self.token:
+            return Err(Error.Closed)
+        val (status, _, _) = exchange(b"", 32, peer.token)
         return check_status(status)
 
     ## Watch one path per server, including replacement by rename.
@@ -367,6 +374,28 @@ extend Client:
     function wait(borrow self: Self) -> Result[Event, Error]:
         val (status, id, bytes) = client_exchange(b"", 7, self.token)
         return event(self.token, status, id, bytes)
+
+    ## None signals the caller's deadline. Existing connections are unaffected.
+    function wait_for(borrow self: Self, timeout_ms: UInt[32]) -> Result[Option[Event], Error]:
+        val op = ((timeout_ms as UInt[64]) << 8) + 13
+        val (status, id, bytes) = client_exchange(b"", op, self.token)
+        if status == 14:
+            return Ok(None)
+        return Ok(Some(event(self.token, status, id, bytes)?))
+
+    ## Stop reading until resume_read or the next send. The deadline still applies.
+    function pause_read(borrow self: Self, peer: Peer) -> Result[Unit, Error]:
+        if peer.owner != self.token:
+            return Err(Error.Closed)
+        val (status, _, _) = client_exchange(b"", 22, peer.token)
+        return check_status(status)
+
+    ## Restore read readiness without sending or extending the deadline.
+    function resume_read(borrow self: Self, peer: Peer) -> Result[Unit, Error]:
+        if peer.owner != self.token:
+            return Err(Error.Closed)
+        val (status, _, _) = client_exchange(b"", 32, peer.token)
+        return check_status(status)
 
     function close(take self: Self):
         ignore client_exchange(b"", 5, self.token)
