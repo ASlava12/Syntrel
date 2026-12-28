@@ -904,6 +904,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
     } else if (inst.joins.checked) fail("unexpected task joins",s);
     if (inst.op!=Op::TaskGroup && !inst.task_callees.empty()) fail("unexpected task targets",s);
     if (inst.op!=Op::Constant && inst.literal && !has_pattern_operand(inst.op) &&
+        inst.op!=Op::Equal && inst.op!=Op::NotEqual &&
         inst.op!=Op::FindAnyByte && inst.op!=Op::SkipAnyByte)
         fail("literal attached to non-constant instruction",s);
     if (inst.op != Op::Call && inst.op!=Op::FunctionRef && inst.op!=Op::ClosureCreate && !inst.callee.empty()) fail("callee attached to non-call instruction", s);
@@ -1138,6 +1139,15 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         expect(inst.result.type,Type::boolean(),s);
         break;
     case Op::Equal: case Op::NotEqual:
+        if (inst.literal) {
+            arity(1);
+            if (!args[0].is_blob()) fail("literal equality requires Text or Bytes",s);
+            expect(inst.literal->type,args[0],s);
+            if (!inst.literal->well_formed()) fail("invalid equality literal",s);
+            check_literal_bits(*inst.literal,limits,s);
+            expect(inst.result.type,Type::boolean(),s);
+            break;
+        }
         arity(2);
         if (!args[0].equality_defined()) fail("function values do not define equality",s);
         expect(args[1], args[0], s);

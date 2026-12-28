@@ -893,8 +893,9 @@ private:
         default: {
             // Only whole-value equality is symmetric. Keep receiver and optional search bounds in source order.
             const auto op=opcode(e.kind);
-            if (has_pattern_operand(op) && (e.args[1].kind==ExprKind::Literal ||
-                (op==Op::EqIgnoreAsciiCase && e.args.size()==2 && e.args[0].kind==ExprKind::Literal))) {
+            const bool exact=(op==Op::Equal || op==Op::NotEqual) && e.args[0].type.is_blob();
+            if ((exact || has_pattern_operand(op)) && (e.args[1].kind==ExprKind::Literal ||
+                ((exact || op==Op::EqIgnoreAsciiCase) && e.args.size()==2 && e.args[0].kind==ExprKind::Literal))) {
                 const auto index=e.args[1].kind==ExprKind::Literal?1u:0u;
                 std::vector<Slot> args;
                 args.push_back(argument_value(e.args[1-index],args));
@@ -1731,6 +1732,12 @@ private:
         }
         if (p.kind==K::Literal || p.kind==K::Value) {
             auto copy=temporary(state_.values.at(subject));
+            if (p.kind==K::Literal && p.literal->type.is_blob()) {
+                auto result=operation(Op::Equal,Type::boolean(),{copy},p.span);
+                output_.blocks.at(state_.block).instructions.back().literal=p.literal;
+                test_pattern(result,failure,p.span);
+                return;
+            }
             auto expected=p.kind==K::Literal?literal(*p.literal,p.span):temporary(state_.values.at(*p.local));
             test_pattern(operation(Op::Equal,Type::boolean(),{copy,expected},p.span),failure,p.span);
             return;

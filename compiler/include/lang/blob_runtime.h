@@ -59,6 +59,7 @@ int32_t syntrel_blob_strip_literal(syntrel_blob_context*,syntrel_blob*,const uin
 int32_t syntrel_blob_split_literal(syntrel_blob_context*,const syntrel_blob*,const uint8_t*,uint64_t,int32_t last,syntrel_blob**,syntrel_blob**);
 int32_t syntrel_blob_eq_ascii_range(const syntrel_blob*,const syntrel_blob*,uint64_t,uint64_t);
 int32_t syntrel_blob_eq_ascii_range_literal(const syntrel_blob*,const uint8_t*,uint64_t,uint64_t,uint64_t);
+int32_t syntrel_blob_eq_literal(const syntrel_blob*,const uint8_t*,uint64_t);
 int32_t syntrel_blob_eq_ascii_literal(const syntrel_blob*,const uint8_t*,uint64_t);
 int32_t syntrel_blob_eq_ignore_ascii_case(const syntrel_blob*,const syntrel_blob*);
 syntrel_blob* syntrel_blob_json_quote(syntrel_blob_context*,const syntrel_blob* text);

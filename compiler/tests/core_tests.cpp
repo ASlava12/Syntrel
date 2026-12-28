@@ -651,12 +651,13 @@ void blob_verification() {
 
 void sequence_verification() {
     auto c=Type::character(),t=Type::text();
-    {
-        auto compare=op(1,Type::boolean(),Op::EqIgnoreAsciiCase,{0});
+    for (auto kind:{Op::EqIgnoreAsciiCase,Op::Equal,Op::NotEqual}) {
+        auto compare=op(1,Type::boolean(),kind,{0});
         compare.literal=Value::blob(t,"HoST");
         Function f{"compare",{{0,t}},Type::boolean(),{{{},{compare},ret(1)}},site};
         auto module=VerifiedModule::verify({{f}});
-        check(interpret(module,"compare",{Value::blob(t,"host")})==Value::boolean(true),"static ASCII key");
+        check(interpret(module,"compare",{Value::blob(t,"host")})==Value::boolean(kind!=Op::Equal),"literal case sensitivity");
+        check(interpret(module,"compare",{Value::blob(t,"HoST")})==Value::boolean(kind!=Op::NotEqual),"literal exact match");
         auto limits=VerifyLimits{};
         limits.blob_bytes=3;
         rejects("E_LIMIT",[&]{VerifiedModule::verify({{f}},limits);},site);

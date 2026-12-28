@@ -340,6 +340,9 @@ int32_t syntrel_blob_eq_ascii_range_literal(const syntrel_blob* a,const uint8_t*
                                           uint64_t start,uint64_t stop) {
     return lang::sequence::eq_ignore_ascii_case(a->data,literal_view(bytes,size),start,stop);
 }
+int32_t syntrel_blob_eq_literal(const syntrel_blob* a,const uint8_t* bytes,uint64_t size) {
+    return a->data==literal_view(bytes,size);
+}
 int32_t syntrel_blob_eq_ascii_literal(const syntrel_blob* a,const uint8_t* bytes,uint64_t size) {
     return lang::sequence::eq_ignore_ascii_case(a->data,literal_view(bytes,size));
 }

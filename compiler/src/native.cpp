@@ -2468,6 +2468,13 @@ class Generator {
             phi->addIncoming(ok,success);phi->addIncoming(err,failure);return phi;
         }
         case Op::Equal: case Op::NotEqual: case Op::Less: case Op::LessEqual: case Op::Greater: case Op::GreaterEqual: {
+            if (inst.literal) {
+                const auto& bytes=inst.literal->data.bytes();
+                auto* key=metadata(llvm::ConstantDataArray::getString(context_,llvm::StringRef(bytes),false),"exact.key");
+                auto* same=runtime("syntrel_blob_eq_literal",i32(),{ptr(),ptr(),i64()},
+                                   {value,key,b_.getInt64(bytes.size())});
+                return inst.op==Op::Equal?b_.CreateICmpNE(same,b_.getInt32(0)):b_.CreateICmpEQ(same,b_.getInt32(0));
+            }
             auto* order=runtime("syntrel_blob_compare",i32(),{ptr(),ptr()},{value,args[1]});
             auto predicate=inst.op==Op::Equal?llvm::CmpInst::ICMP_EQ:inst.op==Op::NotEqual?llvm::CmpInst::ICMP_NE:
                 inst.op==Op::Less?llvm::CmpInst::ICMP_SLT:inst.op==Op::LessEqual?llvm::CmpInst::ICMP_SLE:

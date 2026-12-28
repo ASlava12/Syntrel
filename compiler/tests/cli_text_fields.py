@@ -341,6 +341,15 @@ function main() -> Result[ExitStatus, ConsoleError]:
         key = ("猫\\0" + "A"*(n-4)) if n >= 4 else "A"*n
         program.append(f'val key{n} = "{key.lower()}"')
         program.append(f'assert "{key}".eq_ignore_ascii_case(key{n})')
+        program.append(f'assert key{n} == "{key.lower()}"')
+        program.append(f'assert "{key}x" != key{n}')
+        if n and n != 4:
+            program.append(f'assert key{n} != "{key}"')
+        raw = r"\xff" * n
+        program.append(f'val raw{n} = b"{raw}"')
+        program.append(f'assert b"{raw}" == raw{n}')
+        if n:
+            program.append(f'assert raw{n} != b"{raw[:-4]}x"')
         program.append(f'assert not key{n}.eq_ignore_ascii_case("{key}x")')
         if n and n != 4:
             program.append(f'assert not key{n}.eq_ignore_ascii_case("{key[:-1]}x")')
@@ -351,9 +360,39 @@ function main() -> Result[ExitStatus, ConsoleError]:
         probe.write_text(f"""val key = "{'a'*n}"
 assert key.eq_ignore_ascii_case("{'A'*n}")
 assert "{'A'*n}".eq_ignore_ascii_case(key)
+assert key == "{'a'*n}"
+assert "{'A'*n}" != key
 """)
         for cmd in commands(probe, "--blob-live-bytes", str(n)):
             run(cmd, b"", b"")
+    # Match literals do not add another live payload. Keep the subject
+    # temporary so there is no second binding across the branch.
+    probe.write_text(r"""function read(inout calls: Int) -> Bytes:
+    calls += 1
+    return b"\xffA\x00"
+
+var calls = 0
+assert b"\xffA\x00" == read(inout calls)
+assert read(inout calls) != b"\xffa\x00"
+assert calls == 2
+match read(inout calls):
+    case b"\xffa\x00":
+        assert false
+    case b"\xffA\x00":
+        pass
+    case _:
+        assert false
+assert calls == 3
+match "GET":
+    case "get":
+        assert false
+    case "GET":
+        pass
+    case _:
+        assert false
+""")
+    for cmd in commands(probe, "--blob-live-bytes", "3"):
+        run(cmd, b"", b"")
     # Last-use UTF-8 conversion keeps a single charged handle, including
     # empty payloads. An invalid suffix frees the owner before the next value.
     for literal, size in [(r'"猫\0🌳"', 8), ('""', 1)]:

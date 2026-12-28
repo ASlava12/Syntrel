@@ -1605,7 +1605,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     break;
                 }
                 case Op::Equal: case Op::NotEqual: case Op::Less: case Op::LessEqual: case Op::Greater: case Op::GreaterEqual: {
-                    int order=a.data.bytes().compare(args[1]->data.bytes());
+                    int order=a.data.bytes().compare(inst.literal?inst.literal->data.bytes():args[1]->data.bytes());
                     bool equal=inst.op==Op::Equal?order==0:inst.op==Op::NotEqual?order!=0:inst.op==Op::Less?order<0:
                         inst.op==Op::LessEqual?order<=0:inst.op==Op::Greater?order>0:order>=0;
                     bind(frame,inst.result.id,Value::boolean(equal),budget,inst.span);break;
