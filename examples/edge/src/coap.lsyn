@@ -1,0 +1,128 @@
+module coap
+import ws
+from ws import Action, Message, BinaryAction
+
+const GET: UInt[8] = 1  # 0.01
+const CONTENT: UInt[8] = 69  # 2.05
+const BAD_OPTION: UInt[8] = 130  # 4.02
+const NOT_FOUND: UInt[8] = 132  # 4.04
+const METHOD_NOT_ALLOWED: UInt[8] = 133  # 4.05
+const CSM: UInt[8] = 225  # 7.01
+const PING: UInt[8] = 226  # 7.02
+const PONG: UInt[8] = 227  # 7.03
+const RELEASE: UInt[8] = 228  # 7.04
+const ABORT: UInt[8] = 229  # 7.05
+
+# RFC 8323 §4.2, base tokens (no extended token negotiation).
+@derive(BinaryHeader)
+struct Packet:
+    length: UInt[4]
+    tkl: UInt[4]
+    code: UInt[8]
+    @length(tkl)
+    token: Bytes
+    @rest
+    body: Bytes
+
+# RFC 7252 §3.1. Both extensions precede the option value.
+@derive(BinaryHeader)
+struct Prefix:
+    delta: UInt[4]
+    size: UInt[4]
+    @when(delta, 13)
+    delta8: Option[UInt[8]]
+    @when(delta, 14)
+    delta16: Option[UInt[16]]
+    @when(size, 13)
+    size8: Option[UInt[8]]
+    @when(size, 14)
+    size16: Option[UInt[16]]
+
+function expand(n: UInt[4], small: Option[UInt[8]], large: Option[UInt[16]]) -> Option[UInt[64]]:
+    if n == 15:
+        return None
+    if n == 14:
+        return Some(269 + (large? as UInt[64]))
+    if n == 13:
+        return Some(13 + (small? as UInt[64]))
+    return Some(n as UInt[64])
+
+public struct Peer:
+    var ready: Bool = false
+    var limit: UInt[64] = 1152
+
+struct Options:
+    var limit: Option[UInt[64]] = None
+    var critical: Bool = false
+    var path: Bool = false
+
+function options(code: UInt[8], borrow data: Bytes) -> Option[Options]:
+    var result = Options()
+    var cursor: UInt[64] = 0
+    var number: UInt[64] = 0
+    while cursor < data.byte_length():
+        val (prefix, start) = scan_Prefix(data, cursor).ok()??
+        number += expand(prefix.delta, prefix.delta8, prefix.delta16)?
+        val size = expand(prefix.size, prefix.size8, prefix.size16)?
+        if number > 65535 or size > data.byte_length() - start:
+            return None
+        cursor = start + size
+        if code == CSM and number == 2:
+            if size > 4 or result.limit.is_some():
+                return None
+            var limit: UInt[64] = 0
+            for octet in data[start:cursor]:
+                limit = limit * 256 + (octet as UInt[64])
+            result.limit = Some(limit)
+        elif code == GET and number == 11:
+            result.path = true
+        elif number % 2 == 1:
+            result.critical = true
+    return Some(result)
+
+type Decision = BinaryAction[Packet]
+
+function handle(inout peer: Peer, p: Packet) -> Decision:
+    effects [mutate]
+    val invalid = BinaryAction::[Packet].Close(1002, "")
+    if p.length != 0 or p.tkl > 8 or (not peer.ready and p.code != CSM):
+        return invalid
+    if 2 + p.token.byte_length() + p.body.byte_length() > 1152:
+        return BinaryAction::[Packet].Close(1009, "")
+    if p.code == RELEASE or p.code == ABORT:
+        return BinaryAction::[Packet].Close(1000, "")
+    if p.code == 0 and p.tkl == 0 and p.body.is_empty():
+        return BinaryAction::[Packet].Skip
+    if case Some(opts) = options(p.code, p.body):
+        if p.code >= 224 and opts.critical:
+            return invalid
+        if p.code == CSM:
+            peer.limit = opts.limit.value_or(peer.limit)
+            peer.ready = true
+            return BinaryAction::[Packet].Skip
+        if p.code == PONG:
+            return BinaryAction::[Packet].Skip
+        var code: UInt[8] = METHOD_NOT_ALLOWED
+        var body = b""
+        if p.code == PING:
+            code = PONG
+        elif p.code == 0 or p.code >= 32:
+            return invalid
+        elif opts.critical:
+            code = BAD_OPTION
+        elif opts.path:
+            code = NOT_FOUND
+        elif p.code == GET:
+            code = CONTENT
+            body = b"\xc0\xffready"
+        if 2 + p.token.byte_length() + body.byte_length() > peer.limit:
+            return BinaryAction::[Packet].Close(1009, "")
+        return BinaryAction::[Packet].Reply(Packet(0, p.tkl, code, p.token, body))
+    return invalid
+
+function receive(inout peer: Peer, message: Message) -> Action:
+    effects [mutate]
+    return ws.binary(inout peer, message, read_Packet, encode_Packet, handle)
+
+public function protocol() -> ws.Protocol[Peer]:
+    return ws.Protocol(Some(b"coap"), Peer(), receive, Some(Message.BinaryMessage(b"\x00\xe1")))

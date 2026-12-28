@@ -160,6 +160,51 @@ def commands(addr, server, manifest, native):
             assert 4 <= time.monotonic() - start < 7
 
 
+def coap(addr, server, manifest, native):
+    negotiation = b"Sec-WebSocket-Protocol: coap\r\n\r\n"
+    csm = b"\x00\xe1"
+
+    def begin(peer):
+        peer.sendall(request[:-2] + negotiation)
+        expected = reply[:-2] + negotiation + packet(130, csm, False)
+        assert read(peer, len(expected)) == expected
+
+    def exchange(peer, wire, expected):
+        peer.sendall(wire)
+        got = read(peer, len(expected))
+        assert got == expected, (got, expected)
+
+    with connect(addr) as peer:
+        begin(peer)
+        exchange(peer, packet(130, csm + b"\x22\x04\x80\x20") +
+                 packet(2, b"\x02\xe2a") + packet(137, b"!") + packet(128, b"b\x20"),
+                 packet(138, b"!", False) + packet(130, b"\x02\xe3ab", False))
+        for query, answer in [(b"\x02\x01xy", b"\x02\x45xy\xc0\xffready"),
+                              (b"\x00\x01\xb1x", b"\x00\x84"),
+                              (b"\x00\x01\x10", b"\x00\x82"),
+                              (b"\x00\x02", b"\x00\x85"),
+                              (b"\x00\xe2\xed\x00\x01\x00" + bytes(13), b"\x00\xe3")]:
+            exchange(peer, packet(130, query), packet(130, answer, False))
+
+    for wire, code in [(packet(130, b"\x00\x01"), 1002),
+                       (packet(130, b"\x09\xe1" + bytes(9)), 1002),
+                       (packet(130, csm + b"\xd0"), 1002),
+                       (packet(130, csm + b"\x0f"), 1002),
+                       (packet(130, csm) + packet(130, b"\x00\xe4"), 1000), (packet(129, b"text"), 1003),
+                       (packet(130, b"\x02\xe1a"), 1002), (packet(130, b"\x10\xe1"), 1002),
+                       (packet(130, csm + b"\x10"), 1002), (packet(130, csm + b"\x22x"), 1002),
+                       (packet(130, csm + bytes(1151)), 1009),
+                       (packet(130, csm + b"\x21\x04") + packet(130, csm) +
+                        packet(130, b"\x00\x01"), 1009)]:
+        with connect(addr) as peer:
+            begin(peer)
+            exchange(peer, wire, packet(136, code.to_bytes(2, "big"), False))
+    with connect(addr) as peer:
+        begin(peer)
+        exchange(peer, packet(130, csm) + packet(130, b"\x00\x01"),
+                 packet(130, b"\x00\x45\xc0\xffready", False))
+
+
 def protocols(addr, server, manifest, native):
     def opening(*lines):
         return request[:-2] + b"".join(b"Sec-WebSocket-Protocol: " + name + b"\r\n"
@@ -240,7 +285,7 @@ ignore handler
     assert result.returncode == 1 and b"E_EFFECT" in result.stderr, result
     app = work / "ws"
     manifest = work / "sites.json"
-    for entry, run in [("ws_protocols.lsyn", protocols), ("ws_local.lsyn", exercise),
+    for entry, run in [("ws_coap.lsyn", coap), ("ws_protocols.lsyn", protocols), ("ws_local.lsyn", exercise),
                        ("ws_commands.lsyn", commands)]:
         program = ["--package", src / "package.nlpkg", src / entry]
         subprocess.run([cli, "build", *program[:2], "-O2", program[2], app], check=True, timeout=60)

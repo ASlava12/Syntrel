@@ -26,6 +26,29 @@ public enum Action:
     Skip
     Close(code: UInt[16], reason: Text)
 
+public enum BinaryAction[T]:
+    Reply(value: T)
+    Skip
+    Close(code: UInt[16], reason: Text)
+
+## One complete derived record per binary message.
+public function binary[S, T](inout state: S, message: Message, decode: (borrow Bytes) -> Option[(T, UInt[64])] effects [], encode: (borrow T) -> Option[Bytes] effects [], handle: (inout S, T) -> BinaryAction[T] effects [mutate]) -> Action:
+    effects [mutate]
+    if case Message.BinaryMessage(data) = message:
+        if case Some((value, end)) = decode(data):
+            if end == data.byte_length():
+                match handle(inout state, value):
+                    case BinaryAction.Reply(reply):
+                        if case Some(raw) = encode(reply):
+                            return Action.Send(Message.BinaryMessage(raw))
+                        return Action.Close(1011, "")
+                    case BinaryAction.Skip:
+                        return Action.Skip
+                    case BinaryAction.Close(code, reason):
+                        return Action.Close(code, reason)
+        return Action.Close(1002, "")
+    return Action.Close(1003, "")
+
 public type Handler = (Message) -> Action effects []
 
 public type Stateful[S] = (inout S, Message) -> Action effects [mutate]
@@ -35,6 +58,7 @@ public struct Protocol[S]:
     name: Option[Bytes]
     initial: S
     handler: Stateful[S]
+    greeting: Option[Message] = None
 
 public struct Registry[S]:
     module names: List[Bytes]
@@ -48,6 +72,9 @@ public function registry[S](entries: List[Protocol[S]]) -> Option[Registry[S]]:
     var seen: Set[Bytes] = Set()
     var fallback = false
     for entry in entries:
+        if case Some(first) = entry.greeting:
+            if encode_message(first).is_none():
+                return None
         if case Some(name) = entry.name:
             if not response.valid_protocol(name) or not seen.add(name):
                 return None
@@ -62,6 +89,8 @@ public function select_protocol[S](borrow protocols: Registry[S], borrow header:
     val reply = negotiate(header, origin, protocols.names)?
     for entry in protocols.entries:
         if entry.name == reply.protocol:
+            if case Some(first) = entry.greeting:
+                return Some((reply.header + encode_message(first)?, entry))
             return Some((reply.header, entry))
     return None
 
@@ -89,6 +118,16 @@ function stop(code: UInt[16]) -> Output:
 public function closing(borrow client: Client) -> Bool:
     return session.closing(client.state)
 
+function encode_message(message: Message) -> Option[Bytes]:
+    val part = match message:
+        case Message.TextMessage(value):
+            frame.Frame(true, 1, value.encode_utf8())
+        case Message.BinaryMessage(value):
+            frame.Frame(true, 2, value)
+    if part.data.byte_length() > MAX_MESSAGE:
+        return None
+    return frame.encode_server(part)
+
 # A handler cannot supply raw frames, reserved status codes or oversized output.
 function respond(inout state: session.State, action: Action) -> Bytes:
     match action:
@@ -98,14 +137,8 @@ function respond(inout state: session.State, action: Action) -> Bytes:
             if case Some(reply) = session.close(inout state, code, reason):
                 return reply
         case Action.Send(message):
-            val part = match message:
-                case Message.TextMessage(value):
-                    frame.Frame(true, 1, value.encode_utf8())
-                case Message.BinaryMessage(value):
-                    frame.Frame(true, 2, value)
-            if part.data.byte_length() <= MAX_MESSAGE:
-                if case Some(reply) = frame.encode_server(part):
-                    return reply
+            if case Some(reply) = encode_message(message):
+                return reply
     return session.close(inout state, 1011).value_or(b"")
 
 ## One write per event. Resume buffered frames only after the write drains.

@@ -1,0 +1,7 @@
+from std import net
+import coap
+import ws_server
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, net.Error]:
+    return ws_server.serve_protocols(args, [coap.protocol()])

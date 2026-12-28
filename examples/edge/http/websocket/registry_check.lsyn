@@ -15,8 +15,24 @@ function remember(inout history: List[Text], message: Message) -> Action:
         return Action.Skip
     return Action.Send(Message.TextMessage("".join(history)))
 
+@derive(BinaryHeader)
+struct Tag:
+    value: UInt[16]
+
+function acknowledge(inout seen: Bool, tag: Tag) -> ws.BinaryAction[Tag]:
+    effects [mutate]
+    seen = true
+    return ws.BinaryAction::[Tag].Reply(tag)
+
 @entry
 function main() -> ExitStatus:
+    var seen = false
+    val extra = Message.BinaryMessage(b"\x00\x01\x02")
+    assert ws.binary(inout seen, extra, read_Tag, encode_Tag, acknowledge) == Action.Close(1002, "")
+    assert not seen
+    val exact = Message.BinaryMessage(b"\x00\x01")
+    assert ws.binary(inout seen, exact, read_Tag, encode_Tag, acknowledge) == Action.Send(exact)
+    assert seen
     val history = ["x"]
     val plain = Protocol(None, history, remember)
     val named = Protocol(Some(b"one"), history, remember)
