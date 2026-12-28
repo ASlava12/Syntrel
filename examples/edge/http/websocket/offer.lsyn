@@ -1,6 +1,6 @@
 module offer
 import offer_fields
-from std import uri
+from std import uri, bytes
 from std.collections import Set
 
 # RFC 6455 section 4.1. Parsing an offer does not authorize an upgrade.
@@ -29,8 +29,9 @@ function includes(borrow tokens: List[Bytes], borrow wanted: Bytes) -> Bool:
             return true
     return false
 
-# Canonical Base64 of 16 bytes ends with two data bits and four zero bits.
-const BASE64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+## A 16-byte nonce has a 24-byte canonical representation on the wire.
+public function valid_key(borrow key: Bytes) -> Bool:
+    return key.byte_length() == 24 and bytes.base64_decode(key).value_or(b"").byte_length() == 16
 
 function parse(borrow raw: Bytes, end: UInt[64]) -> Option[Offer]:
     val line = offer_fields.parse_line(raw, 0, end)?
@@ -49,9 +50,7 @@ function parse(borrow raw: Bytes, end: UInt[64]) -> Option[Offer]:
         return None
     val span = headers.field_sec_websocket_key.span
     val key = raw[span.begin:span.end]
-    if key.byte_length() != 24 or not key.ends_with(b"=="):
-        return None
-    if key.skip_any(BASE64, 0, 21) != 21 or key.find_any(b"AQgw", 21, 22).is_none():
+    if not valid_key(key):
         return None
     var origin: Option[Bytes] = None
     if case Some(value) = headers.field_origin:

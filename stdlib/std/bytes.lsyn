@@ -132,3 +132,81 @@ public function adler32(borrow data: Bytes) -> UInt[64]:
     var state = Adler32()
     state.update(data)
     return state.value()
+
+# RFC 4648 section 4. Each block contains 64 complete groups except the last.
+const BASE64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+## Encode with standard Base64 padding and no line breaks.
+public function base64_encode(borrow data: Bytes) -> Bytes:
+    var chunks: List[Bytes] = []
+    var i: UInt[64] = 0
+    val size = data.byte_length()
+    while i < size:
+        var block = array.fill(61 as UInt[8], 256)
+        var j: UInt[64] = 0
+        while i < size and j < 256:
+            val a = data[i]
+            i += 1
+            block[j] = BASE64[a >> 2]
+            if i == size:
+                block[j + 1] = BASE64[(a & 3) << 4]
+            else:
+                val b = data[i]
+                i += 1
+                block[j + 1] = BASE64[((a & 3) << 4) | (b >> 4)]
+                if i == size:
+                    block[j + 2] = BASE64[(b & 15) << 2]
+                else:
+                    val c = data[i]
+                    i += 1
+                    block[j + 2] = BASE64[((b & 15) << 2) | (c >> 6)]
+                    block[j + 3] = BASE64[c & 63]
+            j += 4
+        chunks.append(block.to_bytes()[:j])
+    return b"".join(chunks)
+
+function base64_digit(c: UInt[8]) -> Option[UInt[8]]:
+    if c >= 65 and c <= 90:
+        return Some(c - 65)
+    if c >= 97 and c <= 122:
+        return Some(c - 97 + 26)
+    if c >= 48 and c <= 57:
+        return Some(c - 48 + 52)
+    if c == 43:
+        return Some(62)
+    if c == 47:
+        return Some(63)
+    return None
+
+## Decode canonical Base64 only. Reject whitespace, misplaced padding and nonzero pad bits.
+public function base64_decode(borrow data: Bytes) -> Option[Bytes]:
+    val size = data.byte_length()
+    if size % 4 != 0:
+        return None
+    var chunks: List[Bytes] = []
+    var i: UInt[64] = 0
+    while i < size:
+        var block = array.fill(0 as UInt[8], 192)
+        var j: UInt[64] = 0
+        while i < size and j < 192:
+            val a = base64_digit(data[i])?
+            val b = base64_digit(data[i + 1])?
+            block[j] = (a << 2) | (b >> 4)
+            j += 1
+            if data[i + 2] == 61:
+                if size - i != 4 or data[i + 3] != 61 or (b & 15) != 0:
+                    return None
+            else:
+                val c = base64_digit(data[i + 2])?
+                block[j] = ((b & 15) << 4) | (c >> 2)
+                j += 1
+                if data[i + 3] == 61:
+                    if size - i != 4 or (c & 3) != 0:
+                        return None
+                else:
+                    val d = base64_digit(data[i + 3])?
+                    block[j] = ((c & 3) << 6) | d
+                    j += 1
+            i += 4
+        chunks.append(block.to_bytes()[:j])
+    return Some(b"".join(chunks))

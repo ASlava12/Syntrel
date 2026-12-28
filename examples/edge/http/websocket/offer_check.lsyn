@@ -1,5 +1,6 @@
 import offer
 import frame
+import response
 import offer_fields
 from std import fields
 
@@ -9,6 +10,8 @@ const SWITCH = b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
 const KEY = b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
 const VERSION = b"Sec-WebSocket-Version: 13\r\n"
 const EXAMPLE = FIRST + SWITCH + KEY + b"Origin: http://example.com\r\nSec-WebSocket-Protocol: chat, superchat\r\n" + VERSION + b"\r\n"
+
+const REPLY = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
 
 @entry
 function main() -> ExitStatus:
@@ -26,12 +29,20 @@ function main() -> ExitStatus:
         assert req.protocols == [b"chat", b"superchat"]
         assert offer.choose(req, [b"superchat", b"chat"]) == Some(b"chat")
         assert offer.choose(req, [b"CHAT"]) == None
+        val negotiated = response.Upgrade(REPLY + b"Sec-WebSocket-Protocol: chat\r\n\r\n", Some(b"chat"))
+        assert response.accept(req, [b"superchat", b"chat"]) == Some(negotiated)
+        assert response.accept(req, [b"CHAT"]) == Some(response.Upgrade(REPLY + b"\r\n", None))
+        for bad in [b"", b"x, y", b" chat", b"x\r\nX-Other: yes"]:
+            val forged = offer.Offer(req.target, req.authority, req.origin, req.key, [bad])
+            assert response.accept(forged, [bad]) == None
+        assert response.accept(offer.Offer(req.target, req.authority, None, b"bad", [])) == None
         assert frame.scan(raw, true, 5, next) == Ok(Some((frame.Frame(true, 1, b"Hello"), raw.byte_length())))
     else:
         assert false
 
     val head = FIRST + SWITCH + KEY + VERSION
     if case Ok(Some((basic, _))) = offer.scan(head + b"\r\n"):
+        assert response.accept(basic) == Some(response.Upgrade(REPLY + b"\r\n", None))
         assert basic.protocols.is_empty() and basic.origin == None
     else:
         assert false

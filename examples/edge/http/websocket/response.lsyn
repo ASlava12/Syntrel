@@ -1,0 +1,74 @@
+module response
+import offer
+from std import bytes, fields
+
+# Only for the fixed 60-byte challenge in RFC 6455 section 4.2.2.
+type Word = Wrapping[UInt[32]]
+const GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+function left(x: Word, bits: UInt[8]) -> Word:
+    return (x << bits) | (x >> (32 - bits))
+
+# SHA-1 compression, RFC 6234 section 6.1.
+function compress(inout state: Array[Word, 5], borrow data: Bytes, offset: UInt[64]):
+    var words = array.fill(0 as Word, 80)
+    for i in range(0 as UInt[64], 16):
+        words[i] = data.read_be_at::[Word](offset + 4 * i).value_or(0)
+    for i in range(16 as UInt[64], 80):
+        words[i] = left(words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16], 1)
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    var e = state[4]
+    for i in range(0 as UInt[64], 80):
+        val mix: Word = if i < 20:
+            ((b & c) | (~b & d)) + 0x5a827999
+        elif i < 40:
+            (b ^ c ^ d) + 0x6ed9eba1
+        elif i < 60:
+            ((b & c) | (b & d) | (c & d)) + 0x8f1bbcdc
+        else:
+            (b ^ c ^ d) + 0xca62c1d6
+        val next = left(a, 5) + mix + e + words[i]
+        e = d
+        d = c
+        c = left(b, 30)
+        b = a
+        a = next
+    state[0] += a
+    state[1] += b
+    state[2] += c
+    state[3] += d
+    state[4] += e
+
+function accept_key(borrow key: Bytes) -> Bytes:
+    # Hash the original ASCII key, including its padding. The final length is 480 bits.
+    val zeros = array.fill(0 as UInt[8], 59).to_bytes()
+    val data = key + GUID + b"\x80" + zeros + (480 as UInt[64]).to_be_bytes()
+    var state: Array[Word, 5] = Array(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0)
+    compress(inout state, data, 0)
+    compress(inout state, data, 64)
+    var parts: List[Bytes] = []
+    for word in state:
+        parts.append(word.to_be_bytes())
+    return bytes.base64_encode(b"".join(parts))
+
+public struct Upgrade:
+    header: Bytes
+    protocol: Option[Bytes]
+
+## Call after checking the route and origin. A missing match omits the protocol field.
+public function accept(borrow request: offer.Offer, borrow supported: List[Bytes] = []) -> Option[Upgrade]:
+    if not offer.valid_key(request.key):
+        return None
+    val selected = offer.choose(request, supported)
+    var extra = b""
+    if case Some(name) = selected:
+        # Offer is publicly constructible. Require exactly one token without OWS.
+        var tokens: List[Bytes] = []
+        if not fields.append_tokens(inout tokens, name, 0, name.byte_length()) or tokens != [name]:
+            return None
+        extra = b"Sec-WebSocket-Protocol: " + name + b"\r\n"
+    val start = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+    return Some(Upgrade(start + accept_key(request.key) + b"\r\n" + extra + b"\r\n", selected))
