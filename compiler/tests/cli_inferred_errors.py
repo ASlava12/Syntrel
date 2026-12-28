@@ -707,6 +707,14 @@ val ys = list.map([Some(1),None], x => result(x?))""",
          ("lambda to return Option, found Result[Int, Text]", "lambda result inferred here"), "Unit"),
         ("""function read(x: Result[Int, Text]) -> Option[Int]:
     return Some(x?)""", ("requires Option", "Handle Ok and Err", ".ok()?", "enclosing function returns Option[Int]"), ".ok_or("),
+        ("""from std import iter, text
+var fields = text.split_whitespace("Alice 25 Berlin")
+val name = iter.next(inout fields)?""",
+         ("Option[Text] at script level", ".ok_or(error)?", "do -> Option[T]:", ":3:35"), "REPL cell"),
+        ("""val x = do -> Result[Int, Text]:
+    Ok(Some(1)?)""", ("nearest do block returns Result[Int, Text]", ".ok_or(error)?"), "at script level"),
+        ("""val x: Option[Result[Int, Text]] = Some(Ok(1))
+val y: Option[Int] = x?""", (".transpose()?",), "at script level"),
         ("""function read(x: Option[Int]) -> Result[Int, Text]:
     return Ok(x?)""", (".ok_or(error)?", ".ok_or_else", "enclosing function returns Result[Int, Text]", ":1:1"), "value_or_else"),
         ("""function read(x: Option[Int]) -> Result[Int]:

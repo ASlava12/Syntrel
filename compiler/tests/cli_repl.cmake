@@ -1456,6 +1456,19 @@ T = Int, E = Text
 Option[Result[Int, Text]].Some(value = Result[Int, Text].Err(error = "bad"))
 ]=])
 
+# A rejected top-level ? leaves the cursor untouched for the corrected cell.
+repl([=[from std import iter, text
+var fields = text.split_whitespace("Alice 25 Berlin")
+val name = iter.next(inout fields)?
+val name = do -> Option[Text]:
+    Some(iter.next(inout fields)?)
+
+name
+iter.next(inout fields)
+]=] 1 [=[Option[Text].Some(value = "Alice")
+Option[Text].Some(value = "25")
+]=] "top level of a REPL cell" "do -> Option" "<repl:3>:1:35")
+
 # Propagation outside a pipeline lambda targets the cell. Inside, it targets the lambda.
 repl([=[[1] |> (items => items.get(0))?
 [1] |> (items => items.get(0)?)

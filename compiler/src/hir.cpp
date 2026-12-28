@@ -4599,6 +4599,10 @@ private:
                     message+=". Use .transpose()? to propagate Err and keep None as an optional value";
                 else if (inner.is_result() && (!expected || inner!=*expected))
                     message+=". Handle None and the inner Result with match";
+                else if (!local_block_ && (output_.implicit_script || output_.cell_output)) {
+                    message+=output_.implicit_script?" at script level":" at the top level of a REPL cell";
+                    message+=". Choose an error for None with .ok_or(error)? or use ? inside a 'do -> Option[T]:' block to keep None local";
+                }
                 else message+=". Choose an error for None with .ok_or(error)? or .ok_or_else(() => error)?";
                 if (!inferred_boundary()) related.push_back(propagation_target());
             } else {

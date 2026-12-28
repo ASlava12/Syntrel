@@ -147,6 +147,7 @@ with tempfile.TemporaryDirectory() as work:
     guide = (examples.parent / "README.md").read_text(encoding="utf-8")
     blocks = re.findall(r"^```text\n(.*?)^```", guide, re.M | re.S)
     for name, marker in (("log_fields", "val fields = text.split_n(line,"),
+                         ("person", "val person = do -> Option[(Text, Text, Text)]"),
                          ("next_field", "assert iter.next(inout fields)"),
                          ("result_fields", "val fields = text.rsplit_whitespace_n(line,"),
                          ("command_fields", "val fields = text.split_whitespace_n(command,")):
@@ -155,9 +156,15 @@ with tempfile.TemporaryDirectory() as work:
         with (root / source).open("x", encoding="utf-8") as script:
             script.write(snippet)
         run(cli, "build", source, name)
+        expected = ""
+        if name == "person":
+            output, = [block for block in blocks if block.startswith("Alice, 25, Berlin\n")]
+            assert output.splitlines() == ["Alice, 25, Berlin", "Укажите имя, возраст и город",
+                                           "Анна, 28, Нижний Новгород"]
+            expected = output
         for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / name,)):
             result = run(*cmd)
-            assert not result.stdout and not result.stderr, result
+            assert result.stdout == expected and not result.stderr, result
     numbered, = [block for block in blocks if "reader.find_map_numbered(inout numbered" in block]
     (root / "two_numbers.lsyn").write_text(numbered, encoding="utf-8")
     run(cli, "build", "two_numbers.lsyn", "two_numbers")
