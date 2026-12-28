@@ -19,6 +19,7 @@ parser.add_argument("nginx", type=Path, nargs="?")
 parser.add_argument("caddy", type=Path, nargs="?")
 parser.add_argument("client", type=Path)
 parser.add_argument("--rounds", default=3, type=int)
+parser.add_argument("--reverse", action="store_true", help="reverse the initial server order")
 parser.add_argument("--duration", default="2s")
 parser.add_argument("--baseline", type=Path, help="previous Edge executable to include in each round")
 profile = parser.add_mutually_exclusive_group()
@@ -215,10 +216,11 @@ if args.workers:
     print("round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms" + peer_columns + ","
           "workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s" + (",established" if args.distribution else "") + extra_columns, flush=True)
     other = "baseline" if paired else "nginx"
+    order = (other, "edge") if args.reverse else ("edge", other)
     for i in range(args.rounds):
         counts = args.workers if i % 2 == 0 else reversed(args.workers)
         for count in counts:
-            for name in ((other, "edge") if i % 2 else ("edge", other)):
+            for name in (reversed(order) if i % 2 else order):
                 with tempfile.TemporaryDirectory() as work:
                     row = measure(Path(work), name, args.body_bytes, args.connections, count)
                     print(i + 1, count, args.body_bytes, args.connections, name, row, sep=",", flush=True)
@@ -229,6 +231,8 @@ profiles = [(14, 32)] if paired else [(14, 1), (14, 32), (2048, 32)]
 names = ["baseline", "edge"] if paired else ["edge", "nginx", "caddy1", "caddy"]
 if args.baseline and not paired:
     names.append("baseline")
+if args.reverse:
+    names.reverse()
 for size, peers in profiles:
     for i in range(args.rounds):
         for name in names[i % len(names):] + names[:i % len(names)]:

@@ -214,9 +214,40 @@ int32_t syntrel_blob_compare(const syntrel_blob* a,const syntrel_blob* b) {
 uint32_t syntrel_blob_index(const syntrel_blob* v,int64_t index,int32_t text) {
     return lang::sequence::index(v->data,text!=0,index).value_or(UINT32_MAX);
 }
-syntrel_blob* syntrel_blob_slice(syntrel_blob_context* c,const syntrel_blob* v,uint32_t mask,
+// Only inspect short slices whose count fits the inline cache. Overlapping
+// loads stay within the selected range. A high bit leaves UTF-8 unchecked.
+static uint64_t short_ascii_count(const char* bytes,uint64_t size) {
+    if (size<3 || size>16) return UINT64_MAX;
+    if (size>=8) {
+        uint64_t first,last;
+        std::memcpy(&first,bytes,8);
+        std::memcpy(&last,bytes+size-8,8);
+        return (first|last)&0x8080808080808080ULL?UINT64_MAX:size;
+    }
+    if (size>=4) {
+        uint32_t first,last;
+        std::memcpy(&first,bytes,4);
+        std::memcpy(&last,bytes+size-4,4);
+        return (first|last)&0x80808080u?UINT64_MAX:size;
+    }
+    return (bytes[0]|bytes[1]|bytes[2])&0x80?UINT64_MAX:size;
+}
+static syntrel_blob* byte_segment(syntrel_blob_context* c,syntrel_blob* v,uint64_t start,uint64_t size) {
+    if (!start && size==v->data.size())
+        return syntrel_blob_retain_one(c,v)==SYNTREL_OK?v:nullptr;
+    auto* bytes=v->data.data()+start;
+    return create(c,size,[&](std::string& data){data.assign(bytes,size);},short_ascii_count(bytes,size));
+}
+syntrel_blob* syntrel_blob_slice(syntrel_blob_context* c,syntrel_blob* v,uint32_t mask,
                                    int64_t start,int64_t stop,int64_t step,int32_t text) {
     if (mask>7) return fail(c,SYNTREL_INTERNAL);
+    // A unit-stride Bytes slice is already in byte coordinates. Keep the
+    // shared bounds rules, but skip scalar planning and the piece visitor.
+    if (!text && (!(mask&4) || step==1)) {
+        auto p=lang::sequence::plan(v->data.size(),mask,start,stop,1);
+        if (p.error!=lang::sequence::Error::None) return fail(c,SYNTREL_SLICE_BOUNDS);
+        return byte_segment(c,v,p.first,p.count);
+    }
     auto units=v->data.size();
     if (text) {
         auto checked=scan_blob(v);
@@ -226,6 +257,7 @@ syntrel_blob* syntrel_blob_slice(syntrel_blob_context* c,const syntrel_blob* v,u
     auto [p,unicode]=lang::sequence::blob_plan(v->data,units,mask,start,stop,step);
     if (p.error!=lang::sequence::Error::None)
         return fail(c,p.error==lang::sequence::Error::Bounds?SYNTREL_SLICE_BOUNDS:SYNTREL_SLICE_STEP);
+    if (p.stride==1) return byte_segment(c,v,p.first,p.count);
     auto size=lang::sequence::output_size(v->data,unicode,p);
     return create(c,size,[&](std::string& data) {
         data.reserve(size);
@@ -323,20 +355,15 @@ int32_t syntrel_blob_split_literal(syntrel_blob_context* c,const syntrel_blob* t
                                    uint64_t size,int32_t last,syntrel_blob** left,syntrel_blob** right) {
     return split_pattern(c,text,literal_view(bytes,size),last,left,right);
 }
-static syntrel_blob* text_segment(syntrel_blob_context* c,syntrel_blob* text,uint64_t start,uint64_t stop) {
-    if (!start && stop==text->data.size())
-        return syntrel_blob_transfer(c,&text,1,nullptr,0)==SYNTREL_OK?text:nullptr;
-    return create(c,stop-start,[&](std::string& out){out.assign(text->data,start,stop-start);});
-}
 int32_t syntrel_blob_text_slice(syntrel_blob_context* c,syntrel_blob* text,uint64_t start,uint64_t stop,syntrel_blob** out) {
     *out=nullptr;
     if (!lang::sequence::text_byte_range(text->data,start,stop)) return c->status=SYNTREL_OK;
-    *out=text_segment(c,text,start,stop);
+    *out=byte_segment(c,text,start,stop-start);
     return c->status;
 }
 syntrel_blob* syntrel_blob_trim(syntrel_blob_context* c,syntrel_blob* text) {
     auto [start,stop]=lang::sequence::text_bounds(text->data,0,true);
-    return text_segment(c,text,start,stop);
+    return byte_segment(c,text,start,stop-start);
 }
 static uint64_t uppercase_mask(const char* data) {
     uint64_t word;

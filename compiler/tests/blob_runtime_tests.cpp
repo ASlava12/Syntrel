@@ -522,6 +522,38 @@ void encoding() {
     check(syntrel_blob_utf8_error_offset(invalid)==3 && syntrel_blob_utf8_error_offset(low)==UINT64_MAX,"UTF-8 invalid sequence offset");
     check(syntrel_blob_compare(high,low)>0 && syntrel_blob_compare(value,value)==0,"unsigned lexicographic compare");
 }
+void contiguous_slices() {
+    for (bool text:{false,true}) {
+        auto ctx=context(8,16);
+        auto* source=make(ctx.get(),"aé😀z",text);
+        auto* alias=syntrel_blob_slice(ctx.get(),source,7,0,text?4:8,1,text);
+        check(alias && alias==source && syntrel_blob_live(ctx.get())==16 &&
+              syntrel_blob_peak(ctx.get())==16,"full slice charges both owners");
+        check(!syntrel_blob_slice(ctx.get(),source,0,0,0,0,text) &&
+              syntrel_blob_status(ctx.get())==SYNTREL_BLOB_MEMORY &&
+              syntrel_blob_live(ctx.get())==16,"full slice obeys live budget");
+        check(!syntrel_blob_release_one(ctx.get(),source) && alias->data=="aé😀z" &&
+              !syntrel_blob_release_one(ctx.get(),alias) && !syntrel_blob_live(ctx.get()),
+              "full slice survives source release");
+    }
+    auto ctx=context(64,128);
+    for (unsigned n=1;n<=17;++n) for (unsigned pos=0;pos<n;++pos) {
+        for (unsigned byte=0;byte<=255;++byte) {
+            // Invalid bytes just outside the range must not affect its count.
+            std::string raw(n+2,'a');
+            raw.front()=raw.back()=static_cast<char>(0xff);
+            raw[1+pos]=static_cast<char>(byte);
+            auto* input=make(ctx.get(),raw);
+            auto* part=syntrel_blob_slice(ctx.get(),input,3,1,n+1,0,0);
+            check(part && part->data==raw.substr(1,n),"exact contiguous byte range");
+            auto cached=byte<128 && n>=3 && n<=16;
+            check(part->cached_scalars()==(cached?n:UINT64_MAX),"only ASCII slices prefill count");
+            check(syntrel_blob_utf8_error_offset(part)==(byte<128?UINT64_MAX:pos),
+                  "high bytes still pass through UTF-8 validation");
+            check(!syntrel_blob_release_pair(ctx.get(),input,part),"release byte range");
+        }
+    }
+}
 void sequences() {
     auto ctx=context(128,256);
     const std::vector<std::string> unicode{"a","é","😀",std::string("\0",1),"e","\xcc\x81"};
@@ -561,6 +593,8 @@ void sequences() {
                 continue;
             }
             check(result && syntrel_blob_byte_length(result)==expected.size(),"slice oracle size");
+            if (text) check(syntrel_blob_scalar_length(result)==lang::utf8::scalar_count(expected),
+                            "slice scalar count matches decoded bytes");
             std::vector<uint8_t> wire(8+expected.size());
             check(syntrel_blob_encode(result,wire.data(),wire.size())==SYNTREL_OK &&
                 std::string(wire.begin()+8,wire.end())==expected,"slice oracle data");
@@ -772,6 +806,6 @@ void cursor() {
 
 }
 int main() {
-    try {integer_text();unicode();scalar_cache();json_strings();find_bytes();find_any();adopt();direct_transfers();single_transfers();ownership();encoding();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {integer_text();unicode();scalar_cache();json_strings();find_bytes();find_any();adopt();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }
