@@ -431,6 +431,7 @@
 - Добавлены linux-arm и android-arm для ARMv7 и проверки 32-битных размеров буферов. В Linux CI запускаются тесты ARMv7 и MIPS через QEMU (ADR 810).
 - Для linux-mips и linux-mipsle доступны Int, Text, Bytes и List через Syntrel::Values. В SDK добавлены настройки CMake для статической сборки и пример запуска парсера Edge (ADR 811).
 - Команда `syntrel build --target` с Zig собирает программы для linux-arm, linux-arm64, linux-mips, linux-mipsle и linux-x64. В SDK включены исходники runtime, примеры работы с файлами и TCP (ADR 812).
+- Добавлены linux-riscv64, linux-loong64 и linux-ppc64le для статических приложений Linux и функций с вызовом из C (ADR 813).
 
 ## 0.3.2 · 25 декабря 2026
 

@@ -27,6 +27,9 @@ syntrel build --target linux-mipsle . my-app
 | linux-arm | ARMv7-A, VFPv3-D16, hard-float |
 | linux-arm64 | AArch64 |
 | linux-x64 | x86-64, статический PIE |
+| linux-riscv64 | RV64GC, LP64D |
+| linux-loong64 | LoongArch64, LP64D, объектный ABI v1 |
+| linux-ppc64le | POWER8, little-endian, ELFv2 |
 
 Пример из корня репозитория собирает локальный TCP-сервер и копирование
 файлов для MIPS little-endian. Сервер печатает номер порта, обслуживает
@@ -62,6 +65,22 @@ sh compiler/run-linux-check.sh syntrel linux-mipsle qemu-mipsel
 Сценарий проверяет обмен по TCP, замену файлов, параллельное чтение,
 отмену задач и диагностику при исчерпании бюджета шагов. Эмуляция не
 проверяет конкретную прошивку Keenetic.
+
+### Проверка RISC-V, LoongArch и PowerPC
+
+Для каждой архитектуры выполните обе проверки. Первая запускает приложения.
+Вторая проверяет вызов из C, переполнение Int[32] и разбор WebSocket из Edge.
+Понадобятся Zig и эмулятор соответствующей архитектуры. Профиль появляется
+в `syntrel targets`, если LLVM при сборке компилятора содержит нужный бэкенд.
+
+```sh
+sh compiler/run-linux-check.sh syntrel linux-riscv64 qemu-riscv64
+sh compiler/run-linux-abi-check.sh syntrel linux-riscv64 qemu-riscv64
+```
+
+Для LoongArch укажите `linux-loong64 qemu-loongarch64`, для PowerPC —
+`linux-ppc64le qemu-ppc64le`. Имена профилей следуют обозначениям Go.
+Оба сценария можно запускать на целевой машине без аргумента QEMU.
 
 ## 1. Выберите пути
 

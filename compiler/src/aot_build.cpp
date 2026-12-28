@@ -207,6 +207,9 @@ void link_linux(const ProcessObject& artifact,const fs::path& output,bool timed)
     llvm::Triple target(artifact.target);
     std::string triple,cpu;
     switch (target.getArch()) {
+    case llvm::Triple::riscv64: triple="riscv64-linux-musl"; break;
+    case llvm::Triple::loongarch64: triple="loongarch64-linux-musl"; break;
+    case llvm::Triple::ppc64le: triple="powerpc64le-linux-musl"; break;
     case llvm::Triple::mips: triple="mips-linux-musleabi"; cpu="mips32r2"; break;
     case llvm::Triple::mipsel: triple="mipsel-linux-musleabi"; cpu="mips32r2"; break;
     case llvm::Triple::arm: triple="arm-linux-musleabihf"; cpu="generic+v7a+vfp3d16-neon-d32"; break;
@@ -235,6 +238,8 @@ void link_linux(const ProcessObject& artifact,const fs::path& output,bool timed)
         "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-s","-I"+(kit/"include").string(),object.string()};
     // Avoid fixed load addresses for static x64 programs under translation.
     if (target.getArch()==llvm::Triple::x86_64) args.insert(args.end(),{"-fPIE","-pie"});
+    // sequence.hpp uses a per-lane comparison mask, not a scalar bool.
+    if (target.getArch()==llvm::Triple::ppc64le) args.emplace_back("-faltivec-src-compat=gcc");
     if (!cpu.empty()) args.push_back("-mcpu="+cpu);
     if (timed) args.emplace_back("-DLANG_TIMED_LAUNCHER");
     auto source=[&](const char* unit) {

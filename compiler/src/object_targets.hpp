@@ -22,6 +22,15 @@ inline constexpr Target targets[] = {
     {"linux-mipsle", "mipsel-unknown-linux-gnu"},
     {"linux-mips", "mips-unknown-linux-gnu"},
 #endif
+#ifdef SYNTREL_LLVM_RISCV
+    {"linux-riscv64", "riscv64-unknown-linux-gnu"},
+#endif
+#ifdef SYNTREL_LLVM_LOONGARCH
+    {"linux-loong64", "loongarch64-unknown-linux-gnu"},
+#endif
+#ifdef SYNTREL_LLVM_POWERPC
+    {"linux-ppc64le", "powerpc64le-unknown-linux-gnu"},
+#endif
     {"windows-arm64", "aarch64-pc-windows-msvc"},
     {"windows-x64", "x86_64-pc-windows-msvc"},
     {"windows-x64-gnu", "x86_64-w64-windows-gnu"},

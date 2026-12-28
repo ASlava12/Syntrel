@@ -105,6 +105,24 @@ void initialize_targets() {
         LLVMInitializeMipsTargetMC();
         LLVMInitializeMipsAsmPrinter();
 #endif
+#ifdef SYNTREL_LLVM_RISCV
+        LLVMInitializeRISCVTargetInfo();
+        LLVMInitializeRISCVTarget();
+        LLVMInitializeRISCVTargetMC();
+        LLVMInitializeRISCVAsmPrinter();
+#endif
+#ifdef SYNTREL_LLVM_LOONGARCH
+        LLVMInitializeLoongArchTargetInfo();
+        LLVMInitializeLoongArchTarget();
+        LLVMInitializeLoongArchTargetMC();
+        LLVMInitializeLoongArchAsmPrinter();
+#endif
+#ifdef SYNTREL_LLVM_POWERPC
+        LLVMInitializePowerPCTargetInfo();
+        LLVMInitializePowerPCTarget();
+        LLVMInitializePowerPCTargetMC();
+        LLVMInitializePowerPCAsmPrinter();
+#endif
         LLVMInitializeX86TargetInfo();
         LLVMInitializeX86Target();
         LLVMInitializeX86TargetMC();
@@ -135,7 +153,23 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     router=portable && triple.isMIPS32() && triple.isOSLinux() &&
         triple.getEnvironment()==llvm::Triple::GNU && triple.isOSBinFormatELF();
 #endif
-    if ((!arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
+    bool linux64=false;
+    if (portable && triple.isOSLinux() && triple.isOSBinFormatELF() &&
+        triple.getEnvironment()==llvm::Triple::GNU) {
+        switch (triple.getArch()) {
+#ifdef SYNTREL_LLVM_RISCV
+        case llvm::Triple::riscv64: linux64=true; break;
+#endif
+#ifdef SYNTREL_LLVM_LOONGARCH
+        case llvm::Triple::loongarch64: linux64=true; break;
+#endif
+#ifdef SYNTREL_LLVM_POWERPC
+        case llvm::Triple::ppc64le: linux64=true; break;
+#endif
+        default: break;
+        }
+    }
+    if ((!linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
         || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;
@@ -168,6 +202,20 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         features="+soft-float";
         settings.FloatABIType=llvm::FloatABI::Soft;
         settings.MCOptions.ABIName="o32";
+    }
+    if (triple.getArch()==llvm::Triple::riscv64) {
+        cpu="generic-rv64";
+        features="+m,+a,+f,+d,+c,+zicsr,+zifencei";
+        settings.MCOptions.ABIName="lp64d";
+    }
+    if (triple.getArch()==llvm::Triple::loongarch64) {
+        cpu="generic-la64";
+        features="+f,+d";
+        settings.MCOptions.ABIName="lp64d";
+    }
+    if (triple.getArch()==llvm::Triple::ppc64le) {
+        cpu="pwr8";
+        settings.MCOptions.ABIName="elfv2";
     }
     auto result=std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
         triple,cpu,features,settings,llvm::Reloc::PIC_,std::nullopt,level));

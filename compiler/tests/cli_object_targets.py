@@ -18,7 +18,6 @@ def run(*args, fail=False):
 
 def check_header(name, data):
     arm = name.endswith("-arm64")
-    assert b"syntrel_entry" in data
     if name in arm32:
         assert data[:6] == b"\x7fELF\x01\x01"
         assert struct.unpack_from("<HH", data, 16) == (1, 40)
@@ -55,7 +54,9 @@ def check_header(name, data):
         assert struct.unpack_from("<H", data)[0] == (0xaa64 if arm else 0x8664)
     elif name.startswith(("linux-", "android-")):
         assert data.startswith(b"\x7fELF\x02\x01")
-        assert struct.unpack_from("<HH", data, 16) == (1, 183 if arm else 62)
+        machine, flags = elf64.get(name, (183 if arm else 62, 0))
+        assert struct.unpack_from("<HH", data, 16) == (1, machine)
+        assert struct.unpack_from("<I", data, 48) == (flags,)
     else:
         magic, cpu, _, kind, count = struct.unpack_from("<5I", data)
         assert (magic, cpu, kind) == (0xfeedfacf, 0x100000c if arm else 0x1000007, 1)
@@ -77,7 +78,13 @@ has_mips = sys.argv[2] == "Mips" if len(sys.argv) > 2 else "linux-mips" in targe
 mips = {"linux-mips", "linux-mipsle"} if has_mips else set()
 has_arm = sys.argv[3] == "ARM" if len(sys.argv) > 3 else "linux-arm" in targets
 arm32 = {"linux-arm", "android-arm"} if has_arm else set()
-assert set(targets) == arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
+# e_machine and e_flags distinguish the target ABI even for integer-only code.
+elf64 = {"linux-riscv64": (243, 5),   # RVC, double-float
+         "linux-loong64": (258, 0x43),  # object v1, double-float
+         "linux-ppc64le": (21, 2)}  # ELFv2
+optional = {"RISCV": "linux-riscv64", "LoongArch": "linux-loong64", "PowerPC": "linux-ppc64le"}
+extra = {optional[b] for b in sys.argv[4:]} if len(sys.argv) > 3 else targets.keys() & elf64.keys()
+assert set(targets) == extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
                         for arch in ("arm64", "x64")} | {"windows-x64-gnu", "ios-arm64"}
 source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
 with tempfile.TemporaryDirectory() as d:
@@ -85,6 +92,7 @@ with tempfile.TemporaryDirectory() as d:
     for name, triple in targets.items():
         report = run("emit-object", source, "add", obj, name, "--report")
         data = obj.read_bytes()
+        assert b"syntrel_entry" in data
         check_header(name, data)
         normalized = triple if "-unknown-" in triple else triple.replace("-linux-android", "-unknown-linux-android")
         assert report.splitlines() == [f"target\t{normalized}", "entry\tsyntrel_entry", f"object_bytes\t{len(data)}"]
@@ -93,7 +101,7 @@ with tempfile.TemporaryDirectory() as d:
 
     fixture = Path(d) / "sample.lsyn"
     fixture.write_text("function size(data: Bytes) -> UInt[64]:\n    return data.byte_length()\n")
-    for name in arm32 | mips:
+    for name in extra | arm32 | mips:
         report = run("emit-object", fixture, "size", obj, name, "--report")
         assert "runtime\tblob\n" in report
     for name, prefix in [("ios-arm64", "_"), ("windows-x64", ""), ("android-arm64", "")]:
@@ -112,20 +120,26 @@ with tempfile.TemporaryDirectory() as d:
             "runtime\tbigint", "runtime\tblob", "runtime\tlist"}
     fixture.write_text("@entry\nfunction main() -> ExitStatus:\n    return ExitStatus(0)\n")
     assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, "ios-arm64", "--report")
+    for name in sorted(extra):
+        assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, name, "--report")
+        check_header(name, obj.read_bytes())
     original = obj.read_bytes()
-    for bad in ("armv7-unknown-linux-gnueabi", "armv7m-unknown-linux-gnueabihf", "x86_64-unknown-linux-gnux32", "i686-pc-windows-msvc", "x86_64-apple-ios15.0", "wasm32-unknown-unknown"):
+    for bad in ("riscv64-unknown-linux-android24", "loongarch64-unknown-linux-gnux32",
+                "powerpc64-unknown-linux-gnu", "riscv32-unknown-linux-gnu", "armv7-unknown-linux-gnueabi", "armv7m-unknown-linux-gnueabihf", "x86_64-unknown-linux-gnux32", "i686-pc-windows-msvc", "x86_64-apple-ios15.0", "wasm32-unknown-unknown"):
         run("emit-entry", fixture, obj, bad, "--report", fail=True)
         assert original == obj.read_bytes()
 
     # Process metadata and the patched stack frame word use target byte order.
     tcp = Path(__file__).resolve().parent / "fixtures/tcp_echo.lsyn"
-    for name in sorted(arm32 | mips | {"linux-x64", "linux-arm64"}):
+    for name in sorted(extra | arm32 | mips | {"linux-x64", "linux-arm64"}):
         if name.startswith("android"):
             continue
         assert not run("emit-process", tcp, obj, name)
         data = obj.read_bytes()
         assert b"syntrel_process_entry" in data and b"syntrel_tcp" in data
         assert data[:4] == b"\x7fELF"
+        if name in extra:
+            check_header(name, data)
         if name in arm32 | mips:
             order = ">" if name == "linux-mips" else "<"
             assert data[4:6] == (b"\x01\x02" if order == ">" else b"\x01\x01")
