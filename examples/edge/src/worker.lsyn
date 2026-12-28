@@ -50,7 +50,7 @@ struct Ready:
 
 @derive(Serialize)
 struct Reply:
-    status: Int
+    status: UInt[16]
     body: Text
 
 function answer(borrow table: Snapshot, borrow proofs: Map[Text, Proof], request: Request) -> Reply:
@@ -83,7 +83,7 @@ enum Pending:
     Ready(data: Bytes, start: UInt[64])
 
 # Consume at most one frame per event. Sent resumes a pipelined request.
-function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending], borrow table: Snapshot, borrow proofs: Map[Text, Proof]) -> Result[Unit, net.Error]:
+function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending], borrow active: Config) -> Result[Unit, net.Error]:
     var data = chunk
     val next = match pending.remove(peer.id()):
         case Some(Pending.Reading(buffer)):
@@ -104,12 +104,12 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
         case http1.Scan.Complete(request, after):
             if request.method != "GET" and request.method != "HEAD":
                 return server.send(peer, http1.response(405, "Method not allowed", false, true), true)
-            val reply = answer(table, proofs, Request(request.host, request.path, false, None))
+            val reply = answer(active.table, active.proofs, Request(request.host, request.path, false, None))
             # Only buffered pipeline data needs a callback after this response.
             val resume_pending = not request.close and after < data.byte_length()
             if resume_pending:
                 ignore pending.put(peer.id(), Pending.Ready(data, after))
-            val header = http1.response(reply.status, reply.body, true, request.close)
+            val header = active.headers.header(reply.status, reply.body, request.close)
             if request.method == "HEAD":
                 return server.send(peer, header, request.close, notify_sent = resume_pending)
             return server.send_pair(peer, header, reply.body.encode_utf8(), request.close, notify_sent = resume_pending)
@@ -120,6 +120,7 @@ struct Config:
     var hosts: List[Text]
     var owners: List[Text]
     var bundle: List[PublishedSite]
+    headers: http1.ResponseHeaders = http1.ResponseHeaders()
 
 struct LoadError:
     status: ExitStatus
@@ -226,9 +227,9 @@ function serve_config(borrow server: net.Server, manifest: Text, initial: Config
 function service(borrow server: net.Server, event: net.Event, inout pending: Map[UInt[64], Pending], borrow active: Config) -> Result[Unit, net.Error]:
     match event:
         case net.Event.Data(peer, chunk):
-            advance(server, peer, chunk, inout pending, active.table, active.proofs)?
+            advance(server, peer, chunk, inout pending, active)?
         case net.Event.Sent(peer):
-            advance(server, peer, b"", inout pending, active.table, active.proofs)?
+            advance(server, peer, b"", inout pending, active)?
         case net.Event.Closed(peer):
             ignore pending.remove(peer.id())
         case net.Event.TimedOut(peer):

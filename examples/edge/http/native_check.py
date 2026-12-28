@@ -19,6 +19,21 @@ cli = Path(sys.argv[1]).resolve()
 source = root / "src/worker.lsyn"
 
 
+def gateway_replies(cmd, cwd):
+    # The gateway still receives numeric JSON status codes on the line protocol.
+    cases = [("alpha.test", "/", 200, "Hello, 雪"),
+             ("alpha.test", "/.well-known/acme-challenge/abc", 200, "abc.xyz"),
+             ("alpha.test", "/missing", 404, "Not found"),
+             ("missing.test", "/", 421, "Unknown site")]
+    rows = "".join(json.dumps(dict(host=host, path=path, managed=False, proof=None)) + "\n"
+                   for host, path, _, _ in cases)
+    result = subprocess.run([*cmd, "sites.json"], cwd=cwd, input=rows, text=True,
+                            capture_output=True, check=True, timeout=15)
+    ready, *replies = map(json.loads, result.stdout.splitlines())
+    assert ready["status"] == 0 and not result.stderr, result
+    assert replies == [dict(status=status, body=body) for _, _, status, body in cases], replies
+
+
 def shared_listener(app, cwd):
     # No implicit bind or promotion of an arbitrary descriptor to a server.
     cmd = [app, "--http-inherited", "sites.json"]
@@ -276,9 +291,14 @@ def exercise(cmd, cwd):
             pipeline(b"Hello, updated")
             # Same encoded size across hosts and generations. Only the header
             # is reusable, and HEAD must leave no extra bytes on the socket.
-            (cwd / "beta-v2.json").write_text('[{"path":"/","body":"changed"}]')
+            long_body = "雪" * 100
+            (cwd / "beta-v2.json").write_text(json.dumps([
+                {"path": "/", "body": "changed"}, {"path": "/long", "body": long_body}
+            ]))
             publish(new, b"reloaded")
             assert get("beta.test") == (200, "Hello, changed")
+            assert get("beta.test", "/long") == (200, "Hello, " + long_body)
+            assert get("beta.test", "/missing") == (404, "Not found")
             keep.request("HEAD", "/", headers={"Host": "alpha.test"})
             head = keep.getresponse()
             assert head.status == 200 and head.getheader("Content-Length") == "14"
@@ -506,6 +526,8 @@ with tempfile.TemporaryDirectory() as work:
     (cwd / "beta.json").write_bytes((root / "beta.json").read_bytes())
     app = cwd / "edge"
     subprocess.run([cli, "build", source, app], check=True, timeout=90)
+    for command in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        gateway_replies(command, cwd)
     shared_listener(app, cwd)
     for mode in ("start", "start-jit"):
         exercise([cli, mode, source], cwd)

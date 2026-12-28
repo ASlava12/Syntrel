@@ -1354,7 +1354,8 @@ Edge формирует Content-Length из длины тела в байтах.
 
 ```sh
 work=$(mktemp -d)
-cp examples/edge/http/headers.lsyn examples/edge/src/http1.lsyn "$work/"
+git show 54c1b18:examples/edge/http/headers.lsyn > "$work/headers.lsyn"
+git show 54c1b18:examples/edge/src/http1.lsyn > "$work/http1.lsyn"
 "$old_cli" build "$work/headers.lsyn" "$work/before"
 build-lsyn/compiler/syntrel build "$work/headers.lsyn" "$work/after"
 python3 -B examples/edge/http/header_bench.py "$work/before" "$work/after"
@@ -1623,4 +1624,74 @@ opts=(--headers --launcher "$work/workers" --workers 1 --connections 128
 GOMAXPROCS=2 python3 -B "$ref/run.py" "$work/new" "$work/client" --baseline "$work/old" "${opts[@]}" > "$work/stock.csv"
 GOMAXPROCS=2 python3 -B "$ref/run.py" "$work/new" "$NGINX" "$work/client" "${opts[@]}" > "$work/nginx.csv"
 build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" < "$work/nginx.csv"
+```
+
+## Постоянные части заголовка HTTP (ADR 694)
+
+Для успешного ответа на постоянном соединении меняется только длина тела.
+Проверили несколько способов подготовки заголовков на Apple M5 Pro, macOS.
+[Тест](../headers.lsyn) проверяет все байты результата в каждом из двух
+миллионов вызовов. Медианы шести раундов включают проверку и запуск процесса.
+
+| Вариант | Длина меняется каждый раз, нс | Каждые четыре запроса, нс | Одна длина, нс |
+| --- | ---: | ---: | ---: |
+| [Исходный, из пары с итоговым](adr-694-headers.csv) | 169,07 | 169,48 | 169,85 |
+| [Кеш по длине, попадания](adr-694-cache.csv) | 117,28 | 116,16 | 117,92 |
+| [Кеш по длине, коллизии](adr-694-collisions.csv) | 224,51 | 223,81 | 222,19 |
+| [Общие части, статус Int](adr-694-parts.csv) | 142,40 | 144,53 | 143,74 |
+| [Общие части, статус UInt[16]](adr-694-headers.csv) | 63,89 | 63,20 | 63,66 |
+
+Вариант с кешем использовал 64 ячейки. При совпадении индекса для разных
+длин требовалось заново построить заголовок. В итоговой реализации нет
+таблицы. Статус ответа хранится в `UInt[16]`, а неизменяемые начало и конец
+заголовка берутся из снимка. Тест использует константу 200, в реальном
+обработчике статус определяется при поиске маршрута.
+
+В сетевых сериях один процесс обслуживал 128 постоянных соединений
+HTTP/1.1 на localhost. Клиент с `GOMAXPROCS=2` отправлял по одному запросу
+с шестью заголовками, тело ответа занимало 14 байт. Шесть пар по две
+секунды на сборку. В [первой серии](adr-694-network.csv) новая сборка
+обозначена как `edge`, в [повторной](adr-694-reverse.csv) как `baseline`.
+Слева в таблице всегда приведена сборка из `54c1b18`.
+
+| Серия | Запросов/с | p99, мкс | RSS рабочего процесса, КиБ |
+| --- | ---: | ---: | ---: |
+| Первая | 209 327,5 / 220 559 | 1 017 / 964,5 | 2 264 / 2 256 |
+| Повторная | 214 940 / 222 068,5 | 995 / 938 | 2 272 / 2 248 |
+
+Пропускная способность выросла во всех 12 парах, p99 снизился в 10.
+При [смене конфигурации](adr-694-reload.csv) для 512 сайтов по четыре
+маршрута медиана времени активации осталась около 284 мс в четырёх
+раундах. В этом файле `normal` соответствует новой сборке.
+
+В [отдельной серии с nginx 1.28.0](adr-694-nginx.csv) Edge обработал
+223 193,5 против 230 626,5 запросов/с и уступил в шести парах из шести.
+Медиана p99 составила 932,5 / 964,5 мкс, RSS 2 240 / 2 584 КиБ.
+Замер касается локального HTTP без TLS.
+
+Чтобы повторить замеры из корня проекта в Bash, задайте `NGINX` как
+абсолютный путь к исполняемому файлу nginx.
+
+```bash
+ref=examples/edge/http/reference
+cli=build-lsyn/compiler/syntrel
+work=$(mktemp -d)
+git archive 54c1b18 examples/edge/src examples/edge/http/headers.lsyn | tar -x -C "$work"
+old="$work/examples/edge/src"
+cp "$work/examples/edge/http/headers.lsyn" "$old/headers.lsyn"
+cp examples/edge/{src/http1,http/headers}.lsyn "$work/"
+"$cli" build "$old/headers.lsyn" "$work/before"
+"$cli" build "$work/headers.lsyn" "$work/after"
+python3 -B examples/edge/http/header_bench.py "$work/before" "$work/after"
+"$cli" build "$old/worker.lsyn" "$work/old"
+"$cli" build examples/edge/src/worker.lsyn "$work/new"
+cc -std=c11 -O2 examples/edge/http/workers.c -o "$work/workers"
+go build -o "$work/client" "$ref/client.go"
+opts=(--headers --launcher "$work/workers" --workers 1 --connections 128
+      --duration 2s --rounds 6 --distribution --peer-stats)
+GOMAXPROCS=2 python3 -B "$ref/run.py" "$work/new" "$work/client" --baseline "$work/old" "${opts[@]}" > "$work/first.csv"
+GOMAXPROCS=2 python3 -B "$ref/run.py" "$work/old" "$work/client" --baseline "$work/new" "${opts[@]}" > "$work/second.csv"
+GOMAXPROCS=2 python3 -B "$ref/run.py" "$work/new" "$NGINX" "$work/client" "${opts[@]}" > "$work/nginx.csv"
+"$cli" start "$ref/worker_report.lsyn" < "$work/nginx.csv"
+python3 -B examples/edge/http/reload_bench.py "$cli" --sites 512 --routes 4 --runs 4 --baseline "$work/old"
 ```

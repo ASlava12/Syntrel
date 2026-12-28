@@ -1,0 +1,9 @@
+mode,requests,activation_ms,max_request_ms
+normal,6556,283.182,0.191
+control,6985,284.477,0.270
+control,6926,284.098,0.247
+normal,7069,285.520,0.240
+normal,7112,283.488,0.151
+control,7091,285.033,0.366
+control,6786,284.584,0.373
+normal,6821,285.145,0.304

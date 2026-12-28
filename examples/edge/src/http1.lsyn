@@ -212,3 +212,14 @@ public function response(status: Int, body: Text, head: Bool, close: Bool) -> By
     if head:
         return header.encode_utf8()
     return (header + body).encode_utf8()
+
+# Only fixed protocol bytes are shared. Always measure the selected body.
+public struct ResponseHeaders:
+    module keep: Text = OK_KEEP
+    module end: Text = "\r\n\r\n"
+
+extend ResponseHeaders:
+    function header(borrow self: Self, status: UInt[16], body: Text, close: Bool) -> Bytes:
+        if close or status != 200:
+            return response(status as Int, body, true, close)
+        return f"{self.keep}{body.byte_length()}{self.end}".encode_utf8()

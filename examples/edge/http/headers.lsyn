@@ -13,13 +13,14 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     val large = "Hello, another response"
     val a = http1.response(200, small, true, false)
     val b = http1.response(200, large, true, false)
+    val headers = http1.ResponseHeaders()
     for i in range(0 as UInt[64], rounds):
         val use_a = (i // group) % 2 == 0
         val body = if use_a:
             small
         else:
             large
-        val actual = http1.response(200, body, true, false)
+        val actual = headers.header(200, body, false)
         if use_a:
             assert actual == a
         else:
