@@ -1,0 +1,97 @@
+module std.uri
+
+# RFC 3986 sections 2 and 3. Percent escapes are checked before any decoding.
+const UNRESERVED = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+const PATH = UNRESERVED + b"!$&'()*+,;=:@/"
+const QUERY = PATH + b"?"
+const HEX = b"0123456789ABCDEF"
+
+public struct Origin:
+    path: Bytes
+    query: Option[Bytes]
+
+function digit(c: UInt[8]) -> Option[UInt[8]]:
+    if c >= 48 and c <= 57:
+        return Some(c - 48)
+    if c >= 65 and c <= 70:
+        return Some(c - 55)
+    if c >= 97 and c <= 102:
+        return Some(c - 87)
+    return None
+
+function escape(borrow raw: Bytes, i: UInt[64]) -> Option[UInt[8]]:
+    if raw.byte_length() - i < 3:
+        return None
+    val high = digit(raw[i + 1])?
+    val low = digit(raw[i + 2])?
+    return Some(high * 16 + low)
+
+function scan(borrow raw: Bytes, borrow alphabet: Bytes, start: UInt[64]) -> Option[UInt[64]]:
+    var i = raw.skip_any(alphabet, start)
+    while i < raw.byte_length() and raw[i] == 37:
+        ignore escape(raw, i)?
+        i = raw.skip_any(alphabet, i + 3)
+    return Some(i)
+
+## A nonempty absolute HTTP path with no query or fragment.
+public function valid_path(borrow raw: Bytes) -> Bool:
+    return raw.starts_with(b"/") and scan(raw, PATH, 1) == Some(raw.byte_length())
+
+## RFC 9112 section 3.2.1. Preserve an empty query and all escaped delimiters.
+public function parse_origin(borrow raw: Bytes) -> Option[Origin]:
+    if not raw.starts_with(b"/"):
+        return None
+    val end = scan(raw, PATH, 1)?
+    if end == raw.byte_length():
+        return Some(Origin(raw, None))
+    if raw[end] != 63 or scan(raw, QUERY, end + 1)? != raw.byte_length():
+        return None
+    return Some(Origin(raw[:end], Some(raw[end + 1:])))
+
+## Decode exactly once after splitting components. Plus is a literal byte.
+public function percent_decode(borrow raw: Bytes) -> Option[Bytes]:
+    var i = raw.find(b"%", 0).value_or(raw.byte_length())
+    if i == raw.byte_length():
+        return Some(raw)
+    var chunks: List[Bytes] = [raw[:i]]
+    var block = array.fill(0 as UInt[8], 256)
+    var used: UInt[64] = 0
+    while i < raw.byte_length():
+        if raw[i] == 37:
+            block[used] = escape(raw, i)?
+            i += 3
+        else:
+            block[used] = raw[i]
+            i += 1
+        used += 1
+        if used == 256:
+            chunks.append(block.to_bytes())
+            used = 0
+    if used > 0:
+        chunks.append(block.to_bytes()[:used])
+    return Some(b"".join(chunks))
+
+## Encode one component, retaining only unreserved bytes.
+public function percent_encode(borrow raw: Bytes) -> Bytes:
+    var i = raw.skip_any(UNRESERVED, 0)
+    if i == raw.byte_length():
+        return raw
+    var chunks: List[Bytes] = [raw[:i]]
+    var block = array.fill(0 as UInt[8], 256)
+    var used: UInt[64] = 0
+    while i < raw.byte_length():
+        val c = raw[i]
+        if used > 253:
+            chunks.append(block.to_bytes()[:used])
+            used = 0
+        if (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 45 or c == 46 or c == 95 or c == 126:
+            block[used] = c
+            used += 1
+        else:
+            block[used] = 37
+            block[used + 1] = HEX[c // 16]
+            block[used + 2] = HEX[c % 16]
+            used += 3
+        i += 1
+    chunks.append(block.to_bytes()[:used])
+    return b"".join(chunks)

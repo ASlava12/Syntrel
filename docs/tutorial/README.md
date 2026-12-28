@@ -1588,6 +1588,23 @@ for field in bytes.rsplit(packet, b"\x00"):
 
 Для обхода в обычном порядке используйте `bytes.split`. Если нужны сразу все поля, импортируйте также `list` и вызовите `list.collect(bytes.split(packet, b"\x00"))`. Получится `[b"tag", b"\xff", b"end"]`.
 
+### Как отделить путь от параметров HTTP
+
+Модуль `std.uri` разбирает цель запроса вида `/путь?параметры` в байтах ASCII. Вызов `parse_origin` проверяет синтаксис и возвращает `Option[uri.Origin]`. В поле `path` остаётся путь в исходной записи. Поле `query` содержит всё после первого знака вопроса. Для `/items` его значение равно `None`, для `/items?` — `Some(b"")`.
+
+```lsyn
+from std import uri
+
+val segment = uri.percent_encode(b"a/b?")
+val target = b"/items/" + segment + b"?page=1"
+if case Some(origin) = uri.parse_origin(target):
+    assert origin.path == b"/items/a%2Fb%3F"
+    assert origin.query == Some(b"page=1")
+    assert uri.percent_decode(segment) == Some(b"a/b?")
+```
+
+Декодируйте отдельный компонент после выделения его границ. Иначе `%2F` может превратиться в разделитель пути. Для не-ASCII текста сначала получите байты через `encode_utf8()`. Декодер возвращает байты, оставляет `+` без изменений и возвращает `None` для неполных или ошибочных последовательностей вроде `%2` и `%XZ`.
+
 ### Как перевести IP-адрес в число и обратно
 
 Модуль `std.ip` читает адрес из `Bytes`. Для IPv4 он возвращает `Option[UInt[32]]`, для IPv6 — `Option[UInt[128]]`. Неверный адрес даёт `None`. Скобки, номер порта и длина префикса в сам адрес не входят.

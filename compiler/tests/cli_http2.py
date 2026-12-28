@@ -124,7 +124,7 @@ def validate_headers(addr):
     invalid += [base + literal(b":authority", value)
                 for value in (b"", b"user@a", b":80", b"a:", b"a:65536", b"a:+1")]
     invalid += [b"\x82\x86" + literal(b":path", path) + origin
-                for path in (b"*", b"relative", b"/#frag", b"/a b")]
+                for path in (b"*", b"relative", b"/#frag", b"/a b", b"/a%", b"/?bad=%FG", b"/x[1]")]
     invalid += [get + literal(name, b"x") for name in
                 (b"connection", b"proxy-connection", b"keep-alive", b"transfer-encoding", b"upgrade")]
     invalid += [get + literal(b"x", value) for value in
@@ -236,6 +236,11 @@ def routed(addr):
         sock.sendall(get(19, b"[2001:db8::1]:8080"))
         assert receive(sock)[:3] == (1, 4, 19)
         assert receive(sock) == (0, 1, 19, b"Hello, IPv6")
+        sock.sendall(get(21, alpha, b"/a%2Fb%3Fc?keep=/?%25") + get(23, alpha, b"/a/b?c"))
+        assert receive(sock)[:3] == (1, 4, 21)
+        assert receive(sock) == (0, 1, 21, b"Hello, encoded")
+        assert receive(sock)[:3] == (1, 4, 23)
+        assert receive(sock) == (0, 1, 23, b"Not found")
     with socket.create_connection(addr, timeout=5) as sock:
         preface(sock, struct.pack("!HI", 4, 0))
         sock.sendall(get(1, alpha) + get(3, beta))
@@ -270,6 +275,7 @@ def reload_routes(addr, server, manifest, sites):
         assert receive(sock)[:3] == (1, 4, 3)
         assert receive(sock) == (0, 0, 3, old[:3])
         publish([updated, updated], b"rejected")
+        publish([dict(updated, routes=[dict(path="/bad%2", body="invalid")])], b"rejected")
 
         def complete(sid, block, expected):
             sock.sendall(frame(1, 5, sid, block) + frame(8, 0, sid, struct.pack("!I", 256)))
@@ -301,7 +307,8 @@ def exercise_routes(work):
     beta.write_text(json.dumps([{"path": "/", "body": "Beta"}]))
     sites = [
         dict(host="alpha.test", owner="alice", proof=dict(token="abc", answer="abc.xyz"),
-             routes=[dict(path="/", body="雪"), dict(path="/status", body="ready")]),
+             routes=[dict(path="/", body="雪"), dict(path="/status", body="ready"),
+                     dict(path="/a%2Fb%3Fc", body="encoded")]),
         dict(host="beta.test", owner="bob", file=str(beta)),
         dict(host="[2001:0DB8:0:0:0:0:0:1]", owner="alice", routes=[dict(path="/", body="IPv6")]),
     ]

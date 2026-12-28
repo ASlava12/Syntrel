@@ -197,6 +197,10 @@ def exercise(cmd, cwd):
                        b"X: 1", b"Host: alpha.test\r\nContent-Length: 1", b"Host: \xff",
                        b"Host: alpha.test\r\nX: " + b"a" * 16350):
             assert request(b"GET / HTTP/1.1\r\n" + fields + b"\r\n\r\n")[0] == 400
+        for target in (b"/a%", b"/?bad=%FG", b"/x[1]", b"/%00%"):
+            assert request(b"GET " + target + b" HTTP/1.1\r\nHost: alpha.test\r\n\r\n")[0] == 400
+        assert request(b"GET /a%2Fb%3Fc?keep=/?%25 HTTP/1.1\r\nHost: alpha.test\r\n\r\n") == (200, "Hello, encoded")
+        assert request(b"GET /a/b?c HTTP/1.1\r\nHost: alpha.test\r\n\r\n")[0] == 404
         # Losing one client during a read must not stop the next accept.
         with socket.create_connection(("127.0.0.1", port), timeout=10) as aborted:
             aborted.sendall(b"GET / HTTP/1.1")
@@ -571,7 +575,8 @@ with tempfile.TemporaryDirectory() as work:
     manifest = json.loads((root / "sites.json").read_text())
     manifest[0]["proof"] = {"token": "abc", "answer": "abc.xyz"}
     (cwd / "sites.json").write_text(json.dumps(manifest))
-    (cwd / "site.json").write_text(json.dumps([{"path": "/", "body": "雪"}]))
+    (cwd / "site.json").write_text(json.dumps([{"path": "/", "body": "雪"},
+                                               {"path": "/a%2Fb%3Fc", "body": "encoded"}]))
     (cwd / "beta.json").write_bytes((root / "beta.json").read_bytes())
     app = cwd / "edge"
     subprocess.run([cli, "build", source, app], check=True, timeout=90)

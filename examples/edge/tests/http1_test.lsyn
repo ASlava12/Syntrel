@@ -180,3 +180,10 @@ function ipv6_authority():
     assert parse(raw) == Some(Request("GET", "[2001:db8::1]", "/", false))
     for value in ["::1", "[::1", "[::1]:", "[::1]x80", "[::1]:65536", "[:::]", "[1::2::3]"]:
         assert parse("GET / HTTP/1.1\r\nHost: " + value) == None
+
+@test
+function origin_form():
+    val raw = "GET //a%2Fb%3Fc?x=/path?y HTTP/1.1\r\nHost: a.test"
+    assert parse(raw) == Some(Request("GET", "a.test", "//a%2Fb%3Fc", false))
+    for target in ["/%", "/?bad=%0", "/a#b", "/a[b]", "/bad\\path"]:
+        assert parse("GET " + target + " HTTP/1.1\r\nHost: a.test") == None

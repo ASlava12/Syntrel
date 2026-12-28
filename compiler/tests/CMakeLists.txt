@@ -753,6 +753,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_ip COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_ip.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_ip PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_uri COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_uri.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_uri PROPERTIES TIMEOUT 120)
     add_test(NAME cli_cursors COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_cursors.py" "$<TARGET_FILE:syntrel>"
         "${PROJECT_SOURCE_DIR}/examples/working/cursors.lsyn")

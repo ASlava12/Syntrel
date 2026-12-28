@@ -94,10 +94,7 @@ function answer(inout state: State, borrow handler: Option[Handler], id: UInt[31
     var body = b"Edge\n"
     match handler:
         case Some(dispatch):
-            val raw = upload.head.path
-            val end = raw.find(b"?", 0).value_or(raw.byte_length())
-            val path = raw[:end].decode_utf8().ok().ok_or(Fault.Protocol)?
-            val (code, payload) = dispatch(upload.head.host, path)
+            val (code, payload) = dispatch(upload.head.host, upload.head.path)
             status = code
             body = payload
         case None:

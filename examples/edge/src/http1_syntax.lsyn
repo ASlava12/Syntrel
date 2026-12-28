@@ -1,5 +1,5 @@
 module http1_syntax
-from std import ip
+from std import ip, uri
 
 # Allowed bytes in field names, request lines and field values.
 const HEADER_NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
@@ -60,13 +60,11 @@ public function request_line(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) 
     val method_end = raw.find(b" ", begin, line_end)?
     val target = method_end + 1
     val target_end = raw.find(b" ", target, line_end)?
-    if method_end == begin or raw[target] != b"/"[0] or line_end - target_end != 9 or raw.find(b"HTTP/1.1", target_end + 1, line_end).is_none():
+    if method_end == begin or line_end - target_end != 9 or raw.find(b"HTTP/1.1", target_end + 1, line_end).is_none():
         return None
-    if raw.find(b"#", target, target_end).is_some():
-        return None
-    val path_end = raw.find(b"?", target, target_end).value_or(target_end)
+    val origin = uri.parse_origin(raw[target:target_end])?
     val method = raw[begin:method_end].decode_utf8().ok()?
-    val path = raw[target:path_end].decode_utf8().ok()?
+    val path = origin.path.decode_utf8().ok()?
     return Some((method, path, line_end + 2))
 
 public function field_bounds(borrow raw: Bytes, start: UInt[64], end: UInt[64]) -> Option[(UInt[64], UInt[64])]:

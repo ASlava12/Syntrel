@@ -1,6 +1,6 @@
 module request
 import hpack_decode
-from std import ip
+from std import ip, uri
 
 # RFC 9113 sections 8.2 and 8.3. Keep HTTP errors separate from HPACK errors.
 const NAME = b"abcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
@@ -11,7 +11,7 @@ public struct Head:
     method: Bytes
     host: Text
     port: UInt[16]
-    path: Bytes
+    path: Text
     expected: Option[UInt[64]]
 
 function valid_value(borrow raw: Bytes) -> Bool:
@@ -65,16 +65,6 @@ function authority(borrow raw: Bytes) -> Option[(Text, UInt[16], Bool)]:
     val port = raw[end + 1:].parse_int::[UInt[16]]().ok()?
     return Some((host, port, true))
 
-function target(borrow method: Bytes, borrow path: Bytes) -> Bool:
-    if path == b"*":
-        return method == b"OPTIONS"
-    if not path.starts_with(b"/"):
-        return false
-    for byte in path:
-        if byte <= 32 or byte >= 127 or byte == 35:
-            return false
-    return true
-
 public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
     var method: Option[Bytes] = None
     var path: Option[Bytes] = None
@@ -126,10 +116,14 @@ public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
         if not explicit_port or scheme or path.is_some() or expected.is_some():
             return None
         val (domain, port) = origin?
-        return Some(Head(verb, domain, port, b"", None))
-    val resource = path?
-    if not scheme or not target(verb, resource):
+        return Some(Head(verb, domain, port, "", None))
+    if not scheme:
         return None
+    val raw = path?
+    val resource = if verb == b"OPTIONS" and raw == b"*":
+        "*"
+    else:
+        uri.parse_origin(raw)?.path.decode_utf8().ok()?
     if origin.is_none():
         origin = host
     val (domain, port) = origin?

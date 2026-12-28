@@ -54,6 +54,8 @@ def smoke(root, work):
     archives = root / metadata["runtime"]
     assert (root / metadata["stdlib"] / "std/json.lsyn").is_file()
     assert (root / metadata["stdlib"] / "std/reader.lsyn").is_file()
+    assert (root / metadata["stdlib"] / "std/uri.lsyn").is_file()
+    assert "share/syntrel/stdlib/std/uri.lsyn" in metadata["interface_sha256"]
     assert (root / metadata["stdlib"] / "std/ip.lsyn").is_file()
     assert "share/syntrel/stdlib/std/ip.lsyn" in metadata["interface_sha256"]
     assert (root / metadata["stdlib"] / "std/bytes.lsyn").is_file()
