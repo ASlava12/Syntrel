@@ -117,7 +117,7 @@ build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --balance < "$work/m
 Отчёт показывает медианы p99 по раундам в микросекундах. Сравнивайте
 одинаковые размеры поля с учётом допустимой длины строки у обоих серверов.
 Для отчёта используйте глубину очереди по умолчанию и флаги
-`--peer-stats --distribution`. На macOS можно добавить `--cpu-split`.
+`--peer-stats --distribution`. На macOS и Linux можно добавить `--cpu-split`.
 
 ## Сравнение по раундам
 
@@ -312,8 +312,37 @@ ref=examples/edge/http/reference
 build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --balance < "$ref/adr-714-128.csv"
 ```
 
-Снимок `lsof` делается через полсекунды после запуска клиента.
+Снимок соединений делается через полсекунды после запуска клиента.
 Он не показывает загрузку процессов на протяжении всего раунда.
+
+## Измерения на Linux
+
+Для запуска с `--workers` на Linux стенд читает `/proc`. Процессы Edge
+и nginx должны быть видны из того же пространства PID, а TCP-соединения
+из того же сетевого пространства. Нужен доступ к списку дочерних процессов
+супервизора, их `stat`, `status` и ссылкам в `fd` при сборе распределения.
+Проще всего запускать стенд и сервер от одного обычного пользователя.
+
+Параметр `--cpu-split` добавляет время CPU в пользовательском режиме
+и в ядре. Для `--distribution` стенд сопоставляет установленные IPv4-соединения
+на порту сервера из `/proc/net/tcp` с сокетами каждого процесса.
+Несколько дескрипторов одного сокета считаются один раз. Стенд отклоняет
+снимок, если общее число соединений расходится с ожидаемым или один
+установленный сокет принадлежит нескольким процессам. Параметры
+`--scheduler` и `--worker-counters` пока доступны только на macOS.
+
+После сборки клиента, сервера и супервизора по инструкции выше повторить
+[серию на Linux ARM64](adr-737-linux.csv) можно этой командой.
+
+```sh
+python3 -B "$ref/run.py" "$work/edge" "$NGINX" "$work/client" \
+    --headers --launcher "$work/workers" --workers 1 2 8 --connections 128 \
+    --duration 2s --client-threads 2 --rounds 6 --distribution --cpu-split \
+    --client-cpu --startup --peer-stats > "$work/linux.csv"
+build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" --paired --balance < "$work/linux.csv"
+```
+
+См. [условия и результаты](../../../../docs/implementation.md#измерения-на-linux-arm64-adr-737).
 
 ## Исходное сравнение
 

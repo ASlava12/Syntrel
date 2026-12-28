@@ -35,7 +35,7 @@ parser.add_argument("--pipeline", type=int, default=1, help="GET requests per ba
 parser.add_argument("--launcher", type=Path, help="compiled Edge workers launcher")
 parser.add_argument("--baseline-client", type=Path, help="compare two load generators with the same Edge build")
 parser.add_argument("--baseline-launcher", type=Path, help="compare two launchers with the same Edge build")
-parser.add_argument("--cpu-split", action="store_true", help="include worker user and system CPU seconds (macOS)")
+parser.add_argument("--cpu-split", action="store_true", help="include worker user and system CPU seconds (macOS, Linux)")
 parser.add_argument("--startup", action="store_true",
                     help="time from the first connection attempt until all handshakes and first response batches finish")
 parser.add_argument("--client-cpu", action="store_true", help="measure CPU used by the Syntrel load generator")
@@ -43,7 +43,7 @@ parser.add_argument("--worker-counters", type=Path, metavar="CSV",
                     help="write per-worker connection counts and scheduler deltas to a new CSV on macOS")
 parser.add_argument("--scheduler", action="store_true",
                     help="include worker Unix calls, context switches and CPU split (macOS)")
-parser.add_argument("--distribution", action="store_true", help="sample established connections per worker with lsof")
+parser.add_argument("--distribution", action="store_true", help="sample established connections per worker via lsof or Linux procfs")
 parser.add_argument("--workers", type=int, nargs="+", help="compare Edge and nginx at each worker count")
 parser.add_argument("--client-threads", type=int, choices=(1, 2, 4), default=1,
                     help="Syntrel client threads per run (default: 1)")
@@ -70,8 +70,10 @@ if args.scheduler:
         parser.error("--scheduler requires --workers on macOS")
     import task_counters
     args.cpu_split = True
-if args.cpu_split and (not args.workers or sys.platform != "darwin"):
-    parser.error("--cpu-split requires --workers on macOS")
+if sys.platform == "linux":
+    import proc_workers
+if args.cpu_split and (not args.workers or sys.platform not in ("darwin", "linux")):
+    parser.error("--cpu-split requires --workers on macOS or Linux")
 peer_columns = ",peer_min_requests,peer_max_requests,peer_min_p99_ms,peer_median_p99_ms,peer_max_p99_ms" if args.peer_stats else ""
 extra = {}
 if args.field_bytes is not None:
@@ -123,6 +125,8 @@ def cpu_seconds(elapsed):
 
 
 def process_sample(parent, count, split=False):
+    if sys.platform == "linux":
+        return proc_workers.sample(parent, count, split)
     fields = "pid=,ppid=,rss=,time=" + (",utime=,stime=" if split else "")
     rows = subprocess.check_output(["ps", "-ax", "-o", fields], text=True)
     user = system = 0.0
@@ -147,7 +151,7 @@ def process_sample(parent, count, split=False):
     return supervisor, rss, cpu, (f",{user:.2f},{system:.2f}" if split else "")
 
 
-def distribution(pids):
+def lsof_distribution(pids):
     counts = dict.fromkeys(pids, 0)
     rows = subprocess.check_output(["lsof", "-nP", "-a", "-p", ",".join(pids),
                                     "-iTCP", "-sTCP:ESTABLISHED", "-Fpf"], text=True, timeout=5)
@@ -156,12 +160,17 @@ def distribution(pids):
             pid = line[1:]
         elif line.startswith("f"):
             counts[pid] += 1
+    return counts
+
+
+def distribution(pids, port):
+    counts = proc_workers.distribution(pids, port) if sys.platform == "linux" else lsof_distribution(pids)
     if sum(counts.values()) != args.connections + (args.stalled or 0):
         raise RuntimeError(f"incomplete connection sample: {counts}")
     return counts
 
 
-def load(command, proc, count, details):
+def load(command, proc, count, details, port):
     if not args.workers:
         return subprocess.check_output(command, timeout=60, text=True).strip()
     if args.scheduler:
@@ -174,7 +183,7 @@ def load(command, proc, count, details):
         supervisor, rss, _, _ = process_sample(proc.pid, count)
         peers = ""
         if args.distribution:
-            counts = distribution(rss)
+            counts = distribution(rss, port)
             peers = "," + ";".join(str(n) for n in sorted(counts.values()))
         if future.done():
             future.result()
@@ -315,7 +324,7 @@ http {{
                 command.append("headers")
             elif args.field_bytes is not None:
                 command.extend(["field", str(args.field_bytes)])
-            result = load(command, proc, workers, details)
+            result = load(command, proc, workers, details, port)
             if proc.poll() is not None:
                 raise RuntimeError(proc.stderr.read())
         finally:

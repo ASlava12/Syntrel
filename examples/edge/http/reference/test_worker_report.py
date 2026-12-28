@@ -4,11 +4,13 @@ from fractions import Fraction
 from pathlib import Path
 from statistics import median
 import csv
+import os
 import subprocess
 import sys
 import tempfile
 
 import task_counters
+import proc_workers
 
 root = Path(__file__).parent
 cli = sys.argv[1]
@@ -128,6 +130,53 @@ def verify(command, data, valid=True):
         assert p.returncode == 2 and not p.stdout and p.stderr, p
 
 
+# Linux samples must not depend on the command name or include child CPU.
+# Use synthetic procfs entries so this also runs on macOS.
+with tempfile.TemporaryDirectory() as work:
+    proc = Path(work)
+    tick = os.sysconf("SC_CLK_TCK")
+    for pid in ("7", "8", "9"):
+        (proc / pid / "fd").mkdir(parents=True)
+        (proc / pid / "status").write_bytes(b"Name:\ttest\nVmRSS:\t123 kB\n")
+        stat = f"{pid} (a ) b\nc)) S 7 " + "0 " * 9 + f"{tick} {2 * tick} 50 60\n"
+        (proc / pid / "stat").write_text(stat)
+    (proc / "7/task/7").mkdir(parents=True)
+    (proc / "7/task/7/children").write_text("8 9 ")
+    assert proc_workers.sample(7, 2, True, proc) == (
+        123, {"8": 123, "9": 123}, {"8": 3.0, "9": 3.0}, ",2.00,4.00")
+    (proc / "net").mkdir()
+    with (proc / "net/tcp").open("w") as table:
+        print("sl local_address rem_address st ... inode", file=table)
+        for port, state, inode in [(80, "01", 11), (80, "0A", 12), (81, "01", 13), (80, "01", 14)]:
+            print(f"0: 0100007F:{port:04X} 0100007F:5678 {state} 0 0 0 0 0 {inode}", file=table)
+    for fd, inode in enumerate([11, 11, 12, 13]):
+        (proc / "8/fd" / str(fd)).symlink_to(f"socket:[{inode}]")
+    assert proc_workers.distribution(["8", "9"], 80, proc) == {"8": 1, "9": 0}
+    (proc / "9/fd/0").symlink_to("socket:[11]")
+    for call in (lambda: proc_workers.distribution(["8", "9"], 80, proc),
+                 lambda: proc_workers.sample(7, 1, False, proc),
+                 lambda: proc_workers.worker_ticks(stat.encode(), 11),
+                 lambda: proc_workers.worker_ticks(stat.replace(" S ", " Z ").encode(), 7)):
+        try:
+            call()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("invalid procfs sample accepted")
+
+
+if sys.platform == "linux":
+    import socket
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        pid = str(os.getpid())
+        addr = listener.getsockname()
+        with socket.create_connection(addr, timeout=5) as client, listener.accept()[0] as peer:
+            with peer.dup() as duplicate:
+                assert proc_workers.distribution([pid], addr[1]) == {pid: 1}
+
+
 with tempfile.TemporaryDirectory() as work:
     app = Path(work) / "report"
     subprocess.run([cli, "build", source, app], check=True, timeout=30)
@@ -147,6 +196,7 @@ with tempfile.TemporaryDirectory() as work:
         verify([app, "--balance", "--paired"], (root / f"adr-734-{profile}.csv").read_text())
     for profile in ("headers", "mixed"):
         verify([app, "--balance", "--paired"], (root / f"adr-735-{profile}.csv").read_text())
+    verify([app, "--balance", "--paired"], (root / "adr-737-linux.csv").read_text())
     for profile in ("cooldown", "warm", "nginx"):
         trial = (root / f"adr-731-{profile}.csv").read_text()
         verify([app, "--balance", "--paired"], trial)
@@ -375,7 +425,6 @@ for before, after in [({}, {}), ({"a": (0, 0)}, {"b": (0, 0)})]:
     else:
         raise AssertionError("invalid worker set")
 if sys.platform == "darwin":
-    import os
     pids = [str(os.getpid())]
     initial = task_counters.snapshot(pids)
     os.stat(source)
