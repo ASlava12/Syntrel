@@ -157,6 +157,16 @@ function main() -> Result[Unit]:
                  "-9", "0"*10000+"5", str(2**64-1), str(2**64), "9"*20000, "9"*20000+"x"]
     expected = ["InvalidSyntax"]*4 + ["0", "1"] + ["InvalidSyntax"]*5 + [
         "OutOfRange", "5", str(2**64-1), "OutOfRange", "OutOfRange", "InvalidSyntax"]
+    for text, answer in [
+        ("--0", "InvalidSyntax"), ("+-1", "InvalidSyntax"), ("-" + "0"*128, "0"),
+        ("+00018446744073709551615", str(2**64 - 1)),
+        ("00018446744073709551616", "OutOfRange"),
+        ("18446744073709551616x", "InvalidSyntax"),
+        ("-18446744073709551615x", "InvalidSyntax"),
+        ("0"*128 + "-1", "InvalidSyntax"),
+    ]:
+        spellings.append(text)
+        expected.append(answer)
     run(cli, "build", source, app)
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         result = subprocess.run(cmd, input=("\n".join(spellings)+"\n").encode(), capture_output=True, timeout=60)

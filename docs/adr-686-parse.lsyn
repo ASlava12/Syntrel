@@ -1,0 +1,17 @@
+# Input is supplied at runtime so the compiler cannot fold the parse.
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val raw = args[0]
+    val count = args[1].parse_int::[UInt[64]]().value_or(0)
+    var valid: UInt[64] = 0
+    var invalid: UInt[64] = 0
+    for i in range(0 as UInt[64], count):
+        match raw.parse_int::[UInt[64]]():
+            case Ok(_):
+                valid += 1
+            case Err(IntegerParseError.InvalidSyntax):
+                invalid += 1
+            case Err(_):
+                pass
+    stdout.write_line(f"{valid} {invalid}")?
+    return Ok(())

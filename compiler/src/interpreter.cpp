@@ -839,16 +839,27 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 const auto& result=inst.result.type;
                 const auto& target=result.type_arguments[0];
                 try {
-                    const unsigned count=(target.bits+7)/8;
-                    std::vector<std::uint8_t> bytes(count);
-                    auto code=decimal::parse_fixed(args[0]->data,target.bits,target.is_signed(),bytes.data());
+                    unsigned code;
+                    llvm::APInt bits;
+                    if (target.bits<=64) {
+                        std::uint64_t word;
+                        code=decimal::parse_word(args[0]->data,target.bits,target.is_signed(),word);
+                        bits=llvm::APInt(target.bits,word);
+                    } else {
+                        const unsigned count=(target.bits+7)/8;
+                        std::vector<std::uint8_t> bytes(count);
+                        code=decimal::parse_fixed(args[0]->data,target.bits,target.is_signed(),bytes.data());
+                        if (!code) {
+                            bits=llvm::APInt(count*8,0);
+                            for (unsigned i=0;i<count;++i) bits.insertBits(bytes[i],i*8,8);
+                            bits=bits.zextOrTrunc(target.bits);
+                        }
+                    }
                     if (code) {
                         auto error=Value::variant(result.type_arguments[1],code-1,{});
                         bind(frame,inst.result.id,Value::variant(result,1,{std::move(error)}),budget,inst.span);
                     } else {
-                        llvm::APInt bits(count*8,0);
-                        for (unsigned i=0;i<count;++i) bits.insertBits(bytes[i],i*8,8);
-                        auto n=Value::integer(target,bits.zextOrTrunc(target.bits));
+                        auto n=Value::integer(target,std::move(bits));
                         bind(frame,inst.result.id,Value::variant(result,0,{std::move(n)}),budget,inst.span);
                     }
                 } catch (const std::bad_alloc&) {

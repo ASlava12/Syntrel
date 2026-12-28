@@ -174,6 +174,14 @@ void decimal_words() {
                 auto expected=value.str();
                 check(numeric::format_integer(value)==expected,"interpreter decimal word");
                 check(decimal::bits(bytes,width,type.is_signed())==expected,"native decimal word");
+                std::uint8_t parsed[9]{};
+                check(decimal::parse_fixed(expected,width,type.is_signed(),parsed)==0 &&
+                      std::equal(parsed,parsed+(width+7)/8,bytes),"decimal parse round trip");
+                if (width<=64) {
+                    std::uint64_t word=0;
+                    check(decimal::parse_word(expected,width,type.is_signed(),word)==0 &&
+                          word==bits.getZExtValue(),"interpreter decimal parse");
+                }
             }
         };
         if (width<=12) {
@@ -185,6 +193,26 @@ void decimal_words() {
             compare(llvm::APInt::getSignedMaxValue(width));
             compare(llvm::APInt::getMaxValue(width));
             compare(llvm::APInt(width,0xfedcba9876543210ULL,false,true));
+        }
+    }
+}
+void decimal_errors() {
+    for (unsigned width=1;width<=65;++width) {
+        for (bool sign:{false,true}) {
+            auto reject_text=[&](std::string_view text,unsigned expected) {
+                std::uint8_t bytes[10];
+                std::fill_n(bytes,10,0xa5);
+                check(decimal::parse_fixed(text,width,sign,bytes)==expected,"decimal error precedence");
+                auto count=(width+7)/8;
+                check(std::all_of(bytes,bytes+count,[](auto b){return b==0;}) &&
+                      bytes[count]==0xa5,"zero only the inactive payload");
+            };
+            for (auto text:{"","+","-","++1","--0","+-0","-+0"," 1","1 ","0x1","١",
+                            "18446744073709551616x","-9999999999999999999999!"})
+                reject_text(text,1);
+            reject_text(std::string(1000,'0')+"x",1);
+            reject_text(std::string(1000,'9'),2);
+            reject_text(std::string(1000,'9')+"x",1);
         }
     }
 }
@@ -217,7 +245,7 @@ void hir_numeric() {
 }
 int main() {
     try {
-        decimal_words(); exhaustive(); shifts_and_division(); conversion(); hir_numeric();
+        decimal_words(); decimal_errors(); exhaustive(); shifts_and_division(); conversion(); hir_numeric();
         std::cout<<"Numeric: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';
