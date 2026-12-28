@@ -452,18 +452,40 @@ void queued_blobs() {
     require(syntrel_blob_live(ctx)==1,"unpin timeout");
     require(invoke(14,server,0)==0,"clear retained byte counter on timeout");
     for (int fd:clients) ::close(fd);
-    {
+    for (bool pair:{false,true}) {
         int fd=connect_local(port);
         require(::write(fd,"r",1)==1,"reset peer");
         auto peer=invoke(7,server,10);
         payload=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(bytes.data()),size,0);
-        invoke(9,peer,0,payload);
+        if (pair) {
+            auto* queued=syntrel_tcp_pair(ctx,payload,payload,9,peer,&code,&number);
+            require(queued && !code,"queue both spans before reset");
+            release(queued);
+        } else invoke(9,peer,0,payload);
         release(payload);
         linger abortive{1,0};
         require(::setsockopt(fd,SOL_SOCKET,SO_LINGER,&abortive,sizeof(abortive))==0,"reset on close");
         ::close(fd);
         require(invoke(7,server,12)==peer,"close while queued");
         require(invoke(14,server,0)==0 && syntrel_blob_live(ctx)==1,"unpin on peer close");
+    }
+    {
+        int fd=connect_local(port);
+        require(::write(fd,"q",1)==1 && ::shutdown(fd,SHUT_WR)==0,"half-close request");
+        auto peer=invoke(7,server,10);
+        auto* prefix=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>("a"),1,0);
+        auto* suffix=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>("bc"),2,0);
+        auto* queued=syntrel_tcp_pair(ctx,prefix,suffix,27,peer,&code,&number);
+        require(queued && !code,"queue pair after half-close");
+        release(queued);
+        release(prefix);
+        release(suffix);
+        require(invoke(7,server,12)==peer,"deliver pair before EOF without Sent");
+        char response[3];
+        require(::recv(fd,response,3,MSG_WAITALL)==3 && std::string_view(response,3)=="abc",
+                "half-close preserves both response spans");
+        require(!invoke(14,server,0) && syntrel_blob_live(ctx)==1,"unpin on EOF");
+        ::close(fd);
     }
     {
         int fd=connect_local(port);

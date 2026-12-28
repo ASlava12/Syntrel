@@ -444,7 +444,13 @@ struct Registry {
     std::string input;
     ssize_t receive(int fd) {
         input.resize(16384);
+#ifdef __APPLE__
+        // TCP needs neither a source address nor message flags. Use the
+        // stream read path on Darwin for blocking and reactor sockets.
+        return ::read(fd,input.data(),input.size());
+#else
         return ::recv(fd,input.data(),input.size(),0);
+#endif
     }
     std::string received(size_t n,NativeBuffers* native) {
         if (native && n<input.size()/2) {
