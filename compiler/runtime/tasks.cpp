@@ -1,6 +1,7 @@
 #include "lang/task_runtime.h"
 #include "lang/native_abi.h"
 #include "task_scope.hpp"
+#include "task_start.hpp"
 
 #include "task_memory.hpp"
 #include <vector>
@@ -16,11 +17,15 @@ extern "C" uint32_t syntrel_tasks_run(syntrel_task_callback worker,void* context
     try {
         std::atomic<bool> stop{false};
         bool failed[16]{};
+        lang::tasks::Start start(count);
         lang::tasks::run_group(count,[&](unsigned i){
             lang::tasks::cancellation=&stop;
+            lang::tasks::start=&start;
             failed[i]=worker(context,i)!=0;
+            lang::tasks::start=nullptr;
+            start.leave();
             lang::tasks::cancellation=nullptr;
-        },[&](unsigned i){return failed[i];},[&]{stop=true;});
+        },[&](unsigned i){return failed[i];},[&]{stop=true;start.leave();});
         return SYNTREL_OK;
     } catch (...) {
         return SYNTREL_TASK_LIMIT;

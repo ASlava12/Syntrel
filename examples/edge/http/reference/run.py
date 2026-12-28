@@ -33,11 +33,15 @@ parser.add_argument("--baseline-launcher", type=Path, help="compare two launcher
 parser.add_argument("--cpu-split", action="store_true", help="include worker user and system CPU seconds (macOS)")
 parser.add_argument("--distribution", action="store_true", help="sample established connections per worker with lsof")
 parser.add_argument("--workers", type=int, nargs="+", help="compare Edge and nginx at each worker count")
+parser.add_argument("--client-threads", type=int, choices=(1, 2, 4), default=1,
+                    help="Syntrel client threads per run (default: 1)")
 parser.add_argument("--connections", type=int, default=128, help="connections for --workers")
 parser.add_argument("--body-bytes", type=int, default=14, help="response size for --workers")
 args = parser.parse_args()
 if args.field_bytes is not None and not 0 <= args.field_bytes <= 16314:
     parser.error("--field-bytes must be in 0..16314")
+if args.client_threads > 1 and (not args.workers or args.client_threads > args.connections):
+    parser.error("multiple client threads require --workers and at least one connection per thread")
 if args.pipeline < 1:
     parser.error("--pipeline must be positive")
 if args.cpu_split and (not args.workers or sys.platform != "darwin"):
@@ -208,6 +212,8 @@ http {{
                             raise TimeoutError(name)
                         time.sleep(.02)
             command = [args.client.resolve(), str(port), str(peers), directory / "body", args.duration]
+            if args.client_threads > 1:
+                command.extend(["threads", str(args.client_threads)])
             if args.peer_stats:
                 command.append("peer-stats")
             if args.pipeline != 1:

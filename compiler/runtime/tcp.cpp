@@ -1,6 +1,7 @@
 #include "lang/tcp.hpp"
 #include "lang/files.hpp"
 #include "task_cancellation.hpp"
+#include "task_start.hpp"
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -418,7 +419,9 @@ Socket connect_local(uint16_t port,uint32_t timeout) {
     pollfd pending{s.fd,POLLOUT,0};
     for (;;) {
         auto left=std::chrono::ceil<std::chrono::milliseconds>(until-Clock::now()).count();
-        int n=::poll(&pending,1,static_cast<int>(std::clamp<decltype(left)>(left,0,INT_MAX)));
+        if (tasks::cancelled()) return failed();
+        int cap=tasks::start?50:INT_MAX;
+        int n=::poll(&pending,1,static_cast<int>(std::clamp<decltype(left)>(left,0,cap)));
         if (n>0) break;
         if ((n<0 && errno!=EINTR) || Clock::now()>=until) return failed();
     }
@@ -513,8 +516,20 @@ struct Registry {
         return std::move(input);
     }
     Reply insert(Socket&& socket) {
-        if (!next) return {2};
-        const auto token=next++;
+        // Peer values may cross a task boundary, but their sockets never do.
+        // Keep task IDs disjoint across siblings, earlier groups and the parent.
+        constexpr auto task_base=uint64_t{1}<<63;
+        uint64_t token;
+        if (tasks::start) {
+            static std::atomic<uint64_t> last{UINT64_MAX};
+            token=last.load(std::memory_order_relaxed);
+            do {
+                if (token<task_base) return {2};
+            } while (!last.compare_exchange_weak(token,token-1,std::memory_order_relaxed));
+        } else {
+            if (next>=task_base) return {2};
+            token=next++;
+        }
         sockets.emplace(token,std::move(socket));
         return {0,token};
     }
@@ -588,6 +603,10 @@ struct Registry {
             // A chain of writes submitted from Sent must yield to other ready
             // peers, the listener and file jobs. Never block with work pending.
             if (!id || r.prefer_ready) {
+                if (tasks::start) {
+                    if (tasks::cancelled()) return {2};
+                    if (ms<0 || ms>50) ms=50;
+                }
                 int result=r.ready.next(id?0:ms,id);
                 if (result<0) return {2};
                 if (!result) {
@@ -728,6 +747,13 @@ static int take_local_listener() {
 
 // Only std.net generates these operations. Each execution owns its registry.
 Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,WriteSource source,std::string_view tail,ReadBudget budget,Commit* commit) {
+    if (tasks::start) {
+        // A task owns a fresh registry. Only client creation, client I/O,
+        // the interval clock and group start may run inside it.
+        if (op!=28 && op!=5 && op!=7 && op!=8 && op!=27 && op!=30 &&
+            (op&255)!=29 && (op&255)!=31) return {1};
+        if (tasks::cancelled() && op!=5 && op!=30) return {2};
+    }
     if (op==30) {
         auto ticks=std::chrono::steady_clock::now().time_since_epoch();
         return {0,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(ticks).count())};
@@ -811,6 +837,11 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         }
         if (it->second.reactor) {
             auto& r=*it->second.reactor;
+            if ((op&255)==31 && fd<0 && (op>>8)<=UINT32_MAX && tasks::start) {
+                auto tick=tasks::start->arrive(op>>8);
+                if (!tick) return {2};
+                return {0,*tick};
+            }
             if ((op&255)==29 && fd<0 && (op>>24)<=UINT32_MAX) {
                 auto peer=connect_local(static_cast<uint16_t>(op>>8),op>>24);
                 if (peer.fd<0) return {2};

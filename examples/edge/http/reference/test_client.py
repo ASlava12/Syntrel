@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 cli = sys.argv[1]
@@ -16,7 +17,7 @@ body = b"\x00\xffresult"
 head = b"HTTP/1.1 200 OK\r\ncOntEnt-Length: 8\r\n\r\n"
 
 
-def serve(sock, request, depth, broken, payload, delayed):
+def serve(sock, request, depth, broken, payload, delayed, index, warm):
     with sock:
         sock.settimeout(10)
         frames = 0
@@ -33,6 +34,14 @@ def serve(sock, request, depth, broken, payload, delayed):
             if broken and frames >= 100:
                 sock.sendall(broken)
                 return frames
+            if warm is not None:
+                # The first accepted peer delays its final warm-up response.
+                # Other workers must not start measuring during this pause.
+                if index == 0 and frames == 99:
+                    time.sleep(0.08)
+                    warm.set()
+                if frames == 100:
+                    assert warm.is_set(), "measured request before all workers warmed up"
             if delayed and frames == 100:
                 time.sleep(0.06)
             prefix = head.replace(b": 8", f": {len(payload)}".encode())
@@ -46,7 +55,7 @@ def serve(sock, request, depth, broken, payload, delayed):
             frames += depth
 
 
-def check(command, count=1, depth=1, stats=False, profile=(), broken=None, payload=body, delayed=False):
+def check(command, count=1, depth=1, stats=False, profile=(), broken=None, payload=body, delayed=False, threads=1):
     path.write_bytes(payload)
     extra = headers if profile == ("headers",) else b""
     if profile and profile[0] == "field":
@@ -56,13 +65,16 @@ def check(command, count=1, depth=1, stats=False, profile=(), broken=None, paylo
         listener.listen()
         listener.settimeout(10)
         args = [str(listener.getsockname()[1]), str(count), path, "0.025s"]
+        if threads > 1:
+            args.extend(["threads", str(threads)])
         if stats:
             args.append("peer-stats")
         if depth != 1:
             args.extend(["pipeline", str(depth)])
         with subprocess.Popen([*command, *args, *profile], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
-            jobs = [pool.submit(serve, listener.accept()[0], base + extra + b"\r\n", depth, broken, payload, delayed)
-                    for _ in range(count)]
+            warm = threading.Event() if threads > 1 and depth == 1 else None
+            jobs = [pool.submit(serve, listener.accept()[0], base + extra + b"\r\n", depth,
+                                broken, payload, delayed, i, warm) for i in range(count)]
             try:
                 out, err = p.communicate(timeout=20)
             finally:
@@ -91,8 +103,11 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([cli, "build", "-O2", src, client], check=True, timeout=30)
     for cmd in ([cli, "start", src], [cli, "start-jit", src], [client]):
         check(cmd, 2, 3, True, ("headers",))
+        check(cmd, 5, 3, True, ("headers",), threads=2)
+        check(cmd, 5, 3, True, ("headers",), threads=4)
     check([client])
     check([client], delayed=True)
+    check([client], 4, threads=4, stats=True)
     check([client], depth=2, payload=bytes(range(256)) * 256)
     check([client], payload=b"")
     check([client], 4, 8, True, ("field", "16314"))
@@ -101,6 +116,6 @@ with tempfile.TemporaryDirectory() as work:
                 head[:-2] + b"Content-Length: 8\r\n\r\n" + body,
                 head[:-2] + b"Transfer-Encoding: chunked\r\n\r\n" + body):
         check([client], broken=bad)
-    for opts in (["0s"], ["1ms", "field", "16315"], ["1s", "pipeline", "0"]):
+    for opts in (["1s", "threads", "2"], ["1s", "threads", "0"], ["0s"], ["1ms", "field", "16315"], ["1s", "pipeline", "0"]):
         p = subprocess.run([client, "1", "1", path, *opts], capture_output=True, timeout=5)
         assert p.returncode == 1 and b"Usage:" in p.stderr and not p.stdout

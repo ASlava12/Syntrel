@@ -95,6 +95,7 @@ def smoke(root, work):
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
         run(cli, "check", sample.parent / example)
+    run(cli, "build", sample.parent / "edge/http/reference/client.lsyn", work / "edge-client")
     rows = run(cli, "start", sample.parent / "row_totals.lsyn", stdin=b"1||2\n4|x\n\n0|-7\n", status=2)
     assert rows.stdout == b"1: 3 (2)\n4: -7 (2)\n" and rows.stderr == b"2: InvalidSyntax\n", rows
     for folder in (tutorial / "examples", tutorial / "examples/weather"):

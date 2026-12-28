@@ -1008,7 +1008,7 @@ class Generator {
                 if (inst.op==Op::ClosureCreate) entry_.list_runtime=true;
                 if (is_console_write(inst.op)) entry_.io_runtime=true;
                 if (process_ && (inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline)) entry_.capture_runtime=true;
-                if (process_ && (inst.op==Op::Tcp || inst.op==Op::ReadGroup || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op))) entry_.files_runtime=true;
+                if (process_ && (inst.op==Op::Tcp || inst.op==Op::TcpClient || inst.op==Op::ReadGroup || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op))) entry_.files_runtime=true;
             }
         }
     }
@@ -2385,7 +2385,7 @@ class Generator {
             auto* some=b_.CreateInsertValue(b_.CreateInsertValue(none,b_.getInt32(1),{0}),hit,{2,0});
             return b_.CreateSelect(b_.CreateICmpEQ(hit,b_.getInt64(UINT64_MAX)),none,some);
         }
-        case Op::Tcp: {
+        case Op::TcpClient: case Op::Tcp: {
             llvm::Value* result=zero(inst.result.type);
             if (!entry_.files_runtime) {
                 transfer(Handles{{},{value},{}},{},error_site,location,return_type);

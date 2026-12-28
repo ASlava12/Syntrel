@@ -1424,7 +1424,8 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::StreamEnd: case Op::StreamEndParent:
         arity(0);expect(inst.result.type,Type::unit(),s);break;
-    case Op::Tcp: {
+    case Op::TcpClient: case Op::Tcp: {
+        if (inst.op==Op::TcpClient) arity(3);
         const auto u64=Type::natural(64);
         if (args.size()==6) {
             expect(args[3],u64,s);

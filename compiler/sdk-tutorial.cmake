@@ -50,6 +50,8 @@ function(install_sdk_tutorial)
         "${course}/first-project.md" "${course}/exercises.md"
         DESTINATION share/syntrel/tutorial COMPONENT SDK)
     install(FILES "${handbook}/kv.md" DESTINATION share/syntrel/examples/kv COMPONENT SDK RENAME README.md)
+    install(FILES "${PROJECT_SOURCE_DIR}/examples/edge/http/reference/client.lsyn"
+        DESTINATION share/syntrel/examples/edge/http/reference COMPONENT SDK)
     foreach(project IN ITEMS kv edge)
         install(DIRECTORY "${PROJECT_SOURCE_DIR}/examples/${project}/src"
             DESTINATION "share/syntrel/examples/${project}" COMPONENT SDK FILES_MATCHING PATTERN "*.lsyn")

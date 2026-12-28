@@ -8334,7 +8334,8 @@ private:
             return chain(input,nesting,expected,origin);
         }
         if (!input.steps.empty()) fail("E_HIR","unexpected operator sequence",s);
-        if (input.kind==ExprKind::Tcp) {
+        if (input.kind==ExprKind::Tcp || input.kind==ExprKind::TcpClient) {
+            if (input.kind==ExprKind::TcpClient) arity(3);
             const bool blocks=input.args.size()==6;
             if (!blocks && input.args.size()!=5 && input.args.size()!=4) arity(3);
             const auto u64=Type::natural(64);

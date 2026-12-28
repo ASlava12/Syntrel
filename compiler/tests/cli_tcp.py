@@ -64,8 +64,27 @@ with tempfile.TemporaryDirectory() as work:
             if echo.poll() is None:
                 echo.kill()
 
+    tasks = source.with_name("tcp_tasks.lsyn")
+    subprocess.run([cli, "build", tasks, app], check=True, timeout=60)
+    for cmd in ([cli, "start", tasks], [cli, "start-jit", tasks], [app]):
+        # A sibling leaving before synchronize must wake waiters before 30s.
+        result = subprocess.run(cmd, capture_output=True, timeout=10)
+        assert (result.returncode, result.stdout, result.stderr) == (0, b"", b""), result
+
     invalid = Path(work) / "invalid.lsyn"
     for diagnostic, code in [
+        ("E_VISIBILITY", """function raw():
+    ignore net.client_exchange(b"", 0, 0)"""),
+        ("E_TASK", """function listen() -> Result[Unit, net.Error]:
+    val server = net.serve_local()?
+    net.Server.close(take server)
+    return Ok(())
+function forbidden() -> Result[Unit, net.Error]:
+    val pair = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => listen())
+        val second = group.spawn(() => listen())
+        (group.join(first)?, group.join(second)?)
+    return Ok(())"""),
         ("E_RESOURCE", """function leak() -> Result[Unit, net.Error]:
     val server = net.listen_local()?
     return Ok(())"""),

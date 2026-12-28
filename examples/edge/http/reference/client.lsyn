@@ -1,4 +1,4 @@
-# HTTP/1.1 loopback load generator. One event queue for all connections.
+# HTTP/1.1 loopback load generator. One event queue per client thread.
 from std import net, list
 from std.collections import Map
 
@@ -6,6 +6,7 @@ struct Settings:
     port: UInt[16]
     peers: UInt[64]
     duration: UInt[64]
+    threads: UInt[64]
     depth: UInt[64]
     stats: Bool
     batch: Bytes
@@ -66,6 +67,12 @@ function parse(args: List[Text]) -> Option[Settings]:
     if port == 0 or peers == 0:
         return None
     var i: UInt[64] = 4
+    var threads: UInt[64] = 1
+    if i + 1 < args.length() and args[i] == "threads":
+        threads = args[i + 1].parse_int::[UInt[64]]().ok()?
+        if threads > peers or (threads != 1 and threads != 2 and threads != 4):
+            return None
+        i += 2
     val stats = i < args.length() and args[i] == "peer-stats"
     if stats:
         i += 1
@@ -86,7 +93,7 @@ function parse(args: List[Text]) -> Option[Settings]:
     elif i != args.length():
         return None
     val body = files.read_bytes(args[2]).ok()?
-    return Some(Settings(port, peers, duration, depth, stats, repeated(request + b"\r\n", depth), body))
+    return Some(Settings(port, peers, duration, threads, depth, stats, repeated(request + b"\r\n", depth), body))
 
 # The whole header, including the status line, is compared on cache hits.
 function valid(header: Bytes, size: UInt[64]) -> Bool:
@@ -199,14 +206,17 @@ function report(states: List[State], elapsed: UInt[64], stats: Bool) -> Option[T
     val middle = ((tail[last // 2] as Int) + (tail[(last + 1) // 2] as Int)) // 2
     return Some(f"{summary},{sorted[0]},{sorted[last]},{millis(tail[0] as Int)},{millis(middle)},{millis(tail[last] as Int)}")
 
-function measure(cfg: Settings) -> Result[Option[(List[State], UInt[64])], net.Error]:
+function measure(cfg: Settings, rank: UInt[64]) -> Result[Option[(List[State], UInt[64])], net.Error]:
+    var count = cfg.peers // cfg.threads
+    if rank < cfg.peers % cfg.threads:
+        count += 1
     val client = net.client_local(timeout_ms = 10000)?
     defer:
         net.Client.close(take client)
     var peers: List[net.Peer] = []
     var positions: Map[UInt[64], UInt[64]] = Map()
     var states: List[State] = []
-    for i in range(0 as UInt[64], cfg.peers):
+    for i in range(0 as UInt[64], count):
         val peer = client.connect(cfg.port)?
         ignore positions.put(peer.id(), i)
         peers.append(peer)
@@ -214,9 +224,12 @@ function measure(cfg: Settings) -> Result[Option[(List[State], UInt[64])], net.E
     var header = b""
     var start: UInt[64] = 0
     for timed in [false, true]:
-        var pending = cfg.peers
+        var pending = count
         if timed:
-            start = net.monotonic_ns()
+            if cfg.threads == 1:
+                start = net.monotonic_ns()
+            else:
+                start = client.synchronize()?
         for (index, peer) in enumerate(peers):
             states[index].left = cfg.depth
             states[index].start = net.monotonic_ns()
@@ -224,8 +237,8 @@ function measure(cfg: Settings) -> Result[Option[(List[State], UInt[64])], net.E
         while pending > 0:
             match client.wait()?:
                 case net.Event.Data(peer, chunk):
-                    val i = positions.get(peer.id()).value_or(cfg.peers)
-                    if i == cfg.peers or not consume(inout states[i], chunk, cfg.body, inout header, timed):
+                    val i = positions.get(peer.id()).value_or(count)
+                    if i == count or not consume(inout states[i], chunk, cfg.body, inout header, timed):
                         return Ok(None)
                     if states[i].left != 0:
                         continue
@@ -243,13 +256,42 @@ function measure(cfg: Settings) -> Result[Option[(List[State], UInt[64])], net.E
     val elapsed = net.monotonic_ns() - start
     return Ok(Some((states, elapsed)))
 
+# Keep each connection's observations intact until the global sort.
+function merge(a: Option[(List[State], UInt[64])], b: Option[(List[State], UInt[64])]) -> Option[(List[State], UInt[64])]:
+    val (left, first) = a?
+    val (right, second) = b?
+    var states = left
+    for state in right:
+        states.append(state)
+    if first > second:
+        return Some((states, first))
+    return Some((states, second))
+
+function run(cfg: Settings) -> Result[Option[(List[State], UInt[64])], net.Error]:
+    effects [io, suspend]
+    if cfg.threads == 1:
+        return measure(cfg, 0)
+    if cfg.threads == 2:
+        val (left, right) = with val group = tasks.scope(deterministic = true):
+            val a = group.spawn(() => measure(cfg, 0))
+            val b = group.spawn(() => measure(cfg, 1))
+            (group.join(a)?, group.join(b)?)
+        return Ok(merge(left, right))
+    val (first, second, third, fourth) = with val group = tasks.scope(deterministic = true):
+        val a = group.spawn(() => measure(cfg, 0))
+        val b = group.spawn(() => measure(cfg, 1))
+        val c = group.spawn(() => measure(cfg, 2))
+        val d = group.spawn(() => measure(cfg, 3))
+        (group.join(a)?, group.join(b)?, group.join(c)?, group.join(d)?)
+    return Ok(merge(merge(first, second), merge(third, fourth)))
+
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     match parse(args):
         case None:
-            stderr.write_line("Usage: client PORT PEERS BODY DURATION [peer-stats] [pipeline N] [headers | field WIDTH]")?
+            stderr.write_line("Usage: client PORT PEERS BODY DURATION [threads 1|2|4] [peer-stats] [pipeline N] [headers | field WIDTH]")?
         case Some(cfg):
-            match measure(cfg):
+            match run(cfg):
                 case Ok(Some((states, elapsed))):
                     match report(states, elapsed, cfg.stats):
                         case Some(line):

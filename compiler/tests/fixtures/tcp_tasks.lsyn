@@ -1,0 +1,47 @@
+from std import net
+function try_send(port: UInt[16], other: net.Peer) -> Result[Bool, net.Error]:
+    val client = net.client_local()?
+    defer:
+        net.Client.close(take client)
+    ignore client.connect(port)?
+    ignore client.connect(port)?
+    return Ok(client.send(other, b"wrong") == Err(net.Error.Closed))
+function sync(skip: Bool) -> Result[UInt[64], net.Error]:
+    if skip:
+        return Ok(0)
+    val client = net.client_local()?
+    defer:
+        net.Client.close(take client)
+    val before = net.monotonic_ns()
+    val tick = client.synchronize(timeout_ms = 30000)?
+    assert tick >= before and tick <= net.monotonic_ns()
+    assert client.synchronize() == Err(net.Error.IoFailure)
+    return Ok(tick)
+
+function rendezvous(skip: Bool) -> Result[Bool, net.Error]:
+    val (a, b) = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => sync(false))
+        val second = group.spawn(() => sync(skip))
+        (group.join(first)?, group.join(second)?)
+    return Ok(a == b)
+
+function run() -> Result[Unit, net.Error]:
+    val client = net.client_local()?
+    defer:
+        net.Client.close(take client)
+    val server = net.serve_local()?
+    defer:
+        net.Server.close(take server)
+    val port = server.port()?
+    val peer = client.connect(port)?
+    val (a, b) = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => try_send(port, peer))
+        val second = group.spawn(() => try_send(port, peer))
+        (group.join(first)?, group.join(second)?)
+    assert a and b
+    assert rendezvous(false)?
+    assert rendezvous(true) == Err(net.Error.IoFailure)
+    return Ok(())
+@entry
+function main() -> Result[Unit, net.Error]:
+    return run()

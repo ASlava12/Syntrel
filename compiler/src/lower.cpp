@@ -224,7 +224,7 @@ public:
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform console I/O",expression.span);
             if (expression.kind==ExprKind::TaskScope)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot suspend for tasks",expression.span);
-            if (expression.kind==ExprKind::Tcp)
+            if (expression.kind==ExprKind::Tcp || expression.kind==ExprKind::TcpClient)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform network I/O",expression.span);
             if (expression.kind==ExprKind::FilesReadText || expression.kind==ExprKind::FilesReadBytes || expression.kind==ExprKind::FilesReadAt ||
                 expression.kind==ExprKind::FilesWriteText || expression.kind==ExprKind::FilesWriteBytes ||
@@ -431,6 +431,7 @@ private:
         case ExprKind::TryConstruct: return Op::TryConstruct;
         case ExprKind::FindBytes: return Op::FindBytes;
         case ExprKind::Tcp: return Op::Tcp;
+        case ExprKind::TcpClient: return Op::TcpClient;
         case ExprKind::RFindBytes: return Op::RFindBytes;
         case ExprKind::JsonQuote: return Op::JsonQuote;
         case ExprKind::JsonReadString: return Op::JsonReadString;

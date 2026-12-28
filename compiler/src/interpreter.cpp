@@ -328,7 +328,7 @@ static std::uint64_t extra_integer_steps(Op op,const Arguments& args) {
 }
 
 static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& entry,
-                const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access,ExecutionLimits* unused=nullptr,const Arguments* task_inputs=nullptr) {
+                const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access,ExecutionLimits* unused=nullptr,const Arguments* task_inputs=nullptr,bool allow_client=false) {
     syntrel_console_context console;
     syntrel_console_init(&console,sink,limits.io_bytes,metrics?&metrics->io_written_bytes:nullptr);
     if (!limits.call_depth) throw Diagnostic("E_LIMIT","call depth limit exceeded");
@@ -916,6 +916,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     std::exception_ptr failure{};
                     bool propagate{};
                     FileAccess access{FileAccess::Unavailable};
+                    bool client{};
                 };
                 const auto n=inst.task_callees.size();
                 detail::TaskReads reads(inst,[&](const auto& name)->const Function& {return module.function(name);});
@@ -935,6 +936,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     child.call_depth-=stack.size();
                     Job job{code,frame.slot,&target,child};
                     job.propagate=inst.joins.propagates(i);
+                    job.client=process_access==ProcessAccess::Local;
                     if (reads.enabled(i) && file_access!=FileAccess::Unavailable) job.access=FileAccess::Local;
                     for (std::size_t j=0;j<target.parameters.size();++j) job.inputs.push_back(args[offset++]);
                     jobs.push_back(std::move(job));
@@ -943,7 +945,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     auto& job=static_cast<Job*>(context)[index];
                     try {
                         job.output=execute(job.code,job.slot,*job.target,{},job.limits,&job.metrics,nullptr,
-                                           job.access,ProcessAccess::Unavailable,&job.limits,&job.inputs);
+                                           job.access,ProcessAccess::Unavailable,&job.limits,&job.inputs,job.client);
                     } catch (...) {job.failure=std::current_exception();}
                     return uint32_t(job.failure || (job.propagate && !job.output->bits.isZero()));
                 };
@@ -1468,9 +1470,9 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     bind(frame,inst.result.id,Value::variant(inst.result.type,ok?0:1,std::move(payload)),budget,inst.span);
                     break;
                 }
-                case Op::Tcp: {
+                case Op::TcpClient: case Op::Tcp: {
                     tcp::Reply reply;
-                    if (process_access==ProcessAccess::Local) {
+                    if (process_access==ProcessAccess::Local || (allow_client && inst.op==Op::TcpClient)) {
                         struct Input {
                             Budget& budget;
                             const Value& value;

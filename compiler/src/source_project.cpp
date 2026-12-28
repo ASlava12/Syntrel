@@ -258,11 +258,11 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
             unit=frontend::parse_source_unit(it->second,file,limits);
         }
         if (contents && file=="<std.net>") {
-            for (auto& def:unit.program.functions) if (def.name=="exchange" || def.name=="exchange_pair" || def.name=="exchange_blocks" || def.name=="exchange_range") {
+            for (auto& def:unit.program.functions) if (def.name=="client_exchange" || def.name=="exchange" || def.name=="exchange_pair" || def.name=="exchange_blocks" || def.name=="exchange_range") {
                 auto& call=def.body.at(0).expressions.at(0);
                 if (call.kind!=hir::ExprKind::Call || call.name!="tcp_exchange")
                     throw Diagnostic("E_HIR","invalid std.net primitive",def.span);
-                call.kind=hir::ExprKind::Tcp;
+                call.kind=def.name=="client_exchange"?hir::ExprKind::TcpClient:hir::ExprKind::Tcp;
                 call.name.clear();
             }
         }
