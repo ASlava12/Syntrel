@@ -1,0 +1,124 @@
+module request
+import hpack_decode
+
+# RFC 9113 sections 8.2 and 8.3. Keep HTTP errors separate from HPACK errors.
+const NAME = b"abcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
+const METHOD = NAME + b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+const HOST = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_"
+
+public struct Head:
+    method: Bytes
+    host: Text
+    port: UInt[16]
+    path: Bytes
+    expected: Option[UInt[64]]
+
+function valid_value(borrow raw: Bytes) -> Bool:
+    if raw.is_empty():
+        return true
+    if raw[0] == 32 or raw[0] == 9:
+        return false
+    val last = raw[raw.byte_length() - 1]
+    if last == 32 or last == 9:
+        return false
+    for byte in raw:
+        if (byte < 32 and byte != 9) or byte == 127:
+            return false
+    return true
+
+function regular(borrow name: Bytes, borrow value: Bytes) -> Bool:
+    if name.is_empty() or name.skip_any(NAME, 0) != name.byte_length():
+        return false
+    if name == b"connection" or name == b"proxy-connection" or name == b"keep-alive" or name == b"transfer-encoding" or name == b"upgrade":
+        return false
+    return name != b"te" or value.eq_ignore_ascii_case(b"trailers", 0, value.byte_length())
+
+public function trailers(borrow fields: List[hpack_decode.Field]) -> Bool:
+    for item in fields:
+        if not valid_value(item.value) or not regular(item.name, item.value):
+            return false
+        if item.name == b"host" or item.name == b"content-length" or item.name == b"te":
+            return false
+    return true
+
+# Local cleartext origin profile supports DNS names and IPv4 hosts.
+function authority(borrow raw: Bytes) -> Option[(Text, UInt[16])]:
+    val end = raw.skip_any(HOST, 0)
+    if end == 0:
+        return None
+    var port: UInt[16] = 80
+    if end < raw.byte_length():
+        if raw[end] != 58 or end + 1 == raw.byte_length():
+            return None
+        if raw.skip_any(b"0123456789", end + 1) != raw.byte_length():
+            return None
+        port = raw[end + 1:].parse_int::[UInt[16]]().ok()?
+    return Some((raw[:end].decode_utf8().ok()?.ascii_lower(), port))
+
+function target(borrow method: Bytes, borrow path: Bytes) -> Bool:
+    if path == b"*":
+        return method == b"OPTIONS"
+    if not path.starts_with(b"/"):
+        return false
+    for byte in path:
+        if byte <= 32 or byte >= 127 or byte == 35:
+            return false
+    return true
+
+public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
+    var method: Option[Bytes] = None
+    var path: Option[Bytes] = None
+    var scheme = false
+    var origin: Option[(Text, UInt[16])] = None
+    var host: Option[(Text, UInt[16])] = None
+    var expected: Option[UInt[64]] = None
+    var explicit_port = false
+    var ordinary = false
+    for item in fields:
+        val name = item.name
+        val value = item.value
+        if not valid_value(value):
+            return None
+        if name.starts_with(b":"):
+            if ordinary:
+                return None
+            if name == b":method" and method.is_none():
+                if value.is_empty() or value.skip_any(METHOD, 0) != value.byte_length():
+                    return None
+                method = Some(value)
+            elif name == b":path" and path.is_none():
+                path = Some(value)
+            elif name == b":scheme" and not scheme and value == b"http":
+                scheme = true
+            elif name == b":authority" and origin.is_none():
+                origin = Some(authority(value)?)
+                explicit_port = value.find(b":", 0).is_some()
+            else:
+                return None
+        else:
+            ordinary = true
+            if not regular(name, value):
+                return None
+            if name == b"host":
+                if host.is_some():
+                    return None
+                host = Some(authority(value)?)
+            elif name == b"content-length":
+                if expected.is_some() or value.is_empty() or value.skip_any(b"0123456789", 0) != value.byte_length():
+                    return None
+                expected = Some(value.parse_int::[UInt[64]]().ok()?)
+    if origin.is_some() and host.is_some() and origin != host:
+        return None
+    val verb = method?
+    if verb == b"CONNECT":
+        if not explicit_port or scheme or path.is_some() or expected.is_some():
+            return None
+        val (domain, port) = origin?
+        return Some(Head(verb, domain, port, b"", None))
+    val resource = path?
+    if not scheme or not target(verb, resource):
+        return None
+    if origin.is_none():
+        origin = host
+    val (domain, port) = origin?
+    return Some(Head(verb, domain, port, resource, expected))

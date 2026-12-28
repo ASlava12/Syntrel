@@ -5,6 +5,7 @@ import fragments
 import frame
 import hpack_decode
 import incoming
+import request
 import response
 import settings
 
@@ -77,9 +78,9 @@ function resume(inout state: State) -> Result[Bytes, Fault]:
     return Ok(b"".join(parts))
 
 function answer(inout state: State, id: UInt[31], borrow upload: incoming.Body) -> Result[Bytes, Fault]:
-    if upload.expected.value_or(upload.count) != upload.count:
+    if upload.head.expected.value_or(upload.count) != upload.count:
         return reset(inout state, id, 1)
-    val method = upload.method
+    val method = upload.head.method
     if method != b"GET" and method != b"HEAD" and method != b"POST":
         return response.headers(inout state.sender, id, [field(b":status", b"405"), field(b"allow", b"GET, HEAD, POST")], true).map_error(_ => Fault.Protocol)
     val head = method == b"HEAD"
@@ -115,7 +116,7 @@ function consume(inout state: State, borrow part: fragments.Piece, width: UInt[6
     if size > (18446744073709551615 as UInt[64]) - upload.count:
         return reset(inout state, id, 1)
     upload.count += size
-    if upload.count > upload.expected.value_or(upload.count):
+    if upload.count > upload.head.expected.value_or(upload.count):
         return reset(inout state, id, 1)
     if (part.flags & 1) != 0:
         return answer(inout state, id, upload)
@@ -124,7 +125,7 @@ function consume(inout state: State, borrow part: fragments.Piece, width: UInt[6
     ignore state.reading.put(id, upload)
     return Ok(b"")
 
-function request(inout state: State, borrow block: fragments.Block) -> Result[Bytes, Fault]:
+function receive_headers(inout state: State, borrow block: fragments.Block) -> Result[Bytes, Fault]:
     val id = block.stream
     val current = state.reading.remove(id)
     if current.is_none():
@@ -133,49 +134,25 @@ function request(inout state: State, borrow block: fragments.Block) -> Result[By
     val fields = hpack_decode.decode(inout state.decoder, block.compressed).map_error(_ => Fault.Compression)?
     match current:
         case Some(upload):
-            if not block.end_stream:
+            if not block.end_stream or not request.trailers(fields):
                 return reset(inout state, id, 1)
-            for item in fields:
-                if item.name.starts_with(b":") or item.name == b"content-length":
-                    return reset(inout state, id, 1)
             return answer(inout state, id, upload)
         case None:
             pass
     if state.pending.length() + state.reading.length() >= 64:
         return reset(inout state, id, 7)
-    var expected: Option[UInt[64]] = None
-    var method: Option[Bytes] = None
-    var path = false
-    var scheme = false
-    var authority = false
-    var regular = false
-    for item in fields:
-        if item.name.starts_with(b":"):
-            if regular:
-                return reset(inout state, id, 1)
-            if item.name == b":method" and method.is_none():
-                method = Some(item.value)
-            elif item.name == b":path" and not path and not item.value.is_empty():
-                path = true
-            elif item.name == b":scheme" and not scheme and item.value == b"http":
-                scheme = true
-            elif item.name == b":authority" and not authority:
-                authority = true
-            else:
-                return reset(inout state, id, 1)
-        else:
-            regular = true
-            if item.name == b"content-length":
-                if expected.is_some():
-                    return reset(inout state, id, 1)
-                expected = incoming.length(item.value)
-                if expected.is_none():
-                    return reset(inout state, id, 1)
-    if not path or not scheme or method.is_none():
-        return reset(inout state, id, 1)
-    val upload = incoming.Body(method.ok_or(Fault.Protocol)?, expected, 0, 0)
+    val head = match request.parse(fields):
+        case None:
+            return reset(inout state, id, 1)
+        case Some(found):
+            found
+    val upload = incoming.Body(head, 0, 0)
     if block.end_stream:
         return answer(inout state, id, upload)
+    if head.method == b"CONNECT":
+        # A tunnel client waits for a response before sending DATA (RFC 9113 §8.1).
+        val rejected = answer(inout state, id, upload)?
+        return Ok(rejected + reset(inout state, id, 0)?)
     ignore state.reading.put(id, upload)
     return Ok(b"")
 
@@ -259,7 +236,7 @@ function process(inout state: State, borrow data: Bytes, inout parts: List[Bytes
                 case None:
                     break
                 case Some((block, next)):
-                    parts.append(request(inout state, block)?)
+                    parts.append(receive_headers(inout state, block)?)
                     cursor = next
                     continue
         if h.kind == 4:
@@ -309,7 +286,7 @@ function process(inout state: State, borrow data: Bytes, inout parts: List[Bytes
                 pass
             case Some(upload):
                 parts.append(incoming.update(id, upload.debt).map_error(_ => Fault.Flow)?)
-                ignore state.reading.put(id, incoming.Body(upload.method, upload.expected, upload.count, 0))
+                ignore state.reading.put(id, incoming.Body(upload.head, upload.count, 0))
     state.buffer = data[cursor:]
     return Ok(false)
 

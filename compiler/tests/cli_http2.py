@@ -94,7 +94,69 @@ def uploads(addr):
     fatal(addr, frame(4) + frame(0, 1, 1), 1)
 
 
+def literal(name, value, indexed=False):
+    assert 0 < len(name) < 128 and len(value) < 128
+    return bytes([64 if indexed else 0, len(name)]) + name + bytes([len(value)]) + value
+
+
+def validate_headers(addr):
+    base = b"\x82\x86\x84"
+    origin = literal(b":authority", b"Example.org")
+    get = base + origin
+    host = literal(b"host", b"example.org:80")
+    connect = literal(b":method", b"CONNECT")
+    invalid = [
+        base, get + origin, get + b"\x84", base + host + origin,
+        get + host + host, get + literal(b"host", b"example.org:81"),
+        get + literal(b"host", b"another.org"), connect + origin,
+        get + literal(b"te", b"gzip"), get + literal(b"a:b", b"v"),
+        get + literal(b"bad name", b"x"), get + b"\x00\x00\x00",
+        literal(b":method", b"G ET") + b"\x86\x84" + origin,
+    ]
+    invalid += [base + literal(b":authority", value)
+                for value in (b"", b"user@a", b":80", b"a:", b"a:65536", b"a:+1")]
+    invalid += [b"\x82\x86" + literal(b":path", path) + origin
+                for path in (b"*", b"relative", b"/#frag", b"/a b")]
+    invalid += [get + literal(name, b"x") for name in
+                (b"connection", b"proxy-connection", b"keep-alive", b"transfer-encoding", b"upgrade")]
+    invalid += [get + literal(b"x", value) for value in
+                (b" a", b"a\t", b"a\nb", b"a\rb", b"a\0b", b"\x7f")]
+    with socket.create_connection(addr, timeout=5) as sock:
+        preface(sock)
+        stream = 1
+        for block in invalid:
+            sock.sendall(frame(1, 5, stream, block))
+            assert receive(sock) == (3, 0, stream, struct.pack("!I", 1)), block
+            stream += 2
+        for name in (b"host", b"te", b"content-length", b"connection", b"X"):
+            sock.sendall(post(stream) + frame(1, 5, stream, literal(name, b"x")))
+            assert receive(sock) == (3, 0, stream, struct.pack("!I", 1)), name
+            stream += 2
+        # The HTTP error must not roll back a successful HPACK insertion.
+        block = get + literal(b"x-cache", b"ok", indexed=True) + literal(b"X", b"bad")
+        sock.sendall(frame(1, 5, stream, block))
+        assert receive(sock) == (3, 0, stream, struct.pack("!I", 1))
+        stream += 2
+        for block in (get + b"\xbe", base + host, get + host + literal(b"te", b"Trailers"),
+                      get + literal(b"x_custom", b"a\tb") + literal(b"x-empty", b"")):
+            sock.sendall(frame(1, 5, stream, block))
+            assert receive(sock)[:3] == (1, 4, stream), block
+            assert receive(sock) == (0, 1, stream, b"Edge\n")
+            stream += 2
+        sock.sendall(frame(1, 4, stream, connect + literal(b":authority", b"a:443")))
+        assert receive(sock)[:3] == (1, 5, stream)
+        assert receive(sock) == (3, 0, stream, bytes(4))
+        stream += 2
+        # Valid targets for methods outside this application's Allow list.
+        for block in (connect + literal(b":authority", b"a:443"),
+                      literal(b":method", b"OPTIONS") + b"\x86" + literal(b":path", b"*") + origin):
+            sock.sendall(frame(1, 5, stream, block))
+            assert receive(sock)[:3] == (1, 5, stream)
+            stream += 2
+
+
 def exercise(addr):
+    validate_headers(addr)
     uploads(addr)
     # RFC 7541 C.4.1 and C.4.2 share the dynamic authority entry.
     first = bytes.fromhex("828684418cf1e3c2e5f23a6ba0ab90f4ff")
