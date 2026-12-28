@@ -38,6 +38,27 @@ inline constexpr Target targets[] = {
     {"linux-ppc64", "powerpc64-unknown-linux-musl"},
     {"linux-ppc64le", "powerpc64le-unknown-linux-gnu"},
 #endif
+    {"dragonfly-x64", "x86_64-unknown-dragonfly"},
+    {"freebsd-386", "i686-unknown-freebsd"},
+    {"freebsd-x64", "x86_64-unknown-freebsd"},
+    {"freebsd-arm64", "aarch64-unknown-freebsd"},
+    {"netbsd-386", "i686-unknown-netbsd"},
+    {"netbsd-x64", "x86_64-unknown-netbsd"},
+    {"netbsd-arm64", "aarch64-unknown-netbsd"},
+    {"openbsd-386", "i686-unknown-openbsd"},
+    {"openbsd-x64", "x86_64-unknown-openbsd"},
+    {"openbsd-arm64", "aarch64-unknown-openbsd"},
+#ifdef SYNTREL_LLVM_ARM
+    {"freebsd-arm", "armv7-unknown-freebsd-gnueabihf"},
+    {"netbsd-arm", "armv7-unknown-netbsd-eabihf"},
+    {"openbsd-arm", "armv7-unknown-openbsd"},
+#endif
+#ifdef SYNTREL_LLVM_POWERPC
+    {"openbsd-ppc64", "powerpc64-unknown-openbsd"},
+#endif
+#ifdef SYNTREL_LLVM_RISCV
+    {"openbsd-riscv64", "riscv64-unknown-openbsd"},
+#endif
     {"windows-arm64", "aarch64-pc-windows-msvc"},
     {"windows-x64", "x86_64-pc-windows-msvc"},
     {"windows-386", "i686-w64-windows-gnu"},

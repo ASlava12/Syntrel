@@ -18,7 +18,9 @@ def run(*args, fail=False):
 
 def check_header(name, data):
     arm = name.endswith("-arm64")
-    if name in arm32:
+    if name in bsd:
+        assert data[7] == {"freebsd": 9, "openbsd": 12}.get(name.split("-")[0], 0)
+    if name in arm32 or (name in bsd and name.endswith("-arm")):
         assert data[:6] == b"\x7fELF\x01\x01"
         assert struct.unpack_from("<HH", data, 16) == (1, 40)
         flags, = struct.unpack_from("<I", data, 36)
@@ -31,7 +33,7 @@ def check_header(name, data):
                 offset, size = struct.unpack_from("<II", data, header + 16)
                 attrs = data[offset:offset+size]
                 assert b"aeabi\0" in attrs and b"\x06\x0a" in attrs  # v7
-                assert (b"\x1c\x01" in attrs) == (name == "linux-arm")  # VFP args
+                assert (b"\x1c\x01" in attrs) == (name in {"linux-arm", "netbsd-arm", "freebsd-arm"})  # VFP args
                 return
         raise AssertionError("missing .ARM.attributes")
     elif name in mips:
@@ -53,7 +55,7 @@ def check_header(name, data):
     elif name.startswith("windows-"):
         machine = {"arm64": 0xaa64, "x64": 0x8664, "386": 0x14c}[name.split("-")[1]]
         assert struct.unpack_from("<H", data)[0] == machine
-    elif name.startswith(("linux-", "android-")):
+    elif name in bsd or name.startswith(("linux-", "android-")):
         order = ">" if name in big_endian else "<"
         wide = not name.endswith("-386")
         assert data[:6] == b"\x7fELF" + bytes([2 if wide else 1, 2 if order == ">" else 1])
@@ -100,7 +102,17 @@ if len(sys.argv) > 3:
         extra.update(optional[backend])
 else:
     extra.update(targets.keys() & elf.keys())
-assert set(targets) == extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
+bsd = {f"{system}-{arch}" for system in ("freebsd", "netbsd", "openbsd")
+       for arch in ("386", "x64", "arm64", "arm") if arch != "arm" or has_arm} | {"dragonfly-x64"}
+if "linux-ppc64" in extra:
+    bsd.add("openbsd-ppc64")
+    big_endian.add("openbsd-ppc64")
+    elf["openbsd-ppc64"] = (21, 2)
+if "linux-riscv64" in extra:
+    bsd.add("openbsd-riscv64")
+    elf["openbsd-riscv64"] = (243, 5)
+elf.update({name: (3, 0) for name in bsd if name.endswith("-386")})
+assert set(targets) == bsd | extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
                         for arch in ("arm64", "x64")} | {"windows-x64-gnu", "windows-arm64-gnu", "windows-386", "ios-arm64"}
 source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
 with tempfile.TemporaryDirectory() as d:
@@ -117,7 +129,7 @@ with tempfile.TemporaryDirectory() as d:
 
     fixture = Path(d) / "sample.lsyn"
     fixture.write_text("function size(data: Bytes) -> UInt[64]:\n    return data.byte_length()\n")
-    for name in extra | arm32 | mips:
+    for name in bsd | extra | arm32 | mips:
         report = run("emit-object", fixture, "size", obj, name, "--report")
         assert "runtime\tblob\n" in report
     for name, prefix in [("ios-arm64", "_"), ("windows-x64", ""), ("android-arm64", "")]:
@@ -129,18 +141,20 @@ with tempfile.TemporaryDirectory() as d:
         before = obj.read_bytes()
         run("emit-object", fixture, "pass_float", obj, name, "--report", fail=True)
         assert obj.read_bytes() == before
-        probe = source.parents[1] / "edge/http/websocket/portable.lsyn"
+    probe = source.parents[1] / "edge/http/websocket/portable.lsyn"
+    for name in sorted(mips | bsd):
         rows = run("emit-object", probe, "inspect", obj, name, "--report").splitlines()
         assert "entry\tsyntrel_entry_lists" in rows
         assert {line for line in rows if line.startswith("runtime\t")} == {
             "runtime\tbigint", "runtime\tblob", "runtime\tlist"}
     fixture.write_text("@entry\nfunction main() -> ExitStatus:\n    return ExitStatus(0)\n")
     assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, "ios-arm64", "--report")
-    for name in sorted(extra):
+    for name in sorted(extra | bsd):
         assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, name, "--report")
         check_header(name, obj.read_bytes())
     original = obj.read_bytes()
-    for bad in ("mips64-unknown-linux-gnuabin32", "s390x-unknown-linux-gnux32",
+    for bad in ("x86_64-unknown-freebsd-gnux32", "armv7-unknown-netbsd-eabi",
+                "powerpc64le-unknown-openbsd", "aarch64-unknown-dragonfly", "mips64-unknown-linux-gnuabin32", "s390x-unknown-linux-gnux32",
                 "i386-unknown-linux-gnu", "riscv64-unknown-linux-android24", "loongarch64-unknown-linux-gnux32",
                 "powerpc64-unknown-linux-gnu", "riscv32-unknown-linux-gnu", "armv7-unknown-linux-gnueabi", "armv7m-unknown-linux-gnueabihf", "x86_64-unknown-linux-gnux32", "i686-pc-windows-msvc", "x86_64-apple-ios15.0", "wasm32-unknown-unknown"):
         run("emit-entry", fixture, obj, bad, "--report", fail=True)
@@ -148,6 +162,10 @@ with tempfile.TemporaryDirectory() as d:
 
     # Process metadata and the patched stack frame word use target byte order.
     tcp = Path(__file__).resolve().parent / "fixtures/tcp_echo.lsyn"
+    for name in sorted(bsd):
+        run("emit-process", tcp, obj, name, fail=True)
+        run("build", "--target", name, tcp, obj, fail=True)
+        assert obj.read_bytes() == original
     for name in sorted(extra | arm32 | mips | {"linux-x64", "linux-arm64", "android-x64", "android-arm64"}):
         assert not run("emit-process", tcp, obj, name)
         data = obj.read_bytes()

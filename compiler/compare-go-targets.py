@@ -36,7 +36,7 @@ def main():
     print(output(args.go, "version")[0])
     for port in sorted(ports):
         print(port, ",".join(objects.get(port, [])) or "-", sep="\t")
-    for system in ("Linux", "Windows", "Android"):
+    for system in ("Linux", "Windows", "Android", "FreeBSD", "NetBSD", "OpenBSD", "DragonFly"):
         subset = {port for port in ports if port.startswith(system.lower() + "/")}
         print(f"{system} fixed_add object only: {len(subset.intersection(objects))}/{len(subset)}")
     print(f"fixed_add object only: {len(ports.intersection(objects))}/{len(ports)}")

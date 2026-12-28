@@ -8,6 +8,7 @@
 #include "native_body_key.hpp"
 #include "native_internal.hpp"
 #include "native_call.hpp"
+#include "object_targets.hpp"
 #include "component_internal.hpp"
 #include "lang/bigint_runtime.h"
 #include "lang/bundle_abi.h"
@@ -148,11 +149,16 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         && (triple.isSimulatorEnvironment() || (arm && triple.getEnvironment()==llvm::Triple::UnknownEnvironment));
     const bool windows=portable && triple.isOSWindows() && triple.isOSBinFormatCOFF()
         && ((packed && triple.isWindowsMSVCEnvironment()) || triple.isWindowsGNUEnvironment());
+    // BSD currently supports only the named packed C ABI profiles. In
+    // particular, do not infer a process runtime from an ELF architecture.
+    const bool bsd=packed && (triple.isOSFreeBSD() || triple.isOSNetBSD() ||
+        triple.isOSOpenBSD() || triple.isOSDragonFly()) &&
+        std::ranges::any_of(objects::targets,[&](auto t){return t.triple==triple.str();});
     bool arm32=false;
 #ifdef SYNTREL_LLVM_ARM
     arm32=portable && triple.getArch()==llvm::Triple::arm &&
-        triple.getSubArch()==llvm::Triple::ARMSubArch_v7 && triple.isOSLinux() &&
-        triple.isOSBinFormatELF() && (triple.isAndroid() || triple.getEnvironment()==llvm::Triple::GNUEABIHF);
+        triple.getSubArch()==llvm::Triple::ARMSubArch_v7 && triple.isOSBinFormatELF() &&
+        (bsd || (triple.isOSLinux() && (triple.isAndroid() || triple.getEnvironment()==llvm::Triple::GNUEABIHF)));
 #endif
     bool router=false;
 #ifdef SYNTREL_LLVM_MIPS
@@ -161,7 +167,8 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
 #endif
     const bool linuxElf=portable && triple.isOSLinux() && triple.isOSBinFormatELF();
     const bool x86=triple.getArch()==llvm::Triple::x86 && triple.getArchName()=="i686" &&
-        ((linuxElf && (triple.getEnvironment()==llvm::Triple::GNU || triple.isAndroid())) || (windows && triple.isWindowsGNUEnvironment()));
+        (bsd || (linuxElf && (triple.getEnvironment()==llvm::Triple::GNU || triple.isAndroid())) ||
+         (windows && triple.isWindowsGNUEnvironment()));
     bool linux64=false;
 #ifdef SYNTREL_LLVM_MIPS
     linux64=linuxElf && triple.isMIPS64() && triple.getEnvironment()==llvm::Triple::GNUABI64;
@@ -188,8 +195,8 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         default: break;
         }
     }
-    if ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
-        || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows))
+    if (!bsd && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
+        || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows)))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;
     const auto* target=llvm::TargetRegistry::lookupTarget(triple,message);
@@ -214,7 +221,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     llvm::TargetOptions settings;
     if (arm32) {
         features="+vfp3d16,-neon,-d32";
-        settings.FloatABIType=triple.isAndroid()?llvm::FloatABI::Soft:llvm::FloatABI::Hard;
+        settings.FloatABIType=(triple.isAndroid() || triple.isOSOpenBSD())?llvm::FloatABI::Soft:llvm::FloatABI::Hard;
     }
     if (router) {
         cpu="mips32r2";

@@ -317,6 +317,59 @@ sh compiler/run-linux-abi-check.sh syntrel linux-riscv64 qemu-riscv64
 первого и третьего столбцов таблицы выше.
 Оба сценария можно запускать на целевой машине без аргумента QEMU.
 
+## Объекты для BSD
+
+Для вызова из C доступны `emit-object` и `emit-entry`. Команды
+`emit-process` и `build --target` для BSD пока недоступны. Список
+зависит от установленных модулей LLVM. Проверьте его через `syntrel targets`.
+
+| Система | Профили |
+|---|---|
+| DragonFly BSD | dragonfly-x64 |
+| FreeBSD | freebsd-386, freebsd-x64, freebsd-arm, freebsd-arm64 |
+| NetBSD | netbsd-386, netbsd-x64, netbsd-arm, netbsd-arm64 |
+| OpenBSD | openbsd-386, openbsd-x64, openbsd-arm, openbsd-arm64, openbsd-ppc64, openbsd-riscv64 |
+
+Из корня репозитория соберите функцию сложения для OpenBSD x64.
+
+```sh
+syntrel emit-object examples/working/fixed_add.lsyn add add.o openbsd-x64 --report
+```
+
+Перенесите add.o, examples/portable/driver.c и каталог compiler/include
+на целевую систему. Рядом с add.o должны находиться driver.c и каталог
+include с подкаталогом lang.
+
+```sh
+cc -Iinclude driver.c add.o -o check
+./check
+```
+
+Ожидаемый вывод — `42, checked overflow`. Для проверки разбора WebSocket
+на машине сборки с Clang и LLD задайте OPENBSD_SYSROOT. В каталоге должны
+быть заголовки, стартовые объекты и статические библиотеки из base79.tgz
+и comp79.tgz одной версии OpenBSD amd64.
+
+```sh
+sh compiler/build-openbsd-check.sh syntrel "$OPENBSD_SYSROOT" out-openbsd
+```
+
+Запустите check и frame из out-openbsd в OpenBSD x64. Второй пример
+проверяет полезную нагрузку Hello, обрезанный кадр, недопустимый флаг
+и лимиты памяти. Обе программы проверены в OpenBSD 7.9 под QEMU.
+
+Для сверки заголовков ELF и частичной компоновки всех доступных профилей
+без системных библиотек BSD используйте Clang и ld.lld из PATH.
+
+```sh
+python3 compiler/tests/bsd_abi.py syntrel
+```
+
+С параметром `--linux-probes out-abi` сценарий также подключает стартовый
+код Linux через Zig. Полученные программы можно запускать под QEMU user
+mode для соответствующей архитектуры. Эта проверка охватывает соглашение
+вызова C и вычисления без системных вызовов BSD.
+
 ## 1. Выберите пути
 
 Из корня репозитория в shell задайте переменные.
