@@ -704,3 +704,34 @@ compiler/build-sunos-check.sh build-lsyn/compiler/syntrel illumos-x64 /path/to/l
 из Edge. Этот путь проверен в OmniOS r151060 под QEMU. В Oracle Solaris
 пока проверена только кросс-компиляция объектов и их частичная линковка
 с кодом на C. Команда build для этих ОС пока недоступна.
+
+## AIX на PowerPC 64
+
+Если в LLVM включён PowerPC, профиль `aix-ppc64` доступен для
+emit-object и emit-entry. Соберите функцию сложения и посмотрите символы
+
+```sh
+syntrel emit-object examples/working/fixed_add.lsyn add add.o aix-ppc64 --report
+llvm-readobj --file-headers --symbols --relocations add.o
+```
+
+В XCOFF64 символ `.syntrel_entry` указывает на код, а `syntrel_entry`
+на дескриптор функции. Профиль рассчитан на AIX 7.2 и POWER7 с порядком
+байтов big-endian. Входные и выходные буферы Syntrel сохраняют порядок
+little-endian.
+
+### Проверка инструкций без машины с AIX
+
+Нужны Clang с PowerPC, ld.lld, Python 3 и пользовательский эмулятор
+qemu-ppc64 для Linux. Из корня репозитория выполните
+
+```sh
+python3 -B compiler/tests/aix_execution.py build-lsyn/compiler/syntrel out
+qemu-ppc64 -cpu POWER7 out/add && qemu-ppc64 -cpu POWER7 out/overhead && echo OK
+```
+
+Сценарий берёт машинный код из объектов AIX с двух сторон вызова,
+связывает прямые вызовы и добавляет оболочку Linux для возврата кода
+завершения. Полученные тестовые файлы предназначены для Linux PPC64.
+Проверяются сложение с переполнением и расчёт размера полей HTTP/2 в Edge.
+Линковку и загрузку на самой AIX ещё предстоит проверить.

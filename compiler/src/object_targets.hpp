@@ -39,6 +39,7 @@ inline constexpr Target targets[] = {
     {"linux-loong64", "loongarch64-unknown-linux-gnu"},
 #endif
 #ifdef SYNTREL_LLVM_POWERPC
+    {"aix-ppc64", "powerpc64-ibm-aix7.2.0.0"},
     {"linux-ppc64", "powerpc64-unknown-linux-musl"},
     {"linux-ppc64le", "powerpc64le-unknown-linux-gnu"},
 #endif

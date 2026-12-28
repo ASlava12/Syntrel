@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 
+from aix_object import inspect_entry
+
 
 def run(*args, fail=False):
     p = subprocess.run([sys.argv[1], *args], capture_output=True)
@@ -18,6 +20,9 @@ def run(*args, fail=False):
 
 def check_header(name, data):
     arm = name.endswith("-arm64")
+    if name == "aix-ppc64":
+        inspect_entry(data, "syntrel_entry")
+        return
     if name in sunos:
         assert data[7] == 6  # ELFOSABI_SOLARIS
     if name in bsd:
@@ -120,7 +125,8 @@ if "linux-riscv64" in extra:
     bsd.add("openbsd-riscv64")
     elf["openbsd-riscv64"] = (243, 5)
 elf.update({name: (3, 0) for name in bsd if name.endswith("-386")})
-packed = wasm | sunos | bsd
+aix = {"aix-ppc64"} if "linux-ppc64" in extra else set()
+packed = wasm | sunos | bsd | aix
 assert set(targets) == packed | extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
                         for arch in ("arm64", "x64")} | {"windows-x64-gnu", "windows-arm64-gnu", "windows-386", "ios-arm64"}
 source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
@@ -141,6 +147,9 @@ with tempfile.TemporaryDirectory() as d:
     for name in packed | extra | arm32 | mips:
         report = run("emit-object", fixture, "size", obj, name, "--report")
         assert "runtime\tblob\n" in report
+        if name in aix:
+            assert "undefined\t.syntrel_blob_context_create_v2" in report.splitlines()
+            inspect_entry(obj.read_bytes(), "syntrel_entry_values")
     for name, prefix in [("ios-arm64", "_"), ("windows-x64", ""), ("android-arm64", "")]:
         rows = run("emit-object", fixture, "size", obj, name, "--report").splitlines()
         assert "entry\tsyntrel_entry_values" in rows and "runtime\tblob" in rows
@@ -154,6 +163,8 @@ with tempfile.TemporaryDirectory() as d:
     for name in sorted(packed | mips):
         rows = run("emit-object", probe, "inspect", obj, name, "--report").splitlines()
         assert "entry\tsyntrel_entry_lists" in rows
+        if name in aix:
+            inspect_entry(obj.read_bytes(), "syntrel_entry_lists")
         assert {line for line in rows if line.startswith("runtime\t")} == {
             "runtime\tbigint", "runtime\tblob", "runtime\tlist"}
     fixture.write_text("@entry\nfunction main() -> ExitStatus:\n    return ExitStatus(0)\n")
@@ -162,7 +173,8 @@ with tempfile.TemporaryDirectory() as d:
         assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, name, "--report")
         check_header(name, obj.read_bytes())
     original = obj.read_bytes()
-    for bad in ("x86_64-unknown-solaris-gnux32", "aarch64-unknown-solaris2.11",
+    for bad in ("powerpc-ibm-aix7.2.0.0", "powerpc64le-ibm-aix7.2.0.0", "powerpc64-ibm-aix7.2.0.0-elf",
+                "x86_64-unknown-solaris-gnux32", "aarch64-unknown-solaris2.11",
                 "x86_64-unknown-illumos", "x86_64-unknown-freebsd-gnux32", "armv7-unknown-netbsd-eabi",
                 "powerpc64le-unknown-openbsd", "aarch64-unknown-dragonfly", "mips64-unknown-linux-gnuabin32", "s390x-unknown-linux-gnux32",
                 "i386-unknown-linux-gnu", "riscv64-unknown-linux-android24", "loongarch64-unknown-linux-gnux32",

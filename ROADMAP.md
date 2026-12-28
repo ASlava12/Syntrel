@@ -56,11 +56,13 @@ Go. Для Keenetic учитываем модель, CPU, ABI и прошивк�
 памяти и совместимость с конкретной прошивкой. Для остальных платформ
 ведём те же стадии от генерации объекта до запуска приложения.
 
-С Go 1.27.3 проверена генерация объекта fixed_add для 43 из 47 сочетаний ОС
+С Go 1.27.3 проверена генерация объекта fixed_add для 44 из 47 сочетаний ОС
 и архитектуры. [WebAssembly](examples/portable/README.md#webassembly-для-javascript-и-wasi)
 проверен в Node.js и Wasmtime. Для [illumos и Solaris](examples/portable/README.md#illumos-и-solaris-x64)
 проверена линковка объектов с кодом на C, для illumos также запуск в
-OmniOS. Остаются AIX и три архитектуры Plan 9. [Профили BSD](examples/portable/README.md#объекты-для-bsd)
+OmniOS. Для [AIX](examples/portable/README.md#aix-на-powerpc-64) проверены
+объекты XCOFF64 и исполнение машинного кода в QEMU без загрузчика AIX.
+Остаются три архитектуры Plan 9. [Профили BSD](examples/portable/README.md#объекты-для-bsd)
 охватывают FreeBSD, NetBSD, OpenBSD и DragonFly. В OpenBSD 7.9 x64 под QEMU
 прошли вызов из C, разбор WebSocket и [запуск приложений](examples/portable/README.md#приложения-для-openbsd-x64),
 включая Edge и HTTP-клиент. Для других систем BSD предстоит перенос

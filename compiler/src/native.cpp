@@ -179,11 +179,13 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     const bool x86=triple.getArch()==llvm::Triple::x86 && triple.getArchName()=="i686" &&
         (systemElf || (linuxElf && (triple.getEnvironment()==llvm::Triple::GNU || triple.isAndroid())) ||
          (windows && triple.isWindowsGNUEnvironment()));
+    bool aix=false;
     bool linux64=false;
 #ifdef SYNTREL_LLVM_MIPS
     linux64=linuxElf && triple.isMIPS64() && triple.getEnvironment()==llvm::Triple::GNUABI64;
 #endif
 #ifdef SYNTREL_LLVM_POWERPC
+    aix=packed && triple.str()=="powerpc64-ibm-aix7.2.0.0" && triple.isOSBinFormatXCOFF();
     // Big-endian GNU/Linux generally uses ELFv1. This profile requires musl ELFv2.
     linux64|=linuxElf && triple.getArch()==llvm::Triple::ppc64 &&
         triple.getEnvironment()==llvm::Triple::Musl;
@@ -205,7 +207,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         default: break;
         }
     }
-    if (!wasm && !systemElf && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
+    if (!aix && !wasm && !systemElf && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
         || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows)))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;
@@ -245,7 +247,10 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         settings.MCOptions.ABIName="n64";
     }
     if (triple.getArch()==llvm::Triple::systemz) cpu="z10";
-    if (triple.getArch()==llvm::Triple::ppc64) {
+    if (aix) {
+        // Match Clang's AIX baseline and preserve the XCOFF descriptor ABI.
+        cpu="pwr7";
+    } else if (triple.getArch()==llvm::Triple::ppc64) {
         cpu="ppc64";
         settings.MCOptions.ABIName="elfv2";
     }
