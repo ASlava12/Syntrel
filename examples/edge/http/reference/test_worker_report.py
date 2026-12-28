@@ -139,6 +139,8 @@ with tempfile.TemporaryDirectory() as work:
     for profile in ("initial", "repeat", "mixed", "warm"):
         data728 = (root / f"adr-728-{profile}.csv").read_text()
         verify([app, "--balance", "--paired"], data728)
+    for profile in ("burst", "repeat", "small", "mixed", "large", "survey", "nginx"):
+        verify([app, "--balance", "--paired"], (root / f"adr-732-{profile}.csv").read_text())
     for profile in ("cooldown", "warm", "nginx"):
         trial = (root / f"adr-731-{profile}.csv").read_text()
         verify([app, "--balance", "--paired"], trial)
@@ -335,6 +337,27 @@ with tempfile.TemporaryDirectory() as work:
         verify([app], head + a.rsplit(",", 2)[0] + "," + value + "\n" + b, False)
     verify([app], head.replace(",workers_user_s,workers_system_s", "") + a + b, False)
 
+# PID order can differ between process and socket snapshots. Counters
+# wrap independently on each worker before they are summed.
+assert task_counters.deltas({"a": (2**31 - 1, -3), "b": (41, 12)},
+                            {"b": (51, 22), "a": (-2**31, 1)}) == {"a": (1, 4), "b": (10, 10)}
+
+def verify_worker_counters(series):
+    with (root / f"adr-732-{series}-workers.csv").open() as details:
+        rows = list(csv.DictReader(details))
+    with (root / f"adr-732-{series}.csv").open() as summary:
+        for record in csv.DictReader(summary):
+            group = [r for r in rows if all(r[k] == record[k] for k in ("round", "workers", "server"))]
+            assert len(group) == int(record["workers"])
+            assert sorted(int(r["connections"]) for r in group) == sorted(map(int, record["established"].split(";")))
+            assert sum(int(r["calls"]) for r in group) == int(record["workers_unix_calls"])
+            assert sum(int(r["switches"]) for r in group) == int(record["workers_context_switches"])
+            rows = [r for r in rows if r not in group]
+    assert not rows
+
+
+verify_worker_counters("survey")
+verify_worker_counters("nginx")
 assert task_counters.totals({"a": (2**31 - 1, -3), "b": (41, 12)},
                             {"b": (51, 22), "a": (-2**31, 1)}) == (11, 14)
 for before, after in [({}, {}), ({"a": (0, 0)}, {"b": (0, 0)})]:

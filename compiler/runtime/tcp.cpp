@@ -590,6 +590,11 @@ struct Registry {
         if (server.fd<0 && !r.active && !r.file) return {4};
         if (watch && r.path.empty()) return {2};
         bool attempted=false;
+        // A shared nonblocking listener may have more peers queued. Keep
+        // this budget local to one wait and recheck all deadlines and limits
+        // on every pass, including retries after a successful accept.
+        constexpr unsigned accept_batch=4;
+        unsigned accepts_left=0;
         for (;;) {
             auto now=Clock::now();
             if (r.retry<=now) r.retry=Clock::time_point::max();
@@ -622,9 +627,16 @@ struct Registry {
                 ms=static_cast<int>(std::clamp<decltype(delay)>(delay,0,INT_MAX));
             }
             uint64_t id=r.first_write;
-            // A chain of writes submitted from Sent must yield to other ready
-            // peers, the listener and file jobs. Never block with work pending.
-            if (!id || r.prefer_ready) {
+            // Consume the budget before the attempt. A failed accept,
+            // a deferral or a queued write ends the batch immediately.
+            const unsigned remaining=accept && !id?accepts_left:0;
+            accepts_left=0;
+            if (remaining) {
+                if (tasks::start && tasks::cancelled()) return {2};
+                id=owner;
+            } else if (!id || r.prefer_ready) {
+                // A chain of writes submitted from Sent must yield to other
+                // ready peers, the listener and file jobs. Never block with work pending.
                 if (tasks::start) {
                     if (tasks::cancelled()) return {2};
                     if (ms<0 || ms>50) ms=50;
@@ -677,6 +689,8 @@ struct Registry {
                 }
                 auto added=attach(server,owner,std::move(peer));
                 if (added.status) return added;
+                if (r.group.workers>4)
+                    accepts_left=remaining?remaining-1:accept_batch-1;
                 continue;
             }
             if (s.sending) {

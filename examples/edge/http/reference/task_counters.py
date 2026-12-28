@@ -31,8 +31,12 @@ def snapshot(pids):
     return data
 
 
-def totals(before, after):
+def deltas(before, after):
     if not before or before.keys() != after.keys():
         raise RuntimeError("worker group changed during the run")
     # Each worker is freshly launched for one short trial.
-    return tuple(sum((after[p][i] - before[p][i]) % (1 << 32) for p in before) for i in range(2))
+    return {p: tuple((after[p][i] - before[p][i]) % (1 << 32) for i in range(2)) for p in before}
+
+
+def totals(before, after):
+    return tuple(map(sum, zip(*deltas(before, after).values())))

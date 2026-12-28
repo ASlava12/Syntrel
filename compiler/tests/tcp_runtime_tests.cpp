@@ -119,6 +119,39 @@ void listener_group(uint64_t workers) {
     auto server=start();
     require(!server.status,"open group listener");
     auto port=call(1,server.value).value;
+    // Queue a burst before entering the reactor. No peer sends anything
+    // initially, so a finite wait can return only on its own deadline.
+    std::vector<int> queued;
+    for (unsigned i=0;i<7;++i) queued.push_back(connect_local(port));
+    require(!call((2ULL<<8)|18,server.value).status,"limit a shared listener");
+    auto wait=[&](uint64_t ms) { return call((ms<<8)|13,server.value); };
+    require(wait(0).status==14 && count()==1,"zero timeout consumes at most one listener event");
+    require(wait(20).status==14 && count()==2,"stop admission at the limit");
+    require(!call((5ULL<<8)|18,server.value).status,"raise shared limit");
+    require(wait(20).status==14 && count()==5,"recheck admission limit inside burst");
+    require(!call(18,server.value).status,"resume remaining accepts");
+    require(wait(20).status==14 && count()==queued.size(),"drain burst without blocking on empty queue");
+    for (int fd:queued) require(::write(fd,"b",1)==1,"write after accept burst");
+    std::set<uint64_t> seen;
+    for (unsigned i=0;i<queued.size();++i) {
+        auto event=wait(1000);
+        require(event.status==10 && event.bytes=="b" && seen.insert(event.value).second,
+                "every peer registered exactly once");
+    }
+    // Make both the listener and an established peer ready. The reactor
+    // must return to the ready queue before draining another full backlog.
+    auto active=queued.size();
+    require(::write(queued.front(),"r",1)==1,"old peer ready before another burst");
+    for (unsigned i=0;i<6;++i) queued.push_back(connect_local(port));
+    auto prior=wait(1000);
+    require(prior.status==10 && prior.bytes=="r" && seen.count(prior.value) &&
+            count()<=active+(workers>4?4:1),"bounded admission ahead of a ready peer");
+    require(wait(30).status==14 && count()==queued.size(),"resume backlog after old peer");
+    require(!call(5,server.value).status && !count(),"release burst shared count");
+    for (int fd:queued) ::close(fd);
+    server=start();
+    require(!server.status,"restart group after burst");
+    port=call(1,server.value).value;
     // Simulate an unavailable sibling. A busy worker must still make progress
     // and continue serving existing peers while the listener is deferred.
     std::vector<int> clients;
@@ -616,6 +649,7 @@ void queued_blobs() {
 int main() {
     inherited_listener();
     listener_group(2);
+    listener_group(4);
     listener_group(5);
     listener_group(8);
     listener_group(32);

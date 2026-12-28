@@ -39,6 +39,8 @@ parser.add_argument("--cpu-split", action="store_true", help="include worker use
 parser.add_argument("--startup", action="store_true",
                     help="time from the first connection attempt until all handshakes and first response batches finish")
 parser.add_argument("--client-cpu", action="store_true", help="measure CPU used by the Syntrel load generator")
+parser.add_argument("--worker-counters", type=Path, metavar="CSV",
+                    help="write per-worker connection counts and scheduler deltas to a new CSV on macOS")
 parser.add_argument("--scheduler", action="store_true",
                     help="include worker Unix calls, context switches and CPU split (macOS)")
 parser.add_argument("--distribution", action="store_true", help="sample established connections per worker with lsof")
@@ -61,6 +63,8 @@ if args.pipeline < 1:
     parser.error("--pipeline must be positive")
 if args.client_cpu and not args.workers:
     parser.error("--client-cpu requires --workers")
+if args.worker_counters is not None:
+    args.scheduler = args.distribution = True
 if args.scheduler:
     if not args.workers or sys.platform != "darwin":
         parser.error("--scheduler requires --workers on macOS")
@@ -154,10 +158,10 @@ def distribution(pids):
             counts[pid] += 1
     if sum(counts.values()) != args.connections + (args.stalled or 0):
         raise RuntimeError(f"incomplete connection sample: {counts}")
-    return ";".join(str(n) for n in sorted(counts.values()))
+    return counts
 
 
-def load(command, proc, count):
+def load(command, proc, count, details):
     if not args.workers:
         return subprocess.check_output(command, timeout=60, text=True).strip()
     if args.scheduler:
@@ -168,13 +172,21 @@ def load(command, proc, count):
         future = pool.submit(subprocess.check_output, command, timeout=60, text=True)
         time.sleep(.5)
         supervisor, rss, _, _ = process_sample(proc.pid, count)
-        peers = "," + distribution(rss) if args.distribution else ""
+        peers = ""
+        if args.distribution:
+            counts = distribution(rss)
+            peers = "," + ";".join(str(n) for n in sorted(counts.values()))
         if future.done():
             future.result()
             raise ValueError("use --duration 1s or longer for worker measurements")
         result = future.result().strip()
         if args.scheduler:
-            calls, switches = task_counters.totals(before, task_counters.snapshot(rss))
+            after = task_counters.snapshot(rss)
+            calls, switches = task_counters.totals(before, after)
+            if details is not None:
+                # Match by PID before sorting or discarding process identities.
+                deltas = task_counters.deltas(before, after)
+                details.extend((counts[p], *deltas[p]) for p in counts)
         _, _, cpu, breakdown = process_sample(proc.pid, count, args.cpu_split)
         if rss.keys() != cpu.keys():
             raise RuntimeError("worker group changed during the run")
@@ -205,7 +217,7 @@ def load(command, proc, count):
     return f"{result},{sum(rss.values())},{supervisor},{sum(cpu.values()):.2f},{min(cpu.values()):.2f}{peers}{mix}{breakdown}{startup}"
 
 
-def measure(directory, name, size, peers, workers=1):
+def measure(directory, name, size, peers, workers=1, details=None):
     env = dict(os.environ, HOME=str(directory), XDG_CONFIG_HOME=str(directory),
                XDG_DATA_HOME=str(directory))
     env.pop("GOMAXPROCS", None)
@@ -303,7 +315,7 @@ http {{
                 command.append("headers")
             elif args.field_bytes is not None:
                 command.extend(["field", str(args.field_bytes)])
-            result = load(command, proc, workers)
+            result = load(command, proc, workers, details)
             if proc.poll() is not None:
                 raise RuntimeError(proc.stderr.read())
         finally:
@@ -317,6 +329,13 @@ http {{
 
 
 if args.workers:
+    counters = None
+    if args.worker_counters is not None:
+        try:
+            counters = args.worker_counters.open("x", encoding="utf-8")
+        except OSError as exc:
+            parser.error(f"--worker-counters: {exc}")
+        print("round,workers,server,connections,calls,switches", file=counters, flush=True)
     print("round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms" + peer_columns + ","
           "workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s" + (",established" if args.distribution else "") + extra_columns, flush=True)
     other = "baseline" if paired else "nginx"
@@ -326,8 +345,15 @@ if args.workers:
         for count in counts:
             for name in (reversed(order) if i % 2 else order):
                 with tempfile.TemporaryDirectory() as work:
-                    row = measure(Path(work), name, args.body_bytes, args.connections, count)
+                    details = [] if counters else None
+                    row = measure(Path(work), name, args.body_bytes, args.connections, count, details)
+                    if counters:
+                        for sample in details:
+                            print(i + 1, count, name, *sample, sep=",", file=counters)
+                        counters.flush()
                     print(i + 1, count, args.body_bytes, args.connections, name, row, sep=",", flush=True)
+    if counters:
+        counters.close()
     sys.exit()
 
 print("round,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms" + peer_columns + extra_columns, flush=True)
