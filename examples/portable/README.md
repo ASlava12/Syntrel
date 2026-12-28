@@ -77,3 +77,39 @@ xcrun simctl spawn booted "$out/check-sim"
 Драйвер служит для проверки компоновки и ABI. Для мобильного приложения
 подключите объект к нативному проекту с собственной точкой входа. Пример
 не создаёт интерфейс, пакет приложения или подпись для устройства.
+
+## 5. Проверьте разбор WebSocket из Edge
+
+Пакет исходников Syntrel::Values собирает статическую библиотеку из тех же
+реализаций Int, Bytes, Text и List, которые использует основной компилятор.
+На целевой платформе нужны C++20 и стандартная библиотека C++. LLVM для
+этого шага не требуется. В проекте CMake можно подключить каталог
+`compiler/portable` через `add_subdirectory` и связать приложение с
+`Syntrel::Values`. Перед этим проверьте строки runtime в отчёте. В комплект
+входят bigint, blob и list. Ввод-вывод, задачи и float в него не входят.
+
+Из корня репозитория задайте `base=.`. Для установленного SDK задайте
+`base="$SDK/share/syntrel"`. Используйте переменные syn и out из шагов 1 и 2.
+
+```sh
+probe="$base/examples/edge/http/websocket/portable.lsyn"
+"$syn" emit-object "$probe" inspect "$out/frame.o" --report
+cmake -S "$base/compiler/portable" -B "$out/test" -DSYNTREL_FRAME_OBJECT="$out/frame.o"
+cmake --build "$out/test"
+"$out/test/check_frame"
+```
+
+Драйвер разбирает маскированный кадр с текстом Hello, проверяет каждый
+неполный префикс, зарезервированный бит, неверный размер входа, лимит
+памяти и атомарность записи при нехватке места. При кросс-компиляции
+выбирайте одинаковую архитектуру для объекта и CMake. Например, для
+Android укажите в NDK корень установленного Android NDK.
+
+```sh
+"$syn" emit-object "$probe" inspect "$out/frame-android.o" android-arm64 --report
+cmake -S "$base/compiler/portable" -B "$out/android-build" \
+    -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static \
+    -DSYNTREL_FRAME_OBJECT="$out/frame-android.o"
+cmake --build "$out/android-build"
+```

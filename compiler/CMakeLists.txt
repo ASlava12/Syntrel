@@ -271,6 +271,17 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         DESTINATION include/lang COMPONENT SDK)
     install(DIRECTORY "${PROJECT_SOURCE_DIR}/stdlib/" DESTINATION share/syntrel/stdlib
         COMPONENT SDK FILES_MATCHING PATTERN "*.lsyn")
+    # Standalone target-side sources for Syntrel::Values. No host LLVM required.
+    set(kit share/syntrel/compiler)
+    install(FILES portable/CMakeLists.txt portable/check_frame.c DESTINATION ${kit}/portable COMPONENT SDK)
+    install(FILES runtime/bigint.cpp runtime/blob.cpp runtime/list.cpp runtime/list_wire.cpp
+        runtime/blob_cache.hpp runtime/blob_storage.hpp runtime/list_context.hpp
+        runtime/task_memory.hpp runtime/task_cancellation.hpp DESTINATION ${kit}/runtime COMPONENT SDK)
+    install(FILES include/lang/native_abi.h include/lang/payload_runtime.h include/lang/task_budget.hpp
+        include/lang/bigint_runtime.h include/lang/blob_runtime.h include/lang/list_runtime.h
+        include/lang/tcp.hpp include/lang/decimal.hpp include/lang/execution_limits.hpp
+        include/lang/sequence.hpp include/lang/utf8.hpp include/lang/json_string.hpp include/lang/list_summary.hpp
+        DESTINATION ${kit}/include/lang COMPONENT SDK)
     include("${CMAKE_CURRENT_SOURCE_DIR}/sdk-tutorial.cmake")
     install(FILES "${PROJECT_SOURCE_DIR}/examples/working/fixed_add.lsyn"
         "${PROJECT_SOURCE_DIR}/examples/portable/driver.c"

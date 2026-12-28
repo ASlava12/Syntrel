@@ -95,6 +95,15 @@ def smoke(root, work):
     obj = work / "cross.obj"
     emitted = run(cli, "emit-object", portable / "fixed_add.lsyn", "add", obj, "windows-x64", "--report")
     assert b"entry\tsyntrel_entry\n" in emitted.stdout and obj.read_bytes()[:2] == b"\x64\x86"
+    frame = root / "share/syntrel/examples/edge/http/websocket/portable.lsyn"
+    frame_obj = work / "frame.o"
+    report = run(cli, "emit-object", frame, "inspect", frame_obj, "--report").stdout
+    assert b"entry\tsyntrel_entry_lists\n" in report
+    build = work / "portable build"
+    run(sys.argv[1], "-S", root / "share/syntrel/compiler/portable", "-B", build,
+        f"-DSYNTREL_FRAME_OBJECT={frame_obj}")
+    run(sys.argv[1], "--build", build, "-j2")
+    assert b"limits OK" in run(build / "check_frame").stdout
     catalog = run(cli, "find", "--tsv").stdout.decode().splitlines()
     profiles = [line.split("\t")[2] for line in catalog if line.startswith("profile\t")]
     assert "examples/edge/src/coap.lsyn" in profiles

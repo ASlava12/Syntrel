@@ -1,0 +1,11 @@
+import frame
+
+# Inspect one masked client frame. Empty outputs distinguishable via the status byte.
+function inspect(data: Bytes) -> (UInt[8], Bytes):
+    match frame.scan(data, true, 4096):
+        case Ok(Some((message, stop))):
+            return (1, message.data)
+        case Ok(None):
+            return (0, b"")
+        case Err(_):
+            return (2, b"")
