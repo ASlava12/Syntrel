@@ -123,6 +123,12 @@ void initialize_targets() {
         LLVMInitializePowerPCTargetMC();
         LLVMInitializePowerPCAsmPrinter();
 #endif
+#ifdef SYNTREL_LLVM_SYSTEMZ
+        LLVMInitializeSystemZTargetInfo();
+        LLVMInitializeSystemZTarget();
+        LLVMInitializeSystemZTargetMC();
+        LLVMInitializeSystemZAsmPrinter();
+#endif
         LLVMInitializeX86TargetInfo();
         LLVMInitializeX86Target();
         LLVMInitializeX86TargetMC();
@@ -153,12 +159,25 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     router=portable && triple.isMIPS32() && triple.isOSLinux() &&
         triple.getEnvironment()==llvm::Triple::GNU && triple.isOSBinFormatELF();
 #endif
+    const bool linuxElf=portable && triple.isOSLinux() && triple.isOSBinFormatELF();
+    const bool x86=linuxElf && triple.getArch()==llvm::Triple::x86 &&
+        triple.getArchName()=="i686" && triple.getEnvironment()==llvm::Triple::GNU;
     bool linux64=false;
-    if (portable && triple.isOSLinux() && triple.isOSBinFormatELF() &&
-        triple.getEnvironment()==llvm::Triple::GNU) {
+#ifdef SYNTREL_LLVM_MIPS
+    linux64=linuxElf && triple.isMIPS64() && triple.getEnvironment()==llvm::Triple::GNUABI64;
+#endif
+#ifdef SYNTREL_LLVM_POWERPC
+    // Big-endian GNU/Linux generally uses ELFv1. This profile requires musl ELFv2.
+    linux64|=linuxElf && triple.getArch()==llvm::Triple::ppc64 &&
+        triple.getEnvironment()==llvm::Triple::Musl;
+#endif
+    if (linuxElf && triple.getEnvironment()==llvm::Triple::GNU) {
         switch (triple.getArch()) {
 #ifdef SYNTREL_LLVM_RISCV
         case llvm::Triple::riscv64: linux64=true; break;
+#endif
+#ifdef SYNTREL_LLVM_SYSTEMZ
+        case llvm::Triple::systemz: linux64=true; break;
 #endif
 #ifdef SYNTREL_LLVM_LOONGARCH
         case llvm::Triple::loongarch64: linux64=true; break;
@@ -169,7 +188,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         default: break;
         }
     }
-    if ((!linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
+    if ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
         || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;
@@ -203,6 +222,16 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         settings.FloatABIType=llvm::FloatABI::Soft;
         settings.MCOptions.ABIName="o32";
     }
+    if (x86) cpu="pentium4";
+    if (triple.isMIPS64()) {
+        cpu="mips64r2";
+        settings.MCOptions.ABIName="n64";
+    }
+    if (triple.getArch()==llvm::Triple::systemz) cpu="z10";
+    if (triple.getArch()==llvm::Triple::ppc64) {
+        cpu="ppc64";
+        settings.MCOptions.ABIName="elfv2";
+    }
     if (triple.getArch()==llvm::Triple::riscv64) {
         cpu="generic-rv64";
         features="+m,+a,+f,+d,+c,+zicsr,+zifencei";
@@ -225,8 +254,11 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         throw Diagnostic("E_TARGET","MIPS O32 requires 32-bit pointers");
     if (arm32 && (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=32))
         throw Diagnostic("E_TARGET","ARMv7 requires little-endian 32-bit pointers");
-    if (!router && !arm32 && (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=64))
-        throw Diagnostic("E_TARGET","native ABI requires a little-endian 64-bit target: "+triple.str());
+    if (x86 && (!layout.isLittleEndian() || layout.getPointerSizeInBits()!=32))
+        throw Diagnostic("E_TARGET","i686 requires little-endian 32-bit pointers");
+    if (!router && !arm32 && !x86 &&
+        (layout.isLittleEndian()!=triple.isLittleEndian() || layout.getPointerSizeInBits()!=64))
+        throw Diagnostic("E_TARGET","invalid 64-bit target layout: "+triple.str());
     return result;
 }
 void verify_llvm(llvm::Module& module) {
@@ -826,10 +858,30 @@ class Generator {
         auto* prefix=llvm::StructType::get(ptr(),i64());
         return b_.CreateLoad(i64(),b_.CreateStructGEP(prefix,blob,1));
     }
+    // clang's Linux C ABI requires the caller to define the high half of
+    // integer argument registers. In particular s390x uses the whole register
+    // when indexing task contexts. Signed runtime flags/opcodes are nonnegative.
+    void c_integer_abi(llvm::Function* fn,llvm::CallInst* call=nullptr,bool signed_result=false) {
+        const auto& t=module_.getTargetTriple();
+        const bool sign=t.isMIPS64() || t.getArch()==llvm::Triple::riscv64 ||
+                        t.getArch()==llvm::Triple::loongarch64;
+        if (!sign && t.getArch()!=llvm::Triple::systemz &&
+            t.getArch()!=llvm::Triple::ppc64 && t.getArch()!=llvm::Triple::ppc64le) return;
+        auto ext=sign?llvm::Attribute::SExt:llvm::Attribute::ZExt;
+        for (auto& arg:fn->args()) {
+            if (!arg.getType()->isIntegerTy(32)) continue;
+            fn->addParamAttr(arg.getArgNo(),ext);
+            if (call) call->addParamAttr(arg.getArgNo(),ext);
+        }
+        if (!call && fn->getReturnType()->isIntegerTy(32))
+            fn->addRetAttr(signed_result?llvm::Attribute::SExt:ext);
+    }
     llvm::Value* runtime(std::string_view name,llvm::Type* result,std::initializer_list<llvm::Type*> signature,
                          std::initializer_list<llvm::Value*> args) {
         auto callee=module_.getOrInsertFunction(llvm::StringRef(name),llvm::FunctionType::get(result,signature,false));
-        return b_.CreateCall(callee,args);
+        auto* call=b_.CreateCall(callee,args);
+        c_integer_abi(llvm::cast<llvm::Function>(callee.getCallee()),call);
+        return call;
     }
     llvm::Value* runtime_status(llvm::Value* ctx) {
         return runtime("syntrel_big_status",i32(),{ptr()},{ctx});
@@ -1929,6 +1981,7 @@ class Generator {
         if (managed) parameters.push_back(ptr());
         auto* signature=llvm::FunctionType::get(i32(),parameters,false);
         auto* callback=llvm::Function::Create(signature,llvm::GlobalValue::InternalLinkage,"lang.task",module_);
+        c_integer_abi(callback);
         auto* worker=stack_entry(callback,record,n);
         auto* start=llvm::BasicBlock::Create(context_,"dispatch",worker);
         auto* end=llvm::BasicBlock::Create(context_,"done",worker);
@@ -3962,11 +4015,18 @@ class Generator {
         auto* failed=b_.CreateICmpEQ(tag,b_.getInt32(SYNTREL_PROCESS_ERR));
         auto* detail=b_.CreateSelect(failed,failure_detail,success_detail);
         auto* written=b_.CreateSelect(failed,failure_written,b_.getInt64(0));
-        // Current supported targets have the same C layout and byte order.
+        // The process runner reads this struct in the target’s native byte order.
         // No size query, walk or serialization of the arbitrary Err payload.
         b_.CreateAlignedStore(tag,output,llvm::Align(1));
         b_.CreateAlignedStore(detail,b_.CreateGEP(b_.getInt8Ty(),output,b_.getInt64(4)),llvm::Align(1));
         b_.CreateAlignedStore(written,b_.CreateGEP(b_.getInt8Ty(),output,b_.getInt64(8)),llvm::Align(1));
+    }
+    NativeEntry finish_entry() {
+        if (entry_.float_runtime) float_wrapper();
+        auto* exported=module_.getFunction(process_?"syntrel_process_entry":detail::native_entry_symbol(entry_));
+        if (exported) c_integer_abi(exported,nullptr,true);
+        artifact_metadata();
+        return std::move(entry_);
     }
     void artifact_metadata() {
         if (!artifact_source_) return;
@@ -4392,9 +4452,7 @@ public:
         }
         for (const auto& [name,type]:plan.descriptors) list_descriptor(type);
         big_wrapper();
-        if (entry_.float_runtime) float_wrapper();
-        artifact_metadata();
-        return std::move(entry_);
+        return finish_entry();
     }
     void bodies() {
         inventory();
@@ -4428,9 +4486,7 @@ public:
             throw Diagnostic("E_TARGET","MIPS O32 packed functions support only the bigint, blob and list runtimes");
         if (process_ || entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime) big_wrapper(mode);
         else wrapper(mode);
-        if (entry_.float_runtime) float_wrapper();
-        artifact_metadata();
-        return std::move(entry_);
+        return finish_entry();
     }
 };
 

@@ -53,10 +53,15 @@ def check_header(name, data):
     elif name.startswith("windows-"):
         assert struct.unpack_from("<H", data)[0] == (0xaa64 if arm else 0x8664)
     elif name.startswith(("linux-", "android-")):
-        assert data.startswith(b"\x7fELF\x02\x01")
-        machine, flags = elf64.get(name, (183 if arm else 62, 0))
-        assert struct.unpack_from("<HH", data, 16) == (1, machine)
-        assert struct.unpack_from("<I", data, 48) == (flags,)
+        order = ">" if name in big_endian else "<"
+        wide = name != "linux-386"
+        assert data[:6] == b"\x7fELF" + bytes([2 if wide else 1, 2 if order == ">" else 1])
+        machine, flags = elf.get(name, (183 if arm else 62, 0))
+        assert struct.unpack_from(order + "HH", data, 16) == (1, machine)
+        actual, = struct.unpack_from(order + "I", data, 48 if wide else 36)
+        if machine == 8:
+            actual &= ~1  # instruction scheduling may change EF_MIPS_NOREORDER
+        assert actual == flags, (name, hex(actual))
     else:
         magic, cpu, _, kind, count = struct.unpack_from("<5I", data)
         assert (magic, cpu, kind) == (0xfeedfacf, 0x100000c if arm else 0x1000007, 1)
@@ -79,11 +84,21 @@ mips = {"linux-mips", "linux-mipsle"} if has_mips else set()
 has_arm = sys.argv[3] == "ARM" if len(sys.argv) > 3 else "linux-arm" in targets
 arm32 = {"linux-arm", "android-arm"} if has_arm else set()
 # e_machine and e_flags distinguish the target ABI even for integer-only code.
-elf64 = {"linux-riscv64": (243, 5),   # RVC, double-float
-         "linux-loong64": (258, 0x43),  # object v1, double-float
-         "linux-ppc64le": (21, 2)}  # ELFv2
-optional = {"RISCV": "linux-riscv64", "LoongArch": "linux-loong64", "PowerPC": "linux-ppc64le"}
-extra = {optional[b] for b in sys.argv[4:]} if len(sys.argv) > 3 else targets.keys() & elf64.keys()
+big_endian = {"linux-mips", "linux-mips64", "linux-ppc64", "linux-s390x"}
+elf = {"linux-riscv64": (243, 5), "linux-loong64": (258, 0x43),
+       "linux-ppc64le": (21, 2), "linux-ppc64": (21, 2),  # ELFv2
+       "linux-386": (3, 0), "linux-s390x": (22, 0),
+       "linux-mips64": (8, 0x80000006), "linux-mips64le": (8, 0x80000006)}
+optional = {"RISCV": {"linux-riscv64"}, "LoongArch": {"linux-loong64"},
+            "PowerPC": {"linux-ppc64le", "linux-ppc64"}, "SystemZ": {"linux-s390x"}}
+extra = {"linux-386"}
+if has_mips:
+    extra.update(("linux-mips64", "linux-mips64le"))
+if len(sys.argv) > 3:
+    for backend in sys.argv[4:]:
+        extra.update(optional[backend])
+else:
+    extra.update(targets.keys() & elf.keys())
 assert set(targets) == extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
                         for arch in ("arm64", "x64")} | {"windows-x64-gnu", "ios-arm64"}
 source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
@@ -124,7 +139,8 @@ with tempfile.TemporaryDirectory() as d:
         assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, name, "--report")
         check_header(name, obj.read_bytes())
     original = obj.read_bytes()
-    for bad in ("riscv64-unknown-linux-android24", "loongarch64-unknown-linux-gnux32",
+    for bad in ("mips64-unknown-linux-gnuabin32", "s390x-unknown-linux-gnux32",
+                "i386-unknown-linux-gnu", "riscv64-unknown-linux-android24", "loongarch64-unknown-linux-gnux32",
                 "powerpc64-unknown-linux-gnu", "riscv32-unknown-linux-gnu", "armv7-unknown-linux-gnueabi", "armv7m-unknown-linux-gnueabihf", "x86_64-unknown-linux-gnux32", "i686-pc-windows-msvc", "x86_64-apple-ios15.0", "wasm32-unknown-unknown"):
         run("emit-entry", fixture, obj, bad, "--report", fail=True)
         assert original == obj.read_bytes()
@@ -140,22 +156,24 @@ with tempfile.TemporaryDirectory() as d:
         assert data[:4] == b"\x7fELF"
         if name in extra:
             check_header(name, data)
-        if name in arm32 | mips:
-            order = ">" if name == "linux-mips" else "<"
-            assert data[4:6] == (b"\x01\x02" if order == ">" else b"\x01\x01")
-            shoff, = struct.unpack_from(order + "I", data, 32)
-            stride, count, strings = struct.unpack_from(order + "HHH", data, 46)
-            names, = struct.unpack_from(order + "I", data, shoff + strings * stride + 16)
-            for i in range(count):
-                pos = shoff + i * stride
-                at, = struct.unpack_from(order + "I", data, pos)
-                if data.startswith(b".lang_stack\0", names + at):
-                    offset, = struct.unpack_from(order + "I", data, pos + 16)
-                    window, = struct.unpack_from(order + "Q", data, offset)
-                    assert 0 < window < 2**32
-                    break
-            else:
-                raise AssertionError("missing stack window")
+        order = ">" if name in big_endian else "<"
+        wide = name not in arm32 | mips | {"linux-386"}
+        assert data[4:6] == bytes([2 if wide else 1, 2 if order == ">" else 1])
+        word = order + ("Q" if wide else "I")
+        shoff, = struct.unpack_from(word, data, 40 if wide else 32)
+        stride, count, strings = struct.unpack_from(order + "HHH", data, 58 if wide else 46)
+        file_offset = 24 if wide else 16
+        names, = struct.unpack_from(word, data, shoff + strings * stride + file_offset)
+        for i in range(count):
+            pos = shoff + i * stride
+            at, = struct.unpack_from(order + "I", data, pos)
+            if data.startswith(b".lang_stack\0", names + at):
+                offset, = struct.unpack_from(word, data, pos + file_offset)
+                window, = struct.unpack_from(order + "Q", data, offset)
+                assert 0 < window < 2**32
+                break
+        else:
+            raise AssertionError("missing stack window")
 
     previous = obj.read_bytes()
     for name in ("windows-x64", "linux-unknown", "ios-arm64"):

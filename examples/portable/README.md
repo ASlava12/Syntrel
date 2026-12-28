@@ -20,16 +20,27 @@ syntrel build --target linux-mipsle . my-app
 Выберите доступную цель из списка. Обычная команда `syntrel build` без
 `--target` сохраняет прежнюю сборку для хоста и не требует Zig.
 
-| Цель | Архитектура и ABI |
-|---|---|
-| linux-mipsle | MIPS32r2, little-endian, O32 soft-float |
-| linux-mips | MIPS32r2, big-endian, O32 soft-float |
-| linux-arm | ARMv7-A, VFPv3-D16, hard-float |
-| linux-arm64 | AArch64 |
-| linux-x64 | x86-64, статический PIE |
-| linux-riscv64 | RV64GC, LP64D |
-| linux-loong64 | LoongArch64, LP64D, объектный ABI v1 |
-| linux-ppc64le | POWER8, little-endian, ELFv2 |
+| Цель | Архитектура и ABI | Эмулятор для проверки |
+|---|---|---|
+| linux-mipsle | MIPS32r2, little-endian, O32 soft-float | qemu-mipsel |
+| linux-mips | MIPS32r2, big-endian, O32 soft-float | qemu-mips |
+| linux-mips64le | MIPS64r2, little-endian, N64 hard-float | qemu-mips64el |
+| linux-mips64 | MIPS64r2, big-endian, N64 hard-float | qemu-mips64 |
+| linux-arm | ARMv7-A, VFPv3-D16, hard-float | qemu-arm |
+| linux-arm64 | AArch64 | qemu-aarch64 |
+| linux-386 | i686 с SSE2 (Pentium 4) | qemu-i386 |
+| linux-x64 | x86-64, статический PIE | qemu-x86_64 |
+| linux-riscv64 | RV64GC, LP64D | qemu-riscv64 |
+| linux-loong64 | LoongArch64, LP64D, объектный ABI v1 | qemu-loongarch64 |
+| linux-ppc64le | POWER8, little-endian, ELFv2 | qemu-ppc64le |
+| linux-ppc64 | PowerPC64, big-endian, musl ELFv2 | qemu-ppc64 |
+| linux-s390x | IBM Z, z10, big-endian | qemu-s390x |
+
+При выборе профиля проверьте набор инструкций процессора и разрядность ОС.
+Например, для роутера с 32-битным ядром MIPS little-endian и поддержкой
+MIPS32r2 выберите linux-mipsle. У linux-mips64le другие требования к ядру
+и аппаратной арифметике. Для вызова из C на PowerPC64 big-endian
+проверьте ABI вызывающей программы. Объект linux-ppc64 требует ELFv2.
 
 Пример из корня репозитория собирает локальный TCP-сервер и копирование
 файлов для MIPS little-endian. Сервер печатает номер порта, обслуживает
@@ -66,7 +77,7 @@ sh compiler/run-linux-check.sh syntrel linux-mipsle qemu-mipsel
 отмену задач и диагностику при исчерпании бюджета шагов. Эмуляция не
 проверяет конкретную прошивку Keenetic.
 
-### Проверка RISC-V, LoongArch и PowerPC
+### Проверка приложений и вызовов из C на Linux
 
 Для каждой архитектуры выполните обе проверки. Первая запускает приложения.
 Вторая проверяет вызов из C, переполнение Int[32] и разбор WebSocket из Edge.
@@ -78,8 +89,8 @@ sh compiler/run-linux-check.sh syntrel linux-riscv64 qemu-riscv64
 sh compiler/run-linux-abi-check.sh syntrel linux-riscv64 qemu-riscv64
 ```
 
-Для LoongArch укажите `linux-loong64 qemu-loongarch64`, для PowerPC —
-`linux-ppc64le qemu-ppc64le`. Имена профилей следуют обозначениям Go.
+Для другой архитектуры замените два последних аргумента значениями из
+первого и третьего столбцов таблицы выше.
 Оба сценария можно запускать на целевой машине без аргумента QEMU.
 
 ## 1. Выберите пути

@@ -36,6 +36,8 @@ def main():
     print(output(args.go, "version")[0])
     for port in sorted(ports):
         print(port, ",".join(objects.get(port, [])) or "-", sep="\t")
+    linux = {port for port in ports if port.startswith("linux/")}
+    print(f"Linux fixed_add object only: {len(linux.intersection(objects))}/{len(linux)}")
     print(f"fixed_add object only: {len(ports.intersection(objects))}/{len(ports)}")
 
 

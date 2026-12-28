@@ -35,10 +35,10 @@
 
 По R12.14 сравниваем [список целей](compiler/compare-go-targets.py) с локальным
 Go. Для Keenetic учитываем модель, CPU, ABI и прошивку. В QEMU проверены
-[обе цели MIPS](compiler/run-mips-check.sh) и
+[обе цели MIPS32](compiler/run-mips-check.sh) и
 [Linux ARMv7](compiler/run-arm-check.sh) с разбором кадра Edge. Команда
 [build --target](examples/portable/README.md#статическое-приложение-для-linux)
-собирает статические программы для восьми целей Linux. Для RISC-V, LoongArch и PowerPC
+собирает статические программы для всех 13 целей Linux из Go 1.27.3. Для каждой
 [проверяем вызовы из C и разбор WebSocket](compiler/run-linux-abi-check.sh). Проверены TCP, файлы
 и группы задач. Следующие проверки — запуск на физическом роутере, замеры
 памяти и совместимость с конкретной прошивкой. Для остальных платформ

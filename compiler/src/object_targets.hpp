@@ -12,6 +12,10 @@ struct Target {
 inline constexpr Target targets[] = {
     {"macos-arm64", "arm64-apple-macosx11.0"},
     {"macos-x64", "x86_64-apple-macosx11.0"},
+    {"linux-386", "i686-unknown-linux-gnu"},
+#ifdef SYNTREL_LLVM_SYSTEMZ
+    {"linux-s390x", "s390x-unknown-linux-gnu"},
+#endif
     {"linux-arm64", "aarch64-unknown-linux-gnu"},
     {"linux-x64", "x86_64-unknown-linux-gnu"},
 #ifdef SYNTREL_LLVM_ARM
@@ -19,6 +23,8 @@ inline constexpr Target targets[] = {
     {"android-arm", "armv7-unknown-linux-android24"},
 #endif
 #ifdef SYNTREL_LLVM_MIPS
+    {"linux-mips64le", "mips64el-unknown-linux-gnuabi64"},
+    {"linux-mips64", "mips64-unknown-linux-gnuabi64"},
     {"linux-mipsle", "mipsel-unknown-linux-gnu"},
     {"linux-mips", "mips-unknown-linux-gnu"},
 #endif
@@ -29,6 +35,7 @@ inline constexpr Target targets[] = {
     {"linux-loong64", "loongarch64-unknown-linux-gnu"},
 #endif
 #ifdef SYNTREL_LLVM_POWERPC
+    {"linux-ppc64", "powerpc64-unknown-linux-musl"},
     {"linux-ppc64le", "powerpc64le-unknown-linux-gnu"},
 #endif
     {"windows-arm64", "aarch64-pc-windows-msvc"},
