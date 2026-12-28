@@ -39,6 +39,8 @@ parser.add_argument("--cpu-split", action="store_true", help="include worker use
 parser.add_argument("--startup", action="store_true",
                     help="time from the first connection attempt until all handshakes and first response batches finish")
 parser.add_argument("--client-cpu", action="store_true", help="measure CPU used by the Syntrel load generator")
+parser.add_argument("--worker-memory", type=Path, metavar="CSV",
+                    help="write Linux smaps_rollup memory by process to a new CSV")
 parser.add_argument("--worker-counters", type=Path, metavar="CSV",
                     help="write per-worker connection counts and scheduler deltas to a new CSV on macOS")
 parser.add_argument("--scheduler", action="store_true",
@@ -63,6 +65,8 @@ if args.pipeline < 1:
     parser.error("--pipeline must be positive")
 if args.client_cpu and not args.workers:
     parser.error("--client-cpu requires --workers")
+if args.worker_memory is not None and (not args.workers or sys.platform != "linux"):
+    parser.error("--worker-memory requires --workers on Linux")
 if args.worker_counters is not None:
     args.scheduler = args.distribution = True
 if args.scheduler:
@@ -185,6 +189,9 @@ def load(command, proc, count, details, port):
         if args.distribution:
             counts = distribution(rss, port)
             peers = "," + ";".join(str(n) for n in sorted(counts.values()))
+        if args.worker_memory is not None:
+            details.append(("supervisor", *proc_workers.memory(proc.pid)))
+            details.extend(("worker", *proc_workers.memory(pid)) for pid in rss)
         if future.done():
             future.result()
             raise ValueError("use --duration 1s or longer for worker measurements")
@@ -339,12 +346,15 @@ http {{
 
 if args.workers:
     counters = None
-    if args.worker_counters is not None:
+    output = args.worker_counters or args.worker_memory
+    if output is not None:
+        option = "--worker-counters" if args.worker_counters else "--worker-memory"
         try:
-            counters = args.worker_counters.open("x", encoding="utf-8")
+            counters = output.open("x", encoding="utf-8")
         except OSError as exc:
-            parser.error(f"--worker-counters: {exc}")
-        print("round,workers,server,connections,calls,switches", file=counters, flush=True)
+            parser.error(f"{option}: {exc}")
+        fields = "connections,calls,switches" if args.worker_counters else "role,rss_kib,pss_kib,private_kib,shared_kib,anon_huge_kib"
+        print(f"round,workers,server,{fields}", file=counters, flush=True)
     print("round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms" + peer_columns + ","
           "workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s" + (",established" if args.distribution else "") + extra_columns, flush=True)
     other = "baseline" if paired else "nginx"

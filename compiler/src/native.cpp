@@ -42,6 +42,7 @@
 #include <limits>
 #include <algorithm>
 #include <map>
+#include <tuple>
 #include <bit>
 #include <memory>
 #include <unordered_map>
@@ -332,7 +333,26 @@ class Generator {
     FunctionObject* body_unit_{};
     llvm::Value* site_base_{};
     llvm::Value* iteration_caller_{};
+    // Only whole-program executables own all references to their site table.
+    // Split bodies use relocatable bases, and a finite step budget can index
+    // into a consecutive run of instructions from one shared guard.
+    bool compact_sites() const {
+        return process_ && artifact_source_ && !partition_ && process_limits_.steps==UINT64_MAX;
+    }
+    using ProcessSiteKey=std::tuple<std::string,uint64_t,std::string,std::string>;
+    std::map<ProcessSiteKey,uint32_t> process_ids_;
+    std::vector<uint32_t> process_sites_;
     llvm::Value* site_number(uint32_t number) {
+        if (number && compact_sites()) {
+            const auto& site=entry_.sites.at(number-1);
+            // The process ABI exposes file, offset, derived line/column,
+            // arithmetic type and diagnostic. Zero denotes the wrapper.
+            ProcessSiteKey key{site.span.file,site.span.begin,
+                site.arithmetic?site.arithmetic->str():std::string{},site.diagnostic};
+            auto [it,added]=process_ids_.try_emplace(std::move(key),process_sites_.size()+1);
+            if (added) process_sites_.push_back(number-1);
+            number=it->second;
+        }
         auto* local=b_.getInt32(number);
         return site_base_ && number?b_.CreateAdd(site_base_,local):local;
     }
@@ -3788,6 +3808,13 @@ class Generator {
     }
     void artifact_metadata() {
         if (!artifact_source_) return;
+        if (compact_sites()) {
+            // Keep the original table until every MIR location has been used.
+            std::vector<NativeSite> selected;
+            selected.reserve(process_sites_.size());
+            for (auto index:process_sites_) selected.push_back(std::move(entry_.sites[index]));
+            entry_.sites=std::move(selected);
+        }
         const auto source=*artifact_source_;
         auto* text_type=llvm::StructType::get(context_,{ptr(),i64()});
         auto* site_type=llvm::StructType::get(context_,{text_type,i64(),i64(),i64(),text_type,text_type});

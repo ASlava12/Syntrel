@@ -144,6 +144,21 @@ with tempfile.TemporaryDirectory() as work:
     (proc / "7/task/7/children").write_text("8 9 ")
     assert proc_workers.sample(7, 2, True, proc) == (
         123, {"8": 123, "9": 123}, {"8": 3.0, "9": 3.0}, ",2.00,4.00")
+    rollup = proc / "8/smaps_rollup"
+    data = ("Rss: 100 kB\nPss: 70 kB\nPrivate_Clean: 11 kB\nPrivate_Dirty: 29 kB\n"
+            "Shared_Clean: 55 kB\nShared_Dirty: 5 kB\nPss_Dirty: 30 kB\n")
+    rollup.write_text(data)
+    assert proc_workers.memory(8, proc) == (100, 70, 40, 60, "")
+    rollup.write_text(data + "AnonHugePages: 12 kB\n")
+    assert proc_workers.memory(8, proc) == (100, 70, 40, 60, 12)
+    for invalid in [data[12:], data + "Pss: 8 kB\n", data.replace("70 kB", "70 MB")]:
+        rollup.write_text(invalid)
+        try:
+            proc_workers.memory(8, proc)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("invalid memory snapshot accepted")
     (proc / "net").mkdir()
     with (proc / "net/tcp").open("w") as table:
         print("sl local_address rem_address st ... inode", file=table)
@@ -197,6 +212,19 @@ with tempfile.TemporaryDirectory() as work:
     for profile in ("headers", "mixed"):
         verify([app, "--balance", "--paired"], (root / f"adr-735-{profile}.csv").read_text())
     verify([app, "--balance", "--paired"], (root / "adr-737-linux.csv").read_text())
+    for profile in ("compact", "nginx"):
+        series = (root / f"adr-738-{profile}.csv").read_text()
+        verify([app, "--balance", "--paired"], series)
+        with (root / f"adr-738-{profile}-memory.csv").open() as details:
+            rows = list(csv.DictReader(details))
+        for record in csv.DictReader(series.splitlines()):
+            group = [r for r in rows if all(r[k] == record[k] for k in ("round", "workers", "server"))]
+            assert [r["role"] for r in group] == ["supervisor"] + ["worker"] * int(record["workers"])
+            for sample in group:
+                assert 0 < int(sample["pss_kib"]) <= int(sample["rss_kib"])
+                assert int(sample["shared_kib"]) + int(sample["private_kib"]) == int(sample["rss_kib"])
+            rows = [r for r in rows if r not in group]
+        assert not rows
     for profile in ("cooldown", "warm", "nginx"):
         trial = (root / f"adr-731-{profile}.csv").read_text()
         verify([app, "--balance", "--paired"], trial)

@@ -65,3 +65,21 @@ def distribution(pids, port, proc=Path("/proc")):
         seen.update(owned)
         counts[pid] = len(owned)
     return counts
+
+
+def memory(pid, proc=Path("/proc")):
+    """Memory in KiB. Kernels without AnonHugePages leave the last field empty."""
+    keys = {"Rss:", "Pss:", "Private_Clean:", "Private_Dirty:", "Shared_Clean:", "Shared_Dirty:"}
+    values = {}
+    with (proc / str(pid) / "smaps_rollup").open() as rollup:
+        for line in rollup:
+            key, *rest = line.split()
+            if key in keys or key == "AnonHugePages:":
+                if key in values or len(rest) != 2 or rest[1] != "kB" or not rest[0].isdigit():
+                    raise RuntimeError(f"invalid smaps_rollup field {key}")
+                values[key] = int(rest[0])
+    if not keys <= values.keys():
+        raise RuntimeError(f"incomplete smaps_rollup for process {pid}")
+    private = values["Private_Clean:"] + values["Private_Dirty:"]
+    shared = values["Shared_Clean:"] + values["Shared_Dirty:"]
+    return values["Rss:"], values["Pss:"], private, shared, values.get("AnonHugePages:", "")

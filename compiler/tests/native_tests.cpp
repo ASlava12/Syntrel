@@ -3671,63 +3671,73 @@ function launch(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     return Ok(ExitStatus(255))
 )LANG");
     auto module=hir::compile(frontend::parse(source,"process.lsyn"));
-    auto artifact=emit_process_object(module,NativeOptions{{},optimization},{"process.lsyn",source});
-    check(artifact.list_runtime && artifact.blob_runtime && artifact.io_runtime,"process artifact inventory");
-    Temp temp;
-    auto object=temp.path("process.o");
-    write_file(object,llvm::StringRef(reinterpret_cast<const char*>(artifact.object.data()),artifact.object.size()));
-#if defined(__APPLE__)
-    auto library=temp.path("process.dylib");
-    std::string flag="-dynamiclib";
-#else
-    auto library=temp.path("process.so");
-    std::string flag="-shared";
-#endif
-    std::vector<std::string> link{flag,object,LANG_LIST_RUNTIME,LANG_BLOB_RUNTIME,LANG_CONSOLE_RUNTIME};
-    if (artifact.bigint_runtime) link.push_back(LANG_BIGINT_RUNTIME);
-    link.insert(link.end(),{"-o",library});
-    run_command(LANG_TEST_CXX,link);
-    auto* raw=dlopen(library.c_str(),RTLD_NOW|RTLD_LOCAL);
-    if (!raw) throw std::runtime_error(dlerror());
-    struct Close {void* handle;~Close(){dlclose(handle);}} close{raw};
-    auto entry=reinterpret_cast<syntrel_process_entry_fn>(dlsym(raw,"syntrel_process_entry"));
-    auto info=static_cast<const syntrel_process_metadata*>(dlsym(raw,"syntrel_process_info"));
-    check(entry && info && (info->flags&(SYNTREL_PROCESS_ARGV|SYNTREL_PROCESS_CONSOLE|SYNTREL_PROCESS_CONSOLE_ERROR))==7 &&
-        info->variant_count==2 && info->site_count>0 && info->entry.line==2,"process metadata C layout");
-    check(std::string_view(info->error_type.data,info->error_type.size)=="ConsoleError" &&
-        std::string_view(info->variants[1].data,info->variants[1].size)=="WriteFailed","process error metadata");
     auto packed=[](std::string_view text) {
         std::vector<uint8_t> wire(16,0);
         wire[0]=1;wire[8]=static_cast<uint8_t>(text.size());
         wire.insert(wire.end(),text.begin(),text.end());return wire;
     };
     auto wire=packed("hello");
-    uint32_t site=99;syntrel_process_outcome outcome{99,99,99};
+    auto abort=packed("abort");
+    auto verify_layout=[&](NativeOptions options) {
+        auto artifact=emit_process_object(module,options,{"process.lsyn",source});
+        check(artifact.list_runtime && artifact.blob_runtime && artifact.io_runtime,"process artifact inventory");
+        Temp temp;
+        auto object=temp.path("process.o");
+        write_file(object,llvm::StringRef(reinterpret_cast<const char*>(artifact.object.data()),artifact.object.size()));
+#if defined(__APPLE__)
+        auto library=temp.path("process.dylib");
+        std::string flag="-dynamiclib";
+#else
+        auto library=temp.path("process.so");
+        std::string flag="-shared";
+#endif
+        std::vector<std::string> link{flag,object,LANG_LIST_RUNTIME,LANG_BLOB_RUNTIME,LANG_CONSOLE_RUNTIME};
+        if (artifact.bigint_runtime) link.push_back(LANG_BIGINT_RUNTIME);
+        link.insert(link.end(),{"-o",library});
+        run_command(LANG_TEST_CXX,link);
+        auto* raw=dlopen(library.c_str(),RTLD_NOW|RTLD_LOCAL);
+        if (!raw) throw std::runtime_error(dlerror());
+        struct Close {void* handle;~Close(){dlclose(handle);}} close{raw};
+        auto entry=reinterpret_cast<syntrel_process_entry_fn>(dlsym(raw,"syntrel_process_entry"));
+        auto info=static_cast<const syntrel_process_metadata*>(dlsym(raw,"syntrel_process_info"));
+        check(entry && info && (info->flags&(SYNTREL_PROCESS_ARGV|SYNTREL_PROCESS_CONSOLE|SYNTREL_PROCESS_CONSOLE_ERROR))==7 &&
+            info->variant_count==2 && info->site_count>0 && info->entry.line==2,"process metadata C layout");
+        check(std::string_view(info->error_type.data,info->error_type.size)=="ConsoleError" &&
+            std::string_view(info->variants[1].data,info->variants[1].size)=="WriteFailed","process error metadata");
+        uint32_t site=99;syntrel_process_outcome outcome{99,99,99};
+        ConsoleTrace trace;
+        syntrel_console_sink sink{&trace,&ConsoleTrace::write};
+        check(entry(wire.data(),wire.size(),&outcome,&site,&sink)==SYNTREL_OK && !site &&
+            outcome.kind==SYNTREL_PROCESS_SUCCESS && outcome.detail==255 && !outcome.written &&
+            trace.bytes=="hello\n","raw process success status and console");
+        site=99;
+        check(entry(wire.data(),wire.size(),&outcome,&site,nullptr)==SYNTREL_OK && !site &&
+            outcome.kind==SYNTREL_PROCESS_ERR && outcome.detail==0 && !outcome.written,"raw process unavailable projection");
+        trace={};trace.fail_at=1;trace.prefix=2;
+        check(entry(wire.data(),wire.size(),&outcome,&site,&sink)==SYNTREL_OK && !site &&
+            outcome.kind==SYNTREL_PROCESS_ERR && outcome.detail==1 && outcome.written==2 &&
+            trace.bytes=="he","raw process partial console error projection");
+        auto saved=outcome;trace={};
+        check(entry(wire.data(),wire.size()-1,&outcome,&site,&sink)==SYNTREL_BAD_ARGUMENT && !site &&
+            outcome.kind==saved.kind && outcome.detail==saved.detail && outcome.written==saved.written && trace.chunks.empty(),
+            "raw process invalid packed argv leaves outcome unchanged");
+        trace={};
+        check(entry(abort.data(),abort.size(),&outcome,&site,&sink)==SYNTREL_ASSERTION && site &&
+            outcome.kind==saved.kind && outcome.detail==saved.detail && outcome.written==saved.written &&
+            trace.bytes=="abort\n","critical process failure retains external I/O but not outcome");
+        check(site<=info->site_count && info->sites[site-1].line==5 &&
+            std::string_view(info->sites[site-1].diagnostic.data,info->sites[site-1].diagnostic.size)=="stop",
+            "process critical site line and assertion data");
+        return info->site_count;
+    };
+    NativeOptions options{{},optimization};
+    auto full=verify_layout(options);
+    options.process_limits.steps=UINT64_MAX;
+    check(verify_layout(options)<full,"unlimited process emits fewer diagnostic records");
     ConsoleTrace trace;
     syntrel_console_sink sink{&trace,&ConsoleTrace::write};
-    check(entry(wire.data(),wire.size(),&outcome,&site,&sink)==SYNTREL_OK && !site &&
-        outcome.kind==SYNTREL_PROCESS_SUCCESS && outcome.detail==255 && !outcome.written &&
-        trace.bytes=="hello\n","raw process success status and console");
-    site=99;
-    check(entry(wire.data(),wire.size(),&outcome,&site,nullptr)==SYNTREL_OK && !site &&
-        outcome.kind==SYNTREL_PROCESS_ERR && outcome.detail==0 && !outcome.written,"raw process unavailable projection");
-    trace={};trace.fail_at=1;trace.prefix=2;
-    check(entry(wire.data(),wire.size(),&outcome,&site,&sink)==SYNTREL_OK && !site &&
-        outcome.kind==SYNTREL_PROCESS_ERR && outcome.detail==1 && outcome.written==2 &&
-        trace.bytes=="he","raw process partial console error projection");
-    auto saved=outcome;trace={};
-    check(entry(wire.data(),wire.size()-1,&outcome,&site,&sink)==SYNTREL_BAD_ARGUMENT && !site &&
-        outcome.kind==saved.kind && outcome.detail==saved.detail && outcome.written==saved.written && trace.chunks.empty(),
-        "raw process invalid packed argv leaves outcome unchanged");
-    auto abort=packed("abort");trace={};
-    check(entry(abort.data(),abort.size(),&outcome,&site,&sink)==SYNTREL_ASSERTION && site &&
-        outcome.kind==saved.kind && outcome.detail==saved.detail && outcome.written==saved.written &&
-        trace.bytes=="abort\n","critical process failure retains external I/O but not outcome");
-    check(site<=info->site_count && info->sites[site-1].line==5 &&
-        std::string_view(info->sites[site-1].diagnostic.data,info->sites[site-1].diagnostic.size)=="stop",
-        "process critical site line and assertion data");
     auto jit=JitProgram::compile_process(module,NativeOptions{{},optimization});
-    trace={};outcome=jit.execute_process(wire,&sink);
+    auto outcome=jit.execute_process(wire,&sink);
     check(outcome.kind==SYNTREL_PROCESS_SUCCESS && outcome.detail==255 && trace.bytes=="hello\n",
         "same process projection in JIT");
     trace={};reject("E_ASSERT",[&]{jit.execute_process(abort,&sink);});
