@@ -170,6 +170,35 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 write+="    if "+measured+" != "+n+":\n        return None\n";
             }
         };
+        auto codec_function=[](const std::string& codec,const std::string& prefix) {
+            const auto dot=codec.rfind('.');
+            if (dot==std::string::npos) return prefix+codec;
+            return codec.substr(0,dot+1)+prefix+codec.substr(dot+1);
+        };
+        // A complete declared region turns a short child or an overrun into
+        // InvalidSize. Always keep offsets relative to the caller's buffer.
+        auto scan_nested=[&](const std::string& codec,const std::string& indent,const std::string& dest,
+                             const std::string& remaining,bool bounded) {
+            std::string code;
+            const auto cause=codec+"ReadError";
+            const auto incomplete=bounded?"Err("+error+".InvalidSize)":"Ok(None)";
+            code+=indent+"val ("+dest+", next"+id+") = match "+codec_function(codec,"scan_")+
+                  "(data, cursor, "+remaining+"):\n"+
+                  indent+"    case Ok(Some(pair)):\n"+indent+"        pair\n"+
+                  indent+"    case Ok(None):\n"+indent+"        return "+incomplete+"\n";
+            for (std::string variant:{"InvalidStart","TooLarge","BadMagic","InvalidUtf8(offset)","InvalidSize"}) {
+                const auto mapped=bounded && variant=="TooLarge"?"InvalidSize":variant;
+                code+=indent+"    case Err("+cause+"."+variant+"):\n"+
+                      indent+"        return Err("+error+"."+mapped+")\n";
+            }
+            return code;
+        };
+        auto exact_nested=[&](const std::string& codec,const std::string& indent,const std::string& dest) {
+            const auto n="n"+id;
+            return indent+"if "+n+" > data.byte_length() - cursor:\n"+indent+"    return Ok(None)\n"+
+                   scan_nested(codec,indent,dest,n,true)+
+                   indent+"if next"+id+" - cursor != "+n+":\n"+indent+"    return Err("+error+".InvalidSize)\n";
+        };
         if (!opt.discriminator.empty()) {
             if (!opt.length || opt.count || optional || free!=8 || type.kind!=TypeKind::Named ||
                 !type.type_arguments.empty())
@@ -225,7 +254,11 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                     branches+=need_data+"            val number = data.read_"+order+"_at::["+payload.display()+
                               "](cursor).ok_or("+error+".InvalidSize)?\n            "+ctor+"(number)\n";
                     write+="            payload.to_"+order+"_bytes()\n";
-                } else reject("@switch expects Bytes, a byte-aligned integer or an empty variant");
+                } else if (payload.kind==TypeKind::Named && payload.type_arguments.empty()) {
+                    const auto codec=resolve(payload.nominal);
+                    branches+=exact_nested(codec,"            ","decoded")+"            "+ctor+"(decoded)\n";
+                    write+="            "+codec_function(codec,"encode_")+"(payload)?\n";
+                } else reject("@switch expects Bytes, a byte-aligned integer, a BinaryHeader structure or an empty variant");
             };
             for (const auto& [code,variant]:opt.cases) branch(std::to_string(code),variant,false);
             branch("_",opt.fallback,true);
@@ -256,30 +289,37 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         if (list || type.kind==TypeKind::Named) {
             if (optional && list) reject("optional lists are not supported");
             if (free!=8) reject("nested fields and lists must be byte-aligned");
-            if (opt.length && !list) reject("@length cannot be used on a single structure");
+            if (opt.length && optional) reject("@length requires a mandatory nested structure");
             const auto& item=list?type.elements.front():type;
             const bool nested=item.kind==TypeKind::Named && item.type_arguments.empty();
             if (!nested && !(item.is_fixed_integer() && item.overflow==OverflowPolicy::Checked &&
                              item.bits>=8 && item.bits%8==0))
                 reject("expected a list of byte-aligned integers or BinaryHeader structures");
-            if (opt.little && (!list || (nested && !opt.count.bits && !opt.length.bits)))
+            if (opt.little && nested && !opt.count.bits && !opt.length.bits)
                 reject("declare byte order on the fields of the nested structure");
             const auto ty=nested?item.nominal:item.display();
             const auto codec=nested?resolve(ty):ty;
-            const auto dot=codec.rfind('.');
-            const auto module=dot==std::string::npos?"":codec.substr(0,dot+1);
-            const auto child=codec.substr(module.size());
             const auto n="n"+id, chunks="chunks"+id;
             const std::string indent=(list || optional)?"        ":"    ";
             const auto dest=list?"element"+id:optional?"field":v;
             const bool bounded=list && opt.length;
             const auto end="end"+id, body="body"+id;
+            if (!list && opt.length) {
+                write+="    val "+body+" = "+codec_function(codec,"encode_")+"("+member+")?\n";
+                emit_size(opt.length,body+".byte_length()");
+                budget(n,"    ");
+                read+="    if "+n+" > ~cursor:\n        return Err("+error+".TooLarge)\n"+
+                      exact_nested(codec,"    ",v)+"    cursor = next"+id+"\n";
+                part(body);
+                sources.emplace(f.name,i);
+                continue;
+            }
             if (list) {
                 // Assemble variable-width items before measuring their byte length.
                 if (!bounded) emit_size(opt.count,member+".length()");
                 write+="    var "+chunks+": List[Bytes] = []\n"
                        "    for item in "+member+":\n";
-                if (nested) write+="        "+chunks+".append("+module+"encode_"+child+"(item)?)\n";
+                if (nested) write+="        "+chunks+".append("+codec_function(codec,"encode_")+"(item)?)\n";
                 else write+="        "+chunks+".append(item.to_"+order+"_bytes())\n";
                 write+="    val "+body+" = b\"\".join("+chunks+")\n";
                 const auto stride=std::to_string(nested?1:item.bits/8);
@@ -303,24 +343,13 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             }
             if (nested) {
                 if (optional) begin_optional();
-                const auto cause=codec+"ReadError";
-                const auto remaining=bounded?end+" - cursor":"max_bytes - (cursor - start)";
-                const auto incomplete=bounded?"Err("+error+".InvalidSize)":"Ok(None)";
-                read+=indent+"val ("+dest+", next"+id+") = match "+module+"scan_"+child+
-                      "(data, cursor, "+remaining+"):\n"+
-                      indent+"    case Ok(Some(pair)):\n"+indent+"        pair\n"+
-                      indent+"    case Ok(None):\n"+indent+"        return "+incomplete+"\n";
-                for (std::string variant:{"InvalidStart","TooLarge","BadMagic","InvalidUtf8(offset)","InvalidSize"}) {
-                    const auto mapped=bounded && variant=="TooLarge"?"InvalidSize":variant;
-                    read+=indent+"    case Err("+cause+"."+variant+"):\n"+
-                          indent+"        return Err("+error+"."+mapped+")\n";
-                }
+                read+=scan_nested(codec,indent,dest,bounded?end+" - cursor":"max_bytes - (cursor - start)",bounded);
                 if (bounded)
                     read+=indent+"if next"+id+" <= cursor or next"+id+" > "+end+":\n"+
                           indent+"    return Err("+error+".InvalidSize)\n";
                 read+=indent+"cursor = next"+id+"\n";
                 if (!list) {
-                    const auto encoded=module+"encode_"+child+"("+(optional?member+"?":member)+")?";
+                    const auto encoded=codec_function(codec,"encode_")+"("+(optional?member+"?":member)+")?";
                     if (optional) end_optional(encoded);
                     else part(encoded);
                 }

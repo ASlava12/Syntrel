@@ -415,3 +415,14 @@ public struct Sample:
 '''
     compare(tagged, tagged.replace("1: Temperature", "2: Temperature"),
             4, "REVIEW sensor::Sample", "serialization")
+
+    wrapped = '''module sensor
+@derive(BinaryHeader)
+public struct Sample:
+    n: UInt[8]
+@derive(BinaryHeader)
+public struct Batch:
+    @length(UInt[16])
+    item: Sample
+'''
+    compare(wrapped, wrapped.replace("UInt[16]", "UInt[32]"), 4, "REVIEW sensor::Batch", "serialization")

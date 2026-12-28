@@ -10,7 +10,7 @@
 | [UDP, RFC 768](https://www.rfc-editor.org/rfc/rfc768.html) | [Датаграмма](udp.lsyn) с длиной, включающей заголовок | Проверка контрольной суммы, джамбограммы |
 | [DHCPv6, RFC 9915 §§8, 9, 21](https://www.rfc-editor.org/rfc/rfc9915.html#section-21) | [Заголовки и опции](dhcpv6.lsyn) Preference, Elapsed Time, Relay Message и Rapid Commit. Остальные опции сохраняются как байты. Декодер снимает оболочки ретрансляции с лимитом глубины | Проверка набора опций для каждого сообщения, восстановление цепочки ретрансляции и состояние аренды |
 | [MQTT 5.0, §1.5.5 и §2.1](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html) | [Границы пакета](mqtt.lsyn), обязательные флаги, Remaining Length, PINGREQ и PINGRESP | Переменные заголовки, свойства, содержимое PUBLISH и состояние сеанса |
-| [HTTP/2, RFC 9113 §4.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-4.1) | [Кадр Edge](../../edge/http/http2/frame.lsyn) с лимитом полезной нагрузки, [SETTINGS и ACK](../../edge/http/http2/settings.lsyn) по [§6.5](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5) | Другие типы кадров, HPACK, управление потоками и соединением |
+| [HTTP/2, RFC 9113 §4.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-4.1) | [Кадр Edge](../../edge/http/http2/frame.lsyn) с лимитом полезной нагрузки, [SETTINGS и ACK](../../edge/http/http2/settings.lsyn) по [§6.5](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5), [RST_STREAM, PING и WINDOW_UPDATE](../../edge/http/http2/control.lsyn) | Другие типы кадров, HPACK, управление потоками и соединением |
 | [RTCP, RFC 3550 §6.4](https://www.rfc-editor.org/rfc/rfc3550.html#section-6.4) | [Отдельные отчёты SR и RR](rtcp.lsyn) с блоками статистики и меткой времени NTP | Дополнение, расширения профиля, другие типы пакетов и проверка состава всей датаграммы |
 | [RTP, RFC 3550 §5](https://www.rfc-editor.org/rfc/rfc3550.html#section-5) | [Пакет RTP v2](rtp.lsyn), до 15 идентификаторов CSRC, опциональное расширение, полезные данные и дополнение | Декодирование данных конкретных профилей, управление сеансом |
 | [NTPv4, RFC 5905 §6–7](https://www.rfc-editor.org/rfc/rfc5905.html#section-7.3) | [Заголовок](ntp.lsyn) в 48 байт с четырьмя метками времени. `read_v4` проверяет версию и режим клиента либо сервера | Расширения, аутентификация, выбор эры и синхронизация часов |
@@ -32,6 +32,7 @@ build-lsyn/compiler/syntrel start examples/protocol/standards/mqtt_check.lsyn | 
 build-lsyn/compiler/syntrel start examples/protocol/standards/dhcpv6_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/edge/http/http2/check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/edge/http/http2/settings_check.lsyn | hexdump -C
+build-lsyn/compiler/syntrel start examples/edge/http/http2/control_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/edge/http/websocket/check.lsyn
 ctest --test-dir build-lsyn -R '^cli_(binary_header|dns|edge_contract|edge_http)$' --output-on-failure
 ```

@@ -105,6 +105,41 @@ public struct DhcpOption:
 
 Длину можно взять из поля через `@length(header.size)` либо записать отдельным префиксом. Если известный вариант требует фиксированное число байтов, сканер отклонит неверный размер сразу после чтения длины. [Запускаемый пример](standards/dhcpv6_check.lsyn) проверяет неизвестную опцию между двумя известными и ограничение глубины ретрансляции.
 
+### Вложенная структура заданной длины
+
+Вариант может содержать структуру с `@derive(BinaryHeader)`. Например, в [HTTP/2](../edge/http/http2/control.lsyn) кадр WINDOW_UPDATE содержит один зарезервированный бит и 31 бит приращения окна.
+
+```lsyn
+@derive(BinaryHeader)
+public struct Window:
+    reserved: UInt[1]
+    increment: UInt[31]
+
+public enum Payload:
+    Reset(code: UInt[32])
+    Ping(opaque: UInt[64])
+    Update(window: Window)
+    Other(data: Bytes)
+
+@derive(BinaryHeader)
+public struct Packet:
+    header: frame.Header
+    @switch(header.kind, 3: Reset, 6: Ping, 8: Update, _: Other)
+    @length(header.size)
+    payload: Payload
+```
+
+Если тип всегда один, достаточно `@length` перед полем структуры.
+
+```lsyn
+@derive(BinaryHeader)
+struct Envelope:
+    @length(UInt[16])
+    window: Window
+```
+
+В этом примере кодировщик запишет длину 4 и четыре байта окна. Сканер ждёт все заявленные байты, затем проверяет, что вложенная структура занимает участок целиком. Недостающие или лишние байты внутри полного участка дают `InvalidSize`. Вложенный тип сам задаёт порядок байтов своих полей.
+
 ### Целые переменной длины
 
 В [MQTT 5](standards/mqtt.lsyn) длина оставшейся части пакета занимает от одного до четырёх байтов. Ширина типа задаёт предел значения, а `@uleb128` выбирает кодировку.

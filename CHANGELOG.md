@@ -375,6 +375,7 @@
 - В `BinaryHeader` атрибут `@length` поддерживает списки с размером в байтах, включая записи переменной длины. В Edge добавлен [кодек HTTP/2 SETTINGS](examples/edge/http/http2/settings.lsyn) (ADR 754).
 - Добавлен [`@uleb128`](examples/protocol/README.md#целые-переменной-длины) для полей `BinaryHeader`, включая длину пакета MQTT 5 (ADR 755).
 - В `BinaryHeader` добавлен [выбор варианта по коду](examples/protocol/README.md#выбор-варианта-по-коду) через `@switch`. Пример DHCPv6 сохраняет неизвестные опции прямых сообщений (ADR 756).
+- В `BinaryHeader` можно ограничить длину отдельной структуры и использовать её в [варианте перечисления](examples/protocol/README.md#вложенная-структура-заданной-длины). В Edge добавлен разбор RST_STREAM, PING и WINDOW_UPDATE (ADR 757).
 
 ## 0.3.2 · 25 декабря 2026
 

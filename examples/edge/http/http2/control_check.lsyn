@@ -1,0 +1,32 @@
+import control
+import frame
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val update = control.Packet(frame.Header(4, 8, 0, 0, 3), control.Payload.Update(control.Window(0, 0x7fffffff)))
+    val raw = control.encode(update).ok().value_or(b"")
+    assert control.scan(raw) == Ok(Some((update, 13)))
+    assert control.scan(raw[:5] + b"\x80" + raw[6:9] + b"\xff\xff\xff\xff") == Ok(Some((update, 13)))
+    for i in range(0 as UInt[64], 13 as UInt[64]):
+        assert control.scan(raw[:i]) == Ok(None)
+    assert control.scan(raw[:9] + b"\x00\x00\x00\x00") == Err(control.Fault.StreamProtocol(3))
+    assert control.scan(raw[:8] + b"\x00\x80\x00\x00\x00") == Err(control.Fault.ConnectionProtocol)
+    assert control.scan(b"\x00\x00\x05" + raw[3:9]) == Err(control.Fault.FrameSize)
+    assert control.scan(raw, 14) == Err(control.Fault.InvalidStart)
+    val ping = control.Packet(frame.Header(8, 6, 0, 0, 0), control.Payload.Ping(0xff00010203040506))
+    val request = control.encode(ping).ok().value_or(b"")
+    assert control.scan(raw + request, 13) == Ok(Some((ping, 30)))
+    val reply = control.ping_reply(ping).value_or(ping)
+    assert control.ping_reply(reply) == None
+    val answer = control.encode(reply).ok().value_or(b"")
+    assert answer == request[:4] + b"\x01" + request[5:]
+    assert control.scan(request[:8] + b"\x01") == Err(control.Fault.ConnectionProtocol)
+    val reset = control.Packet(frame.Header(4, 3, 0, 0, 3), control.Payload.Reset(8))
+    val rst = control.encode(reset).ok().value_or(b"")
+    assert control.scan(rst) == Ok(Some((reset, 13)))
+    assert control.scan(rst[:8] + b"\x00") == Err(control.Fault.ConnectionProtocol)
+    val other = control.Packet(frame.Header(2, 255, 0, 0, 1), control.Payload.Other(b"ab"))
+    assert control.scan(control.encode(other).ok().value_or(b"")) == Ok(Some((other, 11)))
+    assert control.encode(control.Packet(update.header, control.Payload.Other(b"abcd"))) == Err(control.Fault.FrameSize)
+    stdout.write_bytes(raw + request + answer + rst)?
+    return Ok(ExitStatus(0))

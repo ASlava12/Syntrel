@@ -539,3 +539,64 @@ function main() -> Result[ExitStatus, ConsoleError]:
         case.write_text(bad)
         result = subprocess.run([cli, "check", case], capture_output=True)
         assert result.returncode and b"E_DERIVE" in result.stderr, (bad, result.stderr)
+
+    def h2_frame(kind, flags, stream, payload):
+        return struct.pack("!3sBBI", len(payload).to_bytes(3, "big"), kind, flags, stream) + payload
+
+    opaque = bytes.fromhex("ff00010203040506")
+    modes(examples / "edge/http/http2/control_check.lsyn",
+          h2_frame(8, 0, 3, struct.pack("!I", 0x7fffffff)) +
+          h2_frame(6, 0, 0, opaque) + h2_frame(6, 1, 0, opaque) +
+          h2_frame(3, 0, 3, struct.pack("!I", 8)))
+
+    (tmp / "labels.lsyn").write_text(r'''module labels
+@derive(BinaryHeader)
+@magic(b"L")
+public struct Label:
+    @length(UInt[8])
+    text: Text
+''')
+    nested = '''from labels import Label as Name
+enum Value:
+    Known(item: Name)
+    Other(data: Bytes)
+
+@derive(BinaryHeader)
+struct Envelope:
+    kind: UInt[8]
+    @switch(kind, 1: Known, _: Other)
+    @length(UInt[8])
+    data: Value
+
+@derive(BinaryHeader)
+struct Outer:
+    @length(UInt[16])
+    inner: Envelope
+    marker: UInt[8]
+'''
+    case.write_text(nested + r'''
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val entry = Envelope(1, Value.Known(Name("ab")))
+    val packet = Outer(entry, 255)
+    val raw = encode_Outer(packet).value_or(b"")
+    assert scan_Outer(raw + raw, 9, 9) == Ok(Some((packet, 18)))
+    for i in range(0 as UInt[64], 9 as UInt[64]):
+        assert scan_Outer(raw[:i]) == Ok(None)
+        assert scan_Outer(raw, max_bytes = i) == Err(OuterReadError.TooLarge)
+    assert scan_Outer(b"\x00\x05" + raw[2:]) == Err(OuterReadError.InvalidSize)
+    assert scan_Outer(b"\x00\x07" + raw[2:] + b"x") == Err(OuterReadError.InvalidSize)
+    assert scan_Envelope(b"\x01\x03L\x02ab") == Err(EnvelopeReadError.InvalidSize)
+    assert scan_Envelope(b"\x01\x05L\x02abx") == Err(EnvelopeReadError.InvalidSize)
+    assert scan_Envelope(b"\x01\x04L\x02a") == Ok(None)
+    assert scan_Envelope(b"\x01\x00") == Err(EnvelopeReadError.InvalidSize)
+    assert scan_Outer(raw[:4] + b"X" + raw[5:]) == Err(OuterReadError.BadMagic)
+    assert scan_Outer(raw + raw[:7] + b"\xff" + raw[8:], 9) == Err(OuterReadError.InvalidUtf8(16))
+    stdout.write_bytes(raw)?
+    return Ok(ExitStatus(0))
+''')
+    modes(case, b"\x00\x06\x01\x04L\x02ab\xff")
+    for decl in ["struct Plain:\n    x: UInt[8]", "enum Plain:\n    X"]:
+        case.write_text(decl + "\n" + nested[nested.index("enum Value:"):].replace("item: Name", "item: Plain"))
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, result.stderr

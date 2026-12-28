@@ -1,0 +1,87 @@
+module control
+import frame
+
+# RFC 9113 sections 6.4, 6.7 and 6.9. Stream lifecycle belongs to the connection.
+@derive(BinaryHeader)
+public struct Window:
+    reserved: UInt[1]
+    increment: UInt[31]
+
+public enum Payload:
+    Reset(code: UInt[32])
+    Ping(opaque: UInt[64])
+    Update(window: Window)
+    Other(data: Bytes)
+
+@derive(BinaryHeader)
+public struct Packet:
+    header: frame.Header
+    @switch(header.kind, 3: Reset, 6: Ping, 8: Update, _: Other)
+    @length(header.size)
+    payload: Payload
+
+public enum Fault:
+    InvalidStart
+    InvalidLimit
+    FrameSize
+    ConnectionProtocol
+    StreamProtocol(stream: UInt[31])
+
+function validate(borrow header: frame.Header, limit: UInt[24]) -> Result[Unit, Fault]:
+    if header.size > limit:
+        return Err(Fault.FrameSize)
+    if header.kind == 6:
+        if header.size != 8:
+            return Err(Fault.FrameSize)
+        if header.stream != 0:
+            return Err(Fault.ConnectionProtocol)
+    if (header.kind == 3 or header.kind == 8) and header.size != 4:
+        return Err(Fault.FrameSize)
+    if header.kind == 3 and header.stream == 0:
+        return Err(Fault.ConnectionProtocol)
+    return Ok(())
+
+function checked(borrow packet: Packet) -> Result[Packet, Fault]:
+    val h = packet.header
+    val header = frame.Header(h.size, h.kind, h.flags, 0, h.stream)
+    match packet.payload:
+        case Payload.Update(window):
+            if window.increment == 0:
+                if h.stream == 0:
+                    return Err(Fault.ConnectionProtocol)
+                return Err(Fault.StreamProtocol(h.stream))
+            return Ok(Packet(header, Payload.Update(Window(0, window.increment))))
+        case _:
+            return Ok(Packet(header, packet.payload))
+
+public function scan(borrow data: Bytes, start: UInt[64] = 0, limit: UInt[24] = 16384) -> Result[Option[(Packet, UInt[64])], Fault]:
+    if limit < 16384:
+        return Err(Fault.InvalidLimit)
+    val h = match frame.scan_Header(data, start).map_error(_ => Fault.InvalidStart)?:
+        case None:
+            return Ok(None)
+        case Some((header, _)):
+            header
+    validate(h, limit)?
+    val budget = 9 + (h.size as UInt[64])
+    return match scan_Packet(data, start, budget).map_error(_ => Fault.FrameSize)?:
+        case None:
+            Ok(None)
+        case Some((packet, next)):
+            Ok(Some((checked(packet)?, next)))
+
+public function encode(borrow packet: Packet, limit: UInt[24] = 16384) -> Result[Bytes, Fault]:
+    if limit < 16384:
+        return Err(Fault.InvalidLimit)
+    validate(packet.header, limit)?
+    return encode_Packet(checked(packet)?).ok_or(Fault.FrameSize)
+
+## Acknowledge only incoming PING requests. Echo all eight opaque bytes.
+public function ping_reply(borrow packet: Packet) -> Option[Packet]:
+    if packet.header.kind != 6 or packet.header.size != 8 or packet.header.stream != 0 or (packet.header.flags & 1) != 0:
+        return None
+    return match packet.payload:
+        case Payload.Ping(value):
+            Some(Packet(frame.Header(8, 6, 1, 0, 0), Payload.Ping(value)))
+        case _:
+            None
