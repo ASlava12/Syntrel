@@ -65,3 +65,67 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([cli, "build", "-O2", src, app], check=True)
     for command in [[cli, "start", src], [cli, "start-jit", src], [app]]:
         assert subprocess.check_output(command) == expected
+
+# RFC 3986 section 5.4. Use the strict interpretation for http:g.
+base = "http://a/b/c/d;p?q"
+site = "http://a"
+here = site + "/b/c/"
+vectors = {
+    "g:h": "g:h", "g": here + "g", "./g": here + "g", "g/": here + "g/",
+    "/g": site + "/g", "//g": "http://g", "?y": here + "d;p?y",
+    "g?y": here + "g?y", "#s": base + "#s", "g#s": here + "g#s",
+    "g?y#s": here + "g?y#s", ";x": here + ";x", "g;x": here + "g;x",
+    "g;x?y#s": here + "g;x?y#s", "": base, ".": here, "./": here,
+    "..": site + "/b/", "../": site + "/b/", "../g": site + "/b/g",
+    "../..": site + "/", "../../": site + "/", "../../g": site + "/g",
+    "../../../g": site + "/g", "../../../../g": site + "/g",
+    "/./g": site + "/g", "/../g": site + "/g",
+    "g.": here + "g.", ".g": here + ".g", "g..": here + "g..", "..g": here + "..g",
+    "./../g": site + "/b/g", "./g/.": here + "g/", "g/./h": here + "g/h",
+    "g/../h": here + "h", "g;x=1/./y": here + "g;x=1/y", "g;x=1/../y": here + "y",
+    "g?y/./x": here + "g?y/./x", "g?y/../x": here + "g?y/../x",
+    "g#s/./x": here + "g#s/./x", "g#s/../x": here + "g#s/../x", "http:g": "http:g",
+}
+assert len(vectors) == 42
+checks = [(base, ref, expected) for ref, expected in vectors.items()] + [
+    (base, "?", here + "d;p?"), (base, "#", base + "#"), (base + "#old", "", base),
+    (base, "//example.org/a/../b?", "http://example.org/b?"),
+    (base, "a//b/../c", here + "a//c"), (base, "a//../c", here + "a/c"),
+    (base, "../%2e%2E/a%2Fb", site + "/b/%2e%2E/a%2Fb"),
+    (base, "x:a/../b", "x:/b"), ("x:", "path", "x:path"),
+    ("x:a/b", "next", "x:a/next"), ("x:a", "next", "x:next"),
+    ("x:/a/b", "..//host", "x:/.//host"), ("file://", "a", "file:///a"),
+    ("https://[::1]:443", "item", "https://[::1]:443/item"),
+    ("https://a/b/./c?q", "?new", "https://a/b/./c?new"),
+    (base, "a/" * 512 + "../" * 512 + "end", here + "end"),
+]
+resolution = r'''from std import uri
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    assert uri.resolve(b"relative", b"next").is_none()
+    assert uri.resolve(b"http://a", b"/bad%").is_none()
+    assert uri.resolve(b"http://[bad]", b"ok").is_none()
+    var i: UInt[64] = 0
+    while i < args.length():
+        val base = args[i].encode_utf8()
+        val ref = args[i + 1].encode_utf8()
+        val result = uri.resolve(base, ref)
+        if case Some(root) = uri.parse_reference(base):
+            if case Some(link) = uri.parse_reference(ref):
+                assert uri.resolve_reference(root, link) == uri.parse_reference(result.value_or(b""))
+        stdout.write_line(result.value_or(b"invalid").decode_utf8().ok().value_or("bad"))?
+        i += 2
+    return Ok(ExitStatus(0))
+'''
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work) / "resolve.lsyn"
+    src.write_text(resolution)
+    app = Path(work) / "resolve"
+    subprocess.run([cli, "build", "-O2", src, app], check=True)
+    inputs = [part for root, ref, _ in checks for part in (root, ref)]
+    for command in [[cli, "start", src], [cli, "start-jit", src], [app]]:
+        lines = subprocess.check_output([*command, *inputs], text=True).splitlines()
+        assert len(lines) == len(checks)
+        for (root, ref, expected), actual in zip(checks, lines):
+            assert actual == expected, (command, root, ref, expected, actual)

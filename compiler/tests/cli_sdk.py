@@ -97,6 +97,7 @@ def smoke(root, work):
     tutorial = root / "share/syntrel/tutorial"
     assert (tutorial / "README.md").is_file()
     check_tutorial_links(tutorial)
+    assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
         run(cli, "check", sample.parent / example)

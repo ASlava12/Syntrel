@@ -1609,6 +1609,27 @@ if case Some(link) = uri.parse_reference(raw):
 
 Для абсолютного URI без фрагмента используйте `uri.parse_absolute`. Для отдельной части между `//` и путём есть `uri.parse_authority`. Она выделяет `userinfo`, `host` и `port`. Допустимые схемы, наличие имени и диапазон порта проверяет приложение. Функция `compose` соединяет компоненты без дополнительной проверки или кодирования. Для нового сегмента пути используйте `percent_encode`.
 
+### Как получить полный адрес по относительной ссылке
+
+Вызовите `uri.resolve` с адресом исходной страницы и ссылкой. Результат имеет тип `Option[Bytes]`. Базовому URI нужна схема. Если один из аргументов не проходит синтаксическую проверку, результат равен `None`.
+
+```lsyn
+from std import uri
+
+val base = b"https://example.org/a/b?q"
+assert uri.resolve(base, b"../v1") == Some(b"https://example.org/v1")
+assert uri.resolve(base, b"#page") == Some(b"https://example.org/a/b?q#page")
+assert uri.resolve(base, b"?") == Some(b"https://example.org/a/b?")
+```
+
+[Программа для нескольких ссылок](examples/resolve.lsyn) разбирает базовый URI один раз. Для каждой ссылки она вызывает `uri.resolve_reference`, а затем `uri.compose`. Из каталога учебника запустите
+
+```sh
+syntrel start examples/resolve.lsyn 'https://example.org/a/b?q' '../v1' '#page' '?' '//cdn.example.org/x'
+```
+
+Последняя ссылка меняет хост на `cdn.example.org`. Программа только печатает адреса. Если клиенту разрешены запросы к определённым узлам, проверяйте схему и адрес назначения после разрешения ссылки.
+
 ### Как отделить путь от параметров HTTP
 
 Модуль `std.uri` разбирает цель запроса вида `/путь?параметры` в байтах ASCII. Вызов `parse_origin` проверяет синтаксис и возвращает `Option[uri.Origin]`. В поле `path` остаётся путь в исходной записи. Поле `query` содержит всё после первого знака вопроса. Для `/items` его значение равно `None`, для `/items?` — `Some(b"")`.

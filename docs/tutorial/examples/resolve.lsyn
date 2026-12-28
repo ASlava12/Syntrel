@@ -1,0 +1,22 @@
+from std import uri
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() < 2:
+        stderr.write_line("Укажите базовый URI и хотя бы одну ссылку")?
+        return Ok(ExitStatus(2))
+    val base = match uri.parse_reference(args[0].encode_utf8()):
+        case Some(value) if value.scheme.is_some():
+            value
+        case _:
+            stderr.write_line("Нужен корректный базовый URI со схемой")?
+            return Ok(ExitStatus(2))
+    for arg in args[1:]:
+        val link = uri.parse_reference(arg.encode_utf8())
+        match link.and_then(ref => uri.resolve_reference(base, ref)):
+            case Some(result):
+                stdout.write_bytes(uri.compose(result) + b"\n")?
+            case None:
+                stderr.write_line("Некорректная ссылка")?
+                return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))

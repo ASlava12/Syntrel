@@ -118,6 +118,16 @@ with tempfile.TemporaryDirectory() as work:
                 (b"no\n\xff\n42", 1, "", "Ошибка чтения строки 2: InvalidUtf8\n")):
             p = subprocess.run(cmd, input=data, capture_output=True, timeout=15, cwd=root)
             assert (p.returncode, p.stdout, p.stderr) == (status, out.encode(), err.encode()), p
+    source = "resolve.lsyn"
+    run(cli, "build", source, "resolve")
+    for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "resolve",)):
+        base = "https://example.org/a/b?q"
+        assert run(*cmd, base, "../v1", "#page", "?", "//cdn.example.org/x").stdout == (
+            "https://example.org/v1\nhttps://example.org/a/b?q#page\n"
+            "https://example.org/a/b?\nhttps://cdn.example.org/x\n")
+        assert run(*cmd, "relative", "x", status=2).stderr
+        assert run(*cmd, base, "x%", status=1).stderr
+
     source = "first_number.lsyn"
     run(cli, "build", source, "first_number")
     for cmd in ((cli, "start", source), (cli, "start-jit", source), (root / "first_number",)):

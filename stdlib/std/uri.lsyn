@@ -209,3 +209,72 @@ public function compose(borrow ref: Reference) -> Bytes:
     if case Some(fragment) = ref.fragment:
         parts.append(b"#" + fragment)
     return b"".join(parts)
+
+# RFC 3986 section 5.2.4. Store the leading slash with its segment.
+# Empty segments between successive slashes participate in parent traversal.
+function remove_dots(borrow path: Bytes) -> Bytes:
+    if path.find(b".", 0).is_none():
+        return path
+    var segments: List[Bytes] = []
+    var i: UInt[64] = 0
+    val size = path.byte_length()
+    while i < size:
+        val slash = path[i] == 47
+        val start = if slash:
+            i + 1
+        else:
+            i
+        val end = path.find(b"/", start).value_or(size)
+        val segment = path[start:end]
+        if segment == b"." or segment == b"..":
+            if not slash:
+                if end == size:
+                    break
+                i = end + 1
+                continue
+            if segment == b".." and not segments.is_empty():
+                ignore segments.remove_at(segments.length() - 1)
+            if end == size:
+                segments.append(b"/")
+        else:
+            segments.append(path[i:end])
+        i = end
+    return b"".join(segments)
+
+function merge(borrow base: Reference, borrow path: Bytes) -> Bytes:
+    if base.authority.is_some() and base.path.is_empty():
+        return b"/" + path
+    match base.path.rfind(b"/", base.path.byte_length()):
+        case Some(last):
+            return base.path[:last + 1] + path
+        case None:
+            return path
+
+## Resolve parsed references using strict scheme handling. The base needs a scheme.
+public function resolve_reference(borrow base: Reference, borrow ref: Reference) -> Option[Reference]:
+    if base.scheme.is_none():
+        return None
+    var scheme = ref.scheme
+    var authority = ref.authority
+    var path = ref.path
+    var query = ref.query
+    if scheme.is_none():
+        scheme = base.scheme
+        if authority.is_none():
+            authority = base.authority
+            if path.is_empty():
+                if query.is_none():
+                    query = base.query
+                return Some(Reference(scheme, authority, base.path, query, ref.fragment))
+            if not path.starts_with(b"/"):
+                path = merge(base, path)
+    path = remove_dots(path)
+    # A new leading double slash would be parsed as an authority on reassembly.
+    if authority.is_none() and path.starts_with(b"//"):
+        path = b"/." + path
+    return Some(Reference(scheme, authority, path, query, ref.fragment))
+
+## Resolve one URI reference against a base, preserving escapes and empty components.
+public function resolve(borrow base: Bytes, borrow ref: Bytes) -> Option[Bytes]:
+    val target = resolve_reference(parse_reference(base)?, parse_reference(ref)?)?
+    return Some(compose(target))

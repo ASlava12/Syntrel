@@ -1,3 +1,4 @@
+from std import uri
 from http1 import ResponseHeaders, Frame, Request, frame, parse, response, resume, Scan, scan, resume_scan
 
 @test
@@ -195,3 +196,14 @@ function absolute_form():
     assert parse("GET http://[2001:0db8::1]:8080/a%3Fb?q" + suffix) == Some(Request("GET", "[2001:db8::1]", "/a%3Fb", false))
     for target in ["http:/path", "http:///path", "http://u@a/", "http://a/#", "http://a:", "http://a:65536", "https://a/", "http://[v1.x]/", "http://a/%"]:
         assert parse("GET " + target + suffix) == None
+
+@test
+function resolved_targets():
+    val base = b"http://alpha.test/docs/guide?draft"
+    val local = uri.resolve(base, b"../api/a%2Fb?lang=ru").value_or(b"")
+    val remote = uri.resolve(base, b"//beta.test/v1/./index").value_or(b"")
+    val suffix = b" HTTP/1.1\r\nHost: alpha.test\r\n\r\n"
+    assert frame(b"GET " + local + suffix) == Frame.Complete(Request("GET", "alpha.test", "/api/a%2Fb", false), b"")
+    assert frame(b"GET " + remote + suffix) == Frame.Complete(Request("GET", "beta.test", "/v1/index", false), b"")
+    # Routing incoming paths is exact and never implicitly resolves them.
+    assert frame(b"GET /docs/../api/a%2Fb" + suffix) == Frame.Complete(Request("GET", "alpha.test", "/docs/../api/a%2Fb", false), b"")
