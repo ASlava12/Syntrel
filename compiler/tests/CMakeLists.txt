@@ -825,6 +825,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_tcp.py" "$<TARGET_FILE:syntrel>")
     add_executable(edge-workers "${PROJECT_SOURCE_DIR}/examples/edge/http/workers.c")
     target_compile_features(edge-workers PRIVATE c_std_11)
+    add_test(NAME cli_worker_report COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/examples/edge/http/reference/test_worker_report.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_worker_report PROPERTIES TIMEOUT 90)
     add_test(NAME cli_edge_http COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/examples/edge/http/native_check.py" "$<TARGET_FILE:syntrel>" "$<TARGET_FILE:edge-workers>")
     add_test(NAME cli_kv COMMAND "${Python3_EXECUTABLE}" -B

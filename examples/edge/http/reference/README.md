@@ -1419,3 +1419,64 @@ GOMAXPROCS=18 python3 -B examples/edge/http/reference/run.py "$work/edge" "$work
 не больше 0,6%. Ускорения всего HTTP-парсера в этой серии не видно.
 Проверка `parser_compare.lsyn` против `daf42f0` прошла все 31 868
 вариантов запросов, включая порт и границы соседних кадров.
+
+## Сравнение рабочих процессов после ADR 690 (ADR 691)
+
+[worker_report.lsyn](worker_report.lsyn) читает CSV стенда с флагами
+`--workers`, `--distribution` и `--peer-stats` для пары Edge и nginx.
+Для каждого сочетания числа процессов, размера ответа и числа соединений
+нужны обе серии с последовательными номерами раундов от 1. Число раундов
+должно совпадать во всех сериях. Программа проверяет число рабочих процессов
+и сумму соединений по столбцу `established`. Ошибка входных данных даёт
+код 2 без частичного отчёта. Дополнительные столбцы других профилей стенда
+не поддерживаются.
+
+```sh
+ref=examples/edge/http/reference
+build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" < "$ref/adr-691-final.csv"
+build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" < "$ref/adr-691-control.csv"
+```
+
+[Основная серия](adr-691-final.csv) на Apple M5 Pro, macOS, Edge из
+`03e3b26`, nginx 1.28.0. Клиент Go на той же машине, `GOMAXPROCS=18`,
+128 постоянных соединений HTTP/1.1, по одному запросу за раз на соединение,
+шесть заголовков, ответ 14 байт. Четыре раунда по две секунды на сервер
+с чередованием порядка. В каждой паре значений первым идёт Edge.
+RSS суммируется по рабочим процессам без управляющего процесса.
+
+| Процессов | Запросов/с | Edge от nginx | Побед Edge по запросам/с | p99, мкс | RSS, КиБ |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 138 291 / 142 052 | 97,4% | 1 из 4 | 1 435 / 1 358,5 | 2 312 / 2 592 |
+| 2 | 164 580,5 / 166 715 | 98,7% | 1 из 4 | 1 307,5 / 1 473,5 | 4 608 / 5 264 |
+| 4 | 163 281 / 165 721 | 98,5% | 1 из 4 | 1 223 / 1 566 | 9 128 / 9 952 |
+| 8 | 153 484,5 / 157 123,5 | 97,7% | 0 из 4 | 1 218 / 1 226 | 18 224 / 21 016 |
+
+Столбцы с суффиксом `_pct` равны отношению медиан Edge и nginx в процентах.
+Медиана p99 берётся по раундам. Победа засчитывается при строго большей
+пропускной способности в паре одного раунда. При четырёх процессах p99
+Edge был ниже во всех четырёх парах. В одном процессе разница по p99
+меняла знак.
+
+В [контрольной серии](adr-691-control.csv) на одном процессе с
+`GOMAXPROCS=2` клиент получил 188 872 / 195 794 запросов/с (96,5%),
+p99 1 236 / 1 232,5 мкс и RSS 2 296 / 2 584 КиБ. Edge выиграл два раунда
+из шести. Абсолютные скорости обоих серверов заметно зависят от условий
+запуска клиента. Сравнение с прежней серией ADR 684 не изолирует эффект
+изменений парсера. Измерения относятся к локальному HTTP без TLS.
+
+Чтобы повторить замеры, задайте `NGINX` как абсолютный путь к исполняемому
+файлу nginx и выполните из корня проекта в Bash.
+
+```bash
+ref=examples/edge/http/reference
+work=$(mktemp -d)
+build-lsyn/compiler/syntrel build examples/edge/src/worker.lsyn "$work/edge"
+cc -std=c11 -O2 examples/edge/http/workers.c -o "$work/workers"
+go build -o "$work/client" "$ref/client.go"
+run=(python3 -B "$ref/run.py" "$work/edge" "$NGINX" "$work/client"
+     --headers --launcher "$work/workers" --connections 128 --duration 2s --distribution --peer-stats)
+GOMAXPROCS=18 "${run[@]}" --workers 1 2 4 8 --rounds 4 > "$work/final.csv"
+GOMAXPROCS=2 "${run[@]}" --workers 1 --rounds 6 > "$work/control.csv"
+build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" < "$work/final.csv"
+build-lsyn/compiler/syntrel start "$ref/worker_report.lsyn" < "$work/control.csv"
+```
