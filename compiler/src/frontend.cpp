@@ -1935,8 +1935,9 @@ class Parser {
                     end_line();
                     continue;
                 }
-                if (header && (attribute.text=="little_endian" || attribute.text=="uleb128" || attribute.text=="rest")) {
-                    auto& flag=attribute.text=="rest"?header->back().rest:
+                if (header && (attribute.text=="little_endian" || attribute.text=="uleb128" || attribute.text=="rest" || attribute.text=="prefix_int")) {
+                    auto& flag=attribute.text=="prefix_int"?header->back().prefix_int:
+                               attribute.text=="rest"?header->back().rest:
                                attribute.text=="uleb128"?header->back().uleb128:header->back().little;
                     if (flag) fail("E_DERIVE","duplicate @"+std::string(attribute.text),attribute);
                     flag=true;

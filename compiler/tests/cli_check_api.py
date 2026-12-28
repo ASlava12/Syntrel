@@ -446,3 +446,6 @@ public struct Sample:
 '''
     compare(masked, masked.replace("& 3", "& 0x03"), 0)
     compare(masked, masked.replace("& 3", "& 1"), 4, "REVIEW sensor::Sample", "serialization")
+
+    compare(fixed, fixed.replace("    value:", "    @prefix_int\n    value:"),
+            4, "REVIEW sensor::Sample", "serialization")

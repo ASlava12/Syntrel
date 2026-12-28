@@ -22,7 +22,7 @@ struct HeaderSize {
 };
 
 struct HeaderField {
-    bool little{},uleb128{},rest{};
+    bool little{},uleb128{},rest{},prefix_int{};
     std::string discriminator;
     std::map<std::uint64_t,std::string> cases;
     std::string fallback;
@@ -121,6 +121,12 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 (!type.is_blob() && !type.is_list()))
                 reject("@rest requires a final mandatory byte-aligned Bytes, Text or List field without another size");
             layout+=" rest";
+        }
+        if (opt.prefix_int) {
+            if (optional || opt.little || opt.uleb128 || type.kind!=TypeKind::Unsigned ||
+                type.overflow!=OverflowPolicy::Checked || type.bits<free || type.bits>64)
+                reject("@prefix_int requires a mandatory UInt fitting the prefix, up to 64 bits, without other encodings");
+            layout+=" prefix_int "+std::to_string(free);
         }
         if (opt.uleb128) {
             if (free!=8 || opt.little || type.kind!=TypeKind::Unsigned ||
@@ -414,34 +420,62 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const unsigned bits=type.bits;
         const bool positive=type.kind==TypeKind::Unsigned;
         if (!optional && positive) sources.emplace(f.name,i);
-        if (opt.uleb128) {
+        if (opt.uleb128 || opt.prefix_int) {
             if (optional) begin_optional();
             const std::string indent=optional?"        ":"    ";
             const auto inner=indent+"    ";
             const auto acc="acc"+id, shift="shift"+id, octet="octet"+id;
             const auto left="left"+id, buffer="encoded"+id;
-            // The final permitted group has 1..7 payload bits. Its mask also
-            // rejects a continuation before another read or an oversized shift.
+            const auto prefix=std::to_string((1u<<free)-1);
+            // RFC 7541: an all-ones prefix requires a continuation even
+            // when the remaining value is zero. Preserve the earlier flags.
+            if (opt.prefix_int) {
+                if (free==8) {
+                    byte="head"+id;
+                    load_field(byte,"data.get(cursor)",1);
+                    packed="0 as UInt[8]";
+                }
+                read+="    var "+acc+" = (("+byte+" & "+prefix+") as UInt[64])\n";
+            } else read+=indent+"var "+acc+": UInt[64] = 0\n";
+            const auto loop=opt.prefix_int?inner:indent;
+            const auto step=loop+"    ";
+            if (opt.prefix_int) read+=indent+"if "+acc+" == "+prefix+":\n";
+            // Cap the group count before shifting. With a prefix, adding
+            // the initial value can overflow even if every group fits.
             const auto last=(bits-1)/7*7;
             const auto mask=(1u<<(bits-last))-1;
-            read+=indent+"var "+acc+": UInt[64] = 0\n"+
-                  indent+"var "+shift+": UInt[64] = 0\n"+
-                  indent+"while true:\n";
-            load_field(octet,"data.get(cursor)",1,inner);
-            read+=inner+"if ("+shift+" == "+std::to_string(last)+" and "+octet+" > "+std::to_string(mask)+
-                  ") or ("+shift+" != 0 and "+octet+" == 0):\n"+
-                  inner+"    return Err("+error+".InvalidSize)\n"+
-                  inner+acc+" = "+acc+" | ((("+octet+" & 127) as UInt[64]) << "+shift+")\n"+
-                  inner+"if "+octet+" < 128:\n"+inner+"    break\n"+
-                  inner+shift+" += 7\n";
+            read+=loop+"var "+shift+": UInt[64] = 0\n"+loop+"while true:\n";
+            load_field(octet,"data.get(cursor)",1,step);
+            read+=step+"if ("+shift+" == "+std::to_string(last)+" and "+octet+" > "+std::to_string(mask)+")";
+            if (!opt.prefix_int) read+=" or ("+shift+" != 0 and "+octet+" == 0)";
+            read+=":\n"+step+"    return Err("+error+".InvalidSize)\n";
+            const auto digit="((("+octet+" & 127) as UInt[64]) << "+shift+")";
+            if (opt.prefix_int) {
+                const auto max=std::to_string(UINT64_MAX>>(64-bits));
+                read+=step+"val delta = "+digit+"\n"+
+                      step+"if delta > ("+max+" as UInt[64]) - "+acc+":\n"+
+                      step+"    return Err("+error+".InvalidSize)\n"+
+                      step+acc+" += delta\n";
+            } else read+=step+acc+" = "+acc+" | "+digit+"\n";
+            read+=step+"if "+octet+" < 128:\n"+step+"    break\n"+step+shift+" += 7\n";
             extract(optional?"field":v,acc+".try_as::["+type.display()+"]().ok()",indent);
-            write+=indent+"var "+left+" = "+(optional?"("+member+"?)":member)+" as UInt[64]\n"+
-                   indent+"var "+buffer+" = b\"\"\n"+
-                   indent+"while "+left+" >= 128:\n"+
-                   inner+buffer+" = "+buffer+" + (("+left+" & 127) | 128).try_as::[UInt[8]]().ok()?.to_be_bytes()\n"+
-                   inner+left+" = "+left+" >> 7\n";
+            write+=indent+"var "+left+" = "+(optional?"("+member+"?)":member)+" as UInt[64]\n";
+            if (opt.prefix_int) {
+                write+="    val head"+id+" = "+packed+"\n"
+                       "    val b"+id+" = if "+left+" < "+prefix+":\n"
+                       "        (head"+id+" | "+left+".try_as::[UInt[8]]().ok()?).to_be_bytes()\n"
+                       "    else:\n        "+left+" = "+left+" - "+prefix+"\n"
+                       "        var "+buffer+" = (head"+id+" | "+prefix+").to_be_bytes()\n";
+                free=8;
+            } else write+=indent+"var "+buffer+" = b\"\"\n";
+            write+=loop+"while "+left+" >= 128:\n"+
+                   step+buffer+" = "+buffer+" + (("+left+" & 127) | 128).try_as::[UInt[8]]().ok()?.to_be_bytes()\n"+
+                   step+left+" = "+left+" >> 7\n";
             const auto encoded=buffer+" + "+left+".try_as::[UInt[8]]().ok()?.to_be_bytes()";
-            if (optional) end_optional(encoded);
+            if (opt.prefix_int) {
+                write+=loop+encoded+"\n";
+                part("b"+id);
+            } else if (optional) end_optional(encoded);
             else part(encoded);
             continue;
         }

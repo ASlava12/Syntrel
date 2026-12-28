@@ -704,3 +704,57 @@ function main() -> Result[ExitStatus, ConsoleError]:
         case.write_text(flags.replace("5, 1", expr))
         result = subprocess.run([cli, "check", case], capture_output=True)
         assert result.returncode and b"E_DERIVE" in result.stderr, (expr, result.stderr)
+
+    modes(examples / "edge/http/http2/hpack_check.lsyn",
+          b"\x3f\x9a\x0a\x40\x0acustom-key\x0dcustom-header\x04\x0c/sample/path"
+          b"\x10\x08password\x06secret\x82")
+
+    def prefix_integer(value, width):
+        maximum = (1 << width) - 1
+        flags = 255 ^ maximum
+        if value < maximum:
+            return bytes([flags | value])
+        return b"\xff" + uleb(value - maximum)
+
+    declarations, checks = [], []
+    expected = bytearray()
+    for width in range(1, 9):
+        name = f"Prefix{width}"
+        flags = f"    flags: UInt[{8-width}]\n" if width < 8 else ""
+        args = f"{(1 << (8-width))-1}, " if width < 8 else ""
+        declarations.append(f"@derive(BinaryHeader)\nstruct {name}:\n{flags}    @prefix_int\n    n: UInt[64]\n")
+        maximum = (1 << width) - 1
+        values = [0, maximum - 1, maximum, maximum + 127, maximum + 128, 1337, 2**64 - 1]
+        expected.extend(b"".join(prefix_integer(value, width) for value in values))
+        checks.append(f'''    val numbers{width}: List[UInt[64]] = [{", ".join(map(str, values))}]
+    for n in numbers{width}:
+        val item = {name}({args}n)
+        val raw = encode_{name}(item).value_or(b"")
+        val end = raw.byte_length()
+        assert scan_{name}(raw + raw, end, end) == Ok(Some((item, end + end)))
+        for i in range(0 as UInt[64], end):
+            assert scan_{name}(raw[:i]) == Ok(None)
+            assert scan_{name}(raw, max_bytes = i) == Err({name}ReadError.TooLarge)
+        stdout.write_bytes(raw)?
+''')
+    case.write_text("".join(declarations) + r'''
+@derive(BinaryHeader)
+struct Tiny:
+    tag: UInt[3]
+    @prefix_int
+    n: UInt[8]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    assert scan_Tiny(b"\x1f\xe0\x01") == Ok(Some((Tiny(0, 255), 3)))
+    assert scan_Tiny(b"\x1f\xe1\x01") == Err(TinyReadError.InvalidSize)
+    assert scan_Tiny(b"\x1f\x80\x80") == Err(TinyReadError.InvalidSize)
+    assert scan_Prefix5(b"\x1f\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01") == Err(Prefix5ReadError.InvalidSize)
+''' + "".join(checks) + "    return Ok(ExitStatus(0))\n")
+    modes(case, expected)
+    for fields in ["x: Int[32]", "x: UInt[7]", "@little_endian\nx: UInt[32]",
+                   "@uleb128\nx: UInt[64]", "@prefix_int\nx: UInt[8]", "x: UInt[65]"]:
+        case.write_text("@derive(BinaryHeader)\nstruct Bad:\n    @prefix_int\n    "
+                        + fields.replace("\n", "\n    ") + "\n")
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)

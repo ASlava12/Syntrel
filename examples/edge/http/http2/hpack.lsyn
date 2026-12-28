@@ -1,0 +1,112 @@
+module hpack
+
+# RFC 7541 sections 5 and 6. Keep string octets and the Huffman marker intact.
+@derive(BinaryHeader)
+public struct Literal:
+    huffman: UInt[1]
+    @prefix_int
+    size: UInt[64]
+    @length(size)
+    data: Bytes
+
+@derive(BinaryHeader)
+struct Indexed:
+    tag: UInt[1]
+    @prefix_int
+    index: UInt[64]
+
+@derive(BinaryHeader)
+struct Incremental:
+    tag: UInt[2]
+    @prefix_int
+    index: UInt[64]
+    @when(index, 0)
+    name: Option[Literal]
+    value: Literal
+
+@derive(BinaryHeader)
+struct Resize:
+    tag: UInt[3]
+    @prefix_int
+    capacity: UInt[64]
+
+@derive(BinaryHeader)
+struct Plain:
+    tag: UInt[4]
+    @prefix_int
+    index: UInt[64]
+    @when(index, 0)
+    name: Option[Literal]
+    value: Literal
+
+public enum Mode:
+    Insert
+    Without
+    Never
+
+public enum Instruction:
+    Lookup(index: UInt[64])
+    Field(mode: Mode, index: UInt[64], name: Option[Literal], value: Literal)
+    Capacity(size: UInt[64])
+
+public enum Fault:
+    Invalid
+    Truncated
+    Limit
+
+## Parse one representation within a complete compressed block.
+public function read(borrow data: Bytes, start: UInt[64] = 0) -> Result[(Instruction, UInt[64]), Fault]:
+    val first = data.get(start).ok_or(Fault.Truncated)?
+    if first >= 128:
+        val (item, end) = scan_Indexed(data, start).map_error(_ => Fault.Invalid)?.ok_or(Fault.Truncated)?
+        if item.index == 0:
+            return Err(Fault.Invalid)
+        return Ok((Instruction.Lookup(item.index), end))
+    if first >= 64:
+        val (item, end) = scan_Incremental(data, start).map_error(_ => Fault.Invalid)?.ok_or(Fault.Truncated)?
+        return Ok((Instruction.Field(Mode.Insert, item.index, item.name, item.value), end))
+    if first >= 32:
+        val (item, end) = scan_Resize(data, start).map_error(_ => Fault.Invalid)?.ok_or(Fault.Truncated)?
+        return Ok((Instruction.Capacity(item.capacity), end))
+    val (item, end) = scan_Plain(data, start).map_error(_ => Fault.Invalid)?.ok_or(Fault.Truncated)?
+    val mode = if item.tag == 1:
+        Mode.Never
+    else:
+        Mode.Without
+    return Ok((Instruction.Field(mode, item.index, item.name, item.value), end))
+
+public function encode(borrow instruction: Instruction) -> Option[Bytes]:
+    match instruction:
+        case Instruction.Lookup(index):
+            if index == 0:
+                return None
+            return encode_Indexed(Indexed(1, index))
+        case Instruction.Capacity(size):
+            return encode_Resize(Resize(1, size))
+        case Instruction.Field(mode, index, name, value):
+            if mode == Mode.Insert:
+                return encode_Incremental(Incremental(1, index, name, value))
+            val tag: UInt[4] = if mode == Mode.Never:
+                1
+            else:
+                0
+            return encode_Plain(Plain(tag, index, name, value))
+
+## Validate size-update placement before resolving indexes against a table.
+public function parse(borrow data: Bytes, max_instructions: UInt[64] = ~0) -> Result[List[Instruction], Fault]:
+    var items: List[Instruction] = []
+    var cursor: UInt[64] = 0
+    var fields = false
+    while cursor < data.byte_length():
+        if items.length() >= max_instructions:
+            return Err(Fault.Limit)
+        val (item, end) = read(data, cursor)?
+        match item:
+            case Instruction.Capacity(_):
+                if fields:
+                    return Err(Fault.Invalid)
+            case _:
+                fields = true
+        items.append(item)
+        cursor = end
+    return Ok(items)
