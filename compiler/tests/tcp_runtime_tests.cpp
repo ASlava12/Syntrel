@@ -132,7 +132,17 @@ void listener_group(uint64_t workers) {
     ::close(clients.back());
     clients.pop_back();
     require(call((1000ULL<<8)|13,server.value).status==12 && count()==clients.size(),"release peer count");
+    // Drop and readmit a peer while this is still the only accepting worker.
+    // The total must include the replacement and no stale closed descriptor.
+    int replacement=connect_local(port);
+    require(::write(replacement,"y",1)==1,"queue replacement peer");
+    auto next=call((1000ULL<<8)|13,server.value);
+    require(next.status==10 && next.bytes=="y" && count()==clients.size()+1,"readmit after release");
+    require(::write(clients.front(),"z",1)==1,"reuse first group peer");
+    auto existing=call((1000ULL<<8)|13,server.value);
+    require(existing.status==10 && existing.bytes=="z" && count()==clients.size()+1,"preserve existing peer");
     require(!call(5,server.value).status && !count(),"release remaining group count");
+    ::close(replacement);
     for (int fd:clients) ::close(fd);
     std::fclose(file);
 }
@@ -606,7 +616,9 @@ void queued_blobs() {
 int main() {
     inherited_listener();
     listener_group(2);
+    listener_group(5);
     listener_group(8);
+    listener_group(32);
     outbound_local();
     registry_lifetime();
     stop_accepting();

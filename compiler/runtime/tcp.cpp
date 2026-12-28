@@ -283,12 +283,15 @@ static int inherited_fd(const char* value) {
 constexpr uint64_t accept_threshold(uint64_t total,uint64_t workers) {
     auto mean=total/workers;
     if (workers<=4) return mean+8;
-    auto extra=std::min<uint64_t>({mean,total/4-mean,16});
+    // Before the eight-peer cushion, stay within half the group and
+    // four average shares. At high counts allow at most 48 extra peers.
+    auto extra=std::min<uint64_t>({3*mean,total/2-mean,48});
     return mean+8+extra;
 }
-static_assert(accept_threshold(128,2)==72 && accept_threshold(128,4)==40);
-static_assert(accept_threshold(32,8)==16 && accept_threshold(128,8)==40);
-static_assert(accept_threshold(512,8)==88 && accept_threshold(128,32)==16);
+static_assert(accept_threshold(0,8)==8 && accept_threshold(7,8)==8);
+static_assert(accept_threshold(128,5)==72 && accept_threshold(128,2)==72 && accept_threshold(128,4)==40);
+static_assert(accept_threshold(32,8)==24 && accept_threshold(128,8)==72);
+static_assert(accept_threshold(512,8)==120 && accept_threshold(128,32)==24);
 
 // A launcher may pass a shared count with an inherited listener. This is
 // advisory: no lock on the request path and no dependency on another process

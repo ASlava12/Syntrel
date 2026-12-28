@@ -175,6 +175,9 @@ with tempfile.TemporaryDirectory() as work:
     for name in ("single", "pair", "nginx"):
         verify([app, "--balance"], (root / f"adr-721-{name}.csv").read_text())
 
+    for name in ("32", "small", "128", "repeat", "512", "mixed", "nginx"):
+        verify([app, "--balance"], (root / f"adr-722-{name}.csv").read_text())
+
     cpu_data = (root / "adr-720-client.csv").read_text()
     for cmd in ([cli, "start", source], [cli, "start-jit", source], [app]):
         verify([*cmd, "--balance"], cpu_data)
