@@ -30,6 +30,10 @@ func main() {
 	check(err)
 	req := []byte("GET / HTTP/1.1\r\nHost: alpha.test\r\n\r\n")
 	profile := os.Args[5:]
+	peerStats := len(profile) > 0 && profile[0] == "peer-stats"
+	if peerStats {
+		profile = profile[1:]
+	}
 	depth := 1
 	if len(profile) >= 2 && profile[0] == "pipeline" {
 		depth, err = strconv.Atoi(profile[1])
@@ -140,5 +144,24 @@ func main() {
 		all = append(all, s...)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i] < all[j] })
-	fmt.Printf("%d,%.0f,%.3f,%.3f\n", len(all), float64(len(all))/elapsed, float64(all[len(all)/2])/1e6, float64(all[len(all)*99/100])/1e6)
+	fmt.Printf("%d,%.0f,%.3f,%.3f", len(all), float64(len(all))/elapsed, float64(all[len(all)/2])/1e6, float64(all[len(all)*99/100])/1e6)
+
+	if peerStats {
+		// Sort only after stopping the clock. Each connection gets one vote.
+		counts := make([]int, len(samples))
+		tails := make([]int64, len(samples))
+		for i, times := range samples {
+			if len(times) == 0 {
+				panic("connection without samples: increase duration")
+			}
+			sort.Slice(times, func(a, b int) bool { return times[a] < times[b] })
+			counts[i] = len(times)
+			tails[i] = times[len(times)*99/100]
+		}
+		sort.Ints(counts)
+		sort.Slice(tails, func(a, b int) bool { return tails[a] < tails[b] })
+		mid := float64(tails[(peers-1)/2]+tails[peers/2]) / 2
+		fmt.Printf(",%d,%d,%.3f,%.3f,%.3f", counts[0], counts[peers-1], float64(tails[0])/1e6, mid/1e6, float64(tails[peers-1])/1e6)
+	}
+	fmt.Println()
 }

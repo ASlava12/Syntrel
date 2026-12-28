@@ -406,20 +406,41 @@ void queued_blobs() {
         std::string received(size,'?');
         require(::recv(clients[i],received.data(),size,MSG_WAITALL)==size && received==bytes,"shared bytes intact");
     }
-    payload=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(bytes.data()),size,0);
-    auto* header=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>("abc"),3,0);
-    require(header && payload,"create distinct spans");
-    auto* quiet=syntrel_tcp_pair(ctx,header,payload,27,peers[2],&code,&number);
-    require(quiet && !code,"queue distinct spans without Sent");
-    release(quiet);
-    release(header);
-    release(payload);
-    require(syntrel_blob_live(ctx)==size+4,"queue holds header and payload independently");
-    invoke(13,server,14);
-    require(syntrel_blob_live(ctx)==1 && !invoke(14,server,0),"quiet completion releases both spans");
-    std::string wire(size+3,'?');
-    require(::recv(clients[2],wire.data(),wire.size(),MSG_WAITALL)==static_cast<ssize_t>(wire.size()) &&
-            wire=="abc"+bytes,"distinct spans survive source release");
+    auto check_pair=[&](size_t left,size_t right,bool notify) {
+        std::string first(left,'h'),second(right,'b');
+        if (left) first.back()='\0';
+        if (right) second.front()='\xff';
+        auto blob=[&](const std::string& part) {
+            return syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(part.data()),part.size(),0);
+        };
+        auto* header=blob(first);
+        auto* body=blob(second);
+        require(header && body,"create distinct spans");
+        auto* queued=syntrel_tcp_pair(ctx,header,body,notify?8:27,peers[2],&code,&number);
+        require(queued && !code,"queue distinct spans");
+        release(queued);
+        release(header);
+        release(body);
+        // Each empty blob costs one byte of live budget but no wire bytes.
+        const auto charge=(left?left:1)+(right?right:1);
+        require(syntrel_blob_live(ctx)==charge+1 && invoke(14,server,0)==left+right,
+                "queue holds both parts after source release");
+        if (notify) require(invoke(7,server,11)==peers[2],"one completion for both parts");
+        invoke(13,server,14);
+        require(syntrel_blob_live(ctx)==1 && !invoke(14,server,0),"completion releases both spans");
+        if (!left && !right) return;
+        std::string wire(left+right,'?');
+        require(::recv(clients[2],wire.data(),wire.size(),MSG_WAITALL)==static_cast<ssize_t>(wire.size()) &&
+                wire==first+second,"pair order and binary contents");
+    };
+    check_pair(0,0,true);
+    check_pair(0,256,false);
+    check_pair(256,0,true);
+    check_pair(1,254,true);
+    check_pair(1,255,false);
+    check_pair(255,1,true);
+    check_pair(128,129,false);
+    check_pair(3,size,false);
     payload=syntrel_blob_from_bytes(ctx,reinterpret_cast<const uint8_t*>(bytes.data()),size,0);
     auto* timed=syntrel_tcp_pair(ctx,payload,payload,8,peers[2],&code,&number);
     require(timed && !code,"queue pair before timeout");

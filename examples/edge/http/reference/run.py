@@ -22,6 +22,7 @@ parser.add_argument("--baseline", type=Path, help="previous Edge executable to i
 profile = parser.add_mutually_exclusive_group()
 profile.add_argument("--field-bytes", type=int, help="use the parser benchmark profile with an X-Data field of this size")
 profile.add_argument("--headers", action="store_true", help="send six HTTP headers instead of Host alone")
+parser.add_argument("--peer-stats", action="store_true", help="include request count range and p99 distribution across connections")
 parser.add_argument("--pipeline", type=int, default=1, help="GET requests per batch on each connection")
 parser.add_argument("--launcher", type=Path, help="compiled Edge workers launcher")
 parser.add_argument("--baseline-launcher", type=Path, help="compare two launchers with the same Edge build")
@@ -34,6 +35,7 @@ if args.field_bytes is not None and not 0 <= args.field_bytes <= 16314:
     parser.error("--field-bytes must be in 0..16314")
 if args.pipeline < 1:
     parser.error("--pipeline must be positive")
+peer_columns = ",peer_min_requests,peer_max_requests,peer_min_p99_ms,peer_median_p99_ms,peer_max_p99_ms" if args.peer_stats else ""
 extra = {}
 if args.field_bytes is not None:
     extra["field_bytes"] = args.field_bytes
@@ -180,6 +182,8 @@ http {{
                             raise TimeoutError(name)
                         time.sleep(.02)
             command = [args.client.resolve(), str(port), str(peers), directory / "body", args.duration]
+            if args.peer_stats:
+                command.append("peer-stats")
             if args.pipeline != 1:
                 command.extend(["pipeline", str(args.pipeline)])
             if args.headers:
@@ -197,7 +201,7 @@ http {{
 
 
 if args.workers:
-    print("round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms,"
+    print("round,workers,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms" + peer_columns + ","
           "workers_rss_kib,supervisor_rss_kib,workers_cpu_s,min_worker_cpu_s" + (",established" if args.distribution else "") + extra_columns, flush=True)
     other = "baseline" if paired else "nginx"
     for i in range(args.rounds):
@@ -209,7 +213,7 @@ if args.workers:
                     print(i + 1, count, args.body_bytes, args.connections, name, row, sep=",", flush=True)
     sys.exit()
 
-print("round,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms" + extra_columns, flush=True)
+print("round,body_bytes,connections,server,requests,requests_per_s,p50_ms,p99_ms" + peer_columns + extra_columns, flush=True)
 profiles = [(14, 32)] if paired else [(14, 1), (14, 32), (2048, 32)]
 names = ["baseline", "edge"] if paired else ["edge", "nginx", "caddy1", "caddy"]
 if args.baseline and not paired:
