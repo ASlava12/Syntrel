@@ -66,6 +66,28 @@ void unicode() {
     }
 }
 void find_bytes() {
+    // Use exact allocations so sanitizers see even a one-byte overread.
+    for (const auto& pattern : {std::string("\x00\xff",2),std::string("\xff\0\xff\0",4),
+                                std::string("aa"),std::string("abab"),std::string("\r\n\r\n")}) {
+        for (size_t size=0;size<=70;++size) {
+            auto storage=std::make_unique<char[]>(size);
+            for (size_t pos=0;pos<=size;++pos) {
+                std::fill_n(storage.get(),size,pattern.front());
+                // Include truncated words at the end and multiple full matches.
+                for (auto at=pos;at<size;at+=pattern.size()+17)
+                    std::copy_n(pattern.data(),std::min(pattern.size(),size-at),storage.get()+at);
+                std::string_view input(storage.get(),size);
+                for (size_t bound=0;bound<=size;++bound) {
+                    const auto first=input.find(pattern,bound);
+                    const auto last=input.substr(0,bound).rfind(pattern);
+                    check(lang::sequence::find_bytes(input,pattern,bound).value_or(UINT64_MAX)==
+                          (first==input.npos?UINT64_MAX:first),"forward block search");
+                    check(lang::sequence::rfind_bytes(input,pattern,bound).value_or(UINT64_MAX)==
+                          (last==input.npos?UINT64_MAX:last),"reverse block search");
+                }
+            }
+        }
+    }
     // Dense false candidates, sparse tails and every alignment of a short word.
     for (std::string pattern : {"ab","abcd"}) {
         const auto width=pattern.size();

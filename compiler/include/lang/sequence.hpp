@@ -131,15 +131,36 @@ template<class Word,bool Reverse>
 inline std::optional<std::uint64_t> find_word(std::string_view data,std::string_view pattern,
                                                std::size_t first,std::size_t stop) {
     constexpr auto width=sizeof(Word);
+    static_assert(width==2 || width==4);
     Word needle;
     std::memcpy(&needle,pattern.data(),width);
     auto last=stop-width;
     if constexpr (!Reverse) {
-        // Skip a long prefix in one library call. Repeated first bytes
-        // then cost one comparison per position, even on dense input.
+        // Skip a long prefix with no candidates in one library call.
         first=data.find(pattern.front(),first);
         if (first>last) return std::nullopt;
     }
+#if defined(__clang__) || defined(__GNUC__)
+    // Each lane checks a possible start, including overlapping matches.
+    // The last load ends at (base + 15) + width, at most stop.
+    using Block=unsigned char __attribute__((vector_size(16)));
+    while (last-first>=15) {
+        const auto base=Reverse?last-15:first;
+        auto equal=[&](std::size_t offset) {
+            Block block;
+            std::memcpy(&block,data.data()+base+offset,sizeof(block));
+            return block==static_cast<unsigned char>(pattern[offset]);
+        };
+        auto matches=equal(0)&equal(1);
+        if constexpr (width==4) matches&=equal(2)&equal(3);
+        std::uint64_t halves[2];
+        std::memcpy(halves,&matches,sizeof(matches));
+        if (halves[0] || halves[1]) break;
+        if (last-first==15) return std::nullopt;
+        if constexpr (Reverse) last-=16;
+        else first+=16;
+    }
+#endif
     for (;;) {
         auto pos=Reverse?last:first;
         Word candidate;

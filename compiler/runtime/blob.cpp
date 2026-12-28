@@ -26,7 +26,7 @@ struct syntrel_blob_context {
     std::array<std::unique_ptr<syntrel_blob>,16> spare{};
     unsigned available{};
     // Separate storage so an empty result never inherits a heap buffer.
-    lang::detail::BlobCache buffers;
+    lang::detail::BlobCache buffers{};
     lang::tcp::Context sockets{};
     std::shared_ptr<lang::files::Readers> streams{};
 };
