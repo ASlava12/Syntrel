@@ -585,6 +585,15 @@ int main() {
         auto event=wait();
         require(event.status==10 && event.bytes=="a" && peers.insert(event.value).second,"accept");
     }
+    // Drain every batch, including the final short one, before testing
+    // expiration with a second wave of queued bytes.
+    auto unread=peers;
+    for (int fd:clients) require(::write(fd,"d",1)==1,"queue all peers");
+    while (!unread.empty()) {
+        auto event=wait();
+        require(event.status==10 && event.bytes=="d" && unread.erase(event.value)==1,
+                "deliver each ready peer once across batches");
+    }
     // Refresh the oldest peer after registry growth. Its deadline must
     // move behind every untouched peer, even with buffered read events.
     const auto refreshed=*peers.begin();

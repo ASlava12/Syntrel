@@ -11,6 +11,8 @@ import sys
 import tempfile
 import time
 
+from tcp_timing import timing_values
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("edge", type=Path)
 parser.add_argument("nginx", type=Path, nargs="?")
@@ -22,6 +24,7 @@ parser.add_argument("--baseline", type=Path, help="previous Edge executable to i
 profile = parser.add_mutually_exclusive_group()
 profile.add_argument("--field-bytes", type=int, help="use the parser benchmark profile with an X-Data field of this size")
 profile.add_argument("--headers", action="store_true", help="send six HTTP headers instead of Host alone")
+parser.add_argument("--tcp-timing", action="store_true", help="compare a timing build of Edge against a normal --baseline (workers only)")
 parser.add_argument("--peer-stats", action="store_true", help="include request count range and p99 distribution across connections")
 parser.add_argument("--pipeline", type=int, default=1, help="GET requests per batch on each connection")
 parser.add_argument("--launcher", type=Path, help="compiled Edge workers launcher")
@@ -41,7 +44,12 @@ if args.field_bytes is not None:
     extra["field_bytes"] = args.field_bytes
 if args.pipeline != 1:
     extra["pipeline"] = args.pipeline
+if args.tcp_timing and (not args.workers or not args.baseline or args.pipeline != 1):
+    parser.error("--tcp-timing requires --workers, --baseline and one outstanding request per connection")
+timing_columns = [f"{phase}_p{q}_us" for phase in ("batch_read", "process", "write") for q in (50, 99)]
 extra_columns = "".join("," + key for key in extra)
+if args.tcp_timing:
+    extra_columns += "," + ",".join(timing_columns)
 extra_values = "".join(f",{value}" for value in extra.values())
 if (args.distribution or args.baseline_launcher) and not args.workers:
     parser.error("--distribution and --baseline-launcher require --workers")
@@ -193,11 +201,14 @@ http {{
             result = load(command, proc, workers)
             if proc.poll() is not None:
                 raise RuntimeError(proc.stderr.read())
-            return result.strip() + extra_values
         finally:
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=10)
+    row = result.strip() + extra_values
+    if args.tcp_timing:
+        row += timing_values(directory, int(result.split(",")[0])) if name == "edge" else "," * len(timing_columns)
+    return row
 
 
 if args.workers:

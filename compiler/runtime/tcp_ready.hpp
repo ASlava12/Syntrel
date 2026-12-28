@@ -18,7 +18,12 @@ namespace lang::tcp {
 // One level-triggered queue per server. Never store pointers into the registry
 // or identify a connection by its reusable file descriptor in a ready batch.
 class ReadyQueue {
+#if defined(__APPLE__) && !defined(SYNTREL_TCP_POLL)
+    // Revisit kqueue more often under sustained load (ADR 684).
+    static constexpr int capacity=32;
+#else
     static constexpr int capacity=64;
+#endif
     std::array<uint64_t,capacity> batch{};
     size_t index=0, count=0;
 #if defined(__APPLE__) && !defined(SYNTREL_TCP_POLL)
@@ -82,6 +87,9 @@ class ReadyQueue {
     }
 #endif
 public:
+#ifdef SYNTREL_TCP_TIMING
+    timing::Clock::time_point collected;
+#endif
     ReadyQueue() {
 #if defined(__APPLE__) && !defined(SYNTREL_TCP_POLL)
         if (queue>=0 && fcntl(queue,F_SETFD,FD_CLOEXEC)<0) {
@@ -134,6 +142,9 @@ public:
         if (index==count) {
             int n=collect(ms);
             if (n<=0) return n<0 && errno!=EINTR?-1:0;
+#ifdef SYNTREL_TCP_TIMING
+            collected=timing::Clock::now();
+#endif
             index=0;
             count=static_cast<size_t>(n);
         }

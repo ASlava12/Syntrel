@@ -350,6 +350,9 @@ struct Reactor {
     Clock::time_point retry=Clock::time_point::max();
 };
 struct Socket:Descriptor {
+#ifdef SYNTREL_TCP_TIMING
+    timing::Sample sample;
+#endif
     bool listener;
     uint64_t owner=0;
     std::unique_ptr<Reactor> reactor;
@@ -574,6 +577,9 @@ struct Registry {
                 continue;
             }
             if (s.sending) {
+#ifdef SYNTREL_TCP_TIMING
+                s.sample.begin_write();
+#endif
                 if (s.written<s.length) {
                     const auto split=s.length-s.tail.size();
                     ssize_t n;
@@ -596,6 +602,9 @@ struct Registry {
                         continue;
                     }
                 }
+#ifdef SYNTREL_TCP_TIMING
+                s.sample.finish();
+#endif
                 if (s.finish) return drop(r,id);
                 s.release_write(r);
                 if (!first && !r.ready.writing(s.fd,id,false)) return drop(r,id);
@@ -614,6 +623,10 @@ struct Registry {
             auto n=receive(s.fd);
             if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) continue;
             if (n<=0) return drop(r,id);
+#ifdef SYNTREL_TCP_TIMING
+            s.sample.batch=r.ready.collected;
+            s.sample.read=Clock::now();
+#endif
             return {10,id,received(static_cast<size_t>(n),native)};
         }
     }
