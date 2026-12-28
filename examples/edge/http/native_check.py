@@ -111,6 +111,28 @@ def shared_listener(app, cwd):
         check.listen()
 
 
+def invalid_startup(app, cwd):
+    route = {"path": "/", "body": "ok"}
+    # Routes can precede the owner. Never announce readiness on a partial grant.
+    site = {"routes": [route], "host": "alpha.test", "owner": "operator"}
+    path = cwd / "bad.json"
+    cases = [
+        ([dict(site, extra=True)], 2),
+        ([dict(site, routes=[dict(route, body=42)])], 2),
+        ([site, site], 3),
+        ([dict(site, owner="")], 3),
+        ([dict(site, file="site.json")], 4),
+        ([{"host": "alpha.test", "owner": "operator", "file": "missing.json"}], 4),
+        ([dict(site, routes=[route, route])], 5),
+        ([dict(site, routes=[dict(route, path="bad")])], 5),
+        ([dict(site, proof={"token": "abc", "answer": "wrong"})], 7),
+    ]
+    for entries, status in cases:
+        path.write_text(json.dumps(entries))
+        result = subprocess.run([app, "--http-local", path], cwd=cwd, capture_output=True, timeout=5)
+        assert result.returncode == status and not result.stdout, (entries, result)
+
+
 def connection_limit(app, cwd):
     cmd = [app, "--http-local", "sites.json", "--max-connections"]
     for bad in ("-1", "4294967296", "invalid"):
@@ -399,12 +421,14 @@ def superseded_snapshot(cwd):
 """
     # Both external and embedded routes have the same scheduling point.
     lines = []
-    for line in code.splitlines(keepends=True):
+    routes, grants = code.split(marker)
+    assert routes.count("yield_route(server,") == 2
+    for line in routes.splitlines(keepends=True):
         if line.strip().startswith("yield_route(server,"):
             indent = line[:len(line) - len(line.lstrip())]
             lines.extend(indent + item for item in route_barrier.splitlines(keepends=True))
         lines.append(line)
-    instrumented.write_text("".join(lines))
+    instrumented.write_text("".join(lines) + marker + grants)
     app = cwd / "instrumented"
     subprocess.run([cli, "build", instrumented, app], check=True, timeout=90)
     path = cwd / "sites.json"
@@ -528,6 +552,7 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([cli, "build", source, app], check=True, timeout=90)
     for command in ([cli, "start", source], [cli, "start-jit", source], [app]):
         gateway_replies(command, cwd)
+    invalid_startup(app, cwd)
     shared_listener(app, cwd)
     for mode in ("start", "start-jit"):
         exercise([cli, mode, source], cwd)

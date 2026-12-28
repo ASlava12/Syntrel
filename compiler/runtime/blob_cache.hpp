@@ -6,9 +6,25 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <variant>
+#include <string_view>
 
 struct syntrel_blob {
-    std::string data;
+    // Published bytes never move. Large ranges can outlive their source node,
+    // including across a task handoff. Only private buffers enter BlobCache.
+    using Shared=std::shared_ptr<const std::string>;
+    static constexpr std::size_t share_min=65536;
+    std::string_view data;
+    std::variant<std::string,Shared> storage;
+    std::string& buffer() { return std::get<std::string>(storage); }
+    const Shared* shared() const { return std::get_if<Shared>(&storage); }
+    void publish() {
+        auto& bytes=buffer();
+        if (bytes.size()>=share_min) {
+            storage=std::make_shared<const std::string>(std::move(bytes));
+            data=**shared();
+        } else data=bytes;
+    }
     // The owner alone changes the reference count. Readers only populate
     // a vacant high word, and cannot overwrite a carry from retain().
     std::uint32_t low{1};
@@ -65,7 +81,7 @@ class BlobCache {
 
     Node remove(std::size_t index) noexcept {
         auto result=std::move(nodes[index]);
-        bytes-=result->data.capacity();
+        bytes-=result->buffer().capacity();
         --count;
         for (;index<count;++index) nodes[index]=std::move(nodes[index+1]);
         return result;
@@ -78,15 +94,15 @@ public:
         if (size<=std::string{}.capacity() || size>limit) return {};
         auto best=count;
         for (std::size_t i=0;i<count;++i) {
-            auto capacity=nodes[i]->data.capacity();
+            auto capacity=nodes[i]->buffer().capacity();
             if (capacity<size || capacity>2*size) continue;
-            if (best==count || capacity<nodes[best]->data.capacity()) best=i;
+            if (best==count || capacity<nodes[best]->buffer().capacity()) best=i;
         }
         if (best==count) return {};
         return remove(best);
     }
     void put(Node node) noexcept {
-        auto capacity=node->data.capacity();
+        auto capacity=node->buffer().capacity();
         if (capacity>limit) return;
         while (count==nodes.size() || capacity>limit-bytes) remove(0);
         bytes+=capacity;

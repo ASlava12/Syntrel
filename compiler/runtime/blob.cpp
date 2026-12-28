@@ -44,11 +44,11 @@ std::unique_ptr<syntrel_blob> take_node(syntrel_blob_context* c,uint64_t size) {
     return c->available?std::move(c->spare[--c->available]):std::make_unique<syntrel_blob>();
 }
 template<class Build>
-syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build,uint64_t scalars=UINT64_MAX) {
+syntrel_blob* create_node(syntrel_blob_context* c,uint64_t size,const Build& build,uint64_t scalars) {
     if (!fits(c,size)) return nullptr;
     try {
         auto value=take_node(c,size);
-        build(value->data);
+        build(*value);
         value->reset(scalars);
         value->next=c->head;
         if (c->head) c->head->previous=value.get();
@@ -60,16 +60,39 @@ syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build,ui
     } catch (const std::bad_alloc&) {return fail(c,SYNTREL_BLOB_MEMORY);}
       catch (const std::length_error&) {return fail(c,SYNTREL_BLOB_MEMORY);}
 }
+template<class Build>
+syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build,uint64_t scalars=UINT64_MAX) {
+    return create_node(c,size,[&](syntrel_blob& value) {
+        build(value.buffer());
+        value.publish();
+    },scalars);
+}
+// Compare with the original allocation, never the preceding slice. A chain
+// of successively smaller views must not pin a disproportionate buffer.
+syntrel_blob* range_copy(syntrel_blob_context* c,const syntrel_blob* source,std::string_view bytes,uint64_t scalars) {
+    if (bytes.size()>=syntrel_blob::share_min) {
+        auto* owner=source->shared();
+        if (owner && (*owner)->capacity()-bytes.size()<=bytes.size()/8) {
+            return create_node(c,bytes.size(),[&](syntrel_blob& value) {
+                value.storage=*owner;
+                value.data=bytes;
+            },scalars);
+        }
+    }
+    return create(c,bytes.size(),[&](std::string& out){out.assign(bytes);},scalars);
+}
 void unlink(syntrel_blob_context* c,syntrel_blob* v) {
     if (v->previous) v->previous->next=v->next;else c->head=v->next;
     if (v->next) v->next->previous=v->previous;
-    auto capacity=v->data.capacity();
+    if (v->shared()) { delete v; return; }
+    auto capacity=v->buffer().capacity();
     const bool small=capacity<=std::string{}.capacity();
     if (capacity>lang::detail::BlobCache::limit || (small && c->available==c->spare.size())) {
         delete v;
         return;
     }
-    v->data.clear();
+    v->buffer().clear();
+    v->data={};
     v->previous=v->next=nullptr;
     if (small) c->spare[c->available++].reset(v);
     else c->buffers.put(std::unique_ptr<syntrel_blob>(v));
@@ -236,7 +259,7 @@ static syntrel_blob* byte_segment(syntrel_blob_context* c,syntrel_blob* v,uint64
     if (!start && size==v->data.size())
         return syntrel_blob_retain_one(c,v)==SYNTREL_OK?v:nullptr;
     auto* bytes=v->data.data()+start;
-    return create(c,size,[&](std::string& data){data.assign(bytes,size);},short_ascii_count(bytes,size));
+    return range_copy(c,v,{bytes,size},short_ascii_count(bytes,size));
 }
 syntrel_blob* syntrel_blob_slice(syntrel_blob_context* c,syntrel_blob* v,uint32_t mask,
                                    int64_t start,int64_t stop,int64_t step,int32_t text) {
@@ -417,6 +440,11 @@ syntrel_blob* syntrel_blob_json_read(syntrel_blob_context* c,const syntrel_blob*
     *next=0;
     auto token=lang::json_string::read(data->data,start);
     if (!token) return fail(c,SYNTREL_OK);
+    if (token->verbatim(start)) {
+        auto* value=range_copy(c,data,data->data.substr(start+1,token->bytes),UINT64_MAX);
+        if (value) *next=token->next;
+        return value;
+    }
     auto* value=create(c,token->bytes,[&](std::string& out) {
         out.reserve(token->bytes);
         lang::json_string::read(data->data,start,&out);

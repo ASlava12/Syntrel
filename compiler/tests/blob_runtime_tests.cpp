@@ -245,6 +245,39 @@ void json_strings() {
     auto* text=make(exact.get(),"\t",true);
     check(syntrel_blob_json_quote(exact.get(),text) && syntrel_blob_live(exact.get())==9,"quote exact budget");
 }
+void large_ranges() {
+    constexpr size_t n=2*syntrel_blob::share_min;
+    std::string body(n,'x');
+    body.replace(n-2,2,"é");
+    auto raw="[\""+body+"\"]";
+    uint64_t next=99;
+    auto ctx=context(raw.size(),4*n);
+    auto* c=ctx.get();
+    auto* source=make(c,raw);
+    auto* token=syntrel_blob_json_read(c,source,1,&next);
+    check(token && next==n+3 && token->data==body && token->data.data()==source->data.data()+2,
+          "dominant plain JSON string shares validated bytes");
+    check(syntrel_blob_live(c)==raw.size()+n && !syntrel_blob_release_one(c,source) &&
+          syntrel_blob_live(c)==n && token->data==body,"independent charge and lifetime");
+    auto* first=syntrel_blob_slice(c,token,1,n/16,0,0,1);
+    check(first && first->data.data()==token->data.data()+n/16 && first->data.ends_with("é"),
+          "contiguous Text slice shares UTF-8 storage");
+    auto* second=syntrel_blob_slice(c,first,1,n/16,0,0,0);
+    check(second && second->data.data()!=first->data.data()+n/16 &&
+          second->data==std::string_view(body).substr(n/8),"nested slices bound retention against original capacity");
+    auto* small=syntrel_blob_slice(c,first,3,0,8,0,0);
+    check(small && small->data=="xxxxxxxx" && !small->shared(),"short field has private storage");
+    for (auto* part:{first,token,second,small}) check(!syntrel_blob_release_one(c,part),"release range");
+    check(!syntrel_blob_live(c),"release last shared range");
+    auto tight=context(raw.size(),raw.size()+n-1);
+    source=make(tight.get(),raw);
+    check(!syntrel_blob_json_read(tight.get(),source,1,&next) && !next &&
+          syntrel_blob_status(tight.get())==SYNTREL_BLOB_MEMORY,"sharing still obeys live budget");
+    auto escaped=context(n+8,3*n);
+    auto* input=make(escaped.get(),"\""+body+"\\n\"");
+    auto* decoded=syntrel_blob_json_read(escaped.get(),input,0,&next);
+    check(decoded && next==n+4 && decoded->data==body+"\n","large escaped string is decoded");
+}
 void find_any() {
     auto ctx=context(1024,4096);
     std::string source;
@@ -276,7 +309,8 @@ void scalar_cache() {
     // Seed counts directly to exercise carries without billions of retains.
     syntrel_blob node;
     for (unsigned length:{0u,1u,2u,3u,128u}) {
-        node.data.assign(length,'x');
+        node.buffer().assign(length,'x');
+        node.publish();
         node.reset(length);
         node.low=UINT32_MAX;
         node.retain();
@@ -721,8 +755,8 @@ void cache_limits() {
     BlobCache cache;
     auto put=[&](size_t size) {
         auto node=std::make_unique<syntrel_blob>();
-        node->data.reserve(size);
-        auto capacity=node->data.capacity();
+        node->buffer().reserve(size);
+        auto capacity=node->buffer().capacity();
         cache.put(std::move(node));
         check(cache.capacity()<=BlobCache::limit,"cached strings stay within the shared budget");
         return capacity;
@@ -730,7 +764,7 @@ void cache_limits() {
     auto large=put(384);
     auto small=put(256);
     auto chosen=cache.take(256);
-    check(chosen && chosen->data.capacity()==small && cache.capacity()==large,"smallest fitting buffer");
+    check(chosen && chosen->buffer().capacity()==small && cache.capacity()==large,"smallest fitting buffer");
     check(!cache.take(1) && !cache.take(64) && !cache.take(UINT64_MAX),"reject disproportionate sizes");
     auto oversized=put(BlobCache::limit+1);
     check(oversized>BlobCache::limit && cache.capacity()==large,"oversized release preserves the cache");
@@ -837,6 +871,6 @@ void cursor() {
 
 }
 int main() {
-    try {integer_text();unicode();scalar_cache();json_strings();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {integer_text();unicode();scalar_cache();json_strings();large_ranges();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }

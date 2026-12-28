@@ -9,6 +9,8 @@ namespace lang::json_string {
 struct Token {
     std::size_t next;
     std::size_t bytes;
+    // Every escape consumes more bytes than its UTF-8 output.
+    bool verbatim(std::size_t start) const { return next-start-2==bytes; }
 };
 
 inline bool quad(std::string_view input,std::size_t& pos,std::uint32_t& value) {

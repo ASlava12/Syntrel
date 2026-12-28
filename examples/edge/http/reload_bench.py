@@ -106,9 +106,6 @@ with tempfile.TemporaryDirectory() as temp:
     else:
         # Same parser and HTTP path. Omit the between-grant and route polls.
         code = source.read_text()
-        start = code.index("        # Alternate one grant")
-        end = code.index("\n    return Ok(None)\n", start)
-        code = code[:start] + code[end:]
         start = code.index("    match server.wait_for(0)?:", code.index("function yield_route("))
         end = code.index("    return Ok(())", start)
         source.write_text(code[:start] + code[end:])

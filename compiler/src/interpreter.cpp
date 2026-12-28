@@ -1385,6 +1385,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     try {
                         output.reserve(size);
                         if (quote) json_string::quote(a.data,&output);
+                        else if (token->verbatim(start)) output.assign(a.data,start+1,size);
                         else json_string::read(a.data,start,&output);
                     } catch (const std::bad_alloc&) {
                         throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
