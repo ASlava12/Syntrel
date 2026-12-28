@@ -146,8 +146,8 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     const bool arm=triple.getArch()==llvm::Triple::aarch64;
     const bool ios=packed && triple.getOS()==llvm::Triple::IOS && triple.isOSBinFormatMachO()
         && (triple.isSimulatorEnvironment() || (arm && triple.getEnvironment()==llvm::Triple::UnknownEnvironment));
-    const bool windows=packed && triple.isOSWindows() && triple.isOSBinFormatCOFF()
-        && (triple.isWindowsMSVCEnvironment() || triple.isWindowsGNUEnvironment());
+    const bool windows=portable && triple.isOSWindows() && triple.isOSBinFormatCOFF()
+        && ((packed && triple.isWindowsMSVCEnvironment()) || triple.isWindowsGNUEnvironment());
     bool arm32=false;
 #ifdef SYNTREL_LLVM_ARM
     arm32=portable && triple.getArch()==llvm::Triple::arm &&
@@ -160,8 +160,8 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         triple.getEnvironment()==llvm::Triple::GNU && triple.isOSBinFormatELF();
 #endif
     const bool linuxElf=portable && triple.isOSLinux() && triple.isOSBinFormatELF();
-    const bool x86=linuxElf && triple.getArch()==llvm::Triple::x86 &&
-        triple.getArchName()=="i686" && triple.getEnvironment()==llvm::Triple::GNU;
+    const bool x86=triple.getArch()==llvm::Triple::x86 && triple.getArchName()=="i686" &&
+        ((linuxElf && triple.getEnvironment()==llvm::Triple::GNU) || (windows && triple.isWindowsGNUEnvironment()));
     bool linux64=false;
 #ifdef SYNTREL_LLVM_MIPS
     linux64=linuxElf && triple.isMIPS64() && triple.getEnvironment()==llvm::Triple::GNUABI64;
@@ -4476,10 +4476,10 @@ public:
         bodies();
         if (module_.getDataLayout().getPointerSizeInBits()==32 && process_) {
             if (entry_.float_runtime || entry_.capture_runtime)
-                throw Diagnostic("E_TARGET","32-bit Linux processes do not yet support float or process capture");
+                throw Diagnostic("E_TARGET","32-bit processes do not yet support float or process capture");
             if (process_limits_.blob_bytes==maximum_blob_bytes) process_limits_.blob_bytes=INT32_MAX-1;
             if (process_limits_.blob_bytes>INT32_MAX-1)
-                throw Diagnostic("E_LIMIT","32-bit Linux blob limit exceeds 2147483646 bytes");
+                throw Diagnostic("E_LIMIT","32-bit process blob limit exceeds 2147483646 bytes");
         } else if (module_.getTargetTriple().isMIPS32() &&
                    (entry_.float_runtime || entry_.io_runtime || entry_.files_runtime ||
                     entry_.capture_runtime || entry_.task_runtime))

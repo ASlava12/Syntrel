@@ -302,6 +302,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         include/lang/process_host.hpp include/lang/process_output.hpp include/lang/stack_bounds.hpp
         DESTINATION ${kit}/include/lang COMPONENT SDK)
     install(FILES "${PROJECT_SOURCE_DIR}/examples/working/file_copy.lsyn" tests/fixtures/tcp_echo.lsyn
+        "${PROJECT_SOURCE_DIR}/examples/working/join_args.lsyn" tests/fixtures/portable_tasks.lsyn
         DESTINATION share/syntrel/examples/portable COMPONENT SDK)
     include("${CMAKE_CURRENT_SOURCE_DIR}/sdk-tutorial.cmake")
     install(FILES "${PROJECT_SOURCE_DIR}/examples/working/fixed_add.lsyn"

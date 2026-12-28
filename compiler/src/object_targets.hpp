@@ -40,6 +40,8 @@ inline constexpr Target targets[] = {
 #endif
     {"windows-arm64", "aarch64-pc-windows-msvc"},
     {"windows-x64", "x86_64-pc-windows-msvc"},
+    {"windows-386", "i686-w64-windows-gnu"},
+    {"windows-arm64-gnu", "aarch64-w64-windows-gnu"},
     {"windows-x64-gnu", "x86_64-w64-windows-gnu"},
     {"android-arm64", "aarch64-linux-android24"},
     {"android-x64", "x86_64-linux-android24"},
@@ -52,6 +54,13 @@ inline std::string resolve(std::string_view name) {
     for (auto target:targets)
         if (target.name==name) return std::string(target.triple);
     return std::string(name);
+}
+
+// Standalone PE builds use Zig's MinGW runtime. Keep MSVC object profiles intact.
+inline std::string resolve_process(std::string_view name) {
+    if (name=="windows-x64") name="windows-x64-gnu";
+    if (name=="windows-arm64") name="windows-arm64-gnu";
+    return resolve(name);
 }
 
 inline void report(std::ostream& out,const NativeObject& object) {

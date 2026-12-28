@@ -433,6 +433,7 @@
 - Команда `syntrel build --target` с Zig собирает программы для linux-arm, linux-arm64, linux-mips, linux-mipsle и linux-x64. В SDK включены исходники runtime, примеры работы с файлами и TCP (ADR 812).
 - Добавлены linux-riscv64, linux-loong64 и linux-ppc64le для статических приложений Linux и функций с вызовом из C (ADR 813).
 - Добавлены linux-386, linux-mips64, linux-mips64le, linux-ppc64 и linux-s390x. Исправлена передача 32-битных аргументов в регистры при вызове среды выполнения (ADR 814).
+- Команда `syntrel build --target` собирает консольные .exe для windows-x64, windows-arm64 и windows-386. Поддерживаются Unicode в аргументах, параллельные задачи, диагностика и лимиты (ADR 815).
 
 ## 0.3.2 · 25 декабря 2026
 

@@ -1,8 +1,15 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <pthread.h>
 #include <sys/resource.h>
+#endif
 #if defined(__linux__) && !defined(__GLIBC__)
 #include <cstdio>
 #include <cstring>
@@ -48,10 +55,21 @@ inline void main_stack_bounds(std::uintptr_t& bottom,std::size_t& size) noexcept
 // The supported application targets have downward-growing stacks.
 // Query the executing thread, including workers with smaller stacks.
 inline std::uint64_t stack_floor(std::uint64_t frame) noexcept {
+#ifndef _WIN32
     auto self=pthread_self();
+#endif
     std::uintptr_t bottom=0;
     std::size_t size=0;
-#ifdef __APPLE__
+#ifdef _WIN32
+    // StackLimit moves when the guard page grows. Query the reservation
+    // containing this thread's local variable, including uncommitted pages.
+    MEMORY_BASIC_INFORMATION region{};
+    if (!VirtualQuery(&region,&region,sizeof region) || !region.AllocationBase) return UINT64_MAX;
+    bottom=reinterpret_cast<std::uintptr_t>(region.AllocationBase);
+    const auto here=reinterpret_cast<std::uintptr_t>(&region);
+    if (here<=bottom) return UINT64_MAX;
+    size=here-bottom;
+#elif defined(__APPLE__)
     const auto top=reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(self));
     size=pthread_get_stacksize_np(self);
     if (pthread_main_np()) {

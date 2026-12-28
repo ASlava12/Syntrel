@@ -51,7 +51,8 @@ def check_header(name, data):
                 return
         raise AssertionError("missing .MIPS.abiflags")
     elif name.startswith("windows-"):
-        assert struct.unpack_from("<H", data)[0] == (0xaa64 if arm else 0x8664)
+        machine = {"arm64": 0xaa64, "x64": 0x8664, "386": 0x14c}[name.split("-")[1]]
+        assert struct.unpack_from("<H", data)[0] == machine
     elif name.startswith(("linux-", "android-")):
         order = ">" if name in big_endian else "<"
         wide = name != "linux-386"
@@ -100,7 +101,7 @@ if len(sys.argv) > 3:
 else:
     extra.update(targets.keys() & elf.keys())
 assert set(targets) == extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
-                        for arch in ("arm64", "x64")} | {"windows-x64-gnu", "ios-arm64"}
+                        for arch in ("arm64", "x64")} | {"windows-x64-gnu", "windows-arm64-gnu", "windows-386", "ios-arm64"}
 source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
 with tempfile.TemporaryDirectory() as d:
     obj = Path(d) / "add.o"
@@ -175,8 +176,29 @@ with tempfile.TemporaryDirectory() as d:
         else:
             raise AssertionError("missing stack window")
 
+    tasks = tcp.with_name("portable_tasks.lsyn")
+    for name in sorted(n for n in targets if n.startswith("windows-")):
+        assert not run("emit-process", tasks, obj, name)
+        data = obj.read_bytes()
+        check_header(name, data)
+        assert b"syntrel_process_entry" in data and b"syntrel_tasks_managed" in data
+        # COFF stores long section names as offsets into the string table.
+        sections, _, table, symbols, optional_size = struct.unpack_from("<HIIIH", data, 2)
+        strings = table + 18 * symbols
+        for i in range(sections):
+            pos = 20 + optional_size + i * 40
+            label = data[pos:pos + 8].rstrip(b"\0")
+            if label.startswith(b"/") and data.startswith(b".lang_stack\0", strings + int(label[1:])):
+                size, offset = struct.unpack_from("<II", data, pos + 16)
+                assert size == 8 and 0 < struct.unpack_from("<Q", data, offset)[0] < 2**32
+                break
+        else:
+            raise AssertionError("missing COFF stack window")
+
     previous = obj.read_bytes()
-    for name in ("windows-x64", "linux-unknown", "ios-arm64"):
+    run("build", "--target", "windows-x64", "--output-timeout-ms", "1", tasks, obj, fail=True)
+    assert obj.read_bytes() == previous
+    for name in ("windows-x64", "windows-386", "windows-arm64", "linux-unknown", "ios-arm64"):
         run("build", "--target", name, tcp, obj, fail=True)
         assert obj.read_bytes() == previous
 

@@ -2398,7 +2398,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel start [--steps N] [file|directory] [arguments...]\n"
              <<"  syntrel start-jit [--steps N] [file|directory] [arguments...]\n"
-             <<"  syntrel build [-O0|-O2] [--steps N] [--target linux-ARCH] <file|directory> <executable>\n"
+             <<"  syntrel build [-O0|-O2] [--steps N] [--target <name>] <file|directory> <executable>\n"
              <<"  syntrel build [-O0|-O2] [--steps N] --session [--cache-bytes N] <file|directory> <executable>\n"
              <<"    In build --session, :opt -O0 or :opt -O2 changes optimization and rebuilds.\n"
              <<"    :trace on or :trace off rebuilds with or without caller locations.\n"
@@ -2428,7 +2428,7 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
-    if (command=="build") out<<"  --target accepts a linux-* name from syntrel targets and uses Zig for static linking.\n";
+    if (command=="build") out<<"  --target accepts linux-* and windows-* names from syntrel targets and uses Zig for linking.\n";
     if (command=="emit-object" || command=="emit-entry")
         out<<"  Use a name from 'syntrel targets' or an LLVM triple. The default is the host.\n"
              "  --report lists ABI, runtime requirements and undefined symbols. No linking is performed.\n";
@@ -2650,11 +2650,11 @@ int main(int argc,char** argv) {
                 std::string_view option=argv[first];
                 if (command=="build" && option=="--target") {
                     if (!build_target.empty() || ++first>=argc)
-                        throw Diagnostic("E_ARGUMENT","expected one --target linux-ARCH");
+                        throw Diagnostic("E_ARGUMENT","expected one --target name");
                     std::string_view name=argv[first];
-                    build_target=objects::resolve(name);
-                    if (!name.starts_with("linux-") || build_target==name)
-                        throw Diagnostic("E_TARGET","choose a linux-* name from syntrel targets");
+                    build_target=objects::resolve_process(name);
+                    if ((!name.starts_with("linux-") && !name.starts_with("windows-")) || build_target==name)
+                        throw Diagnostic("E_TARGET","choose a linux-* or windows-* name from syntrel targets");
                 } else if ((emit_process || command=="build") && option.starts_with("-O")) {
                     if (optimization) throw Diagnostic("E_ARGUMENT","duplicate optimization level");
                     optimization=parse_optimization(option);
@@ -2830,7 +2830,8 @@ int main(int argc,char** argv) {
             auto options=process_options;
             int output_index=entry?3:4;
             if (argc==output_index+2)
-                options.target=objects::resolve(argv[output_index+1]);
+                options.target=emit_process?objects::resolve_process(argv[output_index+1]):
+                                            objects::resolve(argv[output_index+1]);
             project.protect_output(argv[output_index]);
             std::ostringstream details;
             auto bytes=[&] {

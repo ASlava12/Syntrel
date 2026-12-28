@@ -203,10 +203,22 @@ std::optional<std::uint64_t> measured_size(const fs::path& path) {
 }
 // Zig supplies the target libc, C++ library and linker. All language runtime
 // code comes from the same sources used by the host compiler.
-void link_linux(const ProcessObject& artifact,const fs::path& output,bool timed) {
+void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed) {
     llvm::Triple target(artifact.target);
     std::string triple,cpu;
-    switch (target.getArch()) {
+    const bool windows=target.isOSWindows() && target.isWindowsGNUEnvironment();
+    if (windows) {
+        if (artifact.files_runtime)
+            throw Diagnostic("E_TARGET","Windows cross-build does not yet include files, stdin or TCP");
+        switch (target.getArch()) {
+        case llvm::Triple::x86: triple="x86-windows-gnu"; break;
+        case llvm::Triple::x86_64: triple="x86_64-windows-gnu"; break;
+        case llvm::Triple::aarch64: triple="aarch64-windows-gnu"; break;
+        default: throw Diagnostic("E_TARGET","unsupported Windows architecture: "+artifact.target);
+        }
+    } else if (!target.isOSLinux() || target.isAndroid()) {
+        throw Diagnostic("E_TARGET","expected a Linux or Windows executable target");
+    } else switch (target.getArch()) {
     case llvm::Triple::x86: triple="x86-linux-musl"; break;
     case llvm::Triple::systemz: triple="s390x-linux-musl"; break;
     case llvm::Triple::ppc64: triple="powerpc64-linux-musl"; break;
@@ -222,27 +234,26 @@ void link_linux(const ProcessObject& artifact,const fs::path& output,bool timed)
     case llvm::Triple::x86_64: triple="x86_64-linux-musl"; break;
     default: throw Diagnostic("E_TARGET","unsupported Linux architecture: "+artifact.target);
     }
-    if (!target.isOSLinux() || target.isAndroid())
-        throw Diagnostic("E_TARGET","expected a Linux executable target");
     if (artifact.float_runtime || artifact.capture_runtime)
         throw Diagnostic("E_TARGET","cross-build does not yet include float or process capture");
     auto zig=llvm::sys::findProgramByName("zig");
-    if (!zig) throw Diagnostic("E_TOOLCHAIN","Linux cross-build requires zig on PATH");
+    if (!zig) throw Diagnostic("E_TOOLCHAIN","cross-build requires zig on PATH");
 #ifdef LANG_INSTALLED_SDK
     const auto kit=sdk_root()/"share/syntrel/compiler";
 #else
     const fs::path kit=LANG_PORTABLE_ROOT;
 #endif
     TemporaryLink temp(output.parent_path());
-    const auto object=temp.path("program.o"),linked=temp.path("program");
+    const auto object=temp.path("program.o"),linked=temp.path(windows?"program.exe":"program");
     std::ofstream out(object,std::ios::binary);
     out.write(reinterpret_cast<const char*>(artifact.object.data()),static_cast<std::streamsize>(artifact.object.size()));
     out.close();
-    if (!out) throw Diagnostic("E_IO","cannot write temporary Linux object");
+    if (!out) throw Diagnostic("E_IO","cannot write temporary process object");
     std::vector<std::string> args{*zig,"c++","-target",triple,"-std=c++20","-Os","-static",
         "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-s","-I"+(kit/"include").string(),object.string()};
     // Avoid fixed load addresses for static x64 programs under translation.
-    if (target.getArch()==llvm::Triple::x86_64) args.insert(args.end(),{"-fPIE","-pie"});
+    if (windows) args.emplace_back("-municode");
+    else if (target.getArch()==llvm::Triple::x86_64) args.insert(args.end(),{"-fPIE","-pie"});
     // sequence.hpp uses a per-lane comparison mask, not a scalar bool.
     if (target.getArch()==llvm::Triple::ppc64 || target.getArch()==llvm::Triple::ppc64le)
         args.emplace_back("-faltivec-src-compat=gcc");
@@ -274,12 +285,12 @@ void link_linux(const ProcessObject& artifact,const fs::path& output,bool timed)
         std::ifstream messages(log,std::ios::binary);
         if (measured_size(log).value_or(0)>16384) messages.seekg(-16384,std::ios::end);
         if (messages.peek()!=std::char_traits<char>::eof()) std::cerr<<messages.rdbuf();
-        throw Diagnostic("E_LINK","Linux cross-link failed for "+artifact.target+
+        throw Diagnostic("E_LINK","cross-link failed for "+artifact.target+
             " (status "+std::to_string(status)+")"+(failure.empty()?"":": "+failure));
     }
     std::error_code ec;
     fs::rename(linked,output,ec);
-    if (ec) throw Diagnostic("E_IO","cannot publish Linux executable: "+ec.message());
+    if (ec) throw Diagnostic("E_IO","cannot publish executable: "+ec.message());
 }
 void link_artifact(const ProcessObject& artifact,const fs::path& output,
                    std::vector<const char*> symbols={},const char* launcher=LANG_PROCESS_LAUNCHER,ExecutableSession* session=nullptr,
@@ -573,7 +584,9 @@ BuildResult build_executable(const VerifiedModule& module,const SourceProject& p
     auto output=output_path(source,destination);
     if (!options.target.empty()) {
         if (cache) throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
-        link_linux(emit_process_object(module,options,source),output,options.process_limits.wall_ms!=0);
+        if (options.process_limits.output_timeout_ms && llvm::Triple(options.target).isOSWindows())
+            throw Diagnostic("E_TARGET","Windows cross-build does not support output timeouts");
+        link_cross(emit_process_object(module,options,source),output,options.process_limits.wall_ms!=0);
         return {};
     }
     const auto* launcher=options.process_limits.wall_ms?LANG_TIMED_LAUNCHER:LANG_PROCESS_LAUNCHER;

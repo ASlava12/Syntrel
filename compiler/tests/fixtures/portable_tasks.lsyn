@@ -1,0 +1,25 @@
+function depth(n: Int[32]) -> Int[32]:
+    if n == 0:
+        return 0
+    return depth(n - 1) + 1
+
+function measure(text: Text, n: Int[32]) -> Text:
+    val total: Int = 123456789012345678901234567890 + 42
+    val count = depth(n)
+    return f"{text} {count} {total}"
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() != 2:
+        return Ok(ExitStatus(2))
+    val n: Int[32] = if args[0] == "deep":
+        10000000
+    else:
+        12
+    val (left, right) = with val group = tasks.scope():
+        val first = group.spawn(() => measure(args[0], n))
+        val second = group.spawn(() => measure(args[1], 24))
+        (group.join(first), group.join(second))
+    console.write_line(left)?
+    console.write_line(right)?
+    return Ok(ExitStatus(0))
