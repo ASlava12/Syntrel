@@ -154,17 +154,22 @@ function helper(x: Int) -> Int:
         y = 12 - x
     return y
 """, "merged", "E_COUNTEREXAMPLE", "(-88, true)")
-    for body, reason in [
-        ("return x * x", "nonlinear"),
-        ("return x // 2", "not affine"),
-        ("return x % 2", "not affine"),
-        ("return 37 * x + 41 * y", "projection period"),
-        ("return (x * " + str(2**300) + ") * " + str(2**300), "coefficient"),
+    for body, reason, refutable in [
+        ("return x * x", "nonlinear", False),
+        ("return x // 2", "not affine", True),
+        ("return x % 2", "not affine", False),
+        ("return 37 * x + 41 * y", "projection period", True),
+        ("return (x * " + str(2**300) + ") * " + str(2**300), "coefficient", True),
     ]:
-        check(f"""function skip(x: Int, y: Int) -> Int:
+        code = f"""function skip(x: Int, y: Int) -> Int:
+    requires x >= 0
+    requires y >= 0
     ensures result >= 0
     {body}
-""", "skip", "E_PROOF_UNKNOWN", reason)
+"""
+        check(code, "skip", "E_PROOF_UNKNOWN", reason)
+        if refutable:
+            check(code.replace("    requires x >= 0\n", ""), "skip", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
     repeat = """function repeat_add(x: Int) -> Int:
     ensures result == 4 * x
@@ -179,7 +184,7 @@ function helper(x: Int) -> Int:
         check(repeat.replace("i < 4", f"i < {n}"), "repeat_add",
               "PROVED" if n == 4 else "E_COUNTEREXAMPLE")
     check(repeat.replace("i < 4", "i < 10000"), "repeat_add", "E_PROOF_UNKNOWN", "budget")
-    check(repeat.replace("i < 4", "i < x"), "repeat_add", "E_PROOF_UNKNOWN", "budget")
+    check(repeat.replace("i < 4", "i < x"), "repeat_add", "E_COUNTEREXAMPLE", "(1): E_POSTCONDITION")
     check(repeat.replace("i = 0", "i = x").replace("i < 4", "i < x + 4"), "repeat_add", "PROVED")
     check(repeat.replace("i += 1", "i += 1\n        if i == 3:\n            assert total != 12345"),
           "repeat_add", "E_COUNTEREXAMPLE", "(4115): E_ASSERT")
@@ -253,9 +258,10 @@ function sign(x: Int) -> Int:
               f"{size} admitted of {size}")
     check(bounded.replace("0 <= n and n <= 8", "n == -1 or n == 4"),
           "repeat", "E_COUNTEREXAMPLE", "(-1, -1)")
-    for guard in ("n >= 0 or n <= 8", "n <= 8", "n >= 0 and n <= 65536",
+    for guard in ("n >= 0 or n <= 8", "n <= 8",
                   "(n >= 0 and n <= 8) or n == x"):
-        check(bounded.replace("0 <= n and n <= 8", guard), "repeat", "E_PROOF_UNKNOWN")
+        check(bounded.replace("0 <= n and n <= 8", guard), "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(bounded.replace("n <= 8", "n <= 65536"), "repeat", "E_PROOF_UNKNOWN")
     guarded_range = """function guard(n: UInt[32]) -> UInt[32]:
     requires n + 1 > n
     requires n < 8
@@ -266,7 +272,7 @@ function sign(x: Int) -> Int:
     return y
 """
     # Narrowing with the second requires would hide overflow on UInt[32].max.
-    check(guarded_range, "guard", "E_PROOF_UNKNOWN")
+    check(guarded_range, "guard", "E_COUNTEREXAMPLE", "(4294967295): E_OVERFLOW")
     check(guarded_range.replace("    requires n + 1 > n\n", ""), "guard", "PROVED",
           "bounded inputs, exhaustive, 8 admitted of 8")
     check(guarded_range.replace("UInt[32]", "UInt[8]"), "guard", "E_COUNTEREXAMPLE", "E_OVERFLOW")
@@ -300,18 +306,18 @@ function helper(k: Int, value: Int) -> Int:
     check(unbounded.replace("range(n)", "range(n, 0, -1)"), "repeat", "PROVED", induction)
     check(unbounded.replace("y += x", "assert i < n\n        assert y == i * x\n        y += x"),
           "repeat", "PROVED", induction)
-    check(unbounded.replace("range(n)", "range(n + 1)"), "repeat", "E_PROOF_UNKNOWN")
-    check(unbounded.replace("range(n)", "range(0, n, 2)"), "repeat", "E_PROOF_UNKNOWN")
-    check(unbounded.replace("    requires 0 <= n\n", ""), "repeat", "E_PROOF_UNKNOWN")
-    check(unbounded.replace("0 <= n", "n < 0"), "repeat", "E_PROOF_UNKNOWN")
-    check(unbounded.replace("y += x", "assert i < n - 1\n        y += x"), "repeat", "E_PROOF_UNKNOWN")
-    check(unbounded.replace("y += x", "assert i * (i - 1) == 0\n        y += x"), "repeat", "E_PROOF_UNKNOWN")
+    check(unbounded.replace("range(n)", "range(n + 1)"), "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(unbounded.replace("range(n)", "range(0, n, 2)"), "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(unbounded.replace("    requires 0 <= n\n", ""), "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(unbounded.replace("0 <= n", "n < 0"), "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(unbounded.replace("y += x", "assert i < n - 1\n        y += x"), "repeat", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(unbounded.replace("y += x", "assert i * (i - 1) == 0\n        y += x"), "repeat", "E_COUNTEREXAMPLE", "E_ASSERT")
     check(unbounded.replace("y += x", "if i == 17:\n            break\n        y += x"),
-          "repeat", "E_PROOF_UNKNOWN")
-    check(unbounded.replace("var y = 0", "var y = 1"), "repeat", "E_PROOF_UNKNOWN")
-    check(unbounded.replace("y += x", "y += x + i * (i - 1)"), "repeat", "E_PROOF_UNKNOWN")
+          "repeat", "E_COUNTEREXAMPLE", "(18, 1): E_POSTCONDITION")
+    check(unbounded.replace("var y = 0", "var y = 1"), "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(unbounded.replace("y += x", "y += x + i * (i - 1)"), "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(unbounded.replace("y += x", "y += x + " + str(2**300) + " * " + str(2**300)),
-          "repeat", "E_PROOF_UNKNOWN")
+          "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check("""function gap(a: Int, b: Int, x: Int) -> Int:
     requires a <= b
     ensures result == (b - a) * x
@@ -333,8 +339,8 @@ function helper(k: Int, value: Int) -> Int:
     check(counter, "repeat", "PROVED", induction)
     check(counter.replace("i += 1", "i -= 1"), "repeat", "E_PROOF_UNKNOWN")
     check(counter.replace("i += 1", "i += 0"), "repeat", "E_PROOF_UNKNOWN")
-    check(counter.replace("i < n", "i <= n"), "repeat", "E_PROOF_UNKNOWN")
-    check(counter.replace("i += 1", "i += 1 + i * (i - 1)"), "repeat", "E_PROOF_UNKNOWN")
+    check(counter.replace("i < n", "i <= n"), "repeat", "E_COUNTEREXAMPLE", "(0, 1): E_POSTCONDITION")
+    check(counter.replace("i += 1", "i += 1 + i * (i - 1)"), "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     countdown = counter.replace("i = 0", "i = n").replace("i < n", "i > 0").replace("i += 1", "i -= 1")
     check(countdown, "repeat", "PROVED", induction)
     series = """function series(n: Int) -> Int:
@@ -350,7 +356,7 @@ function helper(k: Int, value: Int) -> Int:
           "series", "PROVED", induction)
     check(series.replace("2 * result == n * (n - 1)", "result == n * n").replace("total += i", "total += 2 * i + 1"),
           "series", "PROVED", induction)
-    check(series.replace("n - 1", "n + 1"), "series", "E_PROOF_UNKNOWN")
+    check(series.replace("n - 1", "n + 1"), "series", "E_COUNTEREXAMPLE", "(1): E_POSTCONDITION")
     check("""function fixed(n: Int) -> Int:
     requires n >= 0
     ensures result == n
@@ -359,6 +365,53 @@ function helper(k: Int, value: Int) -> Int:
         acc += 1
     return n
 """, "fixed", "E_PROOF_UNKNOWN")
+
+    # A sampled run can refute a contract, never establish it.
+    check(series.replace("total += i", "total += i + i * (i - 1)"),
+          "series", "E_COUNTEREXAMPLE", "(3): E_POSTCONDITION")
+    check("""function quotient(x: Int) -> Int:
+    requires x != 0
+    ensures result == result
+    return 100 // x
+""", "quotient", "E_PROOF_UNKNOWN", "not affine")
+    check("""function quotient(x: Int) -> Int:
+    ensures result == result
+    return 100 // (x - 37)
+""", "quotient", "E_COUNTEREXAMPLE", "(37): E_DIVIDE_ZERO")
+    check("""function narrow(x: Int[32]) -> Int[32]:
+    ensures result == result
+    return x * x
+""", "narrow", "E_COUNTEREXAMPLE", "(2147483647): E_OVERFLOW")
+    check("""function inner(x: Int) -> Int:
+    requires x != 19
+    return x * x
+
+function outer(x: Int) -> Int:
+    requires x > 0
+    ensures result >= 0
+    return inner(x)
+""", "outer", "E_COUNTEREXAMPLE", "(19): E_PRECONDITION")
+    check("""function pair(x: Int, y: Int) -> Int:
+    requires x > 5
+    requires y < -7
+    ensures result != -48
+    return x * y
+""", "pair", "E_COUNTEREXAMPLE", "(6, -8): E_POSTCONDITION")
+    check("""function conditional(x: Int, active: Bool) -> Int:
+    requires active
+    ensures result != 9
+    return x * x
+""", "conditional", "E_COUNTEREXAMPLE", "(3, true): E_POSTCONDITION")
+    check("""function distant(n: Int) -> Int:
+    requires n >= 0
+    ensures result == n
+    var y = 0
+    for i in range(n):
+        if i == 1000000:
+            break
+        y += 1
+    return y
+""", "distant", "E_PROOF_UNKNOWN", "range bounds")
 
     # Python supplies the expected weighted sum, independent of MIR cursors.
     weighted = """function scale(x: Int) -> Int:
@@ -375,8 +428,8 @@ function helper(k: Int, value: Int) -> Int:
         for delta in (0, 1):
             check(loop.replace("6 * x", f"({expected + delta}) * x"), "scale",
                   "E_COUNTEREXAMPLE" if delta else "PROVED")
-    check(weighted.replace("range(4)", "range(x)"), "scale", "E_PROOF_UNKNOWN", "range bounds")
-    check(weighted.replace("range(4)", "range(0, 4, x)"), "scale", "E_PROOF_UNKNOWN", "range bounds")
+    check(weighted.replace("range(4)", "range(x)"), "scale", "E_COUNTEREXAMPLE", "(1): E_POSTCONDITION")
+    check(weighted.replace("range(4)", "range(0, 4, x)"), "scale", "E_COUNTEREXAMPLE", "(0): E_ASSERT")
     check(weighted.replace("range(4)", "range(10000)"), "scale", "E_PROOF_UNKNOWN", "budget")
     check(weighted.replace("range(4)", "range(0, 4, 0)"), "scale", "E_COUNTEREXAMPLE", "E_ASSERT")
     guarded = """function guarded(x: Int) -> Int:
@@ -526,6 +579,13 @@ function total(x: Int) -> Int:
     return a + b + c + d
 """, "sum4", "PROVED")
     check("""function skip(a: Int, b: Int, c: Int) -> Int:
+    ensures result >= 0
+    return 3*a + 5*b + 7*c
+""", "skip", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check("""function skip(a: Int, b: Int, c: Int) -> Int:
+    requires a >= 0
+    requires b >= 0
+    requires c >= 0
     ensures result >= 0
     return 3*a + 5*b + 7*c
 """, "skip", "E_PROOF_UNKNOWN", "integral affine projection")

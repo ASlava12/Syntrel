@@ -189,7 +189,7 @@ def smoke(root, work):
     series_source.write_text(series, encoding="utf-8")
     assert b"polynomial loop induction" in run(cli, "prove", series_source, "series").stdout
     series_source.write_text(series.replace("total += i", "total += i + i * (i - 1)"), encoding="utf-8")
-    assert b"E_PROOF_UNKNOWN" in run(cli, "prove", series_source, "series", status=1).stderr
+    assert b"(3): E_POSTCONDITION" in run(cli, "prove", series_source, "series", status=1).stderr
     assert b"E_POSTCONDITION" in run(cli, "run", series_source, "series", "3", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",

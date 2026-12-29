@@ -188,6 +188,9 @@ class InputIntervals {
 
 public:
     explicit InputIntervals(const Function& f):fn(f) {}
+    bool excludes(Reg input,const Value& sample) {
+        return supported(sample) && !possible(input,extend(sample));
+    }
     std::vector<Value> domain(const Binding& p,std::size_t limit) {
         const auto& t=p.type;
         if (!t.is_integer() || t.bits>=512 || !fuel) return {};
@@ -762,61 +765,126 @@ public:
     }
 };
 
+// Coverage and counterexample search share the same executable semantics.
+// Only the entry's own failed require may discard a case.
+bool replay(const VerifiedModule& module,const Function& f,const std::vector<Value>& args,
+            const ExecutionLimits& limits) {
+    ExecutionMetrics metrics;
+    try {
+        interpret(module,f.name,args,limits,&metrics);
+        return true;
+    } catch (const Diagnostic& d) {
+        if (d.code=="E_PRECONDITION" && metrics.entry_precondition_failed) return false;
+        if (d.code!="E_PRECONDITION" && d.code!="E_POSTCONDITION" && d.code!="E_ASSERT" && d.code!="E_OVERFLOW" &&
+            d.code!="E_DIVIDE_ZERO" && d.code!="E_SHIFT")
+            unknown(d.span,d.code+" during verification");
+        std::string input;
+        for (const auto& arg:args) {
+            if (!input.empty()) input+=", ";
+            input+=arg.str();
+        }
+        throw Diagnostic("E_COUNTEREXAMPLE","counterexample ("+input+"): "+d.code+" "+d.what(),d.span,d.related);
+    }
 }
 
-std::string prove_contracts(const VerifiedModule& module,const Function& f) {
-    bool goal=false,arithmetic=false;
-    if (f.parameters.size()>16) unknown(f.span,"expected at most 16 inputs");
-    // Check the whole direct call graph before executing any case. A
-    // helper can contribute constants, arithmetic and obligations, but
-    // cannot supply a missing assertion or postcondition for the root.
-    std::vector<const Function*> reachable;
-    std::set<const Function*> active;
-    std::map<const Function*,unsigned> depths;
-    auto scan=[&](auto&& self,const Function& target,unsigned depth)->unsigned {
-        if (depth>32) unknown(target.span,"proof call depth exceeds 32");
-        if (auto found=depths.find(&target);found!=depths.end()) return found->second;
-        if (!active.insert(&target).second) unknown(target.span,"recursive proof call");
-        if (!scalar(target.result)) unknown(target.span,"expected a scalar result");
-        reachable.push_back(&target);
-        unsigned height=1;
-        for (const auto& p:target.parameters)
-            if (!scalar(p.type)) unknown(target.span,"only integer, Bool and Unit inputs are supported");
-        for (const auto& block:target.blocks) {
-            for (const auto& inst:block.instructions) {
-                if (!scalar(inst.result.type) && inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
-                    unknown(inst.span,"non-scalar operation");
-                switch (inst.op) {
-                case Op::IsVariant: case Op::VariantProject: case Op::Project:
-                    arithmetic=true;break;
-                case Op::Call:
-                    if (range_operation(module.function(inst.callee))) {arithmetic=true;break;}
-                    height=std::max(height,1+self(self,module.function(inst.callee),depth+1));
-                    if (height>32) unknown(inst.span,"proof call depth exceeds 32");
-                    break;
-                case Op::Assert: case Op::Ensure:
-                    if (&target==&f) goal=true;
-                    break;
-                case Op::Require: case Op::Constant: case Op::Not:
-                case Op::Equal: case Op::NotEqual: case Op::Less: case Op::Greater:
-                case Op::LessEqual: case Op::GreaterEqual: break;
-                case Op::Neg:
-                    if (!inst.result.type.is_big_integer()) arithmetic=true;
-                    break;
-                case Op::Add: case Op::Sub: case Op::Mul:
-                case Op::FloorDiv: case Op::Mod: case Op::BitNot: case Op::BitAnd:
-                case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr:
-                    arithmetic=true;break;
-                default: unknown(inst.span,"operation outside the scalar proof fragment");
-                }
+// These are probes, never a covering domain. Keep small witnesses first,
+// then machine limits and the neighborhoods of literals in reachable code.
+std::vector<Value> probes(const Type& type,const std::vector<const Function*>& reachable) {
+    if (type.kind==TypeKind::Bool) return {Value::boolean(false),Value::boolean(true)};
+    if (type.kind==TypeKind::Unit) return {Value::unit()};
+    if (type.bits>4096) return {};
+    using Int=llvm::APInt;
+    std::vector<Value> out;
+    auto add=[&](const Int& x) {
+        if (out.size()>=32) return;
+        if (type.is_fixed_integer() && !(type.is_signed()?x.isSignedIntN(type.bits):
+                                         !x.isNegative() && x.isIntN(type.bits))) return;
+        auto v=type.is_big_integer()?Value::big_integer(x):Value::integer(type,x.sextOrTrunc(type.bits));
+        if (std::find(out.begin(),out.end(),v)==out.end()) out.push_back(std::move(v));
+    };
+    for (int n:{0,1,-1,2,-2,3,-3,4}) add(Int(32,n,true));
+    if (type.is_fixed_integer()) {
+        auto top=Int::getOneBitSet(type.bits+2,type.bits-type.is_signed());
+        add(top-1);
+        add(top-2);
+        if (type.is_signed()) {add(-top);add(-top+1);}
+    }
+    for (const auto* target:reachable) for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
+        if (out.size()>=32) return out;
+        if (!inst.literal || inst.literal->type!=type) continue;
+        const auto& bits=inst.literal->bits;
+        if (bits.getBitWidth()>4096) continue;
+        auto width=bits.getBitWidth()+3;
+        auto x=type.is_signed()?bits.sext(width):bits.zext(width);
+        for (int sign:{1,-1}) {
+            if (sign<0 && !type.is_signed()) break;
+            auto n=sign>0?x:-x;
+            add(n);add(n+1);add(n-1);
+        }
+    }
+    return out;
+}
+
+void seek_counterexample(const VerifiedModule& module,const Function& f,
+                         const std::vector<const Function*>& reachable) {
+    InputIntervals prefix(f);
+    std::vector<std::vector<Value>> samples;
+    std::size_t longest=1;
+    for (const auto& p:f.parameters) {
+        auto& domain=samples.emplace_back(probes(p.type,reachable));
+        // Avoid spending the pair budget on known precondition failures.
+        std::erase_if(domain,[&](const Value& v){return prefix.excludes(p.id,v);});
+        if (domain.empty()) return;
+        longest=std::max(longest,domain.size());
+    }
+    ExecutionLimits limits;
+    limits.trace_calls=true;
+    limits.steps=4096;
+    limits.bigint_bits=std::min(limits.bigint_bits,4096u);
+    using Row=std::vector<std::size_t>;
+    std::set<Row> seen;
+    unsigned incomplete=0;
+    auto attempt=[&](const Row& row) {
+        if (seen.size()>=192 || incomplete>=8) return false;
+        if (!seen.insert(row).second) return true;
+        std::vector<Value> args;
+        for (std::size_t j=0;j<row.size();++j) args.push_back(samples[j][row[j]]);
+        try {
+            replay(module,f,args,limits);
+        } catch (const Diagnostic& d) {
+            if (d.code!="E_PROOF_UNKNOWN") throw;
+            ++incomplete;
+        }
+        return true;
+    };
+    // Vary one argument against the first two surviving defaults. Also
+    // vary all axes together, then cover pairs while budget remains.
+    for (std::size_t k=0;k<longest;++k) {
+        Row diagonal(samples.size());
+        for (std::size_t j=0;j<samples.size();++j)
+            if (k<samples[j].size()) diagonal[j]=k;
+        for (std::size_t base:{0,1}) {
+            Row row(samples.size());
+            for (std::size_t j=0;j<samples.size();++j) row[j]=base%samples[j].size();
+            for (std::size_t j=0;j<samples.size();++j) if (k<samples[j].size()) {
+                auto saved=row[j];
+                row[j]=k;
+                if (!attempt(row)) return;
+                row[j]=saved;
             }
         }
-        active.erase(&target);
-        depths.emplace(&target,height);
-        return height;
-    };
-    scan(scan,f,1);
-    if (!goal) unknown(f.span,"no ensures or assert to prove");
+        if (!attempt(diagonal)) return;
+    }
+    for (std::size_t a=0;a<samples.size();++a) for (std::size_t b=a+1;b<samples.size();++b) {
+        Row row(samples.size());
+        for (row[a]=1;row[a]<samples[a].size();++row[a])
+            for (row[b]=1;row[b]<samples[b].size();++row[b])
+                if (!attempt(row)) return;
+    }
+}
+
+std::string prove_scalar(const VerifiedModule& module,const Function& f,
+                         const std::vector<const Function*>& reachable,bool arithmetic) {
     // Keep exhaustive checking for small finite domains even when the
     // function uses operations outside the affine fragment.
     unsigned bits=0;
@@ -886,22 +954,7 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
             args.push_back(domain[index%domain.size()]);
             index/=domain.size();
         }
-        ExecutionMetrics metrics;
-        try {
-            interpret(module,f.name,args,limits,&metrics);
-            ++valid;
-        } catch (const Diagnostic& d) {
-            if (d.code=="E_PRECONDITION" && metrics.entry_precondition_failed) continue;
-            if (d.code!="E_PRECONDITION" && d.code!="E_POSTCONDITION" && d.code!="E_ASSERT" && d.code!="E_OVERFLOW" &&
-                d.code!="E_DIVIDE_ZERO" && d.code!="E_SHIFT")
-                unknown(d.span,d.code+" during verification");
-            std::string input;
-            for (const auto& arg:args) {
-                if (!input.empty()) input+=", ";
-                input+=arg.str();
-            }
-            throw Diagnostic("E_COUNTEREXAMPLE","counterexample ("+input+"): "+d.code+" "+d.what(),d.span,d.related);
-        }
+        if (replay(module,f,args,limits)) ++valid;
     }
     if (!valid) unknown(f.span,"requires excludes every input");
     const char* method=arithmetic?"exhaustive":"order representatives";
@@ -911,5 +964,68 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
     report<<"PROVED: scalar MIR contracts ("<<(specialized?"bounded inputs, ":"")<<method
           <<", "<<valid<<" admitted of "<<count<<")";
     return report.str();
+}
+
+}
+
+std::string prove_contracts(const VerifiedModule& module,const Function& f) {
+    bool goal=false,arithmetic=false;
+    if (f.parameters.size()>16) unknown(f.span,"expected at most 16 inputs");
+    // Check the whole direct call graph before executing any case. A
+    // helper can contribute constants, arithmetic and obligations, but
+    // cannot supply a missing assertion or postcondition for the root.
+    std::vector<const Function*> reachable;
+    std::set<const Function*> active;
+    std::map<const Function*,unsigned> depths;
+    auto scan=[&](auto&& self,const Function& target,unsigned depth)->unsigned {
+        if (depth>32) unknown(target.span,"proof call depth exceeds 32");
+        if (auto found=depths.find(&target);found!=depths.end()) return found->second;
+        if (!active.insert(&target).second) unknown(target.span,"recursive proof call");
+        if (!scalar(target.result)) unknown(target.span,"expected a scalar result");
+        reachable.push_back(&target);
+        unsigned height=1;
+        for (const auto& p:target.parameters)
+            if (!scalar(p.type)) unknown(target.span,"only integer, Bool and Unit inputs are supported");
+        for (const auto& block:target.blocks) {
+            for (const auto& inst:block.instructions) {
+                if (!scalar(inst.result.type) && inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
+                    unknown(inst.span,"non-scalar operation");
+                switch (inst.op) {
+                case Op::IsVariant: case Op::VariantProject: case Op::Project:
+                    arithmetic=true;break;
+                case Op::Call:
+                    if (range_operation(module.function(inst.callee))) {arithmetic=true;break;}
+                    height=std::max(height,1+self(self,module.function(inst.callee),depth+1));
+                    if (height>32) unknown(inst.span,"proof call depth exceeds 32");
+                    break;
+                case Op::Assert: case Op::Ensure:
+                    if (&target==&f) goal=true;
+                    break;
+                case Op::Require: case Op::Constant: case Op::Not:
+                case Op::Equal: case Op::NotEqual: case Op::Less: case Op::Greater:
+                case Op::LessEqual: case Op::GreaterEqual: break;
+                case Op::Neg:
+                    if (!inst.result.type.is_big_integer()) arithmetic=true;
+                    break;
+                case Op::Add: case Op::Sub: case Op::Mul:
+                case Op::FloorDiv: case Op::Mod: case Op::BitNot: case Op::BitAnd:
+                case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr:
+                    arithmetic=true;break;
+                default: unknown(inst.span,"operation outside the scalar proof fragment");
+                }
+            }
+        }
+        active.erase(&target);
+        depths.emplace(&target,height);
+        return height;
+    };
+    scan(scan,f,1);
+    if (!goal) unknown(f.span,"no ensures or assert to prove");
+    try {
+        return prove_scalar(module,f,reachable,arithmetic);
+    } catch (const Diagnostic& d) {
+        if (d.code=="E_PROOF_UNKNOWN") seek_counterexample(module,f,reachable);
+        throw;
+    }
 }
 }
