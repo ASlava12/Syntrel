@@ -1,0 +1,7 @@
+# std.list.zip_exact
+# соединить два списка в пары проверить длины strict zip equal length lists pair without truncation
+
+from std.list import zip_exact, LengthMismatch
+
+assert zip_exact(["Ира", "Лев"], [12, 9]) == Ok([("Ира", 12), ("Лев", 9)])
+assert zip_exact(["Ира", "Лев"], [12]) == Err(LengthMismatch(2, 1))

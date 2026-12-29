@@ -723,6 +723,8 @@ function square(
   values
 function get(borrow self: Self, key: K) -> Option[V]:
 Returns the stored value or None if the key is absent.
+LengthMismatch
+ZipError
 all
 any
 binary_search
@@ -751,8 +753,11 @@ sorted_by
 sorted_with
 try_fold
 try_map
+try_zip_with
 upper_bound
 upper_bound_by
+zip_exact
+zip_with
 function replace_at[T](inout values: List[T], index: UInt[64], replacement: T) -> T:
     effects [mutate]
 Replace an existing element without shifting its neighbors and return the old value.
@@ -863,6 +868,7 @@ repl([=[var counts = {"pear": 2}
 :complete # coun
 from std import list as tools
 :complete tools.try_
+:complete tools.zip
 :complete tools.sort
 tools.sorted([3, 1, 2])
 val words = ["abc"]
@@ -884,7 +890,7 @@ function noisy() -> Int:
 :reset
 :complete counts.ge
 :complete tools.try_
-]=] 0 "counts\nget\nput\njit\nreload\nreplace\nreset\nMap\nMapError\ntry_fold\ntry_map\nsorted\nsorted_by\nsorted_with\n[1, 2, 3]\nappend\nlength\nlabel\nscalar_length\nnoisy\n")
+]=] 0 "counts\nget\nput\njit\nreload\nreplace\nreset\nMap\nMapError\ntry_fold\ntry_map\ntry_zip_with\nzip_exact\nzip_with\nsorted\nsorted_by\nsorted_with\n[1, 2, 3]\nappend\nlength\nlabel\nscalar_length\nnoisy\n")
 
 # A changed invocation budget also applies to an already cached JIT cell.
 repl([=[:steps

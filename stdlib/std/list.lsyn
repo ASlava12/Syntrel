@@ -24,6 +24,42 @@ public function map[T, U](values: List[T], transform: (T) -> U effects []) -> Li
         output.append(transform(value))
     return output
 
+public struct LengthMismatch:
+    left: UInt[64]
+    right: UInt[64]
+
+public enum ZipError[E]:
+    Length(left: UInt[64], right: UInt[64])
+    Item(index: UInt[64], cause: E)
+
+## Combine equal-length lists in order. Check both lengths before calling combine.
+public function zip_with[T, U, V](borrow left: List[T], borrow right: List[U], combine: (T, U) -> V effects []) -> Result[List[V], LengthMismatch]:
+    val count = left.length()
+    if count != right.length():
+        return Err(LengthMismatch(count, right.length()))
+    var output: List[V] = []
+    for i in range(0 as UInt[64], count):
+        output.append(combine(left[i], right[i]))
+    return Ok(output)
+
+## Pair equal-length lists. Return both lengths instead of truncating either list.
+public function zip_exact[T, U](borrow left: List[T], borrow right: List[U]) -> Result[List[(T, U)], LengthMismatch]:
+    return zip_with(left, right, (a, b) => (a, b))
+
+## Check lengths first. Stop at the first failed pair with its zero-based index and cause.
+public function try_zip_with[T, U, V, E](borrow left: List[T], borrow right: List[U], combine: (T, U) -> Result[V, E] effects []) -> Result[List[V], ZipError[E]]:
+    val count = left.length()
+    if count != right.length():
+        return Err(ZipError.Length(count, right.length()))
+    var output: List[V] = []
+    for i in range(0 as UInt[64], count):
+        match combine(left[i], right[i]):
+            case Ok(value):
+                output.append(value)
+            case Err(cause):
+                return Err(ZipError.Item(i, cause))
+    return Ok(output)
+
 public function filter[T](values: List[T], predicate: (T) -> Bool effects []) -> List[T]:
     var output: List[T] = []
     for value in values:

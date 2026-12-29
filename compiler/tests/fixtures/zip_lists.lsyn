@@ -1,0 +1,51 @@
+from std.list import zip_exact, zip_with, try_zip_with, LengthMismatch, ZipError
+
+struct Span:
+    start: Int
+    stop: Int
+    width: Int = stop - start
+    invariant start <= stop
+
+struct Pair[A, B]:
+    left: A
+    right: B
+
+function unreachable(a: Int, b: Int) -> Int:
+    assert false
+    return 0
+
+function checked(a: Int, b: Int) -> Result[Int, Text]:
+    assert a != 99
+    if b < 0:
+        return Err("negative")
+    return Ok(a + b)
+
+val empty: List[Int] = []
+val words: List[Text] = []
+assert zip_exact(empty, words) == Ok([])
+assert zip_with(empty, empty, unreachable) == Ok([])
+assert try_zip_with(empty, empty, checked) == Ok([])
+assert zip_exact([1], words) == Err(LengthMismatch(1, 0))
+assert zip_exact(empty, ["x"]) == Err(LengthMismatch(0, 1))
+assert zip_with([1], [1, 2], unreachable) == Err(LengthMismatch(1, 2))
+assert zip_with([1, 2], [1], unreachable) == Err(LengthMismatch(2, 1))
+assert try_zip_with([99], [1, 2], checked) == Err(ZipError.Length(1, 2))
+assert try_zip_with([99, 2], [1], checked) == Err(ZipError.Length(2, 1))
+assert try_zip_with([2, 99], [-1, 2], checked) == Err(ZipError.Item(0, "negative"))
+assert try_zip_with([1, 2, 99], [3, -1, 4], checked) == Err(ZipError.Item(1, "negative"))
+assert try_zip_with([1, 2], [3, -1], checked) == Err(ZipError.Item(1, "negative"))
+assert try_zip_with([1, 2], [3, 4], checked) == Ok([4, 6])
+
+val names = ["Ира", "Лев", "Ира"]
+val scores = [2, 0, 5]
+assert zip_exact(names, scores) == Ok([("Ира", 2), ("Лев", 0), ("Ира", 5)])
+assert zip_with(names, scores, Pair) == Ok([Pair("Ира", 2), Pair("Лев", 0), Pair("Ира", 5)])
+val offset = 10
+assert zip_with(scores, scores, (a, b) => a + b + offset) == Ok([14, 10, 20])
+assert scores == [2, 0, 5]
+assert zip_with([3, 7], [5, 9], Span) == Ok([Span(3, 5, 2), Span(7, 9, 2)])
+assert try_zip_with([3, 7], [5, 9], Span.try_create) == Ok([Span(3, 5, 2), Span(7, 9, 2)])
+assert try_zip_with([3, 7], [5, 6], Span.try_create) == Err(ZipError.Item(1, ConstructionError.InvariantViolation))
+
+val nested: List[Option[Int]] = [Some(1), None]
+assert zip_exact(nested, [true, false]) == Ok([(Some(1), true), (None, false)])

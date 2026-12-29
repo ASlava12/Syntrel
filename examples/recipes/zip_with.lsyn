@@ -1,0 +1,11 @@
+# std.list.zip_with
+# собрать структуры из двух списков объединить столбцы combine two lists into rows zip with constructor
+
+from std.list import zip_with
+
+struct Score:
+    name: Text
+    points: Int
+
+val rows = zip_with(["Ира", "Лев"], [12, 9], Score)
+assert rows == Ok([Score("Ира", 12), Score("Лев", 9)])

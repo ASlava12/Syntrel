@@ -1,0 +1,12 @@
+# std.list.try_zip_with
+# проверить пары списков индекс ошибки validate paired columns first error index try zip with
+
+from std.list import try_zip_with, ZipError
+
+function divide(a: Int, b: Int) -> Result[Int, Text]:
+    if b == 0:
+        return Err("zero")
+    return Ok(a // b)
+
+assert try_zip_with([8, 9], [2, 0], divide) == Err(ZipError.Item(1, "zero"))
+assert try_zip_with([8], [2, 3], divide) == Err(ZipError.Length(1, 2))

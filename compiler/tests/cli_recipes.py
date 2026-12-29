@@ -50,6 +50,10 @@ with tempfile.TemporaryDirectory() as work:
                        ("bounded grouping", "std.collections.group_by_bounded"),
                        ("контрольная сумма", "std.checksum.crc32"),
                        ("crc-32 checksum", "std.checksum.crc32"),
+                       ("соединить два списка в пары", "std.list.zip_exact"),
+                       ("strict zip", "std.list.zip_exact"),
+                       ("собрать структуры из двух списков", "std.list.zip_with"),
+                       ("validate paired columns", "std.list.try_zip_with"),
                        ("бинарный поиск", "std.list.binary_search"),
                        ("resolve relative link", "std.uri.resolve")]:
         result = run("find", "--tsv", term).stdout
@@ -67,6 +71,38 @@ with tempfile.TemporaryDirectory() as work:
 
     for body in bodies.values():
         check(body)
+
+    check((Path(__file__).parent / "fixtures/zip_lists.lsyn").read_text())
+    source.write_text("from std.list import zip_exact\nval rows = zip_exact([1], [2])\n")
+    assert "E_MUST_USE" in run("check", source, status=1).stderr
+    source.write_text("""from std.list import zip_with
+function combine(a: Int, b: Int) -> Int:
+    return Shared(a + b).get()
+assert zip_with([1], [2], combine) == Ok([3])
+""")
+    assert "E_EFFECT" in run("check", source, status=1).stderr
+
+    # Independent reference, including repeated elements and asymmetric pairs.
+    left = [(i * 13 + 7) % 97 for i in range(257)]
+    right = [(i * 17 + 3) % 83 for i in range(257)]
+    check(f"""from std.list import zip_exact, zip_with
+val left = {left}
+val right = {right}
+assert zip_exact(left, right) == Ok({list(zip(left, right))})
+assert zip_with(left, right, (a, b) => 100 * a + b) == Ok({[100 * a + b for a, b in zip(left, right)]})
+""")
+    # Keep the amount of list work bounded even for a long pair of lists.
+    check("""from std.list import zip_exact, zip_with, try_zip_with, collect
+function safe(a: Int, b: Int) -> Result[Int, Bool]:
+    return Ok(a + b)
+val a = collect(range(0, 4096))
+val b = collect(range(4096, 8192))
+val sums = zip_with(a, b, (x, y) => x + y).value_or([])
+assert sums.length() == 4096 and sums[4095] == 12286
+assert try_zip_with(a, b, safe) == Ok(sums)
+val pairs = zip_exact(a, b).value_or([])
+assert pairs[4095] == (4095, 8191)
+""", "--steps", "5000000", "--list-work-bytes", "8388608")
 
     # Exercise the entire CRC lookup table and nonzero continuation states.
     data = bytearray()
