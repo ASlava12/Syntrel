@@ -534,13 +534,69 @@ extend Records:
                     self.chunk = b""
                     self.offset = 0
 
+## Incremental decoder for caller-supplied chunks. Create one per stream with LengthPrefixed.buffer().
+public struct LengthBuffer:
+    module width: UInt[64]
+    module max_bytes: UInt[64]
+    module little_endian: Bool
+    module var prefix: Bytes = b""
+    module var body: BlockBuffer = BlockBuffer(0)
+
+extend LengthBuffer:
+    ## True at a record boundary. A nonempty buffer at EOF means a truncated record.
+    function is_empty(borrow self: Self) -> Bool:
+        return self.prefix.is_empty()
+
+    ## Return any partial record, including the length field, and reset.
+    function take_buffered(inout self: Self) -> Bytes:
+        val data = b"".join([self.prefix] + self.body.parts)
+        self.prefix = b""
+        self.body = BlockBuffer(0)
+        return data
+
+    ## Return one payload and the unused suffix. TooLong leaves the buffer unchanged.
+    function push(inout self: Self, chunk: Bytes) -> Result[Option[(Bytes, Bytes)], FrameError]:
+        match self.push_at(chunk)?:
+            case None:
+                return Ok(None)
+            case Some((payload, next)):
+                return Ok(Some((payload, chunk[next:])))
+
+    ## Return one payload and the absolute offset after it. None retains all supplied bytes.
+    function push_at(inout self: Self, chunk: Bytes, start: UInt[64] = 0) -> Result[Option[(Bytes, UInt[64])], FrameError]:
+        if start >= chunk.byte_length():
+            return Ok(None)
+        var offset = start
+        if self.prefix.byte_length() < self.width:
+            val need = self.width - self.prefix.byte_length()
+            if chunk.byte_length() - offset < need:
+                self.prefix = self.prefix + chunk[offset:]
+                return Ok(None)
+            val prefix = self.prefix + chunk[offset:offset + need]
+            offset += need
+            var size: UInt[64] = 0
+            for i in range(0 as UInt[64], self.width):
+                val index = if self.little_endian:
+                    self.width - 1 - i
+                else:
+                    i
+                size = size * 256 + (prefix[index] as UInt[64])
+            if size > self.max_bytes:
+                return Err(FrameError.TooLong)
+            self.prefix = prefix
+            self.body = BlockBuffer(size)
+        if case Some((payload, next)) = push_block_at(inout self.body, chunk, offset):
+            self.prefix = b""
+            self.body = BlockBuffer(0)
+            return Ok(Some((payload, next)))
+        return Ok(None)
+
 ## Binary records with a fixed-width unsigned payload length, big-endian by default.
 public struct LengthPrefixed:
     width: UInt[64] = 4
     max_bytes: UInt[64] = ~0
     little_endian: Bool = false
-    module var prefix: Bytes = b""
-    module var body: BlockBuffer = BlockBuffer(0)
+    module var pending: LengthBuffer = LengthBuffer(width, max_bytes, little_endian)
     module var chunk: Bytes = b""
     module var offset: UInt[64] = 0
     module var eof: Bool = false
@@ -586,11 +642,14 @@ extend LengthPrefixed:
         val header = self.encode_length(payload.byte_length())?
         return Ok(header + payload)
 
+    ## Create an independent, empty decoder with the same wire format and payload limit.
+    function buffer(borrow self: Self) -> LengthBuffer:
+        return LengthBuffer(self.width, self.max_bytes, self.little_endian)
+
     ## Return unconsumed input, including a partial or rejected length field.
     function take_buffered(inout self: Self) -> Bytes:
-        val data = b"".join([self.prefix] + self.body.parts + [self.chunk[self.offset:]])
-        self.prefix = b""
-        self.body = BlockBuffer(0)
+        val data = b"".join([self.pending.prefix] + self.pending.body.parts + [self.chunk[self.offset:]])
+        self.pending = self.buffer()
         self.chunk = b""
         self.offset = 0
         return data
@@ -598,8 +657,6 @@ extend LengthPrefixed:
     ## Read a payload without its length field. Empty payloads are distinct from EOF.
     function read[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[Bytes], RecordError[E]]:
         while true:
-            if self.body.width > self.max_bytes:
-                return Err(RecordError::[E].TooLong)
             if self.offset == self.chunk.byte_length():
                 self.chunk = b""
                 self.offset = 0
@@ -609,33 +666,17 @@ extend LengthPrefixed:
                     else:
                         self.eof = true
                 if self.eof:
-                    if self.prefix.is_empty():
+                    if self.pending.is_empty():
                         return Ok(None)
                     return Err(RecordError::[E].Incomplete)
-            if self.prefix.byte_length() < self.width:
-                val need = self.width - self.prefix.byte_length()
-                if self.chunk.byte_length() - self.offset < need:
-                    self.prefix = self.prefix + self.chunk[self.offset:]
-                    self.offset = self.chunk.byte_length()
-                    continue
-                self.prefix = self.prefix + self.chunk[self.offset:self.offset + need]
-                self.offset += need
-                var size: UInt[64] = 0
-                for i in range(0 as UInt[64], self.width):
-                    val index = if self.little_endian:
-                        self.width - 1 - i
-                    else:
-                        i
-                    size = size * 256 + (self.prefix[index] as UInt[64])
-                self.body = BlockBuffer(size)
-                if size > self.max_bytes:
+            match self.pending.push_at(self.chunk, self.offset):
+                case Err(_):
                     return Err(RecordError::[E].TooLong)
-            if case Some((payload, next)) = push_block_at(inout self.body, self.chunk, self.offset):
-                self.prefix = b""
-                self.body = BlockBuffer(0)
-                self.offset = next
-                return Ok(Some(payload))
-            self.offset = self.chunk.byte_length()
+                case Ok(Some((payload, next))):
+                    self.offset = next
+                    return Ok(Some(payload))
+                case Ok(None):
+                    self.offset = self.chunk.byte_length()
 
 ## Sequential chunks starting at a byte offset in a stable or append-only file.
 ## Each read reopens the path. Do not replace or truncate it between reads.

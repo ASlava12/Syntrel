@@ -94,6 +94,25 @@ function main() -> Result[Unit]:
             stdout.write_bytes(item + b"\n")?
     return Ok(())
 '''.replace("PATH", str(binary)), [(b"", 0, data.replace(b"\r\n", b"\n"))])
+    # Feed fragments to the decoder directly and compare every frame with
+    # lengths produced independently of the Syntrel reader.
+    records = [b"", b"\x00\xff", bytes(range(256)), b"z", b""] * 4
+    binary.write_bytes(b"".join(len(r).to_bytes(3, "little") + r for r in records))
+    modes(r'''from std import reader
+@entry
+function main() -> Result[Unit]:
+    val format = reader.LengthPrefixed(width = 3, max_bytes = 256, little_endian = true)
+    for width in [1 as UInt[64], 2, 13, 4096]:
+        var decoder = format.buffer()
+        for result in files.chunks("PATH", width):
+            val data = result?
+            var start: UInt[64] = 0
+            while case Some((item, next)) = decoder.push_at(data, start)?:
+                stdout.write_bytes(item + b"\n")?
+                start = next
+        assert decoder.is_empty()
+    return Ok(())
+'''.replace("PATH", str(binary)), [(b"", 0, b"".join(r + b"\n" for r in records) * 4)])
     # One MiB on disk, but only 16 KiB of live logical Text/Bytes payload.
     # The 1023-byte reads drift across all 1024 possible record boundaries.
     binary.write_bytes((b"\xff" + b"a" * 1020 + b"\0\r\n") * 1024)

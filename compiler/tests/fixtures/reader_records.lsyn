@@ -61,6 +61,51 @@ function check_encoding() -> Result[Unit]:
             assert frames.read(inout source)? == None
     return Ok(())
 
+function check_push() -> Result[Unit]:
+    val format = reader.LengthPrefixed(width = 2, max_bytes = 3)
+    val raw = format.encode(b"a\x00b")? + format.encode(b"")? + format.encode(b"\xff")?
+    for i in range(0 as UInt[64], raw.byte_length() + 1):
+        for j in range(i, raw.byte_length() + 1):
+            var decoder = format.buffer()
+            var output: List[Bytes] = []
+            for part in [raw[:i], raw[i:j], raw[j:]]:
+                val chunk = b"skip" + part
+                var offset: UInt[64] = 4
+                while case Some((payload, next)) = decoder.push_at(chunk, offset)?:
+                    assert offset < next and next <= chunk.byte_length()
+                    offset = next
+                    output.append(payload)
+            assert output == [b"a\x00b", b"", b"\xff"]
+            assert decoder.is_empty()
+
+    var decoder = format.buffer()
+    assert decoder.push(b"\x00")? == None
+    assert not decoder.is_empty()
+    assert decoder.push_at(b"abc", ~0)? == None
+    assert decoder.push(b"\x04bad!") == Err(FrameError.TooLong)
+    assert decoder.push(b"\x04bad!") == Err(FrameError.TooLong)
+    assert decoder.push(b"\x02a")? == None
+    var snapshot = decoder
+    assert decoder.push(b"brest")? == Some((b"ab", b"rest"))
+    assert decoder.is_empty()
+    assert snapshot.take_buffered() == b"\x00\x02a"
+    assert snapshot.is_empty()
+    assert snapshot.push(b"\x00\x00")? == Some((b"", b""))
+
+    var frames = reader.LengthPrefixed(2, little_endian = true)
+    var source = Feed([b"\x01\x00a\x01", b"\x00b"], fail_at = 2)
+    assert frames.read(inout source)? == Some(b"a")
+    assert frames.read(inout source) == Err(RecordError::[Text].Read("again"))
+    var other = frames.buffer()
+    assert other.is_empty()
+    assert other.push(b"\x01\x00c!")? == Some((b"c", b"!"))
+    assert frames.read(inout source)? == Some(b"b")
+    var short = Feed([b"\x00", b"\x04bad!"])
+    var limited = reader.LengthPrefixed(2, max_bytes = 3)
+    assert limited.read(inout short) == Err(RecordError::[Text].TooLong)
+    assert limited.take_buffered() == b"\x00\x04bad!"
+    return Ok(())
+
 function check_lengths() -> Result[Unit]:
     var src = Feed([b"\x00\x00\x00\x01a"])
     var rows = reader.LengthPrefixed()
@@ -122,6 +167,7 @@ function main() -> Result[Unit]:
     check_boundaries()?
     check_lengths()?
     check_encoding()?
+    check_push()?
     assert reader.records(b"") == Err(FrameError.EmptySeparator)
     assert reader.records(b"::", max_bytes = 1) == Err(FrameError.TooLong)
     var src = Feed([b"one\r", b"\ntwo\r\n\r\n", b"tail"], fail_at = 2)
