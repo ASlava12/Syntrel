@@ -31,5 +31,25 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert mqtt.scan(raw, 132) == Err(mqtt.Fault.InvalidStart)
     assert mqtt.encode(mqtt.Packet(mqtt.Header(3, 0, 127), body)) == None
     assert mqtt.encode(mqtt.Packet(mqtt.Header(12, 1, 0), b"")) == None
+    var frames = mqtt.Decoder(max_body = 128)
+    for split in range(0 as UInt[64], raw.byte_length()):
+        assert frames.push_at(raw[:split]) == Ok(None)
+        assert frames.is_empty() == (split == 0)
+        val chunk = b"!" + raw[split:] + request
+        val next = 132 - split
+        assert frames.push_at(chunk, 1) == Ok(Some((publish, next)))
+        assert frames.push_at(chunk, next) == Ok(Some((ping, chunk.byte_length())))
+        assert frames.is_empty()
+    assert frames.push_at(b"\xc0") == Ok(None)
+    assert frames.push_at(b"\x00") == Ok(Some((ping, 1)))
+    for i in range(0 as UInt[64], 130 as UInt[64]):
+        assert frames.push_at(raw[i:i + 1]) == Ok(None)
+    assert frames.push_at(raw[130:]) == Ok(Some((publish, 1)))
+    var small = mqtt.Decoder(127)
+    assert small.push_at(request + raw) == Ok(Some((ping, 2)))
+    assert small.push_at(raw[:3]) == Err(mqtt.Fault.TooLarge)
+    for bad in [b"\xc0\x01", b"\xd0\x80\x00", b"\x30\x80\x80\x80\x80", b"\x38", b"\x00"]:
+        var decoder = mqtt.Decoder()
+        assert decoder.push_at(bad) == Err(mqtt.Fault.InvalidHeader)
     stdout.write_bytes(raw + request)?
     return Ok(ExitStatus(0))

@@ -1,0 +1,34 @@
+from std.reader import UlebError
+
+@derive(LengthPrefix)
+struct Small:
+    @uleb128
+    n: UInt[8]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val initial = decoder_Small(max_bytes = 193)
+    # Compare one-shot and incremental reads for every two-byte input.
+    for i in range(0 as UInt[32], 65536 as UInt[32]):
+        val raw = i.to_be_bytes()[2:]
+        var d = initial
+        val got = d.push_at(raw)
+        match scan_frame_Small(raw, max_bytes = 193):
+            case Ok(value):
+                assert got == Ok(value)
+            case Err(SmallReadError.InvalidSize):
+                assert got == Err(UlebError.InvalidSize)
+                assert d.is_empty()
+            case Err(SmallReadError.TooLarge):
+                assert got == Err(UlebError.TooLong)
+                assert d.is_empty()
+            case Err(_):
+                ignore got
+                return Ok(ExitStatus(1))
+        var split = initial
+        match split.push_at(raw[:1]):
+            case Ok(None):
+                assert split.push_at(raw, 1) == got
+            case other:
+                assert other == got
+    return Ok(ExitStatus(0))

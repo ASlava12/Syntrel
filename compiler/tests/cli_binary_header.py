@@ -27,6 +27,10 @@ with tempfile.TemporaryDirectory() as work:
     modes(examples / "edge/http/websocket/session_check.lsyn",
           options=("--list-work-bytes", "262144"))
     modes(Path(__file__).resolve().parent / "fixtures/binary_header.lsyn")
+    modes(Path(__file__).resolve().parent / "fixtures/uleb_frames.lsyn")
+    pairs = Path(__file__).resolve().parent / "fixtures/uleb_pairs.lsyn"
+    subprocess.run([cli, "build", "-O2", pairs, tmp / "pairs"], check=True)
+    subprocess.run([tmp / "pairs"], check=True)
     case = tmp / "case.lsyn"
     # Independent byte vectors for every supported width and byte order.
     headers = ["module prefixes\nconst binary_length_reader = 7\n"]
@@ -83,7 +87,7 @@ with tempfile.TemporaryDirectory() as work:
     modes(case)
 
     for fields in ["n: Int[32]", "n: UInt[7]", "n: UInt[72]", "n: UInt[32]\n    m: UInt[8]",
-                   "@uleb128\n    n: UInt[32]", "@prefix_int\n    n: UInt[32]", "n: Bytes"]:
+                   "@uleb128\n    @little_endian\n    n: UInt[32]", "@prefix_int\n    n: UInt[32]", "n: Bytes"]:
         case.write_text(f"@derive(LengthPrefix)\nstruct Bad:\n    {fields}\n")
         result = subprocess.run([cli, "check", case], capture_output=True)
         assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)
@@ -651,7 +655,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
 
     # At every declared width the final group must reject the first
     # excess payload bit (or a continuation when all seven bits fit).
-    declarations, checks = [], []
+    declarations, checks = ["from std.reader import UlebLengthBuffer, UlebError\n"], []
     expected = bytearray()
     for width in range(1, 65):
         name = f"U{width}"
@@ -664,6 +668,10 @@ function main() -> Result[ExitStatus, ConsoleError]:
     val raw{width} = encode_{name}(top{width}).value_or(b"")
     assert scan_{name}(raw{width}) == Ok(Some((top{width}, {len(raw)})))
     assert scan_{name}(b"{invalid}") == Err({name}ReadError.InvalidSize)
+    var frames{width} = UlebLengthBuffer({width}, 0)
+    assert frames{width}.push(b"{invalid}") == Err(UlebError.InvalidSize)
+    assert frames{width}.push(raw{width}) == Err(UlebError.TooLong)
+    assert frames{width}.is_empty()
     stdout.write_bytes(raw{width})?
 ''')
     case.write_text("".join(declarations) + "@entry\nfunction main() -> Result[ExitStatus, ConsoleError]:\n"

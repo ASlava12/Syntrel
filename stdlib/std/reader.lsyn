@@ -642,6 +642,86 @@ extend TaggedLengthBuffer:
             case Some((payload, next)):
                 return Ok(Some((payload, chunk[next:])))
 
+public enum UlebError:
+    InvalidMagic
+    InvalidSize
+    TooLong
+
+## Canonical unsigned LEB128 length, optionally preceded by a fixed signature.
+public struct UlebLengthBuffer:
+    bits: UInt[64] = 64
+    max_bytes: UInt[64] = ~0
+    magic: Bytes = b""
+    module var matched: UInt[64] = 0
+    module var prefix: Bytes = b""
+    module var value: UInt[64] = 0
+    module var body: BlockBuffer = BlockBuffer(0)
+    invariant bits >= 1 and bits <= 64
+
+extend UlebLengthBuffer:
+    function is_empty(borrow self: Self) -> Bool:
+        return self.matched == 0 and self.prefix.is_empty()
+
+    function take_buffered(inout self: Self) -> Bytes:
+        val data = b"".join([self.magic[:self.matched], self.prefix] + self.body.parts)
+        self.matched = 0
+        self.prefix = b""
+        self.value = 0
+        self.body = BlockBuffer(0)
+        return data
+
+    ## Reject the whole call on error. Keep at most ten bytes of length.
+    function push_at(inout self: Self, chunk: Bytes, start: UInt[64] = 0) -> Result[Option[(Bytes, UInt[64])], UlebError]:
+        if start >= chunk.byte_length():
+            return Ok(None)
+        var offset = start
+        var matched = self.matched
+        while matched < self.magic.byte_length() and offset < chunk.byte_length():
+            if self.magic[matched] != chunk[offset]:
+                return Err(UlebError.InvalidMagic)
+            matched += 1
+            offset += 1
+        if self.body.width == 0:
+            val first = offset
+            var size = self.value
+            var shift = self.prefix.byte_length() * 7
+            while true:
+                if offset == chunk.byte_length():
+                    self.matched = matched
+                    self.prefix = self.prefix + chunk[first:]
+                    self.value = size
+                    return Ok(None)
+                val octet = chunk[offset] as UInt[64]
+                val left = self.bits - shift
+                # The last group must fit and cannot request another byte.
+                if (left <= 7 and octet >= ((1 as UInt[64]) << left)) or (shift != 0 and octet == 0):
+                    return Err(UlebError.InvalidSize)
+                size = size | ((octet & 127) << shift)
+                offset += 1
+                if octet < 128:
+                    break
+                shift += 7
+            val width = self.prefix.byte_length() + (offset - first)
+            if size > self.max_bytes or width > ~matched or size > ~matched - width:
+                return Err(UlebError.TooLong)
+            self.matched = matched
+            self.prefix = self.prefix + chunk[first:offset]
+            self.body = BlockBuffer(size)
+        if case Some((payload, next)) = push_block_at(inout self.body, chunk, offset):
+            self.matched = 0
+            self.prefix = b""
+            self.value = 0
+            self.body = BlockBuffer(0)
+            return Ok(Some((payload, next)))
+        return Ok(None)
+
+    function push(inout self: Self, chunk: Bytes) -> Result[Option[(Bytes, Bytes)], UlebError]:
+        match self.push_at(chunk)?:
+            case None:
+                return Ok(None)
+            case Some((payload, next)):
+                return Ok(Some((payload, chunk[next:])))
+
 ## Binary records with a fixed-width unsigned payload length, big-endian by default.
 public struct LengthPrefixed:
     width: UInt[64] = 4

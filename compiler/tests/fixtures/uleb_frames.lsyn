@@ -1,0 +1,63 @@
+from std.reader import UlebError
+
+@derive(LengthPrefix)
+@magic(b"V1")
+struct Record:
+    @uleb128
+    length: UInt[28]
+
+@derive(LengthPrefix)
+struct Tiny:
+    @uleb128
+    n: UInt[1]
+
+@derive(LengthPrefix)
+struct Wide:
+    @uleb128
+    n: UInt[64]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    assert frame_Tiny(b"x") == Some(b"\x01x")
+    assert frame_Tiny(b"xx") == None
+    var tiny = decoder_Tiny()
+    assert tiny.push(b"\x02") == Err(UlebError.InvalidSize)
+    assert tiny.push(b"\x80") == Err(UlebError.InvalidSize)
+    assert tiny.push(b"\x00x") == Ok(Some((b"", b"x")))
+    var data = b"x"
+    for i in range(0, 14):
+        data = data + data
+    var frames = decoder_Record(16384)
+    for (count, prefix) in [(0 as UInt[64], b"\x00"), (127, b"\x7f"), (128, b"\x80\x01"), (16383, b"\xff\x7f"), (16384, b"\x80\x80\x01")]:
+        val body = data[:count]
+        val packet = b"V1" + prefix + body
+        assert frame_Record(body) == Some(packet)
+        assert scan_frame_Record(packet) == Ok(Some((body, packet.byte_length())))
+        for i in range(0 as UInt[64], prefix.byte_length() + 2):
+            assert frames.push(packet[:i]) == Ok(None)
+            assert frames.take_buffered() == packet[:i]
+            assert frames.push(packet[:i]) == Ok(None)
+            val chunk = b"!" + packet[i:] + b"V1\x00"
+            val next = chunk.byte_length() - 3
+            assert frames.push_at(chunk, 1) == Ok(Some((body, next)))
+            assert frames.push_at(chunk, next) == Ok(Some((b"", chunk.byte_length())))
+            assert frames.is_empty()
+    assert frames.push(b"V") == Ok(None)
+    assert frames.push(b"2") == Err(UlebError.InvalidMagic)
+    assert frames.push(b"1\x80") == Ok(None)
+    assert frames.push(b"\x00") == Err(UlebError.InvalidSize)
+    assert frames.push(b"\x80\x02") == Err(UlebError.TooLong)
+    assert frames.push(b"\x01partial") == Ok(None)
+    assert frames.take_buffered() == b"V1\x80\x01partial"
+    assert frames.is_empty()
+    assert frames.push(b"V1\x80\x80\x80\x80") == Err(UlebError.InvalidSize)
+    assert frames.push(b"V1\x80\x80\x80\x00") == Err(UlebError.InvalidSize)
+    var wide = decoder_Wide()
+    val head = b"\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+    assert wide.push(head) == Ok(None)
+    assert wide.push(b"\x02") == Err(UlebError.InvalidSize)
+    assert wide.push(b"\x01") == Err(UlebError.TooLong)
+    assert wide.take_buffered() == head
+    assert wide.push(b"\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01") == Ok(None)
+    assert not wide.is_empty()
+    return Ok(ExitStatus(0))

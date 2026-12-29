@@ -124,12 +124,17 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const auto& type=field.type;
         const auto& opt=options.front();
         if (decl.fields.size()!=1 || type.kind!=TypeKind::Unsigned ||
-            type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64 || type.bits%8 ||
-            opt.extended || opt.uleb128 || opt.prefix_int)
-            throw Diagnostic("E_DERIVE","LengthPrefix requires one fixed-width UInt field of 1 to 8 whole bytes",field.span);
-        const auto width=std::to_string(type.bits/8);
-        framing="function decoder_"+name+"(max_bytes: UInt[64] = ~0) -> "+reader+".TaggedLengthBuffer:\n"
-              "    return "+reader+".LengthPrefixed("+width+", max_bytes, "+(opt.little?"true":"false")+").tagged("+signature+")\n";
+            type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64 || (!opt.uleb128 && type.bits%8) ||
+            opt.extended || opt.prefix_int)
+            throw Diagnostic("E_DERIVE","LengthPrefix requires one UInt field of 1 to 8 whole bytes or @uleb128 UInt[1..64]",field.span);
+        if (opt.uleb128) {
+            framing="function decoder_"+name+"(max_bytes: UInt[64] = ~0) -> "+reader+".UlebLengthBuffer:\n"
+                    "    return "+reader+".UlebLengthBuffer("+std::to_string(type.bits)+", max_bytes, "+signature+")\n";
+        } else {
+            const auto width=std::to_string(type.bits/8);
+            framing="function decoder_"+name+"(max_bytes: UInt[64] = ~0) -> "+reader+".TaggedLengthBuffer:\n"
+                    "    return "+reader+".LengthPrefixed("+width+", max_bytes, "+(opt.little?"true":"false")+").tagged("+signature+")\n";
+        }
         framing+="function frame_"+name+"(borrow payload: Bytes, max_bytes: UInt[64] = ~0) -> Option[Bytes]:\n"
                  "    if payload.byte_length() > max_bytes:\n        return None\n"
                  "    val count = payload.byte_length().try_as::["+type.display()+"]().ok()?\n"

@@ -117,6 +117,27 @@ build-lsyn/compiler/syntrel start examples/protocol/standards/sdp_check.lsyn
 build-lsyn/compiler/syntrel start examples/protocol/standards/rtsp_profile.lsyn | diff - examples/protocol/standards/rtsp_fields.lsyn
 ```
 
+## MQTT по частям
+
+[Потоковый декодер](mqtt.lsyn) читает первый байт с типом пакета и флагами, затем передаёт поле Remaining Length и тело декодеру `@derive(LengthPrefix)`. Пример можно запустить рядом с `mqtt.lsyn`.
+
+```lsyn
+import mqtt
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var packets = mqtt.Decoder(max_body = 4096)
+    assert packets.push_at(b"\xc0") == Ok(None)
+    val chunk = b"\x00\xd0\x00"
+    val ping = mqtt.Packet(mqtt.Header(12, 0, 0), b"")
+    assert packets.push_at(chunk) == Ok(Some((ping, 1)))
+    assert packets.push_at(chunk, 1) == mqtt.scan(chunk, 1)
+    assert packets.is_empty()
+    return Ok(ExitStatus(0))
+```
+
+`max_body` ограничивает только тело. Для готового буфера у `mqtt.scan` параметр `max_bytes` учитывает весь пакет. На соединение нужен отдельный декодер. Если пришла ошибка, прекратите разбор этого потока. В конце потока `is_empty()` помогает отличить границу пакета от обрыва. Содержимое тела остаётся байтами.
+
 ## Пример DNS
 
 ```lsyn

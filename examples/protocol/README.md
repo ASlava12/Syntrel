@@ -366,6 +366,30 @@ function main() -> Result[ExitStatus, ConsoleError]:
 
 Метод `push` возвращает тело без сигнатуры и длины вместе с остатком блока. Метод `push_at` возвращает тело и смещение.
 
+### Переменная длина тела
+
+Если большинство сообщений короткие, можно потратить на их длину один байт. При `@uleb128` размер 128 занимает два байта. Их можно передать в разных блоках.
+
+```lsyn
+@derive(LengthPrefix)
+struct Record:
+    @uleb128
+    length: UInt[28]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var body = b"x"
+    for i in range(0, 7):
+        body = body + body
+    assert frame_Record(body) == Some(b"\x80\x01" + body)
+    var records = decoder_Record(max_bytes = 128)
+    assert records.push(b"\x80") == Ok(None)
+    assert records.push(b"\x01" + body) == Ok(Some((body, b"")))
+    return Ok(ExitStatus(0))
+```
+
+`UInt[28]` допускает до четырёх групп по семь битов. Увеличение `max_bytes` не меняет ширину поля. Если вызов завершился ошибкой, декодер сохраняет состояние на момент перед вызовом. Для сброса с извлечением ранее принятых байтов используйте `take_buffered()`.
+
 ## Отдельная схема для сообщений с полем длины
 
 [Генератор на Syntrel](generate.lsyn) поддерживает прежний формат JSON. [Схема KV](kv.json) сохранена для сравнения с нативным кодеком. Сервер собирается без неё.

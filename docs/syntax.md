@@ -1718,11 +1718,13 @@ function test_process():
 
 [`@derive(BinaryHeader)`](../examples/protocol/README.md) добавляет для структуры `T` функции `read_T(borrow data: Bytes) -> Option[(T, UInt[64])]` и `encode_T(borrow value: T) -> Option[Bytes]` с той же видимостью. Порядок полей определяет двоичную раскладку. Атрибуты `@little_endian`, `@when(field, value)` и `@length(UInt[N])` задают порядок байтов, условное присутствие целого и ширину длины текста или байтов соответственно (ADR 747).
 
-[`@derive(LengthPrefix)`](../examples/protocol/README.md#потоковый-разбор-на-syntrel) включает `BinaryHeader` и требует ровно одно обязательное поле `UInt[N]` фиксированной ширины от одного до восьми целых байтов. Допустимы `@magic` у структуры и `@little_endian` у поля. Компилятор добавляет с видимостью структуры `T` три функции.
+[`@derive(LengthPrefix)`](../examples/protocol/README.md#потоковый-разбор-на-syntrel) включает `BinaryHeader` и требует ровно одно обязательное поле `UInt[N]`. Фиксированная длина занимает от одного до восьми целых байтов и допускает `@little_endian`. Для переменной длины укажите `@uleb128` над полем шириной от 1 до 64 бит. Оба варианта допускают `@magic` у структуры. Компилятор добавляет с видимостью структуры `T` три функции.
 
 * `frame_T(borrow payload: Bytes, max_bytes: UInt[64] = ~0) -> Option[Bytes]` возвращает заголовок вместе с телом или `None`, если тело длиннее лимита либо длина не помещается в поле.
-* `decoder_T(max_bytes: UInt[64] = ~0) -> std.reader.TaggedLengthBuffer` создаёт независимый потоковый декодер. Его ошибки — `TaggedError.InvalidMagic` и `TaggedError.TooLong`.
+* `decoder_T(max_bytes: UInt[64] = ~0)` создаёт независимый потоковый декодер. При фиксированной длине возвращается `std.reader.TaggedLengthBuffer` с ошибками `TaggedError.InvalidMagic` и `TaggedError.TooLong`. При `@uleb128` возвращается `std.reader.UlebLengthBuffer` с ошибками `UlebError.InvalidMagic`, `UlebError.InvalidSize` и `UlebError.TooLong`.
 * `scan_frame_T(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = ~0) -> Result[Option[(Bytes, UInt[64])], TReadError]` читает один кадр из буфера. При успехе получаете тело и абсолютную позицию после него. Если данных пока недостаточно, результат равен `Ok(None)`. Ошибки `InvalidStart`, `BadMagic` и `TooLarge` различают выход за границу буфера, несовпадение сигнатуры и превышение лимита либо диапазона смещений.
+
+При `@uleb128` лишняя нулевая группа, продолжение за пределами ширины или переполнение последней группы дают `InvalidSize`. Для ручной настройки доступен `reader.UlebLengthBuffer(bits = 64, max_bytes = ~0, magic = b"")`. Методы `push`, `push_at`, `take_buffered` и `is_empty` имеют тот же смысл, что у декодера фиксированной длины.
 
 Все три функции измеряют только тело в байтах. Для сетевого ввода передавайте лимит приложения явно.
 
