@@ -342,6 +342,22 @@ def smoke(root, work):
     assert b"E_POSTCONDITION" in run(cli, "prove", batches_src, "batches", status=1).stderr
     assert b"removed: 0" in run(cli, *build_batches).stdout
     assert b"E_POSTCONDITION" in run(prefix_app, status=1).stderr
+    mirror_lesson = guide.split("### Как проверить встречное движение индексов", 1)[1]
+    mirror_code = re.search(r"^```text\n(.*?)^```$", mirror_lesson, re.MULTILINE | re.DOTALL)[1]
+    mirror_src = work / "mirror.lsyn"
+    mirror_src.write_text(mirror_code, encoding="utf-8")
+    prove_mirror = ("prove", mirror_src, "mirror_pairs")
+    build_mirror = ("build", "--elide-proven", mirror_src, prefix_app)
+    assert b"PROVED" in run(cli, *prove_mirror).stdout
+    assert b"removed: 1" in run(cli, *build_mirror).stdout
+    assert not run(prefix_app).stdout
+    mirror_src.write_text(mirror_code.replace("left < right", "left <= right"), encoding="utf-8")
+    assert b"(1): E_POSTCONDITION" in run(cli, *prove_mirror, status=1).stderr
+    assert b"removed: 0" in run(cli, *build_mirror).stdout
+    assert b"E_POSTCONDITION" in run(prefix_app, status=1).stderr
+    mirror_src.write_text(mirror_code.replace("left < right", "left != right"), encoding="utf-8")
+    assert b"E_PROOF_UNKNOWN" in run(cli, *prove_mirror, status=1).stderr
+    assert b"removed: 0" in run(cli, *build_mirror).stdout
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

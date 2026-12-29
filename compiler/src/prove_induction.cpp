@@ -1299,22 +1299,41 @@ class Induction:Ring {
             need(jump(done).exit.kind==ExitKind::Return);
         // Extend the straight-line step algebraically even when the real
         // guard would be false. Samples propose a formula, never certify it.
-        Poly advance;
+        std::optional<Kind> condition;
+        bool negate=false;
         auto step=[&](State state,Poly& gap) {
             execute(header.instructions,state,Phase::Header);
-            const auto& guard=get(state,*header.exit.value);
+            auto guard=get(state,*header.exit.value);
+            if (!condition) {
+                condition=guard.kind;
+                if (guard.kind==Kind::NotEqual)
+                    negate=!nonnegative(guard.value,Phase::Entry,nullptr);
+            }
+            need(guard.kind==*condition);
+            if (guard.kind==Kind::NotEqual) {
+                // Use the positive side provisionally. Before accepting
+                // the proof we must show that no step can skip zero.
+                if (negate) guard.value=sub({},guard.value);
+                guard.kind=Kind::Order;
+            }
             gap=distance(guard);
-            auto magnitude=guard.kind==Kind::Order?number(1):guard.stride;
-            if (magnitude.begin()->second.isNegative()) magnitude=sub({},magnitude);
-            if (advance.empty()) advance=magnitude;
-            else need(advance==magnitude);
             auto next=bind(header.exit.edges[0],state);
             execute(body.instructions,next,Phase::Body,&guard);
             return bind(body.exit.edges[0],next);
         };
-        Poly initial_gap,unused;
+        Poly initial_gap,second_gap;
         auto first=step(start,initial_gap);
-        auto second=step(first,unused);
+        auto second=step(first,second_gap);
+        // Both sides of a comparison may move. Use the change of their
+        // difference, and only facts available before entering the loop.
+        auto delta_gap=sub(initial_gap,second_gap);
+        auto advance=bounds.resolve(delta_gap);
+        need(advance.size()==1 && advance.begin()->first.empty() &&
+             advance.begin()->second.isStrictlyPositive() && !advance.begin()->second[0]);
+        if (*condition==Kind::NotEqual) {
+            need(nonnegative(initial_gap,Phase::Entry,nullptr));
+            need(reduce_mod(bounds.resolve(initial_gap),advance).empty());
+        }
         auto candidate=[&](const Poly& k) {
             State out=start;
             for (auto& [id,s]:out) {
@@ -1351,9 +1370,9 @@ class Induction:Ring {
         auto before=candidate(k);
         auto next=step(before,gap);
         matches(next,candidate(add(k,number(1))));
-        // Verify the guard on the symbolic step before deriving any
-        // facts about the exit. A while loop still needs unit progress.
-        need(gap==sub(initial_gap,mul(advance,k)));
+        // The sampled decrease must hold identically for every k.
+        // In particular a changing step cannot certify termination.
+        need(gap==sub(initial_gap,mul(delta_gap,k)));
         auto finish=[&](State state) {
             execute(header.instructions,state,Phase::Header);
             auto after=bind(header.exit.edges[1],state);

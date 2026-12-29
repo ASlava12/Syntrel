@@ -380,6 +380,55 @@ function helper(k: Int, value: Int) -> Int:
     check(counter.replace("i += 1", "i += 1 + i * (i - 1)"), "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     countdown = counter.replace("i = 0", "i = n").replace("i < n", "i > 0").replace("i += 1", "i -= 1")
     check(countdown, "repeat", "PROVED", induction)
+    # The ranking expression is the difference of the guard operands.
+    blocks = """function blocks(size: Int) -> Int:
+    requires size >= 0
+    ensures result == (size + 3) // 4
+    var index = 0
+    var count = 0
+    while index < size:
+        assert index == 4 * count
+        index += 4
+        count += 1
+    return count
+"""
+    check(blocks, "blocks", "PROVED", induction)
+    check(blocks.replace("size >= 0", "size >= -3"), "blocks", "PROVED", induction)
+    check(blocks.replace("index < size", "index <= size").replace("size + 3", "size + 4"),
+          "blocks", "PROVED", induction)
+    check(blocks.replace("index < size", "index <= size"), "blocks", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    descending = blocks.replace("index = 0", "index = size").replace("index < size", "index > 0")
+    descending = descending.replace("index == 4", "index == size - 4").replace("index +=", "index -=")
+    check(descending, "blocks", "PROVED", induction)
+    meeting = blocks.replace("var index = 0", "var index = 0\n    var right = size")
+    meeting = meeting.replace("index < size", "index < right").replace("index == 4 * count", "index == count")
+    meeting = meeting.replace("index += 4", "index += 1\n        right -= 3")
+    check(meeting, "blocks", "PROVED", induction)
+    check(meeting.replace("right -= 3", "right += 1"), "blocks", "E_PROOF_UNKNOWN")
+    check(meeting.replace("right -= 3", "right -= 2"), "blocks", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(blocks.replace("index < size", "index < size + count").replace("size + 3) // 4", "size + 2) // 3"),
+          "blocks", "PROVED", induction)
+    changing = blocks.replace("size >= 0", "size >= 9").replace("index += 4", "index += 4 + count")
+    check(changing, "blocks", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    param = blocks.replace("size: Int", "size: Int, stride: Int").replace("size >= 0", "size >= 0\n    requires stride == 4")
+    param = param.replace("index += 4", "index += stride").replace("index == 4", "index == stride")
+    check(param, "blocks", "PROVED", induction)
+    check(param.replace("stride == 4", "stride > 0"), "blocks", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # A nonzero test is equivalent to a positive distance only if the
+    # updates cannot jump over zero. Never run the divergent variants.
+    exact = blocks.replace("index < size", "index != 4 * size").replace("(size + 3) // 4", "size")
+    check(exact, "blocks", "PROVED", induction)
+    check(exact.replace("index != 4 * size", "4 * size != index"), "blocks", "PROVED", induction)
+    check(exact.replace("index != 4 * size", "index != 4 * size + 1"), "blocks", "E_PROOF_UNKNOWN")
+    check(blocks.replace("index < size", "index != size"), "blocks", "E_PROOF_UNKNOWN")
+    check(exact.replace("index += 4", "index -= 4").replace("index == 4", "index == -4"),
+          "blocks", "E_PROOF_UNKNOWN")
+    # Unlike a Range cursor the final explicit increment is checked.
+    limit = blocks.replace("Int", "UInt[32]").replace("var index =", "var index: UInt[32] =")
+    limit = limit.replace("var count =", "var count: UInt[32] =").replace("result == (size + 3) // 4", "result <= 4")
+    limit = limit.replace("index += 4", "index += 1000000000").replace("index == 4", "index == 1000000000")
+    check(limit.replace("size >= 0", "size <= 4000000000"), "blocks", "PROVED", induction)
+    check(limit.replace("size >= 0", "size <= 4000000001"), "blocks", "E_COUNTEREXAMPLE", "(4000000001): E_OVERFLOW")
     series = """function series(n: Int) -> Int:
     requires n >= 0
     ensures 2 * result == n * (n - 1)
@@ -760,6 +809,11 @@ function twice(data: Array[Int, 8], i: Int, j: Int, x: Int) -> Array[Int, 8]:
     check(strided.replace("0, 8, 2", "6, -1, -2"), "copy_pairs", "PROVED")
     check(strided.replace("0, 8, 2", "0, 6, 2"), "copy_pairs", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(strided.replace("0, 8, 2", "0, 9, 2"), "copy_pairs", "E_COUNTEREXAMPLE", "E_INDEX")
+    by_hand = strided.replace("for i in range(0, 8, 2):", "var i = 0\n    while i < 8:")
+    by_hand = by_hand.replace("    return out", "        i += 2\n    return out")
+    check(by_hand, "copy_pairs", "PROVED")
+    check(by_hand.replace("i < 8", "i != 8"), "copy_pairs", "PROVED")
+    check(by_hand.replace("i < 8", "i <= 8"), "copy_pairs", "E_COUNTEREXAMPLE", "E_INDEX")
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()
