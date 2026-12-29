@@ -2812,7 +2812,7 @@ int main(int argc,char** argv) {
                          <<(header->prefixed?"length overflow":"")
                          <<(header->direct?(header->prefixed?", length mismatch":"length mismatch"):"")
                          <<(header->subtracts?", length underflow":"")
-                         <<(header->extended?", canonical extensions":"")
+                         <<(header->extensions?", canonical extensions":"")
                          <<(header->conditional?", conditional presence":"")
                          <<(header->raw_input?" and arbitrary input bytes":"")<<'\n';
                 return 0;

@@ -1,0 +1,47 @@
+
+function option_parts(n: UInt[64]) -> (UInt[8], Bytes):
+    if n < 13:
+        return (n.try_as::[UInt[8]]().ok().value_or(0), b"")
+    if n < 269:
+        return (13, (n - 13).try_as::[UInt[8]]().ok().value_or(0).to_be_bytes())
+    return (14, (n - 269).try_as::[UInt[16]]().ok().value_or(0).to_be_bytes())
+
+@entry
+function main():
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val raw = i.try_as::[UInt[8]]().ok().value_or(0).to_be_bytes()
+        val d = i // 16
+        val s = i % 16
+        if d == 15 or (d < 13 and s == 15):
+            assert scan_Field(raw) == Err(FieldReadError.InvalidSize)
+        elif d < 13 and s == 0:
+            val delta = d.try_as::[UInt[32]]().ok().value_or(0)
+            assert scan_Field(raw) == Ok(Some((Field(delta, 0, b""), 1)))
+        else:
+            assert scan_Field(raw) == Ok(None)
+    assert scan_Field(b"\xdf\x00") == Err(FieldReadError.InvalidSize)
+    assert scan_Field(b"\xef\x00") == Ok(None)
+    assert scan_Field(b"\xef\x00\x00") == Err(FieldReadError.InvalidSize)
+    assert encode_Field(Field(65805, 0, b"")) == None
+    var sample = b"x"
+    for i in range(0, 17):
+        sample = sample + sample
+    assert encode_Field(Field(0, 65805, sample[:65805])) == None
+    for a in [0, 12, 13, 268, 269, 65804]:
+        val delta = a.try_as::[UInt[32]]().ok().value_or(0)
+        val (hi, left) = option_parts(delta as UInt[64])
+        for b in [0, 12, 13, 268, 269, 65804]:
+            val size = b.try_as::[UInt[64]]().ok().value_or(0)
+            val (lo, right) = option_parts(size)
+            val head = ((hi << 4) | lo).to_be_bytes() + left + right
+            val body = sample[:size]
+            val raw = head + body
+            val n = raw.byte_length()
+            val field = Field(delta, size, body)
+            assert encode_Field(field) == Some(raw)
+            assert encode_Field(Field(delta, size, body + b"!")) == None
+            assert scan_Field(raw + b"!", 0, n) == Ok(Some((field, n)))
+            assert scan_Field(raw, 0, n - 1) == Err(FieldReadError.TooLarge)
+            assert scan_Field(raw[:n - 1]) == Ok(None)
+            for cut in range(0 as UInt[64], head.byte_length()):
+                assert scan_Field(raw[:cut]) == Ok(None)

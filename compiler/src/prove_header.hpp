@@ -14,7 +14,8 @@ struct HeaderProof {
     bool prefixed,direct;
     bool subtracts;
     bool raw_input;
-    bool conditional,extended;
+    bool conditional;
+    unsigned extensions;
     std::set<std::size_t> widths;
 };
 
@@ -49,9 +50,10 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         std::optional<Conditional> conditional;
         struct Extension {
             std::size_t tag_end,end;
-            std::string encode,tag,number,lower,upper,reserved;
+            std::string encode,tag,number,lower,upper,reserved,overflow;
         };
-        std::optional<Extension> extension;
+        std::vector<Extension> extensions;
+        std::size_t pending_bytes=0;
         auto position=[&](std::size_t byte) {
             return std::to_string(byte)+encoded_extra;
         };
@@ -133,45 +135,63 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 } else arguments+=arg;
                 if (opt.extended) {
                     const auto& e=*opt.extended;
-                    if (depth || extension || conditional || !segments.empty() || e.offset ||
-                        bits%8+e.bits!=8 || !e.tag ||
-                        type.bits<=e.small || type.bits>e.large)
-                        throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected one canonical extension ending its tag byte",field.span);
+                    if (depth || extensions.size()>=2 || conditional || !segments.empty() ||
+                        bits%8+e.bits>8 || !e.tag || type.bits<=e.small ||
+                        (e.offset?type.bits<=e.large:type.bits>e.large))
+                        throw Diagnostic("E_PROOF_UNKNOWN","not proved: unsupported canonical extension width or layout",field.span);
+                    // Each digit of the case number selects one of three widths.
+                    const auto mode=extensions.empty()?form%3:form/3;
                     const auto first=std::to_string(e.tag);
-                    const auto boundary=std::to_string(std::uint64_t{1}<<e.small);
-                    const auto marker=std::to_string(e.tag+(form==2));
+                    const auto split=(std::uint64_t{1}<<e.small)+(e.offset?e.tag:0);
+                    const auto boundary=std::to_string(split);
+                    const auto marker=std::to_string(e.tag+(mode==2));
                     const auto mask=std::to_string((1u<<e.bits)-1);
                     const auto offset=std::to_string(bits/8);
-                    const auto tag="("+input+"["+offset+"] & "+mask+")";
+                    const auto shift=std::to_string(8-bits%8-e.bits);
+                    auto tag_at=[&](const std::string& data) {
+                        return "(("+data+"["+offset+"] >> "+shift+") & "+mask+")";
+                    };
+                    const auto tag=tag_at(input);
                     const auto value="("+arg+" as UInt[64])";
                     if (bits%8==0) field_end(bits/8+1);
+                    // Tags share the byte. Extras follow that byte in field order.
+                    const auto cursor=bits/8+1+pending_bytes;
                     bits+=e.bits;
-                    Extension ext{bits/8,bits/8,{},{},{},{},{},{}};
-                    if (!form && e.tag+2<(1u<<e.bits))
+                    Extension ext{cursor,cursor,{},{},{},{},{},{},{}};
+                    if (!mode && e.tag+2<(1u<<e.bits))
                         ext.reserved="    requires "+tag+" > "+std::to_string(e.tag+1)+"\n";
-                    checks+="    ensures ((result["+offset+"] & "+mask+") as UInt[64]) == "+
-                            (form?marker:value)+"\n";
-                    if (!form) {
+                    checks+="    ensures ("+tag_at("result")+" as UInt[64]) == "+(mode?marker:value)+"\n";
+                    if (!mode) {
                         ext.encode="    requires "+value+" < "+first+"\n";
                         ext.tag="    requires "+tag+" < "+first+"\n";
                         ext.number="("+tag+" as UInt[64])";
+                        if (e.offset) {
+                            const auto limit=std::to_string(split+(std::uint64_t{1}<<e.large));
+                            ext.overflow="    requires "+value+" >= "+limit+"\n";
+                        }
                     } else {
-                        const auto width=form==1?e.small:e.large;
-                        ext.lower=form==1?first:boundary;
-                        ext.encode="    requires "+value+" >= "+ext.lower+"\n";
-                        if (form==1) ext.encode+="    requires "+value+" < "+boundary+"\n";
+                        const auto width=mode==1?e.small:e.large;
+                        const auto base=mode==1?first:boundary;
+                        ext.encode="    requires "+value+" >= "+base+"\n";
+                        if (mode==1) ext.encode+="    requires "+value+" < "+boundary+"\n";
+                        else if (e.offset)
+                            ext.encode+="    requires "+value+" < "+std::to_string(split+(std::uint64_t{1}<<width))+"\n";
                         ext.tag="    requires "+tag+" == "+marker+"\n";
                         auto read=".read_be_at::[UInt["+std::to_string(width)+"]]("+
-                                  std::to_string(bits/8)+").value_or(0) as UInt[64])";
+                                  std::to_string(cursor)+").value_or(0) as UInt[64])";
                         ext.number="("+input+read;
-                        checks+="    ensures (result"+read+" == "+value+"\n";
+                        if (e.offset) ext.number="("+ext.number+" + "+base+")";
+                        else ext.lower=base;
+                        checks+="    ensures (result"+read+" == "+value+(e.offset?" - "+base:"")+"\n";
                         if (type.bits<width) ext.upper=std::to_string((std::uint64_t{1}<<type.bits)-1);
-                        bits+=width;
-                        ext.end=bits/8;
+                        pending_bytes+=width/8;
+                        ext.end+=width/8;
                         field_end(ext.end);
                     }
+                    if (bits%8==0) { bits+=pending_bytes*8; pending_bytes=0; }
                     raw_arguments+=ext.number+".try_as::["+type.display()+"]().ok().value_or(0)";
-                    extension=std::move(ext);
+                    sizes[path+field.name]={arg,ext.number,e.offset?e.large+1:type.bits};
+                    extensions.push_back(std::move(ext));
                     continue;
                 }
                 if (type.kind==TypeKind::Bytes) {
@@ -272,6 +292,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 if (!opt.when && type.kind==TypeKind::Unsigned && type.bits<=64)
                     sizes[path+field.name]={arg,read,type.bits};
                 bits+=type.bits;
+                if (bits%8==0) { bits+=pending_bytes*8; pending_bytes=0; }
             }
             return {arguments,raw_arguments};
         };
@@ -282,12 +303,13 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         const auto size=position(bits/8);
         const auto encode="encode_"+name+"("+value+")";
         HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,!minimum.empty(),raw_layout,
-                          conditional.has_value(),extension.has_value(),{bits/8}};
-        if (extension && !raw_layout)
+                          conditional.has_value(),static_cast<unsigned>(extensions.size()),{bits/8}};
+        if (!extensions.empty() && !raw_layout)
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: extension needs an arbitrary-input proof",decl.span);
+        std::string encoding_case;
         auto root_for=[&](std::string label,const std::string& clauses,bool raw=false) {
             const auto source="function verify_header("+(raw?input+": Bytes":parameters)+") -> Bytes:\n"+
-                (!raw && extension?extension->encode:"")+(!raw && conditional?conditional->guard:"")+clauses;
+                (raw?"":encoding_case)+(!raw && conditional?conditional->guard:"")+clauses;
             auto probe=frontend::parse(source,decl.span.file,limits);
             auto& root=probe.functions.at(0);
             root.name="<prove:"+identity+":"+std::to_string(form)+(present?":present:":":")+std::to_string(proof.obligations.size())+">";
@@ -296,6 +318,13 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             proof.obligations.emplace_back(root.name,std::move(label));
             program.functions.push_back(std::move(root));
         };
+        // A value too large for the last offset form must be rejected
+        // regardless of the following fields. Earlier extensions still fit.
+        for (const auto& ext:extensions) {
+            if (!ext.overflow.empty())
+                root_for("extension overflow",ext.overflow+"    ensures "+encode+" == None\n    return b\"\"\n");
+            encoding_case+=ext.encode;
+        }
         if (conditional) {
             // Keep the candidate value as an independent input on the absent path.
             auto wrong=args;
@@ -321,7 +350,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         add("round trip","    ensures read_"+name+"(result) == Some(("+value+", "+size+"))\n");
         add("header truncation","    ensures scan_"+name+"(result[:"+std::to_string((segments.empty()?bits/8:body_at)-1)+"]) == Ok(None)\n");
         add("trailing byte","    ensures scan_"+name+"(result + b\"!\") == Ok(Some(("+value+", "+size+")))\n");
-        if (extension && segments.empty()) {
+        if (!extensions.empty() && segments.empty()) {
             add("exact header budget","    ensures scan_"+name+"(result, 0, "+size+") == Ok(Some(("+
                 value+", "+size+")))\n");
             add("short header budget","    ensures scan_"+name+"(result, 0, "+size+"-1) == Err("+name+
@@ -392,14 +421,14 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 begin=limit;
                 // Read the tag only when its byte exists. Validate the numeric
                 // extension before asking for any following field (e.g. mask).
-                if (extension && limit==extension->tag_end) {
-                    matched+="    requires "+available+" >= "+stop+"\n";
-                    if (!extension->reserved.empty())
-                        scan("reserved extension tag",matched+extension->reserved,"Err("+name+"ReadError.InvalidSize)");
-                    matched+=extension->tag;
-                }
-                if (extension && form && limit==extension->end) {
-                    const auto& ext=*extension;
+                for (const auto& ext:extensions) {
+                    if (limit==ext.tag_end) {
+                        matched+="    requires "+available+" >= "+stop+"\n";
+                        if (!ext.reserved.empty())
+                            scan("reserved extension tag",matched+ext.reserved,"Err("+name+"ReadError.InvalidSize)");
+                        matched+=ext.tag;
+                    }
+                    if (limit!=ext.end || ext.lower.empty()) continue;
                     matched+="    requires "+available+" >= "+stop+"\n";
                     auto bad="Err("+name+"ReadError.InvalidSize)";
                     scan("nonminimal extension",matched+"    requires "+ext.number+" < "+ext.lower+"\n",bad);
@@ -436,14 +465,17 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
 inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,const std::string& identity,
                                                        const std::string& name,frontend::Limits limits) {
     auto proof=prepare_header_case(program,identity,name,limits,false,0);
-    if (!proof || (!proof->conditional && !proof->extended)) return proof;
+    if (!proof || (!proof->conditional && !proof->extensions)) return proof;
     auto prefix=[&](unsigned form,bool present) {
-        std::string label=proof->extended?(form==0?"inline: ":form==1?"short extension: ":"long extension: "):"";
+        std::string label;
+        for (unsigned i=0;i<proof->extensions;++i,form/=3)
+            label+=form%3==0?"inline: ":form%3==1?"short extension: ":"long extension: ";
         if (proof->conditional) label+=present?"present: ":"absent: ";
         return label;
     };
     for (auto& [target,label]:proof->obligations) label=prefix(0,false)+label;
-    for (unsigned form=0;form<(proof->extended?3u:1u);++form) {
+    const auto cases=proof->extensions==2?9u:proof->extensions?3u:1u;
+    for (unsigned form=0;form<cases;++form) {
         for (bool present:{false,true}) {
             if ((!form && !present) || (present && !proof->conditional)) continue;
             auto next=prepare_header_case(program,identity,name,limits,present,form);

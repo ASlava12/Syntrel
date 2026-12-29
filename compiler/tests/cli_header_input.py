@@ -75,7 +75,16 @@ function main():
     (Path(work) / "wire.lsyn").write_bytes((examples / "edge/http/websocket/wire.lsyn").read_bytes())
     extended = Path(work) / "extended.lsyn"
     extended.write_bytes((Path(__file__).parent / "fixtures/header_extended.lsyn").read_bytes())
-    for case in (src, addresses, conditional, extended):
+    # CoAP imports ws from Edge's assembled module directory.
+    modules = Path(work) / "coap"
+    modules.mkdir()
+    for file in [*(examples / "edge/http/websocket").glob("*.lsyn"), examples / "edge/src/coap.lsyn"]:
+        (modules / file.name).write_bytes(file.read_bytes())
+    coap = modules / "coap.lsyn"
+    proof = subprocess.check_output([cli, "prove", coap, "Field"])
+    assert b"1, 2, 3, 4 or 5 bytes + payload" in proof and b"canonical extensions and arbitrary input bytes" in proof
+    coap.write_bytes(coap.read_bytes() + (Path(__file__).parent / "fixtures/header_coap.lsyn").read_bytes())
+    for case in (src, addresses, conditional, extended, coap):
         subprocess.run([cli, "build", "-O2", case, app], check=True)
         for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
             subprocess.run(command, check=True)
@@ -139,4 +148,22 @@ function main():
         assert wire.scan_Header(b"\x82\x7f" + i.to_be_bytes()) == Err(wire.HeaderReadError.InvalidSize)
 """)
     subprocess.run([cli, "build", "-O2", extended, app], check=True)
+    subprocess.run([app], check=True)
+
+    # Exercise each representable delta and size without allocating a body
+    # per size. The exact budget needs more input, one less must fail.
+    coap.write_text(coap.read_text() + r"""    for i in range(0 as UInt[64], 65805 as UInt[64]):
+        val (tag, extra) = option_parts(i)
+        val delta = i.try_as::[UInt[32]]().ok().value_or(0)
+        val raw = (tag << 4).to_be_bytes() + extra
+        val field = Field(delta, 0, b"")
+        assert encode_Field(field) == Some(raw)
+        assert scan_Field(raw) == Ok(Some((field, raw.byte_length())))
+        val head = tag.to_be_bytes() + extra
+        val n = head.byte_length() + i
+        if i > 0:
+            assert scan_Field(head, 0, n) == Ok(None)
+        assert scan_Field(head, 0, n - 1) == Err(FieldReadError.TooLarge)
+""")
+    subprocess.run([cli, "build", "-O2", coap, app], check=True)
     subprocess.run([app], check=True)

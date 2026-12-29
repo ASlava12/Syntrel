@@ -1543,6 +1543,11 @@ struct Test:
     check(extended.replace("size: UInt[16]", "size: UInt[12]"), "Test", "PROVED", "1, 2 or 3 bytes")
     check(extended.replace("UInt[16])", "UInt[16], offset)"), "Test", "E_PROOF_UNKNOWN", "canonical extension")
     check(extended.replace("size: UInt[16]", "size: UInt[8]"), "Test", "E_PROOF_UNKNOWN")
+    offset = extended.replace("UInt[16])", "UInt[16], offset)").replace("size: UInt[16]", "size: UInt[32]")
+    check(offset, "Test", "PROVED", "canonical extensions and arbitrary input bytes")
+    extra = offset[offset.index("    @extended"):]
+    check(offset + extra.replace("size:", "x:") + extra.replace("size:", "y:"),
+          "Test", "E_PROOF_UNKNOWN", "canonical extension")
     conditional = """@derive(BinaryHeader)
 struct Record:
     flags: UInt[8]
