@@ -1,0 +1,87 @@
+from std import csv, writer
+from std.writer import ByteOutput
+from std.csv import OutputError, SerializeError
+
+@derive(Serialize, StrictDeserialize)
+struct Reading:
+    @wire_name("device,name")
+    name: Text
+    value: Int
+    @wire_name("memo")
+    note: Option[Text] = None
+
+@derive(Serialize, Deserialize)
+struct Pair[T]:
+    first: T
+    last: Option[T]
+
+struct Partial:
+    fail_at: Int
+    var calls: Int = 0
+
+impl ByteOutput[Bytes] for Partial:
+    function write_bytes(inout self: Self, data: Bytes) -> Result[Unit, Bytes]:
+        self.calls += 1
+        assert self.calls <= self.fail_at
+        if self.calls == self.fail_at:
+            return Err(data[:1])
+        return Ok(())
+
+function check[T](item: T, other: T) -> Result[Unit]:
+    val table = [Pair(item, Some(other)), Pair(other, None)]
+    val sep = csv.separator("🌳")?
+    val raw = csv.serialize(table, sep)?
+    assert csv.deserialize::[Pair[T]](raw, separator = sep)? == table
+    return Ok(())
+
+@entry
+function main() -> Result[Unit]:
+    val header = "\"device,name\",value,memo\r\n"
+    assert csv.serialize_header::[Reading]() == header
+    assert csv.serialize::[Reading]([])? == header
+    val a = Reading("a,b", 42)
+    val b = Reading("", -1, Some("x\"\r\n雪"))
+    val bad = Reading("bad", 10, Some(""))
+    val table = [a, b]
+    val wire = header + "\"a,b\",42,\"\"\r\n\"\",-1,\"x\"\"\r\n雪\"\r\n"
+    assert csv.serialize(table)? == wire
+    assert csv.deserialize::[Reading](wire)? == table
+    assert csv.serialize_row(bad) == Err(SerializeError.EmptyOptional("memo"))
+    assert csv.serialize([a, bad]) == Err(SerializeError.EmptyOptional("memo"))
+    assert csv.serialize_header::[Reading](csv.TAB) == "device,name\tvalue\tmemo\r\n"
+    assert csv.serialize_row(a, csv.TAB)? == "a,b\t42\t\"\"\r\n"
+    check(true, false)?
+    check('雪', '🌳')?
+    check("🌳", "🌲")?
+    check(123456789012345678901, -9)?
+    check::[Int[8]](-128, 127)?
+    check::[UInt[64]](0, 18446744073709551615)?
+    check::[Float[32]](1.0000001, -2.25)?
+    check::[Float[64]](1.0000000000000002, -2.25)?
+    val signed: Pair[Float[64]] = Pair(-0.0, Some(0.0))
+    val restored = csv.deserialize::[Pair[Float[64]]](csv.serialize([signed])?)?
+    assert restored[0].first.to_be_bytes() == signed.first.to_be_bytes()
+
+    for capacity in [0 as UInt[64], 1, 16, 512]:
+        var out = csv.typed_writer_to::[Reading](writer.Buffer(), buffer_bytes = capacity)
+        val invalid = OutputError::[Unit].Encoding(SerializeError.EmptyOptional("memo"))
+        assert out.write(bad) == Err(invalid)
+        out.write(a)?
+        out.flush()?
+        assert out.write(bad) == Err(invalid)
+        out.write(b)?
+        var completed = out.finish()?
+        assert completed.drain() == wire.encode_utf8()
+        assert out.finish() == Err(OutputError::[Unit].Closed)
+        assert out.flush() == Err(OutputError::[Unit].Closed)
+        assert out.write(a) == Err(OutputError::[Unit].Closed)
+    var empty = csv.typed_writer_to::[Reading](writer.Buffer(), csv.TAB)
+    var result = empty.finish()?
+    assert result.drain() == csv.serialize_header::[Reading](csv.TAB).encode_utf8()
+    for failure in [1, 2]:
+        var output = csv.typed_writer_to::[Reading](Partial(failure))
+        val partial = OutputError::[Bytes].Output(b"\"")
+        assert output.write(a) == Err(partial)
+        assert output.write(bad) == Err(partial)
+        assert output.finish() == Err(partial)
+    return Ok(())

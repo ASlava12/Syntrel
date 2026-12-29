@@ -1,5 +1,5 @@
 module std.csv
-from std import reader, text, collections
+from std import reader, text, collections, writer
 from std.list import contains
 from std.numbers import parse_int, IntParseError
 
@@ -453,6 +453,10 @@ public function encode_row(fields: List[Text], separator: Separator = COMMA) -> 
     effects []
     if fields.is_empty():
         return Err(WriteError.EmptyRow)
+    return Ok(render_row(fields, separator))
+
+function render_row(fields: List[Text], separator: Separator) -> Text:
+    effects []
     var parts: List[Text] = []
     for value in fields:
         if value.is_empty() or value.encode_utf8().find_any(b"\"\r\n").is_some() or value.find_byte_offset(separator.value, 0).is_some():
@@ -462,7 +466,7 @@ public function encode_row(fields: List[Text], separator: Separator = COMMA) -> 
             parts.append("\"" + "\"\"".join(pieces) + "\"")
         else:
             parts.append(value)
-    return Ok(separator.value.join(parts) + "\r\n")
+    return separator.value.join(parts) + "\r\n"
 
 public function encode(table: List[List[Text]], separator: Separator = COMMA) -> Result[Text, WriteError]:
     effects []
@@ -470,3 +474,90 @@ public function encode(table: List[List[Text]], separator: Separator = COMMA) ->
     for fields in table:
         parts.append(encode_row(fields, separator)?)
     return Ok("".join(parts))
+
+public enum SerializeError:
+    EmptyOptional(name: Text)
+
+# These two templates are generated only for nonempty flat serialization schemas.
+function column_names[T]() -> List[Text]:
+    effects []
+    return derive_csv_names()
+
+function encoded_fields[T](value: T) -> Result[List[Text], SerializeError]:
+    effects []
+    return derive_csv_fields(value)
+
+function optional_text[T](item: Option[T], name: Text) -> Result[Text, SerializeError]:
+    if case Some(value) = item:
+        val cell = f"{value}"
+        if cell.is_empty():
+            return Err(SerializeError.EmptyOptional(name))
+        return Ok(cell)
+    return Ok("")
+
+## Column names in declaration order, including any wire name overrides and final CRLF.
+public function serialize_header[T](separator: Separator = COMMA) -> Text:
+    effects []
+    return render_row(column_names::[T](), separator)
+
+## One data record without the header. Some("") would decode as None and is rejected.
+public function serialize_row[T](value: T, separator: Separator = COMMA) -> Result[Text, SerializeError]:
+    effects []
+    return Ok(render_row(encoded_fields(value)?, separator))
+
+## Serialize a table of structs. An empty table still includes its header.
+public function serialize[T](table: List[T], separator: Separator = COMMA) -> Result[Text, SerializeError]:
+    effects []
+    var parts = [serialize_header::[T](separator)]
+    for item in table:
+        parts.append(serialize_row(item, separator)?)
+    return Ok("".join(parts))
+
+public enum OutputError[E]:
+    Encoding(reason: SerializeError)
+    Output(reason: E)
+    Closed
+
+public struct TypedWriter[T, D, E]:
+    module var output: writer.Buffered[D, E]
+    module separator: Separator
+    module var started: Bool = false
+    module var closed: Bool = false
+
+## Stream a typed table to a byte sink. Finish even when there are no rows.
+public function typed_writer_to[T, D: writer.ByteOutput[E], E](sink: D, separator: Separator = COMMA, buffer_bytes: UInt[64] = 0) -> TypedWriter[T, D, E]:
+    return TypedWriter::[T, D, E](writer.buffered(sink, buffer_bytes), separator)
+
+## Stream a typed table to stdout, optionally batching small writes.
+public function typed_writer[T](separator: Separator = COMMA, buffer_bytes: UInt[64] = 0) -> TypedWriter[T, writer.Stdout, ConsoleError]:
+    return typed_writer_to::[T](writer.Stdout(), separator, buffer_bytes)
+
+function start_table[T, D, E](inout table: TypedWriter[T, D, E]) -> Result[Unit, OutputError[E]]:
+    if not table.started:
+        val line = serialize_header::[T](table.separator)
+        table.output.write_bytes(line.encode_utf8()).map_error(e => OutputError::[E].Output(e))?
+        table.started = true
+    return Ok(())
+
+extend[T, D, E] TypedWriter[T, D, E]:
+    ## Validate the whole record before writing any part of it.
+    function write(inout self: Self, value: T) -> Result[Unit, OutputError[E]]:
+        if self.closed:
+            return Err(OutputError::[E].Closed)
+        self.output.status().map_error(e => OutputError::[E].Output(e))?
+        val line = serialize_row(value, self.separator).map_error(e => OutputError::[E].Encoding(e))?
+        start_table(inout self)?
+        return self.output.write_bytes(line.encode_utf8()).map_error(e => OutputError::[E].Output(e))
+
+    function flush(inout self: Self) -> Result[Unit, OutputError[E]]:
+        if self.closed:
+            return Err(OutputError::[E].Closed)
+        start_table(inout self)?
+        return self.output.flush().map_error(e => OutputError::[E].Output(e))
+
+    ## Write the header if necessary, flush pending rows and return the updated sink.
+    function finish(inout self: Self) -> Result[D, OutputError[E]]:
+        self.flush()?
+        val sink = self.output.finish().map_error(e => OutputError::[E].Output(e))?
+        self.closed = true
+        return Ok(sink)

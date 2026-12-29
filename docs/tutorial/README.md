@@ -4754,6 +4754,41 @@ with val source = files.chunks("sites.csv"):
 
 [Пример импорта сайтов](../../examples/protocol/csv_sites.lsyn) читает CSV и выдаёт JSON Lines, сохраняя числовые и логические типы. Для автономного примера выполните `syntrel find --example std.csv.typed_rows`.
 
+### Как записать структуры в CSV
+
+Добавьте `Serialize`, чтобы компилятор получил имена столбцов и порядок полей из определения структуры. Например, код товара оставим текстом, а количество зададим целым числом.
+
+```syntrel
+from std import csv
+
+@derive(Serialize, Deserialize)
+struct Product:
+    @wire_name("id")
+    code: Text
+    count: UInt[32]
+
+val products = [Product("007", 12), Product("a,b", 3)]
+val data = csv.serialize(products)?
+assert data == "id,count\r\n007,12\r\n\"a,b\",3\r\n"
+assert csv.deserialize::[Product](data)? == products
+assert csv.serialize::[Product]([])? == "id,count\r\n"
+```
+
+Для записи по одной строке используйте `csv.typed_writer`. Добавьте этот фрагмент к предыдущему примеру, чтобы вывести те же товары с табуляцией между полями.
+
+```lsyn
+var output = csv.typed_writer::[Product](separator = csv.TAB)
+for item in products:
+    output.write(item)?
+output.finish()?
+```
+
+Вызовите `finish()`, даже если данных нет. Тогда в файле останется заголовок. Если нужен только текст отдельной строки, используйте `csv.serialize_row(item)?`. Получить заголовок отдельно можно вызовом `csv.serialize_header::[Product]()`. Оба включают завершающий CRLF.
+
+Для `Option[Text]` значение `None` записывается как пустая ячейка. Значение `Some("")` при чтении такой ячейки превратилось бы в `None`, поэтому запись возвращает `SerializeError.EmptyOptional` с именем столбца. Если пустая строка является обычным значением, используйте `Text`.
+
+[Пример экспорта сайтов](../../examples/protocol/sites_to_csv.lsyn) преобразует поток JSON Lines в CSV. Команда `syntrel find --example std.csv.serialize` покажет автономный пример.
+
 ### Как прочитать массив строк из JSON
 
 Допустим, один тег может содержать запятую. Если просто разделить строку по запятым, тег «чай, кофе» распадётся на два. В JSON границы строк заданы кавычками. Попробуйте [json_tags.lsyn](examples/json_tags.lsyn) в каталоге учебных примеров.

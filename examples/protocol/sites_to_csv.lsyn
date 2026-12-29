@@ -1,0 +1,24 @@
+from std import csv, json
+
+@derive(StrictDeserialize, Serialize)
+struct Site:
+    @wire_name("domain")
+    host: Text
+    port: UInt[16] = 443
+    enabled: Bool = true
+    note: Option[Text]
+    invariant port > 0
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val sep = if args.is_empty():
+        csv.COMMA
+    else:
+        csv.separator(args[0])?
+    var input = json.lines::[Site]()
+    var output = csv.typed_writer::[Site](separator = sep)
+    with val source = stdin.chunks():
+        for site from input.read(inout source)?:
+            output.write(site)?
+    output.finish()?
+    return Ok(())

@@ -271,6 +271,11 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
             for (auto& def:unit.program.functions) {
                 if (def.name=="typed_rows" || def.name=="deserialize" || def.name=="from_row")
                     def.derive_data=Derive::CsvRequest;
+                if (def.name=="serialize" || def.name=="serialize_header" || def.name=="serialize_row" ||
+                    def.name=="typed_writer" || def.name=="typed_writer_to")
+                    def.derive_data=Derive::CsvWriteRequest;
+                if (def.name=="column_names") def.derive_data=Derive::CsvNames;
+                if (def.name=="encoded_fields") def.derive_data=Derive::CsvValues;
                 if (def.name=="check_columns") def.derive_data=Derive::CsvHeader;
                 if (def.name=="bind_row") def.derive_data=Derive::CsvRow;
                 if (def.name=="from_cell") def.derive_data=Derive::CsvCell;

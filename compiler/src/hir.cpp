@@ -11011,17 +11011,57 @@ static void check_json_target(const Type& type,const SerializationSchemas& schem
         check_json_target(type.elements[i],schemas,schema->second.fields.at(i).span);
 }
 
-static void check_csv_target(const Type& type,const SerializationSchemas& schemas,const Span& at) {
+static void check_csv_target(const Type& type,const SerializationSchemas& schemas,const Span& at,bool writing=false) {
     auto schema=schemas.find(type.nominal);
+    const std::string action=writing?"CSV encoding":"CSV decoding";
     if (type.kind!=TypeKind::Struct || schema==schemas.end())
-        fail("E_DERIVE","CSV decoding of "+type.display()+" requires @derive(Deserialize) on a struct",at);
+        fail("E_DERIVE",action+" of "+type.display()+" requires @derive("+
+            (writing?"Serialize":"Deserialize")+") on a struct",at);
+    if (writing && type.elements.empty())
+        fail("E_DERIVE","CSV encoding requires at least one field",at);
     for (std::size_t i=0;i<type.elements.size();++i) {
         const auto& field=type.elements[i];
+        const auto& wire=schema->second.fields.at(i);
+        if (writing && wire.key.empty())
+            fail("E_DERIVE","CSV encoding requires nonempty column names",wire.span);
         const auto& scalar=json_option(field)?field.type_arguments.front():field;
         if (!scalar.is_integer() && !scalar.is_float() && !scalar.is_text() &&
             !scalar.is_char() && scalar!=Type::boolean())
-            fail("E_DERIVE","CSV decoding is not defined for "+field.display(),schema->second.fields.at(i).span);
+            fail("E_DERIVE",action+" is not defined for "+field.display(),wire.span);
     }
+}
+
+// Emit text cells only. The CSV library owns quoting, separators and record endings.
+static Definition csv_encoder(const Definition& source,const Type& type,
+        const SerializationSchemas& schemas,const Span& at) {
+    check_csv_target(type,schemas,at,true);
+    auto def=source;
+    def.source_extent.reset();
+    def.derive_data=Definition::DataDerivation::None;
+    const auto site=source.span;
+    const bool header=source.derive_data==Definition::DataDerivation::CsvNames;
+    const auto& fields=schemas.at(type.nominal).fields;
+    Expr cells{ExprKind::List,{},{},{},site};
+    for (std::size_t i=0;i<fields.size();++i) {
+        Expr name{ExprKind::Literal,{},{},Value::blob(Type::text(),fields[i].key),site};
+        if (header) {
+            cells.args.push_back(std::move(name));
+            continue;
+        }
+        Expr value{ExprKind::Name,{},source.parameters.at(0).name,{},site};
+        Expr item{ExprKind::Field,{std::move(value)},type.fields[i],{},site};
+        if (json_option(type.elements[i])) {
+            Expr optional{ExprKind::Call,{std::move(item),std::move(name)},"optional_text",{},site};
+            cells.args.push_back({ExprKind::Propagate,{std::move(optional)},{},{},site});
+        } else if (type.elements[i].is_text()) {
+            cells.args.push_back(std::move(item));
+        } else {
+            cells.args.push_back({ExprKind::TextJoin,{std::move(item)},{},{},site});
+        }
+    }
+    if (!header) cells=Expr{ExprKind::Call,{std::move(cells)},"Ok",{},site};
+    def.body={{StmtKind::Return,{},{},{std::move(cells)},{},{},site}};
+    return def;
 }
 
 // CSV and JSON share field order, wire names, lazy defaults and checked construction.
@@ -11371,6 +11411,11 @@ void PreparedProgram::request(Specializations pending,const Limits& limits) {
                     check_json_type(request.arguments.at(0),serialized_fields,request.span);
                 if (pattern.derive_data==Definition::DataDerivation::DecodeRequest)
                     check_json_target(request.arguments.at(0),deserialized_fields,request.span);
+                if (pattern.derive_data==Definition::DataDerivation::CsvWriteRequest)
+                    check_csv_target(request.arguments.at(0),serialized_fields,request.span,true);
+                if (pattern.derive_data==Definition::DataDerivation::CsvNames ||
+                    pattern.derive_data==Definition::DataDerivation::CsvValues)
+                    return expansion.expand(csv_encoder(pattern,request.arguments.at(0),serialized_fields,request.span),name);
                 if (pattern.derive_data==Definition::DataDerivation::CsvRequest)
                     check_csv_target(request.arguments.at(0),deserialized_fields,request.span);
                 if (pattern.derive_data==Definition::DataDerivation::Decode ||

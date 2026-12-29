@@ -50,6 +50,8 @@ with tempfile.TemporaryDirectory() as work:
                        ("bounded grouping", "std.collections.group_by_bounded"),
                        ("таблица tsv", "std.csv.separator"),
                        ("custom delimiter", "std.csv.separator"),
+                       ("экспорт таблицы", "std.csv.serialize"),
+                       ("export records", "std.csv.serialize"),
                        ("csv в структуру", "std.csv.typed_rows"),
                        ("typed csv", "std.csv.typed_rows"),
                        ("столбцы по имени", "std.csv.named_rows"),

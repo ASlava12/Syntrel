@@ -1,0 +1,14 @@
+# std.csv.serialize
+# записать структуры в csv экспорт таблицы serialize structs export records csv
+
+from std import csv
+
+@derive(Serialize, Deserialize)
+struct Product:
+    id: Text
+    price: UInt[32]
+
+val products = [Product("007", 250), Product("a,b", 90)]
+val data = csv.serialize(products)?
+assert data == "id,price\r\n007,250\r\n\"a,b\",90\r\n"
+assert csv.deserialize::[Product](data)? == products
