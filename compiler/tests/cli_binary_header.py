@@ -35,6 +35,18 @@ with tempfile.TemporaryDirectory() as work:
     case = tmp / "case.lsyn"
     modes(Path(__file__).resolve().parent / "fixtures/body_length.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/frame_length.lsyn")
+    modes(Path(__file__).resolve().parent / "fixtures/header_bounds.lsyn")
+    for field in ["@length(UInt[64])\ndata: Bytes", "@length(n * 2)\ndata: Bytes",
+                  "@length(n + 1)\ndata: Bytes", "@count(n)\ndata: List[UInt[16]]",
+                  "@length(n)\ndata: Bytes", "data: Array[UInt[8], WIDTH]"]:
+        source = ("const WIDTH = 2\n@derive(BinaryHeader)\nstruct Test:\n    @body_length\n    n: UInt[64]\n    "
+                  + field.replace("\n", "\n    ") + "\n\n@entry\nfunction main() -> ExitStatus:\n"
+                  "    var d = decoder_Test()\n    assert d.is_empty()\n    return ExitStatus(0)\n")
+        case.write_text(source)
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_ARGUMENT" in result.stderr and b"max_header" in result.stderr, result.stderr
+        case.write_text(source.replace("decoder_Test()", "decoder_Test(1, 64)"))
+        subprocess.run([cli, "check", case], check=True, stdout=subprocess.PIPE)
     for fields in ["n: Int[32]", "@frame_length\nn: UInt[8]", "@body_length\nn: UInt[16]",
                    "n: UInt[8]\n@body_length\nm: UInt[8]", "n: UInt[8]\n@rest\nbody: Bytes",
                    "n: UInt[16]\n@when(n, 2)\nv: Option[UInt[8]]",

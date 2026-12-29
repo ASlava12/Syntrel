@@ -1,0 +1,43 @@
+@derive(BinaryHeader)
+struct Record:
+    @frame_length
+    total: UInt[16]
+    left: UInt[4]
+    right: UInt[4]
+    @when(left, 15)
+    code: Option[UInt[16]]
+    @length(left * 2 + right * 3)
+    name: Bytes
+    @count(UInt[8])
+    values: List[UInt[16]]
+
+@derive(BinaryHeader)
+struct Difference:
+    tag: Array[UInt[8], 2]
+    first: UInt[4]
+    last: UInt[4]
+    @length(last - first)
+    data: Bytes
+    @body_length
+    size: UInt[8]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var frames = decoder_Record()
+    assert frame_Record(b"x", 0, 0, None, b"", []) == Some(b"\x00\x05\x00\x00x")
+    assert frames.push(b"\x00\x05\x00\x00x") == Ok(Some((Record(5, 0, 0, None, b"", []), b"x", b"")))
+    var values: List[UInt[16]] = []
+    for i in range(0, 255):
+        values.append(1234)
+    val part = b"1234567890123456789012345"
+    val name = part + part + part
+    val wire = frame_Record(b"x", 15, 15, Some(501), name, values).value_or(b"")
+    assert wire.byte_length() == 592
+    assert frames.push(wire[:590]) == Ok(None)
+    assert frames.push(wire[590:]) == Ok(Some((Record(592, 15, 15, Some(501), name, values), b"x", b"")))
+    var diff = decoder_Difference(max_bytes = 0)
+    val data = b"123456789012345"
+    val header = Difference(Array(65, 66), 0, 15, data, 0)
+    assert diff.push(b"AB\x0f" + data) == Ok(None)
+    assert diff.push(b"\x00!") == Ok(Some((header, b"", b"!")))
+    return Ok(ExitStatus(0))

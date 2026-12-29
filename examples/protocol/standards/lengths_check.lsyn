@@ -1,3 +1,4 @@
+from std.reader import HeaderError
 import ipv4
 import udp
 
@@ -17,10 +18,23 @@ function main() -> Result[ExitStatus, ConsoleError]:
         0xc0000201, 0xc6336402, b"\x01\x01\x00\x00") == Some(raw)
     assert ipv4.scan_frame_Header(raw + raw, 36) == Ok(Some((header, payload, 72)))
     assert ipv4.scan_frame_Header(raw[:2] + b"\x00\x17" + raw[4:24]) == Err(ipv4.HeaderReadError.InvalidSize)
-    var frames = ipv4.decoder_Header(max_bytes = 12, max_header = 60)
+    var frames = ipv4.decoder_Header(max_bytes = 12)
     for split in range(0 as UInt[64], raw.byte_length()):
         assert frames.push(raw[:split]) == Ok(None)
         assert frames.push(raw[split:] + b"x") == Ok(Some((header, payload, b"x")))
+    val padding = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    val full = padding + padding + padding + padding
+    for (ihl, options) in [(5 as UInt[4], b""), (15, full)]:
+        val width = 20 + options.byte_length()
+        val wire = ipv4.frame_Header(b"", 4, ihl, 0, 0x1234, 2, 0, 64, 17, 0,
+            0xc0000201, 0xc6336402, options).value_or(b"")
+        assert wire.byte_length() == width
+        assert frames.push(wire[:width - 1]) == Ok(None)
+        val expected = ipv4.Header(4, ihl, 0, width.try_as::[UInt[16]]().ok().value_or(0),
+            0x1234, 2, 0, 64, 17, 0, 0xc0000201, 0xc6336402, options)
+        assert frames.push_at(wire, width - 1) == Ok(Some((expected, b"", width)))
+        var shorter = ipv4.decoder_Header(max_header = width - 1)
+        assert shorter.push(wire) == Err(HeaderError::[ipv4.HeaderReadError].TooLong)
     assert ipv4.decode(raw) == Some(packet)
     assert ipv4.decode(raw + raw) == None
     assert ipv4.scan_Packet(raw + raw, 36, 36) == Ok(Some((packet, 72)))

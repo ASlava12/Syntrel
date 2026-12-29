@@ -39,6 +39,93 @@ struct HeaderField {
     std::optional<std::pair<std::string,std::uint64_t>> when;
 };
 
+struct HeaderBound {
+    std::uint64_t bytes;
+    bool fixed;
+};
+
+// Only earlier, mandatory unsigned fields can supply numeric bounds. An
+// unknown layout or overflow keeps the explicit decoder budgets mandatory.
+inline std::optional<HeaderBound> binary_header_bound(const hir::StructureDefinition& decl,
+                                                      const std::vector<HeaderField>& options,
+                                                      std::uint64_t signature) {
+    HeaderBound bound{signature,true};
+    unsigned partial=0;
+    std::map<std::string,std::uint64_t> maxima;
+    auto add=[&](std::uint64_t bytes) {
+        if (bytes>UINT64_MAX-bound.bytes) return false;
+        bound.bytes+=bytes;
+        return true;
+    };
+    auto term=[&](const std::string& field,std::uint64_t scale,std::uint64_t& value) {
+        auto it=maxima.find(field);
+        if (it==maxima.end() || !scale || it->second>UINT64_MAX/scale) return false;
+        value=it->second*scale;
+        return true;
+    };
+    for (std::size_t i=0;i<options.size();++i) {
+        const auto& f=decl.fields.at(i);
+        const auto& opt=options[i];
+        if (opt.rest || opt.until) return {};
+        const bool optional=f.type.kind==TypeKind::Named && f.type.nominal=="Option" && f.type.type_arguments.size()==1;
+        const auto& type=optional?f.type.type_arguments.front():f.type;
+        if (optional || opt.uleb128 || opt.prefix_int || opt.extended || opt.length || opt.count)
+            bound.fixed=false;
+        if (opt.length || opt.count) {
+            const auto& size=opt.length?opt.length:opt.count;
+            std::uint64_t n;
+            if (size.bits) {
+                if (size.bits>=64 || !add(size.bits/8)) return {};
+                n=UINT64_MAX>>(64-size.bits);
+            } else {
+                if (!term(size.source,size.scale,n)) return {};
+                if (size.subtract) {
+                    // A subtracted field may be zero. Only constants lower the maximum.
+                    if (size.offset>n) return {};
+                    n-=size.offset;
+                } else {
+                    auto extra=size.offset;
+                    if (!size.other.empty() && !term(size.other,size.other_scale,extra)) return {};
+                    if (extra>UINT64_MAX-n) return {};
+                    n+=extra;
+                }
+            }
+            if (opt.count) {
+                if (!type.is_list() || type.elements.empty()) return {};
+                const auto& item=type.elements.front();
+                if (!item.is_fixed_integer() || !item.bits || item.bits%8 || n>UINT64_MAX/(item.bits/8))
+                    return {};
+                n*=item.bits/8;
+            }
+            if (!add(n)) return {};
+        } else if (type.is_array()) {
+            if (!type.extent || !add(type.extent)) return {};
+        } else {
+            if (!type.is_fixed_integer() || !type.bits) return {};
+            if (!optional && type.kind==TypeKind::Unsigned && type.bits<=64)
+                maxima.emplace(f.name,UINT64_MAX>>(64-type.bits));
+            if (opt.prefix_int || opt.uleb128) {
+                if (opt.prefix_int) {
+                    if (!add(1)) return {};
+                    partial=0;
+                }
+                if (!add((std::uint64_t(type.bits)+6)/7)) return {};
+            } else {
+                auto bits=std::uint64_t(partial)+type.bits;
+                if (opt.extended) {
+                    const auto& e=*opt.extended;
+                    bits=partial+e.bits;
+                    if (!add(std::max(e.small,e.large)/8)) return {};
+                }
+                if (!add(bits/8)) return {};
+                partial=bits%8;
+            }
+        }
+    }
+    if (partial) return {};
+    return bound;
+}
+
 // Build ordinary definitions for the existing parser and type checker. Only
 // identifiers from name(), canonical integers and fixed spellings enter the
 // template. No raw attribute text, source fragments or imports are accepted.
@@ -124,20 +211,15 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
     if (!reader.empty()) {
         // Only infer a bound when every field has a known maximum wire width.
         std::optional<std::size_t> marker;
-        bool bounded=true,fixed=true;
-        std::uint64_t bits=magic?magic->size()*8:0;
+        const auto bound=binary_header_bound(decl,options,magic?magic->size():0);
         for (std::size_t i=0;i<options.size();++i) {
             const auto& opt=options[i];
             const auto& field=decl.fields.at(i);
-            if (opt.uleb128) fixed=false;
             if (opt.body_length || opt.frame_length) {
                 if (marker || (opt.body_length && opt.frame_length))
                     throw Diagnostic("E_DERIVE","choose one @body_length or @frame_length field",field.span);
                 marker=i;
             }
-            if (!field.type.is_fixed_integer() || opt.prefix_int || opt.extended)
-                bounded=false;
-            else bits+=opt.uleb128?8*((field.type.bits+6)/7):field.type.bits;
         }
         const auto index=marker.value_or(0);
         const auto& field=decl.fields.at(index);
@@ -165,8 +247,8 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             if (decl.binary_rest || type.kind!=TypeKind::Unsigned ||
                 type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64)
                 throw Diagnostic("E_DERIVE","a frame length requires a mandatory UInt[1..64] and no @rest",field.span);
-            const std::string limits=bounded?
-                "max_bytes: UInt[64] = ~0, max_header: UInt[64] = "+std::to_string(bits/8):
+            const std::string limits=bound?
+                "max_bytes: UInt[64] = ~0, max_header: UInt[64] = "+std::to_string(bound->bytes):
                 "max_bytes: UInt[64], max_header: UInt[64]";
             framing="function parse_frame_"+name+"(data: Bytes) -> Result[Option[("+name+", UInt[64], UInt[64])], "+error+"]:\n"
                     "    effects []\n"
@@ -221,7 +303,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         framing+="function frame_"+name+"("+parameters+", "+budget_name+": UInt[64] = ~0) -> Option[Bytes]:\n"
                  "    if "+length+" > "+budget_name+":\n        return None\n";
         const auto encode="encode_"+name+"("+name+"("+members+"))?";
-        if (total && !(bounded && fixed)) {
+        if (total && (!bound || !bound->fixed)) {
             // Start at the smallest possible value. With no dependencies on
             // this field, only its own encoded width can grow between passes.
             framing+="    var "+count+" = "+length+"\n"
@@ -234,7 +316,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                      "        "+count+" = "+next+"\n";
         } else {
             if (total) {
-                const auto width=std::to_string(bits/8);
+                const auto width=std::to_string(bound->bytes);
                 framing+="    if "+width+" > ~"+length+":\n        return None\n"
                          "    val "+count+" = "+length+" + "+width+"\n";
             }
