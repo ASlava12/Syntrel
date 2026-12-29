@@ -1,0 +1,74 @@
+@noncopyable
+struct Key:
+    value: Int
+
+function gate(take key: Key) -> Bool:
+    return key.value > 0
+
+function check(flag: Bool):
+    val a = Key(1)
+    ignore flag and false and gate(take a)
+    ignore flag or true or gate(take a)
+    assert a.value == 1
+
+    val b = Key(2)
+    if flag or (gate(take b) and false):
+        assert b.value == 2
+
+    val c = Key(3)
+    if not (flag and (gate(take c) or true)):
+        assert c.value == 3
+
+    val d = Key(4)
+    while flag and (gate(take d) or true):
+        return
+    assert d.value == 4
+
+function outcome(flag: Bool):
+    val result: Result[Int, Bool] = Ok(7)
+    if flag and result == Ok(7):
+        return
+    ignore result
+
+check(true)
+check(false)
+outcome(true)
+outcome(false)
+
+function choose(flag: Bool) -> Int:
+    val key = Key(5)
+    val answer = if flag and (gate(take key) or true):
+        0
+    else:
+        key.value
+    return answer
+
+assert choose(true) == 0
+assert choose(false) == 5
+
+function guarded(flag: Bool):
+    val key = Key(6)
+    match flag:
+        case _ if flag and (gate(take key) or true):
+            return
+        case _:
+            assert key.value == 6
+
+guarded(true)
+guarded(false)
+
+function repeat():
+    var key = Key(2)
+    while gate(take key) or true:
+        key = Key(3)
+        break
+    assert key.value == 3
+
+    var left = 2
+    while left > 0 and gate(take key):
+        left -= 1
+        key = Key(left + 1)
+        continue
+    assert left == 0
+
+repeat()

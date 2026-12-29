@@ -38,33 +38,16 @@ void join(Maybe& into,const Maybe& from) {
 void join(Flow& into,const Flow& from) {
     join(into.normal,from.normal); join(into.breaks,from.breaks); join(into.continues,from.continues);
 }
-// Only prove resource-free Boolean structure. Never evaluate calls,
-// integer operations or opaque effects to classify control-flow paths.
-std::optional<bool> known_boolean(const Expression& e) {
-    if (e.kind==ExprKind::Literal && e.type==Type::boolean()) return !e.literal->bits.isZero();
-    if (e.kind==ExprKind::Chain && e.type==Type::boolean()) {
-        const bool stop=e.steps.front().kind==ExprKind::Or;
-        for (const auto& term:e.args) {
-            auto value=known_boolean(term);
-            if (!value || *value==stop) return value;
-        }
-        return !stop;
+// Keep true and false exits separate until the consumer joins them.
+// A missing exit means short-circuit evaluation cannot reach it.
+struct Condition {
+    Maybe yes, no;
+    State combined() && {
+        if (!yes) return std::move(*no);
+        if (no) yes->merge(*no);
+        return std::move(*yes);
     }
-    if (e.kind==ExprKind::PrefixChain && e.type==Type::boolean()) {
-        if (auto value=known_boolean(e.args.front())) return *value!=(e.steps.size()%2!=0);
-    }
-    if (e.kind==ExprKind::Not) {
-        if (auto value=known_boolean(e.args[0])) return !*value;
-    }
-    if (e.kind==ExprKind::And || e.kind==ExprKind::Or || e.kind==ExprKind::If) {
-        auto first=known_boolean(e.args[0]);
-        if (!first) return {};
-        if (e.kind==ExprKind::And) return *first?known_boolean(e.args[1]):std::optional(false);
-        if (e.kind==ExprKind::Or) return *first?std::optional(true):known_boolean(e.args[1]);
-        return known_boolean(e.args[*first?1:2]);
-    }
-    return {};
-}
+};
 bool propagates(const Expression& e) {
     return e.kind==ExprKind::Propagate || std::any_of(e.args.begin(),e.args.end(),propagates);
 }
@@ -288,8 +271,55 @@ class Checker {
                              arg.span,{{"ownership transferred here",earlier->span}});
         throw Diagnostic("E_MUST_USE","separate result-bearing arguments from a later '?' into explicitly handled steps",arg.span);
     }
+    Condition condition(const Expression& e,State state) {
+        stack_.check();
+        if (e.kind==ExprKind::Literal) {
+            cleanup_tick(e.span);
+            if (e.literal->bits.isZero()) return {{},std::move(state)};
+            return {std::move(state),{}};
+        }
+        if (e.kind==ExprKind::Not || e.kind==ExprKind::PrefixChain) {
+            cleanup_tick(e.span);
+            auto out=condition(e.args.front(),std::move(state));
+            if (e.kind==ExprKind::Not || e.steps.size()%2) std::swap(out.yes,out.no);
+            return out;
+        }
+        if (e.kind==ExprKind::Chain || e.kind==ExprKind::And || e.kind==ExprKind::Or) {
+            cleanup_tick(e.span);
+            const bool is_or=(e.kind==ExprKind::Chain?e.steps.front().kind:e.kind)==ExprKind::Or;
+            Maybe next=std::move(state), stopped;
+            for (const auto& term:e.args) {
+                auto out=condition(term,std::move(*next));
+                join(stopped,is_or?out.yes:out.no);
+                next=std::move(is_or?out.no:out.yes);
+                if (!next) break;
+            }
+            if (is_or) return {std::move(stopped),std::move(next)};
+            return {std::move(next),std::move(stopped)};
+        }
+        if (e.kind==ExprKind::If) {
+            cleanup_tick(e.span);
+            auto test=condition(e.args[0],std::move(state));
+            if (!test.yes) return condition(e.args[2],std::move(*test.no));
+            auto out=condition(e.args[1],std::move(*test.yes));
+            if (test.no) {
+                auto other=condition(e.args[2],std::move(*test.no));
+                join(out.yes,other.yes);
+                join(out.no,other.no);
+            }
+            return out;
+        }
+        // Calls and other opaque terms execute once and may yield either value.
+        expression(e,state,false);
+        return {state,std::move(state)};
+    }
     void expression(const Expression& e,State& state,bool consume) {
         stack_.check();
+        if ((e.kind==ExprKind::Chain && e.type==Type::boolean()) ||
+            e.kind==ExprKind::And || e.kind==ExprKind::Or) {
+            state=condition(e,std::move(state)).combined();
+            return;
+        }
         cleanup_tick(e.span);
         if (auto p=place(e)) {
             available(state,p->first,e.span);
@@ -303,23 +333,6 @@ class Checker {
             // not implicitly materialize a new pending Result.
             for (const auto& step:p->path) if (step.index) expression(*step.index,state,false);
             fresh(e,consume);return;
-        }
-        if (e.kind==ExprKind::Chain && e.type==Type::boolean()) {
-            const bool stop=e.steps.front().kind==ExprKind::Or;
-            bool certain=true;
-            for (const auto& term:e.args) {
-                if (certain) {
-                    expression(term,state,false);
-                    const auto value=known_boolean(term);
-                    if (value && *value==stop) return;
-                    certain=value.has_value();
-                } else {
-                    auto other=state;
-                    expression(term,other,false);
-                    state.merge(other);
-                }
-            }
-            return;
         }
         if ((e.kind==ExprKind::Add || e.kind==ExprKind::Chain) && e.type.is_list()) {
             expression(e.args[0],state,true);
@@ -354,26 +367,10 @@ class Checker {
         case ExprKind::CheckedEntry:
             expression(e.args[0],state,consume);return;
         case ExprKind::If: {
-            expression(e.args[0],state,false);
-            if (auto known=known_boolean(e.args[0])) {
-                expression(e.args[*known?1:2],state,consume);return;
-            }
-            auto other=state;
-            expression(e.args[1],state,consume);
-            expression(e.args[2],other,consume);
-            state.merge(other);
-            return;
-        }
-        case ExprKind::And: case ExprKind::Or: {
-            expression(e.args[0],state,false);
-            if (auto known=known_boolean(e.args[0])) {
-                if ((e.kind==ExprKind::And && *known) || (e.kind==ExprKind::Or && !*known))
-                    expression(e.args[1],state,false);
-                return;
-            }
-            auto other=state;
-            expression(e.args[1],other,false);
-            state.merge(other);
+            auto test=condition(e.args[0],std::move(state));
+            if (test.yes) expression(e.args[1],*test.yes,consume);
+            if (test.no) expression(e.args[2],*test.no,consume);
+            state=std::move(test).combined();
             return;
         }
         case ExprKind::MapLiteral:
@@ -573,10 +570,9 @@ class Checker {
             throw Diagnostic("E_MUST_USE","handling a result-bearing match subject requires an exhaustive match",s.span);
         expression(subject,state,true);
         Flow out;
-        // Every arm can be entered from the original subject state; prior
-        // failed guards can also affect outer obligations. Union preserves
-        // obligations pending on any incoming path.
+        bool remaining=true;
         for (const auto& arm:s.cases) {
+            if (!remaining) break;
             check_pattern(arm.pattern);
             pattern_reads(arm.pattern,state);
             auto current=state;
@@ -585,17 +581,21 @@ class Checker {
             if (arm.guard) {
                 if (result && propagates(*arm.guard))
                     throw Diagnostic("E_MUST_USE","propagation in a guarded result match may discard the unmatched subject; handle it in the case body",arm.guard->span);
-                expression(*arm.guard,current,false);
-                // Failed guard: capture obligations remain tentative. The
-                // state union only includes outer bindings.
-                auto failed=current;
-                for (auto id:arm.captures) {clear(failed,{id,{}});failed.moved.erase(id);}
-                // A wildcard or capture always evaluates its guard. This
-                // includes if/elif conditions in value blocks. Only a
-                // refutable pattern has a path bypassing the guard.
-                if (arm.pattern.kind==PatternKind::Wildcard || arm.pattern.kind==PatternKind::Capture)
-                    state=std::move(failed);
-                else state.merge(failed);
+                auto test=condition(*arm.guard,std::move(current));
+                // Wildcards and captures always run their guard, including
+                // if/elif value blocks. Other patterns can bypass it.
+                const bool always=arm.pattern.kind==PatternKind::Wildcard || arm.pattern.kind==PatternKind::Capture;
+                if (test.no) {
+                    auto& failed=*test.no;
+                    for (auto id:arm.captures) {clear(failed,{id,{}});failed.moved.erase(id);}
+                    if (always) state=std::move(failed);
+                    else state.merge(failed);
+                } else if (always) remaining=false;
+                if (!test.yes) {
+                    cleanup_.pop_back();
+                    continue;
+                }
+                current=std::move(*test.yes);
             }
             auto branch=sequence(arm.body,std::move(current));
             if (branch.normal && arm.value) {
@@ -609,7 +609,7 @@ class Checker {
             cleanup_.pop_back();
             join(out,branch);
         }
-        if (!s.exhaustive) join(out.normal,Maybe{state});
+        if (!s.exhaustive && remaining) join(out.normal,Maybe{state});
         if (out.normal) {
             if (s.match_mode==MatchMode::Val || s.match_mode==MatchMode::Var) bind(*out.normal,s);
             else if (s.match_mode==MatchMode::Assign) assign(*out.normal,s);
@@ -676,11 +676,10 @@ class Checker {
             for (const auto& source:s.expressions) expression(source,state,false);
             return scoped(s.body,std::move(state),s.span,{},s.scope_result);
         case StmtKind::If: {
-            expression(s.expressions[0],state,false);
-            if (auto known=known_boolean(s.expressions[0]))
-                return scoped(*known?s.body:s.alternate,std::move(state),s.span);
-            auto out=scoped(s.body,state,s.span);
-            join(out,scoped(s.alternate,std::move(state),s.span));
+            auto test=condition(s.expressions[0],std::move(state));
+            Flow out{};
+            if (test.yes) out=scoped(s.body,std::move(*test.yes),s.span);
+            if (test.no) join(out,scoped(s.alternate,std::move(*test.no),s.span));
             return out;
         }
         case StmtKind::For: {
@@ -737,12 +736,11 @@ class Checker {
             // header, including zero iterations and all continue edges.
             auto header=loop_header(s,state);
             for (;;) {
-                auto after_test=header;
-                expression(s.expressions[0],after_test,false);
-                if (known_boolean(s.expressions[0])==false) return {std::move(after_test),{},{}};
+                auto test=condition(s.expressions[0],header);
+                if (!test.yes) return {std::move(test.no),{},{}};
                 loop_tails_.push_back(std::nullopt);
                 loop_cleanup_depth_.push_back(cleanup_.size());
-                auto body=scoped(s.body,after_test,s.span);
+                auto body=scoped(s.body,std::move(*test.yes),s.span);
                 loop_cleanup_depth_.pop_back();
                 loop_tails_.pop_back();
                 auto next=header;
@@ -751,9 +749,7 @@ class Checker {
                 if (next==header) {
                     remember_loop(s,state,header);
                     Flow out{};
-                    // A literal true loop can exit through break but never
-                    // before its first test/body. The false literal returned above.
-                    if (s.expressions[0].kind!=ExprKind::Literal) out.normal=std::move(after_test);
+                    out.normal=std::move(test.no);
                     join(out.normal,body.breaks);
                     return out;
                 }
