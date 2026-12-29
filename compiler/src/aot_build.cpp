@@ -254,8 +254,10 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     case llvm::Triple::x86_64: triple="x86_64-linux-musl"; break;
     default: throw Diagnostic("E_TARGET","unsupported Linux architecture: "+artifact.target);
     }
-    if (!macos && (artifact.float_runtime || artifact.capture_runtime))
-        throw Diagnostic("E_TARGET","cross-build does not yet include float or process capture");
+    if (!macos && artifact.capture_runtime)
+        throw Diagnostic("E_TARGET","cross-build does not yet include process capture");
+    if (artifact.float_runtime && (windows || openbsd || android))
+        throw Diagnostic("E_TARGET","cross-build with Float requires Linux or macOS");
     std::vector<std::string> args;
     if (macos) {
 #ifdef __APPLE__

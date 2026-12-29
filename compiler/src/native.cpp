@@ -4502,15 +4502,18 @@ public:
         guarded_stack_|=mode!=detail::ResultBuffer::Caller;
         bodies();
         if (module_.getDataLayout().getPointerSizeInBits()==32 && process_) {
-            if (entry_.float_runtime || entry_.capture_runtime)
-                throw Diagnostic("E_TARGET","32-bit processes do not yet support float or process capture");
+            if (entry_.capture_runtime)
+                throw Diagnostic("E_TARGET","32-bit processes do not yet support process capture");
+            const auto& target=module_.getTargetTriple();
+            if (entry_.float_runtime && (!target.isOSLinux() || target.isAndroid()))
+                throw Diagnostic("E_TARGET","32-bit float processes require a Linux target");
             if (process_limits_.blob_bytes==maximum_blob_bytes) process_limits_.blob_bytes=INT32_MAX-1;
             if (process_limits_.blob_bytes>INT32_MAX-1)
                 throw Diagnostic("E_LIMIT","32-bit process blob limit exceeds 2147483646 bytes");
         } else if (module_.getTargetTriple().isMIPS32() &&
-                   (entry_.float_runtime || entry_.io_runtime || entry_.files_runtime ||
+                   (entry_.io_runtime || entry_.files_runtime ||
                     entry_.capture_runtime || entry_.task_runtime))
-            throw Diagnostic("E_TARGET","MIPS O32 packed functions support only the bigint, blob and list runtimes");
+            throw Diagnostic("E_TARGET","MIPS O32 packed functions support only the bigint, blob, list and float runtimes");
         if (process_ || entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime) big_wrapper(mode);
         else wrapper(mode);
         return finish_entry();

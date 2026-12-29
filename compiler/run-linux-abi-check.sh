@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check the C ABI with both a scalar entry and the Edge list-based entry.
+# Check the C ABI with integer, float and Edge list-based entries.
 set -eu
 cli=${1:?expected a path to syntrel}
 profile=${2:?expected a Linux target}
@@ -36,3 +36,9 @@ zig c++ ${altivec:+"$altivec"} -Os -target "$target" ${cpu:+"$cpu"} -std=c++20 -
     "$here/runtime/bigint.cpp" "$here/runtime/blob.cpp" "$here/runtime/list.cpp" \
     "$here/runtime/list_wire.cpp" "$tmp/main.o" "$tmp/frame.o" -o "$tmp/frame"
 "$@" "$tmp/frame"
+"$cli" emit-object "$here/../examples/working/floating.lsyn" average "$tmp/average.o" "$profile"
+zig cc -Os -target "$target" ${cpu:+"$cpu"} -I"$here/include" -c "$here/portable/check_float.c" -o "$tmp/float-main.o"
+zig c++ -Os -target "$target" ${cpu:+"$cpu"} -std=c++20 -static -I"$here/include" \
+    "$here/runtime/float.cpp" "$here/runtime/float_power.cpp" "$here/runtime/float_text.cpp" \
+    "$tmp/float-main.o" "$tmp/average.o" -o "$tmp/average"
+"$@" "$tmp/average"

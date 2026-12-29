@@ -819,7 +819,7 @@ syntrel build --target linux-mipsle examples/working/file_copy.lsyn copy
 `syntrel emit-process main.lsyn program.o linux-mipsle`. Отдельные функции
 для вызова из C собираются через `emit-object` по инструкции ниже.
 
-Ограничения сборки через `build --target` пока касаются Float, запуска
+Ограничения сборки через `build --target` для Linux пока касаются запуска
 дочерних процессов с захватом вывода и режима `--session`. Общий счётчик
 соединений через SYNTREL_LISTEN_GROUP_FD требует атомарных операций над
 64 битами без блокировок. На MIPS32 используйте обычный слушающий сокет
@@ -837,10 +837,29 @@ sh compiler/run-linux-check.sh syntrel linux-mipsle qemu-mipsel
 отмену задач и диагностику при исчерпании бюджета шагов. Эмуляция не
 проверяет конкретную прошивку Keenetic.
 
+### Дробные числа на Linux
+
+Используйте Float[32] и Float[64] на всех 13 профилях Linux. На MIPS32r2
+компилятор выбирает программную арифметику. Аппаратный FPU не требуется.
+Из корня репозитория соберите [калькулятор](../working/average_cli.lsyn)
+и запустите его через QEMU.
+
+```sh
+syntrel build --target linux-mipsle examples/working/average_cli.lsyn average
+qemu-mipsel ./average 1.25 2.5
+# Average: 1.875
+```
+
+В установленном SDK оба файла, average_cli.lsyn и floating.lsyn,
+лежат в `share/syntrel/examples/portable`. На совместимой Linux-системе
+запускайте статический файл напрямую, например `./average 1.25 2.5`.
+Для вызова из C проверьте отчёт `emit-object --report`. Если в нём
+указан runtime float, подключите через CMake `Syntrel::Float`.
+
 ### Проверка приложений и вызовов из C на Linux
 
 Для каждой архитектуры выполните обе проверки. Первая запускает приложения.
-Вторая проверяет вызов из C, переполнение Int[32] и разбор WebSocket из Edge.
+Вторая проверяет вызов из C, переполнение Int[32], среднее двух Float[64] и разбор WebSocket из Edge.
 Понадобятся Zig и эмулятор соответствующей архитектуры. Профиль появляется
 в `syntrel targets`, если LLVM при сборке компилятора содержит нужный бэкенд.
 
@@ -1028,7 +1047,8 @@ xcrun simctl spawn booted "$out/check-sim"
 этого шага не требуется. В проекте CMake можно подключить каталог
 `compiler/portable` через `add_subdirectory` и связать приложение с
 `Syntrel::Values`. Перед этим проверьте строки runtime в отчёте. В комплект
-входят bigint, blob и list. Ввод-вывод, задачи и float в него не входят.
+входят bigint, blob и list. Отдельная цель `Syntrel::Float` подключает
+операции над Float по требованию. Ввод-вывод и задачи собираются отдельно.
 
 Из корня репозитория задайте `base=.`. Для установленного SDK задайте
 `base="$SDK/share/syntrel"`. Используйте переменные syn и out из шагов 1 и 2.
@@ -1113,7 +1133,12 @@ case "$target" in
 esac
 ```
 
-Без `SYNTREL_FRAME_OBJECT` собирается только библиотека. Для проверки обеих
+Чтобы проверить также арифметику из C, перед вызовом CMake выполните
+`"$syn" emit-object examples/working/floating.lsyn average "$out/average.o" "$target"`
+и добавьте в параметры CMake `-DSYNTREL_FLOAT_OBJECT="$out/average.o"`.
+Запустите `check_float` тем же эмулятором, что и `check_frame`. При успехе
+программа завершается с кодом 0. Без параметров объектов собирается только
+библиотека Syntrel::Values. Для проверки обеих
 целей из репозитория запустите `sh compiler/run-mips-check.sh "$syn"`.
 Сценарий использует zig, qemu-mips и qemu-mipsel. Можно указать абсолютные
 пути через ZIG, QEMU_MIPS и QEMU_MIPSEL. Кроме кадра Edge он проверяет

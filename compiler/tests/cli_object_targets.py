@@ -158,9 +158,10 @@ with tempfile.TemporaryDirectory() as d:
         assert f"undefined\t{prefix}syntrel_blob_context_create_v2" in rows
     fixture.write_text("function pass_float(x: Float[64]) -> Float[64]:\n    return x\n")
     for name in mips:
-        before = obj.read_bytes()
-        run("emit-object", fixture, "pass_float", obj, name, "--report", fail=True)
-        assert obj.read_bytes() == before
+        rows = run("emit-object", fixture, "pass_float", obj, name, "--report").splitlines()
+        assert "runtime\tfloat" in rows and "entry\tsyntrel_entry" in rows
+        assert {"undefined\tsyntrel_float_enter", "undefined\tsyntrel_float_leave"} <= set(rows)
+        check_header(name, obj.read_bytes())
     probe = source.parents[1] / "edge/http/websocket/portable.lsyn"
     for name in sorted(packed | mips):
         rows = run("emit-object", probe, "inspect", obj, name, "--report").splitlines()

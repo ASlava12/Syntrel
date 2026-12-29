@@ -109,11 +109,16 @@ def smoke(root, work):
     frame_obj = work / "frame.o"
     report = run(cli, "emit-object", frame, "inspect", frame_obj, "--report").stdout
     assert b"entry\tsyntrel_entry_lists\n" in report
+    float_obj = work / "average.o"
+    report = run(cli, "emit-object", portable / "floating.lsyn", "average", float_obj, "--report").stdout
+    assert b"runtime\tfloat\n" in report
+    run(cli, "check", portable / "average_cli.lsyn")
     build = work / "portable build"
     run(sys.argv[1], "-S", root / "share/syntrel/compiler/portable", "-B", build,
-        f"-DSYNTREL_FRAME_OBJECT={frame_obj}")
+        f"-DSYNTREL_FRAME_OBJECT={frame_obj}", f"-DSYNTREL_FLOAT_OBJECT={float_obj}")
     run(sys.argv[1], "--build", build, "-j2")
     assert b"limits OK" in run(build / "check_frame").stdout
+    run(build / "check_float")
     catalog = run(cli, "find", "--tsv").stdout.decode().splitlines()
     profiles = [line.split("\t")[2] for line in catalog if line.startswith("profile\t")]
     assert "examples/edge/src/coap.lsyn" in profiles

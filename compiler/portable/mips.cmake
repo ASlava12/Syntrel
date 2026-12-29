@@ -20,3 +20,6 @@ foreach(lang C CXX)
     set(CMAKE_${lang}_ARCHIVE_APPEND "\"${ZIG_EXECUTABLE}\" ar q <TARGET> <LINK_FLAGS> <OBJECTS>")
     set(CMAKE_${lang}_ARCHIVE_FINISH "\"${ZIG_EXECUTABLE}\" ranlib <TARGET>")
 endforeach()
+# Zig 0.16 crashes with --dependency-file when linking MIPS archives.
+# Let CMake track the link inputs itself.
+set(CMAKE_LINK_DEPENDS_USE_LINKER FALSE)

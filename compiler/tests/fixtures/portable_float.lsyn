@@ -1,0 +1,22 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    if args.length() != 2:
+        return Ok(ExitStatus(2))
+    val small = match args[0].parse_float::[Float[32]]():
+        case Ok(x):
+            x
+        case Err(_):
+            return Ok(ExitStatus(3))
+    val large = match args[1].parse_float::[Float[64]]():
+        case Ok(x):
+            x
+        case Err(_):
+            return Ok(ExitStatus(4))
+    stdout.write_bytes(small.to_be_bytes())?
+    stdout.write_bytes(large.to_be_bytes())?
+    val root: Float[32] = small ** 0.5
+    val scaled = (large + 1.0) / 2.0
+    stdout.write_bytes(root.to_be_bytes())?
+    stdout.write_bytes(scaled.to_be_bytes())?
+    console.write_line(f"{small} {large}")?
+    return Ok(ExitStatus(0))
