@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run from the output directory on OpenBSD amd64 with loopback enabled.
+# Run from the output directory on OpenBSD amd64 or macOS with loopback enabled.
 set -eu
 umask 077
 work=${TMPDIR:-/tmp}/syntrel-$$

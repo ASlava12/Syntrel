@@ -64,7 +64,9 @@ OmniOS. Для [AIX](examples/portable/README.md#aix-на-powerpc-64) прове
 объекты XCOFF64 и исполнение машинного кода в QEMU без загрузчика AIX.
 Для [Plan 9](examples/portable/README.md#сборка-для-plan-9) объект служит
 промежуточным ELF. Проверена сборка a.out для трёх архитектур и запуск
-на 9front AMD64 и 386. Следующий этап — расширение поддержки приложений. [Профили BSD](examples/portable/README.md#объекты-для-bsd)
+на 9front AMD64 и 386. На [macOS](examples/portable/README.md#приложения-для-macos)
+проверена сборка универсальных приложений. Обе версии Edge и KV прошли
+проверки на Apple Silicon, x86_64 через Rosetta. [Профили BSD](examples/portable/README.md#объекты-для-bsd)
 охватывают FreeBSD, NetBSD, OpenBSD и DragonFly. В OpenBSD 7.9 x64 под QEMU
 прошли вызов из C, разбор WebSocket и [запуск приложений](examples/portable/README.md#приложения-для-openbsd-x64),
 включая Edge и HTTP-клиент. Для других систем BSD предстоит перенос

@@ -8,6 +8,7 @@
 #include <utility>
 #include "component_internal.hpp"
 #include "native_call.hpp"
+#include "object_targets.hpp"
 #include <llvm/Object/ArchiveWriter.h>
 #include <llvm/Object/Archive.h>
 #include <algorithm>
@@ -54,7 +55,6 @@ public:
     }
     fs::path path(const char* name) const {return directory_/name;}
 };
-#ifdef LANG_INSTALLED_SDK
 #ifdef __APPLE__
 const std::string& apple_sdk() {
     // Resolve only when linking. Running the interpreter or JIT needs no Xcode.
@@ -80,6 +80,7 @@ const std::string& apple_sdk() {
     return root;
 }
 #endif
+#ifdef LANG_INSTALLED_SDK
 const fs::path& sdk_root() {
     static const auto root=[] {
         static int anchor;
@@ -253,6 +254,7 @@ std::vector<std::string> openbsd_driver(const llvm::Triple& target) {
 void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed) {
     llvm::Triple target(artifact.target);
     std::string triple,cpu;
+    const bool macos=target.isMacOSX() && target.isOSBinFormatMachO();
     const bool windows=target.isOSWindows() && target.isWindowsGNUEnvironment();
     const bool openbsd=target.isOSOpenBSD() && target.getArch()==llvm::Triple::x86_64;
     const bool android=target.isOSLinux() && target.isAndroid();
@@ -263,9 +265,9 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
         case llvm::Triple::aarch64: triple="aarch64-windows-gnu"; break;
         default: throw Diagnostic("E_TARGET","unsupported Windows architecture: "+artifact.target);
         }
-    } else if (!openbsd && !target.isOSLinux()) {
+    } else if (!macos && !openbsd && !target.isOSLinux()) {
         throw Diagnostic("E_TARGET","unsupported executable target: "+artifact.target);
-    } else if (!android && !openbsd) switch (target.getArch()) {
+    } else if (!macos && !android && !openbsd) switch (target.getArch()) {
     case llvm::Triple::x86: triple="x86-linux-musl"; break;
     case llvm::Triple::systemz: triple="s390x-linux-musl"; break;
     case llvm::Triple::ppc64: triple="powerpc64-linux-musl"; break;
@@ -281,10 +283,17 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     case llvm::Triple::x86_64: triple="x86_64-linux-musl"; break;
     default: throw Diagnostic("E_TARGET","unsupported Linux architecture: "+artifact.target);
     }
-    if (artifact.float_runtime || artifact.capture_runtime)
+    if (!macos && (artifact.float_runtime || artifact.capture_runtime))
         throw Diagnostic("E_TARGET","cross-build does not yet include float or process capture");
     std::vector<std::string> args;
-    if (openbsd) {
+    if (macos) {
+#ifdef __APPLE__
+        args={"/usr/bin/clang++","-target",artifact.target,"-isysroot",apple_sdk(),
+              "-Wl,-dead_strip","-Wl,-adhoc_codesign"};
+#else
+        throw Diagnostic("E_TOOLCHAIN","macOS cross-build requires a Mac with Command Line Tools");
+#endif
+    } else if (openbsd) {
         args=openbsd_driver(target);
     } else if (android) {
         args={android_driver(target),"-D_FILE_OFFSET_BITS=64"};
@@ -304,11 +313,11 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     out.write(reinterpret_cast<const char*>(artifact.object.data()),static_cast<std::streamsize>(artifact.object.size()));
     out.close();
     if (!out) throw Diagnostic("E_IO","cannot write temporary process object");
-    args.insert(args.end(),{"-std=c++20","-Os","-static",
-        "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-s","-I"+(kit/"include").string(),object.string()});
+    args.insert(args.end(),{"-std=c++20","-Os","-I"+(kit/"include").string(),object.string()});
+    if (!macos) args.insert(args.end(),{"-static","-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-s"});
     // Avoid fixed load addresses for static x64 programs under translation.
     if (windows) args.emplace_back("-municode");
-    else if (!openbsd && !android && target.getArch()==llvm::Triple::x86_64) args.insert(args.end(),{"-fPIE","-pie"});
+    else if (!macos && !openbsd && !android && target.getArch()==llvm::Triple::x86_64) args.insert(args.end(),{"-fPIE","-pie"});
     // sequence.hpp uses a per-lane comparison mask, not a scalar bool.
     if (target.getArch()==llvm::Triple::ppc64 || target.getArch()==llvm::Triple::ppc64le)
         args.emplace_back("-faltivec-src-compat=gcc");
@@ -322,6 +331,8 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     source("process_main.cpp");
     source("process_runner.cpp");
     source("call_trace.cpp");
+    if (artifact.float_runtime) { source("float.cpp"); source("float_power.cpp"); source("float_text.cpp"); }
+    if (artifact.capture_runtime) source("child_process.cpp");
     if (artifact.io_runtime) source("console.cpp");
     if (artifact.task_runtime) source("tasks.cpp");
     if (artifact.bigint_runtime) source("bigint.cpp");
@@ -718,6 +729,22 @@ BuildResult build_executable(const VerifiedModule& module,const SourceProject& p
     auto output=output_path(source,destination);
     if (!options.target.empty()) {
         if (cache) throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
+        if (options.target=="macos-universal") {
+            // Publish only after both slices have linked and lipo has merged them.
+            TemporaryLink temp(output.parent_path());
+            for (auto name:{"macos-arm64","macos-x64"}) {
+                options.target=objects::resolve(name);
+                link_cross(emit_process_object(module,options,source),temp.path(name),options.process_limits.wall_ms!=0);
+            }
+            const auto arm=temp.path("macos-arm64").string(),x64=temp.path("macos-x64").string();
+            const auto merged=temp.path("universal").string();
+            if (llvm::sys::ExecuteAndWait("/usr/bin/lipo",{"/usr/bin/lipo","-create",arm,x64,"-output",merged}))
+                throw Diagnostic("E_LINK","cannot merge macOS executables with lipo");
+            std::error_code ec;
+            fs::rename(merged,output,ec);
+            if (ec) throw Diagnostic("E_IO","cannot publish universal executable: "+ec.message());
+            return {};
+        }
         if (llvm::Triple(options.target).getOSName()=="plan9") {
             link_plan9(module,options,output);
             return {};

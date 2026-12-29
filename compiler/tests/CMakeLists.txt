@@ -754,6 +754,11 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_object_targets COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_object_targets.py" "$<TARGET_FILE:syntrel>" "${SYNTREL_MIPS}" "${SYNTREL_ARM}" ${SYNTREL_EXTRA_TARGETS})
     set_tests_properties(cli_object_targets PROPERTIES TIMEOUT 90)
+    if(APPLE)
+        add_test(NAME cli_macos COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_macos.py" "$<TARGET_FILE:syntrel>")
+        set_tests_properties(cli_macos PROPERTIES TIMEOUT 360)
+    endif()
     find_program(PLAN9_CLANG clang)
     find_program(PLAN9_LLD ld.lld)
     if(PLAN9_CLANG AND PLAN9_LLD)

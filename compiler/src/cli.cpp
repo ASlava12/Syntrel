@@ -2428,7 +2428,7 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
-    if (command=="build") out<<"  --target accepts linux-* and windows-* (Zig), android-* (Android NDK), plan9-* (Clang and LLD) or openbsd-x64 (Clang, LLD and OPENBSD_SYSROOT).\n";
+    if (command=="build") out<<"  --target accepts linux-* and windows-* (Zig), android-* (Android NDK), macos-arm64, macos-x64 or macos-universal (Apple Command Line Tools), plan9-* (Clang and LLD) or openbsd-x64 (Clang, LLD and OPENBSD_SYSROOT).\n";
     if (command=="emit-object" || command=="emit-entry")
         out<<"  Use a name from 'syntrel targets' or an LLVM triple. The default is the host.\n"
              "  --report lists ABI, runtime requirements and undefined symbols. No linking is performed.\n";
@@ -2653,9 +2653,11 @@ int main(int argc,char** argv) {
                         throw Diagnostic("E_ARGUMENT","expected one --target name");
                     std::string_view name=argv[first];
                     build_target=objects::resolve_process(name);
-                    if ((!name.starts_with("linux-") && !name.starts_with("windows-") && !name.starts_with("android-") &&
-                         !name.starts_with("plan9-") && name!="openbsd-x64") || build_target==name)
-                        throw Diagnostic("E_TARGET","choose linux-*, windows-*, android-*, plan9-* or openbsd-x64 from syntrel targets");
+                    const bool platform=name.starts_with("linux-") || name.starts_with("windows-") ||
+                        name.starts_with("android-") || name.starts_with("plan9-") ||
+                        name.starts_with("macos-") || name=="openbsd-x64";
+                    if (name!="macos-universal" && (!platform || build_target==name))
+                        throw Diagnostic("E_TARGET","unsupported build target (see syntrel build --help)");
                 } else if ((emit_process || command=="build") && option.starts_with("-O")) {
                     if (optimization) throw Diagnostic("E_ARGUMENT","duplicate optimization level");
                     optimization=parse_optimization(option);
