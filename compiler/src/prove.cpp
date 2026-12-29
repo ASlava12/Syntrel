@@ -1140,7 +1140,7 @@ bool is_range_all(const VerifiedModule& module,const Function& f) {
     return cursor==successor.result.id;
 }
 
-std::string prove_contracts(const VerifiedModule& module,const Function& f) {
+static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors) {
     bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
     bool predicates=false,quantified=false;
     auto supported=[&](const Type& type) {
@@ -1220,10 +1220,84 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
             }
             unknown(f.span,arrays?"could not establish array bounds and contracts":"could not establish range contracts");
         }
+        // Elision is restricted to the symbolic range path. In particular,
+        // never fall through to interpreter enumeration during a build.
+        if (!replay_errors) unknown(f.span,"no verified range predicate");
         return prove_scalar(module,f,reachable,arithmetic);
     } catch (const Diagnostic& d) {
-        if (can_replay && d.code=="E_PROOF_UNKNOWN") seek_counterexample(module,f,reachable);
+        if (replay_errors && can_replay && d.code=="E_PROOF_UNKNOWN") seek_counterexample(module,f,reachable);
         throw;
     }
+}
+
+std::string prove_contracts(const VerifiedModule& module,const Function& f) {
+    return prove_contracts_impl(module,f,true);
+}
+
+namespace {
+// MIR operands are local to the block except for function parameters.
+// Only remove a direct all -> ensure pair in a return block, plus
+// producers whose last use disappeared with it.
+std::size_t trim_ranges(const VerifiedModule& module,Block& block) {
+    if (block.exit.kind!=ExitKind::Return) return 0;
+    auto& code=block.instructions;
+    std::map<Reg,std::size_t> uses;
+    for (const auto& inst:code) for (auto v:inst.operands) ++uses[v];
+    if (block.exit.value) ++uses[*block.exit.value];
+    std::set<Reg> dead,candidates;
+    auto remove=[&](const Instruction& inst) {
+        dead.insert(inst.result.id);
+        for (auto v:inst.operands) if (!--uses[v]) candidates.insert(v);
+    };
+    std::size_t count=0;
+    for (std::size_t i=code.size();i>0;) {
+        const auto& inst=code[--i];
+        if (inst.op==Op::Ensure && i && !uses[inst.result.id]) {
+            const auto& call=code[i-1];
+            if (call.op==Op::Call && call.result.id==inst.operands.front() &&
+                uses[call.result.id]==1 && is_range_all(module,module.function(call.callee))) {
+                remove(inst);
+                remove(call);
+                --i;
+                ++count;
+            }
+        } else if (candidates.contains(inst.result.id)) {
+            if (inst.op==Op::Constant || inst.op==Op::ArrayLength || inst.op==Op::ClosureCreate ||
+                inst.op==Op::FunctionRef || (inst.op==Op::Call && range_operation(module.function(inst.callee))))
+                remove(inst);
+        }
+    }
+    if (count) std::erase_if(code,[&](const auto& inst){return dead.contains(inst.result.id);});
+    return count;
+}
+}
+
+std::size_t elide_proven_ranges(VerifiedModule& module) {
+    std::optional<Module> rewritten;
+    std::size_t total=0;
+    const auto& functions=module.get().functions;
+    for (std::size_t i=0;i<functions.size();++i) {
+        const auto& f=functions[i];
+        bool candidate=false;
+        for (const auto& block:f.blocks) if (block.exit.kind==ExitKind::Return) {
+            const auto& code=block.instructions;
+            for (std::size_t j=1;j<code.size();++j)
+                if (code[j].op==Op::Ensure && code[j-1].op==Op::Call &&
+                    code[j-1].callee.starts_with("std::iter::all::[")) candidate=true;
+        }
+        if (!candidate) continue;
+        try {
+            // Never execute probes as part of compilation. Any unsupported
+            // obligation leaves all runtime checks in this function intact.
+            prove_contracts_impl(module,f,false);
+        } catch (const Diagnostic& d) {
+            if (d.code=="E_PROOF_UNKNOWN" || d.code=="E_COUNTEREXAMPLE") continue;
+            throw;
+        }
+        if (!rewritten) rewritten=module.get();
+        for (auto& block:rewritten->functions[i].blocks) total+=trim_ranges(module,block);
+    }
+    if (total) module=VerifiedModule::verify(std::move(*rewritten));
+    return total;
 }
 }

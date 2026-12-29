@@ -2192,7 +2192,7 @@ std::string program_path(const char* input,const PackageGraph* packages) {
                      "'. Expected src/main.lsyn or main.lsyn. Specify a source file or use syntrel init in an empty project");
 }
 
-int project_session(const char* input,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={}) {
+int project_session(const char* input,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={},bool elide=false) {
     const auto limits=frontend::local_input;
     const auto object_budget=destination?budget/2:0;
     CompilerSession compiler(SessionLimits{{limits.numeric,limits.nesting},budget});
@@ -2212,7 +2212,9 @@ int project_session(const char* input,std::size_t budget,const std::string& mani
             auto path=program_path(input,packages?&*packages:nullptr);
             auto checked=compiler.compile(project.load(path,limits,packages?&*packages:nullptr));
             if (destination) {
+                const auto removed=elide?elide_proven_ranges(checked.module):0;
                 const auto built=build_project(checked.module,project,path,*destination,&objects,options);
+                if (elide) std::cout<<"Proven range postconditions removed: "<<removed<<'\n';
                 // Native objects have priority up to half of the session budget.
                 // Lend the unused portion to semantic queries between requests.
                 compiler.set_cache_budget(budget-objects.charged_bytes());
@@ -2404,8 +2406,8 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel start [--steps N] [file|directory] [arguments...]\n"
              <<"  syntrel start-jit [--steps N] [file|directory] [arguments...]\n"
-             <<"  syntrel build [-O0|-O2] [--steps N] [--target <name>] <file|directory> <executable>\n"
-             <<"  syntrel build [-O0|-O2] [--steps N] --session [--cache-bytes N] <file|directory> <executable>\n"
+             <<"  syntrel build [-O0|-O2] [--elide-proven] [--steps N] [--target <name>] <file|directory> <executable>\n"
+             <<"  syntrel build [-O0|-O2] [--elide-proven] [--steps N] --session [--cache-bytes N] <file|directory> <executable>\n"
              <<"    In build --session, :opt -O0 or :opt -O2 changes optimization and rebuilds.\n"
              <<"    :trace on or :trace off rebuilds with or without caller locations.\n"
              <<"  syntrel build-bundle [limits] [--trace] [--cpu-specialized] <new directory> <profile=source.lsyn>...\n"
@@ -2415,7 +2417,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-component <expected source> <function> <library>\n"
              <<"  syntrel run-component <expected source> <function> <library> [typed arguments...]\n"
              <<"  syntrel component-session <expected source> <function> <library> <declared|one-shot|pinned|cold=ms> [typed arguments...]\n"
-             <<"  syntrel emit-process [-O0|-O2] [limits] <file> <output> [target]\n"
+             <<"  syntrel emit-process [-O0|-O2] [--elide-proven] [limits] <file> <output> [target]\n"
              <<"  syntrel targets                    List packed object targets and LLVM triples\n"
              <<"  syntrel emit-entry <file> <output> [target] [--report]\n"
              <<"  syntrel emit-ir <file> <function>\n"
@@ -2436,6 +2438,8 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
+    if (command=="build" || command=="emit-process")
+        out<<"  --elide-proven removes directly proven iter.all range postconditions. Other checks remain enabled.\n";
     if (command=="build") out<<"  --target accepts linux-* and windows-* (Zig), android-* (Android NDK), macos-arm64, macos-x64 or macos-universal (Apple Command Line Tools), plan9-* (Clang and LLD) or openbsd-x64 (Clang, LLD and OPENBSD_SYSROOT).\n";
     if (command=="build-aar")
         out<<"  Package an Android library for Java and Kotlin with the NDK and JDK.\n";
@@ -2649,6 +2653,7 @@ int main(int argc,char** argv) {
             }
         }
         const bool emit_process=command=="emit-process";
+        bool elide=false;
         std::string build_target;
         std::optional<NativeOptimization> optimization;
         bool session=false;
@@ -2670,6 +2675,9 @@ int main(int argc,char** argv) {
                         name.starts_with("macos-") || name=="openbsd-x64";
                     if (name!="macos-universal" && (!platform || build_target==name))
                         throw Diagnostic("E_TARGET","unsupported build target (see syntrel build --help)");
+                } else if ((emit_process || command=="build") && option=="--elide-proven") {
+                    if (elide) throw Diagnostic("E_ARGUMENT","duplicate --elide-proven");
+                    elide=true;
                 } else if ((emit_process || command=="build") && option.starts_with("-O")) {
                     if (optimization) throw Diagnostic("E_ARGUMENT","duplicate optimization level");
                     optimization=parse_optimization(option);
@@ -2713,7 +2721,7 @@ int main(int argc,char** argv) {
         if (session) {
             auto budget=cache_budget.value_or(SessionLimits{}.cache_bytes);
             if (command=="check" && argc<=3) return project_session(argc==3?argv[2]:nullptr,budget,manifest,lock_mode,{},process_options);
-            if (command=="build" && argc==4) return project_session(argv[2],budget,manifest,lock_mode,argv[3],process_options);
+            if (command=="build" && argc==4) return project_session(argv[2],budget,manifest,lock_mode,argv[3],process_options,elide);
             usage();
             return 2;
         }
@@ -2792,8 +2800,10 @@ int main(int argc,char** argv) {
             else for (const auto& f:module.get().functions) show(f);
             return 0;
         }
+        const auto removed=elide?elide_proven_ranges(module):0;
         if (command=="build") {
             build_project(module,project,path,argv[3],nullptr,process_options);
+            if (elide) std::cout<<"Proven range postconditions removed: "<<removed<<'\n';
             return 0;
         }
         if (command=="start" || command=="start-jit") {

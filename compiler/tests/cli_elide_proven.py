@@ -1,0 +1,119 @@
+"""Opt-in range postcondition elimination must follow the exact verified MIR."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+cli = Path(sys.argv[1]).resolve()
+flag = "--elide-proven"
+source = """from std import iter
+
+function repeat_prefix(data: Array[UInt[8], 12], period: UInt[64]) -> Array[UInt[8], 12]:
+    requires 0 < period and period <= data.length()
+    ensures iter.all(range(data.length()), i => result[i] == data[i % period])
+    var out = data
+    for i in range(data.length() - period):
+        out[period + i] = out[i]
+    return out
+
+@entry
+function main():
+    var data: Array[UInt[8], 12] = Array(1,2,3,4,5,6,7,8,9,10,11,12)
+    var out = repeat_prefix(data, 5)
+    assert out[11] == 2
+"""
+expensive = """from std import iter
+
+function size(n: Int) -> Int:
+    requires n >= 0
+    ensures iter.all(range(n), i => 0 <= i and i < result)
+    return n
+
+@entry
+function main():
+    assert size(10000) == 10000
+"""
+
+
+def run(*args, error=None):
+    p = subprocess.run(args, capture_output=True, text=True, timeout=30)
+    if error:
+        assert p.returncode == 1 and f"error[{error}]" in p.stderr, p
+    else:
+        assert p.returncode == 0 and not p.stderr, p
+    return p.stdout
+
+
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work) / "main.lsyn"
+    app = Path(work) / "app"
+
+    def build(code, count, *options):
+        src.write_text(code)
+        output = run(cli, "build", *options, flag, src, app)
+        assert output.strip() == f"Proven range postconditions removed: {count}", output
+        assert src.read_text() == code
+
+    assert flag in run(cli, "--help", "build")
+    run(cli, "build", flag, flag, src, app, error="E_ARGUMENT")
+    for level in ("-O0", "-O2"):
+        # A step budget distinguishes actual elimination from dropping
+        # only the final Ensure instruction after evaluating its argument.
+        src.write_text(expensive)
+        assert not run(cli, "build", level, "--steps", "1000", src, app)
+        run(app, error="E_LIMIT")
+        build(expensive, 1, level, "--steps", "1000")
+        run(app)
+
+    build(expensive.replace("range(n)", "range(0, n, 2)"), 0, "--steps", "1000")
+    run(app, error="E_LIMIT")
+    build(expensive.replace("ensures iter.all", "assert iter.all").replace("i < result", "i < n"),
+          0, "--steps", "1000")
+    run(app, error="E_LIMIT")
+    build(source, 1)
+    run(app)
+    clause = next(line for line in source.splitlines() if "ensures iter.all" in line)
+    build(source.replace(clause, clause + "\n" + clause), 2)
+    run(app)
+    obj = Path(work) / "program.o"
+    run(cli, "emit-process", flag, src, obj)
+    assert obj.stat().st_size > 0
+    build(source.replace("prefix(data, 5)", "prefix(data, 0)"), 1)
+    run(app, error="E_PRECONDITION")
+    build(source.replace("out[11] == 2", "out[11] == 3"), 1)
+    run(app, error="E_ASSERT")
+    build(source.replace("out[i]", "data[i]"), 0)
+    run(app, error="E_POSTCONDITION")
+    build(source.replace("range(data.length())", "range(data.length() + 1)"), 0)
+    run(app, error="E_INDEX")
+    build(source.replace("    var out = data", "    ensures result[0] != data[0]\n    var out = data"), 0)
+    run(app, error="E_POSTCONDITION")
+
+    build(source.replace("i % period", "i % (period - 5)"), 0)
+    run(app, error="E_DIVIDE_ZERO")
+
+    # Changing only the body of a captured predicate must invalidate the
+    # caller's optimized object. Restoring it should enable elision again.
+    src.write_text(source)
+    with subprocess.Popen([cli, "build", "--session", flag, src, app], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as session:
+        try:
+            for index, code in enumerate((source, source.replace("i % period", "(i + 1) % period"), source)):
+                if index:
+                    src.write_text(code)
+                    session.stdin.write("\n")
+                    session.stdin.flush()
+                count = int(code == source)
+                for line in session.stdout:
+                    assert not line.startswith("error["), line
+                    if line.startswith("Proven range postconditions removed:"):
+                        assert line.strip().endswith(f": {count}"), line
+                        break
+                else:
+                    raise AssertionError("build session ended early")
+                run(app, error=None if count else "E_POSTCONDITION")
+        finally:
+            session.stdin.write(":quit\n")
+            session.stdin.flush()
+            session.wait(timeout=15)
+        assert session.returncode == 0

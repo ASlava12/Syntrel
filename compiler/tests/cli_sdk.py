@@ -283,6 +283,16 @@ def smoke(root, work):
     assert prefix_result.stdout.strip().endswith(b"(1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2)")
     prefix_source.write_text(prefix_code.replace("0 < period", "0 <= period"), encoding="utf-8")
     assert b"E_DIVIDE_ZERO" in run(cli, "prove", prefix_source, "repeat_prefix", status=1).stderr
+    build_lesson = guide.split("### Как убрать повторный обход при сборке", 1)[1]
+    entry_code = re.search(r"^```text\n(@entry\nfunction main\(\):.*?\n)^```$", build_lesson, re.MULTILINE | re.DOTALL)[1]
+    prefix_app = work / "repeat_app"
+    prefix_source.write_text(prefix_code + "\n" + entry_code, encoding="utf-8")
+    build_args = ("build", "-O2", "--elide-proven", prefix_source, prefix_app)
+    assert b"removed: 1" in run(cli, *build_args).stdout
+    assert not run(prefix_app).stdout
+    prefix_source.write_text(prefix_code.replace("out[i]", "data[i]") + "\n" + entry_code, encoding="utf-8")
+    assert b"removed: 0" in run(cli, *build_args).stdout
+    assert b"E_POSTCONDITION" in run(prefix_app, status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
