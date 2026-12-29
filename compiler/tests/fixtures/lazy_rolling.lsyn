@@ -42,3 +42,28 @@ for n in range(1, 140):
     assert iter.next(inout cursor) == Some(2080 + n * 65)
 assert list.collect(iter.limit(saved, 3)) == [2145, 2210, 2275]
 assert list.collect(iter.limit(stream, 2)) == [2080, 2145]
+
+assert list.collect(iter.rolling_max(Probe(0), 0)).is_empty()
+assert list.collect(iter.limit(iter.rolling_min(Probe(0), 3), 0)).is_empty()
+assert list.collect(iter.limit(iter.rolling_max(Probe(5), 3), 3)) == [5, 4, 3]
+assert list.collect(iter.rolling_min(range(2), 18446744073709551615)).is_empty()
+for size in widths:
+    val width = size as Int
+    var i = 0
+    for (low, high) in iter.zip(iter.rolling_min(range(400), size), iter.rolling_max(range(400), size)):
+        assert low == i and high == i + width - 1
+        i += 1
+    assert i == 401 - width
+
+# Equal keys fill the entire deque. Renew the oldest entry across page boundaries.
+val ties = iter.rolling_best_with(range(1000000000), 65, (a, b) => false)
+var winners = ties.iter()
+assert iter.next(inout winners) == Some(0)
+val checkpoint = winners
+for index in range(1, 150):
+    assert iter.next(inout winners) == Some(index)
+assert list.collect_up_to(checkpoint, 4) == [1, 2, 3, 4]
+
+# A late smaller item evicts candidates from both pages at once.
+val drops = iter.chain(range(130), [-1, -2, 1])
+assert list.collect(iter.rolling_min(drops, 129)) == [0, 1, -1, -2, -2]

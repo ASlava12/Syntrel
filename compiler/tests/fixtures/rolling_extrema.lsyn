@@ -22,6 +22,9 @@ val d = Sample("d", 3)
 val samples = [a, b, c, d, b, a]
 val best = list.rolling_best_with(samples, 3, (x, y) => x.value > y.value)
 assert best == [a, b, d, d]
+val lazy_best = iter.rolling_best_with(samples, 3, (x, y) => x.value > y.value)
+assert list.collect(lazy_best) == best
+assert list.collect(lazy_best) == best
 assert samples[0] == a and samples[5] == a
 
 # Compare against sorting each window independently. Include ties and wraparound.
@@ -30,6 +33,8 @@ for seed in range(7):
     for size in range(1 as UInt[64], 10 as UInt[64]):
         val low = list.rolling_min(values, size)
         val high = list.rolling_max(values, size)
+        assert list.collect(iter.rolling_min(values, size)) == low
+        assert list.collect(iter.rolling_max(values, size)) == high
         var i: UInt[64] = 0
         for window in iter.windows(values, size):
             val ordered = list.sorted(window)

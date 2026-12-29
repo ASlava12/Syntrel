@@ -679,3 +679,89 @@ public function rolling_fold[S: Iterable[C], C: Iterator[T], T, A](source: S, si
 ## Yield integer sums of full windows on demand. Zero size never starts the source.
 public function rolling_sum[S: Iterable[C], C: Iterator[Int]](source: S, size: UInt[64]) -> Rolling[S, C, Int, Int]:
     return rolling_fold(source, size, 0, (a, n) => a + n, (a, n) => a - n)
+
+public struct RollingBest[S, C, T]:
+    module source: S
+    module size: UInt[64]
+    module before: (T, T) -> Bool effects []
+
+public struct BestCursor[C, T]:
+    module cursor: Option[C]
+    module size: UInt[64]
+    module before: (T, T) -> Bool effects []
+    module ring: List[List[T]]
+    module slots: List[List[UInt[64]]]
+    module head: UInt[64]
+    module tail: UInt[64]
+    module slot: UInt[64]
+
+impl[S, C, T] Iterable[BestCursor[C, T]] for RollingBest[S, C, T]:
+    function iter(self: Self) -> BestCursor[C, T]:
+        var cursor: Option[C] = None
+        if self.size > 0:
+            cursor = Some(self.source.iter())
+        return BestCursor::[C, T](cursor, self.size, self.before, [], [], 0, 0, 0)
+
+function rolling_at[T](borrow pages: List[List[T]], index: UInt[64]) -> T:
+    return pages[index // ROLLING_PAGE][index % ROLLING_PAGE]
+
+impl[C, T] Iterator[T] for BestCursor[C, T]:
+    function next(self: Self) -> Option[(T, Self)]:
+        var cursor = self.cursor?
+        var ring = self.ring
+        var slots = self.slots
+        var head = self.head
+        var tail = self.tail
+        var slot = self.slot
+        val filling = ring.is_empty()
+        var remaining = self.size
+        if not filling:
+            remaining = 1
+        while remaining > 0:
+            val (item, rest) = cursor.next()?
+            val block = slot // ROLLING_PAGE
+            val offset = slot % ROLLING_PAGE
+            if filling:
+                if offset == 0:
+                    ring.append([item])
+                    slots.append([0])
+                else:
+                    ring[block].append(item)
+                    slots[block].append(0)
+            else:
+                if rolling_at(slots, head) == slot:
+                    head = (head + 1) % self.size
+                ring[block][offset] = item
+            # Before insertion at most size - 1 candidates remain, so
+            # equal indices mean empty even if the previous deque was full.
+            while head != tail:
+                var last = tail
+                if last == 0:
+                    last = self.size
+                last -= 1
+                if not self.before(item, rolling_at(ring, rolling_at(slots, last))):
+                    break
+                tail = last
+            slots[tail // ROLLING_PAGE][tail % ROLLING_PAGE] = slot
+            tail = (tail + 1) % self.size
+            slot = (slot + 1) % self.size
+            cursor = rest
+            remaining -= 1
+        val best = rolling_at(ring, rolling_at(slots, head))
+        return Some((best, BestCursor(Some(cursor), self.size, self.before, ring, slots, head, tail, slot)))
+
+impl[C, T] Iterable[BestCursor[C, T]] for BestCursor[C, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Yield the first best item of each full window. The comparison must define a strict weak ordering.
+public function rolling_best_with[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64], before: (T, T) -> Bool effects []) -> RollingBest[S, C, T]:
+    return RollingBest::[S, C, T](source, size, before)
+
+## Yield the first minimum in each full window on demand.
+public function rolling_min[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64]) -> RollingBest[S, C, T]:
+    return rolling_best_with(source, size, (a, b) => a < b)
+
+## Yield the first maximum in each full window on demand.
+public function rolling_max[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64]) -> RollingBest[S, C, T]:
+    return rolling_best_with(source, size, (a, b) => b < a)
