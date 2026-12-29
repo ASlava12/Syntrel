@@ -100,6 +100,8 @@ syntrel run examples/working/sequences.lsyn first ''
 
 ## Байты и JSON
 
+Для [CRC-32 по частям](tutorial/README.md#как-вычислить-контрольную-сумму-по-частям) выполните `syntrel find --example crc32`. [Профиль Ethernet II](../examples/protocol/standards/README.md#пример-ethernet-с-vlan-и-qinq) показывает, как разобрать стек тегов и проверить FCS.
+
 [Пропуск последовательности байтов](tutorial/README.md#как-пропустить-пробелы-в-байтах) через `Bytes.skip_any` используется в парсере JSON для пропуска пробелов и чтения последовательностей цифр.
 
 [Чтение файла JSON в структуру](tutorial/README.md#как-прочитать-json-сразу-в-структуру) через `json.read_file` показано на примере списка пользователей. Для записи есть `json.write_file`. [Построчное чтение JSON Lines](tutorial/README.md#как-читать-json-lines) через `json.read_line` подходит для журналов.

@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zlib
 
 cli = Path(sys.argv[1]).resolve()
 recipes = Path(__file__).resolve().parents[2] / "examples/recipes"
@@ -47,6 +48,8 @@ with tempfile.TemporaryDirectory() as work:
                        ("group by key", "std.collections.group_by"),
                        ("ограничить число групп", "std.collections.group_by_bounded"),
                        ("bounded grouping", "std.collections.group_by_bounded"),
+                       ("контрольная сумма", "std.checksum.crc32"),
+                       ("crc-32 checksum", "std.checksum.crc32"),
                        ("бинарный поиск", "std.list.binary_search"),
                        ("resolve relative link", "std.uri.resolve")]:
         result = run("find", "--tsv", term).stdout
@@ -64,6 +67,21 @@ with tempfile.TemporaryDirectory() as work:
 
     for body in bodies.values():
         check(body)
+
+    # Exercise the entire CRC lookup table and nonzero continuation states.
+    data = bytearray()
+    for index in range(256):
+        data.append((~zlib.crc32(data) ^ index) & 255)
+    data.extend(reversed(range(256)))
+    literal = "".join(f"\\x{b:02x}" for b in data)
+    check(f'''from std.checksum import crc32, crc32_update
+val data = b"{literal}"
+assert crc32(b"") == 0
+assert crc32(data) == {zlib.crc32(data)}
+assert crc32_update(0x12345678, data) == {zlib.crc32(data, 0x12345678)}
+assert crc32_update(0xffffffff, b"") == 0xffffffff
+assert crc32_update(crc32(data[:257]), data[257:]) == crc32(data)
+''')
 
     # Exercise multiple pages, repeated keys and a lazy source independently
     # of the ordering and counting algorithms in std.collections.

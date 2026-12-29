@@ -1,0 +1,28 @@
+module std.checksum
+
+# Reflected IEEE polynomial. The table is built once at compile time.
+function make_table() -> Array[UInt[32], 256]:
+    var table: Array[UInt[32], 256] = array.fill(0)
+    for i in range(0 as UInt[32], 256):
+        var value = i
+        for bit in range(0, 8):
+            if (value & 1) == 1:
+                value = (value >> 1) ^ 0xedb88320
+            else:
+                value = value >> 1
+        table[i] = value
+    return table
+
+const TABLE = make_table()
+
+## Continue CRC-32/ISO-HDLC over another chunk. Start with zero.
+public function crc32_update(previous: UInt[32], borrow data: Bytes) -> UInt[32]:
+    var state = ~previous
+    for byte in data:
+        val index = (state ^ (byte as UInt[32])) & 255
+        state = (state >> 8) ^ TABLE[index]
+    return ~state
+
+## CRC-32/ISO-HDLC for Ethernet and common file formats.
+public function crc32(borrow data: Bytes) -> UInt[32]:
+    return crc32_update(0, data)

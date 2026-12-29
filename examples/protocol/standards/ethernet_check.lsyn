@@ -1,0 +1,54 @@
+import ethernet
+import arp
+from std.checksum import crc32, crc32_update
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val mac = b"\x02\x00\x00\x00\x00\x01"
+    val header = ethernet.Header(array.fill(255), Array(2, 0, 0, 0, 0, 1), 0x0806)
+    val outer = ethernet.Tag(ethernet.SERVICE, 5, 1, 100)
+    val inner = ethernet.Tag(ethernet.CUSTOMER, 3, 0, 4094)
+    val priority = ethernet.Tag(ethernet.CUSTOMER, 7, 0, 0)
+    val plain = ethernet.Link(header)
+    val tagged = ethernet.Link(header, [inner])
+    val stacked = ethernet.Link(header, [outer, inner])
+    for link in [plain, tagged, stacked, ethernet.Link(header, [priority, outer, inner])]:
+        val wire = ethernet.encode(link).value_or(b"")
+        val n = 14 + link.tags.length() * 4
+        assert wire.byte_length() == n
+        assert ethernet.scan(b"xx" + wire + b"tail", 2, n) == Ok(Some((link, n + 2)))
+        for i in range(0 as UInt[64], n):
+            assert ethernet.scan(wire[:i]) == Ok(None)
+            assert ethernet.scan(wire, max_bytes = i) == Err(ethernet.Fault.TooLarge)
+    assert ethernet.scan(b"", 1) == Err(ethernet.Fault.InvalidStart)
+    val addresses = header.destination.to_bytes() + mac
+    assert ethernet.scan(addresses + b"\x81\x00\x0f\xff\x08\x06") == Err(ethernet.Fault.ReservedVid)
+    assert ethernet.scan(addresses + b"\x05\xff") == Err(ethernet.Fault.InvalidType)
+    assert ethernet.encode(ethernet.Link(header, [ethernet.Tag(0x8100, 0, 0, 4095)])) == None
+    assert ethernet.encode(ethernet.Link(header, [ethernet.Tag(0x0800, 0, 0, 1)])) == None
+    val dangling = ethernet.Header(header.destination, header.source, 0x8100)
+    assert ethernet.encode(ethernet.Link(dangling)) == None
+    val unknown = ethernet.Header(header.destination, header.source, 0x88b5)
+    assert ethernet.scan(addresses + b"\x88\xb5") == Ok(Some((ethernet.Link(unknown), 14)))
+
+    val request = arp.Packet(1, 0x0800, 6, 4, 1, mac, b"\xc0\x00\x02\x01",
+                             b"\x00\x00\x00\x00\x00\x00", b"\xc6\x33\x64\x02")
+    val raw = ethernet.encode(stacked).value_or(b"") + arp.encode_Packet(request).value_or(b"")
+    val pad: Array[UInt[8], 10] = array.fill(0)
+    val frame = ethernet.append_fcs(raw + pad.to_bytes())
+    assert frame.byte_length() == 64
+    assert ethernet.verify_fcs(frame)
+    assert not ethernet.verify_fcs(b"")
+    assert not ethernet.verify_fcs(b"\x00" + frame[1:])
+    assert not ethernet.verify_fcs(frame[:63])
+    match ethernet.scan(frame):
+        case Ok(Some((link, offset))):
+            assert link == stacked and offset == 22
+            assert arp.read_ipv4(frame[offset:]) == Some((request, 28))
+        case _:
+            assert false
+    val checksum = crc32(frame[:60])
+    for i in range(0 as UInt[64], 61):
+        assert crc32_update(crc32(frame[:i]), frame[i:60]) == checksum
+    stdout.write_bytes(frame)?
+    return Ok(ExitStatus(0))

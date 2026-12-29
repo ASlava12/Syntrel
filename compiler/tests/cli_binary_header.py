@@ -4,6 +4,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 cli = Path(sys.argv[1]).resolve()
 examples = Path(__file__).resolve().parents[2] / "examples"
@@ -143,6 +144,12 @@ function main() -> Result[ExitStatus, ConsoleError]:
                       0x11223344, 0x55667788, 0x1234, 1, 0xdeadbeef) + b"test\x00\x02"
     ethernet = struct.pack("!6s6sH", bytes([255]) * 6, bytes.fromhex("020000000001"), 0x0806)
     modes(examples / "protocol/standards/sizes_check.lsyn", ethernet + arp + rtp)
+    # Outer S-tag, inner C-tag, ARP request and padding. Include both
+    # address fields and padding when computing the Ethernet FCS.
+    tags = struct.pack("!HHHH", 0x88a8, (5 << 13) | (1 << 12) | 100, 0x8100, (3 << 13) | 4094)
+    frame = ethernet[:12] + tags + ethernet[12:] + arp + bytes(10)
+    modes(examples / "protocol/standards/ethernet_check.lsyn",
+          frame + struct.pack("<I", zlib.crc32(frame)))
     # The size name overlaps a generated local. Resolve it in module scope.
     case.write_text(r'''const cursor: UInt[64] = 4097
 

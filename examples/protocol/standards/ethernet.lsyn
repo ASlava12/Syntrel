@@ -1,4 +1,5 @@
 module ethernet
+from std.checksum import crc32
 
 # Ethernet II, starting at the destination address. See RFC 2464 section 3.
 public const ADDRESS_BYTES: UInt[64] = 6
@@ -8,3 +9,88 @@ public struct Header:
     destination: Array[UInt[8], ADDRESS_BYTES]
     source: Array[UInt[8], ADDRESS_BYTES]
     ether_type: UInt[16]
+
+public const CUSTOMER: UInt[16] = 0x8100
+public const SERVICE: UInt[16] = 0x88a8
+
+@derive(BinaryHeader)
+public struct Tag:
+    tpid: UInt[16]
+    pcp: UInt[3]
+    dei: UInt[1]
+    vid: UInt[12]
+
+## The header holds the final EtherType. Tags run from outermost to innermost.
+public struct Link:
+    header: Header
+    tags: List[Tag] = []
+
+public enum Fault:
+    InvalidStart
+    TooLarge
+    ReservedVid
+    InvalidType
+
+function is_tag(kind: UInt[16]) -> Bool:
+    return kind == CUSTOMER or kind == SERVICE
+
+## Read an Ethernet II header and all recognized tags, leaving the payload unread.
+public function scan(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = ~0) -> Result[Option[(Link, UInt[64])], Fault]:
+    val (base, end) = match scan_Header(data, start, max_bytes):
+        case Err(HeaderReadError.InvalidStart):
+            return Err(Fault.InvalidStart)
+        case Err(_):
+            return Err(Fault.TooLarge)
+        case Ok(None):
+            return Ok(None)
+        case Ok(Some(pair)):
+            pair
+    var cursor = end
+    var kind = base.ether_type
+    var tags: List[Tag] = []
+    while is_tag(kind):
+        # The preceding type word is this tag's TPID. Need the TCI and
+        # the next type word before advancing to a new header boundary.
+        if max_bytes - (cursor - start) < 4:
+            return Err(Fault.TooLarge)
+        if data.byte_length() - cursor < 4:
+            return Ok(None)
+        val tag = match scan_Tag(data, cursor - 2, 4):
+            case Ok(Some((value, _))):
+                value
+            case _:
+                return Ok(None)
+        if tag.vid == 4095:
+            return Err(Fault.ReservedVid)
+        tags.append(tag)
+        kind = data.read_be_at::[UInt[16]](cursor + 2).value_or(0)
+        cursor += 4
+    if kind < 0x0600:
+        return Err(Fault.InvalidType)
+    return Ok(Some((Link(Header(base.destination, base.source, kind), tags), cursor)))
+
+## Encode only the link header. Reject a dangling TPID or reserved VID.
+public function encode(borrow link: Link) -> Option[Bytes]:
+    val kind = link.header.ether_type
+    if kind < 0x0600 or is_tag(kind):
+        return None
+    if link.tags.is_empty():
+        return encode_Header(link.header)
+    var parts = [link.header.destination.to_bytes(), link.header.source.to_bytes()]
+    for tag in link.tags:
+        if not is_tag(tag.tpid) or tag.vid == 4095:
+            return None
+        parts.append(encode_Tag(tag)?)
+    parts.append(kind.to_be_bytes())
+    return Some(b"".join(parts))
+
+## Supply the complete frame from the destination address through padding.
+public function append_fcs(borrow frame: Bytes) -> Bytes:
+    return frame + crc32(frame).to_le_bytes()
+
+## Check a frame known to include its four FCS bytes. No framing or padding inference.
+public function verify_fcs(borrow frame: Bytes) -> Bool:
+    if frame.byte_length() < 18:
+        return false
+    val end = frame.byte_length() - 4
+    return frame.read_le_at::[UInt[32]](end) == Some(crc32(frame[:end]))

@@ -1,0 +1,8 @@
+# std.checksum.crc32
+# контрольная сумма crc32 по частям проверить целостность байтов crc-32 checksum incremental ethernet fcs
+
+from std.checksum import crc32, crc32_update
+
+assert crc32(b"123456789") == 0xcbf43926
+val first = crc32(b"1234")
+assert crc32_update(first, b"56789") == crc32(b"123456789")
