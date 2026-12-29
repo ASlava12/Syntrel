@@ -1,0 +1,82 @@
+from std import reader
+from std.reader import RecordDecoder, Truncated, DecodeError, TaggedError, UlebError
+
+@derive(LengthPrefix)
+@magic(b"XY")
+struct Fixed:
+    @little_endian
+    size: UInt[24]
+
+@derive(LengthPrefix)
+@magic(b"XY")
+struct Wide:
+    size: UInt[64]
+
+@derive(LengthPrefix)
+@magic(b"XY")
+struct Short:
+    @uleb128
+    size: UInt[9]
+
+@derive(LengthPrefix)
+struct Variable:
+    @uleb128
+    size: UInt[64]
+
+function fixed_error(reason: TaggedError) -> Bytes:
+    effects []
+    match reason:
+        case TaggedError.InvalidMagic:
+            return b"M"
+        case TaggedError.TooLong:
+            return b"L"
+
+function variable_error(reason: UlebError) -> Bytes:
+    effects []
+    match reason:
+        case UlebError.InvalidMagic:
+            return b"M"
+        case UlebError.InvalidSize:
+            return b"I"
+        case UlebError.TooLong:
+            return b"L"
+
+function collect[D: RecordDecoder[Bytes, E], E](chunks: List[Bytes], decoder: D, error: (E) -> Bytes effects []) -> Bytes:
+    var feed = Feed(chunks)
+    var frames = reader.decoded(decoder)
+    var output = b""
+    while true:
+        val result = frames.read(inout feed)
+        val status = match result:
+            case Ok(Some(payload)):
+                output = output + b"S" + payload.byte_length().to_be_bytes() + payload
+                continue
+            case Ok(None):
+                b"E"
+            case Err(DecodeError.Incomplete(Truncated.Signature(n, width))):
+                b"G" + n.to_be_bytes() + width.to_be_bytes()
+            case Err(DecodeError.Incomplete(Truncated.Length(n, width))):
+                b"P" + n.to_be_bytes() + width.value_or(0).to_be_bytes()
+            case Err(DecodeError.Incomplete(Truncated.Body(have, need))):
+                b"B" + have.to_be_bytes() + need.to_be_bytes()
+            case Err(DecodeError.Decode(reason)):
+                error(reason)
+            case _:
+                b"!"
+        val calls = feed.calls
+        assert frames.read(inout feed) == result
+        assert feed.calls == calls
+        val rest = frames.take_buffered()
+        assert frames.take_buffered() == b""
+        return output + status + calls.to_be_bytes() + rest.byte_length().to_be_bytes() + rest
+
+function trace(mode: UInt[8], chunks: List[Bytes]) -> Bytes:
+    match mode:
+        case 0:
+            return collect(chunks, decoder_Fixed(4), fixed_error)
+        case 1:
+            return collect(chunks, decoder_Wide(), fixed_error)
+        case 2:
+            return collect(chunks, decoder_Short(128), variable_error)
+        case _:
+            return collect(chunks, decoder_Variable(), variable_error)

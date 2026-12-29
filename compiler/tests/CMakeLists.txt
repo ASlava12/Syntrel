@@ -938,6 +938,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_header_stream COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_header_stream.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_header_stream PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_length_stream COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_header_stream.py" "$<TARGET_FILE:syntrel>" --length)
+    set_tests_properties(cli_length_stream PROPERTIES TIMEOUT 90)
     add_test(NAME cli_udp_lengths COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_udp_lengths.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_udp_lengths PROPERTIES TIMEOUT 90)

@@ -1159,7 +1159,14 @@ extend LengthPrefixed:
 
     ## Create an independent decoder for records preceded by a fixed byte signature.
     function tagged(borrow self: Self, magic: Bytes) -> TaggedLengthBuffer:
-        return TaggedLengthBuffer(magic, self.buffer())
+        # Reserve the signature as well as the field in the offset range.
+        # max_bytes itself still limits only the payload.
+        val room = ~magic.byte_length() - self.width
+        val limit = if self.max_bytes < room:
+            self.max_bytes
+        else:
+            room
+        return TaggedLengthBuffer(magic, LengthBuffer(self.width, limit, self.little_endian))
 
     ## Encode the payload size alone, checking both max_bytes and the field width.
     function encode_length(borrow self: Self, size: UInt[64]) -> Result[Bytes, FrameError]:

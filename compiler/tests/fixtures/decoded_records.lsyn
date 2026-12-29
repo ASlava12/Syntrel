@@ -13,6 +13,11 @@ struct Fixed:
     @little_endian
     size: UInt[24]
 
+@derive(LengthPrefix)
+@magic(b"XY")
+struct Wide:
+    size: UInt[64]
+
 struct Retry:
     var calls: UInt[8] = 0
 
@@ -49,6 +54,28 @@ impl RecordDecoder[UInt[8], Unit] for Broken:
 
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
+    # The field alone fits. A full record must also include its prefix.
+    val top: UInt[64] = ~0
+    val format = reader.LengthPrefixed(8)
+    assert format.encode_length(top) == Ok(top.to_be_bytes())
+    assert format.decode_length(top.to_be_bytes()) == Some(top)
+    var bare = format.tagged(b"")
+    assert bare.push((top - 7).to_be_bytes()) == Err(TaggedError.TooLong)
+    assert bare.is_empty()
+    assert bare.push((top - 8).to_be_bytes()) == Ok(None)
+    assert bare.finish() == Err(Truncated.Body(0, top - 8))
+    val bad = b"XY" + (top - 9).to_be_bytes()
+    val good = b"XY" + (top - 10).to_be_bytes()
+    assert scan_frame_Wide(bad) == Err(WideReadError.TooLarge)
+    assert scan_frame_Wide(good) == Ok(None)
+    for cut in range(0 as UInt[64], bad.byte_length()):
+        var wide = decoder_Wide()
+        assert wide.push(bad[:cut]) == Ok(None)
+        assert wide.push(bad[cut:]) == Err(TaggedError.TooLong)
+        assert wide.push(good[cut:]) == Ok(None)
+        assert wide.finish() == Err(Truncated.Body(0, top - 10))
+        assert wide.take_buffered() == good
+
     var bytes = b"x"
     for i in range(0, 7):
         bytes = bytes + bytes
