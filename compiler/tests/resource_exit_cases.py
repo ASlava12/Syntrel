@@ -110,4 +110,11 @@ def resource_cases():
                        "release optional direct", str(flag).lower(), "release optional stage",
                        "release wrapped", "release held"]
         expected.extend((line, ("optional", flag)) for line in trace_lines)
+        calls.append(f"check_transfer({str(flag).lower()})")
+        trace_lines = ["sent child", "release child"] if flag else []
+        trace_lines.append("release parent")
+        if flag:
+            trace_lines.extend(["entered", "close child"])
+        trace_lines.append("close parent")
+        expected.extend((line, ("transfer", flag)) for line in trace_lines)
     return definitions + "\n".join(calls) + "\n", expected

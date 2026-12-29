@@ -1425,6 +1425,14 @@ class Parser {
         auto source=name();
         Expr result{ExprKind::Name,{},std::string(source.text),{},span(source)};
         result.argument_mode=hir::ParameterMode::Take;
+        std::size_t depth=1;
+        while (take("?")) {
+            auto marker=tokens_[pos_-1];
+            depth=height(depth,marker);
+            std::vector<Expr> args;
+            args.push_back(std::move(result));
+            result={ExprKind::Propagate,std::move(args),{},{},span(marker)};
+        }
         return result;
     }
     Stmt with_statement(Token start) {

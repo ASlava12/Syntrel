@@ -232,3 +232,37 @@ function optional_delivery(flag: Bool) -> Option[Bool]:
 
 function check_optional(flag: Bool):
     assert optional_delivery(flag) == Some(flag)
+
+function optional_ticket(found: Bool) -> Option[Ticket]:
+    if found:
+        return Some(Ticket("child"))
+    return None
+
+function unwrap_ticket(found: Bool) -> Option[Bool]:
+    val outer = Ticket("parent")
+    defer:
+        Ticket.close(take outer)
+    val wrapped = optional_ticket(found)
+    val owner = take wrapped?
+    handoff(take owner)
+    return Some(true)
+
+function open_output(found: Bool) -> Result[Output, List[Text]]:
+    if found:
+        return Ok(Output("child", false))
+    return Err(["open"])
+
+function unwrap_output(found: Bool) -> Result[Unit, List[Text]]:
+    with Output("parent", true):
+        val pending = open_output(found)
+        with take pending?:
+            ignore stdout.write_line("entered")
+    return Ok(())
+
+function check_transfer(found: Bool):
+    if found:
+        assert unwrap_ticket(found) == Some(true)
+        assert unwrap_output(found) == Err(["parent"])
+    else:
+        assert unwrap_ticket(found) == None
+        assert unwrap_output(found) == Err(["open", "parent"])

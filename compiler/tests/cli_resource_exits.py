@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         for i, (line, event) in enumerate(zip_longest(actual, expected)):
             assert event and line == event[0], (command, i, event, line)
     paths = {case for _, case in expected}
-    assert len(paths) == 120 + 48 + 32 + 2 + 2 + 2
+    assert len(paths) == 120 + 48 + 32 + 2 + 2 + 2 + 2
     print(f"{len(paths)} scenarios, {len(expected)} events per backend")
 
     # An error from the body or close leaves before a late defer can run.
@@ -337,3 +337,31 @@ function uncertain(flag: Bool) -> Result[Result[Int, Bool], List[Text]]:
     val payload = ready?"""
     verify_delivery(wrapped, "E_MUST_USE", option=True)
     verify_delivery(wrapped + "\n    ignore payload", option=True)
+
+    # Propagation moves the whole binding, even on a deferred exit.
+    for option in flags:
+        kind = "Option[Ticket]" if option else "Result[Ticket, List[Text]]"
+        tag = "Some" if option else "Ok"
+        setup = f'    val wrapped: {kind} = {tag}(Ticket("child"))\n'
+        unwrap = "    val owner = take wrapped?\n    handoff(take owner)"
+        verify_delivery(setup + unwrap, option=option)
+        verify_delivery(setup + unwrap.replace("take wrapped", "wrapped"), "E_COPY", option=option)
+        verify_delivery(setup + unwrap + "\n" + unwrap.replace("owner", "second"), "E_MOVE", option=option)
+        verify_delivery(setup + "    val owner = take wrapped?", "E_RESOURCE", option=option)
+    verify_delivery("""    val wrapped = Some(Some(Ticket("child")))
+    val owner = take wrapped??
+    handoff(take owner)""", option=True)
+    verify_delivery("""    val number = 7
+    val owner = take number?""", "E_PROPAGATE", option=True)
+    verify_delivery("""    val wrapped: Option[Bool] = None
+    defer:
+        ignore wrapped
+    val owner = take wrapped?""", "E_MOVE", option=True)
+    for mode in ("borrow", "inout"):
+        src.write_text(prefix + f"""function trial({mode} wrapped: Option[Ticket]) -> Option[Bool]:
+    val owner = take wrapped?
+    handoff(take owner)
+    return Some(true)
+""")
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        assert p.returncode == 1 and "error[E_MOVE]" in p.stderr, p

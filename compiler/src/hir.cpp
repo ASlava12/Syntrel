@@ -9091,6 +9091,11 @@ private:
             } else if (input.kind==ExprKind::If && i>0) hint=expected?expected:(i==2?&out.args[1].type:nullptr);
             else if (!hint && (input.kind==ExprKind::Equal || input.kind==ExprKind::NotEqual) && i==1) hint=&out.args[0].type;
             if (input.kind==ExprKind::Propagate) {
+                // Move the entire binding before inspecting its tag.
+                if (input.args[i].argument_mode==ParameterMode::Take) {
+                    out.args.push_back(transfer_binding(input.args[i]));
+                    continue;
+                }
                 std::optional<Type> propagation_type;
                 const bool direct=input.args[i].kind==ExprKind::Call || input.args[i].kind==ExprKind::MemberCall;
                 const auto* success=expected && !symbolic(*expected)?expected:nullptr;
