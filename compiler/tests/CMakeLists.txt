@@ -1051,7 +1051,7 @@ if(LANG_ASAN_AOT OR LANG_TSAN_AOT)
         add_library(${runtime} STATIC
             ../runtime/process_main.cpp ../runtime/process_runner.cpp ../runtime/call_trace.cpp
             ../runtime/console.cpp ../runtime/blob.cpp ../runtime/bigint.cpp
-            ../runtime/list.cpp ../runtime/tasks.cpp)
+            ../runtime/list.cpp ../runtime/tasks.cpp cancel_probe.cpp)
         target_include_directories(${runtime} PRIVATE ../include)
         target_compile_options(${runtime} PRIVATE -O1 -g "-fsanitize=${flags}"
             -fno-sanitize-recover=all -fno-omit-frame-pointer)

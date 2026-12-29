@@ -12,7 +12,8 @@
 #include <iostream>
 
 int main(int argc,char** argv) try {
-    if (argc!=5) return 2;
+    const bool probe=argc==6 && std::string_view(argv[5])=="cancel";
+    if (argc!=5 && !probe) return 2;
     const std::string_view mode=argv[4];
     const bool control=mode=="tsan-control";
     if (!control && mode!="tsan" && mode!="asan") return 2;
@@ -27,6 +28,23 @@ int main(int argc,char** argv) try {
     else if (std::string_view(argv[2])!="O2") return 2;
     auto generated=lang::detail::prepare_standalone(verified,options,{argv[1],source});
     auto& module=*generated.module;
+    if (probe) {
+        auto* launch=module.getFunction("syntrel_tasks_managed");
+        auto* flag=module.getFunction("syntrel_task_cancel_flag");
+        if (!launch || !flag || control) return 2;
+        launch->setName("syntrel_probe_managed");
+        llvm::IRBuilder<> builder(module.getContext());
+        auto poll=module.getOrInsertFunction("syntrel_probe_poll",builder.getVoidTy(),builder.getInt32Ty());
+        unsigned sites=0;
+        for (auto* use:flag->users()) if (auto* call=llvm::dyn_cast<llvm::CallInst>(use))
+            for (auto* value:call->users()) if (auto* load=llvm::dyn_cast<llvm::LoadInst>(value)) {
+                if (!load->isAtomic() || !load->isVolatile()) return 2;
+                builder.SetInsertPoint(load->getNextNode());
+                builder.CreateCall(poll,{load});
+                ++sites;
+            }
+        if (!sites) return 2;
+    }
     if (control) {
         // A C++ write and an LLVM read in different sibling workers.
         // No probe is added to the programs checked for real races.

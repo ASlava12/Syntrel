@@ -25,7 +25,7 @@ for key, value in options.items():
     env[key] = ":".join(filter(None, (env.get(key), value)))
 
 
-def check_imports(name, symbols, *, unit=None):
+def check_imports(name, symbols, *, unit=None, probe=False):
     # Sanitizer init alone also appears in files with no checked accesses.
     if mode == "asan":
         required = ["__asan_report_store"]
@@ -33,29 +33,49 @@ def check_imports(name, symbols, *, unit=None):
             required.append("__asan_report_load")
         if unit:
             required.append("__ubsan_handle_")
+        if unit == "cancel_probe":
+            required.append("__asan_address_is_poisoned")
     else:
         required = ["__tsan_write", "__tsan_read"]
         if unit == "tasks":
             required.append("__tsan_atomic32_store")
         if not unit:
-            required.extend(["__tsan_atomic32_load", "syntrel_task_cancel_flag",
-                             "syntrel_tasks_run" if name == "task_scalar_join" else "syntrel_tasks_managed"])
+            required.extend(["__tsan_atomic32_load", "syntrel_task_cancel_flag"])
+            if not probe:
+                required.append("syntrel_tasks_run" if name == "task_scalar_join" else "syntrel_tasks_managed")
+    if probe:
+        required.extend(["syntrel_probe_managed", "syntrel_probe_poll"])
     for marker in required:
         if marker not in symbols:
             raise RuntimeError(f"{name}: missing {marker}")
 
 
-def run_case(root, name, level, control=False):
+def run_case(root, name, level, *, control=False, probe=False):
     variant = "tsan-control" if control else mode
-    app = root / f"{name}-{level}-{variant}"
+    suffix = "-cancel" if probe else ""
+    app = root / f"{name}-{level}-{variant}{suffix}"
     obj = app.with_suffix(".o")
-    subprocess.run([emit, fixtures / f"{name}.lsyn", level, obj, variant], timeout=30, check=True)
+    command = [emit, fixtures / f"{name}.lsyn", level, obj, variant]
+    if probe:
+        command.append("cancel")
+    subprocess.run(command, timeout=30, check=True)
     imports = subprocess.check_output([nm, "-u", obj], text=True, timeout=15)
-    check_imports(name, imports)
+    check_imports(name, imports, probe=probe)
+    if not probe and "syntrel_probe_" in imports:
+        raise RuntimeError(f"{name}: unexpected cancellation probe")
     if ("syntrel_tsan_control" in imports) != control:
         raise RuntimeError(f"{name}: unexpected control instrumentation")
     subprocess.run([cxx, "-pthread", f"-fsanitize={flags}", obj, runtime,
                     "-o", app], timeout=30, check=True)
+    if probe:
+        for threshold in (1, 32, 1024):
+            settings = dict(env, SYNTREL_PROBE_POLLS=str(threshold))
+            result = subprocess.run([app], env=settings, capture_output=True, timeout=30)
+            message = f"poll threshold {threshold} reached, cancelled and released\n".encode()
+            if (result.returncode, result.stdout, result.stderr) != (0, cases[name], message):
+                raise RuntimeError(f"{name} {level} threshold {threshold}: {result}")
+            print(name, level, variant, message.decode().strip())
+        return
     result = subprocess.run([app], env=env, capture_output=True, timeout=30)
     if control:
         if (result.returncode != 66 or b"ThreadSanitizer: data race" not in result.stderr
@@ -69,7 +89,7 @@ def run_case(root, name, level, control=False):
 
 
 archive = subprocess.check_output([nm, "-A", "-u", runtime], text=True, timeout=15)
-for unit in ("process_runner", "bigint", "blob", "list", "tasks", "console"):
+for unit in ("process_runner", "bigint", "blob", "list", "tasks", "console", "cancel_probe"):
     member = f"{unit}.cpp.o"
     check_imports(member, "\n".join(line for line in archive.splitlines() if member in line), unit=unit)
 
@@ -77,6 +97,7 @@ with tempfile.TemporaryDirectory() as work:
     for level in ("O0", "O2"):
         for name in cases:
             run_case(Path(work), name, level)
+        run_case(Path(work), "task_resource_cleanup", level, probe=True)
         if mode == "tsan":
             for name in ("task_scalar_join", "task_resource_cleanup"):
                 run_case(Path(work), name, level, control=True)
