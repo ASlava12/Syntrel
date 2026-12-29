@@ -241,6 +241,17 @@ def smoke(root, work):
     assert b"and MIR contracts" in run(cli, "prove", whole_source, "copy_bytes").stdout
     whole_source.write_text(whole.replace("source[i]", "source[7 - i]"), encoding="utf-8")
     assert b"E_POSTCONDITION" in run(cli, "prove", whole_source, "copy_bytes", status=1).stderr
+    weave = re.search(r"^```text\n(function interleave\(left: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    weave_source = work / "interleave.lsyn"
+    weave_source.write_text(weave, encoding="utf-8")
+    assert b"and MIR contracts" in run(cli, "prove", weave_source, "interleave").stdout
+    woven = run(cli, "run", weave_source, "interleave", "Array(1,3,5,7)", "Array(2,4,6,8)")
+    assert woven.stdout.strip().endswith(b"(1, 2, 3, 4, 5, 6, 7, 8)")
+    even, odd = [line for line in weave.splitlines(keepends=True) if line.lstrip().startswith("out[")]
+    weave_source.write_text(weave.replace(even + odd, odd + even), encoding="utf-8")
+    assert b"and MIR contracts" in run(cli, "prove", weave_source, "interleave").stdout
+    weave_source.write_text(weave.replace("] = right[i]", "] = left[i]"), encoding="utf-8")
+    assert b"E_ASSERT" in run(cli, "prove", weave_source, "interleave", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

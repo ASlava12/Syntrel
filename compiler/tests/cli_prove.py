@@ -708,6 +708,69 @@ function twice(data: Array[Int, 8], i: Int, j: Int, x: Int) -> Array[Int, 8]:
     check(read_at.replace("return data", "ensures result != data[0]\n    return data"),
           "read_at", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    pairs = """function copy_pairs(source: Array[UInt[8], 8], target: Array[UInt[8], 8]) -> Array[UInt[8], 8]:
+    ensures result == source
+    var out = target
+    for i in range(4):
+        out[2 * i] = source[2 * i]
+        out[2 * i + 1] = source[2 * i + 1]
+    return out
+"""
+    check(pairs, "copy_pairs", "PROVED", "and MIR contracts")
+    paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
+    requires src <= source.length()
+    requires dst <= target.length()
+    requires size <= 4
+    requires 2 * size <= source.length() - src
+    requires 2 * size <= target.length() - dst
+    requires pos < 2 * size
+    ensures result[dst + pos] == source[src + pos]
+    var out = target
+    for i in range(size):
+        out[dst + 2 * i] = source[src + 2 * i]
+        out[dst + 2 * i + 1] = source[src + 2 * i + 1]
+    return out
+"""
+    check(paired_block, "copy_block", "PROVED", "and MIR contracts")
+    interleave = """function interleave(left: Array[UInt[8], 4], right: Array[UInt[8], 4], pos: Int) -> Array[UInt[8], 8]:
+    requires 0 <= pos and pos < 4
+    ensures result[2 * pos] == left[pos]
+    ensures result[2 * pos + 1] == right[pos]
+    var out: Array[UInt[8], 8] = Array(0, 0, 0, 0, 0, 0, 0, 0)
+    for i in range(4):
+        out[2 * i] = left[i]
+        out[2 * i + 1] = right[i]
+    return out
+"""
+    check(interleave, "interleave", "PROVED", "and MIR contracts")
+    even, odd = pairs.splitlines(keepends=True)[4:6]
+    check(pairs.replace(even + odd, odd + even), "copy_pairs", "PROVED")
+    check(pairs.replace("2 * i", "6 - 2 * i"), "copy_pairs", "PROVED")
+    check(pairs.replace(even, "        out[2 * i] = 0\n" + even), "copy_pairs", "PROVED")
+    # Earlier writes still have to be safe and observations remain ordered.
+    check(pairs.replace(even, "        out[2 * i] = source[8]\n" + even),
+          "copy_pairs", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(pairs.replace(even, "        out[2 * i] = 0\n        assert out[2 * i] == 1\n" + even),
+          "copy_pairs", "E_COUNTEREXAMPLE", "E_ASSERT")
+    for wrong in (pairs.replace(even, even + "        out[2 * i] = 0\n"),
+                  pairs.replace("source[2 * i + 1]", "source[2 * i]"),
+                  pairs.replace("out[2 * i + 1]", "out[2 * i]"),
+                  pairs.replace("2 * i", "i"),
+                  pairs.replace("range(4)", "range(2)").replace("2 * i", "3 * i")):
+        check(wrong, "copy_pairs", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(paired_block.replace("pos < 2 * size", "pos >= dst + 2 * size and pos < 12")
+          .replace("result[dst + pos] == source[src + pos]", "result[pos] == target[pos]"),
+          "copy_block", "PROVED")
+    check(interleave.replace("2 * i", "6 - 2 * i").replace("[i]", "[3 - i]"),
+          "interleave", "PROVED")
+    check(interleave.replace("right[i]", "left[i]"), "interleave", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(interleave.replace("right[i]", "right[3 - i]"), "interleave", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    triple = interleave.replace(", 8]", ", 12]").replace("Array(0,", "Array(0, 0, 0, 0, 0,")
+    triple = triple.replace("2 *", "3 *").replace("    return out", "        out[3 * i + 2] = left[3 - i]\n    return out")
+    triple = triple.replace("    var out", "    ensures result[3 * pos + 2] == left[3 - pos]\n    var out")
+    check(triple, "interleave", "PROVED")
+    check(triple.replace("left[3 - i]", "left[i]"), "interleave", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
     requires low >= 0

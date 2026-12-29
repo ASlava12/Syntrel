@@ -1229,6 +1229,39 @@ function copy_bytes(source: Array[UInt[8], 8], target: Array[UInt[8], 8]) -> Arr
 `E_POSTCONDITION`. Верните исходную запись.
 [Какие операции поддержаны](../implementation.md#содержимое-массивов-adr-942).
 
+### Как чередовать элементы двух массивов
+
+Сохраните в `interleave.lsyn` функцию, которая берёт по одному байту
+из двух источников. В чётные позиции попадают байты из `left`,
+в нечётные — из `right`.
+
+```text
+function interleave(left: Array[UInt[8], 4], right: Array[UInt[8], 4]) -> Array[UInt[8], 8]:
+    ensures result[0] == left[0]
+    ensures result[7] == right[3]
+    var out: Array[UInt[8], 8] = Array(0, 0, 0, 0, 0, 0, 0, 0)
+    for i in range(4):
+        out[2 * i] = left[i]
+        out[2 * i + 1] = right[i]
+        assert out[2 * i] == left[i]
+        assert out[2 * i + 1] == right[i]
+    return out
+```
+
+```sh
+syntrel prove interleave.lsyn interleave
+syntrel run interleave.lsyn interleave 'Array(1,3,5,7)' 'Array(2,4,6,8)'
+```
+
+Увидите байты от 1 до 8 по порядку. Внутри цикла `assert` проверяют
+обе позиции сразу после записи. После цикла `ensures` проверяют первый
+и последний байты. Поменяйте местами две строки записи и повторите
+`prove`. Результат сохранится, поскольку позиции различны. Теперь
+замените только `out[2 * i + 1] = right[i]` на `out[2 * i + 1] = left[i]`.
+Индексы останутся допустимыми, но команда найдёт нарушение второго
+`assert`. Верните исходную запись.
+[Как проверяются блоки](../implementation.md#несколько-записей-за-шаг-цикла-adr-943).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

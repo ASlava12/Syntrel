@@ -392,6 +392,8 @@ class Induction:Ring {
         Symbol index,element;
         std::optional<Poly> length{};
         int direction=0;
+        // For interleaved copies each lane has its own source and step.
+        std::vector<std::pair<Symbol,int>> pattern{};
     };
     unsigned serial=0;
     std::map<unsigned,Write> writes;
@@ -455,10 +457,31 @@ class Induction:Ring {
             for (const auto& row:bounds.affine)
                 if (bounds.implies(sub(rest,row))) return true;
         }
-        return !bounds.affine.empty() && LinearSystem(*this).implies(bounds.constraints,facts,goal);
+        return (!bounds.affine.empty() || !facts.empty()) && LinearSystem(*this).implies(bounds.constraints,facts,goal);
     }
     bool same_position(const Poly& x,const Poly& y,Phase phase,const Symbol* guard) {
         return x==y || (nonnegative(sub(x,y),phase,guard) && nonnegative(sub(y,x),phase,guard));
+    }
+    // A constant residue identifies which store produced this element.
+    // Poly coefficients are doubled. For nonconstant terms require exact
+    // divisibility by 2*n, so the quotient is integral on every input.
+    std::optional<Symbol> select_lane(const Write& w,Poly offset) {
+        const int n=static_cast<int>(w.pattern.size());
+        Int divisor(width,2*n);
+        unsigned lane=0;
+        for (const auto& [term,v]:offset) {
+            if (term.empty()) {
+                if (v[0]) return {};
+                auto rem=v.srem(divisor);
+                if (rem.isNegative()) rem+=divisor;
+                lane=static_cast<unsigned>(rem.getZExtValue()/2);
+            } else if (!v.srem(divisor).isZero()) return {};
+        }
+        offset=sub(std::move(offset),number(lane));
+        for (auto& [term,v]:offset) v=v.sdiv(Int(width,n));
+        auto [value,step]=w.pattern[lane];
+        value.position=add(value.position,mul(offset,number(step)));
+        return value;
     }
     Symbol read(unsigned version,const Symbol& index,const Type& type,Phase phase,const Symbol* guard) {
         // Walk newest first. An unresolved alias hides all earlier writes.
@@ -473,6 +496,10 @@ class Induction:Ring {
                 auto remaining=sub(*w.length,offset);
                 if (nonnegative(offset,phase,guard) &&
                     nonnegative(sub(remaining,number(1)),phase,guard)) {
+                    if (!w.pattern.empty()) {
+                        if (auto value=select_lane(w,std::move(offset))) return *value;
+                        break;
+                    }
                     Symbol result=w.element;
                     if (w.direction) result.position=add(result.position,offset,w.direction<0);
                     return result;
@@ -669,68 +696,120 @@ class Induction:Ring {
         return test.stride==1?sub(test.stop,test.value):sub(test.value,test.stop);
     }
 
-    // A single store at base +/- k writes each position exactly once.
-    // A fixed destination keeps only the last write of a nonempty loop.
-    // Only immutable input arrays can supply the copied elements.
-    void summarize_copy(const State& start,const State& before,const State& next,
-                        const Poly& count,const Poly& k,State& done) {
-        auto independent=[&](const Poly& p) {
-            for (const auto& [term,_]:p)
-                if (std::find(term.begin(),term.end(),fn.parameters.size())!=term.end()) return false;
-            return true;
-        };
-        auto stride=[&](Poly& p) -> std::optional<int> {
-            if (independent(p)) return 0;
-            for (int step:{1,-1}) {
-                auto base=add(p,k,step>0);
-                if (independent(base)) {
-                    p=std::move(base);
-                    return step;
-                }
+    // Collapse one symbolic step only after checking every instruction,
+    // including overwritten stores. Walking backwards keeps the final
+    // value at each exact position. No other aliases may be discarded.
+    std::optional<Write> copy_run(unsigned before,unsigned after,const Poly& count,
+                                  const std::map<unsigned,unsigned>& stable) {
+        std::map<int,const Write*> lanes;
+        Poly reference;
+        while (after!=before) {
+            need(fuel);
+            --fuel;
+            auto it=writes.find(after);
+            if (it==writes.end()) return {};
+            const auto& w=it->second;
+            if (w.length || w.index.kind!=Kind::Integer) return {};
+            if (lanes.empty()) reference=w.index.value;
+            auto offset=sub(w.index.value,reference);
+            int lane=0;
+            if (!offset.empty()) {
+                if (offset.size()!=1 || !offset.begin()->first.empty()) return {};
+                const auto& delta=offset.begin()->second;
+                if (delta[0] || !delta.isSignedIntN(32)) return {};
+                lane=static_cast<int>(delta.getSExtValue()/2);
             }
-            return std::nullopt;
+            lanes.try_emplace(lane,&w);
+            after=w.previous;
+        }
+        if (lanes.empty()) return {};
+        // Offsets are relative to one of the writes. A contiguous set
+        // of m distinct lanes must move by exactly +/- m per iteration.
+        const int n=static_cast<int>(lanes.size());
+        const int first=lanes.begin()->first;
+        if (lanes.rbegin()->first!=first+n-1) return {};
+        Write w=*lanes.begin()->second;
+        // Extract the exact signed coefficient of the iteration variable.
+        auto stride=[&](Poly& p) -> std::optional<int> {
+            const unsigned id=fn.parameters.size();
+            int step=0;
+            if (auto it=p.find({id});it!=p.end()) {
+                const auto& v=it->second;
+                if (v[0] || !v.isSignedIntN(32)) return {};
+                step=static_cast<int>(v.getSExtValue()/2);
+                p.erase(it);
+            }
+            for (const auto& [term,_]:p)
+                if (std::find(term.begin(),term.end(),id)!=term.end()) return {};
+            return step;
         };
+        auto dst=stride(w.index.value);
+        if (!dst || (*dst!=n && *dst!=-n && !(*dst==0 && n==1))) return {};
+        w.length=mul(count,number(n));
+        auto last=sub(count,number(1));
+        if (*dst<0) w.index.value=sub(w.index.value,mul(last,number(n)));
+        if (!*dst) {
+            if (!nonnegative(last,Phase::Exit,nullptr)) return {};
+            w.length=number(1);
+        }
+        // Normalize to increasing destination order. Each source must
+        // remain unchanged across the backedge, even for reordered stores.
+        for (const auto& [lane,store]:lanes) {
+            auto value=store->element;
+            if (value.kind!=Kind::Element && value.kind!=Kind::Interval) return {};
+            auto source=stable.find(value.version);
+            if (source==stable.end()) return {};
+            value.version=source->second;
+            auto src=stride(value.position);
+            if (!src) return {};
+            if (*dst<=0) value.position=add(value.position,mul(last,number(*src)));
+            w.pattern.emplace_back(std::move(value),*dst>0?*src:-*src);
+        }
+        // Collapse a uniform copy to one interval. Then an arbitrary
+        // position can be read even when its residue is unknown.
+        const auto& [initial,step]=w.pattern.front();
+        if (step==n || step==-n || step==0 || !*dst) {
+            const int direction=*dst?step/n:0;
+            for (int i=0;i<n;++i) {
+                const auto& [element,delta]=w.pattern[i];
+                if (element.version!=initial.version || delta!=step ||
+                    element.position!=add(initial.position,number(direction*i))) return w;
+            }
+            w.direction=direction;
+            w.element=initial;
+            w.pattern.clear();
+        }
+        return w;
+    }
+    void summarize_copy(const State& start,const State& before,const State& next,
+                        const Poly& count,State& done) {
         // The frontend also threads unmodified parameters through the
         // header. Recover their entry identities only for exact self-edges.
         std::map<unsigned,unsigned> stable;
         for (const auto& [id,s]:before) {
             if (s.kind!=Kind::Array || s.version!=get(next,id).version) continue;
             auto original=get(start,id).version;
-            stable.emplace(s.version,original);
+            if (std::any_of(inputs.begin(),inputs.end(),[&](const auto& entry) {
+                return entry.second.kind==Kind::Array && entry.second.version==original;
+            })) stable.emplace(s.version,original);
             done.at(id).version=original;
         }
         for (auto& [id,s]:done) {
             if (s.kind!=Kind::Array || inputs.contains(id)) continue;
-            auto it=writes.find(get(next,id).version);
-            if (it==writes.end()) continue;
-            auto w=it->second;
-            if (w.previous!=get(before,id).version || w.index.kind!=Kind::Integer ||
-                (w.element.kind!=Kind::Element && w.element.kind!=Kind::Interval)) continue;
-            auto source=stable.find(w.element.version);
-            if (source==stable.end()) continue;
-            w.element.version=source->second;
+            auto run=copy_run(get(before,id).version,get(next,id).version,count,stable);
+            if (!run) continue;
+            auto& w=*run;
+            w.previous=get(start,id).version;
+            if (!w.pattern.empty()) {
+                writes.emplace(s.version,std::move(w));
+                continue;
+            }
             auto input=std::find_if(inputs.begin(),inputs.end(),[&](const auto& entry) {
                 return entry.second.kind==Kind::Array && entry.second.version==w.element.version;
             });
             if (input==inputs.end()) continue;
             auto& base=w.index.value;
             auto& origin=w.element.position;
-            auto dst=stride(base),src=stride(origin);
-            if (!dst || !src) continue;
-            w.length=count;
-            w.direction=(*src)*(*dst);
-            if (*dst<=0) {
-                // Normalize to increasing destination order. Position zero
-                // of that interval was written by iteration count-1.
-                auto last=sub(count,number(1));
-                if (*dst<0) base=sub(base,last);
-                else {
-                    if (!nonnegative(last,Phase::Exit,nullptr)) continue;
-                    w.length=number(1);
-                }
-                if (*src) origin=add(origin,last,*src<0);
-            }
-            w.previous=get(start,id).version;
             if (w.previous==w.element.version && origin==base &&
                 (w.direction==1 || *w.length==number(1))) {
                 s.version=w.previous;
@@ -819,7 +898,7 @@ class Induction:Ring {
         };
         auto done_state=candidate(count);
         bool forward=nonnegative(count,Phase::Exit,nullptr);
-        if (array_bounds && forward) summarize_copy(start,before,next,count,k,done_state);
+        if (array_bounds && forward) summarize_copy(start,before,next,count,done_state);
         finish(std::move(done_state));
         if (!forward) finish(start);
     }
