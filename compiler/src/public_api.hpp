@@ -11,6 +11,7 @@ struct PublicApi {
         std::vector<std::string> attributes{};
         std::map<std::string,Expr> defaults{};
         std::map<std::string,Type> parents{};
+        std::set<std::string> module_fields{};
     };
     std::string module;
     std::set<std::string> exports;

@@ -2651,7 +2651,7 @@ public:
             if (decl.serialize) item.attributes.push_back("serialize");
             if (decl.deserialize) item.attributes.push_back(decl.strict_deserialize?"strict_deserialize":"deserialize");
             for (const auto& field:decl.fields) {
-                if (field.module_only) item.attributes.push_back("private "+field.name);
+                if (field.module_only) item.module_fields.insert(field.name);
                 if (decl.serialize || decl.deserialize) item.attributes.push_back("wire "+field.wire_name.value_or(field.name));
                 if (field.initializer) item.defaults.emplace(field.name,contract_identity(*field.initializer));
             }

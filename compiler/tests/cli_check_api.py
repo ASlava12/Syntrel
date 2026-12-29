@@ -189,6 +189,45 @@ public function read() -> Result[Int]:
         assert "<pending-error>" not in output and "E_INTERNAL" not in output, result
         return output
 
+    # Hidden storage changes may shift raw slots while preserving named calls.
+    counter = """module sensor
+public struct Counter:
+    step: Int = 1
+"""
+    suffix = "    module cache: Int = 0\n"
+    stored = counter + suffix
+    renamed = stored.replace("cache", "memo")
+    positional = "from sensor import Counter\nassert Counter(2).step == 2\n"
+    named = "from sensor import Counter\nassert Counter(step = 2).step == 2\n"
+    for left, right in [(stored, renamed), (stored, counter), (counter, stored),
+                        (stored, stored + "    module extra: Bool = false\n")]:
+        report = with_client(left, right, positional, 4, "CLIENT checked", "changed module-only field layout")
+        assert "BREAK" not in report and "cache" not in report and "memo" not in report, report
+    leading = counter.replace("    step:", suffix + "    step:")
+    compare(stored, leading, 3, "shorter positional constructor prefix")
+    with_client(stored, leading, positional, 3, "BREAK candidate rejected", "E_VISIBILITY")
+    with_client(leading, stored, named, 4, "CLIENT checked")
+    with_client(leading, leading.replace("cache", "memo"), named, 4, "CLIENT checked")
+    required = stored.replace("cache: Int = 0", "cache: Int")
+    with_client(stored, required, named, 3, "BREAK candidate rejected", "E_ARGUMENT")
+    compare(counter, required, 3, "required module-only field prevents direct construction")
+    compare(required, required.replace("cache", "memo"), 4, "changed module-only field layout")
+    compare(required, stored, 4, "changed field defaults")
+    compare(stored, required.replace("module cache", "cache"), 3, "newly visible field cache requires an argument")
+    compare(stored, stored.replace("module cache", "cache"), 4, "changed module-only field layout")
+    with_client(stored, leading.replace("module cache", "cache"), positional, 3,
+                "CLIENT checked", "positional argument 1 targets a different field")
+    # Once the first hidden slot is reached, later fields are named only.
+    two = stored + "    limit: Int = 10\n"
+    moved = counter + "    limit: Int = 10\n" + suffix
+    with_client(moved, two, "from sensor import Counter\nval c = Counter(2, 3)\n", 3, "BREAK candidate rejected")
+    with_client(two, moved, "from sensor import Counter\nval c = Counter(2, limit = 3)\n", 4, "CLIENT checked")
+    # A moved hidden field must not mask a changed public field contract.
+    compare(leading, stored.replace("step: Int = 1", "step: Bool = true"), 3, "field step changed from Int to Bool")
+    compare(leading.replace("step:", "var step:"), stored, 3, "field step changed mutability")
+    compare(leading, stored.replace("step: Int = 1", "step: Int"), 3, "removed default for field step")
+    compare(leading, stored.replace("step:", "stride:"), 3, "changed struct fields or their order")
+
     uses = '''from sensor import attempt
 ignore attempt(42)
 ignore attempt("failure")

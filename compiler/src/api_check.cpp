@@ -2,7 +2,6 @@
 #include "public_api.hpp"
 #include "return_inference.hpp"
 #include <ostream>
-#include <set>
 
 namespace lang::hir {
 namespace {
@@ -19,11 +18,85 @@ std::string display(std::string name) {
     }
     return name;
 }
-std::set<std::string> module_fields(const PublicApi::Item& item) {
-    std::set<std::string> fields;
-    for (const auto& attribute:item.attributes)
-        if (attribute.starts_with("private ")) fields.insert(attribute.substr(8));
-    return fields;
+// Named arguments can skip a hidden field with a default. Positional
+// arguments cannot cross it. A required hidden field blocks both forms.
+struct StructSurface {
+    std::vector<std::size_t> visible;
+    std::size_t positional{};
+    bool constructible=true;
+
+    explicit StructSurface(const PublicApi::Item& item) {
+        const auto& fields=item.signature.result.fields;
+        for (std::size_t i=0;i<fields.size();++i) {
+            if (item.module_fields.contains(fields[i])) {
+                if (!item.defaults.contains(fields[i])) constructible=false;
+            } else {
+                visible.push_back(i);
+                if (positional==i) ++positional;
+            }
+        }
+    }
+};
+
+template<class Issue>
+void compare_struct(const PublicApi::Item& old,const PublicApi::Item& next,Issue issue) {
+    const auto& a=old.signature.result;
+    const auto& b=next.signature.result;
+    const StructSurface before(old),after(next);
+    if (before.constructible && !after.constructible)
+        issue(true,"required module-only field prevents direct construction");
+    else if (before.constructible && after.positional<before.positional)
+        issue(true,"shorter positional constructor prefix");
+    else if (before.constructible) {
+        for (std::size_t i=0;i<before.positional;++i)
+            if (a.fields[i]!=b.fields[i]) {
+                issue(true,"positional argument "+std::to_string(i+1)+" targets a different field");
+                break;
+            }
+    }
+
+    for (auto i:before.visible)
+        if (next.module_fields.contains(a.fields[i])) {
+            issue(true,"field "+a.fields[i]+" became module-only");
+            return;
+        }
+
+    // Newly exposed fields were not part of the old named interface. They
+    // must still be optional for previously valid construction to work.
+    std::size_t cursor=0;
+    for (auto j:after.visible) {
+        const auto& name=b.fields[j];
+        if (old.module_fields.contains(name)) {
+            if (before.constructible && !next.defaults.contains(name))
+                issue(true,"newly visible field "+name+" requires an argument");
+            continue;
+        }
+        if (cursor==before.visible.size() || a.fields[before.visible[cursor]]!=name) {
+            issue(true,"changed struct fields or their order");
+            return;
+        }
+        auto i=before.visible[cursor++];
+        if (a.elements[i]!=b.elements[j]) {
+            auto x=a.elements[i].display(),y=b.elements[j].display();
+            if (x==y) issue(false,"field "+name+" has a changed type definition");
+            else issue(true,"field "+name+" changed from "+x+" to "+y);
+        }
+        if (a.mutable_fields[i]!=b.mutable_fields[j])
+            issue(a.mutable_fields[i],"field "+name+" changed mutability");
+    }
+    if (cursor!=before.visible.size()) {
+        issue(true,"changed struct fields or their order");
+        return;
+    }
+    if (old.module_fields!=next.module_fields || a.fields!=b.fields)
+        issue(false,"changed module-only field layout or visibility");
+    else for (std::size_t i=0;i<a.fields.size();++i) {
+        if (old.module_fields.contains(a.fields[i]) &&
+            (a.elements[i]!=b.elements[i] || a.mutable_fields[i]!=b.mutable_fields[i])) {
+            issue(false,"changed module-only field representation");
+            break;
+        }
+    }
 }
 bool callable(const PublicApi::Item& item) {
     return item.kind=="specialization" || item.kind=="function" || item.kind=="method" || item.kind=="associated function" ||
@@ -81,39 +154,28 @@ void ApiComparison::compare_items(const PublicApi& before,const PublicApi& after
             issue(true,"changed generic arity");
         if (a.constraints!=b.constraints || old.parents!=next.parents || a.owner_target!=b.owner_target)
             issue(false,"changed generic constraints, owner or parent interfaces");
-        // Visibility can change while the concrete type stays identical.
-        const auto hidden_before=module_fields(old);
-        const auto hidden_after=module_fields(next);
-        for (const auto& field:hidden_after)
-            if (!hidden_before.contains(field) && a.result.fields==b.result.fields)
-                issue(true,"field "+field+" became module-only");
-        if (a.result!=b.result) {
+        if (old.kind=="struct") {
+            if (a.result!=b.result || old.module_fields!=next.module_fields || old.defaults!=next.defaults)
+                compare_struct(old,next,issue);
+            if (a.result.invariants!=b.result.invariants) issue(false,"changed struct invariants");
+        } else if (a.result!=b.result) {
             const auto& left=a.result;
             const auto& right=b.result;
-            if (old.kind=="struct" || old.kind=="enum") {
-                const bool enumeration=old.kind=="enum";
+            if (old.kind=="enum") {
                 if (left.fields!=right.fields) {
-                    issue(true,enumeration?"changed enum variants or their order":"changed struct fields or their order");
+                    issue(true,"changed enum variants or their order");
                 } else {
                     for (std::size_t i=0;i<left.fields.size();++i) {
-                        if (!enumeration && hidden_before.contains(left.fields[i]) && hidden_after.contains(left.fields[i])) {
-                            if (left.elements[i]!=right.elements[i] || left.mutable_fields[i]!=right.mutable_fields[i])
-                                issue(false,"changed module-only field representation");
-                            continue;
-                        }
-                        auto label=(enumeration?"variant ":"field ")+left.fields[i];
+                        auto label="variant "+left.fields[i];
                         if (left.elements[i]!=right.elements[i]) {
                             auto x=left.elements[i].display(),y=right.elements[i].display();
                             if (x==y) issue(false,label+" has a changed type definition");
                             else issue(true,label+" changed from "+x+" to "+y);
                         }
-                        if (enumeration && left.variant_fields[i]!=right.variant_fields[i])
+                        if (left.variant_fields[i]!=right.variant_fields[i])
                             issue(true,label+" changed parameter names");
-                        if (!enumeration && left.mutable_fields[i]!=right.mutable_fields[i])
-                            issue(left.mutable_fields[i],label+" changed mutability");
                     }
                 }
-                if (left.invariants!=right.invariants) issue(false,"changed struct invariants");
             } else {
                 auto from=describe_result(left),to=describe_result(right);
                 if ((pending_result(left) || pending_result(right)) && left.is_result() && right.is_result() &&
@@ -126,7 +188,7 @@ void ApiComparison::compare_items(const PublicApi& before,const PublicApi& after
         if (old.attributes!=next.attributes) issue(false,"changed ownership, visibility or serialization");
         if (old.defaults!=next.defaults) {
             bool removed=false;
-            for (const auto& [field,_]:old.defaults) if (!next.defaults.contains(field)) {
+            for (const auto& [field,_]:old.defaults) if (!next.defaults.contains(field) && !old.module_fields.contains(field)) {
                 issue(true,std::string("removed default for ")+(callable(old)?"parameter ":"field ")+field);
                 removed=true;
             }

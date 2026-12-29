@@ -56,6 +56,18 @@ public function read(n: Int) -> Int:
         write(new, version)
         check(old, new, 1, "E_PACKAGE", "version MAJOR.MINOR.PATCH")
 
+    # Internal storage changes alone do not mandate a major version bump.
+    baseline = old.parent / "meter.lsyn"
+    counter = "public struct Counter:\n    step: Int = 1\n"
+    cache = "    module cache: Int = 0\n"
+    baseline.write_text(base + counter + cache)
+    write(new, "1.9.10")
+    source(base + counter + cache.replace("cache", "memo"))
+    check(old, new, 4, "REVIEW meter::Counter", "minimum patch", "REVIEW unresolved")
+    source(base + counter.replace("    step:", cache + "    step:"))
+    check(old, new, 3, "BREAK meter::Counter", "minimum major")
+    baseline.write_text(base)
+
     source(base + extra)
     write(new, "1.9.10")
     check(old, new, 3, "ADD meter::default_value", "minimum minor")
