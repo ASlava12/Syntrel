@@ -517,6 +517,37 @@ function main():
     build(symbolic_prefix.replace("return data[:i]", "return data[i:]"), 0, "-O2")
     run(app, error="E_POSTCONDITION")
 
+    fields = r"""from std import iter
+
+function widths(data: Bytes) -> Array[UInt[64], 4]:
+    requires data.byte_length() == 32
+    ensures iter.all(range(4), j => result[j] <= 8)
+    var out: Array[UInt[64], 4] = array.fill(0)
+    for j in range(0 as UInt[64], 4):
+        val lo = j * 8
+        val hi = lo + 8
+        match data.find(b"\x00", lo, hi):
+            case Some(i):
+                assert lo <= i and i < hi
+                out[j] = i - lo
+            case None:
+                out[j] = 8
+    return out
+
+@entry
+function main():
+    val sizes = widths(b"abcdefgh\x00bcdefgha\x00cdefghabcdefg\x00")
+    assert sizes[0] == 8
+    assert sizes[1] == 0
+    assert sizes[2] == 1
+    assert sizes[3] == 7
+"""
+    build(fields, 1, "-O2")
+    run(app)
+    for wrong in (fields.replace("<= 8", "< 8"), fields.replace("i - lo", "i")):
+        build(wrong, 0, "-O2")
+        run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

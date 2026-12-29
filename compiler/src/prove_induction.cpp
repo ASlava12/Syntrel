@@ -422,6 +422,8 @@ class Induction:Ring {
     // Multiple arrays can share the same verified branch conditions.
     using Conditions=std::shared_ptr<const std::vector<Poly>>;
     struct Backedge {
+        unsigned first_local;
+        std::vector<unsigned> hits;
         Conditions conditions;
         std::map<Reg,unsigned> versions;
     };
@@ -430,6 +432,7 @@ class Induction:Ring {
         // integer computed by the already verified store.
         std::optional<unsigned> source;
         Poly expression;
+        std::optional<Poly> upper{}; // Inclusive, only for integer intervals.
     };
     struct CopyPath {
         Conditions conditions;
@@ -701,9 +704,24 @@ class Induction:Ring {
             }
             if (excluded) continue;
             auto expression=at_iteration(path.cell.expression,k);
-            if (!result) result=Cell{path.cell.source,std::move(expression)};
-            else if (result->source!=path.cell.source ||
-                     !same_position(result->expression,expression,phase,guard)) return {};
+            Cell current{path.cell.source,std::move(expression)};
+            if (path.cell.upper) current.upper=at_iteration(*path.cell.upper,k);
+            if (!result) {result=std::move(current);continue;}
+            if (result->source!=current.source) return {};
+            if (result->source) {
+                if (!same_position(result->expression,current.expression,phase,guard)) return {};
+                continue;
+            }
+            // Every feasible path must fit. Keep an exact value when the
+            // alternatives agree, otherwise take the enclosing interval.
+            auto low=result->expression,high=result->upper.value_or(low);
+            auto top=current.upper.value_or(current.expression);
+            if (nonnegative(sub(low,current.expression),phase,guard)) low=current.expression;
+            else if (!nonnegative(sub(current.expression,low),phase,guard)) return {};
+            if (nonnegative(sub(top,high),phase,guard)) high=top;
+            else if (!nonnegative(sub(high,top),phase,guard)) return {};
+            result=Cell{std::nullopt,low};
+            if (low!=high) result->upper=std::move(high);
         }
         return result;
     }
@@ -812,6 +830,8 @@ class Induction:Ring {
                     if (!w.paths.empty()) {
                         auto cell=select_path(w,offset,phase,guard);
                         if (!cell) break;
+                        if (cell->upper)
+                            return {Kind::Interval,std::move(cell->expression),std::move(*cell->upper),{},version,index.value};
                         if (!cell->source) return {Kind::Integer,std::move(cell->expression)};
                         version=*cell->source;
                         index.value=std::move(cell->expression);
@@ -1182,8 +1202,18 @@ class Induction:Ring {
         return result;
     }
     unsigned fresh_serial=0;
+    unsigned next_fresh() const {
+        return fn.parameters.size()+3+max_predicate_depth+fresh_serial;
+    }
     Poly fresh_integer() {
-        return variable(fn.parameters.size()+3+max_predicate_depth+fresh_serial++);
+        auto id=next_fresh();
+        ++fresh_serial;
+        return variable(id);
+    }
+    static bool depends_on_local(const Poly& p,unsigned first) {
+        for (const auto& [key,coefficient]:p)
+            if (std::any_of(key.begin(),key.end(),[&](unsigned id){return id>=first;})) return true;
+        return false;
     }
     // For distance >= 0 and a positive constant step, count is the
     // unique integer satisfying 0 <= step*count - distance < step.
@@ -1537,7 +1567,7 @@ class Induction:Ring {
             }
             // The window determines presence. Only the Some path gets
             // an absolute position and a matched region in the receiver.
-            need(phase==Phase::Entry);
+            need(phase==Phase::Entry || phase==Phase::Body);
             auto presence=search(window,pattern,literal,Op::ContainsText,n,phase,guard);
             if (presence && presence->kind==Kind::Absent) return {Kind::Absent,{}};
             unsigned tag=pattern?pattern->version:0;
@@ -1776,6 +1806,18 @@ class Induction:Ring {
                     } else need(a.version==b.version && a.residue==b.residue &&
                                 same_position(a.position,b.position,phase,guard));
                     put({Kind::Order,number(op==Op::Equal)});
+                    continue;
+                }
+                if (is_ordering(op) && (a.kind==Kind::Interval ||
+                    (!inst.literal && get(state,inst.operands[1]).kind==Kind::Interval))) {
+                    auto b=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
+                    need((a.kind==Kind::Interval || a.kind==Kind::Integer) &&
+                         (b.kind==Kind::Interval || b.kind==Kind::Integer));
+                    const auto& left_hi=a.kind==Kind::Interval?a.stop:a.value;
+                    const auto& right_hi=b.kind==Kind::Interval?b.stop:b.value;
+                    bool first=decide(expression(op,a.value,right_hi),phase,guard);
+                    need(first==decide(expression(op,left_hi,b.value),phase,guard));
+                    put({Kind::Order,number(first)});
                     continue;
                 }
                 if (op==Op::Add && (a.kind==Kind::Remainder ||
@@ -2073,6 +2115,25 @@ class Induction:Ring {
         }
         return true;
     }
+    // Eliminate a local search position from an offset before exporting
+    // a cell. Both endpoints must be independent of all local witnesses.
+    std::optional<Cell> integer_cell(const Poly& value,const Backedge& edge) {
+        if (!depends_on_local(value,edge.first_local)) return Cell{std::nullopt,value};
+        for (auto id:edge.hits) {
+            const auto& loc=locations.at(id);
+            const auto& pos=tests.at(loc.region).start;
+            for (bool reverse:{false,true}) {
+                auto base=add(value,pos,!reverse);
+                if (depends_on_local(base,edge.first_local)) continue;
+                auto lo=reverse?sub(base,loc.upper):add(base,loc.lower);
+                auto hi=reverse?sub(base,loc.lower):add(base,loc.upper);
+                if (depends_on_local(lo,edge.first_local) || depends_on_local(hi,edge.first_local)) continue;
+                if (lo==hi) return Cell{std::nullopt,lo};
+                return Cell{std::nullopt,lo,hi};
+            }
+        }
+        return {};
+    }
     // All writing paths must target the same injective sequence of
     // positions. A path with no store preserves the loop-entry cell.
     std::optional<Write> conditional_copy(Reg id,unsigned original,unsigned before,const Poly& count,
@@ -2086,7 +2147,10 @@ class Induction:Ring {
             auto it=writes.find(version);
             if (it==writes.end()) return {};
             const auto& store=it->second;
-            if (store.length || store.index.kind!=Kind::Integer) return {};
+            // The same lookup can return a different offset on every
+            // iteration. Never reuse that variable in a final array cell.
+            if (store.length || store.index.kind!=Kind::Integer ||
+                depends_on_local(store.index.value,edge.first_local)) return {};
             if (w.paths.empty()) w.index=store.index;
             if (w.index!=store.index) return {};
             // Earlier stores may only be shadowed at this exact index.
@@ -2099,12 +2163,15 @@ class Induction:Ring {
             }
             const auto& value=store.element;
             if (value.kind==Kind::Integer) {
-                w.paths.push_back({edge.conditions,{std::nullopt,value.value}});
+                auto cell=integer_cell(value.value,edge);
+                if (!cell) return {};
+                w.paths.push_back({edge.conditions,std::move(*cell)});
                 continue;
             }
             if ((value.kind!=Kind::Element && value.kind!=Kind::Interval) || value.residue) return {};
             auto position=value.position;
-            if (!stride(position) || !arrays.contains(value.version)) return {};
+            if (depends_on_local(position,edge.first_local) ||
+                !stride(position) || !arrays.contains(value.version)) return {};
             const auto& source=arrays.at(value.version);
             if (!source.stable && !untouched_on_paths(value,source.id,edge,edges,count)) return {};
             w.paths.push_back({edge.conditions,{source.original,value.position}});
@@ -2142,19 +2209,24 @@ class Induction:Ring {
     bool closes_loop(BlockId id) {
         const auto& test=fn.blocks[id].exit;
         std::set<BlockId> open,closed;
+        bool backedge=false;
         auto visit=[&](auto& self,BlockId block)->bool {
-            if (block==id || closed.contains(block)) return true;
+            if (block==id) {backedge=true;return true;}
+            if (closed.contains(block)) return true;
             if (block==test.edges[1].target || open.size()>=128 || !open.insert(block).second) return false;
             need(fuel);
             --fuel;
             const auto& exit=fn.blocks[block].exit;
-            if (exit.kind!=ExitKind::Jump && exit.kind!=ExitKind::Branch) return false;
+            // Exhaustive match lowering can leave a structural failure
+            // edge. branched_step still rejects any feasible visit to it.
+            if (exit.kind!=ExitKind::Jump && exit.kind!=ExitKind::Branch &&
+                exit.kind!=ExitKind::MatchFailure) return false;
             for (const auto& edge:exit.edges) if (!self(self,edge.target)) return false;
             open.erase(block);
             closed.insert(block);
             return true;
         };
-        return visit(visit,test.edges[0].target);
+        return visit(visit,test.edges[0].target) && backedge;
     }
     void match_iteration(State actual,const State& expected,const Symbol* guard=nullptr) {
         for (auto& [id,s]:actual) {
@@ -2170,6 +2242,7 @@ class Induction:Ring {
     State branched_step(const Block& header,const State& state,const Symbol& guard,const State* expected,
                         std::vector<Backedge>& edges) {
         auto saved=bounds;
+        auto first_local=next_fresh();
         std::optional<State> sample;
         auto follow=[&](auto& self,const Edge& edge,const State& from)->bool {
             if (!expected && sample) return true;
@@ -2180,11 +2253,20 @@ class Induction:Ring {
                 if (expected) {
                     if (check_paths) {
                         Backedge path;
+                        path.first_local=first_local;
+                        for (auto [test,hit]:bounds.outcomes)
+                            if (hit && !saved.outcomes.contains(test)) path.hits.push_back(test);
                         for (const auto& [id,s]:locals)
                             if (s.kind==Kind::Array) path.versions.emplace(id,s.version);
                         if (!path.versions.empty()) {
                             auto first=bounds.constraints.begin()+saved.constraints.size();
-                            path.conditions=std::make_shared<const std::vector<Poly>>(first,bounds.constraints.end());
+                            // A summary may combine two different iterations.
+                            // Forget constraints on private witnesses rather
+                            // than identifying their positions across steps.
+                            auto facts=std::make_shared<std::vector<Poly>>();
+                            for (;first!=bounds.constraints.end();++first)
+                                if (!depends_on_local(*first,first_local)) facts->push_back(*first);
+                            path.conditions=std::move(facts);
                             edges.push_back(std::move(path));
                         }
                     }
@@ -2193,8 +2275,10 @@ class Induction:Ring {
                     // A branch such as i == cut may assign cut + 1 in
                     // place of i + 1. Specialize only the proposed sample.
                     for (auto& [id,s]:locals)
-                        if (s.kind==Kind::Integer && !inputs.contains(id) && s!=get(state,id))
+                        if (s.kind==Kind::Integer && !inputs.contains(id) && s!=get(state,id)) {
                             s.value=bounds.resolve(std::move(s.value));
+                            if (depends_on_local(s.value,first_local)) return false;
+                        }
                     sample=std::move(locals);
                 }
                 return true;

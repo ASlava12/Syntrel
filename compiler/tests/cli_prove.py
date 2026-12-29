@@ -1727,6 +1727,73 @@ function window(data: Bytes) -> Bytes:
                     return 2
 """, "two", "PROVED")
 
+    # Search facts belong to the current iteration and match arm only.
+    scan = r"""function boundary(data: Bytes) -> UInt[64]:
+    ensures result == data.byte_length()
+    var checked = 0 as UInt[64]
+    for start in range(data.byte_length()):
+        match data.find(b"\r\n", start):
+            case Some(i):
+                assert start <= i
+                assert i + 2 <= data.byte_length()
+                assert data[i:i + 2] == b"\r\n"
+                assert not data[start:i + 1].contains(b"\r\n")
+            case None:
+                assert not data[start:].contains(b"\r\n")
+        checked = checked + 1
+    return checked
+"""
+    check(scan, "boundary", "PROVED")
+    for bad in ("i + 2 < data.byte_length()", "start == i", "i < start"):
+        check(scan.replace("start <= i", bad), "boundary", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(scan.replace("assert not data[start:]", "assert not data"),
+          "boundary", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(scan.replace("assert start <= i", "assert data[i + 2] == 0"),
+          "boundary", "E_COUNTEREXAMPLE", "E_INDEX")
+    prefixes = """function prefixes(data: Bytes, tag: Bytes) -> UInt[64]:
+    ensures result == data.byte_length()
+    var stop = 0 as UInt[64]
+    while stop < data.byte_length():
+        stop = stop + 1
+        match data.rfind(tag, stop):
+            case None:
+                assert not data[:stop].contains(tag)
+            case Some(i):
+                assert i + tag.byte_length() <= stop
+                assert data[i:i + tag.byte_length()] == tag
+    return stop
+"""
+    check(prefixes, "prefixes", "PROVED")
+    check(prefixes.replace("<= stop", "< stop"), "prefixes", "E_COUNTEREXAMPLE", "E_ASSERT")
+
+    widths = r"""from std import iter
+
+function widths(data: Bytes) -> Array[UInt[64], 4]:
+    requires data.byte_length() == 32
+    ensures iter.all(range(4), j => result[j] <= 8)
+    var out: Array[UInt[64], 4] = array.fill(0)
+    for j in range(0 as UInt[64], 4):
+        val lo = j * 8
+        val hi = lo + 8
+        match data.find(b"\x00", lo, hi):
+            case Some(i):
+                assert lo <= i and i < hi
+                out[j] = i - lo
+            case None:
+                out[j] = 8
+    return out
+"""
+    check(widths, "widths", "PROVED")
+    check(widths.replace("<= 8", "< 8"), "widths", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(widths.replace("i - lo", "i"), "widths", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(widths.replace("i - lo", "i - lo - 1"), "widths", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    reverse = widths.replace(".find(", ".rfind(").replace("i - lo", "hi - i")
+    check(reverse.replace("<= 8", "<= 8 and result[j] >= 1"), "widths", "PROVED")
+    check(reverse.replace("<= 8", ">= 2"), "widths", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # A common interval does not establish equality between fields.
+    check(widths.replace("result[j] <= 8", "result[j] == result[0]"),
+          "widths", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

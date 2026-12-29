@@ -2095,6 +2095,54 @@ syntrel start first_line.lsyn
 
 [Как работает доказательство при неизвестном индексе](../implementation.md#поиск-с-неизвестной-позицией-adr-967).
 
+### Как проверить длины полей в записи
+
+В двоичной записи четыре поля по восемь байтов. Нулевой байт завершает
+поле досрочно. Если его нет, все восемь байтов содержат данные.
+Сохраните пример в `widths.lsyn`.
+
+```text
+from std import iter
+
+function widths(data: Bytes) -> Array[UInt[64], 4]:
+    requires data.byte_length() == 32
+    ensures iter.all(range(4), j => result[j] <= 8)
+    var out: Array[UInt[64], 4] = array.fill(0)
+    for j in range(0 as UInt[64], 4):
+        val lo = j * 8
+        val hi = lo + 8
+        match data.find(b"\x00", lo, hi):
+            case Some(i):
+                assert lo <= i and i < hi
+                out[j] = i - lo
+            case None:
+                out[j] = 8
+    return out
+
+@entry
+function main():
+    val sizes = widths(b"abcdefgh\x00bcdefgha\x00cdefghabcdefg\x00")
+    assert sizes[0] == 8
+    assert sizes[1] == 0
+    assert sizes[2] == 1
+    assert sizes[3] == 7
+```
+
+```sh
+syntrel prove widths.lsyn widths
+syntrel start widths.lsyn
+```
+
+`find` ищет в пределах одного поля и возвращает позицию относительно
+начала всей записи. Вычитая `lo`, получаем длину от 0 до 7. В ветке
+`None` длина равна 8. Постусловие проверяет все четыре результата.
+
+Замените `i - lo` на `i` и повторите `prove`. На записи из нулевых
+байтов третье поле начинается с позиции 16. Без вычитания получится
+длина 16, хотя поле пустое.
+
+[Как проверяется поиск внутри цикла](../implementation.md#поиск-в-циклах-adr-968).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

@@ -813,7 +813,7 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         };
         // A uniform buffer rarely enters a branch guarded by a marker.
         // Keep probes bounded and replay every proposed counterexample.
-        std::vector<std::string> prefixes,suffixes;
+        std::vector<std::string> prefixes,suffixes,delimiters;
         auto offer=[&](const std::string& bytes) {
             if (bytes.size()>max_probe_extent || samples.size()>=31) return;
             auto sample=Value::blob(type,bytes);
@@ -828,6 +828,8 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
                     inst.literal && inst.literal->type.kind==TypeKind::Bytes &&
                     inst.literal->data.size()<=max_probe_extent && samples.size()<31) {
                     const auto& marker=inst.literal->data.bytes();
+                    if ((inst.op==Op::FindBytes || inst.op==Op::RFindBytes) && inst.operands.size()==3 &&
+                        delimiters.size()<4 && !marker.empty()) delimiters.push_back(marker);
                     offer(marker);
                     if (marker.size()>1) {
                         offer(marker.substr(0,marker.size()/2));
@@ -861,6 +863,15 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
             offer(head+tail);
             offer(head+std::string(1,'\xff')+tail);
         }
+        // A uniform record can make all field offsets look identical.
+        // Put a single delimiter in one field, preserving the input size.
+        for (auto it=lengths.rbegin();it!=lengths.rend() && samples.size()<31;++it)
+            for (const auto& marker:delimiters) {
+                if (*it<=marker.size()) continue;
+                auto fill=std::string(*it-marker.size(),marker.front()?'\0':'x');
+                offer(marker+fill);
+                offer(fill+marker);
+            }
         return samples;
     }
     if (type.is_array()) {
