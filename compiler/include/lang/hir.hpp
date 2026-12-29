@@ -596,6 +596,9 @@ struct ResolvedFunction {
     std::optional<CellOutput> cell_output{};
     bool imported_entry{};
     NameLookups name_lookups{};
+    // Generated field helpers usable by literal packing. An absent value
+    // inside the map means the helper returns its sole borrowed input.
+    std::map<std::string,std::optional<Value>> packed_defaults{};
 };
 struct Limits {
     VerifyLimits mir;

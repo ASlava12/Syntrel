@@ -1786,6 +1786,35 @@ void initializer_queries() {
     auto restored=session.compile(parse(" = 3"));
     check(interpret(restored.module,"read").str()=="3","default restored after missing argument error");
 
+    {
+        CompilerSession tables;
+        auto program=[](std::string initial) {
+            std::string source="struct Row:\n    id: Int\n    value: Int = "+initial+
+                "\n    copy: Int = value\nfunction rows() -> List[Row]:\n    return [";
+            for (int i=0;i<256;++i) {
+                if (i) source+=", ";
+                source+="Row(5)";
+            }
+            return frontend::parse(source+"]\nfunction one() -> Int:\n    return Row(5).copy\n","table.lsyn");
+        };
+        auto first=tables.compile(program("1"));
+        auto& code=first.module.function("rows").blocks.front().instructions;
+        check(code.size()==1 && code.front().op==Op::Constant,"literal and dependent defaults pack together");
+        for (auto [initial,expected]:{std::pair{"2","2"},{"id","5"},{"id + 3","8"},{"4","4"}}) {
+            auto change=program(initial);
+            auto update=tables.compile(change);
+            check(update.module.get()==hir::compile(change).get(),"updated table matches fresh compilation");
+            check(event(update.report,"rows").reason==QueryReason::DependencyChanged,
+                  "packed table notices changed initializer");
+            const bool signature_changed=std::string_view(initial)=="id" || std::string_view(initial)=="4";
+            check(event(update.report,"one").reason==(signature_changed?QueryReason::DependencyChanged:QueryReason::Reused),
+                  "ordinary caller only depends on the helper signature");
+            check(interpret(update.module,"rows").items()[255].elements[2].str()==expected,
+                  "updated table uses latest default");
+        }
+        check(interpret(first.module,"rows").items()[0].elements[2].str()=="1","old packed snapshot is unchanged");
+    }
+
     auto arguments=[](std::string value) {
         return frontend::parse("function choose(x: Int, y: Int, z: Int"+value+") -> Int:\n    return z\n"
             "function omitted() -> Int:\n    return choose(y = 3, x = 7)\n"

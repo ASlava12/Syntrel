@@ -846,8 +846,8 @@ private:
         state_=std::move(*join);
         return result;
     }
-    // Only literal fields may bypass expression evaluation. Omitted
-    // defaults are calls in HIR, including defaults using earlier fields.
+    // Only literal fields and proven literal or identity defaults may
+    // bypass expression evaluation. Never execute arbitrary helpers here.
     std::optional<Value> packed_item(const Expression& e,unsigned& operand_bits) {
         stack_.check();
         if (e.kind==ExprKind::Literal) return *e.literal;
@@ -869,7 +869,22 @@ private:
         // read them out of order when the entire product is constant.
         for (std::size_t i=0;i<e.args.size();++i) {
             const auto& field=e.args.at(e.order.empty()?i:e.order[i]);
-            if (!field.initializer_inputs.empty()) return {};
+            if (field.kind==ExprKind::Call && field.args.empty()) {
+                auto hint=input_.packed_defaults.find(field.callee);
+                if (hint==input_.packed_defaults.end()) return {};
+                if (hint->second) fields.push_back(*hint->second);
+                else {
+                    if (field.initializer_inputs.size()!=1) return {};
+                    // Inputs use source argument positions. Resolve only
+                    // already packed fields, never re-evaluate a dependency.
+                    const auto source=field.initializer_inputs.front();
+                    std::size_t prior=0;
+                    while (prior<i && (e.order.empty()?prior:e.order[prior])!=source) ++prior;
+                    if (prior==i || fields[prior].type!=field.type) return {};
+                    fields.push_back(fields[prior]);
+                }
+                continue;
+            }
             auto value=packed_item(field,operand_bits);
             if (!value) return {};
             fields.push_back(std::move(*value));

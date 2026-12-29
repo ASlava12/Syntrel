@@ -312,6 +312,58 @@ for i in range(0, 256):
     run("build", "-O2", src, binary, expected=None)
     subprocess.run([binary], check=True, timeout=30)
 
+    # Use declaration order for chains of defaults even when explicit
+    # arguments are supplied in reverse. One row overrides the middle link.
+    rows = [f'Row(id = {i}, name = "item{i}")' for i in range(1024)]
+    rows[512] = 'Row(id = 512, label = "custom", name = "item512")'
+    rows[777] = 'Row(id = 777, name = "item777", weight = 4)'
+    src.write_text(f"""struct Row[T]:
+    name: Text
+    id: T
+    alias: T = id
+    label: Text = name
+    display: Text = label
+    weight: UInt[8] = 3
+    active: Bool = true
+    invariant weight > 0
+
+val rows = [{", ".join(rows)}]
+val fixed = Array({", ".join(rows)})
+for i in range(0, 1024):
+    assert rows[i] == fixed[i]
+    assert rows[i].active and rows[i].alias == i
+    assert rows[i].name == f"item{{i}}"
+    if i == 512:
+        assert rows[i].display == "custom"
+    else:
+        assert rows[i].display == rows[i].name
+    if i == 777:
+        assert rows[i].weight == 4
+    else:
+        assert rows[i].weight == 3
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+
+    # Keep both the constructor site and the initializer site for failures.
+    for definition, valid, invalid, error, location in [
+        ("    value: Int = 3\n    invariant n <= value", "Row(1)", "Row(5)", "E_INVARIANT", "134:5"),
+        ("    value: Int = 8 // n", "Row(1, 8)", "Row(0)", "E_DIVIDE_ZERO", "3:20"),
+    ]:
+        rows = [valid] * 256
+        rows[128] = invalid
+        src.write_text(f"struct Row:\n    n: Int\n{definition}\nval rows = [\n    " +
+                       ",\n    ".join(rows) + "\n]\nassert rows.length() == 256\n")
+        for mode in ("start", "start-jit"):
+            failure = run(mode, src, error=f"error[{error}]")
+            assert f"arrays.lsyn:{location}" in failure.stderr, failure
+        run("build", "-O2", src, binary, expected=None)
+        failure = subprocess.run([binary], text=True, capture_output=True, timeout=30)
+        assert failure.returncode == 1 and f"error[{error}]" in failure.stderr, failure
+        assert f"arrays.lsyn:{location}" in failure.stderr, failure
+
     # Invalid constant rows are runtime checks, even in otherwise packable runs.
     spans = ['Span(1, 2)'] * 256
     spans[128] = 'Span(stop = 1, start = 2)'

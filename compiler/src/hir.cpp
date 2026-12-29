@@ -1210,6 +1210,27 @@ std::string initializer_key(const std::string& owner,const std::string& field) {
     return "<default:"+owner+"."+field+">";
 }
 
+// Keep body-sensitive packing metadata separate from the callable
+// signature. Ordinary constructor calls only depend on the latter.
+std::string packed_default_key(const std::string& helper) {
+    return "<packed:"+helper+">";
+}
+void register_packed_default(Signatures& signatures,const Definition& def) {
+    if (!def.name.starts_with("<default:") || def.body.size()!=1 ||
+        def.body[0].kind!=StmtKind::Return || def.body[0].expressions.size()!=1 ||
+        !def.preconditions.empty() || !def.postconditions.empty()) return;
+    const auto& value=def.body[0].expressions[0];
+    if (!value.args.empty()) return;
+    Signature hint{{},Type::unit()};
+    if (value.kind==ExprKind::Literal && value.literal && def.parameters.empty()) {
+        hint.result=value.literal->type;
+        hint.constant=value.literal;
+    } else if (value.kind!=ExprKind::Name || def.parameters.size()!=1 ||
+               value.name!=def.parameters.front().name || def.parameters.front().mode!=ParameterMode::Borrow)
+        return;
+    signatures.emplace(packed_default_key(def.name),std::move(hint));
+}
+
 std::string parameter_key(const std::string& owner,std::size_t index) {
     return "<parameter:"+std::to_string(index)+":"+owner+">";
 }
@@ -4648,6 +4669,7 @@ private:
     const Type* callback_result_hint_{};
     // Only the immediate operand of '?' has a convertible error channel.
     const Type* propagation_hint_{};
+    bool packing_sequence_{};
     bool task_boundary_{};
     bool inferring_lambda_{};
     enum class LambdaReturn { Unavailable, Open, Option };
@@ -7663,11 +7685,23 @@ private:
             for (std::size_t i=0;i<out.order.size();++i) {
                 if (out.order[i]!=UINT32_MAX) continue;
                 auto key=sig.constructor?initializer_key(target.nominal,target.fields.at(i)):parameter_key(found->first,i);
+                const Signature* hint=nullptr;
+                if (packing_sequence_ && sig.constructor && !sig.fallible_constructor) {
+                    auto found=observe_signature(packed_default_key(key));
+                    if (found!=signatures_.end()) hint=&found->second;
+                }
                 const auto& init=signatures_.at(key);
                 consult(key,init,true);
                 const auto& types=sig.constructor?target.type_arguments:default_types.values();
                 if (!types.empty()) key=demand_specialization(key,types,s);
                 auto type=types.empty()?init.result:concrete_type(init.result,types,limits_,s);
+                if (hint && !output_.packed_defaults.contains(key)) {
+                    if (!hint->constant || hint->constant->type==type)
+                        output_.packed_defaults.emplace(key,hint->constant);
+                    else if (hint->constant->type.is_big_integer() && type.is_fixed_integer() &&
+                             numeric::representable(*hint->constant,type))
+                        output_.packed_defaults.emplace(key,numeric::convert_exact(*hint->constant,type,s));
+                }
                 Expression value{ExprKind::Call,std::move(type),{},{},std::move(key),{},s};
                 for (const auto& input_name:init.names) {
                     auto prior=std::find(sig.names.begin(),sig.names.begin()+i,input_name);
@@ -8495,6 +8529,8 @@ private:
     Expression expr_impl(const Expr& input, std::size_t nesting,const Type* expected,bool acquire,
                          std::vector<Expression>* prepared=nullptr,const Span* origin=nullptr) {
         stack_.check();
+        llvm::SaveAndRestore<bool> packing(packing_sequence_,packing_sequence_ ||
+            ((input.kind==ExprKind::List || input.kind==ExprKind::Array) && input.args.size()>=256));
         if (nesting>expression_capacity_) fail("E_LIMIT","HIR expression nesting budget exceeded",input.span);
         const auto& s = input.span;
         if (defer_depth_ && input.kind==ExprKind::Propagate)
@@ -10745,7 +10781,10 @@ Signatures collect_signatures(const std::vector<Definition>& definitions, Limits
         auto [origin,added]=origins.emplace(def.name,&def.span);
         if (!added) fail("E_NAME", "duplicate function '" + def.name + "'", def.span,
                         {{"previous function",*origin->second}});
-        if (!def.implicit_script && !def.cell_mutability) result.emplace(def.name,template_signature(def,limits));
+        if (!def.implicit_script && !def.cell_mutability) {
+            result.emplace(def.name,template_signature(def,limits));
+            register_packed_default(result,def);
+        }
     }
     return result;
 }
