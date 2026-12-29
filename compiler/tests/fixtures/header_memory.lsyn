@@ -1,0 +1,19 @@
+@derive(BinaryHeader)
+struct Record:
+    @length(UInt[16])
+    tag: Bytes
+    @body_length
+    n: UInt[8]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var part = b"x"
+    for i in range(0, 12):
+        part = part + part
+    val data = b"".join([b"!\x00\x01T\x01x", part, part, part, part, part, part, part, part,
+        part, part, part, part, part, part, part, part])
+    var d = decoder_Record()
+    assert d.push_at(data, 1) == Ok(Some((Record(b"T", 1), b"x", 6)))
+    assert d.push(b"\x00") == Ok(None)
+    assert d.push_at(data, 2) == Ok(Some((Record(b"T", 1), b"x", 6)))
+    return Ok(ExitStatus(0))

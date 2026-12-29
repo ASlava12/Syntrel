@@ -1,0 +1,62 @@
+from std.reader import HeaderError, header_buffer, prefix_header_buffer
+
+@derive(BinaryHeader)
+struct Label:
+    @length(UInt[16])
+    name: Text
+    @body_length
+    n: UInt[8]
+
+enum Fault:
+    Invalid
+
+# This parser observes the whole candidate. Only header_buffer may call it.
+function whole(data: Bytes) -> Result[Option[(UInt[64], UInt[64], UInt[64])], Fault]:
+    effects []
+    return Ok(Some((data.byte_length(), 1, 0)))
+
+function tag(data: Bytes) -> Result[Option[(UInt[8], UInt[64], UInt[64])], Fault]:
+    effects []
+    if data.byte_length() < 130:
+        return Ok(None)
+    if data[129] == 255:
+        return Err(Fault.Invalid)
+    return Ok(Some((data[129], 130, 1)))
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var bytes = b"x"
+    for i in range(0, 10):
+        bytes = bytes + bytes
+    var exact = header_buffer(333, whole)
+    assert exact.push_at(bytes, 10) == Ok(Some((333, b"", 11)))
+    assert exact.push_at(bytes, 800) == Ok(Some((224, b"", 801)))
+    var growing = prefix_header_buffer(130, tag)
+    assert growing.push(bytes[:10]) == Ok(None)
+    assert growing.push_at(bytes[:120] + b"\xff", 1) == Err(HeaderError::[Fault].Parse(Fault.Invalid))
+    assert growing.take_buffered() == bytes[:10]
+    assert growing.push(bytes[:80]) == Ok(None)
+    assert growing.push_at(bytes, 10) == Ok(Some((120, b"x", 61)))
+    var short = prefix_header_buffer(129, tag)
+    assert short.push(bytes) == Err(HeaderError::[Fault].TooLong)
+    assert short.is_empty()
+
+    var d = decoder_Label(max_bytes = 2)
+    for width in [63 as UInt[64], 64, 65, 127, 128, 129, 400]:
+        val name = bytes[:width - 3].decode_utf8().ok().value_or("")
+        val h = Label(name, 2)
+        val wire = frame_Label(b"ok", name).value_or(b"")
+        assert wire.byte_length() == width + 2
+        val data = b"!!" + wire + bytes
+        assert d.push_at(data, 2) == Ok(Some((h, b"ok", width + 4)))
+        for split in [1 as UInt[64], 60, width - 1, width, width + 1]:
+            assert d.push(wire[:split]) == Ok(None)
+            assert d.push_at(data, split + 2) == Ok(Some((h, b"ok", width + 4)))
+            assert d.is_empty()
+    # After a long record a short one must still leave the entire suffix.
+    val tiny = Label("", 0)
+    assert d.push_at(b"!\x00\x00\x00" + bytes, 1) == Ok(Some((tiny, b"", 4)))
+    assert d.push(b"\x00\x80") == Ok(None)
+    assert d.push(bytes[:128] + b"\x03" + bytes) == Err(HeaderError::[LabelReadError].TooLong)
+    assert d.take_buffered() == b"\x00\x80"
+    return Ok(ExitStatus(0))

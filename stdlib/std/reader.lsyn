@@ -381,10 +381,21 @@ public struct HeaderBuffer[H, E]:
     module var prefix: Bytes = b""
     module var header: Option[H] = None
     module var body: BlockBuffer = BlockBuffer(0)
+    module var probe: UInt[64] = ~0
 
 ## parse returns (header, bytes used, body length), or None for an incomplete header.
 public function header_buffer[H, E](max_header: UInt[64], parse: (Bytes) -> Result[Option[(H, UInt[64], UInt[64])], E] effects [], max_body: UInt[64] = ~0) -> HeaderBuffer[H, E]:
     return HeaderBuffer(parse, max_header, max_body)
+
+## For parsers whose success or error stays valid when more bytes arrive.
+## Only an incomplete result may change with a longer prefix.
+public function prefix_header_buffer[H, E](max_header: UInt[64], parse: (Bytes) -> Result[Option[(H, UInt[64], UInt[64])], E] effects [], max_body: UInt[64] = ~0) -> HeaderBuffer[H, E]:
+    return HeaderBuffer(parse, max_header, max_body, probe = 64)
+
+function header_piece(borrow prefix: Bytes, borrow chunk: Bytes, start: UInt[64], width: UInt[64]) -> Bytes:
+    if prefix.is_empty():
+        return chunk[start:start + width]
+    return prefix + chunk[start:start + width]
 
 extend[H, E] HeaderBuffer[H, E]:
     function is_empty(borrow self: Self) -> Bool:
@@ -412,12 +423,33 @@ extend[H, E] HeaderBuffer[H, E]:
                 val room = self.max_header - kept
                 if room == 0:
                     return Err(HeaderError::[E].TooLong)
-                val end = if room < chunk.byte_length() - start:
-                    start + room
+                val available = if room < chunk.byte_length() - start:
+                    room
                 else:
-                    chunk.byte_length()
-                val candidate = self.prefix + chunk[start:end]
-                match self.parse(candidate):
+                    chunk.byte_length() - start
+                # A saved prefix may be large. Grow by at least its length so
+                # repeated probes never concatenate it once per small step.
+                val first = if kept > self.probe:
+                    kept
+                else:
+                    self.probe
+                var width = if first < available:
+                    first
+                else:
+                    available
+                var candidate = header_piece(self.prefix, chunk, start, width)
+                var parsed = self.parse(candidate)
+                while width < available:
+                    if case Ok(None) = parsed:
+                        width = if width < available - width:
+                            width + width
+                        else:
+                            available
+                        candidate = header_piece(self.prefix, chunk, start, width)
+                        parsed = self.parse(candidate)
+                    else:
+                        break
+                match parsed:
                     case Err(reason):
                         return Err(HeaderError::[E].Parse(reason))
                     case Ok(None):
@@ -431,6 +463,17 @@ extend[H, E] HeaderBuffer[H, E]:
                         if size > self.max_body or size > ~used:
                             return Err(HeaderError::[E].TooLong)
                         offset += used - kept
+                        # Learn only from accepted headers. A short frame resets
+                        # the hint after a large one. ~0 keeps whole-input mode.
+                        if self.probe != ~0:
+                            self.probe = if used > 64:
+                                used
+                            else:
+                                64
+                        if size <= chunk.byte_length() - offset:
+                            val next = offset + size
+                            self.prefix = b""
+                            return Ok(Some((value, chunk[offset:next], next)))
                         self.prefix = candidate[:used]
                         self.body = BlockBuffer(size)
                         value

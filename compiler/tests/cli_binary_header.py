@@ -28,6 +28,9 @@ with tempfile.TemporaryDirectory() as work:
           options=("--list-work-bytes", "262144"))
     modes(Path(__file__).resolve().parent / "fixtures/binary_header.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/header_buffer.lsyn")
+    modes(Path(__file__).resolve().parent / "fixtures/header_probes.lsyn")
+    modes(Path(__file__).resolve().parent / "fixtures/header_memory.lsyn",
+          options=("--blob-live-bytes", "240000"))
     modes(Path(__file__).resolve().parent / "fixtures/uleb_frames.lsyn")
     pairs = Path(__file__).resolve().parent / "fixtures/uleb_pairs.lsyn"
     subprocess.run([cli, "build", "-O2", pairs, tmp / "pairs"], check=True)

@@ -1,0 +1,47 @@
+# The same decoder processes a batch of short records or one long record per call.
+@derive(BinaryHeader)
+struct Record:
+    @length(UInt[16])
+    tag: Bytes
+    @body_length
+    n: UInt[8]
+
+function short_records():
+    var data = b"\x00\x01T\x01x"
+    for i in range(0, 15):
+        data = data + data
+    var d = decoder_Record()
+    var offset: UInt[64] = 0
+    var count: UInt[64] = 0
+    while offset < data.byte_length():
+        match d.push_at(data, offset):
+            case Ok(Some((h, body, next))):
+                assert h.tag == b"T" and body == b"x"
+                offset = next
+                count += 1
+            case _:
+                assert false
+    assert count == 32768
+
+function long_records():
+    var tag = b"T"
+    for i in range(0, 12):
+        tag = tag + tag
+    val data = b"\x10\x00" + tag + b"\x01x"
+    var d = decoder_Record()
+    for i in range(0, 10000):
+        if case Ok(Some((h, body, next))) = d.push_at(data):
+            assert h.tag == tag and body == b"x" and next == data.byte_length()
+        else:
+            assert false
+
+@entry
+function main(args: List[Text]) -> ExitStatus:
+    match args:
+        case ["short"]:
+            short_records()
+        case ["long"]:
+            long_records()
+        case _:
+            return ExitStatus(2)
+    return ExitStatus(0)

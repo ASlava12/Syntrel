@@ -142,7 +142,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                     +body_size("used")+
                     "            return Ok(Some((header, used, size)))\n"
                     "function decoder_"+name+"("+limits+") -> "+reader+".HeaderBuffer["+name+", "+error+"]:\n"
-                    "    return "+reader+".header_buffer(max_header, parse_frame_"+name+", max_bytes)\n";
+                    "    return "+reader+".prefix_header_buffer(max_header, parse_frame_"+name+", max_bytes)\n";
         } else {
             if (decl.fields.size()!=1 || type.kind!=TypeKind::Unsigned ||
                 type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64 || (!opt.uleb128 && type.bits%8) ||
