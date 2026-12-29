@@ -1,0 +1,86 @@
+from std.reader import HeaderError
+
+@derive(BinaryHeader)
+@magic(b"XY")
+struct Tagged:
+    flag: UInt[3]
+    @frame_length
+    size: UInt[5]
+
+@derive(BinaryHeader)
+struct Variable:
+    @frame_length
+    @uleb128
+    size: UInt[28]
+
+@derive(BinaryHeader)
+struct Named:
+    @frame_length
+    @little_endian
+    length: UInt[16]
+    @length(UInt[8])
+    frame_header: Text
+    frame_size: UInt[8]
+    frame_next: UInt[8]
+
+@derive(BinaryHeader)
+struct Wide:
+    @frame_length
+    n: UInt[64]
+
+@derive(BinaryHeader)
+struct Prefix:
+    flags: UInt[3]
+    @prefix_int
+    @frame_length
+    n: UInt[32]
+
+@derive(BinaryHeader)
+struct Extended:
+    flags: UInt[4]
+    @extended(4, 13, UInt[8], UInt[16], offset)
+    @frame_length
+    size: UInt[32]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val packet = b"XY\x65ok"
+    assert frame_Tagged(b"ok", 3, 2) == Some(packet)
+    assert frame_Tagged(b"ok", 3, 1) == None
+    assert frame_Tagged(b"", 0, 0) == Some(b"XY\x03")
+    assert scan_frame_Tagged(packet + packet, 5, 2) == Ok(Some((Tagged(3, 5), b"ok", 10)))
+    assert scan_frame_Tagged(b"XY\x02") == Err(TaggedReadError.InvalidSize)
+    assert scan_frame_Tagged(b"XY\x05", max_bytes = 1) == Err(TaggedReadError.TooLarge)
+    assert parse_frame_Tagged(packet) == Ok(Some((Tagged(3, 5), 3, 2)))
+    var frames = decoder_Tagged(2)
+    assert frames.push(b"XY") == Ok(None)
+    assert frames.push(b"\x02") == Err(HeaderError::[TaggedReadError].Parse(TaggedReadError.InvalidSize))
+    assert frames.push(b"\x65ok!") == Ok(Some((Tagged(3, 5), b"ok", b"!")))
+    var data = b"x"
+    for i in range(0, 14):
+        data = data + data
+    assert frame_Tagged(data[:28], 0) == Some(b"XY\x1f" + data[:28])
+    assert frame_Tagged(data[:29], 0) == None
+    var buffer = decoder_Variable()
+    for (count, prefix) in [(0 as UInt[64], b"\x01"), (126, b"\x7f"), (127, b"\x81\x01"), (128, b"\x82\x01"), (16381, b"\xff\x7f"), (16382, b"\x81\x80\x01")]:
+        val body = data[:count]
+        val encoded = prefix + body
+        assert frame_Variable(body) == Some(encoded)
+        val total = encoded.byte_length()
+        val h = Variable(total.try_as::[UInt[28]]().ok().value_or(0))
+        assert scan_frame_Variable(encoded) == Ok(Some((h, body, total)))
+        if count == 0:
+            assert buffer.push(encoded[:1]) == Ok(Some((h, b"", b"")))
+        else:
+            assert buffer.push(encoded[:1]) == Ok(None)
+            assert buffer.push(encoded[1:]) == Ok(Some((h, body, b"")))
+    assert frame_Named(b"ok", "hi", 3, 4) == Some(b"\x09\x00\x02hi\x03\x04ok")
+    assert frame_Named(b"x", "", 0, 0) == Some(b"\x06\x00\x00\x00\x00x")
+    assert scan_frame_Wide(b"\xff\xff\xff\xff\xff\xff\xff\xff") == Ok(None)
+    assert scan_frame_Wide(b"!\xff\xff\xff\xff\xff\xff\xff\xff", 1) == Err(WideReadError.TooLarge)
+    val body = b"123456789012345678901234567890"
+    assert frame_Prefix(body[:29], 0) == Some(b"\x1e" + body[:29])
+    assert frame_Prefix(body, 0) == Some(b"\x1f\x01" + body)
+    assert frame_Extended(body[:11], 0) == Some(b"\x0c" + body[:11])
+    assert frame_Extended(body[:12], 0) == Some(b"\x0d\x01" + body[:12])
+    return Ok(ExitStatus(0))

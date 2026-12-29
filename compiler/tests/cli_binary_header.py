@@ -34,6 +34,16 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([tmp / "pairs"], check=True)
     case = tmp / "case.lsyn"
     modes(Path(__file__).resolve().parent / "fixtures/body_length.lsyn")
+    modes(Path(__file__).resolve().parent / "fixtures/frame_length.lsyn")
+    for fields in ["n: Int[32]", "@frame_length\nn: UInt[8]", "@body_length\nn: UInt[16]",
+                   "n: UInt[8]\n@body_length\nm: UInt[8]", "n: UInt[8]\n@rest\nbody: Bytes",
+                   "n: UInt[16]\n@when(n, 2)\nv: Option[UInt[8]]",
+                   "n: UInt[16]\n@count(n)\nv: List[UInt[8]]",
+                   "n: UInt[16]\n@length(n - 2)\nv: Bytes"]:
+        case.write_text("@derive(BinaryHeader)\nstruct Bad:\n    @frame_length\n    "
+                        + fields.replace("\n", "\n    ") + "\n")
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)
     for fields in ["n: Int[32]", "n: UInt[72]", "n: Bytes", "@body_length\nn: UInt[8]",
                    "n: UInt[8]\n@body_length\nm: UInt[8]", "n: UInt[8]\n@rest\nbody: Bytes",
                    "@when(flag, 1)\nn: Option[UInt[8]]"]:
@@ -276,6 +286,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
     complete = ip_packet("4600 0023 002a 4000 4011", wire4, b"\1\1\0\0")
     fragment = ip_packet("4500 001c 002a 2000 4011", wire4[:8])
     expected_packets = complete + wire6 + bytes.fromhex("ffd7 0004 0008 ffff") + fragment
+    limits = examples / "protocol/standards/udp_limits.lsyn"
+    subprocess.run([cli, "build", "-O2", limits, tmp / "udp_limits"], check=True)
+    subprocess.run([tmp / "udp_limits"], check=True)
     modes(examples / "protocol/standards/checksum_check.lsyn", expected_packets)
 
     payload = b"abcdefghijk"

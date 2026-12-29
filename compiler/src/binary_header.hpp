@@ -30,7 +30,7 @@ struct HeaderExtension {
 struct HeaderField {
     std::optional<HeaderExtension> extended;
     std::optional<unsigned> until;
-    bool little{},uleb128{},rest{},prefix_int{},body_length{};
+    bool little{},uleb128{},rest{},prefix_int{},body_length{},frame_length{};
     std::string discriminator;
     std::map<std::uint64_t,std::string> cases;
     std::string fallback;
@@ -124,13 +124,15 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
     if (!reader.empty()) {
         // Only infer a bound when every field has a known maximum wire width.
         std::optional<std::size_t> marker;
-        bool bounded=true;
+        bool bounded=true,fixed=true;
         std::uint64_t bits=magic?magic->size()*8:0;
         for (std::size_t i=0;i<options.size();++i) {
             const auto& opt=options[i];
             const auto& field=decl.fields.at(i);
-            if (opt.body_length) {
-                if (marker) throw Diagnostic("E_DERIVE","duplicate @body_length field",field.span);
+            if (opt.uleb128) fixed=false;
+            if (opt.body_length || opt.frame_length) {
+                if (marker || (opt.body_length && opt.frame_length))
+                    throw Diagnostic("E_DERIVE","choose one @body_length or @frame_length field",field.span);
                 marker=i;
             }
             if (!field.type.is_fixed_integer() || opt.prefix_int || opt.extended)
@@ -141,10 +143,28 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const auto& field=decl.fields.at(index);
         const auto& type=field.type;
         const auto& opt=options.at(index);
+        const bool total=opt.frame_length;
+        if (total) {
+            // The total must not control the layout used to calculate it.
+            for (std::size_t i=0;i<options.size();++i) {
+                const auto& item=options[i];
+                if ((item.when && item.when->first==field.name) || item.discriminator==field.name ||
+                    item.length.source==field.name || item.length.other==field.name ||
+                    item.count.source==field.name || item.count.other==field.name)
+                    throw Diagnostic("E_DERIVE","@frame_length cannot determine another header field",decl.fields[i].span);
+            }
+        }
+        auto body_size=[&](const std::string& width) {
+            const auto value="header."+field.name+" as UInt[64]";
+            if (!total) return "            val size = "+value+"\n";
+            return "            val total = "+value+"\n"
+                   "            if total < "+width+":\n                return Err("+error+".InvalidSize)\n"
+                   "            val size = total - ("+width+")\n";
+        };
         if (marker) {
             if (decl.binary_rest || type.kind!=TypeKind::Unsigned ||
                 type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64)
-                throw Diagnostic("E_DERIVE","@body_length requires a mandatory UInt[1..64] and no @rest",field.span);
+                throw Diagnostic("E_DERIVE","a frame length requires a mandatory UInt[1..64] and no @rest",field.span);
             const std::string limits=bounded?
                 "max_bytes: UInt[64] = ~0, max_header: UInt[64] = "+std::to_string(bits/8):
                 "max_bytes: UInt[64], max_header: UInt[64]";
@@ -153,7 +173,8 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                     "    match scan_"+name+"(data)?:\n"
                     "        case None:\n            return Ok(None)\n"
                     "        case Some((header, used)):\n"
-                    "            return Ok(Some((header, used, header."+field.name+" as UInt[64])))\n"
+                    +body_size("used")+
+                    "            return Ok(Some((header, used, size)))\n"
                     "function decoder_"+name+"("+limits+") -> "+reader+".HeaderBuffer["+name+", "+error+"]:\n"
                     "    return "+reader+".header_buffer(max_header, parse_frame_"+name+", max_bytes)\n";
         } else {
@@ -177,10 +198,16 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const std::set<std::string> reserved{payload,budget_name,"Some","None",name,"encode_"+name};
         std::set<std::string> occupied;
         for (const auto& f:decl.fields) occupied.insert(f.name);
+        auto fresh=[&](std::string local) {
+            while (occupied.contains(local) || reserved.contains(local)) local+="_";
+            return local;
+        };
+        const auto count=fresh("frame_size"),encoded=fresh("frame_header"),next=fresh("frame_next");
+        const auto length=payload+".byte_length()";
         for (std::size_t i=0;i<decl.fields.size();++i) {
             if (i) members+=", ";
             if (i==index) {
-                members+=payload+".byte_length().try_as::["+type.display()+"]().ok()?";
+                members+=(total?count:length)+".try_as::["+type.display()+"]().ok()?";
                 continue;
             }
             auto param=decl.fields[i].name;
@@ -192,8 +219,27 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             members+=param;
         }
         framing+="function frame_"+name+"("+parameters+", "+budget_name+": UInt[64] = ~0) -> Option[Bytes]:\n"
-                 "    if "+payload+".byte_length() > "+budget_name+":\n        return None\n"
-                 "    return Some(encode_"+name+"("+name+"("+members+"))? + "+payload+")\n";
+                 "    if "+length+" > "+budget_name+":\n        return None\n";
+        const auto encode="encode_"+name+"("+name+"("+members+"))?";
+        if (total && !(bounded && fixed)) {
+            // Start at the smallest possible value. With no dependencies on
+            // this field, only its own encoded width can grow between passes.
+            framing+="    var "+count+" = "+length+"\n"
+                     "    while true:\n"
+                     "        val "+encoded+" = "+encode+"\n"
+                     "        if "+encoded+".byte_length() > ~"+length+":\n            return None\n"
+                     "        val "+next+" = "+length+" + "+encoded+".byte_length()\n"
+                     "        if "+next+" == "+count+":\n            return Some("+encoded+" + "+payload+")\n"
+                     "        if "+next+" < "+count+":\n            return None\n"
+                     "        "+count+" = "+next+"\n";
+        } else {
+            if (total) {
+                const auto width=std::to_string(bits/8);
+                framing+="    if "+width+" > ~"+length+":\n        return None\n"
+                         "    val "+count+" = "+length+" + "+width+"\n";
+            }
+            framing+="    return Some("+encode+" + "+payload+")\n";
+        }
         const std::string result_type=marker?name+", ":"";
         const std::string result_value=marker?"header, ":"";
         // max_bytes bounds only the payload. Keep the header's own budget independent.
@@ -201,7 +247,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                  "    match scan_"+name+"(data, start)?:\n"
                  "        case None:\n            return Ok(None)\n"
                  "        case Some((header, body)):\n"
-                 "            val size = header."+field.name+" as UInt[64]\n"
+                 +body_size("body - start")+
                  "            if size > max_bytes or size > ~body:\n                return Err("+error+".TooLarge)\n"
                  "            if size > data.byte_length() - body:\n                return Ok(None)\n"
                  "            val next = body + size\n"
@@ -222,6 +268,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const std::string order=opt.little?"le":"be";
         auto layout=f.name+" "+order;
         if (opt.body_length) layout+=" body_length";
+        if (opt.frame_length) layout+=" frame_length";
         if (opt.extended) {
             const auto& e=*opt.extended;
             if (optional || opt.little || opt.uleb128 || opt.prefix_int || opt.length || opt.count ||

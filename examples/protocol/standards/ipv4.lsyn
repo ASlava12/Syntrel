@@ -8,6 +8,7 @@ public struct Header:
     version: UInt[4]
     ihl: UInt[4]
     service: UInt[8]
+    @frame_length
     total_length: UInt[16]
     identification: UInt[16]
     flags: UInt[3]
@@ -28,11 +29,11 @@ public struct Packet:
 
 ## Check the entire header including options. Leave link padding unread.
 public function read_checked(borrow data: Bytes) -> Option[(Packet, UInt[64])]:
-    val (packet, end) = read_Packet(data)?
-    val size = (packet.header.ihl as UInt[64]) * 4
-    if packet.header.version != 4 or internet(data[:size]) != 0:
+    val (header, payload, end) = scan_frame_Header(data).ok()??
+    val size = end - payload.byte_length()
+    if header.version != 4 or internet(data[:size]) != 0:
         return None
-    return Some((packet, end))
+    return Some((Packet(header, payload), end))
 
 public function decode(borrow data: Bytes) -> Option[Packet]:
     val (packet, end) = read_checked(data)?

@@ -421,6 +421,31 @@ function main() -> Result[ExitStatus, ConsoleError]:
 
 Для дополнительных проверок до чтения тела можно обернуть сгенерированную функцию `parse_frame_Header` собственной функцией и передать её в `reader.header_buffer`. Для этого вызова функция должна вернуть заголовок, число его байтов и длину тела. [MQTT](standards/mqtt.lsyn) показывает ручной вариант с проверкой флагов.
 
+## Полная длина кадра
+
+Выберите `@body_length`, когда в поле записан размер тела, и `@frame_length`, когда протокол считает все байты с начала кадра. Здесь сигнатура занимает один байт, поле длины два байта и тело ещё два. Значение поля равно пяти.
+
+```lsyn
+@derive(BinaryHeader)
+@magic(b"F")
+struct Header:
+    @frame_length
+    size: UInt[16]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val packet = b"F\x00\x05ok"
+    assert frame_Header(b"ok", max_bytes = 2) == Some(packet)
+    assert scan_frame_Header(packet + packet, start = 5) == Ok(Some((Header(5), b"ok", 10)))
+    assert scan_frame_Header(b"F\x00\x02") == Err(HeaderReadError.InvalidSize)
+    var frames = decoder_Header(max_bytes = 2)
+    assert frames.push(packet[:3]) == Ok(None)
+    assert frames.push(packet[3:]) == Ok(Some((Header(5), b"ok", b"")))
+    return Ok(ExitStatus(0))
+```
+
+В [UDP](standards/udp.lsyn) к размеру тела добавляется восемь байтов. В [IPv4](standards/ipv4.lsyn) размер заголовка зависит от опций. При чтении компилятор использует число фактически прочитанных байтов. Для поля с `@uleb128` размер самой записи длины тоже может изменяться. Кодировщик выбирает наименьшую полную длину, согласованную с размером её записи.
+
 ## Отдельная схема для сообщений с полем длины
 
 [Генератор на Syntrel](generate.lsyn) поддерживает прежний формат JSON. [Схема KV](kv.json) сохранена для сравнения с нативным кодеком. Сервер собирается без неё.

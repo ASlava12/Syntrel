@@ -9,6 +9,18 @@ function main() -> Result[ExitStatus, ConsoleError]:
         0xc0000201, 0xc6336402, b"\x01\x01\x00\x00")
     val packet = ipv4.Packet(header, payload)
     val raw = ipv4.encode(packet).value_or(b"")
+    assert udp.frame_Header(b"test", 12345, 9000, 0) == Some(payload)
+    assert udp.scan_frame_Header(raw, 24) == Ok(Some((datagram.header, b"test", 36)))
+    assert udp.frame_Header(b"", 0, 1, 0, max_bytes = 0) == Some(b"\x00\x00\x00\x01\x00\x08\x00\x00")
+    assert udp.encode_ipv4(udp.Datagram(udp.Header(0, 1, 9, 0), b""), 1, 2) == None
+    assert ipv4.frame_Header(payload, 4, 6, 0, 0x1234, 2, 0, 64, 17, 0x3a5d,
+        0xc0000201, 0xc6336402, b"\x01\x01\x00\x00") == Some(raw)
+    assert ipv4.scan_frame_Header(raw + raw, 36) == Ok(Some((header, payload, 72)))
+    assert ipv4.scan_frame_Header(raw[:2] + b"\x00\x17" + raw[4:24]) == Err(ipv4.HeaderReadError.InvalidSize)
+    var frames = ipv4.decoder_Header(max_bytes = 12, max_header = 60)
+    for split in range(0 as UInt[64], raw.byte_length()):
+        assert frames.push(raw[:split]) == Ok(None)
+        assert frames.push(raw[split:] + b"x") == Ok(Some((header, payload, b"x")))
     assert ipv4.decode(raw) == Some(packet)
     assert ipv4.decode(raw + raw) == None
     assert ipv4.scan_Packet(raw + raw, 36, 36) == Ok(Some((packet, 72)))

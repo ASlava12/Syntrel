@@ -463,6 +463,7 @@ public struct H:
     a: UInt[8]
     b: UInt[8]
 """
+    compare(framed, framed.replace("@body_length", "@frame_length"), 4, "REVIEW sensor::H", "serialization")
     simple = framed.replace("    @body_length\n", "")
     compare(simple, framed, 4, "ADD sensor::frame_H", "ADD sensor::decoder_H", "ADD sensor::parse_frame_H", "ADD sensor::scan_frame_H")
     compare(framed, simple, 3, "BREAK sensor::frame_H", "BREAK sensor::decoder_H", "BREAK sensor::scan_frame_H")

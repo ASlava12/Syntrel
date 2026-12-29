@@ -1,0 +1,21 @@
+import udp
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var data = b"x"
+    for i in range(0, 16):
+        data = data + data
+    assert udp.frame_Header(data[:65528], 1, 2, 0) == None
+    val full = udp.frame_Header(data[:65527], 1, 2, 0).value_or(b"")
+    assert full.byte_length() == 65535
+    assert full[4:6] == b"\xff\xff"
+    for i in range(0 as UInt[32], 65536 as UInt[32]):
+        val raw = b"\x00\x01\x00\x02" + i.to_be_bytes()[2:] + b"\x00\x00abc"
+        if i < 8:
+            assert udp.scan_frame_Header(raw) == Err(udp.HeaderReadError.InvalidSize)
+        elif i <= 11:
+            val h = udp.Header(1, 2, i.try_as::[UInt[16]]().ok().value_or(0), 0)
+            val n = i as UInt[64]
+            assert udp.scan_frame_Header(raw) == Ok(Some((h, raw[8:n], n)))
+        else:
+            assert udp.scan_frame_Header(raw) == Ok(None)
+    return Ok(ExitStatus(0))
