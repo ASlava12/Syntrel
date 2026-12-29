@@ -1,5 +1,7 @@
 """Contract proofs must cover every order class or the complete finite domain."""
 from pathlib import Path
+import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -1460,9 +1462,9 @@ function count(n: UInt[32]) -> UInt[32]:
     for t in ("UInt[17]", "UInt[32]", "UInt[64]", "UInt[128]"):
         check(transfer.replace("UInt[64]", t), "transfer", "PROVED", induction)
     check(transfer.replace("    requires size <= available - src\n", ""),
-          "transfer", "E_COUNTEREXAMPLE", "(1, 0, 1, 1, 1): E_ASSERT")
+          "transfer", "E_COUNTEREXAMPLE", "(0, 0, 1, 0, 1): E_ASSERT")
     check(transfer.replace("    requires size <= capacity - dst\n", ""),
-          "transfer", "E_COUNTEREXAMPLE", "(0, 1, 1, 1, 1): E_ASSERT")
+          "transfer", "E_COUNTEREXAMPLE", "(0, 0, 1, 1, 0): E_ASSERT")
     for guard in ("src <= available", "dst <= capacity"):
         check(transfer.replace("    requires " + guard + "\n", ""),
               "transfer", "E_COUNTEREXAMPLE", "E_OVERFLOW")
@@ -1516,6 +1518,25 @@ function count(n: UInt[32]) -> UInt[32]:
         check(scaled, "repeat", "PROVED", induction)
         check(scaled.replace(f"- y >= {scale + 1}", f"- y >= {scale}"),
               "repeat", "E_COUNTEREXAMPLE", "E_ASSERT")
+    # The exact lower bound on x is ceil((c+b*v)/a). Independently
+    # validate each reported input, including the loop-entry condition.
+    rng = random.Random(1025)
+    for case in range(160):
+        a = rng.choice([1, 2, 4, 5, 8, 2**75, 2**75 + 1])
+        b = rng.choice([1, 2, 3, 7, 2**70])
+        c = rng.randrange(-6, 7)
+        v = rng.randrange(-4, 5)
+        bound = (c + b*v + a - 1) // a + case % 2
+        code = rounded.replace("2 * x - y >= 1", f"{a} * x - {b} * y >= {c}")
+        code = code.replace("requires y >= 0", f"requires y >= {v}").replace("assert x >= 1", f"assert x >= {bound}")
+        if case % 2 == 0:
+            check(code, "repeat", "PROVED", induction)
+        else:
+            report = check(code, "repeat", "E_COUNTEREXAMPLE", "E_ASSERT")
+            match = re.search(r"counterexample \((-?\d+), (-?\d+), (-?\d+)\): E_ASSERT", report)
+            assert match, report
+            n, x, y = map(int, match.groups())
+            assert n > 0 and a*x - b*y >= c and y >= v and x < bound, (code, report)
     # A rational point (x = 1/2) is not a legal integer input. A
     # contradictory disjunct may be skipped only with a proof of emptiness.
     impossible = "2 * x >= 1 and 2 * x <= 1"

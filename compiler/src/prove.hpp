@@ -47,7 +47,7 @@ struct HeaderCalls {
     std::vector<const Function*> descriptions;
 };
 bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths=false,
-                     const HeaderCalls* calls=nullptr);
+                     const HeaderCalls* calls=nullptr,std::vector<Value>* hint=nullptr);
 void prove_header_calls(const VerifiedModule& module,const Function& root,const HeaderCalls& calls);
 
 // Prove executable contracts of a single verified MIR function, or throw

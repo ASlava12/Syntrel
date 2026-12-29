@@ -1037,22 +1037,12 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
 }
 
 void seek_counterexample(const VerifiedModule& module,const Function& f,
-                         const std::vector<const Function*>& reachable) {
-    InputIntervals prefix(f);
-    std::vector<std::vector<Value>> samples;
-    std::size_t longest=1;
-    for (const auto& p:f.parameters) {
-        auto& domain=samples.emplace_back(probes(p.type,reachable));
-        // Avoid spending the pair budget on known precondition failures.
-        std::erase_if(domain,[&](const Value& v){return prefix.excludes(p.id,v);});
-        if (domain.empty()) return;
-        longest=std::max(longest,domain.size());
-    }
+                         const std::vector<const Function*>& reachable,const std::vector<Value>& hint) {
     ExecutionLimits limits;
     limits.trace_calls=true;
     // A single axis has at most 32 probes. Allow room for both the
     // loop and a range postcondition within the overall replay budget.
-    limits.steps=samples.size()==1?8192:4096;
+    limits.steps=f.parameters.size()==1?8192:4096;
     limits.bigint_bits=std::min(limits.bigint_bits,4096u);
     using Row=std::vector<std::size_t>;
     std::set<Row> seen;
@@ -1069,6 +1059,19 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
         }
         return true;
     };
+    // Spend one of the existing attempts on the full, correlated
+    // input before filtering the independently sampled axes.
+    if (!hint.empty()) probe(hint);
+    InputIntervals prefix(f);
+    std::vector<std::vector<Value>> samples;
+    std::size_t longest=1;
+    for (const auto& p:f.parameters) {
+        auto& domain=samples.emplace_back(probes(p.type,reachable));
+        // Avoid spending the pair budget on known precondition failures.
+        std::erase_if(domain,[&](const Value& v){return prefix.excludes(p.id,v);});
+        if (domain.empty()) return;
+        longest=std::max(longest,domain.size());
+    }
     auto attempt=[&](const Row& row) {
         if (!seen.insert(row).second) return true;
         std::vector<Value> args;
@@ -1292,7 +1295,8 @@ bool small_domain(const Function& f) {
 
 enum class Coverage { Order, Arithmetic, Exhaustive };
 std::string prove_by_replay(const VerifiedModule& module,const Function& f,
-                            const std::vector<const Function*>& reachable,Coverage coverage) {
+                            const std::vector<const Function*>& reachable,Coverage coverage,
+                            std::vector<Value>* hint=nullptr) {
     const bool arithmetic=coverage!=Coverage::Order;
     std::optional<AffineDomains> affine;
     Specializations fixed(f.parameters.size());
@@ -1321,7 +1325,7 @@ std::string prove_by_replay(const VerifiedModule& module,const Function& f,
                 if (!specialized) throw;
                 if (symbolic) affine.emplace(f,module,fixed);
             } catch (const Diagnostic& failure) {
-                if (failure.code=="E_PROOF_UNKNOWN" && prove_induction(module,f))
+                if (failure.code=="E_PROOF_UNKNOWN" && prove_induction(module,f,false,nullptr,hint))
                     return "PROVED: scalar MIR contracts (polynomial loop induction)";
                 throw;
             }
@@ -1564,6 +1568,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     scan(scan,f,1);
     if (predicates && !quantified) unknown(f.span,"unsupported callable outside range predicate");
     if (!goal && !access) unknown(f.span,"no ensures or assert to prove");
+    std::vector<Value> hint;
     const bool symbolic=lists || arrays || bytes || quantified || conversion || aggregates;
     try {
         if (symbolic) {
@@ -1585,13 +1590,13 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         // never fall through to interpreter enumeration during a build.
         if (!replay_errors) unknown(f.span,"no verified range predicate");
         if (packed && prove_induction(module,f,true)) return "PROVED: integer MIR contracts";
-        return prove_by_replay(module,f,reachable,arithmetic?Coverage::Arithmetic:Coverage::Order);
+        return prove_by_replay(module,f,reachable,arithmetic?Coverage::Arithmetic:Coverage::Order,&hint);
     } catch (const Diagnostic& d) {
         if (replay_errors && can_replay && d.code=="E_PROOF_UNKNOWN") {
-            // Keep the cheap boundary probes first. Only the complete
+            // Only exhaustive replay of the complete
             // domain can turn an inconclusive symbolic result into a proof.
             // Neither replay path is available to --elide-proven.
-            seek_counterexample(module,f,reachable);
+            seek_counterexample(module,f,reachable,hint);
             if (symbolic && small_domain(f))
                 return prove_by_replay(module,f,reachable,Coverage::Exhaustive);
         }

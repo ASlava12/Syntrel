@@ -13,6 +13,7 @@
 #include <set>
 #include <span>
 #include <tuple>
+#include <utility>
 
 namespace lang {
 namespace {
@@ -263,7 +264,7 @@ class LinearSystem {
     }
 public:
     explicit LinearSystem(Ring& r):ring(r) {}
-    bool witness(const Rows& rows) {
+    bool witness(const Rows& rows,Point* model=nullptr) {
         Point point;
         auto reduced=rows;
         for (auto& row:reduced) normalize(row);
@@ -273,6 +274,7 @@ public:
         // Coordinates that disappeared from one-sided bounds were free
         // and treated as zero in restore. Check all original rows again.
         for (const auto& row:rows) need(!value(row,point).isNegative());
+        if (model) *model=std::move(point);
         return true;
     }
     bool inconsistent(Rows rows,const Rows& extra) {
@@ -1263,6 +1265,35 @@ class Induction:Ring {
             if (divisor.isOne()) return false;
         }
         return !divisor.isZero() && !offset->second.srem(divisor).isZero();
+    }
+    // A failed obligation can suggest inputs, never a proof or a
+    // diagnostic. The interpreter must reproduce the failure from entry.
+    void suggest_replay(const Symbol& test,Phase phase,const Symbol* guard) {
+        if (!replay_hint || !replay_hint->empty() || test.kind!=Kind::Order) return;
+        // Speculative induction attempts may be retried. Keep their
+        // proof budget independent of this one diagnostic query.
+        auto* output=std::exchange(replay_hint,nullptr);
+        llvm::SaveAndRestore<unsigned> budget(fuel);
+        auto rows=bounds.constraints;
+        if (phase==Phase::Body || phase==Phase::Header) rows.push_back(variable(iteration));
+        if (guard) rows.push_back(sub(distance(*guard),number(1)));
+        // Order is true exactly when the integral expression is positive.
+        rows.push_back(sub({},test.value));
+        for (const auto& row:rows) for (const auto& [key,v]:row) need(key.size()<=1);
+        std::map<unsigned,Int> point;
+        if (!LinearSystem(*this).witness(rows,&point)) return;
+        std::vector<Value> args;
+        for (unsigned i=0;i<fn.parameters.size();++i) {
+            const auto& type=fn.parameters[i].type;
+            const auto x=point.contains(i)?point.at(i):Int(width,0);
+            if (type.is_big_integer()) args.push_back(Value::big_integer(x));
+            else {
+                need(type.is_fixed_integer() && type.bits<width);
+                need(type.is_signed()?x.isSignedIntN(type.bits):x.isIntN(type.bits));
+                args.push_back(Value::integer(type,x.trunc(type.bits)));
+            }
+        }
+        *output=std::move(args);
     }
     bool decide(const Symbol& test,Phase phase,const Symbol* guard) {
         if (test.kind==Kind::Equality || test.kind==Kind::NotEqual) {
@@ -3102,7 +3133,12 @@ class Induction:Ring {
                 }
             } else if (op==Op::Require || op==Op::Ensure || op==Op::Assert) {
                 need(op!=Op::Require || depth>1); // root requires split the entry path
-                need(decide(a,phase,guard));
+                try {
+                    need(decide(a,phase,guard));
+                } catch (const Unsupported&) {
+                    suggest_replay(a,phase,guard);
+                    throw;
+                }
                 if (op==Op::Ensure && depth==1) {
                     need(phase==Phase::Exit || (check_paths && phase==Phase::Entry));
                     ensured=true;
@@ -4410,6 +4446,7 @@ class Induction:Ring {
     }
 
 public:
+    std::vector<Value>* replay_hint=nullptr;
     bool retry_exact=false;
     Induction(const Function& f,const VerifiedModule& m,bool paths,bool expand=false)
         :fn(f),module(m),check_paths(paths),expand_calls(expand) {}
@@ -4463,7 +4500,7 @@ public:
 };
 }
 
-bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths,const HeaderCalls* calls) {
+bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths,const HeaderCalls* calls,std::vector<Value>* hint) {
     if (calls) {
         try {
             Induction(fn,module,true,true).verify(calls);
@@ -4471,6 +4508,7 @@ bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_
         } catch (const Unsupported&) {return false;}
     }
     Induction proof(fn,module,check_paths);
+    proof.replay_hint=hint;
     try {
         proof.verify();
         return true;
