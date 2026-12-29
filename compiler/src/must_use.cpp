@@ -276,7 +276,12 @@ class Checker {
     struct LocalExit {std::size_t depth,loops; Maybe paths; const Type& result;};
     const Expression* evaluated_{};
     LocalExit* local_exit_{};
-    void return_path(State& state,const Span& at,std::optional<std::size_t> end={}) {
+    struct ExitSite { const Span* span; const char* reason; };
+    ExitSite exit_site_{};
+    void return_path(State& state,const Span& at,std::optional<std::size_t> end={},const char* reason=nullptr) {
+        // Only a loss at the exit itself gets this explanation. Diagnostics
+        // inside a cleanup body still refer to that body's own operations.
+        llvm::SaveAndRestore site(exit_site_,ExitSite{&at,reason});
         if (auto* exit=local_exit_) {
             unwind(state,exit->depth,at,true,end);
             // Scope cleanup checked lexical locals. Only loops entered
@@ -312,9 +317,14 @@ class Checker {
             name+="."+(type->is_named_product()?type->fields.at(i):std::to_string(i));
             type=&type->elements.at(i);
         }
-        if (owns(*type))
-            throw Diagnostic("E_RESOURCE","resource '"+name+"' may be lost; use with, close it or transfer ownership",
-                             at,{{"ownership acquired here",local.span}});
+        if (owns(*type)) {
+            auto reason="resource '"+name+"' may be lost";
+            if (exit_site_.reason && exit_site_.span==&at)
+                reason+=std::string(" if ")+exit_site_.reason+
+                    ". Use 'with' or register cleanup with 'defer' before this operation";
+            else reason+="; use with, close it or transfer ownership";
+            throw Diagnostic("E_RESOURCE",std::move(reason),at,{{"ownership acquired here",local.span}});
+        }
         throw Diagnostic("E_MUST_USE",std::move(message)+": '"+name+"'; handle, transfer, or explicitly ignore the Result",
                          at,{{"result-bearing binding declared here",local.span}});
     }
@@ -677,7 +687,7 @@ class Checker {
                 failure=state;
             }
             failure.abandon_comparisons();
-            return_path(failure,e.span);
+            return_path(failure,e.span,{},"'?' exits here");
             fresh(e,consume);
             return;
         }
@@ -822,7 +832,7 @@ class Checker {
         if (cache) frame.transfer=ExitCleanup{actions,std::move(before),state};
         if (failure) {
             auto failed=state;
-            return_path(failed,*failure,index);
+            return_path(failed,*failure,index,"automatic close fails");
         }
     }
     void unwind(State& state,std::size_t depth,const Span& span,bool returning=false,std::optional<std::size_t> end={}) {

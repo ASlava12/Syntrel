@@ -11,7 +11,11 @@ fixtures = Path(__file__).parent / "fixtures"
 env = os.environ.copy()
 cases = {"task_take": b"", "task_resource_cleanup": b"failed\nsuccess\n"}
 if mode == "asan":
+    from resource_exit_cases import resource_cases
+
     flags = "address,undefined"
+    program, events = resource_cases()
+    cases["resource_exits"] = "".join(line + "\n" for line, _ in events).encode()
     cases.update(closure_ownership=b"", ownership_conditions=b"", result_reachability=b"")
     cases["resource_arguments"] = (b"attempt\nouter\nattempt\nacquire\ninner\nouter\n"
                                    + b"acquire\ninner\nattempt\nouter\n" * 2)
@@ -57,7 +61,11 @@ def run_case(root, name, level, *, control=False, probe=False):
     suffix = "-cancel" if probe else ""
     app = root / f"{name}-{level}-{variant}{suffix}"
     obj = app.with_suffix(".o")
-    command = [emit, fixtures / f"{name}.lsyn", level, obj, variant]
+    source = fixtures / f"{name}.lsyn"
+    if name == "resource_exits":
+        source = root / source.name
+        source.write_text(program)
+    command = [emit, source, level, obj, variant]
     if probe:
         command.append("cancel")
     subprocess.run(command, timeout=30, check=True)

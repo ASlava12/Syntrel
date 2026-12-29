@@ -1,0 +1,68 @@
+@resource
+struct Output:
+    name: Text
+    fail: Bool
+
+impl FallibleContext[Text, Text] for Output:
+    function provide(borrow self: Self) -> Text:
+        return self.name
+
+    function close(take self: Self) -> Result[Unit, Text]:
+        ignore stdout.write_line("close " + self.name)
+        if self.fail:
+            return Err(self.name)
+        return Ok(())
+
+@resource
+struct Ticket:
+    name: Text
+
+extend Ticket:
+    function close(take self: Self):
+        ignore stdout.write_line("release " + self.name)
+
+function handoff(take owner: Ticket):
+    ignore stdout.write_line("sent " + owner.name)
+    Ticket.close(take owner)
+
+function attempt(name: Text, fail: Bool) -> Result[Unit, List[Text]]:
+    ignore stdout.write_line("body " + name)
+    if fail:
+        return Err(["body " + name])
+    return Ok(())
+
+function trial(route: Bool, target: Text, action: Int, leaf: Text, outer: Bool) -> Result[Unit, List[Text]]:
+    with Output("root", outer):
+        for name in ["one", "two"]:
+            val send = if name == "one":
+                route
+            else:
+                not route
+            val ticket = Ticket(name)
+            defer:
+                if not send:
+                    Ticket.close(take ticket)
+            if send:
+                handoff(take ticket)
+            with Output(name, name == leaf):
+                defer:
+                    ignore stdout.write_line("defer " + name)
+                attempt(name, name == target and action == 4)?
+                if name == target:
+                    if action == 1:
+                        continue
+                    if action == 2:
+                        break
+                    if action == 3:
+                        return Ok(())
+            ignore stdout.write_line("after " + name)
+        ignore stdout.write_line("done")
+    return Ok(())
+
+function check_case(route: Bool, target: Text, action: Int, leaf: Text, outer: Bool):
+    match trial(route, target, action, leaf, outer):
+        case Ok(_):
+            ignore stdout.write_line("ok")
+        case Err(errors):
+            for error in errors:
+                ignore stdout.write_line("error " + error)

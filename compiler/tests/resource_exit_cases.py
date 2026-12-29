@@ -1,0 +1,44 @@
+"""Generate loop exits and predict observable cleanup without running Syntrel."""
+from itertools import product
+from pathlib import Path
+
+fixture = Path(__file__).parent / "fixtures" / "resource_exits.lsyn"
+definitions = fixture.read_text()
+flags = (False, True)
+names = ("one", "two")
+NORMAL, CONTINUE, BREAK, RETURN, PROPAGATE = range(5)
+
+
+def trace(route, target, action, leaf, outer):
+    events, errors = [], []
+    for name, sent in zip(names, (route, not route)):
+        exit_kind = action if name == target else NORMAL
+        if sent:
+            events.extend(["sent " + name, "release " + name])
+        events.extend(["body " + name, "defer " + name, "close " + name])
+        if exit_kind == PROPAGATE:
+            errors.append("body " + name)
+        if name == leaf:
+            errors.append(name)
+        if exit_kind == NORMAL and not errors:
+            events.append("after " + name)
+        if not sent:
+            events.append("release " + name)
+        if errors or exit_kind in (BREAK, RETURN):
+            break
+    if not errors and exit_kind != RETURN:
+        events.append("done")
+    events.append("close root")
+    if outer:
+        errors.append("root")
+    events.extend(["error " + error for error in errors] or ["ok"])
+    return events
+
+
+def resource_cases():
+    calls, expected = [], []
+    for case in product(flags, names, (NORMAL, CONTINUE, BREAK, RETURN, PROPAGATE), ("none", *names), flags):
+        route, target, action, leaf, outer = case
+        calls.append(f'check_case({str(route).lower()}, "{target}", {action}, "{leaf}", {str(outer).lower()})')
+        expected.extend((event, case) for event in trace(*case))
+    return definitions + "\n".join(calls) + "\n", expected
