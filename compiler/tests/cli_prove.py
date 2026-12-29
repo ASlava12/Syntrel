@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as work:
     return helper(x)
 function helper(x: Int) -> Int:
     return x
-""", "call", "E_PROOF_UNKNOWN")
+""", "call", "PROVED")
     check("""function spin(flag: Bool) -> Bool:
     ensures result == flag
     while flag:
@@ -307,3 +307,135 @@ function helper(x: Int) -> Int:
 """
     check(even3, "even3", "PROVED")
     check(even3.replace("!= -3", "!= -4"), "even3", "E_COUNTEREXAMPLE")
+
+    # Moving code into a helper keeps the root contract. Its requires
+    # clauses become obligations at calls, never assumptions on the root.
+    extracted = """function step(x: Int) -> Int:
+    requires x >= 0
+    return x + 1
+
+function next_number(x: Int) -> Int:
+    requires x >= 0
+    ensures result > x
+    return step(x)
+"""
+    check(extracted, "next_number", "PROVED", "affine partitions")
+    unsafe = extracted.replace("    requires x >= 0\n    ensures", "    ensures")
+    check(unsafe, "next_number", "E_COUNTEREXAMPLE", "(-1): E_PRECONDITION")
+    check(unsafe.replace("return step(x)", "return step(x + 99)"), "next_number",
+          "E_COUNTEREXAMPLE", "(-100): E_PRECONDITION")
+    check(extracted.replace("return x + 1", "return x - 1"), "next_number", "E_COUNTEREXAMPLE")
+    check(extracted.replace("return x + 1", "ensures result > x + 1\n    return x + 1"),
+          "next_number", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(extracted.replace("return x + 1", "assert x != 321\n    return x + 1"),
+          "next_number", "E_COUNTEREXAMPLE", "(321): E_ASSERT")
+    check(extracted.replace("    ensures result > x\n", "").replace("return x + 1",
+          "ensures result > x\n    return x + 1"), "next_number", "E_PROOF_UNKNOWN", "no ensures")
+    check(f"""function accept(x: Int) -> Bool:
+    requires x != {huge}
+    return true
+function outer(x: Int) -> Int:
+    requires accept(x)
+    ensures result == x
+    return x
+""", "outer", "E_COUNTEREXAMPLE", f"({huge}): E_PRECONDITION")
+    check(f"""function below(x: Int) -> Bool:
+    return x < {huge}
+function outer(x: Int) -> Int:
+    requires below(x)
+    ensures result < {huge}
+    return x
+""", "outer", "PROVED")
+    check("""function smaller(x: Int, y: Int) -> Int:
+    if x < y:
+        return x
+    return y
+function selected(x: Int, y: Int) -> Int:
+    ensures result <= x and result <= y
+    return smaller(y, x)
+""", "selected", "PROVED", "order representatives")
+    check("""function add(a: Int, b: Int) -> Int:
+    return a + b
+function twice(x: Int) -> Int:
+    return add(x, x)
+function combine(x: Int) -> Int:
+    ensures result == 4 * x + 2
+    return add(twice(x), twice(x + 1))
+""", "combine", "PROVED")
+    check("""function bump(x: UInt[8]) -> UInt[8]:
+    return x + 1
+function shifted(x: UInt[8]) -> UInt[8]:
+    ensures result > x
+    return bump(x)
+""", "shifted", "E_COUNTEREXAMPLE", "(255): E_OVERFLOW")
+    check("""function select(x: Int, first: Bool) -> Int:
+    if first:
+        return x * 2
+    return x - 100
+function trial(x: Int, flag: Bool) -> Int:
+    ensures result != 333
+    return select(x, flag)
+""", "trial", "E_COUNTEREXAMPLE", "(433, false)")
+    check("""function hidden(x: Int) -> Int:
+    ignore console.write_line("never run")
+    return x
+function caller(x: Int) -> Int:
+    ensures result == x
+    return hidden(x)
+""", "caller", "E_PROOF_UNKNOWN")
+    check("""function recurse(x: Int) -> Int:
+    ensures result >= 0
+    if x <= 0:
+        return 0
+    return recurse(x - 1)
+""", "recurse", "E_PROOF_UNKNOWN", "recursive")
+
+    def chain(count):
+        return "".join(f"function f{i}(x: Int) -> Int:\n"
+                       + ("    ensures result == x\n" if not i else "")
+                       + ("    return x\n" if i + 1 == count else f"    return f{i+1}(x)\n")
+                       for i in range(count))
+
+    check(chain(32), "f0", "PROVED")
+    check(chain(33), "f0", "E_PROOF_UNKNOWN", "depth")
+    check("""function step(x: Int) -> Int:
+    requires x >= 0
+    return x + 1
+function safe(x: Int) -> Int:
+    ensures result > x
+    if x < 0:
+        return 0
+    return step(x)
+""", "safe", "PROVED")
+
+    # Editing only the dependency changes the result. Uncalled functions
+    # (including effectful ones) do not participate in this proof.
+    helper = Path(work) / "helpers.lsyn"
+    src.write_text("""from helpers import step
+function next_number(x: Int) -> Int:
+    requires x >= 0
+    ensures result > x
+    return step(x)
+""")
+    for requirement, body, failure in [
+        ("x >= 0", "x + 1", None),
+        ("x >= 1", "x + 1", "E_PRECONDITION"),
+        ("x >= 0", "x - 1", "E_POSTCONDITION"),
+        ("x >= 0", "x + 2", None),
+    ]:
+        helper.write_text(f"""public function step(x: Int) -> Int:
+    requires {requirement}
+    return {body}
+
+public function unrelated():
+    ignore console.write_line("never run")
+""")
+        p = subprocess.run([cli, "prove", src, "next_number"], capture_output=True,
+                           text=True, cwd=work, timeout=20)
+        if failure:
+            assert p.returncode == 1 and failure in p.stderr and "E_COUNTEREXAMPLE" in p.stderr, p
+            if failure == "E_PRECONDITION":
+                assert "helpers.lsyn" in p.stderr and "called from:" in p.stderr and "contracts.lsyn" in p.stderr, p
+        else:
+            assert p.returncode == 0 and p.stdout.startswith("PROVED:"), p
+        assert set(Path(work).iterdir()) == {src, helper}

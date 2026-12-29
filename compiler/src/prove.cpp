@@ -22,14 +22,14 @@ bool scalar(const Type& type) {
 // increasing renaming fixing the literals. At most n distinct argument
 // values occur in each open interval. Keep n representatives or the whole
 // interval if shorter. Work in a wider signed domain even for UInt.
-std::vector<Value> representatives(const Function& f,const Type& type) {
+std::vector<Value> representatives(const Function& f,const Type& type,const std::vector<const Function*>& reachable) {
     unsigned n=0,width=32;
     for (const auto& p:f.parameters) if (p.type==type) ++n;
     if (type.bits>4096) unknown(f.span,"integer input width exceeds 4096 bits");
     if (type.is_fixed_integer()) width=std::max(width,type.bits+2);
     std::vector<llvm::APInt> points;
     bool symmetric=false;
-    for (const auto& block:f.blocks) for (const auto& inst:block.instructions) {
+    for (auto* target:reachable) for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
         if (inst.op==Op::Neg && inst.result.type==type && type.is_big_integer()) symmetric=true;
         // MIR may carry an immediate on the comparison itself.
         if (!inst.literal || inst.literal->type!=type) continue;
@@ -79,6 +79,7 @@ class AffineDomains {
     using Forms=std::vector<Form>;
     static constexpr unsigned width=512;
     const Function& fn;
+    const VerifiedModule& module;
     std::map<Reg,Forms> values;
     std::vector<std::vector<Int>> points;
     Forms mixed;
@@ -156,6 +157,26 @@ class AffineDomains {
     void visit(const Instruction& inst) {
         const auto& type=inst.result.type;
         const auto& at=inst.span;
+        if (inst.op==Op::Call) {
+            tick();
+            const auto& callee=module.function(inst.callee);
+            // Register numbers are local to a function. Substitute the
+            // actual forms at each call site, keeping the caller intact.
+            decltype(values) locals;
+            for (std::size_t i=0;i<callee.parameters.size();++i) {
+                const auto& p=callee.parameters[i];
+                if (p.type.is_integer())
+                    for (const auto& form:read(inst.operands.at(i),at)) insert(locals[p.id],form);
+            }
+            values.swap(locals);
+            auto result=analyze(callee);
+            values.swap(locals);
+            if (type.is_integer()) {
+                if (result.empty()) unknown(at,"missing scalar return");
+                values.emplace(inst.result.id,std::move(result));
+            }
+            return;
+        }
         if (inst.op==Op::Constant) {
             if (type.is_integer()) insert(values[inst.result.id],literal(*inst.literal));
             return;
@@ -184,23 +205,21 @@ class AffineDomains {
             insert(values[inst.result.id],form);
         }
     }
-public:
-    explicit AffineDomains(const Function& f):fn(f),points(f.parameters.size()) {
-        for (std::size_t i=0;i<f.parameters.size();++i) {
-            const auto& p=f.parameters[i];
-            if (!p.type.is_integer()) continue;
-            if (p.type.bits>=width) unknown(f.span,"affine input width exceeds 511 bits");
-            auto form=constant(Int(width,0));
-            form[i+1]=Int(width,1);
-            insert(values[p.id],form);
-        }
+    unsigned visits=0;
+    Forms analyze(const Function& f) {
+        Forms returns;
         std::vector<unsigned> incoming(f.blocks.size());
         for (const auto& block:f.blocks) for (const auto& edge:block.exit.edges) ++incoming[edge.target];
         std::vector<BlockId> ready;
         for (BlockId i=0;i<f.blocks.size();++i) if (!incoming[i]) ready.push_back(i);
         for (std::size_t i=0;i<ready.size();++i) {
             const auto& block=f.blocks[ready[i]];
-            for (const auto& inst:block.instructions) visit(inst);
+            for (const auto& inst:block.instructions) {
+                if (++visits>100000) unknown(inst.span,"affine call expansion budget exceeded");
+                visit(inst);
+            }
+            if (&f!=&fn && block.exit.kind==ExitKind::Return && f.result.is_integer())
+                for (const auto& form:read(*block.exit.value,block.exit.span)) insert(returns,form);
             for (const auto& edge:block.exit.edges) {
                 const auto& params=f.blocks[edge.target].parameters;
                 for (std::size_t j=0;j<params.size();++j) if (params[j].type.is_integer()) {
@@ -210,6 +229,20 @@ public:
             }
         }
         if (ready.size()!=f.blocks.size()) unknown(f.span,"affine analysis requires an acyclic control flow");
+        return returns;
+    }
+
+public:
+    AffineDomains(const Function& f,const VerifiedModule& m):fn(f),module(m),points(f.parameters.size()) {
+        for (std::size_t i=0;i<f.parameters.size();++i) {
+            const auto& p=f.parameters[i];
+            if (!p.type.is_integer()) continue;
+            if (p.type.bits>=width) unknown(f.span,"affine input width exceeds 511 bits");
+            auto form=constant(Int(width,0));
+            form[i+1]=Int(width,1);
+            insert(values[p.id],form);
+        }
+        analyze(f);
     }
 
     struct JointDomain {
@@ -448,28 +481,52 @@ public:
 
 std::string prove_contracts(const VerifiedModule& module,const Function& f) {
     bool goal=false,arithmetic=false;
-    if (f.parameters.size()>16 || !scalar(f.result)) unknown(f.span,"expected a scalar function with at most 16 inputs");
-    for (const auto& p:f.parameters)
-        if (!scalar(p.type)) unknown(f.span,"only integer, Bool and Unit inputs are supported");
-    for (const auto& block:f.blocks) {
-        for (const auto& inst:block.instructions) {
-            if (!scalar(inst.result.type)) unknown(inst.span,"non-scalar operation");
-            switch (inst.op) {
-            case Op::Assert: case Op::Ensure: goal=true;break;
-            case Op::Require: case Op::Constant: case Op::Not:
-            case Op::Equal: case Op::NotEqual: case Op::Less: case Op::Greater:
-            case Op::LessEqual: case Op::GreaterEqual: break;
-            case Op::Neg:
-                if (!inst.result.type.is_big_integer()) arithmetic=true;
-                break;
-            case Op::Add: case Op::Sub: case Op::Mul:
-            case Op::FloorDiv: case Op::Mod: case Op::BitNot: case Op::BitAnd:
-            case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr:
-                arithmetic=true;break;
-            default: unknown(inst.span,"operation outside the scalar proof fragment");
+    if (f.parameters.size()>16) unknown(f.span,"expected at most 16 inputs");
+    // Check the whole direct call graph before executing any case. A
+    // helper can contribute constants, arithmetic and obligations, but
+    // cannot supply a missing assertion or postcondition for the root.
+    std::vector<const Function*> reachable;
+    std::set<const Function*> active;
+    std::map<const Function*,unsigned> depths;
+    auto scan=[&](auto&& self,const Function& target,unsigned depth)->unsigned {
+        if (depth>32) unknown(target.span,"proof call depth exceeds 32");
+        if (auto found=depths.find(&target);found!=depths.end()) return found->second;
+        if (!active.insert(&target).second) unknown(target.span,"recursive proof call");
+        if (!scalar(target.result)) unknown(target.span,"expected a scalar result");
+        reachable.push_back(&target);
+        unsigned height=1;
+        for (const auto& p:target.parameters)
+            if (!scalar(p.type)) unknown(target.span,"only integer, Bool and Unit inputs are supported");
+        for (const auto& block:target.blocks) {
+            for (const auto& inst:block.instructions) {
+                if (!scalar(inst.result.type)) unknown(inst.span,"non-scalar operation");
+                switch (inst.op) {
+                case Op::Call:
+                    height=std::max(height,1+self(self,module.function(inst.callee),depth+1));
+                    if (height>32) unknown(inst.span,"proof call depth exceeds 32");
+                    break;
+                case Op::Assert: case Op::Ensure:
+                    if (&target==&f) goal=true;
+                    break;
+                case Op::Require: case Op::Constant: case Op::Not:
+                case Op::Equal: case Op::NotEqual: case Op::Less: case Op::Greater:
+                case Op::LessEqual: case Op::GreaterEqual: break;
+                case Op::Neg:
+                    if (!inst.result.type.is_big_integer()) arithmetic=true;
+                    break;
+                case Op::Add: case Op::Sub: case Op::Mul:
+                case Op::FloorDiv: case Op::Mod: case Op::BitNot: case Op::BitAnd:
+                case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr:
+                    arithmetic=true;break;
+                default: unknown(inst.span,"operation outside the scalar proof fragment");
+                }
             }
         }
-    }
+        active.erase(&target);
+        depths.emplace(&target,height);
+        return height;
+    };
+    scan(scan,f,1);
     if (!goal) unknown(f.span,"no ensures or assert to prove");
     // Keep exhaustive checking for small finite domains even when the
     // function uses operations outside the affine fragment.
@@ -477,7 +534,7 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
     for (const auto& p:f.parameters)
         bits+=p.type.is_big_integer()?17:std::min<unsigned>(17,p.type.bits);
     std::optional<AffineDomains> affine;
-    if (arithmetic && bits>16) affine.emplace(f);
+    if (arithmetic && bits>16) affine.emplace(f,module);
     std::vector<std::vector<Value>> domains;
     auto joint=affine?affine->joint():std::nullopt;
     std::vector<std::size_t> column(f.parameters.size(),SIZE_MAX);
@@ -489,7 +546,7 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
         if (column[domains.size()-1]!=SIZE_MAX) continue;
         if (type.kind==TypeKind::Bool) domain={Value::boolean(false),Value::boolean(true)};
         else if (type.kind==TypeKind::Unit) domain={Value::unit()};
-        else if (!arithmetic) domain=representatives(f,type);
+        else if (!arithmetic) domain=representatives(f,type,reachable);
         else if (affine) domain=affine->domain(domains.size()-1);
         else {
             for (unsigned i=0;i<(1u<<type.bits);++i)
@@ -499,6 +556,7 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
         count*=domain.size();
     }
     ExecutionLimits limits;
+    limits.trace_calls=true;
     limits.steps=std::min<std::size_t>(100000,10000000/count);
     std::size_t valid=0;
     for (std::size_t i=0;i<count;++i) {
@@ -512,12 +570,13 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
             args.push_back(domain[index%domain.size()]);
             index/=domain.size();
         }
+        ExecutionMetrics metrics;
         try {
-            interpret(module,f.name,args,limits);
+            interpret(module,f.name,args,limits,&metrics);
             ++valid;
         } catch (const Diagnostic& d) {
-            if (d.code=="E_PRECONDITION") continue;
-            if (d.code!="E_POSTCONDITION" && d.code!="E_ASSERT" && d.code!="E_OVERFLOW" &&
+            if (d.code=="E_PRECONDITION" && metrics.entry_precondition_failed) continue;
+            if (d.code!="E_PRECONDITION" && d.code!="E_POSTCONDITION" && d.code!="E_ASSERT" && d.code!="E_OVERFLOW" &&
                 d.code!="E_DIVIDE_ZERO" && d.code!="E_SHIFT")
                 unknown(d.span,d.code+" during verification");
             std::string input;

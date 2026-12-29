@@ -15,6 +15,8 @@ struct ExecutionMetrics {
     // dynamic payload transported by copies rather than moves on CFG edges.
     std::size_t interpreter_edge_copy_payload{};
     std::uint64_t io_written_bytes{};
+    // Only the entry's own failed require excludes an input from a proof.
+    bool entry_precondition_failed{};
 };
 
 enum class FileAccess {Unavailable,Local,LocalWithStdin};

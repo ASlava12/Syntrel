@@ -484,7 +484,10 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     frame.locals.insert(std::move(node));
                 }
             } else if (inst.op==Op::Require || inst.op==Op::Ensure || inst.op==Op::Assert) {
-                if (args[0]->bits.isZero()) contract_failure(inst.op,inst.span,inst.diagnostic);
+                if (args[0]->bits.isZero()) {
+                    if (metrics && inst.op==Op::Require) metrics->entry_precondition_failed=stack.size()==1;
+                    contract_failure(inst.op,inst.span,inst.diagnostic);
+                }
                 bind(frame,inst.result.id,Value::unit(),budget,inst.span);
             } else if (inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::Array || inst.op==Op::MakeVariant || inst.op==Op::TryConstruct) {
                 const bool checked=inst.op==Op::TryConstruct;

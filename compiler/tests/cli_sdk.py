@@ -156,6 +156,13 @@ def smoke(root, work):
     assert b"E_POSTCONDITION" in run(cli, "prove", offset_source, "end_offset", status=1).stderr
     offset_source.write_text(offset.replace("length <= capacity - offset", "length + offset <= capacity"), encoding="utf-8")
     assert b"E_OVERFLOW" in run(cli, "prove", offset_source, "end_offset", status=1).stderr
+    distance = re.search(r"^```text\n(function gap\(high: UInt.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    distance_source = work / "distance.lsyn"
+    distance_source.write_text(distance, encoding="utf-8")
+    assert b"PROVED:" in run(cli, "prove", distance_source, "distance").stdout
+    distance_source.write_text(distance.replace("gap(b, a)", "gap(a, b)"), encoding="utf-8")
+    failure = run(cli, "prove", distance_source, "distance", status=1).stderr
+    assert b"(0, 1): E_PRECONDITION" in failure and b"called from:" in failure, failure
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
