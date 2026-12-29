@@ -950,7 +950,17 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         Int n(64,p.type.extent);
         add(n);add(n-1);add(n+1);
     }
+    bool try_distinct=type.is_fixed_integer() && type.bits>16;
     for (const auto* target:reachable) for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
+        // Small integers or all-ones limits cannot expose every
+        // permutation. Leave the top byte zero for signed/narrow fields.
+        if (try_distinct && (inst.op==Op::WriteBE || inst.op==Op::WriteLE)) {
+            Int pattern(type.bits,0);
+            for (unsigned i=0;i<(type.bits-1)/8;++i)
+                pattern.insertBits((i+1)&255,8*i,8);
+            add(pattern);
+            try_distinct=false;
+        }
         if (out.size()>=32) return out;
         if (!inst.literal || inst.literal->type!=type) continue;
         const auto& bits=inst.literal->bits;
@@ -1405,6 +1415,8 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 switch (inst.op) {
                 case Op::StartsWith: case Op::EndsWith: case Op::ContainsText:
                 case Op::FindBytes: case Op::RFindBytes: break;
+                case Op::WriteBE: case Op::WriteLE:
+                    bytes=true;break;
                 case Op::ReadBE: case Op::ReadLE:
                     if (!integer_option(inst.result.type)) unknown(inst.span,"expected integer byte read");
                     bytes=true;break;

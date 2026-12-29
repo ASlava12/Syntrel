@@ -1276,6 +1276,81 @@ function window(data: Bytes, first: UInt[64], size: UInt[64]) -> Bytes:
     check(payload.replace("first:first + size", "first:first + size][::-1][::-1"), "window", "PROVED")
     check(payload.replace("first + size]", "first + size + 1]"), "window", "E_COUNTEREXAMPLE", "E_INDEX")
 
+    for typ, n in [("UInt[1]", 1), ("Int[12]", 2), ("UInt[24]", 3),
+                   ("Int[64]", 8), ("UInt[128]", 16), ("Int[504]", 63)]:
+        for tag, other in [("be", "le"), ("le", "be")]:
+            encoded = f"""function encode(x: {typ}) -> Bytes:
+    ensures result.byte_length() == {n}
+    ensures result.read_{tag}::[{typ}]().is_some()
+    ensures result.read_{tag}::[{typ}]().value_or(0) == x
+    ensures result == x.to_{other}_bytes()[::-1]
+    return x.to_{tag}_bytes()
+"""
+            check(encoded, "encode", "PROVED")
+            if n > 1:
+                check(encoded.replace(f"return x.to_{tag}", f"return x.to_{other}"),
+                      "encode", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+            restore = f"""function restore(data: Bytes) -> Bytes:
+    requires data.byte_length() == {n}
+    requires data.read_{tag}::[{typ}]().is_some()
+    ensures result == data
+    val x = data.read_{tag}::[{typ}]().value_or(0)
+    return x.to_{tag}_bytes()
+"""
+            check(restore, "restore", "PROVED")
+
+    packet_parts = """function packet(size: UInt[24], body: Bytes) -> Bytes:
+    requires body.byte_length() <= 65535
+    ensures result.byte_length() == body.byte_length() + 4
+    ensures result.read_be_at::[UInt[24]](1).value_or(0) == size
+    val raw = size.to_be_bytes()
+    return b"X" + raw[:1] + raw[1:] + body
+"""
+    check(packet_parts, "packet", "PROVED")
+    for parts in ('raw[:1] + raw[2:] + raw[1:2]', 'raw[:2] + b"X"', 'raw[::-1]'):
+        check(packet_parts.replace("raw[:1] + raw[1:]", parts), "packet",
+              "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(packet_parts.replace("raw[:1] + raw[1:]", "raw[::-1]").replace("read_be_at", "read_le_at"),
+          "packet", "PROVED")
+    # Small probes leave both middle bytes zero. A distinct byte
+    # pattern must expose the permutation even when both ends agree.
+    check("""function swapped(x: UInt[32]) -> Bytes:
+    ensures result.read_be::[UInt[32]]().value_or(0) == x
+    val raw = x.to_be_bytes()
+    return raw[:1] + raw[2:3] + raw[1:2] + raw[3:]
+""", "swapped", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    mixed = packet_parts.replace("body: Bytes", "other: UInt[24], body: Bytes")
+    check(mixed.replace("raw[1:]", "other.to_be_bytes()[1:]"), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check("""function raw(n: UInt[24]) -> Bytes:
+    val tag: UInt[8] = 88
+    return tag.to_be_bytes() + n.to_be_bytes()
+
+function packet(size: UInt[24], body: Bytes) -> Bytes:
+    requires body.byte_length() <= 65535
+    ensures result.byte_length() == body.byte_length() + 4
+    ensures result.read_be_at::[UInt[24]](1).value_or(0) == size
+    return raw(size) + body
+""", "packet", "PROVED")
+    check(r"""function packet() -> Bytes:
+    ensures result == b"\xff\xfe"
+    val n: Int[12] = -2
+    return n.to_be_bytes()
+""", "packet", "PROVED")
+    restored = """function packet(data: Bytes, offset: UInt[64]) -> Bytes:
+    requires offset <= data.byte_length()
+    requires data.byte_length() - offset >= 3
+    requires data.read_be_at::[UInt[20]](offset).is_some()
+    ensures result == data[offset:offset + 3]
+    val n = data.read_be_at::[UInt[20]](offset).value_or(0)
+    return n.to_be_bytes()
+"""
+    check(restored, "packet", "PROVED")
+    check(restored.replace("to_be", "to_le").replace("offset + 3]", "offset + 3][::-1]"), "packet", "PROVED")
+    # Invalid padding returns None. Re-encoding the fallback must not
+    # restore the original bytes using a successful sibling path.
+    check(restored.replace("    requires data.read_be_at::[UInt[20]](offset).is_some()\n", ""),
+          "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     wire_field = """function field(data: Bytes, offset: UInt[64]) -> UInt[64]:
     requires offset <= data.byte_length()
     requires data.byte_length() - offset >= 2

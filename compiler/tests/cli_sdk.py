@@ -563,6 +563,8 @@ def smoke(root, work):
     error = run(cli, "prove", records, "count_records", status=1).stderr
     assert rb'(b":\r\n")' in error and b"E_ASSERT" in error
     for title, name, function, count, old, new, detail in [
+        ("Как записать поле и проверить весь пакет", "tagged", "packet", 1,
+         "to_be_bytes", "to_le_bytes", b'(1, b""): E_POSTCONDITION'),
         ("Как прочитать многобайтовое поле", "field", "field", 0,
          ">= 2", ">= 3", b"E_ASSERT"),
         ("Как прочитать длину из первого байта", "payload", "payload", 1,

@@ -424,6 +424,7 @@ public:
     // Containment has no known offset. Never use it as an edge fact.
     std::vector<std::pair<unsigned,bool>> searches;
     std::vector<Poly> counts; // Quotient hints scoped to these path constraints.
+    std::vector<unsigned> decoded; // Canonical integer fields on this path only.
     // Opposite bounds on x-y fix its value only when they coincide.
     // The path from y to x bounds x-y above, in doubled units.
     Poly resolve(Poly p) const {
@@ -533,6 +534,13 @@ public:
             if (pair.second==x) before.emplace(pair.first,weight);
             if (pair.first==y) after.emplace(pair.second,weight);
         }
+        // A new byte's upper bound may connect to every earlier
+        // variable through zero. If x already reaches j as cheaply,
+        // no prefix ending at x can improve its distance to j either.
+        std::erase_if(after,[&](const auto& suffix) {
+            auto prior=paths.find({x,suffix.first});
+            return prior!=paths.end() && prior->second.sle(sum(c,suffix.second));
+        });
         for (const auto& [i,a]:before) for (const auto& [j,b]:after) {
             need(fuel);
             --fuel;
@@ -1231,7 +1239,7 @@ class Induction:Ring {
             exit.value==code.back().result.id && (code.back().op==Op::Equal || code.back().op==Op::NotEqual))
             code=code.first(code.size()-1);
         try {
-            execute(code,state,Phase::Entry,nullptr,depth);
+            execute(code,state,Phase::Entry,nullptr,depth,&target);
         } catch (const Unsupported&) {
             if (hints) recover_hint(code,state,*hints);
             throw;
@@ -1387,7 +1395,7 @@ class Induction:Ring {
             need(fuel && seen.insert(id).second);
             --fuel;
             const auto& block=callee.blocks[id];
-            execute(block.instructions,locals,phase,guard,depth+1);
+            execute(block.instructions,locals,phase,guard,depth+1,&callee);
             const auto& exit=block.exit;
             if (exit.kind==ExitKind::Return)
                 return get(locals,*exit.value);
@@ -1455,6 +1463,64 @@ class Induction:Ring {
         bounds.assume(sub(source.stop,it->value),fuel);
         return {Kind::Integer,it->value};
     }
+    // Register IDs are unique only within a verified function. Byte
+    // writes get their width from the operand, not the Bytes result.
+    std::map<const Function*,std::map<Reg,const Type*>> operand_types;
+    const Type& operand_type(const Function& owner,Reg id) {
+        auto [it,inserted]=operand_types.try_emplace(&owner);
+        if (inserted) {
+            auto record=[&](const Binding& b) {
+                need(fuel);
+                --fuel;
+                it->second.emplace(b.id,&b.type);
+            };
+            for (const auto& p:owner.parameters) record(p);
+            for (const auto& block:owner.blocks) {
+                for (const auto& p:block.parameters) record(p);
+                for (const auto& inst:block.instructions) record(inst.result);
+            }
+        }
+        return *it->second.at(id);
+    }
+    struct Encoding {const Type* type; bool big; Poly value;};
+    std::map<unsigned,Encoding> encodings;
+    struct Decoded {Encoding field; Slice input;};
+    std::map<unsigned,Decoded> decoded_fields;
+    Symbol write_integer(const Type& type,const Symbol& source,bool big) {
+        need(type.is_fixed_integer() && type.bits<=width-8);
+        const unsigned count=(type.bits+7)/8;
+        auto value=widen(source);
+        // A successful read already checked the complete representation,
+        // including padding. Reversing byte order reverses the input view.
+        for (auto id:bounds.decoded) {
+            need(fuel);
+            --fuel;
+            const auto& [field,input]=decoded_fields.at(id);
+            if (*field.type!=type || field.value!=value.value) continue;
+            auto view=input;
+            if (field.big!=big) {
+                view.first=add(view.first,number(count-1));
+                view.step=number(-1);
+            }
+            return view_result(std::move(view),number(count));
+        }
+        Symbol result{Kind::Array,number(count),{},{},++serial};
+        if (value.value.empty() || (value.value.size()==1 && value.value.begin()->first.empty())) {
+            // Constants also support literal comparisons and partial reads.
+            Int bits(width,0);
+            if (!value.value.empty()) {
+                const auto& v=value.value.begin()->second;
+                need(!v[0]);
+                bits=v.ashr(1);
+            }
+            auto& runs=initial[result.version];
+            for (unsigned i=0;i<count;++i) {
+                auto shift=8*(big?count-1-i:i);
+                runs.push_back({i,i+1,number(bits.extractBitsAsZExtValue(8,shift))});
+            }
+        } else encodings.emplace(result.version,Encoding{&type,big,std::move(value.value)});
+        return result;
+    }
     // Found and Absent are decided options. An order/equality instead
     // requests an entry-path split before the read can be evaluated.
     Symbol read_integer(const Instruction& inst,const State& state,const Symbol& data,
@@ -1474,27 +1540,52 @@ class Induction:Ring {
         need(holds(offset));
         if (!holds(spare) || (!at && !holds(sub({},spare))))
             return at?Symbol{Kind::Order,add(spare,number(1))}:Symbol{Kind::Equality,spare};
-        Poly bits;
+        Poly bits,leading;
+        unsigned encoded=0;
         for (unsigned i=0;i<count;++i) {
             unsigned pos=inst.op==Op::ReadBE?i:count-1-i;
             Symbol index{Kind::Integer,add(offset,number(pos))};
-            auto byte=widen(read(data.version,index,Type::natural(8),phase,guard));
-            bits=add(mul(bits,number(256)),integer(byte));
+            auto cell=read(data.version,index,Type::natural(8),phase,guard);
+            // Follow every byte through joins and views. The inverse
+            // requires one source version and every significance intact.
+            if (!i && encodings.contains(cell.version)) encoded=cell.version;
+            if (encoded) {
+                const auto& field=encodings.at(encoded);
+                need(cell.kind==Kind::Interval && cell.version==encoded && !cell.residue &&
+                     *field.type==type && same_position(cell.position,number(field.big?i:count-1-i),phase,guard));
+            } else {
+                auto byte=widen(cell);
+                if (!i) leading=integer(byte);
+                auto weight=constant(Int::getOneBitSet(width,8*(count-1-i)));
+                bits=add(std::move(bits),mul(integer(byte),weight));
+            }
         }
-        // Canonical padding is checked on the full wire representation.
-        // Signed negatives occupy the top interval, sign-extended to bytes.
+        if (encoded) return {Kind::Found,encodings.at(encoded).value};
+        // Only the most significant byte determines sign and padding.
+        // Splitting on this byte keeps the other digits unconstrained.
         if (type.is_signed() || type.bits%8) {
-            auto [low,high]=limits(type);
-            if (!holds(sub(high,bits))) {
-                auto above=sub(bits,high);
+            unsigned used=type.bits-8*(count-1);
+            int limit=1<<(used-type.is_signed());
+            auto high=number(limit-1);
+            if (!holds(sub(high,leading))) {
+                auto above=sub(leading,high);
                 if (!holds(sub(above,number(1)))) return {Kind::Order,std::move(above)};
                 if (!type.is_signed()) return {Kind::Absent,{}};
-                auto modulus=constant(Int::getOneBitSet(width,count*8));
-                auto gap=sub(bits,add(modulus,low));
+                auto gap=sub(leading,number(256-limit));
                 if (holds(sub(number(-1),gap))) return {Kind::Absent,{}};
                 if (!holds(gap)) return {Kind::Order,add(gap,number(1))};
-                bits=sub(bits,modulus);
+                bits=sub(bits,constant(Int::getOneBitSet(width,count*8)));
             }
+        }
+        // Never carry a guessed loop position or a failed padding check
+        // into a later encoding. Only remember immutable input ranges.
+        if (phase==Phase::Entry && !depends_on_local(offset,fn.parameters.size()) &&
+            std::any_of(inputs.begin(),inputs.end(),[&](const auto& entry) {
+                return entry.second.kind==Kind::Array && entry.second.version==data.version;
+            })) {
+            decoded_fields.emplace(++serial,Decoded{{&type,inst.op==Op::ReadBE,bits},
+                                                    {data.version,data.value,offset,number(1)}});
+            bounds.decoded.push_back(serial);
         }
         return {Kind::Found,std::move(bits)};
     }
@@ -1638,6 +1729,16 @@ class Induction:Ring {
             if (region(a,b) || region(b,a)) return true;
         }
         auto x=origin(a,phase,guard),y=origin(b,phase,guard);
+        if (x.source!=y.source && encodings.contains(x.source) && encodings.contains(y.source)) {
+            const auto& left=encodings.at(x.source);
+            const auto& right=encodings.at(y.source);
+            if (*left.type!=*right.type || !same_position(left.value,right.value,phase,guard)) return false;
+            if (left.big!=right.big) {
+                y.first=sub(number((right.type->bits-1)/8),y.first);
+                y.step=sub({},y.step);
+            }
+            y.source=x.source;
+        }
         return x.source==y.source && same_position(x.first,y.first,phase,guard) &&
                (x.step==y.step || same_position(a.value,number(1),phase,guard));
     }
@@ -1932,7 +2033,7 @@ class Induction:Ring {
         throw Unsupported{};
     }
     void execute(std::span<const Instruction> instructions,State& state,Phase phase,
-                 const Symbol* guard=nullptr,unsigned depth=1) {
+                 const Symbol* guard=nullptr,unsigned depth=1,const Function* owner=nullptr) {
         for (const auto& inst:instructions) {
             need(fuel);
             --fuel;
@@ -1974,6 +2075,9 @@ class Induction:Ring {
                 bool forward=nonnegative(plan.distance,phase,guard);
                 need(forward || nonnegative(sub({},plan.distance),phase,guard));
                 put(slice(std::move(plan),forward,phase==Phase::Entry));
+            } else if (op==Op::WriteBE || op==Op::WriteLE) {
+                const auto& type=operand_type(owner?*owner:fn,inst.operands[0]);
+                put(write_integer(type,a,op==Op::WriteBE));
             } else if (op==Op::ReadBE || op==Op::ReadLE) {
                 auto value=read_integer(inst,state,a,phase,guard);
                 need(value.kind==Kind::Found || value.kind==Kind::Absent);

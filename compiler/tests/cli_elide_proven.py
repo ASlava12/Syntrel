@@ -807,6 +807,25 @@ function main():
     build(wire.replace("val start = offset + 9", "val start = offset + 8"), 0, "-O2")
     run(app, error="E_POSTCONDITION")
 
+    tagged = r"""from std import iter
+
+function packet(tag: UInt[24], body: Bytes) -> Bytes:
+    requires body.byte_length() <= 65535
+    ensures result.byte_length() == body.byte_length() + 4
+    ensures result.read_be_at::[UInt[24]](1).value_or(0) == tag
+    ensures iter.all(range(body.byte_length()), i => result[4 + i] == body[i])
+    return b"X" + tag.to_be_bytes() + body
+
+@entry
+function main():
+    assert packet(66051, b"abc") == b"X\x01\x02\x03abc"
+    assert packet(0, b"") == b"X\x00\x00\x00"
+"""
+    build(tagged, 1, "-O2")
+    run(app)
+    build(tagged.replace("to_be_bytes", "to_le_bytes"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

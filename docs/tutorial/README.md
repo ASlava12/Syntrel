@@ -1960,6 +1960,39 @@ function main():
 
 [Как проверяется чтение целых чисел](../implementation.md#чтение-целых-чисел-из-bytes-adr-978).
 
+### Как записать поле и проверить весь пакет
+
+Сохраните пример в `tagged.lsyn`. Первый байт пакета — буква `X`.
+За ней идут трёхбайтовый идентификатор и данные произвольной длины
+до 65535 байтов.
+
+```text
+from std import iter
+
+function packet(tag: UInt[24], body: Bytes) -> Bytes:
+    requires body.byte_length() <= 65535
+    ensures result.byte_length() == body.byte_length() + 4
+    ensures result.read_be_at::[UInt[24]](1).value_or(0) == tag
+    ensures iter.all(range(body.byte_length()), i => result[4 + i] == body[i])
+    return b"X" + tag.to_be_bytes() + body
+
+@entry
+function main():
+    assert packet(66051, b"abc") == b"X\x01\x02\x03abc"
+    assert packet(0, b"") == b"X\x00\x00\x00"
+```
+
+Запустите `syntrel prove tagged.lsyn packet`. Первое постусловие
+проверяет размер пакета. Второе читает идентификатор с позиции 1,
+третье сравнивает каждый байт данных с исходным. Для числа 66051
+метод `to_be_bytes` записывает байты `01 02 03`.
+
+Замените `to_be_bytes` на `to_le_bytes`, оставив чтение без изменений.
+На входе `(1, b"")` записываются байты `01 00 00`. Метод `read_be_at`
+прочтёт 65536 вместо 1. Команда `prove` покажет `E_POSTCONDITION`.
+
+[Как проверяется запись целых чисел](../implementation.md#запись-целых-чисел-в-bytes-adr-979).
+
 ### Как проверить сборку пакета из частей
 
 Если после разрезания и сборки пакета все байты должны сохраниться,
