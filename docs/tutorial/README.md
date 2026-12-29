@@ -2189,6 +2189,31 @@ function copy_words(borrow words: List[UInt[32]]) -> List[UInt[32]]:
 `ensures result == words[start:stop]`. Правая граница в срез не входит.
 [Как проверяется содержимое списка](../implementation.md#проверка-содержимого-списка-adr-995).
 
+### Как проверить порядок байтов в списке
+
+Сохраните пример в `words.lsyn`. Первые четыре байта занимает заголовок.
+Следующие `count` слов нужно прочитать и записать обратно без изменений.
+
+```syntrel
+function roundtrip(borrow data: Bytes, count: UInt[16]) -> Bytes:
+    requires data.byte_length() >= 4 + 4 * (count as UInt[64])
+    ensures result == data[4:4 + 4 * (count as UInt[64])]
+    var values: List[UInt[32]] = []
+    for i in range(0 as UInt[64], count as UInt[64]):
+        val word = data.read_be_at::[UInt[32]](4 + 4 * i)
+        assert word.is_some()
+        values.append(word.value_or(0))
+    var chunks: List[Bytes] = []
+    for item in values:
+        chunks.append(item.to_be_bytes())
+    return b"".join(chunks)
+```
+
+Выполните `syntrel prove words.lsyn roundtrip`. Затем замените только
+`to_be_bytes` на `to_le_bytes` и повторите команду. Одного слова
+с разными байтами достаточно, чтобы увидеть ошибку.
+[Как проверяется связь списка с буфером](../implementation.md#проверка-байтов-списка-adr-996).
+
 ### Как проверить две маски
 
 В `lanes.lsyn` первая маска оставляет второй и четвёртый байты,

@@ -11,6 +11,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <tuple>
 
 namespace lang {
 namespace {
@@ -562,7 +563,7 @@ struct Residue {
     Poly period;
     bool operator==(const Residue&) const = default;
 };
-enum class Kind { Unit, List, OpaqueItem, OpaqueSome, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, Converted, Rejected, Aggregate, Variant, Parts, PendingSearch };
+enum class Kind { Unit, List, Chunks, OpaqueItem, OpaqueSome, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, Converted, Rejected, Aggregate, Variant, Parts, PendingSearch };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -1533,6 +1534,22 @@ class Induction:Ring {
     Symbol write_integer(const Type& type,const Symbol& source,bool big) {
         need(type.is_fixed_integer() && type.bits<=width-8);
         const unsigned count=(type.bits+7)/8;
+        if (source.kind==Kind::OpaqueItem) {
+            // Recover only byte-aligned words from an immutable input.
+            // List slicing may change the distance between words, never
+            // the significance of the bytes inside an individual word.
+            for (const auto& [key,version]:word_views) {
+                need(fuel);
+                --fuel;
+                if (version!=source.version) continue;
+                auto [input,bits,is_signed,order]=key;
+                need(bits==type.bits && is_signed==type.is_signed());
+                bool reverse=count>1 && order!=big;
+                auto first=reverse?add(source.position,number(count-1)):source.position;
+                return view_result({input,byte_inputs.at(input),std::move(first),number(reverse?-1:1)},number(count));
+            }
+            throw Unsupported{};
+        }
         auto value=widen(source);
         // A successful read already checked the complete representation,
         // including padding. Reversing byte order reverses the input view.
@@ -1567,6 +1584,22 @@ class Induction:Ring {
         } else encodings.emplace(result.version,Encoding{&type,big,std::move(value.value)});
         return result;
     }
+    // A word view has a distinct identity for each immutable input,
+    // width, signedness and byte order. Positions and strides are bytes.
+    std::map<unsigned,Poly> byte_inputs;
+    std::map<std::tuple<unsigned,unsigned,bool,bool>,unsigned> word_views;
+    bool track_words=false;
+    Symbol word_item(unsigned source,const Type& type,bool big,const Poly& offset) {
+        need(byte_inputs.contains(source) && type.bits%8==0);
+        auto& version=word_views[{source,type.bits,type.is_signed(),big && type.bits>8}];
+        if (!version) version=++serial;
+        return {Kind::OpaqueItem,{},{},type.bits==8?Poly{}:number(type.bits/8),version,offset};
+    }
+    Symbol list_item(const Symbol& value) {
+        if (value.kind==Kind::Interval && !value.residue && byte_inputs.contains(value.version))
+            return word_item(value.version,Type::natural(8),true,value.position);
+        return value;
+    }
     // Found and Absent are decided options. An order/equality instead
     // requests an entry-path split before the read can be evaluated.
     Symbol read_integer(const Instruction& inst,const State& state,const Symbol& data,
@@ -1588,6 +1621,12 @@ class Induction:Ring {
             return at?Symbol{Kind::Order,add(spare,number(1))}:Symbol{Kind::Equality,spare};
         // A byte-aligned word has no invalid padding. At a changing loop
         // position we can prove presence without assigning it a stable value.
+        if (type.bits%8==0 && ((track_words && phase==Phase::Body) || !stable_position(offset)) &&
+            byte_inputs.contains(data.version)) {
+            auto word=word_item(data.version,type,inst.op==Op::ReadBE,offset);
+            word.kind=Kind::OpaqueSome;
+            return word;
+        }
         if (phase==Phase::Body && type.bits%8==0 && !stable_position(offset))
             return {Kind::OpaqueSome,{}};
         Poly bits,leading;
@@ -2132,8 +2171,22 @@ class Induction:Ring {
         --fuel;
         if ((a.kind==Kind::Found || a.kind==Kind::Absent) &&
             (b.kind==Kind::Found || b.kind==Kind::Absent) && a.kind!=b.kind) return false;
+        // Nonempty literal lists of Bytes still use the structural path.
+        if ((a.kind==Kind::Chunks && b.kind==Kind::Parts) ||
+            (b.kind==Kind::Chunks && a.kind==Kind::Parts)) {
+            const auto& chunks=a.kind==Kind::Chunks?a:b;
+            need(same_position(chunks.value,{},phase,guard));
+            return nodes.at(a.kind==Kind::Parts?a.version:b.version).fields.empty();
+        }
         need(a.kind==b.kind);
         if (a.kind==Kind::Unit || a.kind==Kind::Absent) return true;
+        if (a.kind==Kind::Chunks) {
+            if (!decide({Kind::Equality,sub(a.value,b.value)},phase,guard)) return false;
+            if (same_position(a.value,{},phase,guard)) return true;
+            need(a.version && a.version==b.version && a.stride==b.stride &&
+                 same_position(a.position,b.position,phase,guard));
+            return true;
+        }
         if (a.kind==Kind::List || a.kind==Kind::OpaqueItem) {
             if (a.kind==Kind::List) {
                 if (!decide({Kind::Equality,sub(a.value,b.value)},phase,guard)) return false;
@@ -2293,10 +2346,9 @@ class Induction:Ring {
             --fuel;
             auto op=inst.op;
             // Only compare unknown elements by exact input position.
-            if (op!=Op::ListAppend && op!=Op::ListAppendCow)
+            if (op!=Op::ListAppend && op!=Op::ListAppendCow && op!=Op::WriteBE && op!=Op::WriteLE)
                 for (auto id:inst.operands) if (get(state,id).kind==Kind::OpaqueItem)
-                    need((op==Op::Equal || op==Op::NotEqual) && !inst.literal &&
-                         get(state,inst.operands.front()).kind==Kind::OpaqueItem);
+                    need((op==Op::Equal || op==Op::NotEqual) && !inst.literal);
             auto put=[&](Symbol s){need(state.emplace(inst.result.id,std::move(s)).second);};
             if ((op==Op::Constant && inst.result.type.kind==TypeKind::Bytes) ||
                 ((op==Op::Constant || op==Op::Array || op==Op::ArrayFill) && inst.result.type.is_array())) {
@@ -2325,6 +2377,10 @@ class Induction:Ring {
                 callback.version=++serial;
                 predicates.emplace(callback.version,Predicate{&target,std::move(captures)});
                 put(std::move(callback));
+                continue;
+            }
+            if (op==Op::List && inst.operands.empty() && inst.result.type.sequence_element().kind==TypeKind::Bytes) {
+                put({Kind::Chunks,{}});
                 continue;
             }
             if (op==Op::List && integer_list(inst.result.type)) {
@@ -2356,12 +2412,29 @@ class Induction:Ring {
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
             if (op==Op::ListLength) {
-                need(a.kind==Kind::List);
+                need(a.kind==Kind::List || a.kind==Kind::Chunks);
                 put({Kind::Integer,a.value});
+            } else if ((op==Op::ListAppend || op==Op::ListAppendCow) && a.kind==Kind::Chunks) {
+                // A homogeneous list of adjacent forward views reconstructs
+                // one input range on join. Check every chunk before extending.
+                const auto& chunk=get(state,inst.operands.at(1));
+                need(chunk.kind==Kind::Array && chunk.value.size()==1 &&
+                     chunk.value.begin()->first.empty() && chunk.value.begin()->second.isStrictlyPositive());
+                auto view=origin(chunk,phase,guard);
+                need(byte_inputs.contains(view.source) && view.step==number(1));
+                auto size=add(a.value,number(1));
+                need(nonnegative(sub(constant(Int(width,maximum_list_elements)),size),phase,guard));
+                if (a.value.empty())
+                    put({Kind::Chunks,std::move(size),{},chunk.value,view.source,std::move(view.first)});
+                else {
+                    need(a.version==view.source && a.stride==chunk.value &&
+                         same_position(list_position(a,a.value),view.first,phase,guard));
+                    put({Kind::Chunks,std::move(size),{},a.stride,a.version,a.position});
+                }
             } else if (op==Op::ListAppend || op==Op::ListAppendCow ||
                        (op==Op::Add && integer_list(inst.result.type))) {
                 need(a.kind==Kind::List);
-                const auto& b=get(state,inst.operands.at(1));
+                auto b=list_item(get(state,inst.operands.at(1)));
                 need(op!=Op::Add || b.kind==Kind::List);
                 auto size=add(a.value,op==Op::Add?b.value:number(1));
                 need(nonnegative(sub(constant(Int(width,maximum_list_elements)),size),phase,guard));
@@ -2407,6 +2480,18 @@ class Induction:Ring {
                     put(std::move(result));
                 } else {
                     const auto& list=get(state,inst.operands[1]);
+                    if (list.kind==Kind::Chunks) {
+                        if (list.value.empty()) put({Kind::Array,{},{},{},++serial});
+                        else {
+                            need(a.kind==Kind::Array && a.value.empty() && list.version && !list.stride.empty());
+                            auto size=mul(list.value,list.stride);
+                            const auto& extent=byte_inputs.at(list.version);
+                            need(nonnegative(list.position,phase,guard) && nonnegative(size,phase,guard) &&
+                                 nonnegative(sub(sub(extent,list.position),size),phase,guard));
+                            put(view_result({list.version,extent,list.position,number(1)},std::move(size)));
+                        }
+                        continue;
+                    }
                     need(list.kind==Kind::Parts);
                     const auto& parts=nodes.at(list.version).fields;
                     need(fuel>=parts.size());
@@ -2517,7 +2602,9 @@ class Induction:Ring {
                 put({Kind::Order,number(*inst.index==(a.kind!=Kind::Absent))});
             } else if (op==Op::VariantProject && a.kind==Kind::OpaqueSome) {
                 need(inst.variant==1 && inst.index==0);
-                put({Kind::OpaqueItem,{}});
+                auto word=a;
+                word.kind=Kind::OpaqueItem;
+                put(std::move(word));
             } else if (op==Op::VariantProject && a.kind==Kind::Found) {
                 need(inst.variant==1 && inst.index==0);
                 put({Kind::Integer,a.value});
@@ -2562,7 +2649,14 @@ class Induction:Ring {
             } else {
                 need(inst.literal || inst.operands.size()==2);
                 if ((op==Op::Equal || op==Op::NotEqual) && !inst.literal &&
-                    (a.kind==Kind::List || a.kind==Kind::OpaqueItem ||
+                    (a.kind==Kind::OpaqueItem || get(state,inst.operands[1]).kind==Kind::OpaqueItem)) {
+                    auto left=list_item(a),right=list_item(get(state,inst.operands[1]));
+                    bool equal=equal_fields(left,right,phase,guard);
+                    put({Kind::Order,number(equal==(op==Op::Equal))});
+                    continue;
+                }
+                if ((op==Op::Equal || op==Op::NotEqual) && !inst.literal &&
+                    (a.kind==Kind::List || a.kind==Kind::Chunks ||
                      a.kind==Kind::Aggregate || a.kind==Kind::Variant || a.kind==Kind::Parts ||
                      a.kind==Kind::Found || a.kind==Kind::Absent)) {
                     bool equal=equal_fields(a,get(state,inst.operands[1]),phase,guard);
@@ -3138,7 +3232,8 @@ class Induction:Ring {
             const auto& want=get(expected,id);
             // A retained summary must survive every continuing path.
             // An empty list is a valid base for any proposed slice.
-            if (s.kind==Kind::List && want.kind==Kind::List && (!want.version || s.value.empty())) {
+            if ((s.kind==Kind::List || s.kind==Kind::Chunks) && want.kind==s.kind &&
+                (!want.version || s.value.empty())) {
                 s.version=want.version;
                 s.position=want.position;
                 s.stride=want.stride;
@@ -3446,7 +3541,14 @@ class Induction:Ring {
         std::vector<Backedge> edges;
         std::optional<Kind> condition;
         bool negate=false;
+        // Use the same byte origins in both samples and the symbolic step.
+        // Fall back to scalar reads if the body needs arithmetic on words.
+        const bool words=proposed && std::any_of(start.begin(),start.end(),[](const auto& entry) {
+            return entry.second.kind==Kind::List || entry.second.kind==Kind::Chunks;
+        });
+        if (words) *proposed=true;
         auto step=[&](State state,Poly& gap,const State* expected=nullptr) {
+            llvm::SaveAndRestore<bool> scope(track_words,words);
             execute(header.instructions,state,Phase::Header);
             auto guard=get(state,*header.exit.value);
             if (!condition) {
@@ -3498,11 +3600,12 @@ class Induction:Ring {
                 }
                 // A surrounding match may keep its Option live through
                 // the inner loop. Verify its identity on every backedge.
-                if (s==b && s==c && (s.kind!=Kind::List || !s.version || inputs.contains(id))) continue;
-                need(s.kind==Kind::Integer || s.kind==Kind::Cursor || s.kind==Kind::List);
+                const bool list=s.kind==Kind::List || s.kind==Kind::Chunks;
+                if (s==b && s==c && (!list || !s.version || inputs.contains(id))) continue;
+                need(s.kind==Kind::Integer || s.kind==Kind::Cursor || list);
                 need(s.kind==b.kind && b.kind==c.kind && s.stop==b.stop && b.stop==c.stop);
-                need(s.kind==Kind::List || (s.stride==b.stride && b.stride==c.stride));
-                if (s.kind==Kind::List) {
+                need(list || (s.stride==b.stride && b.stride==c.stride));
+                if (list) {
                     if (proposed && b.version && b.version==c.version && b.position==c.position &&
                         b.stride==c.stride && stable_position(b.position)) {
                         *proposed=true;
@@ -3762,6 +3865,7 @@ public:
                 bounds.assume(n,fuel);
                 bounds.assume(sub(constant(Int::getSignedMaxValue(64)-1),n),fuel);
                 inputs.emplace(p.id,Symbol{Kind::Array,std::move(n),{},{},++serial});
+                byte_inputs.emplace(serial,get(inputs,p.id).value);
                 continue;
             }
             if (check_paths && p.type.is_array()) {

@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as work:
 
     lists = (Path(__file__).parent / "fixtures/prove_lists.lsyn").read_text()
     for name in ("copy_words", "grow", "methods", "words", "combine", "sublist",
-                 "split_copy", "branch", "reverse", "rejoin", "evens"):
+                 "split_copy", "branch", "reverse", "rejoin", "evens", "roundtrip"):
         check(lists, name, "PROVED", "list bounds and MIR contracts")
     check(lists.replace("< words.length()", "<= words.length()"), "copy_words",
           "E_COUNTEREXAMPLE", "([]): E_INDEX")
@@ -64,9 +64,29 @@ with tempfile.TemporaryDirectory() as work:
             out.append(a[i])
     return out
 """, "mixed", "E_COUNTEREXAMPLE", "([0, 1, 2], [1, 2, 3])")
-    check(lists.replace("cursor += 4", "cursor += 3"), "words", "E_PROOF_UNKNOWN")
+    check(lists.replace("cursor += 4", "cursor += 3"), "words", "E_COUNTEREXAMPLE", "E_ASSERT")
     check(lists.replace("UInt[32]](cursor)", "UInt[31]](cursor)").replace("word.value_or(0)", "word.value_or(0) as UInt[32]"),
-          "words", "E_PROOF_UNKNOWN")
+          "words", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(lists.replace("read_be_at::[UInt[32]](cursor)", "read_le_at::[UInt[32]](cursor)"),
+          "words", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(lists.replace("to_le_bytes()", "to_be_bytes()"), "words", "E_COUNTEREXAMPLE")
+    codec = lists[lists.index("function roundtrip"):]
+    for width in range(8, 65, 8):
+        for typ in ("UInt", "Int"):
+            for endian, other in (("be", "le"), ("le", "be")):
+                case = (codec.replace("UInt[32]", f"{typ}[{width}]").replace("4 * ", f"{width // 8} * ")
+                        .replace("_be_", f"_{endian}_"))
+                check(case, "roundtrip", "PROVED", "list bounds")
+                swapped = case.replace(f"item.to_{endian}_bytes()", f"item.to_{other}_bytes()")
+                check(swapped, "roundtrip", "PROVED" if width == 8 else "E_COUNTEREXAMPLE")
+    for before, after in (("4 + 4 * i", "3 + 4 * i"), ("item.to_be_bytes()", "item.to_le_bytes()"),
+                          ("item.to_be_bytes()", "values[0].to_be_bytes()"), ('b"".join', 'b"!".join')):
+        check(codec.replace(before, after), "roundtrip", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # Beyond all byte probes, distinct offsets or byte orders must still fail induction.
+    large = codec.replace("4 + 4 *", "512 + 4 *").replace("data[4:", "data[512:")
+    check(large, "roundtrip", "PROVED")
+    check(large.replace("item.to_be_bytes()", "item.to_le_bytes()"), "roundtrip", "E_PROOF_UNKNOWN")
+    check(large.replace("512 + 4 * i", "511 + 4 * i"), "roundtrip", "E_PROOF_UNKNOWN")
     snapshot = """function snap(words: List[Int]) -> UInt[64]:
     requires words.length() < 255
     ensures result == words.length()
@@ -108,6 +128,10 @@ function main():
         data = data + tag.to_be_bytes()
     val raw = b"\xbe\xde\x00\x02\x01\x02\x03\x04\xff\xff\xff\xff!"
     val block = words(raw)
+    assert roundtrip(raw, 0) == b""
+    assert roundtrip(raw, 1) == raw[4:8]
+    assert roundtrip(raw, 2) == raw[4:12]
+    assert roundtrip(data, 63) == data[4:]
     assert block == [16909060, 4294967295]
     assert rtp.read_Extension(raw) == Some((rtp.Extension(48862, block), 12))
     assert rtp.read_Extension(raw[:11]) == None

@@ -20,6 +20,8 @@ function methods(borrow data: Bytes) -> List[UInt[8]]:
     requires (data[0] as UInt[64]) == 5
     requires data.byte_length() >= 2 + (data[1] as UInt[64])
     ensures result.length() == (data[1] as UInt[64])
+    ensures iter.all(range(result.length()), i => result[i] == data[2 + i])
+    ensures iter.all(range(result.length()), i => result[i].to_be_bytes() == data[2 + i:3 + i])
     var out: List[UInt[8]] = []
     while out.length() < (data[1] as UInt[64]):
         out.append(data[2 + out.length()])
@@ -29,6 +31,9 @@ function words(borrow data: Bytes) -> List[UInt[32]]:
     requires data.byte_length() >= 4
     requires data.byte_length() >= 4 + 4 * (data.read_be_at::[UInt[16]](2).value_or(0) as UInt[64])
     ensures result.length() == (data.read_be_at::[UInt[16]](2).value_or(0) as UInt[64])
+    ensures iter.all(range(result.length()), i => result[i] == data.read_be_at::[UInt[32]](4 + 4 * i).value_or(0))
+    ensures iter.all(range(result.length()), i => result[i].to_be_bytes() == data[4 + 4 * i:8 + 4 * i])
+    ensures iter.all(range(result.length()), i => result[i].to_le_bytes() == data[4 + 4 * i:8 + 4 * i][::-1])
     var out: List[UInt[32]] = []
     var cursor: UInt[64] = 4
     while out.length() < (data.read_be_at::[UInt[16]](2).value_or(0) as UInt[64]):
@@ -92,3 +97,16 @@ function rejoin(borrow words: List[Int], cut: UInt[64]) -> List[Int]:
 function evens(borrow data: List[Int]) -> List[Int]:
     ensures iter.all(range(result.length()), i => result[i] == data[i * 2])
     return data[::2]
+
+function roundtrip(borrow data: Bytes, count: UInt[16]) -> Bytes:
+    requires data.byte_length() >= 4 + 4 * (count as UInt[64])
+    ensures result == data[4:4 + 4 * (count as UInt[64])]
+    var values: List[UInt[32]] = []
+    for i in range(0 as UInt[64], count as UInt[64]):
+        val word = data.read_be_at::[UInt[32]](4 + 4 * i)
+        assert word.is_some()
+        values.append(word.value_or(0))
+    var chunks: List[Bytes] = []
+    for item in values:
+        chunks.append(item.to_be_bytes())
+    return b"".join(chunks)

@@ -821,11 +821,12 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
             if (std::find(samples.begin(),samples.end(),sample)==samples.end())
                 samples.push_back(std::move(sample));
         };
-        bool reads_length=false;
+        bool reads_length=false,appends=false;
         for (auto n:{0,1,2,3,4}) add(n);
         for (const auto* target:reachable) {
             if (target->result.is_array()) add(target->result.extent);
             for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
+                appends|=inst.op==Op::ListAppend || inst.op==Op::ListAppendCow;
                 reads_length|=inst.op==Op::ConvertExact || inst.op==Op::ReadBE || inst.op==Op::ReadLE;
                 if ((inst.op==Op::ContainsText || inst.op==Op::FindBytes || inst.op==Op::RFindBytes) &&
                     inst.literal && inst.literal->type.kind==TypeKind::Bytes &&
@@ -858,6 +859,15 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
                 if (inst.result.type.is_array()) add(inst.result.type.extent);
                 if (inst.literal && inst.literal->type.is_integer())
                     add(inst.literal->bits.getLimitedValue(max_probe_extent+1));
+            }
+        }
+        if (appends && reads_length) {
+            // A count of two needs more than two payload bytes for a
+            // word list. Distinguish offsets, byte order and padding bits.
+            for (unsigned n=1;n<=4;++n) for (unsigned pos=0;pos<n;++pos) {
+                std::string header(n,'\0');
+                header[pos]=2;
+                offer(header+"\x81\x02\x03\x04\x05\x06\x07\x08");
             }
         }
         // A byte used as a length often rules out both zero-filled
