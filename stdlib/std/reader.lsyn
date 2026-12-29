@@ -187,14 +187,14 @@ extend[T, E] Lookahead[T, E]:
     function read_run[S: Input[Result[T, E]]](inout self: Self, inout source: S, count: UInt[64] = ~0) -> Result[Option[(T, UInt[64])], E]:
         return self.read_run_by(inout source, item => item, count)
 
-function next_chunk[S: Input[Result[Bytes, E]], E](inout source: S) -> Result[Option[Bytes], RecordError[E]]:
+function next_chunk[S: Input[Result[Bytes, E]], E](inout source: S) -> Result[Option[Bytes], E]:
     while true:
         match source.next():
             case Some(Ok(chunk)):
                 if not chunk.is_empty():
                     return Ok(Some(chunk))
             case Some(Err(reason)):
-                return Err(RecordError::[E].Read(reason))
+                return Err(reason)
             case None:
                 return Ok(None)
 
@@ -312,6 +312,14 @@ public enum FrameError:
     EmptySeparator
     TooLong
 
+## Byte counts refer to the incomplete part, excluding earlier fields.
+public enum Truncated:
+    Signature(received: UInt[64], expected: UInt[64])
+    Length(received: UInt[64], expected: Option[UInt[64]])
+    Header(received: UInt[64])
+    Body(received: UInt[64], expected: UInt[64])
+    Delimiter(buffered: UInt[64], matched: UInt[64])
+
 function add_fragment(inout parts: List[Bytes], inout chunks: UInt[64], fragment: Bytes) -> Unit:
     chunks += 1
     # One part per set bit of chunks, oldest first. Merge only the
@@ -335,6 +343,11 @@ public struct BlockBuffer:
     module var parts: List[Bytes] = []
 
 extend BlockBuffer:
+    function finish(borrow self: Self) -> Result[Unit, Truncated]:
+        if self.size == 0:
+            return Ok(())
+        return Err(Truncated.Body(self.size, self.width))
+
     function byte_length(borrow self: Self) -> UInt[64]:
         return self.size
 
@@ -398,6 +411,18 @@ function header_piece(borrow prefix: Bytes, borrow chunk: Bytes, start: UInt[64]
     return prefix + chunk[start:start + width]
 
 extend[H, E] HeaderBuffer[H, E]:
+    ## Check EOF without consuming anything or closing the decoder.
+    function finish(borrow self: Self) -> Result[Unit, Truncated]:
+        if self.is_empty():
+            return Ok(())
+        if self.header.is_none():
+            return Err(Truncated.Header(self.prefix.byte_length()))
+        return Err(Truncated.Body(self.body.size, self.body.width))
+
+    ## Start an independent pull cursor from this decoder's current state.
+    function records(borrow self: Self) -> HeaderRecords[H, E]:
+        return HeaderRecords::[H, E](self)
+
     function is_empty(borrow self: Self) -> Bool:
         return self.prefix.is_empty()
 
@@ -492,6 +517,54 @@ extend[H, E] HeaderBuffer[H, E]:
             case Some((header, payload, next)):
                 return Ok(Some((header, payload, chunk[next:])))
 
+public enum FrameReadError[F, E]:
+    Read(reason: F)
+    Decode(reason: HeaderError[E])
+    Incomplete(reason: Truncated)
+
+## A typed frame cursor retains the unconsumed suffix of the last chunk.
+public struct HeaderRecords[H, E]:
+    module var decoder: HeaderBuffer[H, E]
+    module var chunk: Bytes = b""
+    module var offset: UInt[64] = 0
+    module var eof: Bool = false
+
+extend[H, E] HeaderRecords[H, E]:
+    function read[S: Input[Result[Bytes, F]], F](inout self: Self, inout source: S) -> Result[Option[(H, Bytes)], FrameReadError[F, E]]:
+        while true:
+            if self.offset == self.chunk.byte_length():
+                self.chunk = b""
+                self.offset = 0
+                if not self.eof:
+                    if case Some(chunk) = next_chunk(inout source).map_error(reason => FrameReadError::[F, E].Read(reason))?:
+                        self.chunk = chunk
+                    else:
+                        self.eof = true
+                if self.eof:
+                    self.decoder.finish().map_error(reason => FrameReadError::[F, E].Incomplete(reason))?
+                    return Ok(None)
+            match self.decoder.push_at(self.chunk, self.offset):
+                case Err(reason):
+                    return Err(FrameReadError::[F, E].Decode(reason))
+                case Ok(Some((header, body, next))):
+                    self.offset = next
+                    return Ok(Some((header, body)))
+                case Ok(None):
+                    self.offset = self.chunk.byte_length()
+
+    ## Recover the pending frame and any rejected or unread bytes in wire order.
+    function take_buffered(inout self: Self) -> Bytes:
+        val pending = self.decoder.take_buffered()
+        val data = if self.offset == self.chunk.byte_length():
+            pending
+        elif pending.is_empty():
+            self.chunk[self.offset:]
+        else:
+            pending + self.chunk[self.offset:]
+        self.chunk = b""
+        self.offset = 0
+        return data
+
 ## Pending bytes for one delimited record. The limit includes the separator.
 public struct FrameBuffer:
     module separator: Bytes
@@ -526,6 +599,11 @@ public function frame_buffer(separator: Bytes, max_bytes: UInt[64] = ~0) -> Resu
     return Ok(FrameBuffer(separator, max_bytes, fallback))
 
 extend FrameBuffer:
+    function finish(borrow self: Self) -> Result[Unit, Truncated]:
+        if self.size == 0:
+            return Ok(())
+        return Err(Truncated.Delimiter(self.size, self.matched))
+
     function byte_length(borrow self: Self) -> UInt[64]:
         return self.size
 
@@ -640,7 +718,7 @@ extend Records:
                 self.chunk = b""
                 self.offset = 0
                 if not self.eof:
-                    if case Some(chunk) = next_chunk(inout source)?:
+                    if case Some(chunk) = next_chunk(inout source).map_error(reason => RecordError::[E].Read(reason))?:
                         self.chunk = chunk
                     else:
                         self.eof = true
@@ -669,6 +747,13 @@ public struct LengthBuffer:
     module var body: BlockBuffer = BlockBuffer(0)
 
 extend LengthBuffer:
+    function finish(borrow self: Self) -> Result[Unit, Truncated]:
+        if self.is_empty():
+            return Ok(())
+        if self.prefix.byte_length() < self.width:
+            return Err(Truncated.Length(self.prefix.byte_length(), Some(self.width)))
+        return Err(Truncated.Body(self.body.size, self.body.width))
+
     ## True at a record boundary. A nonempty buffer at EOF means a truncated record.
     function is_empty(borrow self: Self) -> Bool:
         return self.prefix.is_empty()
@@ -733,6 +818,15 @@ public struct TaggedLengthBuffer:
     module var matched: UInt[64] = 0
 
 extend TaggedLengthBuffer:
+    function finish(borrow self: Self) -> Result[Unit, Truncated]:
+        if self.is_empty():
+            return Ok(())
+        if self.matched < self.magic.byte_length():
+            return Err(Truncated.Signature(self.matched, self.magic.byte_length()))
+        if self.frames.is_empty():
+            return Err(Truncated.Length(0, Some(self.frames.width)))
+        return self.frames.finish()
+
     function is_empty(borrow self: Self) -> Bool:
         return self.matched == 0 and self.frames.is_empty()
 
@@ -785,6 +879,15 @@ public struct UlebLengthBuffer:
     invariant bits >= 1 and bits <= 64
 
 extend UlebLengthBuffer:
+    function finish(borrow self: Self) -> Result[Unit, Truncated]:
+        if self.is_empty():
+            return Ok(())
+        if self.matched < self.magic.byte_length():
+            return Err(Truncated.Signature(self.matched, self.magic.byte_length()))
+        if self.body.width == 0:
+            return Err(Truncated.Length(self.prefix.byte_length(), None))
+        return Err(Truncated.Body(self.body.size, self.body.width))
+
     function is_empty(borrow self: Self) -> Bool:
         return self.matched == 0 and self.prefix.is_empty()
 
@@ -931,7 +1034,7 @@ extend LengthPrefixed:
                 self.chunk = b""
                 self.offset = 0
                 if not self.eof:
-                    if case Some(chunk) = next_chunk(inout source)?:
+                    if case Some(chunk) = next_chunk(inout source).map_error(reason => RecordError::[E].Read(reason))?:
                         self.chunk = chunk
                     else:
                         self.eof = true

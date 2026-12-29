@@ -1,5 +1,5 @@
 module frame
-from std.reader import HeaderBuffer, HeaderError
+from std.reader import HeaderBuffer, HeaderError, Truncated
 
 # RFC 9113 section 4.1. The connection layer handles frame type semantics.
 @derive(BinaryHeader)
@@ -54,6 +54,9 @@ public struct Decoder:
     module var frames: HeaderBuffer[Header, HeaderReadError] = decoder_Header(max_bytes = limit as UInt[64])
 
 extend Decoder:
+    function finish(borrow self: Self) -> Result[Unit, Truncated]:
+        return self.frames.finish()
+
     function is_empty(borrow self: Self) -> Bool:
         return self.frames.is_empty()
 

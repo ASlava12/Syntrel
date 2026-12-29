@@ -1,0 +1,73 @@
+from std import reader
+from std.reader import Truncated
+
+@derive(LengthPrefix)
+@magic(b"XY")
+struct Fixed:
+    length: UInt[16]
+
+@derive(LengthPrefix)
+@magic(b"XY")
+struct Variable:
+    @uleb128
+    length: UInt[28]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var block = reader.BlockBuffer(3)
+    assert block.finish() == Ok(())
+    assert block.push(b"x") == None
+    assert block.finish() == Err(Truncated.Body(1, 3))
+    assert block.push(b"yz") == Some((b"xyz", b""))
+    assert block.finish() == Ok(())
+    var delimited = match reader.frame_buffer(b"abab"):
+        case Ok(value):
+            value
+        case Err(_):
+            return Ok(ExitStatus(1))
+    assert delimited.finish() == Ok(())
+    assert delimited.push(b"xyzaba") == Ok(None)
+    assert delimited.finish() == Err(Truncated.Delimiter(6, 3))
+    assert delimited.push(b"b") == Ok(Some((b"xyz", b"")))
+    assert delimited.finish() == Ok(())
+
+    var fixed = decoder_Fixed()
+    var variable = decoder_Variable()
+    assert fixed.finish() == Ok(())
+    assert variable.finish() == Ok(())
+    assert fixed.push(b"X") == Ok(None)
+    assert variable.push(b"X") == Ok(None)
+    assert fixed.finish() == Err(Truncated.Signature(1, 2))
+    assert variable.finish() == Err(Truncated.Signature(1, 2))
+    assert fixed.push(b"Y") == Ok(None)
+    assert variable.push(b"Y") == Ok(None)
+    assert fixed.finish() == Err(Truncated.Length(0, Some(2)))
+    assert variable.finish() == Err(Truncated.Length(0, None))
+    assert fixed.push(b"\x00") == Ok(None)
+    assert variable.push(b"\x80") == Ok(None)
+    assert fixed.finish() == Err(Truncated.Length(1, Some(2)))
+    assert variable.finish() == Err(Truncated.Length(1, None))
+    assert fixed.push(b"\x03") == Ok(None)
+    assert variable.push(b"\x01") == Ok(None)
+    assert fixed.finish() == Err(Truncated.Body(0, 3))
+    assert variable.finish() == Err(Truncated.Body(0, 128))
+    assert fixed.push(b"a") == Ok(None)
+    assert variable.push(b"ab") == Ok(None)
+    assert fixed.finish() == Err(Truncated.Body(1, 3))
+    assert variable.finish() == Err(Truncated.Body(2, 128))
+    assert fixed.push(b"bc") == Ok(Some((b"abc", b"")))
+    assert variable.take_buffered() == b"XY\x80\x01ab"
+    assert fixed.finish() == Ok(())
+    assert variable.finish() == Ok(())
+    assert variable.push(b"XY\x00") == Ok(Some((b"", b"")))
+    assert variable.finish() == Ok(())
+
+    var plain = reader.LengthPrefixed(8).buffer()
+    assert plain.finish() == Ok(())
+    assert plain.push(b"\xff") == Ok(None)
+    assert plain.finish() == Err(Truncated.Length(1, Some(8)))
+    assert plain.push(b"\xff\xff\xff\xff\xff\xff\xffx") == Ok(None)
+    assert plain.finish() == Err(Truncated.Body(1, ~0))
+    assert plain.take_buffered() == b"\xff\xff\xff\xff\xff\xff\xff\xffx"
+    assert plain.finish() == Ok(())
+    return Ok(ExitStatus(0))

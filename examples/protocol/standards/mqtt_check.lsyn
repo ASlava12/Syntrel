@@ -1,3 +1,4 @@
+from std.reader import Truncated
 import mqtt
 
 @entry
@@ -35,11 +36,18 @@ function main() -> Result[ExitStatus, ConsoleError]:
     for split in range(0 as UInt[64], raw.byte_length()):
         assert frames.push_at(raw[:split]) == Ok(None)
         assert frames.is_empty() == (split == 0)
+        if split == 0:
+            assert frames.finish() == Ok(())
+        elif split < 3:
+            assert frames.finish() == Err(Truncated.Header(split))
+        else:
+            assert frames.finish() == Err(Truncated.Body(split - 3, 128))
         val chunk = b"!" + raw[split:] + request
         val next = 132 - split
         assert frames.push_at(chunk, 1) == Ok(Some((publish, next)))
         assert frames.push_at(chunk, next) == Ok(Some((ping, chunk.byte_length())))
         assert frames.is_empty()
+        assert frames.finish() == Ok(())
     assert frames.push_at(b"\xc0") == Ok(None)
     assert frames.push_at(b"\x00") == Ok(Some((ping, 1)))
     for i in range(0 as UInt[64], 130 as UInt[64]):

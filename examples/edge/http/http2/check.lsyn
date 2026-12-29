@@ -1,3 +1,4 @@
+from std.reader import Truncated
 import frame
 
 @entry
@@ -38,11 +39,18 @@ function main() -> Result[ExitStatus, ConsoleError]:
     for split in range(0 as UInt[64], raw.byte_length()):
         assert decoder.push_at(raw[:split]) == Ok(None)
         assert decoder.is_empty() == (split == 0)
+        if split == 0:
+            assert decoder.finish() == Ok(())
+        elif split < 9:
+            assert decoder.finish() == Err(Truncated.Header(split))
+        else:
+            assert decoder.finish() == Err(Truncated.Body(split - 9, 3))
         val chunk = b"!" + raw[split:] + empty
         val next = 13 - split
         assert decoder.push_at(chunk, 1) == Ok(Some((data, next)))
         assert decoder.push_at(chunk, next) == Ok(Some((settings, next + 9)))
         assert decoder.is_empty()
+        assert decoder.finish() == Ok(())
     assert decoder.push_at(raw[:5] + b"\xff" + raw[6:]) == Ok(Some((data, 12)))
     assert decoder.push_at(empty, 10) == Err(frame.Fault.InvalidStart)
     assert decoder.push_at(encoded[:8]) == Ok(None)

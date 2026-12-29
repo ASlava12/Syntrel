@@ -1,5 +1,5 @@
 module mqtt
-from std.reader import HeaderBuffer, HeaderError, header_buffer
+from std.reader import HeaderBuffer, HeaderError, Truncated, header_buffer
 
 # MQTT 5.0 sections 1.5.5 and 2.1. The body includes the variable header.
 @derive(BinaryHeader)
@@ -79,6 +79,9 @@ public struct Decoder:
     module var frames: HeaderBuffer[Header, Fault] = header_buffer(5, parse_header, max_body)
 
 extend Decoder:
+    function finish(borrow self: Self) -> Result[Unit, Truncated]:
+        return self.frames.finish()
+
     function is_empty(borrow self: Self) -> Bool:
         return self.frames.is_empty()
 

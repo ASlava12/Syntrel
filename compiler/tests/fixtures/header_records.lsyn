@@ -1,0 +1,77 @@
+from std.reader import Truncated, FrameReadError, HeaderError
+
+@derive(BinaryHeader)
+@magic(b"XY")
+struct Message:
+    kind: UInt[8]
+    @body_length
+    n: UInt[8]
+
+struct Feed:
+    chunks: List[Bytes]
+    fail_at: Int = -1
+    var calls: Int = 0
+    var index: UInt[64] = 0
+
+extend Feed:
+    function next(inout self: Self) -> Option[Result[Bytes, Text]]:
+        self.calls += 1
+        if self.calls == self.fail_at:
+            return Some(Err("again"))
+        if self.index == self.chunks.length():
+            return None
+        val chunk = self.chunks[self.index]
+        self.index += 1
+        return Some(Ok(chunk))
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val first = b"XYA\x03abc"
+    val last = b"XYB\x00"
+    val data = first + last
+    for i in range(0 as UInt[64], data.byte_length() + 1):
+        for j in range(i, data.byte_length() + 1):
+            var source = Feed([data[:i], data[i:j], b"", data[j:]])
+            var frames = decoder_Message(max_bytes = 3).records()
+            assert frames.read(inout source) == Ok(Some((Message(65, 3), b"abc")))
+            assert frames.read(inout source) == Ok(Some((Message(66, 0), b"")))
+            assert frames.read(inout source) == Ok(None)
+            assert frames.read(inout source) == Ok(None)
+            assert source.calls == 5
+    for i in range(1 as UInt[64], first.byte_length()):
+        var source = Feed([last + first[:i]])
+        var frames = decoder_Message().records()
+        assert frames.read(inout source) == Ok(Some((Message(66, 0), b"")))
+        assert source.calls == 1
+        val missing = if i < 4:
+            Truncated.Header(i)
+        else:
+            Truncated.Body(i - 4, 3)
+        val fault = FrameReadError::[Text, MessageReadError].Incomplete(missing)
+        assert frames.read(inout source) == Err(fault)
+        assert frames.read(inout source) == Err(fault)
+        assert frames.take_buffered() == first[:i]
+        assert frames.read(inout source) == Ok(None)
+        assert source.calls == 2
+
+    var partial = decoder_Message()
+    assert partial.push(first[:2]) == Ok(None)
+    var resumed = partial.records()
+    var retry = Feed([first[2:5], first[5:] + last], 2)
+    assert resumed.read(inout retry) == Err(FrameReadError::[Text, MessageReadError].Read("again"))
+    assert resumed.read(inout retry) == Ok(Some((Message(65, 3), b"abc")))
+    assert resumed.take_buffered() == last
+    assert partial.finish() == Err(Truncated.Header(2))
+    assert partial.take_buffered() == first[:2]
+    assert partial.finish() == Ok(())
+
+    var corrupt = Feed([last + b"X", b"Zrest", first])
+    var records = decoder_Message().records()
+    assert records.read(inout corrupt) == Ok(Some((Message(66, 0), b"")))
+    val bad = HeaderError::[MessageReadError].Parse(MessageReadError.BadMagic)
+    assert records.read(inout corrupt) == Err(FrameReadError::[Text, MessageReadError].Decode(bad))
+    assert records.read(inout corrupt) == Err(FrameReadError::[Text, MessageReadError].Decode(bad))
+    assert corrupt.calls == 2
+    assert records.take_buffered() == b"XZrest"
+    assert records.read(inout corrupt) == Ok(Some((Message(65, 3), b"abc")))
+    return Ok(ExitStatus(0))

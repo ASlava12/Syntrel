@@ -27,6 +27,20 @@ with tempfile.TemporaryDirectory() as work:
     source, app = root / "reader.lsyn", root / "app"
     modes((Path(__file__).parent / "fixtures" / "reader_frames.lsyn").read_text(), [(b"",)])
     modes((Path(__file__).parent / "fixtures" / "reader_records.lsyn").read_text(), [(b"",)])
+    for name in ("header_records", "reader_finish"):
+        modes((Path(__file__).parent / "fixtures" / (name + ".lsyn")).read_text(), [(b"",)])
+    # Exercise lexical stdin ownership and EOF propagation through the entry point.
+    demo = Path(__file__).resolve().parents[2] / "examples/protocol/read_frames.lsyn"
+    run([cli, "build", "-O2", demo, app])
+    sample = b"\x01\x00\x03a\x00b\x02\x00\x01!\x01\x00\x00"
+    for command in ([cli, "start", demo], [cli, "start-jit", demo], [app]):
+        run(command)
+        run(command, sample * 64, out=b"a\x00b" * 64)
+        for tail, reason in [(b"\x01", b"Incomplete"), (b"\x01\x00\x02x", b"Incomplete"),
+                             (b"\x01\x10\x01", b"Decode")]:
+            result = subprocess.run(command, input=sample + tail, capture_output=True, timeout=25)
+            assert result.returncode == 1 and result.stdout == b"a\x00b", result
+            assert b"FrameReadError" in result.stderr and reason in result.stderr, result
     # Independent byte-order oracle, including nonstandard widths and leading zeros.
     expected = bytearray()
     for width in range(1, 9):
@@ -94,6 +108,30 @@ function main() -> Result[Unit]:
             stdout.write_bytes(item + b"\n")?
     return Ok(())
 '''.replace("PATH", str(binary)), [(b"", 0, data.replace(b"\r\n", b"\n"))])
+    # Typed frame reader. The wire size includes the header itself.
+    messages = [b"", b"xyz", bytes(range(256)), b"\x00"] * 2
+    binary.write_bytes(b"".join((len(body) + 3).to_bytes(2, "big") + bytes([i]) + body
+                                for i, body in enumerate(messages)))
+    modes(r'''@derive(BinaryHeader)
+struct Envelope:
+    @frame_length
+    total: UInt[16]
+    kind: UInt[8]
+
+@entry
+function main() -> Result[Unit]:
+    for width in [1 as UInt[64], 2, 5, 23, 4096]:
+        var frames = decoder_Envelope(max_bytes = 256).records()
+        var i: UInt[8] = 0
+        with val chunks = files.chunks("PATH", width):
+            while case Some((header, body)) = frames.read(inout chunks)?:
+                assert header.kind == i
+                assert (header.total as UInt[64]) == body.byte_length() + 3
+                stdout.write_bytes(body)?
+                i += 1
+        assert i == 8
+    return Ok(())
+'''.replace("PATH", str(binary)), [(b"", 0, b"".join(messages) * 5)])
     # Feed fragments to the decoder directly and compare every frame with
     # lengths produced independently of the Syntrel reader.
     records = [b"", b"\x00\xff", bytes(range(256)), b"z", b""] * 4
