@@ -1,4 +1,4 @@
-// The framework exports only its module-specific C entry. All Syntrel
+// The library exports only its platform-specific entry points. All Syntrel
 // runtime symbols, including the underlying packed entry, stay private.
 #include "lang/execution_limits.hpp"
 #include "lang/native_abi.h"

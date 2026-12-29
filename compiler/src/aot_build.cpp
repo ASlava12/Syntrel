@@ -9,7 +9,7 @@
 #include "component_internal.hpp"
 #include "native_call.hpp"
 #include "object_targets.hpp"
-#include "xcframework.hpp"
+#include "mobile.hpp"
 #include <llvm/Object/ArchiveWriter.h>
 #include <llvm/Object/Archive.h>
 #include <algorithm>
@@ -201,36 +201,6 @@ std::optional<std::uint64_t> measured_size(const fs::path& path) {
     if (ec) return {};
     return size;
 }
-// Prefer an explicitly selected NDK. Never silently substitute the host
-// compiler or a different installed version when that selection is invalid.
-std::string android_driver(const llvm::Triple& target) {
-    std::string name;
-    switch (target.getArch()) {
-    case llvm::Triple::x86: name="i686-linux-android"; break;
-    case llvm::Triple::x86_64: name="x86_64-linux-android"; break;
-    case llvm::Triple::arm: name="armv7a-linux-androideabi"; break;
-    case llvm::Triple::aarch64: name="aarch64-linux-android"; break;
-    default: throw Diagnostic("E_TARGET","unsupported Android architecture: "+target.str());
-    }
-    name+="24-clang++";
-    for (auto key:{"ANDROID_NDK_HOME","ANDROID_NDK_ROOT"}) {
-        const char* root=std::getenv(key);
-        if (!root || !*root) continue;
-#ifdef __APPLE__
-        constexpr auto host="darwin-x86_64";
-#else
-        constexpr auto host="linux-x86_64";
-#endif
-        auto path=fs::path(root)/"toolchains/llvm/prebuilt"/host/"bin"/name;
-        std::error_code ec;
-        if (!fs::is_regular_file(path,ec) || !llvm::sys::fs::can_execute(path.string()))
-            throw Diagnostic("E_TOOLCHAIN",std::string(key)+" does not provide "+path.string());
-        return path.string();
-    }
-    if (auto driver=llvm::sys::findProgramByName(name)) return *driver;
-    throw Diagnostic("E_TOOLCHAIN","set ANDROID_NDK_HOME or put "+name+" on PATH");
-}
-
 std::vector<std::string> openbsd_driver(const llvm::Triple& target) {
     const char* root=std::getenv("OPENBSD_SYSROOT");
     if (!root || !*root)
@@ -297,7 +267,7 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     } else if (openbsd) {
         args=openbsd_driver(target);
     } else if (android) {
-        args={android_driver(target),"-D_FILE_OFFSET_BITS=64"};
+        args={detail::android_driver(target),"-D_FILE_OFFSET_BITS=64"};
     } else {
         auto zig=llvm::sys::findProgramByName("zig");
         if (!zig) throw Diagnostic("E_TOOLCHAIN","cross-build requires zig on PATH");
@@ -814,7 +784,7 @@ void check_client_link(const VerifiedModule& module,const SourceProject& project
     TemporaryLink scratch(parent);
     build_executable(module,project,source,scratch.path("client").string());
 }
-void build_xcframework(const VerifiedModule& module,std::string_view entry,const std::string& destination) {
+void build_mobile(bool android,const VerifiedModule& module,std::string_view entry,const std::string& destination) {
 #ifdef LANG_INSTALLED_SDK
     const auto kit=sdk_root()/"share/syntrel/compiler";
 #else
@@ -822,7 +792,7 @@ void build_xcframework(const VerifiedModule& module,std::string_view entry,const
 #endif
     const auto output=fs::absolute(destination);
     TemporaryLink temp(output.parent_path());
-    detail::package_ios(module,entry,kit,temp.path("ios"),output);
+    detail::package_mobile(android,module,entry,kit,temp.path("mobile"),output);
 }
 void build_component(const VerifiedModule& module,std::string_view name,ProcessSource source,
                      const std::string& destination,bool trace) {

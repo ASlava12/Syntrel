@@ -67,6 +67,9 @@ OmniOS. Для [AIX](examples/portable/README.md#aix-на-powerpc-64) прове
 на 9front AMD64 и 386. На [macOS](examples/portable/README.md#приложения-для-macos)
 проверена сборка универсальных приложений. Обе версии Edge и KV прошли
 проверки на Apple Silicon, x86_64 через Rosetta.
+Для [Android](examples/portable/README.md#приложение-android-на-kotlin) проверена
+сборка AAR для четырёх ABI. Kotlin-приложение и Java-клиент запущены на
+эмуляторе Android 15 arm64. Остаются другие ABI и физические устройства.
 Для [iOS](examples/portable/README.md#приложение-ios-на-swiftui) проверены
 линковка Swift для устройства и симулятора и запуск на симуляторе arm64.
 Предстоит проверка на физическом iPhone. [Профили BSD](examples/portable/README.md#объекты-для-bsd)

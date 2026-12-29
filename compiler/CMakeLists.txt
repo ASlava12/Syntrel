@@ -105,7 +105,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_options(lang_bundle_launcher PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-add_library(lang_cli OBJECT src/cli.cpp src/xcframework.cpp src/package.cpp src/git_sources.cpp src/package_version.cpp src/package_lock.cpp src/release.cpp src/session_resources.cpp src/repl_editor.cpp src/link_snapshot.cpp src/source_project.cpp)
+add_library(lang_cli OBJECT src/cli.cpp src/mobile.cpp src/package.cpp src/git_sources.cpp src/package_version.cpp src/package_lock.cpp src/release.cpp src/session_resources.cpp src/repl_editor.cpp src/link_snapshot.cpp src/source_project.cpp)
 target_link_libraries(lang_cli PUBLIC lang_jit)
 target_compile_options(lang_cli PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(syntrel src/aot_build.cpp)
@@ -293,7 +293,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         include/lang/tcp.hpp include/lang/decimal.hpp include/lang/execution_limits.hpp
         include/lang/sequence.hpp include/lang/utf8.hpp include/lang/json_string.hpp include/lang/list_summary.hpp
         DESTINATION ${kit}/include/lang COMPONENT SDK)
-    install(FILES runtime/ios_entry.cpp runtime/child_process.cpp runtime/float.cpp runtime/float_power.cpp runtime/float_text.cpp
+    install(FILES runtime/android_entry.cpp runtime/mobile_entry.cpp runtime/child_process.cpp runtime/float.cpp runtime/float_power.cpp runtime/float_text.cpp
         DESTINATION ${kit}/runtime COMPONENT SDK)
     install(FILES include/lang/child_process.h include/lang/child_process.hpp include/lang/float_runtime.h
         include/lang/float_spelling.hpp DESTINATION ${kit}/include/lang COMPONENT SDK)
@@ -312,6 +312,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES "${PROJECT_SOURCE_DIR}/examples/working/fixed_add.lsyn"
         "${PROJECT_SOURCE_DIR}/examples/portable/ContentView.swift"
         "${PROJECT_SOURCE_DIR}/examples/portable/ios.swift"
+        "${PROJECT_SOURCE_DIR}/examples/portable/MainActivity.kt"
         "${PROJECT_SOURCE_DIR}/examples/portable/wasm.mjs"
         "${PROJECT_SOURCE_DIR}/examples/portable/driver.c"
         "${PROJECT_SOURCE_DIR}/examples/portable/README.md"

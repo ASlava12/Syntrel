@@ -754,6 +754,15 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_object_targets COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_object_targets.py" "$<TARGET_FILE:syntrel>" "${SYNTREL_MIPS}" "${SYNTREL_ARM}" ${SYNTREL_EXTRA_TARGETS})
     set_tests_properties(cli_object_targets PROPERTIES TIMEOUT 90)
+    if(SYNTREL_ARM AND (DEFINED ENV{ANDROID_NDK_HOME} OR DEFINED ENV{ANDROID_NDK_ROOT}))
+        find_program(AAR_JAVAC javac)
+        find_program(AAR_JAR jar)
+        if(AAR_JAVAC AND AAR_JAR)
+            add_test(NAME cli_aar COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/cli_aar.py" "$<TARGET_FILE:syntrel>")
+            set_tests_properties(cli_aar PROPERTIES TIMEOUT 360)
+        endif()
+    endif()
     if(APPLE)
         add_test(NAME cli_macos COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/cli_macos.py" "$<TARGET_FILE:syntrel>")

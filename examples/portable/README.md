@@ -45,6 +45,58 @@ sh compiler/tests/macos_process.sh build-lsyn/compiler/syntrel arm64 x86_64
 только локальный адрес. Проверка x86_64 через Rosetta не измеряет скорость
 на физическом Mac с Intel.
 
+## Приложение Android на Kotlin
+
+Вызовем [add](../working/fixed_add.lsyn) из Android Activity. Нужны
+Android NDK (проверено с r28c), JDK 17 или 21 с `javac` и `jar` в PATH
+и сборка Syntrel с LLVM для ARM, AArch64 и X86.
+
+1. Укажите путь к установленной версии NDK. Из корня репозитория выполните
+
+   ```sh
+   export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+   syntrel build-aar examples/working/fixed_add.lsyn add MathCore.aar
+   ```
+
+   В установленном SDK можно перейти в `share/syntrel/examples/portable`
+   и передать `fixed_add.lsyn` без пути. Имя файла задаёт класс
+   `org.syntrel.MathCore`. Для каждой функции выберите отдельное имя класса.
+
+2. Создайте проект Android с Kotlin и минимальным API 24 или выше.
+   Скопируйте архив в `app/libs`. Добавьте в `app/build.gradle.kts`
+
+   ```kotlin
+   dependencies {
+       implementation(files("libs/MathCore.aar"))
+   }
+   ```
+
+3. Замените код стартовой Activity на [MainActivity.kt](MainActivity.kt).
+   Подставьте имя пакета вашего приложения в первой строке. Запустите
+   приложение. На экране появится `42`. Введите `2147483647` и `1`,
+   нажмите **Add with Syntrel**. Ожидается `Int32 overflow`.
+
+В Kotlin и Java метод `MathCore.call(input, output)` принимает два разных
+массива байтов. В этом примере вход содержит два Int32 подряд, выход
+занимает четыре байта. Порядок байтов — от младшего к старшему.
+Читайте результат только при статусе `MathCore.OK`. При ошибке содержимое
+выходного массива сохраняется. Для явных лимитов используйте
+`MathCore.limited(input, output, steps, depth, site)`, где `steps` и
+`depth` — неотрицательные Long, а `site` — IntArray(1) для номера
+места ошибки. Ноль шагов означает нулевой бюджет.
+
+Для проверки из репозитория укажите запущенный эмулятор из `adb devices`
+и добавьте `adb` и `d8` из Android SDK в PATH.
+
+```sh
+python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emulator-5554
+```
+
+Без `--emulator` тест собирает три AAR, проверяет четыре архитектуры
+в каждом архиве и компилирует Java-клиент без обращения к устройствам.
+Как и в iOS, доступны вычислительные функции без консоли, файлов,
+задач, запуска процессов и TCP. Долгие вызовы выполняйте вне потока UI.
+
 ## Приложение iOS на SwiftUI
 
 Соберём приложение для iOS 15 и новее. SwiftUI отвечает за поля ввода и
