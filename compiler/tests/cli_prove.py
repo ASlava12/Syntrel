@@ -1074,6 +1074,27 @@ function locate(n: Int, pos: Int) -> Int:
     check(witness.replace("    return pos", "    ensures pos == 0\n    return pos"),
           "locate", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(all_numbers.replace("0 <= i and i < result", "iter.any(range(n), j => j == i)"), "test", "PROVED")
+    # The index is inferred from a comparison. Neither a fractional
+    # crossing nor facts from a failing predicate path establish a match.
+    affine = witness.replace("0 <= pos and pos < n", "n >= 4").replace("i == result", "i == n - 2")
+    for condition in ("i == n - 2", "n - i == 2", "2 * i == 2 * n - 4", "i + 2 == n",
+                      "2 * i > 2 * n - 5 and i < n - 1", "2 * i < 2 * n - 3 and i > n - 3",
+                      "i > n - 3 and i < n - 1", "i == n - 2 or i == n"):
+        check(affine.replace("i == n - 2", condition), "locate", "PROVED")
+    check(affine.replace("iter.any", "not iter.all").replace("i ==", "i !="), "locate", "PROVED")
+    check(affine.replace("range(n)", "range(n, 0, -1)"), "locate", "PROVED")
+    check(affine.replace("iter.any(range(n), i => i == n - 2)",
+                         "iter.all(range(n), i => iter.any(range(n), j => j == n - i - 1))"), "locate", "PROVED")
+    for condition in ("2 * i == 2 * n - 3", "i == n - 2 and i < 0", "i == n + 2", "i == n - 5"):
+        check(affine.replace("i == n - 2", condition), "locate", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # At n=255 the forward search stops at 253. In reverse it fails
+    # before the match. The mathematical hint never excuses an overflow.
+    checked = affine.replace("Int", "UInt[8]").replace("i == n - 2", "i + 2 == n")
+    check(checked, "locate", "PROVED")
+    check(checked.replace("range(n)", "range(n, 0, -1)"), "locate", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(checked.replace("i + 2 == n", "i + 2 == n + 1"), "locate", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(checked.replace("i + 2 == n", "i - 2 == n - 4"), "locate", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+
     limited = """from std import iter
 
 function at_four(i: Int) -> Bool:

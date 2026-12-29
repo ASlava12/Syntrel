@@ -125,6 +125,19 @@ function main():
     run(app)
     build(witness.replace("i == result", "i == n"), 0)
     run(app, error="E_POSTCONDITION")
+    inferred = witness.replace("0 <= pos and pos < n", "n >= 4").replace("i == result", "i == n - 2")
+    build(inferred, 1, "--steps", "1000")
+    run(app)
+    build(inferred.replace("i == n - 2", "2 * i == 2 * n - 3"), 0)
+    run(app, error="E_POSTCONDITION")
+    checked = inferred.replace("Int", "UInt[8]").replace("i == n - 2", "i + 2 == n")
+    checked = checked.replace("10000", "255").replace("5555", "0")
+    build(checked, 1)
+    run(app)
+    build(checked.replace("range(n)", "range(n, 0, -1)"), 0)
+    run(app, error="E_OVERFLOW")
+    build(checked.replace("i + 2 == n", "i - 2 == n - 4"), 0)
+    run(app, error="E_OVERFLOW")
     limited = """from std import iter
 
 function at_four(i: Int) -> Bool:

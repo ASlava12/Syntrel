@@ -309,6 +309,16 @@ def smoke(root, work):
     assert not run(prefix_app).stdout
     place_src.write_text(place_code.replace("    return out", "    out[pos] = 0\n    return out"), encoding="utf-8")
     assert b"E_POSTCONDITION" in run(cli, "prove", place_src, "place", status=1).stderr
+    window_lesson = guide.split("### Как порядок поиска влияет на безопасность", 1)[1]
+    window_code = re.search(r"^```text\n(.*?)^```$", window_lesson, re.MULTILINE | re.DOTALL)[1]
+    window_src = work / "window.lsyn"
+    window_src.write_text(window_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", window_src, "check_window").stdout
+    assert b"removed: 0" in run(cli, "build", "--elide-proven", window_src, prefix_app).stdout
+    assert not run(prefix_app).stdout
+    window_src.write_text(window_code.replace("range(size)", "range(size, 0, -1)"), encoding="utf-8")
+    assert b"(255): E_OVERFLOW" in run(cli, "prove", window_src, "check_window", status=1).stderr
+    assert b"E_OVERFLOW" in run(cli, "start", window_src, status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

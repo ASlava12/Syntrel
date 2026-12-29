@@ -70,6 +70,13 @@ struct Ring {
     }
 };
 
+Int floor_div(const Int& x,const Int& positive) {
+    need(positive.isStrictlyPositive());
+    auto q=x.sdiv(positive);
+    if (x.isNegative() && !x.srem(positive).isZero()) --q;
+    return q;
+}
+
 // A row means p >= 0. Positive combinations and integral rounding
 // preserve every integer solution. A negative constant proves
 // inconsistency. Surviving projection alone never proves feasibility.
@@ -102,12 +109,6 @@ class LinearSystem {
             need(!overflow);
         }
         return result;
-    }
-    static Int floor_div(const Int& x,const Int& positive) {
-        need(positive.isStrictlyPositive());
-        auto q=x.sdiv(positive);
-        if (x.isNegative() && !x.srem(positive).isZero()) --q;
-        return q;
     }
     static void normalize(Poly& row) {
         // If every variable coefficient is divisible by d, the variable
@@ -356,7 +357,7 @@ struct Residue {
     Poly period;
     bool operator==(const Residue&) const = default;
 };
-enum class Kind { Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
+enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -652,10 +653,95 @@ class Induction:Ring {
         need(nonnegative(sub({},test.value),phase,guard));
         return false;
     }
+    struct Witnesses {
+        unsigned index;
+        std::vector<Poly> positions{};
+        bool full() const {return positions.size()>=16;}
+        void suggest(const Poly& value) {
+            if (!full() && std::find(positions.begin(),positions.end(),value)==positions.end())
+                positions.push_back(value);
+        }
+        // For a*i + rest > 0, the transition in sign(a)*i is between
+        // floor(-rest/abs(a)) and its successor. Only the constant may
+        // need rounding. Every proposed position must be integer-valued.
+        void comparison(const Symbol& test,unsigned& fuel) {
+            if (full() || (test.kind!=Kind::Order && test.kind!=Kind::Equality && test.kind!=Kind::NotEqual))
+                return;
+            auto slope=test.value.find({index});
+            if (slope==test.value.end() || slope->second.isMinSignedValue()) return;
+            const auto divisor=slope->second.abs();
+            const bool reverse=slope->second.isNegative();
+            Poly position;
+            Int offset(width,0);
+            for (const auto& [key,v]:test.value) {
+                if (!fuel) return;
+                --fuel;
+                if (key.size()>1 || !v.isSignedIntN(width-3)) return;
+                if (key.empty()) {
+                    if (test.kind!=Kind::Order && !v.srem(divisor).isZero()) return;
+                    offset=floor_div(-v,divisor);
+                } else if (key.front()!=index) {
+                    if (key.front()>index || !v.srem(divisor).isZero()) return;
+                    auto q=v.sdiv(divisor);
+                    position.emplace(key,(reverse?q:-q).shl(1));
+                }
+            }
+            auto offer=[&](const Int& x) {
+                if (x.isZero()) position.erase(Monomial{});
+                else position[Monomial{}]=(reverse?-x:x).shl(1);
+                suggest(position);
+            };
+            offer(offset);
+            if (test.kind==Kind::Order) offer(offset+1);
+        }
+    };
+    // Mathematical expression only. The proof must also establish that
+    // each integer result fits its MIR type before accepting the block.
+    Symbol expression(Op op,const Poly& lhs,const Poly& rhs) {
+        if (is_ordering(op)) {
+            // Store every order test as a strict positive difference.
+            auto gap=(op==Op::Less || op==Op::LessEqual)?sub(rhs,lhs):sub(lhs,rhs);
+            if (op==Op::LessEqual || op==Op::GreaterEqual) gap=add(gap,number(1));
+            return {Kind::Order,std::move(gap)};
+        }
+        if (op==Op::Equal || op==Op::NotEqual)
+            return {op==Op::Equal?Kind::Equality:Kind::NotEqual,sub(lhs,rhs)};
+        need(op==Op::Add || op==Op::Sub || op==Op::Mul);
+        return {Kind::Integer,op==Op::Mul?mul(lhs,rhs):add(lhs,rhs,op==Op::Sub)};
+    }
+    // A checked operation can overflow *after* a match. Recover a hint
+    // from the failed block using mathematical arithmetic in a discarded
+    // state. This path always fails the original proof attempt.
+    void recover_hint(std::span<const Instruction> code,State& state,Witnesses& hints) {
+        for (const auto& inst:code) {
+            need(fuel);
+            --fuel;
+            if (state.contains(inst.result.id)) continue;
+            auto id=inst.result.id;
+            if (inst.op==Op::Constant) {
+                state.emplace(id,Symbol{Kind::Integer,literal(*inst.literal)});
+                continue;
+            }
+            need(!inst.operands.empty());
+            const auto& lhs=integer(get(state,inst.operands[0]));
+            if (inst.op==Op::Neg) {
+                state.emplace(id,Symbol{Kind::Integer,sub({},lhs)});
+                continue;
+            }
+            need(inst.literal || inst.operands.size()==2);
+            auto rhs=inst.literal?literal(*inst.literal):integer(get(state,inst.operands[1]));
+            auto value=expression(inst.op,lhs,rhs);
+            if (value.kind!=Kind::Integer) {
+                hints.comparison(value,fuel);
+                return;
+            }
+            state.emplace(id,std::move(value));
+        }
+    }
     // Check the predicate on every feasible branch, including short
     // circuit expressions. The prefix before a witness only needs safety.
     void check_predicate(const Function& target,const State& args,BlockId id,State state,unsigned depth,
-                         std::optional<bool> expected) {
+                         std::optional<bool> expected,Witnesses* hints) {
         need(++visits<=128);
         const auto& block=target.blocks[id];
         const auto& exit=block.exit;
@@ -666,7 +752,14 @@ class Induction:Ring {
         if (!expected && exit.kind==ExitKind::Return && !code.empty() &&
             exit.value==code.back().result.id && (code.back().op==Op::Equal || code.back().op==Op::NotEqual))
             code=code.first(code.size()-1);
-        execute(code,state,Phase::Entry,nullptr,depth);
+        try {
+            execute(code,state,Phase::Entry,nullptr,depth);
+        } catch (const Unsupported&) {
+            if (hints) recover_hint(code,state,*hints);
+            throw;
+        }
+        if (hints && (exit.kind==ExitKind::Branch || exit.kind==ExitKind::Return))
+            hints->comparison(get(state,*exit.value),fuel);
         if (exit.kind==ExitKind::Return) {
             if (expected) need(decide(get(state,*exit.value),Phase::Entry,nullptr)==*expected);
             return;
@@ -674,7 +767,7 @@ class Induction:Ring {
         need(exit.kind==ExitKind::Jump || exit.kind==ExitKind::Branch);
         auto follow=[&](bool truth) {
             const auto& edge=exit.edges[truth?0:1];
-            check_predicate(target,args,edge.target,bind(target,args,edge,state),depth,expected);
+            check_predicate(target,args,edge.target,bind(target,args,edge,state),depth,expected,hints);
             return true;
         };
         if (exit.kind==ExitKind::Jump) follow(true);
@@ -687,10 +780,11 @@ class Induction:Ring {
         const auto& target=*closure.fn;
         need(target.visible_parameter_count()==1 && target.result.kind==TypeKind::Bool);
         const auto saved=bounds;
-        auto check=[&](const Poly& position,std::optional<bool> expected) {
+        Witnesses candidates{static_cast<unsigned>(fn.parameters.size()+2+depth)};
+        auto check=[&](const Poly& position,std::optional<bool> expected,Witnesses* hints=nullptr) {
             State args=closure.captures;
             args.emplace(target.parameters.front().id,Symbol{Kind::Integer,position});
-            check_predicate(target,args,0,args,depth+2,expected);
+            check_predicate(target,args,0,args,depth+2,expected,hints);
         };
         auto gap=[&](const Poly& from,const Poly& to) {
             return cursor.stride==1?sub(to,from):sub(from,to);
@@ -698,12 +792,12 @@ class Induction:Ring {
         // A fresh index for each nesting level, distinct from loop counters.
         auto prefix=[&](const Poly& stop,std::optional<bool> expected) {
             if (stop==cursor.value) return;
-            auto index=variable(fn.parameters.size()+2+depth);
+            auto index=variable(candidates.index);
             try {
                 bounds.assume(gap(cursor.value,index),fuel);
                 bounds.assume(sub(gap(index,stop),number(1)),fuel);
             } catch (const Excluded&) {return;}
-            if (bounds.feasible(*this)) check(index,expected);
+            if (bounds.feasible(*this)) check(index,expected,expected?&candidates:nullptr);
         };
         try {
             prefix(cursor.stop,identity);
@@ -716,38 +810,33 @@ class Induction:Ring {
         // A short-circuit result needs a reachable witness. Candidate
         // expressions are hints only. Verify membership, the result there,
         // and safety at every earlier position under the original facts.
-        std::vector<Poly> candidates;
-        auto suggest=[&](const Poly& value) {
-            if (candidates.size()<16 && std::find(candidates.begin(),candidates.end(),value)==candidates.end())
-                candidates.push_back(value);
-        };
-        suggest(cursor.value);
-        suggest(sub(cursor.stop,number(cursor.stride)));
+        candidates.suggest(cursor.value);
+        candidates.suggest(sub(cursor.stop,number(cursor.stride)));
         for (const auto& [id,capture]:closure.captures) {
-            if (capture.kind==Kind::Integer) suggest(capture.value);
+            if (capture.kind==Kind::Integer) candidates.suggest(capture.value);
             if (capture.kind!=Kind::Array) continue;
             // A recent store suggests a position, never a fact about
             // the final contents. Reads still resolve all later writes.
             auto version=capture.version;
-            while (candidates.size()<16 && writes.contains(version)) {
+            while (!candidates.full() && writes.contains(version)) {
                 need(fuel);
                 --fuel;
                 const auto& write=writes.at(version);
-                if (write.index.kind==Kind::Integer && !write.length) suggest(write.index.value);
+                if (write.index.kind==Kind::Integer && !write.length) candidates.suggest(write.index.value);
                 version=write.previous;
             }
         }
         for (const auto& block:target.blocks) {
-            if (candidates.size()==16) break;
+            if (candidates.full()) break;
             for (const auto& inst:block.instructions) {
-                if (candidates.size()==16) break;
+                if (candidates.full()) break;
                 need(fuel);
                 --fuel;
                 if (inst.literal && inst.literal->type.is_integer() && inst.literal->bits.getBitWidth()<width)
-                    suggest(literal(*inst.literal));
+                    candidates.suggest(literal(*inst.literal));
             }
         }
-        for (const auto& position:candidates) {
+        for (const auto& position:candidates.positions) {
             if (!nonnegative(gap(cursor.value,position),Phase::Entry,nullptr) ||
                 !nonnegative(sub(gap(position,cursor.stop),number(1)),Phase::Entry,nullptr)) continue;
             try {
@@ -815,7 +904,8 @@ class Induction:Ring {
                 continue;
             }
             if (op==Op::Constant) {
-                if (inst.result.type.kind==TypeKind::Bool)
+                if (inst.result.type.kind==TypeKind::Unit) put({Kind::Unit,{}});
+                else if (inst.result.type.kind==TypeKind::Bool)
                     put({Kind::Order,number(!inst.literal->bits.isZero())});
                 else put({Kind::Integer,literal(*inst.literal)});
                 continue;
@@ -920,17 +1010,11 @@ class Induction:Ring {
                 if (check_paths && op==Op::Mod) {
                     need(nonnegative(sub(rhs,number(1)),phase,guard));
                     put(remainder(lhs,rhs));
-                } else if (is_ordering(op)) {
-                    // Store every order test as a strict positive difference.
-                    auto gap=(op==Op::Less || op==Op::LessEqual)?sub(rhs,lhs):sub(lhs,rhs);
-                    if (op==Op::LessEqual || op==Op::GreaterEqual) gap=add(gap,number(1));
-                    put({Kind::Order,std::move(gap)});
-                } else if (op==Op::Equal || op==Op::NotEqual) {
-                    put({op==Op::Equal?Kind::Equality:Kind::NotEqual,sub(lhs,rhs)});
                 } else {
-                    need(op==Op::Add || op==Op::Sub || op==Op::Mul);
-                    auto result=op==Op::Mul?mul(lhs,rhs):add(lhs,rhs,op==Op::Sub);
-                    put(arithmetic(inst.result.type,std::move(result),phase,guard));
+                    auto value=expression(op,lhs,rhs);
+                    if (value.kind==Kind::Integer)
+                        value=arithmetic(inst.result.type,std::move(value.value),phase,guard);
+                    put(std::move(value));
                 }
             }
         }
