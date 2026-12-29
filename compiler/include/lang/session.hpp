@@ -7,6 +7,7 @@ namespace lang {
 
 namespace detail {
 class TypeArchive;
+class InstructionArchive;
 struct QueryKey {
     std::string bytes;
     std::vector<Value> backed;
@@ -88,6 +89,7 @@ private:
         // Ordered like specializations. Zero denotes an ordinary request,
         // other values index shared blocks starting at one.
         std::vector<std::size_t> packed_arguments{};
+        std::shared_ptr<const detail::InstructionArchive> instructions{};
     };
     using Entries = std::list<Entry>;
     SessionLimits limits_;

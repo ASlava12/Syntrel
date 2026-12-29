@@ -64,6 +64,11 @@ public:
             walk.push(v->elements);
         }
     }
+    void instruction_data(const auto& inst) {
+        capacity(inst.task_callees);
+        for (const auto& target:inst.task_callees) string(target);
+        capacity(inst.operands); capacity(inst.transferred); string(inst.callee); string(inst.diagnostic); span(inst.span);
+    }
     void function(const Function& f) {
         string(f.name); span(f.span); capacity(f.parameters); capacity(f.blocks);
         type(f.result); capacity(f.borrowed_parameters); capacity(f.take_parameters); capacity(f.inout_parameters);capacity(f.share_parameters);
@@ -75,9 +80,7 @@ public:
             capacity(block.parameters); capacity(block.instructions); capacity(block.releases);
             for (const auto& p:block.parameters) type(p.type);
             for (const auto& inst : block.instructions) {
-                capacity(inst.task_callees);
-                for (const auto& target:inst.task_callees) string(target);
-                capacity(inst.operands); capacity(inst.transferred); string(inst.callee); string(inst.diagnostic); span(inst.span);
+                instruction_data(inst);
                 type(inst.result.type);
                 if (inst.literal) value(*inst.literal);
             }

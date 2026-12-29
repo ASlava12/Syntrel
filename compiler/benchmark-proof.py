@@ -1,6 +1,7 @@
 """Measure standalone check/prove and a persistent check session after single-field edits."""
 import argparse
 import csv
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -104,6 +105,44 @@ def compare(cli, reference, helper, root, repeat, case, writer):
             raise RuntimeError((name, outputs))
 
 
+def compare_session(cli, reference, root, repeat, case, writer):
+    name = case[0]
+    env, source, versions = setup(root, *case)
+    for mib, options in ((8, []), (32, ["--cache-bytes", "33554432"])):
+        with ExitStack() as stack:
+            sessions = {}
+            previous = {}
+            for tag, tool in (("before", reference), ("after", cli)):
+                proc = stack.enter_context(subprocess.Popen(
+                    [tool, "check", "--session", *options, source], cwd=root, env=env,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+                sessions[tag] = proc
+                previous[tag] = session_check(proc, first=True)
+            for cycle, version, edit in schedule(source, versions, repeat):
+                tags = ["before", "after"]
+                if (cycle + version + edit) % 2:
+                    tags.reverse()
+                for tag in tags:
+                    sample = session_check(sessions[tag])
+                    writes = sample["os_write_bytes"]
+                    if writes is None or previous[tag]["os_write_bytes"] is None:
+                        raise RuntimeError("session write counter unavailable")
+                    if sample["cache_bytes"] > mib * 2**20:
+                        raise RuntimeError("cache budget exceeded")
+                    if cycle:
+                        writer.writerow([name, mib, cycle, version, edit, tag, sample["ms"],
+                                         sample["peak_bytes"], writes - previous[tag]["os_write_bytes"],
+                                         sample["cache_bytes"], sample["reused"], sample["checked"]])
+                    previous[tag] = sample
+                if len({s["checked"] + s["reused"] for s in previous.values()}) != 1:
+                    raise RuntimeError("different numbers of functions")
+            for proc in sessions.values():
+                proc.stdin.write(b":quit\n")
+                proc.stdin.flush()
+                if proc.wait(timeout=10):
+                    raise RuntimeError("check session failed")
+
+
 def run(cli, helper, root, repeat, name, path, old, new):
     env, source, versions = setup(root, name, path, old, new)
     baseline = snapshot(root)
@@ -148,6 +187,8 @@ def main():
     output.add_argument("--samples", action="store_true")
     output.add_argument("--compare-prove", type=Path, metavar="REFERENCE",
                         help="alternate prove with a reference compiler and emit paired CSV")
+    output.add_argument("--compare-session", type=Path, metavar="REFERENCE",
+                        help="compare two live check sessions on identical edits and emit paired CSV")
     args = parser.parse_args()
     if args.repeat < 1 or sys.platform not in ("darwin", "linux"):
         parser.error("requires macOS or Linux and a positive repeat count")
@@ -163,6 +204,14 @@ def main():
         if not sample["os_write_bytes"]:
             raise RuntimeError("control write invisible to OS counter; choose a disk-backed TMPDIR")
         metadata = json.dumps(dict(system=platform.platform(), repeat=args.repeat, control=sample))
+        if args.compare_session:
+            print(metadata, file=sys.stderr)
+            writer = csv.writer(sys.stdout, lineterminator="\n")
+            writer.writerow("schema mib cycle version edited compiler ms peak_bytes os_write_bytes cache_bytes reused checked".split())
+            for case in CASES:
+                compare_session(args.cli.resolve(), args.compare_session.resolve(), root / case[0],
+                                args.repeat, case, writer)
+            return
         if args.compare_prove:
             print(metadata, file=sys.stderr)
             writer = csv.writer(sys.stdout, lineterminator="\n")

@@ -4,6 +4,7 @@
 #include "mir_sites.hpp"
 #include "session_key.hpp"
 #include "session_types.hpp"
+#include "session_instructions.hpp"
 
 #include <algorithm>
 #include <set>
@@ -277,20 +278,37 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
         // Charge the retained copies. Spare capacity in the live module is
         // not part of this cache and must not reject an exact fit.
         entry.registers=detail::pack_register_types(functions,limits_.cache_bytes-charge.total());
+        if (entry.registers) charge.add(entry.registers->bytes());
+        if (charge.over_budget()) return;
+        entry.instructions=detail::InstructionArchive::pack(functions,bool(entry.registers),
+                                                            charge,limits_.cache_bytes-charge.total());
+        if (charge.over_budget()) return;
+        // The freshly lowered functions are private until verification.
+        // Set aside archived columns so copying the remaining skeleton
+        // never allocates a second array of full-size instructions.
+        std::vector<std::vector<Instruction>> blocks;
+        std::vector<Type> types;
+        if (entry.instructions) {
+            blocks.reserve(entry.instructions->blocks());
+            for (auto& fn:functions) for (auto& block:fn.blocks)
+                blocks.emplace_back().swap(block.instructions);
+        }
         if (entry.registers) {
-            charge.add(entry.registers->bytes());
-            // Copy only the MIR skeleton. These newly lowered functions are
-            // private to the unverified module; restore their original types
-            // before any further pass can observe them.
-            std::vector<Type> saved;
-            saved.reserve(entry.registers->size());
+            types.reserve(entry.registers->size()-(entry.instructions?entry.instructions->size():0));
             detail::visit_register_types(functions,[&](Type& type){
-                saved.push_back(std::exchange(type,Type{}));
+                types.push_back(std::exchange(type,Type{}));
             });
-            entry.functions.assign(functions.begin(),functions.end());
+        }
+        entry.functions.assign(functions.begin(),functions.end());
+        if (entry.registers) {
             std::size_t next=0;
-            detail::visit_register_types(functions,[&](Type& type){type=std::move(saved[next++]);});
-        } else entry.functions.assign(functions.begin(),functions.end());
+            detail::visit_register_types(functions,[&](Type& type){type=std::move(types[next++]);});
+        }
+        if (entry.instructions) {
+            std::size_t next=0;
+            for (auto& fn:functions) for (auto& block:fn.blocks)
+                blocks[next++].swap(block.instructions);
+        }
         charge.capacity(entry.functions);
         for (const auto& fn:entry.functions) {
             if (charge.over_budget()) break;
@@ -385,6 +403,7 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
                 if (event.dependency.empty()) {
                     auto offset=module.functions.size();
                     module.functions.insert(module.functions.end(),old->functions.begin(),old->functions.end());
+                    if (old->instructions) old->instructions->restore(std::span<Function>(module.functions).subspan(offset));
                     if (old->registers)
                         deferred_types.push_back({offset,old->functions.size(),old->registers});
                     entries_.splice(entries_.begin(),entries_,old);

@@ -1,4 +1,5 @@
 #include "lang/session.hpp"
+#include "../src/session_instructions.hpp"
 #include "lang/interpreter.hpp"
 #include "lang/frontend.hpp"
 #include "lang/numeric.hpp"
@@ -1256,6 +1257,93 @@ function unrelated() -> Int:
           "value and take preserve independent source contracts with identical last-use cost");
 }
 
+void packed_instructions() {
+    // Exercise every column, including metadata absent in ordinary
+    // scalar functions, and empty blocks between nonempty ones.
+    std::vector<Function> original(2);
+    for (auto& fn:original) {
+        fn.blocks.resize(3);
+        for (auto b:{0,2}) for (unsigned i=0;i<32;++i) {
+            auto& op=fn.blocks[b].instructions.emplace_back();
+            op.result={i,I};
+            op.op=i%5?Op::Add:Op::Constant;
+            if (i%5) op.operands={i-1,i-1};
+            else op.literal=number(i+b);
+            op.callee="long source function name for instruction archive";
+            op.span={"archived instruction site.lsyn",i,i+1};
+            op.index=i;
+            op.variant=i+1;
+            op.diagnostic="test diagnostic";
+            op.transferred={1};
+            op.task_callees={"first","second"};
+            op.joins.checked=3;
+        }
+    }
+    for (bool packed_types:{false,true}) {
+        auto expected=original;
+        if (packed_types) for (auto& fn:expected) for (auto& b:fn.blocks)
+            for (auto& op:b.instructions) op.result.type=Type{};
+        auto skeleton=expected;
+        detail::MIRCharge full,compact;
+        for (const auto& fn:expected) full.function(fn);
+        auto archive=detail::InstructionArchive::pack(skeleton,packed_types,compact,full.total());
+        check(skeleton==expected,"packing leaves live MIR untouched");
+        for (auto& fn:skeleton) {
+            for (auto& block:fn.blocks) std::vector<Instruction>().swap(block.instructions);
+            compact.function(fn);
+        }
+        check(archive && compact.total()<full.total(),"sparse literals save charged bytes");
+        for (int i=0;i<2;++i) {
+            auto copy=skeleton;
+            archive->restore(copy);
+            check(copy==expected,"lossless instruction replay across blocks and functions");
+        }
+        auto bypass=expected;
+        detail::MIRCharge tiny(1);
+        check(!detail::InstructionArchive::pack(bypass,packed_types,tiny,1) && bypass==expected,
+              "archive over budget leaves original instructions intact");
+    }
+}
+
+void marker_edits() {
+    // Changing only the delimiter affects both directions of the codec.
+    // Compare all instructions and relocated spans, not just hit counts.
+    CompilerSession session;
+    bool first=true;
+    for (auto marker:{"255","254","255"}) {
+        const auto text=std::string(R"LANG(@derive(BinaryHeader)
+struct Field:
+    size: UInt[8]
+    @length(size)
+    value: Bytes
+
+@derive(BinaryHeader)
+struct Packet:
+    @until()LANG")+marker+R"LANG()
+    fields: List[Field]
+    @rest
+    payload: Bytes
+)LANG";
+        auto program=frontend::parse(text,"packet.lsyn");
+        auto expected=hir::compile(program);
+        auto edited=session.compile(program);
+        check(edited.module.get()==expected.get(),"edited marker matches clean MIR");
+        if (!first) {
+            check(event(edited.report,"scan_Packet").reason==QueryReason::DefinitionChanged &&
+                  event(edited.report,"encode_Packet").reason==QueryReason::DefinitionChanged &&
+                  event(edited.report,"scan_Field").reason==QueryReason::Reused,
+                  "marker edit invalidates both codecs but keeps item scanner");
+        }
+        auto warm=session.compile(program);
+        check(!warm.report.misses && warm.module.get()==expected.get(),"marker warm replay");
+        auto shifted=frontend::parse("\n"+text,"packet.lsyn");
+        auto moved=session.compile(shifted);
+        check(moved.module.get()==hir::compile(shifted).get(),"relocated marker sites");
+        check(session.compile(program).module.get()==expected.get(),"restored marker sites");
+        first=false;
+    }
+}
+
 void packed_type_queries() {
     // Both paths through restoration must agree: the shallow repeated
     // subtrees can be copied, deeper ones stay on the explicit stack.
@@ -1891,7 +1979,7 @@ void entry_queries() {
 }
 int main() {
     try {
-        queries(); budgets(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
+        queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
         chain_queries(); module_queries(); visibility_queries(); shifted_queries(); initializer_queries();
         std::cout<<"Queries: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
