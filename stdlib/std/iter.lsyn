@@ -820,3 +820,86 @@ public function merge[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterato
 ## Merge inputs sorted by ascending key. Compute the key once per read item, left first on ties.
 public function merge_by[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[T], T, K](left: L, right: R, key: (T) -> K effects []) -> Merged[L, R, C, D, T, K]:
     return Merged::[L, R, C, D, T, K](left, right, key, (a, b) => a < b)
+
+struct MergeEntry[C, T, K]:
+    item: T
+    rank: K
+    order: UInt[64]
+    rest: C
+
+public struct MergedAll[S, C, T, K]:
+    module sources: S
+    module key: (T) -> K effects []
+    module before: (K, K) -> Bool effects []
+
+public struct MergeAllCursor[S, C, T, K]:
+    module pending: Option[S]
+    module heap: List[MergeEntry[C, T, K]]
+    module key: (T) -> K effects []
+    module before: (K, K) -> Bool effects []
+
+impl[S, C, T, K] Iterable[MergeAllCursor[S, C, T, K]] for MergedAll[S, C, T, K]:
+    function iter(self: Self) -> MergeAllCursor[S, C, T, K]:
+        return MergeAllCursor::[S, C, T, K](Some(self.sources), [], self.key, self.before)
+
+function earlier[C, T, K](a: MergeEntry[C, T, K], b: MergeEntry[C, T, K], before: (K, K) -> Bool effects []) -> Bool:
+    if before(a.rank, b.rank):
+        return true
+    if before(b.rank, a.rank):
+        return false
+    return a.order < b.order
+
+impl[S, C, T, K] Iterator[T] for MergeAllCursor[S, C, T, K]:
+    function next(self: Self) -> Option[(T, Self)]:
+        var heap = self.heap
+        var roots: UInt[64] = 1
+        if case Some(sources) = self.pending:
+            for source in sources:
+                if case Some((item, rest)) = source.iter().next():
+                    val order = heap.length()
+                    heap.append(MergeEntry(item, self.key(item), order, rest))
+            if heap.is_empty():
+                return None
+            roots = heap.length() // 2
+        else:
+            # The root was already emitted. Only now request its successor.
+            val winner = heap[0]
+            if case Some((item, rest)) = winner.rest.next():
+                heap[0] = MergeEntry(item, self.key(item), winner.order, rest)
+            else:
+                val last = heap.remove_at(heap.length() - 1)
+                if heap.is_empty():
+                    return None
+                heap[0] = last
+        # Heapify bottom-up on the first request, then repair just the root.
+        val count = heap.length()
+        while roots > 0:
+            roots -= 1
+            var i = roots
+            val entry = heap[i]
+            while i < count // 2:
+                var child = 2 * i + 1
+                if child + 1 < count and earlier(heap[child + 1], heap[child], self.before):
+                    child += 1
+                if not earlier(heap[child], entry, self.before):
+                    break
+                heap[i] = heap[child]
+                i = child
+            heap[i] = entry
+        return Some((heap[0].item, MergeAllCursor::[S, C, T, K](None, heap, self.key, self.before)))
+
+impl[S, C, T, K] Iterable[MergeAllCursor[S, C, T, K]] for MergeAllCursor[S, C, T, K]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Merge a finite set of sorted inputs on demand. Earlier sources win ties.
+public function merge_all_with[S: Iterable[O], O: Iterator[R], R: Iterable[C], C: Iterator[T], T](sources: S, before: (T, T) -> Bool effects []) -> MergedAll[S, C, T, T]:
+    return MergedAll::[S, C, T, T](sources, item => item, before)
+
+## Merge a finite set of ascending inputs on demand, preserving duplicates.
+public function merge_all[S: Iterable[O], O: Iterator[R], R: Iterable[C], C: Iterator[T], T](sources: S) -> MergedAll[S, C, T, T]:
+    return merge_all_with(sources, (a, b) => a < b)
+
+## Merge a finite set of inputs sorted by ascending key. Earlier sources win ties.
+public function merge_all_by[S: Iterable[O], O: Iterator[R], R: Iterable[C], C: Iterator[T], T, K](sources: S, key: (T) -> K effects []) -> MergedAll[S, C, T, K]:
+    return MergedAll::[S, C, T, K](sources, key, (a, b) => a < b)

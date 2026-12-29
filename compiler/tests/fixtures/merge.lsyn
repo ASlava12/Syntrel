@@ -56,3 +56,30 @@ for m in range(9):
 val evens = iter.map(range(1000000000), i => i * 2)
 val odds = iter.map(range(1000000000), i => i * 2 + 1)
 assert list.collect_up_to(iter.merge(evens, odds), 16) == list.collect(range(16))
+
+val empty: List[List[Int]] = []
+assert list.collect(iter.merge_all(empty)).is_empty()
+val blanks: List[List[Int]] = [[], [], []]
+assert list.collect(iter.merge_all(blanks)).is_empty()
+assert list.collect(iter.merge_all([[2, 2, 5]])) == [2, 2, 5]
+assert list.collect(iter.merge_all_with([[9, 7], [], [8, 7], [9, 3]], (x, y) => x > y)) == [9, 9, 8, 7, 7, 3]
+assert list.collect(iter.merge_all_by([optional, optional], x => x.value_or_else(() => 0))) == [None, None, Some(2), Some(2)]
+val probes = [Probe(0, 3), Probe(10, 11), Probe(20, 21)]
+assert list.collect_up_to(iter.merge_all(probes), 3) == [0, 1, 2]
+assert list.collect(iter.limit(iter.merge_all([Probe(0, 0)]), 0)).is_empty()
+
+val f = Event(1, "b")
+val g = Event(1, "g")
+val all = iter.merge_all_by([[a, b, d], [], [c, e], [f, g]], x => x.time)
+var multi = all.iter()
+assert iter.next(inout multi) == Some(a)
+val checkpoint = multi
+assert iter.next(inout multi) == Some(b)
+assert iter.next(inout multi) == Some(c)
+assert list.collect(multi) == [f, g, e, d]
+assert list.collect(checkpoint) == [b, c, f, g, e, d]
+assert list.collect(all) == [a, b, c, f, g, e, d]
+
+for count in range(1, 17):
+    val streams = iter.map(range(count), start => iter.map(range(1000000000), i => i * count + start))
+    assert list.collect_up_to(iter.merge_all(streams), 16) == list.collect(range(16))
