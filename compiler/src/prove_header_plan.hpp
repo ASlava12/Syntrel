@@ -20,7 +20,7 @@ struct HeaderProof {
     std::optional<ChildRecord> child{};
     std::map<std::string,ChildCalls> calls{};
     unsigned groups=0;
-    bool switched=false,prefix_integer=false,positioned=false;
+    bool switched=false,nested_switch=false,prefix_integer=false,positioned=false;
     bool counted=false,rest=false,records=false,framed=false,utf8=false;
 };
 
@@ -34,5 +34,41 @@ inline void emit_header_root(hir::Program& program,const Span& site,frontend::Li
     root.span=site;
     root.source_extent.reset();
     program.functions.push_back(std::move(root));
+}
+inline std::string header_integer(const Type& type,const hir::HeaderField& opt,const hir::FieldDefinition& field,
+                                  std::size_t bits,const std::string& arg,const std::string& input,std::string& checks,
+                                  const auto& position,const auto& raw_position,const auto& field_end) {
+    std::string read;
+    // Derive the expected positions from widths, independently of
+    // the decoder. A mutually consistent field swap must still fail.
+    if (bits%8==0 && type.bits%8==0) {
+        auto method=".read_"+std::string(opt.little?"le":"be")+
+            "_at::["+type.display()+"](";
+        checks+="    ensures result"+method+position(bits/8)+").value_or(0) == "+arg+"\n";
+        read=input+method+raw_position(bits/8)+").value_or(0)";
+        field_end((bits+type.bits)/8);
+    } else {
+        std::string packed;
+        if (type.is_signed() || type.bits>64)
+            throw Diagnostic("E_PROOF_UNKNOWN","not proved: unsupported packed field",field.span);
+        for (unsigned j=0;j<type.bits;) {
+            auto pos=bits+j;
+            auto take=std::min<unsigned>(8-pos%8,type.bits-j);
+            auto mask=std::to_string((1u<<take)-1);
+            checks+="    ensures (((result["+position(pos/8)+"] >> "+
+                std::to_string(8-pos%8-take)+") & "+mask+") as UInt[64]) == ((("+arg+
+                " as UInt[64]) >> "+std::to_string(type.bits-j-take)+") & "+mask+")\n";
+            // Reconstruct from the input at absolute bit offsets, without
+            // invoking the encoder or assuming the decoded field value.
+            if (pos%8==0) field_end(pos/8+1);
+            if (!packed.empty()) packed+=" | ";
+            packed+="(((("+input+"["+raw_position(pos/8)+"] >> "+
+                std::to_string(8-pos%8-take)+") & "+mask+") as UInt[64]) << "+
+                std::to_string(type.bits-j-take)+")";
+            j+=take;
+        }
+        read="("+packed+").try_as::["+type.display()+"]().ok().value_or(0)";
+    }
+    return read;
 }
 } // namespace lang

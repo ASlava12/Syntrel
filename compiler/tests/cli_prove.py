@@ -31,6 +31,34 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    nested_switch = """@derive(BinaryHeader)
+struct Meta:
+    channel: UInt[4]
+    kind: UInt[4]
+    @little_endian
+    size: UInt[16]
+
+@derive(BinaryHeader)
+struct Detail:
+    @little_endian
+    number: Int[16]
+    @rest
+    extra: Bytes
+
+enum Content:
+    Event(detail: Detail)
+    Unknown(data: Bytes)
+
+@derive(BinaryHeader)
+struct Envelope:
+    meta: Meta
+    @switch(meta.kind, 2: Event, _: Unknown)
+    @length(meta.size)
+    payload: Content
+"""
+    check(nested_switch, "Envelope", "PROVED", "nested record boundaries")
+    check(nested_switch.replace("meta.size)", "meta.size + 1)"), "Envelope", "E_PROOF_UNKNOWN")
+
     tagged = """enum Body:
     Count(n: Int[16])
     Empty

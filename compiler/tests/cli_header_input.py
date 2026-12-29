@@ -7,7 +7,7 @@ import tempfile
 cli = Path(sys.argv[1]).resolve()
 examples = Path(__file__).resolve().parents[2] / "examples"
 for source, names in {
-    "edge/http/http2/control": "Window GoAway",
+    "edge/http/http2/control": "Window GoAway Packet",
     "edge/http/http2/fragments": "Priority DataWire HeadersWire",
     "edge/http/http2/frame": "Header Wire",
     "edge/http/http2/hpack": "Indexed Resize Literal Incremental Plain",
@@ -39,9 +39,11 @@ for source, names in {
                              ("edge/http/http2/frame", "Header"), ("protocol/header_bench", "Record"),
                              ("protocol/read_frames", "Packet")}:
             assert b"frame boundary, body budget" in result, result
-        if name == "DhcpOption":
+        if name == "DhcpOption" or (source.endswith("/control") and name == "Packet"):
             assert b"variant selection, length checks, unknown tag preservation" in result, result
             assert b"arbitrary start and read budget" in result, result
+            if name == "Packet":
+                assert b"nested record boundaries" in result, result
         if source.endswith("/hpack"):
             assert b"prefix integer, overflow rejection" in result and b"or 11 bytes" in result, result
             assert b"arbitrary start and read budget" in result, result
@@ -481,4 +483,43 @@ function main():
     dhcp.write_bytes((examples / "protocol/standards/dhcpv6.lsyn").read_bytes()
                      + (Path(__file__).parent / "fixtures/header_dhcp.lsyn").read_bytes())
     subprocess.run([cli, "build", "-O2", dhcp, app], check=True)
+    assert subprocess.check_output([app]) == expected
+
+    # HTTP/2 control frames. Individual packed bytes have their own budget checks.
+    def control_result(kind, size, available, budget):
+        for stop in (3, 4, 5, 6, 7, 8, 9):
+            if budget < stop:
+                return b"L"
+            if available < stop:
+                return b"?"
+        if budget < 9 + size:
+            return b"L"
+        if kind in (3, 6) and size != {3: 4, 6: 8}[kind]:
+            return b"I"
+        if available < 9 + size:
+            return b"?"
+        # A nested record waits for its entire declared region, even on error.
+        if (kind == 7 and size < 8) or (kind == 8 and size != 4):
+            return b"I"
+        data = b"\x80\x00\x00\x01\xfa\x31\x55\x99abc"[:size]
+        if kind == 7:
+            return b"G" + data[4:]
+        if kind == 8:
+            return b"W"
+        return {3: b"R", 6: b"P"}.get(kind, b"O") + data
+
+    expected = bytearray()
+    for kind in range(256):
+        for size in range(12):
+            expected.extend(control_result(kind, size, 29, 30))
+    for kind in (3, 6, 7, 8, 255):
+        for size in range(12):
+            for available in range(21):
+                for budget in range(21):
+                    expected.extend(control_result(kind, size, available, budget))
+
+    control = Path(work) / "control.lsyn"
+    control.write_bytes((http2 / "control.lsyn").read_bytes()
+                        + (Path(__file__).parent / "fixtures/header_control.lsyn").read_bytes())
+    subprocess.run([cli, "build", "-O2", control, app], check=True)
     assert subprocess.check_output([app]) == expected

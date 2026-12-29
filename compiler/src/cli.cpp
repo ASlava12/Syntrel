@@ -2818,6 +2818,7 @@ int main(int argc,char** argv) {
                          <<(header->prefixed?(header->counted?"count overflow":"length overflow"):"")
                          <<(header->direct?(header->counted?"count mismatch":header->prefixed?", length mismatch":"length mismatch"):"")
                          <<(header->subtracts?", length underflow":"")
+                         <<(header->nested_switch?", nested record boundaries":"")
                          <<(header->prefix_integer?", prefix integer, overflow rejection":header->groups?", canonical ULEB128, overflow rejection":"")
                          <<(header->extensions?", canonical extensions":"")
                          <<(header->conditional?", conditional presence":"")

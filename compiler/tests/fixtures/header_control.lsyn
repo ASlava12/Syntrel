@@ -1,0 +1,46 @@
+
+function outcome(borrow raw: Bytes, budget: UInt[64]) -> Bytes:
+    match scan_Packet(raw, 1, budget):
+        case Ok(Some((packet, next))):
+            assert encode_Packet(packet) == Some(raw[1:next])
+            assert next == 10 + (packet.header.size as UInt[64])
+            assert packet.header.reserved == 1
+            assert packet.header.stream == 291
+            match packet.payload:
+                case Payload.Reset(code):
+                    return b"R" + code.to_be_bytes()
+                case Payload.Ping(value):
+                    return b"P" + value.to_be_bytes()
+                case Payload.Shutdown(info):
+                    assert info.reserved == 1 and info.last_stream == 1
+                    return b"G" + info.error_code.to_be_bytes() + info.debug
+                case Payload.Update(window):
+                    assert window.reserved == 1 and window.increment == 1
+                    return b"W"
+                case Payload.Other(data):
+                    return b"O" + data
+        case Ok(None):
+            return b"?"
+        case Err(PacketReadError.InvalidSize):
+            return b"I"
+        case Err(PacketReadError.TooLarge):
+            return b"L"
+        case _:
+            return b"!"
+
+function sample(kind: UInt[8], size: UInt[8]) -> Bytes:
+    return b"!\x00\x00" + size.to_be_bytes() + kind.to_be_bytes() + b"\x7f\x80\x00\x01\x23\x80\x00\x00\x01\xfa\x31\x55\x99abc"
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for k in range(0 as UInt[16], 256 as UInt[16]):
+        val kind = k.try_as::[UInt[8]]().ok().value_or(0)
+        for size in range(0 as UInt[8], 12 as UInt[8]):
+            stdout.write_bytes(outcome(sample(kind, size) + b"\x00\x00\x00\x04\x00\x00\x00\x00\x00", 30))?
+    for kind in [3 as UInt[8], 6, 7, 8, 255]:
+        for size in range(0 as UInt[8], 12 as UInt[8]):
+            val raw = sample(kind, size)
+            for stop in range(1 as UInt[64], 22 as UInt[64]):
+                for budget in range(0 as UInt[64], 21 as UInt[64]):
+                    stdout.write_bytes(outcome(raw[:stop], budget))?
+    return Ok(ExitStatus(0))
