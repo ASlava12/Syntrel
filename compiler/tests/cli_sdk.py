@@ -367,6 +367,18 @@ def smoke(root, work):
     join_src.write_text(join_code.replace("i < left.length()", "i <= left.length()"), encoding="utf-8")
     assert b"E_INDEX" in run(cli, "prove", join_src, "join_bytes", status=1).stderr
     assert b"E_INDEX" in run(cli, "start", join_src, status=1).stderr
+    order_lesson = guide.split("### Как доказать порядок байтов", 1)[1]
+    clauses = re.search(r"^```text\n(.*?)^```$", order_lesson, re.MULTILINE | re.DOTALL)[1]
+    ordered = "from std import iter\n\n" + join_code.replace("    var out:", clauses + "    var out:")
+    join_src.write_text(ordered, encoding="utf-8")
+    build_join = ("build", "--elide-proven", join_src, prefix_app)
+    assert b"PROVED: array bounds and MIR contracts" in run(cli, "prove", join_src, "join_bytes").stdout
+    assert b"removed: 2" in run(cli, *build_join).stdout
+    assert not run(prefix_app).stdout
+    join_src.write_text(ordered.replace("out[i] = left[i]", "out[i] = left[3 - i]"), encoding="utf-8")
+    assert b"E_POSTCONDITION" in run(cli, "prove", join_src, "join_bytes", status=1).stderr
+    assert b"removed: 0" in run(cli, *build_join).stdout
+    assert b"E_POSTCONDITION" in run(prefix_app, status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

@@ -885,6 +885,63 @@ function twice(data: Array[Int, 8], i: Int, j: Int, x: Int) -> Array[Int, 8]:
     # Sampling the first two stores cannot justify a whole-array copy.
     skipped = strided.replace("        out[i] =", "        if i == 6:\n            continue\n        out[i] =")
     check(skipped, "copy_pairs", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # Resolve each cell through the unique iteration and every branch
+    # still possible there. An unchanged path reads the original cell.
+    join = """from std import iter
+
+function join_bytes(left: Array[UInt[8], 4], right: Array[UInt[8], 3]) -> Array[UInt[8], 7]:
+    ensures iter.all(range(left.length()), i => result[i] == left[i])
+    ensures iter.all(range(right.length()), i => result[left.length() + i] == right[i])
+    var out: Array[UInt[8], 7] = Array(0, 0, 0, 0, 0, 0, 0)
+    for i in range(out.length()):
+        if i < left.length():
+            out[i] = left[i]
+            continue
+        out[i] = right[i - left.length()]
+    return out
+"""
+    check(join, "join_bytes", "PROVED", "and MIR contracts")
+    check(join.replace("            continue\n        out", "        else:\n            out"),
+          "join_bytes", "PROVED")
+    store = "out[i] = left[i]"
+    check(join.replace(store, "out[i] = left[0]\n            " + store), "join_bytes", "PROVED")
+    check(join.replace(store, "out[i] = left[4]\n            " + store),
+          "join_bytes", "E_COUNTEREXAMPLE", "E_INDEX")
+    for broken in (join.replace(store, store + "\n            out[i] = left[0]"),
+                   join.replace(store, "out[i] = left[3 - i]"),
+                   join.replace("right[i - left.length()]", "right[0]"),
+                   join.replace("    return out", "    out[5] = 0\n    return out"),
+                   join.replace("if i <", "if i == 2:\n            continue\n        if i <"),
+                   join.replace(store, store + "\n            out[0] = left[i]")):
+        check(broken, "join_bytes", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    prefix_copy = """from std import iter
+
+function prefix(source: Array[UInt[8], 12], target: Array[UInt[8], 12], cut: UInt[64]) -> Array[UInt[8], 12]:
+    requires cut <= target.length()
+    ensures iter.all(range(cut), i => result[i] == source[i])
+    ensures iter.all(range(cut, target.length()), i => result[i] == target[i])
+    var out = target
+    for i in range(target.length()):
+        if i >= cut:
+            continue
+        out[i] = source[i]
+    return out
+"""
+    check(prefix_copy, "prefix", "PROVED")
+    check(prefix_copy.replace("12", "65536"), "prefix", "PROVED")
+    reverse_prefix = prefix_copy.replace("for i in range(target.length()):",
+                                         "for j in range(target.length(), 0, -1):\n        var i = j - 1")
+    check(reverse_prefix, "prefix", "PROVED")
+    changed = prefix_copy.replace("    var out = target", "    var data = source\n    var out = target")
+    changed = changed.replace("out[i] = source[i]", "out[i] = data[i]\n        data[1] = 0")
+    for broken in (prefix_copy.replace("i >= cut", "i > cut"),
+                   reverse_prefix.replace("i >= cut", "i > cut"),
+                   prefix_copy.replace("continue", "out[i] = source[i]\n            continue"),
+                   prefix_copy.replace("    var out = target", "    var out = target\n    out[9] = 0"),
+                   changed):
+        check(broken, "prefix", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(changed.replace("12", "65536"), "prefix", "E_PROOF_UNKNOWN")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

@@ -2,6 +2,7 @@
 #include "iteration_site.hpp"
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <span>
@@ -409,6 +410,17 @@ class Induction:Ring {
     Bounds bounds;
     bool ensured=false;
     const bool check_paths;
+    // Multiple arrays can share the same verified branch conditions.
+    using Conditions=std::shared_ptr<const std::vector<Poly>>;
+    struct Backedge {
+        Conditions conditions;
+        std::map<Reg,unsigned> versions;
+    };
+    struct CopyPath {
+        Conditions conditions;
+        unsigned source;
+        Poly position;
+    };
     struct Write {
         unsigned previous;
         Symbol index,element;
@@ -420,6 +432,7 @@ class Induction:Ring {
         Poly phase{};
         // For interleaved copies each lane has its own source and step.
         std::vector<std::pair<Symbol,int>> pattern{};
+        std::vector<CopyPath> paths{};
     };
     unsigned serial=0;
     std::map<unsigned,Write> writes;
@@ -497,7 +510,7 @@ class Induction:Ring {
             --fuel;
             const auto& w=writes.at(version);
             if (!w.length) break;
-            bool identity=w.pattern.empty() && w.direction==1 && w.element.version==w.previous &&
+            bool identity=w.paths.empty() && w.pattern.empty() && w.direction==1 && w.element.version==w.previous &&
                           same_position(w.index.value,w.element.position,phase,guard);
             if (!identity && !same_position(*w.length,{},phase,guard)) break;
             version=w.previous;
@@ -572,6 +585,37 @@ class Induction:Ring {
         value.position=add(value.position,mul(offset,number(step)));
         return value;
     }
+    // Substitute the unique iteration that could have written a cell.
+    // Branch constraints are affine and source positions were checked
+    // for other occurrences of the iteration variable at summary time.
+    Poly at_iteration(Poly form,const Poly& k) {
+        need(fuel);
+        --fuel;
+        auto it=form.find({static_cast<unsigned>(fn.parameters.size())});
+        if (it==form.end()) return form;
+        auto term=mul(Poly{{{},it->second}},k);
+        form.erase(it);
+        return add(std::move(form),term);
+    }
+    using Source=std::pair<unsigned,Poly>;
+    std::optional<Source> select_path(const Write& w,const Poly& offset,Phase phase,const Symbol* guard) {
+        auto k=w.direction>0?offset:sub(sub(*w.length,number(1)),offset);
+        std::optional<Source> result;
+        for (const auto& path:w.paths) {
+            bool excluded=false;
+            for (const auto& row:*path.conditions) {
+                if (nonnegative(sub(number(-1),at_iteration(row,k)),phase,guard)) {
+                    excluded=true;
+                    break;
+                }
+            }
+            if (excluded) continue;
+            auto position=at_iteration(path.position,k);
+            if (!result) result=Source{path.source,std::move(position)};
+            else if (result->first!=path.source || !same_position(result->second,position,phase,guard)) return {};
+        }
+        return result;
+    }
     Symbol read(unsigned version,Symbol index,const Type& type,Phase phase,const Symbol* guard) {
         // Walk newest first. An unresolved alias hides all earlier writes.
         // Keep the unresolved version so a repeated read is still congruent.
@@ -604,6 +648,13 @@ class Induction:Ring {
                 if (nonnegative(offset,phase,guard) &&
                     nonnegative(sub(remaining,number(1)),phase,guard)) {
                     if (!w.period.empty()) break;
+                    if (!w.paths.empty()) {
+                        auto source=select_path(w,offset,phase,guard);
+                        if (!source) break;
+                        version=source->first;
+                        index.value=std::move(source->second);
+                        continue;
+                    }
                     if (!w.pattern.empty()) {
                         if (auto value=select_lane(w,std::move(offset))) return *value;
                         break;
@@ -1115,6 +1166,20 @@ class Induction:Ring {
             offset,sub(number(n-1),offset)
         });
     }
+    // Extract the exact signed coefficient of the iteration variable.
+    std::optional<int> stride(Poly& p) const {
+        const unsigned id=fn.parameters.size();
+        int step=0;
+        if (auto it=p.find({id});it!=p.end()) {
+            const auto& v=it->second;
+            if (v[0] || !v.isSignedIntN(32)) return {};
+            step=static_cast<int>(v.getSExtValue()/2);
+            p.erase(it);
+        }
+        for (const auto& [term,_]:p)
+            if (std::find(term.begin(),term.end(),id)!=term.end()) return {};
+        return step;
+    }
     // Collapse one symbolic step only after checking every instruction,
     // including overwritten stores. Walking backwards keeps the final
     // value at each exact position. No other aliases may be discarded.
@@ -1148,20 +1213,6 @@ class Induction:Ring {
         const int first=lanes.begin()->first;
         if (lanes.rbegin()->first!=first+n-1) return {};
         Write w=*lanes.begin()->second;
-        // Extract the exact signed coefficient of the iteration variable.
-        auto stride=[&](Poly& p) -> std::optional<int> {
-            const unsigned id=fn.parameters.size();
-            int step=0;
-            if (auto it=p.find({id});it!=p.end()) {
-                const auto& v=it->second;
-                if (v[0] || !v.isSignedIntN(32)) return {};
-                step=static_cast<int>(v.getSExtValue()/2);
-                p.erase(it);
-            }
-            for (const auto& [term,_]:p)
-                if (std::find(term.begin(),term.end(),id)!=term.end()) return {};
-            return step;
-        };
         auto dst=stride(w.index.value);
         if (!dst || (*dst!=n && *dst!=-n && !(*dst==0 && n==1))) return {};
         const auto first_base=w.index.value;
@@ -1289,6 +1340,64 @@ class Induction:Ring {
             writes.emplace(s.version,std::move(w));
         }
     }
+    // All writing paths must target the same injective sequence of
+    // positions. A path with no store preserves the loop-entry cell.
+    std::optional<Write> conditional_copy(Reg id,unsigned original,unsigned before,const Poly& count,
+                                         const std::vector<Backedge>& edges,
+                                         const std::map<unsigned,unsigned>& stable) {
+        Write w{original,{Kind::Integer,{}},{Kind::Element,{}}};
+        w.length=count;
+        for (const auto& edge:edges) {
+            auto version=edge.versions.at(id);
+            if (version==before) continue;
+            auto it=writes.find(version);
+            if (it==writes.end()) return {};
+            const auto& store=it->second;
+            if (store.length || store.index.kind!=Kind::Integer) return {};
+            if (w.paths.empty()) w.index=store.index;
+            if (w.index!=store.index) return {};
+            // Earlier stores may only be shadowed at this exact index.
+            for (auto v=store.previous;v!=before;) {
+                need(fuel);
+                --fuel;
+                auto prev=writes.find(v);
+                if (prev==writes.end() || prev->second.length || prev->second.index!=w.index) return {};
+                v=prev->second.previous;
+            }
+            const auto& value=store.element;
+            if ((value.kind!=Kind::Element && value.kind!=Kind::Interval) || value.residue ||
+                !stable.contains(value.version)) return {};
+            auto position=value.position;
+            if (!stride(position)) return {};
+            w.paths.push_back({edge.conditions,stable.at(value.version),value.position});
+        }
+        if (w.paths.empty()) return {};
+        for (const auto& edge:edges) if (edge.versions.at(id)==before)
+            w.paths.push_back({edge.conditions,original,w.index.value});
+        auto step=stride(w.index.value);
+        if (!step || (*step!=1 && *step!=-1)) return {};
+        w.direction=*step;
+        if (*step<0) w.index.value=sub(w.index.value,sub(count,number(1)));
+        return w;
+    }
+    void summarize_branches(const State& start,const State& before,const std::vector<Backedge>& edges,
+                            const Poly& count,State& done) {
+        if (edges.empty()) return;
+        std::map<unsigned,unsigned> stable;
+        for (const auto& [id,s]:before) {
+            if (s.kind!=Kind::Array) continue;
+            if (std::all_of(edges.begin(),edges.end(),[&](const auto& e){return e.versions.at(id)==s.version;})) {
+                auto original=get(start,id).version;
+                stable.emplace(s.version,original);
+                done.at(id).version=original;
+            }
+        }
+        for (auto& [id,s]:done) {
+            if (s.kind!=Kind::Array || stable.contains(get(before,id).version)) continue;
+            auto w=conditional_copy(id,get(start,id).version,get(before,id).version,count,edges,stable);
+            if (w) writes.emplace(s.version,std::move(*w));
+        }
+    }
     // A loop body may branch or continue, but all paths must rejoin
     // this header. Reject nested cycles, break and early returns.
     bool closes_loop(BlockId id) {
@@ -1319,7 +1428,8 @@ class Induction:Ring {
         }
         need(actual==expected);
     }
-    State branched_step(const Block& header,const State& state,const Symbol& guard,const State* expected) {
+    State branched_step(const Block& header,const State& state,const Symbol& guard,const State* expected,
+                        std::vector<Backedge>& edges) {
         auto saved=bounds;
         std::optional<State> sample;
         auto follow=[&](auto& self,const Edge& edge,const State& from)->bool {
@@ -1328,8 +1438,19 @@ class Induction:Ring {
             auto locals=bind(edge,from);
             const auto& block=fn.blocks[edge.target];
             if (&block==&header) {
-                if (expected) match_iteration(std::move(locals),*expected,&guard);
-                else {
+                if (expected) {
+                    if (check_paths) {
+                        Backedge path;
+                        for (const auto& [id,s]:locals)
+                            if (s.kind==Kind::Array) path.versions.emplace(id,s.version);
+                        if (!path.versions.empty()) {
+                            auto first=bounds.constraints.begin()+saved.constraints.size();
+                            path.conditions=std::make_shared<const std::vector<Poly>>(first,bounds.constraints.end());
+                            edges.push_back(std::move(path));
+                        }
+                    }
+                    match_iteration(std::move(locals),*expected,&guard);
+                } else {
                     // A branch such as i == cut may assign cut + 1 in
                     // place of i + 1. Specialize only the proposed sample.
                     for (auto& [id,s]:locals)
@@ -1373,6 +1494,7 @@ class Induction:Ring {
             need(jump(done).exit.kind==ExitKind::Return);
         // Extend a sampled path algebraically even when the real
         // guard would be false. Samples propose a formula, never certify it.
+        std::vector<Backedge> edges;
         std::optional<Kind> condition;
         bool negate=false;
         auto step=[&](State state,Poly& gap,const State* expected=nullptr) {
@@ -1391,7 +1513,7 @@ class Induction:Ring {
                 guard.kind=Kind::Order;
             }
             gap=distance(guard);
-            if (!straight) return branched_step(header,state,guard,expected);
+            if (!straight) return branched_step(header,state,guard,expected,edges);
             auto next=bind(header.exit.edges[0],state);
             execute(body.instructions,next,Phase::Body,&guard);
             return bind(body.exit.edges[0],next);
@@ -1463,7 +1585,10 @@ class Induction:Ring {
         };
         auto complete=[&](const Poly& iterations,bool summarize) {
             auto done_state=candidate(iterations);
-            if (straight && check_paths && summarize) summarize_copy(start,before,next,iterations,done_state);
+            if (check_paths && summarize) {
+                if (straight) summarize_copy(start,before,next,iterations,done_state);
+                else summarize_branches(start,before,edges,iterations,done_state);
+            }
             finish(std::move(done_state));
         };
         bool forward=nonnegative(initial_gap,Phase::Exit,nullptr);

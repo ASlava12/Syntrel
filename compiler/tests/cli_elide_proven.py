@@ -214,6 +214,35 @@ function main():
     build(branched.replace("total = 78", "assert i < 77\n            total = 78"), 0)
     run(app, error="E_ASSERT")
 
+    join = """from std import iter
+
+function join_bytes(left: Array[UInt[8], 4], right: Array[UInt[8], 3]) -> Array[UInt[8], 7]:
+    ensures iter.all(range(left.length()), i => result[i] == left[i])
+    ensures iter.all(range(right.length()), i => result[left.length() + i] == right[i])
+    var out: Array[UInt[8], 7] = Array(0, 0, 0, 0, 0, 0, 0)
+    for i in range(out.length()):
+        if i < left.length():
+            out[i] = left[i]
+            continue
+        out[i] = right[i - left.length()]
+    return out
+
+@entry
+function main():
+    var a: Array[UInt[8], 4] = Array(1, 2, 3, 4)
+    var b: Array[UInt[8], 3] = Array(5, 6, 7)
+    var joined = join_bytes(a, b)
+    assert joined[3] == 4 and joined[4] == 5
+"""
+    build(join, 2, "-O2")
+    run(app)
+    build(join.replace("out[i] = left[i]", "out[i] = left[3 - i]"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+    build(join.replace("if i <", "if i == 2:\n            continue\n        if i <"), 0)
+    run(app, error="E_POSTCONDITION")
+    build(join.replace("if i <", "if i <="), 0)
+    run(app, error="E_INDEX")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)
