@@ -31,6 +31,28 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    consecutive = """@derive(BinaryHeader)
+struct Row:
+    timestamp: UInt[32]
+    @little_endian
+    value: Int[16]
+
+@derive(BinaryHeader)
+struct Table:
+    @length(UInt[8])
+    title: Text
+    @count(UInt[16])
+    entries: List[Row]
+    @count(UInt[8])
+    tags: List[UInt[16]]
+"""
+    check(consecutive, "Table", "PROVED", "independent list offsets")
+    fixed = consecutive.replace("    @length(UInt[8])\n    title: Text\n", "")
+    check(fixed, "Table", "PROVED", "2 counted lists")
+    check(fixed.replace("List[Row]", "List[UInt[16]]"), "Table", "PROVED", "independent list offsets")
+    check(consecutive.replace("@count(UInt[8])", "@count(UInt[64])"), "Table",
+          "E_PROOF_UNKNOWN", "automatic length prefix")
+
     list_tail = """@derive(BinaryHeader)
 struct Notes:
     @little_endian

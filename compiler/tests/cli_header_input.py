@@ -15,7 +15,7 @@ for source, names in {
     "edge/http/websocket/wire": "Header",
     "edge/http/websocket/check": "Packet",
     "edge/http/websocket/registry_check": "Tag",
-    "protocol/batch": "Reading Station",
+    "protocol/batch": "Reading Station Batch",
     "protocol/standards/mqtt": "Header Packet",
     "protocol/native": "Telemetry",
     "protocol/header_bench": "Record",
@@ -42,6 +42,9 @@ for source, names in {
         if source.endswith("/rtp") and name == "Header":
             assert b"independent list offsets, conditional presence" in result, result
             assert b"count overflow, count mismatch" in result, result
+        if name == "Batch":
+            assert b"8 bytes + payload + 2 counted lists" in result, result
+            assert b"independent list offsets, UTF-8 error offset" in result, result
         if name == "Report":
             assert b"8 or 28 bytes + counted record list" in result, result
             assert b"count mismatch, conditional presence" in result, result
@@ -605,4 +608,65 @@ function main():
     rtp.write_bytes((examples / "protocol/standards/rtp.lsyn").read_bytes()
                     + (Path(__file__).parent / "fixtures/header_rtp.lsyn").read_bytes())
     subprocess.run([cli, "build", "-O2", rtp, app], check=True)
+    assert subprocess.check_output([app]) == expected
+
+    # Independent byte, word and row boundaries. Use a nonzero starting offset.
+    def batch_status(raw, budget):
+        pos = 0
+
+        def take(n):
+            nonlocal pos
+            pos += n
+            if pos > budget:
+                raise ValueError(b"L")
+            if pos > len(raw):
+                raise ValueError(b"?")
+            return raw[pos - n:pos]
+
+        try:
+            if budget >= 2 and raw and not b"T2".startswith(raw[:2]):
+                return b"M"
+            take(2)
+            result = take(2)
+            title = take(take(1)[0])
+            try:
+                title.decode("utf-8", "strict")
+            except UnicodeDecodeError as error:
+                return b"U" + (6 + error.start).to_bytes(8, "big")
+            result += title
+            count = int.from_bytes(take(2), "big")
+            if count > budget - pos:
+                return b"L"
+            for _ in range(count):
+                result += take(4)
+                value = int.from_bytes(take(2), "little", signed=True)
+                result += value.to_bytes(4, "big", signed=True)
+            count = take(1)[0]
+            if 2 * count > budget - pos:
+                return b"L"
+            for _ in range(count):
+                result += take(2)[::-1]
+            return b"S" + (1 + pos).to_bytes(8, "big") + result
+        except ValueError as error:
+            return error.args[0]
+
+    samples = [b"X2", b"T3", b"T2ab\0\xff\xff", b"T2ab\0\0\0\xff"]
+    for title in (b"", "Я".encode(), b"a\xc2", b"\xf0\x90\x80\x80"):
+        for nr, nc in ((0, 0), (0, 2), (2, 0), (2, 3)):
+            rows = b"abcd\x00\x80efgh\xff\x7f"[:6 * nr]
+            ids = b"ABCDEF"[:2 * nc]
+            samples.append(b"T2ab" + bytes([len(title)]) + title + nr.to_bytes(2, "big") +
+                           rows + bytes([nc]) + ids + b"tail")
+    expected = bytearray()
+    for sample in samples:
+        for stop in range(len(sample) + 1):
+            for budget in range(len(sample) + 2):
+                expected.extend(batch_status(sample[:stop], budget))
+            expected.extend(batch_status(sample[:stop], 500000))
+    literals = ", ".join('b"' + ''.join(f'\\x{b:02x}' for b in sample) + '"' for sample in samples)
+    batch = Path(work) / "batch.lsyn"
+    source = (examples / "protocol/batch.lsyn").read_text().split("@entry")[0]
+    driver = (fixtures / "header_batch.lsyn").read_text()
+    batch.write_text(source + driver.replace("SAMPLES", literals))
+    subprocess.run([cli, "build", "-O2", batch, app], check=True)
     assert subprocess.check_output([app]) == expected

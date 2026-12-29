@@ -19,6 +19,7 @@ struct HeaderProof {
     std::set<std::size_t> widths;
     std::optional<ChildRecord> child{};
     std::map<std::string,ChildCalls> calls{};
+    std::size_t list_count=0;
     unsigned groups=0;
     bool switched=false,nested_switch=false,prefix_integer=false,positioned=false;
     bool list_tail=false,counted=false,counted_rows=false,rest=false,records=false,framed=false,utf8=false;

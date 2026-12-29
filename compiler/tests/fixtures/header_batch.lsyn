@@ -1,0 +1,30 @@
+function outcome(borrow raw: Bytes, budget: UInt[64]) -> Bytes:
+    match scan_Batch(raw, 1, budget):
+        case Ok(Some((batch, next))):
+            assert encode_Batch(batch) == Some(raw[1:next])
+            var output = b"S" + next.to_be_bytes() + batch.station.id.to_be_bytes() + batch.station.name.encode_utf8()
+            for item in batch.readings:
+                output += item.timestamp.to_be_bytes() + (item.temperature as Int[32]).to_be_bytes()
+            for channel in batch.channels:
+                output += channel.to_be_bytes()
+            return output
+        case Ok(None):
+            return b"?"
+        case Err(BatchReadError.TooLarge):
+            return b"L"
+        case Err(BatchReadError.BadMagic):
+            return b"M"
+        case Err(BatchReadError.InvalidUtf8(pos)):
+            return b"U" + pos.to_be_bytes()
+        case _:
+            return b"!"
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for sample in [SAMPLES]:
+        val raw = b"!" + sample
+        for stop in range(1 as UInt[64], raw.byte_length() + 1):
+            for budget in range(0 as UInt[64], raw.byte_length() + 1):
+                stdout.write_bytes(outcome(raw[:stop], budget))?
+            stdout.write_bytes(outcome(raw[:stop], 500000))?
+    return Ok(ExitStatus(0))

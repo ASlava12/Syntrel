@@ -536,21 +536,30 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                               "        return Err("+error+".InvalidSize)\n";
                     }
                 } else {
-                    // Do not multiply an untrusted element count by a wire size.
-                    read+="    if "+n+" > ("+limit+" - (cursor - start)) // "+stride+
-                          " or "+n+" > (~cursor) // "+stride+":\n        return Err("+error+".TooLarge)\n";
+                    // Prefer a byte comparison for inline counts only if
+                    // every possible product fits. Wider counts use division.
+                    auto exceeds=[&](const std::string& available,std::uint64_t width) {
+                        auto w=std::to_string(width);
+                        if (opt.count.bits && opt.count.bits<64 &&
+                            ((UINT64_C(1)<<opt.count.bits)-1)<=UINT64_MAX/width)
+                            return n+" * "+w+" > "+available;
+                        return n+" > ("+available+") // "+w;
+                    };
+                    auto remaining=limit+" - (cursor - start)";
+                    const std::string available="data.byte_length() - cursor";
+                    auto step=nested?1:item.bits/8;
+                    read+="    if "+exceeds(remaining,step)+" or "+exceeds("~cursor",step)+
+                          ":\n        return Err("+error+".TooLarge)\n";
                     if (!nested)
-                        read+="    if "+n+" > (data.byte_length() - cursor) // "+stride+":\n        return Ok(None)\n";
+                        read+="    if "+exceeds(available,step)+":\n        return Ok(None)\n";
                     else if (codec==ty && row_widths.contains(ty)) {
-                        // Fixed rows have no content errors. Skip the loop when
-                        // either budget or input is known to run out first.
-                        // On competing shortfalls keep the original word order.
-                        auto width=std::to_string(row_widths.at(ty));
-                        auto remaining="("+limit+" - (cursor - start))";
-                        read+="    if "+n+" > "+remaining+" // "+width+":\n"
-                              "        if data.byte_length() - cursor >= "+remaining+":\n"
+                        // Fixed rows have no content errors. On competing
+                        // shortfalls preserve the original word order.
+                        auto width=row_widths.at(ty);
+                        read+="    if "+exceeds(remaining,width)+":\n"
+                              "        if "+available+" >= "+remaining+":\n"
                               "            return Err("+error+".TooLarge)\n"
-                              "    elif "+n+" > (data.byte_length() - cursor) // "+width+":\n        return Ok(None)\n";
+                              "    elif "+exceeds(available,width)+":\n        return Ok(None)\n";
                     }
                 }
                 read+="    var "+v+": List["+ty+"] = []\n"

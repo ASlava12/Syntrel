@@ -277,6 +277,12 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert scan_Envelope(b"V\x01a\x01X") == Err(EnvelopeReadError.BadMagic)
     assert scan_Envelope(b"V\x01a\xff", 0, 100) == Err(EnvelopeReadError.TooLarge)
     assert scan_Envelope(b"V\x01a\x00\x00\x00\x00\x00\x00\x00\x00\x80") == Err(EnvelopeReadError.TooLarge)
+    # The inline UInt[64] count must still be compared by division.
+    val top: UInt[64] = ~0
+    val prefix = b"V\x01a\x00"
+    val last_count = (top - 12) // 2
+    assert scan_Envelope(prefix + last_count.to_le_bytes()) == Ok(None)
+    assert scan_Envelope(prefix + (last_count + 1).to_le_bytes()) == Err(EnvelopeReadError.TooLarge)
     val empty = Envelope(first, [], [], 255)
     val encoded = encode_Envelope(empty).value_or(b"")
     assert read_Envelope(encoded) == Some((empty, 13))

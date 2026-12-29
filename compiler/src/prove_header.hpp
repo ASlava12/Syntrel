@@ -41,11 +41,13 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             unsigned offset,bytes;
         };
         struct Counted {
-            std::string argument,field,prefix,stride;
+            std::string argument,field,stride;
             std::vector<Word> words;
             bool byte_length,rows=false;
+            std::string begin{},raw_begin{},declared{};
         };
-        std::optional<Counted> counted;
+        const auto decoded_list=fresh("decoded");
+        std::vector<Counted> lists;
         std::vector<std::size_t> field_ends;
         std::map<std::size_t,std::string> signatures;
         struct Conditional {
@@ -375,12 +377,17 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 }
                 if (type.is_blob() || opt.count || (type.is_list() && opt.length)) {
                     const auto& n=opt.count?opt.count:opt.length;
+                    Counted* counted=nullptr;
                     if (opt.count || type.is_list()) {
-                        if (depth || !type.is_list() || i+1!=record.fields.size() || inputs>=max_byte_proof_inputs ||
-                            !segments.empty() || !extensions.empty() || n.offset || !n.other.empty() || n.scale!=1)
+                        // Further counted fields can follow a variable prefix.
+                        // A byte-sized list still needs its own alignment partition.
+                        const bool more=i+1!=record.fields.size();
+                        if (depth || !type.is_list() || inputs>=max_byte_proof_inputs ||
+                            (more && (!opt.count || !layout.fields[i+1].count)) ||
+                            (!segments.empty() && !opt.count) || !extensions.empty() || n.offset || !n.other.empty() || n.scale!=1)
                             throw unsupported();
                         const auto& item=type.sequence_element();
-                        Counted list{arg,field.name,raw_arguments,"",{},!opt.count};
+                        Counted list{arg,field.name,"",{},!opt.count};
                         unsigned stride=0;
                         auto word=[&](const Type& t,bool little,std::string member) {
                             if (!t.is_fixed_integer() || t.bits%8 || t.bits>504)
@@ -405,7 +412,8 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                             if (!opt.count && stride>(INT64_MAX-1)/maximum_list_elements) throw unsupported();
                         }
                         list.stride=std::to_string(stride);
-                        counted=std::move(list);
+                        lists.push_back(std::move(list));
+                        counted=&lists.back();
                     }
                     if (type.is_text() && rest) throw unsupported();
                     auto measured=arg+(counted?".length()":".byte_length()");
@@ -484,8 +492,12 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         throw Diagnostic("E_PROOF_UNKNOWN","not proved: length expression budget exceeded",field.span);
                     auto end=position(bits/8);
                     raw_ends.push_back({raw_position(bits/8),raw_declared,raw_minimum});
-                    if (counted) raw_arguments+="[]";
-                    else {
+                    if (counted) {
+                        counted->begin=begin;
+                        counted->raw_begin=raw_begin;
+                        counted->declared=raw_declared;
+                        raw_arguments+=decoded_list+"."+field.name;
+                    } else {
                         raw_arguments+=input+"["+raw_begin+":"+raw_ends.back().end+"]";
                         if (type.is_text()) {
                             raw_ends.back().text_begin=raw_begin;
@@ -520,9 +532,11 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         const auto encode="encode_"+name+"("+value+")";
         HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,subtracts,raw_layout,
                           static_cast<unsigned>(conditions.size()),static_cast<unsigned>(extensions.size()),{bits/8}};
-        proof.records=counted && counted->byte_length;
+        const bool counted=!lists.empty();
+        proof.records=counted && lists.front().byte_length;
         proof.counted=counted && !proof.records;
-        proof.counted_rows=proof.counted && counted->rows;
+        proof.counted_rows=proof.counted && lists.front().rows;
+        proof.list_count=lists.size();
         proof.rest=rest;
         proof.framed=!frame_size.empty() && raw_layout && !counted && conditions.empty() && extensions.empty();
         if (counted && !raw_layout)
@@ -620,15 +634,15 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         add("wire layout",checks);
         // An arbitrary index checks the field order independently of the
         // generated decoder. The ordinary layout root includes empty lists.
-        if (counted) {
+        for (const auto& list:lists) {
             std::string layout;
-            for (const auto& word:counted->words) {
-                auto element="result"+word.method+"("+std::to_string(body_at+word.offset)+" + "+index+" * "+counted->stride+")";
+            for (const auto& word:list.words) {
+                auto element="result"+word.method+"("+list.begin+" + "+std::to_string(word.offset)+" + "+index+" * "+list.stride+")";
                 layout+="    ensures "+element+".is_some()\n"+
-                        "    ensures "+element+".value_or(0) == "+counted->argument+"["+index+"]"+word.member+"\n";
+                        "    ensures "+element+".value_or(0) == "+list.argument+"["+index+"]"+word.member+"\n";
             }
-            root_for("encoded list element",requires_size+
-                     "    requires "+index+" < "+counted->argument+".length()\n"+
+            root_for("encoded element of "+list.field,requires_size+
+                     "    requires "+index+" < "+list.argument+".length()\n"+
                      layout+"    return "+encode+".value_or(b\"\")\n",false,true);
         }
         add("round trip","    ensures read_"+name+"(result) == Some(("+value+", "+size+"))\n");
@@ -680,13 +694,14 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 if (positioned && !prefix_max) continue;
                 auto positive="    requires "+part.body+" > 0\n";
                 add(part.name+" truncation","    ensures scan_"+name+"(result[:"+part.end+"-1]) == Ok(None)\n",positive);
-                if (counted && counted->rows && !counted->byte_length && counted->stride!="1") {
+                auto list=std::find_if(lists.begin(),lists.end(),[&](const auto& item){return item.field==part.name;});
+                if (list!=lists.end() && list->rows && !list->byte_length && list->stride!="1") {
                     // With no body, a short budget can still cover the first
                     // word. In this case the first missing byte wins.
-                    auto limit=part.body+" * "+counted->stride;
-                    auto first=std::to_string(counted->words.front().bytes);
+                    auto limit=part.body+" * "+list->stride;
+                    auto first=std::to_string(list->words.front().bytes);
                     auto probe="    ensures scan_"+name+"(result[:"+part.begin+"], 0, "+part.end+"-1) == ";
-                    if (counted->words.size()==1)
+                    if (list->words.size()==1)
                         add(part.name+" first word budget",probe+"Err("+name+"ReadError.TooLarge)\n",
                             "    requires "+part.body+" == 1\n");
                     add(part.name+" missing first word",probe+"Ok(None)\n","    requires "+limit+" > "+first+"\n");
@@ -861,44 +876,50 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 end=next;
             }
             if (counted) {
-                auto decoded=fresh("decoded"),next=fresh("consumed");
-                auto items=decoded+"."+counted->field;
-                auto count=raw_declared;
-                if (counted->byte_length) {
-                    count="("+raw_declared+" // "+counted->stride+")";
-                    if (counted->stride!="1") {
-                        auto represented=count+" * "+counted->stride;
-                        // Floor division by the positive stride cannot round up.
-                        scan("partial record",complete+"    requires "+represented+" < "+raw_declared+"\n",
-                             "Err("+name+"ReadError.InvalidSize)");
-                        complete+="    requires "+represented+" == "+raw_declared+"\n";
+                // Each index is universal over just one list. An empty
+                // neighbouring list must not make any field check vacuous.
+                for (const auto& list:lists) {
+                    const auto& decoded=decoded_list;
+                    auto next=fresh("consumed");
+                    auto pre=complete;
+                    auto items=decoded+"."+list.field;
+                    auto count=list.declared;
+                    if (list.byte_length) {
+                        count="("+list.declared+" // "+list.stride+")";
+                        if (list.stride!="1") {
+                            auto represented=count+" * "+list.stride;
+                            // Floor division by the positive stride cannot round up.
+                            scan("partial record",pre+"    requires "+represented+" < "+list.declared+"\n",
+                                 "Err("+name+"ReadError.InvalidSize)");
+                            pre+="    requires "+represented+" == "+list.declared+"\n";
+                        }
                     }
-                }
-                // Prove the row boundary once. Every word is then checked
-                // against an independent constant slice within that row.
-                auto row=fresh("row");
-                auto at=fresh("row_start");
-                auto fields="        val "+at+" = "+std::to_string(body_at)+" + "+index+" * "+counted->stride+"\n"+
-                    "        val "+row+" = "+input+"["+at+":"+at+" + "+counted->stride+"]\n";
-                for (const auto& word:counted->words) {
-                    fields+="        assert "+items+"["+index+"]"+word.member+word.write+" == "+row+
-                            "["+std::to_string(word.offset)+":"+std::to_string(word.offset+word.bytes)+"]\n";
-                }
-                auto pair=fresh("pair");
-                auto decode=
-                    "    val ("+decoded+", "+next+") = match read_"+name+"("+input+"):\n"+
-                    "        case Some("+pair+"):\n            "+pair+"\n"+
-                    "        case None:\n            assert false\n            return "+input+"\n"+
-                    "    assert "+next+" == "+end+"\n"+
-                    "    assert "+decoded+" == "+name+"("+counted->prefix+items+")\n"+
-                    "    assert "+items+".length() == "+count+"\n"+
-                    "    if "+index+" < "+count+":\n"+fields+
-                    "    return "+input+"\n";
-                if (conditions.empty()) root_for("decoded list",complete+decode,true,true);
-                else {
-                    if (conditions.size()!=1) throw Diagnostic("E_PROOF_UNKNOWN","not proved: multiple list conditions",decl.span);
-                    for (const auto& guard:conditions.front().raw_cases)
-                        root_for("decoded list",complete+guard+decode,true,true);
+                    // Prove the row boundary once. Every word is then checked
+                    // against an independent constant slice within that row.
+                    auto row=fresh("row");
+                    auto at=fresh("row_start");
+                    auto fields="        val "+at+" = "+list.raw_begin+" + "+index+" * "+list.stride+"\n"+
+                        "        val "+row+" = "+input+"["+at+":"+at+" + "+list.stride+"]\n";
+                    for (const auto& word:list.words) {
+                        fields+="        assert "+items+"["+index+"]"+word.member+word.write+" == "+row+
+                                "["+std::to_string(word.offset)+":"+std::to_string(word.offset+word.bytes)+"]\n";
+                    }
+                    auto pair=fresh("pair");
+                    auto decode=
+                        "    val ("+decoded+", "+next+") = match read_"+name+"("+input+"):\n"+
+                        "        case Some("+pair+"):\n            "+pair+"\n"+
+                        "        case None:\n            assert false\n            return "+input+"\n"+
+                        "    assert "+next+" == "+end+"\n"+
+                        "    assert "+decoded+" == "+name+"("+raw_args+")\n"+
+                        "    assert "+items+".length() == "+count+"\n"+
+                        "    if "+index+" < "+count+":\n"+fields+
+                        "    return "+input+"\n";
+                    if (conditions.empty()) root_for("decoded "+list.field,pre+decode,true,true);
+                    else {
+                        if (conditions.size()!=1) throw Diagnostic("E_PROOF_UNKNOWN","not proved: multiple list conditions",decl.span);
+                        for (const auto& guard:conditions.front().raw_cases)
+                            root_for("decoded "+list.field,pre+guard+decode,true,true);
+                    }
                 }
             } else if (child) {
                 const auto& source=sizes.at(decl.fields[1].name);
