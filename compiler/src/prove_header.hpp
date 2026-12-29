@@ -18,7 +18,7 @@ struct HeaderProof {
     unsigned conditional;
     unsigned extensions;
     std::set<std::size_t> widths;
-    bool counted=false,rest=false,records=false;
+    bool counted=false,rest=false,records=false,framed=false;
 };
 
 inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,const std::string& identity,
@@ -29,12 +29,19 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         struct Segment {
             std::string name,begin,end,body,valid,invalid;
             bool prefixed;
+            unsigned depth;
+            std::string declared,minimum;
         };
         std::vector<Segment> segments;
-        std::vector<std::string> raw_ends;
+        struct Boundary {
+            std::string end,declared{},minimum{};
+        };
+        std::vector<Boundary> raw_ends;
         std::size_t bits=0,inputs=0,body_at=0;
         bool prefixed=false,direct=false,raw_layout=true;
-        std::string minimum,declared,raw_declared;
+        std::string raw_declared,frame_size;
+        bool total=false;
+        bool subtracts=false;
         struct SizeField { std::string argument,read; unsigned width; };
         auto fresh=[&](std::string arg) {
             while (arg==name || std::any_of(program.structures.begin(),program.structures.end(),
@@ -77,7 +84,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         };
         auto field_end=[&](std::size_t end) {
             if (segments.empty()) field_ends.push_back(end);
-            else raw_ends.push_back(raw_position(end));
+            else raw_ends.push_back({raw_position(end)});
         };
         std::map<std::string,SizeField> sizes;
         auto parameter=[&](const auto& type,const Span& at) {
@@ -251,7 +258,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     const auto& n=opt.count?opt.count:opt.length;
                     if (opt.count || type.is_list()) {
                         if (depth || !type.is_list() || i+1!=record.fields.size() || inputs>=max_byte_proof_inputs ||
-                            !segments.empty() || !extensions.empty() || !conditions.empty() || n.offset)
+                            !segments.empty() || !extensions.empty() || !conditions.empty() || n.offset || !n.other.empty() || n.scale!=1)
                             throw unsupported();
                         const auto& item=type.sequence_element();
                         Counted list{arg,field.name,raw_arguments,"",{},!opt.count};
@@ -282,9 +289,8 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     }
                     auto measured=arg+(counted?".length()":".byte_length()");
                     if (counted && counted->records) measured+=" * "+counted->stride;
-                    std::string length;
-                    if (depth || bits%8 || n.scale!=1 || (n.offset && !n.subtract) ||
-                        !n.other.empty()) throw unsupported();
+                    std::string length,declared,minimum,raw_minimum;
+                    if (bits%8 || ((n.offset || !n.other.empty()) && !n.subtract)) throw unsupported();
                     if (n.bits) {
                         // Only widths with a representable maximum and a reachable
                         // oversized input can use the two complementary contracts.
@@ -302,20 +308,41 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         field_end(bits/8);
                     } else {
                         direct=true;
-                        auto source=sizes.find(n.source);
-                        if (source==sizes.end()) throw unsupported();
-                        const auto& field_size=source->second;
-                        length="("+field_size.argument+" as UInt[64])";
-                        if (field_size.width>32) raw_layout=false;
-                        raw_declared="("+field_size.read+" as UInt[64])";
-                        if (n.offset) {
-                            // A valid empty and a valid nonempty payload must both exist.
-                            // The raw decoder proof needs a directly readable length
-                            // and enough headroom to add the header in UInt[64].
-                            if (!segments.empty() || !raw_layout || field_size.width>32 || i+1!=record.fields.size() ||
-                                n.offset>=((std::uint64_t{1}<<field_size.width)-1)) throw unsupported();
+                        // Resolve lengths relative to the declaring record. A
+                        // nested header can have names shared by its parent.
+                        auto term=[&](const std::string& key,std::uint64_t scale) {
+                            auto source=sizes.find(path+key);
+                            if (source==sizes.end()) throw unsupported();
+                            const auto& field_size=source->second;
+                            if (!field_size.width) throw unsupported();
+                            if (field_size.width>32) raw_layout=false;
+                            // A contract must never multiply before checking
+                            // that the whole field domain fits in UInt[64].
+                            if (scale!=1 && (field_size.width>32 ||
+                                scale>UINT64_MAX/((std::uint64_t{1}<<field_size.width)-1)))
+                                throw Diagnostic("E_PROOF_UNKNOWN","not proved: scaled length needs a safe UInt[64] product from a field up to 32 bits",field.span);
+                            auto scaled=[&](const std::string& value) {
+                                auto cast="("+value+" as UInt[64])";
+                                return scale==1?cast:"("+cast+" * "+std::to_string(scale)+")";
+                            };
+                            return SizeField{scaled(field_size.argument),scaled(field_size.read),field_size.width};
+                        };
+                        auto left=term(n.source,n.scale);
+                        length=left.argument;
+                        raw_declared=left.read;
+                        if (n.offset || !n.other.empty()) {
+                            if (!raw_layout) throw unsupported();
                             declared=length;
-                            minimum=std::to_string(n.offset);
+                            if (n.other.empty()) {
+                                if (n.offset>=((std::uint64_t{1}<<left.width)-1)*n.scale) throw unsupported();
+                                raw_minimum=minimum=std::to_string(n.offset);
+                            } else {
+                                auto right=term(n.other,n.other_scale);
+                                if (!raw_layout) throw unsupported();
+                                minimum=right.argument;
+                                raw_minimum=right.read;
+                            }
+                            subtracts=true;
                             length+=" - "+minimum;
                         }
                     }
@@ -324,20 +351,20 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     auto begin=position(bits/8),raw_begin=raw_position(bits/8);
                     auto scale=counted && !counted->records?" * "+counted->stride:"";
                     encoded_extra+=" + "+body+scale;
-                    raw_extra+=" + "+(minimum.empty()?raw_declared:"("+raw_declared+" - "+minimum+")")+scale;
+                    raw_extra+=" + "+(minimum.empty()?raw_declared:"("+raw_declared+" - "+raw_minimum+")")+scale;
                     // Later inline lengths can embed all earlier offsets.
                     if (raw_extra.size()>8192)
                         throw Diagnostic("E_PROOF_UNKNOWN","not proved: length expression budget exceeded",field.span);
                     auto end=position(bits/8);
-                    raw_ends.push_back(raw_position(bits/8));
+                    raw_ends.push_back({raw_position(bits/8),raw_declared,raw_minimum});
                     if (counted) raw_arguments+="[]";
                     else {
-                        raw_arguments+=input+"["+raw_begin+":"+raw_ends.back()+"]";
+                        raw_arguments+=input+"["+raw_begin+":"+raw_ends.back().end+"]";
                         checks+="    ensures result["+begin+":"+end+"] == "+arg+"\n";
                     }
-                    segments.push_back({field.name,begin,end,body,
+                    segments.push_back({path+field.name,begin,end,body,
                                         n.bits?body+" <= "+length:length+" == "+body,
-                                        n.bits?body+" > "+length:length+" != "+body,n.bits!=0});
+                                        n.bits?body+" > "+length:length+" != "+body,n.bits!=0,depth,declared,minimum});
                     continue;
                 }
                 if (!type.is_fixed_integer() || opt.length) throw unsupported();
@@ -376,6 +403,10 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 }
                 if (!opt.when && type.kind==TypeKind::Unsigned && type.bits<=64)
                     sizes[path+field.name]={arg,read,type.bits};
+                if (!depth && (opt.body_length || opt.frame_length) && type.bits<=32) {
+                    total=opt.frame_length;
+                    frame_size="("+read+" as UInt[64])";
+                }
                 bits+=type.bits;
                 if (bits%8==0) { bits+=pending_bytes*8; pending_bytes=0; }
             }
@@ -387,11 +418,12 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected whole header bytes",decl.span);
         const auto size=position(bits/8);
         const auto encode="encode_"+name+"("+value+")";
-        HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,!minimum.empty(),raw_layout,
+        HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,subtracts,raw_layout,
                           static_cast<unsigned>(conditions.size()),static_cast<unsigned>(extensions.size()),{bits/8}};
         proof.records=counted && counted->records;
         proof.counted=counted && !proof.records;
         proof.rest=rest;
+        proof.framed=!frame_size.empty() && raw_layout && !counted && conditions.empty() && extensions.empty();
         if (counted && !raw_layout)
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: count needs an arbitrary-input proof",decl.span);
         if (!extensions.empty() && !raw_layout)
@@ -429,10 +461,19 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             root_for("conditional mismatch "+std::to_string(wrong_mask),
                      "    ensures encode_"+name+"("+name+"("+wrong+")) == None\n    return b\"\"\n");
         }
-        const auto guard=minimum.empty()?"":"    requires "+declared+" >= "+minimum+"\n";
-        // A bad input has a first failing length. Leave later fields free.
-        std::string requires_size=guard;
-        for (const auto& part:segments) {
+        // The encoder checks local lengths before evaluating nested
+        // encode calls in its final join. The decoder uses wire order.
+        auto encoding_order=segments;
+        std::stable_sort(encoding_order.begin(),encoding_order.end(),
+                         [](const auto& a,const auto& b){return a.depth<b.depth;});
+        std::string requires_size;
+        for (const auto& part:encoding_order) {
+            if (!part.minimum.empty()) {
+                root_for(part.name+" length underflow",requires_size+
+                    "    requires "+part.declared+" < "+part.minimum+"\n    ensures "+encode+
+                    " == None\n    return b\"\"\n");
+                requires_size+="    requires "+part.declared+" >= "+part.minimum+"\n";
+            }
             root_for(part.name+(part.prefixed?" length overflow":" length mismatch"),
                      requires_size+"    requires "+part.invalid+"\n    ensures "+encode+
                      " == None\n    return b\"\"\n");
@@ -516,10 +557,6 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     "-1) == Err("+name+"ReadError.TooLarge)\n",positive);
             }
         }
-        if (!minimum.empty()) {
-            root_for("length underflow","    requires "+declared+" < "+minimum+"\n    ensures "+encode+
-                     " == None\n    return b\"\"\n");
-        }
         if (proof.raw_input) {
             // Start from arbitrary input, independent of the generated encoder.
             const auto header_size=segments.empty()?bits/8:body_at;
@@ -527,13 +564,25 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             auto end=start;
             const auto available=input+".byte_length()";
             std::size_t begin=0;
-            auto scan=[&](std::string label,const std::string& pre,const std::string& expected) {
+            auto frame=[&](const std::string& label,const std::string& pre,const std::string& expected) {
+                root_for("frame "+label,pre+"    ensures scan_frame_"+name+"(result, 0, "+index+
+                         ") == "+expected+"\n    return "+input+"\n",true,true);
+            };
+            auto frame_error=[&](const std::string& label,const std::string& pre,const std::string& expected) {
+                frame(label,pre,expected);
+                root_for("frame parser "+label,pre+"    ensures parse_frame_"+name+"(result) == "+
+                         expected+"\n    return "+input+"\n",true);
+            };
+            auto scan=[&](std::string label,const std::string& pre,const std::string& expected,bool success=false) {
                 // A short input before the optional field need not contain
                 // the tag. Read it only after the fixed prefix is available.
                 std::string post;
                 for (const auto& c:conditions) if (begin>=c.offset) post+=c.raw_guard;
                 post+="    ensures scan_"+name+"(result) == "+expected+"\n    return "+input+"\n";
                 root_for(label,pre+post,true);
+                // Failed and incomplete headers have the same outcome
+                // before the frame reader can inspect the body budget.
+                if (proof.framed && !success) frame_error(label,pre,expected);
             };
             // Partition short buffers by the first incomplete integer read.
             std::string matched;
@@ -580,17 +629,17 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 }
             }
             const auto header=matched+"    requires "+available+" >= "+start+"\n";
-            if (segments.empty()) {
-                scan("complete header",header,"Ok(Some(("+name+"("+raw_args+"), "+start+")))");
-                return proof;
-            }
-            const auto legal=minimum.empty()?header:header+"    requires "+raw_declared+" >= "+minimum+"\n";
-            if (!minimum.empty()) scan("invalid declared size",header+"    requires "+raw_declared+" < "+minimum+"\n",
-                 "Err("+name+"ReadError.InvalidSize)");
-            // Split by first incomplete field. Equal consecutive ends
-            // represent an empty field and consume no input.
-            std::string complete=legal;
-            for (const auto& next:raw_ends) {
+            // Match decoder order. A later invalid size is observable
+            // only after every earlier segment has arrived in full.
+            std::string complete=header;
+            for (const auto& boundary:raw_ends) {
+                if (!boundary.minimum.empty()) {
+                    auto check=complete+"    requires "+boundary.declared;
+                    scan("invalid declared size at "+end,check+" < "+boundary.minimum+"\n",
+                         "Err("+name+"ReadError.InvalidSize)");
+                    complete=check+" >= "+boundary.minimum+"\n";
+                }
+                const auto& next=boundary.end;
                 scan("incomplete input at "+end,complete+"    requires "+next+" > "+available+"\n","Ok(None)");
                 complete+="    requires "+next+" <= "+available+"\n";
                 end=next;
@@ -624,8 +673,27 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     "    assert "+items+".length() == "+count+"\n"+
                     "    if "+index+" < "+count+":\n"+fields+
                     "    return "+input+"\n",true,true);
-            } else scan("complete input",complete,
-                 "Ok(Some(("+name+"("+raw_args+"), "+end+")))");
+            } else scan(segments.empty()?"complete header":"complete input",complete,
+                 "Ok(Some(("+name+"("+raw_args+"), "+end+")))",true);
+            if (proof.framed) {
+                // start=0. The independent budget bounds the body only.
+                const auto header_value=name+"("+raw_args+")";
+                if (total) {
+                    frame_error("short declared length",complete+"    requires "+frame_size+" < "+end+"\n",
+                          "Err("+name+"ReadError.InvalidSize)");
+                    complete+="    requires "+frame_size+" >= "+end+"\n";
+                }
+                auto body=total?"("+frame_size+" - ("+end+"))":frame_size;
+                auto next=total?frame_size:end+" + "+frame_size;
+                root_for("frame boundary",complete+"    ensures parse_frame_"+name+"(result) == Ok(Some(("+
+                         header_value+", "+end+", "+body+")))\n    return "+input+"\n",true);
+                frame("body budget",complete+"    requires "+body+" > "+index+"\n",
+                      "Err("+name+"ReadError.TooLarge)");
+                complete+="    requires "+body+" <= "+index+"\n";
+                frame("incomplete body",complete+"    requires "+next+" > "+available+"\n","Ok(None)");
+                frame("complete body",complete+"    requires "+next+" <= "+available+"\n",
+                      "Ok(Some(("+header_value+", "+input+"["+end+":"+next+"], "+next+")))");
+            }
         }
         return proof;
     }

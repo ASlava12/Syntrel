@@ -1,0 +1,57 @@
+import ipv4
+
+@entry
+function main():
+    val rest = b"\x00\x01\x00\x02\x40\x11\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08"
+    val tail = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR"
+    for words in range(0 as UInt[64], 16 as UInt[64]):
+        val ihl = words.try_as::[UInt[4]]().ok().value_or(0)
+        val start = (64 + words).try_as::[UInt[8]]().ok().value_or(0).to_be_bytes() + b"\x00"
+        val used = words * 4
+        for total in range(0 as UInt[64], 66 as UInt[64]):
+            val n = total.try_as::[UInt[16]]().ok().value_or(0)
+            val data = start + n.to_be_bytes() + rest + tail
+            if words < 5 or total < used:
+                assert ipv4.scan_Packet(data) == Err(ipv4.PacketReadError.InvalidSize)
+                assert ipv4.scan_frame_Header(data) == Err(ipv4.HeaderReadError.InvalidSize)
+                assert ipv4.parse_frame_Header(data) == Err(ipv4.HeaderReadError.InvalidSize)
+                continue
+            val h = ipv4.Header(4, ihl, 0, n, 1, 0, 2, 64, 17, 0, 0x01020304, 0x05060708, data[20:used])
+            assert ipv4.parse_frame_Header(data) == Ok(Some((h, used, total - used)))
+            if total > 64:
+                assert ipv4.scan_Packet(data) == Ok(None)
+                assert ipv4.scan_frame_Header(data) == Ok(None)
+                continue
+            val body = data[used:total]
+            val packet = ipv4.Packet(h, body)
+            assert ipv4.scan_Packet(data) == Ok(Some((packet, total)))
+            assert ipv4.scan_frame_Header(data, 0, total - used) == Ok(Some((h, body, total)))
+            assert ipv4.encode_Packet(packet) == Some(data[:total])
+            if total > used:
+                assert ipv4.scan_frame_Header(data[:used], 0, total - used - 1) == Err(ipv4.HeaderReadError.TooLarge)
+                assert ipv4.scan_Packet(data[:used], 0, total - 1) == Err(ipv4.PacketReadError.TooLarge)
+        # No complete header means no decision on a later length.
+        val short = start + b"\x00\x00" + rest + tail
+        val good = start + b"\x00\x40" + rest + tail
+        for cut in range(0 as UInt[64], 64 as UInt[64]):
+            if cut < 20 or cut < used:
+                assert ipv4.scan_Packet(short[:cut]) == Ok(None)
+                assert ipv4.scan_frame_Header(short[:cut]) == Ok(None)
+            if words >= 5:
+                assert ipv4.scan_Packet(good[:cut]) == Ok(None)
+                assert ipv4.scan_frame_Header(good[:cut]) == Ok(None)
+    # Maximum header and total size. Keep the following record outside the window.
+    val options = tail[:40]
+    var block = b"x"
+    for i in range(0, 16):
+        block = block + block
+    val body = block[:65475]
+    val h = ipv4.Header(4, 15, 0, 65535, 1, 0, 2, 64, 17, 0, 0x01020304, 0x05060708, options)
+    val raw = b"\x4f\x00\xff\xff" + rest + options + body
+    assert ipv4.encode_Packet(ipv4.Packet(h, body)) == Some(raw)
+    assert ipv4.encode_Packet(ipv4.Packet(h, body + b"!")) == None
+    assert ipv4.frame_Header(body, 4, 15, 0, 1, 0, 2, 64, 17, 0, 0x01020304, 0x05060708, options) == Some(raw)
+    assert ipv4.frame_Header(body + b"!", 4, 15, 0, 1, 0, 2, 64, 17, 0, 0x01020304, 0x05060708, options) == None
+    assert ipv4.scan_frame_Header(b"!" + raw + b"?", 1, 65475) == Ok(Some((h, body, 65536)))
+    assert ipv4.scan_frame_Header(raw[:60], 0, 65474) == Err(ipv4.HeaderReadError.TooLarge)
+    assert ipv4.scan_Packet(raw[:65534]) == Ok(None)

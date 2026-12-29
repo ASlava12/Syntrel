@@ -22,6 +22,7 @@ for source, names in {
     "protocol/standards/dhcpv6": "Header RelayHeader",
     "protocol/standards/dns": "Header LabelHead QuestionFields RecordHeader SoaTimes",
     "protocol/standards/ethernet": "Tag",
+    "protocol/standards/ipv4": "Header Packet",
     "protocol/standards/ipv6": "Header Packet",
     "protocol/standards/ntp": "Timestamp Header",
     "protocol/standards/rtcp": "Common Sender Reception",
@@ -31,6 +32,14 @@ for source, names in {
 }.items():
     for name in names.split():
         result = subprocess.check_output([cli, "prove", examples / (source + ".lsyn"), name])
+        if (source, name) in {("protocol/standards/ipv4", "Header"), ("protocol/standards/udp", "Header"),
+                             ("edge/http/http2/frame", "Header"), ("protocol/header_bench", "Record"),
+                             ("protocol/read_frames", "Packet")}:
+            assert b"frame boundary, body budget" in result, result
+        if source.endswith("/ipv4"):
+            assert b"length underflow" in result, result
+            if name == "Packet":
+                assert b"20 bytes + 2 payloads" in result, result
         if source.endswith("/settings") and name == "Wire":
             assert b"9 bytes + record list" in result and b"record alignment" in result, result
         if name in ("GoAway", "DataWire", "HeadersWire"):
@@ -107,7 +116,7 @@ function main():
     settings = Path(work) / "settings.lsyn"
     settings.write_bytes((http2 / "settings.lsyn").read_bytes()
                          + (Path(__file__).parent / "fixtures/header_settings.lsyn").read_bytes())
-    for module in ("ntp.lsyn", "rtcp.lsyn"):
+    for module in ("ntp.lsyn", "rtcp.lsyn", "ipv4.lsyn"):
         (Path(work) / module).write_bytes((examples / "protocol/standards" / module).read_bytes())
     # The imported alias and an unrelated local Timestamp have different layouts.
     alias = Path(work) / "alias.lsyn"
@@ -127,10 +136,18 @@ struct Wire:
     assert b"17 bytes" in proof and b"arbitrary input bytes" in proof, proof
     clocks = Path(work) / "clocks.lsyn"
     clocks.write_bytes((Path(__file__).parent / "fixtures/header_clocks.lsyn").read_bytes())
-    for case in (src, addresses, conditional, extended, coap, counted, fragments, settings, clocks):
+    ip = Path(work) / "ip.lsyn"
+    ip.write_bytes((Path(__file__).parent / "fixtures/header_ipv4.lsyn").read_bytes())
+    for case in (src, addresses, conditional, extended, coap, counted, fragments, settings, clocks, ip):
         subprocess.run([cli, "build", "-O2", case, app], check=True)
         for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
             subprocess.run(command, check=True)
+
+    # All 16 IHL values and all 65,536 total lengths over a fixed 64-byte buffer.
+    assert ip.read_text().count("66 as UInt[64]") == 1
+    ip.write_text(ip.read_text().replace("66 as UInt[64]", "65536 as UInt[64]"))
+    subprocess.run([cli, "build", "-O2", ip, app], check=True)
+    subprocess.run([app], check=True)
 
     # Independently derive signed values for all 65,536 poll/precision pairs.
     subset = "[0 as UInt[16], 127, 128, 255]"

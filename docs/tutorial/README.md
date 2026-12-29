@@ -2299,6 +2299,37 @@ syntrel prove examples/protocol/standards/rtcp.lsyn Sender
 и `precision` в NTP. Оба поля имеют тип `Int[8]`, поэтому байт `0xff`
 означает `-1`. В метке времени тот же байт входит в беззнаковое слово.
 [Как проверяются знак и расположение полей](../implementation.md#проверка-временных-меток-adr-1001).
+
+### Как проверить длину заголовка и тела IPv4
+
+В [модуле IPv4](../../examples/protocol/standards/ipv4.lsyn) поле `ihl`
+измеряет заголовок в четырёхбайтовых словах. Поле `total_length` задаёт
+размер всего пакета в байтах. Обе зависимости записаны прямо в типах.
+
+```syntrel
+@length(ihl * 4 - 20)
+options: Bytes
+```
+
+```syntrel
+@length(header.total_length - header.ihl * 4)
+payload: Bytes
+```
+
+При `ihl = 6` заголовок занимает 24 байта, из них четыре приходятся
+на опции. При `total_length = 27` остаются три байта тела.
+Если получено 26 байтов, `scan_Packet` ждёт продолжения. Если после
+полного заголовка выясняется, что `total_length = 23`, читатель
+возвращает `InvalidSize`.
+
+```sh
+syntrel prove examples/protocol/standards/ipv4.lsyn Header
+syntrel prove examples/protocol/standards/ipv4.lsyn Packet
+```
+
+Первая команда также проверяет, как `scan_frame_Header` отделяет тело
+от следующего пакета. Вторая проверяет [обе зависимости](../implementation.md#проверка-связанных-длин-adr-1002)
+в одной структуре. Для проверки контрольной суммы используйте `read_checked`.
 ```
 
 ### Как проверить две маски

@@ -1891,6 +1891,28 @@ struct Test:
     data: Bytes
     marker: UInt[16]
 """, "Test", "PROVED", "arbitrary input bytes")
+    # Shadowed names must resolve relative to the record declaring the size.
+    block = """@derive(BinaryHeader)
+struct Prefix:
+    n: UInt[8]
+    @little_endian
+    total: UInt[16]
+    @length(n * 3 - 3)
+    extra: Bytes
+
+@derive(BinaryHeader)
+struct Block:
+    n: UInt[8]
+    meta: Prefix
+    @length(meta.total - meta.n * 3)
+    data: Bytes
+"""
+    check(block, "Block", "PROVED", "length underflow and arbitrary input bytes")
+    check(block, "Prefix", "PROVED", "length underflow and arbitrary input bytes")
+    scaled = block.replace("n * 3 - 3", "n * 3").replace("n: UInt[8]", "n: UInt[32]")
+    check(scaled, "Prefix", "PROVED", "arbitrary input bytes")
+    check(scaled.replace("n * 3", "n * 4294967298"), "Prefix", "E_PROOF_UNKNOWN")
+    check(block.replace("meta.total - meta.n", "meta.total + meta.n"), "Block", "E_PROOF_UNKNOWN")
     adjusted = """@derive(BinaryHeader)
 struct raw:
     @little_endian
