@@ -2816,6 +2816,7 @@ int main(int argc,char** argv) {
                          <<(header->prefix_integer?", prefix integer, overflow rejection":header->groups?", canonical ULEB128, overflow rejection":"")
                          <<(header->extensions?", canonical extensions":"")
                          <<(header->conditional?", conditional presence":"")
+                         <<(header->positioned?", arbitrary start and read budget":"")
                          <<(header->utf8?", UTF-8 error offset":"")
                          <<(header->framed?", frame boundary, body budget":"")
                          <<(header->raw_input?" and arbitrary input bytes":"")<<'\n';

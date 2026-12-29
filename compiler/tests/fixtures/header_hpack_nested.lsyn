@@ -1,0 +1,27 @@
+
+# Appended to the real module to exercise private records.
+function literal_bytes(borrow field: Literal) -> Bytes:
+    return (field.huffman as UInt[8]).to_be_bytes() + field.size.to_be_bytes() + field.data
+
+function describe_pair(tag: UInt[8], index: UInt[64], borrow key: Option[Literal], borrow data: Literal, next: UInt[64]) -> Bytes:
+    val prefix = b"S" + tag.to_be_bytes() + index.to_be_bytes() + next.to_be_bytes()
+    match key:
+        case Some(field):
+            return prefix + b"N" + literal_bytes(field) + literal_bytes(data)
+        case None:
+            return prefix + b"I" + literal_bytes(data)
+
+function observe(borrow input: Bytes, start: UInt[64], limit: UInt[64]) -> Bytes:
+    match scan_Incremental(input, start, limit):
+        case Ok(Some((item, next))):
+            return describe_pair(item.tag as UInt[8], item.index, item.name, item.value, next)
+        case Ok(None):
+            return b"?"
+        case Err(IncrementalReadError.InvalidSize):
+            return b"!"
+        case Err(IncrementalReadError.TooLarge):
+            return b"L"
+        case Err(IncrementalReadError.InvalidStart):
+            return b"X"
+        case _:
+            return b"E"

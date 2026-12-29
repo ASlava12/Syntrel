@@ -2623,6 +2623,12 @@ class Induction:Ring {
             // Keep its expression intact instead of reducing coefficients
             // separately and introducing a second quotient witness.
             if (op==Op::BitAnd && mask==Int::getLowBitsSet(width,type.bits-1)) {
+                // Re-reading an immutable input can reuse the same high bit.
+                // Validate the remainder against the current path as in split_bits.
+                for (const auto& hint:bounds.shifts) {
+                    if (hint.amount==type.bits-1 && hint.source==x)
+                        return {Kind::Integer,split_bits(x,type.bits-1,type.bits,phase,guard).second};
+                }
                 auto top=constant(mask);
                 auto fits=[&](const Poly& digit) {
                     return nonnegative(digit,phase,guard) && nonnegative(sub(top,digit),phase,guard);
@@ -2885,9 +2891,10 @@ class Induction:Ring {
                 need(a.kind==Kind::Array && integer_option(inst.result.type));
                 auto index=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
                 auto pos=integer(index);
-                if (nonnegative(sub(pos,a.value),phase,guard)) put({Kind::Absent,{}});
+                auto room=sub(sub(a.value,pos),number(1));
+                if (!bounds.implies(room) && nonnegative(sub(pos,a.value),phase,guard)) put({Kind::Absent,{}});
                 else {
-                    need(nonnegative(pos,phase,guard) && nonnegative(sub(sub(a.value,pos),number(1)),phase,guard));
+                    need(nonnegative(pos,phase,guard) && nonnegative(room,phase,guard));
                     auto cell=read(a.version,index,inst.result.type.type_arguments[0],phase,guard);
                     put({Kind::Found,integer(widen(cell))});
                 }

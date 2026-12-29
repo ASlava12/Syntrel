@@ -41,6 +41,7 @@ for source, names in {
             assert b"frame boundary, body budget" in result, result
         if source.endswith("/hpack"):
             assert b"prefix integer, overflow rejection" in result and b"or 11 bytes" in result, result
+            assert b"arbitrary start and read budget" in result, result
             if name == "Literal":
                 assert b"length mismatch" in result and b"payload truncation" in result, result
         if source.endswith("/mqtt"):
@@ -220,6 +221,90 @@ struct Wire:
     for mode in ("start", "start-jit"):
         subprocess.run([cli, mode, hpack], check=True)
 
+    # Decode the parent records independently, including failure precedence.
+    def fields(raw, start, budget, width):
+        if start > len(raw):
+            return b"X"
+        cursor = start
+
+        def take(size):
+            nonlocal cursor
+            if size > budget - (cursor - start) or cursor + size >= 2**64:
+                raise ValueError(b"L")
+            if size > len(raw) - cursor:
+                raise ValueError(b"?")
+            cursor += size
+            return raw[cursor-size:cursor]
+
+        def number(bits):
+            first = take(1)[0]
+            maximum = (1 << bits) - 1
+            value = first & maximum
+            if value == maximum:
+                for shift in range(0, 64, 7):
+                    digit = take(1)[0]
+                    value += (digit & 127) << shift
+                    if value >= 2**64 or (shift == 63 and digit > 1):
+                        raise ValueError(b"!")
+                    if digit < 128:
+                        break
+            return bytes([first >> bits]), value
+
+        def literal():
+            flag, size = number(7)
+            return flag + size.to_bytes(8, "big") + take(size)
+
+        try:
+            tag, index = number(width)
+            key = b"I" if index else b"N" + literal()
+            body = literal()
+            return b"S" + tag + index.to_bytes(8, "big") + cursor.to_bytes(8, "big") + key + body
+        except ValueError as error:
+            return error.args[0]
+
+    fixtures = Path(__file__).parent / "fixtures"
+    nested = (fixtures / "header_hpack_nested.lsyn").read_text()
+    original = (http2 / "hpack.lsyn").read_text()
+    for record, width in (("Incremental", 6), ("Plain", 4)):
+        contracts = (fixtures / "header_hpack_contract.lsyn").read_text()
+        contracts = contracts.replace("Incremental", record).replace("UInt[2]", f"UInt[{8-width}]")
+        contracts = contracts.replace("index < 63", f"index < {(1 << width)-1}")
+        hpack.write_text(original + contracts)
+        for goal in ("inline_pair", "indexed_pair"):
+            assert b"PROVED:" in subprocess.check_output([cli, "prove", hpack, goal])
+        zero = bytes([1 << width])
+        indexed = bytes([(1 << width) + 1])
+        saturated = bytes([(2 << width) - 1])
+        huge = b"\xff" * 10 + b"\x01"
+        edge = b"\xff\xf5\xfe" + b"\xff" * 7 + b"\x01"
+        long_field = b"\xff\x01" + bytes(range(128))
+        samples = [zero + b"\0\0!", zero + b"\x82ab\x03xyz!", indexed + b"\x82ab!",
+                   saturated + b"\0\x01x", saturated + b"\x80\0\0", saturated + huge,
+                   zero + huge, zero + b"\x01k" + huge, indexed + edge, zero + edge,
+                   zero + b"\0" + edge, zero + long_field + b"\x01!", indexed + long_field,
+                   zero + b"\x01k" + long_field, zero + b"\x7f\x80\0" + b"x"*127 + b"\0"]
+        literals = ", ".join('b"' + ''.join(f'\\x{b:02x}' for b in wire) + '"' for wire in samples)
+        driver = r'''
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for sample in [SAMPLES]:
+        for cut in range(0 as UInt[64], sample.byte_length() + 1):
+            val input = b"abc" + sample[:cut]
+            for limit in [0 as UInt[64], 1, 2, 3, 4, 5, 10, 11, 12, 13, cut, cut + 1, ~0]:
+                stdout.write_bytes(observe(input, 3, limit))?
+    stdout.write_bytes(observe(b"", 1, 0))?
+    return Ok(ExitStatus(0))
+'''
+        hpack.write_text(original + nested.replace("Incremental", record) + driver.replace("SAMPLES", literals))
+        expected = bytearray()
+        for wire in samples:
+            for cut in range(len(wire) + 1):
+                for limit in (0, 1, 2, 3, 4, 5, 10, 11, 12, 13, cut, cut + 1, 2**64-1):
+                    expected.extend(fields(b"abc"+wire[:cut], 3, limit, width))
+        expected.extend(fields(b"", 1, 0, width))
+        subprocess.run([cli, "build", "-O2", hpack, app], check=True)
+        assert subprocess.check_output([app]) == expected, record
+
     # Independently classify all possible first two and last two MQTT digits.
     def mqtt_result(digits):
         value = 0
@@ -255,6 +340,11 @@ struct Wire:
             width_case.write_text(f"@derive(BinaryHeader)\nstruct W:\n{flags}    @prefix_int\n    n: UInt[{bits}]\n")
             result = subprocess.check_output([cli, "prove", width_case, "W"])
             assert b"prefix integer" in result and b"arbitrary input bytes" in result, (width, bits, result)
+            assert b"arbitrary start and read budget" in result, result
+            if (width, bits) in ((1, 1), (1, 64), (2, 64), (8, 8), (8, 64)):
+                width_case.write_text(width_case.read_text() + "    @length(n)\n    body: Bytes\n")
+                result = subprocess.check_output([cli, "prove", width_case, "W"])
+                assert b"arbitrary start and read budget" in result and b"length mismatch" in result, result
 
     # All 16 IHL values and all 65,536 total lengths over a fixed 64-byte buffer.
     assert ip.read_text().count("66 as UInt[64]") == 1

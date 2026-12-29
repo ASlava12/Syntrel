@@ -31,6 +31,15 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    positioned = """function field(borrow data: Bytes, start: UInt[64]) -> UInt[8]:
+    requires start < data.byte_length()
+    ensures result == ((data[start] & 127) as UInt[8])
+    val byte = data.get(start).value_or(0)
+    return byte & 127
+"""
+    check(positioned, "field", "PROVED")
+    check(positioned.replace("data[start]", "data[0]"), "field", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     shifted = """function digit(x: UInt[64], y: UInt[64]) -> UInt[64]:
     requires y <= 65535
     requires x >= y + 128

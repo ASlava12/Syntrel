@@ -19,7 +19,7 @@ struct HeaderProof {
     unsigned extensions;
     std::set<std::size_t> widths;
     unsigned groups=0;
-    bool prefix_integer=false;
+    bool prefix_integer=false,positioned=false;
     bool counted=false,rest=false,records=false,framed=false,utf8=false;
 };
 
@@ -81,6 +81,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         unsigned last_mask=0;
         std::string prefix_guard,prefix_sum,prefix_limit,prefix_field;
         bool wide_payload=false,full_prefix=false;
+        std::uint64_t prefix_max=0;
         unsigned digits=0;
         std::size_t pending_bytes=0;
         auto position=[&](std::size_t byte) {
@@ -88,9 +89,26 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         };
         const bool rest=decl.header_layout->fields.back().rest;
         const auto offset=fresh("window_start"),extent=fresh("window_size"),budget=fresh("window_limit");
+        // A nested prefix record can start anywhere in the caller's
+        // buffer. Model its byte budget independently of available input.
+        const bool positioned=[&] {
+            const auto& fields=decl.header_layout->fields;
+            if (decl.header_layout->signature || fields.empty() || rest) return false;
+            const auto i=fields.front().prefix_int?0u:1u;
+            if (i>=fields.size() || !fields[i].prefix_int) return false;
+            if (i && (decl.fields[0].type.kind!=TypeKind::Unsigned || decl.fields[0].type.bits>=8 ||
+                      fields[0].extended || fields[0].uleb128)) return false;
+            if (i+1==fields.size()) return true;
+            const auto& n=fields.back().length;
+            return i+2==fields.size() && decl.fields.back().type.kind==TypeKind::Bytes &&
+                   n && n.source==decl.fields[i].name && !n.offset && n.other.empty() && n.scale==1;
+        }();
+        auto absolute=[&](std::size_t byte) {
+            return (rest || positioned?offset+" + ":"")+std::to_string(byte);
+        };
         std::string tail;
         auto raw_position=[&](std::size_t byte) {
-            return (rest?offset+" + ":"")+std::to_string(byte)+raw_extra;
+            return absolute(byte)+raw_extra;
         };
         auto field_end=[&](std::size_t end) {
             if (segments.empty()) field_ends.push_back(end);
@@ -224,8 +242,12 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     std::string read;
                     if (prefix) {
                         prefix_field=path+field.name;
+                        // The inline form of a one-bit prefix is always zero.
+                        // A saturated prefix can carry zero even in a long form.
+                        prefix_max=!digits?prefix-1:digits==count?maximum:
+                            std::min(maximum,prefix+((UINT64_C(1)<<(7*digits))-1));
                         auto pos=std::to_string(bits/8),mask=std::to_string(prefix);
-                        auto head="(("+input+"["+pos+"] & "+mask+") as UInt[64])";
+                        auto head="(("+input+"["+absolute(bits/8)+"] & "+mask+") as UInt[64])";
                         prefix_guard="    requires "+head+(form?" == ":" < ")+mask+"\n";
                         group_guard="    requires "+value+(form?" >= ":" < ")+mask+"\n";
                         checks+="    ensures ((result["+pos+"] & "+mask+") as UInt[64]) == "+(form?mask:value)+"\n";
@@ -246,13 +268,13 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         auto extra=j+1<digits?"128":"0";
                         checks+="    ensures (result["+pos+"] as UInt[64]) == (("+value+" >> "+shift+") & 127) + "+extra+"\n";
                         if (j) sum+=" + ";
-                        sum+="((("+input+"["+pos+"] as UInt[64]) - "+extra+") << "+shift+")";
+                        sum+="((("+input+"["+absolute(bits/8)+"] as UInt[64]) - "+extra+") << "+shift+")";
                         bits+=8;
                         field_end(bits/8);
                     }
                     if (prefix && digits && (digits==count || full_prefix)) {
                         prefix_sum="("+sum+")";
-                        prefix_limit=std::to_string(maximum-prefix);
+                        prefix_limit="(("+std::to_string(maximum)+" as UInt[64]) - "+read+")";
                     }
                     if (digits) read=prefix?read+" + ("+sum+")":sum;
                     read="("+read+").try_as::["+type.display()+"]().ok().value_or(0)";
@@ -530,6 +552,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         if (groups && !raw_layout) throw Diagnostic("E_PROOF_UNKNOWN","not proved: variable integer needs an arbitrary-input proof",decl.span);
         proof.groups=groups;
         proof.prefix_integer=!prefix_guard.empty();
+        proof.positioned=positioned;
         std::string encoding_case=group_guard;
         std::string guards;
         for (const auto& c:conditions) guards+=c.guard;
@@ -538,7 +561,8 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             // emit the inline form or a single zero continuation.
             if (!raw && full_prefix && form>1) return;
             const auto source="function verify_header("+(raw?input+": Bytes"+
-                (rest?", "+offset+": UInt[64], "+extent+": UInt[64], "+budget+": UInt[64]":""):parameters)+
+                (rest?", "+offset+": UInt[64], "+extent+": UInt[64], "+budget+": UInt[64]":
+                 positioned?", "+offset+": UInt[64], "+budget+": UInt[64]":""):parameters)+
                 (indexed?", "+index+": UInt[64]":"")+") -> Bytes:\n"+
                 (raw?"":encoding_case+guards)+clauses;
             auto probe=frontend::parse(source,decl.span.file,limits);
@@ -663,6 +687,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 value+", result.byte_length())))\n");
             add("header budget","    ensures scan_"+name+"(result, 0, "+std::to_string(body_at-1)+") == Err("+name+"ReadError.TooLarge)\n");
             for (const auto& part:segments) {
+                if (positioned && !prefix_max) continue;
                 auto positive="    requires "+part.body+" > 0\n";
                 add(part.name+" truncation","    ensures scan_"+name+"(result[:"+part.end+"-1]) == Ok(None)\n",positive);
                 add(part.name+" declared budget","    ensures scan_"+name+"(result[:"+part.begin+
@@ -674,7 +699,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         if (proof.raw_input) {
             // Start from arbitrary input, independent of the generated encoder.
             const auto header_size=segments.empty()?bits/8:body_at;
-            const auto start=std::to_string(header_size);
+            const auto start=absolute(header_size);
             auto end=start;
             const auto available=input+".byte_length()";
             std::size_t begin=0;
@@ -692,7 +717,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 // the tag. Read it only after the fixed prefix is available.
                 std::string post;
                 for (const auto& c:conditions) if (begin>=c.offset) post+=c.raw_guard;
-                post+="    ensures scan_"+name+"(result) == "+expected+"\n    return "+input+"\n";
+                post+="    ensures scan_"+name+"(result"+(positioned?", "+offset+", "+budget:"")+") == "+expected+"\n    return "+input+"\n";
                 root_for(label,pre+post,true);
                 // Failed and incomplete headers have the same outcome
                 // before the frame reader can inspect the body budget.
@@ -700,9 +725,18 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             };
             // Partition short buffers by the first incomplete integer read.
             std::string matched;
+            const auto large="Err("+name+"ReadError.TooLarge)";
+            if (positioned) {
+                scan("invalid start","    requires "+offset+" > "+available+"\n","Err("+name+"ReadError.InvalidStart)");
+                matched="    requires "+offset+" <= "+available+"\n";
+            }
             for (auto limit:field_ends) {
                 if (limit>header_size) break;
-                auto offset=std::to_string(begin),stop=std::to_string(limit);
+                auto offset=absolute(begin),stop=absolute(limit);
+                if (positioned) {
+                    scan("short budget at "+offset,matched+"    requires "+budget+" < "+std::to_string(limit)+"\n",large);
+                    matched+="    requires "+budget+" >= "+std::to_string(limit)+"\n";
+                }
                 auto short_input=matched+"    requires "+available+" >= "+offset+"\n    requires "+
                                  available+" < "+stop+"\n";
                 auto signature=signatures.find(limit);
@@ -784,14 +818,27 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 }
                 // Check the cursor budget before forming cursor + size.
                 // A long, nonminimal wire form can still denote a small body.
-                if (wide_payload && digits==10) {
+                if (positioned && prefix_max) {
+                    auto check=complete+"    requires "+boundary.declared;
+                    auto remaining=budget+" - "+std::to_string(header_size);
+                    scan("payload budget",check+" > "+remaining+"\n",large);
+                    complete=check+" <= "+remaining+"\n";
+                    // Even a nine-group residual can cross UInt64.max
+                    // when added to a cursor near the blob ceiling.
+                    if (prefix_max>UINT64_MAX-(INT64_MAX-1)) {
+                        auto limit="~("+start+")";
+                        scan("payload cursor overflow",complete+"    requires "+boundary.declared+" > "+limit+"\n",large);
+                        complete+="    requires "+boundary.declared+" <= "+limit+"\n";
+                    }
+                } else if (wide_payload && digits==10) {
                     auto check=complete+"    requires "+boundary.declared;
                     auto limit=std::to_string(UINT64_MAX-bits/8);
                     scan("payload cursor overflow",check+" > "+limit+"\n","Err("+name+"ReadError.TooLarge)");
                     complete=check+" <= "+limit+"\n";
                 }
                 const auto& next=boundary.end;
-                scan("incomplete input at "+end,complete+"    requires "+next+" > "+available+"\n","Ok(None)");
+                if (!positioned || prefix_max)
+                    scan("incomplete input at "+end,complete+"    requires "+next+" > "+available+"\n","Ok(None)");
                 complete+="    requires "+next+" <= "+available+"\n";
                 if (!boundary.text_begin.empty()) {
                     proof.utf8=true;

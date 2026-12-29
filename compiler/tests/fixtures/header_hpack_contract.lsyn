@@ -1,0 +1,26 @@
+
+function inline_pair(tag: UInt[2], n: UInt[1], v: UInt[1], borrow key: Bytes, borrow data: Bytes) -> Bytes:
+    requires key.byte_length() < 127
+    requires data.byte_length() < 127
+    ensures encode_Incremental(Incremental(tag, 0, None, Literal(v, data.byte_length(), data))) == None
+    ensures result.byte_length() == 3 + key.byte_length() + data.byte_length()
+    ensures scan_Incremental(result[:1]) == Ok(None)
+    ensures scan_Incremental(result, 0, 1) == Err(IncrementalReadError.TooLarge)
+    ensures scan_Incremental(result[:2 + key.byte_length()]) == Ok(None)
+    ensures scan_Incremental(result, 0, 2 + key.byte_length()) == Err(IncrementalReadError.TooLarge)
+    ensures result[2:2 + key.byte_length()] == key
+    ensures result[3 + key.byte_length():] == data
+    ensures scan_Incremental(result) == Ok(Some((Incremental(tag, 0, Some(Literal(n, key.byte_length(), key)), Literal(v, data.byte_length(), data)), result.byte_length())))
+    return encode_Incremental(Incremental(tag, 0, Some(Literal(n, key.byte_length(), key)), Literal(v, data.byte_length(), data))).value_or(b"")
+
+function indexed_pair(tag: UInt[2], index: UInt[64], v: UInt[1], borrow data: Bytes) -> Bytes:
+    requires index > 0
+    requires index < 63
+    requires data.byte_length() < 127
+    ensures encode_Incremental(Incremental(tag, index, Some(Literal(v, data.byte_length(), data)), Literal(v, data.byte_length(), data))) == None
+    ensures result.byte_length() == 2 + data.byte_length()
+    ensures scan_Incremental(result[:1]) == Ok(None)
+    ensures scan_Incremental(result, 0, 1) == Err(IncrementalReadError.TooLarge)
+    ensures result[2:] == data
+    ensures scan_Incremental(result) == Ok(Some((Incremental(tag, index, None, Literal(v, data.byte_length(), data)), result.byte_length())))
+    return encode_Incremental(Incremental(tag, index, None, Literal(v, data.byte_length(), data))).value_or(b"")
