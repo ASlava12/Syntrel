@@ -546,3 +546,68 @@ impl[C, T] Iterable[ChunkCursor[C, T]] for ChunkCursor[C, T]:
 ## Yield consecutive lists of up to size items, keeping the final partial list. Zero never starts the source.
 public function chunks[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64]) -> Chunked[S, C, T]:
     return Chunked::[S, C, T](source, size)
+
+public struct Pairwise[S, C, T]:
+    module source: S
+
+public struct PairCursor[C, T]:
+    module cursor: C
+    module previous: Option[T]
+
+impl[S, C, T] Iterable[PairCursor[C, T]] for Pairwise[S, C, T]:
+    function iter(self: Self) -> PairCursor[C, T]:
+        return PairCursor::[C, T](self.source.iter(), None)
+
+impl[C, T] Iterator[(T, T)] for PairCursor[C, T]:
+    function next(self: Self) -> Option[((T, T), Self)]:
+        val (item, rest) = self.cursor.next()?
+        if case Some(previous) = self.previous:
+            return Some(((previous, item), PairCursor::[C, T](rest, Some(item))))
+        val (second, tail) = rest.next()?
+        return Some(((item, second), PairCursor::[C, T](tail, Some(second))))
+
+impl[C, T] Iterable[PairCursor[C, T]] for PairCursor[C, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Yield overlapping pairs of adjacent items in one pass.
+public function pairwise[S: Iterable[C], C: Iterator[T], T](source: S) -> Pairwise[S, C, T]:
+    return Pairwise::[S, C, T](source)
+
+public struct Windows[S, C, T]:
+    module source: S
+    module size: UInt[64]
+
+public struct WindowCursor[C, T]:
+    module cursor: Option[C]
+    module size: UInt[64]
+    module previous: List[T]
+
+impl[S, C, T] Iterable[WindowCursor[C, T]] for Windows[S, C, T]:
+    function iter(self: Self) -> WindowCursor[C, T]:
+        if self.size == 0:
+            return WindowCursor::[C, T](None, 0, [])
+        return WindowCursor::[C, T](Some(self.source.iter()), self.size, [])
+
+impl[C, T] Iterator[List[T]] for WindowCursor[C, T]:
+    function next(self: Self) -> Option[(List[T], Self)]:
+        var cursor = self.cursor?
+        var items: List[T] = []
+        if not self.previous.is_empty():
+            val (item, rest) = cursor.next()?
+            items = self.previous[1:]
+            items.append(item)
+            cursor = rest
+        while items.length() < self.size:
+            val (item, rest) = cursor.next()?
+            items.append(item)
+            cursor = rest
+        return Some((items, WindowCursor::[C, T](Some(cursor), self.size, items)))
+
+impl[C, T] Iterable[WindowCursor[C, T]] for WindowCursor[C, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Yield full lists of size consecutive items, advancing by one. Zero never starts the source.
+public function windows[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64]) -> Windows[S, C, T]:
+    return Windows::[S, C, T](source, size)

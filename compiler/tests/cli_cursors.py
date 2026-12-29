@@ -430,6 +430,18 @@ ignore list.collect(iter.skip(iter.map([1, 2, 3], guarded), 2))
 """)
     execute(source, b"", b"skipped callback")
 
+    execute(Path(__file__).parent / "fixtures" / "windows.lsyn", b"", flags=("--list-elements", "5"))
+    for expr in ("iter.pairwise(items)", "iter.windows(items, 2)"):
+        reject(f"""from std import iter, list
+function bad(items: List[Result[Int, Text]]):
+    ignore list.collect({expr})
+""", b"E_MUST_USE")
+    source.write_text("""from std import iter
+for window in iter.windows(range(6), 6):
+    assert window.length() == 6
+""")
+    execute(source, b"", b"E_LIMIT", flags=("--list-elements", "5"))
+
     execute(Path(__file__).parent / "fixtures" / "chunks.lsyn", b"", flags=("--list-elements", "5"))
     source.write_text("""from std import iter
 for batch in iter.chunks(range(6), 6):
