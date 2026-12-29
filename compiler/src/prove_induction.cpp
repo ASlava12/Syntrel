@@ -3,6 +3,7 @@
 #include "iteration_site.hpp"
 #include <llvm/Support/SaveAndRestore.h>
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -292,12 +293,19 @@ class Bounds {
         Int result(width,0);
         for (const auto& [key,v]:p) {
             if (key.empty()) {result=sum(result,v);continue;}
-            if (key.size()!=1) return false;
-            auto x=coordinate(key.front()+1,v.isNegative());
-            if (!x) return false;
-            bool overflow=false;
-            auto term=v.smul_ov(*x,overflow);
-            need(!overflow);
+            // Products are monotone in each nonnegative factor. For a
+            // negative coefficient the upper endpoints give the lower
+            // bound on the term. Never let a bound overflow wrap around.
+            auto term=v;
+            for (auto id:key) {
+                auto low=coordinate(id+1,false);
+                if (key.size()>1 && (!low || low->isNegative())) return false;
+                auto x=v.isNegative()?coordinate(id+1,true):low;
+                if (!x) return false;
+                bool overflow=false;
+                term=term.smul_ov(*x,overflow);
+                if (overflow) return false;
+            }
             result=sum(result,term);
         }
         return !result.isNegative();
@@ -502,7 +510,7 @@ class Induction:Ring {
     }
     Symbol range(const Function& callee,const Instruction& inst,const State& state,Phase phase) {
         const auto& args=inst.operands;
-        if (phase==Phase::Entry && callee.result.nominal=="Range" && args.size()==3) {
+        if ((phase==Phase::Entry || phase==Phase::Body) && callee.result.nominal=="Range" && args.size()==3) {
             need(callee.parameters[0].type.is_integer());
             auto step=bounds.resolve(integer(get(state,args[2])));
             need(step.size()==1 && step.begin()->first.empty() && !step.begin()->second[0]);
@@ -580,6 +588,19 @@ class Induction:Ring {
             if (mask && bounds.implies(rest)) return true;
             for (const auto& row:bounds.affine)
                 if (bounds.implies(sub(rest,row))) return true;
+        }
+        // A straight-line inner step has local facts outside the graph.
+        // Include them for products such as width * (row * cols + col).
+        if (!facts.empty() && std::any_of(goal.begin(),goal.end(),[](const auto& term) {
+                return term.first.size()>1;
+            })) {
+            auto scoped=bounds;
+            try {
+                for (const auto& fact:facts)
+                    if (std::all_of(fact.begin(),fact.end(),[](const auto& term){return term.first.size()<=1;}))
+                        scoped.assume(fact,fuel);
+            } catch (const Excluded&) {return true;}
+            return scoped.implies(goal);
         }
         // Even difference-only premises can imply a sum through a
         // shared variable, e.g. i < n and m >= 0 imply i < n + m.
@@ -2212,32 +2233,54 @@ class Induction:Ring {
             if (w) writes.emplace(s.version,std::move(*w));
         }
     }
-    // Keep only blocks from which a backedge is reachable. Paths that
-    // leave through break or return must be proved with their own state.
+    // A natural loop contains the predecessors of its backedges up to
+    // the header. Exclude blocks reachable from entry without the header:
+    // an enclosing loop must not become part of the inner induction.
     std::map<const Block*,std::set<BlockId>> loop_blocks;
+    std::vector<std::vector<BlockId>> predecessors;
     bool closes_loop(BlockId id) {
         const auto& header=fn.blocks[id];
         if (auto it=loop_blocks.find(&header);it!=loop_blocks.end()) return !it->second.empty();
-        const auto& test=header.exit;
-        std::set<BlockId> open,closed,body;
-        bool nested=false;
-        auto visit=[&](auto& self,BlockId block)->bool {
-            if (block==id) return true;
-            if (closed.contains(block)) return body.contains(block);
-            if (block==test.edges[1].target) return false;
-            if (open.size()>=128 || !open.insert(block).second) {nested=true;return false;}
-            need(fuel);
-            --fuel;
-            bool rejoins=false;
-            for (const auto& edge:fn.blocks[block].exit.edges)
-                if (self(self,edge.target)) rejoins=true;
-            open.erase(block);
-            closed.insert(block);
-            if (rejoins) body.insert(block);
-            return rejoins;
+        if (predecessors.empty()) {
+            need(fn.blocks.size()<=fuel);
+            fuel-=fn.blocks.size();
+            predecessors.resize(fn.blocks.size());
+            for (BlockId from=0;from<fn.blocks.size();++from)
+                for (const auto& edge:fn.blocks[from].exit.edges)
+                    predecessors[edge.target].push_back(from);
+        }
+        std::set<BlockId> outside,body;
+        auto visit=[&](std::vector<BlockId> work,bool reverse) {
+            while (!work.empty()) {
+                auto block=work.back();
+                work.pop_back();
+                if (block==id || outside.contains(block)) continue;
+                need(fuel);
+                --fuel;
+                if (reverse) {
+                    if (!body.insert(block).second) continue;
+                    const auto& incoming=predecessors[block];
+                    work.insert(work.end(),incoming.begin(),incoming.end());
+                } else {
+                    outside.insert(block);
+                    for (const auto& edge:fn.blocks[block].exit.edges) work.push_back(edge.target);
+                }
+            }
         };
-        if (!visit(visit,test.edges[0].target) || nested) body.clear();
+        visit({0},false);
+        visit(predecessors[id],true);
+        if (!body.contains(header.exit.edges[0].target) || body.contains(header.exit.edges[1].target))
+            body.clear();
         return !loop_blocks.emplace(&header,std::move(body)).first->second.empty();
+    }
+    struct LoopExit {BlockId target; State state; Bounds facts;};
+    std::vector<LoopExit>* pending=nullptr;
+    bool leave_loop(BlockId target,State state,bool early=false) {
+        if (!pending) return entry(target,std::move(state),0,early);
+        need(fuel>=state.size()+bounds.constraints.size());
+        fuel-=state.size()+bounds.constraints.size();
+        pending->push_back({target,std::move(state),bounds});
+        return true;
     }
     void match_iteration(State actual,const State& expected,const Symbol* guard=nullptr) {
         for (auto& [id,s]:actual) {
@@ -2254,36 +2297,68 @@ class Induction:Ring {
     template<class Back>
     bool walk_body(const Block& header,const State& state,const Symbol& guard,Back back,
                    const std::optional<State>* sample=nullptr) {
-        auto follow=[&](auto& self,const Edge& edge,const State& from)->bool {
+        auto follow=[&](auto& self,BlockId target,State locals)->bool {
             if (sample && *sample) return true;
             need(++visits<=128);
-            auto locals=bind(edge,from);
-            const auto& block=fn.blocks[edge.target];
+            const auto& block=fn.blocks[target];
             if (&block==&header) return back(std::move(locals));
-            if (!loop_blocks.at(&header).contains(edge.target)) {
+            if (!loop_blocks.at(&header).contains(target)) {
                 // Samples propose a recurrence only for continuing paths.
                 // Neither the negated guard nor the final trip count holds
                 // at an early exit. Preserve the current branch constraints.
                 if (sample) return false;
-                return entry(edge.target,std::move(locals),0,true);
+                return leave_loop(target,std::move(locals),true);
+            }
+            if (block.exit.kind==ExitKind::Branch && closes_loop(target)) {
+                std::vector<LoopExit> exits;
+                const auto saved=bounds;
+                // Even a sample must supply its enclosing guard to the
+                // inner proof, whose local guard refers to another index.
+                if (sample) {
+                    try {bounds.assume(sub(distance(guard),number(1)),fuel);}
+                    catch (const Excluded&) {bounds=saved;return false;}
+                }
+                {
+                    llvm::SaveAndRestore<std::vector<LoopExit>*> collect(pending,&exits);
+                    llvm::SaveAndRestore<unsigned> scope(iteration,next_fresh());
+                    ++fresh_serial;
+                    loop(block,locals);
+                }
+                // Restore the outer induction variable before following
+                // the continuation. Each exit retains its own path facts.
+                need(!exits.empty());
+                bool feasible=false;
+                for (auto& exit:exits) {
+                    bounds=std::move(exit.facts);
+                    if (self(self,exit.target,std::move(exit.state))) feasible=true;
+                }
+                bounds=saved;
+                return feasible;
             }
             execute(block.instructions,locals,Phase::Body,&guard);
             const auto& exit=block.exit;
-            if (exit.kind==ExitKind::Jump) return self(self,exit.edges[0],locals);
+            auto next=[&](const Edge& edge) {
+                return self(self,edge.target,bind(edge,locals));
+            };
+            if (exit.kind==ExitKind::Jump) return next(exit.edges[0]);
             need(exit.kind==ExitKind::Branch);
             return split(get(locals,*exit.value),false,[&](bool truth) {
                 if (!bounds.feasible(*this)) return false;
-                return self(self,exit.edges[truth?0:1],locals);
+                return next(exit.edges[truth?0:1]);
             });
         };
-        return follow(follow,header.exit.edges[0],state);
+        const auto& first=header.exit.edges[0];
+        return follow(follow,first.target,bind(first,state));
     }
     struct NoSample {};
+    // Observations only prioritize candidates, never justify a proof.
+    std::map<const Block*,std::set<Reg>> changed;
     State branched_step(const Block& header,const State& state,const Symbol& guard,const State* expected,
                         std::vector<Backedge>& edges) {
         auto saved=bounds;
         auto first_local=next_fresh();
         std::optional<State> sample;
+        bool continued=false;
         auto record=[&](State locals) {
             if (expected) {
                 if (check_paths) {
@@ -2307,12 +2382,18 @@ class Induction:Ring {
                 }
                 match_iteration(std::move(locals),*expected,&guard);
             } else {
+                continued=true;
+                for (const auto& [id,s]:locals)
+                    if (s.kind==Kind::Integer && s!=get(state,id)) changed[&header].insert(id);
                 // A branch such as i == cut may assign cut + 1 in
                 // place of i + 1. Specialize only the proposed sample.
                 for (auto& [id,s]:locals)
                     if (s.kind==Kind::Integer && !inputs.contains(id) && s!=get(state,id)) {
-                        s.value=bounds.resolve(std::move(s.value));
+                        // A branch can pin a search offset to a constant
+                        // for this input alone. Do not fit a fixed stride
+                        // to such an accidental specialization.
                         if (depends_on_local(s.value,first_local)) return false;
+                        s.value=bounds.resolve(std::move(s.value));
                     }
                 sample=std::move(locals);
             }
@@ -2330,7 +2411,8 @@ class Induction:Ring {
         if (feasible) walk_body(header,state,guard,record,expected?nullptr:&sample);
         bounds=std::move(saved);
         if (expected) return {};
-        if (!sample) throw NoSample{};
+        if (!sample && !continued) throw NoSample{};
+        need(sample.has_value());
         return std::move(*sample);
     }
     // A data-dependent scan need not have a closed form in the trip
@@ -2382,7 +2464,7 @@ class Induction:Ring {
             if (!bounds.feasible(*this)) return false;
             if (take) return walk_body(header,state,guard,back);
             const auto& exit=header.exit.edges[1];
-            return entry(exit.target,bind(exit,state));
+            return leave_loop(exit.target,bind(exit,state));
         }));
     }
     // A break can prevent one of the two samples needed to fit a
@@ -2396,7 +2478,7 @@ class Induction:Ring {
             if (!bounds.feasible(*this)) return false;
             if (!take) {
                 const auto& exit=header.exit.edges[1];
-                return entry(exit.target,bind(exit,state),0,true);
+                return leave_loop(exit.target,bind(exit,state),true);
             }
             need(remaining);
             return walk_body(header,state,guard,[&](State next) {
@@ -2406,18 +2488,23 @@ class Induction:Ring {
     }
     void loop(const Block& header,const State& start) {
         const auto saved=bounds;
+        // Never feed an outer proof exits from a rejected candidate.
+        auto reset=[&] {
+            bounds=saved;
+            if (pending) pending->clear();
+        };
         try {
             fixed_loop(header,start);
             return;
         } catch (const NoSample&) {
-            bounds=saved;
+            reset();
             try {
                 need(short_loop(header,start,2));
                 bounds=saved;
                 return;
-            } catch (const Unsupported&) {bounds=saved;}
+            } catch (const Unsupported&) {reset();}
         } catch (const Unsupported&) {
-            bounds=saved;
+            reset();
         }
         need(check_paths);
         State initial=start;
@@ -2432,12 +2519,32 @@ class Induction:Ring {
         std::vector<Reg> locals;
         for (const auto& p:header.parameters)
             if (get(start,p.id).kind==Kind::Integer) locals.push_back(p.id);
-        // Delimiter widths suggest stronger bounds on an optional tally.
-        // They are hints only: prove weight * tally <= progress on every path.
-        std::set<std::size_t> weights{1};
-        for (const auto& block:fn.blocks) for (const auto& inst:block.instructions)
-            if ((inst.op==Op::FindBytes || inst.op==Op::RFindBytes) && inst.literal &&
-                inst.literal->data.size()>1 && weights.size()<5) weights.insert(inst.literal->data.size());
+        const auto& hints=changed[&header];
+        std::stable_partition(locals.begin(),locals.end(),[&](Reg id){return hints.contains(id);});
+        // A postcondition can combine several delimiter widths, e.g.
+        // one colon and a CRLF. A multiplier only suggests an invariant:
+        // prove weight * tally <= progress on every path before using it.
+        std::set<std::size_t,std::greater<>> weights{1};
+        auto suggest=[&](const Value& value) {
+            if (!value.type.is_integer() || (value.type.is_signed() && value.bits.isNegative()) ||
+                value.bits.getActiveBits()>sizeof(std::size_t)*8) return;
+            auto factor=value.bits.getZExtValue();
+            if (factor>1 && weights.size()<5) weights.insert(factor);
+        };
+        for (const auto& block:fn.blocks) {
+            std::map<Reg,const Value*> constants;
+            for (const auto& inst:block.instructions) {
+                if (weights.size()>=5) break;
+                if (inst.op==Op::Constant && inst.literal) constants.emplace(inst.result.id,&*inst.literal);
+                if ((inst.op==Op::FindBytes || inst.op==Op::RFindBytes) && inst.literal &&
+                    inst.literal->data.size()>1) weights.insert(inst.literal->data.size());
+                if (inst.op==Op::Mul) {
+                    if (inst.literal) suggest(*inst.literal);
+                    for (auto reg:inst.operands)
+                        if (auto it=constants.find(reg);it!=constants.end()) suggest(*it->second);
+                }
+            }
+        }
         for (auto cursor:locals) for (bool reverse:{false,true}) {
             auto attempt=[&](std::optional<Reg> counter,const Poly& weight) {
                 need(fuel && visits<128);
@@ -2446,12 +2553,18 @@ class Induction:Ring {
                     ranked_scan(header,start,span,negate,cursor,reverse,counter,weight);
                     bounds=saved;
                     return true;
-                } catch (const Unsupported&) {bounds=saved;return false;}
+                } catch (const Unsupported&) {reset();return false;}
             };
-            if (attempt(std::nullopt,number(1))) return;
-            for (auto counter:locals) if (counter!=cursor)
+            auto tally=[&](Reg counter) {
                 for (auto weight:weights)
-                    if (attempt(counter,constant(Int(width,weight)))) return;
+                    if (attempt(counter,constant(Int(width,weight)))) return true;
+                return false;
+            };
+            for (auto counter:locals)
+                if (counter!=cursor && hints.contains(counter) && tally(counter)) return;
+            if (attempt(std::nullopt,number(1))) return;
+            for (auto counter:locals)
+                if (counter!=cursor && !hints.contains(counter) && tally(counter)) return;
         }
         throw Unsupported{};
     }
@@ -2461,7 +2574,7 @@ class Induction:Ring {
         // Without ensures the loop's false edge may return directly.
         bool straight=body.exit.kind==ExitKind::Jump && &jump(body)==&header;
         need(std::set<const Block*>{&header,&body,&done}.size()==3);
-        if (!check_paths && done.exit.kind!=ExitKind::Return)
+        if (!check_paths && !pending && done.exit.kind!=ExitKind::Return)
             need(jump(done).exit.kind==ExitKind::Return);
         // Extend a sampled path algebraically even when the real
         // guard would be false. Samples propose a formula, never certify it.
@@ -2518,6 +2631,9 @@ class Induction:Ring {
                     if (!inputs.contains(id) && !retained) s.version=++serial;
                     continue;
                 }
+                // A surrounding match may keep its Option live through
+                // the inner loop. Verify its identity on every backedge.
+                if (s==b && s==c) continue;
                 need(s.kind==Kind::Integer || s.kind==Kind::Cursor);
                 need(s.kind==b.kind && b.kind==c.kind && s.stop==b.stop && b.stop==c.stop &&
                      s.stride==b.stride && b.stride==c.stride);
@@ -2544,9 +2660,9 @@ class Induction:Ring {
             auto after=bind(header.exit.edges[1],state);
             // Direction-dependent loops can merge before their shared
             // postconditions. Continue each path with its own facts.
-            if (check_paths) {
+            if (check_paths || pending) {
                 auto saved=bounds;
-                need(entry(header.exit.edges[1].target,std::move(after)));
+                need(leave_loop(header.exit.edges[1].target,std::move(after)));
                 bounds=std::move(saved);
                 return;
             }

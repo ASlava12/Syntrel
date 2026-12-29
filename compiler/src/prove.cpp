@@ -813,7 +813,7 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         };
         // A uniform buffer rarely enters a branch guarded by a marker.
         // Keep probes bounded and replay every proposed counterexample.
-        std::vector<std::string> prefixes,suffixes,delimiters;
+        std::vector<std::string> prefixes,suffixes,delimiters,markers;
         auto offer=[&](const std::string& bytes) {
             if (bytes.size()>max_probe_extent || samples.size()>=31) return;
             auto sample=Value::blob(type,bytes);
@@ -828,8 +828,11 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
                     inst.literal && inst.literal->type.kind==TypeKind::Bytes &&
                     inst.literal->data.size()<=max_probe_extent && samples.size()<31) {
                     const auto& marker=inst.literal->data.bytes();
-                    if ((inst.op==Op::FindBytes || inst.op==Op::RFindBytes) && inst.operands.size()==3 &&
-                        delimiters.size()<4 && !marker.empty()) delimiters.push_back(marker);
+                    if ((inst.op==Op::FindBytes || inst.op==Op::RFindBytes) && !marker.empty()) {
+                        if (inst.operands.size()==3 && delimiters.size()<4) delimiters.push_back(marker);
+                        if (markers.size()<4 && std::find(markers.begin(),markers.end(),marker)==markers.end())
+                            markers.push_back(marker);
+                    }
                     offer(marker);
                     if (marker.size()>1) {
                         offer(marker.substr(0,marker.size()/2));
@@ -854,6 +857,10 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
                     add(inst.literal->bits.getLimitedValue(max_probe_extent+1));
             }
         }
+        // Exercise both searches on one input, e.g. a field separator
+        // followed by the line delimiter that closes its search window.
+        for (const auto& inner:delimiters) for (const auto& outer:markers)
+            if (inner!=outer && samples.size()<31) offer(inner+outer);
         prefixes.emplace_back();
         suffixes.emplace_back();
         for (const auto& head:prefixes) for (const auto& tail:suffixes) {

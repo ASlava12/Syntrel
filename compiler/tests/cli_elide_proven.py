@@ -604,6 +604,43 @@ function main():
     build(prefix.replace("break", 'return b"!" + data'), 0, "-O2")
     run(app, error="E_POSTCONDITION")
 
+    nested_scan = r"""from std import iter
+
+function count_records(data: Bytes) -> UInt[64]:
+    ensures iter.all(range(result), j => j * 2 + 2 <= data.byte_length())
+    var start = 0 as UInt[64]
+    var count = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(end):
+                var pos = start
+                while pos < end:
+                    match data.find(b":", pos, end):
+                        case Some(sep):
+                            assert pos <= sep and sep < end
+                            pos = sep + 1
+                        case None:
+                            break
+                assert pos <= end
+                if pos > start:
+                    count += 1
+                start = end + 2
+            case None:
+                break
+    return count
+
+@entry
+function main():
+    assert count_records(b":\r\n") == 1
+    assert count_records(b"plain\r\nkey:value\r\n") == 1
+    assert count_records(b"a:b:c\r\nx:y\r\npartial:") == 2
+"""
+    build(nested_scan, 1, "-O2")
+    run(app)
+    build(nested_scan.replace("count += 1", "count += 2"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+    build(nested_scan.replace("sep + 1", "sep"), 0, "-O2")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

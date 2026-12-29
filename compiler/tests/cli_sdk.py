@@ -551,6 +551,17 @@ def smoke(root, work):
         rest.write_text(version.replace("<= data.byte_length()", "== 0"), encoding="utf-8")
         error = run(cli, "prove", rest, "remainder", status=1).stderr
         assert b"E_POSTCONDITION" in error and rb'(b"\x00")' in error
+    lesson = guide.split("### Как проверить разбор полей внутри строк", 1)[1]
+    code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
+    records = work / "records.lsyn"
+    records.write_text(code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", records, "count_records").stdout
+    assert not run(cli, "start", records).stdout
+    run(cli, "build", "-O2", records, prefix_app)
+    assert not run(prefix_app).stdout
+    records.write_text(code.replace("sep + 1", "sep + 2"), encoding="utf-8")
+    error = run(cli, "prove", records, "count_records", status=1).stderr
+    assert rb'(b":\r\n")' in error and b"E_ASSERT" in error
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

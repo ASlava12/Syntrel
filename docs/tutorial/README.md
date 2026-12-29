@@ -2235,6 +2235,65 @@ syntrel start remainder.lsyn
 
 [Как проверяются досрочные выходы](../implementation.md#досрочный-выход-из-цикла-adr-970).
 
+### Как проверить разбор полей внутри строк
+
+Пусть запись заканчивается парой CRLF, а поля разделены двоеточиями.
+Посчитаем полные записи, в которых есть хотя бы один разделитель полей.
+Сохраните пример в `records.lsyn`.
+
+```text
+function count_records(data: Bytes) -> UInt[64]:
+    ensures result * 3 <= data.byte_length()
+    var start = 0 as UInt[64]
+    var count = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(end):
+                var pos = start
+                while pos < end:
+                    match data.find(b":", pos, end):
+                        case Some(sep):
+                            assert pos <= sep and sep < end
+                            pos = sep + 1
+                        case None:
+                            break
+                assert pos <= end
+                if pos > start:
+                    count += 1
+                start = end + 2
+            case None:
+                break
+    return count
+
+@entry
+function main():
+    assert count_records(b"") == 0
+    assert count_records(b"plain\r\nkey:value\r\n") == 1
+    assert count_records(b"a:b:c\r\nx:y\r\npartial:") == 2
+```
+
+```sh
+syntrel prove records.lsyn count_records
+syntrel start records.lsyn
+```
+
+Внешний цикл ищет конец записи. Внутренний перебирает двоеточия
+только в пределах `[start, end)`. Если встретилось хотя бы одно,
+`pos` продвинулся и строка войдёт в счётчик один раз. В последнем
+примере `partial:` остаётся за пределами подсчёта, поскольку после
+него нет CRLF.
+
+Команда `prove` проверяет границы обоих поисков и завершение обоих
+циклов. Постусловие ограничивает число записей сверху. Каждая
+учтённая запись занимает как минимум три байта — двоеточие и CRLF.
+Точное число записей в примерах проверяют вызовы в `main`.
+
+Замените `pos = sep + 1` на `pos = sep + 2` и повторите `prove`.
+На входе `b":\r\n"` конец строки находится на позиции 1, а `pos`
+станет равен 2. Сработает проверка `assert pos <= end`.
+
+[Как проверяются вложенные циклы](../implementation.md#вложенные-циклы-adr-971).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

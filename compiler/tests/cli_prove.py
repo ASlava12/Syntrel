@@ -2021,6 +2021,112 @@ function widths(data: Bytes) -> Array[UInt[64], 4]:
     check(twice.replace("if j == 4:", "if j == 2:\n            marks[3] = 9\n        if j == 4:"),
           "twice", "E_COUNTEREXAMPLE", "E_ASSERT")
 
+    # Nested inductions must keep the outer guard and resume each exit
+    # independently, including an inner break and an early return.
+    rows = r"""function visit(data: Bytes) -> UInt[64]:
+    ensures result == data.byte_length()
+    var start = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(end):
+                for i in range(start, end):
+                    assert i < data.byte_length()
+                start = end + 2
+            case None:
+                start = data.byte_length()
+    return start
+"""
+    check(rows, "visit", "PROVED")
+    check(rows.replace("i < data.byte_length()", "i > start"), "visit", "E_COUNTEREXAMPLE", "E_ASSERT")
+    early_row = r"""function check_rows(data: Bytes) -> UInt[64]:
+    ensures result <= data.byte_length()
+    var start = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(end):
+                for i in range(start, end):
+                    if i == 0:
+                        return i
+                    assert i < end
+                start = end + 2
+            case None:
+                break
+    return start
+"""
+    check(early_row, "check_rows", "PROVED")
+    check(early_row.replace("return i", "return data.byte_length() + 1"),
+          "check_rows", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    records = r"""function count_records(data: Bytes) -> UInt[64]:
+    ensures result * 3 <= data.byte_length()
+    var start = 0 as UInt[64]
+    var count = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(end):
+                var pos = start
+                while pos < end:
+                    match data.find(b":", pos, end):
+                        case Some(sep):
+                            assert pos <= sep and sep < end
+                            pos = sep + 1
+                        case None:
+                            break
+                assert pos <= end
+                if pos > start:
+                    count += 1
+                start = end + 2
+            case None:
+                break
+    return count
+"""
+    check(records.replace("result * 3", "result * 4"), "count_records",
+          "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(records, "count_records", "PROVED")
+    check(records.replace("sep + 1", "sep + 2"), "count_records", "E_COUNTEREXAMPLE", r'(b":\r\n")')
+    check(records.replace("count += 1", "count += 2"), "count_records", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    for stalled in (records.replace("sep + 1", "sep"), records.replace("end + 2", "end"),
+                    records.replace("break", "continue", 1)):
+        check(stalled, "count_records", "E_PROOF_UNKNOWN")
+
+    triangle = """function pair(n: Int) -> Int:
+    requires n >= 0
+    ensures result * 2 == n * (n - 1)
+    var total = 0
+    for i in range(n):
+        for j in range(i):
+            assert j < i
+            total += 1
+    return total
+"""
+    check(triangle, "pair", "PROVED", induction)
+    check(triangle.replace("range(i)", "range(i + 1)"), "pair", "E_COUNTEREXAMPLE", "E_ASSERT")
+    square = """function pair(data: Bytes) -> UInt[64]:
+    requires data.byte_length() <= 65535
+    ensures result == data.byte_length() * data.byte_length()
+    var total = 0 as UInt[64]
+    for i in range(data.byte_length()):
+        for j in range(data.byte_length()):
+            assert i < data.byte_length()
+            assert j < data.byte_length()
+            total += 1
+    return total
+"""
+    check(square, "pair", "PROVED")
+    check(square.replace("j < data.byte_length()", "j <= i"), "pair", "E_COUNTEREXAMPLE", "E_ASSERT")
+    small = """function pair(data: Bytes) -> UInt[8]:
+    requires data.byte_length() <= 3
+    ensures result <= 255
+    var total = 0 as UInt[8]
+    for i in range(data.byte_length()):
+        for j in range(data.byte_length()):
+            assert i < data.byte_length()
+            assert j < data.byte_length()
+            total += 16
+    return total
+"""
+    check(small, "pair", "PROVED")
+    check(small.replace("<= 3", "<= 4"), "pair", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()
