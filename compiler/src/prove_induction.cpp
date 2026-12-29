@@ -374,7 +374,7 @@ struct Residue {
     Poly period;
     bool operator==(const Residue&) const = default;
 };
-enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair };
+enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -1379,13 +1379,16 @@ class Induction:Ring {
         if (!nonnegative(gap,phase,guard)) return {};
         return literal_match(a,suffix?gap:Poly{},literal,phase,guard);
     }
-    std::optional<bool> contains(const Symbol& a,const Symbol* pattern,const Value* literal,
-                                 const Poly& n,Phase phase,const Symbol* guard,unsigned depth=0) {
+    std::optional<Symbol> search(const Symbol& a,const Symbol* pattern,const Value* literal,
+                                  Op mode,const Poly& n,Phase phase,const Symbol* guard,
+                                  unsigned depth=0) {
         need(fuel && depth<64);
         --fuel;
+        bool exact=mode!=Op::ContainsText,reverse=mode==Op::RFindBytes;
+        Symbol absent{Kind::Absent,{}},first{Kind::Found,{}};
         auto gap=sub(a.value,n);
-        if (nonnegative(sub(number(-1),gap),phase,guard)) return false;
-        if (literal && missing(a.version,literal->data.bytes())) return false;
+        if (nonnegative(sub(number(-1),gap),phase,guard)) return absent;
+        if (literal && missing(a.version,literal->data.bytes())) return absent;
         auto witnessed=[&](const PatternTest& test) {
             return contiguous_part(a.version,test.source) &&
                    ((pattern && test.pattern && contiguous_part(test.pattern,pattern->version)) ||
@@ -1393,40 +1396,58 @@ class Induction:Ring {
         };
         for (auto [id,matched]:bounds.searches) {
             const auto& test=tests.at(id);
-            if (matched && witnessed(test)) return true;
+            if (!exact && matched && witnessed(test)) return first;
             if (!matched && pattern && test.pattern && contiguous_part(test.source,a.version) &&
-                contiguous_part(pattern->version,test.pattern)) return false;
+                contiguous_part(pattern->version,test.pattern)) return absent;
         }
-        for (auto [id,matched]:bounds.matches)
-            if (matched && witnessed(tests.at(id))) return true;
-        if (pattern && (contiguous_part(a.version,pattern->version) ||
-                        same_sequence(a,*pattern,phase,guard))) return true;
+        for (auto [id,matched]:bounds.matches) {
+            const auto& test=tests.at(id);
+            if (!matched) continue;
+            if (!exact && witnessed(test)) return first;
+            if (pattern && test.source==a.version && test.pattern==pattern->version && test.suffix==reverse)
+                return Symbol{Kind::Found,test.start};
+        }
+        if (pattern && ((!exact && contiguous_part(a.version,pattern->version)) ||
+                        same_sequence(a,*pattern,phase,guard))) return first;
         auto it=writes.find(a.version);
         if (it!=writes.end() && it->second.suffix) {
             const auto& join=it->second;
             Symbol left{Kind::Array,join.index.value,{},{},join.previous};
             Symbol right{Kind::Array,*join.length,{},{},join.suffix};
-            auto lhs=contains(left,pattern,literal,n,phase,guard,depth+1);
-            if (lhs==true) return true;
-            auto rhs=contains(right,pattern,literal,n,phase,guard,depth+1);
-            if (rhs==true) return true;
+            // All hits inside the left buffer precede all crossing hits,
+            // which precede every hit inside the right buffer. Only an
+            // existence query can skip an unresolved earlier candidate.
+            auto interior=[&](bool second) {
+                auto hit=search(second?right:left,pattern,literal,mode,n,phase,guard,depth+1);
+                if (exact && second && hit && hit->kind==Kind::Found)
+                    hit->value=add(left.value,hit->value);
+                return hit;
+            };
+            auto leading=interior(reverse);
+            if ((leading && leading->kind==Kind::Found) || (exact && !leading)) return leading;
+            bool clear=leading.has_value();
+            if (!exact) {
+                auto trailing=interior(true);
+                if (trailing && trailing->kind==Kind::Found) return trailing;
+                clear=clear && trailing.has_value();
+            }
             if (!literal) return {};
-            // Each crossing occurrence splits a nonempty needle into a
-            // suffix and a prefix. A single unresolved split prevents a
-            // negative conclusion, even if both interiors are known clear.
-            bool absent=lhs==false && rhs==false;
             std::string_view bytes=literal->data.bytes();
-            for (std::size_t k=1;k<bytes.size();++k) {
+            for (std::size_t i=1;i<bytes.size();++i) {
+                auto k=reverse?i:bytes.size()-i;
                 need(fuel);
                 --fuel;
                 auto end=literal_edge(left,bytes.substr(0,k),true,phase,guard);
                 if (end==false) continue;
                 auto begin=literal_edge(right,bytes.substr(k),false,phase,guard);
                 if (begin==false) continue;
-                if (end==true && begin==true) return true;
-                absent=false;
+                if (end==true && begin==true)
+                    return Symbol{Kind::Found,sub(left.value,constant(Int(width,k)))};
+                if (exact) return {};
+                clear=false;
             }
-            if (absent) return false;
+            if (exact) return interior(!reverse);
+            if (clear) return absent;
             return {};
         }
         if (!literal) return {};
@@ -1435,24 +1456,29 @@ class Induction:Ring {
             const auto& data=found->second->data.bytes();
             need(data.size()<=fuel && bytes.size()<=fuel-data.size());
             fuel-=data.size()+bytes.size();
-            return sequence::find_bytes(data,bytes,0).has_value();
+            auto pos=reverse?sequence::rfind_bytes(data,bytes,data.size()):sequence::find_bytes(data,bytes,0);
+            if (!pos) return absent;
+            return Symbol{Kind::Found,constant(Int(width,*pos))};
         }
         auto last=bounds.resolve(gap);
         if (!nonnegative_constant(last)) {
-            if (literal_edge(a,bytes,false,phase,guard)==true ||
-                literal_edge(a,bytes,true,phase,guard)==true) return true;
+            if (literal_edge(a,bytes,reverse,phase,guard)==true)
+                return Symbol{Kind::Found,reverse?gap:Poly{}};
+            if (!exact && literal_edge(a,bytes,true,phase,guard)==true) return first;
             return {};
         }
         // A fixed search window can be exhausted, including overlaps.
         std::uint64_t limit=last.empty()?0:last.begin()->second.lshr(1).getLimitedValue();
         need(limit<fuel && (last.empty() || !last.begin()->second[0]));
-        bool absent=true;
+        bool clear=true;
         for (std::uint64_t i=0;i<=limit;++i) {
-            auto hit=literal_match(a,constant(Int(width,i)),bytes,phase,guard);
-            if (hit==true) return true;
-            if (!hit.has_value()) absent=false;
+            auto pos=constant(Int(width,reverse?limit-i:i));
+            auto hit=literal_match(a,pos,bytes,phase,guard);
+            if (hit==true) return Symbol{Kind::Found,pos};
+            if (exact && !hit) return {};
+            if (!hit.has_value()) clear=false;
         }
-        if (absent) return false;
+        if (clear) return absent;
         return {};
     }
     Symbol match_pattern(const Instruction& inst,const State& state,const Symbol& a,Phase phase,const Symbol* guard) {
@@ -1466,14 +1492,34 @@ class Induction:Ring {
         }
         bool suffix=inst.op==Op::EndsWith;
         auto n=literal?constant(Int(width,literal->data.size())):pattern->value;
+        if (inst.op==Op::FindBytes || inst.op==Op::RFindBytes) {
+            bool reverse=inst.op==Op::RFindBytes;
+            auto next=inst.literal?1u:2u;
+            Poly lo{},hi=a.value;
+            if (inst.operands.size()>next) {
+                if (!reverse || inst.operands.size()==next+2)
+                    lo=integer(get(state,inst.operands[next++]));
+                if (inst.operands.size()>next) hi=integer(get(state,inst.operands[next]));
+            }
+            auto span=sub(hi,lo),tail=sub(a.value,hi);
+            if (nonnegative(sub(number(-1),span),phase,guard) ||
+                nonnegative(sub(number(-1),tail),phase,guard)) return {Kind::Absent,{}};
+            need(nonnegative(span,phase,guard) && nonnegative(tail,phase,guard));
+            if (same_position(n,{},phase,guard)) return {Kind::Found,reverse?hi:lo};
+            auto window=slice({{a.version,a.value,lo,number(1)},span,number(1)},true,false);
+            auto result=search(window,pattern,literal,inst.op,n,phase,guard);
+            need(result.has_value());
+            if (result->kind==Kind::Found) result->value=add(lo,result->value);
+            return *result;
+        }
         auto gap=sub(a.value,n);
         if (same_position(n,{},phase,guard)) return {Kind::Order,number(1)};
         if (nonnegative(sub(number(-1),gap),phase,guard)) return {Kind::Order,{}};
         auto start=suffix?gap:Poly{};
         unsigned source=pattern?pattern->version:0;
         if (inst.op==Op::ContainsText) {
-            if (auto result=contains(a,pattern,literal,n,phase,guard))
-                return {Kind::Order,number(*result)};
+            if (auto result=search(a,pattern,literal,inst.op,n,phase,guard))
+                return {Kind::Order,number(result->kind==Kind::Found)};
             tests.emplace(++serial,PatternTest{a.version,source,false,literal,{},n,true});
             return {Kind::Match,std::move(gap),{},{},serial};
         }
@@ -1560,7 +1606,8 @@ class Induction:Ring {
             if (op==Op::Call) {put(call(inst,state,phase,guard,depth));continue;}
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
-            if (op==Op::StartsWith || op==Op::EndsWith || op==Op::ContainsText) {
+            if (op==Op::StartsWith || op==Op::EndsWith || op==Op::ContainsText ||
+                op==Op::FindBytes || op==Op::RFindBytes) {
                 put(match_pattern(inst,state,a,phase,guard));
             } else if (op==Op::Slice) {
                 auto plan=selection(inst,state,phase,guard);
@@ -1617,6 +1664,12 @@ class Induction:Ring {
                     writes.emplace(updated.version,Write{a.version,index,element});
                     put(std::move(updated));
                 } else put(read(a.version,index,inst.result.type,phase,guard));
+            } else if (op==Op::IsVariant && (a.kind==Kind::Found || a.kind==Kind::Absent)) {
+                need(inst.index && *inst.index<=1);
+                put({Kind::Order,number(*inst.index==(a.kind==Kind::Found))});
+            } else if (op==Op::VariantProject && a.kind==Kind::Found) {
+                need(inst.variant==1 && inst.index==0);
+                put({Kind::Integer,a.value});
             } else if (op==Op::IsVariant) {
                 need(phase==Phase::Header && a.kind==Kind::Next && inst.index==1);
                 put({Kind::Present,a.value,a.stop,a.stride});

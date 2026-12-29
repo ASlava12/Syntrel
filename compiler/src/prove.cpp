@@ -824,10 +824,15 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         for (const auto* target:reachable) {
             if (target->result.is_array()) add(target->result.extent);
             for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
-                if (inst.op==Op::ContainsText && inst.literal && inst.literal->type.kind==TypeKind::Bytes &&
+                if ((inst.op==Op::ContainsText || inst.op==Op::FindBytes || inst.op==Op::RFindBytes) &&
+                    inst.literal && inst.literal->type.kind==TypeKind::Bytes &&
                     inst.literal->data.size()<=max_probe_extent && samples.size()<31) {
                     const auto& marker=inst.literal->data.bytes();
                     offer(marker);
+                    if (marker.size()>1) {
+                        offer(marker.substr(0,marker.size()/2));
+                        offer(marker.substr(marker.size()/2));
+                    }
                     if (!marker.empty()) {
                         // Containment need not be a prefix or a suffix.
                         offer(std::string(1,marker.front()?'\0':'x')+marker);
@@ -983,7 +988,8 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
             if (!probe(args)) return;
         }
         for (const auto* target:reachable) for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
-            if (attempts>=16 || inst.op!=Op::ContainsText || !inst.literal ||
+            if (attempts>=16 || !inst.literal ||
+                (inst.op!=Op::ContainsText && inst.op!=Op::FindBytes && inst.op!=Op::RFindBytes) ||
                 inst.literal->data.size()>max_probe_extent) continue;
             const auto& bytes=inst.literal->data.bytes();
             if (!markers.insert(bytes).second) continue;
@@ -1289,10 +1295,12 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                     if (height>32) unknown(inst.span,"proof call depth exceeds 32");
                     continue;
                 }
-                if (!supported(inst.result.type) && inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
+                if (!supported(inst.result.type) && inst.op!=Op::FindBytes && inst.op!=Op::RFindBytes &&
+                    inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
                     unknown(inst.span,"non-scalar operation");
                 switch (inst.op) {
-                case Op::StartsWith: case Op::EndsWith: case Op::ContainsText: break;
+                case Op::StartsWith: case Op::EndsWith: case Op::ContainsText:
+                case Op::FindBytes: case Op::RFindBytes: break;
                 case Op::ArrayToBytes: case Op::ByteLength:
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;

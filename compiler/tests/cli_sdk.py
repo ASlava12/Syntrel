@@ -486,6 +486,20 @@ def smoke(root, work):
     join_src.write_text("".join(line for line in join_code.splitlines(True) if "requires not (" not in line), encoding="utf-8")
     assert not run(cli, "start", join_src).stdout
     assert rb'(b"\r", b"\n")' in run(cli, "prove", join_src, "join", status=1).stderr
+    lesson = guide.split("### Как найти первый разделитель", 1)[1]
+    code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
+    boundary = work / "boundary.lsyn"
+    boundary.write_text(code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", boundary, "boundary").stdout
+    assert not run(cli, "start", boundary).stdout
+    run(cli, "build", "-O2", boundary, prefix_app)
+    assert not run(prefix_app).stdout
+    weaker = "".join(line for line in code.splitlines(True) if "ends_with" not in line)
+    boundary.write_text(weaker, encoding="utf-8")
+    assert rb'(b"\r\n")' in run(cli, "prove", boundary, "boundary", status=1).stderr
+    last = "".join(line for line in weaker.splitlines(True) if "contains" not in line)
+    boundary.write_text(last.replace("line.find", "line.rfind"), encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", boundary, "boundary").stdout
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

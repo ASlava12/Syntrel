@@ -2014,6 +2014,47 @@ syntrel start join.lsyn
 
 [Как проверяется поиск подстроки](../implementation.md#поиск-подстроки-в-bytes-adr-965).
 
+### Как найти первый разделитель
+
+Пусть мы дописываем пустую строку в конец блока заголовков HTTP.
+Нужно убедиться, что первый разделитель начинается ровно там, где
+заканчивались исходные данные. Сохраните пример в `boundary.lsyn`.
+
+```text
+function boundary(data: Bytes) -> UInt[64]:
+    requires data.byte_length() <= 8192
+    requires not data.contains(b"\r\n\r\n")
+    requires not data.ends_with(b"\r\n")
+    val line = data + b"\r\n\r\n"
+    match line.find(b"\r\n\r\n"):
+        case Some(end):
+            assert end == data.byte_length()
+            return end
+        case None:
+            assert false
+            return 0
+
+@entry
+function main():
+    assert boundary(b"GET / HTTP/1.1") == 14
+```
+
+```sh
+syntrel prove boundary.lsyn boundary
+syntrel start boundary.lsyn
+```
+
+Удалите `requires not data.ends_with(b"\r\n")` и повторите проверку.
+Для `data = b"\r\n"` получатся три пары байтов CRLF подряд. Первый
+разделитель занимает первые две пары, поэтому `find` вернёт `Some(0)`,
+хотя длина исходного буфера равна двум.
+
+Если нужен именно дописанный разделитель, замените `line.find` на
+`line.rfind`. Тогда можно убрать оба условия на содержимое буфера.
+Последнее совпадение заканчивается на последнем байте.
+
+[Как проверяется позиция совпадения](../implementation.md#позиция-совпадения-в-bytes-adr-966).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

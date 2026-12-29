@@ -469,6 +469,32 @@ function main():
     build(crossing.replace('    requires not left.ends_with(b"\\r")\n', ''), 0, "-O2")
     run(app, error="E_POSTCONDITION")
 
+    header = """from std import iter
+
+function head(data: Bytes) -> Bytes:
+    requires data.byte_length() <= 8192
+    requires not data.contains(b"aba")
+    requires not data.ends_with(b"ab")
+    ensures iter.all(range(data.byte_length()), i => result[i] == data[i])
+    val line = data + b"aba"
+    match line.find(b"aba"):
+        case Some(end):
+            assert end == data.byte_length()
+            return line[:end]
+        case None:
+            assert false
+            return b""
+
+@entry
+function main():
+    assert head(b"xyz") == b"xyz"
+"""
+    build(header, 2, "-O2")
+    run(app)
+    unsafe = header.replace('    requires not data.ends_with(b"ab")', '').replace('b"xyz"', 'b"ab"')
+    build(unsafe, 0, "-O2")
+    run(app, error="E_ASSERT")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

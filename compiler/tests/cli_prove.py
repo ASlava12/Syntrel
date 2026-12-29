@@ -1568,6 +1568,74 @@ function window(data: Bytes) -> Bytes:
     return a + b
 """, "join", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    # Overlapping delimiters can move the selected offset across the join.
+    boundary = r"""function boundary(data: Bytes) -> UInt[64]:
+    requires data.byte_length() <= 8192
+    requires not data.contains(b"\r\n\r\n")
+    requires not data.ends_with(b"\r\n")
+    val line = data + b"\r\n\r\n"
+    match line.find(b"\r\n\r\n"):
+        case Some(end):
+            assert end == data.byte_length()
+            return end
+        case None:
+            assert false
+            return 0
+"""
+    reverse = boundary.replace("ends_with", "starts_with").replace(
+        r'data + b"\r\n\r\n"', r'b"\r\n\r\n" + data').replace("line.find", "line.rfind").replace(
+        "end == data.byte_length()", "end == 0")
+    for code in (boundary, reverse):
+        check(code, "boundary", "PROVED")
+        weaker = "".join(line for line in code.splitlines(True) if "_with(" not in line)
+        check(weaker, "boundary", "E_COUNTEREXAMPLE", r'(b"\r\n")')
+
+    # Two distinct crossing hits and no match inside either input.
+    for method, expected in (("find", 0), ("rfind", 1)):
+        check(f"""function crossing(data: Bytes) -> UInt[64]:
+    requires data.byte_length() == 2
+    requires data.starts_with(b"aa")
+    val buf = data + b"aa"
+    match buf.{method}(b"aaa"):
+        case Some(i):
+            assert i == {expected}
+            return i
+        case None:
+            assert false
+            return 0
+""", "crossing", "PROVED")
+
+    for query, pos in [('find(b"aba", 1)', 2), ('rfind(b"aba", 4)', 0),
+                       ('rfind(b"aba", 1, 5)', 2), ('find(b"aba", 1, 4)', None),
+                       ('find(b"", 2, 4)', 2), ('rfind(b"", 2, 4)', 4),
+                       ('find(b"", 4, 3)', None), ('rfind(b"", 6)', None)]:
+        check(f"""function window() -> UInt[64]:
+    val buf = b"ababa"
+    match buf.{query}:
+        case Some(i):
+            assert {f'i == {pos}' if pos is not None else 'false'}
+            return i
+        case None:
+            assert {'true' if pos is None else 'false'}
+            return 0
+""", "window", "PROVED")
+
+    dynamic = """function locate(data: Bytes, tag: Bytes) -> UInt[64]:
+    requires data.ends_with(tag)
+    match data.rfind(tag):
+        case Some(i):
+            assert i == data.byte_length() - tag.byte_length()
+            return i
+        case None:
+            assert false
+            return 0
+"""
+    check(dynamic, "locate", "PROVED")
+    # Existence alone does not determine the position.
+    check(dynamic.replace("ends_with", "contains").replace(
+        "i == data.byte_length() - tag.byte_length()", "i <= data.byte_length()"),
+        "locate", "E_PROOF_UNKNOWN")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()
