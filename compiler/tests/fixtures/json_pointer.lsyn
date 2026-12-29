@@ -1,0 +1,43 @@
+from std import json
+
+@entry
+function main() -> Result[Unit]:
+    val doc = json.decode("{\"\":1,\"a/b\":[{\"~1\":null},2],\"~\":3,\"01\":4,\"-\":5,\"雪\":6,\"%20\":7,\" \":8,\"+\":9,\"\\u0000\":10}")?
+    assert doc.pointer("")? == Some(doc)
+    assert doc.pointer("/")? == doc.field("")
+    assert doc.pointer("/~0")? == doc.field("~")
+    assert doc.pointer("/01")? == doc.field("01")
+    assert doc.pointer("/-")? == doc.field("-")
+    assert doc.pointer("/\0")? == doc.field("\0")
+    assert doc.pointer("/a~1b/1")?.and_then(item => item.text()) == None
+    match doc.pointer("/a~1b/0/~01")?:
+        case Some(found):
+            assert found.value() == json.Value.Null
+        case None:
+            assert false
+    val array = doc.field("a/b").ok_or("missing")?
+    assert array.pointer("/1")? == array.at(1)
+    assert array.pointer("/0/~01")? == doc.pointer("/a~1b/0/~01")?
+    for path in ["/", "/-", "/+1", "/01", "/-1", "/ 1", "/1 ", "/２", "/18446744073709551615", "/18446744073709551616", "/100000000000000000000", "/1/x", "/2"]:
+        assert array.pointer(path)? == None
+    assert doc.pointer("plain") == Err(json.PointerError.MissingSlash)
+    assert doc.pointer("/missing/~2") == Err(json.PointerError.InvalidEscape(9))
+    assert doc.pointer("/雪/~") == Err(json.PointerError.InvalidEscape(5))
+    assert json.pointer_fragment("#")?.get(doc) == Some(doc)
+    assert json.pointer_fragment("#/%E9%9B%AA")?.get(doc) == doc.field("雪")
+    assert json.pointer_fragment("#/%2520")?.get(doc) == doc.field("%20")
+    assert json.pointer_fragment("#/%20")?.get(doc) == doc.field(" ")
+    assert json.pointer_fragment("#/+")?.get(doc) == doc.field("+")
+    assert json.pointer_fragment("#/%00")?.get(doc) == doc.field("\0")
+    assert json.pointer_fragment("#%2Fa~1b%2F1")?.get(doc) == array.at(1)
+    for invalid in ["", "/", "#/%ff", "#/%", "#/%GG", "#/ ", "#/#"]:
+        assert json.pointer_fragment(invalid) == Err(json.PointerError.InvalidFragment)
+    val tokens = json.pointer_from_tokens(["a/b", "0", "~1"])
+    assert tokens.to_text() == "/a~1b/0/~01"
+    assert tokens == json.pointer(tokens.to_text())?
+    assert tokens.get(doc) == doc.pointer(tokens.to_text())?
+    for path in ["", "/", "//", "/0//", "/~01/~10/~0~1", "/雪🙂/%+", "/\0", "/a~1b/0/~01"]:
+        val pointer = json.pointer(path)?
+        assert pointer.to_text() == path
+        assert json.pointer_fragment(pointer.fragment_bytes().decode_utf8()?)? == pointer
+    return Ok(())

@@ -129,6 +129,27 @@ with tempfile.TemporaryDirectory() as work:
         assert not p.returncode and not p.stderr and not p.stdout, p
 
     source = Path(work) / "reject.lsyn"
+    pointer = fixture.with_name("json_pointer.lsyn")
+    app = Path(work) / "pointer"
+    subprocess.run([cli, "build", "-O2", pointer, app], check=True, timeout=60)
+    for cmd in ([cli, "start", pointer], [cli, "start-jit", pointer], [app]):
+        subprocess.run(cmd, check=True, timeout=40)
+
+    example = Path(__file__).resolve().parents[2] / "examples/protocol/select_json.lsyn"
+    subprocess.run([cli, "build", "-O2", example, app], check=True, timeout=60)
+    rng = random.Random(907)
+    for key in ["", "/", "~", "~1", "00", "1", "雪", "%2F", "a/b~c", "a b", "é", "e\u0301"]:
+        path = "/" + key.replace("~", "~0").replace("/", "~1") + "/1/"
+        values = [generate(rng, 4) for _ in range(25)]
+        wire = "\n".join(json.dumps({key: [0, {"": value}]}) + "\n{}" for value in values)
+        out = subprocess.run([app, path], input=wire.encode(), capture_output=True, check=True, timeout=10)
+        assert [parse(line) for line in out.stdout.decode().split("\n")[:-1]] == [parse(json.dumps(v)) for v in values]
+    nested = b"[" * 1500 + b"1e400" + b"]" * 1500
+    out = subprocess.run([app, "/0" * 1500], input=nested, capture_output=True, check=True, timeout=15)
+    assert out.stdout == b"1e400\n"
+    out = subprocess.run([app, "/absent/~2"], input=b"{}", capture_output=True, timeout=10)
+    assert out.returncode == 1 and not out.stdout and b"InvalidEscape" in out.stderr, out
+
     subtree = fixture.with_name("json_subtree.lsyn")
     app = Path(work) / "subtree"
     subprocess.run([cli, "build", "-O2", subtree, app], check=True, timeout=60)

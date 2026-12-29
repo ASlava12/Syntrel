@@ -1,5 +1,5 @@
 module std.json
-from std import reader, writer, collections
+from std import reader, writer, collections, uri
 from std.list import sorted_with, contains
 from std.numbers import parse_int, IntParseError
 
@@ -263,6 +263,134 @@ extend Document:
             n += 1
             i = self.nodes[i].after
         return None
+
+public enum PointerError:
+    MissingSlash
+    InvalidEscape(offset: UInt[64])
+    InvalidFragment
+
+## Decoded object keys and their optional canonical array indices.
+public struct Pointer:
+    module steps: List[(Text, Option[UInt[64]])]
+
+function pointer_index(key: Text) -> Option[UInt[64]]:
+    val data = key.encode_utf8()
+    val size = data.byte_length()
+    if size == 0 or size > 20 or (size > 1 and data[0] == 48):
+        return None
+    if data.skip_any(b"0123456789", 0) != size:
+        return None
+    match key.parse_int::[UInt[64]]():
+        case Ok(index):
+            return Some(index)
+        case Err(_):
+            return None
+
+function pointer_key(data: Bytes, base: UInt[64]) -> Result[Text, PointerError]:
+    var start: UInt[64] = 0
+    var parts: List[Bytes] = []
+    while case Some(i) = data.find(b"~", start):
+        if i + 1 == data.byte_length():
+            return Err(PointerError.InvalidEscape(base + i))
+        parts.append(data[start:i])
+        match data[i + 1]:
+            case 48:
+                parts.append(b"~")
+            case 49:
+                parts.append(b"/")
+            case _:
+                return Err(PointerError.InvalidEscape(base + i))
+        start = i + 2
+    if start == 0:
+        return data.decode_utf8().map_error(_ => PointerError.InvalidFragment)
+    parts.append(data[start:])
+    return b"".join(parts).decode_utf8().map_error(_ => PointerError.InvalidFragment)
+
+## Parse an RFC 6901 pointer once. The empty string selects the current root.
+public function pointer(path: Text) -> Result[Pointer, PointerError]:
+    effects []
+    val data = path.encode_utf8()
+    var steps: List[(Text, Option[UInt[64]])] = []
+    if data.is_empty():
+        return Ok(Pointer(steps))
+    if data[0] != 47:
+        return Err(PointerError.MissingSlash)
+    var start: UInt[64] = 1
+    while true:
+        val stop = data.find(b"/", start).value_or(data.byte_length())
+        val key = pointer_key(data[start:stop], start)?
+        steps.append((key, pointer_index(key)))
+        if stop == data.byte_length():
+            return Ok(Pointer(steps))
+        start = stop + 1
+
+## URI fragment representation, including the leading #. Decode exactly once.
+public function pointer_fragment(fragment: Text) -> Result[Pointer, PointerError]:
+    effects []
+    val raw = fragment.encode_utf8()
+    if raw.is_empty() or raw[0] != 35:
+        return Err(PointerError.InvalidFragment)
+    val ref = uri.parse_reference(raw).ok_or(PointerError.InvalidFragment)?
+    val encoded = ref.fragment.ok_or(PointerError.InvalidFragment)?
+    val data = uri.percent_decode(encoded).ok_or(PointerError.InvalidFragment)?
+    val path = data.decode_utf8().map_error(_ => PointerError.InvalidFragment)?
+    return pointer(path)
+
+## Use literal object names without manual escaping.
+public function pointer_from_tokens(keys: List[Text]) -> Pointer:
+    effects []
+    var steps: List[(Text, Option[UInt[64]])] = []
+    for key in keys:
+        steps.append((key, pointer_index(key)))
+    return Pointer(steps)
+
+function escape_pointer_key(key: Text) -> Text:
+    if key.find_byte_offset("~", 0).is_none() and key.find_byte_offset("/", 0).is_none():
+        return key
+    var parts: List[Text] = []
+    for c in key:
+        if c == '~':
+            parts.append("~0")
+        elif c == '/':
+            parts.append("~1")
+        else:
+            parts.append(f"{c}")
+    return "".join(parts)
+
+extend Pointer:
+    ## Format a plain pointer, escaping each literal key once.
+    function to_text(borrow self: Self) -> Text:
+        effects []
+        var parts: List[Text] = [""]
+        for (key, _) in self.steps:
+            parts.append(escape_pointer_key(key))
+        return "/".join(parts)
+
+    ## Return an ASCII URI fragment including #, for use with std.uri.
+    function fragment_bytes(borrow self: Self) -> Bytes:
+        effects []
+        var parts: List[Bytes] = [b"#"]
+        for (key, _) in self.steps:
+            parts.append(uri.percent_encode(escape_pointer_key(key).encode_utf8()))
+        return b"/".join(parts)
+
+    ## None means the path does not resolve. A JSON null remains a Document.
+    function get(borrow self: Self, doc: Document) -> Option[Document]:
+        effects []
+        var current = doc
+        for (key, index) in self.steps:
+            if current.value() == Value.Array:
+                current = current.at(index?)?
+            else:
+                current = current.field(key)?
+        return Some(current)
+
+extend Document:
+    ## Validate the whole path before lookup, even when an early key is absent.
+    function pointer(borrow self: Self, path: Text) -> Result[Option[Self], PointerError]:
+        effects []
+        val compiled = pointer(path)?
+        return Ok(compiled.get(self))
 
 # Walk the selected preorder interval. Only validated Document nodes can
 # supply verbatim number tokens. All names and string values are escaped.

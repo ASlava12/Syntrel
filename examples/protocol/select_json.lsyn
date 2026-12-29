@@ -1,0 +1,15 @@
+from std import json
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val path = if args.is_empty():
+        ""
+    else:
+        args[0]
+    val selector = json.pointer(path)?
+    var input = json.lines::[json.Document]()
+    with val source = stdin.chunks():
+        for doc from input.read(inout source)?:
+            if case Some(item) = selector.get(doc):
+                json.write_line(item)?
+    return Ok(())
