@@ -303,6 +303,7 @@ class Bounds {
 public:
     std::vector<Poly> constraints;
     std::vector<Poly> affine;
+    std::vector<std::pair<unsigned,bool>> matches; // Path-local byte tests.
     std::vector<Poly> counts; // Quotient hints scoped to these path constraints.
     // Opposite bounds on x-y fix its value only when they coincide.
     // The path from y to x bounds x-y above, in doubled units.
@@ -370,7 +371,7 @@ struct Residue {
     Poly period;
     bool operator==(const Residue&) const = default;
 };
-enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
+enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -447,6 +448,14 @@ class Induction:Ring {
     std::map<unsigned,Write> writes;
     struct Slice {unsigned source;Poly extent,first,step;};
     std::map<unsigned,Slice> slices;
+    struct EdgeTest {
+        unsigned source,pattern;
+        bool suffix;
+        const Value* literal;
+        Poly start,length;
+    };
+    std::map<unsigned,EdgeTest> tests;
+    std::map<unsigned,const Value*> byte_literals;
     struct Predicate {const Function* fn;State captures;};
     std::map<unsigned,Predicate> predicates;
     Symbol array(const Type& type) {
@@ -500,6 +509,7 @@ class Induction:Ring {
         const bool bytes=inst.result.type.kind==TypeKind::Bytes;
         const auto n=bytes?inst.literal->data.size():inst.result.type.extent;
         auto result=bytes?Symbol{Kind::Array,constant(Int(width,n)),{},{},++serial}:array(inst.result.type);
+        if (bytes) byte_literals.emplace(result.version,&*inst.literal);
         if (!n) return result;
         if (inst.op==Op::ArrayFill) {
             const auto& fill=get(state,inst.operands.at(0));
@@ -701,10 +711,49 @@ class Induction:Ring {
         return value && (*value==element.value ||
                          (holds(sub(*value,element.value)) && holds(sub(element.value,*value))));
     }
+    // A positive literal test determines bytes only in its own version
+    // and only at offsets proved to be within the matched pattern.
+    std::optional<unsigned> matched_byte(unsigned version,const Symbol& index) {
+        if (index.kind!=Kind::Integer) return {};
+        for (auto [id,matched]:bounds.matches) {
+            need(fuel);
+            --fuel;
+            const auto& test=tests.at(id);
+            if (!matched || test.source!=version || !test.literal) continue;
+            auto offset=bounds.resolve(sub(index.value,test.start));
+            if (!nonnegative_constant(offset)) continue;
+            auto pos=offset.empty()?0:offset.begin()->second.lshr(1).getLimitedValue();
+            const auto& bytes=test.literal->data.bytes();
+            if (pos<bytes.size() && (offset.empty() || !offset.begin()->second[0]))
+                return static_cast<unsigned char>(bytes[pos]);
+        }
+        return {};
+    }
     Symbol read(unsigned version,Symbol index,const Type& type,Phase phase,const Symbol* guard) {
         // Walk newest first. An unresolved alias hides all earlier writes.
         // Keep the unresolved version so a repeated read is still congruent.
-        while (slices.contains(version) || writes.contains(version)) {
+        bool redirected=false;
+        for (;;) {
+            if (auto byte=matched_byte(version,index)) return {Kind::Integer,number(*byte)};
+            // Follow at most one dynamic match. A pattern can itself be
+            // a view of the receiver and must not create a read cycle.
+            if (!redirected && index.kind==Kind::Integer) {
+                for (auto [id,matched]:bounds.matches) {
+                    need(fuel);
+                    --fuel;
+                    const auto& test=tests.at(id);
+                    if (!matched || !test.pattern || version!=test.source) continue;
+                    auto offset=sub(index.value,test.start);
+                    if (!nonnegative(offset,phase,guard) ||
+                        !nonnegative(sub(sub(test.length,offset),number(1)),phase,guard)) continue;
+                    index.value=std::move(offset);
+                    version=test.pattern;
+                    redirected=true;
+                    break;
+                }
+                if (redirected) continue;
+            }
+            if (!slices.contains(version) && !writes.contains(version)) break;
             need(fuel);
             --fuel;
             if (auto it=slices.find(version);it!=slices.end()) {
@@ -1240,9 +1289,92 @@ class Induction:Ring {
         if (!same_position(a.value,b.value,phase,guard)) return false;
         if (same_position(a.value,{},phase,guard)) return true;
         if (effective_version(a.version,phase,guard)==effective_version(b.version,phase,guard)) return true;
+        // A successful dynamic test equates exactly the matched region
+        // with that particular immutable pattern, in the same byte order.
+        for (auto [id,matched]:bounds.matches) {
+            need(fuel);
+            --fuel;
+            const auto& test=tests.at(id);
+            if (!matched || !test.pattern) continue;
+            auto region=[&](const Symbol& part,const Symbol& pattern) {
+                if (pattern.version!=test.pattern) return false;
+                if (part.version==test.source) return true; // Equal lengths above.
+                auto it=slices.find(part.version);
+                return it!=slices.end() && it->second.source==test.source &&
+                       it->second.step==number(1) && same_position(it->second.first,test.start,phase,guard);
+            };
+            if (region(a,b) || region(b,a)) return true;
+        }
         auto x=origin(a,phase,guard),y=origin(b,phase,guard);
         return x.source==y.source && same_position(x.first,y.first,phase,guard) &&
                (x.step==y.step || same_position(a.value,number(1),phase,guard));
+    }
+    // Caller has established that the complete pattern fits. An unknown
+    // byte cannot prove equality, but a later mismatch can still refute it.
+    std::optional<bool> literal_match(const Symbol& a,const Poly& start,const Value& literal,
+                                      Phase phase,const Symbol* guard) {
+        bool known=true;
+        std::size_t i=0;
+        for (unsigned char byte:literal.data.bytes()) {
+            need(fuel);
+            --fuel;
+            auto pos=add(start,constant(Int(width,i++)));
+            auto cell=read(a.version,{Kind::Integer,std::move(pos)},Type::natural(8),phase,guard);
+            if (cell.kind!=Kind::Integer) {known=false;continue;}
+            auto delta=sub(cell.value,number(byte));
+            if (same_position(delta,{},phase,guard)) continue;
+            if (excludes_zero(delta) || nonnegative(sub(delta,number(1)),phase,guard) ||
+                nonnegative(sub(number(-1),delta),phase,guard)) return false;
+            known=false;
+        }
+        if (!known) return {};
+        return true;
+    }
+    Symbol matches_edge(const Instruction& inst,const State& state,const Symbol& a,Phase phase,const Symbol* guard) {
+        need(a.kind==Kind::Array);
+        const auto* literal=inst.literal?&*inst.literal:nullptr;
+        const auto* pattern=literal?nullptr:&get(state,inst.operands[1]);
+        need(literal?literal->type.kind==TypeKind::Bytes:pattern->kind==Kind::Array);
+        if (pattern) {
+            auto it=byte_literals.find(pattern->version);
+            if (it!=byte_literals.end()) literal=it->second;
+        }
+        bool suffix=inst.op==Op::EndsWith;
+        auto n=literal?constant(Int(width,literal->data.size())):pattern->value;
+        auto gap=sub(a.value,n);
+        if (same_position(n,{},phase,guard)) return {Kind::Order,number(1)};
+        if (nonnegative(sub(number(-1),gap),phase,guard)) return {Kind::Order,{}};
+        auto start=suffix?gap:Poly{};
+        unsigned source=pattern?pattern->version:0;
+        for (auto [id,matched]:bounds.matches) {
+            const auto& test=tests.at(id);
+            if (test.source!=a.version || test.suffix!=suffix) continue;
+            if (source && test.pattern==source) return {Kind::Order,number(matched)};
+            if (!literal || !test.literal) continue;
+            // A longer match implies every shorter matching marker on
+            // this side. A failed shorter test excludes its extensions.
+            std::string_view prior=test.literal->data.bytes(),current=literal->data.bytes();
+            auto common=std::min(prior.size(),current.size());
+            if (common>fuel) continue;
+            fuel-=common;
+            auto edge=[&](std::string_view bytes) {
+                return bytes.substr(suffix?bytes.size()-common:0,common);
+            };
+            bool agree=edge(prior)==edge(current);
+            if (matched && (!agree || current.size()<=prior.size())) return {Kind::Order,number(agree)};
+            if (!matched && agree && current.size()>=prior.size()) return {Kind::Order,{}};
+        }
+        if (nonnegative(gap,phase,guard)) {
+            if (literal) {
+                if (auto result=literal_match(a,start,*literal,phase,guard))
+                    return {Kind::Order,number(*result)};
+            } else {
+                auto part=view_result({a.version,a.value,start,number(1)},n);
+                if (same_sequence(part,*pattern,phase,guard)) return {Kind::Order,number(1)};
+            }
+        }
+        tests.emplace(++serial,EdgeTest{a.version,source,suffix,literal,std::move(start),n});
+        return {Kind::Match,std::move(gap),{},{},serial};
     }
     Symbol compare_bytes(const Symbol& a,const Value& literal,Op op,Phase phase,const Symbol* guard) {
         need(literal.type.kind==TypeKind::Bytes);
@@ -1253,15 +1385,9 @@ class Induction:Ring {
             nonnegative(sub(sub(n,a.value),number(1)),phase,guard))
             return {Kind::Order,number(op==Op::NotEqual)};
         need(same_position(a.value,n,phase,guard));
-        std::size_t i=0;
-        for (unsigned char byte:literal.data.bytes()) {
-            need(fuel);
-            --fuel;
-            auto cell=read(a.version,{Kind::Integer,constant(Int(width,i++))},Type::natural(8),phase,guard);
-            if (!decide(expression(Op::Equal,integer(cell),number(byte)),phase,guard))
-                return {Kind::Order,number(op==Op::NotEqual)};
-        }
-        return {Kind::Order,number(op==Op::Equal)};
+        auto match=literal_match(a,{},literal,phase,guard);
+        need(match.has_value());
+        return {Kind::Order,number(*match==(op==Op::Equal))};
     }
     Poly quotient(const Poly& lhs,const Poly& rhs,Phase phase,const Symbol* guard) {
         if (auto q=floor_polynomial(lhs,rhs)) return *q;
@@ -1311,7 +1437,9 @@ class Induction:Ring {
             if (op==Op::Call) {put(call(inst,state,phase,guard,depth));continue;}
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
-            if (op==Op::Slice) {
+            if (op==Op::StartsWith || op==Op::EndsWith) {
+                put(matches_edge(inst,state,a,phase,guard));
+            } else if (op==Op::Slice) {
                 auto plan=selection(inst,state,phase,guard);
                 bool forward=nonnegative(plan.distance,phase,guard);
                 need(forward || nonnegative(sub({},plan.distance),phase,guard));
@@ -1390,6 +1518,11 @@ class Induction:Ring {
                 }
             } else if (op==Op::Not) {
                 if (a.kind==Kind::Order) put({Kind::Order,sub(number(1),a.value)});
+                else if (a.kind==Kind::Match || a.kind==Kind::Mismatch) {
+                    auto opposite=a;
+                    opposite.kind=a.kind==Kind::Match?Kind::Mismatch:Kind::Match;
+                    put(std::move(opposite));
+                }
                 else {
                     need(a.kind==Kind::Equality || a.kind==Kind::NotEqual);
                     put({a.kind==Kind::Equality?Kind::NotEqual:Kind::Equality,a.value});
@@ -1985,6 +2118,28 @@ class Induction:Ring {
         else need(split(Symbol{Kind::Order,add(initial_gap,number(1))},false,exit_path));
         bounds=saved;
     }
+    // Two literal markers on the same buffer can share bytes. A match
+    // of both requires at least their combined length minus the largest
+    // possible overlap. Keep the individual bound if the scan is costly.
+    Poly match_room(const Symbol& test) {
+        const auto& edge=tests.at(test.version);
+        if (!edge.literal) return test.value;
+        std::size_t extra=0;
+        for (auto [id,matched]:bounds.matches) {
+            const auto& other=tests.at(id);
+            if (!matched || edge.source!=other.source || !other.literal || edge.suffix==other.suffix) continue;
+            const auto& a=edge.literal->data.bytes();
+            const auto& b=other.literal->data.bytes();
+            auto n=std::min(a.size(),b.size());
+            if (n>fuel) continue;
+            auto work=std::uint64_t(n)*(n+1)/2;
+            if (work>fuel) continue;
+            fuel-=work;
+            auto overlap=edge.suffix?marker_overlap(b,a):marker_overlap(a,b);
+            extra=std::max(extra,b.size()-overlap);
+        }
+        return sub(test.value,constant(Int(width,extra)));
+    }
     // Root requires keep only the true paths. A branch must cover both
     // outcomes, including the two possible signs of a nonzero difference.
     template<class Next>
@@ -2000,8 +2155,17 @@ class Induction:Ring {
             } catch (const Excluded&) {
                 return;
             }
+            if (test.kind==Kind::Match || test.kind==Kind::Mismatch)
+                bounds.matches.emplace_back(test.version,truth==(test.kind==Kind::Match));
             if (next(truth)) feasible=true;
         };
+        if (test.kind==Kind::Match || test.kind==Kind::Mismatch) {
+            // A mismatch also occurs for long buffers with different
+            // contents. Only a successful test implies a length bound.
+            follow(test.kind==Kind::Match,match_room(test));
+            follow(test.kind==Kind::Mismatch,{});
+            return feasible;
+        }
         auto negative=sub({},test.value);
         if (test.kind==Kind::Order) {
             follow(true,sub(test.value,number(1)));

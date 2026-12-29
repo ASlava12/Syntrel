@@ -421,6 +421,29 @@ function main():
     build(rejoin.replace("data[:cut] + data[cut:]", "data[:cut + 1] + data[cut + 1:]"), 0)
     run(app, error="E_INDEX")
 
+    payload_line = r"""from std import iter
+
+function payload(line: Bytes) -> Bytes:
+    requires line.starts_with(b"GET ")
+    requires line.ends_with(b"\r\n")
+    ensures result.byte_length() == line.byte_length() - 6
+    ensures iter.all(range(result.byte_length()), i => result[i] == line[4 + i])
+    return line[4:line.byte_length() - 2]
+
+@entry
+function main():
+    assert payload(b"GET /index\r\n") == b"/index"
+    assert payload(b"GET \r\n") == b""
+"""
+    build(payload_line, 1, "-O2")
+    run(app)
+    build(payload_line.replace("4 + i", "3 + i"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+    build(payload_line.replace("GET /index", "PUT /index"), 1)
+    run(app, error="E_PRECONDITION")
+    build(payload_line.replace(r'ends_with(b"\r\n")', 'ends_with(b"T ")').replace(r"GET /index\r\n", "GET "), 0)
+    run(app, error="E_OVERFLOW")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

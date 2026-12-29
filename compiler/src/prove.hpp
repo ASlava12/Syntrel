@@ -1,7 +1,12 @@
 #pragma once
 #include "lang/mir.hpp"
+#include <string_view>
 
 namespace lang {
+// Largest suffix of a prefix marker that can also begin the suffix
+// marker. Callers bound the comparison work or the marker lengths.
+std::size_t marker_overlap(std::string_view head,std::string_view tail);
+
 enum class RangePredicate { None, All, Any };
 RangePredicate range_predicate(const VerifiedModule& module,const Function& fn);
 bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths=false);

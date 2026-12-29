@@ -9,6 +9,11 @@
 #include <stdexcept>
 
 namespace lang {
+std::size_t marker_overlap(std::string_view head,std::string_view tail) {
+    auto n=std::min(head.size(),tail.size());
+    while (n && head.substr(head.size()-n)!=tail.substr(0,n)) --n;
+    return n;
+}
 namespace {
 constexpr std::size_t max_cases=65536;
 // Only concrete counterexamples materialize array values. Symbolic
@@ -806,14 +811,40 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
             for (std::size_t i=0;i<n;++i) bytes[i]=static_cast<char>(255-i);
             samples.push_back(Value::blob(type,std::move(bytes)));
         };
+        // A uniform buffer rarely enters a branch guarded by a marker.
+        // Keep probes bounded and replay every proposed counterexample.
+        std::vector<std::string> prefixes,suffixes;
+        auto offer=[&](const std::string& bytes) {
+            if (bytes.size()>max_probe_extent || samples.size()>=31) return;
+            auto sample=Value::blob(type,bytes);
+            if (std::find(samples.begin(),samples.end(),sample)==samples.end())
+                samples.push_back(std::move(sample));
+        };
         for (auto n:{0,1,2,3,4}) add(n);
         for (const auto* target:reachable) {
             if (target->result.is_array()) add(target->result.extent);
             for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
+                if ((inst.op==Op::StartsWith || inst.op==Op::EndsWith) && inst.literal &&
+                    inst.literal->type.kind==TypeKind::Bytes && inst.literal->data.size()<=max_probe_extent) {
+                    auto& patterns=inst.op==Op::StartsWith?prefixes:suffixes;
+                    if (patterns.size()<4) {
+                        patterns.push_back(inst.literal->data.bytes());
+                        offer(patterns.back());
+                    }
+                }
                 if (inst.result.type.is_array()) add(inst.result.type.extent);
                 if (inst.literal && inst.literal->type.is_integer())
                     add(inst.literal->bits.getLimitedValue(max_probe_extent+1));
             }
+        }
+        prefixes.emplace_back();
+        suffixes.emplace_back();
+        for (const auto& head:prefixes) for (const auto& tail:suffixes) {
+            if (head.empty() && tail.empty()) continue;
+            auto overlap=marker_overlap(head,tail);
+            if (overlap) offer(head+tail.substr(overlap));
+            offer(head+tail);
+            offer(head+std::string(1,'\xff')+tail);
         }
         return samples;
     }
@@ -1212,6 +1243,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 if (!supported(inst.result.type) && inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
                     unknown(inst.span,"non-scalar operation");
                 switch (inst.op) {
+                case Op::StartsWith: case Op::EndsWith: break;
                 case Op::ArrayToBytes: case Op::ByteLength:
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;

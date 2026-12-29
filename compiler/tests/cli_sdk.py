@@ -464,6 +464,17 @@ def smoke(root, work):
                            ("ack", "return request[:4]", "return request[1:5]")):
         packet_src.write_text(packet.replace(old, new), encoding="utf-8")
         assert b"E_POSTCONDITION" in run(cli, "prove", packet_src, name, status=1).stderr
+    line_lesson = guide.split("### Как проверить начало и конец сообщения", 1)[1]
+    line_code = re.search(r"^```text\n(.*?)^```$", line_lesson, re.MULTILINE | re.DOTALL)[1]
+    line_src = work / "line.lsyn"
+    line_src.write_text(line_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", line_src, "payload").stdout
+    assert not run(cli, "start", line_src).stdout
+    assert b"removed: 1" in run(cli, "build", "--elide-proven", line_src, prefix_app).stdout
+    assert not run(prefix_app).stdout
+    line_src.write_text(line_code.replace(r'ends_with(b"\r\n")', 'ends_with(b"T ")'), encoding="utf-8")
+    overlap = run(cli, "prove", line_src, "payload", status=1).stderr
+    assert b'E_OVERFLOW' in overlap and b'b"GET "' in overlap
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

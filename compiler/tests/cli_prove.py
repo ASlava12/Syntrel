@@ -1393,6 +1393,100 @@ function window(data: Bytes) -> Bytes:
     return data[0]
 """, "head", "PROVED")
 
+    framed = r"""function frame(data: Bytes) -> Bytes:
+    requires data.byte_length() <= 65536
+    ensures result.starts_with(b"GET ")
+    ensures result.ends_with(b"\r\n")
+    ensures result[4:4 + data.byte_length()] == data
+    return b"GET " + data + b"\r\n"
+"""
+    check(framed, "frame", "PROVED")
+    check(framed.replace("GET ", "GET!", 1), "frame", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(framed.replace(r"\r\n", r"\r!", 1), "frame", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(framed.replace("starts_with", "ends_with"), "frame", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(framed.replace("GET ", r"\x00\xff +"), "frame", "PROVED")
+    check(framed.replace("GET ", "", 1).replace(r"\r\n", "", 1), "frame", "PROVED")
+    check("""function frame(data: Bytes) -> Bytes:
+    requires data.byte_length() < 3
+    ensures not result.starts_with(b"GET")
+    ensures not result.ends_with(b"GET")
+    return data
+""", "frame", "PROVED")
+    check("""function frame(data: Bytes) -> Bytes:
+    requires data.byte_length() <= 256
+    ensures not result.ends_with(b"ABC")
+    val magic = b"AB"
+    val result = b"ABC" + data + b"!"
+    assert result.starts_with(magic)
+    return result
+""", "frame", "PROVED")
+
+    read_frame = r"""function frame(data: Bytes) -> Bytes:
+    requires data.starts_with(b"GET ")
+    requires data.ends_with(b"\r\n")
+    ensures result.byte_length() == data.byte_length() - 6
+    assert data[:4] == b"GET "
+    assert data[data.byte_length() - 1] == 10
+    return data[4:data.byte_length() - 2]
+"""
+    check(read_frame, "frame", "PROVED")
+    check(read_frame.replace("== 10", "== 11"), "frame", "E_COUNTEREXAMPLE", "E_ASSERT")
+    # The shortest input satisfying both tests is GET followed by one space.
+    overlap = read_frame.replace(r"\r\n", "T ").replace("    assert data[data.byte_length() - 1] == 10\n", "")
+    check(overlap, "frame", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(overlap.replace(" - 6", " - 4").replace("4:data.byte_length() - 2", "4:"), "frame", "PROVED")
+    guarded_frame = r"""function frame(data: Bytes) -> Bytes:
+    if not data.starts_with(b"GET "):
+        return b""
+    assert data[3] == 32
+    return data[4:]
+"""
+    check(guarded_frame, "frame", "PROVED")
+    check(guarded_frame.replace("== 32", "== 33"), "frame", "E_COUNTEREXAMPLE", 'b"GET "')
+    check(guarded_frame.replace("if not", "if"), "frame", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(guarded_frame.replace('return b""', 'assert not data.starts_with(b"GET ")\n        return b""'), "frame", "PROVED")
+    check(r"""function frame(data: Array[UInt[8], 4]) -> Bytes:
+    requires data.to_bytes().starts_with(b"\x00")
+    ensures result.starts_with(b"\x00")
+    var out = data
+    out[0] = 1
+    return out.to_bytes()
+""", "frame", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    for method, longer in (("starts_with", "AB"), ("ends_with", "BA")):
+        narrower = f'''function frame(data: Bytes) -> Bytes:
+    requires not data.{method}(b"A")
+    ensures not result.{method}(b"{longer}")
+    return data
+'''
+        check(narrower, "frame", "PROVED")
+        incompatible = narrower.replace("not data.", "data.").replace(f'b"{longer}"', 'b"CD"')
+        check(incompatible, "frame", "PROVED")
+        check(incompatible.replace("    ensures not result.", "    requires data.").replace(
+            "    return data", "    ensures result == data\n    return data"), "frame", "E_PROOF_UNKNOWN")
+
+    markers = r"""function frame(data: Bytes, head: Bytes, tail: Bytes) -> Bytes:
+    requires data.byte_length() <= 256
+    requires head.byte_length() <= 32 and tail.byte_length() <= 32
+    ensures result.starts_with(head)
+    ensures result.ends_with(tail)
+    return head + data + tail
+"""
+    check(markers, "frame", "PROVED")
+    check(markers.replace("head + data + tail", "tail + data + head"), "frame", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    strip_marker = r"""function frame(data: Bytes, head: Bytes) -> Bytes:
+    requires data.starts_with(head)
+    ensures result.byte_length() == data.byte_length() - head.byte_length()
+    assert data[:head.byte_length()] == head
+    return data[head.byte_length():]
+"""
+    check(strip_marker, "frame", "PROVED")
+    suffix = strip_marker.replace("starts_with", "ends_with").replace("[:head.byte_length()]", "[data.byte_length() - head.byte_length():]")
+    check(suffix.replace("[head.byte_length():]", "[:data.byte_length() - head.byte_length()]"), "frame", "PROVED")
+    compare = strip_marker.replace("assert data[:head.byte_length()] == head",
+                                    "assert iter.all(range(head.byte_length()), i => data[i] == head[i])")
+    check("from std import iter\n\n" + compare, "frame", "PROVED")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

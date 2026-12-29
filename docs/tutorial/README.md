@@ -1930,6 +1930,46 @@ syntrel start packet.lsyn
 
 [Как проверяется соединение срезов](../implementation.md#соединение-срезов-bytes-adr-963).
 
+### Как проверить начало и конец сообщения
+
+Пусть строка команды начинается с `GET ` и заканчивается двумя
+байтами `\r\n`. Извлечём всё между ними. Сохраните пример
+в `line.lsyn`.
+
+```text
+from std import iter
+
+function payload(line: Bytes) -> Bytes:
+    requires line.starts_with(b"GET ")
+    requires line.ends_with(b"\r\n")
+    ensures result.byte_length() == line.byte_length() - 6
+    ensures iter.all(range(result.byte_length()), i => result[i] == line[4 + i])
+    return line[4:line.byte_length() - 2]
+
+@entry
+function main():
+    assert payload(b"GET /index\r\n") == b"/index"
+    assert payload(b"GET \r\n") == b""
+```
+
+```sh
+syntrel prove line.lsyn payload
+syntrel start line.lsyn
+```
+
+Отдельно писать `requires line.byte_length() >= 6` здесь не нужно.
+В конце `GET ` нет байтов, с которых начинается `\r\n`. Поэтому
+даже самая короткая допустимая строка занимает шесть байтов.
+Второй вызов в `main` проверяет этот случай.
+
+Замените только условие `line.ends_with(b"\r\n")` на
+`line.ends_with(b"T ")` и повторите `prove`. Строка `b"GET "`
+удовлетворяет обоим условиям сразу. Она занимает четыре байта,
+и вычитание шести из беззнаковой длины вызовет `E_OVERFLOW`
+в первом постусловии.
+
+[Как анализируются маркеры](../implementation.md#проверка-начала-и-конца-bytes-adr-964).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.
