@@ -430,6 +430,16 @@ ignore list.collect(iter.skip(iter.map([1, 2, 3], guarded), 2))
 """)
     execute(source, b"", b"skipped callback")
 
+    execute(Path(__file__).parent / "fixtures" / "chunks.lsyn", b"", flags=("--list-elements", "5"))
+    source.write_text("""from std import iter
+for batch in iter.chunks(range(6), 6):
+    assert batch.length() == 6
+""")
+    execute(source, b"", b"E_LIMIT", flags=("--list-elements", "5"))
+    reject("""from std import iter
+ignore iter.chunks(range(3), -1)
+""", b"E_LITERAL")
+
     execute(Path(__file__).parent / "fixtures" / "flatten.lsyn", b"", flags=("--list-elements", "8"))
     reject("""from std import iter
 ignore iter.flatten([1, 2])

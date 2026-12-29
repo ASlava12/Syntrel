@@ -1,0 +1,46 @@
+from std import iter, list
+
+struct Probe:
+    count: Int
+
+struct Cursor:
+    left: Int
+
+impl Iterable[Cursor] for Probe:
+    function iter(self: Self) -> Cursor:
+        assert self.count > 0, "started under zero size or zero limit"
+        return Cursor(self.count)
+
+impl Iterator[Int] for Cursor:
+    function next(self: Self) -> Option[(Int, Self)]:
+        assert self.left > 0, "read beyond the requested batch"
+        return Some((self.left, Cursor(self.left - 1)))
+
+assert list.collect(iter.chunks(Probe(0), 0)).is_empty()
+assert list.collect(iter.limit(iter.chunks(Probe(0), 3), 0)).is_empty()
+val first = iter.chunks(Probe(6), 3) |> iter.limit(it, 2)
+assert list.collect(first) == [[6, 5, 4], [3, 2, 1]]
+assert list.collect(iter.chunks(range(0), 4)).is_empty()
+assert list.collect(iter.chunks(range(3), 1)) == [[0], [1], [2]]
+assert list.collect(iter.chunks(range(4), 2)) == [[0, 1], [2, 3]]
+assert list.collect(iter.chunks(range(2), 18446744073709551615)) == [[0, 1]]
+
+var source = [1, 2, 3, 4, 5]
+val groups = iter.chunks(source, 2)
+source[0] = 9
+var cursor = groups.iter()
+assert iter.next(inout cursor) == Some([1, 2])
+val saved = cursor
+assert iter.next(inout cursor) == Some([3, 4])
+assert list.collect(saved) == [[3, 4], [5]]
+assert iter.next(inout cursor) == Some([5])
+assert iter.next(inout cursor).is_none()
+assert iter.next(inout cursor).is_none()
+assert list.collect(iter.flatten(groups)) == [1, 2, 3, 4, 5]
+
+val values: List[Option[Int]] = [None, Some(1), None]
+assert list.collect(iter.flatten(iter.chunks(values, 2))) == values
+assert list.collect(iter.chunks("aЯ🌳", 2)) == [['a', 'Я'], ['🌳']]
+assert list.collect(iter.chunks(b"abc", 2)) == [[97, 98], [99]]
+val prefix = range(1000000000) |> iter.chunks(it, 4) |> iter.limit(it, 2)
+assert list.collect(prefix) == [[0, 1, 2, 3], [4, 5, 6, 7]]

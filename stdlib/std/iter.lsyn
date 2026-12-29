@@ -509,3 +509,40 @@ public function flatten[S: Iterable[C], C: Iterator[R], R: Iterable[D], D: Itera
 ## Expand each item into an iterable on demand and traverse its items in order.
 public function flat_map[S: Iterable[C], C: Iterator[A], A, R: Iterable[D], D: Iterator[T], T](source: S, transform: (A) -> R effects []) -> Flattened[Mapped[S, C, A, R], MapCursor[C, A, R], D, T]:
     return flatten(map(source, transform))
+
+public struct Chunked[S, C, T]:
+    module source: S
+    module size: UInt[64]
+
+public struct ChunkCursor[C, T]:
+    module cursor: Option[C]
+    module size: UInt[64]
+
+impl[S, C, T] Iterable[ChunkCursor[C, T]] for Chunked[S, C, T]:
+    function iter(self: Self) -> ChunkCursor[C, T]:
+        if self.size == 0:
+            return ChunkCursor::[C, T](None, 0)
+        return ChunkCursor::[C, T](Some(self.source.iter()), self.size)
+
+impl[C, T] Iterator[List[T]] for ChunkCursor[C, T]:
+    function next(self: Self) -> Option[(List[T], Self)]:
+        var cursor = self.cursor?
+        var items: List[T] = []
+        while items.length() < self.size:
+            match cursor.next():
+                case Some((item, rest)):
+                    items.append(item)
+                    cursor = rest
+                case None:
+                    if items.is_empty():
+                        return None
+                    return Some((items, ChunkCursor::[C, T](None, 0)))
+        return Some((items, ChunkCursor::[C, T](Some(cursor), self.size)))
+
+impl[C, T] Iterable[ChunkCursor[C, T]] for ChunkCursor[C, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Yield consecutive lists of up to size items, keeping the final partial list. Zero never starts the source.
+public function chunks[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64]) -> Chunked[S, C, T]:
+    return Chunked::[S, C, T](source, size)

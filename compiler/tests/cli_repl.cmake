@@ -367,11 +367,14 @@ Skip the first count items on demand. A shorter source yields no items.
 
 repl([=[from std import iter, list
 :complete iter.ch
+iter.chunks(range(5), 2) |> list.collect
 :help iter.chain
 val joined = iter.chain([1, 2], range(3, 6))
 list.collect_up_to(joined, 3)
 list.collect(joined)
 ]=] 0 [=[chain
+chunks
+[[0, 1], [2, 3], [4]]
 function chain[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[T], T](left: L, right: R) -> Chained[L, R, C, D, T]:
 Traverse left then right. Start the right cursor only when left ends.
 [1, 2, 3]
