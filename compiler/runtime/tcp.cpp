@@ -477,9 +477,14 @@ bool nonblocking(int fd) {
 }
 
 Socket connect_local(uint16_t port,uint32_t timeout,int cancel_fd) {
-    Socket s(::socket(AF_INET,SOCK_STREAM,0),false);
     auto failed=[] { return Socket(-1,false); };
-    if (!port || s.fd<0 || fcntl(s.fd,F_SETFD,FD_CLOEXEC)<0 || !nonblocking(s.fd)) return failed();
+#ifdef __linux__
+    Socket s(::socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0),false);
+#else
+    Socket s(::socket(AF_INET,SOCK_STREAM,0),false);
+    if (s.fd>=0 && fcntl(s.fd,F_SETFD,FD_CLOEXEC)<0) return failed();
+#endif
+    if (!port || s.fd<0 || !nonblocking(s.fd)) return failed();
     int yes=1;
 #ifdef SO_NOSIGPIPE
     if (setsockopt(s.fd,SOL_SOCKET,SO_NOSIGPIPE,&yes,sizeof(yes))<0) return failed();

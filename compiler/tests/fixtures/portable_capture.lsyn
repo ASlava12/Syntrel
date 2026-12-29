@@ -1,0 +1,38 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ProcessError]:
+    val helper = args[0]
+    val path = args[1]
+    val child = process.capture(helper, [path, "echo", args[2], "two words", "", "$literal"], 5000, stdin = b"a\0b")?
+    assert child.stdout == b"a\0b"
+    assert child.stderr == b"diagnostic"
+    assert child.status == ProcessStatus.Exited(127)
+    match process.pipeline([[helper, path, "produce"], [helper, path, "consume"]], 5000):
+        case Ok(done):
+            assert done.stdout == b"complete"
+            assert done.stderr == b"log"
+            assert done.statuses.length() == 2
+            assert done.statuses[0] == ProcessStatus.Exited(7)
+            assert done.statuses[1] == ProcessStatus.Exited(0)
+        case Err(_):
+            assert false
+    match process.pipeline([[helper, path, "wait"], [path + ".missing"]], 5000):
+        case Err(ProcessPipelineError.Stage(index, ProcessError.NotFound)):
+            assert index == 1
+        case _:
+            assert false
+    match process.capture(helper, ["valid", "bad\0arg"], 5000):
+        case Err(ProcessError.InvalidArgument(index)):
+            assert index == 1
+        case _:
+            assert false
+    match process.capture(helper, [path, "overflow"], 5000):
+        case Err(ProcessError.OutputLimit):
+            pass
+        case _:
+            assert false
+    match process.capture(helper, [path, "wait"], 150):
+        case Err(ProcessError.TimedOut):
+            pass
+        case _:
+            assert false
+    return Ok(ExitStatus(0))

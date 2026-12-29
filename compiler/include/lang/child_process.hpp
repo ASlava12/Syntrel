@@ -8,6 +8,9 @@
 #include <string_view>
 
 namespace lang::child_process {
+#ifdef LANG_LINUX_STANDALONE_CAPTURE
+void prepare_inherited_descriptors();
+#endif
 struct Termination {
     uint32_t signaled{};
     uint8_t code{};

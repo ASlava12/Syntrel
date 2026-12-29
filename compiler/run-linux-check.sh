@@ -18,6 +18,9 @@ for unit in stream_scope tcp_tasks portable_offset; do
 done
 build "$here/tests/fixtures/portable_float.lsyn" "$tmp/portable_float"
 case "$target" in
+    linux-*)
+        build --blob-bytes 8192 "$here/tests/fixtures/portable_capture.lsyn" "$tmp/portable_capture"
+        python3 -B "$here/tests/portable_capture.py" run "$@" "$tmp/portable_capture" ;;
     android-*) python3 -B "$here/tests/android_elf.py" "$target" "$tmp"/* ;;
 esac
 python3 -B "$here/tests/portable_float.py" "$@" "$tmp/portable_float"

@@ -4502,9 +4502,9 @@ public:
         guarded_stack_|=mode!=detail::ResultBuffer::Caller;
         bodies();
         if (module_.getDataLayout().getPointerSizeInBits()==32 && process_) {
-            if (entry_.capture_runtime)
-                throw Diagnostic("E_TARGET","32-bit processes do not yet support process capture");
             const auto& target=module_.getTargetTriple();
+            if (entry_.capture_runtime && (!target.isOSLinux() || target.isAndroid()))
+                throw Diagnostic("E_TARGET","32-bit process capture requires Linux");
             if (entry_.float_runtime && !target.isOSLinux() && !target.isWindowsGNUEnvironment())
                 throw Diagnostic("E_TARGET","32-bit Float processes require Linux, Android or Windows");
             if (process_limits_.blob_bytes==maximum_blob_bytes) process_limits_.blob_bytes=INT32_MAX-1;

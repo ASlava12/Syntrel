@@ -254,8 +254,9 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     case llvm::Triple::x86_64: triple="x86_64-linux-musl"; break;
     default: throw Diagnostic("E_TARGET","unsupported Linux architecture: "+artifact.target);
     }
-    if (!macos && artifact.capture_runtime)
-        throw Diagnostic("E_TARGET","cross-build does not yet include process capture");
+    const bool linux_capture=artifact.capture_runtime && target.isOSLinux() && !android;
+    if (!macos && artifact.capture_runtime && !linux_capture)
+        throw Diagnostic("E_TARGET","process capture cross-build requires Linux or macOS");
     std::vector<std::string> args;
     if (macos) {
 #ifdef __APPLE__
@@ -293,6 +294,7 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     if (target.getArch()==llvm::Triple::ppc64 || target.getArch()==llvm::Triple::ppc64le)
         args.emplace_back("-faltivec-src-compat=gcc");
     if (!cpu.empty()) args.push_back("-mcpu="+cpu);
+    if (linux_capture) args.emplace_back("-DLANG_LINUX_STANDALONE_CAPTURE");
     if (timed) args.emplace_back("-DLANG_TIMED_LAUNCHER");
     auto source=[&](const char* unit) {
         auto path=(kit/"runtime"/unit).string();

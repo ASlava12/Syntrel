@@ -216,7 +216,7 @@ syntrel run examples/working/sequences.lsyn first ''
 
 Аргумент `stdin` принимает байты, включая `stdout` предыдущего вызова. [Конвейер из двух внешних программ](../examples/working/process_pipeline.lsyn) · [Пример запуска](implementation.md#двоичный-ввод-внешней-программы-adr-157)
 
-Для больших потоков `process.pipeline` соединяет программы каналами ОС. [Подсчёт байтов через wc](../examples/working/stream_count.lsyn) · [Статусы, ошибки и лимиты](implementation.md#потоковые-конвейеры-процессов-adr-158)
+Для больших потоков `process.pipeline` соединяет программы каналами ОС. Оба вызова работают и в [статических Linux-приложениях](../examples/portable/README.md#дочерние-процессы-на-linux). [Подсчёт байтов через wc](../examples/working/stream_count.lsyn) · [Статусы, ошибки и лимиты](implementation.md#потоковые-конвейеры-процессов-adr-158)
 
 [Суммы по строкам](../examples/working/row_totals.lsyn) пропускают пустые поля через `iter.filter_map` и сообщают номера строк с неверными числами. [Пример запуска](tutorial/README.md#как-пропустить-пустые-поля-и-сохранить-ошибки)
 

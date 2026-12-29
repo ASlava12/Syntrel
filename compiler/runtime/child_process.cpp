@@ -2,7 +2,13 @@
 #include "lang/process_deadline.hpp"
 #include <cstring>
 
-#if defined(__APPLE__)
+#if defined(LANG_LINUX_STANDALONE_CAPTURE)
+#include <dirent.h>
+#include <sys/syscall.h>
+#include <climits>
+#include <cstdlib>
+#define LANG_CHILD_CAN_SPAWN 1
+#elif defined(__APPLE__)
 #define LANG_CHILD_CAN_SPAWN 1
 #elif defined(__linux__) && defined(__GLIBC__)
 #if __GLIBC_PREREQ(2,34)
@@ -32,6 +38,39 @@
 #endif
 
 namespace lang::child_process {
+#ifdef LANG_LINUX_STANDALONE_CAPTURE
+// Static musl has no spawn closefrom action. Only a standalone launcher
+// controls the whole descriptor table. Mark inherited descriptors before
+// starting any threads; subsequent runtime opens use atomic CLOEXEC flags.
+static bool descriptors_ready=false;
+void prepare_inherited_descriptors() {
+#ifdef SYS_close_range
+    constexpr unsigned cloexec=1u<<2; // Linux CLOSE_RANGE_CLOEXEC
+    if (::syscall(SYS_close_range,3u,UINT_MAX,cloexec)==0) {
+        descriptors_ready=true;
+        return;
+    }
+#endif
+    // Older kernels may not have close_range. Do not rely on RLIMIT_NOFILE:
+    // an inherited descriptor can be above a subsequently lowered limit.
+    auto* directory=::opendir("/proc/self/fd");
+    if (!directory) return;
+    for (;;) {
+        errno=0;
+        auto* entry=::readdir(directory);
+        if (!entry) {
+            descriptors_ready=errno==0;
+            break;
+        }
+        if (entry->d_name[0]=='.') continue;
+        char* end=nullptr;
+        long fd=std::strtol(entry->d_name,&end,10);
+        if (errno || *end || fd<0 || fd>INT_MAX) break;
+        if (fd>STDERR_FILENO && ::fcntl(static_cast<int>(fd),F_SETFD,FD_CLOEXEC)<0) break;
+    }
+    ::closedir(directory);
+}
+#endif
 #if defined(LANG_CHILD_CAN_SPAWN)
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -181,6 +220,8 @@ syntrel_child_status prepare(SpawnActions& actions,SpawnAttributes& attributes,c
     short flags=POSIX_SPAWN_SETPGROUP|POSIX_SPAWN_SETSIGMASK|POSIX_SPAWN_SETSIGDEF;
 #if defined(__APPLE__)
     flags|=POSIX_SPAWN_CLOEXEC_DEFAULT;
+#elif defined(LANG_LINUX_STANDALONE_CAPTURE)
+    if (!descriptors_ready) return SYNTREL_CHILD_UNAVAILABLE;
 #else
     if (auto code=::posix_spawn_file_actions_addclosefrom_np(&actions.actions,STDERR_FILENO+1))
         return spawn_error(code);
@@ -213,7 +254,7 @@ syntrel_child_status collect(Fd& source,std::string& stream,const std::string& o
     }
     auto size=stream.size()+static_cast<std::size_t>(got);
     if (size>maximum_blob) return SYNTREL_CHILD_OUTPUT_LIMIT;
-    if (std::max<std::size_t>(1,size)+std::max<std::size_t>(1,other.size())>headroom)
+    if (std::max<uint64_t>(1,size)+std::max<uint64_t>(1,other.size())>headroom)
         return SYNTREL_CHILD_MEMORY;
     stream.append(buffer,static_cast<std::size_t>(got));
     return SYNTREL_CHILD_OK;
@@ -389,7 +430,7 @@ Capture capture(std::string_view executable,const void* arguments,std::size_t co
 namespace {
 std::string_view view(const syntrel_blob* blob) {
     auto length=syntrel_blob_byte_length(blob);
-    return length?std::string_view(reinterpret_cast<const char*>(syntrel_blob_data(blob)),length):std::string_view{};
+    return length?std::string_view(reinterpret_cast<const char*>(syntrel_blob_data(blob)),static_cast<std::size_t>(length)):std::string_view{};
 }
 std::string_view argument(const void* opaque,std::size_t index) {
     auto* list=static_cast<const syntrel_list*>(opaque);
@@ -447,7 +488,7 @@ extern "C" int32_t syntrel_child_pipeline_optional(const syntrel_list* commands,
             std::memcpy(&words,syntrel_list_at(commands,i),sizeof(words));
             auto n=syntrel_list_length(words);
             auto arg=[](const void* row,std::size_t j){return argument(row,j+1);};
-            stages.push_back({n?argument(words,0):std::string_view{},words,n?n-1:0,arg});
+            stages.push_back({n?argument(words,0):std::string_view{},words,n?static_cast<std::size_t>(n-1):0,arg});
         }
         auto* domain=syntrel_blob_domain(context);
         auto result=pipeline(stages,timeout,domain->value_limit,domain->account->limit-domain->account->live,

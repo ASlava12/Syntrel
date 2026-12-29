@@ -1,4 +1,7 @@
 #include "process_runner.hpp"
+#ifdef LANG_LINUX_STANDALONE_CAPTURE
+#include "lang/child_process.hpp"
+#endif
 #ifdef __OpenBSD__
 #include "lang/stack_bounds.hpp"
 #include <thread>
@@ -37,6 +40,9 @@ int wmain(int argc,wchar_t** argv) {
 }
 #else
 int main(int argc,char** argv) {
+#ifdef LANG_LINUX_STANDALONE_CAPTURE
+    lang::child_process::prepare_inherited_descriptors();
+#endif
 #ifdef __OpenBSD__
     // RAMDISK_CD lacks the main-stack query used by pthread_stackseg_np.
     // Use a pthread with known bounds instead of guessing from RLIMIT_STACK.
