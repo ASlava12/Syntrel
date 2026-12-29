@@ -279,7 +279,7 @@ function main():
     ignore data.to_array(n)
 """, b"E_TYPE")
     for arg, code in (("n", b"E_TYPE"), ("-1", b"E_ARGUMENT"), ("true", b"E_TYPE"),
-                      ("", b"E_ARGUMENT"), ("1, 2", b"E_ARGUMENT"), ("999999999999", b"E_LIMIT")):
+                      ("", b"E_INFER"), ("1, 2", b"E_ARGUMENT"), ("999999999999", b"E_LIMIT")):
         reject(f"""function bad(items: List[Int], n: Int):
     ignore items.to_array({arg})
 """, code)

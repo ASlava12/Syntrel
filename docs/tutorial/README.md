@@ -1133,11 +1133,13 @@ channels.to_array(4)
 const CHANNELS: UInt[64] = 3
 type Colour = Array[UInt[8], CHANNELS]
 
-val black: Colour = array.fill(0, CHANNELS)
+val black: Colour = array.fill(0)
 val red = Array::[UInt[8], CHANNELS](255, 0, 0)
 assert black.length() == CHANNELS
 assert red[0] == 255
 ```
+
+В `array.fill(0)` компилятор берёт длину и тип элемента из `Colour`. Если убрать аннотацию `Colour`, укажите размер явно, например `array.fill(0 as UInt[8], CHANNELS)`.
 
 Компилятор проверяет число элементов конструктора. Если изменить `CHANNELS` на 4, для красного цвета понадобится четвёртое значение. Размер можно вычислить в объявлении `const` или импортировать из другого модуля. Для размера, который станет известен только во время выполнения, используйте `List`.
 
@@ -1148,11 +1150,29 @@ const WIDTH = 16
 const HEIGHT = 12
 type Frame = Array[UInt[8], WIDTH * HEIGHT]
 
-val pixels: Frame = array.fill(0, WIDTH * HEIGHT)
+val pixels: Frame = array.fill(0)
 assert pixels.length() == 192
 ```
 
 Запись `Frame` здесь равнозначна `Array[UInt[8], 192]`. Компилятор вычисляет длину по правилам `const`. В формуле можно вызывать чистые функции с известными аргументами. Если ширину и высоту сообщает камера после запуска, храните кадр в `Bytes` или `List[UInt[8]]`.
+
+### Как проверить входные данные по типу массива
+
+Пусть код устройства состоит ровно из четырёх байтов. В типе результата функции указан размер, поэтому для проверки достаточно вызвать `to_array()`.
+
+```syntrel
+type DeviceCode = Array[UInt[8], 4]
+
+function read_code(data: Bytes) -> Option[DeviceCode]:
+    return data.to_array()
+
+val expected: Option[DeviceCode] = [65, 66, 67, 68].to_array()
+assert read_code(b"ABCD") == expected
+assert read_code(b"ABC") == None
+assert read_code(b"ABCDE") == None
+```
+
+Метод возвращает `None` и для короткого, и для длинного ввода. В самостоятельном выражении без ожидаемого типа укажите длину явно, например `b"ABCD".to_array(4)`.
 
 ### Как создать большой массив
 

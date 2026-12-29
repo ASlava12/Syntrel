@@ -1618,11 +1618,11 @@ Bytes.read_be_at::[T](offset: UInt[64]) -> Option[T]
 Reads a fixed-width integer or Float at a byte offset. Returns None for missing bytes or invalid padding.
 to_array
 Bytes.to_array(N) -> Option[Array[UInt[8], N]]
-N must be a compile-time length. Returns None if the length differs.
+Omit N when the expected Option fixes the array length. An explicit N must be constant. Returns None if the length differs.
 Array[UInt[8], 2].to_bytes() -> Bytes
 to_array
 List[Int].to_array(N) -> Option[Array[Int, N]]
-N must be a compile-time length. Returns None if the length differs.
+Omit N when the expected Option fixes the array length. An explicit N must be constant. Returns None if the length differs.
 List[Int].try_slice(start, stop[, step]) -> Result[List[Int], SequenceError]
 Text.encode_utf8() -> Bytes
 name: Text

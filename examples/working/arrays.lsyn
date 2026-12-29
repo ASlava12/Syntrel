@@ -14,7 +14,7 @@ function select(values: Array[Text, 2], index: Int) -> Option[Text]:
     return values.get(index)
 
 function replicated(value: Text) -> Array[Text, 3]:
-    return array.fill(value, 3)
+    return array.fill(value)
 
 function nested(values: Array[Array[Char, 2], 2], row: UInt[8], col: UInt[8]) -> Char:
     return values[row][col]

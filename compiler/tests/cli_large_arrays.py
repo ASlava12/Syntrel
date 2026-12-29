@@ -90,6 +90,94 @@ function main():
         run(mode, "--list-live-bytes", "4096", src, "answer", error="error[E_LIMIT]")
         run(mode, src, "identity", "Array(1)", error="error[E_ARGUMENT]")
 
+    # Inferred lengths use the same checked conversion and fill operations.
+    src.write_text("""const WIDTH = 16
+const HEIGHT = 12
+type Frame = Array[UInt[8], WIDTH * HEIGHT]
+val pixels: Frame = array.fill(0)
+assert pixels.length() == 192
+function make[T](v: T) -> Array[T, 3]:
+    return array.fill(v)
+assert make(4) == Array(4, 4, 4)
+function convert(data: Bytes) -> Option[Array[UInt[8], 2]]:
+    return data.to_array()
+assert convert(b"ab") == Some(Array(97 as UInt[8], 98))
+assert convert(b"x") == None
+val a: Option[Array[UInt[8], 2]] = [1, 2].to_array()
+assert a == Some(Array(1 as UInt[8], 2))
+val b: Option[Array[Int, 0]] = [].to_array()
+assert b == Some(array.fill(2, 0))
+val c: Array[Int, 0] = array.fill(42)
+assert c.length() == 0
+type Row = Array[UInt[8], 4]
+const ZEROS: Row = array.fill(0)
+function check(row: Row) -> UInt[8]:
+    return row[3]
+assert check(array.fill(7)) == 7
+val matrix: Array[Row, 2] = array.fill(array.fill(8))
+assert matrix[1][3] == 8
+val wrapped: Option[Row] = Some(array.fill(4))
+assert wrapped == Some(array.fill(4 as UInt[8], 4))
+val packet: Option[Row] = b"abcd".to_array()
+assert packet.map(x => x.to_bytes()) == Some(b"abcd")
+val values: List[UInt[8]] = [0, 1, 2]
+val missing: Option[Row] = values.to_array()
+assert missing == None
+assert ZEROS[3] == 0
+var rows: List[Row] = []
+rows.append(array.fill(6))
+assert rows[0][3] == 6
+struct Block:
+    data: Row
+val block = Block(array.fill(2))
+assert block.data[3] == 2
+function bump(inout calls: Int) -> Int:
+    calls += 1
+    return calls
+var calls = 0
+val filled: Array[Int, 3] = array.fill(bump(inout calls))
+assert filled == Array(1, 1, 1)
+val zero: Array[Int, 0] = array.fill(bump(inout calls))
+assert zero.length() == 0
+assert calls == 2
+function read(inout calls: Int) -> Bytes:
+    calls += 1
+    return b"ab"
+val outcome: Option[Array[UInt[8], 2]] = read(inout calls).to_array()
+assert outcome != None
+assert calls == 3
+function first(data: Bytes) -> Option[UInt[8]]:
+    val row: Row = data.to_array()?
+    return Some(row[0])
+assert first(b"abc") == None
+assert first(b"abcd") == Some(97 as UInt[8])
+val big: Array[UInt[8], 5000] = array.fill(123)
+val roundtrip: Option[Array[UInt[8], 5000]] = big.to_bytes().to_array()
+assert roundtrip == Some(big)
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+
+    for code, error in [
+        ("val x = array.fill(0)", "E_INFER"),
+        ("val x = [1].to_array()", "E_INFER"),
+        ('val x = b"abc".to_array()', "E_INFER"),
+        ("val x: Array[Int, 3] = array.fill(1, 2)", "E_TYPE"),
+        ("val x: Option[Array[Int, 3]] = [1, 2].to_array(2)", "E_TYPE"),
+        ('val x: Option[Array[Int, 2]] = b"ab".to_array()', "E_TYPE"),
+        ("val x: Option[Array[UInt[8], 1]] = [256].to_array()", "E_LITERAL"),
+        ("val x: Array[Int, 2] = array.fill()", "E_ARGUMENT"),
+        ("val x: Option[Array[Int, 2]] = [1].to_array(1, 2)", "E_ARGUMENT"),
+        ("function f(x: Result[Int, ConversionError]) -> Array[Result[Int, ConversionError], 0]:\n"
+         "    return array.fill(x)", "E_MUST_USE"),
+        ("function f(x: List[Result[Int, ConversionError]]) -> Option[Array[Result[Int, ConversionError], 2]]:\n"
+         "    return x.to_array()", "E_MUST_USE"),
+    ]:
+        src.write_text(code + "\n")
+        run("check", src, error=f"error[{error}]")
+
     # A constructor with distinct literals must not expand into thousands
     # of independent native calls and live temporary registers.
     for count, syntax in [(4097, "Array({})"), (65537, "[{}]")]:

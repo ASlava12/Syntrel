@@ -1208,7 +1208,7 @@ public:
         if (member=="read_le_at" || member=="read_be_at") return "::[T](offset: UInt[64]) -> Option[T]\nReads a fixed-width integer or Float at a byte offset. Returns None for missing bytes or invalid padding.";
         if (member=="read_le" || member=="read_be") return "::[T]() -> Option[T]\nRequires a fixed-width integer or Float, exact length and canonical padding.";
         if (member=="to_bytes" || member=="to_le_bytes" || member=="to_be_bytes") return "() -> Bytes";
-        if (member=="to_array") return "(N) -> Option[Array["+type.sequence_element().display()+", N]]\nN must be a compile-time length. Returns None if the length differs.";
+        if (member=="to_array") return "(N) -> Option[Array["+type.sequence_element().display()+", N]]\nOmit N when the expected Option fixes the array length. An explicit N must be constant. Returns None if the length differs.";
         if (member=="remove_at") return "(index) -> "+type.sequence_element().display()+"\nRemoves and returns the element at an existing index. Requires a mutable list.";
         if (member=="insert") return "(index, value: "+type.sequence_element().display()+") -> Unit\nRequires a mutable list. The index must be between zero and length(), inclusive.";
         if (member=="append") return "(value: "+type.sequence_element().display()+") -> Unit\nRequires a mutable list.";

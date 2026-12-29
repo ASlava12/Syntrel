@@ -6111,10 +6111,19 @@ private:
             }
             return view_index(*id,input.args[1],nesting,input.span,true);
         }
+        const Type* array_hint=nullptr;
+        if (input.name=="to_array" && expected && is_option(*expected) && expected->type_arguments[0].is_array())
+            array_hint=&expected->type_arguments[0];
         auto receiver=[&] {
             auto* outer=receiver_context(input,nesting);
             const ReceiverContext path{input,nesting+1,expected,outer};
             llvm::SaveAndRestore<const ReceiverContext*> scope(receiver_context_,expected || outer || input.args.size()==2?&path:nullptr);
+            // Empty and numeric list literals need their element type before
+            // resolving the conversion. Do not reinterpret a typed receiver.
+            if (array_hint && input.args[0].kind==ExprKind::List && !input.args[0].target) {
+                auto source=Type::list(array_hint->sequence_element());
+                return expr(input.args[0],nesting+1,&source);
+            }
             return expr(input.args[0],nesting+1);
         }();
         if (constant_calls_ && constant_calls_->prepare_method)
@@ -6165,12 +6174,12 @@ private:
             const bool bytes=receiver.type==Type::bytes();
             const std::string operation=bytes?"Bytes.to_array":"List.to_array";
             const auto& at=input.span;
-            if (input.args.size()!=2 || !input.labels.empty() || !input.specialization.empty() ||
-                !input.owner_specialization.empty() || input.args[1].argument_mode!=ParameterMode::Value)
-                fail("E_ARGUMENT",operation+" takes one positional compile-time length",at);
+            if (input.args.size()>2 || !input.labels.empty() || !input.specialization.empty() ||
+                !input.owner_specialization.empty() || (input.args.size()==2 && input.args[1].argument_mode!=ParameterMode::Value))
+                fail("E_ARGUMENT",operation+" takes an optional positional compile-time length",at);
             if (receiver.type.contains_result())
                 fail("E_MUST_USE","List.to_array could discard unhandled results on length mismatch",at);
-            auto extent=array_extent(expr(input.args[1],nesting+1),operation);
+            auto extent=array_extent(input,nesting,operation,array_hint);
             auto array=Type::array(receiver.type.sequence_element(),extent);
             auto result=Type::option(array);
             check_type(result,limits_,at);
@@ -7040,11 +7049,11 @@ private:
         }
         if (name=="array.fill" && !receiver && !bare && !signatures_.contains(name)) {
             Signature missing; missing.missing=true; dependency(name,std::move(missing));
-            if (input.args.size()!=2 || !input.specialization.empty() || !input.labels.empty())
-                fail("E_ARGUMENT","array.fill takes a value and a positional compile-time length",s);
-            auto value=expr(input.args[0],nesting+1,expected && expected->is_array()?&expected->elements[0]:nullptr);
-            auto count=expr(input.args[1],nesting+1);
-            auto extent=array_extent(count,"array.fill");
+            if (input.args.empty() || input.args.size()>2 || !input.specialization.empty() || !input.labels.empty())
+                fail("E_ARGUMENT","array.fill takes a value and an optional positional compile-time length",s);
+            const auto* array=expected && expected->is_array()?expected:nullptr;
+            auto value=expr(input.args[0],nesting+1,array?&array->elements[0]:nullptr);
+            auto extent=array_extent(input,nesting,"array.fill",array);
             if (!extent && value.type.contains_result())
                 fail("E_MUST_USE","zero-length array.fill cannot discard a Result-bearing value",value.span);
             auto result=Type::array(value.type,extent);
@@ -9821,7 +9830,13 @@ private:
         call.args.front().argument_mode=mode;
         return resolve_call(call,nesting,nullptr,false,std::move(receiver),method.owner_arguments);
     }
-    std::uint32_t array_extent(const Expression& count,const std::string& operation) {
+    std::uint32_t array_extent(const Expr& input,std::size_t nesting,const std::string& operation,const Type* array) {
+        if (input.args.size()==1) {
+            if (array) return array->extent;
+            fail("E_INFER","cannot infer "+operation+" length, pass a length or specify the expected "+
+                 (operation=="array.fill"?"Array[T, N]":"Option[Array[T, N]]")+" type",input.span);
+        }
+        auto count=expr(input.args[1],nesting+1);
         auto constant=constant_index(count,limits_.mir.bigint_bits);
         if (!constant) fail("E_TYPE",operation+" length must be a known compile-time integer",count.span);
         return checked_extent(*constant,operation,count.span);
