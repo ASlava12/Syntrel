@@ -1,6 +1,7 @@
 #include "prove.hpp"
 #include "lang/sequence.hpp"
 #include "iteration_site.hpp"
+#include <llvm/Support/SaveAndRestore.h>
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -418,6 +419,7 @@ class Induction:Ring {
     State inputs;
     Bounds bounds;
     bool ensured=false;
+    unsigned iteration=0;
     const bool check_paths;
     // Multiple arrays can share the same verified branch conditions.
     using Conditions=std::shared_ptr<const std::vector<Poly>>;
@@ -453,6 +455,8 @@ class Induction:Ring {
         // Concatenation extends the previous version by a whole Bytes
         // value. Its contents can themselves be the result of a loop.
         unsigned suffix=0;
+        // A later loop may read the summary while using a different index.
+        unsigned iteration=0;
     };
     unsigned serial=0;
     std::map<unsigned,Write> writes;
@@ -565,7 +569,7 @@ class Induction:Ring {
         if (bounds.implies(goal)) return true;
         std::vector<Poly> facts;
         if (phase==Phase::Body || phase==Phase::Header)
-            facts.push_back(variable(fn.parameters.size()));
+            facts.push_back(variable(iteration));
         if (guard) facts.push_back(sub(distance(*guard),number(1)));
         // Try each input inequality against the two local facts before
         // invoking projection. Never enumerate subsets of input clauses.
@@ -666,16 +670,18 @@ class Induction:Ring {
         offset=sub(std::move(offset),number(lane));
         for (auto& [term,v]:offset) v=v.sdiv(Int(width,n));
         auto [value,step]=w.pattern[lane];
-        if (value.kind==Kind::Integer) value.value=at_iteration(value.value,offset);
+        if (value.kind==Kind::Integer) value.value=at_iteration(value.value,offset,w.iteration);
         else value.position=add(value.position,mul(offset,number(step)));
         return value;
     }
     // Substitute the unique writing iteration simultaneously in every
     // monomial. The replacement can itself mention an outer loop index.
     Poly at_iteration(const Poly& form,const Poly& k) {
+        return at_iteration(form,k,iteration);
+    }
+    Poly at_iteration(const Poly& form,const Poly& k,unsigned id) {
         need(fuel);
         --fuel;
-        const unsigned id=fn.parameters.size();
         Poly result;
         for (const auto& [key,v]:form) {
             auto [first,last]=std::equal_range(key.begin(),key.end(),id);
@@ -697,15 +703,15 @@ class Induction:Ring {
         for (const auto& path:w.paths) {
             bool excluded=false;
             for (const auto& row:*path.conditions) {
-                if (nonnegative(sub(number(-1),at_iteration(row,k)),phase,guard)) {
+                if (nonnegative(sub(number(-1),at_iteration(row,k,w.iteration)),phase,guard)) {
                     excluded=true;
                     break;
                 }
             }
             if (excluded) continue;
-            auto expression=at_iteration(path.cell.expression,k);
+            auto expression=at_iteration(path.cell.expression,k,w.iteration);
             Cell current{path.cell.source,std::move(expression)};
-            if (path.cell.upper) current.upper=at_iteration(*path.cell.upper,k);
+            if (path.cell.upper) current.upper=at_iteration(*path.cell.upper,k,w.iteration);
             if (!result) {result=std::move(current);continue;}
             if (result->source!=current.source) return {};
             if (result->source) {
@@ -1856,7 +1862,7 @@ class Induction:Ring {
     // The verified step writes [base + stride*j, base + stride*j + n).
     // Only an infeasible collision lets us use the loop-entry value.
     bool untouched(const Poly& position,const Poly& base,int stride,int n,const Poly& count) {
-        auto k=variable(fn.parameters.size());
+        auto k=variable(iteration);
         auto j=variable(fn.parameters.size()+1);
         auto offset=sub(position,add(base,mul(number(stride),j)));
         return LinearSystem(*this).inconsistent(bounds.constraints,{
@@ -1866,7 +1872,7 @@ class Induction:Ring {
     }
     // Extract the exact signed coefficient of the iteration variable.
     std::optional<int> stride(Poly& p) const {
-        const unsigned id=fn.parameters.size();
+        const unsigned id=iteration;
         int step=0;
         if (auto it=p.find({id});it!=p.end()) {
             const auto& v=it->second;
@@ -1911,6 +1917,7 @@ class Induction:Ring {
         const int first=lanes.begin()->first;
         if (lanes.rbegin()->first!=first+n-1) return {};
         Write w=*lanes.begin()->second;
+        w.iteration=iteration;
         auto dst=stride(w.index.value);
         if (!dst || (*dst!=n && *dst!=-n && !(*dst==0 && n==1))) return {};
         const auto first_base=w.index.value;
@@ -1928,7 +1935,7 @@ class Induction:Ring {
             if (value.kind==Kind::Integer) {
                 // Lane offsets count from the lowest address. A repeated
                 // write to a fixed address retains only the last value.
-                if (*dst<0) value.value=at_iteration(value.value,sub(last,variable(fn.parameters.size())));
+                if (*dst<0) value.value=at_iteration(value.value,sub(last,variable(iteration)));
                 if (!*dst) value.value=at_iteration(value.value,last);
                 w.pattern.emplace_back(std::move(value),0);
                 continue;
@@ -2000,7 +2007,7 @@ class Induction:Ring {
                            const Conditions& conditions={}) {
         if (after==before) return true;
         if (!initial.contains(original)) return false;
-        auto k=variable(fn.parameters.size());
+        auto k=variable(iteration);
         std::vector<Poly> facts{k,sub(sub(count,k),number(1))};
         if (conditions) facts.insert(facts.end(),conditions->begin(),conditions->end());
         auto holds=[&](const Poly& p) {
@@ -2088,7 +2095,7 @@ class Induction:Ring {
     // that cell on a feasible path through an earlier iteration j.
     bool untouched_on_paths(const Symbol& value,Reg source,const Backedge& reader,
                             const std::vector<Backedge>& edges,const Poly& count) {
-        auto k=variable(fn.parameters.size());
+        auto k=variable(iteration);
         auto j=variable(fn.parameters.size()+1);
         for (const auto& writer:edges) {
             auto version=writer.versions.at(source);
@@ -2140,6 +2147,7 @@ class Induction:Ring {
                                          const std::vector<Backedge>& edges,
                                          const std::map<unsigned,LoopArray>& arrays) {
         Write w{original,{Kind::Integer,{}},{Kind::Element,{}}};
+        w.iteration=iteration;
         w.length=count;
         for (const auto& edge:edges) {
             auto version=edge.versions.at(id);
@@ -2204,36 +2212,40 @@ class Induction:Ring {
             if (w) writes.emplace(s.version,std::move(*w));
         }
     }
-    // A loop body may branch or continue, but all paths must rejoin
-    // this header. Reject nested cycles, break and early returns.
+    // Keep only blocks from which a backedge is reachable. Paths that
+    // leave through break or return must be proved with their own state.
+    std::map<const Block*,std::set<BlockId>> loop_blocks;
     bool closes_loop(BlockId id) {
-        const auto& test=fn.blocks[id].exit;
-        std::set<BlockId> open,closed;
-        bool backedge=false;
+        const auto& header=fn.blocks[id];
+        if (auto it=loop_blocks.find(&header);it!=loop_blocks.end()) return !it->second.empty();
+        const auto& test=header.exit;
+        std::set<BlockId> open,closed,body;
+        bool nested=false;
         auto visit=[&](auto& self,BlockId block)->bool {
-            if (block==id) {backedge=true;return true;}
-            if (closed.contains(block)) return true;
-            if (block==test.edges[1].target || open.size()>=128 || !open.insert(block).second) return false;
+            if (block==id) return true;
+            if (closed.contains(block)) return body.contains(block);
+            if (block==test.edges[1].target) return false;
+            if (open.size()>=128 || !open.insert(block).second) {nested=true;return false;}
             need(fuel);
             --fuel;
-            const auto& exit=fn.blocks[block].exit;
-            // Exhaustive match lowering can leave a structural failure
-            // edge. branched_step still rejects any feasible visit to it.
-            if (exit.kind!=ExitKind::Jump && exit.kind!=ExitKind::Branch &&
-                exit.kind!=ExitKind::MatchFailure) return false;
-            for (const auto& edge:exit.edges) if (!self(self,edge.target)) return false;
+            bool rejoins=false;
+            for (const auto& edge:fn.blocks[block].exit.edges)
+                if (self(self,edge.target)) rejoins=true;
             open.erase(block);
             closed.insert(block);
-            return true;
+            if (rejoins) body.insert(block);
+            return rejoins;
         };
-        return visit(visit,test.edges[0].target) && backedge;
+        if (!visit(visit,test.edges[0].target) || nested) body.clear();
+        return !loop_blocks.emplace(&header,std::move(body)).first->second.empty();
     }
     void match_iteration(State actual,const State& expected,const Symbol* guard=nullptr) {
         for (auto& [id,s]:actual) {
             const auto& want=get(expected,id);
-            // The invariant retains array extents, never the contents
-            // of a particular sampled path.
-            if (s.kind==Kind::Array && !inputs.contains(id)) s.version=want.version;
+            // A retained summary must survive every continuing path.
+            // Only an opaque array invariant forgets the contents.
+            if (s.kind==Kind::Array && !inputs.contains(id) && !writes.contains(want.version))
+                s.version=want.version;
             if (guard && s.kind==Kind::Integer && want.kind==Kind::Integer &&
                 same_position(s.value,want.value,Phase::Body,guard)) s.value=want.value;
         }
@@ -2248,6 +2260,13 @@ class Induction:Ring {
             auto locals=bind(edge,from);
             const auto& block=fn.blocks[edge.target];
             if (&block==&header) return back(std::move(locals));
+            if (!loop_blocks.at(&header).contains(edge.target)) {
+                // Samples propose a recurrence only for continuing paths.
+                // Neither the negated guard nor the final trip count holds
+                // at an early exit. Preserve the current branch constraints.
+                if (sample) return false;
+                return entry(edge.target,std::move(locals),0,true);
+            }
             execute(block.instructions,locals,Phase::Body,&guard);
             const auto& exit=block.exit;
             if (exit.kind==ExitKind::Jump) return self(self,exit.edges[0],locals);
@@ -2259,6 +2278,7 @@ class Induction:Ring {
         };
         return follow(follow,header.exit.edges[0],state);
     }
+    struct NoSample {};
     State branched_step(const Block& header,const State& state,const Symbol& guard,const State* expected,
                         std::vector<Backedge>& edges) {
         auto saved=bounds;
@@ -2303,14 +2323,14 @@ class Induction:Ring {
         bool feasible=true;
         if (expected) {
             try {
-                bounds.assume(variable(fn.parameters.size()),fuel);
+                bounds.assume(variable(iteration),fuel);
                 bounds.assume(sub(distance(guard),number(1)),fuel);
             } catch (const Excluded&) {feasible=false;}
         }
-        if (feasible) walk_body(header,state,guard,record,&sample);
+        if (feasible) walk_body(header,state,guard,record,expected?nullptr:&sample);
         bounds=std::move(saved);
         if (expected) return {};
-        need(sample.has_value());
+        if (!sample) throw NoSample{};
         return std::move(*sample);
     }
     // A data-dependent scan need not have a closed form in the trip
@@ -2365,11 +2385,37 @@ class Induction:Ring {
             return entry(exit.target,bind(exit,state));
         }));
     }
+    // A break can prevent one of the two samples needed to fit a
+    // recurrence. Verify those steps directly, rejecting any path
+    // that would need a further iteration.
+    bool short_loop(const Block& header,State state,unsigned remaining) {
+        execute(header.instructions,state,Phase::Header);
+        auto guard=get(state,*header.exit.value);
+        Symbol active{Kind::Order,distance(guard)};
+        return split(active,false,[&](bool take) {
+            if (!bounds.feasible(*this)) return false;
+            if (!take) {
+                const auto& exit=header.exit.edges[1];
+                return entry(exit.target,bind(exit,state),0,true);
+            }
+            need(remaining);
+            return walk_body(header,state,guard,[&](State next) {
+                return short_loop(header,std::move(next),remaining-1);
+            });
+        });
+    }
     void loop(const Block& header,const State& start) {
         const auto saved=bounds;
         try {
             fixed_loop(header,start);
             return;
+        } catch (const NoSample&) {
+            bounds=saved;
+            try {
+                need(short_loop(header,start,2));
+                bounds=saved;
+                return;
+            } catch (const Unsupported&) {bounds=saved;}
         } catch (const Unsupported&) {
             bounds=saved;
         }
@@ -2462,10 +2508,14 @@ class Induction:Ring {
                 const auto& b=get(first,id);
                 const auto& c=get(second,id);
                 if (s.kind==Kind::Array) {
-                    // The loop invariant records only the immutable extent.
                     need(b.kind==Kind::Array && c.kind==Kind::Array &&
                          s.value==b.value && s.value==c.value);
-                    if (!inputs.contains(id)) s.version=++serial;
+                    // Propose carrying a prior loop's summary unchanged.
+                    // match_iteration validates this on every backedge.
+                    auto it=writes.find(s.version);
+                    bool retained=it!=writes.end() && it->second.iteration &&
+                                  s.version==b.version && s.version==c.version;
+                    if (!inputs.contains(id) && !retained) s.version=++serial;
                     continue;
                 }
                 need(s.kind==Kind::Integer || s.kind==Kind::Cursor);
@@ -2479,7 +2529,7 @@ class Induction:Ring {
             }
             return out;
         };
-        const auto k=variable(fn.parameters.size());
+        const auto k=variable(iteration);
         Poly gap;
         match_iteration(start,candidate({}));
         auto before=candidate(k);
@@ -2620,12 +2670,16 @@ class Induction:Ring {
         return feasible;
     }
     unsigned visits=0;
-    bool entry(BlockId id,State state,std::size_t offset=0) {
+    bool entry(BlockId id,State state,std::size_t offset=0,bool leaving=false) {
         need(++visits<=128);
         const auto& block=fn.blocks[id];
         const auto& exit=block.exit;
         if (!offset && exit.kind==ExitKind::Branch && closes_loop(id)) {
             if (!bounds.feasible(*this)) return false;
+            // A break can keep the earlier iteration variable live in
+            // both path constraints and expressions after the loop.
+            llvm::SaveAndRestore<unsigned> scope(iteration,next_fresh());
+            ++fresh_serial;
             loop(block,state);
             return true;
         }
@@ -2638,7 +2692,8 @@ class Induction:Ring {
             end=std::find_if(begin,tail.end(),[](const auto& inst){
                 return inst.op==Op::Require || inst.op==Op::Slice;
             });
-            execute(tail.subspan(begin-tail.begin(),end-begin),state,Phase::Entry);
+            execute(tail.subspan(begin-tail.begin(),end-begin),state,
+                    leaving && !check_paths?Phase::Exit:Phase::Entry);
             if (end==tail.end() || end->op==Op::Require) break;
             need(fuel);
             --fuel;
@@ -2652,7 +2707,7 @@ class Induction:Ring {
                     fuel-=state.size();
                     auto branch=state;
                     need(branch.emplace(end->result.id,slice(plan,positive,true)).second);
-                    return entry(id,std::move(branch),offset+(end-tail.begin())+1);
+                    return entry(id,std::move(branch),offset+(end-tail.begin())+1,leaving);
                 });
             }
             need(state.emplace(end->result.id,slice(std::move(plan),forward,true)).second);
@@ -2663,14 +2718,14 @@ class Induction:Ring {
             return split(test,true,[&](bool) {
                 need(fuel>=state.size());
                 fuel-=state.size();
-                return entry(id,state,offset+(end-tail.begin())+1);
+                return entry(id,state,offset+(end-tail.begin())+1,leaving);
             });
         }
-        if (check_paths && exit.kind==ExitKind::Return) return bounds.feasible(*this);
+        if ((check_paths || leaving) && exit.kind==ExitKind::Return) return bounds.feasible(*this);
         need(exit.kind==ExitKind::Jump || exit.kind==ExitKind::Branch);
         auto follow=[&](bool truth) {
             const auto& edge=exit.edges[truth?0:1];
-            return entry(edge.target,bind(edge,state));
+            return entry(edge.target,bind(edge,state),0,leaving);
         };
         if (exit.kind==ExitKind::Jump) return follow(true);
         return split(get(state,*exit.value),false,follow);

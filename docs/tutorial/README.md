@@ -2190,6 +2190,51 @@ syntrel start lines.lsyn
 
 [Как проверяется завершение обхода](../implementation.md#завершение-обхода-буфера-adr-969).
 
+### Как сохранить остаток после последней строки
+
+При чтении из сети последняя строка может прийти лишь частично.
+Вернём непрочитанные байты, чтобы добавить к ним следующую порцию
+данных. Сохраните пример в `remainder.lsyn`.
+
+```text
+function remainder(data: Bytes) -> Bytes:
+    ensures result.byte_length() <= data.byte_length()
+    ensures not result.contains(b"\r\n")
+    var start = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(i):
+                start = i + 2
+            case None:
+                break
+    return data[start:]
+
+@entry
+function main():
+    assert remainder(b"") == b""
+    assert remainder(b"GET / HTTP/1.1\r\nHost: local\r") == b"Host: local\r"
+    assert remainder(b"one\r\ntwo\r\n") == b""
+    assert remainder(b"abc") == b"abc"
+```
+
+```sh
+syntrel prove remainder.lsyn remainder
+syntrel start remainder.lsyn
+```
+
+После последнего полного разделителя `start` указывает на начало
+остатка. Если следующая пара CRLF не найдена, `break` сохраняет
+эту позицию. В примере с заголовком HTTP последний байт `\r` остаётся
+в буфере, и следующий блок может начаться с `\n`.
+
+Замените `break` на `return data[start:]`. Обе проверки пройдут.
+Теперь попробуйте изменить первое постусловие на
+`ensures result.byte_length() == 0`. Для буфера из одного байта
+разделителя ещё нет, и возвращается весь буфер. Команда `prove`
+покажет нарушение этого постусловия.
+
+[Как проверяются досрочные выходы](../implementation.md#досрочный-выход-из-цикла-adr-970).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

@@ -1885,6 +1885,142 @@ function widths(data: Bytes) -> Array[UInt[64], 4]:
     return start
 """, "moving", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    # A break preserves its own path facts, not the negated loop guard.
+    remainder = r"""function remainder(data: Bytes) -> Bytes:
+    ensures result.byte_length() <= data.byte_length()
+    ensures not result.contains(b"\r\n")
+    var start = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(i):
+                start = i + 2
+            case None:
+                break
+    return data[start:]
+"""
+    for action in ("break", "return data[start:]"):
+        code = remainder.replace("break", action)
+        check(code, "remainder", "PROVED")
+        check(code.replace("<= data.byte_length()", "== 0"),
+              "remainder", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(remainder.replace("break", "start = data.byte_length() + 1\n                break"),
+          "remainder", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(remainder.replace("break", "continue"), "remainder", "E_PROOF_UNKNOWN")
+    check(remainder.replace("start = i + 2", "start = i"), "remainder", "E_PROOF_UNKNOWN")
+
+    line_break = r"""function count_lines(data: Bytes) -> UInt[64]:
+    ensures result * 2 <= data.byte_length()
+    var start = 0 as UInt[64]
+    var count = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(i):
+                start = i + 2
+                count = count + 1
+            case None:
+                break
+    return count
+"""
+    check(line_break, "count_lines", "PROVED")
+    check(line_break.replace("break", "count += 1\n                break"),
+          "count_lines", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    mixed = """function first(data: Bytes) -> UInt[64]:
+    ensures result <= data.byte_length()
+    var start = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b":", start):
+            case Some(i):
+                if i > start:
+                    start = i
+                    break
+                start = i + 1
+            case None:
+                return data.byte_length()
+    return start
+"""
+    check(mixed, "first", "PROVED")
+    check(mixed.replace("start = i\n", "start = data.byte_length() + 1\n"),
+          "first", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(mixed.replace("return data.byte_length()", "return data.byte_length() + 1"),
+          "first", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    # The second induction must not inherit i == 3 as a fact about j.
+    sequential = """function two(data: Bytes) -> UInt[64]:
+    ensures result <= data.byte_length()
+    var stop = 0 as UInt[64]
+    for i in range(data.byte_length()):
+        if i == 3:
+            break
+        stop = stop + 1
+    var copied = 0 as UInt[64]
+    for j in range(stop):
+        assert j < data.byte_length()
+        copied = copied + 1
+    return copied
+"""
+    check(sequential, "two", "PROVED")
+    check(sequential.replace("assert j < data.byte_length()",
+          "if data.byte_length() > 3 and stop == 3:\n            assert j != 0"),
+          "two", "E_COUNTEREXAMPLE", "E_ASSERT")
+    cap = """function cap(n: Int) -> Int:
+    requires n >= 0
+    ensures result <= n
+    var y = 0
+    for i in range(n):
+        if i == 3:
+            break
+        y += 1
+    return y
+"""
+    check(cap, "cap", "PROVED", induction)
+    check(cap.replace("result <= n", "result == n"), "cap", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    for step in (0, 1):
+        check(cap.replace("i == 3", f"i == {step}"), "cap", "PROVED", induction)
+    # The window and size checks mirror the header scan in Edge's
+    # reference client. Both the return and the break are reachable.
+    pending = r"""function pending(raw: Bytes) -> Bytes:
+    ensures result.byte_length() <= 16384
+    ensures not result.contains(b"\r\n\r\n")
+    var pos: UInt[64] = 0
+    while pos < raw.byte_length():
+        match raw.find(b"\r\n\r\n", pos):
+            case None:
+                if raw.byte_length() - pos > 16384:
+                    return b""
+                break
+            case Some(mark):
+                val end = mark + 4
+                if end - pos > 16384:
+                    return b""
+                pos = end
+    return raw[pos:]
+"""
+    check(pending, "pending", "PROVED")
+    check(pending.replace("16384", "8").replace("pos > 8", "pos > 9"),
+          "pending", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    # The first loop's write expressions refer to its own index.
+    twice = """function twice(data: Bytes) -> UInt[64]:
+    requires data.byte_length() <= 16
+    ensures result <= data.byte_length()
+    var marks: Array[UInt[64], 16] = array.fill(0)
+    for i in range(data.byte_length()):
+        marks[i] = i
+    var stop = 0 as UInt[64]
+    for j in range(data.byte_length()):
+        assert marks[j] == j
+        if j == 4:
+            break
+        stop = stop + 1
+    return stop
+"""
+    check(twice, "twice", "PROVED")
+    check(twice.replace("marks[i] = i", "marks[i] = i + 1"), "twice", "E_COUNTEREXAMPLE", "E_ASSERT")
+    # Two unchanged samples do not imply preservation later in the loop.
+    check(twice.replace("if j == 4:", "if j == 2:\n            marks[3] = 9\n        if j == 4:"),
+          "twice", "E_COUNTEREXAMPLE", "E_ASSERT")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

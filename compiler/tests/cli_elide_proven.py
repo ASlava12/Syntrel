@@ -579,6 +579,31 @@ function main():
     # A stalled scan must not justify removing checks. Do not execute it.
     build(scan.replace("start = i + 2", "start = i"), 0, "-O2")
 
+    prefix = r"""from std import iter
+
+function prefix(data: Bytes) -> Bytes:
+    ensures iter.all(range(result.byte_length()), j => result[j] == data[j])
+    var start = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(i):
+                start = i + 2
+            case None:
+                break
+    return data[:start]
+
+@entry
+function main():
+    assert prefix(b"x\r\ny") == b"x\r\n"
+    assert prefix(b"y") == b""
+    assert prefix(b"") == b""
+"""
+    build(prefix, 1, "-O2")
+    run(app)
+    # A wrong early return cannot borrow the normal exit's proof.
+    build(prefix.replace("break", 'return b"!" + data'), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)
