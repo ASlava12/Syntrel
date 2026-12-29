@@ -1,5 +1,6 @@
 """Lexical reader ownership, pull, exhaustion and cleanup across execution modes."""
 from pathlib import Path
+import random
 import subprocess
 import resource
 import sys
@@ -183,6 +184,25 @@ function main() -> Result[Unit]:
     run([cli, "build", "-O2", *flags, limited, app])
     for command in ([cli, "start", *flags, limited], [cli, "start-jit", *flags, limited], [app]):
         run([*command, binary], out=b"1024\n")
+    # A single oversized line must be drained without building a 1 MiB blob.
+    filtering = Path(__file__).resolve().parents[2] / "examples/protocol/filter_readings.lsyn"
+    huge = b"x" * (1024 * 1024)
+    batch = b'{"value":7}\n' + huge + b'\r\n!\n{"value":-2}\n' + huge
+    run([cli, "build", "-O2", *flags, filtering, app])
+    for command in ([cli, "start", *flags, filtering], [cli, "start-jit", *flags, filtering], [app]):
+        run(command, data=batch, out=b"7\n-2\n", err=b"oversized 2\ninvalid 3\noversized 5\n")
+    # Compare streaming discard against a complete split, including overlapping
+    # separators shorter and longer than the seven-byte input chunks.
+    skip = Path(__file__).parent / "fixtures" / "reader_skip.lsyn"
+    run([cli, "build", "-O2", skip, app])
+    rng = random.Random(914)
+    for sep in ("a", "aa", "aba", "abab", "aaabaaa", "ababaaba", "a" * 10 + "b"):
+        data = sep.join("".join(rng.choices("abc", k=rng.randrange(32))) for _ in range(4000))
+        items = data.split(sep)
+        expected = [x if len(x) + len(sep) <= 12 else "!" for x in items[:-1]]
+        if items[-1]:
+            expected.append(items[-1] if len(items[-1]) <= 12 else "!")
+        run([app, sep], data=data.encode(), out="".join(x + "\n" for x in expected).encode())
     # Same drift, now with the length split across two chunks at the boundary.
     binary.write_bytes((b"\x03\xfe\xff" + b"a" * 1020 + b"\0") * 1024)
     source.write_text("""from std import reader

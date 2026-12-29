@@ -1,0 +1,16 @@
+from std import reader
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    var rows = reader.records(args[0].encode_utf8(), max_bytes = 12)?
+    with val src = stdin.chunks(7):
+        while true:
+            match rows.read(inout src):
+                case Ok(None):
+                    return Ok(())
+                case Ok(Some(item)):
+                    stdout.write_line(item.decode_utf8()?)?
+                case Err(reader.RecordError.TooLong):
+                    assert rows.skip_oversized(inout src)?
+                    stdout.write_line("!")?
+                case Err(e):
+                    return Err(e)

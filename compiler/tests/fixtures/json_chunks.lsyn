@@ -162,6 +162,28 @@ function main() -> Result[Unit]:
         case _:
             assert false
 
+    var batch = reader.ChunkInput([b"1\n12", b"345\n123\r\n!\n2\n1234"])
+    var resuming = json.lines::[Int](max_bytes = 3)
+    assert not resuming.skip_oversized(inout batch)?
+    assert resuming.read(inout batch)? == Some(1)
+    for n in range(2 as UInt[64], 4):
+        match resuming.read_checked(inout batch):
+            case Err(e):
+                assert e == json.LineSourceError::[Unit](n, reader.RecordError::[Unit].TooLong)
+            case _:
+                assert false
+        assert resuming.skip_oversized(inout batch)?
+        assert not resuming.skip_oversized(inout batch)?
+    match resuming.read(inout batch):
+        case Err(json.LineError.Invalid(4, _)):
+            pass
+        case _:
+            assert false
+    assert resuming.read(inout batch)? == Some(2)
+    assert resuming.read(inout batch) == Err(json.LineError::[Unit].Source(6, reader.RecordError::[Unit].TooLong))
+    assert resuming.skip_oversized(inout batch)?
+    assert resuming.read(inout batch)? == None
+
     var empty = reader.ChunkInput([b""])
     var zero = reader.byte_lines(0)
     assert zero.read(inout empty)? == None

@@ -1,0 +1,23 @@
+from std import json, reader
+
+@derive(Deserialize)
+struct Reading:
+    value: Int
+
+@entry
+function main() -> Result[Unit]:
+    var rows = json.lines::[Reading](max_bytes = 256)
+    with val source = stdin.chunks(1023):
+        while true:
+            match rows.read(inout source):
+                case Ok(None):
+                    return Ok(())
+                case Ok(Some(row)):
+                    stdout.write_line(f"{row.value}")?
+                case Err(json.LineError.Invalid(line, _)):
+                    stderr.write_line(f"invalid {line}")?
+                case Err(json.LineError.Source(line, reader.RecordError.TooLong)):
+                    stderr.write_line(f"oversized {line}")?
+                    rows.skip_oversized(inout source)?
+                case Err(error):
+                    return Err(error)

@@ -18,6 +18,48 @@ extend Feed:
         self.index += 1
         return Some(Ok(item))
 
+function check_skip() -> Result[Unit]:
+    effects []
+    val wire = b"xabab12abaababzabab"
+    for i in range(0 as UInt[64], wire.byte_length() + 1):
+        for j in range(i, wire.byte_length() + 1):
+            var src = Feed([wire[:i], wire[i:j], b"", wire[j:]])
+            var items = reader.records(b"abab", max_bytes = 5)?
+            assert not items.skip_oversized(inout src)?
+            assert src.calls == 0
+            assert items.read(inout src)? == Some(b"x")
+            assert items.read(inout src) == Err(RecordError::[Text].TooLong)
+            assert items.skip_oversized(inout src)?
+            assert not items.skip_oversized(inout src)?
+            assert items.read(inout src)? == Some(b"z")
+            assert items.read(inout src)? == None
+
+    # The prefix begins in the saved fragment and continues across an IO failure.
+    var interrupted = Feed([b"12ab", b"a", b"b!abab"], fail_at = 3)
+    var strict = reader.records(b"abab", max_bytes = 5, require_separator = true)?
+    assert strict.read(inout interrupted) == Err(RecordError::[Text].TooLong)
+    assert strict.skip_oversized(inout interrupted) == Err(RecordError::[Text].Read("again"))
+    assert strict.take_buffered() == b""
+    assert strict.read(inout interrupted) == Err(RecordError::[Text].TooLong)
+    assert interrupted.calls == 3
+    assert strict.skip_oversized(inout interrupted)?
+    assert strict.take_buffered() == b"!abab"
+
+    var tail = Feed([b"1234", b"5678"])
+    var rows = reader.byte_lines(max_bytes = 3)
+    assert rows.read(inout tail) == Err(RecordError::[Text].TooLong)
+    assert rows.skip_oversized(inout tail)?
+    assert not rows.skip_oversized(inout tail)?
+    assert rows.read(inout tail)? == None
+    assert tail.calls == 3
+
+    var short = Feed([b"123456"])
+    assert strict.read(inout short) == Err(RecordError::[Text].TooLong)
+    assert strict.skip_oversized(inout short) == Err(RecordError::[Text].Incomplete)
+    assert not strict.skip_oversized(inout short)?
+    assert strict.read(inout short)? == None
+    return Ok(())
+
 function check_boundaries() -> Result[Unit]:
     effects []
     val data = b"abab\xffabababab\x00aba"
@@ -189,6 +231,7 @@ function check_lengths() -> Result[Unit]:
 @entry
 function main() -> Result[Unit]:
     check_boundaries()?
+    check_skip()?
     check_lengths()?
     check_encoding()?
     check_push()?

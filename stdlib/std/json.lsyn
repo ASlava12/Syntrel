@@ -1773,6 +1773,16 @@ extend[T] Lines[T]:
                 val item = deserialize_bytes_detailed::[T](data, self.depth, self.nodes).map_error(reason => LineIssue(line, reason))
                 return Ok(Some(item))
 
+    ## Only skip a pending TooLong line. Advance numbering once the discard completes.
+    function skip_oversized[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Bool, LineSourceError[E]]:
+        match self.rows.skip_oversized(inout source):
+            case Err(reason):
+                return Err(LineSourceError::[E](self.number + 1, reason))
+            case Ok(skipped):
+                if skipped:
+                    self.number += 1
+                return Ok(skipped)
+
     ## Recover the pending bytes before switching to another cursor.
     function take_buffered(inout self: Self) -> Bytes:
         return self.rows.take_buffered()

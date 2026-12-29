@@ -687,6 +687,32 @@ public function frame_buffer(separator: Bytes, max_bytes: UInt[64] = ~0) -> Resu
         fallback.append(prefix)
     return Ok(FrameBuffer(separator, max_bytes, fallback))
 
+# Return consumed bytes and the matched prefix without retaining any payload.
+function scan_separator(borrow buffer: FrameBuffer, borrow chunk: Bytes, start: UInt[64], stop: UInt[64]) -> (UInt[64], UInt[64]):
+    val width = buffer.separator.byte_length()
+    var prefix = buffer.matched
+    var i: UInt[64] = 0
+    # A match can still start in a previous chunk only while its
+    # prefix is longer than the bytes consumed from this chunk.
+    if stop >= width:
+        while prefix > i and prefix < width:
+            prefix = advance_match(buffer.separator, buffer.fallback, prefix, chunk[start + i])
+            i += 1
+    if prefix < width and stop >= width:
+        # Search from start, including any local prefix left by fallback.
+        # On a miss only the last width - 1 bytes can start a new match.
+        prefix = 0
+        match chunk.find(buffer.separator, start, start + stop):
+            case Some(position):
+                i = position - start + width
+                prefix = width
+            case None:
+                i = stop - (width - 1)
+    while i < stop and prefix < width:
+        prefix = advance_match(buffer.separator, buffer.fallback, prefix, chunk[start + i])
+        i += 1
+    return (i, prefix)
+
 extend FrameBuffer:
     function records(borrow self: Self) -> DecodedRecords[FrameBuffer, Bytes, FrameError]:
         return decoded(self)
@@ -729,27 +755,7 @@ impl RecordDecoder[Bytes, FrameError] for FrameBuffer:
         else:
             room
         val width = self.separator.byte_length()
-        var prefix = self.matched
-        var i: UInt[64] = 0
-        # A match can still start in a previous chunk only while its
-        # prefix is longer than the bytes consumed from this chunk.
-        if stop >= width:
-            while prefix > i and prefix < width:
-                prefix = advance_match(self.separator, self.fallback, prefix, chunk[start + i])
-                i += 1
-        if prefix < width and stop >= width:
-            # Search from start, including any local prefix left by fallback.
-            # On a miss only the last width - 1 bytes can start a new match.
-            prefix = 0
-            match chunk.find(self.separator, start, start + stop):
-                case Some(position):
-                    i = position - start + width
-                    prefix = width
-                case None:
-                    i = stop - (width - 1)
-        while i < stop and prefix < width:
-            prefix = advance_match(self.separator, self.fallback, prefix, chunk[start + i])
-            i += 1
+        val (i, prefix) = scan_separator(self, chunk, start, stop)
         if prefix == width:
             if self.size == 0:
                 return Ok(Some((chunk[start:start + i - width], start + i)))
@@ -781,11 +787,17 @@ public enum RecordError[E]:
     TooLong
     Incomplete
 
+enum RecordState:
+    Ready
+    Oversized
+    Skipping
+
 ## Keep one cursor per input. The current chunk may contain several records.
 public struct Records:
     module var buffer: FrameBuffer
     module var chunk: Bytes = b""
     module var offset: UInt[64] = 0
+    module var state: RecordState = RecordState.Ready
     module var eof: Bool = false
 
 ## Read delimited binary records. The optional limit includes the separator.
@@ -804,6 +816,10 @@ public function byte_lines(max_bytes: UInt[64] = ~0) -> Records:
 extend Records:
     ## Return unconsumed bytes, including any partial record, and clear the buffer.
     function take_buffered(inout self: Self) -> Bytes:
+        # After an interrupted skip only the delimiter prefix length survives.
+        if self.state == RecordState.Skipping:
+            return b""
+        self.state = RecordState.Ready
         val data = if self.offset == self.chunk.byte_length():
             b"".join(self.buffer.parts)
         elif self.buffer.size == 0:
@@ -818,8 +834,37 @@ extend Records:
         self.offset = 0
         return data
 
+    ## Discard exactly one oversized record. False means no TooLong is pending.
+    ## After a source error retry this method to finish the same discard.
+    function skip_oversized[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Bool, RecordError[E]]:
+        if self.state == RecordState.Ready:
+            return Ok(false)
+        self.state = RecordState.Skipping
+        self.buffer.parts = []
+        self.buffer.size = 0
+        self.buffer.chunks = 0
+        while true:
+            if self.offset == self.chunk.byte_length():
+                refill(inout source, inout self.chunk, inout self.offset, inout self.eof).map_error(reason => RecordError::[E].Read(reason))?
+                if self.eof:
+                    self.state = RecordState.Ready
+                    self.buffer.matched = 0
+                    if not self.buffer.allow_tail:
+                        return Err(RecordError::[E].Incomplete)
+                    return Ok(true)
+            val remaining = self.chunk.byte_length() - self.offset
+            val (used, prefix) = scan_separator(self.buffer, self.chunk, self.offset, remaining)
+            self.offset += used
+            if prefix == self.buffer.separator.byte_length():
+                self.state = RecordState.Ready
+                self.buffer.matched = 0
+                return Ok(true)
+            self.buffer.matched = prefix
+
     ## Read one record without its separator. None marks the end of the input.
     function read[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[Bytes], RecordError[E]]:
+        if self.state != RecordState.Ready:
+            return Err(RecordError::[E].TooLong)
         while true:
             if self.offset == self.chunk.byte_length():
                 refill(inout source, inout self.chunk, inout self.offset, inout self.eof).map_error(reason => RecordError::[E].Read(reason))?
@@ -831,6 +876,7 @@ extend Records:
                     return Ok(Some(self.take_buffered()))
             match self.buffer.push_at(self.chunk, self.offset):
                 case Err(_):
+                    self.state = RecordState.Oversized
                     return Err(RecordError::[E].TooLong)
                 case Ok(Some((item, next))):
                     self.offset = next
