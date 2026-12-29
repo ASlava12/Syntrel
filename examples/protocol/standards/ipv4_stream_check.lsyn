@@ -1,0 +1,97 @@
+import ipv4
+from ipv4_stream import assembler, Fault
+
+function piece(offset: UInt[13], flags: UInt[3], data: Bytes, id: UInt[16] = 42, source: UInt[32] = 1,
+               destination: UInt[32] = 2, protocol: UInt[8] = 17) -> Bytes:
+    val length = (20 + data.byte_length()).try_as::[UInt[16]]().ok().value_or(0)
+    val h = ipv4.Header(4, 5, 0, length, id, flags, offset, 64, protocol, 0, source, destination, b"")
+    return ipv4.encode(ipv4.Packet(h, data)).value_or(b"")
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val first = piece(0, 1, b"12345678")
+    val middle = piece(1, 1, b"abcdefgh")
+    val last = piece(2, 0, b"end")
+    val other = piece(0, 1, b"ABCDEFGH", id = 43)
+    val tail = piece(1, 0, b"!", id = 43)
+    val a = piece(0, 0, b"12345678abcdefghend")
+    val b = piece(0, 0, b"ABCDEFGH!", id = 43)
+    var s = assembler()
+    assert s.push(last, 0) == Ok(None)
+    assert s.push(other, 1) == Ok(None)
+    assert s.push(first, 1) == Ok(None)
+    assert s.pending() == 2 and s.buffered_bytes() == 79
+    assert s.push(a, 2) == Ok(ipv4.decode(a))
+    assert s.pending() == 2
+    assert s.push(tail, 3) == Ok(ipv4.decode(b))
+    assert s.pending() == 1 and s.buffered_bytes() == 51
+    val result = s.push(middle, 4)
+    assert result == Ok(ipv4.decode(a))
+    if case Some(Some(packet)) = result.ok():
+        stdout.write_bytes(ipv4.encode_Packet(packet).value_or(b""))?
+    assert s.pending() == 0 and s.buffered_bytes() == 0
+
+    var timed = assembler(timeout_ms = 10)
+    assert timed.push(first, 5) == Ok(None)
+    assert timed.push(other, 6) == Ok(None)
+    assert timed.push(middle, 14) == Ok(None)
+    assert timed.push(last, 13) == Err(Fault.Clock)
+    assert timed.expire(14) == Ok(0)
+    assert timed.push(last, 15) == Ok(None)
+    assert timed.pending() == 2 and timed.buffered_bytes() == 51
+    assert timed.expire(16) == Ok(1)
+    assert timed.expire(25) == Ok(1)
+    assert timed.buffered_bytes() == 0
+    assert timed.push(first, ~0) == Ok(None)
+    assert timed.expire(~0) == Ok(0)
+
+    var small = assembler(max_groups = 1, max_bytes = 28)
+    assert small.push(first, 0) == Ok(None)
+    assert small.push(other, 0) == Err(Fault.Capacity)
+    assert small.push(middle, 0) == Err(Fault.Capacity)
+    assert small.pending() == 0 and small.buffered_bytes() == 0
+    assert small.push(other, 0) == Ok(None)
+    assert small.push(tail, 0) == Ok(ipv4.decode(b))
+    assert small.buffered_bytes() == 0
+
+    assert s.push(first, 5) == Ok(None)
+    assert s.push(first, 5) == Err(Fault.Conflict)
+    assert s.pending() == 0
+    assert s.push(last, 6) == Ok(None)
+    assert s.push(piece(1, 0, b"x"), 6) == Err(Fault.Conflict)
+    assert s.push(last, 6) == Ok(None)
+    assert s.push(piece(3, 1, b"12345678"), 6) == Err(Fault.Conflict)
+    assert s.push(piece(8191, 0, b"x"), 6) == Err(Fault.Conflict)
+    assert s.push(piece(1, 1, b"!"), 6) == Err(Fault.Invalid)
+    assert s.push(piece(1, 2, b"x"), 6) == Err(Fault.Invalid)
+    assert s.push(piece(1, 0, b""), 6) == Err(Fault.Invalid)
+    assert s.push(piece(0, 4, b"x"), 6) == Err(Fault.Invalid)
+    assert s.pending() == 0 and s.buffered_bytes() == 0
+
+    assert s.push(first, 7) == Ok(None)
+    assert s.push(first[:8] + b"\x00" + first[9:], 7) == Err(Fault.Invalid)
+    assert s.push(piece(0, 1, b"12345678", source = 3), 7) == Ok(None)
+    assert s.push(piece(0, 1, b"12345678", destination = 3), 7) == Ok(None)
+    assert s.push(piece(0, 1, b"12345678", protocol = 6), 7) == Ok(None)
+    assert s.pending() == 4 and s.buffered_bytes() == 112
+    assert s.expire(60007) == Ok(4)
+    assert s.buffered_bytes() == 0
+
+    # A range crossing a bitmap word boundary must reserve both blocks.
+    val crossing = piece(63, 1, b"12345678abcdefgh")
+    assert s.push(crossing, 60008) == Ok(None)
+    assert s.push(piece(64, 0, b"x"), 60008) == Err(Fault.Conflict)
+    assert s.push(crossing, 60008) == Ok(None)
+    assert s.push(piece(63, 1, b"12345678"), 60008) == Err(Fault.Conflict)
+    assert s.pending() == 0
+
+    var shared = assembler(max_bytes = 56)
+    assert shared.push(first, 0) == Ok(None)
+    assert shared.push(other, 0) == Ok(None)
+    assert shared.push(middle, 0) == Err(Fault.Capacity)
+    assert shared.buffered_bytes() == 28 and shared.pending() == 1
+    assert shared.push(tail, 0) == Ok(ipv4.decode(b))
+    var disabled = assembler(max_groups = 0)
+    assert disabled.push(first, 0) == Err(Fault.Capacity)
+    assert disabled.push(a, 0) == Ok(ipv4.decode(a))
+    return Ok(ExitStatus(0))

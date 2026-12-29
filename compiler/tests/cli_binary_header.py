@@ -205,6 +205,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
     reconstructed = ip_packet("46ab 002b 002a 0000 4011", prefix + check + payload, b"\1\1\0\0")
     modes(examples / "protocol/standards/reassembly_check.lsyn", reconstructed)
     modes(examples / "protocol/standards/reassembly_limit.lsyn")
+    stream_header = struct.pack("!BBHHHBBHII", 0x45, 0, 39, 42, 0, 64, 17, 0, 1, 2)
+    stream_packet = stream_header[:10] + internet_checksum(stream_header) + stream_header[12:] + b"12345678abcdefghend"
+    modes(examples / "protocol/standards/ipv4_stream_check.lsyn", stream_packet)
     # The size name overlaps a generated local. Resolve it in module scope.
     case.write_text(r'''const cursor: UInt[64] = 4097
 

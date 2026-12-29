@@ -1,0 +1,123 @@
+module ipv4_stream
+import ipv4
+
+public enum Fault:
+    Invalid
+    Conflict
+    Capacity
+    Clock
+
+public struct Group:
+    module source: UInt[32]
+    module destination: UInt[32]
+    module protocol: UInt[8]
+    module id: UInt[16]
+    module started: UInt[64]
+    module var parts: List[Bytes] = []
+    module var stored: UInt[64] = 0
+    module var covered: UInt[64] = 0
+    module var high: UInt[64] = 0
+    module var header_bytes: UInt[64] = 20
+    module var final: Bool = false
+    module var ce: Bool = false
+    module var not_ect: Bool = false
+    module var blocks: Array[UInt[64], 128] = array.fill(0)
+
+public struct Assembler:
+    module timeout: UInt[64]
+    module max_groups: UInt[64]
+    module max_bytes: UInt[64]
+    module var groups: List[Group] = []
+    module var stored: UInt[64] = 0
+    module var clock: UInt[64] = 0
+
+## Use one instance per network context. Limits apply to buffered IP packets.
+public function assembler(timeout_ms: UInt[64] = 60000, max_groups: UInt[64] = 64, max_bytes: UInt[64] = 1048576) -> Assembler:
+    return Assembler(timeout_ms, max_groups, max_bytes)
+
+function matches(borrow g: Group, borrow h: ipv4.Header) -> Bool:
+    return g.source == h.source and g.destination == h.destination and g.protocol == h.protocol and g.id == h.identification
+
+# The caller discards the entire group on failure. Only the last block may be short.
+function accept(inout g: Group, borrow h: ipv4.Header, n: UInt[64]) -> Bool:
+    val start = h.fragment_offset as UInt[64]
+    val end = start * 8 + n
+    val last = (h.flags & 1) == 0
+    if start == 0:
+        g.header_bytes = (h.ihl as UInt[64]) * 4
+    if g.high + g.header_bytes > 65535 or end + g.header_bytes > 65535:
+        return false
+    if g.final and (last or end >= g.high):
+        return false
+    if last and end <= g.high:
+        return false
+    g.ce = g.ce or (h.service & 3) == 3
+    g.not_ect = g.not_ect or (h.service & 3) == 0
+    if g.ce and g.not_ect:
+        return false
+    for block in range(start, (end + 7) // 8):
+        val index = block // 64
+        val mask = (1 as UInt[64]) << (block % 64)
+        if (g.blocks[index] & mask) != 0:
+            return false
+        g.blocks[index] = g.blocks[index] | mask
+    if end > g.high:
+        g.high = end
+    g.final = g.final or last
+    g.covered += n
+    return true
+
+extend Assembler:
+    function pending(borrow self: Self) -> UInt[64]:
+        return self.groups.length()
+
+    function buffered_bytes(borrow self: Self) -> UInt[64]:
+        return self.stored
+
+    ## Deadlines start on first arrival. Subtract to avoid deadline overflow.
+    function expire(inout self: Self, now_ms: UInt[64]) -> Result[UInt[64], Fault]:
+        if now_ms < self.clock:
+            return Err(Fault.Clock)
+        self.clock = now_ms
+        var i = self.groups.length()
+        var count: UInt[64] = 0
+        while i > 0:
+            i -= 1
+            if now_ms - self.groups[i].started >= self.timeout:
+                val old = self.groups.remove_at(i)
+                self.stored -= old.stored
+                count += 1
+        return Ok(count)
+
+    ## Ok(None) means another fragment is needed.
+    function push(inout self: Self, borrow raw: Bytes, now_ms: UInt[64]) -> Result[Option[ipv4.Packet], Fault]:
+        ignore self.expire(now_ms)?
+        val packet = ipv4.decode(raw).ok_or(Fault.Invalid)?
+        val h = packet.header
+        if (h.flags & 4) != 0:
+            return Err(Fault.Invalid)
+        if h.fragment_offset == 0 and (h.flags & 1) == 0:
+            return Ok(Some(packet))
+        val n = packet.payload.byte_length()
+        if (h.flags & 2) != 0 or n == 0 or ((h.flags & 1) != 0 and n % 8 != 0):
+            return Err(Fault.Invalid)
+        var g = Group(h.source, h.destination, h.protocol, h.identification, now_ms)
+        for i in range(0 as UInt[64], self.groups.length()):
+            if matches(self.groups[i], h):
+                g = self.groups.remove_at(i)
+                self.stored -= g.stored
+                break
+        if not accept(inout g, h, n):
+            return Err(Fault.Conflict)
+        if g.final and g.covered == g.high:
+            g.parts.append(raw)
+            val complete = ipv4.reassemble(g.parts).ok_or(Fault.Conflict)?
+            return Ok(Some(complete))
+        if self.timeout == 0 or self.groups.length() >= self.max_groups or raw.byte_length() > self.max_bytes - self.stored - g.stored:
+            return Err(Fault.Capacity)
+        # Keep a compact packet even when raw was a view into a large capture.
+        g.parts.append(raw[:1] + raw[1:])
+        g.stored += raw.byte_length()
+        self.stored += g.stored
+        self.groups.append(g)
+        return Ok(None)
