@@ -147,6 +147,15 @@ def smoke(root, work):
     assert (tutorial / "README.md").is_file()
     check_tutorial_links(tutorial)
     assert b"PROVED:" in run(cli, "prove", tutorial / "examples/numbers.lsyn", "clamp").stdout
+    guide = (tutorial / "README.md").read_text(encoding="utf-8")
+    offset = re.search(r"^```text\n(function end_offset.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    offset_source = work / "offset.lsyn"
+    offset_source.write_text(offset, encoding="utf-8")
+    assert b"joint affine partitions" in run(cli, "prove", offset_source, "end_offset").stdout
+    offset_source.write_text(offset.replace("capacity - offset", "capacity"), encoding="utf-8")
+    assert b"E_POSTCONDITION" in run(cli, "prove", offset_source, "end_offset", status=1).stderr
+    offset_source.write_text(offset.replace("length <= capacity - offset", "length + offset <= capacity"), encoding="utf-8")
+    assert b"E_OVERFLOW" in run(cli, "prove", offset_source, "end_offset", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

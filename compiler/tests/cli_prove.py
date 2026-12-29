@@ -216,12 +216,12 @@ function helper(x: Int) -> Int:
     check("""function triangle(a: Int, b: Int, c: Int) -> Int:
     ensures result >= 0
     return a + b + c
-""", "triangle", "E_PROOF_UNKNOWN", "more than two")
+""", "triangle", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check("""function mixed(a: Int, b: Int, c: Int) -> Int:
     requires a < b
     ensures result >= 0
     return b + c
-""", "mixed", "E_PROOF_UNKNOWN", "multiple coupled")
+""", "mixed", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check("""function even(x: Int, y: Int) -> Int:
     ensures result != 1
     return 6 * x - 10 * y
@@ -252,3 +252,58 @@ function helper(x: Int) -> Int:
     return ({c}) * x + ({d}) * y
 """
                 check(code, "plane", "E_COUNTEREXAMPLE" if goal in answers else "PROVED")
+
+    buffer = """function end_offset(offset: UInt[64], length: UInt[64], capacity: UInt[64]) -> UInt[64]:
+    requires offset <= capacity
+    requires length <= capacity - offset
+    ensures result <= capacity
+    ensures result >= offset
+    return offset + length
+"""
+    check(buffer, "end_offset", "PROVED", "joint affine partitions")
+    check(buffer.replace("capacity - offset", "capacity"), "end_offset",
+          "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(buffer.replace("length <= capacity - offset", "length + offset <= capacity"),
+          "end_offset", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(buffer.replace("    requires offset <= capacity\n", ""),
+          "end_offset", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check("""function ordered(low: Int, mid: Int, high: Int) -> Int:
+    requires low < mid and mid < high
+    ensures result >= 2
+    return high - low
+""", "ordered", "PROVED", "joint affine partitions")
+    check("""function sum4(a: Int, b: Int, c: Int, d: Int) -> Int:
+    requires a >= 0 and b >= 0 and c >= 0 and d >= 0
+    ensures result >= 0
+    return a + b + c + d
+""", "sum4", "PROVED")
+    check("""function skip(a: Int, b: Int, c: Int) -> Int:
+    ensures result >= 0
+    return 3*a + 5*b + 7*c
+""", "skip", "E_PROOF_UNKNOWN", "integral affine projection")
+    check(f"""function exact3(a: Int, flag: Bool, b: Int, c: Int) -> Int:
+    requires flag and a + b == {huge} and b + c == {huge+1} and c - a == 1
+    ensures result != {huge+4}
+    return a + b + c
+""", "exact3", "E_COUNTEREXAMPLE", f"(3, true, {huge-3}, 4)")
+    # Independent exhaustive enumeration of all allowed triples.
+    for sign in (-1, 1):
+        for pivot in (-3, 0, 4):
+            for target in (-10, -5, -1, 0, 3, 6, 9):
+                reachable = {a + sign*b - c for a in range(-3, 5) for b in range(-4, 4)
+                             for c in range(-2, 4) if a + b >= pivot and b < c}
+                code = f"""function triple(a: Int, b: Int, c: Int) -> Int:
+    requires a >= -3 and a <= 4 and b >= -4 and b <= 3 and c >= -2 and c <= 3
+    requires a + b >= {pivot} and b < c
+    ensures result != {target}
+    return a + ({sign}) * b - c
+"""
+                check(code, "triple", "E_COUNTEREXAMPLE" if target in reachable else "PROVED")
+    # Nonintegral intercept and a negative divisor. The result cannot
+    # equal an odd number, but each side of the threshold is attainable.
+    even3 = """function even3(x: Int, y: Int, z: Int) -> Int:
+    ensures result != -3
+    return -2 * x + 2 * y + 2 * z
+"""
+    check(even3, "even3", "PROVED")
+    check(even3.replace("!= -3", "!= -4"), "even3", "E_COUNTEREXAMPLE")

@@ -72,7 +72,7 @@ std::vector<Value> representatives(const Function& f,const Type& type) {
 
 // Abstract values are finite sets of affine forms. Joining by union and
 // combining every pair may introduce spurious cuts, never omit a real one.
-// Coupled tests are handled by a separate two-input projection.
+// Coupled tests are projected together to preserve correlations.
 class AffineDomains {
     using Int=llvm::APInt;
     using Form=std::vector<Int>; // intercept followed by parameter coefficients
@@ -82,11 +82,12 @@ class AffineDomains {
     std::map<Reg,Forms> values;
     std::vector<std::vector<Int>> points;
     Forms mixed;
-    std::pair<std::size_t,std::size_t> axes{};
+    std::set<std::size_t> coupled;
+    unsigned work_limit=8192;
     unsigned work=0;
 
     void tick() {
-        if (++work>8192) unknown(fn.span,"affine analysis budget exceeded");
+        if (++work>work_limit) unknown(fn.span,"affine analysis budget exceeded");
     }
     Form constant(const Int& value) const {
         Form form(fn.parameters.size()+1,Int(width,0));
@@ -121,21 +122,18 @@ class AffineDomains {
         }
         return out;
     }
-    void cut(const Form& difference,const Span& at) {
-        std::size_t index=0,second=0;
+    void cut(const Form& difference) {
+        std::size_t index=0;
         for (std::size_t i=1;i<difference.size();++i) if (!difference[i].isZero()) {
-            if (second) unknown(at,"comparison depends on more than two inputs");
-            if (index) second=i;
-            else index=i;
+            if (index) {
+                for (std::size_t j=1;j<difference.size();++j)
+                    if (!difference[j].isZero()) coupled.insert(j-1);
+                insert(mixed,difference);
+                return;
+            }
+            index=i;
         }
         if (!index) return;
-        if (second) {
-            const auto pair=std::pair{index-1,second-1};
-            if (!mixed.empty() && axes!=pair) unknown(at,"multiple coupled input pairs");
-            axes=pair;
-            insert(mixed,difference);
-            return;
-        }
         // Truncation toward zero is within one of the rational root.
         // Include both neighbors to cover either sign, integral equality
         // and both open rays. Widen before negating the signed minimum.
@@ -177,11 +175,11 @@ class AffineDomains {
         const auto& other=fixed.empty()?read(inst.operands[1],at):fixed;
         for (const auto& a:input) for (const auto& b:other) {
             auto form=negate?combine(Op::Sub,b,a,at):combine(compare?Op::Sub:inst.op,a,b,at);
-            if (compare) {cut(form,at);continue;}
+            if (compare) {cut(form);continue;}
             if (type.is_fixed_integer()) {
                 auto [low,high]=bounds(type);
-                cut(combine(Op::Sub,form,constant(low),at),at);
-                cut(combine(Op::Sub,form,constant(high),at),at);
+                cut(combine(Op::Sub,form,constant(low),at));
+                cut(combine(Op::Sub,form,constant(high),at));
             }
             insert(values[inst.result.id],form);
         }
@@ -214,14 +212,128 @@ public:
         if (ready.size()!=f.blocks.size()) unknown(f.span,"affine analysis requires an acyclic control flow");
     }
 
-    struct PairDomain {
-        std::size_t x,y;
-        std::vector<std::pair<Value,Value>> cases;
+    struct JointDomain {
+        std::vector<std::size_t> axes;
+        std::vector<std::vector<Value>> cases;
     };
 
-    std::optional<PairDomain> pairs() {
+private:
+    static bool within(const Int& n,const Type& type) {
+        if (type.is_big_integer()) return true;
+        return type.is_signed()?n.isSignedIntN(type.bits):n.isIntN(type.bits);
+    }
+    static Value value(const Int& n,const Type& type) {
+        return type.is_big_integer()?Value::big_integer(n):Value::integer(type,n.trunc(type.bits));
+    }
+    Int narrow(const Int& n) const {
+        if (!n.isSignedIntN(width)) unknown(fn.span,"affine projection coefficient too wide");
+        return n.sextOrTrunc(width);
+    }
+    // For fixed remaining inputs, an integer threshold and its two
+    // neighbors represent equality and both sides of every boundary.
+    // Substitute each candidate separately. Comparisons with all threshold
+    // floors preserve the sign of each original test, including type bounds.
+    using Choices=std::vector<std::pair<std::size_t,Form>>;
+    struct RowLess {
+        bool operator()(const Form& a,const Form& b) const {
+            return std::lexicographical_compare(a.begin(),a.end(),b.begin(),b.end(),
+                [](const Int& x,const Int& y){return x.slt(y);});
+        }
+    };
+    std::set<Form,RowLess> seen;
+    void project(std::vector<std::size_t> remaining,const Forms& tests,Choices& choices,JointDomain& out) {
+        tick();
+        if (remaining.empty()) {
+            Form args(fn.parameters.size(),Int(width,0));
+            for (auto it=choices.rbegin();it!=choices.rend();++it) {
+                const auto& [axis,form]=*it;
+                // At most 16 products of two signed 512-bit values.
+                constexpr unsigned wide=2*width+8;
+                auto result=form[0].sext(wide);
+                for (auto j:out.axes) if (!form[j+1].isZero())
+                    result+=form[j+1].sext(wide)*args[j].sext(wide);
+                if (!within(result,fn.parameters[axis].type)) return;
+                args[axis]=narrow(result);
+            }
+            if (!seen.insert(args).second) return;
+            if (out.cases.size()>=max_cases) unknown(fn.span,"proof exceeds 65536 cases");
+            auto& row=out.cases.emplace_back();
+            for (auto axis:out.axes) row.push_back(value(args[axis],fn.parameters[axis].type));
+            return;
+        }
+        // Choose a cheap axis whose thresholds have integral slopes.
+        // Fractional intercepts are permitted, with true floor division.
+        auto selected=remaining.end();
+        std::size_t best=SIZE_MAX;
+        for (auto it=remaining.begin();it!=remaining.end();++it) {
+            std::size_t cost=points[*it].size();
+            for (const auto& test:tests) {
+                const auto& d=test[*it+1];
+                if (d.isZero()) continue;
+                ++cost;
+                for (auto j:remaining) if (j!=*it &&
+                    !test[j+1].sext(width+2).srem(d.sext(width+2)).isZero()) {
+                    cost=SIZE_MAX;
+                    break;
+                }
+                if (cost==SIZE_MAX) break;
+            }
+            if (cost<best) {selected=it;best=cost;}
+        }
+        if (selected==remaining.end()) unknown(fn.span,"no integral affine projection axis");
+        auto axis=*selected;
+        remaining.erase(selected);
+        Forms thresholds,independent;
+        for (const auto& point:points[axis]) insert(thresholds,constant(narrow(point)));
+        for (const auto& test:tests) {
+            if (test[axis+1].isZero()) {insert(independent,test);continue;}
+            const auto d=test[axis+1].sext(width+2);
+            Form line=constant(Int(width,0));
+            for (std::size_t i=0;i<test.size();++i) if (i!=axis+1 && !test[i].isZero()) {
+                auto n=-test[i].sext(width+2);
+                auto q=n.sdiv(d);
+                if (!i && n.isNegative()!=d.isNegative() && !n.srem(d).isZero()) --q;
+                line[i]=narrow(q);
+            }
+            insert(thresholds,line);
+        }
+        Forms candidates;
+        const auto one=constant(Int(width,1));
+        for (const auto& boundary:thresholds) {
+            insert(candidates,boundary);
+            insert(candidates,combine(Op::Sub,boundary,one,fn.span));
+            insert(candidates,combine(Op::Add,boundary,one,fn.span));
+        }
+        for (const auto& candidate:candidates) {
+            if (!varies(candidate) && !within(candidate[0],fn.parameters[axis].type)) continue;
+            auto next=independent;
+            for (const auto& boundary:thresholds) {
+                auto diff=combine(Op::Sub,candidate,boundary,fn.span);
+                if (varies(diff)) insert(next,diff);
+            }
+            choices.emplace_back(axis,candidate);
+            project(remaining,next,choices,out);
+            choices.pop_back();
+        }
+    }
+
+public:
+    std::optional<JointDomain> joint() {
         if (mixed.empty()) return {};
-        auto [x,y]=axes;
+        if (coupled.size()>2) {
+            // Moving thresholds are projected alongside the original
+            // unary cuts, zero and the fixed-width type endpoints.
+            JointDomain out{{coupled.begin(),coupled.end()},{}};
+            for (auto axis:out.axes) partition(axis);
+            Choices choices;
+            work_limit=200000;
+            work=0;
+            project(out.axes,mixed,choices,out);
+            seen.clear();
+            if (out.cases.empty()) unknown(fn.span,"empty affine projection");
+            return out;
+        }
+        auto x=*coupled.begin(),y=*coupled.rbegin();
         // For each residue x = period*q+r the floor of every y threshold
         // is an integer line in q. Try both orientations for a small period.
         // Inputs have <=512 bits. Scaling by <=32, taking differences and
@@ -238,16 +350,9 @@ public:
             if (fits(y,x)) {std::swap(x,y);break;}
         }
         if (period>32) unknown(fn.span,"affine projection period exceeds 32");
-        PairDomain out{x,y,{}};
+        JointDomain out{{x,y},{}};
         const auto& tx=fn.parameters[x].type;
         const auto& ty=fn.parameters[y].type;
-        auto within=[](const Int& n,const Type& type) {
-            if (type.is_big_integer()) return true;
-            return type.is_signed()?n.isSignedIntN(type.bits):n.isIntN(type.bits);
-        };
-        auto value=[](const Int& n,const Type& type) {
-            return type.is_big_integer()?Value::big_integer(n):Value::integer(type,n.trunc(type.bits));
-        };
         auto unique=[](auto& numbers) {
             std::sort(numbers.begin(),numbers.end(),[](const Int& a,const Int& b){return a.slt(b);});
             numbers.erase(std::unique(numbers.begin(),numbers.end()),numbers.end());
@@ -308,7 +413,7 @@ public:
                 unique(ys);
                 for (const auto& yv:ys) {
                     if (out.cases.size()>=max_cases) unknown(fn.span,"proof exceeds 65536 cases");
-                    out.cases.emplace_back(value(xv,tx),value(yv,ty));
+                    out.cases.push_back({value(xv,tx),value(yv,ty)});
                 }
             }
         }
@@ -374,12 +479,14 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
     std::optional<AffineDomains> affine;
     if (arithmetic && bits>16) affine.emplace(f);
     std::vector<std::vector<Value>> domains;
-    auto pair=affine?affine->pairs():std::nullopt;
-    std::size_t count=pair?pair->cases.size():1;
+    auto joint=affine?affine->joint():std::nullopt;
+    std::vector<std::size_t> column(f.parameters.size(),SIZE_MAX);
+    if (joint) for (std::size_t j=0;j<joint->axes.size();++j) column[joint->axes[j]]=j;
+    std::size_t count=joint?joint->cases.size():1;
     for (const auto& p:f.parameters) {
         const auto& type=p.type;
         auto& domain=domains.emplace_back();
-        if (pair && (domains.size()-1==pair->x || domains.size()-1==pair->y)) continue;
+        if (column[domains.size()-1]!=SIZE_MAX) continue;
         if (type.kind==TypeKind::Bool) domain={Value::boolean(false),Value::boolean(true)};
         else if (type.kind==TypeKind::Unit) domain={Value::unit()};
         else if (!arithmetic) domain=representatives(f,type);
@@ -395,12 +502,11 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
     limits.steps=std::min<std::size_t>(100000,10000000/count);
     std::size_t valid=0;
     for (std::size_t i=0;i<count;++i) {
-        auto index=pair?i/pair->cases.size():i;
+        auto index=joint?i/joint->cases.size():i;
         std::vector<Value> args;
         for (const auto& domain:domains) {
-            if (pair && (args.size()==pair->x || args.size()==pair->y)) {
-                const auto& [x,y]=pair->cases[i%pair->cases.size()];
-                args.push_back(args.size()==pair->x?x:y);
+            if (column[args.size()]!=SIZE_MAX) {
+                args.push_back(joint->cases[i%joint->cases.size()][column[args.size()]]);
                 continue;
             }
             args.push_back(domain[index%domain.size()]);
@@ -423,8 +529,11 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
         }
     }
     if (!valid) unknown(f.span,"requires excludes every input");
+    const char* method=arithmetic?"exhaustive":"order representatives";
+    if (affine) method="affine partitions";
+    if (joint) method=joint->axes.size()==2?"paired affine partitions":"joint affine partitions";
     std::ostringstream report;
-    report<<"PROVED: scalar MIR contracts ("<<(pair?"paired affine partitions":affine?"affine partitions":arithmetic?"exhaustive":"order representatives")
+    report<<"PROVED: scalar MIR contracts ("<<method
           <<", "<<valid<<" admitted of "<<count<<")";
     return report.str();
 }
