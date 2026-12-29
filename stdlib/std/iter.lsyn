@@ -474,3 +474,38 @@ impl[C, D, T, U] Iterable[LongestCursor[C, D, T, U]] for LongestCursor[C, D, T, 
 ## Pair items until both sources end. None marks a missing item on either side.
 public function zip_longest[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[U], T, U](left: L, right: R) -> ZippedLongest[L, R, C, D, T, U]:
     return ZippedLongest::[L, R, C, D, T, U](left, right)
+
+public struct Flattened[S, C, D, T]:
+    module source: S
+
+public struct FlattenCursor[C, D, T]:
+    module outer: C
+    module inner: Option[D]
+
+impl[S, C, D, T] Iterable[FlattenCursor[C, D, T]] for Flattened[S, C, D, T]:
+    function iter(self: Self) -> FlattenCursor[C, D, T]:
+        return FlattenCursor::[C, D, T](self.source.iter(), None)
+
+impl[C, D, T] Iterator[T] for FlattenCursor[C, D, T]:
+    function next(self: Self) -> Option[(T, Self)]:
+        var outer = self.outer
+        var inner = self.inner
+        while true:
+            if case Some(active) = inner:
+                if case Some((item, rest)) = active.next():
+                    return Some((item, FlattenCursor::[C, D, T](outer, Some(rest))))
+            val (row, tail) = outer.next()?
+            outer = tail
+            inner = Some(row.iter())
+
+impl[C, D, T] Iterable[FlattenCursor[C, D, T]] for FlattenCursor[C, D, T]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Traverse nested iterables in order, opening each only when needed.
+public function flatten[S: Iterable[C], C: Iterator[R], R: Iterable[D], D: Iterator[T], T](source: S) -> Flattened[S, C, D, T]:
+    return Flattened::[S, C, D, T](source)
+
+## Expand each item into an iterable on demand and traverse its items in order.
+public function flat_map[S: Iterable[C], C: Iterator[A], A, R: Iterable[D], D: Iterator[T], T](source: S, transform: (A) -> R effects []) -> Flattened[Mapped[S, C, A, R], MapCursor[C, A, R], D, T]:
+    return flatten(map(source, transform))

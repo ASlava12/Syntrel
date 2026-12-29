@@ -406,6 +406,13 @@ Option[UInt[64]].Some(value = 1)
 true
 ]=])
 
+repl([=[from std import iter, list
+iter.flatten([[1, 2], [3]]) |> list.collect
+iter.flat_map([2, 0, 3], n => range(n)) |> list.collect
+]=] 0 [=[[1, 2, 3]
+[0, 1, 0, 1, 2]
+]=])
+
 repl([=[from std import iter, numbers, text
 :complete iter.f
 :help iter.find_map
@@ -419,6 +426,8 @@ iter.try_fold(text.split("3,4", ","), 0, (a, x) => numbers.parse_int(x).map(n =>
 filter_map
 find
 find_map
+flat_map
+flatten
 fold
 function find_map[S: Iterable[C], C: Iterator[T], T, U](source: S, transform: (T) -> Option[U] effects []) -> Option[U]:
 Return the first Some from transform without requesting another item.

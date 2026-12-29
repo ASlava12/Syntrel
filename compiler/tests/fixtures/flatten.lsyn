@@ -1,0 +1,54 @@
+from std import iter, list
+
+struct Batch:
+    size: Int
+
+struct Countdown:
+    remaining: Int
+
+impl Iterable[Countdown] for Batch:
+    function iter(self: Self) -> Countdown:
+        assert self.size >= 0, "opened unused batch"
+        return Countdown(self.size)
+
+impl Iterator[Int] for Countdown:
+    function next(self: Self) -> Option[(Int, Self)]:
+        if self.remaining == 0:
+            return None
+        return Some((self.remaining, Countdown(self.remaining - 1)))
+
+function expand(n: Int) -> Batch:
+    assert n < 4, "expanded past limit"
+    return Batch(n)
+
+var rows: List[List[Int]] = [[], [1, 2], [], [], [3], []]
+val stream = iter.flatten(rows)
+rows[1][0] = 9
+var cursor = stream.iter()
+assert iter.next(inout cursor) == Some(1)
+val saved = cursor
+assert iter.next(inout cursor) == Some(2)
+assert list.collect(cursor) == [3]
+assert list.collect(saved) == [2, 3]
+assert list.collect(stream) == [1, 2, 3]
+assert iter.next(inout cursor) == Some(3)
+assert iter.next(inout cursor).is_none()
+assert iter.next(inout cursor).is_none()
+val empty: List[List[Int]] = []
+assert list.collect(iter.flatten(empty)).is_empty()
+val batches = [Batch(0), Batch(2), Batch(0), Batch(1), Batch(-1)]
+assert list.collect(iter.limit(iter.flatten(batches), 3)) == [2, 1, 1]
+assert list.collect(iter.limit(iter.flatten([Batch(-1)]), 0)).is_empty()
+val items = range(1000000000) |> iter.flat_map(it, expand) |> iter.limit(it, 5)
+assert list.collect(items) == [1, 2, 1, 3, 2]
+assert list.collect(iter.flat_map([2, 0, 3], n => range(n))) == [0, 1, 0, 1, 2]
+val matrix = Array(Array(1, 2), Array(3, 4))
+assert list.collect(iter.flatten(matrix)) == [1, 2, 3, 4]
+val optional: List[List[Option[Int]]] = [[None], [], [Some(1), None]]
+assert list.collect(iter.flatten(optional)) == [None, Some(1), None]
+assert iter.nth(iter.flat_map(range(4097), n => range(n // 4096)), 0) == Some(0)
+var k = 10
+val shifted = iter.flat_map([1, 2], n => [n, k + n])
+k = 20
+assert list.collect(shifted) == [1, 11, 2, 12]
+assert list.collect(iter.flatten(iter.flatten([[[1]], [[2], [3]]]))) == [1, 2, 3]

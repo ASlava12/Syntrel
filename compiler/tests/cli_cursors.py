@@ -430,6 +430,14 @@ ignore list.collect(iter.skip(iter.map([1, 2, 3], guarded), 2))
 """)
     execute(source, b"", b"skipped callback")
 
+    execute(Path(__file__).parent / "fixtures" / "flatten.lsyn", b"", flags=("--list-elements", "8"))
+    reject("""from std import iter
+ignore iter.flatten([1, 2])
+""", b"E_INTERFACE")
+    reject("""from std import iter
+ignore iter.flat_map([1, 2], n => n + 1)
+""", b"E_INTERFACE")
+
     source.write_text((Path(__file__).parent / "fixtures" / "lazy_iter.lsyn").read_text())
     execute(source, b"")
     source.write_text("""from std import iter
