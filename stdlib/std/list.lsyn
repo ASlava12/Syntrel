@@ -415,3 +415,61 @@ public function replace_at[T](inout values: List[T], index: UInt[64], replacemen
     val previous = values[index]
     values[index] = replacement
     return previous
+
+# Break equal ranks by input position, without comparing payloads.
+function ranked_before[K, T](a: (K, Int, T), b: (K, Int, T), before: (K, K) -> Bool effects []) -> Bool:
+    if before(a[0], b[0]):
+        return true
+    if before(b[0], a[0]):
+        return false
+    return a[1] < b[1]
+
+function top_ranked[S: Iterable[C], C: Iterator[T], T, K](source: S, count: UInt[64], key: (T) -> K effects [], before: (K, K) -> Bool effects []) -> List[T]:
+    var output: List[T] = []
+    if count == 0:
+        return output
+    # Keep the worst retained item at the root, latest on ties.
+    var heap: List[(K, Int, T)] = []
+    var position = 0
+    for item in source:
+        val rank = key(item)
+        val candidate = (rank, position, item)
+        position += 1
+        if heap.length() < count:
+            var i = heap.length()
+            heap.append(candidate)
+            while i > 0:
+                val parent = (i - 1) // 2
+                if not ranked_before(heap[parent], candidate, before):
+                    break
+                heap[i] = heap[parent]
+                i = parent
+            heap[i] = candidate
+        elif before(rank, heap[0][0]):
+            # A new item tied with the root always loses by position.
+            var i: UInt[64] = 0
+            while i < count // 2:
+                var child = 2 * i + 1
+                if child + 1 < count and ranked_before(heap[child], heap[child + 1], before):
+                    child += 1
+                if not ranked_before(candidate, heap[child], before):
+                    break
+                heap[i] = heap[child]
+                i = child
+            heap[i] = candidate
+    val ordered = sorted_with(heap, (a, b) => ranked_before(a, b, before))
+    for entry in ordered:
+        output.append(entry[2])
+    return output
+
+## Return up to count items in best-first order. Use a strict weak ordering. Earlier items win ties.
+public function top_with[S: Iterable[C], C: Iterator[T], T](source: S, count: UInt[64], before: (T, T) -> Bool effects []) -> List[T]:
+    return top_ranked(source, count, item => item, before)
+
+## Return the largest items first, keeping input order on ties. Zero never starts the source.
+public function top[S: Iterable[C], C: Iterator[T], T](source: S, count: UInt[64]) -> List[T]:
+    return top_with(source, count, (a, b) => b < a)
+
+## Return items by descending key. Compute each key once in input order. Earlier items win ties.
+public function top_by[S: Iterable[C], C: Iterator[T], T, K](source: S, count: UInt[64], key: (T) -> K effects []) -> List[T]:
+    return top_ranked(source, count, key, (a, b) => b < a)

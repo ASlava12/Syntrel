@@ -768,6 +768,9 @@ rolling_sum
 sorted
 sorted_by
 sorted_with
+top
+top_by
+top_with
 try_fold
 try_map
 try_zip_with

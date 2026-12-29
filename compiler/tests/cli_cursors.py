@@ -448,6 +448,19 @@ for low in iter.rolling_min(range(500), 256):
 ignore iter.rolling_max(range(6), -1)
 """, b"E_LITERAL")
 
+    execute(Path(__file__).parent / "fixtures" / "top.lsyn", b"", flags=("--list-elements", "16"))
+    source.write_text("""from std import list
+ignore list.top(range(6), 6)
+""")
+    execute(source, b"", b"E_LIMIT", flags=("--list-elements", "5"))
+    reject("""from std import list
+ignore list.top(range(6), -1)
+""", b"E_LITERAL")
+    reject("""from std import list
+function bad(items: List[Result[Int, Text]]):
+    ignore list.top_by(items, 2, x => 0)
+""", b"E_MUST_USE")
+
     execute(Path(__file__).parent / "fixtures" / "rolling_extrema.lsyn", b"", flags=("--list-elements", "32"))
     for size in (1, 6):
         source.write_text(f"""from std import list
