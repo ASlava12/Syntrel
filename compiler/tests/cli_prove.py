@@ -998,6 +998,62 @@ function window(data: Array[UInt[8], 12], gap: UInt[64]) -> Array[UInt[8], 12]:
     check(window_copy.replace("12", "65536").replace("gap <= 6", "gap <= 32768"), "window", "PROVED")
     check(window_copy.replace("i >= 2 * gap", "i > 2 * gap"), "window", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    padded = """from std import iter
+
+function shift(data: Array[UInt[8], 12], gap: UInt[64], fill: UInt[8]) -> Array[UInt[8], 12]:
+    requires gap <= data.length()
+    ensures iter.all(range(gap), i => result[i] == fill)
+    ensures iter.all(range(gap, data.length()), i => result[i] == data[i - gap])
+    var out = data
+    for j in range(data.length(), 0, -1):
+        var i = j - 1
+        if i < gap:
+            out[i] = fill
+            continue
+        out[i] = out[i - gap]
+    return out
+"""
+    check(padded, "shift", "PROVED")
+    check(padded.replace("12", "65536"), "shift", "PROVED")
+    check(padded.replace("== fill", "== 0").replace("out[i] = fill", "out[i] = 0"), "shift", "PROVED")
+    check(padded.replace("out[i] = fill", "out[i] = 0"), "shift", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    unsafe = padded.replace("out[i] = fill", "out[i] = fill + 1 - 1")
+    check(unsafe, "shift", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(unsafe.replace("    ensures", "    requires fill < 255\n    ensures", 1), "shift", "PROVED")
+
+    ramp = """from std import iter
+
+function ramp(data: Array[Int, 12], base: Int) -> Array[Int, 12]:
+    ensures iter.all(range(12), i => result[i] == base + i * i)
+    var out = data
+    for i in range(12):
+        out[i] = base + i * i
+    return out
+"""
+    mixed = """from std import iter
+
+function mixed(data: Array[Int, 12], base: Int) -> Array[Int, 12]:
+    ensures iter.all(range(6), i => result[2 * i] == data[i])
+    ensures iter.all(range(6), i => result[2 * i + 1] == base + i * i)
+    var out = data
+    for i in range(6):
+        out[2 * i] = data[i]
+        out[2 * i + 1] = base + i * i
+    return out
+"""
+    for code, name, size in ((ramp, "ramp", 12), (mixed, "mixed", 6)):
+        check(code, name, "PROVED")
+        reverse = code.replace(f"for i in range({size}):", f"for i in range({size - 1}, -1, -1):")
+        check(reverse, name, "PROVED")
+        check(reverse.replace("= base + i * i\n", "= base + i\n"), name, "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(ramp.replace("for i in range(12):", """for i in range(11, -1, -1):
+        if i >= 7:
+            out[i] = base + i * i
+            continue"""), "ramp", "PROVED")
+    fixed = ramp.replace("result[i]", "result[0]").replace("== base + i * i", "== base + 121").replace("out[i]", "out[0]")
+    check(fixed, "ramp", "PROVED")
+    check(fixed.replace("121", "100"), "ramp", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

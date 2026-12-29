@@ -398,6 +398,15 @@ def smoke(root, work):
     shift_src.write_text(disjoint, encoding="utf-8")
     assert b"PROVED" in run(cli, *prove_shift).stdout
     assert not run(cli, "start", shift_src).stdout
+    padded_lesson = guide.split("### Как заполнить освободившиеся байты", 1)[1]
+    padded_code = re.search(r"^```text\n(.*?)^```$", padded_lesson, re.MULTILINE | re.DOTALL)[1]
+    shift_src.write_text(padded_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, *prove_shift).stdout
+    assert not run(cli, "start", shift_src).stdout
+    assert b"removed: 2" in run(cli, *build_shift).stdout
+    assert not run(prefix_app).stdout
+    shift_src.write_text(padded_code.replace("out[i] = fill", "out[i] = 1"), encoding="utf-8")
+    assert b"E_POSTCONDITION" in run(cli, *prove_shift, status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

@@ -416,10 +416,15 @@ class Induction:Ring {
         Conditions conditions;
         std::map<Reg,unsigned> versions;
     };
+    struct Cell {
+        // With a source version this is an index, otherwise the exact
+        // integer computed by the already verified store.
+        std::optional<unsigned> source;
+        Poly expression;
+    };
     struct CopyPath {
         Conditions conditions;
-        unsigned source;
-        Poly position;
+        Cell cell;
     };
     struct Write {
         unsigned previous;
@@ -582,25 +587,34 @@ class Induction:Ring {
         offset=sub(std::move(offset),number(lane));
         for (auto& [term,v]:offset) v=v.sdiv(Int(width,n));
         auto [value,step]=w.pattern[lane];
-        value.position=add(value.position,mul(offset,number(step)));
+        if (value.kind==Kind::Integer) value.value=at_iteration(value.value,offset);
+        else value.position=add(value.position,mul(offset,number(step)));
         return value;
     }
-    // Substitute the unique iteration that could have written a cell.
-    // Branch constraints are affine and source positions were checked
-    // for other occurrences of the iteration variable at summary time.
-    Poly at_iteration(Poly form,const Poly& k) {
+    // Substitute the unique writing iteration simultaneously in every
+    // monomial. The replacement can itself mention an outer loop index.
+    Poly at_iteration(const Poly& form,const Poly& k) {
         need(fuel);
         --fuel;
-        auto it=form.find({static_cast<unsigned>(fn.parameters.size())});
-        if (it==form.end()) return form;
-        auto term=mul(Poly{{{},it->second}},k);
-        form.erase(it);
-        return add(std::move(form),term);
+        const unsigned id=fn.parameters.size();
+        Poly result;
+        for (const auto& [key,v]:form) {
+            auto [first,last]=std::equal_range(key.begin(),key.end(),id);
+            if (first==last) {
+                accumulate(result,key,v);
+                continue;
+            }
+            Monomial rest(key.begin(),first);
+            rest.insert(rest.end(),last,key.end());
+            Poly term{{std::move(rest),v}};
+            for (;first!=last;++first) term=mul(term,k);
+            result=add(std::move(result),term);
+        }
+        return result;
     }
-    using Source=std::pair<unsigned,Poly>;
-    std::optional<Source> select_path(const Write& w,const Poly& offset,Phase phase,const Symbol* guard) {
+    std::optional<Cell> select_path(const Write& w,const Poly& offset,Phase phase,const Symbol* guard) {
         auto k=w.direction>0?offset:sub(sub(*w.length,number(1)),offset);
-        std::optional<Source> result;
+        std::optional<Cell> result;
         for (const auto& path:w.paths) {
             bool excluded=false;
             for (const auto& row:*path.conditions) {
@@ -610,9 +624,10 @@ class Induction:Ring {
                 }
             }
             if (excluded) continue;
-            auto position=at_iteration(path.position,k);
-            if (!result) result=Source{path.source,std::move(position)};
-            else if (result->first!=path.source || !same_position(result->second,position,phase,guard)) return {};
+            auto expression=at_iteration(path.cell.expression,k);
+            if (!result) result=Cell{path.cell.source,std::move(expression)};
+            else if (result->source!=path.cell.source ||
+                     !same_position(result->expression,expression,phase,guard)) return {};
         }
         return result;
     }
@@ -649,10 +664,11 @@ class Induction:Ring {
                     nonnegative(sub(remaining,number(1)),phase,guard)) {
                     if (!w.period.empty()) break;
                     if (!w.paths.empty()) {
-                        auto source=select_path(w,offset,phase,guard);
-                        if (!source) break;
-                        version=source->first;
-                        index.value=std::move(source->second);
+                        auto cell=select_path(w,offset,phase,guard);
+                        if (!cell) break;
+                        if (!cell->source) return {Kind::Integer,std::move(cell->expression)};
+                        version=*cell->source;
+                        index.value=std::move(cell->expression);
                         continue;
                     }
                     if (!w.pattern.empty()) {
@@ -1227,6 +1243,14 @@ class Induction:Ring {
         // of the header version still needs a check across iterations.
         for (const auto& [lane,store]:lanes) {
             auto value=store->element;
+            if (value.kind==Kind::Integer) {
+                // Lane offsets count from the lowest address. A repeated
+                // write to a fixed address retains only the last value.
+                if (*dst<0) value.value=at_iteration(value.value,sub(last,variable(fn.parameters.size())));
+                if (!*dst) value.value=at_iteration(value.value,last);
+                w.pattern.emplace_back(std::move(value),0);
+                continue;
+            }
             if (value.kind!=Kind::Element && value.kind!=Kind::Interval) return {};
             if (value.residue) {
                 // A direct read pattern[(k + phase) % d] has the same
@@ -1268,6 +1292,9 @@ class Induction:Ring {
             if (*dst<=0) value.position=add(value.position,mul(last,number(*src)));
             w.pattern.emplace_back(std::move(value),*dst>0?*src:-*src);
         }
+        if (std::any_of(w.pattern.begin(),w.pattern.end(),[](const auto& lane) {
+            return lane.first.kind==Kind::Integer;
+        })) return w;
         // Collapse a uniform copy to one interval. Then an arbitrary
         // position can be read even when its residue is unknown.
         const auto& [initial,step]=w.pattern.front();
@@ -1402,16 +1429,20 @@ class Induction:Ring {
                 v=prev->second.previous;
             }
             const auto& value=store.element;
+            if (value.kind==Kind::Integer) {
+                w.paths.push_back({edge.conditions,{std::nullopt,value.value}});
+                continue;
+            }
             if ((value.kind!=Kind::Element && value.kind!=Kind::Interval) || value.residue) return {};
             auto position=value.position;
             if (!stride(position) || !arrays.contains(value.version)) return {};
             const auto& source=arrays.at(value.version);
             if (!source.stable && !untouched_on_paths(value,source.id,edge,edges,count)) return {};
-            w.paths.push_back({edge.conditions,source.original,value.position});
+            w.paths.push_back({edge.conditions,{source.original,value.position}});
         }
         if (w.paths.empty()) return {};
         for (const auto& edge:edges) if (edge.versions.at(id)==before)
-            w.paths.push_back({edge.conditions,original,w.index.value});
+            w.paths.push_back({edge.conditions,{original,w.index.value}});
         auto step=stride(w.index.value);
         if (!step || (*step!=1 && *step!=-1)) return {};
         w.direction=*step;

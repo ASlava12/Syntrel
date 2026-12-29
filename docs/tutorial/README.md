@@ -1695,6 +1695,49 @@ function main():
 `shift(data, 6)` и ожидаемое значение на `out[11] == 6`.
 [Как проверяется порядок операций](../implementation.md#чтение-до-перезаписи-adr-957).
 
+### Как заполнить освободившиеся байты
+
+Добавьте параметр `fill`. Первое постусловие задаёт содержимое начала
+массива, второе сохраняет порядок сдвинутых байтов. При `gap == 0`
+первый диапазон пуст, а при `gap == 12` заполнится весь массив.
+
+Сохраните пример в `shift.lsyn`.
+
+```text
+from std import iter
+
+function shift(data: Array[UInt[8], 12], gap: UInt[64], fill: UInt[8]) -> Array[UInt[8], 12]:
+    requires gap <= data.length()
+    ensures iter.all(range(gap), i => result[i] == fill)
+    ensures iter.all(range(gap, data.length()), i => result[i] == data[i - gap])
+    var out = data
+    for j in range(data.length(), 0, -1):
+        var i = j - 1
+        if i < gap:
+            out[i] = fill
+            continue
+        out[i] = out[i - gap]
+    return out
+
+@entry
+function main():
+    var data: Array[UInt[8], 12] = Array(1,2,3,4,5,6,7,8,9,10,11,12)
+    var out = shift(data, 3, 0)
+    assert out[0] == 0 and out[11] == 9
+```
+
+```sh
+syntrel prove shift.lsyn shift
+syntrel start shift.lsyn
+```
+
+Ожидайте `PROVED` и запуск без вывода. Замените `out[i] = fill` на
+`out[i] = 1` и повторите проверку. При ненулевом сдвиге и заполнителе
+`0` первое постусловие нарушается. Команда покажет контрпример
+с `E_POSTCONDITION`.
+
+[Как вычисляется значение ячейки](../implementation.md#вычисляемые-элементы-массива-adr-958).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.
