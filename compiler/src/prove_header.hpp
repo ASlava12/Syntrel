@@ -1,6 +1,7 @@
 #pragma once
 #include "binary_bound.hpp"
 #include "lang/frontend.hpp"
+#include <set>
 
 namespace lang {
 // Only the prove command adds these private roots. Resolve the real generated
@@ -13,11 +14,12 @@ struct HeaderProof {
     bool prefixed,direct;
     bool subtracts;
     bool raw_input;
-    std::size_t present_bytes{};
+    bool conditional,extended;
+    std::set<std::size_t> widths;
 };
 
 inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,const std::string& identity,
-                                                     const std::string& name,frontend::Limits limits,bool present) {
+                                                     const std::string& name,frontend::Limits limits,bool present,unsigned form) {
     for (const auto& decl:program.structures) {
         if (decl.name!=identity || !decl.header_layout) continue;
         std::string parameters,checks,encoded_extra,raw_extra;
@@ -45,6 +47,11 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             std::string guard,raw_guard,opposite;
         };
         std::optional<Conditional> conditional;
+        struct Extension {
+            std::size_t tag_end,end;
+            std::string encode,tag,number,lower,upper,reserved;
+        };
+        std::optional<Extension> extension;
         auto position=[&](std::size_t byte) {
             return std::to_string(byte)+encoded_extra;
         };
@@ -78,7 +85,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 auto unsupported=[&] {
                     return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integer fields, local headers or sized Bytes fields",field.span);
                 };
-                if (opt.extended || opt.uleb128 || opt.prefix_int || opt.until || opt.count ||
+                if (opt.uleb128 || opt.prefix_int || opt.until || opt.count ||
                     opt.rest || (opt.mask && !opt.when) || !opt.discriminator.empty()) throw unsupported();
                 if (opt.when && (depth || conditional || !segments.empty() || bits%8 ||
                     field.type.type_arguments.size()!=1 || !field.type.type_arguments.front().is_fixed_integer()))
@@ -124,6 +131,49 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         continue;
                     }
                 } else arguments+=arg;
+                if (opt.extended) {
+                    const auto& e=*opt.extended;
+                    if (depth || extension || conditional || !segments.empty() || e.offset ||
+                        bits%8+e.bits!=8 || !e.tag ||
+                        type.bits<=e.small || type.bits>e.large)
+                        throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected one canonical extension ending its tag byte",field.span);
+                    const auto first=std::to_string(e.tag);
+                    const auto boundary=std::to_string(std::uint64_t{1}<<e.small);
+                    const auto marker=std::to_string(e.tag+(form==2));
+                    const auto mask=std::to_string((1u<<e.bits)-1);
+                    const auto offset=std::to_string(bits/8);
+                    const auto tag="("+input+"["+offset+"] & "+mask+")";
+                    const auto value="("+arg+" as UInt[64])";
+                    if (bits%8==0) field_end(bits/8+1);
+                    bits+=e.bits;
+                    Extension ext{bits/8,bits/8,{},{},{},{},{},{}};
+                    if (!form && e.tag+2<(1u<<e.bits))
+                        ext.reserved="    requires "+tag+" > "+std::to_string(e.tag+1)+"\n";
+                    checks+="    ensures ((result["+offset+"] & "+mask+") as UInt[64]) == "+
+                            (form?marker:value)+"\n";
+                    if (!form) {
+                        ext.encode="    requires "+value+" < "+first+"\n";
+                        ext.tag="    requires "+tag+" < "+first+"\n";
+                        ext.number="("+tag+" as UInt[64])";
+                    } else {
+                        const auto width=form==1?e.small:e.large;
+                        ext.lower=form==1?first:boundary;
+                        ext.encode="    requires "+value+" >= "+ext.lower+"\n";
+                        if (form==1) ext.encode+="    requires "+value+" < "+boundary+"\n";
+                        ext.tag="    requires "+tag+" == "+marker+"\n";
+                        auto read=".read_be_at::[UInt["+std::to_string(width)+"]]("+
+                                  std::to_string(bits/8)+").value_or(0) as UInt[64])";
+                        ext.number="("+input+read;
+                        checks+="    ensures (result"+read+" == "+value+"\n";
+                        if (type.bits<width) ext.upper=std::to_string((std::uint64_t{1}<<type.bits)-1);
+                        bits+=width;
+                        ext.end=bits/8;
+                        field_end(ext.end);
+                    }
+                    raw_arguments+=ext.number+".try_as::["+type.display()+"]().ok().value_or(0)";
+                    extension=std::move(ext);
+                    continue;
+                }
                 if (type.kind==TypeKind::Bytes) {
                     const auto& n=opt.length;
                     std::string length;
@@ -231,14 +281,16 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected whole header bytes",decl.span);
         const auto size=position(bits/8);
         const auto encode="encode_"+name+"("+value+")";
-        HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,!minimum.empty(),raw_layout};
-        if (conditional) proof.present_bytes=bits/8;
+        HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,!minimum.empty(),raw_layout,
+                          conditional.has_value(),extension.has_value(),{bits/8}};
+        if (extension && !raw_layout)
+            throw Diagnostic("E_PROOF_UNKNOWN","not proved: extension needs an arbitrary-input proof",decl.span);
         auto root_for=[&](std::string label,const std::string& clauses,bool raw=false) {
             const auto source="function verify_header("+(raw?input+": Bytes":parameters)+") -> Bytes:\n"+
-                (!raw && conditional?conditional->guard:"")+clauses;
+                (!raw && extension?extension->encode:"")+(!raw && conditional?conditional->guard:"")+clauses;
             auto probe=frontend::parse(source,decl.span.file,limits);
             auto& root=probe.functions.at(0);
-            root.name="<prove:"+identity+(present?":present:":":")+std::to_string(proof.obligations.size())+">";
+            root.name="<prove:"+identity+":"+std::to_string(form)+(present?":present:":":")+std::to_string(proof.obligations.size())+">";
             root.span=decl.span;
             root.source_extent.reset();
             proof.obligations.emplace_back(root.name,std::move(label));
@@ -269,6 +321,12 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         add("round trip","    ensures read_"+name+"(result) == Some(("+value+", "+size+"))\n");
         add("header truncation","    ensures scan_"+name+"(result[:"+std::to_string((segments.empty()?bits/8:body_at)-1)+"]) == Ok(None)\n");
         add("trailing byte","    ensures scan_"+name+"(result + b\"!\") == Ok(Some(("+value+", "+size+")))\n");
+        if (extension && segments.empty()) {
+            add("exact header budget","    ensures scan_"+name+"(result, 0, "+size+") == Ok(Some(("+
+                value+", "+size+")))\n");
+            add("short header budget","    ensures scan_"+name+"(result, 0, "+size+"-1) == Err("+name+
+                "ReadError.TooLarge)\n");
+        }
         if (!segments.empty()) {
             if (segments.back().end!=size) {
                 add("suffix truncation","    ensures scan_"+name+"(result[:result.byte_length()-1]) == Ok(None)\n");
@@ -332,6 +390,25 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 }
                 scan("short header at byte "+offset,short_input,"Ok(None)");
                 begin=limit;
+                // Read the tag only when its byte exists. Validate the numeric
+                // extension before asking for any following field (e.g. mask).
+                if (extension && limit==extension->tag_end) {
+                    matched+="    requires "+available+" >= "+stop+"\n";
+                    if (!extension->reserved.empty())
+                        scan("reserved extension tag",matched+extension->reserved,"Err("+name+"ReadError.InvalidSize)");
+                    matched+=extension->tag;
+                }
+                if (extension && form && limit==extension->end) {
+                    const auto& ext=*extension;
+                    matched+="    requires "+available+" >= "+stop+"\n";
+                    auto bad="Err("+name+"ReadError.InvalidSize)";
+                    scan("nonminimal extension",matched+"    requires "+ext.number+" < "+ext.lower+"\n",bad);
+                    matched+="    requires "+ext.number+" >= "+ext.lower+"\n";
+                    if (!ext.upper.empty()) {
+                        scan("extension overflow",matched+"    requires "+ext.number+" > "+ext.upper+"\n",bad);
+                        matched+="    requires "+ext.number+" <= "+ext.upper+"\n";
+                    }
+                }
             }
             const auto header=matched+"    requires "+available+" >= "+start+"\n";
             if (segments.empty()) {
@@ -358,14 +435,24 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
 }
 inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,const std::string& identity,
                                                        const std::string& name,frontend::Limits limits) {
-    auto proof=prepare_header_case(program,identity,name,limits,false);
-    if (!proof || !proof->present_bytes) return proof;
-    auto present=prepare_header_case(program,identity,name,limits,true);
-    proof->present_bytes=present->bytes;
-    proof->raw_input=proof->raw_input && present->raw_input;
-    for (auto& [target,label]:proof->obligations) label="absent: "+label;
-    for (auto& [target,label]:present->obligations)
-        proof->obligations.emplace_back(std::move(target),"present: "+label);
+    auto proof=prepare_header_case(program,identity,name,limits,false,0);
+    if (!proof || (!proof->conditional && !proof->extended)) return proof;
+    auto prefix=[&](unsigned form,bool present) {
+        std::string label=proof->extended?(form==0?"inline: ":form==1?"short extension: ":"long extension: "):"";
+        if (proof->conditional) label+=present?"present: ":"absent: ";
+        return label;
+    };
+    for (auto& [target,label]:proof->obligations) label=prefix(0,false)+label;
+    for (unsigned form=0;form<(proof->extended?3u:1u);++form) {
+        for (bool present:{false,true}) {
+            if ((!form && !present) || (present && !proof->conditional)) continue;
+            auto next=prepare_header_case(program,identity,name,limits,present,form);
+            proof->widths.insert(next->bytes);
+            proof->raw_input=proof->raw_input && next->raw_input;
+            for (auto& [target,label]:next->obligations)
+                proof->obligations.emplace_back(std::move(target),prefix(form,present)+label);
+        }
+    }
     return proof;
 }
 } // namespace lang

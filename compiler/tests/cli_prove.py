@@ -1534,6 +1534,15 @@ struct Record:
     check(direct + "    marker: UInt[8]\n    @length(UInt[16])\n    other: Bytes\n",
           "Wire", "PROVED", "length overflow, length mismatch")
     check(direct + "    @length(kind + 1)\n    other: Bytes\n", "Wire", "E_PROOF_UNKNOWN")
+    extended = """@derive(BinaryHeader)
+struct Test:
+    @extended(8, 126, UInt[8], UInt[16])
+    size: UInt[16]
+"""
+    check(extended, "Test", "PROVED", "canonical extensions and arbitrary input bytes")
+    check(extended.replace("size: UInt[16]", "size: UInt[12]"), "Test", "PROVED", "1, 2 or 3 bytes")
+    check(extended.replace("UInt[16])", "UInt[16], offset)"), "Test", "E_PROOF_UNKNOWN", "canonical extension")
+    check(extended.replace("size: UInt[16]", "size: UInt[8]"), "Test", "E_PROOF_UNKNOWN")
     conditional = """@derive(BinaryHeader)
 struct Record:
     flags: UInt[8]

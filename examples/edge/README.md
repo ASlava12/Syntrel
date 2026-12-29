@@ -38,6 +38,11 @@ python3 examples/edge/bench.py build-lsyn/compiler/syntrel
 
 В эксперименте с WebSocket [профиль запроса](http/websocket/offer_profile.lsyn) задаёт требуемые поля и списки токенов, а [заголовок кадра](http/websocket/wire.lsyn) объявлен через `@derive(BinaryHeader)`. Запустите `syntrel start http/websocket/offer_check.lsyn` из каталога Edge для проверки запроса, [ответа 101](http/websocket/response.lsyn) и границы кадра. После проверки маршрута и Origin приложение может вызвать `response.accept(request, [b"chat"])`. В результате `Some(upgrade)` поле `upgrade.header` содержит готовые байты HTTP, а `upgrade.protocol` хранит выбранное имя или None при отсутствии совпадения. Отдельная [проверка кадров](http/websocket/check.lsyn) охватывает маску и расширенные длины. Для сетевой проверки используйте отдельную точку входа ниже. Обычный worker продолжает обслуживать HTTP без Upgrade.
 
+Из каталога Edge запустите `syntrel prove http/websocket/wire.lsyn Header`.
+Проверяются три способа записи длины с ключом маски и без него,
+отказ при избыточной ширине и позиция начала тела. Проверки самого тела,
+направления передачи и правил управляющих кадров находятся в `frame.lsyn`.
+
 [Сеанс WebSocket](http/websocket/session.lsyn) после согласования протокола принимает маскированные кадры через `session.receive(inout state, raw, offset)`. При `NeedMore` сохраните байты с текущей позиции до следующего чтения. При `Consumed(event, next)` перейдите к абсолютной позиции next. Событие Ping содержит готовый Pong, событие Close содержит полезную нагрузку и ответ. Отправьте непустой ответ перед закрытием транспорта. При `Failed` передайте непустой Close и завершите соединение. Для локального закрытия вызовите `session.close(inout state)` и отправьте полученный кадр, затем дождитесь Close от клиента или тайм-аута.
 
 Проверка без сети из каталога Edge выполняется командой `syntrel start --list-work-bytes 262144 http/websocket/session_check.lsyn`. Лимит полезных данных одного сообщения задаёт `session.create(max_message_bytes = 1048576)`. Лимит работы со списками в тесте отслеживает лишнее копирование.

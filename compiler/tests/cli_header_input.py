@@ -11,6 +11,7 @@ for source, names in {
     "edge/http/http2/fragments": "Priority",
     "edge/http/http2/frame": "Header Wire",
     "edge/http/http2/settings": "Setting",
+    "edge/http/websocket/wire": "Header",
     "edge/http/websocket/check": "Packet",
     "edge/http/websocket/registry_check": "Tag",
     "protocol/batch": "Reading",
@@ -71,7 +72,10 @@ function main():
     conditional = Path(__file__).parent / "fixtures/header_when.lsyn"
     proof = subprocess.check_output([cli, "prove", conditional, "Record"])
     assert b"2 or 4 bytes + payload" in proof and b"conditional presence and arbitrary input bytes" in proof
-    for case in (src, addresses, conditional):
+    (Path(work) / "wire.lsyn").write_bytes((examples / "edge/http/websocket/wire.lsyn").read_bytes())
+    extended = Path(work) / "extended.lsyn"
+    extended.write_bytes((Path(__file__).parent / "fixtures/header_extended.lsyn").read_bytes())
+    for case in (src, addresses, conditional, extended):
         subprocess.run([cli, "build", "-O2", case, app], check=True)
         for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
             subprocess.run(command, check=True)
@@ -112,4 +116,27 @@ function main():
             assert encode_LabelHead(short) == Some(raw[:1])
 """)
     subprocess.run([cli, "build", "-O2", dns, app], check=True)
+    subprocess.run([app], check=True)
+
+    # Exhaust both uses of the 16-bit range: a short extension and a
+    # nonminimal long extension. The fixture ends inside main.
+    extended.write_text(extended.read_text() + r"""    for i in range(0 as UInt[64], 65536 as UInt[64]):
+        val n = i.try_as::[UInt[63]]().ok().value_or(0)
+        val pair = i.try_as::[UInt[16]]().ok().value_or(0).to_be_bytes()
+        val short = b"\x82\x7e" + pair
+        val masked = b"\x82\xfe" + pair
+        if i < 126:
+            assert wire.scan_Header(short) == Err(wire.HeaderReadError.InvalidSize)
+            assert wire.scan_Header(masked) == Err(wire.HeaderReadError.InvalidSize)
+        else:
+            val plain = wire.Header(1, 0, 2, 0, n, None)
+            val keyed = wire.Header(1, 0, 2, 1, n, Some(16909060))
+            assert wire.scan_Header(short) == Ok(Some((plain, 4)))
+            assert wire.scan_Header(masked) == Ok(None)
+            assert wire.scan_Header(masked + key) == Ok(Some((keyed, 8)))
+            assert wire.encode_Header(plain) == Some(short)
+            assert wire.encode_Header(keyed) == Some(masked + key)
+        assert wire.scan_Header(b"\x82\x7f" + i.to_be_bytes()) == Err(wire.HeaderReadError.InvalidSize)
+""")
+    subprocess.run([cli, "build", "-O2", extended, app], check=True)
     subprocess.run([app], check=True)

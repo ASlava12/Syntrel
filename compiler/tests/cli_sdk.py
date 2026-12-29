@@ -100,6 +100,8 @@ def smoke(root, work):
     emitted = run(cli, "emit-object", portable / "fixed_add.lsyn", "add", obj, "windows-x64", "--report")
     assert b"entry\tsyntrel_entry\n" in emitted.stdout and obj.read_bytes()[:2] == b"\x64\x86"
     frame = root / "share/syntrel/examples/edge/http/websocket/portable.lsyn"
+    widths = run(cli, "prove", frame.parent / "wire.lsyn", "Header").stdout
+    assert b"2, 4, 6, 8, 10 or 14 bytes" in widths and b"canonical extensions" in widths
     assert (root / "share/syntrel/compiler/portable/mips.cmake").is_file()
     targets = {line.split(b"\t")[0] for line in run(cli, "targets").stdout.splitlines()}
     for target, order in [(b"linux-mips", 2), (b"linux-mipsle", 1)]:
