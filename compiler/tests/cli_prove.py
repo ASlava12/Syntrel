@@ -951,6 +951,83 @@ function twice(data: Array[Int, 8], i: Int, j: Int, x: Int) -> Array[Int, 8]:
     return data[1 % period]
 """, "residue", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    # Universal predicates bind a fresh index without changing the user function signature.
+    every = """from std import iter
+
+function repeat_prefix(data: Array[UInt[8], 12], period: UInt[64]) -> Array[UInt[8], 12]:
+    requires 0 < period and period <= data.length()
+    ensures iter.all(range(data.length()), i => result[i] == data[i % period])
+    var out = data
+    for i in range(data.length() - period):
+        out[period + i] = out[i]
+    return out
+"""
+    check(every, "repeat_prefix", "PROVED")
+    every_move = """from std import iter
+
+function move(data: Array[UInt[8], 32], src: UInt[64], dst: UInt[64], size: UInt[64]) -> Array[UInt[8], 32]:
+    requires src <= 32
+    requires size <= 32 - src
+    requires dst <= 32
+    requires size <= 32 - dst
+    ensures iter.all(range(data.length()), pos => pos < dst or pos >= dst + size or result[pos] == data[src + pos - dst])
+    ensures iter.all(range(data.length()), pos => (dst <= pos and pos < dst + size) or result[pos] == data[pos])
+    var out = data
+    if dst <= src:
+        for i in range(size):
+            out[dst + i] = out[src + i]
+    else:
+        for i in range(size):
+            out[dst + size - 1 - i] = out[src + size - 1 - i]
+    return out
+"""
+    check(every_move, "move", "PROVED")
+    all_numbers = """from std import iter
+
+function test(n: Int) -> Int:
+    requires n >= 0
+    ensures iter.all(range(n), i => 0 <= i and i < result)
+    return n
+"""
+    check(all_numbers, "test", "PROVED")
+    reference = """from std import iter
+
+function nonnegative(i: Int) -> Bool:
+    requires i >= 0
+    return i >= 0
+
+function test(n: Int) -> Int:
+    requires n >= 0
+    ensures iter.all(range(n), nonnegative)
+    return n
+"""
+    check(reference, "test", "PROVED")
+    check(every.replace("12", "65536"), "repeat_prefix", "PROVED")
+    check(every.replace("12", "65536").replace("out[i]", "data[i]"), "repeat_prefix", "E_PROOF_UNKNOWN")
+    check(every.replace("out[i]", "data[i]"), "repeat_prefix", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(every.replace("    return out", "    out[11] = 0\n    return out"),
+          "repeat_prefix", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(every.replace("range(data.length())", "range(data.length() + 1)"),
+          "repeat_prefix", "E_COUNTEREXAMPLE", "E_INDEX")
+    # At period == 12 the range is empty. Its local assumptions cannot
+    # exclude that input from a later obligation.
+    scoped = every.replace("range(data.length())", "range(period, 12)")
+    check(scoped.replace("    var out", "    ensures period < 12\n    var out"),
+          "repeat_prefix", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(every_move.replace("if dst <= src", "if dst >= src"), "move", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(every_move.replace("    return out", "    out[0] = 0\n    return out"),
+          "move", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(all_numbers.replace("range(n)", "range(n, 0, -1)").replace("0 <= i and i < result",
+          "0 < i and i <= result"), "test", "PROVED")
+    check(all_numbers.replace("range(n)", "range(n, 0)").replace("0 <= i and i < result", "false"),
+          "test", "PROVED")
+    check(all_numbers.replace("range(n)", "range(0, n, 2)"), "test", "E_PROOF_UNKNOWN")
+    check(all_numbers.replace("i < result", "i < result - 1"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    nested = all_numbers.replace("0 <= i and i < result", "iter.all(range(n), j => j < n and i < result)")
+    check(nested, "test", "PROVED")
+    check(nested.replace("j < n and i < result", "j == i"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(reference.replace("requires i >= 0", "requires i > 0"), "test", "E_COUNTEREXAMPLE", "E_PRECONDITION")
+
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
     requires low >= 0

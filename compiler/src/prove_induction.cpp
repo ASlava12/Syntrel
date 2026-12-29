@@ -356,7 +356,7 @@ struct Residue {
     Poly period;
     bool operator==(const Residue&) const = default;
 };
-enum class Kind { Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
+enum class Kind { Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -396,7 +396,7 @@ class Induction:Ring {
     State inputs;
     Bounds bounds;
     bool ensured=false;
-    const bool array_bounds;
+    const bool check_paths;
     struct Write {
         unsigned previous;
         Symbol index,element;
@@ -411,6 +411,8 @@ class Induction:Ring {
     };
     unsigned serial=0;
     std::map<unsigned,Write> writes;
+    struct Predicate {const Function* fn;State captures;};
+    std::map<unsigned,Predicate> predicates;
     Symbol array(const Type& type) {
         need(type.is_array() && type.sequence_element().is_integer());
         return {Kind::Array,constant(Int(width,type.extent)),{},0,++serial};
@@ -650,9 +652,61 @@ class Induction:Ring {
         need(nonnegative(sub({},test.value),phase,guard));
         return false;
     }
+    // Check the predicate on every feasible branch, including short
+    // circuit expressions. A false return fails the entire obligation.
+    void check_predicate(const Function& target,const State& args,BlockId id,State state,unsigned depth) {
+        need(++visits<=128);
+        const auto& block=target.blocks[id];
+        execute(block.instructions,state,Phase::Entry,nullptr,depth);
+        const auto& exit=block.exit;
+        if (exit.kind==ExitKind::Return) {
+            need(decide(get(state,*exit.value),Phase::Entry,nullptr));
+            return;
+        }
+        need(exit.kind==ExitKind::Jump || exit.kind==ExitKind::Branch);
+        auto follow=[&](bool truth) {
+            const auto& edge=exit.edges[truth?0:1];
+            check_predicate(target,args,edge.target,bind(target,args,edge,state),depth);
+            return true;
+        };
+        if (exit.kind==ExitKind::Jump) follow(true);
+        else split(get(state,*exit.value),false,follow);
+    }
+    Symbol all(const Symbol& cursor,const Symbol& predicate,unsigned depth) {
+        need(cursor.kind==Kind::Cursor && predicate.kind==Kind::Predicate && depth<=30);
+        const auto& closure=predicates.at(predicate.version);
+        const auto& target=*closure.fn;
+        need(target.visible_parameter_count()==1 && target.result.kind==TypeKind::Bool);
+        // Keep quantified indices distinct from inputs, loop counters and
+        // earlier-iteration witnesses. No local assumption escapes this call.
+        auto index=variable(fn.parameters.size()+2+depth);
+        auto saved=bounds;
+        bool empty=false;
+        try {
+            if (cursor.stride==1) {
+                bounds.assume(sub(index,cursor.value),fuel);
+                bounds.assume(sub(sub(cursor.stop,index),number(1)),fuel);
+            } else {
+                need(cursor.stride==-1);
+                bounds.assume(sub(cursor.value,index),fuel);
+                bounds.assume(sub(sub(index,cursor.stop),number(1)),fuel);
+            }
+        } catch (const Excluded&) {empty=true;}
+        if (!empty && bounds.feasible(*this)) {
+            State args=closure.captures;
+            args.emplace(target.parameters.front().id,Symbol{Kind::Integer,index});
+            check_predicate(target,args,0,args,depth+2);
+        }
+        bounds=std::move(saved);
+        return {Kind::Order,number(1)};
+    }
     Symbol call(const Instruction& inst,const State& caller,Phase phase,const Symbol* guard,unsigned depth) {
         const auto& callee=module.function(inst.callee);
         if (detail::iteration_core(callee)) return range(callee,inst,caller,phase);
+        if (is_range_all(module,callee)) {
+            need(phase==Phase::Entry && inst.operands.size()==2);
+            return all(get(caller,inst.operands[0]),get(caller,inst.operands[1]),depth);
+        }
         need(depth<32 && (callee.result.is_integer() || callee.result.is_array()));
         need(fuel>=callee.parameters.size());
         fuel-=callee.parameters.size();
@@ -701,6 +755,19 @@ class Induction:Ring {
                 else put({Kind::Integer,literal(*inst.literal)});
                 continue;
             }
+            if (op==Op::ClosureCreate || op==Op::FunctionRef) {
+                const auto& target=module.function(inst.callee);
+                need(phase==Phase::Entry && target.visible_parameter_count()==1 &&
+                     target.result.kind==TypeKind::Bool && inst.operands.size()==target.capture_count);
+                State captures;
+                for (std::size_t i=0;i<inst.operands.size();++i)
+                    captures.emplace(target.parameters[i+1].id,get(state,inst.operands[i]));
+                Symbol callback{Kind::Predicate,{}};
+                callback.version=++serial;
+                predicates.emplace(callback.version,Predicate{&target,std::move(captures)});
+                put(std::move(callback));
+                continue;
+            }
             if (op==Op::Call) {put(call(inst,state,phase,guard,depth));continue;}
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
@@ -747,7 +814,7 @@ class Induction:Ring {
                 need(op!=Op::Require || depth>1); // root requires split the entry path
                 need(decide(a,phase,guard));
                 if (op==Op::Ensure && depth==1) {
-                    need(phase==Phase::Exit || (array_bounds && phase==Phase::Entry));
+                    need(phase==Phase::Exit || (check_paths && phase==Phase::Entry));
                     ensured=true;
                 }
             } else if (op==Op::Not) {
@@ -785,7 +852,7 @@ class Induction:Ring {
                 }
                 const auto& lhs=integer(a);
                 auto rhs=inst.literal?literal(*inst.literal):integer(get(state,inst.operands[1]));
-                if (array_bounds && op==Op::Mod) {
+                if (check_paths && op==Op::Mod) {
                     need(nonnegative(sub(rhs,number(1)),phase,guard));
                     put(remainder(lhs,rhs));
                 } else if (is_ordering(op)) {
@@ -1001,7 +1068,7 @@ class Induction:Ring {
         // Without ensures the loop's false edge may return directly.
         need(&jump(body)==&header);
         need(std::set<const Block*>{&header,&body,&done}.size()==3);
-        if (!array_bounds && done.exit.kind!=ExitKind::Return)
+        if (!check_paths && done.exit.kind!=ExitKind::Return)
             need(jump(done).exit.kind==ExitKind::Return);
         // Extend the straight-line step algebraically even when the real
         // guard would be false. Samples propose a formula, never certify it.
@@ -1060,7 +1127,7 @@ class Induction:Ring {
             auto after=bind(header.exit.edges[1],state);
             // Direction-dependent loops can merge before their shared
             // postconditions. Continue each path with its own facts.
-            if (array_bounds) {
+            if (check_paths) {
                 auto saved=bounds;
                 need(entry(header.exit.edges[1].target,std::move(after)));
                 bounds=std::move(saved);
@@ -1076,7 +1143,7 @@ class Induction:Ring {
         };
         auto done_state=candidate(count);
         bool forward=nonnegative(count,Phase::Exit,nullptr);
-        if (array_bounds && forward) summarize_copy(start,before,next,count,done_state);
+        if (check_paths && forward) summarize_copy(start,before,next,count,done_state);
         finish(std::move(done_state));
         if (!forward) finish(start);
     }
@@ -1136,7 +1203,7 @@ class Induction:Ring {
                 return entry(id,state,offset+(end-tail.begin())+1);
             });
         }
-        if (array_bounds && exit.kind==ExitKind::Return) return bounds.feasible(*this);
+        if (check_paths && exit.kind==ExitKind::Return) return bounds.feasible(*this);
         need(exit.kind==ExitKind::Jump || exit.kind==ExitKind::Branch);
         auto follow=[&](bool truth) {
             const auto& edge=exit.edges[truth?0:1];
@@ -1147,12 +1214,12 @@ class Induction:Ring {
     }
 
 public:
-    Induction(const Function& f,const VerifiedModule& m,bool arrays):fn(f),module(m),array_bounds(arrays) {}
+    Induction(const Function& f,const VerifiedModule& m,bool paths):fn(f),module(m),check_paths(paths) {}
     void verify() {
-        need(array_bounds || (fn.result.is_integer() && fn.blocks.size()>=5));
+        need(check_paths || (fn.result.is_integer() && fn.blocks.size()>=5));
         for (unsigned i=0;i<fn.parameters.size();++i) {
             const auto& p=fn.parameters[i];
-            if (array_bounds && p.type.is_array()) {
+            if (check_paths && p.type.is_array()) {
                 inputs.emplace(p.id,array(p.type));
                 continue;
             }
@@ -1170,9 +1237,9 @@ public:
 };
 }
 
-bool prove_induction(const VerifiedModule& module,const Function& fn,bool array_bounds) {
+bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths) {
     try {
-        Induction(fn,module,array_bounds).verify();
+        Induction(fn,module,check_paths).verify();
         return true;
     } catch (const Unsupported&) {
         return false;

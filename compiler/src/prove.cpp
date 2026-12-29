@@ -1080,8 +1080,69 @@ std::string prove_scalar(const VerifiedModule& module,const Function& f,
 
 }
 
+// Recognize the verified loop behind std.iter.all.
+// Follow the cursor through block arguments to check both its initial
+// value and the backedge. Reject any additional work in the helper.
+bool is_range_all(const VerifiedModule& module,const Function& f) {
+    if (!f.name.starts_with("std::iter::all::[") || f.parameters.size()!=2 ||
+        f.parameters[0].type.nominal!="Range" || f.result.kind!=TypeKind::Bool) return false;
+    auto target=[&](const Edge& e)->const Block& {return f.blocks[e.target];};
+    auto source=[&](const Edge& e,Reg id) {
+        const auto& params=target(e).parameters;
+        for (std::size_t i=0;i<params.size();++i)
+            if (params[i].id==id) return e.arguments[i];
+        return id; // Function parameters are visible in every block.
+    };
+    auto returns=[&](const Edge& e,bool expected) {
+        const auto& b=target(e);
+        if (b.exit.kind!=ExitKind::Return || b.instructions.size()!=1) return false;
+        const auto& c=b.instructions.front();
+        return c.op==Op::Constant && b.exit.value==c.result.id &&
+               c.literal && c.literal->bits.isZero()!=expected;
+    };
+    const auto& entry=f.blocks.front();
+    if (!entry.instructions.empty() || entry.exit.kind!=ExitKind::Jump) return false;
+    const auto& start=entry.exit.edges.front();
+    const auto& head=target(start);
+    if (head.instructions.size()!=2 || head.exit.kind!=ExitKind::Branch ||
+        !returns(head.exit.edges[1],true)) return false;
+    const auto& next=head.instructions[0];
+    const auto& present=head.instructions[1];
+    if (next.op!=Op::Call || next.operands.size()!=1 || !range_operation(module.function(next.callee)) ||
+        source(start,next.operands[0])!=f.parameters[0].id ||
+        present.op!=Op::IsVariant || present.index!=1 || present.operands[0]!=next.result.id ||
+        head.exit.value!=present.result.id) return false;
+    const auto& some=head.exit.edges[0];
+    const auto& body=target(some);
+    if (body.instructions.size()!=5 || body.exit.kind!=ExitKind::Branch ||
+        !returns(body.exit.edges[0],false)) return false;
+    const auto& pair=body.instructions[0];
+    const auto& item=body.instructions[1];
+    const auto& successor=body.instructions[2];
+    const auto& test=body.instructions[3];
+    const auto& neg=body.instructions[4];
+    if (pair.op!=Op::VariantProject || pair.variant!=1 || pair.index!=0 ||
+        source(some,pair.operands[0])!=next.result.id ||
+        item.op!=Op::Project || item.index!=0 || item.operands[0]!=pair.result.id ||
+        successor.op!=Op::Project || successor.index!=1 || successor.operands[0]!=pair.result.id ||
+        test.op!=Op::CallIndirect || test.operands.size()!=2 || test.operands[0]!=f.parameters[1].id ||
+        test.operands[1]!=item.result.id || neg.op!=Op::Not || neg.operands[0]!=test.result.id ||
+        body.exit.value!=neg.result.id) return false;
+    std::vector<const Edge*> path{&body.exit.edges[1]};
+    while (path.back()->target!=start.target) {
+        const auto& block=target(*path.back());
+        if (!block.instructions.empty() || block.exit.kind!=ExitKind::Jump || path.size()>f.blocks.size())
+            return false;
+        path.push_back(&block.exit.edges.front());
+    }
+    Reg cursor=next.operands[0];
+    for (auto it=path.rbegin();it!=path.rend();++it) cursor=source(**it,cursor);
+    return cursor==successor.result.id;
+}
+
 std::string prove_contracts(const VerifiedModule& module,const Function& f) {
     bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
+    bool predicates=false,quantified=false;
     auto supported=[&](const Type& type) {
         if (!type.is_array()) return scalar(type);
         arrays=true;
@@ -1106,6 +1167,12 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
             if (!supported(p.type)) unknown(target.span,"expected scalar or integer array inputs");
         for (const auto& block:target.blocks) {
             for (const auto& inst:block.instructions) {
+                if (inst.op==Op::ClosureCreate || inst.op==Op::FunctionRef) {
+                    predicates=true;
+                    height=std::max(height,1+self(self,module.function(inst.callee),depth+1));
+                    if (height>32) unknown(inst.span,"proof call depth exceeds 32");
+                    continue;
+                }
                 if (!supported(inst.result.type) && inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
                     unknown(inst.span,"non-scalar operation");
                 switch (inst.op) {
@@ -1117,6 +1184,7 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
                     arithmetic=true;break;
                 case Op::Call:
                     if (range_operation(module.function(inst.callee))) {arithmetic=true;break;}
+                    if (is_range_all(module,module.function(inst.callee))) {quantified=true;break;}
                     height=std::max(height,1+self(self,module.function(inst.callee),depth+1));
                     if (height>32) unknown(inst.span,"proof call depth exceeds 32");
                     break;
@@ -1142,12 +1210,15 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
         return height;
     };
     scan(scan,f,1);
+    if (predicates && !quantified) unknown(f.span,"unsupported callable outside range predicate");
     if (!goal && !access) unknown(f.span,"no ensures or assert to prove");
     try {
-        if (arrays) {
-            if (prove_induction(module,f,true))
+        if (arrays || quantified) {
+            if (prove_induction(module,f,true)) {
+                if (!arrays) return "PROVED: MIR contracts over ranges";
                 return goal?"PROVED: array bounds and MIR contracts":"PROVED: array bounds";
-            unknown(f.span,"could not establish array bounds and contracts");
+            }
+            unknown(f.span,arrays?"could not establish array bounds and contracts":"could not establish range contracts");
         }
         return prove_scalar(module,f,reachable,arithmetic);
     } catch (const Diagnostic& d) {

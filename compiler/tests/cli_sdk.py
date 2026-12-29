@@ -252,7 +252,7 @@ def smoke(root, work):
     assert b"and MIR contracts" in run(cli, "prove", weave_source, "interleave").stdout
     weave_source.write_text(weave.replace("] = right[i]", "] = left[i]"), encoding="utf-8")
     assert b"E_ASSERT" in run(cli, "prove", weave_source, "interleave", status=1).stderr
-    within = re.search(r"^```text\n(function copy_within\(data: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    within = re.search(r"^```text\n(from std import iter\n\nfunction copy_within\(data: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
     within_source = work / "copy_within.lsyn"
     within_source.write_text(within, encoding="utf-8")
     assert b"and MIR contracts" in run(cli, "prove", within_source, "copy_within").stdout
@@ -264,22 +264,22 @@ def smoke(root, work):
         assert moved.stdout.strip().endswith(expected_array)
     within_source.write_text(within.replace("dst <= src", "dst >= src"), encoding="utf-8")
     assert b"E_POSTCONDITION" in run(cli, "prove", within_source, "copy_within", status=1).stderr
-    repeat = re.search(r"^```text\n(function repeat_block\(data: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    repeat = re.search(r"^```text\n(from std import iter\n\nfunction repeat_block\(data: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
     repeat_source = work / "repeat_block.lsyn"
     repeat_source.write_text(repeat, encoding="utf-8")
     assert b"and MIR contracts" in run(cli, "prove", repeat_source, "repeat_block").stdout
-    repeat_args = ("Array(1,2,3,4,5,6,7,8,9,10,11,12)", "8")
-    repeated = run(cli, "run", repeat_source, "repeat_block", *repeat_args)
+    repeat_input = "Array(1,2,3,4,5,6,7,8,9,10,11,12)"
+    repeated = run(cli, "run", repeat_source, "repeat_block", repeat_input)
     assert repeated.stdout.strip().endswith(b"(1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3)")
     repeat_source.write_text(repeat.replace("out[i]", "data[i]"), encoding="utf-8")
     assert b"E_POSTCONDITION" in run(cli, "prove", repeat_source, "repeat_block", status=1).stderr
     repeat_source.write_text(repeat.replace("out[i]", "data[i % 3]"), encoding="utf-8")
     assert b"and MIR contracts" in run(cli, "prove", repeat_source, "repeat_block").stdout
-    prefix_code = re.search(r"^```text\n(function repeat_prefix\(data: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    prefix_code = re.search(r"^```text\n(from std import iter\n\nfunction repeat_prefix\(data: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
     prefix_source = work / "repeat_prefix.lsyn"
     prefix_source.write_text(prefix_code, encoding="utf-8")
     assert b"and MIR contracts" in run(cli, "prove", prefix_source, "repeat_prefix").stdout
-    prefix_result = run(cli, "run", prefix_source, "repeat_prefix", repeat_args[0], "5")
+    prefix_result = run(cli, "run", prefix_source, "repeat_prefix", repeat_input, "5")
     assert prefix_result.stdout.strip().endswith(b"(1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2)")
     prefix_source.write_text(prefix_code.replace("0 < period", "0 <= period"), encoding="utf-8")
     assert b"E_DIVIDE_ZERO" in run(cli, "prove", prefix_source, "repeat_prefix", status=1).stderr

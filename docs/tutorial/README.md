@@ -1269,15 +1269,15 @@ syntrel run interleave.lsyn interleave 'Array(1,3,5,7)' 'Array(2,4,6,8)'
 Так он успевает прочитать каждый байт до того, как запись его затрёт.
 
 ```text
+from std import iter
+
 function copy_within(data: Array[UInt[8], 6], src: UInt[64], dst: UInt[64], size: UInt[64]) -> Array[UInt[8], 6]:
     requires src <= data.length()
     requires dst <= data.length()
     requires size <= data.length() - src
     requires size <= data.length() - dst
-    ensures size == 0 or result[dst] == data[src]
-    ensures size == 0 or result[dst + size - 1] == data[src + size - 1]
-    ensures size != 0 or result == data
-    ensures src != dst or result == data
+    ensures iter.all(range(size), i => result[dst + i] == data[src + i])
+    ensures iter.all(range(data.length()), i => (dst <= i and i < dst + size) or result[i] == data[i])
     var out = data
     if dst <= src:
         for i in range(size):
@@ -1293,10 +1293,16 @@ syntrel prove copy_within.lsyn copy_within
 syntrel run copy_within.lsyn copy_within 'Array(1,2,3,4,5,6)' 0 1 5
 ```
 
-Получится `1, 1, 2, 3, 4, 5`. Первые два `ensures` проверяют края непустого
-блока. Последние два требуют сохранения всего массива при нулевой длине
-или одинаковых смещениях. Проверка краёв сама по себе не задаёт требований
-к середине блока.
+Получится `1, 1, 2, 3, 4, 5`. Первое `ensures` проверяет каждый байт
+скопированного блока. Второе проверяет, что все позиции за его пределами
+сохранили исходные значения. При `size = 0` первый диапазон пуст, и второе
+условие проверяет весь массив.
+
+В выражении `iter.all(range(size), i => ...)` переменная `i` существует
+только внутри проверки. При доказательстве достаточно рассмотреть
+произвольный допустимый индекс. При запуске функция действительно обходит
+диапазон, поэтому такие постусловия добавляют работу при каждом вызове.
+[Как проверяются все позиции](../implementation.md#проверка-всех-позиций-adr-947).
 
 Замените `if dst <= src:` на `if dst >= src:` и повторите `prove`.
 Уже при `src = 0`, `dst = 1`, `size = 2` второй шаг читает байт, который
@@ -1311,9 +1317,10 @@ syntrel run copy_within.lsyn copy_within 'Array(1,2,3,4,5,6)' 0 1 5
 три байта до конца массива.
 
 ```text
-function repeat_block(data: Array[UInt[8], 12], pos: Int) -> Array[UInt[8], 12]:
-    requires 0 <= pos and pos < 12
-    ensures result[pos] == data[pos % 3]
+from std import iter
+
+function repeat_block(data: Array[UInt[8], 12]) -> Array[UInt[8], 12]:
+    ensures iter.all(range(data.length()), i => result[i] == data[i % 3])
     var out = data
     for i in range(9):
         out[3 + i] = out[i]
@@ -1322,13 +1329,11 @@ function repeat_block(data: Array[UInt[8], 12], pos: Int) -> Array[UInt[8], 12]:
 
 ```sh
 syntrel prove repeat_block.lsyn repeat_block
-syntrel run repeat_block.lsyn repeat_block 'Array(1,2,3,4,5,6,7,8,9,10,11,12)' 8
+syntrel run repeat_block.lsyn repeat_block 'Array(1,2,3,4,5,6,7,8,9,10,11,12)'
 ```
 
-Получится `1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3`. В этом примере
-`pos` нужен только для проверки. При запуске проверяется выбранная
-позиция, а `prove` рассматривает все допустимые `pos`. Поскольку тело
-функции от `pos` не зависит, постусловие описывает весь результат.
+Получится `1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3`. Для каждого индекса `i`
+остаток `i % 3` выбирает один из первых трёх байтов.
 
 Замените правую часть `out[i]` на `data[i]` и повторите `prove`.
 Теперь на четвёртом шаге цикл читает исходный четвёртый байт.
@@ -1343,9 +1348,11 @@ syntrel run repeat_block.lsyn repeat_block 'Array(1,2,3,4,5,6,7,8,9,10,11,12)' 8
 `period` байтов до конца массива. Последняя копия может быть неполной.
 
 ```text
+from std import iter
+
 function repeat_prefix(data: Array[UInt[8], 12], period: UInt[64]) -> Array[UInt[8], 12]:
     requires 0 < period and period <= data.length()
-    ensures result[11] == data[11 % period]
+    ensures iter.all(range(data.length()), i => result[i] == data[i % period])
     var out = data
     for i in range(data.length() - period):
         out[period + i] = out[i]
@@ -1358,10 +1365,9 @@ syntrel run repeat_prefix.lsyn repeat_prefix 'Array(1,2,3,4,5,6,7,8,9,10,11,12)'
 ```
 
 Результат — `1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2`. У последнего байта индекс
-11, а `11 % 5` равно 1. Поэтому постусловие сравнивает его со вторым
-байтом входа. Для каждого периода от 1 до 12 команда проверяет границы
-и это постусловие. Если нужно проверить любую позицию, используйте
-параметр `pos`, как в предыдущем примере.
+11, а `11 % 5` равно 1. Поэтому последний байт совпадает со вторым байтом входа.
+Команда доказывает постусловие для всех двенадцати позиций при каждом
+допустимом периоде от 1 до 12.
 
 Замените `0 < period` на `0 <= period` и повторите `prove`.
 Команда найдёт деление на ноль в самом постусловии. Верните строгое
