@@ -1,3 +1,6 @@
+import org.syntrel.PickCore;
+import org.syntrel.InspectCore;
+import org.syntrel.TransferCore;
 import org.syntrel.RequiredCore;
 import org.syntrel.DecodeCore;
 import org.syntrel.MaybeCore;
@@ -22,6 +25,23 @@ public class Check {
     }
 
     public static void main(String[] args) {
+        PickCore.Outcome picked = PickCore.evaluate(true, BigInteger.TEN);
+        check(picked.isSome && BigInteger.TEN.equals(picked.field_0) && "yes".equals(picked.field_1));
+        check(PickCore.evaluate(false, BigInteger.ZERO).isNone);
+        for (String line : new String[]{"", "x", "Я\0🌍", new String(new char[8193])}) {
+            InspectCore.Outcome info = InspectCore.evaluate(line);
+            byte[] binary = line.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            check(info.status == InspectCore.OK && Arrays.equals(info.field_binary, binary));
+            check(BigInteger.valueOf(binary.length).equals(info.field_bytes));
+            check(BigInteger.valueOf(line.codePointCount(0, line.length())).equals(info.field_scalars));
+            BigInteger sequence = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+            TransferCore.Outcome packet = TransferCore.evaluate(line, binary, sequence, true, true);
+            check(packet.status == TransferCore.OK && packet.isOk && packet.field_packet_label_);
+            check(line.equals(packet.field_packet_label) && Arrays.equals(binary, packet.field_packet_data));
+            check(sequence.equals(packet.field_packet_status));
+        }
+        TransferCore.Outcome denied = TransferCore.evaluate("x", new byte[0], BigInteger.ZERO, true, false);
+        check(denied.isErr && "rejected".equals(denied.error) && denied.field_packet_label == null);
         check(RequiredCore.evaluate("abc").isOk);
         check("Empty".equals(RequiredCore.evaluate("").errorCase));
         check("TooLong".equals(RequiredCore.evaluate("abcdef").errorCase));

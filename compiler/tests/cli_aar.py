@@ -59,6 +59,9 @@ with tempfile.TemporaryDirectory(prefix="Syntrel AAR ") as temp:
     work = Path(temp)
     jars = []
     for name, path, entry in [
+        ("InspectCore", "examples/working/text_bytes.lsyn", "inspect"),
+        ("PickCore", "compiler/tests/fixtures/ios/numbers.lsyn", "pick"),
+        ("TransferCore", "compiler/tests/fixtures/ios/numbers.lsyn", "transfer"),
         ("RequiredCore", "compiler/tests/fixtures/ios/numbers.lsyn", "required"),
         ("DecodeCore", "examples/working/text_bytes.lsyn", "decode"),
         ("MaybeCore", "compiler/tests/fixtures/ios/numbers.lsyn", "optional"),

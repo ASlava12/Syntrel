@@ -1,3 +1,6 @@
+import PickCore
+import InspectCore
+import TransferCore
 import RequiredCore
 import DecodeCore
 import MaybeCore
@@ -16,6 +19,21 @@ import FloatCore
 import MixedCore
 import ReadyCore
 
+let picked = PickCoreOutcome.evaluate(true, 10)
+precondition(picked.isSome && picked.field_0 == 10 && picked.field_1 == "yes")
+precondition(PickCoreOutcome.evaluate(false, 0).isNone)
+for line in ["", "x", "Я\0🌍", String(repeating: "Я", count: 8193)] {
+    let info = InspectCoreOutcome.evaluate(line)
+    let binary = Data(line.utf8)
+    precondition(info.status == InspectCore_OK && info.field_binary == binary)
+    precondition(info.field_bytes == binary.count && info.field_scalars == line.unicodeScalars.count)
+    let packet = TransferCoreOutcome.evaluate(line, binary, UInt64.max, true, true)
+    precondition(packet.status == TransferCore_OK && packet.isOk && packet.field_packet_label_)
+    precondition(packet.field_packet_label == line && packet.field_packet_data == binary)
+    precondition(packet.field_packet_status == UInt64.max)
+}
+let denied = TransferCoreOutcome.evaluate("x", Data(), 0, true, false)
+precondition(denied.isErr && denied.error == "rejected" && denied.field_packet_label == nil)
 precondition(RequiredCoreOutcome.evaluate("abc").isOk)
 precondition(RequiredCoreOutcome.evaluate("").errorCase == "Empty")
 precondition(RequiredCoreOutcome.evaluate("abcdef").errorCase == "TooLong")

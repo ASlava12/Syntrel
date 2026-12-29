@@ -100,7 +100,7 @@ if (sum.status == MathCore.OK) println(sum.value)
 python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emulator-5554
 ```
 
-Без `--emulator` тест собирает 15 AAR, проверяет четыре архитектуры
+Без `--emulator` тест собирает 18 AAR, проверяет четыре архитектуры
 в каждом архиве и компилирует Java-клиент без обращения к устройствам.
 Как и в iOS, доступны вычислительные функции без консоли, файлов,
 задач, запуска процессов и TCP. Долгие вызовы выполняйте вне потока UI.
@@ -172,6 +172,61 @@ python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emul
 255 слотов JVM и неподдерживаемых типов используйте вызовы через буферы.
 Один Long или Double занимает два слота JVM, BigInteger занимает один.
 
+### Структуры, записи и кортежи
+
+[Функция inspect](../working/text_bytes.lsyn) возвращает запись с тремя
+полями. Можно сразу прочитать байты и два счётчика. Выберите команду
+для нужной платформы и подключите библиотеку, как в примере с MathCore.
+
+```sh
+# Android
+syntrel build-aar examples/working/text_bytes.lsyn inspect InspectCore.aar
+# iOS
+syntrel build-xcframework examples/working/text_bytes.lsyn inspect InspectCore.xcframework
+```
+
+```kotlin
+import org.syntrel.InspectCore
+
+val info = InspectCore.evaluate("Я🌍")
+check(info.status == InspectCore.OK)
+println("${info.field_bytes} bytes, ${info.field_scalars} scalars")
+check(info.field_binary.contentEquals("Я🌍".toByteArray()))
+```
+
+```swift
+import Foundation
+import InspectCore
+
+let info = InspectCoreOutcome.evaluate("Я🌍")
+precondition(info.status == InspectCore_OK)
+print("\(info.field_bytes) bytes, \(info.field_scalars) scalars")
+precondition(info.field_binary == Data("Я🌍".utf8))
+```
+
+Оба примера выводят `6 bytes, 2 scalars`. Буква Я занимает два байта
+UTF-8, символ 🌍 ещё четыре.
+
+Аргумент составного типа передаётся по полям. Для `struct` важен
+порядок объявления, для `record` — порядок имён по возрастанию, для
+кортежа — порядок элементов. Например, `record(z: UInt[64], a: Bool)`
+передаётся двумя аргументами, сначала `a`, затем `z`. Вложенные поля
+раскрываются на месте родительского поля.
+
+Результат содержит свойства с префиксом `field_`. Путь `packet.label`
+превратится в `field_packet_label`, а первый элемент кортежа в `field_0`.
+При совпадении имён каждому следующему добавляются подчёркивания справа
+до первого свободного имени. У пар с однобайтовым признаком из примера
+WebSocket сохраняется интерфейс `tag` и `value`.
+
+Поддерживаются непустые составные типы из значений таблицы, включая
+вложенные структуры, записи и кортежи. Имена полей должны состоять из
+латинских букв, цифр и подчёркиваний. Для результата допускается до 255
+конечных полей. Для входа действует общий предел в 255 слотов JVM.
+Для нескольких строк и массивов байтов автоматический повтор выделяет
+до 8 МиБ под данные плюс заголовки и числа. Если сериализованные копии
+общих данных не помещаются, используйте `call` с собственным буфером.
+
 ### Result и Option на мобильных платформах
 
 Функция [decode](../working/text_bytes.lsyn) возвращает
@@ -224,6 +279,8 @@ if reply.status != DecodeCore_OK {
 Поддерживаются возвращаемые `Result[T, E]` и `Option[T]`, где T и E
 входят в таблицу выше или равны Unit. Для Unit поле данных не создаётся.
 У `Result` значение ветки Ok находится в `value`, значение Err в `error`.
+Тип T также может быть структурой, записью или кортежем. В этом случае
+читайте свойства `field_*` только при `isOk` или `isSome`.
 Тип E также может быть перечислением с вариантами без данных или с одним
 полем одного общего типа. В этом случае `errorCase` содержит имя варианта,
 а `hasErrorValue` показывает, есть ли данные. Для перечисления без полей

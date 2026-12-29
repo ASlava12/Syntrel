@@ -48,6 +48,40 @@ bool tagged(const Type& type) {
            type.elements[1].is_blob();
 }
 
+struct Member {
+    const Type* type;
+    std::string name;
+};
+
+// Verified MIR already orders records by name and structs by declaration.
+// Keep paths separate from runtime properties and host-language keywords.
+bool flatten(const Type& type,const std::string& path,std::vector<Member>& fields) {
+    if (type.is_product()) {
+        if (type.elements.empty()) return false;
+        for (size_t i=0;i<type.elements.size();++i) {
+            const auto part=type.is_tuple()?std::to_string(i):type.fields[i];
+            if (part.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+                !=std::string::npos) return false;
+            if (!flatten(type.elements[i],path+"_"+part,fields)) return false;
+        }
+        return true;
+    }
+    if (!scalar(type).bytes || fields.size()>=255) return false;
+    std::string name=path;
+    // A nested a.b and a literal a_b can otherwise shadow one another.
+    while (std::ranges::any_of(fields,[&](const Member& member){ return member.name==name; }))
+        name+="_";
+    fields.push_back({&type,std::move(name)});
+    return true;
+}
+
+std::vector<Member> parameters(const NativeEntry& abi) {
+    std::vector<Member> fields;
+    for (size_t i=0;i<abi.parameters.size();++i)
+        if (!flatten(abi.parameters[i],"a"+std::to_string(i),fields)) return {};
+    return fields;
+}
+
 // The packed entry reports the minimum capacity. A sum needs room for
 // its largest alternative, including the inner tag of a named error.
 struct ReturnLayout {
@@ -55,13 +89,18 @@ struct ReturnLayout {
     const Type* error{};
     const Type* cases{};
     bool option{},result{},tag{};
-    unsigned minimum{},capacity{};
+    std::vector<Member> fields;
+    unsigned minimum{},capacity{},blobs{};
     bool sum() const { return option || result; }
     unsigned offset() const { return sum()?4:unsigned(tag); }
     unsigned error_offset() const { return cases?8:4; }
-    bool dynamic() const { return value->is_blob() || (error && error->is_blob()); }
+    bool dynamic() const { return blobs || (error && error->is_blob()); }
     unsigned initial() const { return dynamic()?4096:capacity; }
-    unsigned maximum() const { return capacity+default_blob_bytes; }
+    unsigned maximum() const {
+        // Several fields can share storage in Syntrel but require separate
+        // wire copies. Bound the automatic retry by the live payload budget.
+        return capacity+(blobs>1?ExecutionLimits{}.blob_live_bytes:default_blob_bytes);
+    }
 };
 
 unsigned width(const Type& type) {
@@ -74,8 +113,19 @@ ReturnLayout layout(const Type& type) {
     out.option=type.is_sum() && type.nominal=="Option" && type.type_arguments.size()==1;
     out.result=type.is_result();
     out.value=out.sum()?&type.type_arguments[0]:out.tag?&type.elements[1]:&type;
-    if (!scalar(*out.value).bytes && !(out.sum() && out.value->kind==TypeKind::Unit)) return {};
-    out.minimum=out.capacity=out.offset()+width(*out.value);
+    out.capacity=out.offset();
+    if (out.value->is_product()) {
+        if (!flatten(*out.value,"field",out.fields)) return {};
+        for (const auto& member:out.fields) {
+            out.capacity+=width(*member.type);
+            out.blobs+=member.type->is_blob();
+        }
+    } else {
+        if (!scalar(*out.value).bytes && !(out.sum() && out.value->kind==TypeKind::Unit)) return {};
+        out.capacity+=width(*out.value);
+        out.blobs=out.value->is_blob();
+    }
+    out.minimum=out.capacity;
     if (out.option) out.minimum=4; // None has no payload
     if (!out.result) return out;
     const auto& error=type.type_arguments[1];
@@ -111,15 +161,18 @@ ReturnLayout layout(const Type& type) {
 }
 
 bool variable(const NativeEntry& abi) {
-    if (abi.result.is_sum() || abi.result.is_blob() || tagged(abi.result)) return true;
-    for (const auto& t:abi.parameters) if (t.is_blob()) return true;
+    if (abi.result.is_sum() || abi.result.is_blob() || abi.result.is_product()) return true;
+    for (const auto& t:abi.parameters) if (t.is_blob() || t.is_product()) return true;
     return false;
 }
 
 // The JVM permits 255 slots, with long and double taking two each.
 bool supported(const NativeEntry& abi) {
     unsigned slots=0,bytes=0;
-    for (const auto& type:abi.parameters) {
+    const auto args=parameters(abi);
+    if (!abi.parameters.empty() && args.empty()) return false;
+    for (const auto& member:args) {
+        const auto& type=*member.type;
         auto arg=scalar(type);
         if (!arg.bytes) return false;
         const bool wide=type.kind==TypeKind::Unsigned ? type.bits==32 : !type.is_blob() && arg.bytes==8;
@@ -132,20 +185,22 @@ bool supported(const NativeEntry& abi) {
 }
 
 void java_field(std::ostringstream& fields,std::ostringstream& decode,const Type* type,
-                const char* field,unsigned offset,const char* active) {
+                const char* field,unsigned start,const char* active,bool advance=false) {
     if (!type || type->kind==TypeKind::Unit) return;
     auto leaf=scalar(*type);
+    const auto offset=advance?"cursor":std::to_string(start);
     fields<<"    public final "<<leaf.java<<" "<<field<<";\n";
     decode<<"      if ("<<active<<") {\n";
+    decode<<"        if ("<<offset<<" > output.length - "<<leaf.bytes<<") throw new java.lang.IllegalStateException(\"truncated result\");\n";
     if (type->is_blob()) {
         decode<<"        long length = bytes.getLong("<<offset<<");\n"
-              <<"        if (length < 0 || length > output.length - "<<offset+8
+              <<"        if (length < 0 || length > output.length - 8 - "<<offset
               <<") throw new java.lang.IllegalStateException(\"invalid result length\");\n"
               <<"        "<<field<<" = ";
         if (type->kind==TypeKind::Text)
-            decode<<"new java.lang.String(output, "<<offset+8<<", (int)length, java.nio.charset.StandardCharsets.UTF_8)";
+            decode<<"new java.lang.String(output, "<<offset<<" + 8, (int)length, java.nio.charset.StandardCharsets.UTF_8)";
         else
-            decode<<"java.util.Arrays.copyOfRange(output, "<<offset+8<<", "<<offset+8<<" + (int)length)";
+            decode<<"java.util.Arrays.copyOfRange(output, "<<offset<<" + 8, "<<offset<<" + 8 + (int)length)";
     } else {
         const auto raw=type->kind==TypeKind::Bool?"byte":
             type->kind==TypeKind::Unsigned && type->bits==64?"long":leaf.java;
@@ -159,7 +214,9 @@ void java_field(std::ostringstream& fields,std::ostringstream& decode,const Type
         }
     }
     const bool reference=type->is_blob() || (type->kind==TypeKind::Unsigned && type->bits==64);
-    decode<<";\n      } else "<<field<<" = "<<(reference?"null":type->kind==TypeKind::Bool?"false":"0")<<";\n";
+    decode<<";\n";
+    if (advance) decode<<"        cursor += "<<leaf.bytes<<(type->is_blob()?" + (int)length":"")<<";\n";
+    decode<<"      } else "<<field<<" = "<<(reference?"null":type->kind==TypeKind::Bool?"false":"0")<<";\n";
 }
 
 std::string java_outcome(const ReturnLayout& out,const char* name) {
@@ -188,7 +245,13 @@ std::string java_outcome(const ReturnLayout& out,const char* name) {
         decode<<"        default: throw new java.lang.IllegalStateException(\"invalid error variant\");\n"
               <<"        }\n      } else { errorCase = null; hasErrorValue = false; }\n";
     }
-    java_field(fields,decode,out.value,"value",out.offset(),out.option?"isSome":out.result?"isOk":"status == OK");
+    const auto active=out.option?"isSome":out.result?"isOk":"status == OK";
+    if (out.fields.empty()) java_field(fields,decode,out.value,"value",out.offset(),active);
+    else {
+        decode<<"      int cursor = "<<out.offset()<<";\n";
+        for (const auto& member:out.fields)
+            java_field(fields,decode,member.type,member.name.c_str(),0,active,true);
+    }
     java_field(fields,decode,out.error,"error",out.error_offset(),out.cases?"hasErrorValue":"isErr");
     return fields.str()+decode.str()+"    }\n  }\n";
 }
@@ -204,16 +267,17 @@ std::string java_binding(const NativeEntry& abi,const std::string& name) {
     bool text=false;
     prepare<<"    int size = "<<abi.args_bytes<<";\n";
     unsigned i=0;
-    for (const auto& type:abi.parameters) {
+    for (const auto& member:parameters(abi)) {
+        const auto& type=*member.type;
         const auto arg=scalar(type);
-        const auto id="a"+std::to_string(i);
+        const auto& id=member.name;
         code<<(i++?", ":"")<<arg.java<<" "<<id;
         if (type.is_blob()) {
             prepare<<"    if ("<<id<<" == null) throw new java.lang.IllegalArgumentException(\"null "<<id<<"\");\n";
             auto bytes=id;
             if (type.kind==TypeKind::Text) {
                 text=true;
-                bytes=id+"Bytes";
+                bytes="encoded"+std::to_string(i);
                 prepare<<"    byte[] "<<bytes<<" = utf8("<<id<<");\n";
             }
             prepare<<"    if ("<<bytes<<".length > "<<limits.blob_bytes<<" || size > "
@@ -291,33 +355,37 @@ std::string ios_scalars(const NativeEntry& abi,const std::string& name) {
 
 namespace {
 void objc_field(std::ostringstream& header,std::ostringstream& body,const Type* type,
-                const char* field,unsigned offset,const char* active) {
+                const char* field,unsigned start,const char* active,bool advance=false) {
     if (!type || type->kind==TypeKind::Unit) return;
     auto leaf=scalar(*type);
+    const auto offset=advance?"cursor":std::to_string(start);
     header<<"@property(nonatomic, readonly"<<(type->is_blob()?", copy, nullable":"")<<") "
           <<leaf.c<<" "<<field<<";\n";
     body<<"    if ("<<active<<") {\n";
+    body<<"        if ("<<offset<<" > output.length || output.length - "<<offset<<" < "<<leaf.bytes
+        <<") { result->_status = "<<SYNTREL_INTERNAL<<"; return result; }\n";
     if (type->is_blob()) {
         body<<"        uint64_t length; memcpy(&length, bytes + "<<offset<<", 8);\n"
-            <<"        if (length > output.length - "<<offset+8<<") { result->_status = "<<SYNTREL_INTERNAL<<"; return result; }\n";
+            <<"        if (length > output.length - 8 - "<<offset<<") { result->_status = "<<SYNTREL_INTERNAL<<"; return result; }\n";
         if (type->kind==TypeKind::Text)
             // Prefix a non-BOM byte in the consumed length field and remove
             // that character after decoding, preserving all leading U+FEFF.
-            body<<"        uint8_t *start = (uint8_t *)output.mutableBytes + "<<offset+7<<";\n"
+            body<<"        uint8_t *start = bytes + "<<offset<<" + 7;\n"
                 <<"        *start = 'x';\n"
                 <<"        NSString *text = [[NSString alloc] initWithBytes:start length:length+1 encoding:NSUTF8StringEncoding];\n"
                 <<"        result->_"<<field<<" = [text substringFromIndex:1];\n";
         else
-            body<<"        result->_"<<field<<" = [NSData dataWithBytes:bytes + "<<offset+8<<" length:length];\n";
+            body<<"        result->_"<<field<<" = [NSData dataWithBytes:bytes + "<<offset<<" + 8 length:length];\n";
         body<<"        if (!result->_"<<field<<") result->_status = "<<SYNTREL_INTERNAL<<";\n";
     } else {
         body<<"        memcpy(&result->_"<<field<<", bytes + "<<offset<<", "<<leaf.bytes<<");\n";
     }
+    if (advance) body<<"        cursor += "<<leaf.bytes<<(type->is_blob()?" + length":"")<<";\n";
     body<<"    }\n";
 }
 
 void objc_outcome(std::ostringstream& header,std::ostringstream& body,const ReturnLayout& out) {
-    body<<"    if (result->_status) return result;\n    const uint8_t *bytes = output.bytes;\n";
+    body<<"    if (result->_status) return result;\n    uint8_t *bytes = output.mutableBytes;\n";
     if (out.tag) {
         header<<"@property(nonatomic, readonly) uint8_t tag;\n";
         body<<"    result->_tag = bytes[0];\n";
@@ -341,7 +409,13 @@ void objc_outcome(std::ostringstream& header,std::ostringstream& body,const Retu
         }
         body<<"    result->_"<<first<<" = arm == 0;\n    result->_"<<second<<" = arm == 1;\n";
     }
-    objc_field(header,body,out.value,"value",out.offset(),out.option?"arm == 1":out.result?"arm == 0":"true");
+    const auto active=out.option?"arm == 1":out.result?"arm == 0":"true";
+    if (out.fields.empty()) objc_field(header,body,out.value,"value",out.offset(),active);
+    else {
+        body<<"    NSUInteger cursor = "<<out.offset()<<";\n";
+        for (const auto& member:out.fields)
+            objc_field(header,body,member.type,member.name.c_str(),0,active,true);
+    }
     objc_field(header,body,out.error,"error",out.error_offset(),out.cases?"result->_hasErrorValue":"arm == 1");
 }
 }
@@ -355,7 +429,9 @@ ObjcBinding objc_binding(const NativeEntry& abi,const std::string& name) {
     signature<<"+ ("<<cls<<" * _Nonnull)evaluate";
     swift<<" NS_SWIFT_NAME(evaluate(";
     unsigned i=0;
-    for (const auto& t:abi.parameters) {
+    const auto args=parameters(abi);
+    for (const auto& member:args) {
+        const auto& t=*member.type;
         if (i) signature<<" arg"<<i;
         signature<<":("<<scalar(t).c<<(t.is_blob()?" _Nonnull":"")<<")a"<<i++;
         swift<<"_:";
@@ -368,7 +444,7 @@ ObjcBinding objc_binding(const NativeEntry& abi,const std::string& name) {
     body<<"#import \"binding.h\"\n";
     // Foundation's convenience encoders may interpret an initial U+FEFF as
     // file metadata. Convert a range of characters instead, without loss.
-    for (const auto& t:abi.parameters) if (t.kind==TypeKind::Text) {
+    for (const auto& member:args) if (member.type->kind==TypeKind::Text) {
         body<<R"(static NSData *encodeText(NSString *text) {
     if (!text.length) return [NSData data];
     NSMutableData *data = [NSMutableData dataWithLength:MIN(text.length * 3, )"<<limits.blob_bytes<<R"()];
@@ -388,7 +464,8 @@ ObjcBinding objc_binding(const NativeEntry& abi,const std::string& name) {
         <<"    result->_status = "<<SYNTREL_BAD_ARGUMENT<<";\n"
         <<"    NSMutableData *input = [NSMutableData data];\n";
     i=0;
-    for (const auto& t:abi.parameters) {
+    for (const auto& member:args) {
+        const auto& t=*member.type;
         const auto id="a"+std::to_string(i++);
         if (!t.is_blob()) {
             body<<"    [input appendBytes:&"<<id<<" length:"<<scalar(t).bytes<<"];\n";

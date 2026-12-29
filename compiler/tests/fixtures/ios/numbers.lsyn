@@ -59,3 +59,22 @@ function required(text: Text) -> Result[Unit, RequiredError]:
     if text.byte_length() > 5:
         return Err(RequiredError.TooLong)
     return Ok(())
+
+struct Packet:
+    label: Text
+    data: Bytes
+    status: UInt[64]
+
+struct Delivery:
+    packet: Packet
+    packet_label: Bool
+
+function transfer(delivery: Delivery, accept: Bool) -> Result[Delivery, Text]:
+    if accept:
+        return Ok(delivery)
+    return Err("rejected")
+
+function pick(x: record(z: UInt[64], a: Bool)) -> Option[(UInt[64], Text)]:
+    if x.a:
+        return Some((x.z, "yes"))
+    return None
