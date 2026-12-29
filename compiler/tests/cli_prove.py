@@ -1351,6 +1351,24 @@ function packet(size: UInt[24], body: Bytes) -> Bytes:
     check(restored.replace("    requires data.read_be_at::[UInt[20]](offset).is_some()\n", ""),
           "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    # More than 16 bits rules out exhaustive replay. Check disjoint
+    # groups, both operand orders, overlapping OR and XOR cancellation.
+    for width, mask in [(32, 0x00ff00ff), (64, 0x0000ffff0000ffff)]:
+        other = (1 << width) - 1 - mask
+        head = f"function split(x: UInt[{width}]) -> UInt[{width}]:\n"
+        for expression in [f"(x & {mask}) + ({other} & x)",
+                           f"({mask} | x) - ({mask} - (x & {mask}))",
+                           f"{mask} ^ (x ^ {mask})"]:
+            check(head + f"    ensures result == x\n    return {expression}\n",
+                  "split", "PROVED", "integer MIR contracts")
+        swapped = head + f"""    ensures result == ((x | {mask}) - (x & {mask}))
+    return {mask} ^ x
+"""
+        check(swapped, "split", "PROVED", "integer MIR contracts")
+        check(swapped.replace(" ^ x", " | x"), "split", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+        check(head + f"    ensures result == x\n    return (x ^ {mask}) ^ {mask - 1}\n",
+              "split", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     # OR is not addition when the fields can share a set bit.
     check("""function packet(x: UInt[7], y: UInt[7]) -> UInt[8]:
     ensures result == (x as UInt[8]) + (y as UInt[8])

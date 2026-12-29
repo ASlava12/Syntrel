@@ -1481,9 +1481,9 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                     if (!inst.result.type.is_big_integer()) arithmetic=true;
                     break;
                 case Op::Add: case Op::Sub: case Op::Mul:
-                case Op::FloorDiv: case Op::Mod: case Op::BitXor:
+                case Op::FloorDiv: case Op::Mod:
                     arithmetic=true;break;
-                case Op::BitAnd: case Op::BitOr: case Op::Shl: case Op::Shr:
+                case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr:
                     packed=true;arithmetic=true;break;
                 default: unknown(inst.span,"operation outside the scalar proof fragment");
                 }

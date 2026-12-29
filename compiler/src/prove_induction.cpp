@@ -426,6 +426,8 @@ public:
     std::vector<Poly> counts; // Quotient hints scoped to these path constraints.
     struct Shift { Poly source,high; unsigned amount; };
     std::vector<Shift> shifts;
+    struct XorMask { Poly source,masked; Int mask; };
+    std::vector<XorMask> xor_masks;
     std::vector<unsigned> decoded; // Canonical integer fields on this path only.
     // Opposite bounds on x-y fix its value only when they coincide.
     // The path from y to x bounds x-y above, in doubled units.
@@ -2159,9 +2161,12 @@ class Induction:Ring {
             need(!v.isNegative() && !v[0]);
             return v.lshr(1);
         };
-        if (op==Op::BitOr) {
-            if (x==y || y.empty()) return {Kind::Integer,std::move(x)};
-            if (x.empty()) return {Kind::Integer,std::move(y)};
+        if (op==Op::BitAnd || op==Op::BitOr || op==Op::BitXor) {
+            if (x==y) return {Kind::Integer,op==Op::BitXor?Poly{}:std::move(x)};
+            if (x.empty() || y.empty()) {
+                if (op==Op::BitAnd) return {Kind::Integer,{}};
+                return {Kind::Integer,x.empty()?std::move(y):std::move(x)};
+            }
             auto separated=[&](const Poly& high,const Poly& low) {
                 unsigned zeros=type.bits+1;
                 for (const auto& [key,v]:high) zeros=std::min(zeros,v.countr_zero());
@@ -2169,18 +2174,41 @@ class Induction:Ring {
                 // 2^(k+1) leaves k zero bits in the actual integer.
                 return zeros>1 && nonnegative(sub(constant(Int::getLowBitsSet(width,zeros-1)),low),phase,guard);
             };
-            need(separated(x,y) || separated(y,x));
-            return {Kind::Integer,add(std::move(x),y)};
-        }
-        if (op==Op::BitAnd) {
-            if (x.empty() || y.empty()) return {Kind::Integer,{}};
+            if (op!=Op::BitAnd && (separated(x,y) || separated(y,x)))
+                return {Kind::Integer,add(std::move(x),y)};
             if (!y.rbegin()->first.empty()) std::swap(x,y);
-            auto mask=literal_bits(y);
-            unsigned start=0,length=0;
-            need(mask.isShiftedMask(start,length) && start+length<=type.bits);
-            auto upper=split_bits(x,start+length,type.bits,phase,guard).second;
-            auto lower=split_bits(x,start,type.bits,phase,guard).second;
-            return {Kind::Integer,sub(std::move(upper),lower)};
+            const auto mask=literal_bits(y);
+            need(mask.getActiveBits()<=type.bits);
+            // XOR by the same mask is its own inverse. A symbolic result
+            // can depend on quotient witnesses, so keep it on this path.
+            if (op==Op::BitXor) {
+                for (const auto& prior:bounds.xor_masks) {
+                    need(fuel);
+                    --fuel;
+                    if (mask==prior.mask && x==prior.masked)
+                        return {Kind::Integer,prior.source};
+                }
+            }
+            // Each run [first,last) selects low(last) - low(first).
+            // Runs are disjoint, so their sum is exactly the intersection.
+            Poly common;
+            for (unsigned bit=0;bit<type.bits;) {
+                if (!mask[bit]) {++bit;continue;}
+                const auto first=bit;
+                while (bit<type.bits && mask[bit]) ++bit;
+                auto upper=split_bits(x,bit,type.bits,phase,guard).second;
+                auto lower=split_bits(x,first,type.bits,phase,guard).second;
+                common=add(std::move(common),sub(std::move(upper),lower));
+            }
+            if (op==Op::BitAnd) return {Kind::Integer,std::move(common)};
+            // In mathematical integers x+y counts the common bits twice.
+            auto combined=add(sub(x,common),y);
+            if (op==Op::BitXor) {
+                combined=sub(std::move(combined),common);
+                if (phase==Phase::Entry)
+                    bounds.xor_masks.push_back({std::move(x),combined,mask});
+            }
+            return {Kind::Integer,std::move(combined)};
         }
         const unsigned n=literal_bits(y).getLimitedValue(type.bits);
         if (op==Op::Shr) return {Kind::Integer,split_bits(x,n,type.bits,phase,guard).first};
@@ -2451,7 +2479,7 @@ class Induction:Ring {
                     put(std::move(value));
                     continue;
                 }
-                if (op==Op::Shl || op==Op::Shr || op==Op::BitAnd || op==Op::BitOr) {
+                if (op==Op::Shl || op==Op::Shr || op==Op::BitAnd || op==Op::BitOr || op==Op::BitXor) {
                     auto right=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:widen(get(state,inst.operands[1]));
                     put(packed(op,inst.result.type,integer(widen(a)),integer(right),phase,guard));
                     continue;
