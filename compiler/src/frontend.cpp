@@ -1595,8 +1595,9 @@ class Parser {
             // Handles belong to the scope protocol, even inside a nested
             // expression. A lambda parameter may shadow a handle locally.
             auto validate=[&](auto&& self,const Expr& e)->void {
-                if (e.argument_mode!=ParameterMode::Value && e.argument_mode!=ParameterMode::Borrow)
-                    throw Diagnostic("E_TASK","task captures are read-only",e.span);
+                if (e.argument_mode!=ParameterMode::Value && e.argument_mode!=ParameterMode::Borrow &&
+                    e.argument_mode!=ParameterMode::Take)
+                    throw Diagnostic("E_TASK","task captures allow values, borrows and explicit take",e.span);
                 if ((e.kind==ExprKind::Name || e.kind==ExprKind::Call) &&
                     bound.contains(std::string_view(e.name).substr(0,e.name.find('.'))))
                     throw Diagnostic("E_TASK","task and group handles cannot be captured",e.span);

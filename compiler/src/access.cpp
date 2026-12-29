@@ -186,7 +186,7 @@ class Checker {
     void indices(const Place& p) {
         for (const auto& step:p.path) if (step.index) expression(*step.index);
     }
-    void expression(const Expression& e,bool projection_base=false) {
+    void expression(const Expression& e,bool projection_base=false,bool task=false) {
         stack_.check();
         const bool restricted=noncopyable(e.type,e.span);
         if (!projection_base && restricted && (e.kind==ExprKind::Name || e.kind==ExprKind::Project)) {
@@ -202,6 +202,13 @@ class Checker {
         }
         if (e.kind==ExprKind::Project) {
             expression(e.args.front(),true);
+            return;
+        }
+        if (e.kind==ExprKind::TaskScope) {
+            // All worker arguments are live together until the join barrier.
+            auto mark=reserved_.size();
+            for (const auto& job:e.args) expression(job,false,true);
+            release(mark);
             return;
         }
         if (e.kind==ExprKind::StreamPull || e.kind==ExprKind::StreamLinePull) {
@@ -239,7 +246,7 @@ class Checker {
                 reserve(*p,mode,mark);
                 indices(*p);
             }
-            release(mark);
+            if (!task) release(mark);
             return;
         }
         for (const auto& arg:e.args) expression(arg);

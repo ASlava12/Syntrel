@@ -1356,7 +1356,10 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
             for (std::size_t i=0;i<target.parameters.size();++i) {
                 if (offset>=args.size()) fail("missing task argument",s);
                 auto mode=target.parameter_mode(i);
-                if (mode!=ParameterMode::Value && mode!=ParameterMode::Borrow) fail("invalid task argument mode",s);
+                if (mode!=ParameterMode::Value && mode!=ParameterMode::Borrow && mode!=ParameterMode::Take)
+                    fail("invalid task argument mode",s);
+                if (mode==ParameterMode::Take && target.parameters[i].type.contains_reader())
+                    fail("cannot transfer a reader to a task",s);
                 expect(args[offset++],target.parameters[i].type,s);
             }
             if (inst.joins.propagates(results.size())) {

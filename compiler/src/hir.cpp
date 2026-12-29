@@ -5661,9 +5661,9 @@ private:
                 direct?ParameterMode::Value:expected->parameter_mode(i)});
         }
         std::vector<Expression> captures;
-        std::set<LocalId> captured;
+        std::map<LocalId,std::size_t> captured;
         std::map<std::string,GenericAlias> static_names;
-        auto capture=[&](const std::string& name,const Span& site) {
+        auto capture=[&](const std::string& name,const Span& site,bool transfer) {
             if (excluded.contains(name)) return;
             auto local=bindings_.find(name);
             if (local==bindings_.end()) return;
@@ -5673,13 +5673,14 @@ private:
                 return;
             }
             require_owned_binding(id,site);
-            if (!captured.insert(id).second) return;
+            auto [entry,added]=captured.emplace(id,child.parameters.size());
+            if (!added) {
+                if (transfer) child.parameters[entry->second].mode=ParameterMode::Take;
+                return;
+            }
             const auto& type=output_.locals[id].type;
-            if (type.contains_result())
-                fail("E_MUST_USE","lambda cannot snapshot a Result-bearing capture '"+name+"'; handle it before capture",site,
-                    {{"binding declared here",output_.locals[id].span}});
             if (captures.size()>=UINT32_MAX) fail("E_LIMIT","too many captures in lambda",site);
-            child.parameters.push_back({name,type,site,ParameterMode::Borrow});
+            child.parameters.push_back({name,type,site,transfer?ParameterMode::Take:ParameterMode::Borrow});
             captures.push_back({ExprKind::Name,type,{},id,{}, {},site});
         };
         std::size_t scan_work=0;
@@ -5693,12 +5694,21 @@ private:
                 return;
             }
             if (e.kind==ExprKind::Name || e.kind==ExprKind::Call)
-                capture(e.name.substr(0,e.name.find('.')),e.span);
+                capture(e.name.substr(0,e.name.find('.')),e.span,
+                        task && e.kind==ExprKind::Name && e.argument_mode==ParameterMode::Take);
             for (const auto& arg:e.args) self(self,arg,level+1);
         };
         // Forwarding calls contain only generated parameters and a statically
         // resolved target. Its source spelling must not capture a local alias.
         if (!forwarded) scan(scan,input.args[0],nesting+1);
+        // An explicit transfer anywhere in a worker expression moves the
+        // binding at spawn, even if a short-circuit skips the inner call.
+        for (const auto& value:captures) {
+            const auto& parameter=child.parameters[captured.at(*value.local)];
+            if (value.type.contains_result() && parameter.mode!=ParameterMode::Take)
+                fail("E_MUST_USE","lambda cannot snapshot a Result-bearing capture '"+parameter.name+"'; handle it before capture",value.span,
+                    {{"binding declared here",output_.locals[*value.local].span}});
+        }
         if (!direct && !captures.empty()) {
             std::vector<Type> fields;
             for (const auto& value:captures) fields.push_back(value.type);
@@ -5726,14 +5736,17 @@ private:
         auto name=resolved.name;auto result=resolved.signature.result;
         output_.nested.push_back(std::move(resolved));
         if (direct) {
-            // Pipeline input precedes captures. A scoped worker has only
-            // borrowed captures, kept alive until all tasks have joined.
+            // Pipeline input precedes captures. Workers keep their
+            // inferred borrow/take modes at the parent call site.
             Expression out{ExprKind::Call,std::move(result),{}, {},std::move(name),{},span};
             if (immediate) {
                 out.args.push_back(std::move(*immediate));
                 out.argument_modes.push_back(ParameterMode::Value);
             }
-            for (auto& capture:captures) {out.args.push_back(std::move(capture));out.argument_modes.push_back(ParameterMode::Borrow);}
+            for (auto& capture:captures) {
+                out.argument_modes.push_back(child.parameters[out.args.size()].mode);
+                out.args.push_back(std::move(capture));
+            }
             if (captures.empty()) out.argument_modes.clear();
             return out;
         }
@@ -8968,8 +8981,9 @@ private:
                 if (call.kind==ExprKind::Call) computes=true;
                 else reads=true;
                 for (std::size_t j=0;j<call.args.size();++j)
-                    if (call.mode(j)!=ParameterMode::Value && call.mode(j)!=ParameterMode::Borrow)
-                        fail("E_TASK","task arguments must be values or read-only borrows",call.span);
+                    if (call.mode(j)!=ParameterMode::Value && call.mode(j)!=ParameterMode::Borrow &&
+                        call.mode(j)!=ParameterMode::Take)
+                        fail("E_TASK","task arguments must be values, read-only borrows or explicit transfers",call.span);
                 if (input.joins.propagates(i)) {
                     const auto& join=input.label_spans.empty()?call.span:input.label_spans[i];
                     if (!call.type.is_result()) fail("E_TASK","a join with ? requires a Result",join);

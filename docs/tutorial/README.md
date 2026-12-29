@@ -4611,6 +4611,39 @@ syntrel build parallel.lsyn sizes
 
 В терминале с UTF-8 ожидается `{"left":3,"right":2}`. Кириллическая буква здесь занимает два байта. У `Bytes` используйте `byte_length()`, у списка — `length()`.
 
+### Как передать значение одной задаче
+
+Для чтения данных обычно достаточно обычного захвата. Если функция принимает
+пакет в собственность, напишите `take` в вызове. Сохраните пример в `packets.lsyn`
+и запустите `syntrel start packets.lsyn`. При успехе программа завершится без вывода.
+
+```text
+@noncopyable
+struct Packet:
+    data: Text
+
+function finish(take packet: Packet) -> Text:
+    return packet.data + "!"
+
+function check():
+    val left = Packet("left")
+    val right = Packet("right")
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => finish(take left))
+        val second = group.spawn(() => finish(take right))
+        (group.join(first), group.join(second))
+    assert a == "left!"
+    assert b == "right!"
+
+check()
+```
+
+Замените во втором вызове `take right` на `take left`. Проверка
+`syntrel check packets.lsyn` покажет `E_MOVE` и место первой передачи.
+Владение переходит при подготовке задачи, даже если внутри неё сработает
+короткое замыкание или `join` вернёт ошибку. Чтобы получить пакет обратно,
+верните его из функции и используйте результат `join`.
+
 ### Как проверить запись перед заменой файла
 
 [save_report.lsyn](examples/save_report.lsyn) принимает путь и текст отчёта. Выберите имя для пробного файла. Если такой файл уже есть, программа заменит его содержимое.

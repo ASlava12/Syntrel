@@ -1,0 +1,83 @@
+@noncopyable
+struct Packet:
+    data: Text
+
+function finish(take packet: Packet) -> Text:
+    return packet.data + "!"
+
+function check():
+    val left = Packet("left")
+    val right = Packet("right")
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => finish(take left))
+        val second = group.spawn(() => finish(take right))
+        (group.join(first), group.join(second))
+    assert a == "left!"
+    assert b == "right!"
+
+check()
+
+function validate(take packet: Packet, fail: Bool) -> Result[Text, Bool]:
+    if fail:
+        return Err(true)
+    return Ok(finish(take packet))
+
+function joined(fail: Bool) -> Result[Text, Bool]:
+    var left = Packet("a")
+    val right = Packet("b")
+    val (a, b) = with val group = tasks.scope(deterministic = true):
+        val first = group.spawn(() => validate(fail = fail, packet = take left))
+        val second = group.spawn(() => validate(take right, false))
+        (group.join(first)?, group.join(second)?)
+    left = Packet("new")
+    return Ok(a + b + left.data)
+
+assert joined(false) == Ok("a!b!new")
+assert joined(true) == Err(true)
+
+function forward[T](take item: T) -> T:
+    return take item
+
+function round_trip():
+    val x = Packet("one")
+    val y = ["two", "three"]
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => forward(take x))
+        val second = group.spawn(() => forward(take y))
+        (group.join(first), group.join(second))
+    assert a.data == "one"
+    assert b[0] == "two"
+    assert b[1] == "three"
+
+round_trip()
+
+function lifted():
+    val x = Packet("x")
+    val y = Packet("y")
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => x.data + finish(take x))
+        val second = group.spawn(() => finish(take y) + "!")
+        (group.join(first), group.join(second))
+    assert a == "xx!"
+    assert b == "y!!"
+
+lifted()
+
+function answer(take outcome: Result[Int, Bool]) -> Int:
+    return match take outcome:
+        case Ok(n):
+            n
+        case Err(_):
+            0
+
+function check_results():
+    val x: Result[Int, Bool] = Ok(7)
+    val y: Result[Int, Bool] = Err(true)
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => answer(take x))
+        val second = group.spawn(() => answer(take y) + 2)
+        (group.join(first), group.join(second))
+    assert a == 7
+    assert b == 2
+
+check_results()

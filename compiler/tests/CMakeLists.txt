@@ -677,6 +677,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_resource.py" "$<TARGET_FILE:syntrel>"
         "${PROJECT_SOURCE_DIR}/examples/working/resource.lsyn")
     set_tests_properties(cli_resource PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_task_take COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_task_take.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_task_take PROPERTIES TIMEOUT 180)
     add_test(NAME cli_ownership_conditions COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_ownership_conditions.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_ownership_conditions PROPERTIES TIMEOUT 150)

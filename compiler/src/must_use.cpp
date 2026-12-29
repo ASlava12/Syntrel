@@ -456,6 +456,11 @@ class Checker {
         case ExprKind::WrapDistinct: case ExprKind::UnwrapDistinct: case ExprKind::TryConstruct: {
             const Expression* pending_argument=nullptr;
             for (const auto& arg:e.args) {
+                if (e.kind==ExprKind::TaskScope) {
+                    for (std::size_t i=0;i<arg.args.size();++i)
+                        if (arg.mode(i)==ParameterMode::Take && (owns(arg.args[i].type) || arg.args[i].type.contains_reader()))
+                            throw Diagnostic("E_RESOURCE","a task may be cancelled before it can close a transferred resource",arg.args[i].span);
+                }
                 if ((e.kind==ExprKind::TryConstruct || e.kind==ExprKind::TaskScope) && owns(arg.type))
                     throw Diagnostic("E_RESOURCE","cannot transfer a resource through a fallible constructor or task group",arg.span);
                 // A later ? could drop an already evaluated result temporary
