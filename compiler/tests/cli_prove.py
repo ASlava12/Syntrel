@@ -2201,6 +2201,48 @@ function grid(cols: UInt[64]) -> Array[UInt[64], 12]:
     # makes the polynomial ineligible for a corner-only proof.
     check(signed_product.replace("x * y >= -6", "(x - 1) * (x - 1) >= 1"),
           "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    weights = """from std import iter
+
+function weights(n: UInt[64]) -> Array[UInt[64], 10]:
+    requires n <= 10
+    ensures iter.all(range(0 as UInt[64], n), i => result[i] <= 20)
+    var out: Array[UInt[64], 10] = array.fill(0)
+    for i in range(n):
+        out[i] = i * (n - 1 - i)
+    return out
+"""
+    check(weights, "weights", "PROVED")
+    check(weights.replace("<= 20", "<= 19"), "weights", "E_COUNTEREXAMPLE", "(10): E_POSTCONDITION")
+    check(weights.replace("n - 1 - i", "n - 2 - i"), "weights", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+
+    # Exact integer minima can occur on either side of the real vertex.
+    for form, low, high in [
+        ("2 * x * x + 3 * x", -1, 14),
+        ("2 * x * x - 3 * x", -1, 14),
+        ("(x - 1) * (x - 1) + (y + 2) * (y + 2)", 0, 34),
+        ("y * x * x + 3 * x", -18, 18),
+        ("(y + 3) * x * x + x", -2, 26),
+    ]:
+        code = signed_product.replace("x * y", form).replace(">= -6", f">= {low}").replace("<= 6", f"<= {high}")
+        check(code, "cost", "PROVED")
+        check(code.replace(f"{form} >= {low}", f"{form} >= {low+1}"), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+        check(code.replace(f"{form} <= {high}", f"{form} <= {high-1}"), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    # Do not discard a common factor of unknown sign.
+    check(signed_product.replace("x * y >= -6", "x * (y + 3) >= 0"),
+          "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    small_square = """function square(x: Int[8]) -> Array[Int[8], 1]:
+    requires x >= -11
+    requires x <= 11
+    ensures result[0] >= 0
+    var acc: Array[Int[8], 1] = array.fill(0)
+    for i in range(0 as UInt[64], 1):
+        acc[i] = x * x
+    return acc
+"""
+    check(small_square, "square", "PROVED")
+    check(small_square.replace("-11", "-12"), "square", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(small_square.replace("<= 11", "<= 12"), "square", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+
     four_axes = """function cost(x: Int[64], y: Int[64], z: Int[64], w: Int[64]) -> Array[Int[64], 3]:
     requires x >= -2
     requires x <= 2

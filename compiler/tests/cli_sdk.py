@@ -583,6 +583,16 @@ def smoke(root, work):
     assert not run(prefix_app).stdout
     grid.write_text(code.replace("cols <= 4", "cols <= 5"), encoding="utf-8")
     assert b"(5): E_INDEX" in run(cli, "prove", grid, "grid", status=1).stderr
+    lesson = guide.split("### Как проверить максимум внутри диапазона", 1)[1]
+    code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
+    weights = work / "weights.lsyn"
+    weights.write_text(code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", weights, "weights").stdout
+    assert not run(cli, "start", weights).stdout
+    assert b"removed: 1" in run(cli, "build", "-O2", "--elide-proven", weights, prefix_app).stdout
+    assert not run(prefix_app).stdout
+    weights.write_text(code.replace("<= 20", "<= 19"), encoding="utf-8")
+    assert b"(10): E_POSTCONDITION" in run(cli, "prove", weights, "weights", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

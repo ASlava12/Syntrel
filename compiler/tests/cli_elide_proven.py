@@ -690,6 +690,31 @@ function main():
     build(reverse_grid.replace("2 - row", "1 - row"), 0, "-O2")
     run(app, error="E_OVERFLOW")
 
+    weights = """from std import iter
+
+function weights(n: UInt[64]) -> Array[UInt[64], 10]:
+    requires n <= 10
+    ensures iter.all(range(0 as UInt[64], n), i => result[i] <= 20)
+    var out: Array[UInt[64], 10] = array.fill(0)
+    for i in range(n):
+        out[i] = i * (n - 1 - i)
+    return out
+
+@entry
+function main():
+    val empty = weights(0)
+    assert empty[0] == 0
+    val values = weights(10)
+    assert values[0] == 0
+    assert values[4] == 20
+    assert values[5] == 20
+    assert values[9] == 0
+"""
+    build(weights, 1, "-O2")
+    run(app)
+    build(weights.replace("<= 20", "<= 19"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

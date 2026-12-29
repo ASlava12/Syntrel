@@ -81,6 +81,13 @@ Int floor_div(const Int& x,const Int& positive) {
     return q;
 }
 
+Int product(const Int& a,const Int& b) {
+    bool overflow=false;
+    auto out=a.smul_ov(b,overflow);
+    need(!overflow);
+    return out;
+}
+
 // A row means p >= 0. Positive combinations and integral rounding
 // preserve every integer solution. A negative constant proves
 // inconsistency. Surviving projection alone never proves feasibility.
@@ -95,12 +102,6 @@ class LinearSystem {
     void charge() {
         need(ring.fuel);
         --ring.fuel;
-    }
-    static Int product(const Int& a,const Int& b) {
-        bool overflow=false;
-        auto out=a.smul_ov(b,overflow);
-        need(!overflow);
-        return out;
     }
     // Evaluate the part of a row whose variables have already been
     // assigned. When reconstructing a coordinate only that one is absent.
@@ -289,7 +290,7 @@ class Bounds {
     // Coefficients and path lengths are doubled. Coordinates supplied
     // to the form are ordinary integers, so its value stays doubled.
     template<class Coordinate>
-    static bool evaluate(const Poly& p,Coordinate coordinate,bool fixed_products=false) {
+    static bool evaluate(const Poly& p,Coordinate coordinate) {
         Int result(width,0);
         for (const auto& [key,v]:p) {
             if (key.empty()) {result=sum(result,v);continue;}
@@ -299,7 +300,7 @@ class Bounds {
             auto term=v;
             for (auto id:key) {
                 auto low=coordinate(id+1,false);
-                if (!fixed_products && key.size()>1 && (!low || low->isNegative())) return false;
+                if (key.size()>1 && (!low || low->isNegative())) return false;
                 auto x=v.isNegative()?coordinate(id+1,true):low;
                 if (!x) return false;
                 bool overflow=false;
@@ -307,6 +308,53 @@ class Bounds {
                 if (overflow) return false;
             }
             result=sum(result,term);
+        }
+        return !result.isNegative();
+    }
+    struct Quadratic {
+        Int linear=Int(width,0),square=Int(width,0);
+        Int minimum(const Int& low,const Int& high) const {
+            auto value=[&](const Int& x){return product(sum(product(square,x),linear),x);};
+            auto lesser=[](Int a,Int b){return a.slt(b)?a:b;};
+            if (!square.isStrictlyPositive()) return lesser(value(low),value(high));
+            // ceil(-b / (2a)) and its predecessor bracket the vertex.
+            // Divide before negating so even the most negative b is safe.
+            auto right=-floor_div(linear,sum(square,square));
+            if (right.sle(low)) return value(low);
+            if (right.sgt(high)) return value(high);
+            return lesser(value(right-1),value(right));
+        }
+    };
+    // Fix the multi-affine axes at one corner. Each remaining quadratic
+    // must be independent of the others after this substitution.
+    template<class Coordinate>
+    static bool corner(const Poly& p,Coordinate coordinate,const std::set<unsigned>& squares) {
+        Int result(width,0);
+        std::map<unsigned,Quadratic> forms;
+        for (const auto& [key,v]:p) {
+            unsigned axis=0,degree=0;
+            auto term=v;
+            for (auto id:key) {
+                if (squares.contains(id+1)) {
+                    if ((axis && axis!=id+1) || ++degree>2) return false;
+                    axis=id+1;
+                    continue;
+                }
+                auto x=coordinate(id+1,v.isNegative());
+                if (!x) return false;
+                term=product(term,*x);
+            }
+            if (!axis) result=sum(result,term);
+            else {
+                auto& form=forms[axis];
+                auto& coeff=degree==2?form.square:form.linear;
+                coeff=sum(coeff,term);
+            }
+        }
+        for (const auto& [axis,form]:forms) {
+            auto low=coordinate(axis,false),high=coordinate(axis,true);
+            if (!low || !high) return false;
+            result=sum(result,form.minimum(*low,*high));
         }
         return !result.isNegative();
     }
@@ -348,14 +396,37 @@ public:
         };
         if (evaluate(p,endpoint)) return true;
 
-        // A multi-affine form is linear in each variable with the others
-        // fixed. Its minimum over a box occurs at a corner. Use the same
-        // endpoint in every occurrence, e.g. in 2*cols - row*cols.
+        // A box loses relations such as i < n. Factor out a common
+        // nonnegative variable so the difference graph can establish
+        // n - 1 - i >= 0 directly for i * (n - 1 - i).
+        if (p.size()>1 && !p.begin()->first.empty()) {
+            for (auto id:p.begin()->first) {
+                auto low=endpoint(id+1,false);
+                if (!low || low->isNegative()) continue;
+                Poly rest;
+                for (const auto& [key,v]:p) {
+                    auto term=key;
+                    auto it=std::find(term.begin(),term.end(),id);
+                    if (it==term.end()) break;
+                    term.erase(it);
+                    rest.emplace(std::move(term),v);
+                }
+                if (rest.size()!=p.size()) continue;
+                if (implies(rest)) return true;
+                break; // One chain, strictly decreasing degree.
+            }
+        }
+
+        // With the squared variables fixed, a multi-affine form takes
+        // its minimum at a corner. Use the same endpoint in every
+        // occurrence, e.g. in 2*cols - row*cols.
         // Variables confined to linear terms retain their cheapest bound.
         std::vector<unsigned> axes;
+        std::set<unsigned> squares;
         for (const auto& [key,v]:p) {
             if (key.size()<2) continue;
-            if (std::adjacent_find(key.begin(),key.end())!=key.end()) return false;
+            for (std::size_t i=1;i<key.size();++i)
+                if (key[i]==key[i-1]) squares.insert(key[i]+1);
             for (auto id:key) {
                 if (std::find(axes.begin(),axes.end(),id+1)!=axes.end()) continue;
                 if (axes.size()==4) return false; // At most sixteen corners.
@@ -363,12 +434,13 @@ public:
             }
         }
         if (axes.empty()) return false;
+        std::erase_if(axes,[&](unsigned id){return squares.contains(id);});
         for (unsigned mask=0;mask<(1u<<axes.size());++mask) {
-            if (!evaluate(p,[&](unsigned id,bool upper) {
+            if (!corner(p,[&](unsigned id,bool upper) {
                 auto it=std::find(axes.begin(),axes.end(),id);
                 if (it!=axes.end()) upper=mask&(1u<<(it-axes.begin()));
                 return endpoint(id,upper);
-            },true)) return false;
+            },squares)) return false;
         }
         return true;
     }
