@@ -1,0 +1,75 @@
+from std.reader import Truncated, FrameReadError, HeaderError
+
+@derive(BinaryHeader)
+@magic(b"XY")
+struct Label:
+    @length(UInt[8])
+    name: Text
+    @body_length
+    @little_endian
+    size: UInt[16]
+
+struct Feed:
+    chunks: List[Bytes]
+    var calls: UInt[64] = 0
+    var index: UInt[64] = 0
+
+extend Feed:
+    function next(inout self: Self) -> Option[Result[Bytes, Unit]]:
+        self.calls += 1
+        if self.index == self.chunks.length():
+            return None
+        self.index += 1
+        return Some(Ok(self.chunks[self.index - 1]))
+
+function trace(chunks: List[Bytes]) -> Bytes:
+    var feed = Feed(chunks)
+    var frames = decoder_Label(max_bytes = 4, max_header = 136).records()
+    var output = b""
+    while true:
+        val result = frames.read(inout feed)
+        val status = match result:
+            case Ok(Some((label, payload))):
+                val name = label.name.encode_utf8()
+                output = output + b"S" + name.byte_length().to_be_bytes() + name + label.size.to_be_bytes() + payload
+                continue
+            case Ok(None):
+                b"E"
+            case Err(FrameReadError.Incomplete(Truncated.Header(n))):
+                b"H" + n.to_be_bytes()
+            case Err(FrameReadError.Incomplete(Truncated.Body(have, need))):
+                b"B" + have.to_be_bytes() + need.to_be_bytes()
+            case Err(FrameReadError.Decode(HeaderError.TooLong)):
+                b"L"
+            case Err(FrameReadError.Decode(HeaderError.Parse(LabelReadError.BadMagic))):
+                b"M"
+            case Err(FrameReadError.Decode(HeaderError.Parse(LabelReadError.InvalidUtf8(pos)))):
+                b"U" + pos.to_be_bytes()
+            case _:
+                b"!"
+        val calls = feed.calls
+        assert frames.read(inout feed) == result
+        assert feed.calls == calls
+        val rest = frames.take_buffered()
+        assert frames.take_buffered() == b""
+        return output + status + calls.to_be_bytes() + rest.byte_length().to_be_bytes() + rest
+
+@entry
+function main() -> Result[Unit]:
+    var parts: List[Bytes] = []
+    with val src = stdin.chunks(8192):
+        for result from src.next():
+            parts.append(result?)
+    val data = b"".join(parts)
+    var pos: UInt[64] = 0
+    while pos < data.byte_length():
+        val count = data[pos]
+        pos += 1
+        var chunks: List[Bytes] = []
+        for i in range(0 as UInt[8], count):
+            val length = data[pos] as UInt[64]
+            pos += 1
+            chunks.append(data[pos:pos + length])
+            pos += length
+        stdout.write_bytes(trace(chunks))?
+    return Ok(())
