@@ -1,0 +1,10 @@
+from std import json
+from std.collections import Map
+
+@entry
+function main() -> Result[Unit]:
+    var rows = json.lines::[Map[Text, Option[Int]]]()
+    with val source = stdin.chunks():
+        for row from rows.read(inout source)?:
+            json.write_line(row)?
+    return Ok(())

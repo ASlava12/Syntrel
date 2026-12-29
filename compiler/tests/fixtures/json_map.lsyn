@@ -1,0 +1,51 @@
+from std import json, reader, writer
+from std.collections import Map, try_from_entries
+
+@derive(Serialize, StrictDeserialize)
+struct Reading:
+    value: Int
+
+@derive(Serialize, StrictDeserialize)
+struct Report:
+    sensors: Map[Text, Option[Reading]]
+
+@entry
+function main() -> Result[Unit]:
+    val empty: Map[Text, Int] = json.deserialize("{}")?
+    assert empty.is_empty()
+    assert json.encode(empty)? == "{}"
+
+    val report: Report = json.deserialize("{\"sensors\":{\"z\":null,\"a\":{\"value\":7}}}")?
+    assert report.sensors.get("z") == Some(None)
+    assert report.sensors.get("unknown") == None
+    assert report.sensors.get("a") == Some(Some(Reading(7)))
+    assert json.encode(report)? == "{\"sensors\":{\"a\":{\"value\":7},\"z\":null}}"
+    assert json.deserialize_bytes::[Report](json.encode_bytes(report)?)? == report
+
+    val special = try_from_entries([("雪", 7), ("", 1), ("\"\\\n", 2)])?
+    assert json.encode(special)? == "{\"\":1,\"\\\"\\\\\\u000a\":2,\"雪\":7}"
+    assert json.deserialize::[Map[Text, Int]](json.encode(special)?)? == special
+    val deep: Map[Text, Map[Text, List[Bool]]] = json.deserialize("{\"b\":{\"a\":[true,false]}}")?
+    assert json.encode(deep)? == "{\"b\":{\"a\":[true,false]}}"
+
+    assert json.deserialize::[Map[Text, Int]]("[]") == Err(json.BindError.Expected("object", 0))
+    assert json.deserialize::[Map[Text, Int]]("{\"z\":1,\"\\u007a\":2}") == Err(json.BindError.Syntax(json.ParseError.DuplicateKey(7)))
+    assert json.deserialize::[Map[Text, UInt[8]]]("{\"z\":256,\"a\":-1}") == Err(json.BindError.OutOfRange(5))
+    assert json.deserialize::[Map[Text, Int]]("{\"x\":1}", max_nodes = 1) == Err(json.BindError.Syntax(json.ParseError.NodeLimit(1)))
+    assert json.encode(try_from_entries([("x", 0.0 / 0.0)])?) == Err(json.JsonError.NonFinite)
+
+    var input = reader.ChunkInput([b"[{\"z\":2,", b"\"a\":1},{}]"])
+    var rows = json.array_stream::[Map[Text, Int]]()
+    var output = json.array_writer_to(writer.Buffer(), buffer_bytes = 8)
+    for row from rows.read(inout input)?:
+        output.write(row)?
+    var data = output.finish()?
+    assert data.drain() == b"[{\"a\":1,\"z\":2},{}]"
+
+    var pairs = [("a", 1), ("b", 2)]
+    var copy = try_from_entries(pairs)?
+    pairs[0] = ("z", 3)
+    assert copy.get("a") == Some(1)
+    assert copy.put("b", 4) == Some(2)
+    assert pairs[1] == ("b", 2)
+    return Ok(())

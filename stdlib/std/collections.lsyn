@@ -119,6 +119,16 @@ extend[K, V] Map[K, V]:
         return Some(old)
 
 public function try_from_entries[K, V](entries: List[(K, V)]) -> Result[Map[K, V], MapError]:
+    # Reuse an already sorted vector after a single validation pass.
+    var ordered: UInt[64] = 0
+    while ordered < entries.length():
+        val key = entries[ordered][0]
+        assert key == key, "Map keys must compare equal to themselves"
+        if ordered > 0 and not (entries[ordered - 1][0] < key):
+            break
+        ordered += 1
+    if ordered == entries.length():
+        return Ok(Map::[K, V](entries))
     var result: Map[K, V] = Map()
     for (key, value) in entries:
         val i = locate(result.pairs, key)

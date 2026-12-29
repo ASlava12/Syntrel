@@ -3906,7 +3906,7 @@ Alice, 25, Berlin
 
 ### Как собрать словарь из готовых пар
 
-Функция `try_from_entries` принимает список пар в любом порядке. Если пары уже идут по возрастанию ключей, функция добавляет их в конец растущего списка. Повтор ключа возвращает `Err(MapError.DuplicateKey)`.
+Функция `try_from_entries` принимает список пар в любом порядке. Если ключи уже идут строго по возрастанию, функция проверяет их за один проход и использует готовый список. Повтор ключа возвращает `Err(MapError.DuplicateKey)`.
 
 ```syntrel
 from std.collections import try_from_entries, MapError
@@ -4741,6 +4741,26 @@ json.decode_bytes(b"[1]").map(doc => doc.value())
 Первый вызов вернёт `ByteDecodeError.Encoding` с `EncodingError.InvalidUtf8(2)`. Второй вернёт `ByteDecodeError.Syntax` с `ParseError.Invalid(3)` из-за лишней запятой. В третьем случае результатом будет `Ok` с `json.Value.Array`. Смещения считаются в байтах от нуля.
 
 Сначала проверяется кодировка всего буфера. Если в начале есть ошибка синтаксиса, а в конце повреждены байты, вы сначала получите ошибку кодировки. Здесь тоже можно указать `max_depth` и `max_nodes`. Для большого потока JSON Lines читайте записи построчно, чтобы не держать файл целиком в памяти.
+
+### Как читать JSON с заранее неизвестными ключами
+
+Пусть объект содержит показания датчиков. Имена датчиков меняются, а каждое показание может быть целым числом или `null`. Опишите значения через `Option[Int]`, а весь объект через `Map[Text, Option[Int]]`.
+
+```syntrel
+from std import json
+from std.collections import Map
+
+val raw = "{\"z\":null,\"a\":7}"
+val readings: Map[Text, Option[Int]] = json.deserialize(raw)?
+assert readings.get("a") == Some(Some(7))
+assert readings.get("z") == Some(None)
+assert readings.get("unknown") == None
+assert json.encode(readings)? == "{\"a\":7,\"z\":null}"
+```
+
+Внешний `Option` показывает, найден ли ключ. Внутренний отличает число от `null`. Если значения всегда целые, достаточно `Map[Text, Int]`.
+
+Ключи JSON имеют тип `Text`. При записи они идут по возрастанию. Повторяющийся ключ при чтении даёт ошибку `DuplicateKey`. В качестве значения можно использовать вложенный словарь, список или структуру с нужным `@derive`. Сам словарь также можно использовать в поле структуры и в [потоке JSON Lines](../../examples/protocol/sort_json_keys.lsyn).
 
 ### Как прочитать JSON сразу в структуру
 

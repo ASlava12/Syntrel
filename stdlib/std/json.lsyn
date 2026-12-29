@@ -1,5 +1,5 @@
 module std.json
-from std import reader, writer
+from std import reader, writer, collections
 from std.list import sorted_with, contains
 from std.numbers import parse_int, IntParseError
 
@@ -52,6 +52,14 @@ function encode_range[T](items: T, start: UInt[64], stop: UInt[64]) -> Result[Te
 function encode_items[T](items: T) -> Result[Text, JsonError]:
     val body = encode_range(items, 0, items.length())?
     return Ok("[" + body + "]")
+
+# Map entries are already ordered. Escape keys exactly like string values.
+function encode_map[T](items: collections.Map[Text, T]) -> Result[Text, JsonError]:
+    var parts: List[Text] = []
+    for (key, item) in items.entries():
+        val value = encode(item)?
+        parts.append(quote(key) + ":" + value)
+    return Ok("{" + ",".join(parts) + "}")
 
 function encode_float[T](value: T) -> Result[Text, JsonError]:
     val delta = value - value
@@ -896,6 +904,25 @@ function read_optional[T](doc: Document) -> Result[Option[T], BindError]:
     if doc.value() == Value.Null:
         return Ok(None)
     return Ok(Some(from_document(doc)?))
+
+# Bind in source order so the first bad value retains its original offset.
+# Sort only after validation to avoid shifting the map on every insertion.
+function read_map[T](doc: Document) -> Result[collections.Map[Text, T], BindError]:
+    require_object(doc)?
+    var entries: List[(Text, T)] = []
+    var ordered = true
+    var i = doc.index + 1
+    while i < doc.nodes[doc.index].after:
+        val key = doc.nodes[i].key
+        val item = from_document::[T](Document(doc.nodes, i))?
+        if ordered and not entries.is_empty() and key < entries[entries.length() - 1][0]:
+            ordered = false
+        entries.append((key, item))
+        i = doc.nodes[i].after
+    if not ordered:
+        entries = sorted_with(entries, (a, b) => a[0] < b[0])
+    # The parser already rejects duplicate keys, including escaped aliases.
+    return collections.try_from_entries(entries).map_error(_ => BindError.Syntax(ParseError.DuplicateKey(position(doc))))
 
 function read_values[T](doc: Document) -> Result[List[T], BindError]:
     if doc.value() != Value.Array:

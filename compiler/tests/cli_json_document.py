@@ -129,6 +129,36 @@ with tempfile.TemporaryDirectory() as work:
         assert not p.returncode and not p.stderr and not p.stdout, p
 
     source = Path(work) / "reject.lsyn"
+    mapping = fixture.with_name("json_map.lsyn")
+    app = Path(work) / "mapping"
+    subprocess.run([cli, "build", "-O2", mapping, app], check=True, timeout=60)
+    for cmd in ([cli, "start", mapping], [cli, "start-jit", mapping], [app]):
+        subprocess.run(cmd, check=True, timeout=40)
+
+    example = Path(__file__).resolve().parents[2] / "examples/protocol/sort_json_keys.lsyn"
+    subprocess.run([cli, "build", "-O2", example, app], check=True, timeout=60)
+    rng = random.Random(905)
+    rows = [{f"k{i:05}": i for i in reversed(range(2048))}, {}]
+    for _ in range(100):
+        keys = rng.sample(["", "\x00", "\t", "a", "A", "🙂", "雪", "\\", '"', "é", "e\u0301"], rng.randrange(12))
+        rows.append({k: rng.choice([None, 42, -7, 2**80]) for k in keys})
+    wire = "\n".join(json.dumps(row, ensure_ascii=i % 2 == 0) for i, row in enumerate(rows))
+    answer = subprocess.run([app], input=wire.encode(), capture_output=True, check=True, timeout=30)
+    actual = [json.loads(line, object_pairs_hook=list) for line in answer.stdout.splitlines()]
+    assert actual == [sorted(row.items()) for row in rows]
+
+    for target, reason in (("Map[Int, Text]", "keys must be Text"),
+                           ("Map[Text, Map[Bool, Int]]", "keys must be Text"),
+                           ("Map[Text, Bytes]", "not defined for Bytes")):
+        for expr in ("json.encode(value)", f"json.deserialize::[{target}](raw)"):
+            source.write_text(f"""from std import json
+from std.collections import Map
+function probe(value: {target}, raw: Text):
+    ignore {expr}
+""")
+            p = subprocess.run([cli, "check", source], capture_output=True, text=True, timeout=10)
+            assert p.returncode == 1 and "E_DERIVE" in p.stderr and reason in p.stderr, p
+
     for traits, payload, body, expected in (
         ("Serialize", "Text", "json.deserialize::[Item](raw, 1, 2)", "requires @derive(Deserialize)"),
         ("Deserialize", "Text", "json.encode(item)", "requires @derive(Serialize)"),
