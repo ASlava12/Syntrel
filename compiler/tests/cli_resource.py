@@ -14,6 +14,7 @@ def run(command, output="", code=None):
         assert p.returncode == 1 and f"error[{code}]" in p.stderr and not p.stdout, (command, p)
     else:
         assert (p.returncode, p.stdout, p.stderr) == (0, output, ""), (command, p)
+    return p.stderr
 
 
 def modes(path, output):
@@ -223,3 +224,35 @@ match take recovered:
         pass
 ''')
     modes(source, "finished owner\n")
+
+    # The parent retains the sole close obligation while both jobs borrow.
+    # An Err from the first join cancels the long job. A fresh group must
+    # still complete, and each name must appear exactly once in order.
+    cleanup = Path(__file__).parent / "fixtures" / "task_resource_cleanup.lsyn"
+    modes(cleanup, "failed\nsuccess\n")
+    run([cli, "build", "-O2", cleanup, root / "optimized"])
+    run([root / "optimized"], "failed\nsuccess\n")
+
+    # Moving into either a direct or a lifted worker would leave the parent
+    # without an owner if cancellation skips that worker entirely.
+    for expr in ("consume(take h)", "consume(take h) + 1", "h |> take consume"):
+        source.write_text(cleanup.read_text().split("function trial(")[0] + f"""
+function consume(take h: Handle) -> UInt[64]:
+    Handle.close(take h)
+    return 1
+
+function bad(fail: Bool) -> Result[UInt[64], Bool]:
+    val h = Handle("owned")
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => attempt_other(fail))
+        val second = group.spawn(() => {expr})
+        (group.join(first)?, group.join(second))
+    return Ok(a + b)
+
+function attempt_other(fail: Bool) -> Result[UInt[64], Bool]:
+    if fail:
+        return Err(true)
+    return Ok(0)
+""")
+        err = run([cli, "check", source], code="E_RESOURCE")
+        assert "a task may be cancelled" in err, err

@@ -186,12 +186,17 @@ class Checker {
     void indices(const Place& p) {
         for (const auto& step:p.path) if (step.index) expression(*step.index);
     }
-    void expression(const Expression& e,bool projection_base=false,bool task=false) {
+    void expression(const Expression& e,const Expression* parent=nullptr) {
         stack_.check();
         const bool restricted=noncopyable(e.type,e.span);
+        const bool projection_base=parent && parent->kind==ExprKind::Project;
         if (!projection_base && restricted && (e.kind==ExprKind::Name || e.kind==ExprKind::Project)) {
             if (auto p=expression_place(e); p && !fn_.locals.at(p->root).temporary) {
                 const auto& local=fn_.locals.at(p->root);
+                if (parent && parent->kind==ExprKind::ClosureCreate)
+                    throw Diagnostic("E_COPY","closure cannot capture noncopyable "+e.type.str()+" from '"+local.name+
+                        "'. Save the copyable data you need before creating the closure or pass the value as a parameter",e.span,
+                        {{"closure created here",parent->span},{"binding declared here",local.span}});
                 if (local.name.starts_with("<forward:"))
                     throw Diagnostic("E_COPY","cannot copy "+e.type.str()+" from callback argument "+
                         std::to_string(p->root+1)+". Use take in the callback type to transfer ownership",e.span);
@@ -201,13 +206,13 @@ class Checker {
             }
         }
         if (e.kind==ExprKind::Project) {
-            expression(e.args.front(),true);
+            expression(e.args.front(),&e);
             return;
         }
         if (e.kind==ExprKind::TaskScope) {
             // All worker arguments are live together until the join barrier.
             auto mark=reserved_.size();
-            for (const auto& job:e.args) expression(job,false,true);
+            for (const auto& job:e.args) expression(job,&e);
             release(mark);
             return;
         }
@@ -246,10 +251,10 @@ class Checker {
                 reserve(*p,mode,mark);
                 indices(*p);
             }
-            if (!task) release(mark);
+            if (!parent || parent->kind!=ExprKind::TaskScope) release(mark);
             return;
         }
-        for (const auto& arg:e.args) expression(arg);
+        for (const auto& arg:e.args) expression(arg,&e);
     }
     void statement(const Statement& s) {
         auto mark=reserved_.size();

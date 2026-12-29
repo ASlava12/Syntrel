@@ -1,0 +1,32 @@
+@resource
+struct Handle:
+    name: Text
+
+extend Handle:
+    function close(take self: Self):
+        ignore stdout.write_line(self.name)
+
+function count(borrow h: Handle, limit: UInt[64]) -> UInt[64]:
+    var n: UInt[64] = 0
+    while n < limit:
+        n += 1
+    assert h.name != ""
+    return n
+
+function attempt(borrow h: Handle, delay: UInt[64]) -> Result[UInt[64], Bool]:
+    if count(borrow h, delay) > 0:
+        return Err(true)
+    return Ok(0)
+
+function trial(name: Text, delay: UInt[64], limit: UInt[64]) -> Result[UInt[64], Bool]:
+    val h = Handle(name)
+    defer:
+        Handle.close(take h)
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => attempt(borrow h, delay))
+        val second = group.spawn(() => count(borrow h, limit) + 1)
+        (group.join(first)?, group.join(second))
+    return Ok(a + b)
+
+assert trial("failed", 100000, 1000000000000) == Err(true)
+assert trial("success", 0, 23) == Ok(24)

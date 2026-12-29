@@ -1,0 +1,33 @@
+@noncopyable
+struct Key:
+    value: Int
+
+type Read = () -> Int effects []
+type Make = () -> Read effects []
+
+function saved(borrow key: Key) -> Make:
+    val snapshot = key.value
+    return () => () => snapshot
+
+function replace(inout key: Key) -> Read:
+    val later = saved(borrow key)
+    key = Key(99)
+    return later()
+
+function direct(inout n: Int) -> Make:
+    return () => () => n
+
+function check():
+    var key = Key(7)
+    val read = replace(inout key)
+    assert read() == 7
+    assert key.value == 99
+    var n = 21
+    val make = direct(inout n)
+    n = 42
+    val first = make()
+    val second = make()
+    assert first() + second() == 42
+    assert n == 42
+
+check()

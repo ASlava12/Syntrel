@@ -15,6 +15,7 @@ def run(command, output="", code=None):
         assert p.returncode == 1 and f"error[{code}]" in p.stderr and not p.stdout, (command, p)
     else:
         assert (p.returncode, p.stdout, p.stderr) == (0, output, ""), (command, p)
+    return p.stderr
 
 
 def modes(source, output):
@@ -115,3 +116,32 @@ function bad(borrow key: Key) -> Key:
     return key
 ''')
     run([cli, "check", source], code="E_COPY")
+
+    closures = Path(__file__).parent / "fixtures" / "closure_ownership.lsyn"
+    modes(closures, "")
+    declarations = closures.read_text().split("function saved(")[0]
+    for mode in ("borrow", "inout", "take"):
+        for result, body in (("Read", "() => key.value"), ("Make", "() => () => key.value")):
+            source.write_text(declarations + f"""function bad({mode} key: Key) -> {result}:
+    return {body}
+""")
+            err = run([cli, "check", source], code="E_COPY")
+            assert "closure cannot capture noncopyable Key" in err, err
+            assert "closure created here" in err and "Save the copyable data" in err, err
+
+    for result, prefix in (("Read", "() =>"), ("Make", "() => () =>")):
+        source.write_text(declarations + f"""function bad() -> {result}:
+    val n = 7
+    val moved = take n
+    return {prefix} n
+""")
+        run([cli, "check", source], code="E_MOVE")
+        source.write_text(declarations + f"""function unwrap(x: Result[Int, Bool]) -> Int:
+    ignore x
+    return 7
+
+function bad() -> {result}:
+    val n: Result[Int, Bool] = Ok(7)
+    return {prefix} unwrap(n)
+""")
+        run([cli, "check", source], code="E_MUST_USE")
