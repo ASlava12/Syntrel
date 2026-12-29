@@ -847,8 +847,19 @@ class Induction:Ring {
             for (std::size_t i=0;i<facts.size();++i)
                 if (mask&(1u<<i)) rest=sub(std::move(rest),facts[i]);
             if (mask && bounds.implies(rest)) return true;
-            for (const auto& row:bounds.affine)
+            for (const auto& row:bounds.affine) {
                 if (bounds.implies(sub(rest,row))) return true;
+                // Byte positions often contain a positive multiple of a
+                // packed count. Only use an exact positive integer factor.
+                auto first=row.rbegin();
+                if (first->first.empty()) continue;
+                auto it=rest.find(first->first);
+                if (it==rest.end() || it->second.isNegative()!=first->second.isNegative() ||
+                    it->second.abs().ule(first->second.abs())) continue;
+                auto factor=it->second.sdiv(first->second);
+                if (factor.getActiveBits()>16 || !it->second.srem(first->second).isZero()) continue;
+                if (bounds.implies(sub(rest,mul(row,constant(factor))))) return true;
+            }
         }
         // A straight-line inner step has local facts outside the graph.
         // Include them for products such as width * (row * cols + col).
@@ -1906,16 +1917,28 @@ class Induction:Ring {
         auto holds=[&](const Poly& p){return nonnegative(p,phase,guard);};
         // Whole-buffer reads require an exact length. Offset reads allow
         // a suffix, and an offset beyond the end simply produces None.
-        if (holds(sub(number(-1),spare)) || (!at && holds(sub(spare,number(1)))))
+        const bool fits=holds(spare);
+        if ((!fits && holds(sub(number(-1),spare))) || (!at && holds(sub(spare,number(1)))))
             return {Kind::Absent,{}};
         need(holds(offset));
-        if (!holds(spare) || (!at && !holds(sub({},spare))))
+        if (!fits || (!at && !holds(sub({},spare))))
             return at?Symbol{Kind::Order,add(spare,number(1))}:Symbol{Kind::Equality,spare};
         if (list_buffers.contains(data.version) && type.bits%8==0) {
             // Trace the entire read through slices and concatenations.
             // A prefix can itself end in the middle of a word.
             auto view=origin_range({data.version,data.value,offset,number(1)},number(count),phase,guard);
             if ((serialized.contains(view.source) || row_bytes.contains(view.source)) && view.step==number(1)) {
+                // A preceding variable-width list can leave a symbolic
+                // displacement (declared count minus actual length). Drop
+                // it only if the current path proves the aligned offset.
+                if (serialized.contains(view.source) && !floor_polynomial(view.first,number(count))) {
+                    auto aligned=view.first;
+                    std::erase_if(aligned,[&](const auto& term) {
+                        return !term.first.empty() && std::all_of(term.first.begin(),term.first.end(),
+                            [&](unsigned id){return id<fn.parameters.size() || stable_index_ids.contains(id);});
+                    });
+                    if (same_position(aligned,view.first,phase,guard)) view.first=std::move(aligned);
+                }
                 auto word=word_item(view.source,type,inst.op==Op::ReadBE,view.first);
                 word.kind=Kind::OpaqueSome;
                 return word;

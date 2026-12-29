@@ -21,7 +21,7 @@ struct HeaderProof {
     std::map<std::string,ChildCalls> calls{};
     unsigned groups=0;
     bool switched=false,nested_switch=false,prefix_integer=false,positioned=false;
-    bool counted=false,counted_rows=false,rest=false,records=false,framed=false,utf8=false;
+    bool list_tail=false,counted=false,counted_rows=false,rest=false,records=false,framed=false,utf8=false;
 };
 
 inline void emit_header_root(hir::Program& program,const Span& site,frontend::Limits limits,

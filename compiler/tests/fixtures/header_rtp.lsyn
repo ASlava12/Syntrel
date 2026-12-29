@@ -1,0 +1,43 @@
+
+function outcome(borrow raw: Bytes, budget: UInt[64]) -> Bytes:
+    match scan_Header(raw, 1, budget):
+        case Ok(Some((h, next))):
+            assert encode_Header(h) == Some(raw[1:next])
+            var result_bytes = b"S" + next.to_be_bytes()
+            for source in h.sources:
+                result_bytes += source.to_be_bytes()
+            match h.extension:
+                case None:
+                    return result_bytes + b"N"
+                case Some(ext):
+                    result_bytes += b"X" + ext.profile.to_be_bytes()
+                    for word in ext.words:
+                        result_bytes += word.to_be_bytes()
+                    return result_bytes
+        case Ok(None):
+            return b"?"
+        case Err(HeaderReadError.TooLarge):
+            return b"L"
+        case _:
+            return b"!"
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var sources = b""
+    for cc in range(0 as UInt[8], 16 as UInt[8]):
+        for flags in [128 as UInt[8], 144]:
+            val head = b"!" + (flags + cc).to_be_bytes() + b"\x7f\x01\x02abcdefgh" + sources
+            var words = b""
+            for count in range(0 as UInt[16], 4 as UInt[16]):
+                val raw = head + b"\xbe\xde" + count.to_be_bytes() + words + b"tail"
+                stdout.write_bytes(outcome(raw, 100))?
+                if cc == 2:
+                    for stop in range(1 as UInt[64], raw.byte_length() + 1):
+                        for budget in range(0 as UInt[64], raw.byte_length()):
+                            stdout.write_bytes(outcome(raw[:stop], budget))?
+                words += b"\xaa\x55" + count.to_be_bytes()
+            if flags == 144:
+                stdout.write_bytes(outcome(head + b"\x00\x01\xff\xff", 300000))?
+                stdout.write_bytes(outcome(head + b"\x00\x01\xff\xff", 262143))?
+        sources += b"\x00\x01\x02" + cc.to_be_bytes()
+    return Ok(ExitStatus(0))

@@ -1,6 +1,7 @@
 #pragma once
 #include "prove.hpp"
 #include "prove_header_switch.hpp"
+#include "prove_header_lists.hpp"
 
 namespace lang {
 inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,const std::string& identity,
@@ -931,6 +932,9 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
 inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,const std::string& identity,
                                                        const std::string& name,frontend::Limits limits) {
     std::optional<hir::Signatures> resolved;
+    for (const auto& d:program.structures)
+        if (d.name==identity && d.header_layout)
+            if (auto tail=prepare_list_tail(program,d,name,limits)) return tail;
     auto proof=prepare_header_case(program,identity,name,limits,0,0,resolved);
     if (!proof || (!proof->conditional && !proof->extensions && !proof->groups)) return proof;
     auto prefix=[&](unsigned form,unsigned presence) {

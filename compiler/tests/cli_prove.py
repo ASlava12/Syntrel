@@ -31,6 +31,29 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    list_tail = """@derive(BinaryHeader)
+struct Notes:
+    @little_endian
+    id: UInt[16]
+    @count(UInt[8])
+    @little_endian
+    data: List[Int[16]]
+
+@derive(BinaryHeader)
+struct Message:
+    omit: UInt[1]
+    count: UInt[7]
+    @count(count)
+    entries: List[UInt[8]]
+    @when(omit, 0)
+    notes: Option[Notes]
+"""
+    for first in (8, 16, 32):
+        for second in (8, 16, 32):
+            case = list_tail.replace("List[UInt[8]]", f"List[UInt[{first}]]")
+            check(case.replace("List[Int[16]]", f"List[Int[{second}]]"),
+                  "Message", "PROVED", "independent list offsets")
+
     counted_rows = """@derive(BinaryHeader)
 struct Row:
     @little_endian
@@ -415,6 +438,15 @@ function mixed(borrow a: List[Pair], borrow b: List[Pair]) -> List[Pair]:
     check(large, "identity", "PROVED")
     check(large.replace("1 + 3 * i", "2 + 3 * i"), "identity", "E_PROOF_UNKNOWN")
     check(large.replace("to_le_bytes", "to_be_bytes"), "identity", "E_PROOF_UNKNOWN")
+    # Discard a displacement only when the two lengths are provably equal.
+    displaced = (large.replace("borrow values:", "left: UInt[16], right: UInt[16], borrow values:")
+                 .replace("    ensures", "    requires (left as UInt[64]) == (right as UInt[64])\n    ensures")
+                 .replace("1 + 3 * i", "1 + ((left as UInt[64]) - (right as UInt[64])) + 3 * i"))
+    check(displaced, "identity", "PROVED")
+    shifted = displaced.replace("== (right as UInt[64])", "== (right as UInt[64]) + 1")
+    check(shifted, "identity", "E_PROOF_UNKNOWN")
+    check(shifted.replace("    requires values.length() > 300\n", ""),
+          "identity", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     # The input bytes carried through the reader loop must stay the same
     # on every backedge, including branches missed by both samples.
     changed = identity.replace("val raw =", "var raw =").replace(

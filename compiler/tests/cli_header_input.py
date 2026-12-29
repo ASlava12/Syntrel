@@ -30,7 +30,7 @@ for source, names in {
     "protocol/standards/ntp": "Timestamp Header",
     "protocol/standards/rtcp": "Common Sender Reception Report",
     "protocol/standards/socks": "Greeting Selection",
-    "protocol/standards/rtp": "Extension",
+    "protocol/standards/rtp": "Extension Header",
     "protocol/standards/udp": "Header Datagram",
 }.items():
     for name in names.split():
@@ -39,6 +39,9 @@ for source, names in {
                              ("edge/http/http2/frame", "Header"), ("protocol/header_bench", "Record"),
                              ("protocol/read_frames", "Packet")}:
             assert b"frame boundary, body budget" in result, result
+        if source.endswith("/rtp") and name == "Header":
+            assert b"independent list offsets, conditional presence" in result, result
+            assert b"count overflow, count mismatch" in result, result
         if name == "Report":
             assert b"8 or 28 bytes + counted record list" in result, result
             assert b"count mismatch, conditional presence" in result, result
@@ -565,4 +568,41 @@ function main():
     rtcp.write_bytes((examples / "protocol/standards/rtcp.lsyn").read_bytes()
                      + (Path(__file__).parent / "fixtures/header_rtcp.lsyn").read_bytes())
     subprocess.run([cli, "build", "-O2", rtcp, app], check=True)
+    assert subprocess.check_output([app]) == expected
+
+    # The same bytes must remain payload when the extension flag is clear.
+    def rtp_status(cc, extended, count, available, budget):
+        pos = 12 + cc * 4
+        stops = [1, 2, 4, 8, 12, pos]
+        if extended:
+            stops.extend([pos + 2, pos + 4, pos + 4 + 4 * count])
+        for end in stops:
+            if budget < end:
+                return b"L"
+            if available < end:
+                return b"?"
+        result = b"S" + (end + 1).to_bytes(8, "big")
+        result += b"".join(bytes((0, 1, 2, i)) for i in range(cc))
+        if not extended:
+            return result + b"N"
+        return result + b"X\xbe\xde" + b"".join(bytes((170, 85, 0, i)) for i in range(count))
+
+    expected = bytearray()
+    for cc in range(16):
+        for extended in (False, True):
+            for count in range(4):
+                size = 12 + cc * 4 + 4 + count * 4 + 4
+                expected.extend(rtp_status(cc, extended, count, size, 100))
+                if cc == 2:
+                    for available in range(size + 1):
+                        for budget in range(size + 1):
+                            expected.extend(rtp_status(cc, extended, count, available, budget))
+            if extended:
+                for budget in (300000, 262143):
+                    expected.extend(rtp_status(cc, True, 65535, 16 + cc * 4, budget))
+
+    rtp = Path(work) / "rtp.lsyn"
+    rtp.write_bytes((examples / "protocol/standards/rtp.lsyn").read_bytes()
+                    + (Path(__file__).parent / "fixtures/header_rtp.lsyn").read_bytes())
+    subprocess.run([cli, "build", "-O2", rtp, app], check=True)
     assert subprocess.check_output([app]) == expected
