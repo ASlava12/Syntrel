@@ -66,6 +66,13 @@ public function read(n: Int) -> Int:
     check(old, new, 4, "REVIEW meter::Counter", "minimum patch", "REVIEW unresolved")
     source(base + counter.replace("    step:", cache + "    step:"))
     check(old, new, 3, "BREAK meter::Counter", "minimum major")
+    source(base + counter + cache + "    extra: Int = 0\n")
+    check(old, new, 3, "ADD meter::Counter  field extra", "minimum minor")
+    write(new, "1.10.0")
+    check(old, new, 4, "minimum minor", "REVIEW unresolved")
+    baseline.write_text(base + counter)
+    source(base + counter + cache)
+    check(old, new, 3, "invalidate closed patterns", "minimum major")
     baseline.write_text(base)
 
     source(base + extra)

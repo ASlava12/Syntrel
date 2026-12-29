@@ -2,6 +2,8 @@
 #include "public_api.hpp"
 #include "return_inference.hpp"
 #include <ostream>
+#include <set>
+#include <string_view>
 
 namespace lang::hir {
 namespace {
@@ -38,19 +40,24 @@ struct StructSurface {
     }
 };
 
-template<class Issue>
-void compare_struct(const PublicApi::Item& old,const PublicApi::Item& next,Issue issue) {
+template<class Issue,class Add>
+void compare_struct(const PublicApi::Item& old,const PublicApi::Item& next,Issue issue,Add add) {
     const auto& a=old.signature.result;
     const auto& b=next.signature.result;
     const StructSurface before(old),after(next);
     if (before.constructible && !after.constructible)
         issue(true,"required module-only field prevents direct construction");
-    else if (before.constructible && after.positional<before.positional)
-        issue(true,"shorter positional constructor prefix");
-    else if (before.constructible) {
+    // A public value can be matched even when only a factory can create it.
+    if (old.module_fields.empty() && b.fields.size()>a.fields.size())
+        issue(true,"added fields invalidate closed patterns without '*_'");
+    if (after.positional<before.positional)
+        issue(true,before.constructible?"shorter positional constructor prefix and pattern prefix":
+                                        "shorter positional pattern prefix");
+    else {
         for (std::size_t i=0;i<before.positional;++i)
             if (a.fields[i]!=b.fields[i]) {
-                issue(true,"positional argument "+std::to_string(i+1)+" targets a different field");
+                issue(true,std::string(before.constructible?"positional argument ":"positional pattern ")+
+                      std::to_string(i+1)+" targets a different field");
                 break;
             }
     }
@@ -61,14 +68,16 @@ void compare_struct(const PublicApi::Item& old,const PublicApi::Item& next,Issue
             return;
         }
 
-    // Newly exposed fields were not part of the old named interface. They
-    // must still be optional for previously valid construction to work.
+    // When the old struct had hidden storage, all external patterns already
+    // had a rest wildcard. Extra fields then only affect construction.
+    const std::set<std::string_view> previous(a.fields.begin(),a.fields.end());
     std::size_t cursor=0;
     for (auto j:after.visible) {
         const auto& name=b.fields[j];
-        if (old.module_fields.contains(name)) {
+        if (!previous.contains(name) || old.module_fields.contains(name)) {
             if (before.constructible && !next.defaults.contains(name))
                 issue(true,"newly visible field "+name+" requires an argument");
+            else add(name);
             continue;
         }
         if (cursor==before.visible.size() || a.fields[before.visible[cursor]]!=name) {
@@ -88,11 +97,17 @@ void compare_struct(const PublicApi::Item& old,const PublicApi::Item& next,Issue
         issue(true,"changed struct fields or their order");
         return;
     }
-    if (old.module_fields!=next.module_fields || a.fields!=b.fields)
+    if (old.module_fields!=next.module_fields) {
         issue(false,"changed module-only field layout or visibility");
-    else for (std::size_t i=0;i<a.fields.size();++i) {
-        if (old.module_fields.contains(a.fields[i]) &&
-            (a.elements[i]!=b.elements[i] || a.mutable_fields[i]!=b.mutable_fields[i])) {
+        return;
+    }
+    for (std::size_t i=0;i<a.fields.size();++i) {
+        if (!old.module_fields.contains(a.fields[i])) continue;
+        if (i>=b.fields.size() || a.fields[i]!=b.fields[i]) {
+            issue(false,"changed module-only field layout or visibility");
+            break;
+        }
+        if (a.elements[i]!=b.elements[i] || a.mutable_fields[i]!=b.mutable_fields[i]) {
             issue(false,"changed module-only field representation");
             break;
         }
@@ -156,7 +171,10 @@ void ApiComparison::compare_items(const PublicApi& before,const PublicApi& after
             issue(false,"changed generic constraints, owner or parent interfaces");
         if (old.kind=="struct") {
             if (a.result!=b.result || old.module_fields!=next.module_fields || old.defaults!=next.defaults)
-                compare_struct(old,next,issue);
+                compare_struct(old,next,issue,[&](const std::string& field) {
+                    added=true;
+                    out<<"ADD "<<display(key)<<"  field "<<field<<"\n";
+                });
             if (a.result.invariants!=b.result.invariants) issue(false,"changed struct invariants");
         } else if (a.result!=b.result) {
             const auto& left=a.result;
@@ -204,6 +222,9 @@ void ApiComparison::compare_items(const PublicApi& before,const PublicApi& after
                 if (from==to) issue(false,label+" has a changed type definition");
                 else issue(true,label+" changed from "+from+" to "+to);
             }
+        } else if (old.kind=="function" && b.parameters.size()>a.parameters.size() &&
+                   b.names.size()==b.parameters.size() && next.defaults.contains(b.names[a.parameters.size()])) {
+            issue(true,"changed parameter count affects function values even with defaults");
         } else issue(true,"changed parameter count");
         if (a.preconditions!=b.preconditions || a.postconditions!=b.postconditions ||
             a.contract_domain!=b.contract_domain) issue(false,"changed requires or ensures");

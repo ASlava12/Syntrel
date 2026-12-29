@@ -9329,7 +9329,13 @@ private:
             if (index>=fields->size()) fail("E_PATTERN","too many payload patterns",site);
             if (used[index]) fail("E_PATTERN","payload field '"+label+"' matched twice in "+owner(),
                                   site,{{"previous pattern",*used[index]}});
-            if (expected.kind==TypeKind::Struct) field_access(expected,expected.fields.at(index),site);
+            if (expected.kind==TypeKind::Struct) {
+                const auto& field=expected.fields.at(index);
+                if (label.empty() && field_restriction(expected,field,site))
+                    fail("E_VISIBILITY","positional pattern "+std::to_string(index+1)+" of '"+
+                         input.name+"' targets a module-only field. Match public fields by name and add '*_'",site);
+                if (!label.empty()) field_access(expected,field,site);
+            }
             used[index]=site;
             out.indices.push_back(static_cast<std::uint32_t>(index));
             out.children.push_back(typed_pattern(input.children[i],(*fields)[index],captures,nesting+1));

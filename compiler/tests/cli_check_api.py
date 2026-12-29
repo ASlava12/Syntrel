@@ -199,11 +199,45 @@ public struct Counter:
     renamed = stored.replace("cache", "memo")
     positional = "from sensor import Counter\nassert Counter(2).step == 2\n"
     named = "from sensor import Counter\nassert Counter(step = 2).step == 2\n"
-    for left, right in [(stored, renamed), (stored, counter), (counter, stored),
+    for left, right in [(stored, renamed), (stored, counter),
                         (stored, stored + "    module extra: Bool = false\n")]:
         report = with_client(left, right, positional, 4, "CLIENT checked", "changed module-only field layout")
         assert "BREAK" not in report and "cache" not in report and "memo" not in report, report
     leading = counter.replace("    step:", suffix + "    step:")
+    # Even defaulted fields change closed patterns. An external pattern
+    # already requires a wildcard if the old struct has any hidden field.
+    closed = """from sensor import Counter
+function read(c: Counter) -> Int:
+    return match c:
+        case Counter(step = x):
+            x
+"""
+    opened = closed.replace("step = x", "step = x, *_")
+    extra = "    extra: Int = 0\n"
+    for extended in (stored, counter + extra):
+        compare(counter, extended, 3, "invalidate closed patterns")
+        with_client(counter, extended, positional, 3, "CLIENT checked", "invalidate closed patterns")
+        with_client(counter, extended, closed, 3, "BREAK candidate rejected", "E_PATTERN")
+        with_client(counter, extended, opened, 3, "CLIENT checked", "invalidate closed patterns")
+    report = with_client(stored, stored + extra, opened, 4, "CLIENT checked", "ADD sensor::Counter  field extra")
+    assert "module-only field layout" not in report, report
+    compare(stored, stored + "    extra: Int\n", 3, "field extra requires an argument")
+    with_client(stored, stored + "    extra: Int\n", positional, 3, "BREAK candidate rejected")
+    compare(stored, stored + extra.replace("extra", "level") + "    step2: Bool\n", 3, "field step2 requires an argument")
+    # Required private state blocks constructors, not positional matching.
+    factory_only = stored.replace("cache: Int = 0", "cache: Int")
+    shifted = leading.replace("cache: Int = 0", "cache: Int")
+    compare(factory_only, shifted, 3, "shorter positional pattern prefix")
+    report = with_client(factory_only, shifted, opened.replace("step = x", "x"), 3,
+                         "BREAK candidate rejected", "E_VISIBILITY", "positional pattern 1")
+    assert "cache" not in report, report
+    with_client(factory_only, shifted, opened, 3, "CLIENT checked", "shorter positional pattern prefix")
+    old_scale = "module sensor\npublic function scale(x: Int) -> Int:\n    return x\n"
+    new_scale = old_scale.replace("x: Int", "x: Int, by: Int = 1")
+    with_client(old_scale, new_scale, "from sensor import scale\nassert scale(2) == 2\n",
+                3, "CLIENT checked", "affects function values even with defaults")
+    with_client(old_scale, new_scale, "from sensor import scale\nval f: (Int) -> Int effects [] = scale\n",
+                3, "BREAK candidate rejected", "E_TYPE", "affects function values even with defaults")
     compare(stored, leading, 3, "shorter positional constructor prefix")
     with_client(stored, leading, positional, 3, "BREAK candidate rejected", "E_VISIBILITY")
     with_client(leading, stored, named, 4, "CLIENT checked")
