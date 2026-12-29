@@ -169,6 +169,13 @@ def smoke(root, work):
     assert b"PROVED:" in run(cli, "prove", repeat_source, "repeat_add").stdout
     repeat_source.write_text(repeat.replace("i < 4", "i < 5"), encoding="utf-8")
     assert b"(-1): E_POSTCONDITION" in run(cli, "prove", repeat_source, "repeat_add", status=1).stderr
+    scale = re.search(r"^```text\n(function scale\(x: Int\) -> Int:\n    ensures result == 6 .*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    scale_source = work / "scale.lsyn"
+    for bounds in ("4", "3, -1, -1"):
+        scale_source.write_text(scale.replace("range(4)", f"range({bounds})"), encoding="utf-8")
+        assert b"PROVED:" in run(cli, "prove", scale_source, "scale").stdout
+    scale_source.write_text(scale.replace("range(4)", "range(5)"), encoding="utf-8")
+    assert b"(-1): E_POSTCONDITION" in run(cli, "prove", scale_source, "scale", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

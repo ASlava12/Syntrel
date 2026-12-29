@@ -1,4 +1,5 @@
 #include "prove.hpp"
+#include "iteration_site.hpp"
 #include "lang/interpreter.hpp"
 #include <algorithm>
 #include <map>
@@ -16,6 +17,25 @@ constexpr std::size_t max_cases=65536;
 
 bool scalar(const Type& type) {
     return type.is_integer() || type.kind==TypeKind::Bool || type.kind==TypeKind::Unit;
+}
+
+// These closed calls are evaluated by the same interpreter as replay.
+// Keep the whitelist local so new core operations need an explicit review.
+bool range_operation(const Function& f) {
+    if (!detail::iteration_core(f)) return false;
+    const bool factory=f.result.nominal=="Range" && f.parameters.size()==3;
+    const bool next=f.parameters.size()==1 && f.parameters.front().type.nominal=="Range" &&
+        f.result.nominal=="Option";
+    if (!factory && !next) return false;
+    for (const auto& block:f.blocks) for (const auto& inst:block.instructions) {
+        switch (inst.op) {
+        case Op::Constant: case Op::Greater: case Op::GreaterEqual: case Op::LessEqual:
+        case Op::NotEqual: case Op::Assert: case Op::Project: case Op::Product:
+        case Op::Tuple: case Op::RangeAdvance: case Op::MakeVariant: break;
+        default: unknown(inst.span,"unsupported range operation");
+        }
+    }
+    return true;
 }
 
 // With only order tests, every execution is invariant under a strictly
@@ -154,9 +174,53 @@ class AffineDomains {
         if (it==values.end() || it->second.empty()) unknown(at,"unresolved integer input");
         return it->second;
     }
-    void visit(const Instruction& inst,std::map<Reg,bool>& known) {
+    using Cursors=std::map<Reg,Value>;
+    Value range_argument(Reg id,const Type& type,const Cursors& cursors,const Span& at) {
+        if (auto it=cursors.find(id);it!=cursors.end()) return it->second;
+        const auto& forms=read(id,at);
+        if (forms.size()!=1 || varies(forms.front())) unknown(at,"range bounds and step must be constant");
+        const auto& n=forms.front()[0];
+        if (type.is_big_integer()) return Value::big_integer(n);
+        if (!type.is_fixed_integer() || type.bits>=width ||
+            !(type.is_signed()?n.isSignedIntN(type.bits):n.isIntN(type.bits)))
+            unknown(at,"range argument outside its integer type");
+        return Value::integer(type,n.trunc(type.bits));
+    }
+    bool advance(const Function& callee,const Instruction& inst,Cursors& cursors) {
+        tick();
+        std::vector<Value> args;
+        for (std::size_t i=0;i<inst.operands.size();++i)
+            args.push_back(range_argument(inst.operands[i],callee.parameters[i].type,cursors,inst.span));
+        ExecutionLimits limits;
+        limits.steps=256;
+        try {
+            cursors.emplace(inst.result.id,interpret(module,callee.name,args,limits));
+        } catch (const Diagnostic& d) {
+            // A closed call always traps for these arguments. Replay decides
+            // whether a permitted input actually reaches the assertion.
+            if (d.code=="E_ASSERT") return false;
+            unknown(inst.span,d.code+" while evaluating range");
+        }
+        return true;
+    }
+    void visit(const Instruction& inst,std::map<Reg,bool>& known,Cursors& cursors) {
         const auto& type=inst.result.type;
         const auto& at=inst.span;
+        if (inst.op==Op::Project || inst.op==Op::VariantProject || inst.op==Op::IsVariant) {
+            auto it=cursors.find(inst.operands[0]);
+            if (it==cursors.end()) unknown(at,"unresolved range cursor");
+            const auto& source=it->second;
+            if (inst.op==Op::IsVariant) {
+                known.emplace(inst.result.id,source.bits.getZExtValue()==*inst.index);
+                return;
+            }
+            if (inst.op==Op::VariantProject && source.bits.getZExtValue()!=*inst.variant)
+                unknown(at,"unavailable range payload");
+            const auto& field=source.elements.at(*inst.index);
+            if (type.is_integer()) insert(values[inst.result.id],literal(field));
+            else cursors.emplace(inst.result.id,field);
+            return;
+        }
         if (inst.op==Op::Call) {
             tick();
             const auto& callee=module.function(inst.callee);
@@ -235,38 +299,62 @@ class AffineDomains {
             for (const auto& edge:block.exit.edges)
                 if (!--incoming[edge.target]) ready.push_back(edge.target);
         }
-        auto transfer=[&](const auto& block) -> std::optional<bool> {
+        struct Flow {
+            bool trapped=false;
+            std::optional<bool> branch;
+        };
+        auto transfer=[&](const auto& block,Cursors& cursors) -> Flow {
             std::map<Reg,bool> known;
             for (const auto& inst:block.instructions) {
                 if (++visits>100000) unknown(inst.span,"affine call expansion budget exceeded");
-                visit(inst,known);
+                if (inst.op==Op::Call && range_operation(module.function(inst.callee))) {
+                    if (!advance(module.function(inst.callee),inst,cursors)) return {true,{}};
+                } else visit(inst,known,cursors);
             }
             if (&f!=&fn && block.exit.kind==ExitKind::Return && f.result.is_integer())
                 for (const auto& form:read(*block.exit.value,block.exit.span)) insert(returns,form);
             if (block.exit.kind==ExitKind::Branch && known.contains(*block.exit.value))
-                return known.at(*block.exit.value);
-            return std::nullopt;
+                return {false,known.at(*block.exit.value)};
+            return {};
         };
-        if (ready.size()!=f.blocks.size()) {
+        bool has_cursor=false;
+        for (const auto& block:f.blocks) for (const auto& inst:block.instructions)
+            if (!scalar(inst.result.type)) has_cursor=true;
+        if (has_cursor || ready.size()!=f.blocks.size()) {
             // Keep each loop header's arguments together. Joining successive
             // counter values would lose the exact exit test. Boolean inputs
             // remain unconstrained, so both successors may be necessary.
-            using State=std::pair<BlockId,decltype(values)>;
+            struct State {
+                BlockId block;
+                decltype(values) integers;
+                Cursors cursors;
+                bool operator==(const State&) const = default;
+            };
             const auto inputs=std::move(values);
-            std::vector<State> states{{0,{}}};
+            std::vector<State> states{{0,{},{}}};
             for (std::size_t i=0;i<states.size();++i) {
-                const auto& block=f.blocks[states[i].first];
+                const auto& block=f.blocks[states[i].block];
                 values=inputs;
-                values.insert(states[i].second.begin(),states[i].second.end());
-                auto branch=transfer(block);
+                values.insert(states[i].integers.begin(),states[i].integers.end());
+                auto cursors=states[i].cursors;
+                auto [trapped,branch]=transfer(block,cursors);
+                if (trapped) continue;
                 for (std::size_t k=0;k<block.exit.edges.size();++k) {
                     if (branch && *branch!=(k==0)) continue;
                     const auto& edge=block.exit.edges[k];
                     const auto& params=f.blocks[edge.target].parameters;
-                    State next{edge.target,{}};
-                    for (std::size_t j=0;j<params.size();++j) if (params[j].type.is_integer())
-                        for (const auto& form:read(edge.arguments[j],block.exit.span))
-                            insert(next.second[params[j].id],form);
+                    State next{edge.target,{},{}};
+                    for (std::size_t j=0;j<params.size();++j) {
+                        if (params[j].type.is_integer()) {
+                            for (const auto& form:read(edge.arguments[j],block.exit.span))
+                                insert(next.integers[params[j].id],form);
+                        } else if (!scalar(params[j].type)) {
+                            auto it=cursors.find(edge.arguments[j]);
+                            if (it==cursors.end()) unknown(block.exit.span,"missing range state");
+                            tick();
+                            next.cursors.emplace(params[j].id,it->second);
+                        }
+                    }
                     if (std::find(states.begin(),states.end(),next)!=states.end()) continue;
                     if (states.size()>=512) unknown(block.exit.span,"affine loop state budget exceeded");
                     states.push_back(std::move(next));
@@ -277,7 +365,8 @@ class AffineDomains {
         }
         for (auto id:ready) {
             const auto& block=f.blocks[id];
-            transfer(block);
+            Cursors cursors;
+            transfer(block,cursors);
             for (const auto& edge:block.exit.edges) {
                 const auto& params=f.blocks[edge.target].parameters;
                 for (std::size_t j=0;j<params.size();++j) if (params[j].type.is_integer()) {
@@ -555,9 +644,13 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
             if (!scalar(p.type)) unknown(target.span,"only integer, Bool and Unit inputs are supported");
         for (const auto& block:target.blocks) {
             for (const auto& inst:block.instructions) {
-                if (!scalar(inst.result.type)) unknown(inst.span,"non-scalar operation");
+                if (!scalar(inst.result.type) && inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
+                    unknown(inst.span,"non-scalar operation");
                 switch (inst.op) {
+                case Op::IsVariant: case Op::VariantProject: case Op::Project:
+                    arithmetic=true;break;
                 case Op::Call:
+                    if (range_operation(module.function(inst.callee))) {arithmetic=true;break;}
                     height=std::max(height,1+self(self,module.function(inst.callee),depth+1));
                     if (height>32) unknown(inst.span,"proof call depth exceeds 32");
                     break;

@@ -219,6 +219,70 @@ function sign(x: Int) -> Int:
     check(nested.replace("y += x", "y += x\n            if y == 12345:\n                return -1"),
           "sign", "E_COUNTEREXAMPLE")
 
+    small_range = """function count(n: UInt[4]) -> UInt[4]:
+    ensures result == n
+    var y: UInt[4] = 0
+    for i in range(n):
+        y += 1
+    return y
+"""
+    check(small_range, "count", "PROVED", "exhaustive, 16 admitted of 16")
+    check(small_range.replace("range(n)", "range(0, n, 2)"), "count", "E_COUNTEREXAMPLE", "(2)")
+    # Python supplies the expected weighted sum, independent of MIR cursors.
+    weighted = """function scale(x: Int) -> Int:
+    ensures result == 6 * x
+    var y = 0
+    for i in range(4):
+        y += i * x
+    return y
+"""
+    check(weighted, "scale", "PROVED")
+    for args in [(0, 0, 1), (2, 1, 1), (3, 5, 9), (-5, 6, 3), (9, -3, -2), (-4, 5, -1)]:
+        loop = weighted.replace("range(4)", f"range{args}")
+        expected = sum(range(*args))
+        for delta in (0, 1):
+            check(loop.replace("6 * x", f"({expected + delta}) * x"), "scale",
+                  "E_COUNTEREXAMPLE" if delta else "PROVED")
+    check(weighted.replace("range(4)", "range(x)"), "scale", "E_PROOF_UNKNOWN", "range bounds")
+    check(weighted.replace("range(4)", "range(0, 4, x)"), "scale", "E_PROOF_UNKNOWN", "range bounds")
+    check(weighted.replace("range(4)", "range(10000)"), "scale", "E_PROOF_UNKNOWN", "budget")
+    check(weighted.replace("range(4)", "range(0, 4, 0)"), "scale", "E_COUNTEREXAMPLE", "E_ASSERT")
+    guarded = """function guarded(x: Int) -> Int:
+    requires x != 77
+    ensures result == x
+    if x == 77:
+        for i in range(0, 3, 0):
+            return i
+    return x
+"""
+    check(guarded, "guarded", "PROVED")
+    check(guarded.replace("x != 77", "x != 76"), "guarded", "E_COUNTEREXAMPLE", "(77): E_ASSERT")
+    for args in ("250 as UInt[8], 255, 3", "5 as UInt[8], 0, -3"):
+        check(f"""function edge(x: Int) -> Int:
+    ensures result == 2 * x
+    var y = 0
+    for i in range({args}):
+        y += x
+    return y
+""", "edge", "PROVED")
+    check("""function count(x: Int) -> Int:
+    var y = 0
+    for i in range(3):
+        for j in range(5):
+            if j == 1:
+                continue
+            if j == 4:
+                break
+            y += x
+    return y
+
+function total(x: Int) -> Int:
+    ensures result == 9 * x
+    return count(x)
+""", "total", "PROVED")
+    check(weighted.replace("y += i * x", "y += i * x\n        assert y != 24690"),
+          "scale", "E_COUNTEREXAMPLE", "E_ASSERT")
+
     # All inputs outside this interval fail requires. Python enumeration
     # supplies an independent oracle for roots of either sign and slope.
     for slope in (-7, -3, 0, 2, 5):
