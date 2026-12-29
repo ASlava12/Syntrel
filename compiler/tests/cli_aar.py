@@ -60,6 +60,10 @@ with tempfile.TemporaryDirectory(prefix="Syntrel AAR ") as temp:
     jars = []
     for name, path, entry in [
         ("MathCore", "examples/working/fixed_add.lsyn", "add"),
+        ("WordCore", "compiler/tests/fixtures/ios/numbers.lsyn", "identity"),
+        ("MixedCore", "compiler/tests/fixtures/ios/numbers.lsyn", "mixed"),
+        ("ReadyCore", "compiler/tests/fixtures/ios/numbers.lsyn", "ready"),
+        ("FloatCore", "compiler/tests/fixtures/ios/numbers.lsyn", "half"),
         ("Depth_Core", "compiler/tests/fixtures/ios/numbers.lsyn", "depth"),
         ("FrameCore", "examples/edge/http/websocket/portable.lsyn", "inspect"),
     ]:

@@ -54,11 +54,11 @@ void run(const std::vector<std::string>& args) {
         throw Diagnostic("E_LINK","mobile build failed in "+args.front());
 }
 
-void slice(const VerifiedModule& module,std::string_view entry,const fs::path& kit,
+NativeEntry slice(const VerifiedModule& module,std::string_view entry,const fs::path& kit,
            const fs::path& work,const std::string& name,const char* profile,const fs::path& library) {
     NativeOptions options;
     options.target=objects::resolve(profile);
-    const auto artifact=emit_guarded_object(module,entry,options);
+    auto artifact=emit_guarded_object(module,entry,options);
     const auto& abi=artifact.entry;
     if (abi.io_runtime || abi.files_runtime || abi.task_runtime || abi.capture_runtime || abi.tcp_runtime)
         throw Diagnostic("E_TARGET","mobile library entry cannot use console, files, tasks, processes or TCP");
@@ -97,6 +97,7 @@ void slice(const VerifiedModule& module,std::string_view entry,const fs::path& k
     if (abi.list_runtime) {args.emplace_back("-DSYN_LIST"); source("list.cpp"); source("list_wire.cpp");}
     if (abi.float_runtime) {source("float.cpp"); source("float_power.cpp"); source("float_text.cpp");}
     run(args);
+    return std::move(artifact.entry);
 }
 
 void package_android(const VerifiedModule& module,std::string_view entry,const fs::path& kit,
@@ -106,6 +107,15 @@ void package_android(const VerifiedModule& module,std::string_view entry,const f
     const auto root=work/"aar",classes=work/"classes",source=work/(name+".java");
     fs::create_directories(root);
     fs::create_directories(classes);
+    NativeEntry abi;
+    for (auto [profile,folder]:{std::pair{"android-arm64","arm64-v8a"},std::pair{"android-x64","x86_64"},
+                             std::pair{"android-386","x86"},std::pair{"android-arm","armeabi-v7a"}}) {
+        if (objects::resolve(profile)==profile)
+            throw Diagnostic("E_TARGET","Android AAR requires LLVM support for ARM, AArch64 and X86");
+        auto dir=root/"jni"/folder;
+        fs::create_directories(dir);
+        abi=slice(module,entry,kit,work,name,profile,dir/("libsyntrel_"+name+".so"));
+    }
     std::ostringstream java;
     java<<"package org.syntrel;\npublic final class "<<name<<" {\n"
         <<"  private "<<name<<"() {}\n"
@@ -115,7 +125,8 @@ void package_android(const VerifiedModule& module,std::string_view entry,const f
         <<", BAD_ARGUMENT="<<SYNTREL_BAD_ARGUMENT<<", OUTPUT_SIZE="<<SYNTREL_OUTPUT_SIZE
         <<", STACK_LIMIT="<<SYNTREL_STACK_LIMIT<<";\n"
         <<"  public static native int call(byte[] input, byte[] output);\n"
-        <<"  public static native int limited(byte[] input, byte[] output, long steps, long depth, int[] site);\n}\n";
+        <<"  public static native int limited(byte[] input, byte[] output, long steps, long depth, int[] site);\n"
+        <<java_scalars(abi,name)<<"}\n";
     write_file(source,java.str());
     write_file(root/"AndroidManifest.xml",
         "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"org.syntrel."+name+"\">"
@@ -124,14 +135,6 @@ void package_android(const VerifiedModule& module,std::string_view entry,const f
     write_file(root/"R.txt","");
     run({*javac,"--release","8","-Xlint:-options","-proc:none","-d",classes.string(),source.string()});
     run({*jar,"cMf",(root/"classes.jar").string(),"-C",classes.string(),"."});
-    for (auto [profile,abi]:{std::pair{"android-arm64","arm64-v8a"},std::pair{"android-x64","x86_64"},
-                             std::pair{"android-386","x86"},std::pair{"android-arm","armeabi-v7a"}}) {
-        if (objects::resolve(profile)==profile)
-            throw Diagnostic("E_TARGET","Android AAR requires LLVM support for ARM, AArch64 and X86");
-        auto dir=root/"jni"/abi;
-        fs::create_directories(dir);
-        slice(module,entry,kit,work,name,profile,dir/("libsyntrel_"+name+".so"));
-    }
     const auto archive=work/"library.aar";
     run({*jar,"cMf",archive.string(),"-C",root.string(),"."});
     std::error_code ec;
@@ -140,11 +143,11 @@ void package_android(const VerifiedModule& module,std::string_view entry,const f
 }
 
 #ifdef __APPLE__
-void metadata(const fs::path& dir,const std::string& name,bool simulator) {
+void metadata(const fs::path& dir,const std::string& name,bool simulator,const NativeEntry& abi) {
     fs::create_directories(dir/"Headers");
     fs::create_directories(dir/"Modules");
     std::ostringstream header;
-    header<<"#pragma once\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+    header<<"#pragma once\n#include <stdbool.h>\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
           <<"enum { "<<name<<"_OK = "<<SYNTREL_OK<<", "<<name<<"_OVERFLOW = "<<SYNTREL_OVERFLOW
           <<", "<<name<<"_STEP_LIMIT = "<<SYNTREL_STEP_LIMIT<<", "<<name<<"_DEPTH_LIMIT = "<<SYNTREL_DEPTH_LIMIT
           <<", "<<name<<"_BAD_ARGUMENT = "<<SYNTREL_BAD_ARGUMENT<<", "<<name<<"_OUTPUT_SIZE = "<<SYNTREL_OUTPUT_SIZE
@@ -155,7 +158,7 @@ void metadata(const fs::path& dir,const std::string& name,bool simulator) {
               <<"(const uint8_t *input, uint64_t size, uint8_t *output, uint64_t capacity, "
               <<(limited?"uint64_t steps, uint64_t depth, ":"")<<"uint32_t *site);\n";
     }
-    header<<"#ifdef __cplusplus\n}\n#endif\n";
+    header<<ios_scalars(abi,name)<<"#ifdef __cplusplus\n}\n#endif\n";
     write_file(dir/"Headers"/(name+".h"),header.str());
     write_file(dir/"Modules/module.modulemap","framework module "+name+" {\n  umbrella header \""+name+".h\"\n  export *\n}\n");
     auto identifier=name;
@@ -186,9 +189,10 @@ void package_mobile(bool android,const VerifiedModule& module,std::string_view e
         throw Diagnostic("E_IO","XCFramework destination already exists");
 #ifdef __APPLE__
     const auto device=work/"device"/(name+".framework"),sim=work/"simulator"/(name+".framework");
-    metadata(device,name,false);
-    metadata(sim,name,true);
-    slice(module,entry,kit,work,name,"ios-arm64",device/name);
+    fs::create_directories(device);
+    const auto abi=slice(module,entry,kit,work,name,"ios-arm64",device/name);
+    metadata(device,name,false,abi);
+    metadata(sim,name,true,abi);
     slice(module,entry,kit,work,name,"ios-simulator-arm64",work/"arm64");
     slice(module,entry,kit,work,name,"ios-simulator-x64",work/"x64");
     run({"/usr/bin/lipo","-create",(work/"arm64").string(),(work/"x64").string(),"-output",(sim/name).string()});

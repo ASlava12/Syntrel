@@ -46,6 +46,7 @@ with tempfile.TemporaryDirectory(prefix="iOS Syntrel ") as directory:
     work = Path(directory)
     paths = []
     for name, src, entry in [
+        ("MixedCore", numbers, "mixed"), ("ReadyCore", numbers, "ready"),
         ("MathCore", examples / "working/fixed_add.lsyn", "add"),
         ("FrameCore", examples / "edge/http/websocket/portable.lsyn", "inspect"),
         ("BigCore", numbers, "twice"), ("FloatCore", numbers, "half"),
@@ -71,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix="iOS Syntrel ") as directory:
             flags += ["-F", pair[sim], "-Xlinker", "-rpath", "-Xlinker",
                       "@executable_path/" + str(pair[sim].relative_to(work))]
         run("xcrun", "--sdk", sdk, "swiftc", "-target", target, *flags,
-            examples / "portable/ios.swift", examples / "portable/ContentView.swift",
+            examples / "portable/ContentView.swift",
             fixtures / "main.swift", "-o", binary)
         if sim and args.simulator and arch == platform.machine():
             result = run("xcrun", "simctl", "spawn", args.simulator, binary)

@@ -5,14 +5,17 @@ import BigCore
 import BlobCore
 import FloatCore
 
-let sum = try add(20, 22)
-precondition(sum == 42)
-do {
-    _ = try add(Int32.max, 1)
-    fatalError("missing overflow")
-} catch let failure as SyntrelError {
-    precondition(failure.code == MathCore_OVERFLOW && failure.site != 0)
-}
+import MixedCore
+import ReadyCore
+
+let sum = MathCore_evaluate(20, 22)
+precondition(sum.status == MathCore_OK && sum.value == 42 && sum.site == 0)
+let failure = MathCore_evaluate(Int32.max, 1)
+precondition(failure.status == MathCore_OVERFLOW && failure.site != 0)
+let mixed = MixedCore_evaluate(true, -128, -12345, -4294967297, 255, 65535, UInt32.max, UInt64.max, 1.5)
+precondition(mixed.status == MixedCore_OK && mixed.value == UInt64.max)
+precondition(ReadyCore_evaluate().value)
+precondition(FloatCore_evaluate(3.0).value == 1.5)
 var site: UInt32 = 0
 let args: [UInt8] = [20,0,0,0,22,0,0,0]
 var output: [UInt8] = [42,0,0,0]

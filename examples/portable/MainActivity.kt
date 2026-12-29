@@ -4,8 +4,6 @@ import android.app.Activity
 import android.os.Bundle
 import android.text.InputType
 import android.widget.*
-import java.nio.ByteBuffer
-import java.nio.ByteOrder.LITTLE_ENDIAN
 import org.syntrel.MathCore
 
 class MainActivity : Activity() {
@@ -39,12 +37,11 @@ class MainActivity : Activity() {
     }
 
     private fun add(x: Int, y: Int): String {
-        val input = ByteBuffer.allocate(8).order(LITTLE_ENDIAN).putInt(x).putInt(y).array()
-        val output = ByteArray(4)
-        return when (val status = MathCore.call(input, output)) {
-            MathCore.OK -> ByteBuffer.wrap(output).order(LITTLE_ENDIAN).int.toString()
+        val sum = MathCore.evaluate(x, y)
+        return when (sum.status) {
+            MathCore.OK -> sum.value.toString()
             MathCore.OVERFLOW -> "Int32 overflow"
-            else -> "Syntrel error $status"
+            else -> "Syntrel error ${sum.status}"
         }
     }
 }

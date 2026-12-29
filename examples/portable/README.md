@@ -76,7 +76,15 @@ Android NDK (проверено с r28c), JDK 17 или 21 с `javac` и `jar` �
    приложение. На экране появится `42`. Введите `2147483647` и `1`,
    нажмите **Add with Syntrel**. Ожидается `Int32 overflow`.
 
-В Kotlin и Java метод `MathCore.call(input, output)` принимает два разных
+Для сложения достаточно типизированного вызова
+
+```kotlin
+val sum = MathCore.evaluate(20, 22)
+if (sum.status == MathCore.OK) println(sum.value)
+```
+
+[Таблица типов](#типы-мобильных-функций) описывает доступные сигнатуры.
+Для ручной работы с буферами метод `MathCore.call(input, output)` принимает два разных
 массива байтов. В этом примере вход содержит два Int32 подряд, выход
 занимает четыре байта. Порядок байтов — от младшего к старшему.
 Читайте результат только при статусе `MathCore.OK`. При ошибке содержимое
@@ -92,7 +100,7 @@ Android NDK (проверено с r28c), JDK 17 или 21 с `javac` и `jar` �
 python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emulator-5554
 ```
 
-Без `--emulator` тест собирает три AAR, проверяет четыре архитектуры
+Без `--emulator` тест собирает семь AAR, проверяет четыре архитектуры
 в каждом архиве и компилирует Java-клиент без обращения к устройствам.
 Как и в iOS, доступны вычислительные функции без консоли, файлов,
 задач, запуска процессов и TCP. Долгие вызовы выполняйте вне потока UI.
@@ -118,13 +126,38 @@ python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emul
    MathCore.xcframework в раздел Frameworks, Libraries, and Embedded Content
    цели приложения. Выберите Embed & Sign для этой динамической библиотеки.
 
-3. Добавьте [ios.swift](ios.swift) в цель приложения и замените исходный
-   ContentView.swift содержимым [примера](ContentView.swift). В установленном
-   SDK оба файла и fixed_add.lsyn находятся в share/syntrel/examples/portable.
+3. Замените ContentView.swift содержимым [примера](ContentView.swift).
+   В установленном SDK он и fixed_add.lsyn находятся в share/syntrel/examples/portable.
 
 4. Выберите симулятор iPhone и нажмите Run. Начальные значения 20 и 22
    дадут 42. Введите 2147483647 и 1, чтобы увидеть ошибку переполнения.
-   Для другого экрана можно использовать тот же вызов `try add(x, y)`.
+   На другом экране можно вызвать ту же функцию
+
+   ```swift
+   import MathCore
+   let sum = MathCore_evaluate(20, 22)
+   if sum.status == MathCore_OK { print(sum.value) }
+   ```
+
+### Типы мобильных функций
+
+Когда все аргументы и результат входят в таблицу, компилятор автоматически
+добавляет `evaluate`. Порядок параметров совпадает с исходной функцией.
+Можно вызывать и функции без аргументов. Объект результата содержит
+`status`, `value` и `site`. Читайте `value` только при успешном статусе.
+При ошибке `site` содержит номер места ошибки или ноль, если место неизвестно.
+
+| Syntrel | Kotlin | Swift |
+|---|---|---|
+| Bool | Boolean | Bool |
+| Int[8], Int[16], Int[32], Int[64] | Byte, Short, Int, Long | Int8, Int16, Int32, Int64 |
+| UInt[8], UInt[16], UInt[32], UInt[64] | Int, Int, Long, java.math.BigInteger | UInt8, UInt16, UInt32, UInt64 |
+| Float[32], Float[64] | Float, Double | Float, Double |
+
+В Android проверка беззнакового аргумента до вызова Syntrel выдаёт
+`IllegalArgumentException` при выходе за диапазон. Для сигнатур длиннее
+255 слотов JVM и типов вне таблицы используйте вызовы через буферы.
+Один Long или Double занимает два слота JVM, BigInteger занимает один.
 
 ### Своя функция
 

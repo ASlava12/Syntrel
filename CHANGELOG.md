@@ -447,6 +447,7 @@
 - Добавлены варианты build для macos-arm64, macos-x64 и macos-universal. Один исполняемый файл можно запускать на Apple Silicon и Intel (ADR 826).
 - Добавлена команда build-xcframework для вызова вычислительных функций Syntrel из Swift. В SDK включён пример приложения SwiftUI (ADR 827).
 - Добавлена команда build-aar для вызова функций Syntrel из Kotlin и Java. В SDK включён пример Android Activity (ADR 828).
+- Для скалярных функций в AAR и XCFramework появился типизированный вызов evaluate. Примеры Kotlin и SwiftUI используют его без ручной упаковки байтов (ADR 829).
 
 ## 0.3.2 · 25 декабря 2026
 

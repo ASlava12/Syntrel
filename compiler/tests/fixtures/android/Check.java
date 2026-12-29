@@ -1,5 +1,10 @@
 import java.util.Arrays;
 import org.syntrel.MathCore;
+import org.syntrel.MixedCore;
+import org.syntrel.WordCore;
+import org.syntrel.ReadyCore;
+import org.syntrel.FloatCore;
+import java.math.BigInteger;
 import org.syntrel.Depth_Core;
 import org.syntrel.FrameCore;
 
@@ -9,6 +14,30 @@ public class Check {
     }
 
     public static void main(String[] args) {
+        MathCore.Outcome result = MathCore.evaluate(20, 22);
+        check(result.status == MathCore.OK && result.site == 0 && result.value == 42);
+        result = MathCore.evaluate(Integer.MAX_VALUE, 1);
+        check(result.status == MathCore.OVERFLOW && result.site != 0);
+        check(ReadyCore.evaluate().value);
+        check(FloatCore.evaluate(3.0).value == 1.5);
+        BigInteger max = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+        MixedCore.Outcome mixed = MixedCore.evaluate(true, (byte)-128, (short)-12345, -4294967297L,
+                                                    255, 65535, 4294967295L, max, 1.5f);
+        check(mixed.status == MixedCore.OK && max.equals(mixed.value));
+        try {
+            MixedCore.evaluate(true, (byte)0, (short)0, 0, 0, 0, 0, max.add(BigInteger.ONE), 0);
+            throw new AssertionError("UInt64 truncation");
+        } catch (IllegalArgumentException expected) {}
+        for (long word : new long[]{0L, 2147483647L, 2147483648L, 4294967295L}) {
+            WordCore.Outcome bits = WordCore.evaluate(word);
+            check(bits.status == WordCore.OK && bits.value == word);
+        }
+        for (long invalid : new long[]{-1L, 4294967296L}) {
+            try {
+                WordCore.evaluate(invalid);
+                throw new AssertionError("UInt32 truncation");
+            } catch (IllegalArgumentException expected) {}
+        }
         byte[] sum = {20,0,0,0,22,0,0,0};
         byte[] output = new byte[4];
         int[] site = {0};

@@ -182,6 +182,8 @@ syntrel run examples/working/sequences.lsyn first ''
 
 `build-component` собирает выбранную функцию и её достижимые зависимости в загружаемую библиотеку. [`check-component`](implementation.md#проверка-готового-компонента-без-загрузки-adr-257) сверяет её контракт с ожидаемой функцией без загрузки библиотеки. `run-component` вызывает её через проверяемый ABI. [Пример и политики выгрузки](implementation.md#загружаемые-aot-компоненты-adr-150)
 
+Для [скалярных сигнатур](../examples/portable/README.md#типы-мобильных-функций) обе мобильные сборки автоматически создают типизированный вызов. Например, `MathCore.evaluate(20, 22)` в Kotlin и `MathCore_evaluate(20, 22)` в Swift возвращают объект с полями `status`, `value` и `site`.
+
 Команда `syntrel build-aar examples/working/fixed_add.lsyn add MathCore.aar` собирает библиотеку для Android API 24 и выше. [Пример Kotlin](../examples/portable/README.md#приложение-android-на-kotlin) показывает подключение AAR через Gradle и обработку переполнения.
 
 Команда `syntrel build-xcframework examples/working/fixed_add.lsyn add MathCore.xcframework` собирает библиотеку для iOS. [Пример SwiftUI](../examples/portable/README.md#приложение-ios-на-swiftui) показывает подключение к Xcode и обработку ошибок.
