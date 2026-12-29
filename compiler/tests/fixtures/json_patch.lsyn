@@ -1,0 +1,49 @@
+from std import json
+from std.json import PatchError, PatchFailure
+
+function check(before: Text, ops: Text, after: Text) -> Result[Unit]:
+    effects []
+    val target = json.decode(before)?
+    val patch = json.decode(ops)?
+    val result = json.apply_patch(target, patch)?.ok_or("removed")?
+    assert json.encode(result)? == after
+    assert json.equivalent(result, json.decode(after)?)
+    assert json.encode(target)? == before
+    return Ok(())
+
+@entry
+function main() -> Result[Unit]:
+    check("[1,2,3]", "[{\"op\":\"move\",\"from\":\"/0\",\"path\":\"/2\"}]", "[2,3,1]")?
+    check("[{},[0],[]]", "[{\"op\":\"add\",\"path\":\"/1/0\",\"value\":[2]},{\"op\":\"add\",\"path\":\"/1/-\",\"value\":null}]", "[{},[[2],0,null],[]]")?
+    check("{\"a/b\":{\"~\":2}}", "[{\"op\":\"replace\",\"path\":\"/a~1b/~0\",\"value\":null}]", "{\"a/b\":{\"~\":null}}")?
+    check("{\"a\":{},\"b\":[]}", "[{\"op\":\"copy\",\"from\":\"\",\"path\":\"/a/x\"}]", "{\"a\":{\"x\":{\"a\":{},\"b\":[]}},\"b\":[]}")?
+    check("{\"a\":1,\"b\":[2]}", "[{\"op\":\"remove\",\"path\":\"/a\"},{\"op\":\"move\",\"from\":\"/b\",\"path\":\"\"}]", "[2]")?
+    check("{\"\":1}", "[{\"op\":\"add\",\"path\":\"/\",\"value\":3,\"extra\":false}]", "{\"\":3}")?
+    check("0", "[{\"op\":\"remove\",\"path\":\"\"},{\"op\":\"add\",\"path\":\"\",\"value\":null}]", "null")?
+    check("{}", "[{\"op\":\"replace\",\"path\":\"\",\"value\":[1e400]}]", "[1e400]")?
+    check("{\"a\":1,\"b\":-0}", "[{\"op\":\"test\",\"path\":\"\",\"value\":{\"b\":0.0,\"a\":100e-2}}]", "{\"a\":1,\"b\":-0}")?
+    val root = json.decode("{\"a\":[1,2],\"b\":{}}")?
+    val child = root.field("a").ok_or("missing")?
+    val add = json.decode("[{\"op\":\"add\",\"path\":\"/2\",\"value\":3}]")?
+    assert json.encode(json.apply_patch(child, add)?)? == "[1,2,3]"
+    assert json.apply_patch(root, json.decode("[{\"op\":\"remove\",\"path\":\"\"}]")?)? == None
+    assert json.apply_patch(root, root) == Err(PatchError.ExpectedArray)
+    val fail = json.decode("[{\"op\":\"remove\",\"path\":\"/b\"},{\"op\":\"test\",\"path\":\"/a/0\",\"value\":false}]")?
+    assert json.apply_patch(root, fail) == Err(PatchError.Operation(1, PatchFailure.TestFailed))
+    assert root.field("b").is_some()
+    val move = json.decode("[{\"op\":\"move\",\"from\":\"/a\",\"path\":\"/a/0\"}]")?
+    assert json.apply_patch(root, move) == Err(PatchError.Operation(0, PatchFailure.InvalidMove))
+    val dup = json.decode("[{\"op\":\"copy\",\"from\":\"/a\",\"path\":\"/b\"}]")?
+    assert json.apply_patch(root, dup, max_nodes = 4) == Err(PatchError.TargetTooLarge)
+    assert json.apply_patch(root, dup, max_nodes = 6) == Err(PatchError.Operation(0, PatchFailure.NodeLimit))
+    assert json.apply_patch(root, dup, max_nodes = 7).is_ok()
+    for path in ["/a/-", "/a/2", "/a/01", "/a/0/z", "/missing", "bad", "/~3"]:
+        val raw = "[{\"op\":\"remove\",\"path\":\"" + path + "\"}]"
+        assert json.apply_patch(root, json.decode(raw)?).is_err()
+    for raw in ["[null]", "[{}]", "[{\"op\":\"bad\",\"path\":\"\"}]", "[{\"op\":\"add\",\"path\":\"\"}]", "[{\"op\":\"copy\",\"path\":\"\"}]", "[{\"op\":\"replace\",\"path\":3,\"value\":1}]"]:
+        assert json.apply_patch(root, json.decode(raw)?).is_err()
+    assert json.equivalent(json.decode("10e-1000000000000000000000")?, json.decode("1e-999999999999999999999")?)
+    assert not json.equivalent(json.decode("1e400")?, json.decode("1.1e400")?)
+    assert not json.equivalent(json.decode("9007199254740993")?, json.decode("9007199254740992")?)
+    assert not json.equivalent(json.decode("[1,2]")?, json.decode("[2,1]")?)
+    return Ok(())

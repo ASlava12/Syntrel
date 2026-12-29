@@ -867,6 +867,8 @@ endif()
 if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_json_arrays COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_arrays.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_json_patch COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_patch.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_json_merge COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_merge.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_json_document COMMAND "${Python3_EXECUTABLE}"
@@ -922,7 +924,7 @@ if(UNIX AND Python3_Interpreter_FOUND)
     set_tests_properties(cli_json_files PROPERTIES TIMEOUT 180)
     add_test(NAME cli_json_byte_binding COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_byte_binding.py" "$<TARGET_FILE:syntrel>")
-    set_tests_properties(cli_json_arrays cli_json_document cli_json_merge PROPERTIES TIMEOUT 120)
+    set_tests_properties(cli_json_arrays cli_json_document cli_json_merge cli_json_patch PROPERTIES TIMEOUT 120)
     set_tests_properties(cli_json_strings cli_json_bytes cli_json_byte_binding PROPERTIES TIMEOUT 180)
 endif()
 

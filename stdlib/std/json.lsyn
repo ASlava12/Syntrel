@@ -312,10 +312,10 @@ function merge_members(borrow target: Document, original: Option[UInt[64]], borr
     return jobs
 
 # Rebase the contiguous subtree in one pass. Its root now belongs to parent.
-function copy_member(inout nodes: List[Entry], borrow source: Document, start: UInt[64], parent: UInt[64]):
+function copy_member(inout nodes: List[Entry], borrow source: Document, start: UInt[64], parent: UInt[64], key: Text):
     val base = nodes.length()
     val root = source.nodes[start]
-    nodes.append(Entry(root.key, root.key_offset, root.offset, root.value, parent, base + (root.after - start)))
+    nodes.append(Entry(key, root.key_offset, root.offset, root.value, parent, base + (root.after - start)))
     for i in range(start + 1, root.after):
         val node = source.nodes[i]
         nodes.append(Entry(node.key, node.key_offset, node.offset, node.value, base + (node.parent - start), base + (node.after - start)))
@@ -332,9 +332,9 @@ public function merge_patch(target: Document, patch: Document) -> Document:
         match jobs.remove_at(jobs.length() - 1):
             case MergeJob.Copy(updated, index, parent):
                 if updated:
-                    copy_member(inout nodes, patch, index, parent)
+                    copy_member(inout nodes, patch, index, parent, patch.nodes[index].key)
                 else:
-                    copy_member(inout nodes, target, index, parent)
+                    copy_member(inout nodes, target, index, parent, target.nodes[index].key)
             case MergeJob.Object(original, change, parent):
                 val index = nodes.length()
                 val node = patch.nodes[change]
@@ -480,6 +480,260 @@ extend Document:
         effects []
         val compiled = pointer(path)?
         return Ok(compiled.get(self))
+
+# Decimal coefficient and scale from a validated token. Keep the explicit
+# exponent as digits so even very long exponents require no big powers.
+struct DecimalParts:
+    negative: Bool
+    coefficient: Bytes
+    shift: Int
+    exponent: Bytes
+    sign: Int
+
+function decimal_parts(raw: Text) -> DecimalParts:
+    val data = raw.encode_utf8()
+    val size = data.byte_length()
+    val negative = data[0] == 45
+    var i: UInt[64] = 0
+    if negative:
+        i += 1
+    val start = i
+    i = data.skip_any(b"0123456789", i)
+    var coefficient = data[start:i]
+    var shift: Int = 0
+    if i < size and data[i] == 46:
+        val first = i + 1
+        i = data.skip_any(b"0123456789", first)
+        coefficient = coefficient + data[first:i]
+        shift = -((i - first) as Int)
+    val first = coefficient.skip_any(b"0", 0)
+    var last = coefficient.byte_length()
+    while last > first and coefficient[last - 1] == 48:
+        last -= 1
+        shift += 1
+    var sign: Int = 1
+    if i < size:
+        i += 1
+        if data[i] == 45:
+            sign = -1
+            i += 1
+        elif data[i] == 43:
+            i += 1
+    return DecimalParts(negative, coefficient[first:last], shift, data[i:], sign)
+
+function same_number(left: Text, right: Text) -> Bool:
+    if left == right:
+        return true
+    val a = decimal_parts(left)
+    val b = decimal_parts(right)
+    if a.coefficient != b.coefficient:
+        return false
+    if a.coefficient.is_empty():
+        return true
+    if a.negative != b.negative:
+        return false
+    # Compare (shift + exponent) by subtracting one decimal column at a time.
+    var carry = a.shift - b.shift
+    var i = a.exponent.byte_length()
+    var j = b.exponent.byte_length()
+    while i > 0 or j > 0:
+        if i > 0:
+            i -= 1
+            carry += a.sign * ((a.exponent[i] - 48) as Int)
+        if j > 0:
+            j -= 1
+            carry -= b.sign * ((b.exponent[j] - 48) as Int)
+        if carry % 10 != 0:
+            return false
+        carry = carry // 10
+    return carry == 0
+
+function object_keys(borrow doc: Document, root: UInt[64]) -> List[(Text, UInt[64])]:
+    var keys: List[(Text, UInt[64])] = []
+    var i = root + 1
+    while i < doc.nodes[root].after:
+        keys.append((doc.nodes[i].key, i))
+        i = doc.nodes[i].after
+    return sorted_with(keys, (a, b) => a[0] < b[0])
+
+## JSON value equality ignores object member order and number spelling.
+public function equivalent(left: Document, right: Document) -> Bool:
+    effects []
+    var pending = [(left.index, right.index)]
+    while not pending.is_empty():
+        val (i, j) = pending.remove_at(pending.length() - 1)
+        val a = left.nodes[i]
+        val b = right.nodes[j]
+        if a.after - i != b.after - j:
+            return false
+        match (a.value, b.value):
+            case (Value.Number(x), Value.Number(y)):
+                if not same_number(x, y):
+                    return false
+            case (Value.Object, Value.Object):
+                val first = object_keys(left, i)
+                val second = object_keys(right, j)
+                if first.length() != second.length():
+                    return false
+                for pos in range(0 as UInt[64], first.length()):
+                    if first[pos][0] != second[pos][0]:
+                        return false
+                    pending.append((first[pos][1], second[pos][1]))
+            case (Value.Array, Value.Array):
+                var x = i + 1
+                var y = j + 1
+                while x < a.after and y < b.after:
+                    pending.append((x, y))
+                    x = left.nodes[x].after
+                    y = right.nodes[y].after
+                if x != a.after or y != b.after:
+                    return false
+            case _:
+                if a.value != b.value:
+                    return false
+    return true
+
+public enum PatchFailure:
+    InvalidOperation
+    InvalidMember(name: Text)
+    InvalidPointer(name: Text, reason: PointerError)
+    MissingSource
+    MissingTarget
+    InvalidMove
+    TestFailed
+    NodeLimit
+
+public enum PatchError:
+    ExpectedArray
+    TargetTooLarge
+    Operation(index: UInt[64], reason: PatchFailure)
+
+# Splice a whole subtree into [first, stop). Rebase both surrounding spans
+# relative to the selected root. Only the parent's ancestors grow at an
+# insertion boundary, never the sibling ending immediately before first.
+function splice(borrow doc: Document, parent: UInt[64], key: Text, first: UInt[64], stop: UInt[64], value: Option[Document], limit: UInt[64]) -> Result[Document, PatchFailure]:
+    val root = doc.index
+    val removed = stop - first
+    var added: UInt[64] = 0
+    if case Some(item) = value:
+        added = item.nodes[item.index].after - item.index
+    val kept = doc.nodes[root].after - root - removed
+    if kept > limit or added > limit - kept:
+        return Err(PatchFailure.NodeLimit)
+    var nodes: List[Entry] = []
+    for i in range(root, first):
+        val node = doc.nodes[i]
+        var after = node.after - root
+        if i <= parent and node.after > parent:
+            after = after - removed + added
+        if i == root:
+            nodes.append(Entry("", 0, node.offset, node.value, 0, after))
+        else:
+            nodes.append(Entry(node.key, node.key_offset, node.offset, node.value, node.parent - root, after))
+    if case Some(item) = value:
+        copy_member(inout nodes, item, item.index, parent - root, key)
+    for i in range(stop, doc.nodes[root].after):
+        val node = doc.nodes[i]
+        var owner = node.parent - root
+        if node.parent >= stop:
+            owner = owner - removed + added
+        nodes.append(Entry(node.key, node.key_offset, node.offset, node.value, owner, node.after - root - removed + added))
+    return Ok(Document(nodes, 0))
+
+function edit(current: Option[Document], path: Pointer, value: Option[Document], adding: Bool, limit: UInt[64]) -> Result[Option[Document], PatchFailure]:
+    if path.steps.is_empty():
+        if not adding and current.is_none():
+            return Err(PatchFailure.MissingTarget)
+        if case Some(item) = value:
+            if item.nodes[item.index].after - item.index > limit:
+                return Err(PatchFailure.NodeLimit)
+            return Ok(Some(item.detached()))
+        return Ok(None)
+    val doc = current.ok_or(PatchFailure.MissingTarget)?
+    val last = path.steps.length() - 1
+    val parent = Pointer(path.steps[:last]).get(doc).ok_or(PatchFailure.MissingTarget)?
+    val (key, index) = path.steps[last]
+    val end = doc.nodes[parent.index].after
+    var first = parent.index + 1
+    var stop = end
+    var name = ""
+    if parent.value() == Value.Object:
+        name = key
+        while first < end and doc.nodes[first].key != key:
+            first = doc.nodes[first].after
+        if first < end:
+            stop = doc.nodes[first].after
+    elif parent.value() == Value.Array:
+        if adding and key == "-":
+            first = end
+        else:
+            var count = index.ok_or(PatchFailure.MissingTarget)?
+            while count > 0 and first < end:
+                first = doc.nodes[first].after
+                count -= 1
+            if count > 0:
+                return Err(PatchFailure.MissingTarget)
+        if adding:
+            stop = first
+        elif first < end:
+            stop = doc.nodes[first].after
+    else:
+        return Err(PatchFailure.MissingTarget)
+    if first == end and not adding:
+        return Err(PatchFailure.MissingTarget)
+    return Ok(Some(splice(doc, parent.index, name, first, stop, value, limit)?))
+
+function patch_pointer(operation: Document, name: Text) -> Result[Pointer, PatchFailure]:
+    val path = operation.field_text(name).ok_or(PatchFailure.InvalidMember(name))?
+    return pointer(path).map_error(reason => PatchFailure.InvalidPointer(name, reason))
+
+function apply_operation(current: Option[Document], operation: Document, limit: UInt[64]) -> Result[Option[Document], PatchFailure]:
+    val op = operation.field_text("op").ok_or(PatchFailure.InvalidOperation)?
+    val path = patch_pointer(operation, "path")?
+    if op == "remove":
+        return edit(current, path, None, false, limit)
+    if op == "add" or op == "replace" or op == "test":
+        val value = operation.field("value").ok_or(PatchFailure.InvalidMember("value"))?
+        if op == "test":
+            val doc = current.ok_or(PatchFailure.MissingTarget)?
+            val found = path.get(doc).ok_or(PatchFailure.MissingTarget)?
+            if not equivalent(found, value):
+                return Err(PatchFailure.TestFailed)
+            return Ok(current)
+        return edit(current, path, Some(value), op == "add", limit)
+    if op == "copy" or op == "move":
+        val source = patch_pointer(operation, "from")?
+        val doc = current.ok_or(PatchFailure.MissingSource)?
+        val item = source.get(doc).ok_or(PatchFailure.MissingSource)?
+        if op == "copy":
+            return edit(current, path, Some(item), true, limit)
+        val n = source.steps.length()
+        if path.steps.length() > n and path.steps[:n] == source.steps:
+            return Err(PatchFailure.InvalidMove)
+        if source == path:
+            return Ok(current)
+        val rest = edit(current, source, None, false, limit)?
+        return edit(rest, path, Some(item), true, limit)
+    return Err(PatchFailure.InvalidOperation)
+
+## Apply RFC 6902 operations in order. None means the root was removed.
+## A failure reports the zero-based operation index and exposes no partial result.
+public function apply_patch(target: Document, patch: Document, max_nodes: UInt[64] = UNLIMITED) -> Result[Option[Document], PatchError]:
+    effects []
+    if patch.value() != Value.Array:
+        return Err(PatchError.ExpectedArray)
+    if target.nodes[target.index].after - target.index > max_nodes:
+        return Err(PatchError.TargetTooLarge)
+    var current = Some(target)
+    var index: UInt[64] = 0
+    for (_, operation) in patch:
+        match apply_operation(current, operation, max_nodes):
+            case Err(reason):
+                return Err(PatchError.Operation(index, reason))
+            case Ok(next):
+                current = next
+        index += 1
+    return Ok(current)
 
 # Walk the selected preorder interval. Only validated Document nodes can
 # supply verbatim number tokens. All names and string values are escaped.
