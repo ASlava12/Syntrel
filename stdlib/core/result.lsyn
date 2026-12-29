@@ -3,17 +3,21 @@ extend[T, E] Result[T, E]:
     ## Test for Ok without inspecting the payload.
     function is_ok(self: Self) -> Bool:
         match self:
-            case Ok(_):
+            case Ok(payload):
+                ignore payload
                 return true
-            case Err(_):
+            case Err(payload):
+                ignore payload
                 return false
 
     ## Test for Err without inspecting the payload.
     function is_err(self: Self) -> Bool:
         match self:
-            case Ok(_):
+            case Ok(payload):
+                ignore payload
                 return false
-            case Err(_):
+            case Err(payload):
+                ignore payload
                 return true
 
     ## Keep Ok as Some and discard the error on Err.
@@ -21,13 +25,15 @@ extend[T, E] Result[T, E]:
         match self:
             case Ok(value):
                 return Some(value)
-            case Err(_):
+            case Err(payload):
+                ignore payload
                 return None
 
     ## Keep Err as Some and discard the successful value on Ok.
     function err(self: Self) -> Option[E]:
         match self:
-            case Ok(_):
+            case Ok(payload):
+                ignore payload
                 return None
             case Err(reason):
                 return Some(reason)
@@ -45,7 +51,8 @@ extend[T, E] Result[T, E]:
         match self:
             case Ok(value):
                 return value
-            case Err(_):
+            case Err(payload):
+                ignore payload
                 return fallback
 
     ## Return the successful value or compute a fallback from the error.

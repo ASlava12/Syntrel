@@ -75,6 +75,15 @@ with tempfile.TemporaryDirectory() as work:
             (a, b) for a, b in ok if x in (a, "_") and y in (b, "_")}
     cases["Some(Ok((1, _))) | Some(Err(2))"] = {(1, b) for b in values} | {2}
     cases["Some(Ok((0 | 2, 1)))"] = {(0, 1), (2, 1)}
+    # All subsets of the four possible errors. Guarded rows cannot
+    # discharge an error, and a guard that never selects cannot lose one.
+    for mask in range(16):
+        handled = [f"Some(Err({x}))" for x in values if mask & (1 << x)]
+        check(subject, handled + ["Some(_)", "None"], None if mask == 15 else "E_MUST_USE")
+        check(subject, handled + ["Some(_) if false", "_"])
+        if mask != 15:
+            check(subject, handled + ["Some(Err(_)) if false", "Some(_)", "None"], "E_MUST_USE")
+
     rng = random.Random(425)
     for trial in range(300):
         seen, prior, arms = set(), {}, []
@@ -93,6 +102,11 @@ with tempfile.TemporaryDirectory() as work:
                 assert covered <= set().union(*(prior[line] for line in sites[1:])), (arms, msg)
                 break
             if not guard:
+                if pattern == "Some(_)" and err - seen:
+                    check(subject, arms, "E_MUST_USE")
+                    # Keep testing the same coverage matrix with an explicit
+                    # tag check, so later unreachable-row citations still run.
+                    arms[-1] = "Some(Ok(_) | Err(_))"
                 prior[3 + 2 * i] = covered
                 seen.update(covered)
         else:
@@ -144,8 +158,25 @@ function select_payload():
         case (Err(value) | Ok(value), false):
             -value
 
+struct Packet:
+    urgent: Bool
+    outcome: Result[Int, Bool]
+
+function dispatch(packet: Packet) -> Int:
+    return match packet:
+        case Packet(urgent = true, outcome = Err(_)):
+            1
+        case Packet(outcome = _, urgent = true) | Packet(false, Ok(_)):
+            2
+        case Packet(false, Err(_)):
+            3
+
 @test
 function alternatives_bind_payloads():
+    assert dispatch(Packet(true, Err(false))) == 1
+    assert dispatch(Packet(true, Ok(9))) == 2
+    assert dispatch(Packet(false, Ok(9))) == 2
+    assert dispatch(Packet(false, Err(false))) == 3
     assert take_value((Ok(10), true)) == 10
     assert take_value((Err(20), true)) == 20
     assert take_value((Ok(30), false)) == -30

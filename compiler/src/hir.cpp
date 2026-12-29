@@ -4193,19 +4193,16 @@ class Coverage {
         }
         return false;
     }
-public:
-    explicit Coverage(Span span):span_(std::move(span)) {}
-    // A loop may skip only values with no Result obligations. Probe each
-    // path to a Result independently with unrestricted siblings, e.g.
-    // (_, Some(_)) for enumerate(Option[Result[T,E]]). No cross product
-    // of sibling tags is needed. Collections stay opaque and conservative.
-    bool skips_result(const PatternMatrix& rows,const Type& type,const ViewBounds* view) {
-        TypedPattern root{PatternKind::Wildcard,type,{},{},{},{},{},{},span_};
+    // Keep sibling constraints in the candidate while probing one path.
+    // Loop fallbacks must cover every Result. Inside an explicit arm a
+    // wildcard may discard a payload if earlier arms excluded every Err.
+    bool result_path(const PatternMatrix& rows,const Type& type,const ViewBounds* view,
+                     TypedPattern& root,TypedPattern& start,bool errors_only) {
         auto visit=[&](auto&& self,TypedPattern& node) -> bool {
             stack_.check();
             tick();
             const auto& current=node.type;
-            if (current.is_result() || (!current.is_product() && !current.is_sum()))
+            if ((!errors_only && current.is_result()) || (!current.is_product() && !current.is_sum()))
                 return subject_useful(rows,&root,type,view);
             auto fields=[&](const Type& payload) {
                 for (std::uint32_t i=0;i<payload.elements.size();++i) {
@@ -4226,11 +4223,51 @@ public:
             node.kind=PatternKind::Constructor;
             for (std::uint32_t tag=0;tag<current.elements.size();++tag) {
                 node.variant=tag;
-                if (fields(current.elements[tag])) return true;
+                if (current.is_result() && current.fields[tag]=="Err") {
+                    if (subject_useful(rows,&root,type,view)) return true;
+                } else if (fields(current.elements[tag])) return true;
             }
             return false;
         };
-        return visit(visit,root);
+        return visit(visit,start);
+    }
+public:
+    explicit Coverage(Span span):span_(std::move(span)) {}
+    // A loop may skip only values with no Result obligations. Probe each
+    // path to a Result independently with unrestricted siblings, e.g.
+    // (_, Some(_)) for enumerate(Option[Result[T,E]]). No cross product
+    // of sibling tags is needed. Collections stay opaque and conservative.
+    bool skips_result(const PatternMatrix& rows,const Type& type,const ViewBounds* view) {
+        TypedPattern root{PatternKind::Wildcard,type,{},{},{},{},{},{},span_};
+        return result_path(rows,type,view,root,root,false);
+    }
+    void check_nested_discards(const PatternMatrix& rows,const Type& type,const ViewBounds* view,
+                               TypedPattern& root) {
+        if (!type.contains_result()) return;
+        auto visit=[&](auto&& self,TypedPattern& node,bool nested) -> void {
+            stack_.check();
+            tick();
+            if (node.kind==PatternKind::Wildcard && nested && node.type.contains_result()) {
+                auto original=std::move(node);
+                node=TypedPattern{PatternKind::Wildcard,original.type,{},{},{},{},{},{},original.span};
+                if (result_path(rows,type,view,root,node,true))
+                    fail("E_MUST_USE","'_' may discard an unhandled Result. Match Ok and Err or bind the value and handle it explicitly",original.span);
+                node=std::move(original);
+            } else if (node.kind==PatternKind::Alternative) {
+                // A different choice must not make an excluded error look
+                // reachable. Probe only the branch containing the wildcard.
+                auto choices=std::move(node);
+                for (auto& choice:choices.children) {
+                    node=std::move(choice);
+                    self(self,node,nested);
+                    choice=std::move(node);
+                }
+                node=std::move(choices);
+            } else {
+                for (auto& child:node.children) self(self,child,true);
+            }
+        };
+        visit(visit,root,false);
     }
     void require_reachable(const PatternMatrix& rows,const TypedPattern& pattern,const Type& type,
                            const ViewBounds* view,bool alternative=false) {
@@ -9922,6 +9959,9 @@ private:
                 selected.guard=expr(*arm.guard,nesting+1);
                 expect(selected.guard->type,Type::boolean(),selected.guard->span);
             }
+            // A false guard leaves the subject for the following arm.
+            if (!selected.guard || selected.guard->kind!=ExprKind::Literal || !selected.guard->literal->bits.isZero())
+                coverage.check_nested_discards(rows,type,view,selected.pattern);
             bool value_mode=nested || input.match_mode!=MatchMode::Statement;
             std::vector<Stmt> prefix=arm.body;
             std::optional<Stmt> tail;

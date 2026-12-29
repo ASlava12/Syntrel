@@ -2,7 +2,8 @@ extend[T] Option[T]:
     ## Test for Some without inspecting the payload.
     function is_some(self: Self) -> Bool:
         match self:
-            case Some(_):
+            case Some(payload):
+                ignore payload
                 return true
             case None:
                 return false
@@ -10,7 +11,8 @@ extend[T] Option[T]:
     ## Test for None without inspecting the payload.
     function is_none(self: Self) -> Bool:
         match self:
-            case Some(_):
+            case Some(payload):
+                ignore payload
                 return false
             case None:
                 return true

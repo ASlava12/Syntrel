@@ -47,6 +47,29 @@ with tempfile.TemporaryDirectory() as work:
         check(subject, [arm], "E_MUST_USE")
     check("Array[Result[Int, Bool], 1]", ["[Ok(_), *_, Err(_)]"], "E_PATTERN")
 
+    # Probe the exact wildcard path, preserving its siblings and earlier arms.
+    pair = "(Bool, Result[Int, Bool])"
+    for subject, arms in [
+        ("List[Result[Int, Bool]]", ["[Ok(value), _]", "_"]),
+        ("Array[Result[Int, Bool], 2]", ["[_, Err(_)]", "_"]),
+        ("Option[Result[Int, Bool]]", ["Some(_)", "None"]),
+        ("Result[Result[Int, Bool], Bool]", ["Ok(_)", "Err(_)"]),
+        ("Result[Int, Result[Int, Bool]]", ["Err(_)", "Ok(_)"]),
+        (pair, ["(false, Err(_))", "(true, _)", "_"]),
+        (pair, ["(true, Err(_)) if false", "(true, _)", "_"]),
+        (pair, ["(true, Err(true))", "(true, _)", "_"]),
+        (pair, ["(true, Ok(_)) | (false, _)", "_"]),
+        ("(Bool, Option[Result[Int, Bool]])", ["(true, _)", "_"]),
+    ]:
+        check(subject, arms, "E_MUST_USE")
+    check(result_type, ["Ok(_)", "Err(_)"])
+    check(pair, ["(true, Err(_))", "(true, _)", "_"])
+    check(pair, ["(true, Err(_))", "(true, _) | (false, Ok(_))", "_"])
+    check(pair, ["(true, Err(false))", "(true, Err(true))", "(true, _)", "_"])
+    check("List[Result[Int, Bool]]", ["[Ok(_), Err(_)]", "[Ok(value), _]", "_"])
+    check("Option[Result[Int, Bool]]", ["Some(Err(_))", "Some(_)", "None"])
+    check("(Bool, Option[Result[Int, Bool]])", ["(true, Some(Err(_)))", "(true, _)", "_"])
+
     width = 24
 
     def repeated(cell, flag):
