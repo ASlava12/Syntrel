@@ -875,6 +875,30 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
         }
         if (!attempt(diagonal)) return;
     }
+    // A one-element interval at a machine boundary needs two adjacent
+    // endpoints and a nonzero length. Probe it before the pair sweep.
+    for (std::size_t a=0;a<samples.size();++a) {
+        const auto& type=f.parameters[a].type;
+        if (!type.is_fixed_integer()) continue;
+        for (std::size_t i=0;i<samples[a].size();++i) {
+            const auto& x=samples[a][i].bits;
+            bool high=type.is_signed()?x.isMaxSignedValue():x.isMaxValue();
+            bool low=type.is_signed()?x.isMinSignedValue():x.isMinValue();
+            if (!high && !low) continue;
+            auto neighbor=high?x-1:x+1;
+            for (std::size_t b=0;b<samples.size();++b) {
+                if (b==a || f.parameters[b].type!=type) continue;
+                auto it=std::find_if(samples[b].begin(),samples[b].end(),
+                    [&](const Value& v){return v.bits==neighbor;});
+                if (it==samples[b].end()) continue;
+                Row row(samples.size());
+                for (std::size_t j=0;j<samples.size();++j) row[j]=1%samples[j].size();
+                row[a]=i;
+                row[b]=it-samples[b].begin();
+                if (!attempt(row)) return;
+            }
+        }
+    }
     for (std::size_t a=0;a<samples.size();++a) for (std::size_t b=a+1;b<samples.size();++b) {
         Row row(samples.size());
         for (row[a]=1;row[a]<samples[a].size();++row[a])

@@ -206,6 +206,16 @@ def smoke(root, work):
     interval_source.write_text(interval.replace("\n    requires high", " or high"), encoding="utf-8")
     failure = run(cli, "prove", interval_source, "repeat", status=1).stderr
     assert b"(1, 0, 1): E_POSTCONDITION" in failure, failure
+    advance = re.search(r"^```text\n(function advance\(offset: UInt.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    advance_source = work / "advance.lsyn"
+    args = ("18446744073709551614", "1", "18446744073709551615")
+    advance_source.write_text(advance, encoding="utf-8")
+    assert b"polynomial loop induction" in run(cli, "prove", advance_source, "advance").stdout
+    assert run(cli, "run", advance_source, "advance", *args).stdout.strip() == args[-1].encode()
+    advance_source.write_text(advance.replace("end += 1", "end += 2\n        end -= 1"), encoding="utf-8")
+    failure = run(cli, "prove", advance_source, "advance", status=1).stderr
+    assert b"(18446744073709551614, 1, 18446744073709551615): E_OVERFLOW" in failure, failure
+    assert b"E_OVERFLOW" in run(cli, "run", advance_source, "advance", *args, status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

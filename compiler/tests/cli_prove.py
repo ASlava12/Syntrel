@@ -366,6 +366,99 @@ function helper(k: Int, value: Int) -> Int:
     return n
 """, "fixed", "E_PROOF_UNKNOWN")
 
+    # Every intermediate machine operation must agree with the
+    # mathematical recurrence, even if subsequent arithmetic cancels it.
+    machine = """function count(n: UInt[64]) -> UInt[64]:
+    ensures result == n
+    var y: UInt[64] = 0
+    for i in range(n):
+        y += 1
+    return y
+"""
+    for t in ("UInt[17]", "UInt[32]", "UInt[64]", "UInt[128]", "Wrapping[UInt[32]]", "Saturating[UInt[32]]"):
+        check(machine.replace("UInt[64]", t), "count", "PROVED", induction)
+    signed = machine.replace("UInt[64]", "Int[32]")
+    check(signed, "count", "E_COUNTEREXAMPLE", "(-1): E_POSTCONDITION")
+    check(signed.replace("    ensures", "    requires n >= 0\n    ensures"), "count", "PROVED", induction)
+    check(machine.replace("y += 1", "y -= 1\n        y += 2"),
+          "count", "E_COUNTEREXAMPLE", "(1): E_OVERFLOW")
+    for unsafe in (machine.replace("y += 1", "y += 2\n        y -= 1"),
+                   machine.replace("result == n", "result + 1 == n + 1")):
+        check(unsafe, "count", "E_PROOF_UNKNOWN")
+        check(unsafe.replace("    ensures", "    requires n < 18446744073709551615\n    ensures"),
+              "count", "PROVED", induction)
+    check(machine.replace("    ensures", "    requires n + 1 > n\n    ensures"),
+          "count", "E_COUNTEREXAMPLE", "(18446744073709551615): E_OVERFLOW")
+    check("""function down(n: UInt[64]) -> UInt[64]:
+    ensures result == 0
+    var y = n
+    while y > 0:
+        y -= 1
+    return y
+""", "down", "PROVED", induction)
+    signed_distance = """function distance(n: Int[32]) -> Int[32]:
+    requires n > -2147483648
+    requires n <= 0
+    ensures result == -n
+    var y: Int[32] = 0
+    for i in range(n, 0):
+        y += 1
+    return y
+"""
+    check(signed_distance, "distance", "PROVED", induction)
+    check(signed_distance.replace("    requires n > -2147483648\n", ""), "distance", "E_PROOF_UNKNOWN")
+    span = """function distance(low: UInt[64], high: UInt[64]) -> UInt[64]:
+    requires low <= high
+    ensures result == high - low
+    var y: UInt[64] = 0
+    for i in range(low, high):
+        y += 1
+    return y
+"""
+    check(span, "distance", "PROVED", induction)
+    check(span.replace("range(low, high)", "range(high, low, -1)"), "distance", "PROVED", induction)
+    signed_span = span.replace("UInt[64]", "Int[64]")
+    check(signed_span, "distance", "E_PROOF_UNKNOWN")
+    check(signed_span.replace("requires low", "requires low >= 0 and low"), "distance", "PROVED", induction)
+    step_count = """function step(i: UInt[32], n: UInt[32]) -> UInt[32]:
+    requires i < n
+    ensures result == i + 1
+    return i + 1
+
+function count(n: UInt[32]) -> UInt[32]:
+    ensures result == n
+    var y: UInt[32] = 0
+    while y < n:
+        y = step(y, n)
+    return y
+"""
+    check(step_count, "count", "PROVED", induction)
+    check(step_count.replace("return i + 1", "return (i + 2) - 1"), "count", "E_PROOF_UNKNOWN")
+    check(step_count.replace("return i + 1", "return (i - 1) + 2"),
+          "count", "E_COUNTEREXAMPLE", "(1): E_OVERFLOW")
+    advance = """function advance(offset: UInt[64], size: UInt[64], capacity: UInt[64]) -> UInt[64]:
+    requires offset <= capacity
+    requires size <= capacity - offset
+    ensures result == offset + size
+    ensures result <= capacity
+    var end = offset
+    for i in range(size):
+        end += 1
+    return end
+"""
+    check(advance, "advance", "PROVED", induction)
+    check(advance.replace("    requires size", "    requires size > 1\n    requires size"),
+          "advance", "PROVED", induction)
+    check(advance.replace("    requires size", "    requires offset == capacity\n    requires size > 1\n    requires size"),
+          "advance", "E_PROOF_UNKNOWN")
+    check(advance.replace("size <= capacity - offset", "size + offset <= capacity"),
+          "advance", "E_COUNTEREXAMPLE", "(1, 18446744073709551615, 1): E_OVERFLOW")
+    check(advance.replace("    requires offset <= capacity\n", ""), "advance", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(advance.replace("    requires size <= capacity - offset\n", ""),
+          "advance", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(advance.replace("end += 1", "end += 2\n        end -= 1"),
+          "advance", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
     requires low >= 0

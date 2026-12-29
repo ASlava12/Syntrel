@@ -97,25 +97,87 @@ class Bounds {
         need(!overflow);
         return out;
     }
+    // Coefficients and path lengths are doubled. Coordinates supplied
+    // to the form are ordinary integers, so its value stays doubled.
+    template<class Coordinate>
+    static bool evaluate(const Poly& p,Coordinate coordinate) {
+        Int result(width,0);
+        for (const auto& [key,v]:p) {
+            if (key.empty()) {result=sum(result,v);continue;}
+            if (key.size()!=1) return false;
+            auto x=coordinate(key.front()+1,v.isNegative());
+            if (!x) return false;
+            bool overflow=false;
+            auto term=v.smul_ov(*x,overflow);
+            need(!overflow);
+            result=sum(result,term);
+        }
+        return !result.isNegative();
+    }
 public:
-    // Preserve the single general affine inequality supported before
-    // difference constraints. Do not mix it with an unverified domain.
     std::optional<Poly> single;
     bool implies(const Poly& p) const {
         if (nonnegative_constant(p)) return true;
-        auto edge=difference(p);
-        if (!edge) return false;
-        auto it=paths.find({edge->from,edge->to});
-        return it!=paths.end() && it->second.sle(edge->length);
+        if (auto edge=difference(p)) {
+            auto it=paths.find({edge->from,edge->to});
+            return it!=paths.end() && it->second.sle(edge->length);
+        }
+        // Independent extrema bound a sum even if those extrema cannot
+        // all occur together. Missing endpoints yield no conclusion.
+        return evaluate(p,[&](unsigned id,bool negative)->std::optional<Int> {
+            auto it=paths.find(negative?std::pair{0u,id}:std::pair{id,0u});
+            if (it==paths.end()) return {};
+            auto n=it->second.ashr(1);
+            return negative?n:-n;
+        });
+    }
+    void require_witness() const {
+        // With just one nonconstant affine constraint over free Int
+        // inputs, a coefficient of either sign suffices. With additional
+        // bounds, test an actual integer solution of the difference graph.
+        if (!single || paths.empty()) return;
+        std::map<unsigned,Int> potential;
+        for (const auto& [nodes,length]:paths) {
+            auto& x=potential.try_emplace(nodes.second,width,0).first->second;
+            if (length.slt(x)) x=length;
+        }
+        auto at=[&](unsigned id) {
+            auto it=potential.find(id);
+            return it==potential.end()?Int(width,0):it->second.ashr(1);
+        };
+        auto origin=at(0);
+        auto witness=[&](unsigned id) {return sum(at(id),-origin);};
+        if (evaluate(*single,[&](unsigned id,bool)->std::optional<Int> {return witness(id);})) return;
+
+        // A feasible size may require a larger capacity than the first
+        // witness uses. Try favorable endpoints, then recheck every edge:
+        // independently attainable extrema may be incompatible.
+        std::map<unsigned,Int> chosen;
+        for (const auto& [key,v]:*single) if (!key.empty()) {
+            auto id=key.front()+1;
+            auto it=paths.find(v.isNegative()?std::pair{id,0u}:std::pair{0u,id});
+            if (it==paths.end()) continue;
+            auto endpoint=it->second.ashr(1);
+            chosen.emplace(id,v.isNegative()?-endpoint:endpoint);
+        }
+        auto candidate=[&](unsigned id) {
+            auto it=chosen.find(id);
+            return it==chosen.end()?witness(id):it->second;
+        };
+        for (const auto& [nodes,length]:paths) {
+            bool overflow=false;
+            auto delta=candidate(nodes.second).ssub_ov(candidate(nodes.first),overflow);
+            need(!overflow && delta.sle(length.ashr(1)));
+        }
+        need(evaluate(*single,[&](unsigned id,bool)->std::optional<Int> {return candidate(id);}));
     }
     void assume(const Poly& p,unsigned& fuel) {
         if (implies(p)) return;
         if (p.size()==1 && p.begin()->first.empty()) throw Excluded{};
         if (single && *single==p) return;
-        need(!single);
         auto edge=difference(p);
         if (!edge) {
-            need(paths.empty());
+            need(!single);
             for (const auto& [key,v]:p) need(key.size()<=1);
             single=p;
             return;
@@ -158,6 +220,14 @@ const Poly& integer(const Symbol& s) {
     return s.value;
 }
 
+// Use mathematical integers only while every MIR operation agrees with
+// its machine type. All overflow policies coincide inside these bounds.
+std::pair<Poly,Poly> limits(const Type& type) {
+    need(type.is_fixed_integer() && type.bits<=width-2);
+    auto end=Int::getOneBitSet(width,type.bits-type.is_signed());
+    return {type.is_signed()?constant(-end):Poly{},constant(end-1)};
+}
+
 enum class Phase { Entry, Header, Body, Exit };
 class Induction:Ring {
     const Function& fn;
@@ -186,7 +256,7 @@ class Induction:Ring {
     Symbol range(const Function& callee,const Instruction& inst,const State& state,Phase phase) {
         const auto& args=inst.operands;
         if (phase==Phase::Entry && callee.result.nominal=="Range" && args.size()==3) {
-            need(callee.parameters[0].type.is_big_integer());
+            need(callee.parameters[0].type.is_integer());
             const auto& step=integer(get(state,args[2]));
             int stride=step==number(1)?1:-1;
             need(step==number(stride));
@@ -220,6 +290,14 @@ class Induction:Ring {
         }
         return false;
     }
+    Symbol arithmetic(const Type& type,Poly result,Phase phase,const Symbol* guard) {
+        if (!type.is_big_integer()) {
+            auto [low,high]=limits(type);
+            need(nonnegative(sub(result,low),phase,guard));
+            need(nonnegative(sub(high,result),phase,guard));
+        }
+        return {Kind::Integer,std::move(result)};
+    }
     bool decide(const Symbol& test,Phase phase,const Symbol* guard) {
         if (test.kind==Kind::Equality || test.kind==Kind::NotEqual) {
             if (test.value.empty() || (bounds.implies(test.value) && bounds.implies(sub({},test.value))))
@@ -236,13 +314,13 @@ class Induction:Ring {
     Symbol call(const Instruction& inst,const State& caller,Phase phase,const Symbol* guard,unsigned depth) {
         const auto& callee=module.function(inst.callee);
         if (detail::iteration_core(callee)) return range(callee,inst,caller,phase);
-        need(depth<32 && callee.result.is_big_integer());
+        need(depth<32 && callee.result.is_integer());
         need(fuel>=callee.parameters.size());
         fuel-=callee.parameters.size();
         State args;
         for (std::size_t i=0;i<callee.parameters.size();++i) {
             const auto& p=callee.parameters[i];
-            need(p.type.is_big_integer());
+            need(p.type.is_integer());
             args.emplace(p.id,get(caller,inst.operands[i]));
         }
         // MIR register IDs are local. Only the argument polynomials and
@@ -312,8 +390,7 @@ class Induction:Ring {
                     put({a.kind==Kind::Equality?Kind::NotEqual:Kind::Equality,a.value});
                 }
             } else if (op==Op::Neg) {
-                need(inst.result.type.is_big_integer());
-                put({Kind::Integer,sub({},integer(a))});
+                put(arithmetic(inst.result.type,sub({},integer(a)),phase,guard));
             } else {
                 need(inst.literal || inst.operands.size()==2);
                 const auto& lhs=integer(a);
@@ -326,9 +403,9 @@ class Induction:Ring {
                 } else if (op==Op::Equal || op==Op::NotEqual) {
                     put({op==Op::Equal?Kind::Equality:Kind::NotEqual,sub(lhs,rhs)});
                 } else {
-                    need(inst.result.type.is_big_integer());
                     need(op==Op::Add || op==Op::Sub || op==Op::Mul);
-                    put({Kind::Integer,op==Op::Mul?mul(lhs,rhs):add(lhs,rhs,op==Op::Sub)});
+                    auto result=op==Op::Mul?mul(lhs,rhs):add(lhs,rhs,op==Op::Sub);
+                    put(arithmetic(inst.result.type,std::move(result),phase,guard));
                 }
             }
         }
@@ -340,6 +417,7 @@ class Induction:Ring {
     }
 
     void loop(const Block& header,const State& start) {
+        bounds.require_witness();
         const auto& body=fn.blocks[header.exit.edges[0].target];
         const auto& done=fn.blocks[header.exit.edges[1].target];
         const auto& exit=jump(done);
@@ -461,10 +539,17 @@ class Induction:Ring {
 public:
     Induction(const Function& f,const VerifiedModule& m):fn(f),module(m) {}
     void verify() {
-        need(fn.result.is_big_integer() && fn.blocks.size()>=5);
+        need(fn.result.is_integer() && fn.blocks.size()>=5);
         for (unsigned i=0;i<fn.parameters.size();++i) {
-            need(fn.parameters[i].type.is_big_integer());
-            inputs.emplace(fn.parameters[i].id,Symbol{Kind::Integer,variable(i)});
+            const auto& p=fn.parameters[i];
+            need(p.type.is_integer());
+            auto x=variable(i);
+            if (p.type.is_fixed_integer()) {
+                auto [low,high]=limits(p.type);
+                bounds.assume(sub(x,low),fuel);
+                bounds.assume(sub(high,x),fuel);
+            }
+            inputs.emplace(p.id,Symbol{Kind::Integer,std::move(x)});
         }
         need(entry(0,inputs));
     }
