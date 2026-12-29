@@ -842,7 +842,11 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
                     specialized=true;
                 }
             }
-            if (!specialized) throw;
+            if (!specialized) {
+                if (prove_induction(module,f))
+                    return "PROVED: scalar MIR contracts (polynomial loop induction)";
+                throw;
+            }
             if (symbolic) affine.emplace(f,module,fixed);
         }
     }

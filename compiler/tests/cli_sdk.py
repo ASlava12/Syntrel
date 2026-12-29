@@ -183,7 +183,14 @@ def smoke(root, work):
     bounded_source.write_text(bounded.replace("range(n)", "range(n + 1)"), encoding="utf-8")
     assert b"(0, -1): E_POSTCONDITION" in run(cli, "prove", bounded_source, "repeat", status=1).stderr
     bounded_source.write_text(bounded.replace(" and n <= 8", ""), encoding="utf-8")
-    assert b"E_PROOF_UNKNOWN" in run(cli, "prove", bounded_source, "repeat", status=1).stderr
+    assert b"polynomial loop induction" in run(cli, "prove", bounded_source, "repeat").stdout
+    series = re.search(r"^```text\n(function series\(n: Int\).*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    series_source = work / "series.lsyn"
+    series_source.write_text(series, encoding="utf-8")
+    assert b"polynomial loop induction" in run(cli, "prove", series_source, "series").stdout
+    series_source.write_text(series.replace("total += i", "total += i + i * (i - 1)"), encoding="utf-8")
+    assert b"E_PROOF_UNKNOWN" in run(cli, "prove", series_source, "series", status=1).stderr
+    assert b"E_POSTCONDITION" in run(cli, "run", series_source, "series", "3", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

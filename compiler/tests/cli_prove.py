@@ -253,7 +253,7 @@ function sign(x: Int) -> Int:
               f"{size} admitted of {size}")
     check(bounded.replace("0 <= n and n <= 8", "n == -1 or n == 4"),
           "repeat", "E_COUNTEREXAMPLE", "(-1, -1)")
-    for guard in ("n >= 0 or n <= 8", "n >= 0", "n <= 8", "n >= 0 and n <= 65536",
+    for guard in ("n >= 0 or n <= 8", "n <= 8", "n >= 0 and n <= 65536",
                   "(n >= 0 and n <= 8) or n == x"):
         check(bounded.replace("0 <= n and n <= 8", guard), "repeat", "E_PROOF_UNKNOWN")
     guarded_range = """function guard(n: UInt[32]) -> UInt[32]:
@@ -291,6 +291,74 @@ function helper(k: Int, value: Int) -> Int:
         y += value
     return y
 """, "product", "E_COUNTEREXAMPLE", "(4, 0): E_PRECONDITION")
+
+    # No upper bound. Samples suggest an invariant but only polynomial
+    # identities for every step and a decreasing guard justify acceptance.
+    induction = "polynomial loop induction"
+    unbounded = bounded.replace(" and n <= 8", "")
+    check(unbounded, "repeat", "PROVED", induction)
+    check(unbounded.replace("range(n)", "range(n, 0, -1)"), "repeat", "PROVED", induction)
+    check(unbounded.replace("y += x", "assert i < n\n        assert y == i * x\n        y += x"),
+          "repeat", "PROVED", induction)
+    check(unbounded.replace("range(n)", "range(n + 1)"), "repeat", "E_PROOF_UNKNOWN")
+    check(unbounded.replace("range(n)", "range(0, n, 2)"), "repeat", "E_PROOF_UNKNOWN")
+    check(unbounded.replace("    requires 0 <= n\n", ""), "repeat", "E_PROOF_UNKNOWN")
+    check(unbounded.replace("0 <= n", "n < 0"), "repeat", "E_PROOF_UNKNOWN")
+    check(unbounded.replace("y += x", "assert i < n - 1\n        y += x"), "repeat", "E_PROOF_UNKNOWN")
+    check(unbounded.replace("y += x", "assert i * (i - 1) == 0\n        y += x"), "repeat", "E_PROOF_UNKNOWN")
+    check(unbounded.replace("y += x", "if i == 17:\n            break\n        y += x"),
+          "repeat", "E_PROOF_UNKNOWN")
+    check(unbounded.replace("var y = 0", "var y = 1"), "repeat", "E_PROOF_UNKNOWN")
+    check(unbounded.replace("y += x", "y += x + i * (i - 1)"), "repeat", "E_PROOF_UNKNOWN")
+    check(unbounded.replace("y += x", "y += x + " + str(2**300) + " * " + str(2**300)),
+          "repeat", "E_PROOF_UNKNOWN")
+    check("""function gap(a: Int, b: Int, x: Int) -> Int:
+    requires a <= b
+    ensures result == (b - a) * x
+    var y = 0
+    for i in range(a, b):
+        y += x
+    return y
+""", "gap", "PROVED", induction)
+    counter = """function repeat(n: Int, x: Int) -> Int:
+    requires 0 <= n
+    ensures result == n * x
+    var y = 0
+    var i = 0
+    while i < n:
+        i += 1
+        y += x
+    return y
+"""
+    check(counter, "repeat", "PROVED", induction)
+    check(counter.replace("i += 1", "i -= 1"), "repeat", "E_PROOF_UNKNOWN")
+    check(counter.replace("i += 1", "i += 0"), "repeat", "E_PROOF_UNKNOWN")
+    check(counter.replace("i < n", "i <= n"), "repeat", "E_PROOF_UNKNOWN")
+    check(counter.replace("i += 1", "i += 1 + i * (i - 1)"), "repeat", "E_PROOF_UNKNOWN")
+    countdown = counter.replace("i = 0", "i = n").replace("i < n", "i > 0").replace("i += 1", "i -= 1")
+    check(countdown, "repeat", "PROVED", induction)
+    series = """function series(n: Int) -> Int:
+    requires n >= 0
+    ensures 2 * result == n * (n - 1)
+    var total = 0
+    for i in range(n):
+        total += i
+    return total
+"""
+    check(series, "series", "PROVED", induction)
+    check(series.replace("range(n)", "range(n, 0, -1)").replace("n - 1", "n + 1"),
+          "series", "PROVED", induction)
+    check(series.replace("2 * result == n * (n - 1)", "result == n * n").replace("total += i", "total += 2 * i + 1"),
+          "series", "PROVED", induction)
+    check(series.replace("n - 1", "n + 1"), "series", "E_PROOF_UNKNOWN")
+    check("""function fixed(n: Int) -> Int:
+    requires n >= 0
+    ensures result == n
+    var acc: UInt[32] = 0
+    for i in range(n):
+        acc += 1
+    return n
+""", "fixed", "E_PROOF_UNKNOWN")
 
     # Python supplies the expected weighted sum, independent of MIR cursors.
     weighted = """function scale(x: Int) -> Int:
