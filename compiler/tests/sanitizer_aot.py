@@ -1,0 +1,82 @@
+"""Verify instrumentation before linking, then run each sanitized host process."""
+import os
+import re
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+mode, emit, cxx, nm, runtime = sys.argv[1:]
+fixtures = Path(__file__).parent / "fixtures"
+env = os.environ.copy()
+cases = {"task_take": b"", "task_resource_cleanup": b"failed\nsuccess\n"}
+if mode == "asan":
+    flags = "address,undefined"
+    cases.update(closure_ownership=b"", ownership_conditions=b"")
+    options = {"ASAN_OPTIONS": "halt_on_error=1:detect_stack_use_after_return=1",
+               "UBSAN_OPTIONS": "halt_on_error=1"}
+elif mode == "tsan":
+    flags = "thread"
+    cases["task_scalar_join"] = b""
+    options = {"TSAN_OPTIONS": "halt_on_error=1:abort_on_error=0:exitcode=66"}
+else:
+    raise ValueError(mode)
+for key, value in options.items():
+    env[key] = ":".join(filter(None, (env.get(key), value)))
+
+
+def check_imports(name, symbols, *, unit=None):
+    # Sanitizer init alone also appears in files with no checked accesses.
+    if mode == "asan":
+        required = ["__asan_report_store"]
+        if name != "ownership_conditions":
+            required.append("__asan_report_load")
+        if unit:
+            required.append("__ubsan_handle_")
+    else:
+        required = ["__tsan_write", "__tsan_read"]
+        if unit == "tasks":
+            required.append("__tsan_atomic32_store")
+        if not unit:
+            required.extend(["__tsan_atomic32_load", "syntrel_task_cancel_flag",
+                             "syntrel_tasks_run" if name == "task_scalar_join" else "syntrel_tasks_managed"])
+    for marker in required:
+        if marker not in symbols:
+            raise RuntimeError(f"{name}: missing {marker}")
+
+
+def run_case(root, name, level, control=False):
+    variant = "tsan-control" if control else mode
+    app = root / f"{name}-{level}-{variant}"
+    obj = app.with_suffix(".o")
+    subprocess.run([emit, fixtures / f"{name}.lsyn", level, obj, variant], timeout=30, check=True)
+    imports = subprocess.check_output([nm, "-u", obj], text=True, timeout=15)
+    check_imports(name, imports)
+    if ("syntrel_tsan_control" in imports) != control:
+        raise RuntimeError(f"{name}: unexpected control instrumentation")
+    subprocess.run([cxx, "-pthread", f"-fsanitize={flags}", obj, runtime,
+                    "-o", app], timeout=30, check=True)
+    result = subprocess.run([app], env=env, capture_output=True, timeout=30)
+    if control:
+        if (result.returncode != 66 or b"ThreadSanitizer: data race" not in result.stderr
+                or not re.search(rb"syntrel_tsan_control\b", result.stderr)
+                or b"read of size 4" not in result.stderr.lower()
+                or b"write of size 4" not in result.stderr.lower()):
+            raise RuntimeError(f"expected a race on the control word: {result}")
+    elif (result.returncode, result.stdout, result.stderr) != (0, cases[name], b""):
+        raise RuntimeError(f"{name} {level}: {result}")
+    print(name, level, variant, "passed")
+
+
+archive = subprocess.check_output([nm, "-A", "-u", runtime], text=True, timeout=15)
+for unit in ("process_runner", "bigint", "blob", "list", "tasks", "console"):
+    member = f"{unit}.cpp.o"
+    check_imports(member, "\n".join(line for line in archive.splitlines() if member in line), unit=unit)
+
+with tempfile.TemporaryDirectory() as work:
+    for level in ("O0", "O2"):
+        for name in cases:
+            run_case(Path(work), name, level)
+        if mode == "tsan":
+            for name in ("task_scalar_join", "task_resource_cleanup"):
+                run_case(Path(work), name, level, control=True)

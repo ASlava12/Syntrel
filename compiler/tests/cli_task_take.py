@@ -19,10 +19,11 @@ def run(*args, error=None):
 
 with tempfile.TemporaryDirectory() as work:
     app = Path(work) / "app"
-    run(cli, "start", fixture)
-    run(cli, "start-jit", fixture)
-    run(cli, "build", "-O2", fixture, app)
-    run(app)
+    for program in (fixture, fixture.with_name("task_scalar_join.lsyn")):
+        run(cli, "start", program)
+        run(cli, "start-jit", program)
+        run(cli, "build", "-O2", program, app)
+        run(app)
     src = Path(work) / "bad.lsyn"
     for first, second, code in [
         ("finish(take left)", "finish(take left)", "E_MOVE"),

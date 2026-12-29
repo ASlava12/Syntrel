@@ -1038,21 +1038,32 @@ if(LANG_FUZZ_MIXED)
 endif()
 
 option(LANG_ASAN_AOT "Check host Syntrel objects and their runtime under AddressSanitizer" OFF)
-if(LANG_ASAN_AOT)
+option(LANG_TSAN_AOT "Check host Syntrel workers and their runtime under ThreadSanitizer" OFF)
+if(LANG_ASAN_AOT OR LANG_TSAN_AOT)
     if(NOT UNIX OR CMAKE_CROSSCOMPILING OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        message(FATAL_ERROR "LANG_ASAN_AOT requires a native Unix Clang build")
+        message(FATAL_ERROR "AOT sanitizers require a native Unix Clang build")
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    add_executable(lang-asan-emit asan_emit.cpp)
-    target_link_libraries(lang-asan-emit PRIVATE lang_native)
-    add_library(lang-asan-runtime STATIC
-        ../runtime/process_main.cpp ../runtime/process_runner.cpp ../runtime/call_trace.cpp
-        ../runtime/console.cpp ../runtime/blob.cpp ../runtime/bigint.cpp
-        ../runtime/list.cpp ../runtime/tasks.cpp)
-    target_include_directories(lang-asan-runtime PRIVATE ../include)
-    target_compile_options(lang-asan-runtime PRIVATE -O1 -g -fsanitize=address,undefined
-        -fno-sanitize-recover=all -fno-omit-frame-pointer)
-    add_test(NAME aot_asan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/asan_aot.py"
-        "$<TARGET_FILE:lang-asan-emit>" "${CMAKE_CXX_COMPILER}" "${CMAKE_NM}" "$<TARGET_FILE:lang-asan-runtime>")
-    set_tests_properties(aot_asan PROPERTIES TIMEOUT 180 LABELS "asan;ubsan")
+    add_executable(lang-sanitizer-emit sanitizer_emit.cpp)
+    target_link_libraries(lang-sanitizer-emit PRIVATE lang_native)
+    function(lang_sanitized_process name flags labels)
+        set(runtime lang-${name}-runtime)
+        add_library(${runtime} STATIC
+            ../runtime/process_main.cpp ../runtime/process_runner.cpp ../runtime/call_trace.cpp
+            ../runtime/console.cpp ../runtime/blob.cpp ../runtime/bigint.cpp
+            ../runtime/list.cpp ../runtime/tasks.cpp)
+        target_include_directories(${runtime} PRIVATE ../include)
+        target_compile_options(${runtime} PRIVATE -O1 -g "-fsanitize=${flags}"
+            -fno-sanitize-recover=all -fno-omit-frame-pointer)
+        add_test(NAME aot_${name} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/sanitizer_aot.py"
+            "${name}" "$<TARGET_FILE:lang-sanitizer-emit>" "${CMAKE_CXX_COMPILER}" "${CMAKE_NM}" "$<TARGET_FILE:${runtime}>")
+        set_tests_properties(aot_${name} PROPERTIES TIMEOUT 180 LABELS "${labels}")
+    endfunction()
+    if(LANG_ASAN_AOT)
+        lang_sanitized_process(asan address,undefined "asan;ubsan")
+    endif()
+    if(LANG_TSAN_AOT)
+        lang_sanitized_process(tsan thread tsan)
+        target_sources(lang-tsan-runtime PRIVATE tsan_control.cpp)
+    endif()
 endif()

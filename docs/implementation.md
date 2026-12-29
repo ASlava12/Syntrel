@@ -17479,11 +17479,11 @@ cmake -S . -B build-aot-asan -DBUILD_TESTING=ON -DLANG_ASAN_AOT=ON \
   -DLLVM_DIR="$(llvm-config --cmakedir)" \
   -DCMAKE_C_COMPILER="$(llvm-config --bindir)/clang" \
   -DCMAKE_CXX_COMPILER="$(llvm-config --bindir)/clang++"
-cmake --build build-aot-asan --parallel 4 --target lang-asan-emit lang-asan-runtime
+cmake --build build-aot-asan --parallel 4 --target lang-sanitizer-emit lang-asan-runtime
 ctest --test-dir build-aot-asan -R '^aot_asan$' -V
 ```
 
-[Тестовый генератор](../compiler/tests/asan_emit.cpp) использует тот же
+[Тестовый генератор](../compiler/tests/sanitizer_emit.cpp) использует тот же
 путь подготовки модуля отдельной программы и профиль лимитов приложения,
 что и `syntrel build`. После выбранного режима оптимизации `O0` или `O2`
 он помечает определения функций атрибутом `SanitizeAddress`, применяет
@@ -17491,7 +17491,7 @@ ctest --test-dir build-aot-asan -R '^aot_asan$' -V
 размеров стековых кадров происходят после добавления проверок.
 Архив среды исполнения собирается отдельно с ASan и UBSan.
 
-[Тест](../compiler/tests/asan_aot.py) до линковки проверяет через `nm`
+[Тест](../compiler/tests/sanitizer_aot.py) до линковки проверяет через `nm`
 импорты обработчиков чтения и записи ASan в каждом объекте программы.
 Для `ownership_conditions` обязательна только проверка записи, поскольку
 скалярные чтения могут остаться в регистрах. В архиве отдельно проверяются
@@ -17513,3 +17513,42 @@ ctest --test-dir build-aot-asan -R '^aot_asan$' -V
 Она не измеряет покрытие отдельных инструкций. UBSan здесь проверяет
 C++-код среды исполнения. JIT, обнаружение гонок и утечек памяти требуют
 отдельных проверок.
+
+## ThreadSanitizer для AOT (ADR 1035)
+
+Для отдельной проверки на хосте с Clang и LLVM 23.1 нужны compiler-rt
+с TSan, `llvm-symbolizer` в `PATH`, `nm` и Python 3. Из корня проекта
+выполните
+
+```sh
+export PATH="$(llvm-config --bindir):$PATH"
+cmake -S . -B build-aot-tsan -DBUILD_TESTING=ON -DLANG_TSAN_AOT=ON \
+  -DLLVM_DIR="$(llvm-config --cmakedir)" -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+cmake --build build-aot-tsan --parallel 4 --target lang-sanitizer-emit lang-tsan-runtime
+ctest --test-dir build-aot-tsan -R '^aot_tsan$' -V
+```
+
+[Тестовый генератор](../compiler/tests/sanitizer_emit.cpp) добавляет
+проходы ThreadSanitizer после оптимизации. [Проверка](../compiler/tests/sanitizer_aot.py)
+требует в каждом объекте программы обработчики чтения, записи и
+атомарной загрузки 32-битного флага отмены. В `tasks.cpp` требуется
+также обработчик атомарной записи. Сборки с ASan и TSan используют
+разные архивы и исполняемые файлы. Оба режима по умолчанию выключены.
+
+| Программа | Путь запуска | Что проверяет |
+|---|---|---|
+| `task_scalar_join` | `syntrel_tasks_run` | Четыре задачи с числовыми аргументами, ошибка второго присоединения, отмена оставшихся задач и повторный запуск |
+| `task_take` | `syntrel_tasks_managed` | Перемещение значений и возврат результатов из областей памяти задач |
+| `task_resource_cleanup` | `syntrel_tasks_managed` | Заимствование одного ресурса двумя задачами и однократное закрытие родителем после выхода из группы |
+
+Для каждого пути запуска есть отдельная контрольная программа.
+В ней первая задача [записывает число из C++](../compiler/tests/tsan_control.cpp),
+а остальные читают то же слово в сгенерированной функции `lang.task`
+без синхронизации. Тест требует код выхода 66 и отчёт о гонке
+с именем `syntrel_tsan_control`, чтением и записью четырёх байтов.
+В обычных объектах программы ссылки на этот контрольный код запрещены.
+
+На macOS arm64 с LLVM 23.1.2 все три программы при `O0` и `O2` прошли
+без сообщений TSan. Все четыре контрольных запуска обнаружили гонку.
+Результат относится к наблюдавшимся порядкам выполнения. Тест не
+гарантирует, что каждая отменяемая задача успела начать работу.

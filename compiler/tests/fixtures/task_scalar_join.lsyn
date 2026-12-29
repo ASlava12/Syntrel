@@ -1,0 +1,24 @@
+# The parent publishes four input slots and reads results only after join.
+# A failing second join can cancel the tail but must preserve the first error.
+function spin(limit: UInt[64]) -> UInt[64]:
+    var n: UInt[64] = 0
+    while n < limit:
+        n += 1
+    return n
+
+function check(limit: UInt[64]) -> Result[UInt[64], Bool]:
+    if spin(limit) > 0:
+        return Err(true)
+    return Ok(0)
+
+function trial(delay: UInt[64], tail: UInt[64]) -> Result[UInt[64], Bool]:
+    val (a, b, c, d) = with val group = tasks.scope():
+        val first = group.spawn(() => spin(17))
+        val second = group.spawn(() => check(delay))
+        val third = group.spawn(() => spin(tail))
+        val fourth = group.spawn(() => spin(tail) + 1)
+        (group.join(first), group.join(second)?, group.join(third), group.join(fourth))
+    return Ok(a + b + c + d)
+
+assert trial(10000, 1000000000000) == Err(true)
+assert trial(0, 29) == Ok(76)
