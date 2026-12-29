@@ -135,3 +135,59 @@ with tempfile.TemporaryDirectory() as work:
     ignore result
 """)
     run(cli, "check", src, error="E_MUST_USE")
+
+    results = fixture.with_name("result_reachability.lsyn")
+    run(cli, "start", results)
+    run(cli, "start-jit", results)
+    run(cli, "build", "-O2", results, app)
+    run(app)
+    definitions = results.read_text().split("function writeback(")[0]
+    # Enumerate both values of an independent flag. The fallible call can
+    # fail whenever the operand actually executes, even inside a match.
+    forms = [
+        "val left = item(true)\n    ignore left == Ok({expr})",
+        "ignore item(false) != Ok({expr})",
+        "val xs = [item(true)] + [item({expr})]\n    ignore xs",
+        "val xs = [item(true)] + [item(true)] + [item({expr})]\n    ignore xs",
+        """match item(true):
+        case Ok(_) if {expr}:
+            pass
+        case Ok(_):
+            pass
+        case Err(_):
+            pass""",
+    ]
+    for lhs, values in [
+        ("false", (False, False)), ("true", (True, True)), ("flag", (False, True)),
+        ("(flag and false)", (False, False)), ("(flag or true)", (True, True)),
+    ]:
+        for op in ("and", "or"):
+            reachable = any(v if op == "and" else not v for v in values)
+            for form in forms:
+                body = form.format(expr=f"{lhs} {op} step(fail)?")
+                src.write_text(definitions + f"""function trial(flag: Bool, fail: Bool) -> Result[Unit, Bool]:
+    {body}
+    return Ok(())
+""")
+                run(cli, "check", src, error="E_MUST_USE" if reachable else None)
+
+    # Equality handles the old value only. A replacement from the right
+    # operand remains pending even when it happens on just one path.
+    for rhs in ("replace(inout left)", "flag and replace(inout left)",
+                "left == Ok(step(flag)?)", "step(flag)?"):
+        src.write_text(definitions + f"""function bad(flag: Bool) -> Result[Unit, Bool]:
+    var left = item(true)
+    ignore left == Ok({rhs})
+    return Ok(())
+""")
+        run(cli, "check", src, error="E_MUST_USE")
+
+    # An assignment through inout is a fresh obligation even when the
+    # value used by the comparison had already been handled.
+    src.write_text(definitions + """function bad(flag: Bool) -> Result[Unit, Bool]:
+    var left = item(true)
+    ignore left
+    ignore left == Ok(step(flag)? and replace(inout left))
+    return Ok(())
+""")
+    run(cli, "check", src, error="E_MUST_USE")

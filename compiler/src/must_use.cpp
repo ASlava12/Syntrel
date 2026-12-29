@@ -19,9 +19,17 @@ using Obligation=std::pair<LocalId,Path>;
 // possibly moved on at least one reachable incoming path.
 struct State {
     std::set<Obligation> pending;
+    // Named left operands remain unhandled until equality completes.
+    // Keep them separate from a fresh Result written back by the RHS.
+    std::set<Obligation> comparing;
+    void abandon_comparisons() {
+        pending.merge(comparing);
+        comparing.clear();
+    }
     std::map<LocalId,Span> moved;
     void merge(const State& other) {
         pending.insert(other.pending.begin(),other.pending.end());
+        comparing.insert(other.comparing.begin(),other.comparing.end());
         for (const auto& [id,span]:other.moved) moved.try_emplace(id,span);
     }
     friend bool operator==(const State&,const State&)=default;
@@ -53,9 +61,6 @@ struct Condition {
         return std::move(*yes);
     }
 };
-bool propagates(const Expression& e) {
-    return e.kind==ExprKind::Propagate || std::any_of(e.args.begin(),e.args.end(),propagates);
-}
 std::optional<Obligation> place(const Expression& e) {
     if (e.kind==ExprKind::Name && e.local) return Obligation{*e.local,{}};
     if ((e.kind==ExprKind::Project || e.kind==ExprKind::Field) && e.index && e.args.size()==1)
@@ -203,8 +208,13 @@ class Checker {
         }
     }
     void clear(State& state,const Obligation& p) {
-        auto it=state.pending.lower_bound(p);
-        while (it!=state.pending.end() && it->first==p.first && prefix(p.second,it->second)) it=state.pending.erase(it);
+        auto erase=[&](auto& obligations) {
+            auto it=obligations.lower_bound(p);
+            while (it!=obligations.end() && it->first==p.first && prefix(p.second,it->second))
+                it=obligations.erase(it);
+        };
+        erase(state.pending);
+        if (!state.comparing.empty()) erase(state.comparing);
     }
     void add(State& state,LocalId id,const Type& type,Path& path) {
         if (resource(type)) state.pending.emplace(id,path);
@@ -272,18 +282,30 @@ class Checker {
     // Arguments are evaluated in source order. A prepared value belongs to
     // the pending call/product until its last argument completes. Nested
     // calls inherit that obligation but cannot clear it on return.
-    const Expression* pending_argument_=nullptr;
+    enum class Prepared { Argument, Comparison, List, Guard };
+    struct Pending {
+        const Expression* value{};
+        Prepared kind{};
+    } pending_argument_;
     void remember_argument(const Expression& arg) {
-        if (owns(arg.type) || (!pending_argument_ && arg.type.contains_result()))
-            pending_argument_=&arg;
+        if (owns(arg.type) || (!pending_argument_.value && arg.type.contains_result()))
+            pending_argument_={&arg,Prepared::Argument};
     }
     void check_pending_argument(const Span& at) const {
-        if (!pending_argument_) return;
-        if (owns(pending_argument_->type))
+        const auto [value,kind]=pending_argument_;
+        if (!value) return;
+        if (kind==Prepared::Comparison)
+            throw Diagnostic("E_MUST_USE","a later '?' could discard the left Result before comparison",
+                             at,{{"evaluate the fallible step before this Result",value->span}});
+        if (kind==Prepared::List)
+            throw Diagnostic("E_MUST_USE","separate result-bearing operands from a later '?' into explicitly handled steps",at);
+        if (kind==Prepared::Guard)
+            throw Diagnostic("E_MUST_USE","propagation in a guarded result match may discard the unmatched subject; handle it in the case body",at);
+        if (owns(value->type))
             throw Diagnostic("E_RESOURCE","a later '?' could abandon an already transferred resource; evaluate the fallible argument first",
-                             at,{{"ownership transferred here",pending_argument_->span}});
+                             at,{{"ownership transferred here",value->span}});
         throw Diagnostic("E_MUST_USE","separate result-bearing arguments from a later '?' into explicitly handled steps",at,
-                         {{"result prepared here",pending_argument_->span}});
+                         {{"result prepared here",value->span}});
     }
     Condition condition(const Expression& e,State state) {
         stack_.check();
@@ -363,6 +385,7 @@ class Checker {
             if (failure && !first_checked && group.joins.propagates(i)) {
                 first_checked=&job;
                 failure->pending=state.pending;
+                failure->pending.insert(state.comparing.begin(),state.comparing.end());
             }
         }
         if (!failure) return;
@@ -405,11 +428,10 @@ class Checker {
         }
         if ((e.kind==ExprKind::Add || e.kind==ExprKind::Chain) && e.type.is_list()) {
             expression(e.args[0],state,true);
-            for (std::size_t i=1;i<e.args.size();++i) {
-                if (e.args[0].type.contains_result() && propagates(e.args[i]))
-                    throw Diagnostic("E_MUST_USE","separate result-bearing operands from a later '?' into explicitly handled steps",e.args[i].span);
-                expression(e.args[i],state,true);
-            }
+            llvm::SaveAndRestore restore(pending_argument_);
+            if (!pending_argument_.value && e.args[0].type.contains_result())
+                pending_argument_={&e.args[0],Prepared::List};
+            for (std::size_t i=1;i<e.args.size();++i) expression(e.args[i],state,true);
             fresh(e,consume);return;
         }
         switch (e.kind) {
@@ -424,13 +446,16 @@ class Checker {
             // A later ? can exit before the comparison. Keep named places
             // pending on that path and reject an abandoned temporary.
             // An explicit Ok/Err constructs the expected outcome locally.
-            if (handles && left.kind!=ExprKind::VariantConstruct && propagates(right)) {
-                if (!place(left))
-                    throw Diagnostic("E_MUST_USE","a later '?' could discard the left Result before comparison",
-                                     right.span,{{"evaluate the fallible step before this Result",left.span}});
-                expression(left,state,false);
-            } else expression(left,state,handles);
+            auto named=handles?place(left):std::nullopt;
+            expression(left,state,handles && !named);
+            llvm::SaveAndRestore restore(pending_argument_);
+            if (named) {
+                if (state.pending.erase(*named)) state.comparing.insert(*named);
+            } else if (handles && left.kind!=ExprKind::VariantConstruct && !pending_argument_.value) {
+                pending_argument_={&left,Prepared::Comparison};
+            }
             expression(right,state,handles);
+            if (named) state.comparing.erase(*named);
             return;
         }
         case ExprKind::CheckedEntry:
@@ -482,6 +507,7 @@ class Checker {
                 expression(e.args[0],state,true);
                 failure=state;
             }
+            failure.abandon_comparisons();
             return_path(failure,e.span);
             fresh(e,consume);
             return;
@@ -694,8 +720,8 @@ class Checker {
                     join(selected,Maybe{std::move(current)});
                     continue;
                 }
-                if (result && propagates(*arm.guard))
-                    throw Diagnostic("E_MUST_USE","propagation in a guarded result match may discard the unmatched subject; handle it in the case body",arm.guard->span);
+                llvm::SaveAndRestore restore(pending_argument_);
+                if (result) pending_argument_={&subject,Prepared::Guard};
                 auto test=condition(*arm.guard,std::move(current));
                 // A failed guard retains outer moves only for subjects
                 // which reached it. Tentative captures leave scope.

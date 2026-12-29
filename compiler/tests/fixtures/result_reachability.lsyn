@@ -1,0 +1,54 @@
+function step(fail: Bool) -> Result[Bool, Bool]:
+    if fail:
+        return Err(true)
+    return Ok(true)
+
+function item(value: Bool) -> Result[Bool, Bool]:
+    return Ok(value)
+
+function replace(inout value: Result[Bool, Bool]) -> Bool:
+    ignore value
+    value = Err(true)
+    return true
+
+function writeback() -> Result[Unit, Bool]:
+    var left = item(true)
+    assert left == Ok(replace(inout left))
+    assert left == Err(true)
+    return Ok(())
+
+assert writeback() == Ok(())
+
+function skipped(flag: Bool) -> Result[Unit, Bool]:
+    val left = item(true)
+    assert left == Ok(flag or true or step(true)?)
+    assert item(true) != Ok(flag and false and step(true)?)
+    val values = [item(true)] + [item(false)] + [item(false and step(true)?)]
+    ignore values
+    match item(false):
+        case Ok(_) if false and step(true)?:
+            assert false
+        case Ok(value):
+            assert not value
+        case Err(_):
+            assert false
+    return Ok(())
+
+function handled(fail: Bool) -> Result[Bool, Bool]:
+    val left = item(true)
+    defer:
+        ignore left
+    return Ok(left == Ok(step(fail)?))
+
+assert skipped(false) == Ok(())
+assert skipped(true) == Ok(())
+assert handled(false) == Ok(true)
+assert handled(true) == Err(true)
+
+# The inner comparison handles the same binding before the later exit.
+function nested(fail: Bool) -> Result[Bool, Bool]:
+    val left = item(true)
+    return Ok(left == Ok((left == Ok(true)) and step(fail)?))
+
+assert nested(false) == Ok(true)
+assert nested(true) == Err(true)
