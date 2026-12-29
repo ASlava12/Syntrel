@@ -1,0 +1,86 @@
+from std import json, reader
+
+@derive(StrictDeserialize)
+struct Row:
+    text: Text
+    values: List[Option[Int]]
+
+struct Paused:
+    var calls: Int = 0
+
+extend Paused:
+    function next(inout self: Self) -> Option[Result[Bytes, Text]]:
+        self.calls += 1
+        match self.calls:
+            case 1:
+                return Some(Ok(b"[null,-"))
+            case 2:
+                return Some(Err("later"))
+            case 3:
+                return Some(Ok(b"12]"))
+            case _:
+                return None
+
+function rejects(data: Bytes):
+    var source = reader.ChunkInput([data])
+    var items = json.array_stream::[Int]()
+    while true:
+        match items.read(inout source):
+            case Ok(Some(_)):
+                continue
+            case Err(json.ArrayStreamError.Invalid(_, _)):
+                break
+            case _:
+                assert false
+    assert items.read(inout source).is_err()
+
+@entry
+function main() -> Result[Unit]:
+    val wire = " \n[ {\"text\":\"雪,]\\\"\\\\\\u0041\",\"values\":[1,null]}, {\"text\":\"x\",\"values\":[]} ]\t".encode_utf8()
+    val expected = json.read_array_bytes::[Row](wire)?
+    var singles: List[Bytes] = []
+    for cut in range(0 as UInt[64], wire.byte_length() + 1):
+        var input = reader.ChunkInput([wire[:cut], b"", wire[cut:]])
+        var rows = json.array_stream::[Row]()
+        var actual: List[Row] = []
+        for row from rows.read(inout input)?:
+            actual.append(row)
+        assert actual == expected
+        if cut < wire.byte_length():
+            singles.append(wire[cut:cut + 1])
+    var bytes = reader.ChunkInput(singles)
+    var split = json.array_stream::[Row]()
+    assert split.read(inout bytes)? == Some(expected[0])
+    assert split.read(inout bytes)? == Some(expected[1])
+    assert split.read(inout bytes)? == None
+
+    var feed = Paused()
+    var cursor = json.array_stream::[Option[Int]]()
+    assert cursor.read(inout feed)? == Some(None)
+    assert feed.calls == 1
+    assert cursor.read(inout feed) == Err(json.ArrayStreamError::[Text].Read("later"))
+    assert cursor.read(inout feed)? == Some(Some(-12))
+    assert feed.calls == 3
+    assert cursor.read(inout feed)? == None
+    assert cursor.read(inout feed)? == None
+    assert feed.calls == 4
+
+    for bad in [b"", b" ", b"[", b"[1", b"[1,", b"[1,]", b"[1 2]", b"[1,,2]", b"[,1]", b"null", b"[1]x", b"[] []", b"[}", b"[\"abc", b"[1.2]"]:
+        rejects(bad)
+    var empty = reader.ChunkInput([b"[ ", b"]", b"\r\n"])
+    var zero = json.array_stream::[Int](max_item_bytes = 0, max_nodes = 1)
+    assert zero.read(inout empty)? == None
+
+    var limited = reader.ChunkInput([b"[12", b",34", b"5]"])
+    var small = json.array_stream::[Int](max_item_bytes = 2)
+    assert small.read(inout limited)? == Some(12)
+    assert small.read(inout limited) == Err(json.ArrayStreamError::[Unit].TooLong(1))
+    assert small.read(inout limited) == Err(json.ArrayStreamError::[Unit].TooLong(1))
+    var nested = reader.ChunkInput([b"[[]]"])
+    var shallow = json.array_stream::[List[Int]](max_depth = 1)
+    assert shallow.read(inout nested) == Err(json.ArrayStreamError::[Unit].Invalid(0, json.BindError.Syntax(json.ParseError.DepthLimit(0))))
+    var many = reader.ChunkInput([b"[[1],[]]"])
+    var capped = json.array_stream::[List[Int]](max_nodes = 3)
+    assert capped.read(inout many)? == Some([1])
+    assert capped.read(inout many) == Err(json.ArrayStreamError::[Unit].Invalid(1, json.BindError.Syntax(json.ParseError.NodeLimit(0))))
+    return Ok(())

@@ -354,6 +354,30 @@ function add_fragment(inout parts: List[Bytes], inout chunks: UInt[64], fragment
         val merged = b"".join(parts[keep:] + [fragment])
         parts = parts[:keep] + [merged]
 
+## Accumulate fragments without copying the entire prefix at every append.
+public struct Fragments:
+    module var parts: List[Bytes] = []
+    module var count: UInt[64] = 0
+    module var size: UInt[64] = 0
+
+extend Fragments:
+    function byte_length(borrow self: Self) -> UInt[64]:
+        return self.size
+
+    function append(inout self: Self, data: Bytes):
+        if not data.is_empty():
+            add_fragment(inout self.parts, inout self.count, data)
+            self.size += data.byte_length()
+
+    function drain(inout self: Self, tail: Bytes = b"") -> Bytes:
+        if self.size == 0:
+            return tail
+        val data = b"".join(self.parts + [tail])
+        self.parts = []
+        self.count = 0
+        self.size = 0
+        return data
+
 ## Collect a block of exactly width bytes. A zero width consumes no input.
 public struct BlockBuffer:
     width: UInt[64]

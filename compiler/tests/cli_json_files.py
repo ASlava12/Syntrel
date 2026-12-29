@@ -99,6 +99,34 @@ assert rows[63] == Item("k063", "v63")
         cases.extend([raw, raw[:k] + raw[k + 1:], raw[:k] + rng.choice(',[]"!: }{012x') + raw[k:], raw[:k]])
     subprocess.run([diff_app], input=("\n".join(cases) + "\n").encode(), cwd=work, check=True, timeout=45)
 
+    streamed = source.with_name("json_array_stream.lsyn")
+    stream_app = Path(work) / "array_stream"
+    subprocess.run([cli, "build", "-O2", streamed, stream_app], check=True, timeout=60)
+    for command in ([cli, "start", streamed], [cli, "start-jit", streamed], [stream_app]):
+        subprocess.run(command, cwd=work, check=True, timeout=60)
+
+    compare = source.with_name("json_array_stream_compare.lsyn")
+    subprocess.run([cli, "build", compare, diff_app], check=True, timeout=60)
+    rng = random.Random(901)
+    corpus = ["", "[]", "[,]", "[{}]", "[]x", '[{"id":"a","id":"b","values":[]}]']
+    for _ in range(120):
+        rows = [{"id": rng.choice(['雪', ',[]}"\\', 'x\n', '☀']),
+                 "values": [rng.choice([None, 42, -7]) for _ in range(rng.randrange(5))]}
+                for _ in range(rng.randrange(4))]
+        raw = json.dumps(rows, ensure_ascii=rng.choice([True, False]))
+        k = rng.randrange(len(raw))
+        corpus.extend([raw, raw[:k], raw[:k] + raw[k + 1:], raw[:k] + rng.choice('[]{},"\\') + raw[k:]])
+    subprocess.run([diff_app], input=("\n".join(corpus) + "\n").encode(), check=True, timeout=45)
+
+    example = source.parents[3] / "examples/protocol/read_json_array.lsyn"
+    subprocess.run([cli, "build", "-O2", example, stream_app], check=True, timeout=60)
+    data = b"[" + b",".join([b'{"value":1}'] * 10000) + b"]"
+    result = subprocess.run([stream_app], input=data, capture_output=True, check=True, timeout=15)
+    assert result.stdout == b"10000\n"
+    for bad in (data[:-1], data + b"x", b'[{"value":1},]'):
+        result = subprocess.run([stream_app], input=bad, capture_output=True, timeout=15)
+        assert result.returncode == 1 and not result.stdout and b"Invalid" in result.stderr, result
+
     lines = source.with_name("json_lines.lsyn")
     row_app = Path(work) / "rows"
     subprocess.run([cli, "build", lines, row_app], check=True, timeout=60)

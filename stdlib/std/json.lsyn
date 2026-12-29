@@ -502,6 +502,149 @@ public function read_item[T](inout source: ArrayReader) -> Result[Option[T], Bin
     source.offset = after
     return Ok(Some(item))
 
+public enum ArrayStreamError[E]:
+    Read(reason: E)
+    Invalid(index: UInt[64], reason: BindError)
+    TooLong(index: UInt[64])
+
+enum ArrayPhase:
+    Open
+    First
+    Required
+    Item
+    Closed
+    Done
+
+public struct ArrayStream[T]:
+    module limit: UInt[64]
+    module depth: UInt[64]
+    module var remaining: UInt[64]
+    module var phase: ArrayPhase = ArrayPhase.Open
+    module var chunk: Bytes = b""
+    module var offset: UInt[64] = 0
+    module var index: UInt[64] = 0
+    module var level: UInt[64] = 0
+    module var quoted: Bool = false
+    module var escaped: Bool = false
+    module var pending: reader.Fragments = reader.Fragments()
+    module var failure: Option[BindError] = None
+    module var oversized: Bool = false
+
+## Read a single JSON array incrementally. Depth and nodes include the root.
+## Drain to None to validate the closing bracket and trailing whitespace.
+public function array_stream[T](max_item_bytes: UInt[64] = UNLIMITED, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> ArrayStream[T]:
+    return ArrayStream::[T](max_item_bytes, max_depth, max_nodes)
+
+# Scan only new bytes. Strings may span chunks even immediately after a
+# backslash. decode_one validates matching delimiters, escapes and tokens.
+function scan_item[T](inout stream: ArrayStream[T]) -> Result[Option[T], BindError]:
+    val start = stream.offset
+    val buffered = stream.pending.byte_length()
+    while stream.offset < stream.chunk.byte_length():
+        val b = stream.chunk[stream.offset]
+        val size = buffered + (stream.offset - start)
+        if not stream.quoted and stream.level == 0 and (b == 44 or b == 93):
+            val data = stream.pending.drain(stream.chunk[start:stream.offset])
+            val (doc, end) = decode_one(data, 0, stream.depth - 1, stream.remaining).map_error(e => BindError.Syntax(e))?
+            if end != size:
+                return Err(BindError.Syntax(ParseError.Invalid(end)))
+            val item = from_document::[T](doc)?
+            stream.remaining -= doc.nodes.length()
+            stream.index += 1
+            stream.offset += 1
+            stream.phase = if b == 44:
+                ArrayPhase.Required
+            else:
+                ArrayPhase.Closed
+            return Ok(Some(item))
+        if size == stream.limit:
+            stream.oversized = true
+            return Ok(None)
+        if stream.quoted:
+            if stream.escaped:
+                stream.escaped = false
+            elif b == 92:
+                stream.escaped = true
+            elif b == 34:
+                stream.quoted = false
+        elif b == 34:
+            stream.quoted = true
+        elif b == 91 or b == 123:
+            if stream.level == stream.depth - 1:
+                return Err(BindError.Syntax(ParseError.DepthLimit(size)))
+            stream.level += 1
+        elif b == 93 or b == 125:
+            if stream.level == 0:
+                return Err(BindError.Syntax(ParseError.Invalid(size)))
+            stream.level -= 1
+        stream.offset += 1
+    stream.pending.append(stream.chunk[start:])
+    return Ok(None)
+
+function scan_array[T](inout stream: ArrayStream[T]) -> Result[Option[T], BindError]:
+    if stream.phase != ArrayPhase.Item:
+        stream.offset = skip_space(stream.chunk, stream.offset)
+        if stream.offset == stream.chunk.byte_length():
+            return Ok(None)
+        val b = stream.chunk[stream.offset]
+        if stream.phase == ArrayPhase.Open:
+            if b != 91:
+                return Err(BindError.Expected("array", 0))
+            if stream.remaining == 0:
+                return Err(BindError.Syntax(ParseError.NodeLimit(0)))
+            if stream.depth == 0:
+                return Err(BindError.Syntax(ParseError.DepthLimit(0)))
+            stream.remaining -= 1
+            stream.offset += 1
+            stream.phase = ArrayPhase.First
+            return Ok(None)
+        if stream.phase == ArrayPhase.Closed:
+            return Err(BindError.Syntax(ParseError.Invalid(0)))
+        if stream.phase == ArrayPhase.First and b == 93:
+            stream.phase = ArrayPhase.Closed
+            stream.offset += 1
+            return Ok(None)
+        if b == 44 or b == 93:
+            return Err(BindError.Syntax(ParseError.Invalid(0)))
+        if stream.remaining == 0:
+            return Err(BindError.Syntax(ParseError.NodeLimit(0)))
+        stream.phase = ArrayPhase.Item
+    return scan_item(inout stream)
+
+extend[T] ArrayStream[T]:
+    ## Source errors can be retried. Invalid and TooLong are terminal.
+    function read[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[T], ArrayStreamError[E]]:
+        while true:
+            if case Some(reason) = self.failure:
+                return Err(ArrayStreamError::[E].Invalid(self.index, reason))
+            if self.oversized:
+                return Err(ArrayStreamError::[E].TooLong(self.index))
+            if self.phase == ArrayPhase.Done:
+                return Ok(None)
+            if self.offset == self.chunk.byte_length():
+                self.chunk = b""
+                self.offset = 0
+                match reader.read(inout source):
+                    case Err(reason):
+                        return Err(ArrayStreamError::[E].Read(reason))
+                    case Ok(None):
+                        if self.phase == ArrayPhase.Closed:
+                            self.phase = ArrayPhase.Done
+                            return Ok(None)
+                        self.failure = Some(BindError.Syntax(ParseError.Invalid(self.pending.byte_length())))
+                        continue
+                    case Ok(Some(data)):
+                        self.chunk = data
+                        if data.is_empty():
+                            continue
+            match scan_array(inout self):
+                case Err(reason):
+                    self.failure = Some(reason)
+                case Ok(Some(item)):
+                    return Ok(Some(item))
+                case Ok(None):
+                    continue
+
 ## Bind a complete array one item at a time. Report the first reader error.
 public function read_array[T](text: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[List[T], BindError]:
     effects []

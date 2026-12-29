@@ -1,0 +1,15 @@
+from std import json
+
+@derive(Deserialize)
+struct Reading:
+    value: Int
+
+@entry
+function main() -> Result[Unit]:
+    var items = json.array_stream::[Reading](max_item_bytes = 65536)
+    var total = 0
+    with val source = stdin.chunks():
+        for item from items.read(inout source)?:
+            total += item.value
+    stdout.write_line(f"{total}")?
+    return Ok(())

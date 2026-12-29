@@ -1,0 +1,27 @@
+from std import json, reader
+
+@derive(StrictDeserialize)
+struct Row:
+    id: Text
+    values: List[Option[Int]]
+
+function read(data: Bytes) -> Result[List[Row], json.ArrayStreamError[Unit]]:
+    var parts: List[Bytes] = []
+    for i in range(0 as UInt[64], data.byte_length()):
+        parts.append(data[i:i + 1])
+    var input = reader.ChunkInput(parts)
+    var rows = json.array_stream::[Row]()
+    var result: List[Row] = []
+    for row from rows.read(inout input)?:
+        result.append(row)
+    return Ok(result)
+
+for line in stdin.lines():
+    val data = line?.encode_utf8()
+    match (read(data), json.read_array_bytes::[Row](data)):
+        case (Err(_), Err(_)):
+            pass
+        case (Ok(left), Ok(right)):
+            assert left == right
+        case _:
+            assert false
