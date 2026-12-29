@@ -680,6 +680,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_prove COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_prove.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_prove PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_prove_exhaustive COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_prove_exhaustive.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_prove_exhaustive PROPERTIES TIMEOUT 120)
     add_test(NAME cli_elide_proven COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_elide_proven.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_elide_proven PROPERTIES TIMEOUT 120)

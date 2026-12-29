@@ -2,6 +2,7 @@
 #include "iteration_site.hpp"
 #include "lang/interpreter.hpp"
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -1213,17 +1214,31 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
     }
 }
 
-std::string prove_scalar(const VerifiedModule& module,const Function& f,
-                         const std::vector<const Function*>& reachable,bool arithmetic) {
-    // Keep exhaustive checking for small finite domains even when the
-    // function uses operations outside the affine fragment.
-    unsigned bits=0;
-    for (const auto& p:f.parameters)
-        bits+=p.type.is_big_integer()?17:std::min<unsigned>(17,p.type.bits);
+// The finite domain depends only on the entry arguments. A function
+// constructing records, variants or byte sequences can still have a
+// small input space. Never count an opaque argument as zero bits.
+bool small_domain(const Function& f) {
+    std::size_t cases=1;
+    for (const auto& p:f.parameters) {
+        const auto& type=p.type;
+        if (type.kind==TypeKind::Unit) continue;
+        if (!type.is_fixed_integer() && type.kind!=TypeKind::Bool) return false;
+        if (type.bits>=std::numeric_limits<std::size_t>::digits) return false;
+        auto cardinality=std::size_t{1}<<type.bits;
+        if (cardinality>max_cases/cases) return false;
+        cases*=cardinality;
+    }
+    return true;
+}
+
+enum class Coverage { Order, Arithmetic, Exhaustive };
+std::string prove_by_replay(const VerifiedModule& module,const Function& f,
+                            const std::vector<const Function*>& reachable,Coverage coverage) {
+    const bool arithmetic=coverage!=Coverage::Order;
     std::optional<AffineDomains> affine;
     Specializations fixed(f.parameters.size());
     bool specialized=false;
-    if (arithmetic && bits>16) {
+    if (coverage==Coverage::Arithmetic && !small_domain(f)) {
         try {
             affine.emplace(f,module,fixed);
         } catch (const Diagnostic& d) {
@@ -1296,7 +1311,8 @@ std::string prove_scalar(const VerifiedModule& module,const Function& f,
     if (affine) method="affine partitions";
     if (joint) method=joint->axes.size()==2?"paired affine partitions":"joint affine partitions";
     std::ostringstream report;
-    report<<"PROVED: scalar MIR contracts ("<<(specialized?"bounded inputs, ":"")<<method
+    report<<"PROVED: "<<(coverage==Coverage::Exhaustive?"":"scalar ")<<"MIR contracts ("
+          <<(specialized?"bounded inputs, ":"")<<method
           <<", "<<valid<<" admitted of "<<count<<")";
     return report.str();
 }
@@ -1480,8 +1496,9 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     scan(scan,f,1);
     if (predicates && !quantified) unknown(f.span,"unsupported callable outside range predicate");
     if (!goal && !access) unknown(f.span,"no ensures or assert to prove");
+    const bool symbolic=arrays || bytes || quantified || conversion || aggregates;
     try {
-        if (arrays || bytes || quantified || conversion || aggregates) {
+        if (symbolic) {
             if (prove_induction(module,f,true)) {
                 if (bytes) return goal?"PROVED: sequence bounds and MIR contracts":"PROVED: sequence bounds";
                 if (aggregates && !arrays && !quantified) return "PROVED: MIR contracts on constructed values";
@@ -1498,9 +1515,16 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         // never fall through to interpreter enumeration during a build.
         if (!replay_errors) unknown(f.span,"no verified range predicate");
         if (packed && prove_induction(module,f,true)) return "PROVED: integer MIR contracts";
-        return prove_scalar(module,f,reachable,arithmetic);
+        return prove_by_replay(module,f,reachable,arithmetic?Coverage::Arithmetic:Coverage::Order);
     } catch (const Diagnostic& d) {
-        if (replay_errors && can_replay && d.code=="E_PROOF_UNKNOWN") seek_counterexample(module,f,reachable);
+        if (replay_errors && can_replay && d.code=="E_PROOF_UNKNOWN") {
+            // Keep the cheap boundary probes first. Only the complete
+            // domain can turn an inconclusive symbolic result into a proof.
+            // Neither replay path is available to --elide-proven.
+            seek_counterexample(module,f,reachable);
+            if (symbolic && small_domain(f))
+                return prove_by_replay(module,f,reachable,Coverage::Exhaustive);
+        }
         throw;
     }
 }
