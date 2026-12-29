@@ -43,6 +43,21 @@ struct HeaderLayout {
     std::uint64_t signature;
 };
 
+// A complete row of whole integer words accepts every bit pattern.
+// Do not skip earlier decoder errors (magic, padding, conditional fields).
+inline std::uint64_t integer_row_width(const StructureDefinition& decl,const std::vector<HeaderField>& options) {
+    std::uint64_t size=0;
+    for (std::size_t i=0;i<decl.fields.size();++i) {
+        const auto& type=decl.fields[i].type;
+        const auto& o=options.at(i);
+        if (!type.is_fixed_integer() || !type.bits || type.bits%8 || o.extended || o.uleb128 ||
+            o.prefix_int || o.when || o.rest || o.length || o.count || o.until || !o.discriminator.empty())
+            return 0;
+        size+=type.bits/8;
+    }
+    return size;
+}
+
 struct HeaderBound {
     std::uint64_t bytes;
     bool fixed;

@@ -1,0 +1,41 @@
+
+# A signature can fail before the final partial row.
+@derive(BinaryHeader)
+@magic(b"XY")
+struct Tagged:
+    id: UInt[16]
+
+@derive(BinaryHeader)
+struct TaggedList:
+    @length(UInt[8])
+    rows: List[Tagged]
+
+@entry
+function main():
+    assert scan_TaggedList(b"\x05ZZ123") == Err(TaggedListReadError.BadMagic)
+    assert scan_TaggedList(b"\x05XY123") == Err(TaggedListReadError.InvalidSize)
+    val first = Setting(5, 65536)
+    val second = Setting(5, 16384)
+    val fields = [first, second]
+    val wire = Wire(frame.Header(12, 4, 0, 0, 0), fields)
+    val header = b"\x00\x00\x0c\x04\x00\x00\x00\x00\x00"
+    val body = b"\x00\x05\x00\x01\x00\x00\x00\x05\x00\x00\x40\x00"
+    val raw = header + body
+    assert encode_Wire(wire) == Some(raw)
+    assert read_Wire(raw + b"next") == Some((wire, 21))
+    assert scan_Wire(b"!" + raw, 1, 21) == Ok(Some((wire, 22)))
+    assert scan_Wire(header, 0, 20) == Err(WireReadError.TooLarge)
+    assert encode_Wire(Wire(wire.header, [first])) == None
+    assert encode_Wire(Wire(wire.header, [first, second, first])) == None
+    for cut in range(0 as UInt[64], raw.byte_length()):
+        assert scan_Wire(raw[:cut]) == Ok(None)
+    for n in range(0 as UInt[64], 13 as UInt[64]):
+        val size = n.try_as::[UInt[24]]().ok().value_or(0)
+        val data = size.to_be_bytes() + header[3:] + body[:n]
+        if n % 6 != 0:
+            assert scan_Wire(data[:8 + n]) == Ok(None)
+            assert scan_Wire(data, 0, 8 + n) == Err(WireReadError.TooLarge)
+            assert scan_Wire(data + b"!") == Err(WireReadError.InvalidSize)
+            assert scan(data[:8 + n]) == Err(Fault.FrameSize)
+        else:
+            assert read_Wire(data) == Some((Wire(frame.Header(size, 4, 0, 0, 0), fields[:n // 6]), 9 + n))

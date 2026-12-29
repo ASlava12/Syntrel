@@ -16,7 +16,8 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                                         const std::vector<HeaderField>& options,
                                         const std::optional<std::string>& magic,
                                         const std::vector<hir::EnumDefinition>& enums,
-                                        const auto& resolve,const std::string& reader) {
+                                        const auto& resolve,const std::string& reader,
+                                        const std::map<std::string,std::uint64_t>& row_widths) {
     if (decl.fields.empty() || !decl.generic_parameters.empty() || !decl.invariants.empty() || decl.noncopyable)
         throw Diagnostic("E_DERIVE","BinaryHeader requires a nonempty plain structure",decl.span);
     decl.binary_layout={"binary_header"};
@@ -527,6 +528,13 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                         read+="    if "+n+" % "+stride+" != 0:\n        return Err("+error+".InvalidSize)\n";
                     read+="    if "+n+" > data.byte_length() - cursor:\n        return Ok(None)\n"
                           "    val "+end+" = cursor + "+n+"\n";
+                    // Preserve incomplete-input precedence. Reject partial fixed
+                    // records before allocating the list or decoding any elements.
+                    if (nested && !opt.until && codec==ty && row_widths.contains(ty) && row_widths.at(ty)>1) {
+                        auto width=std::to_string(row_widths.at(ty));
+                        read+="    if ("+n+" // "+width+") * "+width+" != "+n+":\n"
+                              "        return Err("+error+".InvalidSize)\n";
+                    }
                 } else {
                     // Do not multiply an untrusted element count by a wire size.
                     read+="    if "+n+" > ("+limit+" - (cursor - start)) // "+stride+

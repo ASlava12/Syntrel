@@ -1451,7 +1451,7 @@ class Induction:Ring {
             return quantify(get(caller,inst.operands[0]),get(caller,inst.operands[1]),depth,
                             kind==RangePredicate::All);
         }
-        need(depth<32 && (callee.result.is_integer() || integer_list(callee.result) || callee.result.is_array() ||
+        need(depth<32 && (callee.result.is_integer() || proof_list(callee.result) || callee.result.is_array() ||
                           callee.result.kind==TypeKind::Bytes || callee.result.kind==TypeKind::Bool ||
                           proof_aggregate(callee.result)));
         need(fuel>=callee.parameters.size());
@@ -1460,7 +1460,7 @@ class Induction:Ring {
         for (std::size_t i=0;i<callee.parameters.size();++i) {
             const auto& p=callee.parameters[i];
             const auto& arg=get(caller,inst.operands[i]);
-            need(p.type.is_integer() || integer_list(p.type) || p.type.is_array() || p.type.kind==TypeKind::Bytes ||
+            need(p.type.is_integer() || proof_list(p.type) || p.type.is_array() || p.type.kind==TypeKind::Bytes ||
                  proof_aggregate(p.type));
             args.emplace(p.id,arg);
         }
@@ -1595,10 +1595,127 @@ class Induction:Ring {
     // These are symbolic views only. A real join checks its own size.
     struct ListInput {Type element;Poly count;};
     std::map<unsigned,ListInput> list_inputs;
+    // A flat record input has one immutable integer column per field.
+    // Columns share row positions but never share identities, even for
+    // adjacent fields of the same type.
+    std::map<unsigned,std::vector<unsigned>> columns;
+    std::map<unsigned,unsigned> column_owner;
+    // A decoded row has an absolute byte position and an ordered sequence
+    // of word views. Its stride is measured in bytes, unlike input records.
+    using Words=std::vector<std::pair<unsigned,unsigned>>;
+    std::map<Words,unsigned> decoded_rows;
+    std::map<unsigned,Words> row_words;
+    std::map<unsigned,std::pair<unsigned,unsigned>> word_source;
+    Symbol indexed_item(const Symbol& list,const Poly& index) {
+        Symbol item{Kind::OpaqueItem,{},{},list.stride,list.version,list_position(list,index)};
+        if (auto row=row_words.find(list.version);row!=row_words.end()) {
+            Node node{0,{}};
+            for (auto [id,bytes]:row->second) {
+                need(fuel);
+                --fuel;
+                item.version=id;
+                item.stride=bytes==1?Poly{}:number(bytes);
+                node.fields.push_back(item);
+                item.position=add(item.position,number(bytes));
+            }
+            nodes.emplace(++serial,std::move(node));
+            return {Kind::Aggregate,{},{},{},serial};
+        }
+        auto it=columns.find(list.version);
+        if (it==columns.end()) return item;
+        Node node{0,{}};
+        for (auto column:it->second) {
+            need(fuel);
+            --fuel;
+            item.version=column;
+            node.fields.push_back(item);
+        }
+        nodes.emplace(++serial,std::move(node));
+        return {Kind::Aggregate,{},{},{},serial};
+    }
+    Symbol appended_item(const Symbol& value) {
+        if (value.kind!=Kind::Aggregate) return list_item(value);
+        const auto& fields=nodes.at(value.version).fields;
+        if (fields.empty()) return value;
+        if (auto first=word_source.find(fields.front().version);first!=word_source.end()) {
+            Words words;
+            unsigned width=0;
+            for (const auto& field:fields) {
+                need(fuel);
+                --fuel;
+                auto it=word_source.find(field.version);
+                if (field.kind!=Kind::OpaqueItem || it==word_source.end() ||
+                    it->second.first!=first->second.first ||
+                    field.position!=add(fields.front().position,number(width))) return value;
+                words.emplace_back(field.version,it->second.second);
+                width+=it->second.second;
+            }
+            auto& id=decoded_rows[words];
+            if (!id) {
+                id=++serial;
+                row_words.emplace(id,std::move(words));
+            }
+            return {Kind::OpaqueItem,{},{},number(width),id,fields.front().position};
+        }
+        auto owner=column_owner.find(fields.front().version);
+        if (owner==column_owner.end()) return value;
+        const auto& ids=columns.at(owner->second);
+        if (fields.size()!=ids.size()) return value;
+        auto item=fields.front();
+        for (std::size_t i=0;i<ids.size();++i) {
+            need(fuel);
+            --fuel;
+            item.version=ids[i];
+            if (item.kind!=Kind::OpaqueItem || item!=fields[i]) return value;
+        }
+        item.version=owner->second;
+        return item;
+    }
     std::map<std::pair<unsigned,bool>,unsigned> list_orders;
     std::map<unsigned,std::pair<unsigned,bool>> serialized;
     // Includes views and frames containing one or more serialized lists.
     std::set<unsigned> list_buffers;
+    // A row consists of complete column words at the same row index.
+    // Key by ordered byte views, preserving widths, signedness and byte order.
+    struct RowBytes {std::vector<unsigned> sources;unsigned width;};
+    std::map<std::vector<unsigned>,unsigned> row_orders;
+    std::map<unsigned,RowBytes> row_bytes;
+    std::optional<Symbol> interleave(const std::vector<Symbol>& parts,Phase phase,const Symbol* guard) {
+        if (parts.size()<2 || parts.size()>16) return {};
+        unsigned owner=0,total=0;
+        Poly row;
+        std::vector<unsigned> sources;
+        for (const auto& part:parts) {
+            if (part.kind!=Kind::Array || !list_buffers.contains(part.version)) return {};
+            auto view=origin(part,phase,guard);
+            auto it=serialized.find(view.source);
+            if (it==serialized.end() || view.step!=number(1)) return {};
+            auto column=it->second.first;
+            auto parent=column_owner.find(column);
+            if (parent==column_owner.end()) return {};
+            const auto bytes=list_inputs.at(column).element.bits/8;
+            auto stride=number(bytes);
+            if (part.value!=stride) return {};
+            if (!owner) {
+                auto i=floor_polynomial(view.first,stride);
+                if (!i) return {};
+                row=*i;
+                owner=parent->second;
+            }
+            if (owner!=parent->second || view.first!=mul(row,stride)) return {};
+            sources.push_back(view.source);
+            total+=bytes;
+        }
+        auto& id=row_orders[sources];
+        auto stride=number(total);
+        if (!id) {
+            id=++serial;
+            row_bytes.emplace(id,RowBytes{std::move(sources),total});
+            list_buffers.insert(id);
+            byte_inputs.emplace(id,mul(list_inputs.at(columns.at(owner).front()).count,stride));
+        }
+        return view_result({id,byte_inputs.at(id),mul(row,stride),number(1)},stride);
+    }
     Symbol write_integer(const Type& type,const Symbol& source,bool big) {
         need(type.is_fixed_integer() && type.bits<=width-8);
         const unsigned count=(type.bits+7)/8;
@@ -1672,6 +1789,20 @@ class Induction:Ring {
     bool track_words=false;
     Symbol word_item(unsigned source,const Type& type,bool big,const Poly& offset) {
         need(byte_inputs.contains(source) && type.bits%8==0);
+        if (auto it=row_bytes.find(source);it!=row_bytes.end()) {
+            auto stride=number(it->second.width);
+            auto row=floor_polynomial(offset,stride);
+            if (row) {
+                auto local=sub(offset,mul(*row,stride));
+                for (auto id:it->second.sources) {
+                    const auto [column,order]=serialized.at(id);
+                    const auto& field=list_inputs.at(column).element;
+                    if (local.empty() && type==field && order==(big && type.bits>8))
+                        return {Kind::OpaqueItem,{},{},{},column,std::move(*row)};
+                    local=sub(local,number(field.bits/8));
+                }
+            }
+        }
         if (auto it=serialized.find(source);it!=serialized.end()) {
             auto [list,order]=it->second;
             if (type==list_inputs.at(list).element && order==(big && type.bits>8)) {
@@ -1684,7 +1815,10 @@ class Induction:Ring {
             }
         }
         auto& version=word_views[{source,type.bits,type.is_signed(),big && type.bits>8}];
-        if (!version) version=++serial;
+        if (!version) {
+            version=++serial;
+            word_source.emplace(version,std::pair{source,type.bits/8});
+        }
         return {Kind::OpaqueItem,{},{},type.bits==8?Poly{}:number(type.bits/8),version,offset};
     }
     Symbol list_item(const Symbol& value) {
@@ -1715,7 +1849,7 @@ class Induction:Ring {
             // Trace the entire read through slices and concatenations.
             // A prefix can itself end in the middle of a word.
             auto view=origin_range({data.version,data.value,offset,number(1)},number(count),phase,guard);
-            if (serialized.contains(view.source) && view.step==number(1)) {
+            if ((serialized.contains(view.source) || row_bytes.contains(view.source)) && view.step==number(1)) {
                 auto word=word_item(view.source,type,inst.op==Op::ReadBE,view.first);
                 word.kind=Kind::OpaqueSome;
                 return word;
@@ -1803,7 +1937,7 @@ class Induction:Ring {
     }
     struct Selection {Slice view;Poly distance,magnitude;bool list=false;};
     Selection selection(const Instruction& inst,const State& state,Phase phase,const Symbol* guard) {
-        const bool list=integer_list(inst.result.type);
+        const bool list=proof_list(inst.result.type);
         need(list || inst.result.type.kind==TypeKind::Bytes);
         const auto& source=get(state,inst.operands[0]);
         need(source.kind==(list?Kind::List:Kind::Array));
@@ -2462,7 +2596,8 @@ class Induction:Ring {
             --fuel;
             auto op=inst.op;
             // Only compare unknown elements by exact input position.
-            if (op!=Op::ListAppend && op!=Op::ListAppendCow && op!=Op::WriteBE && op!=Op::WriteLE)
+            if (op!=Op::ListAppend && op!=Op::ListAppendCow && op!=Op::WriteBE && op!=Op::WriteLE &&
+                op!=Op::Product && op!=Op::Tuple)
                 for (auto id:inst.operands) if (get(state,id).kind==Kind::OpaqueItem)
                     need((op==Op::Equal || op==Op::NotEqual) && !inst.literal);
             auto put=[&](Symbol s){need(state.emplace(inst.result.id,std::move(s)).second);};
@@ -2471,7 +2606,7 @@ class Induction:Ring {
                 put(initialized_array(inst,state));
                 continue;
             }
-            if (op==Op::Constant && integer_list(inst.result.type)) {
+            if (op==Op::Constant && proof_list(inst.result.type)) {
                 put({Kind::List,constant(Int(width,inst.literal->items().size()))});
                 continue;
             }
@@ -2499,7 +2634,7 @@ class Induction:Ring {
                 put({Kind::Chunks,{}});
                 continue;
             }
-            if (op==Op::List && integer_list(inst.result.type)) {
+            if (op==Op::List && proof_list(inst.result.type)) {
                 auto size=constant(Int(width,inst.operands.size()));
                 if (inst.index) {
                     // Packed runs contribute their expanded length.
@@ -2514,7 +2649,7 @@ class Induction:Ring {
             }
             if (op==Op::Product || op==Op::Tuple || op==Op::List ||
                 (op==Op::MakeVariant && !integer_option(inst.result.type))) {
-                need(phase==Phase::Entry || phase==Phase::Exit);
+                need(phase!=Phase::Header);
                 put(construct(inst,state));
                 continue;
             }
@@ -2548,9 +2683,9 @@ class Induction:Ring {
                     put({Kind::Chunks,std::move(size),{},a.stride,a.version,a.position});
                 }
             } else if (op==Op::ListAppend || op==Op::ListAppendCow ||
-                       (op==Op::Add && integer_list(inst.result.type))) {
+                       (op==Op::Add && proof_list(inst.result.type))) {
                 need(a.kind==Kind::List);
-                auto b=list_item(get(state,inst.operands.at(1)));
+                auto b=appended_item(get(state,inst.operands.at(1)));
                 need(op!=Op::Add || b.kind==Kind::List);
                 auto size=add(a.value,op==Op::Add?b.value:number(1));
                 need(nonnegative(sub(constant(Int(width,maximum_list_elements)),size),phase,guard));
@@ -2602,7 +2737,7 @@ class Induction:Ring {
                             need(a.kind==Kind::Array && a.value.empty() && list.version && !list.stride.empty());
                             auto size=mul(list.value,list.stride);
                             const auto& extent=byte_inputs.at(list.version);
-                            if (serialized.contains(list.version))
+                            if (serialized.contains(list.version) || row_bytes.contains(list.version))
                                 need(nonnegative(sub(constant(Int::getSignedMaxValue(64)-1),size),phase,guard));
                             need(nonnegative(list.position,phase,guard) && nonnegative(size,phase,guard) &&
                                  nonnegative(sub(sub(extent,list.position),size),phase,guard));
@@ -2614,6 +2749,12 @@ class Induction:Ring {
                     const auto& parts=nodes.at(list.version).fields;
                     need(fuel>=parts.size());
                     fuel-=parts.size();
+                    if (a.kind==Kind::Array && a.value.empty()) {
+                        if (auto row=interleave(parts,phase,guard)) {
+                            put(std::move(*row));
+                            continue;
+                        }
+                    }
                     if (parts.empty()) put({Kind::Array,{},{},{},++serial});
                     else {
                         auto result=parts.front();
@@ -2675,7 +2816,7 @@ class Induction:Ring {
                 else if (a.kind==Kind::List) {
                     need(op==Op::Index);
                     if (a.version && !interval)
-                        put({Kind::OpaqueItem,{},{},a.stride,a.version,list_position(a,low)});
+                        put(indexed_item(a,low));
                     else put({Kind::OpaqueItem,{}});
                 } else if (op==Op::ReplaceIndex) {
                     const auto& element=get(state,inst.operands[2]);
@@ -3971,12 +4112,20 @@ public:
         need(check_paths || (fn.result.is_integer() && frame.function->blocks.size()>=5));
         for (unsigned i=0;i<fn.parameters.size();++i) {
             const auto& p=fn.parameters[i];
-            if (check_paths && integer_list(p.type)) {
+            if (check_paths && proof_list(p.type)) {
                 auto n=variable(i);
                 bounds.assume(n,fuel);
                 bounds.assume(sub(constant(Int(width,maximum_list_elements)),n),fuel);
                 inputs.emplace(p.id,Symbol{Kind::List,n,{},{},++serial});
-                list_inputs.emplace(serial,ListInput{p.type.sequence_element(),std::move(n)});
+                const auto& element=p.type.sequence_element();
+                if (element.is_product()) {
+                    auto owner=serial;
+                    for (const auto& field:element.elements) {
+                        columns[owner].push_back(++serial);
+                        column_owner.emplace(serial,owner);
+                        list_inputs.emplace(serial,ListInput{field,n});
+                    }
+                } else list_inputs.emplace(serial,ListInput{element,std::move(n)});
                 continue;
             }
             if (check_paths && p.type.kind==TypeKind::Bytes) {

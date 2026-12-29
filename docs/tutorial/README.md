@@ -2265,6 +2265,23 @@ syntrel prove examples/protocol/standards/rtp.lsyn Extension
 ```sh
 syntrel prove examples/edge/http/http2/control.lsyn GoAway
 syntrel prove examples/edge/http/http2/fragments.lsyn HeadersWire
+
+### Как проверить список записей
+
+Откройте [settings.lsyn](../../examples/edge/http/http2/settings.lsyn).
+В `Wire` поле `@length(header.size)` задаёт размер списка в байтах.
+Каждая настройка занимает шесть байтов. Первые два содержат номер,
+следующие четыре содержат значение. Две настройки с одинаковым номером
+занимают двенадцать байтов, и порядок их значений важен.
+
+```sh
+syntrel prove examples/edge/http/http2/settings.lsyn Wire
+```
+
+Если объявлено 12 байтов и пришло 11, `scan_Wire` ждёт продолжения.
+Если объявлено 11 байтов и пришли все 11, последнюю запись завершить
+невозможно. Результат будет `Err(WireReadError.InvalidSize)`.
+[Как проверяется список записей](../implementation.md#проверка-списка-записей-adr-1000).
 ```
 
 ### Как проверить две маски

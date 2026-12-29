@@ -1,0 +1,35 @@
+@derive(BinaryHeader)
+struct Pair:
+    left: UInt[16]
+    @little_endian
+    right: UInt[16]
+
+@derive(BinaryHeader)
+struct Batch:
+    @length(UInt[8])
+    entries: List[Pair]
+
+function rebuild(borrow items: List[Pair]) -> List[Pair]:
+    ensures result == items
+    var out: List[Pair] = []
+    while out.length() < items.length():
+        val entry = items[out.length()]
+        out.append(Pair(entry.left, entry.right))
+    return out
+
+function column(borrow items: List[Pair], i: UInt[64]) -> List[UInt[16]]:
+    requires i < items.length()
+    ensures result.length() == items.length()
+    ensures result[i] == items[i].right
+    var out: List[UInt[16]] = []
+    while out.length() < items.length():
+        out.append(items[out.length()].right)
+    return out
+
+function pack(borrow items: List[Pair], i: UInt[64]) -> Bytes:
+    requires items.length() <= 63
+    requires i < items.length()
+    ensures result.byte_length() == 1 + 4 * items.length()
+    ensures result.read_be_at::[UInt[16]](1 + 4 * i).value_or(0) == items[i].left
+    ensures result.read_le_at::[UInt[16]](3 + 4 * i).value_or(0) == items[i].right
+    return encode_Batch(Batch(items)).value_or(b"")

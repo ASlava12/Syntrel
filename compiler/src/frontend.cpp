@@ -2369,6 +2369,12 @@ public:
         if (!headers.empty()) for (const auto& token:tokens_)
             if (token.kind==Kind::Name) source_names.insert(token.text);
         std::map<std::string,std::string,std::less<>> qualifiers;
+        std::map<std::string,std::uint64_t> row_widths;
+        for (const auto& pending:headers) {
+            const auto& decl=out.structures.at(pending.index);
+            if (!pending.magic)
+                if (auto size=hir::integer_row_width(decl,pending.options)) row_widths.emplace(decl.name,size);
+        }
         for (auto& pending:headers) {
             auto& decl=out.structures.at(pending.index);
             auto resolve=[&](const std::string& ty) -> std::string {
@@ -2394,7 +2400,7 @@ public:
                 auto [q,added]=qualifiers.emplace(reader,"<length-prefix>");
                 if (added) unit->imports.push_back({{"std.reader",decl.span},{},{q->second,decl.span}});
             }
-            auto source=binary_header_source(decl,pending.options,pending.magic,out.enums,resolve,reader);
+            auto source=binary_header_source(decl,pending.options,pending.magic,out.enums,resolve,reader,row_widths);
             decl.header_layout=std::make_shared<const hir::HeaderLayout>(
                 std::move(pending.options),pending.magic?pending.magic->size():0);
             hir::Program generated;

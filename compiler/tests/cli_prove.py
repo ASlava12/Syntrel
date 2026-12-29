@@ -31,6 +31,35 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    records = (Path(__file__).parent / "fixtures/prove_records.lsyn").read_text()
+    for name in ("Batch", "rebuild", "column", "pack"):
+        check(records, name, "PROVED")
+    check(records.replace("UInt[16]", "Int[24]"), "Batch", "PROVED", "record alignment")
+    swapped = records.replace("entry.left, entry.right", "entry.right, entry.left")
+    check(swapped, "rebuild", "E_COUNTEREXAMPLE", "Pair(left = 0, right = 1)")
+    check(swapped.replace("    ensures result ==", "    requires items.length() > 300\n    ensures result =="),
+          "rebuild", "E_PROOF_UNKNOWN")
+    mixed = records + """
+function mixed(borrow a: List[Pair], borrow b: List[Pair]) -> List[Pair]:
+    requires a.length() == b.length()
+    ensures result == a
+    var out: List[Pair] = []
+    while out.length() < a.length():
+        val i = out.length()
+        out.append(Pair(a[i].left, b[i].right))
+    return out
+"""
+    check(mixed, "mixed", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(mixed.replace("    requires a.length()", "    requires a.length() > 300\n    requires a.length()"),
+          "mixed", "E_PROOF_UNKNOWN")
+    check(records.replace("items[i].right", "items[i].left"), "column", "E_COUNTEREXAMPLE")
+    check(records.replace("items[out.length()].right", "items[out.length() + 1].right"),
+          "column", "E_COUNTEREXAMPLE", "E_INDEX")
+    for wrong in ("1 + 4 * i", "2 + 4 * i"):
+        check(records.replace("3 + 4 * i", wrong), "pack", "E_COUNTEREXAMPLE")
+    check(records.replace("read_le_at", "read_be_at"), "pack", "E_COUNTEREXAMPLE")
+    check(records.replace("struct Pair:", '@magic(b"XY")\nstruct Pair:'), "Batch", "E_PROOF_UNKNOWN")
+
     lists = (Path(__file__).parent / "fixtures/prove_lists.lsyn").read_text()
     for name in ("copy_words", "grow", "methods", "words", "combine", "sublist",
                  "split_copy", "branch", "reverse", "rejoin", "evens", "roundtrip"):

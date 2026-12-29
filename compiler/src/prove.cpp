@@ -914,7 +914,7 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
             }
         return samples;
     }
-    if (integer_list(type)) {
+    if (proof_list(type)) {
         auto element=type.sequence_element();
         if (element.bits>4096) return {};
         auto width=element.is_big_integer()?64u:element.bits;
@@ -926,6 +926,13 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
                 std::vector<Value> items;
                 items.reserve(n);
                 for (unsigned i=0;i<n;++i) {
+                    if (element.is_product()) {
+                        std::vector<Value> fields;
+                        for (const auto& field:element.elements)
+                            fields.push_back(Value::integer(field,llvm::APInt(field.bits,i+base+fields.size())));
+                        items.push_back(Value::product(element,std::move(fields)));
+                        continue;
+                    }
                     llvm::APInt bits(width,i+base);
                     items.push_back(element.is_big_integer()?Value::big_integer(bits):Value::integer(element,bits));
                 }
@@ -1424,7 +1431,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     bool lists=false,predicates=false,quantified=false,bytes=false,conversion=false,packed=false,aggregates=false;
     auto supported=[&](const Type& type) {
         if (type.kind==TypeKind::Bytes) {bytes=true;return true;}
-        if (integer_list(type)) {lists=true;return true;}
+        if (proof_list(type)) {lists=true;return true;}
         if (!type.is_array()) return scalar(type);
         arrays=true;
         can_replay&=type.extent<=max_probe_extent;
@@ -1442,12 +1449,12 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         if (auto found=depths.find(&target);found!=depths.end()) return found->second;
         if (!active.insert(&target).second) unknown(target.span,"recursive proof call");
         if (!supported(target.result) && (&target==&f || !proof_aggregate(target.result)))
-            unknown(target.span,"expected a scalar, integer array, integer list or Bytes result");
+            unknown(target.span,"expected a scalar, integer array, list of integers or integer records, or Bytes result");
         reachable.push_back(&target);
         unsigned height=1;
         for (const auto& p:target.parameters)
             if (!supported(p.type) && (&target==&f || !proof_aggregate(p.type)))
-                unknown(target.span,"expected scalar, integer array, integer list or Bytes inputs");
+                unknown(target.span,"expected scalar, integer array, list of integers or integer records, or Bytes inputs");
         for (const auto& block:target.blocks) {
             for (const auto& inst:block.instructions) {
                 if (inst.op==Op::ClosureCreate || inst.op==Op::FunctionRef) {
@@ -1483,7 +1490,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 case Op::ListAppend: case Op::ListAppendCow: case Op::ListLength:
                     lists=true;break;
                 case Op::List:
-                    if (integer_list(inst.result.type)) break;
+                    if (proof_list(inst.result.type)) break;
                     [[fallthrough]];
                 case Op::Product: case Op::Tuple: case Op::MakeVariant:
                     if (!proof_aggregate(inst.result.type)) unknown(inst.span,"unsupported aggregate");
@@ -1495,8 +1502,8 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;
                 case Op::Slice:
-                    if (inst.result.type.kind!=TypeKind::Bytes && !integer_list(inst.result.type))
-                        unknown(inst.span,"expected a Bytes or integer list slice");
+                    if (inst.result.type.kind!=TypeKind::Bytes && !proof_list(inst.result.type))
+                        unknown(inst.span,"expected Bytes or a list of integers or integer records");
                     access=true;break;
                 case Op::Index: case Op::CheckIndex: case Op::ReplaceIndex:
                     arrays=true;access=true;break;

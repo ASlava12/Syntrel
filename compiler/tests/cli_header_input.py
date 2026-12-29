@@ -10,7 +10,7 @@ for source, names in {
     "edge/http/http2/control": "Window GoAway",
     "edge/http/http2/fragments": "Priority DataWire HeadersWire",
     "edge/http/http2/frame": "Header Wire",
-    "edge/http/http2/settings": "Setting",
+    "edge/http/http2/settings": "Setting Wire",
     "edge/http/websocket/wire": "Header",
     "edge/http/websocket/check": "Packet",
     "edge/http/websocket/registry_check": "Tag",
@@ -31,6 +31,8 @@ for source, names in {
 }.items():
     for name in names.split():
         result = subprocess.check_output([cli, "prove", examples / (source + ".lsyn"), name])
+        if source.endswith("/settings") and name == "Wire":
+            assert b"9 bytes + record list" in result and b"record alignment" in result, result
         if name in ("GoAway", "DataWire", "HeadersWire"):
             assert b"explicit window" in result and b"incomplete input" in result, result
             if name == "HeadersWire":
@@ -102,7 +104,10 @@ function main():
     fragments.with_name("frame.lsyn").write_bytes((http2 / "frame.lsyn").read_bytes())
     fragments.write_bytes((http2 / "fragments.lsyn").read_bytes()
                           + (Path(__file__).parent / "fixtures/header_rest.lsyn").read_bytes())
-    for case in (src, addresses, conditional, extended, coap, counted, fragments):
+    settings = Path(work) / "settings.lsyn"
+    settings.write_bytes((http2 / "settings.lsyn").read_bytes()
+                         + (Path(__file__).parent / "fixtures/header_settings.lsyn").read_bytes())
+    for case in (src, addresses, conditional, extended, coap, counted, fragments, settings):
         subprocess.run([cli, "build", "-O2", case, app], check=True)
         for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
             subprocess.run(command, check=True)
