@@ -1,5 +1,6 @@
 """Measure standalone check/prove and a persistent check session after single-field edits."""
 import argparse
+import csv
 import json
 import os
 from pathlib import Path
@@ -65,7 +66,7 @@ def schedule(source, versions, repeat):
                     raise RuntimeError("compiler modified the isolated tree")
 
 
-def run(cli, helper, root, repeat, name, path, old, new):
+def setup(root, name, path, old, new):
     root.mkdir()
     temp = root / "tmp"
     temp.mkdir()
@@ -80,6 +81,31 @@ def run(cli, helper, root, repeat, name, path, old, new):
     versions = [original.encode(), original.replace(old, new).encode()]
     source = root / Path(path).name
     source.write_bytes(versions[0])
+    return env, source, versions
+
+
+def compare(cli, reference, helper, root, repeat, case, writer):
+    name = case[0]
+    env, source, versions = setup(root, *case)
+    for cycle, version, edit in schedule(source, versions, repeat):
+        pair = [("before", reference), ("after", cli)]
+        if (cycle + version + edit) % 2:
+            pair.reverse()
+        outputs = []
+        for tag, tool in pair:
+            output, sample = measure(helper, [tool, "prove", source, name], root, env)
+            if not output.startswith(f"PROVED: BinaryHeader {name} (".encode()):
+                raise RuntimeError(output)
+            outputs.append(output)
+            if cycle:
+                writer.writerow([name, cycle, version, edit, tag, sample["ms"],
+                                 sample["peak_bytes"], sample["os_write_bytes"]])
+        if outputs[0] != outputs[1]:
+            raise RuntimeError((name, outputs))
+
+
+def run(cli, helper, root, repeat, name, path, old, new):
+    env, source, versions = setup(root, name, path, old, new)
     baseline = snapshot(root)
     rows = []
     for mode in ("check", "prove"):
@@ -118,7 +144,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("--repeat", type=int, default=3, help="cycles per edit direction, after warmup")
-    parser.add_argument("--samples", action="store_true")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--samples", action="store_true")
+    output.add_argument("--compare-prove", type=Path, metavar="REFERENCE",
+                        help="alternate prove with a reference compiler and emit paired CSV")
     args = parser.parse_args()
     if args.repeat < 1 or sys.platform not in ("darwin", "linux"):
         parser.error("requires macOS or Linux and a positive repeat count")
@@ -133,7 +162,16 @@ def main():
         _, sample = measure(helper, control, root, os.environ)
         if not sample["os_write_bytes"]:
             raise RuntimeError("control write invisible to OS counter; choose a disk-backed TMPDIR")
-        print(json.dumps(dict(system=platform.platform(), repeat=args.repeat, control=sample)))
+        metadata = json.dumps(dict(system=platform.platform(), repeat=args.repeat, control=sample))
+        if args.compare_prove:
+            print(metadata, file=sys.stderr)
+            writer = csv.writer(sys.stdout, lineterminator="\n")
+            writer.writerow("schema cycle version edited compiler ms peak_bytes os_write_bytes".split())
+            for case in CASES:
+                compare(args.cli.resolve(), args.compare_prove.resolve(), helper, root / case[0],
+                        args.repeat, case, writer)
+            return
+        print(metadata)
         for case in CASES:
             rows = run(args.cli.resolve(), helper, root / case[0], args.repeat, *case)
             if args.samples:

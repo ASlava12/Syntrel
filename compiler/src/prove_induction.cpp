@@ -4204,13 +4204,19 @@ class Induction:Ring {
     }
     // Root requires keep only the true paths. A branch must cover both
     // outcomes, including the two possible signs of a nonzero difference.
+    static bool single_requirement(const Symbol& test) {
+        // Only != has two true paths (negative and positive difference).
+        return test.kind==Kind::Order || test.kind==Kind::Equality ||
+               test.kind==Kind::Match || test.kind==Kind::Mismatch;
+    }
     template<class Next>
     bool split(const Symbol& test,bool require_true,Next next) {
-        const auto saved=bounds;
+        std::optional<Bounds> saved;
+        if (!require_true || !single_requirement(test)) saved.emplace(bounds);
         bool feasible=false;
         auto follow=[&](bool truth,const Poly& constraint,const Poly* second=nullptr) {
             if (require_true && !truth) return;
-            bounds=saved;
+            if (saved) bounds=*saved;
             try {
                 bounds.assume(constraint,fuel);
                 if (second) {
@@ -4351,11 +4357,14 @@ class Induction:Ring {
             ++end;
         }
         if (end!=tail.end()) {
-            const auto& test=get(state,end->operands[0]);
+            // The continuation may consume the register map. Keep the
+            // predicate itself alive until split finishes inspecting it.
+            const auto test=get(state,end->operands[0]);
             return split(test,true,[&](bool) {
                 need(fuel>=state.size());
                 fuel-=state.size();
-                return entry(id,state,offset+(end-tail.begin())+1,leaving);
+                return entry(id,single_requirement(test)?std::move(state):state,
+                             offset+(end-tail.begin())+1,leaving);
             });
         }
         if ((check_paths || leaving) && exit.kind==ExitKind::Return) {

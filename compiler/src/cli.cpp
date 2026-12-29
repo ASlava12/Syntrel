@@ -2785,7 +2785,8 @@ int main(int argc,char** argv) {
         std::optional<HeaderProof> header;
         if (command=="prove")
             header=prepare_header_proof(functions,project.name_for_command(argv[3]),argv[3],limits);
-        auto module=hir::compile(functions,{limits.numeric,limits.nesting});
+        auto module=command=="prove"?hir::compile_owned(std::move(functions),{limits.numeric,limits.nesting})
+                                    :hir::compile(functions,{limits.numeric,limits.nesting});
         if (command=="check") {
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
             return 0;

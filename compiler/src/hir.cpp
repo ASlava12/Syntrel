@@ -11765,6 +11765,11 @@ InspectedModule inspect_module(const Program& program,std::string module,Limits 
 PublicApi public_api(const Program& program,std::string module,Limits limits,std::set<std::string> client_modules) {
     return inspect_module(program,std::move(module),limits,std::move(client_modules)).api;
 }
+VerifiedModule compile_owned(Program program,Limits limits) {
+    auto prepared=prepare(program,limits);
+    program=Program{};
+    return compile_prepared(std::move(prepared),limits);
+}
 VerifiedModule compile(const Program& program,Limits limits) {
     return compile_prepared(prepare(program,limits),limits);
 }

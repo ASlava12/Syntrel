@@ -643,4 +643,6 @@ Function lower(const ResolvedFunction& function,std::size_t cleanup_expansion=10
 void lower_bundle(const ResolvedFunction& function,std::vector<Function>& output,std::size_t cleanup_expansion=1000000);
 VerifiedModule compile(const std::vector<Definition>& definitions, Limits limits = {});
 VerifiedModule compile(const Program& program,Limits limits={});
+// Release source definitions between type resolution and MIR lowering.
+VerifiedModule compile_owned(Program program,Limits limits={});
 } // namespace lang::hir

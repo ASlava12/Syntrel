@@ -60,9 +60,24 @@ inline std::optional<HeaderProof> prepare_bounded_records(hir::Program& program,
     const auto order=std::string(o[0].little?"le":"be");
     HeaderProof proof{{},fixed,d.span,0,false,false,false,true,1,0,{fixed}};
     proof.bounded_records=proof.positioned=proof.framed=true;
+    // A textual expansion duplicates the entire previous cursor twice
+    // per record. Pass it once to a private, independently checked helper.
+    // Bind only calls in these generated roots, never user declarations.
+    std::string alias="proof_record_end";
+    while (alias==name || alias==meta_name || alias==item_name) alias+="_";
+    const auto step="<prove:"+d.name+":next>";
+    emit_header_root(program,d.span,limits,step,"raw: Bytes, start: UInt[64], pos: UInt[64]","UInt[64]",
+                     "    return pos + 2 + (raw[start + pos + 1] as UInt[64])\n");
     auto root=[&](std::string label,const std::string& params,const std::string& body) {
         auto id="<prove:"+d.name+":bounded:"+std::to_string(proof.obligations.size())+">";
         emit_header_root(program,d.span,limits,id,params,"Bytes",body);
+        auto& fn=program.functions.back();
+        auto bind=[&](auto& self,hir::Expr& expr)->void {
+            if (expr.kind==hir::ExprKind::Call && expr.name==alias) expr.name=step;
+            for (auto& arg:expr.args) self(self,arg);
+        };
+        for (auto& clause:fn.preconditions) bind(bind,clause.condition);
+        for (auto& stmt:fn.body) for (auto& expr:stmt.expressions) bind(bind,expr);
         proof.obligations.push_back({id,std::move(label),{"",d.span}});
     };
     auto req=[](const std::string& test){return "    requires "+test+"\n";};
@@ -115,7 +130,7 @@ inline std::optional<HeaderProof> prepare_bounded_records(hir::Program& program,
             available+=req(tag+" == "+magic);
             auto first=pos+" + 2";
             room(field+"length",pre,first,true,!j && n>=2);
-            pos=first+" + (raw[start + "+pos+" + 1] as UInt[64])";
+            pos=alias+"(raw, start, "+pos+")";
             room(field+"name",pre,pos);
             auto value=item_name+"(raw[start + "+first+":start + "+pos+"])";
             if (j<n) rows+=(j?", ":"")+value;

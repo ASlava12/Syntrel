@@ -83,6 +83,11 @@ struct Container:
                         base.replace("meta.n, 3", "meta.flags, 3"), base.replace('b"I"', 'b"XY"'),
                         base.replace("UInt[8])", "UInt[16])")):
         check(unsupported, "Envelope", "E_PROOF_UNKNOWN")
+    # The internal cursor helper must neither shadow a constructor nor
+    # resolve to a user function that happens to have its temporary name.
+    check(base.replace("Item", "proof_record_end"), "Envelope", "PROVED", "shared count")
+    check(base + "\nfunction proof_record_end() -> Int:\n    return 0\n",
+          "Envelope", "PROVED", "shared count")
     # Before the first record, either the fixed metadata or data is short.
     for condition in [f"data.byte_length() == {i}" for i in range(6)] + [
             "data.byte_length() >= 6\n    requires data.byte_length() < 6 + ((data[2] & 3) as UInt[64])"]:
@@ -141,6 +146,20 @@ struct Container:
     return data
 """
         check(success, "scan_input", "PROVED")
+
+    # The middle requirement has two true paths. A later one-path
+    # requirement must keep both signs reachable with their own bounds.
+    split_size = """function split_size(data: Bytes) -> Bytes:
+    requires data.byte_length() <= 2
+    requires data.byte_length() != 1
+    requires data.byte_length() < 3
+    ensures result.byte_length() != 1
+    return data
+"""
+    check(split_size, "split_size", "PROVED")
+    for excluded in (0, 2):
+        check(split_size.replace("result.byte_length() != 1", f"result.byte_length() != {excluded}"),
+              "split_size", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
     cells = r"""function first(data: Bytes) -> Bytes:
     requires data.byte_length() >= 2
