@@ -26,3 +26,70 @@ extend Buffer:
 
     function drain(inout self: Self) -> Bytes:
         return self.pending.drain()
+
+## Batch small writes to one destination. Zero capacity forwards immediately.
+public struct Buffered[D, E]:
+    module var sink: D
+    module capacity: UInt[64]
+    module var runs: reader.Fragments = reader.Fragments()
+    module var parts: List[Bytes] = []
+    module var size: UInt[64] = 0
+    module var failure: Option[E] = None
+
+public function buffered[D: ByteOutput[E], E](sink: D, capacity: UInt[64] = 1024) -> Buffered[D, E]:
+    return Buffered::[D, E](sink, capacity)
+
+function send[D, E](inout output: Buffered[D, E], data: Bytes) -> Result[Unit, E]:
+    match output.sink.write_bytes(data):
+        case Err(reason):
+            output.failure = Some(reason)
+            return Err(reason)
+        case Ok(_):
+            return Ok(())
+
+extend[D, E] Buffered[D, E]:
+    function status(borrow self: Self) -> Result[Unit, E]:
+        if case Some(reason) = self.failure:
+            return Err(reason)
+        return Ok(())
+
+    function pending_bytes(borrow self: Self) -> UInt[64]:
+        return self.size
+
+    ## A failed write may have sent a prefix. Never replay that block.
+    function flush(inout self: Self) -> Result[Unit, E]:
+        if case Some(reason) = self.failure:
+            return Err(reason)
+        if self.size == 0:
+            return Ok(())
+        val data = self.runs.drain(b"".join(self.parts))
+        self.parts = []
+        self.size = 0
+        return send(inout self, data)
+
+    ## Flush and return the updated sink by value.
+    function finish(inout self: Self) -> Result[D, E]:
+        self.flush()?
+        return Ok(self.sink)
+
+impl[D, E] ByteOutput[E] for Buffered[D, E]:
+    function write_bytes(inout self: Self, data: Bytes) -> Result[Unit, E]:
+        if case Some(reason) = self.failure:
+            return Err(reason)
+        val n = data.byte_length()
+        if n == 0:
+            return Ok(())
+        if n > self.capacity - self.size and self.size > 0:
+            self.flush()?
+        if n >= self.capacity:
+            return send(inout self, data)
+        # Keep the mutable list short even for large user-selected buffers.
+        # Compact complete groups without forwarding them to the destination.
+        if self.parts.length() == 32:
+            self.runs.append(b"".join(self.parts))
+            self.parts = []
+        self.parts.append(data)
+        self.size += n
+        if self.size == self.capacity:
+            return self.flush()
+        return Ok(())

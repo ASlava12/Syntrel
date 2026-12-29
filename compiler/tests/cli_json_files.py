@@ -142,11 +142,12 @@ assert rows[63] == Item("k063", "v63")
         result = subprocess.run([stream_app], input=bad, capture_output=True, timeout=15)
         assert result.returncode == 1 and not result.stdout and b"Invalid" in result.stderr, result
 
-    writing = source.with_name("json_array_writer.lsyn")
-    writer_app = Path(work) / "array_writer"
-    subprocess.run([cli, "build", "-O2", writing, writer_app], check=True, timeout=60)
-    for command in ([cli, "start", writing], [cli, "start-jit", writing], [writer_app]):
-        subprocess.run(command, cwd=work, check=True, timeout=45)
+    for name in ("json_array_writer", "buffered_writer"):
+        writing = source.with_name(name + ".lsyn")
+        writer_app = Path(work) / name
+        subprocess.run([cli, "build", "-O2", writing, writer_app], check=True, timeout=60)
+        for command in ([cli, "start", writing], [cli, "start-jit", writing], [writer_app]):
+            subprocess.run(command, cwd=work, check=True, timeout=45)
 
     pack = source.parents[3] / "examples/protocol/pack_json_lines.lsyn"
     subprocess.run([cli, "build", "-O2", pack, writer_app], check=True, timeout=60)
@@ -158,6 +159,15 @@ assert rows[63] == Item("k063", "v63")
     for data, prefix in [(b"!", b""), (b'{"value":7}\n!', b'[{"value":7}')]:
         out = subprocess.run([writer_app], input=data, capture_output=True, timeout=15)
         assert out.returncode == 1 and out.stdout == prefix and b"Invalid" in out.stderr, out
+
+    batched = Path(work) / "batched.lsyn"
+    batched.write_text(pack.read_text().replace("json.array_writer()", "json.array_writer(buffer_bytes = 1024)"))
+    subprocess.run([cli, "build", "-O2", batched, writer_app], check=True, timeout=60)
+    out = subprocess.run([writer_app], input=b'{"value":7}\n!', capture_output=True, timeout=15)
+    assert out.returncode == 1 and not out.stdout and b"Invalid" in out.stderr, out
+    many = b'{"value":1}\n' * 10000
+    out = subprocess.run([writer_app], input=many, capture_output=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == [{"value": 1}] * 10000
 
     lines = source.with_name("json_lines.lsyn")
     row_app = Path(work) / "rows"

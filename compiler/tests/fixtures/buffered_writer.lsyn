@@ -1,0 +1,79 @@
+from std import json, writer
+from std.writer import ByteOutput
+
+struct Trace:
+    fail: Int = 0
+    var calls: Int = 0
+    var blocks: List[Bytes] = []
+
+impl ByteOutput[Bytes] for Trace:
+    function write_bytes(inout self: Self, data: Bytes) -> Result[Unit, Bytes]:
+        self.calls += 1
+        assert self.fail == 0 or self.calls <= self.fail
+        if self.calls == self.fail:
+            return Err(data)
+        self.blocks.append(data)
+        return Ok(())
+
+@entry
+function main() -> Result[Unit]:
+    var out = writer.buffered(Trace(), 4)
+    out.write_bytes(b"")?
+    out.write_bytes(b"abc")?
+    assert out.pending_bytes() == 3
+    out.write_bytes(b"d")?
+    assert out.pending_bytes() == 0
+    out.write_bytes(b"ab")?
+    out.write_bytes(b"cde")?
+    assert out.pending_bytes() == 3
+    out.write_bytes(b"12345")?
+    out.write_bytes(b"1234")?
+    assert out.pending_bytes() == 0
+    out.write_bytes(b"z")?
+    out.flush()?
+    out.flush()?
+    assert out.finish()?.blocks == [b"abcd", b"ab", b"cde", b"12345", b"1234", b"z"]
+
+    var direct = writer.buffered(Trace(), 0)
+    direct.write_bytes(b"a")?
+    direct.write_bytes(b"b")?
+    assert direct.finish()?.blocks == [b"a", b"b"]
+
+    var batch = writer.buffered(Trace(), 257)
+    for i in range(0, 1000):
+        batch.write_bytes(b"x")?
+    assert batch.pending_bytes() == 229
+    val blocks = batch.finish()?.blocks
+    assert blocks.length() == 4
+    assert blocks[0].byte_length() == 257
+    assert blocks[3].byte_length() == 229
+    assert b"".join(blocks).byte_length() == 1000
+
+    var fails = writer.buffered(Trace(1), 4)
+    fails.write_bytes(b"1")?
+    assert fails.write_bytes(b"large") == Err(b"1")
+    assert fails.status() == Err(b"1")
+    assert fails.write_bytes(b"") == Err(b"1")
+    assert fails.finish() == Err(b"1")
+
+    var records = json.array_writer_to(Trace(), buffer_bytes = 12)
+    records.write(1)?
+    records.write(2)?
+    records.flush()?
+    records.write(3)?
+    assert records.finish()?.blocks == [b"[1,2", b",3]"]
+    assert records.flush() == Err(json.ArrayWriteError::[Bytes].Closed)
+    var bad = json.array_writer_to(Trace(1), buffer_bytes = 12)
+    bad.write(1)?
+    val failure = json.ArrayWriteError::[Bytes].Output(b"[1]")
+    assert bad.finish() == Err(failure)
+    assert bad.flush() == Err(failure)
+    assert bad.finish() == Err(failure)
+    assert bad.write(0.0 / 0.0) == Err(failure)
+    for capacity in range(0 as UInt[64], 32):
+        var items = json.array_writer_to(writer.Buffer(), capacity)
+        for i in range(0, 20):
+            items.write(i)?
+        var result = items.finish()?
+        assert result.drain() == b"[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]"
+    return Ok(())

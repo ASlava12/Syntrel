@@ -1046,53 +1046,48 @@ public enum ArrayWriteError[E]:
     Closed
 
 public struct ArrayWriter[D, E]:
-    module var sink: D
+    module var output: writer.Buffered[D, E]
     module var started: Bool = false
     module var closed: Bool = false
-    module var failure: Option[E] = None
 
-## Start an array on stdout. No output until the first write or finish.
-public function array_writer() -> ArrayWriter[writer.Stdout, ConsoleError]:
-    return array_writer_to(writer.Stdout())
+## Start an array on stdout. Set buffer_bytes to batch small writes.
+public function array_writer(buffer_bytes: UInt[64] = 0) -> ArrayWriter[writer.Stdout, ConsoleError]:
+    return array_writer_to(writer.Stdout(), buffer_bytes)
 
 ## Keep the destination with the array state across writes.
-public function array_writer_to[D: writer.ByteOutput[E], E](sink: D) -> ArrayWriter[D, E]:
-    return ArrayWriter::[D, E](sink)
+public function array_writer_to[D: writer.ByteOutput[E], E](sink: D, buffer_bytes: UInt[64] = 0) -> ArrayWriter[D, E]:
+    return ArrayWriter::[D, E](writer.buffered(sink, buffer_bytes))
 
 extend[D, E] ArrayWriter[D, E]:
     ## Encode before sending the separator. A failed output may be partial.
     function write[T](inout self: Self, value: T) -> Result[Unit, ArrayWriteError[E]]:
-        if case Some(error) = self.failure:
-            return Err(ArrayWriteError::[E].Output(error))
         if self.closed:
             return Err(ArrayWriteError::[E].Closed)
+        self.output.status().map_error(e => ArrayWriteError::[E].Output(e))?
         val data = encode_bytes(value).map_error(e => ArrayWriteError::[E].Encoding(e))?
         val prefix = if self.started:
             b","
         else:
             b"["
-        match self.sink.write_bytes(prefix + data):
-            case Err(reason):
-                self.failure = Some(reason)
-                return Err(ArrayWriteError::[E].Output(reason))
-            case Ok(_):
-                self.started = true
-                return Ok(())
+        self.output.write_bytes(prefix + data).map_error(e => ArrayWriteError::[E].Output(e))?
+        self.started = true
+        return Ok(())
 
-    ## Emit the closing bracket once and return the updated destination.
+    ## Make pending items visible without closing the array.
+    function flush(inout self: Self) -> Result[Unit, ArrayWriteError[E]]:
+        if self.closed:
+            return Err(ArrayWriteError::[E].Closed)
+        return self.output.flush().map_error(e => ArrayWriteError::[E].Output(e))
+
+    ## Emit the closing bracket once, flush and return the updated destination.
     function finish(inout self: Self) -> Result[D, ArrayWriteError[E]]:
-        if case Some(error) = self.failure:
-            return Err(ArrayWriteError::[E].Output(error))
         if self.closed:
             return Err(ArrayWriteError::[E].Closed)
         val end = if self.started:
             b"]"
         else:
             b"[]"
-        match self.sink.write_bytes(end):
-            case Err(reason):
-                self.failure = Some(reason)
-                return Err(ArrayWriteError::[E].Output(reason))
-            case Ok(_):
-                self.closed = true
-                return Ok(self.sink)
+        self.output.write_bytes(end).map_error(e => ArrayWriteError::[E].Output(e))?
+        val sink = self.output.finish().map_error(e => ArrayWriteError::[E].Output(e))?
+        self.closed = true
+        return Ok(sink)
