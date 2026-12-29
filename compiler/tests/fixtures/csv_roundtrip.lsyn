@@ -1,0 +1,9 @@
+from std import csv
+
+@entry
+function main() -> Result[Unit]:
+    var rows = csv.rows()
+    with val source = stdin.chunks(7):
+        for fields from rows.read(inout source)?:
+            stdout.write_bytes(csv.encode_row(fields)?.encode_utf8())?
+    return Ok(())

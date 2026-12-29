@@ -48,6 +48,8 @@ with tempfile.TemporaryDirectory() as work:
                        ("group by key", "std.collections.group_by"),
                        ("ограничить число групп", "std.collections.group_by_bounded"),
                        ("bounded grouping", "std.collections.group_by_bounded"),
+                       ("прочитать csv", "std.csv.rows"),
+                       ("streaming quoted fields", "std.csv.rows"),
                        ("контрольная сумма", "std.checksum.crc32"),
                        ("crc-32 checksum", "std.checksum.crc32"),
                        ("соединить два списка в пары", "std.list.zip_exact"),

@@ -1,0 +1,11 @@
+# std.csv.rows
+# прочитать csv таблицу по строкам многострочные поля кавычки read csv streaming quoted fields spreadsheet
+
+from std import csv, reader
+
+var input = reader.ChunkInput([b"id,name\r\n1,\"a,", b"b\"\r\n"])
+var rows = csv.rows()
+assert rows.read(inout input)? == Some(["id", "name"])
+assert rows.read(inout input)? == Some(["1", "a,b"])
+assert rows.read(inout input)? == None
+assert csv.encode_row(["1", "a,b"])? == "1,\"a,b\"\r\n"

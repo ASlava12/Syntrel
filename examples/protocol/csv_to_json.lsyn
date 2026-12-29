@@ -1,0 +1,17 @@
+from std import csv, json
+
+@entry
+function main() -> Result[Unit]:
+    var rows = csv.rows()
+    with val source = stdin.chunks():
+        while true:
+            match rows.read(inout source):
+                case Ok(Some(fields)):
+                    json.write_line(fields)?
+                case Ok(None):
+                    return Ok(())
+                case Err(csv.ReadError.Invalid(row, reason)):
+                    stderr.write_line(f"CSV row {row}")?
+                    return Err(reason)
+                case Err(csv.ReadError.Source(reason)):
+                    return Err(reason)

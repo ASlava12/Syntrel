@@ -1,0 +1,66 @@
+from std import csv, reader
+from std.csv import Error, ReadError
+
+struct Feed:
+    var calls: Int = 0
+
+extend Feed:
+    function next(inout self: Self) -> Option[Result[Bytes, Text]]:
+        self.calls += 1
+        match self.calls:
+            case 1:
+                return Some(Ok(b"1,\"a\""))
+            case 2:
+                return Some(Err("pause"))
+            case 3:
+                return Some(Ok(b"\"b\"\r\nx,\xff\n"))
+            case _:
+                return None
+
+function rejects(raw: Text, reason: Error) -> Result[Unit]:
+    val wire = raw.encode_utf8()
+    for cut in range(0 as UInt[64], wire.byte_length() + 1):
+        var source = reader.ChunkInput([b"ok\n", wire[:cut], b"", wire[cut:]])
+        var rows = csv.rows()
+        assert rows.read(inout source)? == Some(["ok"])
+        for i in range(0, 2):
+            assert rows.read(inout source) == Err(ReadError::[Unit].Invalid(2, reason))
+    return Ok(())
+
+@entry
+function main() -> Result[Unit]:
+    val table = [["a", "雪🌳", "x\"y", "x\r\ny", ""], ["", ""], ["last"]]
+    val wire = "a,雪🌳,\"x\"\"y\",\"x\r\ny\",\r\n,\nlast".encode_utf8()
+    for i in range(0 as UInt[64], wire.byte_length() + 1):
+        for j in range(i, wire.byte_length() + 1):
+            var source = reader.ChunkInput([wire[:i], wire[i:j], b"", wire[j:]])
+            var rows = csv.rows()
+            for fields in table:
+                assert rows.read(inout source)? == Some(fields)
+            assert rows.read(inout source)? == None
+            assert rows.read(inout source)? == None
+    assert csv.decode(csv.encode(table)?)? == table
+    assert csv.decode("")? == []
+    assert csv.decode("\r\n\n\"\"\n,")? == [[""], [""], [""], ["", ""]]
+    assert csv.decode(" \"x\"").is_err()
+    assert csv.decode("\"\"\"\"\n")? == [["\""]]
+    assert csv.decode(" x , y \n")? == [[" x ", " y "]]
+    assert csv.encode_row([]) == Err(csv.WriteError.EmptyRow)
+    assert csv.encode([])? == ""
+    assert csv.decode("a\r\nabc", 3)? == [["a"], ["abc"]]
+    assert csv.decode("a\r\nabc\n", 3) == Err(ReadError::[Unit].Invalid(2, Error.TooLong(3)))
+    assert csv.decode("\"a\nb\"", 4) == Err(ReadError::[Unit].Invalid(1, Error.TooLong(4)))
+    assert csv.decode("\n", 0) == Err(ReadError::[Unit].Invalid(1, Error.TooLong(0)))
+    rejects("x\"y", Error.UnexpectedQuote(1))?
+    rejects("\"a\" ", Error.AfterQuote(3))?
+    rejects("\"a\nb", Error.UnclosedQuote(4))?
+    rejects("a\rb", Error.ExpectedLF(2))?
+    rejects("a\r", Error.ExpectedLF(2))?
+    var feed = Feed()
+    var cursor = csv.rows()
+    assert cursor.read(inout feed) == Err(ReadError::[Text].Source("pause"))
+    assert cursor.read(inout feed)? == Some(["1", "a\"b"])
+    for i in range(0, 2):
+        assert cursor.read(inout feed) == Err(ReadError::[Text].Invalid(2, Error.Encoding(2, EncodingError.InvalidUtf8(0))))
+    assert feed.calls == 3
+    return Ok(())
