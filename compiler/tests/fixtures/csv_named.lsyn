@@ -1,0 +1,71 @@
+from std import csv, reader
+from std.csv import HeaderError, TableError, ReadError
+
+struct Feed:
+    var calls: Int = 0
+
+extend Feed:
+    function next(inout self: Self) -> Option[Result[Bytes, Text]]:
+        self.calls += 1
+        match self.calls:
+            case 1:
+                return Some(Ok(b"na"))
+            case 2:
+                return Some(Err("header"))
+            case 3:
+                return Some(Ok(b"me,id\n\"green\n"))
+            case 4:
+                return Some(Err("row"))
+            case 5:
+                return Some(Ok(b"tea\",007\nshort\nx,y,z\ncoffee,"))
+            case _:
+                return None
+
+function rejects(raw: Text, failure: HeaderError):
+    var source = reader.ChunkInput([raw.encode_utf8()])
+    var rows = csv.named_rows()
+    assert rows.read(inout source) == Err(TableError::[Unit].Header(failure))
+    assert rows.header(inout source) == Err(TableError::[Unit].Header(failure))
+    assert rows.read(inout source) == Err(TableError::[Unit].Header(failure))
+
+@entry
+function main() -> Result[Unit]:
+    rejects("", HeaderError.MissingHeader)
+    rejects("\n", HeaderError.EmptyName(1))
+    rejects("a,\"\",c\n1,2,3", HeaderError.EmptyName(2))
+    rejects("a,\"b,c\",a\n1,2,3", HeaderError.DuplicateName("a", 1, 3))
+    rejects("x,雪,\"雪\"\n", HeaderError.DuplicateName("雪", 2, 3))
+    assert csv.decode_named("a,b")? == []
+    assert csv.decode_named("a,b\n1", 2) == Err(TableError::[Unit].Input(ReadError::[Unit].Invalid(1, csv.Error.TooLong(2))))
+    assert csv.decode_named("a\n\"bad") == Err(TableError::[Unit].Input(ReadError::[Unit].Invalid(2, csv.Error.UnclosedQuote(4))))
+    val table = csv.decode_named("X\t x \tx\n1\t2\t3", separator = csv.TAB)?
+    assert table[0].required("X")? == "1"
+    assert table[0].required(" x ")? == "2"
+    assert table[0].required("x")? == "3"
+    assert table[0].required("y") == Err(csv.ColumnError.Missing("y"))
+    assert table[0].get("y") == None
+
+    var source = Feed()
+    var rows = csv.named_rows()
+    assert rows.read(inout source) == Err(TableError::[Text].Input(ReadError::[Text].Source("header")))
+    val header = rows.header(inout source)?
+    assert header.names() == ["name", "id"]
+    assert header.column("id")? == 1
+    assert header.column("missing") == Err(csv.ColumnError.Missing("missing"))
+    assert rows.header(inout source)? == header
+    assert source.calls == 3
+    assert rows.read(inout source) == Err(TableError::[Text].Input(ReadError::[Text].Source("row")))
+    val first = rows.read(inout source)?.ok_or("missing first")?
+    assert first.number == 2 and first.header == header
+    assert first.values() == ["green\ntea", "007"]
+    assert rows.read(inout source) == Err(TableError::[Text].Width(3, 2, 1))
+    assert rows.read(inout source) == Err(TableError::[Text].Width(4, 2, 3))
+    val last = rows.read(inout source)?.ok_or("missing last")?
+    assert last.number == 5 and last.get("id") == Some("")
+    assert last.required("name")? == "coffee"
+    assert rows.read(inout source)? == None
+    assert rows.read(inout source)? == None
+    assert source.calls == 6
+    assert first.required("id")? == "007"
+    assert first.to_map()?.get("name") == Some("green\ntea")
+    return Ok(())

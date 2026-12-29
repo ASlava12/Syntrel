@@ -1,5 +1,5 @@
 module std.csv
-from std import reader, text
+from std import reader, text, collections
 
 public enum SeparatorError:
     ExpectedSingleCharacter
@@ -192,6 +192,117 @@ public function decode(value: Text, max_bytes: UInt[64] = ~0, separator: Separat
     var table: List[List[Text]] = []
     for fields from cursor.read(inout source)?:
         table.append(fields)
+    return Ok(table)
+
+public enum HeaderError:
+    MissingHeader
+    EmptyName(column: UInt[64])
+    DuplicateName(name: Text, first: UInt[64], repeated: UInt[64])
+
+public enum TableError[E]:
+    Input(reason: ReadError[E])
+    Header(reason: HeaderError)
+    Width(row: UInt[64], expected: UInt[64], actual: UInt[64])
+
+public enum ColumnError:
+    Missing(name: Text)
+
+public struct Header:
+    module labels: List[Text]
+    module positions: collections.Index[Text, UInt[64]]
+
+extend Header:
+    ## Names in source order. Matching is exact and case-sensitive.
+    function names(borrow self: Self) -> List[Text]:
+        return self.labels
+
+    ## Resolve a required name to a zero-based list index.
+    function column(borrow self: Self, name: Text) -> Result[UInt[64], ColumnError]:
+        return self.positions.get(name).ok_or(ColumnError.Missing(name))
+
+function check_header(names: List[Text]) -> Result[Header, HeaderError]:
+    var positions: collections.Index[Text, UInt[64]] = collections.Index()
+    for i in range(0 as UInt[64], names.length()):
+        val name = names[i]
+        if name.is_empty():
+            return Err(HeaderError.EmptyName(i + 1))
+        if case Some(first) = positions.put(name, i):
+            return Err(HeaderError.DuplicateName(name, first + 1, i + 1))
+    return Ok(Header(names, positions))
+
+public struct NamedRow:
+    number: UInt[64]
+    header: Header
+    module fields: List[Text]
+
+extend NamedRow:
+    ## Values in the same order as header.names().
+    function values(borrow self: Self) -> List[Text]:
+        return self.fields
+
+    ## None means the column is absent. An empty cell returns Some("").
+    function get(borrow self: Self, name: Text) -> Option[Text]:
+        val index = self.header.positions.get(name)?
+        return Some(self.fields[index])
+
+    function required(borrow self: Self, name: Text) -> Result[Text, ColumnError]:
+        val index = self.header.column(name)?
+        return Ok(self.fields[index])
+
+    ## Materialize a map only when needed, for example to write a JSON object.
+    function to_map(borrow self: Self) -> Result[collections.Map[Text, Text], collections.MapError]:
+        var entries: List[(Text, Text)] = []
+        for (name, index) in self.header.positions:
+            entries.append((name, self.fields[index]))
+        return collections.try_from_entries(entries)
+
+public struct NamedRows:
+    module var input: Rows
+    module var cached: Option[Header] = None
+    module var failure: Option[HeaderError] = None
+
+## Consume the first record as a header and validate the width of every subsequent record.
+public function named_rows(max_bytes: UInt[64] = ~0, separator: Separator = COMMA) -> NamedRows:
+    return NamedRows(rows(max_bytes, separator))
+
+extend NamedRows:
+    ## Read or reuse the header without consuming a data row.
+    function header[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Header, TableError[E]]:
+        if case Some(value) = self.cached:
+            return Ok(value)
+        if case Some(reason) = self.failure:
+            return Err(TableError::[E].Header(reason))
+        val first = self.input.read(inout source).map_error(e => TableError::[E].Input(e))?
+        if case Some(names) = first:
+            match check_header(names):
+                case Ok(value):
+                    self.cached = Some(value)
+                    return Ok(value)
+                case Err(reason):
+                    self.failure = Some(reason)
+                    return Err(TableError::[E].Header(reason))
+        self.failure = Some(HeaderError.MissingHeader)
+        return Err(TableError::[E].Header(HeaderError.MissingHeader))
+
+    ## Width errors consume exactly one logical record. Header errors are permanent.
+    function read[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[NamedRow], TableError[E]]:
+        val schema = self.header(inout source)?
+        val number = self.input.number
+        val next = self.input.read(inout source).map_error(e => TableError::[E].Input(e))?
+        if case Some(fields) = next:
+            if fields.length() != schema.labels.length():
+                return Err(TableError::[E].Width(number, schema.labels.length(), fields.length()))
+            return Ok(Some(NamedRow(number, schema, fields)))
+        return Ok(None)
+
+## Read a complete table with one shared header index.
+public function decode_named(value: Text, max_bytes: UInt[64] = ~0, separator: Separator = COMMA) -> Result[List[NamedRow], TableError[Unit]]:
+    effects []
+    var source = reader.ChunkInput([value.encode_utf8()])
+    var cursor = named_rows(max_bytes, separator)
+    var table: List[NamedRow] = []
+    for row from cursor.read(inout source)?:
+        table.append(row)
     return Ok(table)
 
 public enum WriteError:

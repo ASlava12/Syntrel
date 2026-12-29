@@ -1,0 +1,13 @@
+# std.csv.named_rows
+# заголовок csv столбцы по имени получить колонку named columns csv header field lookup
+
+from std import csv, reader
+
+var source = reader.ChunkInput([b"name,id\ntea,007\ncoffee,009"])
+var rows = csv.named_rows()
+val header = rows.header(inout source)?
+assert header.names() == ["name", "id"]
+var ids: List[Text] = []
+for row from rows.read(inout source)?:
+    ids.append(row.required("id")?)
+assert ids == ["007", "009"]

@@ -4681,6 +4681,40 @@ assert csv.decode("a|b", separator = pipe)? == [["a", "b"]]
 printf 'id;price\n007;12,50\n' | syntrel start examples/protocol/csv_to_json.lsyn ';'
 ```
 
+### Как читать CSV по именам столбцов
+
+Допустим, поставщик поменял местами столбцы с названием товара и его кодом. Если первая запись содержит имена, можно обращаться к полям по этим именам.
+
+```syntrel
+from std import csv
+
+val products = csv.decode_named("name,id,note\nчай,007,")?
+val product = products[0]
+assert product.required("id")? == "007"
+assert product.get("note") == Some("")
+assert product.get("price") == None
+assert product.number == 2
+```
+
+Метод `required` проверяет наличие столбца. Его ячейка может быть пустой. Для необязательного столбца используйте `get`. Имена сравниваются с учётом регистра и пробелов.
+
+Для большого файла создайте курсор. Проверить обязательные столбцы можно ещё до первой записи данных, даже если в файле есть только заголовок.
+
+```lsyn
+from std import csv
+
+var rows = csv.named_rows(separator = csv.SEMICOLON)
+with val source = files.chunks("products.csv"):
+    val header = rows.header(inout source)?
+    val id = header.column("id")?
+    for row from rows.read(inout source)?:
+        stdout.write_line(row.values()[id])?
+```
+
+Метод `header` запоминает результат. При обычном чтении `rows.read` сам разберёт заголовок. Пустое имя или повтор столбца остановит чтение. Если в записи другое число полей, `TableError.Width` сообщит номер записи, ожидаемую и фактическую ширину. Такую ошибку можно обработать в `match` и продолжить чтение. Перенос строки в кавычках остаётся частью одной записи.
+
+[Преобразователь в JSON Lines](../../examples/protocol/csv_objects.lsyn) вызывает `row.to_map()?`, чтобы получить объект с именованными полями. Все значения остаются строками. Команда `syntrel find --example std.csv.named_rows` покажет пример без файлов.
+
 ### Как прочитать массив строк из JSON
 
 Допустим, один тег может содержать запятую. Если просто разделить строку по запятым, тег «чай, кофе» распадётся на два. В JSON границы строк заданы кавычками. Попробуйте [json_tags.lsyn](examples/json_tags.lsyn) в каталоге учебных примеров.

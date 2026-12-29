@@ -1,0 +1,26 @@
+from std import csv, json
+
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    val sep = if args.is_empty():
+        csv.COMMA
+    else:
+        csv.separator(args[0])?
+    var rows = csv.named_rows(separator = sep)
+    with val source = stdin.chunks():
+        while true:
+            match rows.read(inout source):
+                case Ok(Some(row)):
+                    json.write_line(row.to_map()?)?
+                case Ok(None):
+                    return Ok(())
+                case Err(csv.TableError.Width(row, expected, actual)):
+                    stderr.write_line(f"CSV row {row} expected {expected} fields, got {actual}")?
+                    return Err(csv.TableError::[FileError].Width(row, expected, actual))
+                case Err(csv.TableError.Header(reason)):
+                    return Err(reason)
+                case Err(csv.TableError.Input(csv.ReadError.Invalid(row, reason))):
+                    stderr.write_line(f"CSV row {row}")?
+                    return Err(reason)
+                case Err(csv.TableError.Input(csv.ReadError.Source(reason))):
+                    return Err(reason)
