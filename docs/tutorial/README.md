@@ -3743,6 +3743,31 @@ assert collect_up_to(events.from_key(15), 1) == [(20, "retry")]
 
 Для первых нескольких записей используйте `collect_up_to`. Он остановится, как только наберёт указанное количество. Найти пример можно командой `syntrel find --example "диапазон ключей"`.
 
+### Как найти версию на заданный момент
+
+Пусть ключом служит время публикации версии. Какая версия действовала в момент 35 и когда выйдет следующая?
+
+```syntrel
+from std.collections import Index
+from std.list import collect_up_to
+
+var versions: Index[Int, Text] = Index()
+assert versions.insert(10, "v1")
+assert versions.insert(30, "v2")
+assert versions.insert(50, "v3")
+assert versions.floor(35) == Some((30, "v2"))
+assert versions.ceiling(35) == Some((50, "v3"))
+assert versions.floor(9) == None
+assert collect_up_to(versions.reversed(), 2) == [(50, "v3"), (30, "v2")]
+assert collect_up_to(versions.before_key(50).reversed(), 1) == [(30, "v2")]
+```
+
+Метод `floor(t)` ищет наибольший ключ, который не превышает `t`. Метод `ceiling(t)` ищет наименьший ключ, который не меньше `t`. Оба возвращают пару из ключа и значения в `Some` или `None`, если подходящего ключа нет. При точном совпадении оба метода вернут одну и ту же запись.
+
+Для двух последних версий передайте `versions.reversed()` в `collect_up_to`. Если нужны только версии строго до момента 50, сначала выберите `before_key(50)`. Метод `reversed()` создаёт новый курсор. Если исходный курсор уже частично прочитан, новый обойдёт в обратном порядке только оставшиеся записи.
+
+Найти примеры можно командами `syntrel find --example "последние события"` и `syntrel find --example "действующую версию"`.
+
 ### Как получить один результат без списка
 
 Если нужен один ответ, можно сразу закончить цепочку поиском, проверкой или свёрткой. В REPL выполните следующие выражения.

@@ -1,0 +1,11 @@
+# std.collections.Index.ceiling
+# ближайший ключ сверху следующее событие по времени next scheduled event ceiling key
+
+from std.collections import Index
+
+var times: Index[Int, Text] = Index()
+assert times.insert(10, "first")
+assert times.insert(30, "second")
+assert times.ceiling(10) == Some((10, "first"))
+assert times.ceiling(15) == Some((30, "second"))
+assert times.ceiling(31) == None

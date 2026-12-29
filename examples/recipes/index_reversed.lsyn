@@ -1,0 +1,12 @@
+# std.collections.Index.reversed
+# последние события в обратном порядке обход индекса по убыванию latest events descending reverse index
+
+from std.collections import Index
+from std.list import collect_up_to
+
+var events: Index[Int, Text] = Index()
+assert events.insert(30, "finish")
+assert events.insert(10, "start")
+assert events.insert(20, "work")
+assert collect_up_to(events.reversed(), 2) == [(30, "finish"), (20, "work")]
+assert collect_up_to(events.before_key(30).reversed(), 1) == [(20, "work")]

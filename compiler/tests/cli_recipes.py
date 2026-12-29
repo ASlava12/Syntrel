@@ -65,6 +65,9 @@ with tempfile.TemporaryDirectory() as work:
                        ("aggregate by key", "std.collections.fold_by"),
                        ("validate grouped totals", "std.collections.try_fold_by"),
                        ("диапазон ключей", "std.collections.Index.range"),
+                       ("последние события", "std.collections.Index.reversed"),
+                       ("действующую версию", "std.collections.Index.floor"),
+                       ("next scheduled event", "std.collections.Index.ceiling"),
                        ("ordered index range", "std.collections.Index.range"),
                        ("бинарный поиск", "std.list.binary_search"),
                        ("resolve relative link", "std.uri.resolve")]:
@@ -93,6 +96,37 @@ with tempfile.TemporaryDirectory() as work:
         assert "E_TYPE" in error and detail in error, error
 
     check((Path(__file__).parent / "fixtures/join_lists.lsyn").read_text())
+    check((Path(__file__).parent / "fixtures/index_reverse.lsyn").read_text())
+    check("""from std.collections import Index
+from std.list import collect_up_to
+var table: Index[Int, Int] = Index()
+for i in range(0, 1024):
+    assert table.insert(2 * i, i)
+var remaining = 1024
+for (k, v) in table.reversed():
+    remaining -= 1
+    assert k == 2 * remaining and v == remaining
+assert remaining == 0
+for j in range(0, 200):
+    val i = 1010 + j % 12
+    assert table.floor(i * 2 + 1) == Some((i * 2, i))
+    assert table.ceiling(i * 2 - 1) == Some((i * 2, i))
+    assert collect_up_to(table.before_key(2 * i + 1).reversed(), 1) == [(2 * i, i)]
+""", "--steps", "1000000", "--list-elements", "64", "--list-work-bytes", "8388608")
+    # Compare against a sorted Python list after out-of-order inserts and removals.
+    ids = [(i * 73 + 19) % 521 for i in range(400)]
+    keys = sorted(set(ids) - set(ids[::3]))
+    check(f"""from std.collections import Index
+from std.list import collect
+from std import iter
+var ix: Index[Int, Int] = Index()
+for i in {ids}:
+    assert ix.insert(i, i)
+for i in {ids[::3]}:
+    assert ix.remove(i) == Some(i)
+assert collect(iter.map(ix.reversed(), row => row[0])) == {keys[::-1]}
+assert collect(iter.map(ix.range(68, 440).reversed(), row => row[1])) == {[k for k in reversed(keys) if 68 <= k < 440]}
+""")
     check((Path(__file__).parent / "fixtures/index_cursor.lsyn").read_text())
     source.write_text("""from std.collections import Index
 var rows: Index[Int, Result[Int, Bool]] = Index()

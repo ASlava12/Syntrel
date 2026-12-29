@@ -1,0 +1,11 @@
+# std.collections.Index.floor
+# найти действующую версию на момент времени ближайший ключ снизу lookup version as of timestamp floor key
+
+from std.collections import Index
+
+var versions: Index[Int, Text] = Index()
+assert versions.insert(10, "v1")
+assert versions.insert(30, "v2")
+assert versions.floor(9) == None
+assert versions.floor(25) == Some((10, "v1"))
+assert versions.floor(30) == Some((30, "v2"))

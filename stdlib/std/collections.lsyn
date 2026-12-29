@@ -278,6 +278,7 @@ public struct IndexCursor[K, V]:
     module pages: List[List[(K, V)]]
     module position: (UInt[64], UInt[64])
     module stop: (UInt[64], UInt[64])
+    module descending: Bool = false
 
 # The directory search selects a page whose last key is >= key, except
 # past the final key. Represent that case by the unique end position.
@@ -293,11 +294,27 @@ function index_bound[K, V](borrow index: Index[K, V], key: K) -> (UInt[64], UInt
         return (pos + 1, 0)
     return (pos, i)
 
+# Only called for a boundary strictly past (0, 0). Pages are nonempty.
+function previous_position[K, V](borrow pages: List[List[(K, V)]], boundary: (UInt[64], UInt[64])) -> (UInt[64], UInt[64]):
+    val (pos, i) = boundary
+    if i > 0:
+        return (pos, i - 1)
+    return (pos - 1, page_length(pages, pos - 1) - 1)
+
+extend[K, V] IndexCursor[K, V]:
+    ## Reverse only the unconsumed portion of this snapshot.
+    function reversed(borrow self: Self) -> Self:
+        return IndexCursor(self.pages, self.position, self.stop, not self.descending)
+
 impl[K, V] Iterator[(K, V)] for IndexCursor[K, V]:
     function next(self: Self) -> Option[((K, V), Self)]:
         if self.position >= self.stop:
             ignore self
             return None
+        if self.descending:
+            val last = previous_position(self.pages, self.stop)
+            val item = self.pages[last[0]][last[1]]
+            return Some((item, IndexCursor(self.pages, self.position, last, true)))
         val (pos, i) = self.position
         val page = self.pages[pos]
         ignore page
@@ -326,6 +343,28 @@ extend[K, V] Index[K, V]:
     ## Insert or replace, returning the previous value if present.
     function put(inout self: Self, key: K, value: V) -> Option[V]:
         return write_index(inout self, key, value, true)
+
+    ## Traverse the snapshot from the greatest key to the least.
+    function reversed(borrow self: Self) -> IndexCursor[K, V]:
+        return IndexCursor(self.pages, (0, 0), (self.pages.length(), 0), true)
+
+    ## Find the smallest key >= key and its value, or None.
+    function ceiling(borrow self: Self, key: K) -> Option[(K, V)]:
+        val (pos, i) = index_bound(self, key)
+        if pos == self.pages.length():
+            return None
+        return Some(self.pages[pos][i])
+
+    ## Find the greatest key <= key and its value, or None.
+    function floor(borrow self: Self, key: K) -> Option[(K, V)]:
+        val bound = index_bound(self, key)
+        val (pos, i) = bound
+        if pos < self.pages.length() and self.pages[pos][i][0] == key:
+            return Some(self.pages[pos][i])
+        if pos == 0 and i == 0:
+            return None
+        val (p, j) = previous_position(self.pages, bound)
+        return Some(self.pages[p][j])
 
     ## Iterate over low <= key < high in ascending order. Reversed bounds yield no rows.
     function range(borrow self: Self, low: K, high: K) -> IndexCursor[K, V]:

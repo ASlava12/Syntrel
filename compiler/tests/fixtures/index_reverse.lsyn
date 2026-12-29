@@ -1,0 +1,68 @@
+from std.collections import Index
+from std.list import collect, collect_up_to
+from std import iter
+
+var table: Index[Int, Int] = Index()
+assert table.floor(0) == None and table.ceiling(0) == None
+assert collect(table.reversed()) == []
+assert collect(table.range(-5, 5).reversed()) == []
+for i in range(0, 193):
+    assert table.insert(2 * i, i)
+assert table.floor(-1) == None
+assert table.ceiling(385) == None
+assert table.floor(385) == Some((384, 192))
+assert table.ceiling(-1) == Some((0, 0))
+for i in range(0, 193):
+    assert table.floor(i * 2) == Some((2 * i, i))
+    assert table.ceiling(i * 2) == Some((2 * i, i))
+    assert table.floor(i * 2 + 1) == Some((2 * i, i))
+    assert table.ceiling(i * 2 - 1) == Some((2 * i, i))
+assert collect(table.reversed()) == table.entries()[::-1]
+assert collect(table.reversed().reversed()) == table.entries()
+assert collect(table.range(3, 3).reversed()) == []
+assert collect(table.range(20, 1).reversed()) == []
+assert collect(table.range(126, 128).reversed()) == [(126, 63)]
+assert collect(table.range(127, 131).reversed()) == [(130, 65), (128, 64)]
+assert collect_up_to(table.before_key(256).reversed(), 2) == [(254, 127), (252, 126)]
+assert collect(table.from_key(383).reversed()) == [(384, 192)]
+assert collect(table.from_key(385).reversed()) == []
+
+var cursor = table.range(124, 132)
+assert iter.next(inout cursor) == Some((124, 62))
+var tail = cursor.reversed()
+assert iter.next(inout tail) == Some((130, 65))
+assert collect(tail.reversed()) == [(126, 63), (128, 64)]
+assert iter.next(inout tail) == Some((128, 64))
+assert iter.next(inout tail) == Some((126, 63))
+assert iter.next(inout tail) == None
+assert collect(tail.reversed()) == []
+assert collect(cursor) == [(126, 63), (128, 64), (130, 65)]
+val saved = table.reversed()
+for i in range(0, 190):
+    assert table.remove(i * 2) == Some(i)
+assert table.replace(384, -1)
+assert collect_up_to(saved, 2) == [(384, 192), (382, 191)]
+assert collect(table.reversed()) == [(384, -1), (382, 191), (380, 190)]
+
+var versions: Index[(Text, Int), Text] = Index()
+assert versions.insert(("a", 9), "old")
+assert versions.insert(("b", 1), "new")
+assert versions.floor(("a", 10)) == Some((("a", 9), "old"))
+assert versions.ceiling(("a", 10)) == Some((("b", 1), "new"))
+
+var results: Index[Int, Result[Int, Bool]] = Index()
+ignore results.put(1, Ok(9))
+match results.floor(1):
+    case Some((1, Ok(9))):
+        pass
+    case _:
+        assert false
+match results.ceiling(0):
+    case Some((1, Ok(9))):
+        pass
+    case _:
+        assert false
+for (k, value) in results.reversed():
+    assert k == 1
+    assert value == Ok(9)
+ignore results
