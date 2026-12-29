@@ -2412,6 +2412,46 @@ function main():
 
 [Как проверяется квадратичная граница](../implementation.md#границы-квадратичных-выражений-adr-974).
 
+### Как проверить квадраты расстояний
+
+Сохраните пример в `distances.lsyn`. Для каждой позиции от 0 до 8
+функция вычисляет квадрат расстояния до выбранного центра. Разность
+может быть отрицательной, поэтому для неё используется знаковый тип.
+
+```text
+from std import iter
+
+function distances(center: Int[64]) -> Array[Int[64], 9]:
+    requires center >= 0
+    requires center <= 8
+    ensures iter.all(range(0 as UInt[64], 9), i => result[i] >= 0)
+    ensures iter.all(range(0 as UInt[64], 9), i => result[i] <= 64)
+    var out: Array[Int[64], 9] = array.fill(0)
+    for i in range(0 as Int[64], 9):
+        val delta = i - center
+        out[i] = delta * delta
+    return out
+
+@entry
+function main():
+    val edge = distances(0)
+    assert edge[8] == 64
+    val values = distances(3)
+    assert values[0] == 9
+    assert values[3] == 0
+    assert values[8] == 25
+```
+
+Запустите `syntrel prove distances.lsyn distances`. В ячейке с индексом
+`center` всегда получается 0. Наибольшая разность
+по модулю равна 8, поэтому верхняя граница квадрата равна 64.
+
+Замените `delta * delta` на `delta * delta + 1` и повторите команду.
+Проверяющий покажет `(0): E_POSTCONDITION`. При центре 0 последняя
+ячейка теперь содержит 65.
+
+[Как проверяются квадраты сумм и разностей](../implementation.md#квадраты-сумм-и-разностей-adr-975).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

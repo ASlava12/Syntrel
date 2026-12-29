@@ -562,37 +562,29 @@ def smoke(root, work):
     records.write_text(code.replace("sep + 1", "sep + 2"), encoding="utf-8")
     error = run(cli, "prove", records, "count_records", status=1).stderr
     assert rb'(b":\r\n")' in error and b"E_ASSERT" in error
-    lesson = guide.split("### Как проверить каждую ячейку таблицы", 1)[1]
-    code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
-    grid = work / "grid.lsyn"
-    grid.write_text(code, encoding="utf-8")
-    assert b"PROVED" in run(cli, "prove", grid, "grid").stdout
-    assert not run(cli, "start", grid).stdout
-    assert b"removed: 1" in run(cli, "build", "-O2", "--elide-proven", grid, prefix_app).stdout
-    assert not run(prefix_app).stdout
-    grid.write_text(code.replace("row * 10", "row * 11"), encoding="utf-8")
-    error = run(cli, "prove", grid, "grid", status=1).stderr
-    assert b"E_COUNTEREXAMPLE" in error and b"E_POSTCONDITION" in error
-    lesson = guide.split("### Как заполнить таблицу с последней строки", 1)[1]
-    code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
-    grid = work / "reverse_grid.lsyn"
-    grid.write_text(code, encoding="utf-8")
-    assert b"PROVED" in run(cli, "prove", grid, "grid").stdout
-    assert not run(cli, "start", grid).stdout
-    assert b"removed: 2" in run(cli, "build", "-O2", "--elide-proven", grid, prefix_app).stdout
-    assert not run(prefix_app).stdout
-    grid.write_text(code.replace("cols <= 4", "cols <= 5"), encoding="utf-8")
-    assert b"(5): E_INDEX" in run(cli, "prove", grid, "grid", status=1).stderr
-    lesson = guide.split("### Как проверить максимум внутри диапазона", 1)[1]
-    code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
-    weights = work / "weights.lsyn"
-    weights.write_text(code, encoding="utf-8")
-    assert b"PROVED" in run(cli, "prove", weights, "weights").stdout
-    assert not run(cli, "start", weights).stdout
-    assert b"removed: 1" in run(cli, "build", "-O2", "--elide-proven", weights, prefix_app).stdout
-    assert not run(prefix_app).stdout
-    weights.write_text(code.replace("<= 20", "<= 19"), encoding="utf-8")
-    assert b"(10): E_POSTCONDITION" in run(cli, "prove", weights, "weights", status=1).stderr
+    for title, name, function, count, old, new, detail in [
+        ("Как проверить каждую ячейку таблицы", "grid", "grid", 1,
+         "row * 10", "row * 11", b"E_POSTCONDITION"),
+        ("Как заполнить таблицу с последней строки", "reverse_grid", "grid", 2,
+         "cols <= 4", "cols <= 5", b"(5): E_INDEX"),
+        ("Как проверить максимум внутри диапазона", "weights", "weights", 1,
+         "<= 20", "<= 19", b"(10): E_POSTCONDITION"),
+        ("Как проверить квадраты расстояний", "distances", "distances", 2,
+         "delta * delta", "delta * delta + 1", b"(0): E_POSTCONDITION"),
+    ]:
+        lesson = guide.split("### " + title, 1)[1].split("\n### ", 1)[0]
+        code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
+        source = work / (name + ".lsyn")
+        source.write_text(code, encoding="utf-8")
+        assert b"PROVED" in run(cli, "prove", source, function).stdout
+        assert not run(cli, "start", source).stdout
+        output = run(cli, "build", "-O2", "--elide-proven", source, prefix_app).stdout
+        assert f"removed: {count}".encode() in output
+        assert not run(prefix_app).stdout
+        assert code.count(old) == 1
+        source.write_text(code.replace(old, new), encoding="utf-8")
+        error = run(cli, "prove", source, function, status=1).stderr
+        assert b"E_COUNTEREXAMPLE" in error and detail in error
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

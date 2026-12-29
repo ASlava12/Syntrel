@@ -715,6 +715,33 @@ function main():
     build(weights.replace("<= 20", "<= 19"), 0, "-O2")
     run(app, error="E_POSTCONDITION")
 
+    distances = """from std import iter
+
+function distances(center: Int[64]) -> Array[Int[64], 9]:
+    requires center >= 0
+    requires center <= 8
+    ensures iter.all(range(0 as UInt[64], 9), i => result[i] >= 0)
+    ensures iter.all(range(0 as UInt[64], 9), i => result[i] <= 64)
+    var out: Array[Int[64], 9] = array.fill(0)
+    for i in range(0 as Int[64], 9):
+        val delta = i - center
+        out[i] = delta * delta
+    return out
+
+@entry
+function main():
+    val edge = distances(0)
+    assert edge[8] == 64
+    val values = distances(3)
+    assert values[0] == 9
+    assert values[3] == 0
+    assert values[8] == 25
+"""
+    build(distances, 2, "-O2")
+    run(app)
+    build(distances.replace("delta * delta", "delta * delta + 1"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

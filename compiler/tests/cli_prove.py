@@ -2261,6 +2261,48 @@ function weights(n: UInt[64]) -> Array[UInt[64], 10]:
 """
     check(four_axes, "cost", "PROVED")
     check(four_axes.replace(">= -12", ">= -11"), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+
+    def bounded_cost(template, form, low, high):
+        return (template[:template.index("        assert ")] +
+                f"        assert {form} >= {low}\n        assert {form} <= {high}\n" +
+                f"        acc[i] = {form}\n    return acc\n")
+
+    for form, high in [("(x + y - 2) * (x + y - 2)", 49),
+                       ("(x - y + 1) * (x - y + 1)", 36),
+                       ("x * x + y * y - 2 * x * y", 25)]:
+        check(bounded_cost(signed_product, form, 0, high), "cost", "PROVED")
+        check(bounded_cost(signed_product, form, 1, high), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+        check(bounded_cost(signed_product, form, 0, high-1), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    ordered = signed_product.replace("    var acc", "    requires x <= y\n    var acc")
+    shifted = "(x - y - 1) * (x - y - 1)"
+    check(bounded_cost(ordered, shifted, 1, 36), "cost", "PROVED")
+    check(bounded_cost(signed_product, shifted, 1, 36), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    planar = "(x - y) * (x - y) + (z - w) * (z - w)"
+    check(bounded_cost(four_axes, planar, 0, 34), "cost", "PROVED")
+    check(bounded_cost(four_axes, planar, 0, 33), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    # Reject mismatched coefficients and overlapping pairs.
+    for form in ("x * x + y * y - 3 * x * y", "x * x + y * y - 2 * x * y + x",
+                 "x * x + 2 * y * y - 2 * x * y"):
+        check(bounded_cost(signed_product, form, 0, 25), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    shared = "x * x + y * y + z * z - 2 * x * y - 2 * x * z"
+    check(bounded_cost(four_axes, shared, 0, 50), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    narrow = """function cost(x: Int[8], y: Int[8]) -> Array[Int[8], 3]:
+    requires x >= -5
+    requires x <= 5
+    requires y >= -6
+    requires y <= 6
+    var acc: Array[Int[8], 3] = array.fill(0)
+    for i in range(0 as UInt[64], 3):
+        assert (x - y) * (x - y) >= 0
+        assert (x - y) * (x - y) <= 127
+        acc[i] = (x - y) * (x - y)
+    return acc
+"""
+    for op in ("-", "+"):
+        code = narrow.replace("x - y", f"x {op} y")
+        check(code, "cost", "PROVED")
+        check(code.replace("-5", "-6"), "cost", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+
     check("""from std import iter
 
 function grid() -> Array[UInt[64], 24]:

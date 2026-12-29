@@ -325,31 +325,68 @@ class Bounds {
             return lesser(value(right-1),value(right));
         }
     };
-    // Fix the multi-affine axes at one corner. Each remaining quadratic
-    // must be independent of the others after this substitution.
+    // Upper bound on y - x, including transitive input and loop facts.
+    std::optional<Int> distance_bound(unsigned x,unsigned y) const {
+        auto it=paths.find({x,y});
+        if (it==paths.end()) return {};
+        return it->second.ashr(1);
+    }
+    // Fix the multi-affine axes at one corner, then recover independent
+    // quadratics in individual coordinates or in their sums/differences.
     template<class Coordinate>
-    static bool corner(const Poly& p,Coordinate coordinate,const std::set<unsigned>& squares) {
+    bool corner(const Poly& p,Coordinate coordinate,const std::set<unsigned>& squares) const {
         Int result(width,0);
         std::map<unsigned,Quadratic> forms;
+        std::map<std::pair<unsigned,unsigned>,Int> mixed;
         for (const auto& [key,v]:p) {
-            unsigned axis=0,degree=0;
+            unsigned first=0,second=0;
             auto term=v;
             for (auto id:key) {
                 if (squares.contains(id+1)) {
-                    if ((axis && axis!=id+1) || ++degree>2) return false;
-                    axis=id+1;
+                    if (second) return false;
+                    if (first) second=id+1;
+                    else first=id+1;
                     continue;
                 }
                 auto x=coordinate(id+1,v.isNegative());
                 if (!x) return false;
                 term=product(term,*x);
             }
-            if (!axis) result=sum(result,term);
-            else {
-                auto& form=forms[axis];
-                auto& coeff=degree==2?form.square:form.linear;
+            if (!first) result=sum(result,term);
+            else if (second && first!=second) {
+                auto& coeff=mixed.try_emplace({first,second},width,0).first->second;
+                coeff=sum(coeff,term);
+            } else {
+                auto& form=forms[first];
+                auto& coeff=second?form.square:form.linear;
                 coeff=sum(coeff,term);
             }
+        }
+        // Match a*(x +/- y)^2 + b*(x +/- y) exactly. Consume both
+        // coordinates once so no other cross term can reuse their squares.
+        for (const auto& [pair,cross]:mixed) {
+            if (cross.isZero()) continue;
+            auto [x,y]=pair;
+            if (!forms.contains(x) || !forms.contains(y)) return false;
+            const auto& a=forms.at(x);
+            const auto& b=forms.at(y);
+            if (a.square!=b.square) return false;
+            auto twice=sum(a.square,a.square);
+            bool plus=cross==twice;
+            if (!plus && !sum(cross,twice).isZero()) return false;
+            if (plus?a.linear!=b.linear:!sum(a.linear,b.linear).isZero()) return false;
+            if (plus) {
+                auto xl=coordinate(x,false),xh=coordinate(x,true);
+                auto yl=coordinate(y,false),yh=coordinate(y,true);
+                if (!xl || !xh || !yl || !yh) return false;
+                result=sum(result,a.minimum(sum(*xl,*yl),sum(*xh,*yh)));
+            } else {
+                auto lower=distance_bound(x,y),upper=distance_bound(y,x);
+                if (!lower || !upper) return false;
+                result=sum(result,a.minimum(-*lower,*upper));
+            }
+            forms.erase(x);
+            forms.erase(y);
         }
         for (const auto& [axis,form]:forms) {
             auto low=coordinate(axis,false),high=coordinate(axis,true);
@@ -389,10 +426,10 @@ public:
         // Independent extrema bound a sum even if those extrema cannot
         // all occur together. Missing endpoints yield no conclusion.
         auto endpoint=[&](unsigned id,bool negative)->std::optional<Int> {
-            auto it=paths.find(negative?std::pair{0u,id}:std::pair{id,0u});
-            if (it==paths.end()) return {};
-            auto n=it->second.ashr(1);
-            return negative?n:-n;
+            if (negative) return distance_bound(0,id);
+            auto lower=distance_bound(id,0);
+            if (!lower) return {};
+            return -*lower;
         };
         if (evaluate(p,endpoint)) return true;
 
