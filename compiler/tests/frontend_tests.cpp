@@ -54,6 +54,17 @@ void source() {
         check(init.size()==1 && init.front().op==Op::Constant &&
               init.front().literal->items().front().elements[0]==integer("1"),
               "pack valid named products in declaration order");
+        std::string choices="function choices() -> List[Option[Int]]:\n    return [";
+        for (int i=0;i<256;++i) {
+            if (i) choices+=", ";
+            choices+=i%2?"Some(5)":"None";
+        }
+        auto variants=compile(choices+"]\n");
+        const auto& tags=variants.function("choices").blocks.front().instructions;
+        check(tags.size()==1 && tags.front().op==Op::Constant &&
+              tags.front().literal->items()[0].elements.empty() &&
+              tags.front().literal->items()[1].elements.at(0)==integer("5"),
+              "pack both empty and populated enum variants into one constant");
         std::string mixed="function table(value: Int) -> List[Int]:\n    return [";
         for (int i=0;i<256;++i) {
             if (i) mixed+=", ";

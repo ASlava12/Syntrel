@@ -860,8 +860,13 @@ private:
             operand_bits=std::max(operand_bits,bits.getBitWidth());
             return Value::big_integer(-bits);
         }
-        if (e.kind!=ExprKind::Tuple && e.kind!=ExprKind::Construct) return {};
-        if (!e.type.is_product() || e.type.elements.size()!=e.args.size() ||
+        const bool variant=e.kind==ExprKind::VariantConstruct;
+        if (variant) {
+            if (!e.type.is_sum() || !e.index || *e.index>=e.type.elements.size()) return {};
+        } else if ((e.kind!=ExprKind::Tuple && e.kind!=ExprKind::Construct) || !e.type.is_product())
+            return {};
+        const auto& payload=variant?e.type.elements[*e.index]:e.type;
+        if (payload.elements.size()!=e.args.size() ||
             (!e.order.empty() && e.order.size()!=e.args.size())) return {};
         std::vector<Value> fields;
         fields.reserve(e.args.size());
@@ -889,6 +894,7 @@ private:
             if (!value) return {};
             fields.push_back(std::move(*value));
         }
+        if (variant) return Value::variant(e.type,*e.index,std::move(fields));
         if (!e.type.invariants.empty()) {
             std::vector<const Value*> refs;
             refs.reserve(fields.size());
@@ -1095,7 +1101,10 @@ private:
             // computations that can fail or references to mutable locals.
             const bool large_array=e.kind==ExprKind::Array && e.type.indirect_array();
             const bool large_list=e.kind==ExprKind::List && e.args.size()>=256;
-            if ((large_array || large_list) && e.order.empty()) return large_sequence(e);
+            // MIR constant eligibility applies to the whole type, even
+            // when a particular variant carries no active payload.
+            if ((large_array || large_list) && e.order.empty() && !e.type.contains_reader() &&
+                !e.type.contains_shared() && !e.type.contains_callable()) return large_sequence(e);
             std::vector<Slot> args;
             for (const auto& arg:e.args) args.push_back(argument_value(arg,args));
             if (is_ordering(op) && e.args[0].type.is_tuple())

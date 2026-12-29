@@ -397,6 +397,89 @@ assert count(false) == 0
     assert failure.returncode == 1 and "E_INVARIANT" in failure.stderr, failure
     assert f"arrays.lsyn:{line}:9" in failure.stderr, failure
 
+    # Sum values retain the concrete tag and the selected fields only.
+    events = []
+    for i in range(1024):
+        if i % 4 == 0:
+            events.append("Event.Empty")
+        elif i % 4 == 1:
+            events.append(f'Event.Data(code = {i+1}, payload = Some("id{i}"), id = {i})')
+        elif i % 4 == 2:
+            events.append(f"Event.Skip({i})")
+        else:
+            events.append(f"Event.Data({i}, {i+1}, None)")
+    items = ", ".join(events)
+    events[509] = 'Event.Data(code = mark(inout seen, 510), payload = Some("id509"), id = mark(inout seen, 509))'
+    src.write_text(f"""enum Event[T]:
+    Empty
+    Data(id: Int, code: Int, payload: T)
+    Skip(n: Int)
+
+function mark(inout seen: List[Int], n: Int) -> Int:
+    seen.append(n)
+    return n
+
+var seen: List[Int] = []
+val events: List[Event[Option[Text]]] = [{", ".join(events)}]
+assert seen == [510, 509]
+val fixed: Array[Event[Option[Text]], 1024] = Array({items})
+for i in range(0, 1024):
+    assert events[i] == fixed[i]
+    if i % 4 == 0:
+        assert events[i] == Event.Empty
+    elif i % 4 == 1:
+        assert events[i] == Event.Data(i, i + 1, Some(f"id{{i}}"))
+    elif i % 4 == 2:
+        assert events[i] == Event.Skip(i)
+    else:
+        assert events[i] == Event.Data(i, i + 1, None)
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+        run(mode, "--list-elements", "1023", src, error="error[E_LIMIT]")
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+
+    # A dynamic payload remains a call between literal runs. Both Ok and
+    # Err values must still reach a consumer.
+    results = [f"Ok({i})" if i % 2 == 0 else f'Err("bad{i}")' for i in range(512)]
+    results[256] = "Ok(mark(inout seen, 256))"
+    src.write_text(f"""function mark(inout seen: List[Int], i: Int) -> Int:
+    seen.append(i)
+    return i
+
+var seen: List[Int] = []
+val results: List[Result[Int, Text]] = [{", ".join(results)}]
+assert seen == [256]
+var n = 0
+for result in results:
+    match result:
+        case Ok(v):
+            assert n % 2 == 0 and v == n
+        case Err(reason):
+            assert n % 2 == 1 and reason == f"bad{{n}}"
+    n += 1
+assert n == 512
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+    src.write_text("val unused: List[Result[Int, Text]] = [" + ", ".join(["Ok(1)"] * 256) + "]\n")
+    run("check", src, error="error[E_MUST_USE]")
+
+    # MIR prohibits callable and shared constants even in inactive variants.
+    empty = ", ".join(["None"] * 256)
+    src.write_text(f"""val flags: List[Option[(Int) -> Int effects []]] = [{empty}]
+assert flags[255].is_none()
+val refs: List[Option[Shared[Int]]] = [{empty}]
+assert refs[255].is_none()
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+
     # Check exact CLI round trips, including elements with variable wire size.
     for elem, item in [("UInt[8]", "37"), ("Int", "-22"), ("Text", '"cat"'),
                        ("List[Int]", "[11]"), ("Array[Int, 2]", "Array(1, 2)")]:
