@@ -362,11 +362,19 @@ public function unique_by[T, K, S: Iterable[C], C: Iterator[T]](source: S, key: 
 public function unique[S: Iterable[C], C: Iterator[T], T](source: S) -> List[T]:
     return unique_by(source, item => item)
 
-# Link each item to the previous one with the same key. Indices start at one
-# so zero marks the end. No growing bucket is shared with the index.
+# Store linked nodes in pages of lengths 1, 1, 2, 2, 3, 3, ... in two
+# directories. With a per-list limit L this fits L groups of L items
+# without knowing L or the input length. Only the open page is mutated.
+# Encode a zero-based page and one-based offset in one link. Reaching
+# page 2^32 would require over 2^62 live nodes, beyond addressable memory.
+const LINK_STRIDE: UInt[64] = 4294967296
+
 function collect_groups[T, K, S: Iterable[C], C: Iterator[T]](inout groups: Index[K, List[T]], source: S, key: (T) -> K effects [], maximum: Option[UInt[64]]) -> Bool:
     var heads: Index[K, UInt[64]] = Index()
-    var nodes: List[(T, UInt[64])] = []
+    var even: List[List[(T, UInt[64])]] = []
+    var odd: List[List[(T, UInt[64])]] = []
+    var page: List[(T, UInt[64])] = []
+    var number: UInt[64] = 0
     for item in source:
         val k = key(item)
         match maximum:
@@ -375,16 +383,32 @@ function collect_groups[T, K, S: Iterable[C], C: Iterator[T]](inout groups: Inde
                     return false
             case None:
                 pass
-        val previous = heads.put(k, nodes.length() + 1).value_or(0)
-        nodes.append((item, previous))
-    for (k, head) in heads.entries():
-        var bucket: List[T] = []
-        var cursor = head
-        while cursor != 0:
-            val (item, previous) = nodes[cursor - 1]
-            bucket.append(item)
-            cursor = previous
-        ignore groups.insert(k, bucket[::-1])
+        if page.length() == number // 2 + 1:
+            if number % 2 == 0:
+                even.append(page)
+            else:
+                odd.append(page)
+            page = []
+            number += 1
+        # A zero offset ends the chain. Page numbers start at zero.
+        val previous = heads.put(k, number * LINK_STRIDE + page.length() + 1).value_or(0)
+        page.append((item, previous))
+    for directory_page in heads.pages:
+        for (k, head) in directory_page:
+            var bucket: List[T] = []
+            var cursor = head
+            while cursor != 0:
+                val p = cursor // LINK_STRIDE
+                val i = cursor % LINK_STRIDE - 1
+                val node = if p == number:
+                    page[i]
+                elif p % 2 == 0:
+                    even[p // 2][i]
+                else:
+                    odd[p // 2][i]
+                bucket.append(node[0])
+                cursor = node[1]
+            ignore groups.insert(k, bucket[::-1])
     return true
 
 ## Group a finite iterable by ordered key, preserving traversal order within each group.

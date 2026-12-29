@@ -122,3 +122,36 @@ val even = groups.get(0).value_or([])
 assert even.length() == 2048
 assert even[2047] == 4094
 """, "--steps", "5000000", "--list-work-bytes", "4194304")
+
+    # Neither the source nor the key directory must fit in one list.
+    check("""from std.collections import group_by, group_by_bounded, GroupLimit
+val groups = group_by(range(0, 64), x => x % 8)
+assert groups.length() == 8
+for k in range(0, 8):
+    val bucket = groups.get(k).value_or([])
+    assert bucket.length() == 8
+    for i in range(0, 8):
+        assert bucket[i] == 8 * i + k
+val partial = group_by_bounded(range(0, 61), x => x % 8, 8)
+assert partial.map(g => g.get(4)) == Ok(Some([4, 12, 20, 28, 36, 44, 52, 60]))
+assert group_by_bounded(range(0, 1000), x => x // 8, 8) == Err(GroupLimit(8))
+""", "--list-elements", "8")
+
+    check("""from std.collections import group_by
+val groups = group_by(range(0, 258), x => x % 129)
+assert groups.length() == 129
+for k in range(0, 129):
+    assert groups.get(k) == Some([k, k + 129])
+""", "--list-elements", "64")
+
+    # The per-list limit still applies to every individual result bucket.
+    source.write_text("""from std.collections import group_by
+val groups = group_by(range(0, 9), x => x % 2)
+assert groups.length() == 2
+""")
+    for mode in ("start", "start-jit"):
+        error = run(mode, "--list-elements", "4", source, status=1)
+        assert "E_LIMIT" in error.stderr and "List exceeds element budget" in error.stderr
+    run("build", "-O2", "--list-elements", "4", source, app)
+    error = subprocess.run([app], cwd=work, capture_output=True, text=True, timeout=20)
+    assert error.returncode == 1 and "List exceeds element budget" in error.stderr
