@@ -1166,23 +1166,102 @@ class Induction:Ring {
         auto distance=reverse?sub(first,stop):sub(stop,first);
         return {{source.version,source.value,std::move(first),constant(stride)},std::move(distance),constant(stride.abs())};
     }
-    Symbol slice(Selection plan,bool forward,bool symbolic) {
-        auto count=forward?trip_count(plan.distance,plan.magnitude,symbolic):Poly{};
-        // Flatten nested selections only after checking each one's
-        // bounds against its immediate input. A complete identity map
-        // recovers the original immutable version, including double reversal.
-        auto& view=plan.view;
-        if (auto it=slices.find(view.source);it!=slices.end()) {
-            const auto& parent=it->second;
-            view.first=add(parent.first,mul(view.first,parent.step));
-            view.step=mul(view.step,parent.step);
-            view.source=parent.source;
-            view.extent=parent.extent;
-        }
+    Symbol view_result(Slice view,Poly count) {
         if (count==view.extent && (count.empty() || (view.first.empty() && view.step==number(1))))
             return {Kind::Array,std::move(count),{},{},view.source};
         slices.emplace(++serial,std::move(view));
         return {Kind::Array,std::move(count),{},{},serial};
+    }
+    void compose(Slice& view,const Slice& parent) {
+        view.first=add(parent.first,mul(view.first,parent.step));
+        view.step=mul(view.step,parent.step);
+        view.source=parent.source;
+        view.extent=parent.extent;
+    }
+    Symbol slice(Selection plan,bool forward,bool symbolic) {
+        auto count=forward?trip_count(plan.distance,plan.magnitude,symbolic):Poly{};
+        // Check bounds against the immediate input before flattening.
+        auto& view=plan.view;
+        if (auto it=slices.find(view.source);it!=slices.end()) compose(view,it->second);
+        return view_result(std::move(view),std::move(count));
+    }
+    Symbol concatenate(const Symbol& a,const Symbol& b,Phase phase,const Symbol* guard) {
+        need(a.kind==Kind::Array && b.kind==Kind::Array);
+        auto size=add(a.value,b.value);
+        need(nonnegative(sub(constant(Int::getSignedMaxValue(64)),size),phase,guard));
+        if (same_position(a.value,{},phase,guard)) return b;
+        if (same_position(b.value,{},phase,guard)) return a;
+        auto left=slices.find(a.version),right=slices.find(b.version);
+        if (left!=slices.end() && right!=slices.end()) {
+            const auto& x=left->second;
+            const auto& y=right->second;
+            // Adjacency is in source coordinates, including reversed
+            // and strided selections. Equal lengths alone prove nothing.
+            if (x.source==y.source && x.step==y.step &&
+                same_position(add(x.first,mul(a.value,x.step)),y.first,phase,guard))
+                return view_result(x,std::move(size));
+        }
+        Write append{a.version,{Kind::Integer,a.value},{Kind::Element,{}}};
+        append.length=b.value;
+        append.suffix=b.version;
+        writes.emplace(++serial,std::move(append));
+        return {Kind::Array,std::move(size),{},{},serial};
+    }
+    // Project a selection through a join only if all its positions lie
+    // on one side. Preserve the join itself for later reconstruction.
+    Slice origin(const Symbol& value,Phase phase,const Symbol* guard) {
+        Slice view{value.version,value.value,{},number(1)};
+        for (;;) {
+            need(fuel);
+            --fuel;
+            if (auto it=slices.find(view.source);it!=slices.end()) {
+                compose(view,it->second);
+                continue;
+            }
+            auto it=writes.find(view.source);
+            if (it==writes.end() || !it->second.suffix) return view;
+            const auto& join=it->second;
+            const auto& cut=join.index.value;
+            auto last=add(view.first,mul(sub(value.value,number(1)),view.step));
+            bool reverse=view.step.begin()->second.isNegative();
+            const auto& low=reverse?last:view.first;
+            const auto& high=reverse?view.first:last;
+            if (nonnegative(sub(low,cut),phase,guard)) {
+                view.first=sub(view.first,cut);
+                view.source=join.suffix;
+                view.extent=*join.length;
+            } else if (nonnegative(sub(sub(cut,high),number(1)),phase,guard)) {
+                view.source=join.previous;
+                view.extent=cut;
+            } else return view;
+        }
+    }
+    bool same_sequence(const Symbol& a,const Symbol& b,Phase phase,const Symbol* guard) {
+        if (!same_position(a.value,b.value,phase,guard)) return false;
+        if (same_position(a.value,{},phase,guard)) return true;
+        if (effective_version(a.version,phase,guard)==effective_version(b.version,phase,guard)) return true;
+        auto x=origin(a,phase,guard),y=origin(b,phase,guard);
+        return x.source==y.source && same_position(x.first,y.first,phase,guard) &&
+               (x.step==y.step || same_position(a.value,number(1),phase,guard));
+    }
+    Symbol compare_bytes(const Symbol& a,const Value& literal,Op op,Phase phase,const Symbol* guard) {
+        need(literal.type.kind==TypeKind::Bytes);
+        auto n=constant(Int(width,literal.data.size()));
+        // Empty-buffer tests also refine the length on each branch.
+        if (n.empty()) return expression(op,a.value,n);
+        if (nonnegative(sub(sub(a.value,n),number(1)),phase,guard) ||
+            nonnegative(sub(sub(n,a.value),number(1)),phase,guard))
+            return {Kind::Order,number(op==Op::NotEqual)};
+        need(same_position(a.value,n,phase,guard));
+        std::size_t i=0;
+        for (unsigned char byte:literal.data.bytes()) {
+            need(fuel);
+            --fuel;
+            auto cell=read(a.version,{Kind::Integer,constant(Int(width,i++))},Type::natural(8),phase,guard);
+            if (!decide(expression(Op::Equal,integer(cell),number(byte)),phase,guard))
+                return {Kind::Order,number(op==Op::NotEqual)};
+        }
+        return {Kind::Order,number(op==Op::Equal)};
     }
     Poly quotient(const Poly& lhs,const Poly& rhs,Phase phase,const Symbol* guard) {
         if (auto q=floor_polynomial(lhs,rhs)) return *q;
@@ -1244,15 +1323,7 @@ class Induction:Ring {
                 need(a.kind==Kind::Array);
                 put(a);
             } else if (op==Op::Add && inst.result.type.kind==TypeKind::Bytes) {
-                const auto& b=get(state,inst.operands[1]);
-                need(a.kind==Kind::Array && b.kind==Kind::Array);
-                auto size=add(a.value,b.value);
-                need(nonnegative(sub(constant(Int::getSignedMaxValue(64)),size),phase,guard));
-                Write append{a.version,{Kind::Integer,a.value},{Kind::Element,{}}};
-                append.length=b.value;
-                append.suffix=b.version;
-                writes.emplace(++serial,std::move(append));
-                put({Kind::Array,std::move(size),{},{},serial});
+                put(concatenate(a,get(state,inst.operands[1]),phase,guard));
             } else if (op==Op::ArrayLength || op==Op::ByteLength) {
                 need(a.kind==Kind::Array);
                 put({Kind::Integer,a.value});
@@ -1329,12 +1400,15 @@ class Induction:Ring {
                 need(inst.literal || inst.operands.size()==2);
                 if ((op==Op::Equal || op==Op::NotEqual) &&
                     (a.kind==Kind::Array || a.kind==Kind::Element || a.kind==Kind::Interval)) {
-                    need(!inst.literal);
+                    if (inst.literal) {
+                        need(a.kind==Kind::Array);
+                        put(compare_bytes(a,*inst.literal,op,phase,guard));
+                        continue;
+                    }
                     const auto& b=get(state,inst.operands[1]);
                     need(a.kind==b.kind && a.version && b.version);
                     if (a.kind==Kind::Array && a.version!=b.version) {
-                        auto left=effective_version(a.version,phase,guard);
-                        need(left==effective_version(b.version,phase,guard));
+                        need(same_sequence(a,b,phase,guard));
                     } else need(a.version==b.version && a.residue==b.residue &&
                                 same_position(a.position,b.position,phase,guard));
                     put({Kind::Order,number(op==Op::Equal)});

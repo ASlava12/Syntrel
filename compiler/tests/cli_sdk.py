@@ -451,6 +451,19 @@ def smoke(root, work):
         assert not run(prefix_app).stdout
     window_src.write_text(nested.replace("[:size]", "[:size][::-1]"), encoding="utf-8")
     assert b"E_POSTCONDITION" in run(cli, "prove", window_src, "window", status=1).stderr
+    packet_lesson = guide.split("### Как проверить сборку пакета из частей", 1)[1]
+    packet = re.search(r"^```text\n(.*?)^```$", packet_lesson, re.MULTILINE | re.DOTALL)[1]
+    packet_src = work / "packet.lsyn"
+    packet_src.write_text(packet, encoding="utf-8")
+    for name in ("rejoin", "ack"):
+        assert b"PROVED" in run(cli, "prove", packet_src, name).stdout
+    assert not run(cli, "start", packet_src).stdout
+    run(cli, "build", "-O2", packet_src, prefix_app)
+    assert not run(prefix_app).stdout
+    for name, old, new in (("rejoin", "data[:cut] + data[cut:]", "data[cut:] + data[:cut]"),
+                           ("ack", "return request[:4]", "return request[1:5]")):
+        packet_src.write_text(packet.replace(old, new), encoding="utf-8")
+        assert b"E_POSTCONDITION" in run(cli, "prove", packet_src, name, status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

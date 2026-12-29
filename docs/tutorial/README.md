@@ -1882,6 +1882,54 @@ syntrel start window.lsyn
 
 [Как проверяются срезы Bytes](../implementation.md#срезы-bytes-adr-962).
 
+### Как проверить сборку пакета из частей
+
+Если после разрезания и сборки пакета все байты должны сохраниться,
+достаточно одного постусловия `ensures result == data`. Если меняется
+одно поле, укажите, какие части должны остаться прежними.
+
+Сохраните пример в `packet.lsyn`. Функция `ack` показывает замену
+байта флагов в уже распознанном кадре HTTP/2 PING. В примере
+проверяется преобразование 17 байтов. Проверка типа кадра и остальных
+полей заголовка остаётся задачей вызывающего кода.
+
+```text
+function rejoin(data: Bytes, cut: UInt[64]) -> Bytes:
+    requires cut <= data.byte_length()
+    ensures result == data
+    return data[:cut] + data[cut:]
+
+function ack(request: Bytes) -> Bytes:
+    requires request.byte_length() == 17
+    ensures result.byte_length() == request.byte_length()
+    ensures result[:4] == request[:4]
+    ensures result[4] == 1
+    ensures result[5:] == request[5:]
+    return request[:4] + b"\x01" + request[5:]
+
+@entry
+function main():
+    val ping = b"\x00\x00\x08\x06\x00\x00\x00\x00\x00abcdefgh"
+    assert rejoin(ping, 9) == ping
+    assert ack(ping) == b"\x00\x00\x08\x06\x01\x00\x00\x00\x00abcdefgh"
+```
+
+```sh
+syntrel prove packet.lsyn rejoin
+syntrel prove packet.lsyn ack
+syntrel start packet.lsyn
+```
+
+В `rejoin` допустимы обе крайние точки разреза, когда одна часть пуста.
+Поменяйте части местами. Длина сохранится, но `prove` найдёт вход,
+на котором изменится порядок байтов.
+
+В `ack` замените `request[:4]` только в строке `return` на `request[1:5]`.
+Длина снова останется прежней. Контрпример покажет нарушение условия
+на первые четыре байта.
+
+[Как проверяется соединение срезов](../implementation.md#соединение-срезов-bytes-adr-963).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

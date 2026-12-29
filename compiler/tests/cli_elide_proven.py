@@ -398,6 +398,29 @@ function main():
     build(payload.replace("first + size]", "first + size:0]"), 0)
     run(app, error="E_SLICE")
 
+    rejoin = r"""from std import iter
+
+function rejoin(data: Bytes, cut: UInt[64]) -> Bytes:
+    requires cut <= data.byte_length()
+    ensures result == data
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[i])
+    return data[:cut] + data[cut:]
+
+@entry
+function main():
+    val payload = b"ABCD"
+    assert rejoin(payload, 2) == payload
+    assert rejoin(payload, 0) == payload
+    assert rejoin(payload, 4) == payload
+    assert rejoin(b"", 0) == b""
+"""
+    build(rejoin, 1, "-O2")
+    run(app)
+    build(rejoin.replace("data[:cut] + data[cut:]", "data[cut:] + data[:cut]"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+    build(rejoin.replace("data[:cut] + data[cut:]", "data[:cut + 1] + data[cut + 1:]"), 0)
+    run(app, error="E_INDEX")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

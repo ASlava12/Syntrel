@@ -1318,6 +1318,81 @@ function window(data: Bytes) -> Bytes:
     check(identity_slice.replace("[::-1][::-1]", "[:0]"), "restore", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(identity_slice.replace("[::-1][::-1]", "[:0][:1]"), "restore", "E_COUNTEREXAMPLE", "E_INDEX")
 
+    rejoin = r"""function rejoin(data: Bytes, cut: UInt[64]) -> Bytes:
+    requires cut <= data.byte_length()
+    ensures result == data
+    return data[:cut] + data[cut:]
+"""
+    parts = "data[:cut] + data[cut:]"
+    check(rejoin, "rejoin", "PROVED")
+    check(rejoin.replace(parts, 'data[:cut] + b"" + data[cut:]'), "rejoin", "PROVED")
+    check(rejoin.replace(parts, "data[cut:cut] + data"), "rejoin", "PROVED")
+    for bad in ("data[cut:] + data[:cut]", "data[:cut] + data[:cut]", "data[:cut] + data[cut:][::-1]"):
+        check(rejoin.replace(parts, bad), "rejoin", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    swapped = rejoin.replace("data: Bytes,", "data: Bytes, other: Bytes,")
+    swapped = swapped.replace("    ensures", "    requires data.byte_length() == other.byte_length()\n    ensures")
+    check(swapped.replace("+ data[cut:]", "+ other[cut:]"), "rejoin", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    cut = rejoin.replace("data: Bytes,", "data: Bytes, first: UInt[64],")
+    cut = cut.replace("    ensures", "    requires first <= cut\n    ensures")
+    for body in ("data[:first] + data[first:cut] + data[cut:]", "data[:first] + (data[first:cut] + data[cut:])"):
+        check(cut.replace(parts, body), "rejoin", "PROVED")
+    check(cut.replace(parts, "data[:first] + data[cut:]"), "rejoin", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(cut.replace(parts, "data[:cut] + data[first:]"), "rejoin", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(cut.replace("first <= cut", "first == cut").replace(parts, "data[:cut] + data[first:]"), "rejoin", "PROVED")
+    reverse = rejoin.replace("    return", "    val back = data[::-1]\n    return")
+    check(reverse.replace(parts, "(back[:cut] + back[cut:])[::-1]"), "rejoin", "PROVED")
+    even = rejoin.replace("cut <= data.byte_length()", "cut <= data[::2].byte_length()")
+    even = even.replace("== data", "== data[::2]").replace("    return", "    val even = data[::2]\n    return")
+    check(even.replace(parts, "even[:cut] + even[cut:]"), "rejoin", "PROVED")
+    check("""function rejoin(data: Array[UInt[8], 4], cut: UInt[64]) -> Bytes:
+    requires cut <= 4
+    ensures result == data.to_bytes()
+    var copy = data
+    val original = copy.to_bytes()
+    copy[3] = 0
+    return original[:cut] + copy.to_bytes()[cut:]
+""", "rejoin", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    replace_part = """function replace(data: Bytes, offset: UInt[64], part: Bytes) -> Bytes:
+    requires offset <= data.byte_length() and part.byte_length() <= data.byte_length() - offset
+    ensures result.byte_length() == data.byte_length()
+    ensures result[:offset] == data[:offset]
+    ensures result[offset:offset + part.byte_length()] == part
+    ensures result[offset + part.byte_length():] == data[offset + part.byte_length():]
+    return data[:offset] + part + data[offset + part.byte_length():]
+"""
+    check(replace_part, "replace", "PROVED")
+    check(replace_part.replace("+ part + data[offset + part.byte_length():]", "+ (part + data[offset + part.byte_length():])"),
+          "replace", "PROVED")
+    check(replace_part.replace(" + part + ", " + part[::-1] + "), "replace", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(replace_part.replace("+ data[offset + part.byte_length():]", "+ data[offset:]"),
+          "replace", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    # The HTTP/2 PING acknowledgement changes only the flags byte.
+    ack = r"""function ack(request: Bytes) -> Bytes:
+    requires request.byte_length() == 17
+    ensures result.byte_length() == request.byte_length()
+    ensures result[:4] == request[:4]
+    ensures result[4] == 1
+    ensures result[5:] == request[5:]
+    return request[:4] + b"\x01" + request[5:]
+"""
+    check(ack, "ack", "PROVED")
+    check(ack.replace("== 17", ">= 5"), "ack", "PROVED")
+    check(ack.replace("return request[:4]", "return request[1:5]"), "ack", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(ack.replace("+ request[5:]", "+ request[4:16]"), "ack", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(ack.replace("[:4] ==", "[:5] ==").replace("== request[:4]", "== request[:5]"),
+          "ack", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    flag = ack.replace("result[4] == 1", r'result[4:5] == b"\x01"')
+    check(flag, "ack", "PROVED")
+    check(flag.replace("x01", "xff", 1), "ack", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(flag.replace("x01", "xff", 1).replace("[4:5] ==", "[4:5] !="), "ack", "PROVED")
+    check("""function head(data: Bytes) -> UInt[8]:
+    requires data != b""
+    ensures result == data[0]
+    return data[0]
+""", "head", "PROVED")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()
