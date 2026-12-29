@@ -18,6 +18,21 @@ with tempfile.TemporaryDirectory() as work:
         assert p.returncode == status, p
         return p
 
+    # Verify the exact exercise and demonstrate why the second clause matters.
+    exercises = (examples.parent / "exercises.md").read_text(encoding="utf-8")
+    distance = re.search(r"^```text\n(function distance.*?[\n])^```$", exercises, re.MULTILINE | re.DOTALL)[1]
+    numbers = (root / "numbers.lsyn").read_text(encoding="utf-8")
+    trial = Path(work) / "distance.lsyn"
+    def prove_distance(code, status=0):
+        trial.write_text(numbers + "\n" + code, encoding="utf-8")
+        return run(cli, "prove", trial, "distance", status=status)
+
+    assert "PROVED:" in prove_distance(distance).stdout
+    stub = distance.replace("return b - a", "return 0").replace("return a - b", "return 0")
+    assert "E_COUNTEREXAMPLE" in prove_distance(stub, 1).stderr
+    weak = stub.replace("    ensures result == a - b or result == b - a\n", "")
+    assert "PROVED:" in prove_distance(weak).stdout
+
     # Follow the introductory project in its own directory, including
     # implicit main.lsyn discovery and the error path with a Unicode argument.
     project = root / "Мой первый проект"

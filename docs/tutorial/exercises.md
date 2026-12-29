@@ -4,11 +4,12 @@
 
 ## Расстояние
 
-В конце `numbers.lsyn` добавьте функцию с проверяемым обещанием о знаке результата.
+В конце `numbers.lsyn` добавьте функцию с двумя условиями для результата.
 
 ```text
 function distance(a: Int, b: Int) -> Int:
     ensures result >= 0
+    ensures result == a - b or result == b - a
     effects []
     if a < b:
         return b - a
@@ -19,9 +20,17 @@ function distance(a: Int, b: Int) -> Int:
 syntrel run numbers.lsyn distance 3 10
 syntrel run numbers.lsyn distance 10 3
 syntrel run numbers.lsyn distance 4 4
+syntrel prove numbers.lsyn distance
 ```
 
-Ожидаются `7`, `7`, `0`. Условие `ensures` относится к обоим выходам из функции.
+Ожидаются `7`, `7`, `0` и `PROVED`. При любом порядке аргументов
+результат должен быть неотрицательным и совпадать с одной из двух
+разностей. Вместе эти условия однозначно задают расстояние.
+
+Для эксперимента замените оба возврата на `return 0`. Команда `prove`
+найдёт контрпример для второго условия. Уберите это условие и повторите
+проверку. Теперь вы получите `PROVED`, поскольку ноль действительно
+неотрицателен. Верните оба условия и исходную реализацию.
 
 ## Сумма
 

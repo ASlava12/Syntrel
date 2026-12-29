@@ -115,7 +115,7 @@ function helper(x: Int) -> Int:
 """
     check(distance, "distance", "PROVED", "65536 admitted of 65536")
     check(distance.replace("return b - a", "return a - b"), "distance", "E_COUNTEREXAMPLE", "E_OVERFLOW")
-    check(distance.replace("UInt[8]", "UInt[9]"), "distance", "E_PROOF_UNKNOWN")
+    check(distance.replace("UInt[8]", "UInt[9]"), "distance", "PROVED", "paired affine")
 
     # Infinite domains and checked machine integers share the affine analysis.
     wide = inc.replace("UInt[8]", "UInt[64]").replace("255", str(2**64 - 1))
@@ -158,7 +158,7 @@ function helper(x: Int) -> Int:
         ("return x * x", "nonlinear"),
         ("return x // 2", "not affine"),
         ("return x % 2", "not affine"),
-        ("return x + y", "multiple integer inputs"),
+        ("return 37 * x + 41 * y", "projection period"),
         ("while x > 0:\n        pass\n    return x + 1", "acyclic"),
         ("return (x * " + str(2**300) + ") * " + str(2**300), "coefficient"),
     ]:
@@ -195,3 +195,60 @@ function helper(x: Int) -> Int:
     ensures result == result
     return x * ({factor}) + ({bias})
 """, "checked", "PROVED" if safe else "E_COUNTEREXAMPLE")
+
+    wide_distance = distance.replace("UInt[8]", "UInt[64]")
+    check(wide_distance, "distance", "PROVED", "paired affine")
+    check(wide_distance.replace("return b - a", "return a - b"), "distance",
+          "E_COUNTEREXAMPLE", "(0, 1): E_OVERFLOW")
+    check(distance.replace("UInt[8]", "Int[64]"), "distance", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check("""function guarded(a: UInt[64], b: UInt[64]) -> UInt[64]:
+    requires a <= 18446744073709551615 - b
+    ensures result >= a and result >= b
+    return a + b
+""", "guarded", "PROVED")
+    check("""function flags(use: Bool, x: Int, z: Int, y: Int) -> Int:
+    requires z > 99
+    ensures result >= 0
+    if use:
+        return x * 2 - y
+    return 0
+""", "flags", "E_COUNTEREXAMPLE", "(true,")
+    check("""function triangle(a: Int, b: Int, c: Int) -> Int:
+    ensures result >= 0
+    return a + b + c
+""", "triangle", "E_PROOF_UNKNOWN", "more than two")
+    check("""function mixed(a: Int, b: Int, c: Int) -> Int:
+    requires a < b
+    ensures result >= 0
+    return b + c
+""", "mixed", "E_PROOF_UNKNOWN", "multiple coupled")
+    check("""function even(x: Int, y: Int) -> Int:
+    ensures result != 1
+    return 6 * x - 10 * y
+""", "even", "PROVED")
+    check(f"""function exact(x: Int, y: Int) -> Int:
+    requires x > {10**33}
+    ensures result != 1
+    return 3 * x - 5 * y
+""", "exact", "E_COUNTEREXAMPLE", f"({10**33+2}, {6*10**32+1})")
+    # Two equalities intersect at exactly one lattice point far from zero.
+    check(f"""function crossing(x: Int, y: Int) -> Int:
+    requires 2 * x + 3 * y == {5*huge+3}
+    ensures result != {huge-4}
+    return 5 * x - 4 * y
+""", "crossing", "E_COUNTEREXAMPLE", f"({huge}, {huge+1})")
+
+    # Independent exhaustive oracle for bounded portions of the integer plane.
+    for a, b in [(1, 1), (-2, 3), (3, -5), (-4, -3), (7, 2), (-1, 6)]:
+        for c, d in [(1, -1), (-3, 2), (2, 4)]:
+            for goal in (-13, 0, 7, 19):
+                answers = [c*x + d*y for x in range(-8, 10) for y in range(-6, 8)
+                           if -5 < a*x + b*y <= 3]
+                code = f"""function plane(x: Int, y: Int) -> Int:
+    requires x >= -8 and x <= 9 and y >= -6 and y <= 7
+    requires ({a}) * x + ({b}) * y > -5
+    requires ({a}) * x + ({b}) * y <= 3
+    ensures result != ({goal})
+    return ({c}) * x + ({d}) * y
+"""
+                check(code, "plane", "E_COUNTEREXAMPLE" if goal in answers else "PROVED")
