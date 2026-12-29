@@ -7,8 +7,8 @@ import tempfile
 cli = Path(sys.argv[1]).resolve()
 examples = Path(__file__).resolve().parents[2] / "examples"
 for source, names in {
-    "edge/http/http2/control": "Window",
-    "edge/http/http2/fragments": "Priority",
+    "edge/http/http2/control": "Window GoAway",
+    "edge/http/http2/fragments": "Priority DataWire HeadersWire",
     "edge/http/http2/frame": "Header Wire",
     "edge/http/http2/settings": "Setting",
     "edge/http/websocket/wire": "Header",
@@ -31,6 +31,10 @@ for source, names in {
 }.items():
     for name in names.split():
         result = subprocess.check_output([cli, "prove", examples / (source + ".lsyn"), name])
+        if name in ("GoAway", "DataWire", "HeadersWire"):
+            assert b"explicit window" in result and b"incomplete input" in result, result
+            if name == "HeadersWire":
+                assert b"9, 10, 14 or 15 bytes + rest" in result, result
         if name in ("Greeting", "Extension"):
             assert b"counted list" in result and b"count overflow" in result, result
         assert b"arbitrary input bytes" in result, (source, name, result)
@@ -92,7 +96,13 @@ function main():
     for name, detail in [("Counter", b"count overflow"), ("Direct", b"count mismatch")]:
         proof = subprocess.check_output([cli, "prove", counted, name])
         assert detail in proof and b"arbitrary input bytes" in proof, proof
-    for case in (src, addresses, conditional, extended, coap, counted):
+    # Exercise private wire records against independent bytes for all 256 flag values.
+    http2 = examples / "edge/http/http2"
+    fragments = Path(work) / "fragments.lsyn"
+    fragments.with_name("frame.lsyn").write_bytes((http2 / "frame.lsyn").read_bytes())
+    fragments.write_bytes((http2 / "fragments.lsyn").read_bytes()
+                          + (Path(__file__).parent / "fixtures/header_rest.lsyn").read_bytes())
+    for case in (src, addresses, conditional, extended, coap, counted, fragments):
         subprocess.run([cli, "build", "-O2", case, app], check=True)
         for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
             subprocess.run(command, check=True)

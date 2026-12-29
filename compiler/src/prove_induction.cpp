@@ -258,8 +258,32 @@ public:
         // encoded value is at most -1, even for half-integral forms.
         auto violation=ring.sub({},goal);
         ring.accumulate(violation,{},Int(width,1),true);
+        // Independent fields cannot strengthen a bound on a feasible path.
+        // Close over all variables linked to the goal before projection.
+        // Dropping premises only weakens an implication. Witness construction
+        // still checks the full system, including unrelated components.
+        rows.insert(rows.end(),extra.begin(),extra.end());
+        std::set<unsigned> connected;
+        auto include=[&](const Poly& row) {
+            for (const auto& [key,v]:row) connected.insert(key.begin(),key.end());
+        };
+        include(goal);
+        auto relevant=[&](const Poly& row) {
+            for (const auto& [key,v]:row)
+                for (auto id:key) if (connected.contains(id)) return true;
+            return false;
+        };
+        for (;;) {
+            auto before=connected.size();
+            for (const auto& row:rows) {
+                charge();
+                if (relevant(row)) include(row);
+            }
+            if (before==connected.size()) break;
+        }
+        std::erase_if(rows,[&](const Poly& row){return !relevant(row);});
         rows.push_back(std::move(violation));
-        return inconsistent(std::move(rows),extra);
+        return inconsistent(std::move(rows),{});
     }
 };
 

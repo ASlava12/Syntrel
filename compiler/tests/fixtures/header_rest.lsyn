@@ -1,0 +1,31 @@
+
+@entry
+function main():
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val flags = i.try_as::[UInt[8]]().ok().value_or(0)
+        val header = frame.Header(9, 1, flags, 1, 123)
+        var prefix = b"\x00\x00\x09\x01" + flags.to_be_bytes() + b"\x80\x00\x00\x7b"
+        var padding: Option[UInt[8]] = None
+        if (flags & 8) == 8:
+            padding = Some(2)
+            prefix = prefix + b"\x02"
+        var priority: Option[Priority] = None
+        if (flags & 32) == 32:
+            priority = Some(Priority(1, 7, 255))
+            prefix = prefix + b"\x80\x00\x00\x07\xff"
+        val body = b"\x00\xff!"
+        val wire = HeadersWire(header, padding, priority, body)
+        val raw = prefix + body
+        val size = raw.byte_length()
+        val data = b"abc" + raw + b"next"
+        assert encode_HeadersWire(wire) == Some(raw)
+        assert read_HeadersWire(raw + b"!") == Some((HeadersWire(header, padding, priority, body + b"!"), size + 1))
+        assert scan_HeadersWire(data, 3, size, size) == Ok(Some((wire, 3 + size)))
+        assert scan_HeadersWire(data, 3, prefix.byte_length()) == Ok(Some((HeadersWire(header, padding, priority, b""), 3 + prefix.byte_length())))
+        assert scan_HeadersWire(raw, size + 1, 1, 0) == Err(HeadersWireReadError.InvalidStart)
+        assert scan_HeadersWire(data, 3, ~0) == Err(HeadersWireReadError.TooLarge)
+        for cut in range(0 as UInt[64], size):
+            assert scan_HeadersWire(data[:3 + cut], 3, size) == Ok(None)
+            assert scan_HeadersWire(data[:3 + cut], 3, size, cut) == Err(HeadersWireReadError.TooLarge)
+            if cut < prefix.byte_length():
+                assert scan_HeadersWire(data, 3, cut) == Err(HeadersWireReadError.TooLarge)

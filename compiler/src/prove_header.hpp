@@ -14,14 +14,14 @@ struct HeaderProof {
     bool prefixed,direct;
     bool subtracts;
     bool raw_input;
-    bool conditional;
+    unsigned conditional;
     unsigned extensions;
     std::set<std::size_t> widths;
-    bool counted=false;
+    bool counted=false,rest=false;
 };
 
 inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,const std::string& identity,
-                                                     const std::string& name,frontend::Limits limits,bool present,unsigned form) {
+                                                     const std::string& name,frontend::Limits limits,unsigned presence,unsigned form) {
     for (const auto& decl:program.structures) {
         if (decl.name!=identity || !decl.header_layout) continue;
         std::string parameters,checks,encoded_extra,raw_extra;
@@ -53,7 +53,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             std::size_t offset,argument_start,argument_length;
             std::string guard,raw_guard,opposite;
         };
-        std::optional<Conditional> conditional;
+        std::vector<Conditional> conditions;
         struct Extension {
             std::size_t tag_end,end;
             std::string encode,tag,number,lower,upper,reserved,overflow;
@@ -63,14 +63,25 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         auto position=[&](std::size_t byte) {
             return std::to_string(byte)+encoded_extra;
         };
+        const bool rest=decl.header_layout->fields.back().rest;
+        const auto offset=fresh("window_start"),extent=fresh("window_size"),budget=fresh("window_limit");
+        std::string tail;
         auto raw_position=[&](std::size_t byte) {
-            return std::to_string(byte)+raw_extra;
+            return (rest?offset+" + ":"")+std::to_string(byte)+raw_extra;
         };
         auto field_end=[&](std::size_t end) {
             if (segments.empty()) field_ends.push_back(end);
             else raw_ends.push_back(raw_position(end));
         };
         std::map<std::string,SizeField> sizes;
+        auto parameter=[&](const auto& type,const Span& at) {
+            if (inputs>=16)
+                throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected at most 16 header fields",at);
+            auto arg=fresh("field"+std::to_string(inputs++));
+            if (!parameters.empty()) parameters+=", ";
+            parameters+=arg+": "+type.display();
+            return arg;
+        };
         auto construct=[&](auto& self,const hir::StructureDefinition& record,const std::string& path,
                            unsigned depth)->std::pair<std::string,std::string> {
             const auto& layout=*record.header_layout;
@@ -91,35 +102,21 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 const auto& field=record.fields[i];
                 const auto& opt=layout.fields.at(i);
                 auto unsupported=[&] {
-                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integer fields, local headers, sized Bytes or a final counted integer list",field.span);
+                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integers, headers, sized Bytes, final @rest Bytes or a counted integer list",field.span);
                 };
                 if (opt.uleb128 || opt.prefix_int || opt.until ||
-                    opt.rest || (opt.mask && !opt.when) || !opt.discriminator.empty()) throw unsupported();
-                if (opt.when && (depth || conditional || !segments.empty() || bits%8 ||
-                    field.type.type_arguments.size()!=1 || !field.type.type_arguments.front().is_fixed_integer()))
+                    (opt.rest && (depth || field.type.kind!=TypeKind::Bytes)) || (opt.mask && !opt.when) || !opt.discriminator.empty()) throw unsupported();
+                if (opt.when && (depth || conditions.size()>=(rest?2u:1u) || !segments.empty() || bits%8 ||
+                    field.type.type_arguments.size()!=1 || (!field.type.type_arguments.front().is_fixed_integer() &&
+                    !(rest && field.type.type_arguments.front().kind==TypeKind::Named))))
                     throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected one conditional integer before variable data",field.span);
                 const auto& type=opt.when?field.type.type_arguments.front():field.type;
                 if (i) { arguments+=", "; raw_arguments+=", "; }
-                if (type.kind==TypeKind::Named && !opt.length) {
-                    if (!segments.empty() || depth>=16 || bits%8 || !type.type_arguments.empty()) throw unsupported();
-                    auto key=program.namespaces?program.namespaces->lookup(type.nominal,field.span):type.nominal;
-                    auto nested=std::find_if(program.structures.begin(),program.structures.end(),
-                        [&](const auto& item){return item.name==key;});
-                    if (nested==program.structures.end() || !nested->header_layout ||
-                        nested->span.file!=decl.span.file) throw unsupported();
-                    auto [args,raw]=self(self,*nested,path+field.name+".",depth+1);
-                    arguments+=type.nominal+"("+args+")";
-                    raw_arguments+=type.nominal+"("+raw+")";
-                    continue;
-                }
-                if (inputs>=16)
-                    throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected at most 16 header fields",field.span);
-                auto arg=fresh("field"+std::to_string(inputs++));
-                if (!parameters.empty()) parameters+=", ";
-                parameters+=arg+": "+type.display();
-                if (opt.when) {
+                const bool present=presence & (1u<<conditions.size());
+                const auto field_start=bits/8;
+                auto optional=[&](const std::string& value) {
                     auto tag=sizes.find(opt.when->first);
-                    if (tag==sizes.end() || type.bits%8) throw unsupported();
+                    if (tag==sizes.end() || (type.is_fixed_integer() && type.bits%8)) throw unsupported();
                     auto condition=[&](std::string value) {
                         if (opt.mask) value="("+value+" & "+std::to_string(*opt.mask)+")";
                         // A single flag has exactly two possible masked values.
@@ -129,11 +126,46 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                             return "    requires "+value+" == "+std::to_string(opt.when->second ^ *opt.mask)+"\n";
                         return "    requires "+value+(present?" == ":" != ")+std::to_string(opt.when->second)+"\n";
                     };
-                    auto some="Some("+arg+")";
+                    auto some="Some("+value+")";
                     auto current=present?some:"None";
-                    conditional=Conditional{bits/8,arguments.size(),current.size(),
-                        condition(tag->second.argument),condition(tag->second.read),present?"None":some};
+                    conditions.push_back({field_start,arguments.size(),current.size(),
+                        condition(tag->second.argument),condition(tag->second.read),present?"None":some});
                     arguments+=current;
+                };
+                if (type.kind==TypeKind::Named && !opt.length) {
+                    if (!segments.empty() || depth>=16 || bits%8 || !type.type_arguments.empty()) throw unsupported();
+                    auto key=program.namespaces?program.namespaces->lookup(type.nominal,field.span):type.nominal;
+                    auto nested=std::find_if(program.structures.begin(),program.structures.end(),
+                        [&](const auto& item){return item.name==key;});
+                    if (nested==program.structures.end() || !nested->header_layout ||
+                        (nested->span.file!=decl.span.file && (!rest || depth))) throw unsupported();
+                    if (opt.when && !present) {
+                        // The opposite encoder case still needs an value for the absent field.
+                        std::string members;
+                        for (const auto& member:nested->fields) {
+                            if (!member.type.is_fixed_integer()) throw unsupported();
+                            if (!members.empty()) members+=", ";
+                            members+=parameter(member.type,member.span);
+                        }
+                        optional(type.nominal+"("+members+")");
+                        raw_arguments+="None";
+                        continue;
+                    }
+                    auto [args,raw]=self(self,*nested,path+field.name+".",depth+1);
+                    auto value=type.nominal+"("+args+")";
+                    auto decoded=type.nominal+"("+raw+")";
+                    if (opt.when) {
+                        optional(value);
+                        raw_arguments+="Some("+decoded+")";
+                    } else {
+                        arguments+=value;
+                        raw_arguments+=decoded;
+                    }
+                    continue;
+                }
+                auto arg=parameter(type,field.span);
+                if (opt.when) {
+                    optional(arg);
                     if (!present) {
                         raw_arguments+="None";
                         continue;
@@ -141,7 +173,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 } else arguments+=arg;
                 if (opt.extended) {
                     const auto& e=*opt.extended;
-                    if (depth || extensions.size()>=2 || conditional || !segments.empty() ||
+                    if (depth || extensions.size()>=2 || !conditions.empty() || !segments.empty() ||
                         bits%8+e.bits>8 || !e.tag || type.bits<=e.small ||
                         (e.offset?type.bits<=e.large:type.bits>e.large))
                         throw Diagnostic("E_PROOF_UNKNOWN","not proved: unsupported canonical extension width or layout",field.span);
@@ -200,11 +232,20 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     extensions.push_back(std::move(ext));
                     continue;
                 }
+                if (opt.rest) {
+                    if (bits%8 || !segments.empty() || !extensions.empty() || sign_byte || !signatures.empty())
+                        throw unsupported();
+                    tail=arg;
+                    encoded_extra=" + "+arg+".byte_length()";
+                    checks+="    ensures result["+std::to_string(bits/8)+":] == "+arg+"\n";
+                    raw_arguments+=input+"["+raw_position(bits/8)+":"+offset+" + "+extent+"]";
+                    continue;
+                }
                 if (type.kind==TypeKind::Bytes || opt.count) {
                     const auto& n=opt.count?opt.count:opt.length;
                     if (opt.count) {
                         if (depth || !type.is_list() || i+1!=record.fields.size() || inputs>=16 ||
-                            !segments.empty() || !extensions.empty() || conditional || sign_byte || n.offset)
+                            !segments.empty() || !extensions.empty() || !conditions.empty() || sign_byte || n.offset)
                             throw unsupported();
                         const auto& item=type.sequence_element();
                         if (!item.is_fixed_integer() || item.bits%8 || item.bits>504)
@@ -325,20 +366,24 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         const auto size=position(bits/8);
         const auto encode="encode_"+name+"("+value+")";
         HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,!minimum.empty(),raw_layout,
-                          conditional.has_value(),static_cast<unsigned>(extensions.size()),{bits/8}};
+                          static_cast<unsigned>(conditions.size()),static_cast<unsigned>(extensions.size()),{bits/8}};
         proof.counted=counted.has_value();
+        proof.rest=rest;
         if (counted && !raw_layout)
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: count needs an arbitrary-input proof",decl.span);
         if (!extensions.empty() && !raw_layout)
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: extension needs an arbitrary-input proof",decl.span);
         std::string encoding_case;
+        std::string guards;
+        for (const auto& c:conditions) guards+=c.guard;
         auto root_for=[&](std::string label,const std::string& clauses,bool raw=false,bool indexed=false) {
-            const auto source="function verify_header("+(raw?input+": Bytes":parameters)+
+            const auto source="function verify_header("+(raw?input+": Bytes"+
+                (rest?", "+offset+": UInt[64], "+extent+": UInt[64], "+budget+": UInt[64]":""):parameters)+
                 (indexed?", "+index+": UInt[64]":"")+") -> Bytes:\n"+
-                (raw?"":encoding_case)+(!raw && conditional?conditional->guard:"")+clauses;
+                (raw?"":encoding_case+guards)+clauses;
             auto probe=frontend::parse(source,decl.span.file,limits);
             auto& root=probe.functions.at(0);
-            root.name="<prove:"+identity+":"+std::to_string(form)+(present?":present:":":")+std::to_string(proof.obligations.size())+">";
+            root.name="<prove:"+identity+":"+std::to_string(form)+":"+std::to_string(presence)+":"+std::to_string(proof.obligations.size())+">";
             root.span=decl.span;
             root.source_extent.reset();
             proof.obligations.emplace_back(root.name,std::move(label));
@@ -351,11 +396,14 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 root_for("extension overflow",ext.overflow+"    ensures "+encode+" == None\n    return b\"\"\n");
             encoding_case+=ext.encode;
         }
-        if (conditional) {
-            // Keep the candidate value as an independent input on the absent path.
+        // Try every inconsistent presence pattern, including simultaneous mismatches.
+        for (unsigned wrong_mask=1;wrong_mask<(1u<<conditions.size());++wrong_mask) {
             auto wrong=args;
-            wrong.replace(conditional->argument_start,conditional->argument_length,conditional->opposite);
-            root_for(present?"missing conditional field":"unexpected conditional field",
+            for (auto i=conditions.size();i--;) {
+                const auto& c=conditions[i];
+                if (wrong_mask & (1u<<i)) wrong.replace(c.argument_start,c.argument_length,c.opposite);
+            }
+            root_for("conditional mismatch "+std::to_string(wrong_mask),
                      "    ensures encode_"+name+"("+name+"("+wrong+")) == None\n    return b\"\"\n");
         }
         const auto guard=minimum.empty()?"":"    requires "+declared+" >= "+minimum+"\n";
@@ -372,6 +420,11 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             root_for(label,requires_size+extra+"    ensures result.byte_length() == "+size+"\n"+
                      postconditions+"    return "+encode+".value_or(b\"\")\n");
         };
+        if (rest) {
+            // A representable record must fit the blob ceiling, including its prefix.
+            requires_size+="    requires "+tail+".byte_length() <= "+
+                std::to_string(INT64_MAX-1-bits/8)+"\n";
+        }
         add("wire layout",checks);
         // An arbitrary index checks the field order independently of the
         // generated decoder. The ordinary layout root includes empty lists.
@@ -386,6 +439,34 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                      "    return "+encode+".value_or(b\"\")\n",false,true);
         }
         add("round trip","    ensures read_"+name+"(result) == Some(("+value+", "+size+"))\n");
+        if (rest) {
+            // scan uses an explicit record boundary. read consumes its entire buffer.
+            const auto scan="scan_"+name+"("+input+", "+offset+", "+extent+", "+budget+")";
+            auto window=[&](std::string label,std::string pre,std::string expected) {
+                root_for(label,pre+"    ensures "+scan+" == "+expected+"\n    return "+input+"\n",true);
+            };
+            const auto large="Err("+name+"ReadError.TooLarge)";
+            auto length=input+".byte_length()";
+            window("invalid start","    requires "+offset+" > "+length+"\n","Err("+name+"ReadError.InvalidStart)");
+            auto valid="    requires "+offset+" <= "+length+"\n";
+            window("read budget",valid+"    requires "+extent+" > "+budget+"\n",large);
+            valid+="    requires "+extent+" <= "+budget+"\n";
+            window("end overflow",valid+"    requires "+extent+" > ~"+offset+"\n",large);
+            window("incomplete window",valid+"    requires "+extent+" <= ~"+offset+"\n    requires "+
+                extent+" > "+length+" - "+offset+"\n","Ok(None)");
+            valid+="    requires "+extent+" <= "+length+" - "+offset+"\n";
+            std::size_t begin=0;
+            for (auto limit:field_ends) {
+                for (const auto& c:conditions) if (begin==c.offset) valid+=c.raw_guard;
+                auto stop=std::to_string(limit);
+                window("short window at "+std::to_string(begin),valid+"    requires "+extent+" < "+stop+"\n",large);
+                valid+="    requires "+extent+" >= "+stop+"\n";
+                begin=limit;
+            }
+            for (const auto& c:conditions) if (begin==c.offset) valid+=c.raw_guard;
+            window("complete window",valid,"Ok(Some(("+name+"("+raw_args+"), "+offset+" + "+extent+")))");
+            return proof;
+        }
         add("header truncation","    ensures scan_"+name+"(result[:"+std::to_string((segments.empty()?bits/8:body_at)-1)+"]) == Ok(None)\n");
         add("trailing byte","    ensures scan_"+name+"(result + b\"!\") == Ok(Some(("+value+", "+size+")))\n");
         if (!extensions.empty() && segments.empty()) {
@@ -425,7 +506,8 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             auto scan=[&](std::string label,const std::string& pre,const std::string& expected) {
                 // A short input before the optional field need not contain
                 // the tag. Read it only after the fixed prefix is available.
-                auto post=conditional && begin>=conditional->offset?conditional->raw_guard:"";
+                std::string post;
+                for (const auto& c:conditions) if (begin>=c.offset) post+=c.raw_guard;
                 post+="    ensures scan_"+name+"(result) == "+expected+"\n    return "+input+"\n";
                 if (sign_byte && *sign_byte<begin) {
                     auto sign=pre+"    requires ("+input+"["+std::to_string(*sign_byte)+"] as UInt[64])";
@@ -517,25 +599,25 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
 }
 inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,const std::string& identity,
                                                        const std::string& name,frontend::Limits limits) {
-    auto proof=prepare_header_case(program,identity,name,limits,false,0);
+    auto proof=prepare_header_case(program,identity,name,limits,0,0);
     if (!proof || (!proof->conditional && !proof->extensions)) return proof;
-    auto prefix=[&](unsigned form,bool present) {
+    auto prefix=[&](unsigned form,unsigned presence) {
         std::string label;
         for (unsigned i=0;i<proof->extensions;++i,form/=3)
             label+=form%3==0?"inline: ":form%3==1?"short extension: ":"long extension: ";
-        if (proof->conditional) label+=present?"present: ":"absent: ";
+        for (unsigned i=0;i<proof->conditional;++i) label+=(presence & (1u<<i))?"present: ":"absent: ";
         return label;
     };
-    for (auto& [target,label]:proof->obligations) label=prefix(0,false)+label;
+    for (auto& [target,label]:proof->obligations) label=prefix(0,0)+label;
     const auto cases=proof->extensions==2?9u:proof->extensions?3u:1u;
     for (unsigned form=0;form<cases;++form) {
-        for (bool present:{false,true}) {
-            if ((!form && !present) || (present && !proof->conditional)) continue;
-            auto next=prepare_header_case(program,identity,name,limits,present,form);
+        for (unsigned presence=0;presence<(1u<<proof->conditional);++presence) {
+            if (!form && !presence) continue;
+            auto next=prepare_header_case(program,identity,name,limits,presence,form);
             proof->widths.insert(next->bytes);
             proof->raw_input=proof->raw_input && next->raw_input;
             for (auto& [target,label]:next->obligations)
-                proof->obligations.emplace_back(std::move(target),prefix(form,present)+label);
+                proof->obligations.emplace_back(std::move(target),prefix(form,presence)+label);
         }
     }
     return proof;

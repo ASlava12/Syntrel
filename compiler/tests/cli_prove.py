@@ -238,6 +238,37 @@ struct Tail:
     other: UInt[8]
 """, "Tail", "E_PROOF_UNKNOWN")
 
+    # Projection needs all links to the goal, even when discovered in reverse.
+    # An unrelated component still has to admit a witness.
+    linked = """function bounded(borrow data: Bytes, a: UInt[16], b: UInt[16], c: UInt[16], d: UInt[16], x: UInt[16], y: UInt[16]) -> UInt[64]:
+    requires data.byte_length() >= (c as UInt[64]) + (d as UInt[64])
+    requires (c as UInt[64]) >= 2 * (b as UInt[64])
+    requires (b as UInt[64]) >= 2 * (a as UInt[64])
+    requires (x as UInt[64]) + (y as UInt[64]) <= 5
+    ensures result <= data.byte_length()
+    return 4 * (a as UInt[64])
+"""
+    check(linked, "bounded", "PROVED")
+    check(linked.replace("<= 5", "<= 5\n    requires (x as UInt[64]) + (y as UInt[64]) >= 6"),
+          "bounded", "E_PROOF_UNKNOWN")
+
+    window = """@derive(BinaryHeader)
+struct Envelope:
+    tag: UInt[8]
+    @rest
+    body: Bytes
+
+function whole(borrow data: Bytes) -> UInt[64]:
+    requires data.byte_length() >= 1
+    ensures result == data.byte_length()
+    val (message, end) = read_Envelope(data + b"!").value_or((Envelope(0,b""),0))
+    return end
+"""
+    check(window, "whole", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(window.replace('read_Envelope(data + b"!")',
+                         'scan_Envelope(data + b"!", 0, data.byte_length()).ok().value_or(None)'),
+          "whole", "PROVED")
+
     check(clamp, "clamp", "PROVED", "18 admitted of 27")
     check(clamp.replace("return low", "return value"), "clamp", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(clamp.replace("if value < low:", "if low > value:"), "clamp", "PROVED")
