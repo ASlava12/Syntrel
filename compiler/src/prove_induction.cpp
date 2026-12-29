@@ -557,7 +557,7 @@ struct Residue {
     Poly period;
     bool operator==(const Residue&) const = default;
 };
-enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, PendingSearch };
+enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, Converted, Rejected, PendingSearch };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -1375,7 +1375,8 @@ class Induction:Ring {
                             kind==RangePredicate::All);
         }
         need(depth<32 && (callee.result.is_integer() || callee.result.is_array() ||
-                          callee.result.kind==TypeKind::Bytes || callee.result.kind==TypeKind::Bool));
+                          callee.result.kind==TypeKind::Bytes || callee.result.kind==TypeKind::Bool ||
+                          integer_option(callee.result)));
         need(fuel>=callee.parameters.size());
         fuel-=callee.parameters.size();
         State args;
@@ -1383,7 +1384,8 @@ class Induction:Ring {
             const auto& p=callee.parameters[i];
             const auto& arg=get(caller,inst.operands[i]);
             need(p.type.is_integer() || p.type.is_array() || p.type.kind==TypeKind::Bytes ||
-                 (integer_option(p.type) && (arg.kind==Kind::Found || arg.kind==Kind::Absent)));
+                 (integer_option(p.type) && (arg.kind==Kind::Found || arg.kind==Kind::Absent)) ||
+                 (integer_conversion_result(p.type) && (arg.kind==Kind::Converted || arg.kind==Kind::Rejected)));
             args.emplace(p.id,arg);
         }
         // MIR register IDs are local. Only the argument polynomials and
@@ -1505,7 +1507,9 @@ class Induction:Ring {
             return view_result(std::move(view),number(count));
         }
         Symbol result{Kind::Array,number(count),{},{},++serial};
-        if (value.value.empty() || (value.value.size()==1 && value.value.begin()->first.empty())) {
+        if (type==Type::natural(8)) {
+            initial[result.version].push_back({0,1,std::move(value.value)});
+        } else if (value.value.empty() || (value.value.size()==1 && value.value.begin()->first.empty())) {
             // Constants also support literal comparisons and partial reads.
             Int bits(width,0);
             if (!value.value.empty()) {
@@ -2032,6 +2036,90 @@ class Induction:Ring {
             nonnegative(sub(sub(rhs,number(1)),lhs),phase,guard)) return {};
         throw Unsupported{};
     }
+    Symbol try_integer(const Instruction& inst,const Symbol& a,Phase phase,const Symbol* guard) {
+        need(integer_conversion_result(inst.result.type));
+        auto [low,high]=limits(inst.result.type.type_arguments[0]);
+        auto value=widen(a);
+        for (const auto& gap:{sub(value.value,low),sub(high,value.value)}) {
+            if (nonnegative(gap,phase,guard)) continue;
+            if (nonnegative(sub(number(-1),gap),phase,guard)) return {Kind::Rejected,{}};
+            return {Kind::Order,add(gap,number(1))};
+        }
+        return {Kind::Converted,std::move(value.value)};
+    }
+    // Split a nonnegative machine integer into high and low bits. A
+    // reduced polynomial is only a candidate until it fits the low field.
+    std::pair<Poly,Poly> split_bits(const Poly& x,unsigned shift,unsigned bits,
+                                   Phase phase,const Symbol* guard) {
+        if (!shift) return {x,{}};
+        if (shift>=bits) return {{},x};
+        auto scale=constant(Int::getOneBitSet(width,shift));
+        auto mask=sub(scale,number(1));
+        auto fits=[&](const Poly& low) {
+            return nonnegative(low,phase,guard) && nonnegative(sub(mask,low),phase,guard);
+        };
+        auto low=reduce_mod(x,scale);
+        if (fits(low)) {
+            auto high=floor_polynomial(sub(x,low),scale);
+            need(high.has_value());
+            return {std::move(*high),std::move(low)};
+        }
+        for (const auto& candidate:bounds.counts) {
+            auto rest=sub(x,mul(candidate,scale));
+            if (fits(rest)) return {candidate,std::move(rest)};
+        }
+        // Euclidean division has a unique integer witness. Keep any
+        // new witness local to entry paths, never across a loop backedge.
+        need(phase==Phase::Entry);
+        auto high=fresh_integer();
+        low=sub(x,mul(high,scale));
+        try {
+            bounds.assume(high,fuel);
+            bounds.assume(sub(constant(Int::getLowBitsSet(width,bits-shift)),high),fuel);
+            bounds.assume(low,fuel);
+            bounds.assume(sub(mask,low),fuel);
+        } catch (const Excluded&) {throw Unsupported{};}
+        bounds.counts.push_back(high);
+        return {std::move(high),std::move(low)};
+    }
+    Symbol packed(Op op,const Type& type,Poly x,Poly y,Phase phase,const Symbol* guard) {
+        need(type.is_fixed_integer() && !type.is_signed() && type.bits<=width-2);
+        auto literal_bits=[](const Poly& p) {
+            if (p.empty()) return Int(width,0);
+            need(p.size()==1 && p.begin()->first.empty());
+            const auto& v=p.begin()->second;
+            need(!v.isNegative() && !v[0]);
+            return v.lshr(1);
+        };
+        if (op==Op::BitOr) {
+            if (x==y || y.empty()) return {Kind::Integer,std::move(x)};
+            if (x.empty()) return {Kind::Integer,std::move(y)};
+            auto separated=[&](const Poly& high,const Poly& low) {
+                unsigned zeros=type.bits+1;
+                for (const auto& [key,v]:high) zeros=std::min(zeros,v.countr_zero());
+                // Stored coefficients are doubled. A common factor of
+                // 2^(k+1) leaves k zero bits in the actual integer.
+                return zeros>1 && nonnegative(sub(constant(Int::getLowBitsSet(width,zeros-1)),low),phase,guard);
+            };
+            need(separated(x,y) || separated(y,x));
+            return {Kind::Integer,add(std::move(x),y)};
+        }
+        if (op==Op::BitAnd) {
+            if (x.empty() || y.empty()) return {Kind::Integer,{}};
+            if (!y.rbegin()->first.empty()) std::swap(x,y);
+            auto mask=literal_bits(y);
+            unsigned start=0,length=0;
+            need(mask.isShiftedMask(start,length) && start+length<=type.bits);
+            auto upper=split_bits(x,start+length,type.bits,phase,guard).second;
+            auto lower=split_bits(x,start,type.bits,phase,guard).second;
+            return {Kind::Integer,sub(std::move(upper),lower)};
+        }
+        const unsigned n=literal_bits(y).getLimitedValue(type.bits);
+        if (op==Op::Shr) return {Kind::Integer,split_bits(x,n,type.bits,phase,guard).first};
+        need(op==Op::Shl);
+        // Only accept a lossless left shift, independent of overflow policy.
+        return arithmetic(type,mul(x,constant(Int::getOneBitSet(width,n))),phase,guard);
+    }
     void execute(std::span<const Instruction> instructions,State& state,Phase phase,
                  const Symbol* guard=nullptr,unsigned depth=1,const Function* owner=nullptr) {
         for (const auto& inst:instructions) {
@@ -2064,6 +2152,12 @@ class Induction:Ring {
                 put(std::move(callback));
                 continue;
             }
+            if (op==Op::MakeVariant) {
+                need(integer_option(inst.result.type) && inst.index);
+                if (*inst.index) put({Kind::Found,integer(widen(get(state,inst.operands.at(0))))});
+                else put({Kind::Absent,{}});
+                continue;
+            }
             if (op==Op::Call) {put(call(inst,state,phase,guard,depth));continue;}
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
@@ -2082,6 +2176,16 @@ class Induction:Ring {
                 auto value=read_integer(inst,state,a,phase,guard);
                 need(value.kind==Kind::Found || value.kind==Kind::Absent);
                 put(std::move(value));
+            } else if (op==Op::TryConvert) {
+                auto value=try_integer(inst,a,phase,guard);
+                need(value.kind==Kind::Converted || value.kind==Kind::Rejected);
+                put(std::move(value));
+            } else if (op==Op::IsVariant && (a.kind==Kind::Converted || a.kind==Kind::Rejected)) {
+                need(inst.index && *inst.index<=1);
+                put({Kind::Order,number(*inst.index==(a.kind==Kind::Rejected))});
+            } else if (op==Op::VariantProject && a.kind==Kind::Converted) {
+                need(inst.variant==0 && inst.index==0);
+                put({Kind::Integer,a.value});
             } else if (op==Op::ConvertExact) {
                 need(inst.result.type.is_fixed_integer());
                 put(widen(a));
@@ -2222,6 +2326,11 @@ class Induction:Ring {
                     value.value=arithmetic(inst.result.type,add(base,value.value),phase,guard).value;
                     value.stop=arithmetic(inst.result.type,add(base,value.stop),phase,guard).value;
                     put(std::move(value));
+                    continue;
+                }
+                if (op==Op::Shl || op==Op::Shr || op==Op::BitAnd || op==Op::BitOr) {
+                    auto right=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:widen(get(state,inst.operands[1]));
+                    put(packed(op,inst.result.type,integer(widen(a)),integer(right),phase,guard));
                     continue;
                 }
                 const auto& lhs=integer(a);
@@ -3262,18 +3371,19 @@ class Induction:Ring {
             auto begin=end;
             end=std::find_if(begin,tail.end(),[](const auto& inst){
                 return inst.op==Op::Require || inst.op==Op::Slice ||
-                       inst.op==Op::ReadBE || inst.op==Op::ReadLE;
+                       inst.op==Op::ReadBE || inst.op==Op::ReadLE || inst.op==Op::TryConvert;
             });
             execute(tail.subspan(begin-tail.begin(),end-begin),state,
                     leaving && !check_paths?Phase::Exit:Phase::Entry);
             if (end==tail.end() || end->op==Op::Require) break;
             need(fuel);
             --fuel;
-            if (end->op==Op::ReadBE || end->op==Op::ReadLE) {
-                auto value=read_integer(*end,state,get(state,end->operands[0]),Phase::Entry,nullptr);
+            if (end->op==Op::ReadBE || end->op==Op::ReadLE || end->op==Op::TryConvert) {
+                const auto& input=get(state,end->operands[0]);
+                auto value=end->op==Op::TryConvert ? try_integer(*end,input,Phase::Entry,nullptr)
+                    : read_integer(*end,state,input,Phase::Entry,nullptr);
                 if (value.kind==Kind::Order || value.kind==Kind::Equality) {
-                    // Re-evaluate only this read under each fact. Never
-                    // manufacture a payload on a short or unpadded path.
+                    // Re-evaluate the operation on each path. Only success has a payload.
                     return split(value,false,[&](bool) {
                         need(fuel>=state.size());
                         fuel-=state.size();

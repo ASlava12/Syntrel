@@ -1375,7 +1375,7 @@ RangePredicate range_predicate(const VerifiedModule& module,const Function& f) {
 
 static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors) {
     bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
-    bool predicates=false,quantified=false,bytes=false,conversion=false;
+    bool predicates=false,quantified=false,bytes=false,conversion=false,packed=false;
     auto supported=[&](const Type& type) {
         if (type.kind==TypeKind::Bytes) {bytes=true;return true;}
         if (!type.is_array()) return scalar(type);
@@ -1394,11 +1394,12 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         if (depth>32) unknown(target.span,"proof call depth exceeds 32");
         if (auto found=depths.find(&target);found!=depths.end()) return found->second;
         if (!active.insert(&target).second) unknown(target.span,"recursive proof call");
-        if (!supported(target.result)) unknown(target.span,"expected a scalar, integer array or Bytes result");
+        if (!supported(target.result) && (&target==&f || !integer_option(target.result)))
+            unknown(target.span,"expected a scalar, integer array or Bytes result");
         reachable.push_back(&target);
         unsigned height=1;
         for (const auto& p:target.parameters)
-            if (!supported(p.type) && (&target==&f || !integer_option(p.type)))
+            if (!supported(p.type) && (&target==&f || (!integer_option(p.type) && !integer_conversion_result(p.type))))
                 unknown(target.span,"expected scalar, integer array or Bytes inputs");
         for (const auto& block:target.blocks) {
             for (const auto& inst:block.instructions) {
@@ -1408,7 +1409,8 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                     if (height>32) unknown(inst.span,"proof call depth exceeds 32");
                     continue;
                 }
-                if (!supported(inst.result.type) && inst.op!=Op::ReadBE && inst.op!=Op::ReadLE &&
+                if (!supported(inst.result.type) && inst.op!=Op::TryConvert && inst.op!=Op::MakeVariant &&
+                    inst.op!=Op::ReadBE && inst.op!=Op::ReadLE &&
                     inst.op!=Op::FindBytes && inst.op!=Op::RFindBytes &&
                     inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
                     unknown(inst.span,"non-scalar operation");
@@ -1420,6 +1422,12 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 case Op::ReadBE: case Op::ReadLE:
                     if (!integer_option(inst.result.type)) unknown(inst.span,"expected integer byte read");
                     bytes=true;break;
+                case Op::TryConvert:
+                    if (!integer_conversion_result(inst.result.type)) unknown(inst.span,"expected fixed integer conversion");
+                    conversion=true;break;
+                case Op::MakeVariant:
+                    if (!integer_option(inst.result.type)) unknown(inst.span,"expected integer option");
+                    conversion=true;break;
                 case Op::ConvertExact:
                     if (!inst.result.type.is_fixed_integer()) unknown(inst.span,"expected fixed integer widening");
                     conversion=true;break;
@@ -1449,9 +1457,10 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                     if (!inst.result.type.is_big_integer()) arithmetic=true;
                     break;
                 case Op::Add: case Op::Sub: case Op::Mul:
-                case Op::FloorDiv: case Op::Mod: case Op::BitNot: case Op::BitAnd:
-                case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr:
+                case Op::FloorDiv: case Op::Mod: case Op::BitNot: case Op::BitXor:
                     arithmetic=true;break;
+                case Op::BitAnd: case Op::BitOr: case Op::Shl: case Op::Shr:
+                    packed=true;arithmetic=true;break;
                 default: unknown(inst.span,"operation outside the scalar proof fragment");
                 }
             }
@@ -1478,6 +1487,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         // Elision is restricted to the symbolic range path. In particular,
         // never fall through to interpreter enumeration during a build.
         if (!replay_errors) unknown(f.span,"no verified range predicate");
+        if (packed && prove_induction(module,f,true)) return "PROVED: integer MIR contracts";
         return prove_scalar(module,f,reachable,arithmetic);
     } catch (const Diagnostic& d) {
         if (replay_errors && can_replay && d.code=="E_PROOF_UNKNOWN") seek_counterexample(module,f,reachable);

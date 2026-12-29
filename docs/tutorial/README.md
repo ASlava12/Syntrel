@@ -1993,6 +1993,44 @@ function main():
 
 [Как проверяется запись целых чисел](../implementation.md#запись-целых-чисел-в-bytes-adr-979).
 
+### Как упаковать тег и длину в один байт
+
+Отведём три старших бита под тег и пять младших под длину данных.
+Тип `UInt[3]` уже ограничивает тег числами от 0 до 7. Длину ограничим
+через `requires`, потому что в пяти битах помещается максимум 31.
+Сохраните пример в `packed.lsyn`.
+
+```text
+from std import iter
+
+function packet(tag: UInt[3], body: Bytes) -> Bytes:
+    requires body.byte_length() <= 31
+    ensures result.byte_length() == body.byte_length() + 1
+    ensures (result[0] >> 5) == (tag as UInt[8])
+    ensures ((result[0] & 31) as UInt[64]) == body.byte_length()
+    ensures iter.all(range(body.byte_length()), i => result[1 + i] == body[i])
+    val size = body.byte_length().try_as::[UInt[8]]().ok().value_or(0)
+    val header = ((tag as UInt[8]) << 5) | size
+    return header.to_be_bytes() + body
+
+@entry
+function main():
+    assert packet(5, b"abc") == b"\xa3abc"
+    assert packet(0, b"") == b"\x00"
+```
+
+Запустите `syntrel prove packed.lsyn packet` и `syntrel start packed.lsyn`.
+При теге 5 и длине 3 первый байт равен `10100011` в двоичной записи.
+Сдвиг вправо на пять бит возвращает `101` (5), а маска 31 оставляет
+`00011` (3). Последнее постусловие проверяет каждый байт данных.
+
+Из условия на длину следует, что `try_as` всегда успешно преобразует
+её в `UInt[8]`. Запасное значение из `value_or(0)` здесь не понадобится.
+Замените `<< 5` на `<< 4` и повторите `prove`. Для `(1, b"")` тег
+попадёт в поле длины, и проверяющий покажет `E_POSTCONDITION`.
+
+[Как проверяется упаковка битовых полей](../implementation.md#упаковка-битовых-полей-adr-980).
+
 ### Как проверить сборку пакета из частей
 
 Если после разрезания и сборки пакета все байты должны сохраниться,

@@ -12,6 +12,11 @@ inline bool integer_option(const Type& type) {
            type==Type::option(type.type_arguments[0]);
 }
 
+inline bool integer_conversion_result(const Type& type) {
+    return type.is_result() && type.type_arguments[0].is_fixed_integer() &&
+           type.type_arguments[1]==Type::conversion_error();
+}
+
 enum class RangePredicate { None, All, Any };
 RangePredicate range_predicate(const VerifiedModule& module,const Function& fn);
 bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths=false);

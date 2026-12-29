@@ -1351,6 +1351,69 @@ function packet(size: UInt[24], body: Bytes) -> Bytes:
     check(restored.replace("    requires data.read_be_at::[UInt[20]](offset).is_some()\n", ""),
           "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    # OR is not addition when the fields can share a set bit.
+    check("""function packet(x: UInt[7], y: UInt[7]) -> UInt[8]:
+    ensures result == (x as UInt[8]) + (y as UInt[8])
+    return (x as UInt[8]) | (y as UInt[8])
+""", "packet", "E_COUNTEREXAMPLE", "(1, 1): E_POSTCONDITION")
+    # Edge HTTP/2 field layout, including the reserved bit in the stream word.
+    packed = """function header(size: UInt[24], kind: UInt[8], flags: UInt[8], reserved: UInt[1], stream: UInt[31]) -> Bytes:
+    ensures result.byte_length() == 9
+    ensures result.read_be_at::[UInt[24]](0).value_or(0) == size
+    ensures result[3] == kind
+    ensures result[4] == flags
+    ensures (result.read_be_at::[UInt[32]](5).value_or(0) >> 31) == (reserved as UInt[32])
+    ensures (result.read_be_at::[UInt[32]](5).value_or(0) & 2147483647) == (stream as UInt[32])
+    val word = ((reserved as UInt[32]) << 31) | (stream as UInt[32])
+    return size.to_be_bytes() + kind.to_be_bytes() + flags.to_be_bytes() + word.to_be_bytes()
+"""
+    check(packed, "header", "PROVED")
+    check(packed.replace("<< 31", "<< 30"), "header", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(packed.replace("read_be_at::[UInt[24]](0)", "read_be::[UInt[24]]()"),
+          "header", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check("""function packet(data: Bytes) -> UInt[32]:
+    requires data.byte_length() == 4
+    ensures result == data.read_be::[UInt[32]]().value_or(0)
+    val x = data.read_be::[UInt[32]]().value_or(0)
+    val tag = x >> 31
+    val size = x & 2147483647
+    return (tag << 31) | size
+""", "packet", "PROVED")
+    check("""function packet(tag: UInt[7], id: UInt[9]) -> Bytes:
+    ensures result.byte_length() == 2
+    ensures (result[0] >> 1) == (tag as UInt[8])
+    ensures ((((result[0] & 1) as UInt[16]) << 8) | (result[1] as UInt[16])) == (id as UInt[16])
+    val head = ((id >> 8) & 1).try_as::[UInt[8]]().ok().value_or(0)
+    val tail = (id & 255).try_as::[UInt[8]]().ok().value_or(0)
+    val first = ((tag as UInt[8]) << 1) | head
+    return first.to_be_bytes() + tail.to_be_bytes()
+""", "packet", "PROVED")
+    check("""function packet(data: Bytes) -> UInt[8]:
+    requires data.byte_length() > 0
+    ensures result <= 7
+    return (data[0] >> 2) & 7
+""", "packet", "PROVED")
+    narrow = """function packet(x: Int[64]) -> UInt[8]:
+    val n = x.try_as::[UInt[8]]().ok().value_or(17)
+    if x < 0:
+        assert n == 17
+    elif x > 255:
+        assert n == 17
+    else:
+        assert (n as Int[64]) == x
+    return n
+"""
+    check(narrow, "packet", "PROVED")
+    check(narrow.replace("== 17", "== 16"), "packet", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(narrow.replace("> 255", "> 256"), "packet", "E_COUNTEREXAMPLE", "E_ASSERT")
+    shift = """function packet(x: UInt[8]) -> UInt[8]:
+    ensures result >= 0
+    return x << 1
+"""
+    check(shift, "packet", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(shift.replace("<< 1", ">> -1"), "packet", "E_COUNTEREXAMPLE", "E_SHIFT")
+    check(shift.replace("<< 1", ">> 8").replace(">= 0", "== 0"), "packet", "PROVED")
+
     wire_field = """function field(data: Bytes, offset: UInt[64]) -> UInt[64]:
     requires offset <= data.byte_length()
     requires data.byte_length() - offset >= 2
