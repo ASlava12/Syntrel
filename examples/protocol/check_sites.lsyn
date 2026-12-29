@@ -1,0 +1,28 @@
+from std import json
+
+@derive(StrictDeserialize)
+struct Site:
+    host: Text
+    port: UInt[16] = 443
+    invariant port > 0
+
+@derive(StrictDeserialize)
+struct Config:
+    sites: List[Site]
+
+@derive(Serialize)
+struct Issue:
+    line: UInt[64]
+    column: UInt[64]
+    path: Option[Text]
+
+# One configuration per line. Emit only errors and never echo the input value.
+@entry
+function main() -> Result[Unit]:
+    for (number, row) in enumerate(stdin.lines(), start = 1):
+        match json.deserialize_detailed::[Config](row?):
+            case Ok(_):
+                continue
+            case Err(d):
+                json.write_line(Issue(number, d.column, d.path.map(p => p.to_text())))?
+    return Ok(())

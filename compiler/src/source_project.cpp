@@ -280,7 +280,7 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
                 if (def.name=="to_document") def.derive_json=hir::Definition::JsonDerivation::Document;
                 if (def.name=="merged" || def.name=="patched") def.derive_json=hir::Definition::JsonDerivation::UpdateRequest;
                 if (def.name=="encode_bytes") def.derive_json=hir::Definition::JsonDerivation::EncodeRequest;
-                if (def.name=="deserialize" || def.name=="deserialize_bytes" ||
+                if (def.name=="deserialize" || def.name=="deserialize_detailed" || def.name=="deserialize_bytes" ||
                     def.name=="read_array" || def.name=="read_array_bytes" || def.name=="read_array_stdin")
                     def.derive_json=hir::Definition::JsonDerivation::DecodeRequest;
                 if (def.name=="from_document") def.derive_json=hir::Definition::JsonDerivation::Decode;

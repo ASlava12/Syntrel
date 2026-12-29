@@ -1061,6 +1061,91 @@ public function deserialize[T](text: Text, max_depth: UInt[64] = UNLIMITED, max_
     val doc = decode(text, max_depth, max_nodes).map_error(e => BindError.Syntax(e))?
     return from_document(doc)
 
+## Original binding error, zero-based UTF-8 byte offset and one-based source coordinates.
+## A missing field points at its containing object. Syntax errors have no path.
+public struct Diagnostic:
+    reason: BindError
+    path: Option[Pointer]
+    offset: UInt[64]
+    line: UInt[64]
+    column: UInt[64]
+
+function bind_offset(reason: BindError) -> UInt[64]:
+    match reason:
+        case BindError.Syntax(error):
+            match error:
+                case ParseError.Invalid(at):
+                    return at
+                case ParseError.DuplicateKey(at):
+                    return at
+                case ParseError.DepthLimit(at):
+                    return at
+                case ParseError.NodeLimit(at):
+                    return at
+        case BindError.MissingField(_, at):
+            return at
+        case BindError.Expected(_, at):
+            return at
+        case BindError.OutOfRange(at):
+            return at
+        case BindError.Constraint(_, at):
+            return at
+        case BindError.LengthMismatch(_, _, at):
+            return at
+        case BindError.UnknownField(_, at):
+            return at
+
+# Only freshly parsed trees have monotonically increasing source positions.
+function binding_path(doc: Document, reason: BindError, offset: UInt[64]) -> Option[Pointer]:
+    var index = doc.index
+    var keys: List[Text] = []
+    while doc.nodes[index].offset < offset:
+        var child = index + 1
+        var ordinal: UInt[64] = 0
+        val end = doc.nodes[index].after
+        if child >= end:
+            return None
+        while doc.nodes[child].after < end and doc.nodes[doc.nodes[child].after].key_offset <= offset:
+            child = doc.nodes[child].after
+            ordinal += 1
+        if doc.nodes[index].value == Value.Array:
+            keys.append(f"{ordinal}")
+        else:
+            keys.append(doc.nodes[child].key)
+        index = child
+    if doc.nodes[index].offset != offset and doc.nodes[index].key_offset != offset:
+        return None
+    if case BindError.Syntax(_) = reason:
+        return None
+    if case BindError.MissingField(key, _) = reason:
+        keys.append(key)
+    return Some(pointer_from_tokens(keys))
+
+function diagnostic(text: Text, reason: BindError, doc: Option[Document]) -> Diagnostic:
+    val offset = bind_offset(reason)
+    val data = text.encode_utf8()
+    var line: UInt[64] = 1
+    var column: UInt[64] = 1
+    for i in range(0 as UInt[64], offset):
+        val byte = data[i]
+        if byte == 13:
+            line += 1
+            column = 1
+        elif byte == 10:
+            if i == 0 or data[i - 1] != 13:
+                line += 1
+            column = 1
+        elif byte < 128 or byte >= 192:
+            column += 1
+    val path = doc.and_then(tree => binding_path(tree, reason, offset))
+    return Diagnostic(reason, path, offset, line, column)
+
+## Decode once and compute the JSON Pointer and scalar column only on failure.
+public function deserialize_detailed[T](text: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[T, Diagnostic]:
+    effects []
+    val doc = decode(text, max_depth, max_nodes).map_error(e => diagnostic(text, BindError.Syntax(e), None))?
+    return from_document::[T](doc).map_error(e => diagnostic(text, e, Some(doc)))
+
 ## Cursor over one top-level array. Retains the input, never a tree of prior items.
 public struct ArrayReader:
     module data: Bytes

@@ -1,0 +1,36 @@
+from std import json
+from std.collections import Map
+
+@derive(StrictDeserialize)
+struct Site:
+    @wire_name("p/~")
+    port: UInt[16]
+    invariant port > 0
+
+function check[T](raw: Text, path: Option[Text], offset: UInt[64], line: UInt[64] = 1, column: UInt[64] = offset + 1):
+    match json.deserialize_detailed::[T](raw):
+        case Err(d):
+            assert json.deserialize::[T](raw) == Err(d.reason)
+            assert d.path.map(p => p.to_text()) == path
+            assert d.offset == offset
+            assert d.line == line and d.column == column
+        case Ok(_):
+            assert false
+
+@entry
+function main() -> Result[Unit]:
+    assert json.deserialize_detailed::[Site]("{\"p/~\":443}")? == Site(443)
+    check::[Int](" null", Some(""), 1)
+    check::[List[Site]]("[{\"p/~\":80}, {}]", Some("/1/p~1~0"), 13)
+    check::[List[Site]]("[{\"p/~\":0}]", Some("/0"), 1)
+    check::[Site]("{\"p/~\":null}", Some("/p~1~0"), 7)
+    check::[Site]("{\"p/~\":80,\"\\u007e/\":1}", Some("/~0~1"), 10)
+    check::[List[Array[Int, 2]]]("[[1,2], [3]]", Some("/1"), 8)
+    check::[Map[Text, List[Site]]]("{\r\n\"🌳я\": [{\"p/~\":65536}]}", Some("/🌳я/0/p~1~0"), 21, 2, 15)
+    check::[Map[Text, Int]]("{\"\":true}", Some("/"), 4)
+    check::[Int]("", None, 0)
+    check::[Int]("[\r\n \r \n ", None, 8, 4, 2)
+    check::[Int]("{\"a\":0,\"a\":1}", None, 7)
+    assert json.deserialize_detailed::[Int]("[]", 0) == Err(json.Diagnostic(json.BindError.Syntax(json.ParseError.DepthLimit(0)), None, 0, 1, 1))
+    assert json.deserialize_detailed::[Int]("[1]", 1, 1) == Err(json.Diagnostic(json.BindError.Syntax(json.ParseError.NodeLimit(1)), None, 1, 1, 2))
+    return Ok(())

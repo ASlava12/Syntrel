@@ -150,6 +150,26 @@ with tempfile.TemporaryDirectory() as work:
     out = subprocess.run([app, "/absent/~2"], input=b"{}", capture_output=True, timeout=10)
     assert out.returncode == 1 and not out.stdout and b"InvalidEscape" in out.stderr, out
 
+    diagnostics = fixture.with_name("json_diagnostic.lsyn")
+    app = Path(work) / "diagnostics"
+    subprocess.run([cli, "build", "-O2", diagnostics, app], check=True, timeout=60)
+    for cmd in ([cli, "start", diagnostics], [cli, "start-jit", diagnostics], [app]):
+        subprocess.run(cmd, check=True, timeout=40)
+
+    example = Path(__file__).resolve().parents[2] / "examples/protocol/check_sites.lsyn"
+    app = Path(work) / "check_sites"
+    subprocess.run([cli, "build", "-O2", example, app], check=True, timeout=60)
+    rows = ['{"sites":[]}', '!', '{}', 'null']
+    issues = [(2, 1, None), (3, 1, "/sites"), (4, 1, "")]
+    for index in (0, 1, 2, 10, 123):
+        sites = [{"host": "🌳я", "port": 80}] * index + [{"host": "dev", "port": 65536}]
+        rows.append(json.dumps({"sites": sites}, ensure_ascii=False))
+        issues.append((len(rows), rows[-1].index("65536") + 1, f"/sites/{index}/port"))
+    out = subprocess.run([app], input="\n".join(rows).encode(), capture_output=True, check=True, timeout=10)
+    assert [json.loads(row) for row in out.stdout.splitlines()] == [
+        {"line": line, "column": col, "path": path} for line, col, path in issues
+    ], out
+
     subtree = fixture.with_name("json_subtree.lsyn")
     app = Path(work) / "subtree"
     subprocess.run([cli, "build", "-O2", subtree, app], check=True, timeout=60)
@@ -196,6 +216,7 @@ function probe(value: {target}, raw: Text):
             assert p.returncode == 1 and "E_DERIVE" in p.stderr and reason in p.stderr, p
 
     for traits, payload, body, expected in (
+        ("Serialize", "Text", "json.deserialize_detailed::[Item](raw)", "requires @derive(Deserialize)"),
         ("Serialize", "Text", "json.deserialize::[Item](raw, 1, 2)", "requires @derive(Deserialize)"),
         ("Deserialize", "Text", "json.encode(item)", "requires @derive(Serialize)"),
         ("Deserialize", "List[Bytes]", "json.deserialize::[Item](raw, 1, 2)", "not defined for Bytes"),
