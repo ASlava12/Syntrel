@@ -13,6 +13,7 @@ def run(*args, expected="", error=None):
     assert (error in p.stderr if error else not p.stderr), (args[:4], p.stderr[:500])
     if expected is not None:
         assert p.stdout == expected, (args[:4], len(p.stdout), p.stdout[:120])
+    return p
 
 
 with tempfile.TemporaryDirectory() as work:
@@ -274,6 +275,75 @@ assert test(5) == Ok(666)
         run(mode, src)
     run("build", "-O2", src, binary, expected=None)
     subprocess.run([binary], check=True, timeout=30)
+
+    # Reversed named fields of the same type must follow storage order.
+    spans = [f'Span(stop = {i+3}, start = {i}, width = 3)' for i in range(1536)]
+    spans[320] = 'Span(stop = 323, start = 320)'
+    spans[777] = 'Span(stop = mark(inout seen, 780), start = mark(inout seen, 777), width = 3)'
+    records = [f'record(z = "key{i}", a = Pair({i}, {i+1}))' for i in range(256)]
+    src.write_text(f"""struct Span:
+    start: Int
+    stop: Int
+    width: Int = stop - start
+    invariant start <= stop and width > 0
+
+struct Pair[T]:
+    first: T
+    last: T
+
+function mark(inout seen: List[Int], n: Int) -> Int:
+    seen.append(n)
+    return n
+
+var seen: List[Int] = []
+val spans = [{", ".join(spans)}]
+val fixed = Array({", ".join(spans)})
+assert seen == [780, 777, 780, 777]
+val records = [{", ".join(records)}]
+for i in range(0, 1536):
+    assert spans[i] == Span(i, i + 3, 3)
+    assert spans[i] == fixed[i]
+for i in range(0, 256):
+    assert records[i].a == Pair(i, i + 1)
+    assert records[i].z == f"key{{i}}"
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+
+    # Invalid constant rows are runtime checks, even in otherwise packable runs.
+    spans = ['Span(1, 2)'] * 256
+    spans[128] = 'Span(stop = 1, start = 2)'
+    source = """struct Span:
+    start: Int
+    stop: Int
+    invariant start <= stop
+
+function count(enabled: Bool) -> UInt[64]:
+    if not enabled:
+        return 0
+    val rows = [
+        """ + ",\n        ".join(spans) + """
+    ]
+    return rows.length()
+
+assert count(false) == 0
+"""
+    src.write_text(source)
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+    src.write_text(source + "assert count(true) == 256\n")
+    line = source[:source.index(spans[128])].count("\n") + 1
+    for mode in ("start", "start-jit"):
+        failure = run(mode, src, error="error[E_INVARIANT]")
+        assert f"arrays.lsyn:{line}:9" in failure.stderr, failure
+    run("build", "-O2", src, binary, expected=None)
+    failure = subprocess.run([binary], text=True, capture_output=True, timeout=30)
+    assert failure.returncode == 1 and "E_INVARIANT" in failure.stderr, failure
+    assert f"arrays.lsyn:{line}:9" in failure.stderr, failure
 
     # Check exact CLI round trips, including elements with variable wire size.
     for elem, item in [("UInt[8]", "37"), ("Int", "-22"), ("Text", '"cat"'),

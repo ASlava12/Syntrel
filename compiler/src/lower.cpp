@@ -846,8 +846,8 @@ private:
         state_=std::move(*join);
         return result;
     }
-    // Only structural tuples and literal leaves may bypass expression
-    // evaluation. In particular constructors can run checks or defaults.
+    // Only literal fields may bypass expression evaluation. Omitted
+    // defaults are calls in HIR, including defaults using earlier fields.
     std::optional<Value> packed_item(const Expression& e,unsigned& operand_bits) {
         stack_.check();
         if (e.kind==ExprKind::Literal) return *e.literal;
@@ -860,13 +860,27 @@ private:
             operand_bits=std::max(operand_bits,bits.getBitWidth());
             return Value::big_integer(-bits);
         }
-        if (e.kind!=ExprKind::Tuple) return {};
+        if (e.kind!=ExprKind::Tuple && e.kind!=ExprKind::Construct) return {};
+        if (!e.type.is_product() || e.type.elements.size()!=e.args.size() ||
+            (!e.order.empty() && e.order.size()!=e.args.size())) return {};
         std::vector<Value> fields;
         fields.reserve(e.args.size());
-        for (const auto& field:e.args) {
+        // Named arguments map storage positions to source positions. Only
+        // read them out of order when the entire product is constant.
+        for (std::size_t i=0;i<e.args.size();++i) {
+            const auto& field=e.args.at(e.order.empty()?i:e.order[i]);
+            if (!field.initializer_inputs.empty()) return {};
             auto value=packed_item(field,operand_bits);
             if (!value) return {};
             fields.push_back(std::move(*value));
+        }
+        if (!e.type.invariants.empty()) {
+            std::vector<const Value*> refs;
+            refs.reserve(fields.size());
+            for (const auto& field:fields) refs.push_back(&field);
+            // An invalid row must still fail at its original source site,
+            // and only if execution actually reaches the constructor.
+            if (!invariants_hold(e.type,refs)) return {};
         }
         return Value::product(e.type,std::move(fields));
     }

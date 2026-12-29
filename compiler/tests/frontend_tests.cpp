@@ -43,6 +43,17 @@ void source() {
         const auto& code=packed.function("main").blocks.front().instructions;
         check(code.size()==1 && code.front().op==Op::Constant &&
               code.front().literal->items().size()==256,"pack nested tuple rows into one constant");
+        std::string records="struct Interval:\n    low: Int\n    high: Int\n    invariant low <= high\n"
+                            "function intervals() -> List[Interval]:\n    return [";
+        for (int i=0;i<256;++i) {
+            if (i) records+=", ";
+            records+="Interval(high = 9, low = 1)";
+        }
+        auto named=compile(records+"]\n");
+        const auto& init=named.function("intervals").blocks.front().instructions;
+        check(init.size()==1 && init.front().op==Op::Constant &&
+              init.front().literal->items().front().elements[0]==integer("1"),
+              "pack valid named products in declaration order");
         std::string mixed="function table(value: Int) -> List[Int]:\n    return [";
         for (int i=0;i<256;++i) {
             if (i) mixed+=", ";
