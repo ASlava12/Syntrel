@@ -548,6 +548,37 @@ function main():
         build(wrong, 0, "-O2")
         run(app, error="E_POSTCONDITION")
 
+    scan = r"""from std import iter
+
+function count_lines(data: Bytes) -> UInt[64]:
+    ensures iter.all(range(result), j => j * 2 + 2 <= data.byte_length())
+    var start = 0 as UInt[64]
+    var count = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(i):
+                assert start <= i
+                assert not data[start:i].contains(b"\r\n")
+                start = i + 2
+                count = count + 1
+            case None:
+                assert not data[start:].contains(b"\r\n")
+                start = data.byte_length()
+    return count
+
+@entry
+function main():
+    assert count_lines(b"") == 0
+    assert count_lines(b"a\r\nb\r\nc") == 2
+    assert count_lines(b"\r\n\r\n") == 2
+"""
+    build(scan, 1, "-O2")
+    run(app)
+    build(scan.replace("count + 1", "count + 2"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+    # A stalled scan must not justify removing checks. Do not execute it.
+    build(scan.replace("start = i + 2", "start = i"), 0, "-O2")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

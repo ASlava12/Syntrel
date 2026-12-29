@@ -1794,6 +1794,97 @@ function widths(data: Bytes) -> Array[UInt[64], 4]:
     check(widths.replace("result[j] <= 8", "result[j] == result[0]"),
           "widths", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    # The number of iterations depends on where each separator occurs.
+    consume = r"""function consume(data: Bytes) -> UInt[64]:
+    ensures result == data.byte_length()
+    var start = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(i):
+                assert start <= i
+                start = i + 2
+            case None:
+                start = data.byte_length()
+    return start
+"""
+    check(consume, "consume", "PROVED")
+    check(consume.replace("i + 2", "i + 3"), "consume", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(consume.replace("i + 2", "i"), "consume", "E_PROOF_UNKNOWN")
+    check(consume.replace("start = data.byte_length()", "continue"), "consume", "E_PROOF_UNKNOWN")
+    check(consume.replace("i + 2", "i + 1").replace("assert start <= i",
+          "assert start <= i and i + 2 <= data.byte_length()"), "consume", "PROVED")
+
+    backwards = """function reverse(data: Bytes) -> UInt[64]:
+    ensures result == 0
+    var stop = data.byte_length()
+    while stop > 0:
+        match data.rfind(b"aba", stop):
+            case Some(i):
+                assert i + 3 <= stop
+                stop = i
+            case None:
+                stop = 0
+    return stop
+"""
+    check(backwards, "reverse", "PROVED")
+    check(backwards.replace("stop = i", "stop = i + 3"), "reverse", "E_PROOF_UNKNOWN")
+    check(backwards.replace("stop = i", "stop = i - 1"), "reverse", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+
+    dynamic_scan = """function scan(data: Bytes, tag: Bytes) -> UInt[64]:
+    requires tag.byte_length() > 0
+    ensures result == data.byte_length()
+    var start = 0 as UInt[64]
+    while start != data.byte_length():
+        match data.find(tag, start):
+            case Some(i):
+                start = i + tag.byte_length()
+            case None:
+                start = data.byte_length()
+    return start
+"""
+    check(dynamic_scan, "scan", "PROVED")
+    check(dynamic_scan.replace(" > 0", " >= 0"), "scan", "E_PROOF_UNKNOWN")
+    # Require the invariant on every path, including a conditional continue.
+    stuck = dynamic_scan.replace("start = i + tag.byte_length()",
+        "if i == start:\n                    continue\n                start = i + tag.byte_length()")
+    check(stuck, "scan", "E_PROOF_UNKNOWN")
+
+    line_count = r"""function count_lines(data: Bytes, base: UInt[64]) -> UInt[64]:
+    requires base <= data.byte_length()
+    ensures result * 2 <= data.byte_length() - base
+    var start = base
+    var count = 0 as UInt[64]
+    while start < data.byte_length():
+        match data.find(b"\r\n", start):
+            case Some(i):
+                assert start <= i
+                assert not data[start:i].contains(b"\r\n")
+                start = i + 2
+                count = count + 1
+            case None:
+                assert not data[start:].contains(b"\r\n")
+                start = data.byte_length()
+    return count
+"""
+    check(line_count, "count_lines", "PROVED")
+    check(line_count.replace("count + 1", "count + 2"), "count_lines", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(line_count.replace("i + 2", "i + 1"), "count_lines", "E_PROOF_UNKNOWN")
+
+    # Progress relative to the old limit does not fix a moving bound.
+    check("""function moving(data: Bytes) -> UInt[64]:
+    ensures result <= data.byte_length()
+    var start = 0 as UInt[64]
+    var limit = data.byte_length()
+    while start < limit:
+        match data.find(b":", start, limit):
+            case Some(i):
+                start = i + 1
+                limit = limit + 1
+            case None:
+                start = limit
+    return start
+""", "moving", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

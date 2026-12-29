@@ -525,6 +525,19 @@ def smoke(root, work):
     fields.write_text(code.replace("i - lo", "i"), encoding="utf-8")
     error = run(cli, "prove", fields, "widths", status=1).stderr
     assert b"E_POSTCONDITION" in error and rb'\x00' * 32 in error
+    lesson = guide.split("### Как проверить цикл с переменным шагом", 1)[1]
+    code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
+    lines = work / "lines.lsyn"
+    lines.write_text(code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", lines, "count_lines").stdout
+    assert not run(cli, "start", lines).stdout
+    run(cli, "build", "-O2", lines, prefix_app)
+    assert not run(prefix_app).stdout
+    lines.write_text(code.replace("count + 1", "count + 2"), encoding="utf-8")
+    error = run(cli, "prove", lines, "count_lines", status=1).stderr
+    assert rb'(b"\r\n")' in error and b"E_POSTCONDITION" in error
+    lines.write_text(code.replace("start = i + 2", "start = i"), encoding="utf-8")
+    assert b"E_PROOF_UNKNOWN" in run(cli, "prove", lines, "count_lines", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

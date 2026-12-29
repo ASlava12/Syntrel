@@ -2239,50 +2239,15 @@ class Induction:Ring {
         }
         need(actual==expected);
     }
-    State branched_step(const Block& header,const State& state,const Symbol& guard,const State* expected,
-                        std::vector<Backedge>& edges) {
-        auto saved=bounds;
-        auto first_local=next_fresh();
-        std::optional<State> sample;
+    template<class Back>
+    bool walk_body(const Block& header,const State& state,const Symbol& guard,Back back,
+                   const std::optional<State>* sample=nullptr) {
         auto follow=[&](auto& self,const Edge& edge,const State& from)->bool {
-            if (!expected && sample) return true;
+            if (sample && *sample) return true;
             need(++visits<=128);
             auto locals=bind(edge,from);
             const auto& block=fn.blocks[edge.target];
-            if (&block==&header) {
-                if (expected) {
-                    if (check_paths) {
-                        Backedge path;
-                        path.first_local=first_local;
-                        for (auto [test,hit]:bounds.outcomes)
-                            if (hit && !saved.outcomes.contains(test)) path.hits.push_back(test);
-                        for (const auto& [id,s]:locals)
-                            if (s.kind==Kind::Array) path.versions.emplace(id,s.version);
-                        if (!path.versions.empty()) {
-                            auto first=bounds.constraints.begin()+saved.constraints.size();
-                            // A summary may combine two different iterations.
-                            // Forget constraints on private witnesses rather
-                            // than identifying their positions across steps.
-                            auto facts=std::make_shared<std::vector<Poly>>();
-                            for (;first!=bounds.constraints.end();++first)
-                                if (!depends_on_local(*first,first_local)) facts->push_back(*first);
-                            path.conditions=std::move(facts);
-                            edges.push_back(std::move(path));
-                        }
-                    }
-                    match_iteration(std::move(locals),*expected,&guard);
-                } else {
-                    // A branch such as i == cut may assign cut + 1 in
-                    // place of i + 1. Specialize only the proposed sample.
-                    for (auto& [id,s]:locals)
-                        if (s.kind==Kind::Integer && !inputs.contains(id) && s!=get(state,id)) {
-                            s.value=bounds.resolve(std::move(s.value));
-                            if (depends_on_local(s.value,first_local)) return false;
-                        }
-                    sample=std::move(locals);
-                }
-                return true;
-            }
+            if (&block==&header) return back(std::move(locals));
             execute(block.instructions,locals,Phase::Body,&guard);
             const auto& exit=block.exit;
             if (exit.kind==ExitKind::Jump) return self(self,exit.edges[0],locals);
@@ -2291,6 +2256,47 @@ class Induction:Ring {
                 if (!bounds.feasible(*this)) return false;
                 return self(self,exit.edges[truth?0:1],locals);
             });
+        };
+        return follow(follow,header.exit.edges[0],state);
+    }
+    State branched_step(const Block& header,const State& state,const Symbol& guard,const State* expected,
+                        std::vector<Backedge>& edges) {
+        auto saved=bounds;
+        auto first_local=next_fresh();
+        std::optional<State> sample;
+        auto record=[&](State locals) {
+            if (expected) {
+                if (check_paths) {
+                    Backedge path;
+                    path.first_local=first_local;
+                    for (auto [test,hit]:bounds.outcomes)
+                        if (hit && !saved.outcomes.contains(test)) path.hits.push_back(test);
+                    for (const auto& [id,s]:locals)
+                        if (s.kind==Kind::Array) path.versions.emplace(id,s.version);
+                    if (!path.versions.empty()) {
+                        auto first=bounds.constraints.begin()+saved.constraints.size();
+                        // A summary may combine two different iterations.
+                        // Forget constraints on private witnesses rather
+                        // than identifying their positions across steps.
+                        auto facts=std::make_shared<std::vector<Poly>>();
+                        for (;first!=bounds.constraints.end();++first)
+                            if (!depends_on_local(*first,first_local)) facts->push_back(*first);
+                        path.conditions=std::move(facts);
+                        edges.push_back(std::move(path));
+                    }
+                }
+                match_iteration(std::move(locals),*expected,&guard);
+            } else {
+                // A branch such as i == cut may assign cut + 1 in
+                // place of i + 1. Specialize only the proposed sample.
+                for (auto& [id,s]:locals)
+                    if (s.kind==Kind::Integer && !inputs.contains(id) && s!=get(state,id)) {
+                        s.value=bounds.resolve(std::move(s.value));
+                        if (depends_on_local(s.value,first_local)) return false;
+                    }
+                sample=std::move(locals);
+            }
+            return true;
         };
         // Samples only propose an invariant. For the symbolic step,
         // explicitly restrict every branch to reachable iterations.
@@ -2301,13 +2307,109 @@ class Induction:Ring {
                 bounds.assume(sub(distance(guard),number(1)),fuel);
             } catch (const Excluded&) {feasible=false;}
         }
-        if (feasible) follow(follow,header.exit.edges[0],state);
+        if (feasible) walk_body(header,state,guard,record,&sample);
         bounds=std::move(saved);
         if (expected) return {};
         need(sample.has_value());
         return std::move(*sample);
     }
+    // A data-dependent scan need not have a closed form in the trip
+    // count. Instead quantify over the distance already traversed.
+    void ranked_scan(const Block& header,const State& start,const Poly& span,bool negate,
+                     Reg cursor,bool reverse,std::optional<Reg> counter,const Poly& weight) {
+        auto progress=fresh_integer();
+        auto remaining=sub(span,progress);
+        State state=start;
+        auto& current=state.at(cursor);
+        current.value=add(current.value,progress,reverse);
+        try {
+            bounds.assume(progress,fuel);
+            bounds.assume(remaining,fuel);
+            if (counter) {
+                auto count=fresh_integer();
+                bounds.assume(count,fuel);
+                bounds.assume(sub(progress,mul(weight,count)),fuel);
+                auto& total=state.at(*counter);
+                total.value=add(total.value,count);
+            }
+        } catch (const Excluded&) {throw Unsupported{};}
+        // The base case is progress = count = 0. Check the guard again
+        // over the entire invariant, including the final position.
+        execute(header.instructions,state,Phase::Header);
+        auto guard=get(state,*header.exit.value);
+        if (guard.kind==Kind::NotEqual) {
+            guard.kind=Kind::Order;
+            if (negate) guard.value=sub({},guard.value);
+        }
+        need(guard.kind==Kind::Order && guard.value==remaining);
+        auto back=[&](State next) {
+            auto advanced=sub(integer(get(next,cursor)),integer(get(start,cursor)));
+            if (reverse) advanced=sub({},advanced);
+            auto holds=[&](const Poly& p){return nonnegative(p,Phase::Body,&guard);};
+            need(holds(sub(sub(advanced,progress),number(1))));
+            need(holds(sub(span,advanced)));
+            next.at(cursor)=get(start,cursor);
+            if (counter) {
+                auto count=sub(integer(get(next,*counter)),integer(get(start,*counter)));
+                need(holds(count) && holds(sub(advanced,mul(weight,count))));
+                next.at(*counter)=get(start,*counter);
+            }
+            // In particular, preserve the bytes and the search limit.
+            need(next==start);
+            return true;
+        };
+        need(split(guard,false,[&](bool take) {
+            if (!bounds.feasible(*this)) return false;
+            if (take) return walk_body(header,state,guard,back);
+            const auto& exit=header.exit.edges[1];
+            return entry(exit.target,bind(exit,state));
+        }));
+    }
     void loop(const Block& header,const State& start) {
+        const auto saved=bounds;
+        try {
+            fixed_loop(header,start);
+            return;
+        } catch (const Unsupported&) {
+            bounds=saved;
+        }
+        need(check_paths);
+        State initial=start;
+        execute(header.instructions,initial,Phase::Header);
+        auto guard=get(initial,*header.exit.value);
+        need(guard.kind==Kind::Order || guard.kind==Kind::NotEqual);
+        bool negate=guard.kind==Kind::NotEqual && !nonnegative(guard.value,Phase::Entry,nullptr);
+        auto span=negate?sub({},guard.value):guard.value;
+        need(nonnegative(span,Phase::Entry,nullptr));
+        // These are candidate roles only. Every accepted assignment must
+        // prove strict descent on every reachable backedge.
+        std::vector<Reg> locals;
+        for (const auto& p:header.parameters)
+            if (get(start,p.id).kind==Kind::Integer) locals.push_back(p.id);
+        // Delimiter widths suggest stronger bounds on an optional tally.
+        // They are hints only: prove weight * tally <= progress on every path.
+        std::set<std::size_t> weights{1};
+        for (const auto& block:fn.blocks) for (const auto& inst:block.instructions)
+            if ((inst.op==Op::FindBytes || inst.op==Op::RFindBytes) && inst.literal &&
+                inst.literal->data.size()>1 && weights.size()<5) weights.insert(inst.literal->data.size());
+        for (auto cursor:locals) for (bool reverse:{false,true}) {
+            auto attempt=[&](std::optional<Reg> counter,const Poly& weight) {
+                need(fuel && visits<128);
+                --fuel;
+                try {
+                    ranked_scan(header,start,span,negate,cursor,reverse,counter,weight);
+                    bounds=saved;
+                    return true;
+                } catch (const Unsupported&) {bounds=saved;return false;}
+            };
+            if (attempt(std::nullopt,number(1))) return;
+            for (auto counter:locals) if (counter!=cursor)
+                for (auto weight:weights)
+                    if (attempt(counter,constant(Int(width,weight)))) return;
+        }
+        throw Unsupported{};
+    }
+    void fixed_loop(const Block& header,const State& start) {
         const auto& body=fn.blocks[header.exit.edges[0].target];
         const auto& done=fn.blocks[header.exit.edges[1].target];
         // Without ensures the loop's false edge may return directly.
