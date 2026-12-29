@@ -325,6 +325,29 @@ function main():
     build(pad.replace("array.fill(fill)", "array.fill(fill + 1 - 1)").replace("pad(data, 3, 0)", "pad(data, 0, 255)"), 0)
     run(app, error="E_OVERFLOW")
 
+    reset = """from std import iter
+
+function reset(size: UInt[64], fill: UInt[8]) -> Array[UInt[8], 12]:
+    requires size <= 12
+    ensures iter.all(range(12), i => result[i] == fill)
+    var out: Array[UInt[8], 12] = array.fill(fill)
+    for i in range(size):
+        out[i] = fill
+    return out
+
+@entry
+function main():
+    var out = reset(7, 42)
+    assert out[0] == 42 and out[11] == 42
+"""
+    build(reset, 1, "-O2")
+    run(app)
+    build(reset.replace("out[i] = fill", "out[i] = 0"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+    overflow = reset.replace("out[i] = fill", "out[i] = fill + 1 - 1")
+    build(overflow.replace("reset(7, 42)", "reset(7, 255)"), 0, "-O2")
+    run(app, error="E_OVERFLOW")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

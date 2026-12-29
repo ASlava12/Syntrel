@@ -1102,6 +1102,62 @@ function pad(data: Array[UInt[8], 12], size: UInt[64], fill: UInt[8]) -> Array[U
     check(segment.replace("fill,fill,fill,fill,fill", "fill,fill,data[1],fill,fill"), "pad",
           "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    terminated = pad.replace("size <=", "size <").replace("    return out", "    out[size] = fill\n    return out")
+    check(terminated, "pad", "PROVED")
+    check(terminated.replace("size <", "size <="), "pad", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(terminated.replace("out[size] = fill", "out[size] = 0"), "pad", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    repeated = pad.replace("size <=", "size ==").replace("    return out", "    out[11] = data[11]\n    return out")
+    check(repeated, "pad", "PROVED")
+    check(repeated.replace("data[11]", "data[10]"), "pad", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    reset = """from std import iter
+
+function reset(size: UInt[64], fill: UInt[8]) -> Array[UInt[8], 12]:
+    requires size <= 12
+    ensures iter.all(range(12), i => result[i] == fill)
+    var out: Array[UInt[8], 12] = array.fill(fill)
+    for i in range(size):
+        out[i] = fill
+    return out
+"""
+    check(reset, "reset", "PROVED")
+    check(reset.replace("12", "65536"), "reset", "PROVED")
+    check(reset.replace("range(size)", "range(0, size, 2)"), "reset", "PROVED")
+    check(reset.replace("out[i]", "out[0]"), "reset", "PROVED")
+    check(reset.replace("    return out", "        out[11 - i] = fill\n    return out"), "reset", "PROVED")
+    check(reset.replace("    for i", "    out[11] = fill\n    for i"), "reset", "PROVED")
+    check(reset.replace("    for i", "    out[11] = 0\n    for i"), "reset", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    overflow = reset.replace("out[i] = fill", "out[i] = fill + 1 - 1")
+    check(overflow, "reset", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(overflow.replace("    ensures", "    requires fill < 255\n    ensures"), "reset", "PROVED")
+    # Matching the last store or the first two samples is insufficient.
+    check(reset.replace("out[i] = fill", "out[i] = 0\n        out[0] = fill"), "reset", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    late = reset.replace("out[i] = fill", """if i == 2:
+            out[0] = 0
+            continue
+        out[0] = fill""")
+    check(late, "reset", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(late.replace("out[0] = 0", "out[0] = fill"), "reset", "PROVED")
+
+    regions = """from std import iter
+
+function reset(size: UInt[64], fill: UInt[8]) -> Array[UInt[8], 12]:
+    requires size <= 12
+    ensures iter.all(range(6), i => result[i] == fill)
+    ensures iter.all(range(6, 12), i => result[i] == 0)
+    var out: Array[UInt[8], 12] = Array(fill,fill,fill,fill,fill,fill,0,0,0,0,0,0)
+    for i in range(size):
+        if i >= 6:
+            out[i] = 0
+            continue
+        out[i] = fill
+    return out
+
+"""
+    check(regions, "reset", "PROVED")
+    for cut in (5, 7):
+        check(regions.replace("i >= 6", f"i >= {cut}"), "reset", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

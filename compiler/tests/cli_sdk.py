@@ -418,6 +418,15 @@ def smoke(root, work):
     pad_src.write_text(pad_code.replace("array.fill(fill)", "array.fill(0)"), encoding="utf-8")
     assert not run(cli, "start", pad_src).stdout
     assert b"E_POSTCONDITION" in run(cli, "prove", pad_src, "pad", status=1).stderr
+    terminator_lesson = guide.split("### Как оставить место для завершающего байта", 1)[1]
+    store = re.search(r"^```text\n(.*?)^```$", terminator_lesson, re.MULTILINE | re.DOTALL)[1]
+    explicit = pad_code.replace("    return out", store + "    return out")
+    pad_src.write_text(explicit.replace("size <=", "size <"), encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", pad_src, "pad").stdout
+    assert b"removed: 2" in run(cli, "build", "--elide-proven", pad_src, prefix_app).stdout
+    assert not run(prefix_app).stdout
+    pad_src.write_text(explicit, encoding="utf-8")
+    assert b"E_INDEX" in run(cli, "prove", pad_src, "pad", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

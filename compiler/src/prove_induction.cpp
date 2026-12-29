@@ -669,6 +669,25 @@ class Induction:Ring {
         }
         return result;
     }
+    const Poly* initial_value(unsigned version,const Symbol& index,auto holds) {
+        if (auto it=initial.find(version);it!=initial.end()) {
+            const auto& high=index.kind==Kind::Integer?index.value:index.stop;
+            for (const auto& run:it->second) {
+                need(fuel);
+                --fuel;
+                if (holds(sub(index.value,constant(Int(width,run.begin)))) &&
+                    holds(sub(constant(Int(width,run.end-1)),high)))
+                    return &run.value;
+            }
+        }
+        return nullptr;
+    }
+    bool restores(unsigned original,const Symbol& index,const Symbol& element,auto holds) {
+        if (element.kind!=Kind::Integer) return false;
+        auto value=initial_value(original,index,holds);
+        return value && (*value==element.value ||
+                         (holds(sub(*value,element.value)) && holds(sub(element.value,*value))));
+    }
     Symbol read(unsigned version,Symbol index,const Type& type,Phase phase,const Symbol* guard) {
         // Walk newest first. An unresolved alias hides all earlier writes.
         // Keep the unresolved version so a repeated read is still congruent.
@@ -733,16 +752,8 @@ class Induction:Ring {
         }
         // A possibly overlapping write leaves version at that write,
         // never at its initializer. Check the full range of possible indices.
-        if (auto it=initial.find(version);it!=initial.end()) {
-            const auto& high=index.kind==Kind::Integer?index.value:index.stop;
-            for (const auto& run:it->second) {
-                need(fuel);
-                --fuel;
-                if (nonnegative(sub(index.value,constant(Int(width,run.begin))),phase,guard) &&
-                    nonnegative(sub(constant(Int(width,run.end-1)),high),phase,guard))
-                    return {Kind::Integer,run.value};
-            }
-        }
+        if (auto value=initial_value(version,index,[&](const Poly& p){return nonnegative(p,phase,guard);}))
+            return {Kind::Integer,*value};
         Symbol value{Kind::Element,{}};
         if (type.is_fixed_integer() && type.bits<=width-2) {
             auto [min,max]=limits(type);
@@ -1149,6 +1160,24 @@ class Induction:Ring {
                         put(a);
                         continue;
                     }
+                    if (restores(a.version,index,element,[&](const Poly& p){return nonnegative(p,phase,guard);})) {
+                        put(a);
+                        continue;
+                    }
+                    // A point update after a loop can repeat a value
+                    // already established by its summary. Compare exact
+                    // values or identical source cells, never intervals.
+                    if (auto it=writes.find(a.version);it!=writes.end() && it->second.length &&
+                        index.kind==Kind::Integer) {
+                        auto prior=read(a.version,index,inst.result.type.sequence_element(),phase,guard);
+                        if ((prior.kind==Kind::Integer && element.kind==Kind::Integer &&
+                             same_position(prior.value,element.value,phase,guard)) ||
+                            (prior.version && prior.version==element.version && prior.kind==element.kind &&
+                             prior.residue==element.residue && same_position(prior.position,element.position,phase,guard))) {
+                            put(a);
+                            continue;
+                        }
+                    }
                     Symbol updated=a;
                     updated.version=++serial;
                     writes.emplace(updated.version,Write{a.version,index,element});
@@ -1372,6 +1401,30 @@ class Induction:Ring {
         }
         return w;
     }
+    // Induction on the immutable constructor contents. Check the entire
+    // chain back to this header, never just a sampled iteration or the
+    // last store. Callers must establish preservation on every backedge.
+    bool preserves_initial(unsigned original,unsigned before,unsigned after,const Poly& count,
+                           const Conditions& conditions={}) {
+        if (after==before) return true;
+        if (!initial.contains(original)) return false;
+        auto k=variable(fn.parameters.size());
+        std::vector<Poly> facts{k,sub(sub(count,k),number(1))};
+        if (conditions) facts.insert(facts.end(),conditions->begin(),conditions->end());
+        auto holds=[&](const Poly& p) {
+            return bounds.implies(p) || LinearSystem(*this).implies(bounds.constraints,facts,p);
+        };
+        while (after!=before) {
+            need(fuel);
+            --fuel;
+            auto it=writes.find(after);
+            if (it==writes.end()) return false;
+            const auto& w=it->second;
+            if (w.length || !restores(original,w.index,w.element,holds)) return false;
+            after=w.previous;
+        }
+        return true;
+    }
     void summarize_copy(const State& start,const State& before,const State& next,
                         const Poly& count,State& done) {
         // The frontend also threads unmodified parameters through the
@@ -1387,7 +1440,12 @@ class Induction:Ring {
         }
         for (auto& [id,s]:done) {
             if (s.kind!=Kind::Array || inputs.contains(id)) continue;
-            auto run=copy_run(get(start,id).version,get(before,id).version,get(next,id).version,count,stable);
+            auto original=get(start,id).version;
+            if (preserves_initial(original,get(before,id).version,get(next,id).version,count)) {
+                s.version=original;
+                continue;
+            }
+            auto run=copy_run(original,get(before,id).version,get(next,id).version,count,stable);
             if (!run) continue;
             auto& w=*run;
             w.previous=get(start,id).version;
@@ -1516,10 +1574,10 @@ class Induction:Ring {
         std::map<unsigned,LoopArray> arrays;
         for (const auto& [id,s]:before) {
             if (s.kind!=Kind::Array) continue;
-            bool stable=std::all_of(edges.begin(),edges.end(),[&](const auto& e){
-                return e.versions.at(id)==s.version;
-            });
             auto original=get(start,id).version;
+            bool stable=std::all_of(edges.begin(),edges.end(),[&](const auto& e){
+                return preserves_initial(original,s.version,e.versions.at(id),count,e.conditions);
+            });
             need(arrays.emplace(s.version,LoopArray{id,original,stable}).second);
             if (stable) done.at(id).version=original;
         }
