@@ -85,18 +85,18 @@ struct Member {
 
 // Verified MIR already orders records by name and structs by declaration.
 // Keep paths separate from runtime properties and host-language keywords.
-bool flatten(const Type& type,const std::string& path,std::vector<Member>& fields) {
+bool flatten(const Type& type,const std::string& path,std::vector<Member>& fields,bool validate=true) {
     if (type.is_product()) {
         if (type.elements.empty()) return false;
         for (size_t i=0;i<type.elements.size();++i) {
             const auto part=type.is_tuple()?std::to_string(i):type.fields[i];
             if (part.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
                 !=std::string::npos) return false;
-            if (!flatten(type.elements[i],path+"_"+part,fields)) return false;
+            if (!flatten(type.elements[i],path+"_"+part,fields,validate)) return false;
         }
         return true;
     }
-    if (!binding_type(type).bytes || fields.size()>=255) return false;
+    if (fields.size()>=255 || (validate && !binding_type(type).bytes)) return false;
     std::string name=path;
     // A nested a.b and a literal a_b can otherwise shadow one another.
     while (std::ranges::any_of(fields,[&](const Member& member){ return member.name==name; }))
@@ -107,7 +107,8 @@ bool flatten(const Type& type,const std::string& path,std::vector<Member>& field
 
 std::vector<Member> columns(const Type& type) {
     std::vector<Member> fields;
-    if (!flatten(type,"field",fields)) return {};
+    // row_type validates each leaf once, including any nested collection.
+    if (!flatten(type,"field",fields,false)) return {};
     return fields;
 }
 
@@ -119,8 +120,8 @@ BindingType row_type(const Type& type,Items* items) {
         if (*entry.type==type) return entry.binding;
     unsigned bytes=0,slots=1; // JVM constructor receiver
     for (const auto& field:columns(type)) {
-        if (field.type->is_collection()) return {};
         const auto leaf=binding_type(*field.type);
+        if (!leaf.bytes || leaf.bytes>ExecutionLimits{}.list_live_bytes-bytes) return {};
         slots+=leaf.java=="long" || leaf.java=="double"?2:1;
         if (slots>255) return {};
         bytes+=leaf.bytes;
@@ -133,6 +134,10 @@ BindingType row_type(const Type& type,Items* items) {
         result.c="SYN"+items->module+name+" *";
         result.java=name;
         items->entries.push_back({&type,result});
+        // Reserve descendants in the same order on both platforms, before
+        // emitting any class declarations or visiting the next argument.
+        for (const auto& field:columns(type))
+            if (field.type->is_collection()) binding_type(*field.type,items);
     }
     return result;
 }
@@ -141,7 +146,7 @@ bool contains_text(const Type& type) {
     const auto& leaf=innermost(type);
     if (!leaf.is_product()) return leaf.kind==TypeKind::Text;
     for (const auto& member:columns(leaf))
-        if (member.type->kind==TypeKind::Text) return true;
+        if (contains_text(*member.type)) return true;
     return false;
 }
 
@@ -162,24 +167,20 @@ struct ReturnLayout {
     std::vector<Member> fields;
     unsigned minimum{},capacity{},blobs{},lists{};
     bool nested_lists{};
-    void account(const Type& type) {
-        if (type.is_collection()) {
+    void account(const Type& type,bool repeated=false) {
+        if (type.is_product()) {
+            for (const auto& member:columns(type)) account(*member.type,repeated);
+        } else if (type.is_collection()) {
             if (type.is_array() && !type.extent) return;
-            lists+=type.is_list();
-            if (type.elements[0].is_collection() || type.elements[0].is_product()) {
-                // A list of rows can carry many inner counts and any
-                // fixed stride. Use the same aggregate cap as the writer.
-                const Type* row=&type;
-                while (row->is_collection()) {
-                    if (row->is_list()) nested_lists=true;
-                    row=&row->elements[0];
-                }
-                if (row->is_blob()) blobs+=2;
-                if (row->is_product()) for (const auto& field:columns(*row))
-                    if (field.type->is_blob()) { blobs+=2; break; }
-            } else if (type.elements[0].is_blob())
-                blobs+=type.is_list()?2:std::min(2u,type.extent);
-        } else blobs+=type.is_blob();
+            const auto& item=type.elements[0];
+            if (type.is_list()) {
+                ++lists;
+                // Variable strides and repeated inner lists can consume
+                // the entire aggregate budget in a single result.
+                nested_lists|=repeated || item.is_collection() || item.is_product();
+            }
+            account(item,repeated || type.is_list() || type.extent>1);
+        } else if (type.is_blob()) blobs+=repeated?2:1;
     }
     bool sum() const { return option || result; }
     unsigned offset() const { return sum()?4:unsigned(tag); }
@@ -340,10 +341,11 @@ void java_rows(Items* items,std::ostringstream& decode,const Type& type,const st
         std::ostringstream args;
         unsigned i=0;
         for (const auto& f:columns(item)) {
-            const auto v="v"+std::to_string(i);
+            const auto v="v"+std::to_string(depth)+"_"+std::to_string(i);
             args<<(i++?", ":"")<<v;
-            decode<<"        "<<binding_type(*f.type).java<<" "<<v<<"; {\n";
-            java_read(decode,f.type,v,"pos",true);
+            decode<<"        "<<binding_type(*f.type,items).java<<" "<<v<<"; {\n";
+            if (f.type->is_collection()) java_rows(items,decode,*f.type,v,depth+1,true);
+            else java_read(decode,f.type,v,"pos",true);
             decode<<"        }\n";
         }
         decode<<"        "<<child<<" = new "<<element.java<<"("<<args.str()<<");\n";
@@ -386,7 +388,14 @@ void java_write(std::ostringstream& pack,const Type& type,const std::string& id)
 
 // The first pass snapshots the shape and encodes text once. Reuse those
 // row references in the second pass so a changed parent cannot alter size.
-void java_pack_rows(Items* items,std::ostringstream& prepare,std::ostringstream& pack,const Type& type,
+std::string encoded_array(Items* items,const Type& type) {
+    auto encoded=binding_type(type,items).java;
+    if (innermost(type).kind==TypeKind::Text)
+        encoded="byte[]"+encoded.substr(encoded.find('['));
+    return encoded;
+}
+
+void java_pack_rows(Items* items,std::vector<std::string>& snapshots,std::ostringstream& prepare,std::ostringstream& pack,const Type& type,
                     const std::string& source,const std::string& saved,unsigned depth,
                     bool nested,unsigned fixed) {
     constexpr ExecutionLimits limits{};
@@ -406,12 +415,27 @@ void java_pack_rows(Items* items,std::ostringstream& prepare,std::ostringstream&
         pack<<"    input.putLong("<<saved<<".length);\n";
     } else if (type.extent==0) pack<<"    input.put((byte)0);\n";
     if (item.is_product()) {
+        const auto row="record"+std::to_string(depth);
         prepare<<"    "<<(depth?"":element.java+"[] ")<<saved<<" = "<<source<<".clone();\n"
-               <<"    for ("<<element.java<<" row : "<<saved<<") {\n"
-               <<"      if (row == null) throw new java.lang.IllegalArgumentException(\"null item\");\n";
-        pack<<"    for ("<<element.java<<" row : "<<saved<<") {\n";
+               <<"    for ("<<element.java<<" "<<row<<" : "<<saved<<") {\n"
+               <<"      if ("<<row<<" == null) throw new java.lang.IllegalArgumentException(\"null item\");\n";
+        pack<<"    for ("<<element.java<<" "<<row<<" : "<<saved<<") {\n";
         for (const auto& f:columns(item)) {
-            const auto id="row."+f.name;
+            const auto id=row+"."+f.name;
+            if (f.type->is_collection()) {
+                // One typed queue per field path preserves row boundaries
+                // even when a sibling field has a different nesting depth.
+                const auto encoded=encoded_array(items,*f.type);
+                const auto queue="q"+std::to_string(snapshots.size());
+                const auto local="saved"+std::to_string(depth);
+                snapshots.push_back(encoded);
+                prepare<<"      { "<<encoded<<" "<<local<<";\n";
+                pack<<"      { "<<encoded<<" "<<local<<" = "<<queue<<".removeFirst();\n";
+                java_pack_rows(items,snapshots,prepare,pack,*f.type,id,local,depth+1,true,fixed);
+                prepare<<"        "<<queue<<".addLast("<<local<<"); }\n";
+                pack<<"      }\n";
+                continue;
+            }
             if (!f.type->is_blob()) { java_write(pack,*f.type,id); continue; }
             prepare<<"      { if ("<<id<<" == null) throw new java.lang.IllegalArgumentException(\"null field\");\n"
                    <<"        byte[] part = "<<(f.type->kind==TypeKind::Text?"utf8("+id+")":id)<<";\n"
@@ -424,9 +448,7 @@ void java_pack_rows(Items* items,std::ostringstream& prepare,std::ostringstream&
         pack<<"    }\n";
         return;
     }
-    auto encoded=binding_type(type,items).java;
-    if (innermost(type).kind==TypeKind::Text)
-        encoded="byte[]"+encoded.substr(encoded.find('['));
+    const auto encoded=encoded_array(items,type);
     prepare<<"    "<<(depth?"":encoded+" ")<<saved<<" = "
            <<(item.is_collection() || item.is_blob()?java_array(encoded,count):source)<<";\n";
     if (item.is_collection() || item.is_blob()) {
@@ -435,7 +457,7 @@ void java_pack_rows(Items* items,std::ostringstream& prepare,std::ostringstream&
         prepare<<"    for (int "<<index<<"=0; "<<index<<"<"<<count<<"; ++"<<index<<") {\n"
                <<"      "<<element.java<<" "<<value<<" = "<<source<<"["<<index<<"];\n";
         pack<<"    for (int "<<index<<"=0; "<<index<<"<"<<saved<<".length; ++"<<index<<") {\n";
-        if (item.is_collection()) java_pack_rows(items,prepare,pack,item,value,child,depth+1,true,fixed);
+        if (item.is_collection()) java_pack_rows(items,snapshots,prepare,pack,item,value,child,depth+1,true,fixed);
         else {
             prepare<<"      if ("<<value<<" == null) throw new java.lang.IllegalArgumentException(\"null element\");\n"
                    <<"      byte[] payload = "<<(item.kind==TypeKind::Text?"utf8("+value+")":value)<<";\n"
@@ -499,6 +521,7 @@ std::string java_binding(const NativeEntry& abi,const std::string& name) {
     const auto out=layout(abi.result);
     const auto outcome=name=="Outcome"?"CallOutcome":"Outcome";
     std::ostringstream code,prepare,pack;
+    std::vector<std::string> snapshots;
     code<<"  public static "<<outcome<<" evaluate(";
     bool text=false;
     prepare<<"    int size = "<<abi.args_bytes<<", extra = 0, slots = "<<nested_slots<<";\n";
@@ -510,7 +533,7 @@ std::string java_binding(const NativeEntry& abi,const std::string& name) {
         code<<(i++?", ":"")<<arg.java<<" "<<id;
         if (type.is_collection()) {
             text|=contains_text(type);
-            java_pack_rows(items,prepare,pack,type,id,"encoded"+std::to_string(i),0,
+            java_pack_rows(items,snapshots,prepare,pack,type,id,"encoded"+std::to_string(i),0,
                            type.elements[0].is_collection(),abi.args_bytes);
             continue;
         }
@@ -534,6 +557,8 @@ std::string java_binding(const NativeEntry& abi,const std::string& name) {
     code<<") {\n";
     if (!catalog.entries.empty())
         code<<"    java.util.ArrayList<byte[]> parts = new java.util.ArrayList<>(); int nextPart = 0;\n";
+    for (size_t j=0;j<snapshots.size();++j)
+        code<<"    java.util.ArrayDeque<"<<snapshots[j]<<"> q"<<j<<" = new java.util.ArrayDeque<>();\n";
     code<<prepare.str()
         <<"    java.nio.ByteBuffer input = java.nio.ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n"
         <<pack.str()
@@ -567,10 +592,10 @@ std::string java_binding(const NativeEntry& abi,const std::string& name) {
         const auto fields=columns(*entry.type);
         classes<<"  public static final class "<<entry.binding.java<<" {\n";
         for (const auto& f:fields)
-            classes<<"    public final "<<binding_type(*f.type).java<<" "<<f.name<<";\n";
+            classes<<"    public final "<<binding_type(*f.type,items).java<<" "<<f.name<<";\n";
         classes<<"    public "<<entry.binding.java<<"(";
         for (size_t j=0;j<fields.size();++j)
-            classes<<(j?", ":"")<<binding_type(*fields[j].type).java<<" "<<fields[j].name;
+            classes<<(j?", ":"")<<binding_type(*fields[j].type,items).java<<" "<<fields[j].name;
         classes<<") {\n";
         for (const auto& f:fields)
             classes<<"      this."<<f.name<<" = "<<f.name<<";\n";
@@ -656,11 +681,12 @@ void objc_rows(Items* items,std::ostringstream& body,const Type& type,const std:
         std::ostringstream args;
         unsigned i=0;
         for (const auto& f:columns(item)) {
-            const auto v="v"+std::to_string(i);
+            const auto v="v"+std::to_string(depth)+"_"+std::to_string(i);
             args<<(i?" arg"+std::to_string(i):"initWithValue")<<":"<<v;
             ++i;
-            body<<"            "<<binding_type(*f.type).c<<" "<<v<<"; {\n";
-            objc_read(body,f.type,v,"pos",true);
+            body<<"            "<<binding_type(*f.type,items).c<<" "<<v<<"; {\n";
+            if (f.type->is_collection()) objc_rows(items,body,*f.type,v,depth+1,true);
+            else objc_read(body,f.type,v,"pos",true);
             body<<"            }\n";
         }
         body<<"            item"<<suffix<<" = [[SYN"<<items->module<<element.java<<" alloc] "<<args.str()<<"];\n";
@@ -725,8 +751,13 @@ void objc_pack_rows(Items* items,std::ostringstream& body,const Type& type,const
         body<<"        if (![object isKindOfClass:[SYN"<<items->module<<element.java<<" class]]) return result;\n"
             <<"        "<<element.c<<" row = object;\n        @autoreleasepool {\n";
         for (const auto& f:columns(item)) {
-            const auto leaf=binding_type(*f.type);
-            if (f.type->is_blob()) {
+            const auto leaf=binding_type(*f.type,items);
+            if (f.type->is_collection()) {
+                const auto child="child"+std::to_string(depth);
+                body<<"        { NSArray *"<<child<<" = row."<<f.name<<";\n";
+                objc_pack_rows(items,body,*f.type,child,depth+1,true,fixed);
+                body<<"        }\n";
+            } else if (f.type->is_blob()) {
                 body<<"        { id object = row."<<f.name<<";\n";
                 objc_blob(body,*f.type,fixed);
                 body<<"        }\n";
@@ -869,6 +900,8 @@ ObjcBinding objc_binding(const NativeEntry& abi,const std::string& name) {
     std::ostringstream declarations,methods;
     declarations<<"#ifdef __OBJC__\n#import <Foundation/Foundation.h>\n";
     methods<<"#import \"binding.h\"\n";
+    for (const auto& entry:catalog.entries)
+        declarations<<"@class SYN"<<name<<entry.binding.java<<";\n";
     for (const auto& entry:catalog.entries) {
         const auto host=name+entry.binding.java;
         binding.items.push_back("SYN"+host);
@@ -878,8 +911,8 @@ ObjcBinding objc_binding(const NativeEntry& abi,const std::string& name) {
         ctor<<"- (instancetype _Nonnull)initWithValue";
         unsigned j=0;
         for (const auto& f:columns(*entry.type)) {
-            const auto leaf=binding_type(*f.type);
-            const bool blob=f.type->is_blob();
+            const auto leaf=binding_type(*f.type,items);
+            const bool blob=f.type->is_blob() || f.type->is_collection();
             declarations<<"@property(nonatomic, readonly"<<(blob?", copy, nonnull":"")<<") "<<leaf.c<<" "<<f.name<<";\n";
             if (j) ctor<<" arg"<<j;
             ctor<<":("<<leaf.c<<(blob?" _Nonnull":"")<<")v"<<j;

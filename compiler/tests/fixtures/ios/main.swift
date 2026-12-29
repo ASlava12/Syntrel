@@ -1,3 +1,4 @@
+import StationsCore
 import GroupsCore
 import SamplesCore
 import AppendCore
@@ -27,6 +28,25 @@ import FloatCore
 
 import MixedCore
 import ReadyCore
+
+let reading = StationsCoreItem2(10, "°C", Data(repeating: 1, count: 5000), -2)
+let north = StationsCoreItem("北", ["", "λ"], [reading], [-5, 10], [[], [Data([0, 255]), Data()]])
+let south = StationsCoreItem("Юг", [], [], [0, 40], [])
+let stations = StationsCoreOutcome.evaluate([south, north, south])
+precondition(stations.status == StationsCore_OK && stations.value?.count == 3)
+precondition(stations.value![0].field_readings.isEmpty && stations.value![2].field_name == "Юг")
+let station = stations.value![1]
+precondition(station.field_tags == north.field_tags && station.field_bounds == north.field_bounds)
+precondition(station.field_packets == north.field_packets)
+precondition(station.field_readings[0].field_label == "°C" && station.field_readings[0].field_data == reading.field_data)
+for invalid in [StationsCoreItem("", [], [], [0], []),
+                StationsCoreItem("", [String](repeating: "", count: 65537), [], [0, 0], [])] {
+    precondition(StationsCoreOutcome.evaluate([invalid]).status == StationsCore_BAD_ARGUMENT)
+}
+
+let manyReadings = [StationsCoreItem2](repeating: StationsCoreItem2(0, "", Data(), 0), count: 65536)
+let fullStation = StationsCoreItem("", [], manyReadings, [0, 0], [])
+precondition(StationsCoreOutcome.evaluate([fullStation, fullStation]).status == StationsCore_BAD_ARGUMENT)
 
 let groups = GroupsCoreOutcome.evaluate([[], [GroupsCoreItem(255, "last")]],
                                         [GroupsCoreItem2(true, -1), GroupsCoreItem2(false, 42)])

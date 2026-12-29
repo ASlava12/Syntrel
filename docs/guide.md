@@ -188,7 +188,7 @@ syntrel run examples/working/sequences.lsyn first ''
 
 [Структуры, записи и кортежи](../examples/portable/README.md#структуры-записи-и-кортежи) передаются по полям. Например, функция `inspect` возвращает исходные байты в `field_binary`, их количество в `field_bytes`, а число скалярных значений Unicode в `field_scalars`.
 
-В [списке структур](../examples/portable/README.md#списки-структур) каждому элементу соответствует объект. Например, для `List[Sample]` библиотека SamplesCore создаёт `SamplesCore.Item` в Kotlin и `SamplesCoreItem` в Swift.
+В [списке структур](../examples/portable/README.md#списки-структур) каждому элементу соответствует объект. Например, для `List[Sample]` библиотека SamplesCore создаёт `SamplesCore.Item` в Kotlin и `SamplesCoreItem` в Swift. В [примере со станциями](../examples/portable/README.md#коллекции-внутри-элементов) у каждого объекта есть собственный список показаний и фиксированный массив границ.
 
 Для [Result и Option на мобильных платформах](../examples/portable/README.md#result-и-option-на-мобильных-платформах) проверяйте сначала статус выполнения, затем ветку результата. Например, при неверной кодировке функция `decode` успешно возвращает `Err` с позицией повреждённой последовательности.
 

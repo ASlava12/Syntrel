@@ -1,3 +1,4 @@
+import org.syntrel.StationsCore;
 import org.syntrel.GroupsCore;
 import org.syntrel.SamplesCore;
 import org.syntrel.AppendCore;
@@ -34,6 +35,30 @@ public class Check {
     }
 
     public static void main(String[] args) {
+        StationsCore.Item2 reading = new StationsCore.Item2(BigInteger.TEN, "°C", new byte[5000], -2);
+        StationsCore.Item north = new StationsCore.Item("北", new String[]{"", "λ"},
+                new StationsCore.Item2[]{reading}, new int[]{-5, 10}, new byte[][][]{{}, {{0, -1}, {}}});
+        StationsCore.Item south = new StationsCore.Item("Юг", new String[0],
+                new StationsCore.Item2[0], new int[]{0, 40}, new byte[0][][]);
+        StationsCore.Outcome stations = StationsCore.evaluate(new StationsCore.Item[]{south, north, south});
+        check(stations.status == StationsCore.OK && stations.value.length == 3);
+        check(stations.value[0].field_readings.length == 0 && stations.value[2].field_name.equals("Юг"));
+        StationsCore.Item station = stations.value[1];
+        check(Arrays.equals(station.field_tags, north.field_tags) && Arrays.equals(station.field_bounds, north.field_bounds));
+        check(Arrays.deepEquals(station.field_packets, north.field_packets));
+        check(station.field_readings[0].field_label.equals("°C") && station.field_readings[0].field_data.length == 5000);
+        for (StationsCore.Item invalid : new StationsCore.Item[]{
+                new StationsCore.Item("", new String[0], north.field_readings, new int[1], north.field_packets),
+                new StationsCore.Item("", new String[65537], north.field_readings, north.field_bounds, north.field_packets),
+                new StationsCore.Item("", new String[]{null}, north.field_readings, north.field_bounds, north.field_packets)}) {
+            try { StationsCore.evaluate(new StationsCore.Item[]{invalid}); throw new AssertionError(); }
+            catch (IllegalArgumentException expected) {}
+        }
+        StationsCore.Item2[] many = new StationsCore.Item2[65536];
+        Arrays.fill(many, new StationsCore.Item2(BigInteger.ZERO, "", new byte[0], 0));
+        StationsCore.Item full = new StationsCore.Item("", south.field_tags, many, south.field_bounds, south.field_packets);
+        try { StationsCore.evaluate(new StationsCore.Item[]{full, full}); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) {}
         GroupsCore.Item[][] groups = {{}, {new GroupsCore.Item(255, "last")}};
         GroupsCore.Item2[] ends = {new GroupsCore.Item2(true, -1), new GroupsCore.Item2(false, 42)};
         GroupsCore.Outcome grouped = GroupsCore.evaluate(groups, ends);

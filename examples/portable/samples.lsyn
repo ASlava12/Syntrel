@@ -6,3 +6,13 @@ struct Sample:
 
 function samples(items: List[Sample]) -> List[Sample]:
     return items
+
+struct Station:
+    name: Text
+    tags: List[Text]
+    readings: List[Sample]
+    bounds: Array[Int[32], 2]
+    packets: List[List[Bytes]]
+
+function stations(items: List[Station]) -> List[Station]:
+    return items

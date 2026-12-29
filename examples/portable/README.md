@@ -100,7 +100,7 @@ if (sum.status == MathCore.OK) println(sum.value)
 python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emulator-5554
 ```
 
-Без `--emulator` тест собирает 27 AAR, проверяет четыре архитектуры
+Без `--emulator` тест собирает 28 AAR, проверяет четыре архитектуры
 в каждом архиве и компилирует Java-клиент без обращения к устройствам.
 Как и в iOS, доступны вычислительные функции без консоли, файлов,
 задач, запуска процессов и TCP. Долгие вызовы выполняйте вне потока UI.
@@ -270,7 +270,47 @@ precondition(result.value?.first?.field_label == "Swift")
 типов генерируются `Item`, `Item2` и далее. Для записей поля идут по имени,
 для кортежей доступны `field_0`, `field_1` и далее. Элемент может содержать
 числа, Bool, Text, Bytes и вложенные структуры с такими полями.
-Если поле самого элемента содержит List или Array, используйте `call`.
+В поля элемента также можно помещать списки и массивы.
+
+### Коллекции внутри элементов
+
+В том же [файле](samples.lsyn) функция `stations` принимает список станций.
+У каждой станции есть имя, метки, показания, две границы и пакеты байтов.
+Можно передать пустой список показаний или пакетов. Границ всегда две.
+
+```sh
+syntrel build-aar examples/portable/samples.lsyn stations StationsCore.aar
+syntrel build-xcframework examples/portable/samples.lsyn stations StationsCore.xcframework
+```
+
+В Kotlin для станции используется `Item`, для показания внутри неё — `Item2`.
+
+```kotlin
+import org.syntrel.StationsCore
+
+val reading = StationsCore.Item2(java.math.BigInteger.TEN, "°C", byteArrayOf(1, 2), -2)
+val station = StationsCore.Item("Север", arrayOf("воздух"), arrayOf(reading),
+                                intArrayOf(-5, 10), emptyArray())
+val result = StationsCore.evaluate(arrayOf(station))
+check(result.status == StationsCore.OK)
+check(result.value.single().field_readings.single().field_value == -2)
+```
+
+В Swift тип вложенного массива выводится из сигнатуры конструктора.
+
+```swift
+import Foundation
+import StationsCore
+
+let reading = StationsCoreItem2(10, "°C", Data([1, 2]), -2)
+let station = StationsCoreItem("Север", ["воздух"], [reading], [-5, 10], [])
+let result = StationsCoreOutcome.evaluate([station])
+precondition(result.status == StationsCore_OK)
+precondition(result.value?.first?.field_readings.first?.field_value == -2)
+```
+
+Проверки размера применяются и внутри станции. Лимит памяти общий для всех
+станций одного вызова. Во время вызова не меняйте переданные массивы.
 
 ### Вложенные коллекции
 
