@@ -574,13 +574,7 @@ extend LengthBuffer:
                 return Ok(None)
             val prefix = self.prefix + chunk[offset:offset + need]
             offset += need
-            var size: UInt[64] = 0
-            for i in range(0 as UInt[64], self.width):
-                val index = if self.little_endian:
-                    self.width - 1 - i
-                else:
-                    i
-                size = size * 256 + (prefix[index] as UInt[64])
+            val size = field_length(prefix, self.little_endian)
             if size > self.max_bytes:
                 return Err(FrameError.TooLong)
             self.prefix = prefix
@@ -590,6 +584,63 @@ extend LengthBuffer:
             self.body = BlockBuffer(0)
             return Ok(Some((payload, next)))
         return Ok(None)
+
+function field_length(borrow prefix: Bytes, little: Bool) -> UInt[64]:
+    val width = prefix.byte_length()
+    var size: UInt[64] = 0
+    for i in range(0 as UInt[64], width):
+        val index = if little:
+            width - 1 - i
+        else:
+            i
+        size = size * 256 + (prefix[index] as UInt[64])
+    return size
+
+public enum TaggedError:
+    InvalidMagic
+    TooLong
+
+## Match a fixed byte signature before each length-prefixed payload.
+public struct TaggedLengthBuffer:
+    module magic: Bytes
+    module var frames: LengthBuffer
+    module var matched: UInt[64] = 0
+
+extend TaggedLengthBuffer:
+    function is_empty(borrow self: Self) -> Bool:
+        return self.matched == 0 and self.frames.is_empty()
+
+    ## Return accepted bytes, including any partial signature, and reset.
+    function take_buffered(inout self: Self) -> Bytes:
+        val prefix = self.magic[:self.matched]
+        self.matched = 0
+        return prefix + self.frames.take_buffered()
+
+    ## On error no bytes from this call have been accepted.
+    function push_at(inout self: Self, chunk: Bytes, start: UInt[64] = 0) -> Result[Option[(Bytes, UInt[64])], TaggedError]:
+        if start >= chunk.byte_length():
+            return Ok(None)
+        var offset = start
+        var matched = self.matched
+        while matched < self.magic.byte_length() and offset < chunk.byte_length():
+            if self.magic[matched] != chunk[offset]:
+                return Err(TaggedError.InvalidMagic)
+            matched += 1
+            offset += 1
+        val result = self.frames.push_at(chunk, offset).map_error(_ => TaggedError.TooLong)?
+        if result.is_some():
+            self.matched = 0
+        else:
+            self.matched = matched
+        return Ok(result)
+
+    ## Return one payload and the unused suffix.
+    function push(inout self: Self, chunk: Bytes) -> Result[Option[(Bytes, Bytes)], TaggedError]:
+        match self.push_at(chunk)?:
+            case None:
+                return Ok(None)
+            case Some((payload, next)):
+                return Ok(Some((payload, chunk[next:])))
 
 ## Binary records with a fixed-width unsigned payload length, big-endian by default.
 public struct LengthPrefixed:
@@ -611,6 +662,19 @@ function length_bytes[T](converted: Result[T, ConversionError], little: Bool) ->
     return Ok(value.to_be_bytes())
 
 extend LengthPrefixed:
+    ## Decode an exact-width length field. Reject values above the payload limit.
+    function decode_length(borrow self: Self, borrow field: Bytes) -> Option[UInt[64]]:
+        if field.byte_length() != self.width:
+            return None
+        val size = field_length(field, self.little_endian)
+        if size > self.max_bytes:
+            return None
+        return Some(size)
+
+    ## Create an independent decoder for records preceded by a fixed byte signature.
+    function tagged(borrow self: Self, magic: Bytes) -> TaggedLengthBuffer:
+        return TaggedLengthBuffer(magic, self.buffer())
+
     ## Encode the payload size alone, checking both max_bytes and the field width.
     function encode_length(borrow self: Self, size: UInt[64]) -> Result[Bytes, FrameError]:
         effects []

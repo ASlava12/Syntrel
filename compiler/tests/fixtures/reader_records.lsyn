@@ -106,6 +106,30 @@ function check_push() -> Result[Unit]:
     assert limited.take_buffered() == b"\x00\x04bad!"
     return Ok(())
 
+function check_tagged() -> Result[Unit]:
+    val format = reader.LengthPrefixed(3, max_bytes = 3, little_endian = true)
+    assert format.decode_length(b"\x03\x00\x00") == Some(3)
+    assert format.decode_length(b"\x04\x00\x00") == None
+    assert format.decode_length(b"\x01\x00") == None
+    assert format.decode_length(b"\x01\x00\x00\x00") == None
+    var buffer = format.tagged(b"\xffK1")
+    assert buffer.push_at(b"skip\xff", 4)? == None
+    assert not buffer.is_empty()
+    assert buffer.push(b"K2") == Err(reader.TaggedError.InvalidMagic)
+    assert buffer.push(b"K1\x04\x00\x00") == Err(reader.TaggedError.TooLong)
+    assert buffer.push(b"K1")? == None
+    assert buffer.push_at(b"abc", ~0)? == None
+    assert buffer.push(b"\x03\x00\x00a")? == None
+    var copy = buffer
+    assert copy.take_buffered() == b"\xffK1\x03\x00\x00a"
+    assert copy.is_empty()
+    assert buffer.push(b"bc! ")? == Some((b"abc", b"! "))
+    assert buffer.is_empty()
+    assert buffer.push(b"\xffK1\x00\x00\x00")? == Some((b"", b""))
+    var plain = format.tagged(b"")
+    assert plain.push(format.encode(b"abc")?)? == Some((b"abc", b""))
+    return Ok(())
+
 function check_lengths() -> Result[Unit]:
     var src = Feed([b"\x00\x00\x00\x01a"])
     var rows = reader.LengthPrefixed()
@@ -168,6 +192,7 @@ function main() -> Result[Unit]:
     check_lengths()?
     check_encoding()?
     check_push()?
+    check_tagged()?
     assert reader.records(b"") == Err(FrameError.EmptySeparator)
     assert reader.records(b"::", max_bytes = 1) == Err(FrameError.TooLong)
     var src = Feed([b"one\r", b"\ntwo\r\n\r\n", b"tail"], fail_at = 2)

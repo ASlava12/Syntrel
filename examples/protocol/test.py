@@ -16,7 +16,7 @@ def literal(data):
 
 
 def exercise(tmp, generator, fmt, magic, limit):
-    width = int(fmt[1:3]) // 8
+    width = 1 if fmt == "u8" else int(fmt[1:3]) // 8
     order = "big" if fmt.endswith("be") else "little"
 
     def header(n):
@@ -25,6 +25,18 @@ def exercise(tmp, generator, fmt, magic, limit):
     spec = tmp / "contract.json"
     spec.write_text(json.dumps(dict(length=fmt, magic=magic, max_payload=limit)))
     (tmp / "wire.lsyn").write_bytes(subprocess.check_output([generator, spec]))
+    checks = ""
+    if limit < (1 << (width * 8)) - 1:
+        checks += f"""
+    var capped = wire.Decoder({limit + 1})
+    assert capped.push({header(limit + 1)}) == Err(wire.Fault.TooLarge)
+    assert wire.length({header(limit + 1)}) == Err(wire.Fault.TooLarge)
+"""
+    if magic:
+        checks += """
+    var invalid = wire.Decoder()
+    assert invalid.push(b"!") == Err(wire.Fault.Invalid)
+"""
     main = tmp / "check.lsyn"
     main.write_text(f'''import wire
 
@@ -44,11 +56,19 @@ function main() -> Result[ExitStatus, ConsoleError]:
             assert decoder.push(packet[i:j]) == Ok(None)
             assert decoder.push(packet[j:] + tail) == Ok(Some((payload, tail)))
             assert decoder.push(tail) == Ok(Some((b"", b"")))
+    assert decoder.is_empty()
+    val both = b"xx" + packet + tail
+    val next = 2 + packet.byte_length()
+    assert decoder.push_at(both, 2) == Ok(Some((payload, next)))
+    assert decoder.push_at(both, next) == Ok(Some((b"", both.byte_length())))
+    assert decoder.is_empty()
+{checks}
     var small = wire.Decoder(4)
     assert small.push({header(5)}) == Err(wire.Fault.TooLarge)
     return Ok(ExitStatus(0))
 ''')
     subprocess.run([cli, "start", main], check=True)
+    subprocess.run([cli, "start-jit", main], check=True)
     subprocess.run([cli, "build", "-O2", main, tmp / "check"], check=True)
     subprocess.run([tmp / "check"], check=True)
 
@@ -97,6 +117,10 @@ function main() -> Result[ExitStatus, ConsoleError]:
         assert wire.decode(packet[:i]) == Err(wire.Fault.Invalid)
         assert decoder.push_message(packet[:i]) == Ok(None)
         assert decoder.push_message(packet[i:] + packet) == Ok(Some((expected, packet)))
+    val joined = packet + packet
+    assert decoder.push_message_at(joined) == Ok(Some((expected, packet.byte_length())))
+    assert decoder.push_message_at(joined, packet.byte_length()) == Ok(Some((expected, joined.byte_length())))
+    assert decoder.is_empty()
     assert decoder.push_message(b"T1\\x00\\x00\\x00\\x01x" + packet) == Err(wire.Fault.Invalid)
     val empty = wire.Message(0, 0, 0, "", b"")
     assert wire.decode_body({literal(bytes(13))}) == Some(empty)
@@ -182,6 +206,16 @@ function main() -> Result[ExitStatus, ConsoleError]:
     for fmt in ["u16be", "u16le", "u32be", "u32le"]:
         exercise(tmp, generator, fmt, "" if fmt.endswith("le") else "KV1",
                  65535 if "16" in fmt else 4294967295)
+
+    exercise(tmp, generator, "u8", "M", 254)
+    for bits in (24, 40, 48, 56, 64):
+        for order in ("be", "le"):
+            exercise(tmp, generator, f"u{bits}{order}", "T1", (1 << bits) - 2)
+    for bits in (8, 24, 40, 48, 56):
+        fmt = "u8" if bits == 8 else f"u{bits}le"
+        path.write_text(json.dumps(dict(magic="", length=fmt, max_payload=1 << bits)))
+        result = subprocess.run([generator, path], capture_output=True)
+        assert result.returncode == 2 and b"does not fit" in result.stderr and not result.stdout
 
     typed(tmp, generator)
     field = dict(name="id", kind="u16be")
