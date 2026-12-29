@@ -31,6 +31,29 @@ Value run(std::string_view text,std::vector<Value> args={}) {
 }
 void source() {
     {
+        auto rows=[](std::string_view item) {
+            std::string source="function main() -> List[(Int, (Int, Text))]:\n    return [";
+            for (int i=0;i<256;++i) {
+                if (i) source+=", ";
+                source+=item;
+            }
+            return source+"]\n";
+        };
+        auto packed=compile(rows(R"((128, (-128, "x")))"));
+        const auto& code=packed.function("main").blocks.front().instructions;
+        check(code.size()==1 && code.front().op==Op::Constant &&
+              code.front().literal->items().size()==256,"pack nested tuple rows into one constant");
+        ExecutionLimits narrow;
+        narrow.bigint_bits=8;
+        rejects("E_LIMIT",[&]{interpret(packed,"main",{},narrow);});
+        // -128 fits eight signed bits, but evaluating its operand 128 requires nine.
+        auto signed_rows=compile(rows(R"((0, (-128, "x")))"));
+        rejects("E_LIMIT",[&]{interpret(signed_rows,"main",{},narrow);});
+        narrow.bigint_bits=9;
+        check(interpret(signed_rows,"main",{},narrow).items().size()==256,"preserve signed operand budget");
+    }
+
+    {
         std::vector<std::string> locals;
         std::vector<std::size_t> readers;
         check(frontend::completion_site("with val (a, (_, b)) = Trace():\n    with val c = Trace():\n        c.",locals,readers,{})

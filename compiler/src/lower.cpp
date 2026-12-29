@@ -846,6 +846,44 @@ private:
         state_=std::move(*join);
         return result;
     }
+    // Only structural tuples and literal leaves may bypass expression
+    // evaluation. In particular constructors can run checks or defaults.
+    std::optional<Value> packed_item(const Expression& e,unsigned& operand_bits) {
+        stack_.check();
+        if (e.kind==ExprKind::Literal) return *e.literal;
+        if (e.kind==ExprKind::Neg && e.type.is_big_integer() &&
+            e.args[0].kind==ExprKind::Literal && e.args[0].type.is_big_integer()) {
+            const auto& bits=e.args[0].literal->bits;
+            if (bits.isNegative()) return {};
+            // A positive power of two needs one more signed bit than
+            // its negative. Do not elide the operand's width check.
+            operand_bits=std::max(operand_bits,bits.getBitWidth());
+            return Value::big_integer(-bits);
+        }
+        if (e.kind!=ExprKind::Tuple) return {};
+        std::vector<Value> fields;
+        fields.reserve(e.args.size());
+        for (const auto& field:e.args) {
+            auto value=packed_item(field,operand_bits);
+            if (!value) return {};
+            fields.push_back(std::move(*value));
+        }
+        return Value::product(e.type,std::move(fields));
+    }
+    std::optional<Value> packed_sequence(const Expression& e) {
+        unsigned operand_bits=0;
+        std::vector<Value> values;
+        values.reserve(e.args.size());
+        for (const auto& item:e.args) {
+            auto value=packed_item(item,operand_bits);
+            if (!value) return {};
+            values.push_back(std::move(*value));
+        }
+        auto packed=e.type.is_array()?Value::array(e.type,std::move(values)):
+                                      Value::list(e.type,std::move(values));
+        if (packed.resources().max_bits<operand_bits) return {};
+        return packed;
+    }
     Slot expr(const Expression& e) {
         stack_.check();
         switch (e.kind) {
@@ -1004,13 +1042,8 @@ private:
             // computations that can fail or references to mutable locals.
             const bool large_array=e.kind==ExprKind::Array && e.type.indirect_array();
             const bool large_list=e.kind==ExprKind::List && e.args.size()>=256;
-            if ((large_array || large_list) &&
-                std::all_of(e.args.begin(),e.args.end(),[](const auto& arg){return arg.kind==ExprKind::Literal;})) {
-                std::vector<Value> values;
-                values.reserve(e.args.size());
-                for (const auto& arg:e.args) values.push_back(*arg.literal);
-                return literal(large_array?Value::array(e.type,std::move(values)):
-                                           Value::list(e.type,std::move(values)),e.span);
+            if (large_array || large_list) {
+                if (auto packed=packed_sequence(e)) return literal(std::move(*packed),e.span);
             }
             std::vector<Slot> args;
             for (const auto& arg:e.args) args.push_back(argument_value(arg,args));

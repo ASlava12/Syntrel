@@ -186,6 +186,37 @@ assert roundtrip == Some(big)
         for mode in ("run", "jit"):
             run(mode, src, "last", expected=f"{count-1}\n")
 
+    # Nested literal rows share the packed constant path for lists and arrays.
+    rows = ', '.join(f'({i}, ({-i}, "ключ{i}"))' for i in range(2048))
+    src.write_text(f"""val rows = [{rows}]
+val fixed = Array({rows})
+assert rows.length() == 2048
+for i in [0, 1, 255, 256, 1024, 2047]:
+    assert rows[i] == (i, (-i, f"ключ{{i}}"))
+    assert fixed[i] == rows[i]
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+        run(mode, "--list-elements", "2047", src, error="error[E_LIMIT]")
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+
+    # A nonliteral leaf late in the sequence keeps all calls in source order.
+    items = ["(0, 0)"] * 254 + ["(1, mark(inout log, 1))", "(2, mark(inout log, 2))"]
+    src.write_text("""function mark(inout log: List[Int], n: Int) -> Int:
+    log.append(n)
+    return n
+
+var log: List[Int] = []
+val rows = [""" + ", ".join(items) + """]
+assert log == [1, 2]
+assert rows[255] == (2, 2)
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+
     # Check exact CLI round trips, including elements with variable wire size.
     for elem, item in [("UInt[8]", "37"), ("Int", "-22"), ("Text", '"cat"'),
                        ("List[Int]", "[11]"), ("Array[Int, 2]", "Array(1, 2)")]:
