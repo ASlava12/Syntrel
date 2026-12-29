@@ -810,6 +810,15 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         if (element.is_signed()) fill(llvm::APInt::getAllOnes(width));
         if (element.is_fixed_integer())
             fill(element.is_signed()?llvm::APInt::getSignedMaxValue(width):llvm::APInt::getMaxValue(width));
+        // Uniform arrays cannot expose a read from the wrong position.
+        if (type.extent>1) {
+            std::vector<Value> ramp;
+            for (unsigned i=0;i<type.extent;++i) {
+                llvm::APInt bits(width,i);
+                ramp.push_back(element.is_big_integer()?Value::big_integer(bits):Value::integer(element,bits));
+            }
+            samples.push_back(Value::array(type,std::move(ramp)));
+        }
         return samples;
     }
     if (type.bits>4096) return {};
@@ -898,6 +907,29 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
             }
         }
         if (!attempt(diagonal)) return;
+    }
+    // Exercise nonuniform contents together with distinct positions.
+    // The pair sweep alone can miss a swap with a third untouched index.
+    if (std::any_of(f.parameters.begin(),f.parameters.end(),[](const auto& p){return p.type.is_array();})) {
+        // Try varying each length or position against small equal
+        // offsets, e.g. a two-element copy observed at position one.
+        for (std::size_t axis=0;axis<samples.size();++axis) {
+            if (!f.parameters[axis].type.is_integer()) continue;
+            Row row(samples.size());
+            for (std::size_t j=0;j<samples.size();++j)
+                row[j]=f.parameters[j].type.is_array()?samples[j].size()-1:1%samples[j].size();
+            for (std::size_t k=0;k<4 && k<samples[axis].size();++k) {
+                row[axis]=k;
+                if (!attempt(row)) return;
+            }
+        }
+        for (unsigned offset=0;offset<4;++offset) {
+            Row row(samples.size());
+            unsigned next=offset;
+            for (std::size_t j=0;j<samples.size();++j)
+                row[j]=f.parameters[j].type.is_array()?samples[j].size()-1:next++%samples[j].size();
+            if (!attempt(row)) return;
+        }
     }
     // A one-element interval at a machine boundary needs two adjacent
     // endpoints and a nonzero length. Probe it before the pair sweep.

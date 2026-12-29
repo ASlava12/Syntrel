@@ -619,6 +619,95 @@ function count(n: UInt[32]) -> UInt[32]:
     check(opaque, "read_at", "E_PROOF_UNKNOWN")
     check(opaque.replace("!= 42", "== 0"), "read_at", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    swap = """function swap(data: Array[UInt[8], 8], i: Int, j: Int, k: Int) -> Array[UInt[8], 8]:
+    requires 0 <= i and i < 8
+    requires 0 <= j and j < 8
+    requires 0 <= k and k < 8
+    requires i != j
+    requires k != i and k != j
+    ensures result[i] == data[j]
+    ensures result[j] == data[i]
+    ensures result[k] == data[k]
+    var out = data
+    out[i] = data[j]
+    out[j] = data[i]
+    return out
+"""
+    check(swap, "swap", "PROVED", "and MIR contracts")
+    twice = """function set_at(data: Array[Int, 8], idx: Int, x: Int) -> Array[Int, 8]:
+    requires idx >= 0 and idx < 8
+    ensures result[idx] == x
+    var out = data
+    out[idx] = x
+    return out
+
+function twice(data: Array[Int, 8], i: Int, j: Int, x: Int) -> Array[Int, 8]:
+    requires 0 <= i and i < 8
+    requires i == j
+    ensures result[i] == x + 1
+    return set_at(set_at(data, i, x), j, x + 1)
+"""
+    check(twice, "twice", "PROVED", "and MIR contracts")
+    observed = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
+    requires src <= source.length()
+    requires dst <= target.length()
+    requires size <= source.length() - src
+    requires size <= target.length() - dst
+    requires pos < size
+    ensures result[dst + pos] == source[src + pos]
+    var out = target
+    for i in range(size):
+        out[dst + i] = source[src + i]
+    return out
+"""
+    check(observed, "copy_block", "PROVED", "and MIR contracts")
+    whole = """function copy_bytes(source: Array[UInt[8], 4096], target: Array[UInt[8], 4096]) -> Array[UInt[8], 4096]:
+    ensures result == source
+    var out = target
+    for i in range(source.length()):
+        out[i] = source[i]
+    return out
+"""
+    check(whole, "copy_bytes", "PROVED", "and MIR contracts")
+    check(swap.replace("out[j] = data", "out[j] = out"), "swap", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(swap.replace("    requires k != i and k != j\n", ""), "swap", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(twice.replace("requires i == j", "requires 0 <= j and j < 8"),
+          "twice", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(copy_block.replace("    return out", "        assert out[dst + i] == source[src + i]\n    return out"),
+          "copy_block", "PROVED")
+    outside = observed.replace("result[dst + pos] == source[src + pos]", "result[pos] == target[pos]")
+    for condition in ("pos < dst", "pos >= dst + size and pos < 12"):
+        check(outside.replace("pos < size", condition), "copy_block", "PROVED")
+    check(outside.replace("pos < size", "pos <= dst and pos < 12"),
+          "copy_block", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    for wrong in (observed.replace("source[src + i]", "source[src]"),
+                  observed.replace("out[dst + i]", "out[dst]"),
+                  observed.replace("source[src + i]", "out[dst + i]"),
+                  observed.replace("    return out", "        out[dst + i] = 0\n    return out")):
+        check(wrong, "copy_block", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(reverse.replace("var out", "ensures result[0] == data[4095]\n    var out"), "reverse", "PROVED")
+    check(whole.replace("source[i]", "source[4095 - i]"), "copy_bytes", "E_PROOF_UNKNOWN")
+    small = whole.replace("4096", "8")
+    check(small.replace("[i]", "[7 - i]"), "copy_bytes", "PROVED")
+    unchanged = small.replace("result == source", "result == target")
+    for store in ("out[i] = out[i]", "out[0] = target[7 - i]", "out[0] = target[0]"):
+        check(unchanged.replace("out[i] = source[i]", store), "copy_bytes", "PROVED")
+    check(unchanged.replace("out[i] = source[i]", "out[0] = target[i]"),
+          "copy_bytes", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    last = small.replace("result == source", "result[0] == source[7]").replace("out[i]", "out[0]")
+    check(last, "copy_bytes", "PROVED")
+    check(last.replace("range(source.length())", "range(0)"), "copy_bytes", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(small.replace("result == source", "result[5] == source[0]").replace("source[i]", "source[0]"),
+          "copy_bytes", "PROVED")
+    for wrong in (small.replace("source[i]", "source[7 - i]"),
+                  small.replace("range(source.length())", "range(source.length() - 1)"),
+                  small.replace("out[i] = source[i]", "out[i] = out[i]"),
+                  small.replace("result == source", "result == target")):
+        check(wrong, "copy_bytes", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # Two unseen values may coincide. Different origins cannot prove inequality.
+    check(read_at.replace("return data", "ensures result != data[0]\n    return data"),
+          "read_at", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
     requires low >= 0

@@ -354,6 +354,10 @@ struct Symbol {
     Poly value; // integer, comparison difference, or cursor position
     Poly stop{};
     int stride=0;
+    // A version names an immutable array, or the source of a read.
+    // Different names never imply different contents.
+    unsigned version=0;
+    Poly position{};
     bool operator==(const Symbol&) const = default;
 };
 using State=std::map<Reg,Symbol>;
@@ -383,9 +387,17 @@ class Induction:Ring {
     Bounds bounds;
     bool ensured=false;
     const bool array_bounds;
-    static Symbol array(const Type& type) {
+    struct Write {
+        unsigned previous;
+        Symbol index,element;
+        std::optional<Poly> length{};
+        int direction=0;
+    };
+    unsigned serial=0;
+    std::map<unsigned,Write> writes;
+    Symbol array(const Type& type) {
         need(type.is_array() && type.sequence_element().is_integer());
-        return {Kind::Array,constant(Int(width,type.extent))};
+        return {Kind::Array,constant(Int(width,type.extent)),{},0,++serial};
     }
     const Block& jump(const Block& b) const {
         need(b.exit.kind==ExitKind::Jump);
@@ -444,6 +456,54 @@ class Induction:Ring {
                 if (bounds.implies(sub(rest,row))) return true;
         }
         return !bounds.affine.empty() && LinearSystem(*this).implies(bounds.constraints,facts,goal);
+    }
+    bool same_position(const Poly& x,const Poly& y,Phase phase,const Symbol* guard) {
+        return x==y || (nonnegative(sub(x,y),phase,guard) && nonnegative(sub(y,x),phase,guard));
+    }
+    Symbol read(unsigned version,const Symbol& index,const Type& type,Phase phase,const Symbol* guard) {
+        // Walk newest first. An unresolved alias hides all earlier writes.
+        // Keep the unresolved version so a repeated read is still congruent.
+        while (writes.contains(version)) {
+            need(fuel);
+            --fuel;
+            const auto& w=writes.at(version);
+            if (w.length) {
+                if (index.kind!=Kind::Integer) break;
+                auto offset=sub(index.value,w.index.value);
+                auto remaining=sub(*w.length,offset);
+                if (nonnegative(offset,phase,guard) &&
+                    nonnegative(sub(remaining,number(1)),phase,guard)) {
+                    Symbol result=w.element;
+                    if (w.direction) result.position=add(result.position,offset,w.direction<0);
+                    return result;
+                }
+                if (!nonnegative(sub(w.index.value,add(index.value,number(1))),phase,guard) &&
+                    !nonnegative(sub(offset,*w.length),phase,guard)) break;
+                version=w.previous;
+                continue;
+            }
+            if (index==w.index) return w.element;
+            if (index.kind!=Kind::Integer || w.index.kind!=Kind::Integer) break;
+            const auto& x=index.value;
+            const auto& y=w.index.value;
+            if (same_position(x,y,phase,guard)) return w.element;
+            if (!nonnegative(sub(sub(x,y),number(1)),phase,guard) &&
+                !nonnegative(sub(sub(y,x),number(1)),phase,guard)) break;
+            version=w.previous;
+        }
+        Symbol value{Kind::Element,{}};
+        if (type.is_fixed_integer() && type.bits<=width-2) {
+            auto [min,max]=limits(type);
+            value={Kind::Interval,std::move(min),std::move(max)};
+        }
+        if (index.kind==Kind::Integer) {
+            value.version=version;
+            value.position=index.value;
+        } else {
+            // An interval does not uniquely identify a position.
+            value.version=++serial;
+        }
+        return value;
     }
     Symbol arithmetic(const Type& type,Poly result,Phase phase,const Symbol* guard) {
         if (!type.is_big_integer()) {
@@ -532,14 +592,19 @@ class Induction:Ring {
                 const auto& high=interval?index.stop:low;
                 need(nonnegative(low,phase,guard));
                 need(nonnegative(sub(sub(a.value,high),number(1)),phase,guard));
-                // No two reads are assumed equal. A fixed-width element
-                // can serve as an index only if its entire type fits.
                 if (op==Op::CheckIndex) put(index);
-                else if (op==Op::ReplaceIndex) put(a);
-                else if (inst.result.type.is_fixed_integer() && inst.result.type.bits<=width-2) {
-                    auto [min,max]=limits(inst.result.type);
-                    put({Kind::Interval,std::move(min),std::move(max)});
-                } else put({Kind::Element,{}});
+                else if (op==Op::ReplaceIndex) {
+                    const auto& element=get(state,inst.operands[2]);
+                    if (index.kind==Kind::Integer && element.version==a.version &&
+                        element.position==index.value) {
+                        put(a);
+                        continue;
+                    }
+                    Symbol updated=a;
+                    updated.version=++serial;
+                    writes.emplace(updated.version,Write{a.version,index,element});
+                    put(std::move(updated));
+                } else put(read(a.version,index,inst.result.type,phase,guard));
             } else if (op==Op::IsVariant) {
                 need(phase==Phase::Header && a.kind==Kind::Next && inst.index==1);
                 put({Kind::Present,a.value,a.stop,a.stride});
@@ -572,6 +637,15 @@ class Induction:Ring {
                 put(arithmetic(inst.result.type,sub({},integer(a)),phase,guard));
             } else {
                 need(inst.literal || inst.operands.size()==2);
+                if ((op==Op::Equal || op==Op::NotEqual) &&
+                    (a.kind==Kind::Array || a.kind==Kind::Element || a.kind==Kind::Interval)) {
+                    need(!inst.literal);
+                    const auto& b=get(state,inst.operands[1]);
+                    need(a.kind==b.kind && a.version && a.version==b.version &&
+                         same_position(a.position,b.position,phase,guard));
+                    put({Kind::Order,number(op==Op::Equal)});
+                    continue;
+                }
                 const auto& lhs=integer(a);
                 auto rhs=inst.literal?literal(*inst.literal):integer(get(state,inst.operands[1]));
                 if (is_ordering(op)) {
@@ -595,6 +669,83 @@ class Induction:Ring {
         return test.stride==1?sub(test.stop,test.value):sub(test.value,test.stop);
     }
 
+    // A single store at base +/- k writes each position exactly once.
+    // A fixed destination keeps only the last write of a nonempty loop.
+    // Only immutable input arrays can supply the copied elements.
+    void summarize_copy(const State& start,const State& before,const State& next,
+                        const Poly& count,const Poly& k,State& done) {
+        auto independent=[&](const Poly& p) {
+            for (const auto& [term,_]:p)
+                if (std::find(term.begin(),term.end(),fn.parameters.size())!=term.end()) return false;
+            return true;
+        };
+        auto stride=[&](Poly& p) -> std::optional<int> {
+            if (independent(p)) return 0;
+            for (int step:{1,-1}) {
+                auto base=add(p,k,step>0);
+                if (independent(base)) {
+                    p=std::move(base);
+                    return step;
+                }
+            }
+            return std::nullopt;
+        };
+        // The frontend also threads unmodified parameters through the
+        // header. Recover their entry identities only for exact self-edges.
+        std::map<unsigned,unsigned> stable;
+        for (const auto& [id,s]:before) {
+            if (s.kind!=Kind::Array || s.version!=get(next,id).version) continue;
+            auto original=get(start,id).version;
+            stable.emplace(s.version,original);
+            done.at(id).version=original;
+        }
+        for (auto& [id,s]:done) {
+            if (s.kind!=Kind::Array || inputs.contains(id)) continue;
+            auto it=writes.find(get(next,id).version);
+            if (it==writes.end()) continue;
+            auto w=it->second;
+            if (w.previous!=get(before,id).version || w.index.kind!=Kind::Integer ||
+                (w.element.kind!=Kind::Element && w.element.kind!=Kind::Interval)) continue;
+            auto source=stable.find(w.element.version);
+            if (source==stable.end()) continue;
+            w.element.version=source->second;
+            auto input=std::find_if(inputs.begin(),inputs.end(),[&](const auto& entry) {
+                return entry.second.kind==Kind::Array && entry.second.version==w.element.version;
+            });
+            if (input==inputs.end()) continue;
+            auto& base=w.index.value;
+            auto& origin=w.element.position;
+            auto dst=stride(base),src=stride(origin);
+            if (!dst || !src) continue;
+            w.length=count;
+            w.direction=(*src)*(*dst);
+            if (*dst<=0) {
+                // Normalize to increasing destination order. Position zero
+                // of that interval was written by iteration count-1.
+                auto last=sub(count,number(1));
+                if (*dst<0) base=sub(base,last);
+                else {
+                    if (!nonnegative(last,Phase::Exit,nullptr)) continue;
+                    w.length=number(1);
+                }
+                if (*src) origin=add(origin,last,*src<0);
+            }
+            w.previous=get(start,id).version;
+            if (w.previous==w.element.version && origin==base &&
+                (w.direction==1 || *w.length==number(1))) {
+                s.version=w.previous;
+                continue;
+            }
+            // A forward copy covering both arrays is extensionally
+            // identical to its source, including for whole-array ensures.
+            if (w.direction==1 && origin.empty() && base.empty() && *w.length==s.value &&
+                input->second.value==s.value) {
+                s.version=w.element.version;
+                continue;
+            }
+            writes.emplace(s.version,std::move(w));
+        }
+    }
     void loop(const Block& header,const State& start) {
         const auto& body=fn.blocks[header.exit.edges[0].target];
         const auto& done=fn.blocks[header.exit.edges[1].target];
@@ -623,7 +774,9 @@ class Induction:Ring {
                 const auto& c=get(second,id);
                 if (s.kind==Kind::Array) {
                     // The loop invariant records only the immutable extent.
-                    need(s==b && s==c);
+                    need(b.kind==Kind::Array && c.kind==Kind::Array &&
+                         s.value==b.value && s.value==c.value);
+                    if (!inputs.contains(id)) s.version=++serial;
                     continue;
                 }
                 need(s.kind==Kind::Integer || s.kind==Kind::Cursor);
@@ -639,9 +792,17 @@ class Induction:Ring {
         };
         const auto k=variable(fn.parameters.size());
         Poly gap;
-        need(candidate({})==start);
-        auto next=step(candidate(k),gap);
-        need(next==candidate(add(k,number(1))));
+        auto matches=[&](State actual,const State& expected) {
+            // Forget contents of every loop-carried array, including aliases
+            // of inputs. The original immutable parameters keep their names.
+            for (auto& [id,s]:actual)
+                if (s.kind==Kind::Array && !inputs.contains(id)) s.version=get(expected,id).version;
+            need(actual==expected);
+        };
+        matches(start,candidate({}));
+        auto before=candidate(k);
+        auto next=step(before,gap);
+        matches(next,candidate(add(k,number(1))));
         // The guard is exactly count-k > 0. Thus the first failing
         // iteration is max(0,count), even for an initially empty loop.
         need(gap==sub(count,k));
@@ -656,8 +817,11 @@ class Induction:Ring {
             }
             need(ensured || array_bounds);
         };
-        finish(candidate(count));
-        if (!nonnegative(count,Phase::Exit,nullptr)) finish(start);
+        auto done_state=candidate(count);
+        bool forward=nonnegative(count,Phase::Exit,nullptr);
+        if (array_bounds && forward) summarize_copy(start,before,next,count,k,done_state);
+        finish(std::move(done_state));
+        if (!forward) finish(start);
     }
     // Root requires keep only the true paths. A branch must cover both
     // outcomes, including the two possible signs of a nonzero difference.

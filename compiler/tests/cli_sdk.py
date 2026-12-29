@@ -232,6 +232,15 @@ def smoke(root, work):
     assert run(cli, "run", copy_source, "copy_block", *args).stdout.strip().endswith(b", 6, 7, 8)")
     copy_source.write_text(copy_block.replace("src + i]", "src + i + 1]"), encoding="utf-8")
     assert b"E_INDEX" in run(cli, "prove", copy_source, "copy_block", status=1).stderr
+    checked = copy_block.replace("    return out", "        assert out[dst + i] == source[src + i]\n    return out")
+    copy_source.write_text(checked, encoding="utf-8")
+    assert b"and MIR contracts" in run(cli, "prove", copy_source, "copy_block").stdout
+    whole = re.search(r"^```text\n(function copy_bytes\(source: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    whole_source = work / "copy_bytes.lsyn"
+    whole_source.write_text(whole, encoding="utf-8")
+    assert b"and MIR contracts" in run(cli, "prove", whole_source, "copy_bytes").stdout
+    whole_source.write_text(whole.replace("source[i]", "source[7 - i]"), encoding="utf-8")
+    assert b"E_POSTCONDITION" in run(cli, "prove", whole_source, "copy_bytes", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
