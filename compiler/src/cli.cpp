@@ -2811,7 +2811,8 @@ int main(int argc,char** argv) {
                     if (--remaining) std::cout<<(remaining==1?" or ":", ");
                 }
                 std::cout<<(*header->widths.rbegin()==1?" byte":" bytes");
-                if (header->list_tail) std::cout<<" + counted list + optional counted record";
+                if (header->bounded_records) std::cout<<" + payload + bounded record list + optional record";
+                else if (header->list_tail) std::cout<<" + counted list + optional counted record";
                 else if (header->switched) std::cout<<" + tagged payload";
                 else if (header->child) std::cout<<" + optional field + required field";
                 else if (header->rest) std::cout<<" + rest";
@@ -2835,6 +2836,7 @@ int main(int argc,char** argv) {
                          <<(header->subtracts?", length underflow":"")
                          <<(header->list_tail?", count mismatch, independent list offsets":"")
                          <<(header->list_count>1?", independent list offsets":"")
+                         <<(header->bounded_records?", shared count, record signatures, record length overflow":"")
                          <<(header->nested_switch?", nested record boundaries":"")
                          <<(header->prefix_integer?", prefix integer, overflow rejection":header->groups?", canonical ULEB128, overflow rejection":"")
                          <<(header->extensions?", canonical extensions":"")

@@ -19,7 +19,7 @@ for source, names in {
     "protocol/standards/mqtt": "Header Packet",
     "protocol/native": "Telemetry",
     "protocol/header_bench": "Record",
-    "protocol/header_nested": "Item Meta",
+    "protocol/header_nested": "Item Meta Envelope",
     "protocol/read_frames": "Packet",
     "protocol/standards/arp": "Packet",
     "protocol/standards/dhcpv6": "Header RelayHeader DhcpOption",
@@ -42,6 +42,10 @@ for source, names in {
         if source.endswith("/rtp") and name == "Header":
             assert b"independent list offsets, conditional presence" in result, result
             assert b"count overflow, count mismatch" in result, result
+        if name == "Envelope":
+            assert b"6 bytes + payload + bounded record list + optional record" in result, result
+            assert b"shared count, record signatures, record length overflow" in result, result
+            assert b"arbitrary start and read budget, frame boundary, body budget" in result, result
         if name == "Batch":
             assert b"8 bytes + payload + 2 counted lists" in result, result
             assert b"independent list offsets, UTF-8 error offset" in result, result
@@ -708,3 +712,94 @@ function main():
 ''')
     subprocess.run([cli, "build", "-O2", src, app], check=True)
     subprocess.run([app], check=True)
+
+    # Compare each cut and budget against an independent field cursor.
+    # A header limit covers the prefix and records, a frame limit only the body.
+    def envelope_status(raw, budget, frame):
+        pos = 0
+
+        def take(size):
+            nonlocal pos
+            pos += size
+            if not frame and pos > budget:
+                raise ValueError(b"L")
+            if pos > len(raw):
+                raise ValueError(b"?")
+            return raw[pos - size:pos]
+
+        try:
+            total = int.from_bytes(take(2), "big")
+            count = take(1)[0] & 3
+            take(3)
+            take(count)
+            if not frame and budget - pos < count:
+                return b"L"
+            for _ in range(count + (count == 3)):
+                if take(1) != b"I":
+                    return b"M"
+                take(take(1)[0])
+            if frame:
+                if total < pos:
+                    return b"X"
+                if total - pos > budget:
+                    return b"L"
+                take(total - pos)
+            return b"S" + (1 + pos).to_bytes(8, "big")
+        except ValueError as error:
+            return error.args[0]
+
+    samples = []
+    for count in range(4):
+        prefix = bytes([0xbc + count]) + b"ABC" + b"xyz"[:count]
+        for field in (b"I\x03abc", b"I\0", b"I\x01z", b"I\x02hi")[:count + (count == 3)]:
+            samples.append(b"\x00\x01" + prefix + b"!")
+            prefix += field
+        for total in (1, len(prefix) + 2, len(prefix) + 5, 65535):
+            samples.append(total.to_bytes(2, "big") + prefix + b"abc!")
+    expected = bytearray()
+    for sample in samples:
+        for stop in range(len(sample) + 1):
+            for budget in range(len(sample) + 2):
+                for frame in (False, True):
+                    expected.extend(envelope_status(sample[:stop], budget, frame))
+    literals = ", ".join('b"' + ''.join(f'\\x{b:02x}' for b in sample) + '"' for sample in samples)
+    driver = r'''function outcome(raw: Bytes, budget: UInt[64]) -> Bytes:
+    val header = match scan_Envelope(raw, 1, budget):
+        case Ok(Some((value, end))):
+            assert encode_Envelope(value) == Some(raw[1:end])
+            b"S" + end.to_be_bytes()
+        case Ok(None):
+            b"?"
+        case Err(EnvelopeReadError.TooLarge):
+            b"L"
+        case Err(EnvelopeReadError.BadMagic):
+            b"M"
+        case _:
+            b"!"
+    match scan_frame_Envelope(raw, 1, budget):
+        case Ok(Some((value, body, end))):
+            assert encode_Envelope(value).value_or(b"") + body == raw[1:end]
+            return header + b"S" + end.to_be_bytes()
+        case Ok(None):
+            return header + b"?"
+        case Err(EnvelopeReadError.TooLarge):
+            return header + b"L"
+        case Err(EnvelopeReadError.BadMagic):
+            return header + b"M"
+        case Err(EnvelopeReadError.InvalidSize):
+            return header + b"X"
+        case _:
+            return header + b"!"
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for sample in [SAMPLES]:
+        val raw = b"!" + sample
+        for stop in range(1 as UInt[64], raw.byte_length() + 1):
+            for budget in range(0 as UInt[64], raw.byte_length() + 1):
+                stdout.write_bytes(outcome(raw[:stop], budget))?
+    return Ok(ExitStatus(0))
+'''
+    src.write_text(schema + driver.replace("SAMPLES", literals))
+    subprocess.run([cli, "build", "-O2", src, app], check=True)
+    assert subprocess.check_output([app]) == expected

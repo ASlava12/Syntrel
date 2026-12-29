@@ -38,6 +38,19 @@ with tempfile.TemporaryDirectory() as work:
           "packet", "E_COUNTEREXAMPLE", "E_ASSERT")
     check(nested.replace("<= 255", "<= 256"), "packet", "E_PROOF_UNKNOWN")
     base = nested.split("function packet(")[0]
+    # Exercise the schema recognizer independently of the example names,
+    # including a conditional record after an empty list.
+    alternate = (base.replace("Envelope", "Frame").replace("Meta", "Prefix").replace("Item", "Label")
+                 .replace("meta", "head").replace("UInt[6]", "UInt[7]").replace("UInt[2]", "UInt[1]")
+                 .replace("head.n, 3", "head.n, 0").replace("WIDTH + 1", "5")
+                 .replace('b"I"', r'b"\xff"').replace("    total:", "    @little_endian\n    total:"))
+    check(alternate, "Frame", "PROVED", "8 bytes + payload + bounded record list")
+    check(base.replace('b"I"', r'b"\x00"').replace("meta.n, 3", "meta.n, 2"),
+          "Envelope", "PROVED", "shared count")
+    for unsupported in (base.replace("UInt[6]", "UInt[5]").replace("UInt[2]", "UInt[3]"),
+                        base.replace("meta.n, 3", "meta.flags, 3"), base.replace('b"I"', 'b"XY"'),
+                        base.replace("UInt[8])", "UInt[16])")):
+        check(unsupported, "Envelope", "E_PROOF_UNKNOWN")
     # Before the first record, either the fixed metadata or data is short.
     for condition in [f"data.byte_length() == {i}" for i in range(6)] + [
             "data.byte_length() >= 6\n    requires data.byte_length() < 6 + ((data[2] & 3) as UInt[64])"]:
