@@ -163,6 +163,12 @@ def smoke(root, work):
     distance_source.write_text(distance.replace("gap(b, a)", "gap(a, b)"), encoding="utf-8")
     failure = run(cli, "prove", distance_source, "distance", status=1).stderr
     assert b"(0, 1): E_PRECONDITION" in failure and b"called from:" in failure, failure
+    repeat = re.search(r"^```text\n(function repeat_add\(x: Int.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    repeat_source = work / "repeat.lsyn"
+    repeat_source.write_text(repeat, encoding="utf-8")
+    assert b"PROVED:" in run(cli, "prove", repeat_source, "repeat_add").stdout
+    repeat_source.write_text(repeat.replace("i < 4", "i < 5"), encoding="utf-8")
+    assert b"(-1): E_POSTCONDITION" in run(cli, "prove", repeat_source, "repeat_add", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

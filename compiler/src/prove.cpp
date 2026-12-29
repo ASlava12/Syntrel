@@ -154,7 +154,7 @@ class AffineDomains {
         if (it==values.end() || it->second.empty()) unknown(at,"unresolved integer input");
         return it->second;
     }
-    void visit(const Instruction& inst) {
+    void visit(const Instruction& inst,std::map<Reg,bool>& known) {
         const auto& type=inst.result.type;
         const auto& at=inst.span;
         if (inst.op==Op::Call) {
@@ -179,6 +179,11 @@ class AffineDomains {
         }
         if (inst.op==Op::Constant) {
             if (type.is_integer()) insert(values[inst.result.id],literal(*inst.literal));
+            if (type.kind==TypeKind::Bool) known.emplace(inst.result.id,!inst.literal->bits.isZero());
+            return;
+        }
+        if (inst.op==Op::Not) {
+            if (auto it=known.find(inst.operands[0]);it!=known.end()) known.emplace(inst.result.id,!it->second);
             return;
         }
         const bool compare=is_ordering(inst.op) || inst.op==Op::Equal || inst.op==Op::NotEqual;
@@ -194,9 +199,21 @@ class AffineDomains {
         if (negate) fixed.push_back(constant(Int(width,0)));
         else if (inst.literal) fixed.push_back(literal(*inst.literal));
         const auto& other=fixed.empty()?read(inst.operands[1],at):fixed;
+        unsigned outcomes=0;
         for (const auto& a:input) for (const auto& b:other) {
             auto form=negate?combine(Op::Sub,b,a,at):combine(compare?Op::Sub:inst.op,a,b,at);
-            if (compare) {cut(form);continue;}
+            if (compare) {
+                cut(form);
+                if (varies(form)) outcomes=3;
+                else {
+                    const bool zero=form[0].isZero(),negative=form[0].isNegative();
+                    const bool truth=inst.op==Op::Equal?zero:inst.op==Op::NotEqual?!zero:
+                        inst.op==Op::Less?negative:inst.op==Op::LessEqual?negative || zero:
+                        inst.op==Op::Greater?!negative && !zero:!negative;
+                    outcomes|=truth?2:1;
+                }
+                continue;
+            }
             if (type.is_fixed_integer()) {
                 auto [low,high]=bounds(type);
                 cut(combine(Op::Sub,form,constant(low),at));
@@ -204,6 +221,7 @@ class AffineDomains {
             }
             insert(values[inst.result.id],form);
         }
+        if (outcomes==1 || outcomes==2) known.emplace(inst.result.id,outcomes==2);
     }
     unsigned visits=0;
     Forms analyze(const Function& f) {
@@ -214,21 +232,59 @@ class AffineDomains {
         for (BlockId i=0;i<f.blocks.size();++i) if (!incoming[i]) ready.push_back(i);
         for (std::size_t i=0;i<ready.size();++i) {
             const auto& block=f.blocks[ready[i]];
+            for (const auto& edge:block.exit.edges)
+                if (!--incoming[edge.target]) ready.push_back(edge.target);
+        }
+        auto transfer=[&](const auto& block) -> std::optional<bool> {
+            std::map<Reg,bool> known;
             for (const auto& inst:block.instructions) {
                 if (++visits>100000) unknown(inst.span,"affine call expansion budget exceeded");
-                visit(inst);
+                visit(inst,known);
             }
             if (&f!=&fn && block.exit.kind==ExitKind::Return && f.result.is_integer())
                 for (const auto& form:read(*block.exit.value,block.exit.span)) insert(returns,form);
+            if (block.exit.kind==ExitKind::Branch && known.contains(*block.exit.value))
+                return known.at(*block.exit.value);
+            return std::nullopt;
+        };
+        if (ready.size()!=f.blocks.size()) {
+            // Keep each loop header's arguments together. Joining successive
+            // counter values would lose the exact exit test. Boolean inputs
+            // remain unconstrained, so both successors may be necessary.
+            using State=std::pair<BlockId,decltype(values)>;
+            const auto inputs=std::move(values);
+            std::vector<State> states{{0,{}}};
+            for (std::size_t i=0;i<states.size();++i) {
+                const auto& block=f.blocks[states[i].first];
+                values=inputs;
+                values.insert(states[i].second.begin(),states[i].second.end());
+                auto branch=transfer(block);
+                for (std::size_t k=0;k<block.exit.edges.size();++k) {
+                    if (branch && *branch!=(k==0)) continue;
+                    const auto& edge=block.exit.edges[k];
+                    const auto& params=f.blocks[edge.target].parameters;
+                    State next{edge.target,{}};
+                    for (std::size_t j=0;j<params.size();++j) if (params[j].type.is_integer())
+                        for (const auto& form:read(edge.arguments[j],block.exit.span))
+                            insert(next.second[params[j].id],form);
+                    if (std::find(states.begin(),states.end(),next)!=states.end()) continue;
+                    if (states.size()>=512) unknown(block.exit.span,"affine loop state budget exceeded");
+                    states.push_back(std::move(next));
+                }
+            }
+            // Closure covers the cuts. Concrete replay still checks termination.
+            return returns;
+        }
+        for (auto id:ready) {
+            const auto& block=f.blocks[id];
+            transfer(block);
             for (const auto& edge:block.exit.edges) {
                 const auto& params=f.blocks[edge.target].parameters;
                 for (std::size_t j=0;j<params.size();++j) if (params[j].type.is_integer()) {
                     for (const auto& form:read(edge.arguments[j],block.exit.span)) insert(values[params[j].id],form);
                 }
-                if (!--incoming[edge.target]) ready.push_back(edge.target);
             }
         }
-        if (ready.size()!=f.blocks.size()) unknown(f.span,"affine analysis requires an acyclic control flow");
         return returns;
     }
 

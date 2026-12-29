@@ -159,13 +159,65 @@ function helper(x: Int) -> Int:
         ("return x // 2", "not affine"),
         ("return x % 2", "not affine"),
         ("return 37 * x + 41 * y", "projection period"),
-        ("while x > 0:\n        pass\n    return x + 1", "acyclic"),
         ("return (x * " + str(2**300) + ") * " + str(2**300), "coefficient"),
     ]:
         check(f"""function skip(x: Int, y: Int) -> Int:
     ensures result >= 0
     {body}
 """, "skip", "E_PROOF_UNKNOWN", reason)
+
+    repeat = """function repeat_add(x: Int) -> Int:
+    ensures result == 4 * x
+    var total = 0
+    var i = 0
+    while i < 4:
+        total += x
+        i += 1
+    return total
+"""
+    for n in (0, 1, 3, 4, 5, 10):
+        check(repeat.replace("i < 4", f"i < {n}"), "repeat_add",
+              "PROVED" if n == 4 else "E_COUNTEREXAMPLE")
+    check(repeat.replace("i < 4", "i < 10000"), "repeat_add", "E_PROOF_UNKNOWN", "budget")
+    check(repeat.replace("i < 4", "i < x"), "repeat_add", "E_PROOF_UNKNOWN", "budget")
+    check(repeat.replace("i = 0", "i = x").replace("i < 4", "i < x + 4"), "repeat_add", "PROVED")
+    check(repeat.replace("i += 1", "i += 1\n        if i == 3:\n            assert total != 12345"),
+          "repeat_add", "E_COUNTEREXAMPLE", "(4115): E_ASSERT")
+    check("""function spin(x: Int) -> Int:
+    ensures result == x + 1
+    while x > 0:
+        pass
+    return x + 1
+""", "spin", "E_PROOF_UNKNOWN", "E_LIMIT")
+    check("""function bump(x: UInt[32]) -> UInt[32]:
+    ensures result >= x
+    var y = x
+    var i = 3
+    while i > 0:
+        y += 1
+        i -= 1
+    return y
+""", "bump", "E_COUNTEREXAMPLE", "(4294967293): E_OVERFLOW")
+    nested = """function scale(x: Int) -> Int:
+    var y = 0
+    var i = 2
+    while i != 0:
+        var j = 1
+        while j <= 3:
+            y += x
+            j += 1
+        i -= 1
+    return y
+
+function sign(x: Int) -> Int:
+    ensures result >= 0
+    if x < 0:
+        return scale(-x)
+    return scale(x)
+"""
+    check(nested, "sign", "PROVED")
+    check(nested.replace("y += x", "y += x\n            if y == 12345:\n                return -1"),
+          "sign", "E_COUNTEREXAMPLE")
 
     # All inputs outside this interval fail requires. Python enumeration
     # supplies an independent oracle for roots of either sign and slope.
