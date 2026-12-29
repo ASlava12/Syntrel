@@ -1,0 +1,9 @@
+# std.collections.group_by_bounded
+# ограничить число групп группировка с лимитом bounded grouping limit number of groups maximum groups
+
+from std.collections import group_by_bounded, GroupLimit
+
+val values = [3, 2, 5]
+val result = group_by_bounded(values, n => n % 2, 2)
+assert result.map(index => index.get(1)) == Ok(Some([3, 5]))
+assert group_by_bounded(values, n => n % 2, 1) == Err(GroupLimit(1))

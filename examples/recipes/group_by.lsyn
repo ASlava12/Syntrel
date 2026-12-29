@@ -1,0 +1,9 @@
+# std.collections.group_by
+# сгруппировать по ключу список разбить на группы собрать элементы без учёта регистра group by key group items by field group list ignore case
+
+from std.collections import group_by
+
+val names = ["Bob", "Anna", "BOB"]
+val groups = group_by(names, name => name.ascii_lower())
+assert groups.get("bob") == Some(["Bob", "BOB"])
+assert groups.entries() == [("anna", ["Anna"]), ("bob", ["Bob", "BOB"])]

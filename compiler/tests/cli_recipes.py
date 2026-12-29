@@ -15,11 +15,11 @@ def run(*args, status=0):
     return p
 
 
-def check(code):
+def check(code, *flags):
     source.write_text(code)
-    run("start", source)
-    run("start-jit", source)
-    run("build", "-O2", source, app)
+    run("start", *flags, source)
+    run("start-jit", *flags, source)
+    run("build", "-O2", *flags, source, app)
     subprocess.run([app], cwd=work, check=True, timeout=20)
 
 
@@ -43,12 +43,17 @@ with tempfile.TemporaryDirectory() as work:
                        ("remove duplicates by key", "std.collections.unique_by"),
                        ("посчитать частоту слов", "std.collections.frequencies"),
                        ("count occurrences by key", "std.collections.frequencies_by"),
+                       ("сгруппировать по ключу", "std.collections.group_by"),
+                       ("group by key", "std.collections.group_by"),
+                       ("ограничить число групп", "std.collections.group_by_bounded"),
+                       ("bounded grouping", "std.collections.group_by_bounded"),
                        ("бинарный поиск", "std.list.binary_search"),
                        ("resolve relative link", "std.uri.resolve")]:
         result = run("find", "--tsv", term).stdout
         assert result == run("find", "--tsv", *term.split()).stdout
         assert name in result and " [example]" in result
         assert run("find", "--example", term).stdout == bodies[name]
+        assert run("find", "--example", *term.split()).stdout == bodies[name]
     assert run("find", "--example", "unique").stdout == bodies["std.collections.unique"]
     for term in ("remove duplicates", "xyz_missing", "coap"):
         p = run("find", "--example", term, status=1)
@@ -81,3 +86,39 @@ with tempfile.TemporaryDirectory() as work:
     ]
     checks += [f"assert counts.get({k}) == Some({n})" for k, n in expected.items()]
     check("\n".join(checks) + "\n")
+
+    check("""from std.collections import group_by, group_by_bounded, GroupLimit
+val empty: List[Int] = []
+assert group_by(empty, x => x).length() == 0
+assert group_by_bounded(empty, x => x, 0).map(g => g.length()) == Ok(0)
+assert group_by_bounded([1], x => x, 0) == Err(GroupLimit(0))
+val data = [(3, 10), (1, 20), (3, 30)]
+val grouped = group_by(data, x => x[0])
+assert grouped.entries() == [(1, [(1, 20)]), (3, [(3, 10), (3, 30)])]
+assert group_by_bounded(data, x => x[0], 2).map(g => g.entries()) == Ok(grouped.entries())
+assert group_by_bounded(range(0, 1000000), x => x, 2) == Err(GroupLimit(2))
+val nested = [[2, 1], [1, 2], [2, 3]]
+val by_first = group_by(nested, row => row[0])
+assert by_first.get(2) == Some([[2, 1], [2, 3]])
+assert by_first.get(3) == None
+var snapshot = by_first.get(2).value_or([])
+snapshot.append([2, 7])
+assert by_first.get(2) == Some([[2, 1], [2, 3]])
+""")
+
+    groups = {}
+    for value in data:
+        groups.setdefault(value % 89, []).append(value)
+    check(f"""from std.collections import group_by
+from std import iter
+val rows = iter.map(range(0, 512), i => (i * 73 + 11) % 181)
+assert group_by(rows, x => x % 89).entries() == {sorted(groups.items())}
+""")
+
+    # Repeatedly copying both growing buckets would exhaust this budget.
+    check("""from std.collections import group_by
+val groups = group_by(range(0, 4096), x => x % 2)
+val even = groups.get(0).value_or([])
+assert even.length() == 2048
+assert even[2047] == 4094
+""", "--steps", "5000000", "--list-work-bytes", "4194304")

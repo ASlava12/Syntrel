@@ -138,6 +138,19 @@ inline void find(std::ostream& out,const std::vector<std::string>& terms,bool ts
             if (exact) { out<<exact->body; return; }
         }
         if (candidates.empty()) throw Diagnostic("E_ARGUMENT","no matching example");
+        // A task phrase is more specific than separate substring hits
+        // in a signature (e.g. "group by key" vs group_by_bounded).
+        if (candidates.size()>1 && terms.size()>1) {
+            std::string phrase=" ";
+            for (const auto& term:terms) phrase+=term+" ";
+            const Recipe* exact=nullptr;
+            for (auto item:candidates) {
+                if ((" "+fold(item->words)+" ").find(phrase)==std::string::npos) continue;
+                if (exact) { exact=nullptr; break; }
+                exact=item;
+            }
+            if (exact) { out<<exact->body; return; }
+        }
         if (candidates.size()>1) {
             std::string message="ambiguous example, specify one of";
             for (auto item:candidates) message+=" "+std::string(item->name);

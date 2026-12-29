@@ -361,3 +361,41 @@ public function unique_by[T, K, S: Iterable[C], C: Iterator[T]](source: S, key: 
 ## Remove duplicates without reordering the first occurrences.
 public function unique[S: Iterable[C], C: Iterator[T], T](source: S) -> List[T]:
     return unique_by(source, item => item)
+
+# Link each item to the previous one with the same key. Indices start at one
+# so zero marks the end. No growing bucket is shared with the index.
+function collect_groups[T, K, S: Iterable[C], C: Iterator[T]](inout groups: Index[K, List[T]], source: S, key: (T) -> K effects [], maximum: Option[UInt[64]]) -> Bool:
+    var heads: Index[K, UInt[64]] = Index()
+    var nodes: List[(T, UInt[64])] = []
+    for item in source:
+        val k = key(item)
+        match maximum:
+            case Some(limit):
+                if heads.length() == limit and not heads.contains(k):
+                    return false
+            case None:
+                pass
+        val previous = heads.put(k, nodes.length() + 1).value_or(0)
+        nodes.append((item, previous))
+    for (k, head) in heads.entries():
+        var bucket: List[T] = []
+        var cursor = head
+        while cursor != 0:
+            val (item, previous) = nodes[cursor - 1]
+            bucket.append(item)
+            cursor = previous
+        ignore groups.insert(k, bucket[::-1])
+    return true
+
+## Group a finite iterable by ordered key, preserving traversal order within each group.
+public function group_by[T, K, S: Iterable[C], C: Iterator[T]](source: S, key: (T) -> K effects []) -> Index[K, List[T]]:
+    var groups: Index[K, List[T]] = Index()
+    ignore collect_groups(inout groups, source, key, None)
+    return groups
+
+## Stop at the first new key beyond max_groups. Existing groups can still grow at capacity.
+public function group_by_bounded[T, K, S: Iterable[C], C: Iterator[T]](source: S, key: (T) -> K effects [], max_groups: UInt[64]) -> Result[Index[K, List[T]], GroupLimit]:
+    var groups: Index[K, List[T]] = Index()
+    if collect_groups(inout groups, source, key, Some(max_groups)):
+        return Ok(groups)
+    return Err(GroupLimit(max_groups))

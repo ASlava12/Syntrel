@@ -238,6 +238,8 @@ syntrel run examples/working/sequences.lsyn first ''
 
 [Подсчёт частот](../examples/working/frequencies.lsyn) использует [frequencies из std.collections](implementation.md#поиск-примеров-по-задаче-adr-806) и выводит слова в порядке ключей. Для подсчёта по вычисляемому ключу есть frequencies_by. Функции unique и unique_by удаляют повторы и сохраняют порядок первых появлений. Выполните `syntrel find --example std.collections.unique_by`, чтобы получить готовый пример.
 
+Если нужны сами элементы, [сгруппируйте их по ключу](tutorial/README.md#как-сгруппировать-элементы-по-ключу) с помощью `group_by`. Функция `group_by_bounded` позволяет ограничить число разных ключей.
+
 [Коды HTTP](../examples/working/status_codes.lsyn) используют [литерал словаря](implementation.md#литералы-словарей-adr-186) с выводом типов ключей и значений.
 
 [Плейлист с восстановлением](../examples/working/playlist.lsyn) показывает, как сохранить список перед редактированием. [Копирование при записи](implementation.md#копирование-списка-при-записи-adr-183) сохраняет прежнее содержимое для повторных откатов.
