@@ -52,3 +52,22 @@ function nested(fail: Bool) -> Result[Bool, Bool]:
 
 assert nested(false) == Ok(true)
 assert nested(true) == Err(true)
+
+function correlated(x: Bool, y: Bool, fail: Bool) -> Result[Unit, Bool]:
+    for bit in [x, y]:
+        val a = bit
+        var b = true
+        if not a:
+            b = false
+        val r = item(true)
+        if a:
+            ignore r
+        if b:
+            ignore step(fail)?
+        ignore r
+    return Ok(())
+
+assert correlated(false, false, true) == Ok(())
+assert correlated(false, true, true) == Err(true)
+assert correlated(true, false, false) == Ok(())
+assert correlated(true, true, true) == Err(true)

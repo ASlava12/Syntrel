@@ -328,6 +328,79 @@ function bad():
     """ + loop + "\n")
         run(cli, "check", src, error="E_MOVE")
 
+    # The loop binder is unknown even on replay. Compute hazards from
+    # actual values, independently of the compiler's equality tracking.
+    changes = [
+        ("pass", lambda a, c: (a, a)),
+        ("b = a", lambda a, c: (a, a)),
+        ("a = not a", lambda a, c: (not a, a)),
+        ("b = not b", lambda a, c: (a, not a)),
+        ("flip(inout a)", lambda a, c: (not a, a)),
+        ("flip(inout b)", lambda a, c: (a, not a)),
+        ("b = choice", lambda a, c: (a, c)),
+        ("if choice:\n            a = not a", lambda a, c: (a != c, a)),
+        ("if a:\n            b = false", lambda a, c: (a, False)),
+        ("if not a:\n            b = true", lambda a, c: (a, True)),
+    ]
+    for setup in ["var b = a", "var b = true\n        if not a:\n            b = false"]:
+        for change, evaluate in changes:
+            pairs = {evaluate(bit, c) for bit, c in product((False, True), repeat=2)}
+            for code, hazard, check in [
+                ("E_MOVE", (True, False), """val key = Key(7)
+        if a:
+            ignore gate(take key)
+        if not b:
+            ignore key.value"""),
+                ("E_MUST_USE", (False, True), """val r = item(true)
+        if a:
+            ignore r
+        if b:
+            ignore step(true)?
+        ignore r"""),
+            ]:
+                src.write_text(header + flip + definitions + f"""function trial(x: Bool, y: Bool, choice: Bool) -> Result[Unit, Bool]:
+    for bit in [x, y]:
+        var a = bit
+        {setup}
+        {change}
+        {check}
+    return Ok(())
+""")
+                run(cli, "check", src, error=code if hazard in pairs else None)
+
+    # Equality on the first iteration cannot survive an independent
+    # mutation on the back edge or an exit through break.
+    for exit_kind in ("continue", "break"):
+        src.write_text(header + f"""function bad(x: Int):
+    val a = x == 1
+    var b = a
+    val key = Key(7)
+    if a:
+        ignore gate(take key)
+    for step in [true, false]:
+        if step:
+            b = not b
+            {exit_kind}
+        if not b:
+            ignore key.value
+    if not b:
+        ignore key.value
+""")
+        run(cli, "check", src, error="E_MOVE")
+
+    # Exceed the group limit, then invalidate one of its original members.
+    copies = "".join(f"    val copy{i} = a\n" for i in range(20))
+    src.write_text(header + flip + f"""function bad(x: Int):
+    var a = x == 1
+{copies}    val key = Key(7)
+    flip(inout a)
+    if copy0:
+        ignore gate(take key)
+    if not a:
+        ignore key.value
+""")
+    run(cli, "check", src, error="E_MOVE")
+
     # Compare longer branch sequences with concrete execution on all four
     # inputs. Imprecision is measurable, accepting an unsafe path is a bug.
     guards = {
@@ -338,11 +411,9 @@ function bad():
         "b and not a": lambda a, b: b and not a,
         "b or not a": lambda a, b: b or not a,
     }
-    actions = ("a = not a", "b = not b", "set_flag(inout a, b)", "b = a",
-               "ignore gate(take key)", "key = Key(7)", "ignore key.value")
-
     def unsafe_path(steps, a, b, writes=None):
         moved = False
+        pending = True
         for guard, action in steps:
             if not guards[guard](a, b):
                 continue
@@ -354,6 +425,16 @@ function bad():
                 b = a
             elif action == "set_flag(inout a, b)":
                 a = b if writes is None else next(writes)
+            elif action == "ignore r":
+                pending = False
+            elif action == "r = item(true)":
+                if pending:
+                    return True
+                pending = True
+            elif action == "ignore step(failures == {index})?":
+                # Each site can fail while all earlier sites succeed.
+                if pending:
+                    return True
             elif action == "key = Key(7)":
                 moved = False
             elif moved:
@@ -367,19 +448,40 @@ function bad():
     opaque = flip.replace("    flag = replacement", "    if replacement:\n        flag = false")
     assert opaque != flip
 
-    def accepts(program):
+    def accepts(program, error):
         src.write_text(program)
         p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
-        assert p.returncode == 0 or (p.returncode == 1 and "error[E_MOVE]" in p.stderr), (program, p)
+        assert p.returncode == 0 or (p.returncode == 1 and f"error[{error}]" in p.stderr), (program, p)
         return p.returncode == 0
 
-    for seed, length, expected, minimum in [(1039, 6, (110, 92), 92), (1042, 12, (74, 66), 64)]:
+    for seed, length, error, expected in [
+        (1039, 6, "E_MOVE", (110, 92)),
+        (1042, 12, "E_MOVE", (74, 66)),
+        (1043, 12, "E_MUST_USE", (52, 44)),
+    ]:
+        if error == "E_MOVE":
+            operations = ("ignore gate(take key)", "key = Key(7)", "ignore key.value")
+            start = """function trial(x: Bool, y: Bool):
+    var a = x
+    var b = y
+    var key = Key(7)
+"""
+            end = ""
+        else:
+            operations = ("ignore r", "r = item(true)", "ignore step(failures == {index})?")
+            start = definitions + """function trial(x: Bool, y: Bool, failures: Int) -> Result[Unit, Bool]:
+    var a = x
+    var b = y
+    var r = item(true)
+"""
+            end = "    ignore r\n    return Ok(())\n"
+        actions = ("a = not a", "b = not b", "set_flag(inout a, b)", "b = a") + operations
         rng = random.Random(seed)
         safe = accepted = opaque_safe = opaque_accepted = 0
         for _ in range(400):
             steps = [(rng.choice(tuple(guards)), rng.choice(actions)) for _ in range(length - 2)]
-            steps.insert(1, (rng.choice(("a", "b", "a and b")), "ignore gate(take key)"))
-            steps.append((rng.choice(("not a", "not b", "a or b")), "ignore key.value"))
+            steps.insert(1, (rng.choice(("a", "b", "a and b")), operations[0]))
+            steps.append((rng.choice(("not a", "not b", "a or b")), operations[2]))
             unsafe = any(unsafe_path(steps, a, b) for a, b in product((False, True), repeat=2))
             # Without a callee summary every executed inout can return either bit.
             count = sum(action == "set_flag(inout a, b)" for _, action in steps)
@@ -387,19 +489,16 @@ function bad():
                                 for a, b, *bits in product((False, True), repeat=2 + count))
             assert not unsafe or opaque_unsafe
             opaque_safe += not opaque_unsafe
-            trial = """function trial(x: Bool, y: Bool):
-    var a = x
-    var b = y
-    var key = Key(7)
-""" + "".join(f"    if {guard}:\n        {action}\n" for guard, action in steps)
-            ok = accepts(header + flip + trial)
-            unknown_ok = accepts(header + opaque + trial) if count else ok
+            trial = start + "".join(f"    if {guard}:\n        {action.format(index=i)}\n"
+                                    for i, (guard, action) in enumerate(steps)) + end
+            ok = accepts(header + flip + trial, error)
+            unknown_ok = accepts(header + opaque + trial, error) if count else ok
             assert ok == (not unsafe), steps
             assert not opaque_unsafe or not unknown_ok, steps
             safe += not unsafe
             accepted += ok
             opaque_accepted += unknown_ok
         assert (safe, opaque_safe) == expected
-        assert opaque_accepted >= minimum, opaque_accepted
-        print(f"Branch sequences ({length} guards): {accepted}/{safe} safe accepted, {400-safe} unsafe rejected, "
+        assert opaque_accepted == opaque_safe, opaque_accepted
+        print(f"Branch sequences ({length} guards, {error}): {accepted}/{safe} safe accepted, {400-safe} unsafe rejected, "
               f"{opaque_accepted}/{opaque_safe} accepted for arbitrary writes")

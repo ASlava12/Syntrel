@@ -32,6 +32,43 @@ struct State {
     // means the entry can exist only on paths with that flag value.
     using Flag=std::pair<LocalId,bool>;
     std::map<LocalId,bool> known;
+    // One bounded group of equal, otherwise unknown flags during replay.
+    // Testing a member materializes the values and discharges the relation.
+    static constexpr unsigned flag_limit=16;
+    using Group=std::vector<LocalId>;
+    bool track_equality=false;
+    Group equal;
+    bool member(LocalId id) const {
+        return std::binary_search(equal.begin(),equal.end(),id);
+    }
+    void copied(LocalId dest,LocalId source) {
+        if (!member(source)) equal={source};
+        if (equal.size()<flag_limit)
+            equal.insert(std::lower_bound(equal.begin(),equal.end(),dest),dest);
+    }
+    void detach(LocalId id) {
+        if (equal.empty()) return;
+        std::erase(equal,id);
+        if (equal.size()==1) equal.clear();
+    }
+    bool agrees(const Group& group) const {
+        if (std::includes(equal.begin(),equal.end(),group.begin(),group.end())) return true;
+        auto it=known.find(group.front());
+        return it!=known.end() && std::all_of(group.begin(),group.end(),
+            [&](auto id){return knows({id,it->second});});
+    }
+    Group common_equality(const State& other) const {
+        if (!equal.empty() && other.agrees(equal)) return equal;
+        if (!other.equal.empty() && agrees(other.equal)) return other.equal;
+        // Flags true together on one side and false together on the
+        // other still agree after their individual values are lost.
+        Group groups[2];
+        for (auto [id,value]:known)
+            if (other.knows({id,!value})) groups[value].push_back(id);
+        auto& largest=groups[groups[1].size()>groups[0].size()];
+        if (largest.size()<2) return {};
+        return std::move(largest);
+    }
     std::map<LocalId,Flag> moved_when;
     std::map<Obligation,Flag> pending_when;
     bool knows(Flag fact) const {
@@ -39,12 +76,14 @@ struct State {
         return it!=known.end() && it->second==fact.second;
     }
     void forget(LocalId id) {
+        detach(id);
         known.erase(id);
         auto depends=[&](const auto& item){return item.second.first==id;};
         std::erase_if(moved_when,depends);
         std::erase_if(pending_when,depends);
     }
     void invert(LocalId id) {
+        detach(id);
         if (auto it=known.find(id);it!=known.end()) it->second=!it->second;
         auto flip=[&](auto& guards) {
             for (auto& [key,fact]:guards)
@@ -59,8 +98,15 @@ struct State {
         forget(id);
     }
     void assume(LocalId id,bool value) {
+        refine_flag(id,value);
+        if (member(id)) {
+            for (auto peer:equal) if (peer!=id) refine_flag(peer,value);
+            equal.clear();
+        }
+    }
+    void refine_flag(LocalId id,bool value) {
         // Bound path information on long chains without limiting user code.
-        if (known.size()<16) known.emplace(id,value);
+        if (known.size()<flag_limit) known.emplace(id,value);
         auto refine=[&](auto& guards,auto& entries) {
             std::erase_if(guards,[&](const auto& item) {
                 if (item.second.first!=id) return false;
@@ -93,6 +139,7 @@ struct State {
         };
         combine(moved_when,other.moved_when,moved,other.moved,[](const auto& pair){return pair.first;});
         combine(pending_when,other.pending_when,pending,other.pending,[](const auto& p)->const auto& {return p;});
+        if (track_equality) equal=common_equality(other);
         std::erase_if(known,[&](const auto& fact){return !other.knows(fact);});
         pending.insert(other.pending.begin(),other.pending.end());
         comparing.insert(other.comparing.begin(),other.comparing.end());
@@ -343,8 +390,10 @@ class Checker {
         return it->second;
     }
     void copy_bool(State& state,std::optional<LocalId> dest,const Expression& rhs) {
-        if (replay_ && dest)
-            if (auto bit=known_bool(state,rhs)) state.assume(*dest,*bit);
+        if (!replay_ || !dest || rhs.type!=Type::boolean()) return;
+        if (auto bit=known_bool(state,rhs)) state.assume(*dest,*bit);
+        else if (rhs.kind==ExprKind::Name && rhs.local && rhs.local!=dest)
+            state.copied(*dest,*rhs.local);
     }
     void bind(State& state,const Statement& s) {
         if (s.pattern) add(state,*s.pattern);
@@ -1081,6 +1130,7 @@ public:
         if (replay_) {
             for (LocalId i=0;i<fn_.signature.parameters.size();++i)
                 if (fn_.locals.at(i).type==Type::boolean()) replay_->split(initial,i);
+            initial.track_equality=true;
             split_writes_=true;
         }
         if (closing_) {
