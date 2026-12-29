@@ -1,5 +1,6 @@
 module dns
 from std.collections import Index
+from std.reader import TaggedLengthBuffer
 
 # RFC 1035 section 4.1.1 and the AD/CD bits used by RFC 4035.
 @derive(BinaryHeader)
@@ -321,21 +322,47 @@ public function encode(borrow message: Message) -> Result[Bytes, Fault]:
     return Ok(b"".join(state.parts))
 
 # RFC 1035 section 4.2.2. Compression offsets start after the length word.
-@derive(BinaryHeader)
+@derive(LengthPrefix)
 struct Envelope:
-    @length(UInt[16])
-    packet: Bytes
+    size: UInt[16]
 
 public function encode_tcp(borrow message: Message) -> Result[Bytes, Fault]:
-    return encode_Envelope(Envelope(encode(message)?)).ok_or(Fault.TooLarge)
+    return frame_Envelope(encode(message)?).ok_or(Fault.TooLarge)
+
+function unpack(frame: Option[(Bytes, UInt[64])]) -> Result[Option[(Message, UInt[64])], Fault]:
+    match frame:
+        case None:
+            return Ok(None)
+        case Some((packet, next)):
+            return Ok(Some((decode(packet)?, next)))
 
 ## Ok(None) requests more stream bytes. An incomplete message inside a
 ## complete envelope is an error, even if another frame follows it.
 public function scan_tcp(borrow stream: Bytes, start: UInt[64] = 0) -> Result[Option[(Message, UInt[64])], Fault]:
-    match scan_Envelope(stream, start):
-        case Ok(None):
-            return Ok(None)
-        case Ok(Some((envelope, next))):
-            return Ok(Some((decode(envelope.packet)?, next)))
+    return scan_tcp_limited(stream, LIMIT, start)
+
+## Reject an oversized body as soon as the length word is available.
+public function scan_tcp_limited(borrow stream: Bytes, max_bytes: UInt[64], start: UInt[64] = 0) -> Result[Option[(Message, UInt[64])], Fault]:
+    match scan_frame_Envelope(stream, start, max_bytes):
+        case Err(EnvelopeReadError.TooLarge):
+            return Err(Fault.TooLarge)
         case Err(_):
             return Err(Fault.InvalidHeader)
+        case Ok(frame):
+            return unpack(frame)
+
+## One decoder per TCP stream. Discard it on any error.
+public struct TcpDecoder:
+    max_bytes: UInt[64] = LIMIT
+    module var frames: TaggedLengthBuffer = decoder_Envelope(max_bytes)
+
+extend TcpDecoder:
+    ## None retains the fragment. On success next is relative to this chunk.
+    function push_at(inout self: Self, chunk: Bytes, start: UInt[64] = 0) -> Result[Option[(Message, UInt[64])], Fault]:
+        if start > chunk.byte_length():
+            return Err(Fault.InvalidHeader)
+        return unpack(self.frames.push_at(chunk, start).map_error(_ => Fault.TooLarge)?)
+
+    ## A nonempty decoder at EOF indicates a truncated message.
+    function is_empty(borrow self: Self) -> Bool:
+        return self.frames.is_empty()

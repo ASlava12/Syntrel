@@ -134,6 +134,16 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                  "    if payload.byte_length() > max_bytes:\n        return None\n"
                  "    val count = payload.byte_length().try_as::["+type.display()+"]().ok()?\n"
                  "    return Some(encode_"+name+"("+name+"(count))? + payload)\n";
+        // max_bytes bounds only the payload. Keep the header's own budget independent.
+        framing+="function scan_frame_"+name+"(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = ~0) -> Result[Option[(Bytes, UInt[64])], "+error+"]:\n"
+                 "    match scan_"+name+"(data, start)?:\n"
+                 "        case None:\n            return Ok(None)\n"
+                 "        case Some((header, body)):\n"
+                 "            val size = header."+field.name+" as UInt[64]\n"
+                 "            if size > max_bytes or size > ~body:\n                return Err("+error+".TooLarge)\n"
+                 "            if size > data.byte_length() - body:\n                return Ok(None)\n"
+                 "            val next = body + size\n"
+                 "            return Ok(Some((data[body:next], next)))\n";
     }
     for (std::size_t i=0;i<decl.fields.size();++i) {
         const auto& f=decl.fields[i];

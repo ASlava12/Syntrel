@@ -20,12 +20,11 @@ function encode(borrow value: Telemetry) -> Option[Bytes]:
     return frame_Envelope(encode_Telemetry(value)?, max_bytes = 1048576)
 
 function decode(borrow packet: Bytes) -> Option[Telemetry]:
-    val (envelope, start) = read_Envelope(packet)?
-    val size = envelope.size as UInt[64]
-    if size > 1048576 or packet.byte_length() - start != size:
-        return None
-    val (value, next) = scan_Telemetry(packet, start, max_bytes = size).ok()??
+    val (body, next) = scan_frame_Envelope(packet, max_bytes = 1048576).ok()??
     if next != packet.byte_length():
+        return None
+    val (value, used) = read_Telemetry(body)?
+    if used != body.byte_length():
         return None
     return Some(value)
 
@@ -39,8 +38,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
             return Ok(ExitStatus(1))
     var frames = decoder_Envelope(max_bytes = 1048576)
     assert frames.push(packet[:1]) == Ok(None)
-    val (_, start) = read_Envelope(packet).value_or((Envelope(0), 0 as UInt[64]))
-    assert frames.push(packet[1:] + packet) == Ok(Some((packet[start:], packet)))
+    val body = encode_Telemetry(reading).value_or(b"")
+    assert frames.push(packet[1:] + packet) == Ok(Some((body, packet)))
+    assert decode(frame_Envelope(body + b"x").value_or(b"")) == None
     assert decode(packet) == Some(reading)
     assert decode(packet + b"x") == None
     stdout.write_bytes(packet)?

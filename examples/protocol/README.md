@@ -352,6 +352,7 @@ struct Prefix:
 function main() -> Result[ExitStatus, ConsoleError]:
     val packet = frame_Prefix(b"ok", max_bytes = 2).value_or(b"")
     assert packet == b"KV1\x00\x00\x00\x02ok"
+    assert scan_frame_Prefix(packet + packet, start = 9, max_bytes = 2) == Ok(Some((b"ok", 18)))
     var decoder = decoder_Prefix(max_bytes = 2)
     assert decoder.push(packet[:2]) == Ok(None)
     assert decoder.push(packet[2:] + b"K") == Ok(Some((b"ok", b"K")))
@@ -360,6 +361,8 @@ function main() -> Result[ExitStatus, ConsoleError]:
 ```
 
 `frame_Prefix` вычисляет длину тела. Если она не помещается в поле или превышает `max_bytes`, результат равен `None`. Декодер проверяет тот же лимит сразу после получения длины. Для сравнения, у `scan_Prefix` лимит относится к самому заголовку с сигнатурой. Если нужно отправить заголовок отдельно от тела, `encode_Prefix(Prefix(2))` даёт `Some(b"KV1\x00\x00\x00\x02")`.
+
+В готовом буфере `scan_frame_Prefix` читает одно тело и сообщает абсолютное смещение следующего кадра. При `Ok(None)` нужно повторить чтение с того же места после дополнения буфера. Для отдельных блоков используйте `decoder_Prefix`. Он сохраняет принятые фрагменты между вызовами.
 
 Метод `push` возвращает тело без сигнатуры и длины вместе с остатком блока. Метод `push_at` возвращает тело и смещение.
 

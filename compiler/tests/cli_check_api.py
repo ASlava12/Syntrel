@@ -447,8 +447,8 @@ public struct Prefix:
     size: UInt[32]
 '''
     plain = prefix.replace("LengthPrefix", "BinaryHeader")
-    compare(plain, prefix, 0, "ADD sensor::decoder_Prefix", "ADD sensor::frame_Prefix")
-    compare(prefix, plain, 3, "BREAK sensor::decoder_Prefix", "BREAK sensor::frame_Prefix")
+    compare(plain, prefix, 0, "ADD sensor::decoder_Prefix", "ADD sensor::frame_Prefix", "ADD sensor::scan_frame_Prefix")
+    compare(prefix, plain, 3, "BREAK sensor::decoder_Prefix", "BREAK sensor::frame_Prefix", "BREAK sensor::scan_frame_Prefix")
     compare(prefix, prefix.replace("XY", "YZ"), 4, "REVIEW sensor::Prefix", "serialization")
 
     binary = '''module sensor

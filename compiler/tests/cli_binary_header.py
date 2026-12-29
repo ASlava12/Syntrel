@@ -48,7 +48,11 @@ with tempfile.TemporaryDirectory() as work:
     val packet{name} = header{name} + b"abc"
     assert prefixes.frame_{name}(b"abc", 3) == Some(packet{name})
     assert prefixes.frame_{name}(b"abc", 2) == None
+    val batch{name} = b"!" + packet{name} + b"tail"
+    assert prefixes.scan_frame_{name}(batch{name}, 1, 3) == Ok(Some((b"abc", packet{name}.byte_length() + 1)))
+    assert prefixes.scan_frame_{name}(header{name}, max_bytes = 2) == Err(prefixes.{name}ReadError.TooLarge)
     for split in range(0 as UInt[64], packet{name}.byte_length()):
+        assert prefixes.scan_frame_{name}(packet{name}[:split]) == Ok(None)
         assert d{name}.push(packet{name}[:split]) == Ok(None)
         assert d{name}.push(packet{name}[split:] + b"x") == Ok(Some((b"abc", b"x")))
         assert d{name}.is_empty()
@@ -56,6 +60,11 @@ with tempfile.TemporaryDirectory() as work:
     assert small{name}.push(header{name}) == Err(TaggedError.TooLong)
     assert small{name}.is_empty()''')
     checks.append(r"""
+    assert prefixes.scan_frame_Len8BE(b"\xff\xff\xff\xff\xff\xff\xff\xff") == Err(prefixes.Len8BEReadError.TooLarge)
+    assert prefixes.scan_frame_Len8BE(b"\xff\xff\xff\xff\xff\xff\xff\xf7") == Ok(None)
+    assert prefixes.scan_frame_Len8LE(b"X") == Err(prefixes.Len8LEReadError.BadMagic)
+    assert prefixes.scan_frame_Len1BE(b"", 1) == Err(prefixes.Len1BEReadError.InvalidStart)
+    assert prefixes.scan_frame_Len1BE(b"\x00", max_bytes = 0) == Ok(Some((b"", 1)))
     var bounded = prefixes.decoder_Len8BE(12)
     assert bounded.push(b"\xff\xff\xff\xff\xff\xff\xff\xff") == Err(TaggedError.TooLong)
     var tagged = prefixes.decoder_Len8LE()

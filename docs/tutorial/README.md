@@ -2095,13 +2095,18 @@ struct Message:
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
     assert frame_Message(b"abc") == Some(b"\x03\x00abc")
+    val batch = b"\x03\x00abc\x01\x00z"
+    assert scan_frame_Message(batch) == Ok(Some((b"abc", 5)))
+    assert scan_frame_Message(batch, 5) == Ok(Some((b"z", 8)))
     var inbox = decoder_Message(max_bytes = 64)
     assert inbox.push(b"\x03") == Ok(None)
     assert inbox.push(b"\x00abc") == Ok(Some((b"abc", b"")))
     return Ok(ExitStatus(0))
 ```
 
-Первый вызов сохраняет полученный байт. Второй возвращает тело и пустой остаток. Попробуйте поменять лимит на 2 и последнее ожидание на `assert inbox.push(b"\x00").is_err()`. Для обнаружения ошибки хватает двух байтов длины.
+Когда данные уже лежат в одном буфере, `scan_frame_Message` возвращает позицию для следующего вызова. Здесь первый кадр занимает пять байтов вместе с длиной. Если получили `Ok(None)`, сохраните байты с начала этого кадра и добавьте к ним продолжение.
+
+Если блоки приходят по очереди, `inbox.push` хранит незаконченный кадр сам. Первый вызов сохраняет полученный байт. Второй возвращает тело и пустой остаток. Попробуйте поменять лимит на 2 и последнее ожидание на `assert inbox.push(b"\x00").is_err()`. Для обнаружения ошибки хватает двух байтов длины.
 
 ### Как принять бинарное сообщение по контракту
 

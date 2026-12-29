@@ -34,6 +34,32 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert dns.scan_tcp(b"\x00\x30" + raw + tcp) == Err(dns.Fault.Truncated)
     assert dns.scan_tcp(tcp, 52).is_err()
 
+    assert dns.scan_tcp_limited(tcp, 49) == Ok(Some((message, 51)))
+    assert dns.scan_tcp_limited(tcp[:2], 48) == Err(dns.Fault.TooLarge)
+    assert dns.scan_tcp_limited(tcp + tcp, 49, 51) == Ok(Some((message, 102)))
+    assert dns.scan_tcp(tcp, 51) == Ok(None)
+    var frames = dns.TcpDecoder(49)
+    for split in range(0 as UInt[64], tcp.byte_length()):
+        assert frames.push_at(tcp[:split]) == Ok(None)
+        assert frames.is_empty() == (split == 0)
+        val chunk = b"!" + tcp[split:] + tcp
+        val next = 52 - split
+        assert frames.push_at(chunk, 1) == Ok(Some((message, next)))
+        assert frames.push_at(chunk, next) == Ok(Some((message, chunk.byte_length())))
+        assert frames.is_empty()
+    var small = dns.TcpDecoder(48)
+    assert small.push_at(tcp[:1]) == Ok(None)
+    assert small.push_at(tcp[1:2]) == Err(dns.Fault.TooLarge)
+    var broken = dns.TcpDecoder()
+    assert broken.push_at(b"\x00\x30" + raw + tcp) == Err(dns.Fault.Truncated)
+    var empty = dns.TcpDecoder()
+    assert empty.push_at(b"\x00\x00" + tcp) == Err(dns.Fault.Truncated)
+    var partial = dns.TcpDecoder()
+    assert partial.push_at(tcp[:7]) == Ok(None)
+    assert frames.push_at(tcp) == Ok(Some((message, 51)))
+    assert partial.push_at(tcp[7:]) == Ok(Some((message, 44)))
+    assert frames.push_at(tcp, 52) == Err(dns.Fault.InvalidHeader)
+
     val zone = [b"example", b"org"]
     val alias = [b"edge", b"example", b"org"]
     val nameserver = [b"ns", b"example", b"org"]
@@ -100,6 +126,10 @@ function main() -> Result[ExitStatus, ConsoleError]:
     val stream = dns.encode_tcp(large).ok().value_or(b"")
     assert stream.byte_length() == 65537
     assert dns.scan_tcp(stream) == Ok(Some((large, 65537)))
+    var full_stream = dns.TcpDecoder()
+    assert full_stream.push_at(stream[:65536]) == Ok(None)
+    assert full_stream.push_at(stream[65536:] + tcp) == Ok(Some((large, 1)))
+    assert full_stream.is_empty()
     val over = dns.Record([], 65280, 1, 0, dns.Data.Raw(block[:65513]))
     assert dns.encode(dns.Message(h, [], [over], [], [])) == Err(dns.Fault.TooLarge)
     return Ok(ExitStatus(0))
