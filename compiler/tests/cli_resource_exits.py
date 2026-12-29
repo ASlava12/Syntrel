@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         for i, (line, event) in enumerate(zip_longest(actual, expected)):
             assert event and line == event[0], (command, i, event, line)
     paths = {case for _, case in expected}
-    assert len(paths) == 120 + 48 + 32 + 7 * 2
+    assert len(paths) == 120 + 48 + 32 + 8 * 2
     print(f"{len(paths)} scenarios, {len(expected)} events per backend")
 
     # An error from the body or close leaves before a late defer can run.
@@ -487,3 +487,67 @@ val lib.Pair({label} = _, first = a) = lib.Pair(1)
     execute(cli, "build", "-O2", src, app)
     for command in [(cli, "start", src), (cli, "start-jit", src), (app,)]:
         assert execute(*command) == []
+
+    # Skipping fields must not bypass obligations or read private data.
+    for fields, error in [
+        ("pending = pending, *_", "E_RESOURCE"),
+        ("spare = spare, *_", "E_RESOURCE"),
+        ("*_", "E_RESOURCE"),
+        ("*_, spare", "E_PATTERN"),
+        ("pending, *_, *_", "E_PATTERN"),
+        ("pending, spare, extra, *_", "E_PATTERN"),
+        ("pending, pending = spare, *_", "E_PATTERN"),
+    ]:
+        verify_delivery(box + f"    val Bundle({fields}) = take box", error, option=True)
+    verify_delivery('    val Ticket(*_) = Ticket("bypass")', "E_RESOURCE", option=True)
+    verify_delivery('    val (a, *_) = (1, 2)', "E_PATTERN", option=True)
+    verify_delivery("""    val result: Result[Bool, Bool] = Ok(true)
+    val Bundle(spare = spare, *_) = Bundle(Some(result), Ticket("spare"))
+    Ticket.close(take spare)""", "E_MUST_USE", option=True)
+    verify_delivery("""    val outer = Envelope(Bundle(Some(Ticket("child")), Ticket("spare")))
+    val Envelope(bundle = Bundle(spare = spare, *_)) = take outer
+    Ticket.close(take spare)""", "E_RESOURCE", option=True)
+    verify_delivery("""    val outer = Envelope(Bundle(Some(Ticket("child")), Ticket("spare")))
+    val Envelope(*_) = take outer""", "E_RESOURCE", option=True)
+    src.write_text("""import library as lib
+val lib.Pair(first = visible, *_) = lib.Pair(9)
+assert visible == 9
+""")
+    execute(cli, "start", src)
+    src.write_text("""import library as lib
+val lib.Pair(second = secret, *_) = lib.Pair(9)
+""")
+    p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 1 and "error[E_VISIBILITY]" in p.stderr, p
+
+    # Matching only a sibling field must not count as handling an error.
+    cases = """struct Summary:
+    id: Int
+    status: Result[Int, Bool]
+
+enum Report:
+    Complete(id: Int, status: Result[Int, Bool])
+    Empty
+
+"""
+    for expression, pattern in [
+        ("Summary(9, Err(false))", "Summary(id = value, *_)"),
+        ("Some(Summary(9, Err(false)))", "Some(Summary(value, *_))"),
+        ("Report.Complete(9, Err(false))", "Report.Complete(value, *_)"),
+    ]:
+        src.write_text(cases + f"""function read() -> Int:
+    match {expression}:
+        case {pattern}:
+            return value
+""")
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        assert p.returncode == 1 and "error[E_MUST_USE]" in p.stderr, p
+    src.write_text(cases + """function read() -> Int:
+    match Summary(9, Err(false)):
+        case Summary(status = Ok(value), *_):
+            return value
+        case Summary(status = Err(_), *_):
+            return 0
+assert read() == 0
+""")
+    execute(cli, "start", src)

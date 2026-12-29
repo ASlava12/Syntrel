@@ -7948,7 +7948,8 @@ private:
             if (pattern.name!="_") out.local=bind(pattern.name,type,mut,pattern.span);
             else if (type.contains_result()) fail("E_MUST_USE","discard binding cannot silently discard Result-bearing value; use explicit ignore",pattern.span);
         } else {
-            if (pattern.elements.empty()) fail("E_HIR","empty tuple binding",pattern.span);
+            if (pattern.rest && pattern.constructor.empty()) fail("E_PATTERN","only struct bindings allow '*_'",*pattern.rest);
+            if (pattern.elements.empty() && !pattern.rest) fail("E_HIR","empty tuple binding",pattern.span);
             if (!pattern.constructor.empty()) {
                 const auto& name=pattern.constructor;
                 if (type.kind!=TypeKind::Struct || bindings_.contains(name.substr(0,name.find('.'))) ||
@@ -7957,8 +7958,11 @@ private:
                 auto marker=observe_signature(noncopyable_key(type.nominal));
                 if (marker!=signatures_.end() && marker->second.resource_marker)
                     fail("E_RESOURCE","cannot split a resource with its own close obligation",pattern.span);
-                if (pattern.elements.size()!=type.elements.size())
-                    fail("E_PATTERN","bind all "+std::to_string(type.elements.size())+" fields of "+name,pattern.span);
+                if (pattern.elements.size()>type.elements.size())
+                    fail("E_PATTERN","too many fields in binding of "+name,pattern.span);
+                if (!pattern.rest && pattern.elements.size()!=type.elements.size())
+                    fail("E_PATTERN","bind all "+std::to_string(type.elements.size())+" fields of "+name+
+                         " or add '*_' to skip remaining fields",pattern.span);
                 if (!pattern.labels.empty() && (pattern.labels.size()!=pattern.elements.size() ||
                     pattern.label_spans.size()!=pattern.elements.size()))
                     fail("E_HIR","invalid struct binding labels",pattern.span);
@@ -7985,6 +7989,13 @@ private:
                     used[index]=site;
                     // Resolve names in source order, but project in storage order.
                     out.elements[index]=bind_pattern(child,type.elements[index],mut,nesting+1);
+                }
+                if (pattern.rest) {
+                    // A rest wildcard never reads a field. Give every skipped slot
+                    // the same Result and resource checks as an explicit discard.
+                    BindingPattern discard{"_",{},*pattern.rest};
+                    for (std::size_t i=0;i<used.size();++i)
+                        if (!used[i]) out.elements[i]=bind_pattern(discard,type.elements[i],mut,nesting+1);
                 }
                 return out;
             } else if (!type.is_tuple() || type.elements.size()!=pattern.elements.size())
@@ -9612,6 +9623,11 @@ private:
             used[index]=site;
             out.indices.push_back(static_cast<std::uint32_t>(index));
             out.children.push_back(typed_pattern(input.children[i],(*fields)[index],captures,nesting+1));
+        }
+        if (input.rest) {
+            for (std::size_t i=0;i<used.size();++i)
+                if (!used[i] && (*fields)[i].contains_result())
+                    fail("E_MUST_USE","'*_' cannot skip a Result-bearing field. Bind it and handle or explicitly ignore it",s);
         }
         if (!input.rest && std::any_of(used.begin(),used.end(),[](const auto& value){return !value;})) {
             if (!names) fail("E_PATTERN","closed pattern must cover every field",s);

@@ -367,3 +367,29 @@ function check_named(found: Bool):
             handoff(take owner)
         case None:
             pass
+
+struct Tagged[T]:
+    tag: Text
+    payload: T
+    revision: Int
+
+function make_tag() -> Text:
+    ignore stdout.write_line("tag")
+    return "transfer"
+
+function send_tagged(found: Bool) -> Option[Bool]:
+    val box = Tagged(make_tag(), Bundle(optional_ticket(found), Ticket("guard")), 1)
+    val Tagged(payload = Bundle(spare = guard, pending = item), *_) = take box
+    defer:
+        Ticket.close(take guard)
+    handoff(take item?)
+    return Some(true)
+
+function check_rest(found: Bool):
+    val Tagged(*_) = Tagged(make_tag(), found, 1)
+    val Tagged(label, *_,) = Tagged("position", found, 2)
+    assert label == "position"
+    if found:
+        assert send_tagged(found) == Some(true)
+    else:
+        assert send_tagged(found) == None

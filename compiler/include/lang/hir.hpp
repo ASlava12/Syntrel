@@ -126,14 +126,15 @@ inline std::optional<ExprKind> compound_operation(StmtKind kind) {
     }
 }
 struct BindingPattern {
-    // Nonempty name for a leaf ("_" discards); empty name with children
-    // for a nonempty tuple or struct pattern.
+    // Nonempty name for a leaf ("_" discards). A struct pattern may
+    // have no explicit children when it ends in a rest wildcard.
     std::string name;
     std::vector<BindingPattern> elements;
     Span span;
     std::string constructor{};
     std::vector<std::string> labels{};
     std::vector<Span> label_spans{};
+    std::optional<Span> rest{};
     friend bool operator==(const BindingPattern&,const BindingPattern&)=default;
 };
 enum class PatternKind { Wildcard, Capture, Literal, Constructor, Tuple, Record, Alternative, Product, Value, Sequence };

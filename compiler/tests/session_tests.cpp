@@ -1222,6 +1222,28 @@ function main():
     rejects("E_RESOURCE",[&]{hir::compile(ast);});
     ast.structures.front().resource=false;
     check(session.compile(ast).module.get()==first.module.get(),"restored noncopyable rule");
+
+    auto skipping=[](std::string field) {
+        return frontend::parse("struct Key:\n    id: Int\nstruct Box:\n    data: Int\n    extra: "+field+
+            "\nfunction read(take box: Box) -> Int:\n    val Box(data = value, *_) = take box\n    return value\n",
+            "rest.lsyn");
+    };
+    auto plain=skipping("Option[Key]");
+    auto original=session.compile(plain);
+    check(session.compile(plain).report.misses==0,"warm rest binding");
+    auto& rest=plain.functions.front().body.front().pattern->rest;
+    auto site=rest;
+    rest.reset();
+    rejects("E_PATTERN",[&]{session.compile(plain);});
+    rest=site;
+    plain.structures.front().resource=true;
+    rejects("E_RESOURCE",[&]{session.compile(plain);});
+    rejects("E_RESOURCE",[&]{hir::compile(plain);});
+    auto pending=skipping("Option[Result[Int, Bool]]");
+    rejects("E_MUST_USE",[&]{session.compile(pending);});
+    rejects("E_MUST_USE",[&]{hir::compile(pending);});
+    plain.structures.front().resource=false;
+    check(session.compile(plain).module.get()==original.module.get(),"restored safe skipped fields");
 }
 
 void copy_policy_queries() {

@@ -572,6 +572,14 @@ class Parser {
         require("(");
         hir::BindingPattern out{{},{},span(start),std::move(constructor)};
         do {
+            if (take("*")) {
+                auto star=tokens_[pos_-1];
+                if (out.constructor.empty()) fail("E_PATTERN","only struct bindings allow '*_'",star);
+                out.rest=Span{file_,star.begin,require("_").end};
+                (void)take(",");
+                if (!at(")")) fail("E_PATTERN","'*_' must be last in a struct binding",peek());
+                break;
+            }
             if (!out.constructor.empty() && peek().kind==Kind::Name && peek(1).text=="=") {
                 auto label=name();
                 require("=");

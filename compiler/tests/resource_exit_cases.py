@@ -136,4 +136,10 @@ def resource_cases():
             trace_lines.extend(["sent child", "release child"])
         trace_lines.append("release other")
         expected.extend((line, ("named", flag)) for line in trace_lines)
+        calls.append(f"check_rest({str(flag).lower()})")
+        trace_lines = ["tag", "tag"]
+        if flag:
+            trace_lines.extend(["sent child", "release child"])
+        trace_lines.append("release guard")
+        expected.extend((line, ("rest", flag)) for line in trace_lines)
     return definitions + "\n".join(calls) + "\n", expected

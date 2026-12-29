@@ -182,8 +182,8 @@ class QueryKeyWriter {
         if (module_member_begin!=UINT64_MAX) number(module_member_begin-span.begin);
     }
     void write(const hir::BindingPattern& pattern) {
-        const auto& [name,elements,site,constructor,labels,sites]=pattern;
-        fields(name,elements,site,constructor,labels,sites);
+        const auto& [name,elements,site,constructor,labels,sites,rest]=pattern;
+        fields(name,elements,site,constructor,labels,sites,rest);
     }
     void write(const hir::MatchPattern& pattern) {
         const auto& [kind,name,literal,children,labels,sites,rest,payload,site,gap]=pattern;
