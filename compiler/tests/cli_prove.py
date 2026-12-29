@@ -1244,6 +1244,80 @@ function alphabet() -> Bytes:
     check(alphabet.replace("[95]", "[94]"), "alphabet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(alphabet.replace("[95]", "[96]"), "alphabet", "E_COUNTEREXAMPLE", "E_INDEX")
 
+    window = """from std import iter
+
+function window(data: Bytes, begin: UInt[64], end: UInt[64]) -> Bytes:
+    requires begin <= end and end <= data.byte_length()
+    ensures result.byte_length() == end - begin
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[begin + i])
+    return data[begin:end]
+"""
+    check(window, "window", "PROVED")
+    check(window.replace("begin:end", "begin:end][::-1").replace("begin + i]", "end - 1 - i]"), "window", "PROVED")
+    check(window.replace("begin:end", "begin:end][::-1"), "window", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(window.replace("begin <= end and ", ""), "window", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(window.replace("end <= data.byte_length()", "begin <= data.byte_length()"), "window", "E_COUNTEREXAMPLE", "E_INDEX")
+    # Both orders are valid. A forward slice is empty when begin > end.
+    either = window.replace("begin <= end and", "begin <= data.byte_length() and").replace("== end - begin", "<= data.byte_length()")
+    check(either, "window", "PROVED")
+    check(either.replace("begin + i]", "i]"), "window", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    payload = """from std import iter
+
+function window(data: Bytes, first: UInt[64], size: UInt[64]) -> Bytes:
+    requires first <= data.byte_length() and size <= data.byte_length() - first
+    ensures result.byte_length() == size
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[first + i])
+    return data[first:first + size]
+"""
+    # Edge HTTP/2 CONTINUATION payload after the frame size checks.
+    check(payload, "window", "PROVED")
+    check(payload.replace("first:first + size", "first:][:size"), "window", "PROVED")
+    check(payload.replace("first:first + size", "first:first + size][::-1][::-1"), "window", "PROVED")
+    check(payload.replace("first + size]", "first + size + 1]"), "window", "E_COUNTEREXAMPLE", "E_INDEX")
+
+    backwards = """from std import iter
+
+function window(data: Bytes) -> Bytes:
+    ensures result.byte_length() == data.byte_length()
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[data.byte_length() - 1 - i])
+    return data[::-1]
+"""
+    check(backwards, "window", "PROVED")
+    for invalid in ("data.byte_length()::-1", ":-1:-1", "-1::-1"):
+        check(backwards.replace("::-1", invalid), "window", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(backwards.replace("::-1", "::0"), "window", "E_COUNTEREXAMPLE", "E_SLICE")
+    check(backwards.replace("::-1", "data.byte_length():data.byte_length()").replace("== data.byte_length()", "== 0"),
+          "window", "PROVED")
+    restored = backwards.replace("data.byte_length() - 1 - i]", "i]").replace("data[::-1]", '(b"x" + data)[1:]')
+    check(restored, "window", "PROVED")
+    odd = backwards.replace("::-1", "::-2").replace("== data.byte_length()", "== (data.byte_length() + 1) // 2")
+    check(odd.replace("1 - i]", "1 - 2 * i]"), "window", "PROVED")
+
+    every_second = """from std import iter
+
+function window(data: Bytes) -> Bytes:
+    ensures result.byte_length() == (data.byte_length() + 1) // 2
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[2 * i])
+    return data[::2]
+"""
+    check(every_second, "window", "PROVED")
+    check(every_second.replace("::2", "::3"), "window", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(every_second.replace("2 * i", "2 * i + 1"), "window", "E_COUNTEREXAMPLE", "E_INDEX")
+    dynamic = every_second.replace("data: Bytes)", "data: Bytes, step: Int)").replace("::2", "::step")
+    check(dynamic, "window", "E_COUNTEREXAMPLE", "E_SLICE")
+    check(dynamic.replace("    ensures result", "    requires step == 2\n    ensures result"), "window", "PROVED")
+
+    identity_slice = """function restore(data: Bytes) -> Bytes:
+    ensures result == data
+    return data[::-1][::-1]
+"""
+    check(identity_slice, "restore", "PROVED")
+    check(identity_slice.replace("[::-1][::-1]", "[:]"), "restore", "PROVED")
+    check(identity_slice.replace("[::-1][::-1]", "[::-1]"), "restore", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(identity_slice.replace("[::-1][::-1]", "[:0]"), "restore", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(identity_slice.replace("[::-1][::-1]", "[:0][:1]"), "restore", "E_COUNTEREXAMPLE", "E_INDEX")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

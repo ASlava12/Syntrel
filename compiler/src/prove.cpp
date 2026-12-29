@@ -779,7 +779,7 @@ bool replay(const VerifiedModule& module,const Function& f,const std::vector<Val
     } catch (const Diagnostic& d) {
         if (d.code=="E_PRECONDITION" && metrics.entry_precondition_failed) return false;
         if (d.code!="E_PRECONDITION" && d.code!="E_POSTCONDITION" && d.code!="E_ASSERT" && d.code!="E_OVERFLOW" &&
-            d.code!="E_DIVIDE_ZERO" && d.code!="E_SHIFT" && d.code!="E_INDEX")
+            d.code!="E_DIVIDE_ZERO" && d.code!="E_SHIFT" && d.code!="E_INDEX" && d.code!="E_SLICE")
             unknown(d.span,d.code+" during verification");
         std::string input;
         for (const auto& arg:args) {
@@ -934,14 +934,15 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
     }
     // Exercise nonuniform contents together with distinct positions.
     // The pair sweep alone can miss a swap with a third untouched index.
-    if (std::any_of(f.parameters.begin(),f.parameters.end(),[](const auto& p){return p.type.is_array();})) {
+    auto sequence=[](const auto& p){return p.type.is_array() || p.type.kind==TypeKind::Bytes;};
+    if (std::any_of(f.parameters.begin(),f.parameters.end(),sequence)) {
         // Try varying each length or position against small equal
         // offsets, e.g. a two-element copy observed at position one.
         for (std::size_t axis=0;axis<samples.size();++axis) {
             if (!f.parameters[axis].type.is_integer()) continue;
             Row row(samples.size());
             for (std::size_t j=0;j<samples.size();++j)
-                row[j]=f.parameters[j].type.is_array()?samples[j].size()-1:1%samples[j].size();
+                row[j]=sequence(f.parameters[j])?samples[j].size()-1:1%samples[j].size();
             for (std::size_t k=0;k<4 && k<samples[axis].size();++k) {
                 row[axis]=k;
                 if (!attempt(row)) return;
@@ -951,7 +952,7 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
             Row row(samples.size());
             unsigned next=offset;
             for (std::size_t j=0;j<samples.size();++j)
-                row[j]=f.parameters[j].type.is_array()?samples[j].size()-1:next++%samples[j].size();
+                row[j]=sequence(f.parameters[j])?samples[j].size()-1:next++%samples[j].size();
             if (!attempt(row)) return;
         }
         // A two-element overlap needs distinct offsets, a length of
@@ -961,7 +962,7 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
             unsigned axis=0;
             for (std::size_t j=0;j<samples.size();++j) {
                 const auto& domain=samples[j];
-                if (f.parameters[j].type.is_array()) row[j]=domain.size()-1;
+                if (sequence(f.parameters[j])) row[j]=domain.size()-1;
                 if (!f.parameters[j].type.is_integer()) continue;
                 unsigned wanted=axis<2?(axis^order):axis==2?2:base;
                 ++axis;
@@ -1214,6 +1215,9 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 case Op::ArrayToBytes: case Op::ByteLength:
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;
+                case Op::Slice:
+                    if (inst.result.type.kind!=TypeKind::Bytes) unknown(inst.span,"expected a Bytes slice");
+                    access=true;break;
                 case Op::Index: case Op::CheckIndex: case Op::ReplaceIndex:
                     arrays=true;access=true;break;
                 case Op::IsVariant: case Op::VariantProject: case Op::Project:

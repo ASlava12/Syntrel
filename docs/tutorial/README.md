@@ -1840,6 +1840,48 @@ syntrel start pack.lsyn
 
 [Как проверяются операции с Bytes](../implementation.md#контракты-для-bytes-adr-961).
 
+### Как извлечь часть пакета
+
+В заголовке пакета часто указана длина данных. Когда начало уже
+известно, проверьте, помещаются ли данные в оставшейся части буфера.
+Так устроена проверка размера перед чтением полезной нагрузки
+кадра CONTINUATION в Edge HTTP/2.
+
+Сохраните пример в `window.lsyn`.
+
+```text
+from std import iter
+
+function window(data: Bytes, first: UInt[64], size: UInt[64]) -> Bytes:
+    requires first <= data.byte_length() and size <= data.byte_length() - first
+    ensures result.byte_length() == size
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[first + i])
+    return data[first:first + size]
+
+@entry
+function main():
+    val payload = window(b"ABhello!", 2, 5)
+    assert payload == b"hello"
+    assert window(b"AB", 2, 0) == b""
+```
+
+```sh
+syntrel prove window.lsyn window
+syntrel start window.lsyn
+```
+
+Первое сравнение в `requires` защищает вычитание от переполнения.
+Второе гарантирует, что `first + size` не выйдет за конец буфера.
+Пустой срез в самом конце допустим.
+
+Замените `data[first:first + size]` на `data[first:][:size]`.
+Проверка снова пройдёт. Теперь допишите `[::-1]` к выражению.
+Длина сохранится, но второе постусловие нарушится на данных
+с разными байтами. Для обхода в обратном порядке пропустите правую
+границу. Явное значение `-1` вызовет ошибку индекса.
+
+[Как проверяются срезы Bytes](../implementation.md#срезы-bytes-adr-962).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

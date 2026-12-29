@@ -375,6 +375,29 @@ function main():
     build(pack.replace("<= 12", "<= 13").replace('pack(b"abc")', 'pack(b"abcdefghijklm")'), 0)
     run(app, error="E_INDEX")
 
+    payload = """from std import iter
+
+function window(data: Bytes, first: UInt[64], size: UInt[64]) -> Bytes:
+    requires first <= data.byte_length() and size <= data.byte_length() - first
+    ensures result.byte_length() == size
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[first + i])
+    return data[first:first + size]
+
+@entry
+function main():
+    val payload = window(b"ABhello!", 2, 5)
+    assert payload == b"hello"
+    assert window(b"AB", 2, 0) == b""
+"""
+    build(payload, 1, "-O2")
+    run(app)
+    build(payload.replace("first:first + size", "first:first + size][::-1"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+    build(payload.replace("first + size]", "first + size + 1]"), 0)
+    run(app, error="E_POSTCONDITION")
+    build(payload.replace("first + size]", "first + size:0]"), 0)
+    run(app, error="E_SLICE")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

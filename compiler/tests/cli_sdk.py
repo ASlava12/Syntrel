@@ -439,6 +439,18 @@ def smoke(root, work):
     assert b'E_COUNTEREXAMPLE' in run(cli, "prove", pack_src, "pack", status=1).stderr
     pack_src.write_text(pack_code.replace("<= 12", "<= 13"), encoding="utf-8")
     assert b"E_INDEX" in run(cli, "prove", pack_src, "pack", status=1).stderr
+    window_lesson = guide.split("### Как извлечь часть пакета", 1)[1]
+    window_code = re.search(r"^```text\n(.*?)^```$", window_lesson, re.MULTILINE | re.DOTALL)[1]
+    window_src = work / "window.lsyn"
+    nested = window_code.replace("data[first:first + size]", "data[first:][:size]")
+    for code in (window_code, nested):
+        window_src.write_text(code, encoding="utf-8")
+        assert b"PROVED" in run(cli, "prove", window_src, "window").stdout
+        assert not run(cli, "start", window_src).stdout
+        assert b"removed: 1" in run(cli, "build", "--elide-proven", window_src, prefix_app).stdout
+        assert not run(prefix_app).stdout
+    window_src.write_text(nested.replace("[:size]", "[:size][::-1]"), encoding="utf-8")
+    assert b"E_POSTCONDITION" in run(cli, "prove", window_src, "window", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

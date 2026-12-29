@@ -303,6 +303,7 @@ class Bounds {
 public:
     std::vector<Poly> constraints;
     std::vector<Poly> affine;
+    std::vector<Poly> counts; // Quotient hints scoped to these path constraints.
     // Opposite bounds on x-y fix its value only when they coincide.
     // The path from y to x bounds x-y above, in doubled units.
     Poly resolve(Poly p) const {
@@ -444,6 +445,8 @@ class Induction:Ring {
     };
     unsigned serial=0;
     std::map<unsigned,Write> writes;
+    struct Slice {unsigned source;Poly extent,first,step;};
+    std::map<unsigned,Slice> slices;
     struct Predicate {const Function* fn;State captures;};
     std::map<unsigned,Predicate> predicates;
     Symbol array(const Type& type) {
@@ -701,9 +704,16 @@ class Induction:Ring {
     Symbol read(unsigned version,Symbol index,const Type& type,Phase phase,const Symbol* guard) {
         // Walk newest first. An unresolved alias hides all earlier writes.
         // Keep the unresolved version so a repeated read is still congruent.
-        while (writes.contains(version)) {
+        while (slices.contains(version) || writes.contains(version)) {
             need(fuel);
             --fuel;
+            if (auto it=slices.find(version);it!=slices.end()) {
+                if (index.kind!=Kind::Integer) break;
+                const auto& view=it->second;
+                index.value=add(view.first,mul(index.value,view.step));
+                version=view.source;
+                continue;
+            }
             const auto& w=writes.at(version);
             if (w.length) {
                 if (index.kind!=Kind::Integer) break;
@@ -1108,12 +1118,77 @@ class Induction:Ring {
         return result;
     }
     unsigned trip_serial=0;
-    std::vector<Poly> trip_counts;
+    // For distance >= 0 and a positive constant step, count is the
+    // unique integer satisfying 0 <= step*count - distance < step.
+    Poly trip_count(const Poly& distance,const Poly& step,bool symbolic) {
+        auto rounded=add(distance,sub(step,number(1)));
+        if (auto exact=floor_polynomial(rounded,step)) return *exact;
+        need(symbolic);
+        auto count=variable(fn.parameters.size()+3+max_predicate_depth+trip_serial++);
+        auto excess=sub(mul(step,count),distance);
+        try {
+            bounds.assume(count,fuel);
+            bounds.assume(excess,fuel);
+            bounds.assume(sub(sub(step,number(1)),excess),fuel);
+        } catch (const Excluded&) {throw Unsupported{};}
+        bounds.counts.push_back(count);
+        return count;
+    }
+    // Mirror sequence::plan. Both explicit bounds are checked before
+    // testing emptiness. Only an omitted reverse stop may denote -1.
+    struct Selection {Slice view;Poly distance,magnitude;};
+    Selection selection(const Instruction& inst,const State& state,Phase phase,const Symbol* guard) {
+        need(inst.result.type.kind==TypeKind::Bytes);
+        const auto& source=get(state,inst.operands[0]);
+        need(source.kind==Kind::Array);
+        auto mask=*inst.index;
+        unsigned next=1;
+        auto bound=[&]() {return integer(get(state,inst.operands[next++]));};
+        Poly first,stop;
+        if (mask&1) first=bound();
+        if (mask&2) stop=bound();
+        auto step=mask&4?bounds.resolve(bound()):number(1);
+        need(step.size()==1 && step.begin()->first.empty() && !step.begin()->second[0]);
+        auto stride=step.begin()->second.ashr(1);
+        bool reverse=stride.isNegative();
+        auto limit=Int::getSignedMaxValue(64).sext(width);
+        if (stride.sgt(limit)) stride=limit;
+        if (stride.slt(-limit)) stride=-limit;
+        need(!stride.isZero());
+        auto valid=[&](const Poly& p){return nonnegative(p,phase,guard);};
+        if (mask&1) {
+            need(valid(first));
+            auto room=sub(source.value,first);
+            need(valid(reverse?sub(room,number(1)):room));
+        } else if (reverse) first=sub(source.value,number(1));
+        if (mask&2) need(valid(stop) && valid(sub(source.value,stop)));
+        else stop=reverse?number(-1):source.value;
+        auto distance=reverse?sub(first,stop):sub(stop,first);
+        return {{source.version,source.value,std::move(first),constant(stride)},std::move(distance),constant(stride.abs())};
+    }
+    Symbol slice(Selection plan,bool forward,bool symbolic) {
+        auto count=forward?trip_count(plan.distance,plan.magnitude,symbolic):Poly{};
+        // Flatten nested selections only after checking each one's
+        // bounds against its immediate input. A complete identity map
+        // recovers the original immutable version, including double reversal.
+        auto& view=plan.view;
+        if (auto it=slices.find(view.source);it!=slices.end()) {
+            const auto& parent=it->second;
+            view.first=add(parent.first,mul(view.first,parent.step));
+            view.step=mul(view.step,parent.step);
+            view.source=parent.source;
+            view.extent=parent.extent;
+        }
+        if (count==view.extent && (count.empty() || (view.first.empty() && view.step==number(1))))
+            return {Kind::Array,std::move(count),{},{},view.source};
+        slices.emplace(++serial,std::move(view));
+        return {Kind::Array,std::move(count),{},{},serial};
+    }
     Poly quotient(const Poly& lhs,const Poly& rhs,Phase phase,const Symbol* guard) {
         if (auto q=floor_polynomial(lhs,rhs)) return *q;
-        // A loop count is a candidate only. Prove the two defining
+        // A loop or slice count is a candidate only. Recheck both
         // inequalities again for this particular division.
-        for (const auto& count:trip_counts) {
+        for (const auto& count:bounds.counts) {
             auto remainder=sub(lhs,mul(count,rhs));
             if (nonnegative(remainder,phase,guard) &&
                 nonnegative(sub(sub(rhs,number(1)),remainder),phase,guard)) return count;
@@ -1157,7 +1232,12 @@ class Induction:Ring {
             if (op==Op::Call) {put(call(inst,state,phase,guard,depth));continue;}
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
-            if (op==Op::ArrayToBytes) {
+            if (op==Op::Slice) {
+                auto plan=selection(inst,state,phase,guard);
+                bool forward=nonnegative(plan.distance,phase,guard);
+                need(forward || nonnegative(sub({},plan.distance),phase,guard));
+                put(slice(std::move(plan),forward,phase==Phase::Entry));
+            } else if (op==Op::ArrayToBytes) {
                 // Verified MIR restricts this conversion to Array[UInt[8], N].
                 // Subsequent stores allocate new versions, so the snapshot
                 // keeps both its exact length and the original byte order.
@@ -1824,23 +1904,7 @@ class Induction:Ring {
         auto exit_path=[&](bool nonnegative_gap) {
             if (!bounds.feasible(*this)) return false;
             if (!nonnegative_gap) {finish(start);return true;}
-            auto rounded=add(initial_gap,sub(advance,number(1)));
-            auto exact=floor_polynomial(rounded,advance);
-            if (exact) complete(*exact,true);
-            else {
-                // Keep exit variables distinct from inputs, iteration
-                // witnesses and nested predicate positions.
-                auto t=variable(fn.parameters.size()+3+max_predicate_depth+trip_serial++);
-                auto excess=sub(mul(advance,t),initial_gap);
-                try {
-                    bounds.assume(t,fuel);
-                    bounds.assume(excess,fuel);
-                    bounds.assume(sub(sub(advance,number(1)),excess),fuel);
-                } catch (const Excluded&) {throw Unsupported{};}
-                trip_counts.push_back(t);
-                complete(t,true);
-                trip_counts.pop_back();
-            }
+            complete(trip_count(initial_gap,advance,true),true);
             return true;
         };
         if (forward) need(exit_path(true));
@@ -1890,8 +1954,32 @@ class Induction:Ring {
         // Evaluate each clause before assuming it. A later requirement
         // cannot justify a call that already happened in this block.
         auto tail=std::span(block.instructions).subspan(offset);
-        auto end=std::find_if(tail.begin(),tail.end(),[](const auto& inst){return inst.op==Op::Require;});
-        execute(tail.first(end-tail.begin()),state,Phase::Entry);
+        auto end=tail.begin();
+        for (;;) {
+            auto begin=end;
+            end=std::find_if(begin,tail.end(),[](const auto& inst){
+                return inst.op==Op::Require || inst.op==Op::Slice;
+            });
+            execute(tail.subspan(begin-tail.begin(),end-begin),state,Phase::Entry);
+            if (end==tail.end() || end->op==Op::Require) break;
+            need(fuel);
+            --fuel;
+            // Both bounds can be valid even when their order is unknown.
+            // Check the empty and nonempty continuations independently.
+            auto plan=selection(*end,state,Phase::Entry,nullptr);
+            bool forward=nonnegative(plan.distance,Phase::Entry,nullptr);
+            if (!forward && !nonnegative(sub({},plan.distance),Phase::Entry,nullptr)) {
+                return split({Kind::Order,plan.distance},false,[&](bool positive) {
+                    need(fuel>=state.size());
+                    fuel-=state.size();
+                    auto branch=state;
+                    need(branch.emplace(end->result.id,slice(plan,positive,true)).second);
+                    return entry(id,std::move(branch),offset+(end-tail.begin())+1);
+                });
+            }
+            need(state.emplace(end->result.id,slice(std::move(plan),forward,true)).second);
+            ++end;
+        }
         if (end!=tail.end()) {
             const auto& test=get(state,end->operands[0]);
             return split(test,true,[&](bool) {
@@ -1918,10 +2006,10 @@ public:
             const auto& p=fn.parameters[i];
             if (check_paths && p.type.kind==TypeKind::Bytes) {
                 // The input variable denotes byte_length(), never contents.
-                // Blob sizes fit a signed 64-bit index on every target.
+                // The blob ceiling is PTRDIFF_MAX-1 on each target.
                 auto n=variable(i);
                 bounds.assume(n,fuel);
-                bounds.assume(sub(constant(Int::getSignedMaxValue(64)),n),fuel);
+                bounds.assume(sub(constant(Int::getSignedMaxValue(64)-1),n),fuel);
                 inputs.emplace(p.id,Symbol{Kind::Array,std::move(n),{},{},++serial});
                 continue;
             }
