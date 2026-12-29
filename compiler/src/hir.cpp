@@ -5566,7 +5566,8 @@ private:
         }
     }
     Expression resolve_lambda(const Expr& input,std::size_t nesting,const Type* expected,
-                              std::optional<Expression> immediate={},LambdaUse use=LambdaUse::Ordinary) {
+                              std::optional<Expression> immediate={},LambdaUse use=LambdaUse::Ordinary,
+                              std::optional<GenericAlias> forwarded={}) {
         const auto& span=input.span;
         if (input.args.size()!=1 || input.lambda_parameters.size()!=input.lambda_parameter_spans.size() ||
             !input.specialization.empty() || !input.labels.empty() || input.target)
@@ -5651,6 +5652,7 @@ private:
         child.body.push_back({StmtKind::Return,{},{},{input.args[0]},{},{},span});
         auto resolver=Resolver(child,signatures_,limits_,namespaces_,this);
         for (auto& [name,alias]:static_names) resolver.bind_alias(name,std::move(alias));
+        if (forwarded) resolver.bind_alias(input.args[0].name,std::move(*forwarded));
         resolver.constant_calls_=constant_calls_;
         // The outer ? collects the stage error. Supplying a success type
         // should help infer Ok(...), without forcing the stage to return a list.
@@ -5748,8 +5750,40 @@ private:
         }
         if (reuse) checked_calls_.remember({&declaration,types});
     }
-    Expression function_reference(const Expr& input,const Type* expected,const Signature& sig,const std::string& resolved_name) {
+    // Lift a capture-free call rather than evaluating defaults at binding time.
+    // Bind the already resolved declaration so aliases and shadowing cannot
+    // change the callee. The normal call path checks modes, effects and loans.
+    Expression default_callback(const Span& span,std::size_t nesting,const Type& type,GenericAlias callee) {
+        Expr call{ExprKind::Call,{},"<default-callback>",{},span};
+        Expr lambda{ExprKind::Lambda,{},{},{},span};
+        for (std::size_t i=0;i<type.parameter_count();++i) {
+            auto name="<forward:"+std::to_string(i)+">";
+            lambda.lambda_parameters.push_back(name);
+            lambda.lambda_parameter_spans.push_back(span);
+            Expr arg{ExprKind::Name,{},std::move(name),{},span};
+            auto mode=type.parameter_mode(i);
+            if (mode!=ParameterMode::Borrow) arg.argument_mode=mode;
+            call.args.push_back(std::move(arg));
+        }
+        lambda.args.push_back(std::move(call));
+        return resolve_lambda(lambda,nesting,&type,{},LambdaUse::Ordinary,std::move(callee));
+    }
+    Expression function_reference(const Expr& input,const Type* expected,const Signature& declaration,
+                                  const std::string& resolved_name,std::size_t nesting) {
         const auto& span=input.span;
+        std::optional<Signature> shortened;
+        if (expected && expected->is_callable() && expected->parameter_count()<declaration.parameters.size()) {
+            auto count=expected->parameter_count();
+            auto key=parameter_key(resolved_name,count);
+            if (constant_calls_ && !signatures_.contains(key)) constant_calls_->request(key,span);
+            // Parameter defaults are guaranteed to form a contiguous suffix.
+            if (observe_signature(key)!=signatures_.end()) {
+                shortened=declaration;
+                shortened->parameters.resize(count);
+                if (!shortened->modes.empty()) shortened->modes.resize(count);
+            }
+        }
+        const auto& sig=shortened?*shortened:declaration;
         if (sig.result.returns_reader()) fail("E_ACCESS","a reader factory requires a direct call in with val or match",span);
         if (sig.constructor || sig.receiver || sig.owner_parameters)
             fail("E_UNSUPPORTED","only named noncapturing functions can form function values in this prototype",span);
@@ -5789,7 +5823,7 @@ private:
                 "' of function reference '"+input.name+"'; provide an expected type or ::[...]",span);
         auto types=finish_arguments(input,inferred);
         const auto& arguments=types.values();
-        check_call_interfaces(sig,types,span);
+        check_call_interfaces(declaration,types,span);
         auto params=sig.parameters;
         auto result=sig.result;
         if (!arguments.empty()) {
@@ -5800,12 +5834,14 @@ private:
         if (sig.effect_upper && (*sig.effect_upper&~bound))
             fail("E_EFFECT","function '"+input.name+"' publishes effects "+effects_str(*sig.effect_upper)+
                 ", outside expected callable bound "+effects_str(bound),span);
+        TypeArguments forwarded;
+        if (shortened) forwarded=types;
         auto target=arguments.empty()?resolved_name:demand_specialization(resolved_name,std::move(types),span);
         if (pending_result(result)) result=instance_result(target);
         auto type=Type::callable(std::move(params),std::move(result),sig.modes,bound);
         check_type(type,limits_,span);
         if (exact_context) expect(type,*expected,span);
-        consult(resolved_name,sig,false);
+        consult(resolved_name,declaration,false);
         // Type correctness is required even if lowering proves the
         // enclosing path dead. Retain deferred inferred bound evidence
         // independently from actual FunctionRef operations.
@@ -5814,6 +5850,8 @@ private:
                 fail("E_LIMIT","function reference evidence exceeds effect analysis budget",span);
             output_.reference_effects.push_back({target,bound,span});
         }
+        if (shortened)
+            return default_callback(span,nesting,type,{resolved_name,std::move(forwarded),span,input.name});
         return {ExprKind::FunctionRef,std::move(type),{}, {},std::move(target),{},span};
     }
     static std::string_view mode_keyword(ParameterMode mode) {
@@ -8725,17 +8763,17 @@ private:
             if ((!expected || !expected->is_callable()) && !sig.effect_upper)
                 fail("E_INFER","use '"+input.name+"' in a call or provide an expected function type",s,
                      {{"generic function bound here",alias->declaration}});
-            if (alias->prefix.empty()) return function_reference(input,expected,sig,alias->target);
+            if (alias->prefix.empty()) return function_reference(input,expected,sig,alias->target,nesting);
             auto reference=input;
             reference.specialization=alias->arguments(input);
-            return function_reference(reference,expected,sig,alias->target);
+            return function_reference(reference,expected,sig,alias->target,nesting);
         }
         if (input.kind==ExprKind::Name && input.args.empty() && !bindings_.contains(input.name)) {
             auto name=visible_name(input.name,s);
             if (auto value=constant_value(name,input)) return std::move(*value);
             if (constant_calls_ && !signatures_.contains(name)) constant_calls_->request(name,s);
             if (auto found=observe_signature(name);found!=signatures_.end() && !found->second.constructor && !found->second.missing)
-                return function_reference(input,expected,found->second,found->first);
+                return function_reference(input,expected,found->second,found->first,nesting);
             if (auto variant=nullary_variant(input.name,s,expected,input.specialization.values(),nesting)) return std::move(*variant);
         }
         if (input.kind==ExprKind::Field) if (auto path=namespace_path(input,true)) {
@@ -8744,7 +8782,7 @@ private:
             if (name!=path->name) {
                 if (constant_calls_ && !signatures_.contains(name)) constant_calls_->request(name,s);
                 if (auto found=observe_signature(name);found!=signatures_.end() && !found->second.constructor && !found->second.missing)
-                    return function_reference(input,expected,found->second,found->first);
+                    return function_reference(input,expected,found->second,found->first,nesting);
                 const auto& specialization=input.specialization.empty()?input.args[0].specialization:input.specialization;
                 if (auto variant=nullary_variant(name,s,expected,specialization.values(),nesting)) return std::move(*variant);
             }

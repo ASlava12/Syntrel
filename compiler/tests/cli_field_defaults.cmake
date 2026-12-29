@@ -74,6 +74,8 @@ function next_value(inout cursor: Int) -> Int:
 
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val callback: (Int) -> Int effects [] = scaled
+    assert callback(2) == 34
     assert scaled(2) == 34
     assert scaled(2, 5) == 10
     var a = Counter()
@@ -233,10 +235,29 @@ foreach(mode start start-jit)
 endforeach()
 run(0 "^$" "${CLI}" build pipe_defaults.lsyn "${dir}/pipe_defaults")
 run(0 "^$" "${dir}/pipe_defaults")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/fixtures/default_callbacks.lsyn" DESTINATION "${dir}")
+foreach(mode start start-jit)
+    run(0 "^$" "${CLI}" "${mode}" default_callbacks.lsyn)
+endforeach()
+run(0 "^$" "${CLI}" build -O2 default_callbacks.lsyn "${dir}/callbacks")
+run(0 "^$" "${dir}/callbacks")
 function(reject message body)
     file(WRITE "${dir}/reject.lsyn" "${body}\n")
     run(1 "${message}" "${CLI}" check reject.lsyn)
 endfunction()
+reject("E_TYPE" [=[function needs(x: Int, y: Int, z: Int = 0) -> Int:
+    return x + y + z
+val f: (Int) -> Int effects [] = needs]=])
+reject("E_TYPE" [=[function needs(inout x: Int, by: Int = 2):
+    x += by
+val f: (Int) -> Unit effects [mutate] = needs]=])
+reject("E_EFFECT" [=[function impure(n: Int = 1) -> Int:
+    return Shared(n).get()
+val f: () -> Int effects [] = impure
+ignore f()]=])
+reject("E_TYPE" [=[function copy[T](x: T, by: T = x) -> T:
+    return by
+val f: (Text) -> Int effects [] = copy]=])
 reject("E_LITERAL.*UInt" [=[function scale(x: UInt[8], factor: UInt[8] = 2) -> UInt[8]:
     return x * factor
 function bad() -> UInt[8]:

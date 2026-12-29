@@ -343,6 +343,12 @@ function main():
             for value, result in [(2, 0), (1, 1), (2, 0)]:
                 limits.write_text(bound + str(value) + "\n")
                 build("executable linked", result=result, diagnostic="E_INVARIANT" if result else None)
+            # Keep the callback type and binding fixed. Its lifted call must
+            # use the current imported default on every incremental build.
+            source.write_text("import limits\nval f: (Int) -> Int effects [] = limits.scale\nassert f(3) == 6\n")
+            for factor, status in [(2, 0), (3, 1), (2, 0)]:
+                limits.write_text(f"module limits\npublic function scale(x: Int, by: Int = {factor}) -> Int:\n    return x * by\n")
+                build("executable linked", result=status, diagnostic="E_ASSERT" if status else None)
             # The source of a generic function and its inferred result
             # type stay unchanged. Only a nested element changes.
             source.write_text("from limits import CONFIG\nassert CONFIG.items[1] == 2\n")

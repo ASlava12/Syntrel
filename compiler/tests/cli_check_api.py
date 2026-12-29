@@ -237,7 +237,12 @@ function read(c: Counter) -> Int:
     with_client(old_scale, new_scale, "from sensor import scale\nassert scale(2) == 2\n",
                 3, "CLIENT checked", "affects function values even with defaults")
     with_client(old_scale, new_scale, "from sensor import scale\nval f: (Int) -> Int effects [] = scale\n",
-                3, "BREAK candidate rejected", "E_TYPE", "affects function values even with defaults")
+                3, "CLIENT checked", "affects function values even with defaults")
+    # Without a contextual arity, the reference retains the full signature.
+    with_client(old_scale.replace("    return", "    effects []\n    return"),
+                new_scale.replace("    return", "    effects []\n    return"),
+                "from sensor import scale\nval f = scale\nassert f(2) == 2\n",
+                3, "BREAK candidate rejected", "E_ARGUMENT", "affects function values even with defaults")
     compare(stored, leading, 3, "shorter positional constructor prefix")
     with_client(stored, leading, positional, 3, "BREAK candidate rejected", "E_VISIBILITY")
     with_client(leading, stored, named, 4, "CLIENT checked")

@@ -1,0 +1,81 @@
+from std.list import map
+
+function scale(x: Int, by: Int = 2, extra: Int = x + by) -> Int:
+    effects []
+    return x * by + extra
+function choose[T](value: T, backup: T = value) -> T:
+    return backup
+function constant(n: Int = 40, by: Int = 2) -> Int:
+    return n + by
+function apply[T, U](value: T, callback: (T) -> U effects []) -> U:
+    return callback(value)
+function adjust(inout n: Int, by: Int = 2):
+    n += by
+function length(borrow text: Text, n: UInt[64] = text.byte_length()) -> UInt[64]:
+    return n
+function take_it(take x: Text, by: Text = "!") -> Text:
+    return x + by
+function share_it(share x: Shared[Int], n: Int = 1) -> Int:
+    return x.get() + n
+function fallible(x: Int, by: Int = 1) -> Result[Int]:
+    if x < 0:
+        return Err(false)
+    return Ok(x + by)
+
+function greet(name: Text, take suffix: Text = "!") -> Text:
+    return name + suffix
+function chain[T, U](x: T, y: U, rest: U = y) -> U:
+    return rest
+function item[T](value: Option[T] = None) -> Option[T]:
+    return value
+
+function fail_if_called() -> Int:
+    assert false
+    return 0
+function deferred_value(x: Int = fail_if_called()) -> Int:
+    return x
+
+val unused: () -> Int effects [] = deferred_value
+assert deferred_value(42) == 42
+val f: (Int) -> Int effects [] = scale
+assert f(3) == 11
+assert f(4) == 14
+val g: (Int, Int) -> Int effects [] = scale
+assert g(3, 5) == 23
+val full = scale
+assert full(3, 5, 1) == 16
+val c: () -> Int effects [] = constant
+assert c() == 42
+val same: (Text) -> Text effects [] = choose
+assert same("Hello") == "Hello"
+assert map([3, 4], scale) == [11, 14]
+assert apply(3, scale) == 11
+assert apply(42, choose) == 42
+val change: (inout Int) -> Unit effects [mutate] = adjust
+var i = 3
+change(inout i)
+assert i == 5
+val bytes: (borrow Text) -> UInt[64] effects [] = length
+assert bytes("hello") == 5
+val t: (take Text) -> Text effects [] = take_it
+val s: (share Shared[Int]) -> Int effects [] = share_it
+val x = "ok"
+assert t(take x) == "ok!"
+val y = Shared(41)
+assert s(share y) == 42
+val copier = choose
+val alias_copy: (Text) -> Text effects [] = copier
+assert alias_copy("a") == "a"
+val explicit_copy: (Int) -> Int effects [] = choose::[Int]
+assert explicit_copy(2) == 2
+val h: (Int) -> Result[Int, Bool] effects [] = fallible
+assert h(41) == Ok(42)
+assert h(-1) == Err(false)
+
+val hello: (Text) -> Text effects [] = greet
+assert hello("hello") == "hello!"
+val half = chain::[Int]
+val get: (Int, Text) -> Text effects [] = half
+assert get(1, "x") == "x"
+val none: () -> Option[Int] effects [] = item
+assert none() == None
