@@ -108,6 +108,62 @@ with tempfile.TemporaryDirectory() as work:
     build(none_match.replace("i % period", "i % (period - 5)"), 0)
     run(app, error="E_DIVIDE_ZERO")
 
+    witness = """from std import iter
+
+function locate(n: Int, pos: Int) -> Int:
+    requires 0 <= pos and pos < n
+    ensures iter.any(range(n), i => i == result)
+    return pos
+
+@entry
+function main():
+    assert locate(10000, 5555) == 5555
+"""
+    build(witness, 1, "--steps", "1000")
+    run(app)
+    build(witness.replace("iter.any", "not iter.all").replace("i == result", "i != result"), 1, "--steps", "1000")
+    run(app)
+    build(witness.replace("i == result", "i == n"), 0)
+    run(app, error="E_POSTCONDITION")
+    limited = """from std import iter
+
+function at_four(i: Int) -> Bool:
+    requires i <= 4
+    return i == 4
+
+function test(n: Int) -> Int:
+    requires n >= 5
+    ensures iter.any(range(n), at_four)
+    return n
+
+@entry
+function main():
+    assert test(10000) == 10000
+"""
+    build(limited, 1)
+    run(app)
+    build(limited.replace("i <= 4", "i != 2"), 0)
+    run(app, error="E_PRECONDITION")
+    place = """from std import iter
+
+function place(data: Array[UInt[8], 12], pos: UInt[64], value: UInt[8]) -> Array[UInt[8], 12]:
+    requires pos < data.length()
+    ensures iter.any(range(data.length()), i => result[i] == value)
+    var out = data
+    out[pos] = value
+    return out
+
+@entry
+function main():
+    var data: Array[UInt[8], 12] = Array(1,2,3,4,5,6,7,8,9,10,11,12)
+    var out = place(data, 7, 42)
+    assert out[7] == 42
+"""
+    build(place, 1)
+    run(app)
+    build(place.replace("    return out", "    out[pos] = 0\n    return out"), 0)
+    run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

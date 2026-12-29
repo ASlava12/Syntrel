@@ -300,6 +300,15 @@ def smoke(root, work):
     assert b"PROVED" in run(cli, "prove", prefix_source, "repeat_prefix").stdout
     assert b"removed: 1" in run(cli, *build_args).stdout
     assert not run(prefix_app).stdout
+    place_lesson = guide.split("### Как доказать наличие значения", 1)[1]
+    place_code = re.search(r"^```text\n(.*?)^```$", place_lesson, re.MULTILINE | re.DOTALL)[1]
+    place_src = work / "place.lsyn"
+    place_src.write_text(place_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", place_src, "place").stdout
+    assert b"removed: 1" in run(cli, "build", "-O2", "--elide-proven", place_src, prefix_app).stdout
+    assert not run(prefix_app).stdout
+    place_src.write_text(place_code.replace("    return out", "    out[pos] = 0\n    return out"), encoding="utf-8")
+    assert b"E_POSTCONDITION" in run(cli, "prove", place_src, "place", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

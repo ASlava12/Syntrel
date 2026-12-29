@@ -1245,21 +1245,19 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
 }
 
 namespace {
-// Match only direct all -> ensure and any -> not -> ensure chains.
+// Match direct range predicates with at most one intervening negation.
 std::optional<std::size_t> range_check(const VerifiedModule& module,const Block& block,std::size_t i) {
     const auto& code=block.instructions;
     if (!i || code[i].op!=Op::Ensure) return {};
     Reg value=code[i].operands.front();
-    auto expected=RangePredicate::All;
     if (code[i-1].op==Op::Not) {
         const auto& neg=code[--i];
         if (!i || neg.result.id!=value) return {};
         value=neg.operands.front();
-        expected=RangePredicate::Any;
     }
     const auto& call=code[i-1];
     if (call.op!=Op::Call || call.result.id!=value ||
-        range_predicate(module,module.function(call.callee))!=expected) return {};
+        range_predicate(module,module.function(call.callee))==RangePredicate::None) return {};
     return i-1;
 }
 

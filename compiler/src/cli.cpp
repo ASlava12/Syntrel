@@ -2439,7 +2439,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
     if (command=="build" || command=="emit-process")
-        out<<"  --elide-proven removes directly proven iter.all and not iter.any range postconditions. Other checks remain enabled.\n";
+        out<<"  --elide-proven removes directly proven iter.all and iter.any range postconditions. Other checks remain enabled.\n";
     if (command=="build") out<<"  --target accepts linux-* and windows-* (Zig), android-* (Android NDK), macos-arm64, macos-x64 or macos-universal (Apple Command Line Tools), plan9-* (Clang and LLD) or openbsd-x64 (Clang, LLD and OPENBSD_SYSROOT).\n";
     if (command=="build-aar")
         out<<"  Package an Android library for Java and Kotlin with the NDK and JDK.\n";

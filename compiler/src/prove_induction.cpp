@@ -653,14 +653,22 @@ class Induction:Ring {
         return false;
     }
     // Check the predicate on every feasible branch, including short
-    // circuit expressions. All paths must agree on the required value.
-    void check_predicate(const Function& target,const State& args,BlockId id,State state,unsigned depth,bool expected) {
+    // circuit expressions. The prefix before a witness only needs safety.
+    void check_predicate(const Function& target,const State& args,BlockId id,State state,unsigned depth,
+                         std::optional<bool> expected) {
         need(++visits<=128);
         const auto& block=target.blocks[id];
-        execute(block.instructions,state,Phase::Entry,nullptr,depth);
         const auto& exit=block.exit;
+        std::span<const Instruction> code=block.instructions;
+        // A terminal equality cannot trap. On a safety-only path the
+        // operands (including both indexed reads) still need checking,
+        // but distinct positions need not have known equal contents.
+        if (!expected && exit.kind==ExitKind::Return && !code.empty() &&
+            exit.value==code.back().result.id && (code.back().op==Op::Equal || code.back().op==Op::NotEqual))
+            code=code.first(code.size()-1);
+        execute(code,state,Phase::Entry,nullptr,depth);
         if (exit.kind==ExitKind::Return) {
-            need(decide(get(state,*exit.value),Phase::Entry,nullptr)==expected);
+            if (expected) need(decide(get(state,*exit.value),Phase::Entry,nullptr)==*expected);
             return;
         }
         need(exit.kind==ExitKind::Jump || exit.kind==ExitKind::Branch);
@@ -672,35 +680,89 @@ class Induction:Ring {
         if (exit.kind==ExitKind::Jump) follow(true);
         else split(get(state,*exit.value),false,follow);
     }
-    // Prove the exhaustive case only. The result is the identity for
-    // the empty range as well (all = true, any = false).
-    Symbol quantify(const Symbol& cursor,const Symbol& predicate,unsigned depth,bool expected) {
+    Symbol quantify(const Symbol& cursor,const Symbol& predicate,unsigned depth,bool identity) {
         need(cursor.kind==Kind::Cursor && predicate.kind==Kind::Predicate && depth<=30);
+        need(cursor.stride==1 || cursor.stride==-1);
         const auto& closure=predicates.at(predicate.version);
         const auto& target=*closure.fn;
         need(target.visible_parameter_count()==1 && target.result.kind==TypeKind::Bool);
-        // Keep quantified indices distinct from inputs, loop counters and
-        // earlier-iteration witnesses. No local assumption escapes this call.
-        auto index=variable(fn.parameters.size()+2+depth);
-        auto saved=bounds;
-        bool empty=false;
-        try {
-            if (cursor.stride==1) {
-                bounds.assume(sub(index,cursor.value),fuel);
-                bounds.assume(sub(sub(cursor.stop,index),number(1)),fuel);
-            } else {
-                need(cursor.stride==-1);
-                bounds.assume(sub(cursor.value,index),fuel);
-                bounds.assume(sub(sub(index,cursor.stop),number(1)),fuel);
-            }
-        } catch (const Excluded&) {empty=true;}
-        if (!empty && bounds.feasible(*this)) {
+        const auto saved=bounds;
+        auto check=[&](const Poly& position,std::optional<bool> expected) {
             State args=closure.captures;
-            args.emplace(target.parameters.front().id,Symbol{Kind::Integer,index});
+            args.emplace(target.parameters.front().id,Symbol{Kind::Integer,position});
             check_predicate(target,args,0,args,depth+2,expected);
+        };
+        auto gap=[&](const Poly& from,const Poly& to) {
+            return cursor.stride==1?sub(to,from):sub(from,to);
+        };
+        // A fresh index for each nesting level, distinct from loop counters.
+        auto prefix=[&](const Poly& stop,std::optional<bool> expected) {
+            if (stop==cursor.value) return;
+            auto index=variable(fn.parameters.size()+2+depth);
+            try {
+                bounds.assume(gap(cursor.value,index),fuel);
+                bounds.assume(sub(gap(index,stop),number(1)),fuel);
+            } catch (const Excluded&) {return;}
+            if (bounds.feasible(*this)) check(index,expected);
+        };
+        try {
+            prefix(cursor.stop,identity);
+            bounds=saved;
+            return {Kind::Order,number(identity)};
+        } catch (const Unsupported&) {
+            bounds=saved;
         }
-        bounds=std::move(saved);
-        return {Kind::Order,number(expected)};
+
+        // A short-circuit result needs a reachable witness. Candidate
+        // expressions are hints only. Verify membership, the result there,
+        // and safety at every earlier position under the original facts.
+        std::vector<Poly> candidates;
+        auto suggest=[&](const Poly& value) {
+            if (candidates.size()<16 && std::find(candidates.begin(),candidates.end(),value)==candidates.end())
+                candidates.push_back(value);
+        };
+        suggest(cursor.value);
+        suggest(sub(cursor.stop,number(cursor.stride)));
+        for (const auto& [id,capture]:closure.captures) {
+            if (capture.kind==Kind::Integer) suggest(capture.value);
+            if (capture.kind!=Kind::Array) continue;
+            // A recent store suggests a position, never a fact about
+            // the final contents. Reads still resolve all later writes.
+            auto version=capture.version;
+            while (candidates.size()<16 && writes.contains(version)) {
+                need(fuel);
+                --fuel;
+                const auto& write=writes.at(version);
+                if (write.index.kind==Kind::Integer && !write.length) suggest(write.index.value);
+                version=write.previous;
+            }
+        }
+        for (const auto& block:target.blocks) {
+            if (candidates.size()==16) break;
+            for (const auto& inst:block.instructions) {
+                if (candidates.size()==16) break;
+                need(fuel);
+                --fuel;
+                if (inst.literal && inst.literal->type.is_integer() && inst.literal->bits.getBitWidth()<width)
+                    suggest(literal(*inst.literal));
+            }
+        }
+        for (const auto& position:candidates) {
+            if (!nonnegative(gap(cursor.value,position),Phase::Entry,nullptr) ||
+                !nonnegative(sub(gap(position,cursor.stop),number(1)),Phase::Entry,nullptr)) continue;
+            try {
+                check(position,!identity);
+                bounds=saved;
+                prefix(position,std::nullopt);
+                bounds=saved;
+                return {Kind::Order,number(!identity)};
+            } catch (const Unsupported&) {
+                // Branch assumptions are local. Never refund work or reuse
+                // array versions allocated by an unsuccessful attempt.
+                bounds=saved;
+            }
+        }
+        throw Unsupported{};
     }
     Symbol call(const Instruction& inst,const State& caller,Phase phase,const Symbol* guard,unsigned depth) {
         const auto& callee=module.function(inst.callee);

@@ -1046,12 +1046,63 @@ function test(n: Int) -> Int:
     check(absent.replace("i >= result", "i == 0"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(absent.replace("not iter.any", "iter.any"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(absent.replace("not iter.any", "iter.any").replace("n >= 0", "n > 0").replace("i >= result", "i == 0"),
-          "test", "E_PROOF_UNKNOWN")
+          "test", "PROVED")
     check(nested.replace("iter.all(range(n), j => j < n and i < result)",
                          "not iter.any(range(n), j => j >= n or i >= result)"), "test", "PROVED")
     negative = reference.replace("iter.all", "not iter.any").replace("return i >= 0", "return i < 0")
     check(negative, "test", "PROVED")
     check(negative.replace("requires i >= 0", "requires i > 0"), "test", "E_COUNTEREXAMPLE", "E_PRECONDITION")
+
+    # A witness proves a short-circuit result only after every earlier
+    # evaluation has been shown safe. Nothing beyond it is required.
+    witness = """from std import iter
+
+function locate(n: Int, pos: Int) -> Int:
+    requires 0 <= pos and pos < n
+    ensures iter.any(range(n), i => i == result)
+    return pos
+"""
+    check(witness, "locate", "PROVED")
+    check(witness.replace("iter.any", "not iter.all").replace("i == result", "i != result"), "locate", "PROVED")
+    check(witness.replace("range(n)", "range(n, 0, -1)").replace("i == result", "i == 1"), "locate", "PROVED")
+    check(witness.replace("i == result", "i == n - 1"), "locate", "PROVED")
+    check(witness.replace("pos < n", "pos <= n"), "locate", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(witness.replace("range(n)", "range(n, n)"), "locate", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(witness.replace("range(n)", "range(0, n, 2)"), "locate", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(witness.replace("i == result", "i == result and i < 0"), "locate", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(witness.replace("i == result", "i == result or i == 0"), "locate", "PROVED")
+    check(witness.replace("    return pos", "    ensures pos == 0\n    return pos"),
+          "locate", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(all_numbers.replace("0 <= i and i < result", "iter.any(range(n), j => j == i)"), "test", "PROVED")
+    limited = """from std import iter
+
+function at_four(i: Int) -> Bool:
+    requires i <= 4
+    return i == 4
+
+function test(n: Int) -> Int:
+    requires n >= 5
+    ensures iter.any(range(n), at_four)
+    return n
+"""
+    check(limited, "test", "PROVED")
+    for condition in ("i > 0", "i < 4", "i != 2"):
+        check(limited.replace("i <= 4", condition), "test", "E_COUNTEREXAMPLE", "E_PRECONDITION")
+    place = """from std import iter
+
+function place(data: Array[UInt[8], 12], pos: UInt[64], value: UInt[8]) -> Array[UInt[8], 12]:
+    requires pos < data.length()
+    ensures iter.any(range(data.length()), i => result[i] == value)
+    var out = data
+    out[pos] = value
+    return out
+"""
+    check(place, "place", "PROVED")
+    check(place.replace("12", "65536"), "place", "PROVED")
+    check(place.replace("range(data.length())", "range(data.length() + 1)"), "place", "PROVED")
+    check(place.replace("    return out", "    out[pos] = 0\n    return out"),
+          "place", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(place.replace("requires pos <", "requires pos <="), "place", "E_COUNTEREXAMPLE", "E_INDEX")
 
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
