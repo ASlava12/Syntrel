@@ -1,0 +1,10 @@
+# std.collections.join_by
+# сопоставить записи по ключу соединить таблицы по идентификатору match records by key join lists by id
+
+from std.collections import join_by, JoinError
+
+val users = [(2, "Лев"), (1, "Ира")]
+val scores = [(1, 12), (2, 9)]
+val pairs = join_by(users, scores, user => user[0], score => score[0])
+assert pairs == Ok([((2, "Лев"), (2, 9)), ((1, "Ира"), (1, 12))])
+assert join_by(users, [2, 2], user => user[0], id => id) == Err(JoinError.DuplicateRight(2, 0, 1))

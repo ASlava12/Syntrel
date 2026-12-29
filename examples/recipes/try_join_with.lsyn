@@ -1,0 +1,14 @@
+# std.collections.try_join_with
+# проверить строки после объединения таблиц по ключу ошибка строки validate joined rows by key first invalid row
+
+from std.collections import try_join_with, TryJoinError
+
+struct Score:
+    name: Text
+    points: Int
+    invariant points >= 0
+
+val names = ["Ира", "Лев"]
+val scores = [("Лев", -1), ("Ира", 12)]
+val rows = try_join_with(names, scores, name => name, row => row[0], (name, row) => Score.try_create(name, row[1]))
+assert rows == Err(TryJoinError.Item(1, 0, ConstructionError.InvariantViolation))

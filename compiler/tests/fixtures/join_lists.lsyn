@@ -1,0 +1,47 @@
+from std.collections import join_by, join_with, try_join_with, JoinError, TryJoinError
+
+function unreachable(a: Int, b: Int) -> Int:
+    assert false
+    return 0
+
+function late_key(n: Int) -> Int:
+    assert n != 99
+    return n
+
+val empty: List[Int] = []
+assert join_by(empty, empty, a => a, b => b) == Ok([])
+assert join_with(empty, empty, a => a, b => b, unreachable) == Ok([])
+assert join_by([3], empty, a => a, b => b) == Err(JoinError.MissingRight(3, 0))
+assert join_by(empty, [7], a => a, b => b) == Err(JoinError.MissingLeft(7, 0))
+
+# Fail in source order. No row builder runs while any key is unverified.
+assert join_with([8, 3, 8, 99], [99], late_key, late_key, unreachable) == Err(JoinError.DuplicateLeft(8, 0, 2))
+assert join_with([3, 8, 6], [3, 8, 8, 99], late_key, late_key, unreachable) == Err(JoinError.DuplicateRight(8, 1, 2))
+assert join_with([3, 8, 6], [8, 3, 4], late_key, late_key, unreachable) == Err(JoinError.MissingLeft(4, 2))
+assert join_with([3, 8, 6], [3], late_key, late_key, unreachable) == Err(JoinError.MissingRight(8, 1))
+
+val tags = ["ONE", "Two", "three"]
+val rows = [("two", 0), ("THREE", 1), ("one", 2)]
+val adjustment = 10
+val joined = join_with(tags, rows, t => t.ascii_lower(), row => row[0].ascii_lower(), (t, row) => (t, row[1] + adjustment))
+assert joined == Ok([("ONE", 12), ("Two", 10), ("three", 11)])
+assert tags[0] == "ONE" and rows[0] == ("two", 0)
+assert join_by(["A", "a"], rows, t => t.ascii_lower(), row => row[0]) == Err(JoinError.DuplicateLeft("a", 0, 1))
+
+val left = [(1, 3), (0, 4), (1, 2)]
+val right = [(1, 2), (1, 3), (0, 4)]
+assert join_with(left, right, a => a[1], b => b[1], (a, b) => b) == Ok(left)
+val nan = b"nan".parse_float::[Float[64]]().ok().value_or(0.0)
+assert join_by([nan], [1.0], a => a, b => b) == Err(JoinError.InvalidLeft(0))
+assert join_by([1.0], [nan], a => a, b => b) == Err(JoinError.InvalidRight(0))
+
+function checked(a: Int, b: Int) -> Result[Int, Text]:
+    assert a != 99
+    if a == 5:
+        return Err("invalid")
+    return Ok(a + b)
+
+assert try_join_with([1, 5, 99], [99, 1, 5], a => a, b => b, checked) == Err(TryJoinError.Item(1, 2, "invalid"))
+assert try_join_with([99, 5], [99, 99], a => a, b => b, checked) == Err(TryJoinError.Keys(JoinError.DuplicateRight(99, 0, 1)))
+assert try_join_with([1, 2], [2, 1], a => a, b => b, checked) == Ok([2, 4])
+assert try_join_with(empty, empty, a => a, b => b, checked) == Ok([])

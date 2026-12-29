@@ -1,0 +1,13 @@
+# std.collections.join_with
+# объединить таблицы по ключу собрать строки по id combine tables by key one to one join with constructor
+
+from std.collections import join_with
+
+struct Row:
+    user: (Int, Text)
+    score: (Int, Int)
+
+val users = [(2, "Лев"), (1, "Ира")]
+val scores = [(1, 12), (2, 9)]
+val rows = join_with(users, scores, user => user[0], score => score[0], Row)
+assert rows == Ok([Row((2, "Лев"), (2, 9)), Row((1, "Ира"), (1, 12))])

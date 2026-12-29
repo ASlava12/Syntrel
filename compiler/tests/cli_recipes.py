@@ -54,6 +54,9 @@ with tempfile.TemporaryDirectory() as work:
                        ("strict zip", "std.list.zip_exact"),
                        ("собрать структуры из двух списков", "std.list.zip_with"),
                        ("validate paired columns", "std.list.try_zip_with"),
+                       ("сопоставить записи по ключу", "std.collections.join_by"),
+                       ("combine tables by key", "std.collections.join_with"),
+                       ("validate joined rows", "std.collections.try_join_with"),
                        ("бинарный поиск", "std.list.binary_search"),
                        ("resolve relative link", "std.uri.resolve")]:
         result = run("find", "--tsv", term).stdout
@@ -72,6 +75,17 @@ with tempfile.TemporaryDirectory() as work:
     for body in bodies.values():
         check(body)
 
+    check((Path(__file__).parent / "fixtures/join_lists.lsyn").read_text())
+    # Cross multiple index page splits with two independent permutations.
+    left_ids = [(i * 73 + 19) % 257 for i in range(257)]
+    right_rows = [((i * 31 + 7) % 257, 3 * i + 1) for i in range(257)]
+    lookup = dict(right_rows)
+    check(f"""from std.collections import join_with
+val left = {left_ids}
+val right = {right_rows}
+val rows = join_with(left, right, id => id, row => row[0], (id, row) => (id, row[1]))
+assert rows == Ok({[(k, lookup[k]) for k in left_ids]})
+""")
     check((Path(__file__).parent / "fixtures/zip_lists.lsyn").read_text())
     source.write_text("from std.list import zip_exact\nval rows = zip_exact([1], [2])\n")
     assert "E_MUST_USE" in run("check", source, status=1).stderr
