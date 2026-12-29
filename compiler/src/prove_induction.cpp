@@ -779,7 +779,7 @@ class Induction:Ring {
     };
     std::map<unsigned,std::vector<Run>> initial;
     Symbol initialized_array(const Instruction& inst,const State& state) {
-        const bool bytes=inst.result.type.kind==TypeKind::Bytes;
+        const bool bytes=inst.result.type.is_blob();
         const auto n=bytes?inst.literal->data.size():inst.result.type.extent;
         auto result=bytes?Symbol{Kind::Array,constant(Int(width,n)),{},{},++serial}:array(inst.result.type);
         if (bytes) byte_literals.emplace(result.version,&*inst.literal);
@@ -1452,7 +1452,7 @@ class Induction:Ring {
                             kind==RangePredicate::All);
         }
         need(depth<32 && (callee.result.is_integer() || proof_list(callee.result) || callee.result.is_array() ||
-                          callee.result.kind==TypeKind::Bytes || callee.result.kind==TypeKind::Bool ||
+                          callee.result.is_blob() || callee.result.kind==TypeKind::Bool ||
                           proof_aggregate(callee.result)));
         need(fuel>=callee.parameters.size());
         fuel-=callee.parameters.size();
@@ -1460,7 +1460,7 @@ class Induction:Ring {
         for (std::size_t i=0;i<callee.parameters.size();++i) {
             const auto& p=callee.parameters[i];
             const auto& arg=get(caller,inst.operands[i]);
-            need(p.type.is_integer() || proof_list(p.type) || p.type.is_array() || p.type.kind==TypeKind::Bytes ||
+            need(p.type.is_integer() || proof_list(p.type) || p.type.is_array() || p.type.is_blob() ||
                  proof_aggregate(p.type));
             args.emplace(p.id,arg);
         }
@@ -2060,6 +2060,31 @@ class Induction:Ring {
             } else return view;
         }
     }
+    struct Utf8View { Symbol bytes; std::optional<Poly> error; };
+    std::vector<Utf8View> utf8_views;
+    Symbol variant(unsigned tag,Symbol field) {
+        nodes.emplace(++serial,Node{tag,{std::move(field)}});
+        return {Kind::Variant,{},{},{},serial};
+    }
+    std::optional<Symbol> decode_utf8(const Symbol& data,Phase phase,const Symbol* guard) {
+        need(data.kind==Kind::Array);
+        auto invalid=[&](Poly offset) {
+            return variant(1,variant(0,{Kind::Integer,std::move(offset)}));
+        };
+        if (auto it=byte_literals.find(data.version);it!=byte_literals.end()) {
+            auto error=it->second->data.scan().error;
+            if (error) return invalid(constant(Int(width,*error)));
+            return variant(0,data);
+        }
+        if (same_position(data.value,{},phase,guard)) return variant(0,data);
+        for (const auto& view:utf8_views) {
+            need(fuel);
+            --fuel;
+            if (same_sequence(data,view.bytes,phase,guard))
+                return view.error?invalid(*view.error):variant(0,data);
+        }
+        return {};
+    }
     bool same_sequence(const Symbol& a,const Symbol& b,Phase phase,const Symbol* guard) {
         if (!same_position(a.value,b.value,phase,guard)) return false;
         if (same_position(a.value,{},phase,guard)) return true;
@@ -2608,7 +2633,7 @@ class Induction:Ring {
                 for (auto id:inst.operands) if (get(state,id).kind==Kind::OpaqueItem)
                     need((op==Op::Equal || op==Op::NotEqual) && !inst.literal);
             auto put=[&](Symbol s){need(state.emplace(inst.result.id,std::move(s)).second);};
-            if ((op==Op::Constant && inst.result.type.kind==TypeKind::Bytes) ||
+            if ((op==Op::Constant && inst.result.type.is_blob()) ||
                 ((op==Op::Constant || op==Op::Array || op==Op::ArrayFill) && inst.result.type.is_array())) {
                 put(initialized_array(inst,state));
                 continue;
@@ -2669,7 +2694,18 @@ class Induction:Ring {
             if (op==Op::Call) {put(call(inst,state,phase,guard,depth));continue;}
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
-            if (op==Op::ListLength) {
+            // Text has a byte representation here, not scalar coordinates.
+            if (op==Op::FindBytes || op==Op::RFindBytes || op==Op::ContainsText ||
+                op==Op::StartsWith || op==Op::EndsWith || op==Op::Index || op==Op::GetIndex ||
+                op==Op::CheckIndex) need(!operand_type(*owner,inst.operands[0]).is_text());
+            if (op==Op::EncodeUtf8) {
+                need(a.kind==Kind::Array);
+                put(a);
+            } else if (op==Op::DecodeUtf8) {
+                auto decoded=decode_utf8(a,phase,guard);
+                need(decoded.has_value());
+                put(*decoded);
+            } else if (op==Op::ListLength) {
                 need(a.kind==Kind::List || a.kind==Kind::Chunks);
                 put({Kind::Integer,a.value});
             } else if ((op==Op::ListAppend || op==Op::ListAppendCow) && a.kind==Kind::Chunks) {
@@ -4087,7 +4123,7 @@ class Induction:Ring {
         for (;;) {
             auto begin=end;
             end=std::find_if(begin,tail.end(),[](const auto& inst){
-                return inst.op==Op::Require || inst.op==Op::Slice ||
+                return inst.op==Op::Require || inst.op==Op::Slice || inst.op==Op::DecodeUtf8 ||
                        inst.op==Op::ReadBE || inst.op==Op::ReadLE || inst.op==Op::TryConvert;
             });
             execute(tail.subspan(begin-tail.begin(),end-begin),state,
@@ -4095,6 +4131,27 @@ class Induction:Ring {
             if (end==tail.end() || end->op==Op::Require) break;
             need(fuel);
             --fuel;
+            if (end->op==Op::DecodeUtf8) {
+                const auto& input=get(state,end->operands[0]);
+                if (auto known=decode_utf8(input,Phase::Entry,nullptr)) {
+                    need(state.emplace(end->result.id,std::move(*known)).second);
+                    ++end;
+                    continue;
+                }
+                // A negative witness denotes success. Otherwise every byte
+                // position is a possible first error. Reuse this outcome
+                // only for equal byte sequences on this execution path.
+                auto error=fresh_integer();
+                bounds.assume(sub(sub(input.value,number(1)),error),fuel);
+                return split({Kind::Order,add(error,number(1))},false,[&](bool invalid) {
+                    need(fuel>=state.size());
+                    fuel-=state.size();
+                    utf8_views.push_back({input,invalid?std::optional<Poly>(error):std::nullopt});
+                    auto feasible=entry(id,state,offset+(end-tail.begin()),leaving);
+                    utf8_views.pop_back();
+                    return feasible;
+                });
+            }
             if (end->op==Op::ReadBE || end->op==Op::ReadLE || end->op==Op::TryConvert) {
                 const auto& input=get(state,end->operands[0]);
                 auto value=end->op==Op::TryConvert ? try_integer(*end,input,Phase::Entry,nullptr)
@@ -4167,7 +4224,7 @@ public:
                 } else list_inputs.emplace(serial,ListInput{element,std::move(n)});
                 continue;
             }
-            if (check_paths && p.type.kind==TypeKind::Bytes) {
+            if (check_paths && p.type.is_blob()) {
                 // The input variable denotes byte_length(), never contents.
                 // The blob ceiling is PTRDIFF_MAX-1 on each target.
                 auto n=variable(i);
@@ -4175,6 +4232,7 @@ public:
                 bounds.assume(sub(constant(Int::getSignedMaxValue(64)-1),n),fuel);
                 inputs.emplace(p.id,Symbol{Kind::Array,std::move(n),{},{},++serial});
                 byte_inputs.emplace(serial,get(inputs,p.id).value);
+                if (p.type.is_text()) utf8_views.push_back({get(inputs,p.id),{}});
                 continue;
             }
             if (check_paths && p.type.is_array()) {

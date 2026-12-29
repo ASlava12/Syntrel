@@ -18,7 +18,7 @@ struct HeaderProof {
     unsigned conditional;
     unsigned extensions;
     std::set<std::size_t> widths;
-    bool counted=false,rest=false,records=false,framed=false;
+    bool counted=false,rest=false,records=false,framed=false,utf8=false;
 };
 
 inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,const std::string& identity,
@@ -35,7 +35,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         };
         std::vector<Segment> segments;
         struct Boundary {
-            std::string end,declared{},minimum{};
+            std::string end,declared{},minimum{},text_begin{};
         };
         std::vector<Boundary> raw_ends;
         std::size_t bits=0,inputs=0,body_at=0;
@@ -116,7 +116,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 const auto& field=record.fields[i];
                 const auto& opt=layout.fields.at(i);
                 auto unsupported=[&] {
-                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integers, byte arrays, headers, sized Bytes, final @rest Bytes, @count integers or @length records",field.span);
+                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integers, byte arrays, headers, sized Text or Bytes, final @rest Bytes, @count integers or @length records",field.span);
                 };
                 if (opt.uleb128 || opt.prefix_int || opt.until ||
                     (opt.rest && (depth || field.type.kind!=TypeKind::Bytes)) || (opt.mask && !opt.when) || !opt.discriminator.empty()) throw unsupported();
@@ -277,7 +277,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     raw_arguments+=input+"["+raw_position(bits/8)+":"+offset+" + "+extent+"]";
                     continue;
                 }
-                if (type.kind==TypeKind::Bytes || opt.count || (type.is_list() && opt.length)) {
+                if (type.is_blob() || opt.count || (type.is_list() && opt.length)) {
                     const auto& n=opt.count?opt.count:opt.length;
                     if (opt.count || type.is_list()) {
                         if (depth || !type.is_list() || i+1!=record.fields.size() || inputs>=max_byte_proof_inputs ||
@@ -310,6 +310,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         list.stride=std::to_string(stride);
                         counted=std::move(list);
                     }
+                    if (type.is_text() && rest) throw unsupported();
                     auto measured=arg+(counted?".length()":".byte_length()");
                     if (counted && counted->records) measured+=" * "+counted->stride;
                     std::string length,declared,minimum,raw_minimum;
@@ -383,7 +384,11 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     if (counted) raw_arguments+="[]";
                     else {
                         raw_arguments+=input+"["+raw_begin+":"+raw_ends.back().end+"]";
-                        checks+="    ensures result["+begin+":"+end+"] == "+arg+"\n";
+                        if (type.is_text()) {
+                            raw_ends.back().text_begin=raw_begin;
+                            raw_arguments+=".decode_utf8().ok().value_or(\"\")";
+                        }
+                        checks+="    ensures result["+begin+":"+end+"] == "+arg+(type.is_text()?".encode_utf8()":"")+"\n";
                     }
                     segments.push_back({path+field.name,begin,end,body,
                                         n.bits?body+" <= "+length:length+" == "+body,
@@ -665,6 +670,22 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 const auto& next=boundary.end;
                 scan("incomplete input at "+end,complete+"    requires "+next+" > "+available+"\n","Ok(None)");
                 complete+="    requires "+next+" <= "+available+"\n";
+                if (!boundary.text_begin.empty()) {
+                    proof.utf8=true;
+                    auto decode=input+"["+boundary.text_begin+":"+next+"].decode_utf8()";
+                    auto error=fresh("utf8_error");
+                    auto expected="Err("+name+"ReadError.InvalidUtf8("+boundary.text_begin+" + "+error+"))";
+                    std::string assertions="            assert scan_"+name+"("+input+") == "+expected+"\n";
+                    if (proof.framed) assertions+="            assert scan_frame_"+name+"("+input+") == "+expected+"\n"
+                        "            assert parse_frame_"+name+"("+input+") == "+expected+"\n";
+                    root_for("invalid UTF-8 at "+end,complete+
+                        "    match "+decode+":\n"
+                        "        case Err(EncodingError.InvalidUtf8("+error+")):\n"+assertions+
+                        "        case Ok(_):\n"
+                        "            return "+input+"\n"
+                        "    return "+input+"\n",true);
+                    complete+="    requires "+decode+".ok().is_some()\n";
+                }
                 end=next;
             }
             if (counted) {

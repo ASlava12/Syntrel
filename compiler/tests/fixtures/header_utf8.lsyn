@@ -1,0 +1,26 @@
+# Station is taken from examples/protocol/batch.lsyn by the test.
+function classify(borrow body: Bytes) -> Bytes:
+    val n = body.byte_length().try_as::[UInt[8]]().ok().value_or(0)
+    val raw = b"!\x00\x07" + n.to_be_bytes() + body
+    val stop = raw.byte_length()
+    if n > 0:
+        assert scan_Station(raw[:stop - 1], 1) == Ok(None)
+        assert scan_Station(raw, 1, stop - 2) == Err(StationReadError.TooLarge)
+    match scan_Station(raw + b"?", 1, stop - 1):
+        case Ok(Some((station, next))):
+            assert station.id == 7 and station.name.encode_utf8() == body
+            assert next == stop
+            assert encode_Station(station) == Some(raw[1:])
+            return b"\x00"
+        case Err(StationReadError.InvalidUtf8(pos)):
+            return pos.try_as::[UInt[8]]().ok().value_or(255).to_be_bytes()
+        case _:
+            return b"\xff"
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for sample in [SAMPLES]:
+        stdout.write_bytes(classify(sample))?
+    for i in range(0 as UInt[32], 65536 as UInt[32]):
+        stdout.write_bytes(classify(i.to_be_bytes()[2:]))?
+    return Ok(ExitStatus(0))

@@ -801,6 +801,11 @@ bool replay(const VerifiedModule& module,const Function& f,const std::vector<Val
 std::vector<Value> probes(const Type& type,const std::vector<const Function*>& reachable) {
     if (type.kind==TypeKind::Bool) return {Value::boolean(false),Value::boolean(true)};
     if (type.kind==TypeKind::Unit) return {Value::unit()};
+    if (type.is_text()) {
+        std::vector<Value> samples;
+        for (auto text:{"","A","é","€","😀","aé€😀"}) samples.push_back(Value::blob(type,text));
+        return samples;
+    }
     if (type.kind==TypeKind::Bytes) {
         std::vector<Value> samples;
         std::set<std::size_t> lengths;
@@ -826,6 +831,11 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         for (const auto* target:reachable) {
             if (target->result.is_array()) add(target->result.extent);
             for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
+                if (inst.op==Op::DecodeUtf8) {
+                    offer("A\x80");
+                    offer("é\xf0\x9f");
+                    offer("😀");
+                }
                 appends|=inst.op==Op::ListAppend || inst.op==Op::ListAppendCow;
                 // Probe both sides of the sign transition in whole words.
                 if ((inst.op==Op::ReadBE || inst.op==Op::ReadLE) && integer_option(inst.result.type)) {
@@ -1442,7 +1452,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
     bool lists=false,predicates=false,quantified=false,bytes=false,conversion=false,packed=false,aggregates=false;
     auto supported=[&](const Type& type) {
-        if (type.kind==TypeKind::Bytes) {bytes=true;return true;}
+        if (type.is_blob()) {bytes=true;return true;}
         if (proof_list(type)) {lists=true;return true;}
         if (!type.is_array()) return scalar(type);
         arrays=true;
@@ -1462,12 +1472,12 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         if (auto found=depths.find(&target);found!=depths.end()) return found->second;
         if (!active.insert(&target).second) unknown(target.span,"recursive proof call");
         if (!supported(target.result) && (&target==&f || !proof_aggregate(target.result)))
-            unknown(target.span,"expected a scalar, integer array, list of integers or integer records, or Bytes result");
+            unknown(target.span,"expected a scalar, integer array, list of integers or integer records, Text or Bytes result");
         reachable.push_back(&target);
         unsigned height=1;
         for (const auto& p:target.parameters)
             if (!supported(p.type) && (&target==&f || !proof_aggregate(p.type)))
-                unknown(target.span,"expected scalar, integer array, list of integers or integer records, or Bytes inputs");
+                unknown(target.span,"expected scalar, integer array, list of integers or integer records, Text or Bytes inputs");
         for (const auto& block:target.blocks) {
             for (const auto& inst:block.instructions) {
                 if (inst.op==Op::ClosureCreate || inst.op==Op::FunctionRef) {
@@ -1511,6 +1521,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 case Op::ConvertExact:
                     if (!inst.result.type.is_fixed_integer()) unknown(inst.span,"expected fixed integer widening");
                     conversion=true;break;
+                case Op::EncodeUtf8: case Op::DecodeUtf8: bytes=true;break;
                 case Op::BytesToArray: case Op::ArrayToBytes: case Op::ByteLength:
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;

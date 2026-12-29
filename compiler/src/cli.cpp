@@ -2815,6 +2815,7 @@ int main(int argc,char** argv) {
                          <<(header->subtracts?", length underflow":"")
                          <<(header->extensions?", canonical extensions":"")
                          <<(header->conditional?", conditional presence":"")
+                         <<(header->utf8?", UTF-8 error offset":"")
                          <<(header->framed?", frame boundary, body budget":"")
                          <<(header->raw_input?" and arbitrary input bytes":"")<<'\n';
                 return 0;

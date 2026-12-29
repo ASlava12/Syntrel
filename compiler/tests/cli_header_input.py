@@ -14,7 +14,8 @@ for source, names in {
     "edge/http/websocket/wire": "Header",
     "edge/http/websocket/check": "Packet",
     "edge/http/websocket/registry_check": "Tag",
-    "protocol/batch": "Reading",
+    "protocol/batch": "Reading Station",
+    "protocol/native": "Telemetry",
     "protocol/header_bench": "Record",
     "protocol/header_nested": "Item Meta",
     "protocol/read_frames": "Packet",
@@ -36,6 +37,8 @@ for source, names in {
                              ("edge/http/http2/frame", "Header"), ("protocol/header_bench", "Record"),
                              ("protocol/read_frames", "Packet")}:
             assert b"frame boundary, body budget" in result, result
+        if name in ("Station", "Telemetry"):
+            assert b"UTF-8 error offset" in result, result
         if source.endswith("/ipv4"):
             assert b"length underflow" in result, result
             if name == "Packet":
@@ -144,6 +147,35 @@ struct Wire:
         subprocess.run([cli, "build", "-O2", case, app], check=True)
         for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
             subprocess.run(command, check=True)
+
+    # Python's strict decoder gives the start of the first invalid sequence.
+    # Four bytes precede the string, including the offset of the entire record.
+    def status(body):
+        try:
+            body.decode("utf-8", "strict")
+            return 0
+        except UnicodeDecodeError as error:
+            return 4 + error.start
+
+    samples = [b"", b"\0", b"\xc2", b"\x80", b"\xff", b"\xc0\x80", b"\xe0\x80\x80",
+               b"\xed\xa0\x80", b"\xf0\x80\x80\x80", b"\xf4\x90\x80\x80", b"\xf5\x80\x80\x80"]
+    for scalar in (0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff):
+        encoded = chr(scalar).encode()
+        samples.extend(encoded[:i] for i in range(1, len(encoded) + 1))
+        samples.extend(encoded[:i] + b"!" + encoded[i + 1:] for i in range(1, len(encoded)))
+    samples += ["é".encode() + body for body in samples]
+    literals = ", ".join('b"' + ''.join(f'\\x{b:02x}' for b in body) + '"' for body in samples)
+    station = (examples / "protocol/batch.lsyn").read_text().split("@derive(BinaryHeader)", 2)
+    driver = (Path(__file__).parent / "fixtures/header_utf8.lsyn").read_text()
+    oracle = Path(work) / "oracle.lsyn"
+    oracle.write_text("@derive(BinaryHeader)" + station[1] + driver.replace("SAMPLES", literals))
+    expected = bytes(map(status, samples))
+    expected += bytes(status(i.to_bytes(2, "big")) for i in range(65536))
+    subprocess.run([cli, "build", "-O2", oracle, app], check=True)
+    assert subprocess.check_output([app]) == expected
+    oracle.write_text(oracle.read_text().replace("65536 as UInt", "0 as UInt"))
+    for mode in ("start", "start-jit"):
+        assert subprocess.check_output([cli, mode, oracle]) == expected[:len(samples)]
 
     # All 16 IHL values and all 65,536 total lengths over a fixed 64-byte buffer.
     assert ip.read_text().count("66 as UInt[64]") == 1

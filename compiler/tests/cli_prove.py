@@ -31,6 +31,77 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    utf8 = r"""function valid(borrow s: Text) -> Bytes:
+    ensures result.byte_length() == s.byte_length()
+    ensures result.decode_utf8() == Ok(s)
+    return s.encode_utf8()
+
+function raw(borrow data: Bytes) -> Bytes:
+    match data.decode_utf8():
+        case Err(EncodingError.InvalidUtf8(offset)):
+            assert offset < data.byte_length()
+        case Ok(s):
+            assert s.encode_utf8() == data
+    return data
+
+function only_ascii(borrow s: Text) -> UInt[64]:
+    ensures result <= 1
+    return s.byte_length()
+
+function swapped(borrow a: Bytes, borrow b: Bytes) -> Bytes:
+    requires a.byte_length() == b.byte_length()
+    requires a.decode_utf8().ok().is_some()
+    ensures result.decode_utf8().ok().is_some()
+    return b
+
+function trimmed(borrow s: Text) -> Bytes:
+    requires s.byte_length() > 0
+    ensures result.decode_utf8().ok().is_some()
+    val data = s.encode_utf8()
+    return data[:data.byte_length() - 1]
+
+function offset(borrow data: Bytes) -> Bytes:
+    match data.decode_utf8():
+        case Err(EncodingError.InvalidUtf8(i)):
+            assert i == 0
+        case Ok(_):
+            return data
+    return data
+
+function split(borrow data: Bytes) -> Bytes:
+    requires data.byte_length() >= 1
+    val part = data[1:]
+    match part.decode_utf8():
+        case Ok(text):
+            assert text.encode_utf8() == part
+        case Err(EncodingError.InvalidUtf8(i)):
+            assert i + 1 < data.byte_length()
+    return data
+
+function bad(borrow data: Bytes) -> Bytes:
+    requires data.byte_length() >= 1
+    ensures result.decode_utf8().ok().is_some()
+    return data[:1]
+
+function literal() -> Bytes:
+    ensures result.decode_utf8() == Err(EncodingError.InvalidUtf8(1))
+    return b"x\xed\xa0\x80"
+"""
+    for name in ("valid", "raw", "split", "literal"):
+        check(utf8, name, "PROVED")
+    for name in ("only_ascii", "swapped", "trimmed", "bad"):
+        check(utf8, name, "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(utf8, "offset", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check("""@derive(BinaryHeader)
+struct Pair:
+    size: UInt[8]
+    @length(size)
+    first: Text
+    @length(UInt[16])
+    @little_endian
+    second: Text
+""", "Pair", "PROVED", "UTF-8 error offset")
+
     arrays = """function exact(borrow data: Bytes) -> Array[UInt[8], 6]:
     requires data.byte_length() == 6
     ensures result.to_bytes() == data
