@@ -110,6 +110,7 @@ def exercise(source, name, edits, budget=8 << 20):
         proc.stdin.write(":quit\n")
         proc.stdin.flush()
         assert proc.wait(timeout=10) == int(failed)
+        return stats["semantic_bytes"]
 
 
 with tempfile.TemporaryDirectory() as work:
@@ -231,12 +232,20 @@ function test(x: UInt[16]) -> Bytes:
     ])
     wire = (examples / "edge/http/http2/frame.lsyn").read_text()
     order = wire.replace("size: UInt[24]", "@little_endian\n    size: UInt[24]")
-    exercise(src, "Wire", [
+    full = exercise(src, "Wire", [
         (wire, "miss"),
         (order, "partial", "Wire.payload", "byte order changed frame::encode_Header",
          "byte order changed frame::scan_Header"),
         (order, "hit"),
     ])
+    # Scale the budget with this build's key sizes and file paths.
+    # An error after a partial hit must clear even the retained subset.
+    exercise(src, "Wire", [
+        (wire, "miss"), (wire, "partial", "cache budget"),
+        (order, "partial", "cache budget"),
+        (order + "\nfunction broken(\n", "E_SYNTAX"),
+        (wire, "miss"), (wire, "partial"), (wire, "reset"), (wire, "partial"),
+    ], 3 * full // 4)
     src.unlink()
     for module in (examples / "edge/http/websocket").glob("*.lsyn"):
         (src.parent / module.name).write_bytes(module.read_bytes())

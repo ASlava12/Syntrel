@@ -1,12 +1,14 @@
 """Measure standalone check/prove and persistent check/prove sessions after single-field edits."""
 import argparse
 import csv
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import select
 import statistics
 import subprocess
 import sys
@@ -196,11 +198,133 @@ def run(cli, helper, root, repeat, name, path, old, new):
     return rows
 
 
+def soak_edits(name, versions, cycle):
+    base, edit = versions
+    bad_field = {
+        "Wire": (b"@length(header.size)", b"@length(header.size + 1)"),
+        "Packet": (b"@until(0xff)", b"@until(0xef)"),
+        "Envelope": (b'@magic(b"I")', b'@magic(b"XY")'),
+    }[name]
+    invalid = base.replace(*bad_field)
+    if invalid == base:
+        raise RuntimeError(f"missing negative fixture for {name}")
+    # Repeated changes to unrelated code must not accumulate old functions.
+    extra = f"\nfunction unrelated_{cycle}() -> Int:\n    return {cycle}\n".encode()
+    pad = b"\n" * (1 + cycle % 13)
+    for action, code in [
+        ("base", base), ("repeat", base), ("edit", edit), ("repeat", edit),
+        ("unrelated", edit + extra), ("rollback", base), ("reset", base),
+        ("repeat", base), ("unknown", invalid), ("unknown", pad + invalid),
+        ("recover", edit), ("rollback", base), ("move", pad + base),
+        ("syntax", base + b"\nfunction broken(\n"), ("recover", base),
+        ("edit", edit), ("reset", edit), ("rollback", base),
+        ("unrelated", base + extra), ("repeat", base + extra),
+    ]:
+        yield action, code
+
+
+def soak_response(proc, command):
+    start = time.monotonic()
+    proc.stdin.write(command + b":resources\n")
+    proc.stdin.flush()
+    data = bytearray()
+    while True:
+        remaining = 30 - (time.monotonic() - start)
+        if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+            raise TimeoutError("no response from proof session")
+        chunk = os.read(proc.stdout.fileno(), 65536)
+        if not chunk:
+            raise RuntimeError(f"unexpected EOF after {data[-500:]!r}")
+        data.extend(chunk)
+        if data.endswith(b"\n"):
+            output, marker, report = data.rpartition(b'\n{"requests":')
+            if marker:
+                return bytes(output + b"\n"), json.loads(marker + report), time.monotonic() - start
+
+
+def soak(cli, root, repeat, case, writer):
+    name = case[0]
+    env, source, versions = setup(root, *case)
+    partial = {"Wire": 96, "Packet": 512, "Envelope": 768}[name] * 1024
+    budgets = (0, partial, 8 << 20)
+    sessions, fds = {}, {}
+    saw_partial = False
+    request = 0
+    with ExitStack() as stack, ThreadPoolExecutor(max_workers=len(budgets)) as workers:
+        for budget in budgets:
+            args = [cli, "prove", "--session", "--cache-bytes", str(budget), source, name]
+            proc = stack.enter_context(subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.PIPE,
+                                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
+            stack.callback(proc.kill)
+            sessions[budget] = proc
+        for cycle in range(repeat):
+            for action, code in soak_edits(name, versions, cycle):
+                if request:
+                    source.write_bytes(code)
+                before = snapshot(root)
+                command = b"" if not request else b":reset\n" if action == "reset" else b"\n"
+                request += 1
+                pending = {b: workers.submit(soak_response, p, command) for b, p in sessions.items()}
+                fresh = subprocess.run([cli, "prove", source, name], cwd=root, env=env,
+                                       capture_output=True, timeout=30)
+                ok = action not in ("unknown", "syntax")
+                if fresh.returncode != int(not ok) or (ok and not fresh.stdout.startswith(b"PROVED:")):
+                    raise RuntimeError((name, request, action, fresh))
+                expected = {"unknown": b"error[E_PROOF_UNKNOWN]", "syntax": b"error[E_SYNTAX]"}
+                if not ok and not fresh.stderr.startswith(expected[action]):
+                    raise RuntimeError(fresh.stderr)
+                counts = set()
+                for budget, future in pending.items():
+                    output, stats, elapsed = future.result()
+                    where = (name, request, action, budget)
+                    hits = checks = 0
+                    cache = stats["semantic_bytes"]
+                    if ok:
+                        summary = re.search(rb"(\d+) reused, (\d+) checked, (\d+) cache bytes\n\Z", output)
+                        if not summary or output[:summary.start()] != fresh.stdout or fresh.stderr:
+                            raise RuntimeError((where, output, fresh))
+                        hits, checks, size = map(int, summary.groups())
+                        counts.add(hits + checks)
+                        if hits + checks == 0 or size != cache:
+                            raise RuntimeError((where, output, stats))
+                        if hits and (not budget or request == 1 or action in ("reset", "recover")):
+                            raise RuntimeError((where, "unexpected reuse", output))
+                        if action in ("repeat", "unrelated", "move") and budget == budgets[-1] and checks:
+                            raise RuntimeError((where, "lost warm result", output))
+                        if action in ("edit", "rollback") and not checks:
+                            raise RuntimeError((where, "edit reused every result", output))
+                        if action == "repeat" and budget == partial and hits and checks:
+                            saw_partial = True
+                    elif output != fresh.stderr or fresh.stdout or cache:
+                        raise RuntimeError((where, output, fresh))
+                    if stats["ok"] != ok or stats["requests"] != request or cache > budget or stats["object_bytes"]:
+                        raise RuntimeError((where, stats))
+                    if stats["os_write_bytes"] != 0 or stats["open_fds"] != fds.setdefault(budget, stats["open_fds"]):
+                        raise RuntimeError((where, stats))
+                    if any(stats[k] is None for k in ("open_fds", "rss_bytes", "peak_rss_bytes")):
+                        raise RuntimeError((where, "missing resource counter"))
+                    writer.writerow([name, budget, request, action, round(elapsed * 1000, 3), hits, checks, cache,
+                                     stats["rss_bytes"], stats["peak_rss_bytes"], stats["open_fds"], stats["os_write_bytes"]])
+                if len(counts) > 1 or snapshot(root) != before or source.read_bytes() != code:
+                    raise RuntimeError((name, request, "different proof counts or modified tree"))
+            sys.stdout.flush()
+            print(name, request, "requests per budget", file=sys.stderr, flush=True)
+        for proc in sessions.values():
+            proc.stdin.write(b":quit\n")
+            proc.stdin.flush()
+            if proc.wait(timeout=10) != 1:  # Negative requests set the sticky exit status.
+                raise RuntimeError("session lost error status")
+        if not saw_partial:
+            raise RuntimeError(f"{name} never exercised partial reuse")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
-    parser.add_argument("--repeat", type=int, default=3, help="cycles per edit direction, after warmup")
+    parser.add_argument("--repeat", type=int, default=3, help="cycles (20 requests each for --soak, per edit direction after warmup otherwise)")
     output = parser.add_mutually_exclusive_group()
+    output.add_argument("--soak", action="store_true",
+                        help="compare 20 requests per cycle at three cache budgets with fresh proof processes")
     output.add_argument("--samples", action="store_true")
     output.add_argument("--compare-prove", type=Path, metavar="REFERENCE",
                         help="alternate prove with a reference compiler and emit paired CSV")
@@ -225,6 +349,13 @@ def main():
         if not sample["os_write_bytes"]:
             raise RuntimeError("control write invisible to OS counter; choose a disk-backed TMPDIR")
         metadata = json.dumps(dict(system=platform.platform(), repeat=args.repeat, control=sample))
+        if args.soak:
+            print(metadata, file=sys.stderr)
+            writer = csv.writer(sys.stdout, lineterminator="\n")
+            writer.writerow("schema budget request action ms reused checked cache_bytes rss_bytes peak_bytes open_fds os_write_bytes".split())
+            for case in CASES:
+                soak(args.cli.resolve(), root / case[0], args.repeat, case, writer)
+            return
         if args.compare_session or args.proof_session or args.compare_proof_session:
             reference = args.compare_session or args.compare_proof_session or args.cli
             print(metadata, file=sys.stderr)
