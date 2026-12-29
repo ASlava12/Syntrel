@@ -224,6 +224,14 @@ def smoke(root, work):
     failure = run(cli, "prove", transfer_source, "transfer", status=1).stderr
     assert b"(0, 0, 2, 2, 2): E_ASSERT" in failure, failure
     assert b"E_ASSERT" in run(cli, "run", transfer_source, "transfer", "0", "0", "2", "2", "2", status=1).stderr
+    copy_block = re.search(r"^```text\n(function copy_block\(source: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    copy_source = work / "copy.lsyn"
+    copy_source.write_text(copy_block, encoding="utf-8")
+    assert b"array bounds" in run(cli, "prove", copy_source, "copy_block").stdout
+    args = ("Array(1,2,3,4,5,6,7,8)", "Array(0,0,0,0,0,0,0,0,0,0,0,0)", "5", "9", "3")
+    assert run(cli, "run", copy_source, "copy_block", *args).stdout.strip().endswith(b", 6, 7, 8)")
+    copy_source.write_text(copy_block.replace("src + i]", "src + i + 1]"), encoding="utf-8")
+    assert b"E_INDEX" in run(cli, "prove", copy_source, "copy_block", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

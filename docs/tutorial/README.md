@@ -1165,6 +1165,42 @@ function transfer(src: UInt[64], dst: UInt[64], size: UInt[64], available: UInt[
 `syntrel run transfer.lsyn transfer 0 0 2 2 2` и верните прежний шаг.
 [Как учитываются несколько ограничений](../implementation.md#совместная-проверка-линейных-условий-adr-940).
 
+### Как проверить границы копирования
+
+Сохраните в `copy.lsyn` функцию, которая копирует `size` байтов из одного
+массива в другой. Условия `requires` пишутся сразу под сигнатурой, перед
+`ensures`, `effects` и обычным кодом. Внутри тела используйте `assert`,
+если нужно проверить промежуточный результат.
+
+```text
+function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64]) -> Array[UInt[8], 12]:
+    requires src <= source.length()
+    requires dst <= target.length()
+    requires size <= source.length() - src
+    requires size <= target.length() - dst
+    var out = target
+    for i in range(size):
+        out[dst + i] = source[src + i]
+    return out
+```
+
+Первые два условия гарантируют, что при вычислении остатка длины
+не будет вычитания большего числа из меньшего. Следующие два проверяют,
+что блок помещается в оба массива. При нулевой длине блока можно начать
+сразу за последним элементом.
+
+```sh
+syntrel prove copy.lsyn copy_block
+syntrel run copy.lsyn copy_block 'Array(1,2,3,4,5,6,7,8)' 'Array(0,0,0,0,0,0,0,0,0,0,0,0)' 5 9 3
+```
+
+Первая команда доказывает безопасность индексов для всех допустимых
+входов без отдельного `ensures`. Вторая показывает результат для одного
+входа. Последние три байта равны `6, 7, 8`. Замените `source[src + i]`
+на `source[src + i + 1]` и повторите `prove`. Получите контрпример
+с `E_INDEX`. Верните исходное выражение.
+[Что именно проверяется](../implementation.md#границы-массивов-adr-941).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

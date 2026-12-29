@@ -547,6 +547,78 @@ function count(n: UInt[32]) -> UInt[32]:
           .replace("requires y >= 0", "requires 2 * x - y >= 5\n    requires 2 * x + y <= 5")
           .replace("assert x >= 1", "assert y <= 0"), "repeat", "PROVED", induction)
 
+    copy_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64]) -> Array[UInt[8], 12]:
+    requires src <= source.length()
+    requires dst <= target.length()
+    requires size <= source.length() - src
+    requires size <= target.length() - dst
+    var out = target
+    for i in range(size):
+        out[dst + i] = source[src + i]
+    return out
+"""
+    check(copy_block, "copy_block", "PROVED", "array bounds")
+    reverse = """function reverse(data: Array[UInt[8], 4096]) -> Array[UInt[8], 4096]:
+    var out = data
+    for i in range(data.length()):
+        out[i] = data[data.length() - 1 - i]
+    return out
+"""
+    check(reverse, "reverse", "PROVED", "array bounds")
+    lookup = """function lookup(table: Array[UInt[8], 256], keys: Array[UInt[8], 8]) -> Array[UInt[8], 8]:
+    var out = keys
+    for i in range(keys.length()):
+        out[i] = table[keys[i]]
+    return out
+"""
+    check(lookup, "lookup", "PROVED", "array bounds")
+    guarded = """function guarded(data: Array[Int, 8], idx: Int) -> Int:
+    if idx < 0:
+        return 0
+    if idx >= 8:
+        return 0
+    return data[idx]
+"""
+    check(guarded, "guarded", "PROVED", "array bounds")
+    set_at = """function set_at(data: Array[Int, 8], idx: Int, x: Int) -> Array[Int, 8]:
+    requires idx >= 0 and idx < 8
+    var out = data
+    out[idx] = x
+    return out
+"""
+    check(set_at, "set_at", "PROVED", "array bounds")
+    read_at = """function read_at(data: Array[UInt[8], 8], index: Int) -> UInt[8]:
+    requires index >= 0
+    requires index < 8
+    return data[index]
+"""
+    check(read_at, "read_at", "PROVED", "array bounds")
+    for guard in ("source.length() - src", "target.length() - dst"):
+        check(copy_block.replace(f"    requires size <= {guard}\n", ""),
+              "copy_block", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(copy_block.replace("    requires src <= source.length()\n", ""),
+          "copy_block", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    post = copy_block.replace("var out", "ensures result.length() == target.length()\n    var out")
+    check(post, "copy_block", "PROVED", "and MIR contracts")
+    check(post.replace("==", "!="), "copy_block", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    helper = """function get_byte(data: Array[UInt[8], 8], i: UInt[64]) -> UInt[8]:
+    requires i < data.length()
+    return data[i]
+
+""" + copy_block.replace("source[src + i]", "get_byte(source, src + i)")
+    check(helper, "copy_block", "PROVED")
+    check(helper.replace("requires i <", "requires i + 1 <"), "copy_block", "E_COUNTEREXAMPLE", "E_PRECONDITION")
+    check(reverse.replace("- 1 - i", "- i"), "reverse", "E_PROOF_UNKNOWN")
+    check(lookup.replace("256", "255"), "lookup", "E_COUNTEREXAMPLE", "255)): E_INDEX")
+    check(lookup.replace("UInt[8]", "Int[8]"), "lookup", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(set_at.replace("idx <", "idx <="), "set_at", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(read_at.replace("    requires index >= 0\n", ""), "read_at", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(read_at.replace(", 8]", ", 0]"), "read_at", "E_COUNTEREXAMPLE", "E_INDEX")
+    # Probes are not evidence about the contents of arbitrary arrays.
+    opaque = read_at.replace("return data", "ensures result != 42\n    return data")
+    check(opaque, "read_at", "E_PROOF_UNKNOWN")
+    check(opaque.replace("!= 42", "== 0"), "read_at", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
     requires low >= 0

@@ -2398,7 +2398,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
-             <<"  syntrel prove <file> <function>    Check scalar contracts for all inputs\n"
+             <<"  syntrel prove <file> <function>    Check contracts and fixed array bounds\n"
              <<"  syntrel effects <file> [function]\n"
              <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"

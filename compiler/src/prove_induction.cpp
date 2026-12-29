@@ -348,7 +348,7 @@ public:
     }
 };
 
-enum class Kind { Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
+enum class Kind { Array, Element, Interval, Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -382,6 +382,11 @@ class Induction:Ring {
     State inputs;
     Bounds bounds;
     bool ensured=false;
+    const bool array_bounds;
+    static Symbol array(const Type& type) {
+        need(type.is_array() && type.sequence_element().is_integer());
+        return {Kind::Array,constant(Int(width,type.extent))};
+    }
     const Block& jump(const Block& b) const {
         need(b.exit.kind==ExitKind::Jump);
         return fn.blocks[b.exit.edges[0].target];
@@ -465,13 +470,13 @@ class Induction:Ring {
     Symbol call(const Instruction& inst,const State& caller,Phase phase,const Symbol* guard,unsigned depth) {
         const auto& callee=module.function(inst.callee);
         if (detail::iteration_core(callee)) return range(callee,inst,caller,phase);
-        need(depth<32 && callee.result.is_integer());
+        need(depth<32 && (callee.result.is_integer() || callee.result.is_array()));
         need(fuel>=callee.parameters.size());
         fuel-=callee.parameters.size();
         State args;
         for (std::size_t i=0;i<callee.parameters.size();++i) {
             const auto& p=callee.parameters[i];
-            need(p.type.is_integer());
+            need(p.type.is_integer() || p.type.is_array());
             args.emplace(p.id,get(caller,inst.operands[i]));
         }
         // MIR register IDs are local. Only the argument polynomials and
@@ -486,7 +491,7 @@ class Induction:Ring {
             execute(block.instructions,locals,phase,guard,depth+1);
             const auto& exit=block.exit;
             if (exit.kind==ExitKind::Return)
-                return {Kind::Integer,integer(get(locals,*exit.value))};
+                return get(locals,*exit.value);
             need(exit.kind==ExitKind::Jump || exit.kind==ExitKind::Branch);
             // Unknown branch outcomes must fail induction, even when
             // both sample iterations happened to take the same edge.
@@ -503,6 +508,10 @@ class Induction:Ring {
             --fuel;
             auto op=inst.op;
             auto put=[&](Symbol s){need(state.emplace(inst.result.id,std::move(s)).second);};
+            if ((op==Op::Constant || op==Op::Array || op==Op::ArrayFill) && inst.result.type.is_array()) {
+                put(array(inst.result.type));
+                continue;
+            }
             if (op==Op::Constant) {
                 if (inst.result.type.kind==TypeKind::Bool)
                     put({Kind::Order,number(!inst.literal->bits.isZero())});
@@ -512,7 +521,26 @@ class Induction:Ring {
             if (op==Op::Call) {put(call(inst,state,phase,guard,depth));continue;}
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
-            if (op==Op::IsVariant) {
+            if (op==Op::ArrayLength) {
+                need(a.kind==Kind::Array);
+                put({Kind::Integer,a.value});
+            } else if (op==Op::Index || op==Op::CheckIndex || op==Op::ReplaceIndex) {
+                need(a.kind==Kind::Array && inst.operands.size()>=2);
+                const auto& index=get(state,inst.operands[1]);
+                const bool interval=index.kind==Kind::Interval;
+                const auto& low=interval?index.value:integer(index);
+                const auto& high=interval?index.stop:low;
+                need(nonnegative(low,phase,guard));
+                need(nonnegative(sub(sub(a.value,high),number(1)),phase,guard));
+                // No two reads are assumed equal. A fixed-width element
+                // can serve as an index only if its entire type fits.
+                if (op==Op::CheckIndex) put(index);
+                else if (op==Op::ReplaceIndex) put(a);
+                else if (inst.result.type.is_fixed_integer() && inst.result.type.bits<=width-2) {
+                    auto [min,max]=limits(inst.result.type);
+                    put({Kind::Interval,std::move(min),std::move(max)});
+                } else put({Kind::Element,{}});
+            } else if (op==Op::IsVariant) {
                 need(phase==Phase::Header && a.kind==Kind::Next && inst.index==1);
                 put({Kind::Present,a.value,a.stop,a.stride});
             } else if (op==Op::VariantProject) {
@@ -531,7 +559,7 @@ class Induction:Ring {
                 need(op!=Op::Require || depth>1); // root requires split the entry path
                 need(decide(a,phase,guard));
                 if (op==Op::Ensure && depth==1) {
-                    need(phase==Phase::Exit);
+                    need(phase==Phase::Exit || (array_bounds && phase==Phase::Entry));
                     ensured=true;
                 }
             } else if (op==Op::Not) {
@@ -570,9 +598,11 @@ class Induction:Ring {
     void loop(const Block& header,const State& start) {
         const auto& body=fn.blocks[header.exit.edges[0].target];
         const auto& done=fn.blocks[header.exit.edges[1].target];
-        const auto& exit=jump(done);
-        need(&jump(body)==&header && exit.exit.kind==ExitKind::Return);
-        need(std::set<const Block*>{&header,&body,&done,&exit}.size()==4);
+        // Without ensures the loop's false edge may return directly.
+        need(&jump(body)==&header);
+        need(std::set<const Block*>{&header,&body,&done}.size()==3);
+        if (done.exit.kind!=ExitKind::Return)
+            need(jump(done).exit.kind==ExitKind::Return);
         // Extend the straight-line step algebraically even when the real
         // guard would be false. Samples propose a formula, never certify it.
         auto step=[&](State state,Poly& gap) {
@@ -591,6 +621,11 @@ class Induction:Ring {
             for (auto& [id,s]:out) {
                 const auto& b=get(first,id);
                 const auto& c=get(second,id);
+                if (s.kind==Kind::Array) {
+                    // The loop invariant records only the immutable extent.
+                    need(s==b && s==c);
+                    continue;
+                }
                 need(s.kind==Kind::Integer || s.kind==Kind::Cursor);
                 need(s.kind==b.kind && b.kind==c.kind && s.stop==b.stop && b.stop==c.stop &&
                      s.stride==b.stride && b.stride==c.stride);
@@ -615,9 +650,11 @@ class Induction:Ring {
             auto after=bind(header.exit.edges[1],state);
             ensured=false;
             execute(done.instructions,after,Phase::Exit);
-            auto result=bind(done.exit.edges[0],after);
-            execute(exit.instructions,result,Phase::Exit);
-            need(ensured);
+            if (done.exit.kind==ExitKind::Jump) {
+                auto result=bind(done.exit.edges[0],after);
+                execute(jump(done).instructions,result,Phase::Exit);
+            }
+            need(ensured || array_bounds);
         };
         finish(candidate(count));
         if (!nonnegative(count,Phase::Exit,nullptr)) finish(start);
@@ -678,6 +715,7 @@ class Induction:Ring {
                 return entry(id,state,offset+(end-tail.begin())+1);
             });
         }
+        if (array_bounds && exit.kind==ExitKind::Return) return bounds.feasible(*this);
         need(exit.kind==ExitKind::Jump || exit.kind==ExitKind::Branch);
         auto follow=[&](bool truth) {
             const auto& edge=exit.edges[truth?0:1];
@@ -688,11 +726,15 @@ class Induction:Ring {
     }
 
 public:
-    Induction(const Function& f,const VerifiedModule& m):fn(f),module(m) {}
+    Induction(const Function& f,const VerifiedModule& m,bool arrays):fn(f),module(m),array_bounds(arrays) {}
     void verify() {
-        need(fn.result.is_integer() && fn.blocks.size()>=5);
+        need(array_bounds || (fn.result.is_integer() && fn.blocks.size()>=5));
         for (unsigned i=0;i<fn.parameters.size();++i) {
             const auto& p=fn.parameters[i];
+            if (array_bounds && p.type.is_array()) {
+                inputs.emplace(p.id,array(p.type));
+                continue;
+            }
             need(p.type.is_integer());
             auto x=variable(i);
             if (p.type.is_fixed_integer()) {
@@ -707,9 +749,9 @@ public:
 };
 }
 
-bool prove_induction(const VerifiedModule& module,const Function& fn) {
+bool prove_induction(const VerifiedModule& module,const Function& fn,bool array_bounds) {
     try {
-        Induction(fn,module).verify();
+        Induction(fn,module,array_bounds).verify();
         return true;
     } catch (const Unsupported&) {
         return false;

@@ -11,6 +11,9 @@
 namespace lang {
 namespace {
 constexpr std::size_t max_cases=65536;
+// Only concrete counterexamples materialize array values. Symbolic
+// proofs use the type extent even for much larger arrays.
+constexpr std::size_t max_probe_extent=256;
 
 [[noreturn]] void unknown(const Span& site,const std::string& reason) {
     throw Diagnostic("E_PROOF_UNKNOWN","not proved: "+reason,site);
@@ -776,7 +779,7 @@ bool replay(const VerifiedModule& module,const Function& f,const std::vector<Val
     } catch (const Diagnostic& d) {
         if (d.code=="E_PRECONDITION" && metrics.entry_precondition_failed) return false;
         if (d.code!="E_PRECONDITION" && d.code!="E_POSTCONDITION" && d.code!="E_ASSERT" && d.code!="E_OVERFLOW" &&
-            d.code!="E_DIVIDE_ZERO" && d.code!="E_SHIFT")
+            d.code!="E_DIVIDE_ZERO" && d.code!="E_SHIFT" && d.code!="E_INDEX")
             unknown(d.span,d.code+" during verification");
         std::string input;
         for (const auto& arg:args) {
@@ -792,6 +795,23 @@ bool replay(const VerifiedModule& module,const Function& f,const std::vector<Val
 std::vector<Value> probes(const Type& type,const std::vector<const Function*>& reachable) {
     if (type.kind==TypeKind::Bool) return {Value::boolean(false),Value::boolean(true)};
     if (type.kind==TypeKind::Unit) return {Value::unit()};
+    if (type.is_array()) {
+        auto element=type.sequence_element();
+        if (type.extent>max_probe_extent || !element.is_integer() || element.bits>4096) return {};
+        std::vector<Value> samples;
+        auto fill=[&](const llvm::APInt& bits) {
+            auto v=element.is_big_integer()?Value::big_integer(bits):Value::integer(element,bits);
+            auto array=Value::array(type,std::vector<Value>(type.extent,v));
+            if (std::find(samples.begin(),samples.end(),array)==samples.end()) samples.push_back(std::move(array));
+        };
+        auto width=element.is_big_integer()?64u:element.bits;
+        fill(llvm::APInt(width,0));
+        fill(llvm::APInt(64,type.extent).zextOrTrunc(width));
+        if (element.is_signed()) fill(llvm::APInt::getAllOnes(width));
+        if (element.is_fixed_integer())
+            fill(element.is_signed()?llvm::APInt::getSignedMaxValue(width):llvm::APInt::getMaxValue(width));
+        return samples;
+    }
     if (type.bits>4096) return {};
     using Int=llvm::APInt;
     std::vector<Value> out;
@@ -808,6 +828,10 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         add(top-1);
         add(top-2);
         if (type.is_signed()) {add(-top);add(-top+1);}
+    }
+    for (const auto* target:reachable) for (const auto& p:target->parameters) if (p.type.is_array()) {
+        Int n(64,p.type.extent);
+        add(n);add(n-1);add(n+1);
     }
     for (const auto* target:reachable) for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
         if (out.size()>=32) return out;
@@ -1009,11 +1033,17 @@ std::string prove_scalar(const VerifiedModule& module,const Function& f,
 }
 
 std::string prove_contracts(const VerifiedModule& module,const Function& f) {
-    bool goal=false,arithmetic=false;
+    bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
+    auto supported=[&](const Type& type) {
+        if (!type.is_array()) return scalar(type);
+        arrays=true;
+        can_replay&=type.extent<=max_probe_extent;
+        return type.sequence_element().is_integer();
+    };
     if (f.parameters.size()>16) unknown(f.span,"expected at most 16 inputs");
     // Check the whole direct call graph before executing any case. A
-    // helper can contribute constants, arithmetic and obligations, but
-    // cannot supply a missing assertion or postcondition for the root.
+    // helper can contribute constants, arithmetic and index obligations.
+    // Only the root supplies explicit proof goals.
     std::vector<const Function*> reachable;
     std::set<const Function*> active;
     std::map<const Function*,unsigned> depths;
@@ -1021,16 +1051,20 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
         if (depth>32) unknown(target.span,"proof call depth exceeds 32");
         if (auto found=depths.find(&target);found!=depths.end()) return found->second;
         if (!active.insert(&target).second) unknown(target.span,"recursive proof call");
-        if (!scalar(target.result)) unknown(target.span,"expected a scalar result");
+        if (!supported(target.result)) unknown(target.span,"expected a scalar or integer array result");
         reachable.push_back(&target);
         unsigned height=1;
         for (const auto& p:target.parameters)
-            if (!scalar(p.type)) unknown(target.span,"only integer, Bool and Unit inputs are supported");
+            if (!supported(p.type)) unknown(target.span,"expected scalar or integer array inputs");
         for (const auto& block:target.blocks) {
             for (const auto& inst:block.instructions) {
-                if (!scalar(inst.result.type) && inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
+                if (!supported(inst.result.type) && inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
                     unknown(inst.span,"non-scalar operation");
                 switch (inst.op) {
+                case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
+                    arrays=true;break;
+                case Op::Index: case Op::CheckIndex: case Op::ReplaceIndex:
+                    arrays=true;access=true;break;
                 case Op::IsVariant: case Op::VariantProject: case Op::Project:
                     arithmetic=true;break;
                 case Op::Call:
@@ -1060,11 +1094,16 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
         return height;
     };
     scan(scan,f,1);
-    if (!goal) unknown(f.span,"no ensures or assert to prove");
+    if (!goal && !access) unknown(f.span,"no ensures or assert to prove");
     try {
+        if (arrays) {
+            if (prove_induction(module,f,true))
+                return goal?"PROVED: array bounds and MIR contracts":"PROVED: array bounds";
+            unknown(f.span,"could not establish array bounds and contracts");
+        }
         return prove_scalar(module,f,reachable,arithmetic);
     } catch (const Diagnostic& d) {
-        if (d.code=="E_PROOF_UNKNOWN") seek_counterexample(module,f,reachable);
+        if (can_replay && d.code=="E_PROOF_UNKNOWN") seek_counterexample(module,f,reachable);
         throw;
     }
 }
