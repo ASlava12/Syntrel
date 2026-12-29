@@ -190,6 +190,30 @@ function main():
     build(place.replace("    return out", "    out[pos] = 0\n    return out"), 0)
     run(app, error="E_POSTCONDITION")
 
+    branched = """from std import iter
+
+function count(n: Int) -> Int:
+    requires n >= 0
+    ensures iter.all(range(n), i => i < result)
+    var total = 0
+    for i in range(n):
+        if i == 77:
+            total = 78
+            continue
+        total += 1
+    return total
+
+@entry
+function main():
+    assert count(100) == 100
+"""
+    build(branched, 1)
+    run(app)
+    build(branched.replace("total = 78", "total = 77"), 0)
+    run(app, error="E_POSTCONDITION")
+    build(branched.replace("total = 78", "assert i < 77\n            total = 78"), 0)
+    run(app, error="E_ASSERT")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

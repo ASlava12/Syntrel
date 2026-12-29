@@ -1289,19 +1289,93 @@ class Induction:Ring {
             writes.emplace(s.version,std::move(w));
         }
     }
+    // A loop body may branch or continue, but all paths must rejoin
+    // this header. Reject nested cycles, break and early returns.
+    bool closes_loop(BlockId id) {
+        const auto& test=fn.blocks[id].exit;
+        std::set<BlockId> open,closed;
+        auto visit=[&](auto& self,BlockId block)->bool {
+            if (block==id || closed.contains(block)) return true;
+            if (block==test.edges[1].target || open.size()>=128 || !open.insert(block).second) return false;
+            need(fuel);
+            --fuel;
+            const auto& exit=fn.blocks[block].exit;
+            if (exit.kind!=ExitKind::Jump && exit.kind!=ExitKind::Branch) return false;
+            for (const auto& edge:exit.edges) if (!self(self,edge.target)) return false;
+            open.erase(block);
+            closed.insert(block);
+            return true;
+        };
+        return visit(visit,test.edges[0].target);
+    }
+    void match_iteration(State actual,const State& expected,const Symbol* guard=nullptr) {
+        for (auto& [id,s]:actual) {
+            const auto& want=get(expected,id);
+            // The invariant retains array extents, never the contents
+            // of a particular sampled path.
+            if (s.kind==Kind::Array && !inputs.contains(id)) s.version=want.version;
+            if (guard && s.kind==Kind::Integer && want.kind==Kind::Integer &&
+                same_position(s.value,want.value,Phase::Body,guard)) s.value=want.value;
+        }
+        need(actual==expected);
+    }
+    State branched_step(const Block& header,const State& state,const Symbol& guard,const State* expected) {
+        auto saved=bounds;
+        std::optional<State> sample;
+        auto follow=[&](auto& self,const Edge& edge,const State& from)->bool {
+            if (!expected && sample) return true;
+            need(++visits<=128);
+            auto locals=bind(edge,from);
+            const auto& block=fn.blocks[edge.target];
+            if (&block==&header) {
+                if (expected) match_iteration(std::move(locals),*expected,&guard);
+                else {
+                    // A branch such as i == cut may assign cut + 1 in
+                    // place of i + 1. Specialize only the proposed sample.
+                    for (auto& [id,s]:locals)
+                        if (s.kind==Kind::Integer && !inputs.contains(id) && s!=get(state,id))
+                            s.value=bounds.resolve(std::move(s.value));
+                    sample=std::move(locals);
+                }
+                return true;
+            }
+            execute(block.instructions,locals,Phase::Body,&guard);
+            const auto& exit=block.exit;
+            if (exit.kind==ExitKind::Jump) return self(self,exit.edges[0],locals);
+            need(exit.kind==ExitKind::Branch);
+            return split(get(locals,*exit.value),false,[&](bool truth) {
+                if (!bounds.feasible(*this)) return false;
+                return self(self,exit.edges[truth?0:1],locals);
+            });
+        };
+        // Samples only propose an invariant. For the symbolic step,
+        // explicitly restrict every branch to reachable iterations.
+        bool feasible=true;
+        if (expected) {
+            try {
+                bounds.assume(variable(fn.parameters.size()),fuel);
+                bounds.assume(sub(distance(guard),number(1)),fuel);
+            } catch (const Excluded&) {feasible=false;}
+        }
+        if (feasible) follow(follow,header.exit.edges[0],state);
+        bounds=std::move(saved);
+        if (expected) return {};
+        need(sample.has_value());
+        return std::move(*sample);
+    }
     void loop(const Block& header,const State& start) {
         const auto& body=fn.blocks[header.exit.edges[0].target];
         const auto& done=fn.blocks[header.exit.edges[1].target];
         // Without ensures the loop's false edge may return directly.
-        need(&jump(body)==&header);
+        bool straight=body.exit.kind==ExitKind::Jump && &jump(body)==&header;
         need(std::set<const Block*>{&header,&body,&done}.size()==3);
         if (!check_paths && done.exit.kind!=ExitKind::Return)
             need(jump(done).exit.kind==ExitKind::Return);
-        // Extend the straight-line step algebraically even when the real
+        // Extend a sampled path algebraically even when the real
         // guard would be false. Samples propose a formula, never certify it.
         std::optional<Kind> condition;
         bool negate=false;
-        auto step=[&](State state,Poly& gap) {
+        auto step=[&](State state,Poly& gap,const State* expected=nullptr) {
             execute(header.instructions,state,Phase::Header);
             auto guard=get(state,*header.exit.value);
             if (!condition) {
@@ -1317,6 +1391,7 @@ class Induction:Ring {
                 guard.kind=Kind::Order;
             }
             gap=distance(guard);
+            if (!straight) return branched_step(header,state,guard,expected);
             auto next=bind(header.exit.edges[0],state);
             execute(body.instructions,next,Phase::Body,&guard);
             return bind(body.exit.edges[0],next);
@@ -1359,17 +1434,11 @@ class Induction:Ring {
         };
         const auto k=variable(fn.parameters.size());
         Poly gap;
-        auto matches=[&](State actual,const State& expected) {
-            // Forget contents of every loop-carried array, including aliases
-            // of inputs. The original immutable parameters keep their names.
-            for (auto& [id,s]:actual)
-                if (s.kind==Kind::Array && !inputs.contains(id)) s.version=get(expected,id).version;
-            need(actual==expected);
-        };
-        matches(start,candidate({}));
+        match_iteration(start,candidate({}));
         auto before=candidate(k);
-        auto next=step(before,gap);
-        matches(next,candidate(add(k,number(1))));
+        auto expected=candidate(add(k,number(1)));
+        auto next=step(before,gap,&expected);
+        if (straight) match_iteration(next,expected);
         // The sampled decrease must hold identically for every k.
         // In particular a changing step cannot certify termination.
         need(gap==sub(initial_gap,mul(delta_gap,k)));
@@ -1394,7 +1463,7 @@ class Induction:Ring {
         };
         auto complete=[&](const Poly& iterations,bool summarize) {
             auto done_state=candidate(iterations);
-            if (check_paths && summarize) summarize_copy(start,before,next,iterations,done_state);
+            if (straight && check_paths && summarize) summarize_copy(start,before,next,iterations,done_state);
             finish(std::move(done_state));
         };
         bool forward=nonnegative(initial_gap,Phase::Exit,nullptr);
@@ -1467,13 +1536,10 @@ class Induction:Ring {
         need(++visits<=128);
         const auto& block=fn.blocks[id];
         const auto& exit=block.exit;
-        if (!offset && exit.kind==ExitKind::Branch) {
-            const auto& body=fn.blocks[exit.edges[0].target];
-            if (body.exit.kind==ExitKind::Jump && body.exit.edges[0].target==id) {
-                if (!bounds.feasible(*this)) return false;
-                loop(block,state);
-                return true;
-            }
+        if (!offset && exit.kind==ExitKind::Branch && closes_loop(id)) {
+            if (!bounds.feasible(*this)) return false;
+            loop(block,state);
+            return true;
         }
         // Evaluate each clause before assuming it. A later requirement
         // cannot justify a call that already happened in this block.

@@ -358,6 +358,15 @@ def smoke(root, work):
     mirror_src.write_text(mirror_code.replace("left < right", "left != right"), encoding="utf-8")
     assert b"E_PROOF_UNKNOWN" in run(cli, *prove_mirror, status=1).stderr
     assert b"removed: 0" in run(cli, *build_mirror).stdout
+    join_lesson = guide.split("### Как проверить индексы по обе стороны от continue", 1)[1]
+    join_code = re.search(r"^```text\n(.*?)^```$", join_lesson, re.MULTILINE | re.DOTALL)[1]
+    join_src = work / "join_bytes.lsyn"
+    join_src.write_text(join_code, encoding="utf-8")
+    assert b"PROVED: array bounds" in run(cli, "prove", join_src, "join_bytes").stdout
+    assert not run(cli, "start", join_src).stdout
+    join_src.write_text(join_code.replace("i < left.length()", "i <= left.length()"), encoding="utf-8")
+    assert b"E_INDEX" in run(cli, "prove", join_src, "join_bytes", status=1).stderr
+    assert b"E_INDEX" in run(cli, "start", join_src, status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

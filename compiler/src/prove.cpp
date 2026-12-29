@@ -872,7 +872,9 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
     }
     ExecutionLimits limits;
     limits.trace_calls=true;
-    limits.steps=4096;
+    // A single axis has at most 32 probes. Allow room for both the
+    // loop and a range postcondition within the overall replay budget.
+    limits.steps=samples.size()==1?8192:4096;
     limits.bigint_bits=std::min(limits.bigint_bits,4096u);
     using Row=std::vector<std::size_t>;
     std::set<Row> seen;

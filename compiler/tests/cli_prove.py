@@ -429,6 +429,63 @@ function helper(k: Int, value: Int) -> Int:
     limit = limit.replace("index += 4", "index += 1000000000").replace("index == 4", "index == 1000000000")
     check(limit.replace("size >= 0", "size <= 4000000000"), "blocks", "PROVED", induction)
     check(limit.replace("size >= 0", "size <= 4000000001"), "blocks", "E_COUNTEREXAMPLE", "(4000000001): E_OVERFLOW")
+    # Branch facts last for one path. All returns to the loop header
+    # must preserve the proposed invariant, including continue edges.
+    branched = """function count(n: Int, cut: Int) -> Int:
+    requires 0 <= cut and cut <= n
+    ensures result == n
+    var total = 0
+    for i in range(n):
+        if i < cut:
+            assert i + 1 <= cut
+            total += 1
+            continue
+        assert i >= cut
+        total += 1
+    return total
+"""
+    check(branched, "count", "PROVED", induction)
+    check(branched.replace("Int", "UInt[32]").replace("var total =", "var total: UInt[32] ="),
+          "count", "PROVED", induction)
+    check(branched.replace("i + 1 <= cut", "i + 1 < cut"), "count", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(branched.replace("i >= cut", "i > cut"), "count", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(branched.replace("total += 1", "total += 2", 1), "count", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(branched.replace("    return total", "    assert cut < n\n    return total"),
+          "count", "E_COUNTEREXAMPLE", "E_ASSERT")
+    diamond = branched.replace("            continue\n        assert i >= cut\n        total += 1",
+                               "        else:\n            assert i >= cut\n            total += 1")
+    check(diamond, "count", "PROVED", induction)
+    check(diamond.replace("i >= cut", "i > cut"), "count", "E_COUNTEREXAMPLE", "E_ASSERT")
+    reset = branched.replace("i < cut", "i == cut").replace("i + 1 <= cut", "i == cut").replace("i >= cut", "i != cut")
+    reset = reset.replace("total += 1", "total = cut + 1", 1)
+    check(reset, "count", "PROVED", induction)
+    check(reset.replace("cut + 1", "cut + 2"), "count", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    rare = reset.replace("n: Int, cut: Int", "n: Int").replace("0 <= cut and cut <= n", "n >= 0").replace("cut", "77")
+    check(rare, "count", "PROVED", induction)
+    check(rare.replace("77 + 1", "77 + 2"), "count", "E_COUNTEREXAMPLE", "(78): E_POSTCONDITION")
+    check(rare.replace("i == 77:", "i == 77 or i == 78:"), "count", "E_COUNTEREXAMPLE", "E_ASSERT")
+    second_pass = """from std import iter
+
+function count(n: Int) -> Int:
+    requires n >= 0
+    ensures iter.all(range(n), i => i < result)
+    var total = 0
+    for i in range(n):
+        if i == 77:
+            total = 78
+            continue
+        total += 1
+    return total
+"""
+    check(second_pass, "count", "PROVED")
+    check(second_pass.replace("total = 78", "total = 77"), "count", "E_COUNTEREXAMPLE", "(78): E_POSTCONDITION")
+    by_hand = branched.replace("for i in range(n):", "var i = 0\n    while i < n:")
+    by_hand = by_hand.replace("            continue", "            i += 1\n            continue")
+    by_hand = by_hand.replace("    return total", "        i += 1\n    return total")
+    check(by_hand, "count", "PROVED", induction)
+    check(by_hand.replace("            i += 1\n", ""), "count", "E_PROOF_UNKNOWN")
+    check(by_hand.replace("            i += 1", "            i += 2"), "count", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     series = """function series(n: Int) -> Int:
     requires n >= 0
     ensures 2 * result == n * (n - 1)
@@ -814,6 +871,20 @@ function twice(data: Array[Int, 8], i: Int, j: Int, x: Int) -> Array[Int, 8]:
     check(by_hand, "copy_pairs", "PROVED")
     check(by_hand.replace("i < 8", "i != 8"), "copy_pairs", "PROVED")
     check(by_hand.replace("i < 8", "i <= 8"), "copy_pairs", "E_COUNTEREXAMPLE", "E_INDEX")
+    conditional_copy = """function copy_prefix(source: Array[UInt[8], 8], target: Array[UInt[8], 12], length: UInt[64]) -> Array[UInt[8], 12]:
+    requires 0 <= length and length <= 8
+    var out = target
+    for i in range(target.length()):
+        if i >= length:
+            continue
+        out[i] = source[i]
+    return out
+"""
+    check(conditional_copy, "copy_prefix", "PROVED", "array bounds")
+    check(conditional_copy.replace("i >= length", "i > length"), "copy_prefix", "E_COUNTEREXAMPLE", "E_INDEX")
+    # Sampling the first two stores cannot justify a whole-array copy.
+    skipped = strided.replace("        out[i] =", "        if i == 6:\n            continue\n        out[i] =")
+    check(skipped, "copy_pairs", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()
