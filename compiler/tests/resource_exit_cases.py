@@ -60,6 +60,29 @@ def boundary_trace(body, inner, setup, outer, recover):
     return events
 
 
+def local_trace(kind, first, inner, outer):
+    events = []
+    if kind == 0:
+        errors = ["direct"]
+    elif kind == 1:
+        errors = ["value"]
+    elif kind == 2:
+        events.append("body local")
+        errors = ["body local"] if first else []
+    else:
+        errors = ["left" if first else "right"]
+    if kind in (1, 2):
+        events.append("close inner")
+        if inner:
+            errors.append("inner")
+        if not errors:
+            errors.append("tail")
+    events.append("close outer")
+    if outer:
+        errors.append("outer")
+    return events + ["error " + error for error in errors]
+
+
 def resource_cases():
     calls, expected = [], []
     for case in product(flags, names, (NORMAL, CONTINUE, BREAK, RETURN, PROPAGATE), ("none", *names), flags):
@@ -70,4 +93,11 @@ def resource_cases():
         args = ", ".join(str(arg).lower() for arg in case)
         calls.append(f"check_boundary({args})")
         expected.extend((event, case) for event in boundary_trace(*case))
+    for case in product(range(4), flags, flags, flags):
+        args = ", ".join(str(arg).lower() for arg in case)
+        calls.append(f"check_local({args})")
+        expected.extend((event, case) for event in local_trace(*case))
+    for flag in flags:
+        calls.append(f"check_snapshot({str(flag).lower()})")
+        expected.append(("close setup", (flag,)))
     return definitions + "\n".join(calls) + "\n", expected

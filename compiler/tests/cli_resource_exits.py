@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         for i, (line, event) in enumerate(zip_longest(actual, expected)):
             assert event and line == event[0], (command, i, event, line)
     paths = {case for _, case in expected}
-    assert len(paths) == 120 + 48
+    assert len(paths) == 120 + 48 + 32 + 2
     print(f"{len(paths)} scenarios, {len(expected)} events per backend")
 
     # An error from the body or close leaves before a late defer can run.
@@ -166,3 +166,56 @@ match create(true):
             assert p.returncode == 1 and "error[E_RESOURCE]" in p.stderr and "unhandled Result" in p.stderr, p
         else:
             assert p.returncode == 0 and not p.stderr, p
+
+    # Even a single possible Ok must invalidate the proof. Nested Result
+    # permits explicit handling before reassignment, unlike a bare owner.
+    nested = prefix + """function replace(inout r: Result[Result[Int, Bool], List[Text]]):
+    ignore r
+    r = Ok(Ok(7))
+
+function uncertain(flag: Bool) -> Result[Result[Int, Bool], List[Text]]:
+    with Output("setup", flag):
+"""
+    for value, valid in (('Err(["later"])', True), ("Ok(Ok(7))", False)):
+        for path in [
+            """        var r: Result[Result[Int, Bool], List[Text]] = Err(["start"])
+        if flag:
+            ignore r
+            r = VALUE
+        return r""",
+            """        var r: Result[Result[Int, Bool], List[Text]] = Err(["start"])
+        for bit in [flag, true]:
+            ignore r
+            r = VALUE
+        return r""",
+            """        val r: Result[Result[Int, Bool], List[Text]] = match flag:
+            case true:
+                Err(["early"])
+            case false:
+                VALUE
+        return r""",
+            """        val r = do -> Result[Result[Int, Bool], List[Text]]:
+            if flag:
+                return VALUE
+            Err(["late"])
+        return r""",
+            """        val r: Result[Result[Int, Bool], List[Text]] = with Output("inner", flag):
+            VALUE
+        return r""",
+        ]:
+            src.write_text(nested + path.replace("VALUE", value) + "\n")
+            p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+            if valid:
+                assert p.returncode == 0 and not p.stderr, (path, p)
+            else:
+                assert p.returncode == 1 and "error[E_RESOURCE]" in p.stderr, (path, p)
+
+    for write in ["if flag:\n            defer:\n                replace(inout r)",
+                  "replace(inout r)", "if flag:\n            replace(inout r)",
+                  "for bit in [flag, true]:\n            replace(inout r)"]:
+        src.write_text(nested + f"""        var r: Result[Result[Int, Bool], List[Text]] = Err(["start"])
+        {write}
+        return r
+""")
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        assert p.returncode == 1 and "error[E_RESOURCE]" in p.stderr, (write, p)

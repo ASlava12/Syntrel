@@ -19,6 +19,11 @@ using Obligation=std::pair<LocalId,Path>;
 // possibly moved on at least one reachable incoming path.
 struct State {
     std::set<Obligation> pending;
+    // A definite tag is separate from the obligation to handle its payload.
+    std::set<LocalId> errors;
+    void remember_error(std::optional<LocalId> id) {
+        if (id && errors.size()<16) errors.insert(*id);
+    }
     // Named left operands remain unhandled until equality completes.
     // Keep them separate from a fresh Result written back by the RHS.
     std::set<Obligation> comparing;
@@ -93,6 +98,7 @@ struct State {
         flip(pending_when);
     }
     void reset(LocalId id) {
+        errors.erase(id);
         moved.erase(id);
         moved_when.erase(id);
         forget(id);
@@ -118,6 +124,7 @@ struct State {
         refine(pending_when,pending);
     }
     void merge(const State& other) {
+        std::erase_if(errors,[&](auto id){return !other.errors.contains(id);});
         auto distinct=[](const State& a,const State& b)->std::optional<Flag> {
             for (auto fact:a.known) if (!b.knows(fact)) return fact;
             return {};
@@ -273,16 +280,24 @@ class Checker {
         std::optional<ExitCleanup> transfer{};
     };
     std::deque<CleanupScope> cleanup_;
-    struct LocalExit {std::size_t depth,loops; Maybe paths; const Type& result;};
+    struct LocalExit {std::size_t depth,loops; Maybe paths; const Type& result; bool only_errors=true;};
     const Expression* evaluated_{};
     LocalExit* local_exit_{};
     struct ExitSite { const Span* span; const char* reason; };
     ExitSite exit_site_{};
-    void check_handoff(const Expression& value) const {
-        // Only a pending success can be replaced by a failed close.
-        // An explicit Err keeps its payload and appends the close error.
-        if (!value.type.is_result() || (value.kind==ExprKind::VariantConstruct && value.index==1) ||
-            !obligated(value.type.type_arguments[0])) return;
+    static bool known_error(const Expression& value,const State& state) {
+        if (!value.type.is_result()) return false;
+        auto* source=&value;
+        while (source->kind==ExprKind::IdentityValue) source=&source->args.front();
+        if (source->kind==ExprKind::VariantConstruct) return source->index==1;
+        return source->kind==ExprKind::Name && source->local && state.errors.contains(*source->local);
+    }
+    void check_handoff(const Expression& value,const State& state) {
+        // Err keeps its payload and appends the close error. All other
+        // returns must account for the possibility of replacing an Ok.
+        if (known_error(value,state)) return;
+        if (local_exit_) local_exit_->only_errors=false;
+        if (!value.type.is_result() || !obligated(value.type.type_arguments[0])) return;
         const auto depth=local_exit_?local_exit_->depth:0;
         for (auto i=cleanup_.size();i>depth;--i)
             for (const auto* action:cleanup_[i-1].defers)
@@ -750,6 +765,7 @@ class Checker {
                 if (!arg.type.contains_result()) continue;
                 auto p=place(e.args[i]);
                 if (!p) throw Diagnostic("E_MUST_USE","inout Result place is not statically trackable",e.args[i].span);
+                state.errors.erase(p->first);
                 add(state,p->first,e.args[i].type,p->second);
             }
             fresh(e,consume);return;
@@ -828,8 +844,15 @@ class Checker {
         for (auto it=frame.defers.rbegin();it!=frame.defers.rend();++it) {
             ++cleanup_nesting_;
             cleanup_tick((*it)->span);
-            if (const auto& action=(*it)->fallible_cleanup; action && !returning && !(normal && action->result))
-                failure=&(*it)->span;
+            if (const auto& action=(*it)->fallible_cleanup; action && !returning) {
+                // A value-producing with has a pending value only on
+                // normal completion, after the selected arm ran.
+                if (normal && action->result) {
+                    const auto id=*action->result;
+                    if (!state.errors.contains(id) && obligated(fn_.locals.at(id).type.type_arguments[0]))
+                        throw Diagnostic("E_RESOURCE","close failure could discard an owned resource or unhandled Result in the success value",(*it)->span);
+                } else failure=&(*it)->span;
+            }
             auto result=scoped((*it)->body,std::move(state),(*it)->span);
             --cleanup_nesting_;
             if (!result.normal)
@@ -907,6 +930,7 @@ class Checker {
             remaining[0]=std::move(state);
         }
         Flow out;
+        bool only_errors=s.exhaustive;
         for (const auto& arm:s.cases) {
             if (!remaining[0] && !remaining[1]) break;
             check_pattern(arm.pattern);
@@ -941,10 +965,12 @@ class Checker {
                 continue;
             }
             auto branch=sequence(arm.body,std::move(*selected));
+            if (branch.normal && !arm.value) only_errors=false;
             if (branch.normal && arm.value) {
                 expression(*arm.value,*branch.normal,true);
+                only_errors &= known_error(*arm.value,*branch.normal);
                 if (s.match_mode==MatchMode::Return) {
-                    check_handoff(*arm.value);
+                    check_handoff(*arm.value,*branch.normal);
                     return_path(*branch.normal,arm.value->span);
                     branch.normal.reset();
                 }
@@ -957,6 +983,9 @@ class Checker {
         if (out.normal) {
             if (s.match_mode==MatchMode::Val || s.match_mode==MatchMode::Var) bind(*out.normal,s);
             else if (s.match_mode==MatchMode::Assign) assign(*out.normal,s);
+            if (only_errors && s.target_path.empty() && (s.match_mode==MatchMode::Val ||
+                s.match_mode==MatchMode::Var || s.match_mode==MatchMode::Assign))
+                out.normal->remember_error(s.pattern?s.pattern->local:s.local);
         }
         return out;
     }
@@ -971,6 +1000,7 @@ class Checker {
         case StmtKind::Val: case StmtKind::Var:
             expression(s.expressions[0],state,true);
             bind(state,s);
+            if (known_error(s.expressions[0],state)) state.remember_error(s.pattern?s.pattern->local:s.local);
             copy_bool(state,s.pattern?s.pattern->local:s.local,s.expressions[0]);
             break;
         case StmtKind::Assign: {
@@ -982,7 +1012,9 @@ class Checker {
                 rhs.args[0].kind==ExprKind::Name && rhs.args[0].local==s.local)
                 state.invert(*s.local);
             else {
+                const bool error=s.target_path.empty() && known_error(rhs,state);
                 assign(state,s);
+                if (error) state.remember_error(s.local);
                 if (s.target_path.empty()) copy_bool(state,s.local,rhs);
             }
             break;
@@ -1003,16 +1035,10 @@ class Checker {
         case StmtKind::Return:
             if (!s.expressions.empty()) {
                 expression(s.expressions[0],state,true);
-                check_handoff(s.expressions[0]);
+                check_handoff(s.expressions[0],state);
             }
             return_path(state,s.span); return {};
         case StmtKind::Defer:
-            if (const auto& action=s.fallible_cleanup) {
-                // A value-producing with can replace its own pending
-                // Result even when no function or do return is involved.
-                if (action->result && obligated(fn_.locals.at(*action->result).type.type_arguments[0]))
-                    throw Diagnostic("E_RESOURCE","close failure could discard an owned resource or unhandled Result in the success value",s.span);
-            }
             cleanup_.back().defers.push_back(&s); break;
         case StmtKind::Break:
             unwind(state,loop_cleanup_depth_.back(),s.span);
@@ -1032,7 +1058,10 @@ class Checker {
             local_exit_=previous;
             if (body.normal || body.breaks || body.continues)
                 throw Diagnostic("E_INTERNAL","invalid local block exit",s.span);
-            if (exit.paths) add(*exit.paths,*s.local);
+            if (exit.paths) {
+                add(*exit.paths,*s.local);
+                if (exit.only_errors && exit.result.is_result()) exit.paths->remember_error(s.local);
+            }
             return {std::move(exit.paths),{},{}};
         }
         case StmtKind::Scope:

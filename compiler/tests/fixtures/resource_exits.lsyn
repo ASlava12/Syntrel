@@ -102,3 +102,57 @@ function check_boundary(body: Int, inner: Bool, setup: Bool, outer: Bool, recove
         case Err(errors):
             for error in errors:
                 ignore stdout.write_line("error " + error)
+
+function local_failure(kind: Int, first: Bool, inner: Bool, outer: Bool) -> Result[Ticket, List[Text]]:
+    with Output("outer", outer):
+        if kind == 0:
+            val local: Result[Ticket, List[Text]] = Err(["direct"])
+            return take local
+        if kind == 1:
+            val stage: Result[Ticket, List[Text]] = with Output("inner", inner):
+                Err(["value"])
+            return take stage
+        if kind == 2:
+            val stage = do -> Result[Ticket, List[Text]]:
+                with Output("inner", inner):
+                    attempt("local", first)?
+                Err(["tail"])
+            return take stage
+        val chosen: Result[Ticket, List[Text]] = match first:
+            case true:
+                Err(["left"])
+            case false:
+                Err(["right"])
+        return take chosen
+
+function check_local(kind: Int, first: Bool, inner: Bool, outer: Bool):
+    match local_failure(kind, first, inner, outer):
+        case Ok(owner):
+            Ticket.close(take owner)
+            assert false
+        case Err(errors):
+            for error in errors:
+                ignore stdout.write_line("error " + error)
+
+function change(inout r: Result[Result[Int, Bool], List[Text]]):
+    ignore r
+    r = Ok(Ok(7))
+
+function snapshot(flag: Bool) -> Result[Result[Int, Bool], List[Text]]:
+    with Output("setup", flag):
+        var r: Result[Result[Int, Bool], List[Text]] = Err(["start"])
+        defer:
+            change(inout r)
+            ignore r
+        return r
+
+function check_snapshot(flag: Bool):
+    match snapshot(flag):
+        case Ok(item):
+            ignore item
+            assert false
+        case Err(errors):
+            if flag:
+                assert errors == ["start", "setup"]
+            else:
+                assert errors == ["start"]
