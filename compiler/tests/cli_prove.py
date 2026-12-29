@@ -1508,6 +1508,14 @@ function count(n: UInt[32]) -> UInt[32]:
           "repeat", "E_COUNTEREXAMPLE", "E_ASSERT")
     check(rounded.replace("2 * x - y >= 1", "2 * x - y >= 1 and 2 * x - y <= 1")
           .replace("assert x >= 1", "assert 2 * x - y == 1"), "repeat", "PROVED", induction)
+    # Project out y, then round the negative constant down. Exercise
+    # both power-of-two and general divisors beyond a machine word.
+    for scale in (4, 7, 1 << 80, (1 << 80) + 1):
+        scaled = rounded.replace("2 * x - y >= 1", f"{scale} * x - y >= {scale + 1}")
+        scaled = scaled.replace("assert x >= 1", "assert x >= 2")
+        check(scaled, "repeat", "PROVED", induction)
+        check(scaled.replace(f"- y >= {scale + 1}", f"- y >= {scale}"),
+              "repeat", "E_COUNTEREXAMPLE", "E_ASSERT")
     # A rational point (x = 1/2) is not a legal integer input. A
     # contradictory disjunct may be skipped only with a proof of emptiness.
     impossible = "2 * x >= 1 and 2 * x <= 1"

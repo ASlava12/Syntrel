@@ -4,6 +4,7 @@
 #include "iteration_site.hpp"
 #include <llvm/Support/SaveAndRestore.h>
 #include <algorithm>
+#include <deque>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -124,12 +125,19 @@ class LinearSystem {
         // for negative values: 2*x - 1 >= 0 becomes x - 1 >= 0.
         Int d(width,0);
         for (const auto& [key,v]:row) if (!key.empty()) {
+            if (v.isOne() || v.isAllOnes()) return;
             d=llvm::APIntOps::GreatestCommonDivisor(d,v.abs());
             if (d.isOne()) return;
         }
         if (d.isZero()) return;
         need(d.isStrictlyPositive());
-        for (auto& [key,v]:row) v=key.empty()?floor_div(v,d):v.sdiv(d);
+        if (d.isPowerOf2()) {
+            // Arithmetic shift rounds negative constants toward minus infinity.
+            auto shift=d.logBase2();
+            for (auto& [key,v]:row) v=v.ashr(shift);
+        } else {
+            for (auto& [key,v]:row) v=key.empty()?floor_div(v,d):v.sdiv(d);
+        }
         if (auto c=row.find({});c!=row.end() && c->second.isZero()) row.erase(c);
     }
     struct Elimination {unsigned id;Rows rows;};
@@ -176,11 +184,20 @@ class LinearSystem {
         return false;
     }
     bool project(const Rows& rows,History* history) {
+        std::vector<const Poly*> view;
+        view.reserve(rows.size());
+        for (const auto& row:rows) view.push_back(&row);
+        return eliminate(view,history);
+    }
+    // Unchanged rows belong to an ancestor and remain immutable until
+    // recursion returns. Only newly derived inequalities need storage.
+    bool eliminate(const std::vector<const Poly*>& rows,History* history) {
         // Unit coefficients keep integral endpoints. Prefer them before
         // minimizing the number of lower/upper pairs.
         struct Costs {unsigned lower=0,upper=0;bool nonunit=false;};
         std::map<unsigned,Costs> counts;
-        for (const auto& p:rows) {
+        for (auto row:rows) {
+            const auto& p=*row;
             charge();
             if (p.size()==1 && p.begin()->first.empty() && p.begin()->second.isNegative()) return false;
             for (const auto& [key,v]:p) if (!key.empty()) {
@@ -188,7 +205,7 @@ class LinearSystem {
                 auto& cost=counts[key.front()];
                 if (v.isNegative()) ++cost.upper;
                 else ++cost.lower;
-                cost.nonunit|=!v.abs().isOne();
+                cost.nonunit|=!v.isOne() && !v.isAllOnes();
             }
         }
         if (counts.empty()) return true;
@@ -199,38 +216,50 @@ class LinearSystem {
         auto id=std::min_element(counts.begin(),counts.end(),[&](const auto& a,const auto& b){
             return cost(a)<cost(b);
         })->first;
-        Rows next;
-        std::vector<const Poly*> lower,upper;
-        for (const auto& p:rows) {
-            auto a=coefficient(p,id);
-            if (a.isZero()) next.push_back(p);
-            else (a.isNegative()?upper:lower).push_back(&p);
+        std::deque<Poly> derived;
+        std::vector<const Poly*> next;
+        next.reserve(rows.size());
+        struct Term {const Poly* row;const Int* coefficient;};
+        std::vector<Term> lower,upper;
+        const Monomial variable{id};
+        for (auto p:rows) {
+            auto it=p->find(variable);
+            if (it==p->end()) next.push_back(p);
+            else (it->second.isNegative()?upper:lower).push_back({p,&it->second});
         }
         for (auto lo:lower) for (auto hi:upper) {
             charge();
-            auto a=coefficient(*lo,id),b=-coefficient(*hi,id);
+            auto a=*lo.coefficient,b=-*hi.coefficient;
             need(b.isStrictlyPositive());
-            auto d=llvm::APIntOps::GreatestCommonDivisor(a,b);
-            a=a.udiv(d);
-            b=b.udiv(d);
+            if (!a.isOne() && !b.isOne()) {
+                auto d=llvm::APIntOps::GreatestCommonDivisor(a,b);
+                a=a.udiv(d);
+                b=b.udiv(d);
+            }
             Poly joined;
-            for (const auto& [key,v]:*lo) ring.accumulate(joined,key,product(b,v));
-            for (const auto& [key,v]:*hi) ring.accumulate(joined,key,product(a,v));
-            need(!joined.contains({id}));
+            auto combine=[&](const Poly& row,const Int& scale) {
+                for (const auto& [key,v]:row) {
+                    if (scale.isOne()) ring.accumulate(joined,key,v);
+                    else ring.accumulate(joined,key,product(scale,v));
+                }
+            };
+            combine(*lo.row,b);
+            combine(*hi.row,a);
+            need(!joined.contains(variable));
             normalize(joined);
             if (nonnegative_constant(joined)) continue;
             if (joined.size()==1 && joined.begin()->first.empty()) return false;
-            if (std::find(next.begin(),next.end(),joined)==next.end()) {
+            if (std::none_of(next.begin(),next.end(),[&](auto row){return *row==joined;})) {
                 need(next.size()<256);
-                next.push_back(std::move(joined));
+                next.push_back(&derived.emplace_back(std::move(joined)));
             }
         }
         if (history) {
             auto& step=history->emplace_back(Elimination{id,{}});
-            for (auto p:lower) step.rows.push_back(*p);
-            for (auto p:upper) step.rows.push_back(*p);
+            for (auto p:lower) step.rows.push_back(*p.row);
+            for (auto p:upper) step.rows.push_back(*p.row);
         }
-        return project(next,history);
+        return eliminate(next,history);
     }
 public:
     explicit LinearSystem(Ring& r):ring(r) {}
