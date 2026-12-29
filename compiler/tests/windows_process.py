@@ -11,10 +11,12 @@ def build(cli, target, root):
     root.mkdir(parents=True, exist_ok=True)
     tests = Path(__file__).resolve().parent
     tasks = tests / "fixtures/portable_tasks.lsyn"
+    (root / "portable_float.py").write_bytes((tests / "portable_float.py").read_bytes())
     loop = root / "loop.lsyn"
     loop.write_text("@entry\nfunction main() -> ExitStatus:\n    while true:\n        pass\n    return ExitStatus(0)\n")
     for name, source, flags in [
         ("join", tests.parents[1] / "examples/working/join_args.lsyn", []),
+        ("float", tests / "fixtures/portable_float.lsyn", []),
         ("tasks", tasks, ["--wall-ms", "10000", "--trace"]),
         ("limit", tasks, ["--steps", "1", "--trace"]),
         ("loop", loop, ["--wall-ms", "20"]),
@@ -71,6 +73,7 @@ def run(root, runner):
     check("limit", "a", "b", status=1, error=b"step budget exhausted")
     check("loop", status=124)
     check("frame", out="Edge WebSocket: Hello, truncation, invalid frame, limits OK\r\n")
+    subprocess.run([sys.executable, root / "portable_float.py", *runner, root / "float.exe"], check=True)
     print("Unicode, tasks, big integers, stack, trace, steps, deadline and Edge WebSocket OK")
 
 

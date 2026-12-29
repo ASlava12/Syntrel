@@ -4505,8 +4505,8 @@ public:
             if (entry_.capture_runtime)
                 throw Diagnostic("E_TARGET","32-bit processes do not yet support process capture");
             const auto& target=module_.getTargetTriple();
-            if (entry_.float_runtime && (!target.isOSLinux() || target.isAndroid()))
-                throw Diagnostic("E_TARGET","32-bit float processes require a Linux target");
+            if (entry_.float_runtime && !target.isOSLinux() && !target.isWindowsGNUEnvironment())
+                throw Diagnostic("E_TARGET","32-bit Float processes require Linux, Android or Windows");
             if (process_limits_.blob_bytes==maximum_blob_bytes) process_limits_.blob_bytes=INT32_MAX-1;
             if (process_limits_.blob_bytes>INT32_MAX-1)
                 throw Diagnostic("E_LIMIT","32-bit process blob limit exceeds 2147483646 bytes");

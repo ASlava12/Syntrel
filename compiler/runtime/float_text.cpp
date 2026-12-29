@@ -4,6 +4,9 @@
 #include <bit>
 #include <cerrno>
 #include <cfenv>
+#ifdef _WIN32
+#include <charconv>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -60,7 +63,12 @@ template<class Float> int write_decimal(char* output,std::size_t capacity,Float 
 #ifdef __APPLE__
     return snprintf_l(output,capacity,locale.value,"%.*g",digits,static_cast<double>(value));
 #elif defined(_WIN32)
-    return _snprintf_l(output,capacity,"%.*g",locale.value,digits,static_cast<double>(value));
+    // Keep spelling independent of CRT locale and variadic calling conventions.
+    (void)locale;
+    auto result=std::to_chars(output,output+capacity-1,value,std::chars_format::general,digits);
+    if (result.ec!=std::errc{}) return -1;
+    *result.ptr='\0'; // direct_parse reads a C string on the next pass.
+    return static_cast<int>(result.ptr-output);
 #else
     auto previous=uselocale(locale.value);
     if (!previous) return -1;
