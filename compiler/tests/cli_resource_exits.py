@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         for i, (line, event) in enumerate(zip_longest(actual, expected)):
             assert event and line == event[0], (command, i, event, line)
     paths = {case for _, case in expected}
-    assert len(paths) == 120 + 48 + 32 + 2 + 2
+    assert len(paths) == 120 + 48 + 32 + 2 + 2 + 2
     print(f"{len(paths)} scenarios, {len(expected)} events per backend")
 
     # An error from the body or close leaves before a late defer can run.
@@ -220,16 +220,17 @@ function uncertain(flag: Bool) -> Result[Result[Int, Bool], List[Text]]:
         p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
         assert p.returncode == 1 and "error[E_RESOURCE]" in p.stderr, (write, p)
 
-    # Either branch can execute. A single reachable Err abandons the
+    # Either branch can execute. A reachable Err or None abandons the
     # earlier argument, whether it is a resource or an unhandled Result.
     delivery = prefix + definitions[definitions.index("function change_status("):definitions.index("function deliver(")]
+    delivery += definitions[definitions.index("function clear_optional("):definitions.index("function optional_delivery(")]
     delivery += """function handle_result(first: Result[Bool, List[Text]], flag: Bool):
     ignore first
 
-function trial(flag: Bool) -> Result[Unit, List[Text]]:
 """
-    def verify_delivery(body, error=None):
-        src.write_text(delivery + body + "\n    return Ok(())\n")
+    def verify_delivery(body, error=None, *, option=False):
+        result, end = ("Option[Bool]", "Some(true)") if option else ("Result[Unit, List[Text]]", "Ok(())")
+        src.write_text(delivery + f"function trial(flag: Bool) -> {result}:\n{body}\n    return {end}\n")
         p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
         if error:
             assert p.returncode == 1 and f"error[{error}]" in p.stderr, (body, p)
@@ -240,30 +241,32 @@ function trial(flag: Bool) -> Result[Unit, List[Text]]:
         ('    val t = Ticket("held")\n    finish_ticket(take t, ready?)', "E_RESOURCE"),
         ("    handle_result(Ok(true), ready?)", "E_MUST_USE"),
     ]
-    for left, right, (consumer, error) in product(flags, flags, consumers):
-        a, b = ("Ok(false)" if ok else 'Err(["failed"])' for ok in (left, right))
+    for option, left, right, (consumer, error) in product(flags, flags, flags, consumers):
+        kind = "Option[Bool]" if option else "Result[Bool, List[Text]]"
+        success, failure = ("Some(false)", "None") if option else ("Ok(false)", 'Err(["failed"])')
+        a, b = (success if ok else failure for ok in (left, right))
         for setup in [
-            f"""    val ready: Result[Bool, List[Text]] = match flag:
+            f"""    val ready: {kind} = match flag:
         case true:
             {a}
         case false:
             {b}""",
-            f"""    val ready = do -> Result[Bool, List[Text]]:
+            f"""    val ready = do -> {kind}:
         if flag:
             return {a}
         {b}""",
-            f"""    var ready: Result[Bool, List[Text]] = {a}
+            f"""    var ready: {kind} = {a}
     if flag:
         ignore ready
         ready = {b}""",
-            f"""    var ready: Result[Bool, List[Text]] = {a}
+            f"""    var ready: {kind} = {a}
     for bit in [flag, true]:
         if bit:
             break
         ignore ready
         ready = {b}""",
         ]:
-            verify_delivery(setup + "\n" + consumer, None if left and right else error)
+            verify_delivery(setup + "\n" + consumer, None if left and right else error, option=option)
 
     for setup in [
         """    var ready: Result[Bool, List[Text]] = Ok(true)
@@ -306,3 +309,31 @@ function trial(flag: Bool) -> Result[Unit, List[Text]]:
         return take failed
 """)
     execute(cli, "check", src)
+
+    for setup in [
+        "    var ready = Some(true)\n    ignore clear_optional(inout ready)",
+        "    var ready = Some(true)\n    ignore ready |> inout clear_optional",
+        "    var ready = Some(true)\n    if flag:\n        defer:\n            ignore clear_optional(inout ready)",
+        "    var ready = Some(true)\n    for bit in [flag, true]:\n        ignore clear_optional(inout ready)",
+        """    val ready = do -> Option[Bool]:
+        val missing: Option[Bool] = None
+        ignore missing?
+        Some(true)""",
+    ]:
+        for consumer, error in consumers:
+            verify_delivery(setup + "\n" + consumer, error, option=True)
+
+    verify_delivery("""    val held = Ticket("held")
+    val missing: Option[Bool] = None
+    finish_ticket(take held, Some(missing?)?)""", "E_RESOURCE", option=True)
+    verify_delivery("""    val held = Ticket("held")
+    val moved = Some(take held)?
+    Ticket.close(take moved)
+    Ticket.close(take held)""", "E_MOVE", option=True)
+
+    # Knowing Some cannot discharge an obligation carried by the payload.
+    wrapped = """    val first: Result[Bool, Bool] = Ok(true)
+    val ready = Some(first)
+    val payload = ready?"""
+    verify_delivery(wrapped, "E_MUST_USE", option=True)
+    verify_delivery(wrapped + "\n    ignore payload", option=True)

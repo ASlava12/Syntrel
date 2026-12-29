@@ -195,3 +195,40 @@ function deliver(flag: Bool) -> Result[Unit, List[Text]]:
 
 function check_delivery(flag: Bool):
     assert deliver(flag) == Ok(())
+
+function clear_optional(inout status: Option[Bool]) -> Bool:
+    status = None
+    ignore stdout.write_line("cleared")
+    return false
+
+function optional_delivery(flag: Bool) -> Option[Bool]:
+    val ticket = Ticket("optional")
+    val ready: Option[Int] = Some(7)
+    val x = ready?
+    assert x == 7
+    val choice: Option[Bool] = match flag:
+        case true:
+            Some(false)
+        case false:
+            Some(true)
+    val copied = choice
+    finish_ticket(take ticket, copied?)
+    var status: Option[Bool] = Some(flag)
+    val direct = Ticket("optional direct")
+    finish_ticket(take direct, Some(clear_optional(inout status))?)
+    assert status == None
+    val stage = do -> Option[Bool]:
+        if flag:
+            return Some(true)
+        Some(false)
+    val last = Ticket("optional stage")
+    finish_ticket(take last, stage?)
+    val held = Ticket("held")
+    val wrapped = Ticket("wrapped")
+    val owner = Some(take wrapped)?
+    Ticket.close(take owner)
+    Ticket.close(take held)
+    return Some(flag)
+
+function check_optional(flag: Bool):
+    assert optional_delivery(flag) == Some(flag)

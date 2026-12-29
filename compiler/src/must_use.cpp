@@ -15,23 +15,27 @@ namespace {
 // variant is unknown is tracked as a unit until an exhaustive match.
 using Path=std::vector<std::uint32_t>;
 using Obligation=std::pair<LocalId,Path>;
-enum class ResultTag {Unknown,Ok,Err};
+// None and unknown Option both require the propagation exit.
+enum class SumTag {Unknown,Ok,Err,Some};
+bool option_type(const Type& type) {
+    return type.is_sum() && type.nominal=="Option" && type.type_arguments.size()==1;
+}
 // Two coupled path properties: pending result obligations and bindings
 // possibly moved on at least one reachable incoming path.
 struct State {
     std::set<Obligation> pending;
     // A definite tag is separate from the obligation to handle its payload.
-    std::map<LocalId,ResultTag> tags;
-    ResultTag tag(LocalId id) const {
+    std::map<LocalId,SumTag> tags;
+    SumTag tag(LocalId id) const {
         auto it=tags.find(id);
-        return it==tags.end()?ResultTag::Unknown:it->second;
+        return it==tags.end()?SumTag::Unknown:it->second;
     }
-    void remember(std::optional<LocalId> id,ResultTag value) {
+    void remember(std::optional<LocalId> id,SumTag value) {
         if (!id) return;
         tags.erase(*id);
-        if (value==ResultTag::Unknown) return;
-        // Keep the existing Err budget independent of newly tracked Ok
-        // values. Exhaustion loses precision, never a pending obligation.
+        if (value==SumTag::Unknown) return;
+        // Each tag has its own budget. Exhaustion loses precision,
+        // never a pending obligation.
         if (tags.size()>=16 && std::count_if(tags.begin(),tags.end(),
             [&](const auto& entry){return entry.second==value;})>=16) return;
         tags.emplace(*id,value);
@@ -292,25 +296,27 @@ class Checker {
         std::optional<ExitCleanup> transfer{};
     };
     std::deque<CleanupScope> cleanup_;
-    struct LocalExit {std::size_t depth,loops; Maybe paths; const Type& result; ResultTag tag=ResultTag::Unknown;};
+    struct LocalExit {std::size_t depth,loops; Maybe paths; const Type& result; SumTag tag=SumTag::Unknown;};
     const Expression* evaluated_{};
     LocalExit* local_exit_{};
     struct ExitSite { const Span* span; const char* reason; };
     ExitSite exit_site_{};
-    static ResultTag result_tag(const Expression& value,const State& state) {
-        if (!value.type.is_result()) return ResultTag::Unknown;
+    static SumTag sum_tag(const Expression& value,const State& state) {
+        const bool option=option_type(value.type);
+        if (!option && !value.type.is_result()) return SumTag::Unknown;
         auto* source=&value;
         while (source->kind==ExprKind::IdentityValue) source=&source->args.front();
         if (source->kind==ExprKind::VariantConstruct) {
-            if (source->index==0) return ResultTag::Ok;
-            if (source->index==1) return ResultTag::Err;
+            if (option) return source->index==1?SumTag::Some:SumTag::Unknown;
+            if (source->index==0) return SumTag::Ok;
+            if (source->index==1) return SumTag::Err;
         }
         if (source->kind==ExprKind::Name && source->local) return state.tag(*source->local);
-        return ResultTag::Unknown;
+        return SumTag::Unknown;
     }
-    ResultTag check_handoff(const Expression& value,const State& state) const {
-        auto tag=result_tag(value,state);
-        if (tag==ResultTag::Err || !value.type.is_result()) return tag;
+    SumTag check_handoff(const Expression& value,const State& state) const {
+        auto tag=sum_tag(value,state);
+        if (tag==SumTag::Err || !value.type.is_result()) return tag;
         const bool protected_value=obligated(value.type.type_arguments[0]);
         if (!protected_value && !local_exit_) return tag;
         const auto depth=local_exit_?local_exit_->depth:0;
@@ -321,11 +327,11 @@ class Checker {
                         throw Diagnostic("E_RESOURCE","close failure could discard an owned resource or unhandled Result in the success value",
                             value.span,{{"finish this context before preparing the success value",action->span}});
                     // A local return can arrive as Err after unwinding.
-                    return ResultTag::Unknown;
+                    return SumTag::Unknown;
                 }
         return tag;
     }
-    void return_path(State& state,const Span& at,ResultTag tag,std::optional<std::size_t> end={},const char* reason=nullptr) {
+    void return_path(State& state,const Span& at,SumTag tag,std::optional<std::size_t> end={},const char* reason=nullptr) {
         // Only a loss at the exit itself gets this explanation. Diagnostics
         // inside a cleanup body still refer to that body's own operations.
         llvm::SaveAndRestore site(exit_site_,ExitSite{&at,reason});
@@ -337,7 +343,7 @@ class Checker {
                 Obligation tail{*loop_tails_[i],{}};
                 if (state.pending.contains(tail)) lost(tail,at,"unhandled result on local return");
             }
-            exit->tag=exit->paths && exit->tag!=tag?ResultTag::Unknown:tag;
+            exit->tag=exit->paths && exit->tag!=tag?SumTag::Unknown:tag;
             join(exit->paths,Maybe{state});
         } else {
             unwind(state,0,at,true,end);
@@ -718,9 +724,10 @@ class Checker {
             return;
         }
         case ExprKind::Propagate: {
-            // A known Ok removes only the outer failure edge. Its payload
+            // A known Ok or Some removes only the outer failure edge. Its payload
             // can still move a binding, mutate a flag or propagate an error.
-            if (result_tag(e.args[0],state)==ResultTag::Ok) {
+            const auto tag=sum_tag(e.args[0],state);
+            if (tag==SumTag::Ok || tag==SumTag::Some) {
                 expression(e.args[0],state,true);
                 fresh(e,consume);
                 return;
@@ -745,7 +752,7 @@ class Checker {
                 failure=state;
             }
             failure.abandon_comparisons();
-            return_path(failure,e.span,ResultTag::Err,{},"'?' exits here");
+            return_path(failure,e.span,e.args[0].type.is_result()?SumTag::Err:SumTag::Unknown,{},"'?' exits here");
             fresh(e,consume);
             return;
         }
@@ -790,6 +797,10 @@ class Checker {
                     if (snapshot && copy->destination==i) state.assume(*arg.local,*snapshot);
                     else if (split_writes_ && !cleanup_nesting_) replay_->split(state,*arg.local);
                 }
+                // An inout Option can become None even if the payload
+                // has no Result obligations to refresh below.
+                if (arg.kind==ExprKind::Name && arg.local && option_type(arg.type))
+                    state.tags.erase(*arg.local);
                 if (!arg.type.contains_result()) continue;
                 auto p=place(e.args[i]);
                 if (!p) throw Diagnostic("E_MUST_USE","inout Result place is not statically trackable",e.args[i].span);
@@ -877,7 +888,7 @@ class Checker {
                 // normal completion, after the selected arm ran.
                 if (normal && action->result) {
                     const auto id=*action->result;
-                    if (state.tag(id)!=ResultTag::Err) {
+                    if (state.tag(id)!=SumTag::Err) {
                         if (obligated(fn_.locals.at(id).type.type_arguments[0]))
                             throw Diagnostic("E_RESOURCE","close failure could discard an owned resource or unhandled Result in the success value",(*it)->span);
                         state.tags.erase(id); // close may replace a prepared Ok
@@ -901,7 +912,7 @@ class Checker {
         if (cache) frame.transfer=ExitCleanup{actions,std::move(before),state};
         if (failure) {
             auto failed=state;
-            return_path(failed,*failure,ResultTag::Err,index,"automatic close fails");
+            return_path(failed,*failure,SumTag::Err,index,"automatic close fails");
         }
     }
     void unwind(State& state,std::size_t depth,const Span& span,bool returning=false,std::optional<std::size_t> end={}) {
@@ -961,7 +972,7 @@ class Checker {
             remaining[0]=std::move(state);
         }
         Flow out;
-        auto tag=ResultTag::Unknown;
+        auto tag=SumTag::Unknown;
         for (const auto& arm:s.cases) {
             if (!remaining[0] && !remaining[1]) break;
             check_pattern(arm.pattern);
@@ -1004,8 +1015,8 @@ class Checker {
                 }
             }
             if (branch.normal) {
-                const auto next=arm.value?result_tag(*arm.value,*branch.normal):ResultTag::Unknown;
-                tag=out.normal && tag!=next?ResultTag::Unknown:next;
+                const auto next=arm.value?sum_tag(*arm.value,*branch.normal):SumTag::Unknown;
+                tag=out.normal && tag!=next?SumTag::Unknown:next;
                 leave_scope(*branch.normal,cleanup_.size()-1,arm.span);
             }
             cleanup_.pop_back();
@@ -1032,7 +1043,7 @@ class Checker {
         case StmtKind::Val: case StmtKind::Var:
             expression(s.expressions[0],state,true);
             bind(state,s);
-            state.remember(s.pattern?s.pattern->local:s.local,result_tag(s.expressions[0],state));
+            state.remember(s.pattern?s.pattern->local:s.local,sum_tag(s.expressions[0],state));
             copy_bool(state,s.pattern?s.pattern->local:s.local,s.expressions[0]);
             break;
         case StmtKind::Assign: {
@@ -1044,7 +1055,7 @@ class Checker {
                 rhs.args[0].kind==ExprKind::Name && rhs.args[0].local==s.local)
                 state.invert(*s.local);
             else {
-                const auto tag=result_tag(rhs,state);
+                const auto tag=sum_tag(rhs,state);
                 assign(state,s);
                 if (s.target_path.empty()) {
                     state.remember(s.local,tag);
@@ -1070,7 +1081,7 @@ class Checker {
             if (!s.expressions.empty()) {
                 expression(s.expressions[0],state,true);
                 return_path(state,s.span,check_handoff(s.expressions[0],state));
-            } else return_path(state,s.span,ResultTag::Unknown);
+            } else return_path(state,s.span,SumTag::Unknown);
             return {};
         case StmtKind::Defer:
             cleanup_.back().defers.push_back(&s); break;
@@ -1094,7 +1105,7 @@ class Checker {
                 throw Diagnostic("E_INTERNAL","invalid local block exit",s.span);
             if (exit.paths) {
                 add(*exit.paths,*s.local);
-                if (exit.result.is_result()) exit.paths->remember(s.local,exit.tag);
+                if (exit.result.is_result() || option_type(exit.result)) exit.paths->remember(s.local,exit.tag);
             }
             return {std::move(exit.paths),{},{}};
         }

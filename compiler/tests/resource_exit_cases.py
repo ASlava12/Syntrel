@@ -105,4 +105,9 @@ def resource_cases():
         trace_lines = [str(flag).lower(), "release known", "changed", "false",
                        "release direct", str(not flag).lower(), "release stage"]
         expected.extend((line, ("delivery", flag)) for line in trace_lines)
+        calls.append(f"check_optional({str(flag).lower()})")
+        trace_lines = [str(not flag).lower(), "release optional", "cleared", "false",
+                       "release optional direct", str(flag).lower(), "release optional stage",
+                       "release wrapped", "release held"]
+        expected.extend((line, ("optional", flag)) for line in trace_lines)
     return definitions + "\n".join(calls) + "\n", expected
