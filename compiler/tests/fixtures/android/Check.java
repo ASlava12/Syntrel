@@ -1,5 +1,8 @@
+import org.syntrel.EchoCore;
 import java.util.Arrays;
 import org.syntrel.MathCore;
+import org.syntrel.TextCore;
+import org.syntrel.BlobCore;
 import org.syntrel.MixedCore;
 import org.syntrel.WordCore;
 import org.syntrel.ReadyCore;
@@ -59,6 +62,25 @@ public class Check {
         check(Arrays.equals(output, new byte[]{42,0,0,0}));
 
         byte[] frame = {11,0,0,0,0,0,0,0,-127,-123,55,-6,33,61,127,-97,77,81,88};
+        byte[] wire = Arrays.copyOfRange(frame, 8, frame.length);
+        FrameCore.Outcome message = FrameCore.evaluate(wire);
+        check(message.status == FrameCore.OK && message.tag == 1);
+        check(Arrays.equals(message.value, new byte[]{72,101,108,108,111}));
+        message = FrameCore.evaluate(new byte[0]);
+        check(message.status == FrameCore.OK && message.tag == 0 && message.value.length == 0);
+        check(BlobCore.evaluate(wire).value.equals(BigInteger.valueOf(wire.length)));
+        for (String text : new String[]{"", "\uFEFF\0", "\uFEFF\uFEFFx", "A\0\uD83C\uDF0D\u0301", new String(new char[8192])}) {
+            check(text.equals(EchoCore.evaluate(text, true).value));
+            check("".equals(EchoCore.evaluate(text, false).value));
+            TextCore.Outcome greeting = TextCore.evaluate(text);
+            check(greeting.status == TextCore.OK && greeting.value.equals("Привет, " + text + "!"));
+        }
+        for (String malformed : new String[]{"\uD800", "\uDC00", "a\uD800b"}) {
+            try {
+                TextCore.evaluate(malformed);
+                throw new AssertionError("invalid UTF-16 accepted");
+            } catch (IllegalArgumentException expected) {}
+        }
         byte[] small = new byte[13];
         Arrays.fill(small, (byte)-91);
         check(FrameCore.call(frame, small) == FrameCore.OUTPUT_SIZE);

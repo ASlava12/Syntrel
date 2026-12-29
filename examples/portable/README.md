@@ -100,7 +100,7 @@ if (sum.status == MathCore.OK) println(sum.value)
 python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emulator-5554
 ```
 
-Без `--emulator` тест собирает семь AAR, проверяет четыре архитектуры
+Без `--emulator` тест собирает десять AAR, проверяет четыре архитектуры
 в каждом архиве и компилирует Java-клиент без обращения к устройствам.
 Как и в iOS, доступны вычислительные функции без консоли, файлов,
 задач, запуска процессов и TCP. Долгие вызовы выполняйте вне потока UI.
@@ -153,6 +153,19 @@ python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emul
 | Int[8], Int[16], Int[32], Int[64] | Byte, Short, Int, Long | Int8, Int16, Int32, Int64 |
 | UInt[8], UInt[16], UInt[32], UInt[64] | Int, Int, Long, java.math.BigInteger | UInt8, UInt16, UInt32, UInt64 |
 | Float[32], Float[64] | Float, Double | Float, Double |
+| Text | String | String |
+| Bytes | ByteArray | Data |
+
+Для результата также допустимы пары `(UInt[8], Bytes)` и `(UInt[8], Text)`.
+Первое поле пары доступно как `tag`, второе как `value`. В Swift при наличии
+строки или байтов в сигнатуре используйте `ИмяМодуляOutcome.evaluate`.
+Строки и байты в результате имеют опциональный тип и отсутствуют при ошибке.
+
+Вход ограничен 4 МиБ на строку в UTF-8 или массив байтов и 8 МиБ суммарно.
+При превышении лимита Android выдаёт `IllegalArgumentException`, iOS возвращает
+статус `BAD_ARGUMENT`. Некорректный UTF-16 в Java также вызывает исключение.
+Для результата длиннее начального буфера 4096 байт вместе с заголовком
+обёртка может повторить вычисление один раз с увеличенным буфером.
 
 В Android проверка беззнакового аргумента до вызова Syntrel выдаёт
 `IllegalArgumentException` при выходе за диапазон. Для сигнатур длиннее
@@ -165,11 +178,42 @@ python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emul
 разбора кадра WebSocket из Edge выполните
 
 ```sh
+# Android
+syntrel build-aar examples/edge/http/websocket/portable.lsyn inspect FrameCore.aar
+# iOS
 syntrel build-xcframework examples/edge/http/websocket/portable.lsyn inspect FrameCore.xcframework
 ```
 
-Каждая библиотека содержит одну функцию. В Swift импортируйте FrameCore
-и вызывайте FrameCore_call. Аргументы и результат передаются в отдельных
+Передайте маскированный клиентский кадр как есть. В обоих примерах
+получится текст `Hello`.
+
+```kotlin
+import org.syntrel.FrameCore
+
+val wire = byteArrayOf(-127, -123, 55, -6, 33, 61, 127, -97, 77, 81, 88)
+val frame = FrameCore.evaluate(wire)
+if (frame.status == FrameCore.OK && frame.tag == 1) {
+    println(String(frame.value, Charsets.UTF_8))
+}
+```
+
+```swift
+import Foundation
+import FrameCore
+
+let wire = Data([0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
+let frame = FrameCoreOutcome.evaluate(wire)
+if frame.status == FrameCore_OK, frame.tag == 1, let bytes = frame.value {
+    print(String(decoding: bytes, as: UTF8.self))
+}
+```
+
+`status` сообщает об успешном выполнении функции Syntrel. При успехе
+[парсер Edge](../edge/http/websocket/portable.lsyn) возвращает в `tag`
+0 для неполного кадра, 1 для готового сообщения и 2 для ошибки протокола.
+
+Для управления буферами вручную используйте `FrameCore_call` в Swift.
+Аргументы и результат передаются в отдельных
 буферах по [правилам ABI](../../compiler/include/lang/native_abi.h).
 Числа хранятся в порядке little-endian. Для Bytes перед данными идёт
 восьмибайтовая длина. Передавайте реальные размеры буферов и отдельный

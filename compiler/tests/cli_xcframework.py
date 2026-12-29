@@ -26,7 +26,10 @@ def verify(package):
         assert set(run("lipo", "-archs", binary).split()) == archs
         for arch in archs:
             symbols = run("nm", "-arch", arch, "-gUj", binary).splitlines()
-            assert set(symbols) == {"_" + name + "_call", "_" + name + "_limited"}, symbols
+            expected = {"_" + name + "_call", "_" + name + "_limited"}
+            if name in ("BlobCore", "EchoCore", "TextCore", "FrameCore"):
+                expected.update("_OBJC_" + kind + "_$_SYN" + name + "Outcome" for kind in ("CLASS", "METACLASS"))
+            assert set(symbols) == expected, symbols
             assert "minos 15.0" in run("otool", "-arch", arch, "-l", binary)
         slices[simulator] = directory
     assert len(slices) == 2
@@ -46,6 +49,8 @@ with tempfile.TemporaryDirectory(prefix="iOS Syntrel ") as directory:
     work = Path(directory)
     paths = []
     for name, src, entry in [
+        ("EchoCore", numbers, "echo_text"),
+        ("TextCore", examples / "working/text_bytes.lsyn", "greet"),
         ("MixedCore", numbers, "mixed"), ("ReadyCore", numbers, "ready"),
         ("MathCore", examples / "working/fixed_add.lsyn", "add"),
         ("FrameCore", examples / "edge/http/websocket/portable.lsyn", "inspect"),

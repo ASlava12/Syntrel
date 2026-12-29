@@ -59,6 +59,9 @@ with tempfile.TemporaryDirectory(prefix="Syntrel AAR ") as temp:
     work = Path(temp)
     jars = []
     for name, path, entry in [
+        ("EchoCore", "compiler/tests/fixtures/ios/numbers.lsyn", "echo_text"),
+        ("TextCore", "examples/working/text_bytes.lsyn", "greet"),
+        ("BlobCore", "compiler/tests/fixtures/ios/numbers.lsyn", "size"),
         ("MathCore", "examples/working/fixed_add.lsyn", "add"),
         ("WordCore", "compiler/tests/fixtures/ios/numbers.lsyn", "identity"),
         ("MixedCore", "compiler/tests/fixtures/ios/numbers.lsyn", "mixed"),
@@ -70,7 +73,9 @@ with tempfile.TemporaryDirectory(prefix="Syntrel AAR ") as temp:
         archive = work / (name + ".aar")
         run(args.cli.resolve(), "build-aar", ROOT / path, entry, archive)
         with zipfile.ZipFile(archive) as aar:
-            assert b'android:minSdkVersion="24"' in aar.read("AndroidManifest.xml")
+            manifest = aar.read("AndroidManifest.xml")
+            assert f'package="org.syntrel.generated.{name}"'.encode() in manifest
+            assert b'android:minSdkVersion="24"' in manifest
             assert ("-keep class org.syntrel." + name + " ").encode() in aar.read("proguard.txt")
             jar = work / (name + ".jar")
             jar.write_bytes(aar.read("classes.jar"))
@@ -79,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix="Syntrel AAR ") as temp:
                 library = f"jni/{abi}/libsyntrel_{name}.so"
                 verify(aar.read(library), abi, name)
                 aar.extract(library, work)
-    run("javac", "--release", "8", "-Xlint:-options", "-proc:none", "-cp", str(work / "*"),
+    run("javac", "-encoding", "UTF-8", "--release", "8", "-Xlint:-options", "-proc:none", "-cp", str(work / "*"),
         "-d", work, ROOT / "compiler/tests/fixtures/android/Check.java")
     if args.emulator:
         execute(args.emulator, work, jars)

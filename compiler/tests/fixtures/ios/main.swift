@@ -1,3 +1,6 @@
+import EchoCore
+import Foundation
+import TextCore
 import MathCore
 import FrameCore
 import DepthCore
@@ -22,6 +25,20 @@ var output: [UInt8] = [42,0,0,0]
 precondition(MathCore_limited(args, 8, &output, 4, 0, 10, &site) == MathCore_STEP_LIMIT)
 precondition(output == [42,0,0,0])
 let frame: [UInt8] = [11,0,0,0,0,0,0,0, 0x81,0x85,0x37,0xfa,0x21,0x3d,0x7f,0x9f,0x4d,0x51,0x58]
+let wire = Data(frame.dropFirst(8))
+let message = FrameCoreOutcome.evaluate(wire)
+precondition(message.status == FrameCore_OK && message.tag == 1)
+precondition(message.value == Data("Hello".utf8))
+let incomplete = FrameCoreOutcome.evaluate(Data())
+precondition(incomplete.status == FrameCore_OK && incomplete.tag == 0 && incomplete.value == Data())
+precondition(BlobCoreOutcome.evaluate(wire).value == wire.count)
+for text in ["", "\u{feff}\0", "\u{feff}\u{feff}x", "A\0🌍\u{301}", String(repeating: "Я", count: 8192)] {
+    let echo = EchoCoreOutcome.evaluate(text, true)
+    precondition(echo.status == EchoCore_OK && Array(echo.value!.utf8) == Array(text.utf8))
+    precondition(EchoCoreOutcome.evaluate(text, false).value == "")
+    let greeting = TextCoreOutcome.evaluate(text)
+    precondition(greeting.status == TextCore_OK && greeting.value == "Привет, " + text + "!")
+}
 var decoded = [UInt8](repeating: 0xa5, count: 16)
 precondition(FrameCore_call(frame, UInt64(frame.count), &decoded, 13, &site) == FrameCore_OUTPUT_SIZE)
 precondition(decoded.allSatisfy { $0 == 0xa5 })

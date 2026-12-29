@@ -22,3 +22,8 @@ function ready() -> Bool:
 
 function identity(n: UInt[32]) -> UInt[32]:
     return n
+
+function echo_text(text: Text, include: Bool) -> Text:
+    if include:
+        return text
+    return ""

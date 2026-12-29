@@ -4,7 +4,9 @@
 #include <llvm/TargetParser/Triple.h>
 
 namespace lang::detail {
-std::string java_scalars(const NativeEntry&,const std::string&);
+std::string java_binding(const NativeEntry&,const std::string&);
+struct ObjcBinding { std::string name,header,body; };
+ObjcBinding objc_binding(const NativeEntry&,const std::string&);
 std::string ios_scalars(const NativeEntry&,const std::string&);
 std::string android_driver(const llvm::Triple&);
 void package_mobile(bool android,const VerifiedModule&,std::string_view,const std::filesystem::path& kit,

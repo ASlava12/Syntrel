@@ -88,6 +88,17 @@ NativeEntry slice(const VerifiedModule& module,std::string_view entry,const fs::
               "-Wl,-install_name,@rpath/"+name+".framework/"+name,
               "-Wl,-exported_symbol,_"+name+"_call","-Wl,-exported_symbol,_"+name+"_limited",
               "-DSYN_CALL="+name+"_call","-DSYN_LIMITED="+name+"_limited"};
+        if (const auto binding=objc_binding(abi,name); !binding.name.empty()) {
+            write_file(work/"binding.h","#include <stdint.h>\nint32_t "+name+
+                       "_call(const uint8_t * _Nullable, uint64_t, uint8_t * _Nullable, uint64_t, uint32_t * _Nullable);\n"+binding.header);
+            write_file(work/"binding.m",binding.body);
+            const auto wrapper=(work/"binding.o").string();
+            run({"/usr/bin/xcrun","--sdk",sdk,"clang","-target",artifact.target,"-Os","-fobjc-arc",
+                 "-fapplication-extension","-c",(work/"binding.m").string(),"-o",wrapper});
+            args.insert(args.end(),{wrapper,"-framework","Foundation",
+                "-Wl,-exported_symbol,_OBJC_CLASS_$_"+binding.name,
+                "-Wl,-exported_symbol,_OBJC_METACLASS_$_"+binding.name});
+        }
     }
     args.insert(args.end(),{"-I"+(kit/"include").string(),object.string(),"-o",library.string()});
     auto source=[&](const char* file){args.push_back((kit/"runtime"/file).string());};
@@ -126,10 +137,10 @@ void package_android(const VerifiedModule& module,std::string_view entry,const f
         <<", STACK_LIMIT="<<SYNTREL_STACK_LIMIT<<";\n"
         <<"  public static native int call(byte[] input, byte[] output);\n"
         <<"  public static native int limited(byte[] input, byte[] output, long steps, long depth, int[] site);\n"
-        <<java_scalars(abi,name)<<"}\n";
+        <<java_binding(abi,name)<<"}\n";
     write_file(source,java.str());
     write_file(root/"AndroidManifest.xml",
-        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"org.syntrel."+name+"\">"
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"org.syntrel.generated."+name+"\">"
         "<uses-sdk android:minSdkVersion=\"24\"/></manifest>\n");
     write_file(root/"proguard.txt","-keep class org.syntrel."+name+" { *; }\n");
     write_file(root/"R.txt","");
@@ -155,10 +166,10 @@ void metadata(const fs::path& dir,const std::string& name,bool simulator,const N
           <<"/* Disjoint buffers, packed little-endian values. Output unchanged on error. */\n";
     for (bool limited:{false,true}) {
         header<<"int32_t "<<name<<(limited?"_limited":"_call")
-              <<"(const uint8_t *input, uint64_t size, uint8_t *output, uint64_t capacity, "
-              <<(limited?"uint64_t steps, uint64_t depth, ":"")<<"uint32_t *site);\n";
+              <<"(const uint8_t * _Nullable input, uint64_t size, uint8_t * _Nullable output, uint64_t capacity, "
+              <<(limited?"uint64_t steps, uint64_t depth, ":"")<<"uint32_t * _Nullable site);\n";
     }
-    header<<ios_scalars(abi,name)<<"#ifdef __cplusplus\n}\n#endif\n";
+    header<<ios_scalars(abi,name)<<"#ifdef __cplusplus\n}\n#endif\n"<<objc_binding(abi,name).header;
     write_file(dir/"Headers"/(name+".h"),header.str());
     write_file(dir/"Modules/module.modulemap","framework module "+name+" {\n  umbrella header \""+name+".h\"\n  export *\n}\n");
     auto identifier=name;
