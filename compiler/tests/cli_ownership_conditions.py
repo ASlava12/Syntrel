@@ -1,4 +1,6 @@
 """Short-circuit ownership and Result obligations on distinct control-flow exits."""
+from itertools import product
+import random
 from pathlib import Path
 import subprocess
 import sys
@@ -191,3 +193,103 @@ with tempfile.TemporaryDirectory() as work:
     return Ok(())
 """)
     run(cli, "check", src, error="E_MUST_USE")
+
+    # Enumerate concrete Boolean valuations independently. A write to flag
+    # must invalidate its relationship to the first branch, but not other's.
+    flags = ("flag", "not flag", "other", "not other")
+    changes = ("pass", "flag = not flag", "flag = replacement", "set_flag(inout flag, replacement)")
+    helpers = fixture.read_text().split("function repeated(")[0]
+    flip = helpers[helpers.index("function flip("):]
+    for first, second, change in product(flags, flags, changes):
+        overlaps = missing = False
+        for flag, other, replacement in product((False, True), repeat=3):
+            before = (flag, not flag, other, not other)
+            current = {"pass": flag, "flag = not flag": not flag}.get(change, replacement)
+            after = (current, not current, other, not other)
+            a, b = before[flags.index(first)], after[flags.index(second)]
+            overlaps |= a and b
+            missing |= not (a or b)
+        for init, use, read, error in [
+            ("Key(7)", "gate(take value)", "value.value", "E_MOVE" if overlaps else None),
+            ("item(true)", "value", "value", "E_MUST_USE" if missing else None),
+        ]:
+            src.write_text(header + flip + definitions + f"""function trial(input: Bool, other: Bool, replacement: Bool):
+    var flag = input
+    val value = {init}
+    if {first}:
+        ignore {use}
+    {change}
+    if {second}:
+        ignore {read}
+""")
+            run(cli, "check", src, error=error)
+
+    for body in [
+        "if flag:\n        ignore gate(take key)\n    flag |> inout flip\n    if not flag:\n        ignore key.value",
+        "defer:\n        if not flag:\n            ignore key.value\n    if flag:\n        ignore gate(take key)\n    flip(inout flag)",
+        "if flag:\n        ignore gate(take key)\n    while other:\n        flag = not flag\n        break\n    if not flag:\n        ignore key.value",
+        "while flag:\n        ignore gate(take key)\n        flag = not flag\n    if not flag:\n        ignore key.value",
+        "if flag:\n        ignore gate(take key)\n        flip(inout flag)\n    if not flag:\n        ignore key.value",
+        "while flag:\n        ignore gate(take key)\n        flag = false\n    if not flag:\n        ignore key.value",
+        "if flag:\n        ignore gate(take key)\n    if other:\n        flag = false\n    if not flag:\n        ignore key.value",
+        "if flag:\n        ignore gate(take key)\n    if other:\n        ignore key.value",
+        "if flag:\n        ignore gate(take key)\n    if not flag:\n        ignore gate(take key)\n    if flag:\n        ignore key.value",
+    ]:
+        src.write_text(header + flip + """function bad(input: Bool, other: Bool):
+    var flag = input
+    val key = Key(7)
+    """ + body + "\n")
+        run(cli, "check", src, error="E_MOVE")
+
+    # Compare longer branch sequences with concrete execution on all four
+    # inputs. Imprecision is measurable, accepting an unsafe path is a bug.
+    guards = {
+        "a": lambda a, b: a, "not a": lambda a, b: not a,
+        "b": lambda a, b: b, "not b": lambda a, b: not b,
+        "a and b": lambda a, b: a and b, "a or b": lambda a, b: a or b,
+        "not a and b": lambda a, b: not a and b,
+        "b and not a": lambda a, b: b and not a,
+        "b or not a": lambda a, b: b or not a,
+    }
+    actions = ("a = not a", "b = not b", "set_flag(inout a, b)", "b = a",
+               "ignore gate(take key)", "key = Key(7)", "ignore key.value")
+
+    def unsafe_path(steps, a, b):
+        moved = False
+        for guard, action in steps:
+            if not guards[guard](a, b):
+                continue
+            if action == "a = not a":
+                a = not a
+            elif action == "b = not b":
+                b = not b
+            elif action == "b = a":
+                b = a
+            elif action == "set_flag(inout a, b)":
+                a = b
+            elif action == "key = Key(7)":
+                moved = False
+            elif moved:
+                return True
+            else:
+                moved = action == "ignore gate(take key)"
+        return False
+
+    rng = random.Random(1039)
+    safe = accepted = 0
+    for _ in range(400):
+        steps = [(rng.choice(tuple(guards)), rng.choice(actions)) for _ in range(4)]
+        steps.insert(1, (rng.choice(("a", "b", "a and b")), "ignore gate(take key)"))
+        steps.append((rng.choice(("not a", "not b", "a or b")), "ignore key.value"))
+        unsafe = any(unsafe_path(steps, a, b) for a, b in product((False, True), repeat=2))
+        src.write_text(header + flip + """function trial(x: Bool, y: Bool):
+    var a = x
+    var b = y
+    var key = Key(7)
+""" + "".join(f"    if {guard}:\n        {action}\n" for guard, action in steps))
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        assert p.returncode == 0 or (p.returncode == 1 and "error[E_MOVE]" in p.stderr), (steps, p)
+        assert not unsafe or p.returncode == 1, (steps, p)
+        safe += not unsafe
+        accepted += p.returncode == 0
+    print(f"Branch sequences: {accepted}/{safe} safe accepted, {400-safe} unsafe rejected")

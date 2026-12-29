@@ -320,3 +320,17 @@ assert trial(true) == Ok(())
     run([cli, "start", source], "acquire\ninner\n")
     source.write_text(pair.replace("false and", "true and"))
     run([cli, "check", source], code="E_RESOURCE")
+
+    # The deferred branch must close exactly the resource still owned.
+    source.write_text(definitions + """function release(flag: Bool, label: Text):
+    val h = Handle(label)
+    defer:
+        if not flag:
+            Handle.close(take h)
+    if flag:
+        Handle.close(take h)
+
+release(true, "early")
+release(false, "late")
+""")
+    modes(source, "early\nlate\n")

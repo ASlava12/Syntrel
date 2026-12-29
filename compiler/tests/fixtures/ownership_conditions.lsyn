@@ -155,3 +155,33 @@ function compared_result(flag: Bool):
 
 compared_result(true)
 compared_result(false)
+
+function flip(inout flag: Bool):
+    flag = not flag
+
+function set_flag(inout flag: Bool, replacement: Bool):
+    flag = replacement
+
+function repeated(input: Bool):
+    var flag = input
+    var key = Key(7)
+    if flag:
+        ignore gate(take key)
+    if flag == false:
+        update(inout key, true)
+        assert inspect(borrow key) == 8
+
+    val result: Result[Int, Bool] = Ok(7)
+    if not flag:
+        ignore result
+    if flag:
+        assert result == Ok(7)
+
+    val other = Key(9)
+    ignore flag and gate(take other)
+    flag = not flag
+    if flag:
+        assert other.value == 9
+
+repeated(true)
+repeated(false)

@@ -23,11 +23,77 @@ struct State {
     // Keep them separate from a fresh Result written back by the RHS.
     std::set<Obligation> comparing;
     void abandon_comparisons() {
+        for (const auto& p:comparing) pending_when.erase(p);
         pending.merge(comparing);
         comparing.clear();
     }
     std::map<LocalId,Span> moved;
+    // One sufficient discriminator per possible move or obligation. A guard
+    // means the entry can exist only on paths with that flag value.
+    using Flag=std::pair<LocalId,bool>;
+    std::map<LocalId,bool> known;
+    std::map<LocalId,Flag> moved_when;
+    std::map<Obligation,Flag> pending_when;
+    bool knows(Flag fact) const {
+        auto it=known.find(fact.first);
+        return it!=known.end() && it->second==fact.second;
+    }
+    void forget(LocalId id) {
+        known.erase(id);
+        auto depends=[&](const auto& item){return item.second.first==id;};
+        std::erase_if(moved_when,depends);
+        std::erase_if(pending_when,depends);
+    }
+    void invert(LocalId id) {
+        if (auto it=known.find(id);it!=known.end()) it->second=!it->second;
+        auto flip=[&](auto& guards) {
+            for (auto& [key,fact]:guards)
+                if (fact.first==id) fact.second=!fact.second;
+        };
+        flip(moved_when);
+        flip(pending_when);
+    }
+    void reset(LocalId id) {
+        moved.erase(id);
+        moved_when.erase(id);
+        forget(id);
+    }
+    void assume(LocalId id,bool value) {
+        // Bound path information on long chains without limiting user code.
+        if (known.size()<16) known.emplace(id,value);
+        auto refine=[&](auto& guards,auto& entries) {
+            std::erase_if(guards,[&](const auto& item) {
+                if (item.second.first!=id) return false;
+                if (item.second.second!=value) entries.erase(item.first);
+                return true;
+            });
+        };
+        refine(moved_when,moved);
+        refine(pending_when,pending);
+    }
     void merge(const State& other) {
+        auto distinct=[](const State& a,const State& b)->std::optional<Flag> {
+            for (auto fact:a.known) if (!b.knows(fact)) return fact;
+            return {};
+        };
+        auto left=distinct(*this,other),right=distinct(other,*this);
+        auto combine=[&](auto& guards,const auto& incoming,const auto& a,const auto& b,auto key) {
+            // Shared entries keep a condition only if both paths imply it.
+            std::erase_if(guards,[&](const auto& item) {
+                if (!b.contains(item.first) || other.knows(item.second)) return false;
+                auto it=incoming.find(item.first);
+                return it==incoming.end() || it->second!=item.second;
+            });
+            for (const auto& [id,fact]:incoming)
+                if (!a.contains(id) || knows(fact)) guards.try_emplace(id,fact);
+            if (left) for (const auto& entry:a)
+                if (!b.contains(key(entry))) guards.try_emplace(key(entry),*left);
+            if (right) for (const auto& entry:b)
+                if (!a.contains(key(entry))) guards.try_emplace(key(entry),*right);
+        };
+        combine(moved_when,other.moved_when,moved,other.moved,[](const auto& pair){return pair.first;});
+        combine(pending_when,other.pending_when,pending,other.pending,[](const auto& p)->const auto& {return p;});
+        std::erase_if(known,[&](const auto& fact){return !other.knows(fact);});
         pending.insert(other.pending.begin(),other.pending.end());
         comparing.insert(other.comparing.begin(),other.comparing.end());
         for (const auto& [id,span]:other.moved) moved.try_emplace(id,span);
@@ -213,10 +279,14 @@ class Checker {
             while (it!=obligations.end() && it->first==p.first && prefix(p.second,it->second))
                 it=obligations.erase(it);
         };
+        auto it=state.pending_when.lower_bound(p);
+        while (it!=state.pending_when.end() && it->first.first==p.first && prefix(p.second,it->first.second))
+            it=state.pending_when.erase(it);
         erase(state.pending);
         if (!state.comparing.empty()) erase(state.comparing);
     }
     void add(State& state,LocalId id,const Type& type,Path& path) {
+        if (!state.pending_when.empty()) state.pending_when.erase({id,path});
         if (resource(type)) state.pending.emplace(id,path);
         if (type.is_result() || ((type.is_sum() || type.is_distinct() || type.is_collection()) && obligated(type))) {
             state.pending.emplace(id,path);
@@ -227,7 +297,7 @@ class Checker {
         }
     }
     void add(State& state,LocalId id) {
-        state.moved.erase(id);
+        state.reset(id);
         const auto& local=fn_.locals.at(id);
         if (local.iteration_tail) {state.pending.emplace(id,Path{});return;}
         Path path; add(state,id,local.type,path);
@@ -242,7 +312,7 @@ class Checker {
         else if (s.local) add(state,*s.local);
     }
     void assign(State& state,const Statement& s) {
-        if (s.target_path.empty()) state.moved.erase(*s.local);
+        if (s.target_path.empty()) state.reset(*s.local);
         Obligation p{*s.local,{}};
         const auto* type=&fn_.locals.at(p.first).type;
         const Type* aggregate=nullptr;
@@ -309,6 +379,16 @@ class Checker {
     }
     Condition condition(const Expression& e,State state) {
         stack_.check();
+        if (e.kind==ExprKind::Name && e.local) {
+            expression(e,state,false);
+            auto id=*e.local;
+            if (state.knows({id,true})) return {std::move(state),{}};
+            if (state.knows({id,false})) return {{},std::move(state)};
+            auto yes=state;
+            yes.assume(id,true);
+            state.assume(id,false);
+            return {std::move(yes),std::move(state)};
+        }
         if (e.kind==ExprKind::Literal) {
             cleanup_tick(e.span);
             if (e.literal->bits.isZero()) return {{},std::move(state)};
@@ -450,6 +530,7 @@ class Checker {
             expression(left,state,handles && !named);
             llvm::SaveAndRestore restore(pending_argument_);
             if (named) {
+                state.pending_when.erase(*named);
                 if (state.pending.erase(*named)) state.comparing.insert(*named);
             } else if (handles && left.kind!=ExprKind::VariantConstruct && !pending_argument_.value) {
                 pending_argument_={&left,Prepared::Comparison};
@@ -474,7 +555,7 @@ class Checker {
             for (std::size_t i=1;i<e.args.size();++i) {
                 add(state,*e.local);
                 expression(e.args[i],state,i+1<e.args.size() || consume);
-                state.moved.erase(*e.local);
+                state.reset(*e.local);
             }
             return;
         case ExprKind::Pipe: {
@@ -484,7 +565,7 @@ class Checker {
             auto pending=state.pending.lower_bound({*e.local,{}});
             if (pending!=state.pending.end() && pending->first==*e.local)
                 lost(*pending,e.span,"pipeline stage did not handle its Result input");
-            state.moved.erase(*e.local);
+            state.reset(*e.local);
             return;
         }
         case ExprKind::Propagate: {
@@ -542,7 +623,11 @@ class Checker {
             // actually happens. No early argument ? can silently lose one.
             // Without an interprocedural discharge summary the returned
             // value conservatively carries a fresh pending obligation.
-            for (std::size_t i=0;i<e.args.size();++i) if (e.mode(i)==ParameterMode::Inout && e.args[i].type.contains_result()) {
+            for (std::size_t i=0;i<e.args.size();++i) if (e.mode(i)==ParameterMode::Inout) {
+                const auto& arg=e.args[i];
+                if (arg.kind==ExprKind::Name && arg.local && arg.type==Type::boolean())
+                    state.forget(*arg.local);
+                if (!arg.type.contains_result()) continue;
                 auto p=place(e.args[i]);
                 if (!p) throw Diagnostic("E_MUST_USE","inout Result place is not statically trackable",e.args[i].span);
                 add(state,p->first,e.args[i].type,p->second);
@@ -637,7 +722,7 @@ class Checker {
             cleanup_tick(span);
             auto it=state.pending.lower_bound({id,{}});
             if (it!=state.pending.end() && it->first==id) lost(*it,span,"unhandled result leaving its scope");
-            state.moved.erase(id);
+            state.reset(id);
         }
         if (cache) frame.transfer=ExitCleanup{actions,std::move(before),state};
         if (failure) {
@@ -726,7 +811,7 @@ class Checker {
                 // A failed guard retains outer moves only for subjects
                 // which reached it. Tentative captures leave scope.
                 if (test.no) {
-                    for (auto id:arm.captures) {clear(*test.no,{id,{}});test.no->moved.erase(id);}
+                    for (auto id:arm.captures) {clear(*test.no,{id,{}});test.no->reset(id);}
                     join(pending,std::move(test.no));
                 }
                 join(selected,std::move(test.yes));
@@ -764,8 +849,17 @@ class Checker {
         case StmtKind::Match: return match(s,std::move(state));
         case StmtKind::Val: case StmtKind::Var:
             expression(s.expressions[0],state,true); bind(state,s); break;
-        case StmtKind::Assign:
-            expression(s.expressions[0],state,true); assign(state,s); break;
+        case StmtKind::Assign: {
+            const auto& rhs=s.expressions[0];
+            expression(rhs,state,true);
+            // Reading the same Bool and negating it has no intervening
+            // effects. All other writes invalidate the old discriminator.
+            if (s.target_path.empty() && rhs.kind==ExprKind::Not &&
+                rhs.args[0].kind==ExprKind::Name && rhs.args[0].local==s.local)
+                state.invert(*s.local);
+            else assign(state,s);
+            break;
+        }
         case StmtKind::Ignore:
             no_discard(s.expressions[0].type,s.span);
             expression(s.expressions[0],state,true); break;
