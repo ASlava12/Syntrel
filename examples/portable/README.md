@@ -100,7 +100,7 @@ if (sum.status == MathCore.OK) println(sum.value)
 python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emulator-5554
 ```
 
-Без `--emulator` тест собирает десять AAR, проверяет четыре архитектуры
+Без `--emulator` тест собирает 15 AAR, проверяет четыре архитектуры
 в каждом архиве и компилирует Java-клиент без обращения к устройствам.
 Как и в iOS, доступны вычислительные функции без консоли, файлов,
 задач, запуска процессов и TCP. Долгие вызовы выполняйте вне потока UI.
@@ -169,8 +169,67 @@ python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emul
 
 В Android проверка беззнакового аргумента до вызова Syntrel выдаёт
 `IllegalArgumentException` при выходе за диапазон. Для сигнатур длиннее
-255 слотов JVM и типов вне таблицы используйте вызовы через буферы.
+255 слотов JVM и неподдерживаемых типов используйте вызовы через буферы.
 Один Long или Double занимает два слота JVM, BigInteger занимает один.
+
+### Result и Option на мобильных платформах
+
+Функция [decode](../working/text_bytes.lsyn) возвращает
+`Result[Text, EncodingError]`. Она добавляет восклицательный знак к тексту.
+Если вход содержит некорректный UTF-8, функция сообщает позицию начала
+повреждённой последовательности в байтах, считая с нуля.
+
+```sh
+# Android
+syntrel build-aar examples/working/text_bytes.lsyn decode DecodeCore.aar
+# iOS
+syntrel build-xcframework examples/working/text_bytes.lsyn decode DecodeCore.xcframework
+```
+
+Сначала проверьте `status`. Если выполнение прервано, например из-за
+переполнения, обе ветки результата отсутствуют. При успешном выполнении
+проверьте `isOk` или `isErr`. Для входа из байтов 65 и 255 оба примера
+покажут `InvalidUtf8 at byte 1`.
+
+```kotlin
+import org.syntrel.DecodeCore
+
+val reply = DecodeCore.evaluate(byteArrayOf(65, -1))
+val label = when {
+    reply.status != DecodeCore.OK -> "Runtime error ${reply.status}"
+    reply.isOk -> reply.value
+    else -> "${reply.errorCase} at byte ${reply.error}"
+}
+println(label)
+```
+
+```swift
+import Foundation
+import DecodeCore
+
+let reply = DecodeCoreOutcome.evaluate(Data([65, 255]))
+if reply.status != DecodeCore_OK {
+    print("Runtime error \(reply.status)")
+} else if reply.isOk, let text = reply.value {
+    print(text)
+} else if reply.isErr, let kind = reply.errorCase {
+    print("\(kind) at byte \(reply.error)")
+}
+```
+
+У `Option[T]` используйте `isSome` и `isNone`. Читайте `value` только
+при `isSome`. Так `Some(0)` отличается от `None` даже при нулевом
+значении неактивного числового поля.
+
+Поддерживаются возвращаемые `Result[T, E]` и `Option[T]`, где T и E
+входят в таблицу выше или равны Unit. Для Unit поле данных не создаётся.
+У `Result` значение ветки Ok находится в `value`, значение Err в `error`.
+Тип E также может быть перечислением с вариантами без данных или с одним
+полем одного общего типа. В этом случае `errorCase` содержит имя варианта,
+а `hasErrorValue` показывает, есть ли данные. Для перечисления без полей
+доступно только имя варианта и признаки веток. Генератор поддерживает до
+1024 вариантов с именами из латинских букв, цифр и подчёркиваний.
+Для передачи Result и Option в качестве аргументов используйте буферы.
 
 ### Своя функция
 

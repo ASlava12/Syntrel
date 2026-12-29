@@ -1,3 +1,8 @@
+import org.syntrel.RequiredCore;
+import org.syntrel.DecodeCore;
+import org.syntrel.MaybeCore;
+import org.syntrel.CheckCore;
+import org.syntrel.LookupCore;
 import org.syntrel.EchoCore;
 import java.util.Arrays;
 import org.syntrel.MathCore;
@@ -17,6 +22,30 @@ public class Check {
     }
 
     public static void main(String[] args) {
+        check(RequiredCore.evaluate("abc").isOk);
+        check("Empty".equals(RequiredCore.evaluate("").errorCase));
+        check("TooLong".equals(RequiredCore.evaluate("abcdef").errorCase));
+        DecodeCore.Outcome good = DecodeCore.evaluate(new byte[]{65, 0, 66});
+        check(good.status == DecodeCore.OK && good.isOk && !good.isErr && "A\0B!".equals(good.value));
+        check(good.errorCase == null && !good.hasErrorValue && good.error == null);
+        for (byte[] invalid : new byte[][]{{65, -128}, {65, -61, 40}, {65, -19, -96, -128}, {65, -16}}) {
+            DecodeCore.Outcome bad = DecodeCore.evaluate(invalid);
+            check(bad.status == DecodeCore.OK && bad.isErr && !bad.isOk && bad.value == null);
+            check("InvalidUtf8".equals(bad.errorCase) && bad.hasErrorValue && BigInteger.ONE.equals(bad.error));
+        }
+        CheckCore.Outcome overflow = CheckCore.evaluate(Integer.MAX_VALUE);
+        check(overflow.status == CheckCore.OVERFLOW && overflow.site != 0 && !overflow.isOk && !overflow.isErr);
+        check(CheckCore.evaluate(41).value == 42 && "negative".equals(CheckCore.evaluate(-1).error));
+        MaybeCore.Outcome none = MaybeCore.evaluate(BigInteger.ONE, false);
+        check(none.status == MaybeCore.OK && none.isNone && !none.isSome && none.value == null);
+        MaybeCore.Outcome some = MaybeCore.evaluate(BigInteger.ZERO, true);
+        check(some.status == MaybeCore.OK && some.isSome && !some.isNone && BigInteger.ZERO.equals(some.value));
+        LookupCore.Outcome missing = LookupCore.evaluate("");
+        check(missing.isErr && "Missing".equals(missing.errorCase) && !missing.hasErrorValue && missing.error == null);
+        String longKey = new String(new char[8192]);
+        LookupCore.Outcome invalidKey = LookupCore.evaluate(longKey);
+        check(invalidKey.isErr && "Invalid".equals(invalidKey.errorCase) && invalidKey.hasErrorValue);
+        check(longKey.equals(invalidKey.error) && LookupCore.evaluate("known").value);
         MathCore.Outcome result = MathCore.evaluate(20, 22);
         check(result.status == MathCore.OK && result.site == 0 && result.value == 42);
         result = MathCore.evaluate(Integer.MAX_VALUE, 1);
@@ -46,8 +75,8 @@ public class Check {
         int[] site = {0};
         check(MathCore.call(sum, output) == MathCore.OK);
         check(Arrays.equals(output, new byte[]{42,0,0,0}));
-        byte[] overflow = {-1,-1,-1,127,1,0,0,0};
-        check(MathCore.limited(overflow, output, 1000, 100, site) == MathCore.OVERFLOW);
+        byte[] overflowArgs = {-1,-1,-1,127,1,0,0,0};
+        check(MathCore.limited(overflowArgs, output, 1000, 100, site) == MathCore.OVERFLOW);
         check(site[0] != 0);
         check(MathCore.call(null, output) == MathCore.BAD_ARGUMENT);
         check(MathCore.call(sum, sum) == MathCore.BAD_ARGUMENT);

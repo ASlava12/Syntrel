@@ -27,7 +27,8 @@ def verify(package):
         for arch in archs:
             symbols = run("nm", "-arch", arch, "-gUj", binary).splitlines()
             expected = {"_" + name + "_call", "_" + name + "_limited"}
-            if name in ("BlobCore", "EchoCore", "TextCore", "FrameCore"):
+            if name in ("RequiredCore", "DecodeCore", "MaybeCore", "CheckCore", "LookupCore",
+                        "BlobCore", "EchoCore", "TextCore", "FrameCore"):
                 expected.update("_OBJC_" + kind + "_$_SYN" + name + "Outcome" for kind in ("CLASS", "METACLASS"))
             assert set(symbols) == expected, symbols
             assert "minos 15.0" in run("otool", "-arch", arch, "-l", binary)
@@ -49,6 +50,10 @@ with tempfile.TemporaryDirectory(prefix="iOS Syntrel ") as directory:
     work = Path(directory)
     paths = []
     for name, src, entry in [
+        ("DecodeCore", examples / "working/text_bytes.lsyn", "decode"),
+        ("MaybeCore", numbers, "optional"), ("CheckCore", numbers, "checked"),
+        ("LookupCore", numbers, "lookup"),
+        ("RequiredCore", numbers, "required"),
         ("EchoCore", numbers, "echo_text"),
         ("TextCore", examples / "working/text_bytes.lsyn", "greet"),
         ("MixedCore", numbers, "mixed"), ("ReadyCore", numbers, "ready"),

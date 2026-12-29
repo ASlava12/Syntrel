@@ -184,6 +184,8 @@ syntrel run examples/working/sequences.lsyn first ''
 
 Для [чисел, логических значений, строк и байтов](../examples/portable/README.md#типы-мобильных-функций) обе мобильные сборки автоматически создают типизированный вызов. Например, `MathCore.evaluate(20, 22)` в Kotlin и `MathCore_evaluate(20, 22)` в Swift возвращают объект с полями `status`, `value` и `site`. [Разбор кадра WebSocket](../examples/portable/README.md#своя-функция) принимает массив байтов и возвращает код разбора и полезную нагрузку.
 
+Для [Result и Option на мобильных платформах](../examples/portable/README.md#result-и-option-на-мобильных-платформах) проверяйте сначала статус выполнения, затем ветку результата. Например, при неверной кодировке функция `decode` успешно возвращает `Err` с позицией повреждённой последовательности.
+
 Команда `syntrel build-aar examples/working/fixed_add.lsyn add MathCore.aar` собирает библиотеку для Android API 24 и выше. [Пример Kotlin](../examples/portable/README.md#приложение-android-на-kotlin) показывает подключение AAR через Gradle и обработку переполнения.
 
 Команда `syntrel build-xcframework examples/working/fixed_add.lsyn add MathCore.xcframework` собирает библиотеку для iOS. [Пример SwiftUI](../examples/portable/README.md#приложение-ios-на-swiftui) показывает подключение к Xcode и обработку ошибок.

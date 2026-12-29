@@ -27,3 +27,35 @@ function echo_text(text: Text, include: Bool) -> Text:
     if include:
         return text
     return ""
+
+function optional(n: UInt[64], present: Bool) -> Option[UInt[64]]:
+    if present:
+        return Some(n)
+    return None
+
+function checked(n: Int[32]) -> Result[Int[32], Text]:
+    if n < 0:
+        return Err("negative")
+    return Ok(n + 1)
+
+enum LookupError:
+    Missing
+    Invalid(reason: Text)
+
+function lookup(key: Text) -> Result[Bool, LookupError]:
+    if key == "":
+        return Err(LookupError.Missing)
+    if key == "known":
+        return Ok(true)
+    return Err(LookupError.Invalid(key))
+
+enum RequiredError:
+    Empty
+    TooLong
+
+function required(text: Text) -> Result[Unit, RequiredError]:
+    if text == "":
+        return Err(RequiredError.Empty)
+    if text.byte_length() > 5:
+        return Err(RequiredError.TooLong)
+    return Ok(())

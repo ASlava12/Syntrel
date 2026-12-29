@@ -1,3 +1,8 @@
+import RequiredCore
+import DecodeCore
+import MaybeCore
+import CheckCore
+import LookupCore
 import EchoCore
 import Foundation
 import TextCore
@@ -11,6 +16,30 @@ import FloatCore
 import MixedCore
 import ReadyCore
 
+precondition(RequiredCoreOutcome.evaluate("abc").isOk)
+precondition(RequiredCoreOutcome.evaluate("").errorCase == "Empty")
+precondition(RequiredCoreOutcome.evaluate("abcdef").errorCase == "TooLong")
+let good = DecodeCoreOutcome.evaluate(Data([65, 0, 66]))
+precondition(good.status == DecodeCore_OK && good.isOk && !good.isErr && good.value == "A\0B!")
+precondition(good.errorCase == nil && !good.hasErrorValue)
+for bytes: [UInt8] in [[65, 128], [65, 195, 40], [65, 237, 160, 128], [65, 240]] {
+    let bad = DecodeCoreOutcome.evaluate(Data(bytes))
+    precondition(bad.status == DecodeCore_OK && bad.isErr && !bad.isOk && bad.value == nil)
+    precondition(bad.errorCase == "InvalidUtf8" && bad.hasErrorValue && bad.error == 1)
+}
+let overflow = CheckCoreOutcome.evaluate(Int32.max)
+precondition(overflow.status == CheckCore_OVERFLOW && overflow.site != 0 && !overflow.isOk && !overflow.isErr)
+precondition(CheckCoreOutcome.evaluate(41).value == 42 && CheckCoreOutcome.evaluate(-1).error == "negative")
+let none = MaybeCoreOutcome.evaluate(1, false)
+precondition(none.status == MaybeCore_OK && none.isNone && !none.isSome)
+let some = MaybeCoreOutcome.evaluate(0, true)
+precondition(some.status == MaybeCore_OK && some.isSome && !some.isNone && some.value == 0)
+let missing = LookupCoreOutcome.evaluate("")
+precondition(missing.isErr && missing.errorCase == "Missing" && !missing.hasErrorValue && missing.error == nil)
+let longKey = String(repeating: "Я", count: 8192)
+let invalidKey = LookupCoreOutcome.evaluate(longKey)
+precondition(invalidKey.isErr && invalidKey.errorCase == "Invalid" && invalidKey.hasErrorValue)
+precondition(invalidKey.error == longKey && LookupCoreOutcome.evaluate("known").value)
 let sum = MathCore_evaluate(20, 22)
 precondition(sum.status == MathCore_OK && sum.value == 42 && sum.site == 0)
 let failure = MathCore_evaluate(Int32.max, 1)
