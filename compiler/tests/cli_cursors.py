@@ -438,6 +438,16 @@ for total in iter.rolling_sum(range(500), 256):
     execute(source, b"", b"E_LIMIT", flags=("--list-live-bytes", "4096"))
     execute(source, b"", b"E_LIMIT", flags=("--list-elements", "63"))
 
+    execute(Path(__file__).parent / "fixtures" / "rolling_extrema.lsyn", b"", flags=("--list-elements", "32"))
+    for size in (1, 6):
+        source.write_text(f"""from std import list
+ignore list.rolling_min(range(6), {size})
+""")
+        execute(source, b"", b"E_LIMIT", flags=("--list-elements", "5"))
+    reject("""from std import list
+ignore list.rolling_max(range(6), -1)
+""", b"E_LITERAL")
+
     execute(Path(__file__).parent / "fixtures" / "rolling.lsyn", b"", flags=("--list-elements", "16"))
     for size in (1, 6):
         source.write_text(f"""from std import list

@@ -44,6 +44,53 @@ public function rolling_fold[S: Iterable[C], C: Iterator[T], T, A](source: S, si
 public function rolling_sum[S: Iterable[C], C: Iterator[Int]](source: S, size: UInt[64]) -> List[Int]:
     return rolling_fold(source, size, 0, (a, n) => a + n, (a, n) => a - n)
 
+## Choose the first best item of each full window. The comparison must define a strict weak ordering.
+public function rolling_best_with[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64], before: (T, T) -> Bool effects []) -> List[T]:
+    var output: List[T] = []
+    if size == 0:
+        return output
+    var ring: List[T] = []
+    # Circular deque of ring slots, ordered from best to worst.
+    var slots: List[UInt[64]] = []
+    var head: UInt[64] = 0
+    var tail: UInt[64] = 0
+    var count: UInt[64] = 0
+    var slot: UInt[64] = 0
+    for item in source:
+        if ring.length() < size:
+            ring.append(item)
+            slots.append(0)
+        else:
+            # The outgoing slot, if still a candidate, is always the oldest.
+            if slots[head] == slot:
+                head = (head + 1) % size
+                count -= 1
+            ring[slot] = item
+        while count > 0:
+            var last = tail
+            if last == 0:
+                last = size
+            last -= 1
+            if not before(item, ring[slots[last]]):
+                break
+            tail = last
+            count -= 1
+        slots[tail] = slot
+        tail = (tail + 1) % size
+        count += 1
+        slot = (slot + 1) % size
+        if ring.length() == size:
+            output.append(ring[slots[head]])
+    return output
+
+## Return the first minimum in each full window.
+public function rolling_min[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64]) -> List[T]:
+    return rolling_best_with(source, size, (a, b) => a < b)
+
+## Return the first maximum in each full window.
+public function rolling_max[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64]) -> List[T]:
+    return rolling_best_with(source, size, (a, b) => b < a)
+
 public function map[T, U](values: List[T], transform: (T) -> U effects []) -> List[U]:
     var output: List[U] = []
     for value in values:
