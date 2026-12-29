@@ -2158,6 +2158,27 @@ struct Record:
 
 [Как проверяются сгенерированные кодеки](../implementation.md#проверка-сгенерированных-кодеков-adr-981).
 
+### Как проверить длину списка
+
+Сохраните функцию в `copy.lsyn` и выполните `syntrel prove copy.lsyn copy_words`.
+
+```syntrel
+function copy_words(borrow words: List[UInt[32]]) -> List[UInt[32]]:
+    ensures result.length() == words.length()
+    var out: List[UInt[32]] = []
+    while out.length() < words.length():
+        out.append(words[out.length()])
+    return out
+```
+
+Пока выходной список короче входного, его длина служит допустимым индексом.
+После каждого добавления разница длин уменьшается на единицу.
+Замените `words[out.length()]` на `words[out.length() + 1]`. При повторном
+запуске `prove` покажет `[0]`. В этом списке есть только индекс 0.
+
+Контракт проверяет длину. Замена каждого элемента на ноль тоже сохранит
+длину. [Что именно доказывает проверка](../implementation.md#проверка-длины-списка-adr-994).
+
 ### Как проверить две маски
 
 В `lanes.lsyn` первая маска оставляет второй и четвёртый байты,

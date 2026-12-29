@@ -1,4 +1,5 @@
 #include "prove.hpp"
+#include "lang/execution_limits.hpp"
 #include "lang/sequence.hpp"
 #include "iteration_site.hpp"
 #include <llvm/Support/SaveAndRestore.h>
@@ -561,7 +562,7 @@ struct Residue {
     Poly period;
     bool operator==(const Residue&) const = default;
 };
-enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, Converted, Rejected, Aggregate, Variant, Parts, PendingSearch };
+enum class Kind { Unit, ListSize, OpaqueItem, OpaqueSome, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, Converted, Rejected, Aggregate, Variant, Parts, PendingSearch };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -1402,7 +1403,7 @@ class Induction:Ring {
             return quantify(get(caller,inst.operands[0]),get(caller,inst.operands[1]),depth,
                             kind==RangePredicate::All);
         }
-        need(depth<32 && (callee.result.is_integer() || callee.result.is_array() ||
+        need(depth<32 && (callee.result.is_integer() || integer_list(callee.result) || callee.result.is_array() ||
                           callee.result.kind==TypeKind::Bytes || callee.result.kind==TypeKind::Bool ||
                           proof_aggregate(callee.result)));
         need(fuel>=callee.parameters.size());
@@ -1411,7 +1412,7 @@ class Induction:Ring {
         for (std::size_t i=0;i<callee.parameters.size();++i) {
             const auto& p=callee.parameters[i];
             const auto& arg=get(caller,inst.operands[i]);
-            need(p.type.is_integer() || p.type.is_array() || p.type.kind==TypeKind::Bytes ||
+            need(p.type.is_integer() || integer_list(p.type) || p.type.is_array() || p.type.kind==TypeKind::Bytes ||
                  proof_aggregate(p.type));
             args.emplace(p.id,arg);
         }
@@ -1582,6 +1583,10 @@ class Induction:Ring {
         need(holds(offset));
         if (!holds(spare) || (!at && !holds(sub({},spare))))
             return at?Symbol{Kind::Order,add(spare,number(1))}:Symbol{Kind::Equality,spare};
+        // A byte-aligned word has no invalid padding. At a changing loop
+        // position we can prove presence without assigning it a stable value.
+        if (phase==Phase::Body && type.bits%8==0 && !stable_position(offset))
+            return {Kind::OpaqueSome,{}};
         Poly bits,leading;
         unsigned encoded=0;
         for (unsigned i=0;i<count;++i) {
@@ -2259,10 +2264,18 @@ class Induction:Ring {
             need(fuel);
             --fuel;
             auto op=inst.op;
+            // A length-only proof must never use an unknown element as
+            // an integer or infer equality between two unknown reads.
+            if (op!=Op::ListAppend && op!=Op::ListAppendCow)
+                for (auto id:inst.operands) need(get(state,id).kind!=Kind::OpaqueItem);
             auto put=[&](Symbol s){need(state.emplace(inst.result.id,std::move(s)).second);};
             if ((op==Op::Constant && inst.result.type.kind==TypeKind::Bytes) ||
                 ((op==Op::Constant || op==Op::Array || op==Op::ArrayFill) && inst.result.type.is_array())) {
                 put(initialized_array(inst,state));
+                continue;
+            }
+            if (op==Op::Constant && integer_list(inst.result.type)) {
+                put({Kind::ListSize,constant(Int(width,inst.literal->items().size()))});
                 continue;
             }
             if (op==Op::Constant) {
@@ -2285,6 +2298,19 @@ class Induction:Ring {
                 put(std::move(callback));
                 continue;
             }
+            if (op==Op::List && integer_list(inst.result.type)) {
+                auto size=constant(Int(width,inst.operands.size()));
+                if (inst.index) {
+                    // Packed runs contribute their expanded length.
+                    for (auto id:inst.operands) {
+                        const auto& item=get(state,id);
+                        if (item.kind==Kind::ListSize) size=add(size,sub(item.value,number(1)));
+                    }
+                    need(size==constant(Int(width,*inst.index)));
+                }
+                put({Kind::ListSize,std::move(size)});
+                continue;
+            }
             if (op==Op::Product || op==Op::Tuple || op==Op::List ||
                 (op==Op::MakeVariant && !integer_option(inst.result.type))) {
                 need(phase==Phase::Entry || phase==Phase::Exit);
@@ -2300,7 +2326,18 @@ class Induction:Ring {
             if (op==Op::Call) {put(call(inst,state,phase,guard,depth));continue;}
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
-            if (op==Op::StartsWith || op==Op::EndsWith || op==Op::ContainsText ||
+            if (op==Op::ListLength) {
+                need(a.kind==Kind::ListSize);
+                put({Kind::Integer,a.value});
+            } else if (op==Op::ListAppend || op==Op::ListAppendCow ||
+                       (op==Op::Add && integer_list(inst.result.type))) {
+                need(a.kind==Kind::ListSize);
+                const auto& b=get(state,inst.operands.at(1));
+                need(op!=Op::Add || b.kind==Kind::ListSize);
+                auto size=add(a.value,op==Op::Add?b.value:number(1));
+                need(nonnegative(sub(constant(Int(width,maximum_list_elements)),size),phase,guard));
+                put({Kind::ListSize,std::move(size)});
+            } else if (op==Op::StartsWith || op==Op::EndsWith || op==Op::ContainsText ||
                 op==Op::FindBytes || op==Op::RFindBytes) {
                 put(match_pattern(inst,state,a,phase,guard));
             } else if (op==Op::Slice) {
@@ -2342,7 +2379,7 @@ class Induction:Ring {
                 put(write_integer(type,a,op==Op::WriteBE));
             } else if (op==Op::ReadBE || op==Op::ReadLE) {
                 auto value=read_integer(inst,state,a,phase,guard);
-                need(value.kind==Kind::Found || value.kind==Kind::Absent);
+                need(value.kind==Kind::Found || value.kind==Kind::OpaqueSome || value.kind==Kind::Absent);
                 put(std::move(value));
             } else if (op==Op::TryConvert) {
                 auto value=try_integer(inst,a,phase,guard);
@@ -2379,7 +2416,7 @@ class Induction:Ring {
                     put({Kind::Found,integer(widen(cell))});
                 }
             } else if (op==Op::Index || op==Op::CheckIndex || op==Op::ReplaceIndex) {
-                need(a.kind==Kind::Array && (inst.literal || inst.operands.size()>=2));
+                need((a.kind==Kind::Array || a.kind==Kind::ListSize) && (inst.literal || inst.operands.size()>=2));
                 const auto index=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
                 const bool interval=index.kind==Kind::Interval || index.kind==Kind::Remainder;
                 const auto& low=interval?index.value:integer(index);
@@ -2387,7 +2424,12 @@ class Induction:Ring {
                 need(nonnegative(low,phase,guard));
                 need(nonnegative(sub(sub(a.value,high),number(1)),phase,guard));
                 if (op==Op::CheckIndex) put(index);
-                else if (op==Op::ReplaceIndex) {
+                else if (a.kind==Kind::ListSize) {
+                    // Carry only the length invariant. Even reads at equal
+                    // offsets cannot be equated across versions of a list.
+                    need(op==Op::Index);
+                    put({Kind::OpaqueItem,{}});
+                } else if (op==Op::ReplaceIndex) {
                     const auto& element=get(state,inst.operands[2]);
                     if (index.kind==Kind::Integer && !element.residue && element.version==a.version &&
                         element.position==index.value) {
@@ -2425,9 +2467,12 @@ class Induction:Ring {
                 auto outcome=bounds.outcomes.find(a.version);
                 need(inst.variant==1 && inst.index==0 && outcome!=bounds.outcomes.end() && outcome->second);
                 put({Kind::Integer,a.value});
-            } else if (op==Op::IsVariant && (a.kind==Kind::Found || a.kind==Kind::Absent)) {
+            } else if (op==Op::IsVariant && (a.kind==Kind::Found || a.kind==Kind::OpaqueSome || a.kind==Kind::Absent)) {
                 need(inst.index && *inst.index<=1);
-                put({Kind::Order,number(*inst.index==(a.kind==Kind::Found))});
+                put({Kind::Order,number(*inst.index==(a.kind!=Kind::Absent))});
+            } else if (op==Op::VariantProject && a.kind==Kind::OpaqueSome) {
+                need(inst.variant==1 && inst.index==0);
+                put({Kind::OpaqueItem,{}});
             } else if (op==Op::VariantProject && a.kind==Kind::Found) {
                 need(inst.variant==1 && inst.index==0);
                 put({Kind::Integer,a.value});
@@ -3394,7 +3439,7 @@ class Induction:Ring {
                 // A surrounding match may keep its Option live through
                 // the inner loop. Verify its identity on every backedge.
                 if (s==b && s==c) continue;
-                need(s.kind==Kind::Integer || s.kind==Kind::Cursor);
+                need(s.kind==Kind::Integer || s.kind==Kind::Cursor || s.kind==Kind::ListSize);
                 need(s.kind==b.kind && b.kind==c.kind && s.stop==b.stop && b.stop==c.stop &&
                      s.stride==b.stride && b.stride==c.stride);
                 auto delta=sub(b.value,s.value);
@@ -3630,6 +3675,13 @@ public:
         need(check_paths || (fn.result.is_integer() && fn.blocks.size()>=5));
         for (unsigned i=0;i<fn.parameters.size();++i) {
             const auto& p=fn.parameters[i];
+            if (check_paths && integer_list(p.type)) {
+                auto n=variable(i);
+                bounds.assume(n,fuel);
+                bounds.assume(sub(constant(Int(width,maximum_list_elements)),n),fuel);
+                inputs.emplace(p.id,Symbol{Kind::ListSize,std::move(n)});
+                continue;
+            }
             if (check_paths && p.type.kind==TypeKind::Bytes) {
                 // The input variable denotes byte_length(), never contents.
                 // The blob ceiling is PTRDIFF_MAX-1 on each target.

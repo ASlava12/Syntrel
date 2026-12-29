@@ -904,6 +904,22 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
             }
         return samples;
     }
+    if (integer_list(type)) {
+        auto element=type.sequence_element();
+        if (element.bits>4096) return {};
+        auto width=element.is_big_integer()?64u:element.bits;
+        std::vector<Value> samples;
+        for (unsigned n:{0,1,2,3,4,7,8,15,16,255,256}) {
+            if (n>max_probe_extent) continue;
+            std::vector<Value> items;
+            for (unsigned i=0;i<n;++i) {
+                llvm::APInt bits(width,i);
+                items.push_back(element.is_big_integer()?Value::big_integer(bits):Value::integer(element,bits));
+            }
+            samples.push_back(Value::list(type,std::move(items)));
+        }
+        return samples;
+    }
     if (type.is_array()) {
         auto element=type.sequence_element();
         if (type.extent>max_probe_extent || !element.is_integer() || element.bits>4096) return {};
@@ -1116,7 +1132,7 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
     }
     // Exercise nonuniform contents together with distinct positions.
     // The pair sweep alone can miss a swap with a third untouched index.
-    auto sequence=[](const auto& p){return p.type.is_array() || p.type.kind==TypeKind::Bytes;};
+    auto sequence=[](const auto& p){return p.type.is_array() || p.type.is_list() || p.type.kind==TypeKind::Bytes;};
     if (std::any_of(f.parameters.begin(),f.parameters.end(),sequence)) {
         // Try varying each length or position against small equal
         // offsets, e.g. a two-element copy observed at position one.
@@ -1391,9 +1407,10 @@ RangePredicate range_predicate(const VerifiedModule& module,const Function& f) {
 
 static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors) {
     bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
-    bool predicates=false,quantified=false,bytes=false,conversion=false,packed=false,aggregates=false;
+    bool lists=false,predicates=false,quantified=false,bytes=false,conversion=false,packed=false,aggregates=false;
     auto supported=[&](const Type& type) {
         if (type.kind==TypeKind::Bytes) {bytes=true;return true;}
+        if (integer_list(type)) {lists=true;return true;}
         if (!type.is_array()) return scalar(type);
         arrays=true;
         can_replay&=type.extent<=max_probe_extent;
@@ -1411,12 +1428,12 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         if (auto found=depths.find(&target);found!=depths.end()) return found->second;
         if (!active.insert(&target).second) unknown(target.span,"recursive proof call");
         if (!supported(target.result) && (&target==&f || !proof_aggregate(target.result)))
-            unknown(target.span,"expected a scalar, integer array or Bytes result");
+            unknown(target.span,"expected a scalar, integer array, integer list or Bytes result");
         reachable.push_back(&target);
         unsigned height=1;
         for (const auto& p:target.parameters)
             if (!supported(p.type) && (&target==&f || !proof_aggregate(p.type)))
-                unknown(target.span,"expected scalar, integer array or Bytes inputs");
+                unknown(target.span,"expected scalar, integer array, integer list or Bytes inputs");
         for (const auto& block:target.blocks) {
             for (const auto& inst:block.instructions) {
                 if (inst.op==Op::ClosureCreate || inst.op==Op::FunctionRef) {
@@ -1449,7 +1466,12 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                     bytes=true;break;
                 case Op::BitNot:
                     arithmetic=true;packed=true;break;
-                case Op::Product: case Op::Tuple: case Op::List: case Op::MakeVariant:
+                case Op::ListAppend: case Op::ListAppendCow: case Op::ListLength:
+                    lists=true;break;
+                case Op::List:
+                    if (integer_list(inst.result.type)) break;
+                    [[fallthrough]];
+                case Op::Product: case Op::Tuple: case Op::MakeVariant:
                     if (!proof_aggregate(inst.result.type)) unknown(inst.span,"unsupported aggregate");
                     aggregates=true;break;
                 case Op::ConvertExact:
@@ -1496,16 +1518,18 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     scan(scan,f,1);
     if (predicates && !quantified) unknown(f.span,"unsupported callable outside range predicate");
     if (!goal && !access) unknown(f.span,"no ensures or assert to prove");
-    const bool symbolic=arrays || bytes || quantified || conversion || aggregates;
+    const bool symbolic=lists || arrays || bytes || quantified || conversion || aggregates;
     try {
         if (symbolic) {
             if (prove_induction(module,f,true)) {
+                if (lists) return goal?"PROVED: list bounds and MIR contracts":"PROVED: list bounds";
                 if (bytes) return goal?"PROVED: sequence bounds and MIR contracts":"PROVED: sequence bounds";
                 if (aggregates && !arrays && !quantified) return "PROVED: MIR contracts on constructed values";
                 if (conversion && !arrays && !quantified) return "PROVED: integer MIR contracts";
                 if (!arrays) return "PROVED: MIR contracts over ranges";
                 return goal?"PROVED: array bounds and MIR contracts":"PROVED: array bounds";
             }
+            if (lists) unknown(f.span,"could not establish list bounds and contracts");
             if (bytes) unknown(f.span,"could not establish sequence bounds and contracts");
             if (aggregates && !arrays && !quantified) unknown(f.span,"could not establish contracts on constructed values");
             if (conversion && !arrays && !quantified) unknown(f.span,"could not establish integer contracts");

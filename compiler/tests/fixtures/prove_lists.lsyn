@@ -1,0 +1,42 @@
+function copy_words(borrow words: List[UInt[32]]) -> List[UInt[32]]:
+    ensures result.length() == words.length()
+    var out: List[UInt[32]] = []
+    while out.length() < words.length():
+        out.append(words[out.length()])
+    return out
+
+function grow(n: UInt[16]) -> List[UInt[8]]:
+    ensures result.length() == (n as UInt[64])
+    var out: List[UInt[8]] = []
+    for i in range(0 as UInt[64], n as UInt[64]):
+        out.append(0)
+    return out
+
+function methods(borrow data: Bytes) -> List[UInt[8]]:
+    requires data.byte_length() >= 2
+    requires (data[0] as UInt[64]) == 5
+    requires data.byte_length() >= 2 + (data[1] as UInt[64])
+    ensures result.length() == (data[1] as UInt[64])
+    var out: List[UInt[8]] = []
+    while out.length() < (data[1] as UInt[64]):
+        out.append(data[2 + out.length()])
+    return out
+
+function words(borrow data: Bytes) -> List[UInt[32]]:
+    requires data.byte_length() >= 4
+    requires data.byte_length() >= 4 + 4 * (data.read_be_at::[UInt[16]](2).value_or(0) as UInt[64])
+    ensures result.length() == (data.read_be_at::[UInt[16]](2).value_or(0) as UInt[64])
+    var out: List[UInt[32]] = []
+    var cursor: UInt[64] = 4
+    while out.length() < (data.read_be_at::[UInt[16]](2).value_or(0) as UInt[64]):
+        val word = data.read_be_at::[UInt[32]](cursor)
+        assert word.is_some()
+        out.append(word.value_or(0))
+        cursor += 4
+    assert cursor == 4 + 4 * (data.read_be_at::[UInt[16]](2).value_or(0) as UInt[64])
+    return out
+
+function combine(a: List[Int], b: List[Int]) -> List[Int]:
+    requires a.length() <= 255 and b.length() <= 255
+    ensures result.length() == a.length() + b.length() + 1
+    return a + [0] + b

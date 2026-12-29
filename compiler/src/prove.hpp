@@ -7,6 +7,10 @@ namespace lang {
 // marker. Callers bound the comparison work or the marker lengths.
 std::size_t marker_overlap(std::string_view head,std::string_view tail);
 
+inline bool integer_list(const Type& type) {
+    return type.is_list() && type.sequence_element().is_integer();
+}
+
 // Constructed values only. Root parameters still require a symbolic domain.
 inline bool proof_aggregate(const Type& type) {
     return type.is_product() || type.is_sum() ||

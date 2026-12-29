@@ -31,6 +31,78 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    lists = (Path(__file__).parent / "fixtures/prove_lists.lsyn").read_text()
+    for name in ("copy_words", "grow", "methods", "words", "combine"):
+        check(lists, name, "PROVED", "list bounds and MIR contracts")
+    check(lists.replace("< words.length()", "<= words.length()"), "copy_words",
+          "E_COUNTEREXAMPLE", "([]): E_INDEX")
+    check(lists.replace("words[out.length()]", "words[out.length() + 1]"), "copy_words",
+          "E_COUNTEREXAMPLE", "([0]): E_INDEX")
+    check(lists.replace("== words.length()", "== words.length() + 1"), "copy_words",
+          "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(lists.replace("out.append(words[out.length()])", "out.append(0)")
+               .replace("result.length() == words.length()", "result == words"),
+          "copy_words", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # Matching lengths and successful probes cannot certify element identity.
+    check(lists.replace("result.length() == words.length()", "result == words"),
+          "copy_words", "E_PROOF_UNKNOWN")
+    check(lists.replace("cursor += 4", "cursor += 3"), "words", "E_PROOF_UNKNOWN")
+    check(lists.replace("UInt[32]](cursor)", "UInt[31]](cursor)").replace("word.value_or(0)", "word.value_or(0) as UInt[32]"),
+          "words", "E_PROOF_UNKNOWN")
+    snapshot = """function snap(words: List[Int]) -> UInt[64]:
+    requires words.length() < 255
+    ensures result == words.length()
+    var items = words
+    val before = items
+    items.append(42)
+    assert items.length() == before.length() + 1
+    return before.length()
+"""
+    check(snapshot, "snap", "PROVED", "list bounds")
+    # Without a bound, the append may exceed the implementation ceiling.
+    check(snapshot.replace("    requires words.length() < 255\n", ""), "snap", "E_PROOF_UNKNOWN")
+    check("""function every_second(borrow words: List[UInt[8]]) -> List[UInt[8]]:
+    ensures result.length() == words.length()
+    var out: List[UInt[8]] = []
+    for i in range(0 as UInt[64], words.length()):
+        if i % 2 == 0:
+            out.append(words[i])
+    return out
+""", "every_second", "E_COUNTEREXAMPLE", "([0, 1]): E_POSTCONDITION")
+    with tempfile.TemporaryDirectory() as output:
+        # Cross-check the independently proved loops against the generated codecs.
+        fixture = Path(output) / "lists.lsyn"
+        standards = Path(__file__).resolve().parents[2] / "examples/protocol/standards"
+        for module in ("socks.lsyn", "rtp.lsyn"):
+            (fixture.parent / module).write_bytes((standards / module).read_bytes())
+        fixture.write_text("import socks\nimport rtp\n" + lists + r"""
+@entry
+function main():
+    var data = b""
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val tag = i.try_as::[UInt[8]]().ok().value_or(0)
+        val offer = b"\x05" + tag.to_be_bytes() + data + b"\xff"
+        val offered = methods(offer)
+        assert offered.length() == i
+        assert socks.read_Greeting(offer) == Some((socks.Greeting(offered), 2 + i))
+        assert socks.read_offer(offer).is_some() == (i > 0)
+        assert socks.read_Greeting(offer[:1 + i]) == None
+        data = data + tag.to_be_bytes()
+    val raw = b"\xbe\xde\x00\x02\x01\x02\x03\x04\xff\xff\xff\xff!"
+    val block = words(raw)
+    assert block == [16909060, 4294967295]
+    assert rtp.read_Extension(raw) == Some((rtp.Extension(48862, block), 12))
+    assert rtp.read_Extension(raw[:11]) == None
+    assert copy_words(block) == block
+    assert words(b"\x00\x00\x00\x00") == []
+    assert grow(255).length() == 255
+    assert combine([1, 2], [3]) == [1, 2, 0, 3]
+""")
+        binary = Path(output) / "lists"
+        subprocess.run([cli, "build", "-O2", fixture, binary], check=True)
+        for command in ([cli, "start", fixture], [cli, "start-jit", fixture], [binary]):
+            subprocess.run(command, check=True)
+
     check(clamp, "clamp", "PROVED", "18 admitted of 27")
     check(clamp.replace("return low", "return value"), "clamp", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(clamp.replace("if value < low:", "if low > value:"), "clamp", "PROVED")
