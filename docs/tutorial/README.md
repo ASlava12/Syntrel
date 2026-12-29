@@ -2294,6 +2294,45 @@ syntrel start records.lsyn
 
 [Как проверяются вложенные циклы](../implementation.md#вложенные-циклы-adr-971).
 
+### Как проверить каждую ячейку таблицы
+
+Сохраните пример в `grid.lsyn`. Таблица из трёх строк и четырёх столбцов
+хранится в одном массиве. Адрес ячейки равен `row * 4 + col`, а её
+значение кодирует координаты десятичными цифрами. Например, по индексу
+5 лежит 11, то есть строка 1 и столбец 1 при нумерации с нуля.
+
+```text
+from std import iter
+
+function grid() -> Array[UInt[64], 12]:
+    ensures iter.all(range(0 as UInt[64], 3), r => iter.all(range(0 as UInt[64], 4), c => result[r * 4 + c] == r * 10 + c))
+    var out: Array[UInt[64], 12] = array.fill(0)
+    for row in range(0 as UInt[64], 3):
+        for col in range(0 as UInt[64], 4):
+            out[row * 4 + col] = row * 10 + col
+    return out
+
+@entry
+function main():
+    val values = grid()
+    assert values[0] == 0
+    assert values[5] == 11
+    assert values[11] == 23
+```
+
+```sh
+syntrel prove grid.lsyn grid
+syntrel start grid.lsyn
+```
+
+Три `assert` в `main` проверяют три примера. Вложенные `iter.all` в
+`ensures` охватывают все 12 ячеек. Команда `prove` выдаст `PROVED`.
+Теперь замените только в присваивании `row * 10` на `row * 11`.
+При повторном запуске `prove` вы увидите `E_COUNTEREXAMPLE` и
+`E_POSTCONDITION`. Уже в начале второй строки получится 11 вместо 10.
+
+[Как проверяется заполнение по строкам](../implementation.md#заполнение-массива-по-строкам-adr-972).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

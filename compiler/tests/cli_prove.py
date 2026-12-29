@@ -2127,6 +2127,98 @@ function widths(data: Bytes) -> Array[UInt[64], 4]:
     check(small, "pair", "PROVED")
     check(small.replace("<= 3", "<= 4"), "pair", "E_COUNTEREXAMPLE", "E_OVERFLOW")
 
+    grid = """from std import iter
+
+function grid() -> Array[UInt[64], 12]:
+    ensures iter.all(range(0 as UInt[64], 12), k => result[k] == k)
+    var out: Array[UInt[64], 12] = array.fill(0)
+    for row in range(0 as UInt[64], 3):
+        for col in range(0 as UInt[64], 4):
+            val k = row * 4 + col
+            out[k] = k
+    return out
+"""
+    check(grid, "grid", "PROVED")
+    check(grid.replace("row * 4 + col", "(2 - row) * 4 + (3 - col)"), "grid", "PROVED")
+    check(grid.replace("== k", "== k * k").replace("out[k] = k", "out[k] = k * k"), "grid", "PROVED")
+    check(grid.replace("row * 4", "row * 3"), "grid", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(grid.replace(", 12]", ", 14]").replace("row * 4", "row * 5"), "grid",
+          "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(grid.replace(", 4):", ", 3):"), "grid", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(grid.replace(", 4):", ", 5):"), "grid", "E_COUNTEREXAMPLE", "E_INDEX")
+    check("""from std import iter
+
+function grid(n: UInt[64]) -> Array[UInt[64], 14]:
+    requires n <= 3
+    ensures result[0] == 99 and result[13] == 99
+    ensures iter.all(range(0 as UInt[64], n * 4), k => result[1 + k] == k)
+    ensures iter.all(range(n * 4, 12), k => result[1 + k] == 99)
+    var out: Array[UInt[64], 14] = array.fill(99)
+    for row in range(n):
+        for col in range(0 as UInt[64], 4):
+            val k = row * 4 + col
+            out[k + 1] = k
+    return out
+""", "grid", "PROVED")
+    check("""from std import iter
+
+function grid(cols: UInt[64]) -> Array[UInt[64], 12]:
+    requires cols <= 4
+    ensures iter.all(range(0 as UInt[64], 3 * cols), k => result[k] == k)
+    ensures iter.all(range(3 * cols, 12), k => result[k] == 99)
+    var out: Array[UInt[64], 12] = array.fill(99)
+    for row in range(0 as UInt[64], 3):
+        for col in range(cols):
+            val k = row * cols + col
+            out[k] = k
+    return out
+""", "grid", "PROVED")
+    check("""from std import iter
+
+function grid() -> Array[UInt[64], 24]:
+    ensures iter.all(range(0 as UInt[64], 12), k => result[2 * k] == k and result[2 * k + 1] == k + 40)
+    var out: Array[UInt[64], 24] = array.fill(0)
+    for row in range(0 as UInt[64], 3):
+        for col in range(0 as UInt[64], 4):
+            val k = row * 4 + col
+            out[2 * k] = k
+            out[2 * k + 1] = k + 40
+    return out
+""", "grid", "PROVED")
+    check("""from std import iter
+
+function grid(data: Array[UInt[64], 12]) -> Array[UInt[64], 12]:
+    ensures iter.all(range(0 as UInt[64], 3), r => iter.all(range(0 as UInt[64], 4), c => result[r * 4 + c] == data[r * 4 + (3 - c)]))
+    var out: Array[UInt[64], 12] = array.fill(0)
+    for row in range(0 as UInt[64], 3):
+        for col in range(0 as UInt[64], 4):
+            out[row * 4 + col] = data[row * 4 + (3 - col)]
+    return out
+""", "grid", "PROVED")
+    check("""from std import iter
+
+function grid(data: Array[UInt[64], 12]) -> Array[UInt[64], 12]:
+    ensures iter.all(range(0 as UInt[64], 12), k => result[k] == data[k])
+    var src = data
+    var out: Array[UInt[64], 12] = array.fill(0)
+    for row in range(0 as UInt[64], 3):
+        for col in range(0 as UInt[64], 4):
+            val k = row * 4 + col
+            out[k] = src[k]
+        src[8] = 77
+    return out
+""", "grid", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check("""from std import iter
+
+function grid() -> Array[UInt[64], 12]:
+    ensures iter.all(range(0 as UInt[64], 3), r => iter.all(range(0 as UInt[64], 4), c => result[r * 4 + c] == r * 10 + c))
+    var out: Array[UInt[64], 12] = array.fill(0)
+    for row in range(0 as UInt[64], 3):
+        for col in range(0 as UInt[64], 4):
+            out[(2 - row) * 4 + (3 - col)] = (2 - row) * 10 + (3 - col)
+    return out
+""", "grid", "PROVED")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

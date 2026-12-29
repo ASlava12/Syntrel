@@ -641,6 +641,28 @@ function main():
     run(app, error="E_POSTCONDITION")
     build(nested_scan.replace("sep + 1", "sep"), 0, "-O2")
 
+    coordinates = """from std import iter
+
+function grid() -> Array[UInt[64], 12]:
+    ensures iter.all(range(0 as UInt[64], 3), r => iter.all(range(0 as UInt[64], 4), c => result[r * 4 + c] == r * 10 + c))
+    var out: Array[UInt[64], 12] = array.fill(0)
+    for row in range(0 as UInt[64], 3):
+        for col in range(0 as UInt[64], 4):
+            out[row * 4 + col] = row * 10 + col
+    return out
+
+@entry
+function main():
+    val values = grid()
+    assert values[0] == 0
+    assert values[5] == 11
+    assert values[11] == 23
+"""
+    build(coordinates, 1, "-O2")
+    run(app)
+    build(coordinates.replace("row * 10 + col", "row * 11 + col"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

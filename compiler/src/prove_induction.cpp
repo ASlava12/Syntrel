@@ -448,6 +448,11 @@ class Induction:Ring {
         Conditions conditions;
         Cell cell;
     };
+    struct RowLayout {
+        Poly width;
+        unsigned column;
+        Cell cell;
+    };
     struct Write {
         unsigned previous;
         Symbol index,element;
@@ -465,6 +470,7 @@ class Induction:Ring {
         unsigned suffix=0;
         // A later loop may read the summary while using a different index.
         unsigned iteration=0;
+        std::optional<RowLayout> rows{};
     };
     unsigned serial=0;
     std::map<unsigned,Write> writes;
@@ -619,7 +625,7 @@ class Induction:Ring {
             --fuel;
             const auto& w=writes.at(version);
             if (!w.length) break;
-            bool identity=w.paths.empty() && w.pattern.empty() && w.direction==1 && w.element.version==w.previous &&
+            bool identity=!w.rows && w.paths.empty() && w.pattern.empty() && w.direction==1 && w.element.version==w.previous &&
                           same_position(w.index.value,w.element.position,phase,guard);
             if (!identity && !same_position(*w.length,{},phase,guard)) break;
             version=w.previous;
@@ -717,6 +723,24 @@ class Induction:Ring {
             result=add(std::move(result),term);
         }
         return result;
+    }
+    std::optional<Cell> select_row(const Write& w,const Poly& offset,Phase phase,const Symbol* guard) {
+        const auto& layout=*w.rows;
+        // Guess the quotient from terms divisible by the row width.
+        // Validate the remainder for this index before using either coordinate.
+        auto multiples=offset;
+        const auto& divisor=layout.width.begin()->second;
+        std::erase_if(multiples,[&](const auto& term) {
+            return !term.first.empty() && !term.second.srem(divisor).isZero();
+        });
+        auto row=floor_polynomial(multiples,layout.width);
+        if (!row) return {};
+        auto col=sub(offset,mul(*row,layout.width));
+        if (!nonnegative(col,phase,guard) ||
+            !nonnegative(sub(sub(layout.width,col),number(1)),phase,guard)) return {};
+        auto form=at_iteration(layout.cell.expression,*row,w.iteration);
+        if (at_iteration(*row,{},layout.column)!=*row) return {};
+        return Cell{layout.cell.source,at_iteration(form,col,layout.column)};
     }
     std::optional<Cell> select_path(const Write& w,const Poly& offset,Phase phase,const Symbol* guard) {
         auto k=w.direction>0?offset:sub(sub(*w.length,number(1)),offset);
@@ -854,8 +878,8 @@ class Induction:Ring {
                         index.value=std::move(offset);
                         continue;
                     }
-                    if (!w.paths.empty()) {
-                        auto cell=select_path(w,offset,phase,guard);
+                    if (w.rows || !w.paths.empty()) {
+                        auto cell=w.rows?select_row(w,offset,phase,guard):select_path(w,offset,phase,guard);
                         if (!cell) break;
                         if (cell->upper)
                             return {Kind::Interval,std::move(cell->expression),std::move(*cell->upper),{},version,index.value};
@@ -2053,7 +2077,7 @@ class Induction:Ring {
         for (const auto& [id,s]:before) {
             if (s.kind!=Kind::Array || s.version!=get(next,id).version) continue;
             auto original=get(start,id).version;
-            if (std::any_of(inputs.begin(),inputs.end(),[&](const auto& entry) {
+            if (pending || std::any_of(inputs.begin(),inputs.end(),[&](const auto& entry) {
                 return entry.second.kind==Kind::Array && entry.second.version==original;
             })) stable.emplace(s.version,original);
             done.at(id).version=original;
@@ -2088,7 +2112,12 @@ class Induction:Ring {
             auto input=std::find_if(inputs.begin(),inputs.end(),[&](const auto& entry) {
                 return entry.second.kind==Kind::Array && entry.second.version==w.element.version;
             });
-            if (input==inputs.end()) continue;
+            if (input==inputs.end()) {
+                // A nested copy may read an enclosing header version.
+                // Its stability across rows is checked at composition.
+                if (pending) writes.emplace(s.version,std::move(w));
+                continue;
+            }
             auto& base=w.index.value;
             auto& origin=w.element.position;
             if (w.previous==w.element.version && origin==base &&
@@ -2214,6 +2243,88 @@ class Induction:Ring {
         if (*step<0) w.index.value=sub(w.index.value,sub(count,number(1)));
         return w;
     }
+    // Compose an inner run with the enclosing row traversal. The start
+    // of each row must move by exactly its width, with no gaps or overlap.
+    std::optional<Write> rectangular_copy(Reg id,unsigned original,unsigned before,const Poly& count,
+                                          const std::vector<Backedge>& edges,
+                                          const std::map<unsigned,LoopArray>& arrays) {
+        const auto version=edges.front().versions.at(id);
+        auto it=writes.find(version);
+        if (it==writes.end() || !it->second.length) return {};
+        const auto& row=it->second;
+        if (row.previous!=before || row.index.kind!=Kind::Integer || !row.iteration ||
+            row.suffix || row.rows || !row.period.empty() || !row.paths.empty()) return {};
+        const auto first=edges.front().first_local;
+        for (const auto& edge:edges)
+            if (edge.versions.at(id)!=version || edge.first_local!=first) return {};
+        auto invariant=[&](const Poly& p) {
+            return !depends_on_local(p,first) && at_iteration(p,{})==p;
+        };
+        auto cols=*row.length;
+        if (row.iteration<first || !invariant(cols) || !nonnegative(cols,Phase::Exit,nullptr)) return {};
+        auto base=at_iteration(row.index.value,{});
+        if (!invariant(base)) return {};
+        auto k=variable(iteration);
+        auto shift=mul(k,cols);
+        bool reverse=row.index.value!=add(base,shift);
+        if (reverse) {
+            if (row.index.value!=sub(base,shift)) return {};
+            base=sub(base,mul(sub(count,number(1)),cols));
+            shift=sub(row.index.value,base);
+        }
+        Write flat=row;
+        flat.previous=original;
+        flat.index.value=std::move(base);
+        flat.length=mul(count,cols);
+        flat.iteration=iteration;
+        // A value can depend on both coordinates independently. Retain
+        // the two binders only if no other inner witness can escape.
+        auto layout=[&](Cell cell)->std::optional<Write> {
+            if (cols.size()!=1 || !cols.begin()->first.empty() || !cols.begin()->second.isStrictlyPositive() ||
+                cols.begin()->second[0]) return {};
+            for (const auto& [key,coeff]:cell.expression)
+                for (auto v:key) if (v>=first && v!=row.iteration) return {};
+            if (reverse) cell.expression=at_iteration(cell.expression,sub(sub(count,number(1)),k));
+            flat.rows=RowLayout{cols,row.iteration,std::move(cell)};
+            flat.pattern.clear();
+            return flat;
+        };
+        // A source must refer to the same immutable data across all rows.
+        auto source=[&](Symbol& value,int step,const Poly& offset) {
+            if ((value.kind!=Kind::Element && value.kind!=Kind::Interval) || value.residue) return false;
+            auto src=arrays.find(value.version);
+            if (src==arrays.end() || !src->second.stable) return false;
+            value.version=src->second.original;
+            value.position=sub(value.position,mul(number(step),offset));
+            return true;
+        };
+        if (flat.pattern.empty()) {
+            if (!source(flat.element,flat.direction,shift)) return {};
+            if (!invariant(flat.element.position)) {
+                auto pos=add(row.element.position,mul(number(flat.direction),variable(row.iteration)));
+                return layout({flat.element.version,std::move(pos)});
+            }
+            return flat;
+        }
+        auto lanes=number(static_cast<int>(flat.pattern.size()));
+        auto groups=floor_polynomial(shift,lanes);
+        if (!groups || mul(*groups,lanes)!=shift) return {};
+        // Replace the inner index with flat_index - row_offset. Only
+        // export a formula if the original row variable cancels exactly.
+        auto local=sub(variable(row.iteration),*groups);
+        for (auto& [value,step]:flat.pattern) {
+            if (value.kind==Kind::Integer) {
+                auto form=at_iteration(value.value,local,row.iteration);
+                if (at_iteration(form,{})!=form) {
+                    if (flat.pattern.size()!=1) return {};
+                    return layout({std::nullopt,value.value});
+                }
+                value.value=at_iteration(form,k,row.iteration);
+                if (depends_on_local(value.value,first)) return {};
+            } else if (!source(value,step,*groups) || !invariant(value.position)) return {};
+        }
+        return flat;
+    }
     void summarize_branches(const State& start,const State& before,const std::vector<Backedge>& edges,
                             const Poly& count,State& done) {
         if (edges.empty()) return;
@@ -2229,7 +2340,8 @@ class Induction:Ring {
         }
         for (auto& [id,s]:done) {
             if (s.kind!=Kind::Array || arrays.at(get(before,id).version).stable) continue;
-            auto w=conditional_copy(id,get(start,id).version,get(before,id).version,count,edges,arrays);
+            auto w=rectangular_copy(id,get(start,id).version,get(before,id).version,count,edges,arrays);
+            if (!w) w=conditional_copy(id,get(start,id).version,get(before,id).version,count,edges,arrays);
             if (w) writes.emplace(s.version,std::move(*w));
         }
     }
