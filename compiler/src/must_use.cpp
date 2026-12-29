@@ -138,7 +138,7 @@ class Checker {
     const ResolvedFunction& fn_;
     const Signatures& dependencies_;
     bool closing_;
-    bool replay_=false;
+    bool replay_;
     bool resource(const Type& type) const {
         if (type.kind!=TypeKind::Struct) return false;
         auto found=dependencies_.find(noncopyable_key(type.nominal));
@@ -308,10 +308,30 @@ class Checker {
         else if (p.elements.empty()) no_discard(p.type,p.span);
         for (const auto& child:p.elements) add(state,child);
     }
-    void copy_bool(State& state,std::optional<LocalId> dest,const Expression& rhs) {
-        if (!replay_ || !dest || rhs.kind!=ExprKind::Name || !rhs.local || rhs.type!=Type::boolean()) return;
+    std::optional<BoolCopy> call_copy(const Expression& e) const {
+        if (!replay_ || e.kind!=ExprKind::Call) return {};
+        auto it=dependencies_.find(e.callee);
+        if (it==dependencies_.end() || !it->second.bool_copy) return {};
+        auto copy=*it->second.bool_copy;
+        if (!e.order.empty()) {
+            copy.destination=e.order.at(copy.destination);
+            copy.source=e.order.at(copy.source);
+        }
+        const auto& dest=e.args.at(copy.destination);
+        if (dest.kind!=ExprKind::Name || !dest.local || e.mode(copy.destination)!=ParameterMode::Inout) return {};
+        return copy;
+    }
+    static std::optional<bool> known_bool(const State& state,const Expression& rhs) {
+        if (rhs.type!=Type::boolean()) return {};
+        if (rhs.kind==ExprKind::Literal) return !rhs.literal->bits.isZero();
+        if (rhs.kind!=ExprKind::Name || !rhs.local) return {};
         auto it=state.known.find(*rhs.local);
-        if (it!=state.known.end()) state.assume(*dest,it->second);
+        if (it==state.known.end()) return {};
+        return it->second;
+    }
+    void copy_bool(State& state,std::optional<LocalId> dest,const Expression& rhs) {
+        if (replay_ && dest)
+            if (auto bit=known_bool(state,rhs)) state.assume(*dest,*bit);
     }
     void bind(State& state,const Statement& s) {
         if (s.pattern) add(state,*s.pattern);
@@ -603,6 +623,8 @@ class Checker {
             if (e.mode(0)!=ParameterMode::Take) {expression(e.args[0],state,consume);return;}
             [[fallthrough]];
         case ExprKind::Call: case ExprKind::IndirectCall: case ExprKind::ListAppendInout: case ExprKind::ListInsertInout: case ExprKind::ListRemoveInout: {
+            const auto copy=call_copy(e);
+            std::optional<bool> snapshot;
             llvm::SaveAndRestore restore(pending_argument_);
             for (std::size_t i=0;i<e.args.size();++i) {
                 const auto& arg=e.args[i];auto mode=e.mode(i);
@@ -623,6 +645,8 @@ class Checker {
                         for (const auto& step:p->path) if (step.index) expression(*step.index,state,false);
                     } else expression(arg,state,false);
                 } else expression(arg,state,true);
+                // Snapshot the by-value input before later arguments can mutate it.
+                if (copy && copy->source==i) snapshot=known_bool(state,arg);
                 if (mode==ParameterMode::Value || mode==ParameterMode::Take) remember_argument(arg);
             }
             // Inout obligations remain at their source until invocation
@@ -638,6 +662,7 @@ class Checker {
                 if (!p) throw Diagnostic("E_MUST_USE","inout Result place is not statically trackable",e.args[i].span);
                 add(state,p->first,e.args[i].type,p->second);
             }
+            if (snapshot) state.assume(*e.args[copy->destination].local,*snapshot);
             fresh(e,consume);return;
         }
         case ExprKind::TaskScope:
@@ -1015,8 +1040,8 @@ class Checker {
         }
     }
 public:
-    Checker(const ResolvedFunction& fn,const Signatures& dependencies,bool closing)
-        :fn_(fn),dependencies_(dependencies),closing_(closing) {}
+    Checker(const ResolvedFunction& fn,const Signatures& dependencies,bool closing,bool replay=false)
+        :fn_(fn),dependencies_(dependencies),closing_(closing),replay_(replay) {}
     void run(const std::vector<LocalId>& inputs={},unsigned bits=0) {
         // A named entry may return Err directly, without using ?.
         const auto& result=fn_.signature.result;
@@ -1034,7 +1059,6 @@ public:
         State initial;
         for (LocalId i=0;i<fn_.signature.parameters.size();++i)
             if (fn_.signature.mode(i)!=ParameterMode::Borrow) add(initial,i);
-        replay_=!inputs.empty();
         // Seed only at entry. Ordinary writes, including inout, still kill facts.
         for (auto id:inputs) {
             initial.assume(id,bits&1u);
@@ -1071,10 +1095,12 @@ void check_must_use(const ResolvedFunction& fn,const Signatures& dependencies,bo
         std::vector<LocalId> inputs;
         for (LocalId i=0;i<fn.signature.parameters.size() && inputs.size()<3;++i)
             if (fn.locals.at(i).type==Type::boolean()) inputs.push_back(i);
-        if (inputs.empty()) throw;
+        // A literal passed to a known setter also works without Bool parameters.
+        if (inputs.empty() && std::none_of(dependencies.begin(),dependencies.end(),
+            [](const auto& dep){return dep.second.bool_copy.has_value();})) throw;
         try {
             for (unsigned bits=0;bits<(1u<<inputs.size());++bits)
-                Checker(fn,dependencies,resource_close).run(inputs,bits);
+                Checker(fn,dependencies,resource_close,true).run(inputs,bits);
             return;
         } catch (const Diagnostic&) {
             // An inconclusive replay cannot override the original failure.

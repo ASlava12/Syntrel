@@ -287,8 +287,19 @@ with tempfile.TemporaryDirectory() as work:
                 moved = action == "ignore gate(take key)"
         return False
 
+    # Same signature with a conditional write. No relation can be assumed
+    # between replacement and the final flag in this version.
+    opaque = flip.replace("    flag = replacement", "    if replacement:\n        flag = false")
+    assert opaque != flip
+
+    def accepts(program):
+        src.write_text(program)
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        assert p.returncode == 0 or (p.returncode == 1 and "error[E_MOVE]" in p.stderr), (program, p)
+        return p.returncode == 0
+
     rng = random.Random(1039)
-    safe = accepted = opaque_safe = 0
+    safe = accepted = opaque_safe = opaque_accepted = 0
     for _ in range(400):
         steps = [(rng.choice(tuple(guards)), rng.choice(actions)) for _ in range(4)]
         steps.insert(1, (rng.choice(("a", "b", "a and b")), "ignore gate(take key)"))
@@ -300,16 +311,19 @@ with tempfile.TemporaryDirectory() as work:
                             for a, b, *bits in product((False, True), repeat=2 + count))
         assert not unsafe or opaque_unsafe
         opaque_safe += not opaque_unsafe
-        src.write_text(header + flip + """function trial(x: Bool, y: Bool):
+        trial = """function trial(x: Bool, y: Bool):
     var a = x
     var b = y
     var key = Key(7)
-""" + "".join(f"    if {guard}:\n        {action}\n" for guard, action in steps))
-        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
-        assert p.returncode == 0 or (p.returncode == 1 and "error[E_MOVE]" in p.stderr), (steps, p)
-        assert not opaque_unsafe or p.returncode == 1, (steps, p)
+""" + "".join(f"    if {guard}:\n        {action}\n" for guard, action in steps)
+        ok = accepts(header + flip + trial)
+        unknown_ok = accepts(header + opaque + trial) if count else ok
+        assert ok == (not unsafe), steps
+        assert not opaque_unsafe or not unknown_ok, steps
         safe += not unsafe
-        accepted += p.returncode == 0
+        accepted += ok
+        opaque_accepted += unknown_ok
     assert (safe, opaque_safe) == (110, 92)
-    assert accepted >= 91, accepted
-    print(f"Branch sequences: {accepted}/{safe} safe accepted, {400-safe} unsafe rejected, {opaque_safe} safe for arbitrary writes")
+    assert opaque_accepted >= 91, opaque_accepted
+    print(f"Branch sequences: {accepted}/{safe} safe accepted, {400-safe} unsafe rejected, "
+          f"{opaque_accepted}/{opaque_safe} accepted for arbitrary writes")

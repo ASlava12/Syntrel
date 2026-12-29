@@ -286,12 +286,13 @@ class QueryKeyWriter {
     }
     void encode(const hir::Signature& sig,bool ignore_names) {
         const auto& [params,result,names,constructor,variant,owner,types,missing,constraints,receiver,owners,target,
-                     pre,post,fallible,modes,effects,domain,resource_marker,constant,field_reader,immediate]=sig;
+                     pre,post,fallible,modes,effects,domain,resource_marker,constant,field_reader,immediate,copy]=sig;
         fields(params,result);
         if (ignore_names) number(0);
         else write(names);
         fields(constructor,variant,owner,types,missing,constraints,receiver,owners,target,
-               pre,post,fallible,modes,effects,domain,resource_marker,constant,field_reader,immediate);
+               pre,post,fallible,modes,effects,domain,resource_marker,constant,field_reader,immediate,copy.has_value());
+        if (copy) fields(copy->destination,copy->source);
     }
 public:
     template<class... Args> static QueryKey pack(std::size_t budget,const Args&... args) {

@@ -380,6 +380,10 @@ bool local_extension_target(const Type& target);
 std::string_view core_methods_source();
 const Program& core_methods_program();
 
+struct BoolCopy {
+    std::size_t destination,source; // declaration order
+    friend bool operator==(const BoolCopy&,const BoolCopy&)=default;
+};
 struct Signature {
     std::vector<Type> parameters;
     Type result;
@@ -404,6 +408,7 @@ struct Signature {
     std::optional<Value> constant{}; // folded module value, never a callable
     std::string field_reader{}; // diagnostic metadata for a module-only field
     bool immediate_callback{}; // std.result.run invokes its nullary argument exactly once
+    std::optional<BoolCopy> bool_copy{}; // single assignment to an inout Bool
     ParameterMode mode(std::size_t position) const {return modes.empty()?ParameterMode::Value:modes.at(position);}
     friend bool operator==(const Signature&, const Signature&) = default;
 };

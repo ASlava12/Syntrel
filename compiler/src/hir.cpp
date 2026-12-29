@@ -211,8 +211,28 @@ void parameter_modes(Signature& sig,const std::vector<Parameter>& params) {
     if (std::any_of(params.begin(),params.end(),[](const Parameter& p){return p.mode!=ParameterMode::Value;}))
         for (const auto& p:params) sig.modes.push_back(p.mode);
 }
+// Infer only a complete body with no other effects. Parameter indices
+// survive renaming and are part of the caller's session dependency key.
+static std::optional<BoolCopy> bool_copy_effect(const Definition& def) {
+    if (def.body.size()!=1 || def.receiver || !def.generic_parameters.empty() ||
+        !def.preconditions.empty() || !def.postconditions.empty() || def.result!=Type::unit()) return {};
+    const auto& s=def.body.front();
+    if (s.kind!=StmtKind::Assign || !s.target_path.empty() || s.expressions.size()!=1 ||
+        s.expressions.front().kind!=ExprKind::Name) return {};
+    std::optional<std::size_t> dest,source;
+    for (std::size_t i=0;i<def.parameters.size();++i) {
+        const auto& param=def.parameters[i];
+        if (param.type!=Type::boolean()) continue;
+        if (param.mode==ParameterMode::Inout && param.name==s.name) dest=i;
+        if (param.mode==ParameterMode::Value && param.name==s.expressions.front().name) source=i;
+    }
+    if (!dest || !source) return {};
+    return BoolCopy{*dest,*source};
+}
+
 Signature signature(const Definition& def, Limits limits) {
     Signature sig{{}, def.result};
+    sig.bool_copy=bool_copy_effect(def);
     sig.receiver=def.receiver;
     sig.owner_parameters=def.owner_parameters;
     sig.owner_target=def.owner_target;

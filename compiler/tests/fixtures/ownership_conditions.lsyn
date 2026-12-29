@@ -202,3 +202,33 @@ paired(false, false)
 paired(false, true)
 paired(true, false)
 paired(true, true)
+
+function copy_flag(inout dest: Bool, source: Bool, unused: Bool):
+    dest = source
+
+function toggle(inout bit: Bool) -> Bool:
+    bit = not bit
+    return bit
+
+function copied(input: Bool):
+    var source = input
+    var dest = false
+    val key = Key(7)
+    if input:
+        ignore gate(take key)
+    copy_flag(source = source, unused = toggle(inout source), dest = inout dest)
+    assert source != input
+    assert dest == input
+    if not dest:
+        assert key.value == 7
+
+function constant_copy():
+    var dest = false
+    val r: Result[Int, Bool] = Ok(7)
+    set_flag(inout dest, true)
+    if dest:
+        ignore r
+
+copied(false)
+copied(true)
+constant_copy()

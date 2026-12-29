@@ -44,6 +44,32 @@ void clean_equivalent(const Compilation& c,const std::vector<Definition>& defs,s
     check(c.module.get()==expected.get(),"incremental and clean MIR differ");
     check(interpret(c.module,entry)==interpret(expected,entry),"incremental and clean execution differ");
 }
+void bool_copy_queries() {
+    CompilerSession session;
+    auto ast=frontend::parse(R"LANG(function choose(inout dest: Bool, first: Bool, other: Bool):
+    dest = first
+
+function caller(input: Bool, other: Bool):
+    val r: Result[Int, Bool] = Ok(7)
+    var flag = other
+    choose(inout flag, input, other)
+    if input:
+        ignore r
+    if not flag:
+        ignore r
+)LANG","bool_copy.lsyn");
+    auto first=session.compile(ast);
+    check(event(session.compile(ast).report,"caller").reason==QueryReason::Reused,"setter warm cache");
+    auto& rhs=ast.functions[0].body[0].expressions[0];
+    rhs.name="other";
+    rejects("E_MUST_USE",[&]{session.compile(ast);});
+    rejects("E_MUST_USE",[&]{hir::compile(ast);});
+    rhs.name="first";
+    check(session.compile(ast).module.get()==first.module.get(),"restore setter after failed check");
+    ast.functions[0].body.push_back(ast.functions[0].body.front());
+    ast.functions[0].body.back().expressions[0].name="other";
+    rejects("E_MUST_USE",[&]{session.compile(ast);});
+}
 void queries() {
     CompilerSession session;
     std::vector<Definition> defs{
@@ -1979,7 +2005,7 @@ void entry_queries() {
 }
 int main() {
     try {
-        queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
+        bool_copy_queries(); queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
         chain_queries(); module_queries(); visibility_queries(); shifted_queries(); initializer_queries();
         std::cout<<"Queries: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
