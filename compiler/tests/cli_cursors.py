@@ -448,6 +448,15 @@ for low in iter.rolling_min(range(500), 256):
 ignore iter.rolling_max(range(6), -1)
 """, b"E_LITERAL")
 
+    execute(Path(__file__).parent / "fixtures" / "merge.lsyn", b"", flags=("--list-elements", "16"))
+    reject("""from std import iter
+ignore iter.merge(range(5), ["a"])
+""", b"E_INTERFACE")
+    reject("""from std import iter
+function bad(items: List[Result[Int, Text]]):
+    ignore iter.merge_with(items, items, (a, b) => false)
+""", b"E_MUST_USE")
+
     execute(Path(__file__).parent / "fixtures" / "top.lsyn", b"", flags=("--list-elements", "16"))
     source.write_text("""from std import list
 ignore list.top(range(6), 6)

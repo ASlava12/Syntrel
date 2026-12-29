@@ -765,3 +765,58 @@ public function rolling_min[S: Iterable[C], C: Iterator[T], T](source: S, size: 
 ## Yield the first maximum in each full window on demand.
 public function rolling_max[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64]) -> RollingBest[S, C, T]:
     return rolling_best_with(source, size, (a, b) => b < a)
+
+public struct Merged[L, R, C, D, T, K]:
+    module left: L
+    module right: R
+    module key: (T) -> K effects []
+    module before: (K, K) -> Bool effects []
+
+public struct MergeCursor[C, D, T, K]:
+    module left: Option[C]
+    module right: Option[D]
+    module first: Option[(T, K)]
+    module second: Option[(T, K)]
+    module key: (T) -> K effects []
+    module before: (K, K) -> Bool effects []
+
+impl[L, R, C, D, T, K] Iterable[MergeCursor[C, D, T, K]] for Merged[L, R, C, D, T, K]:
+    function iter(self: Self) -> MergeCursor[C, D, T, K]:
+        return MergeCursor::[C, D, T, K](Some(self.left.iter()), Some(self.right.iter()), None, None, self.key, self.before)
+
+# Keep the unchosen item and its key until the other input catches up.
+function merge_head[C: Iterator[T], T, K](cursor: Option[C], pending: Option[(T, K)], key: (T) -> K effects []) -> (Option[(T, K)], Option[C]):
+    if case Some(pair) = pending:
+        return (Some(pair), cursor)
+    val (item, rest) = advance(cursor)
+    if case Some(value) = item:
+        return (Some((value, key(value))), rest)
+    return (None, None)
+
+impl[C, D, T, K] Iterator[T] for MergeCursor[C, D, T, K]:
+    function next(self: Self) -> Option[(T, Self)]:
+        val (a, left) = merge_head(self.left, self.first, self.key)
+        val (b, right) = merge_head(self.right, self.second, self.key)
+        if case Some((x, k)) = a:
+            if case Some((y, q)) = b:
+                if self.before(q, k):
+                    return Some((y, MergeCursor(left, right, a, None, self.key, self.before)))
+            return Some((x, MergeCursor(left, right, None, b, self.key, self.before)))
+        val (y, _) = b?
+        return Some((y, MergeCursor(left, right, None, None, self.key, self.before)))
+
+impl[C, D, T, K] Iterable[MergeCursor[C, D, T, K]] for MergeCursor[C, D, T, K]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Merge two inputs sorted by the same strict weak ordering. Left items win ties.
+public function merge_with[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[T], T](left: L, right: R, before: (T, T) -> Bool effects []) -> Merged[L, R, C, D, T, T]:
+    return Merged::[L, R, C, D, T, T](left, right, item => item, before)
+
+## Merge two ascending inputs lazily. Preserve duplicates and take left items first on ties.
+public function merge[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[T], T](left: L, right: R) -> Merged[L, R, C, D, T, T]:
+    return merge_with(left, right, (a, b) => a < b)
+
+## Merge inputs sorted by ascending key. Compute the key once per read item, left first on ties.
+public function merge_by[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[T], T, K](left: L, right: R, key: (T) -> K effects []) -> Merged[L, R, C, D, T, K]:
+    return Merged::[L, R, C, D, T, K](left, right, key, (a, b) => a < b)

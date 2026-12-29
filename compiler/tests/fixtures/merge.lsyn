@@ -1,0 +1,58 @@
+from std import iter, list
+
+struct Probe:
+    start: Int
+    stop: Int
+
+struct Position:
+    at: Int
+    stop: Int
+
+impl Iterable[Position] for Probe:
+    function iter(self: Self) -> Position:
+        assert self.start < self.stop, "opened under zero limit"
+        return Position(self.start, self.stop)
+
+impl Iterator[Int] for Position:
+    function next(self: Self) -> Option[(Int, Self)]:
+        assert self.at < self.stop, "read beyond the required heads"
+        return Some((self.at, Position(self.at + 1, self.stop)))
+
+assert list.collect_up_to(iter.merge(Probe(0, 0), Probe(0, 0)), 0).is_empty()
+assert list.collect(iter.limit(iter.merge(Probe(0, 4), Probe(10, 11)), 4)) == [0, 1, 2, 3]
+assert list.collect(iter.limit(iter.merge(Probe(10, 11), Probe(0, 4)), 4)) == [0, 1, 2, 3]
+assert list.collect(iter.merge_with([9, 7, 3], [8, 7], (a, b) => a > b)) == [9, 8, 7, 7, 3]
+val optional: List[Option[Int]] = [None, Some(2)]
+assert list.collect(iter.merge_by(optional, optional, x => x.value_or_else(() => 0))) == [None, None, Some(2), Some(2)]
+
+struct Event:
+    time: Int
+    name: Text
+
+val a = Event(1, "z")
+val b = Event(1, "y")
+val c = Event(1, "a")
+val d = Event(3, "d")
+val e = Event(2, "e")
+var left = [a, b, d]
+val events = iter.merge_by(left, Array(c, e), x => x.time)
+left[0] = d
+var cursor = events.iter()
+assert iter.next(inout cursor) == Some(a)
+val saved = cursor
+assert iter.next(inout cursor) == Some(b)
+assert iter.next(inout cursor) == Some(c)
+assert list.collect(cursor) == [e, d]
+assert list.collect(saved) == [b, c, e, d]
+assert list.collect(events) == [a, b, c, e, d]
+
+for m in range(9):
+    for n in range(9):
+        val first = iter.map(range(m), i => i // 2)
+        val second = iter.map(range(n), i => i * 2)
+        val expected = list.sorted(list.collect(iter.chain(first, second)))
+        assert list.collect(iter.merge(first, second)) == expected
+
+val evens = iter.map(range(1000000000), i => i * 2)
+val odds = iter.map(range(1000000000), i => i * 2 + 1)
+assert list.collect_up_to(iter.merge(evens, odds), 16) == list.collect(range(16))
