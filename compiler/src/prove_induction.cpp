@@ -448,6 +448,18 @@ public:
             auto it=paths.find({edge->from,edge->to});
             return it!=paths.end() && it->second.sle(edge->length);
         }
+        // Normalize w*x - w*y + c >= 0 to y-x <= floor(c/w).
+        // This keeps word offsets on the same graph as element indices.
+        if (p.size()==2u+p.contains(Monomial{})) {
+            auto a=p.rbegin(),b=std::next(a);
+            if (a->second.isNegative()) std::swap(a,b);
+            if (a->first.size()==1 && b->first.size()==1 &&
+                a->second.isStrictlyPositive() && b->second==-a->second) {
+                auto bound=distance_bound(a->first.front()+1,b->first.front()+1);
+                auto c=p.size()==3?p.begin()->second:Int(width,0);
+                if (bound && bound->sle(floor_div(c,a->second))) return true;
+            }
+        }
         // Independent extrema bound a sum even if those extrema cannot
         // all occur together. Missing endpoints yield no conclusion.
         auto endpoint=[&](unsigned id,bool negative)->std::optional<Int> {
@@ -1531,10 +1543,31 @@ class Induction:Ring {
     std::map<unsigned,Encoding> encodings;
     struct Decoded {Encoding field; Slice input;};
     std::map<unsigned,Decoded> decoded_fields;
+    // Each input list defines an immutable byte sequence per order.
+    // These are symbolic views only. A real join checks its own size.
+    struct ListInput {Type element;Poly count;};
+    std::map<unsigned,ListInput> list_inputs;
+    std::map<std::pair<unsigned,bool>,unsigned> list_orders;
+    std::map<unsigned,std::pair<unsigned,bool>> serialized;
+    // Includes views and frames containing one or more serialized lists.
+    std::set<unsigned> list_buffers;
     Symbol write_integer(const Type& type,const Symbol& source,bool big) {
         need(type.is_fixed_integer() && type.bits<=width-8);
         const unsigned count=(type.bits+7)/8;
         if (source.kind==Kind::OpaqueItem) {
+            if (auto it=list_inputs.find(source.version);it!=list_inputs.end()) {
+                need(type.bits%8==0 && type==it->second.element);
+                auto key=std::pair{source.version,big && count>1};
+                auto& input=list_orders[key];
+                if (!input) {
+                    input=++serial;
+                    serialized.emplace(input,key);
+                    list_buffers.insert(input);
+                    byte_inputs.emplace(input,mul(it->second.count,number(count)));
+                }
+                auto first=mul(source.position,number(count));
+                return view_result({input,byte_inputs.at(input),std::move(first),number(1)},number(count));
+            }
             // Recover only byte-aligned words from an immutable input.
             // List slicing may change the distance between words, never
             // the significance of the bytes inside an individual word.
@@ -1591,6 +1624,17 @@ class Induction:Ring {
     bool track_words=false;
     Symbol word_item(unsigned source,const Type& type,bool big,const Poly& offset) {
         need(byte_inputs.contains(source) && type.bits%8==0);
+        if (auto it=serialized.find(source);it!=serialized.end()) {
+            auto [list,order]=it->second;
+            if (type==list_inputs.at(list).element && order==(big && type.bits>8)) {
+                auto stride=number(type.bits/8);
+                auto index=floor_polynomial(offset,stride);
+                // floor_polynomial rounds the constant coefficient. A read
+                // straddling neighboring items must not recover either one.
+                if (index && mul(*index,stride)==offset)
+                    return {Kind::OpaqueItem,{},{},{},list,std::move(*index)};
+            }
+        }
         auto& version=word_views[{source,type.bits,type.is_signed(),big && type.bits>8}];
         if (!version) version=++serial;
         return {Kind::OpaqueItem,{},{},type.bits==8?Poly{}:number(type.bits/8),version,offset};
@@ -1619,6 +1663,16 @@ class Induction:Ring {
         need(holds(offset));
         if (!holds(spare) || (!at && !holds(sub({},spare))))
             return at?Symbol{Kind::Order,add(spare,number(1))}:Symbol{Kind::Equality,spare};
+        if (list_buffers.contains(data.version) && type.bits%8==0) {
+            // Trace the entire read through slices and concatenations.
+            // A prefix can itself end in the middle of a word.
+            auto view=origin_range({data.version,data.value,offset,number(1)},number(count),phase,guard);
+            if (serialized.contains(view.source) && view.step==number(1)) {
+                auto word=word_item(view.source,type,inst.op==Op::ReadBE,view.first);
+                word.kind=Kind::OpaqueSome;
+                return word;
+            }
+        }
         // A byte-aligned word has no invalid padding. At a changing loop
         // position we can prove presence without assigning it a stable value.
         if (type.bits%8==0 && ((track_words && phase==Phase::Body) || !stable_position(offset)) &&
@@ -1740,7 +1794,9 @@ class Induction:Ring {
         if (count==view.extent && (count.empty() || (view.first.empty() && view.step==number(1))))
             return {Kind::Array,std::move(count),{},{},view.source};
         view.count=count;
-        slices.emplace(++serial,std::move(view));
+        ++serial;
+        if (list_buffers.contains(view.source)) list_buffers.insert(serial);
+        slices.emplace(serial,std::move(view));
         return {Kind::Array,std::move(count),{},{},serial};
     }
     void compose(Slice& view,const Slice& parent) {
@@ -1781,12 +1837,15 @@ class Induction:Ring {
         append.length=b.value;
         append.suffix=b.version;
         writes.emplace(++serial,std::move(append));
+        if (list_buffers.contains(a.version) || list_buffers.contains(b.version)) list_buffers.insert(serial);
         return {Kind::Array,std::move(size),{},{},serial};
     }
     // Project a selection through a join only if all its positions lie
     // on one side. Preserve the join itself for later reconstruction.
     Slice origin(const Symbol& value,Phase phase,const Symbol* guard) {
-        Slice view{value.version,value.value,{},number(1)};
+        return origin_range({value.version,value.value,{},number(1)},value.value,phase,guard);
+    }
+    Slice origin_range(Slice view,const Poly& size,Phase phase,const Symbol* guard) {
         for (;;) {
             need(fuel);
             --fuel;
@@ -1798,7 +1857,7 @@ class Induction:Ring {
             if (it==writes.end() || !it->second.suffix) return view;
             const auto& join=it->second;
             const auto& cut=join.index.value;
-            auto last=add(view.first,mul(sub(value.value,number(1)),view.step));
+            auto last=add(view.first,mul(sub(size,number(1)),view.step));
             bool reverse=view.step.begin()->second.isNegative();
             const auto& low=reverse?last:view.first;
             const auto& high=reverse?view.first:last;
@@ -2486,6 +2545,8 @@ class Induction:Ring {
                             need(a.kind==Kind::Array && a.value.empty() && list.version && !list.stride.empty());
                             auto size=mul(list.value,list.stride);
                             const auto& extent=byte_inputs.at(list.version);
+                            if (serialized.contains(list.version))
+                                need(nonnegative(sub(constant(Int::getSignedMaxValue(64)-1),size),phase,guard));
                             need(nonnegative(list.position,phase,guard) && nonnegative(size,phase,guard) &&
                                  nonnegative(sub(sub(extent,list.position),size),phase,guard));
                             put(view_result({list.version,extent,list.position,number(1)},std::move(size)));
@@ -3238,7 +3299,8 @@ class Induction:Ring {
                 s.position=want.position;
                 s.stride=want.stride;
             }
-            if (s.kind==Kind::Array && !inputs.contains(id) && !writes.contains(want.version))
+            if (s.kind==Kind::Array && !inputs.contains(id) && !writes.contains(want.version) &&
+                !list_buffers.contains(want.version))
                 s.version=want.version;
             if (guard && s.kind==Kind::Integer && want.kind==Kind::Integer &&
                 same_position(s.value,want.value,Phase::Body,guard)) s.value=want.value;
@@ -3593,7 +3655,7 @@ class Induction:Ring {
                     // Propose carrying a prior loop's summary unchanged.
                     // match_iteration validates this on every backedge.
                     auto it=writes.find(s.version);
-                    bool retained=it!=writes.end() && it->second.iteration &&
+                    bool retained=((it!=writes.end() && it->second.iteration) || list_buffers.contains(s.version)) &&
                                   s.version==b.version && s.version==c.version;
                     if (!inputs.contains(id) && !retained) s.version=++serial;
                     continue;
@@ -3855,7 +3917,8 @@ public:
                 auto n=variable(i);
                 bounds.assume(n,fuel);
                 bounds.assume(sub(constant(Int(width,maximum_list_elements)),n),fuel);
-                inputs.emplace(p.id,Symbol{Kind::List,std::move(n),{},{},++serial});
+                inputs.emplace(p.id,Symbol{Kind::List,n,{},{},++serial});
+                list_inputs.emplace(serial,ListInput{p.type.sequence_element(),std::move(n)});
                 continue;
             }
             if (check_paths && p.type.kind==TypeKind::Bytes) {

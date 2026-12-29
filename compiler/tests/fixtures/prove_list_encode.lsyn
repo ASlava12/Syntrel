@@ -1,0 +1,57 @@
+from std import iter
+
+function greeting(borrow values: List[UInt[8]]) -> Bytes:
+    requires values.length() <= 255
+    ensures result.byte_length() == 2 + values.length()
+    ensures (result[0] as UInt[64]) == 5
+    ensures (result[1] as UInt[64]) == values.length()
+    ensures iter.all(range(values.length()), i => result[2 + i] == values[i])
+    val count = values.length().try_as::[UInt[8]]().ok().value_or(0)
+    var chunks: List[Bytes] = []
+    for item in values:
+        chunks.append(item.to_be_bytes())
+    return b"\x05" + count.to_be_bytes() + b"".join(chunks)
+
+function extension(borrow values: List[UInt[32]]) -> Bytes:
+    requires values.length() <= 65535
+    ensures result.byte_length() == 4 + values.length() * 4
+    ensures result.read_be_at::[UInt[16]](0).value_or(0) == 48862
+    ensures (result.read_be_at::[UInt[16]](2).value_or(0) as UInt[64]) == values.length()
+    ensures iter.all(range(values.length()), i => result.read_be_at::[UInt[32]](4 + 4 * i).value_or(0) == values[i])
+    ensures iter.all(range(values.length()), i => result[4 + 4 * i:8 + 4 * i] == values[i].to_be_bytes())
+    val count = values.length().try_as::[UInt[16]]().ok().value_or(0)
+    var chunks: List[Bytes] = []
+    for item in values:
+        chunks.append(item.to_be_bytes())
+    return b"\xbe\xde" + count.to_be_bytes() + b"".join(chunks)
+
+function identity(borrow values: List[Int[24]]) -> List[Int[24]]:
+    ensures result == values
+    var chunks: List[Bytes] = []
+    for item in values:
+        chunks.append(item.to_le_bytes())
+    val raw = b"!" + b"".join(chunks) + b"?"
+    var out: List[Int[24]] = []
+    for i in range(values.length()):
+        val word = raw.read_le_at::[Int[24]](1 + 3 * i)
+        assert word.is_some()
+        out.append(word.value_or(0))
+    return out
+
+function window(borrow values: List[UInt[16]], first: UInt[64], stop: UInt[64]) -> Bytes:
+    requires first <= stop and stop <= values.length()
+    ensures result.byte_length() == 2 * (stop - first)
+    ensures iter.all(range(stop - first), i => result.read_le_at::[UInt[16]](2 * i).value_or(0) == values[first + i])
+    var chunks: List[Bytes] = []
+    for item in values[first:stop]:
+        chunks.append(item.to_le_bytes())
+    return b"".join(chunks)
+
+function offset(borrow values: List[UInt[32]]) -> Bytes:
+    requires values.length() <= 65535
+    ensures result.byte_length() == 2 + values.length() * 4
+    ensures iter.all(range(values.length()), i => result.read_be_at::[UInt[32]](1 + 4 * i).value_or(0) == values[i])
+    var chunks: List[Bytes] = []
+    for item in values:
+        chunks.append(item.to_be_bytes())
+    return b"!" + b"".join(chunks) + b"?"

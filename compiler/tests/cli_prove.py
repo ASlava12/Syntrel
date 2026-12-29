@@ -107,13 +107,56 @@ with tempfile.TemporaryDirectory() as work:
             out.append(words[i])
     return out
 """, "every_second", "E_COUNTEREXAMPLE", "([0, 1]): E_POSTCONDITION")
+    encoded = (Path(__file__).parent / "fixtures/prove_list_encode.lsyn").read_text()
+    for name in ("greeting", "extension", "identity", "window", "offset"):
+        check(encoded, name, "PROVED", "list bounds")
+    for name, old, new in (("greeting", "result[2 + i]", "result[1 + i]"),
+                           ("extension", "read_be_at::[UInt[32]]", "read_le_at::[UInt[32]]"),
+                           ("extension", "4 + 4 * i", "3 + 4 * i"),
+                           ("identity", "1 + 3 * i", "2 + 3 * i"),
+                           ("window", "first + i", "i"),
+                           ("offset", "1 + 4 * i", "2 + 4 * i")):
+        check(encoded.replace(old, new), name, "E_COUNTEREXAMPLE")
+    identity = encoded[encoded.index("function identity"):encoded.index("function window")]
+    for width in range(8, 65, 8):
+        for sign in ("Int", "UInt"):
+            case = identity.replace("Int[24]", f"{sign}[{width}]").replace("3 * i", f"{width // 8} * i")
+            for order, other in (("be", "le"), ("le", "be")):
+                direct = case.replace("_le_", f"_{order}_")
+                check(direct, "identity", "PROVED")
+                wrong = direct.replace(f"to_{order}_bytes", f"to_{other}_bytes")
+                check(wrong, "identity", "PROVED" if width == 8 else "E_COUNTEREXAMPLE")
+    wide = identity.replace("Int[24]", "UInt[504]").replace("3 * i", "63 * i")
+    check(wide, "identity", "E_PROOF_UNKNOWN")
+    check(wide.replace("    ensures", "    requires values.length() <= 65535\n    ensures"),
+          "identity", "PROVED")
+    # No probes reach this case. Alignment must be exact, even when the
+    # shifted read still fits because of the one-byte suffix.
+    large = identity.replace("    ensures", "    requires values.length() > 300\n    ensures")
+    check(large, "identity", "PROVED")
+    check(large.replace("1 + 3 * i", "2 + 3 * i"), "identity", "E_PROOF_UNKNOWN")
+    check(large.replace("to_le_bytes", "to_be_bytes"), "identity", "E_PROOF_UNKNOWN")
+    # The input bytes carried through the reader loop must stay the same
+    # on every backedge, including branches missed by both samples.
+    changed = identity.replace("val raw =", "var raw =").replace(
+        "        val word", "        if i == 300:\n            raw = raw[::-1]\n        val word")
+    check(changed, "identity", "E_PROOF_UNKNOWN")
+    # Constant terms of scaled differences must round toward minus infinity.
+    scaled = """from std import iter
+
+function test(n: UInt[16]) -> UInt[64]:
+    ensures iter.all(range(result), i => 3 * i + 2 < 3 * result)
+    return n as UInt[64]
+"""
+    check(scaled, "test", "PROVED")
+    check(scaled.replace("+ 2", "+ 3"), "test", "E_COUNTEREXAMPLE", "(1)")
     with tempfile.TemporaryDirectory() as output:
         # Cross-check the independently proved loops against the generated codecs.
         fixture = Path(output) / "lists.lsyn"
         standards = Path(__file__).resolve().parents[2] / "examples/protocol/standards"
         for module in ("socks.lsyn", "rtp.lsyn"):
             (fixture.parent / module).write_bytes((standards / module).read_bytes())
-        fixture.write_text("import socks\nimport rtp\n" + lists + r"""
+        fixture.write_text("import socks\nimport rtp\n" + lists + encoded[encoded.index("function greeting"):] + r"""
 @entry
 function main():
     var data = b""
@@ -122,12 +165,20 @@ function main():
         val offer = b"\x05" + tag.to_be_bytes() + data + b"\xff"
         val offered = methods(offer)
         assert offered.length() == i
+        assert greeting(offered) == offer[:2 + i]
+        assert socks.encode_Greeting(socks.Greeting(offered)) == Some(greeting(offered))
         assert socks.read_Greeting(offer) == Some((socks.Greeting(offered), 2 + i))
         assert socks.read_offer(offer).is_some() == (i > 0)
         assert socks.read_Greeting(offer[:1 + i]) == None
         data = data + tag.to_be_bytes()
     val raw = b"\xbe\xde\x00\x02\x01\x02\x03\x04\xff\xff\xff\xff!"
     val block = words(raw)
+    assert extension(block) == raw[:12]
+    assert rtp.encode_Extension(rtp.Extension(48862, block)) == Some(extension(block))
+    assert offset(block) == b"!" + raw[4:12] + b"?"
+    assert identity([]) == []
+    assert identity([-8388608, -1, 0, 8388607]) == [-8388608, -1, 0, 8388607]
+    assert window([0, 1, 258, 65535], 1, 3) == b"\x01\x00\x02\x01"
     assert roundtrip(raw, 0) == b""
     assert roundtrip(raw, 1) == raw[4:8]
     assert roundtrip(raw, 2) == raw[4:12]

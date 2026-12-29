@@ -2214,6 +2214,27 @@ function roundtrip(borrow data: Bytes, count: UInt[16]) -> Bytes:
 с разными байтами достаточно, чтобы увидеть ошибку.
 [Как проверяется связь списка с буфером](../implementation.md#проверка-байтов-списка-adr-996).
 
+### Как проверить сериализацию списка
+
+Начните со списка чисел. Сохраните пример в `pack.lsyn` и запустите
+`syntrel prove pack.lsyn pack`.
+
+```syntrel
+from std import iter
+
+function pack(borrow values: List[UInt[16]]) -> Bytes:
+    ensures result.byte_length() == 2 * values.length()
+    ensures iter.all(range(values.length()), i => result.read_be_at::[UInt[16]](2 * i).value_or(0) == values[i])
+    var chunks: List[Bytes] = []
+    for item in values:
+        chunks.append(item.to_be_bytes())
+    return b"".join(chunks)
+```
+
+Первое условие задаёт размер. Второе проверяет каждое слово на своём месте.
+Замените `to_be_bytes` на `to_le_bytes`. Уже на списке `[1]` чтение вернёт
+256. [Как проверяются границы слов](../implementation.md#проверка-сериализации-списка-adr-997).
+
 ### Как проверить две маски
 
 В `lanes.lsyn` первая маска оставляет второй и четвёртый байты,
