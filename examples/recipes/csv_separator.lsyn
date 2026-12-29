@@ -1,0 +1,9 @@
+# std.csv.separator
+# таблица tsv табуляция разделитель точка с запятой custom delimiter tab separated values semicolon
+
+from std import csv
+
+val table = csv.decode("id\tname\n007\ttea, coffee", separator = csv.TAB)?
+assert csv.encode(table, csv.SEMICOLON)? == "id;name\r\n007;tea, coffee\r\n"
+val pipe = csv.separator("|")?
+assert csv.decode("a|\"b|c\"", separator = pipe)? == [["a", "b|c"]]

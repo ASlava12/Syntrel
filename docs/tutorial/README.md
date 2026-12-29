@@ -4657,6 +4657,30 @@ with val source = files.chunks("products.csv"):
 
 Запустите [преобразователь CSV в JSON Lines](../../examples/protocol/csv_to_json.lsyn) или получите автономный пример командой `syntrel find --example std.csv.rows`.
 
+### Как читать таблицы с табуляцией и точкой с запятой
+
+Если в файле цены записаны с десятичной запятой, поля часто разделяют точкой с запятой. Выберите `csv.SEMICOLON` при чтении. Чтобы сохранить те же значения в таблице с табуляцией, передайте `csv.TAB` при записи.
+
+```syntrel
+from std import csv
+
+val table = csv.decode("id;price\n007;12,50", separator = csv.SEMICOLON)?
+assert table[1] == ["007", "12,50"]
+val tsv = csv.encode(table, separator = csv.TAB)?
+assert tsv == "id\tprice\r\n007\t12,50\r\n"
+
+val pipe = csv.separator("|")?
+assert csv.decode("a|b", separator = pipe)? == [["a", "b"]]
+```
+
+Для потока используйте `csv.rows(separator = csv.TAB)`. Правила кавычек остаются теми же, что и у CSV. Если табуляция встретится внутри поля, `csv.encode_row(fields, separator = csv.TAB)` заключит это поле в кавычки.
+
+Для другого разделителя вызовите `csv.separator(value)?` один раз. Подходит один символ Unicode, кроме двойной кавычки, CR и LF. Без параметров используется `csv.COMMA`. Преобразователь из предыдущего примера принимает разделитель первым аргументом.
+
+```sh
+printf 'id;price\n007;12,50\n' | syntrel start examples/protocol/csv_to_json.lsyn ';'
+```
+
 ### Как прочитать массив строк из JSON
 
 Допустим, один тег может содержать запятую. Если просто разделить строку по запятым, тег «чай, кофе» распадётся на два. В JSON границы строк заданы кавычками. Попробуйте [json_tags.lsyn](examples/json_tags.lsyn) в каталоге учебных примеров.

@@ -1,8 +1,12 @@
 from std import csv, json
 
 @entry
-function main() -> Result[Unit]:
-    var rows = csv.rows()
+function main(args: List[Text]) -> Result[Unit]:
+    val sep = if args.is_empty():
+        csv.COMMA
+    else:
+        csv.separator(args[0])?
+    var rows = csv.rows(separator = sep)
     with val source = stdin.chunks():
         while true:
             match rows.read(inout source):

@@ -1,6 +1,32 @@
 module std.csv
 from std import reader, text
 
+public enum SeparatorError:
+    ExpectedSingleCharacter
+    Reserved
+
+public struct Separator:
+    module value: Text
+    module wire: Bytes
+    module markers: Bytes
+
+function make_separator(value: Text) -> Separator:
+    val wire = value.encode_utf8()
+    return Separator(value, wire, b"\"\r\n" + wire[:1])
+
+public const COMMA = make_separator(",")
+public const TAB = make_separator("\t")
+public const SEMICOLON = make_separator(";")
+
+## Validate once and reuse for reading and writing. One Unicode scalar, excluding quote, CR and LF.
+public function separator(value: Text) -> Result[Separator, SeparatorError]:
+    effects []
+    if value.scalar_length() != 1:
+        return Err(SeparatorError.ExpectedSingleCharacter)
+    if value == "\"" or value == "\r" or value == "\n":
+        return Err(SeparatorError.Reserved)
+    return Ok(make_separator(value))
+
 public enum Error:
     UnexpectedQuote(offset: UInt[64])
     AfterQuote(offset: UInt[64])
@@ -22,6 +48,8 @@ enum Phase:
 
 public struct Rows:
     module limit: UInt[64]
+    module separator: Separator
+    module var matched: UInt[64] = 0
     module var chunk: Bytes = b""
     module var offset: UInt[64] = 0
     module var number: UInt[64] = 1
@@ -32,9 +60,9 @@ public struct Rows:
     module var eof: Bool = false
     module var failure: Option[Error] = None
 
-## Read comma-separated UTF-8 records. The per-record byte limit includes LF or CRLF.
-public function rows(max_bytes: UInt[64] = ~0) -> Rows:
-    return Rows(max_bytes)
+## Read UTF-8 records, separated into fields by comma by default. The per-record byte limit includes LF or CRLF.
+public function rows(max_bytes: UInt[64] = ~0, separator: Separator = COMMA) -> Rows:
+    return Rows(max_bytes, separator)
 
 function end_field(inout cursor: Rows) -> Result[Unit, Error]:
     val field = cursor.fields.length() + 1
@@ -51,23 +79,42 @@ function end_row(inout cursor: Rows) -> List[Text]:
     cursor.size = 0
     return fields
 
+# A partial match is field data unless it follows a closing quote.
+function flush_prefix(inout cursor: Rows) -> Result[Unit, Error]:
+    if cursor.phase == Phase.Closed:
+        return Err(Error.AfterQuote(cursor.size - cursor.matched))
+    cursor.pending.append(cursor.separator.wire[:cursor.matched])
+    cursor.matched = 0
+    cursor.phase = Phase.Bare
+    return Ok(())
+
 # Consume contiguous spans. Only syntax bytes require individual transitions.
 function scan(inout cursor: Rows) -> Result[Option[List[Text]], Error]:
     val data = cursor.chunk
     val size = data.byte_length()
+    val wire = cursor.separator.wire
     while cursor.offset < size:
         if cursor.size == cursor.limit:
             return Err(Error.TooLong(cursor.size))
         val i = cursor.offset
         val byte = data[i]
         val pos = cursor.size
+        # Continuation bytes cannot begin another scalar. On mismatch, process
+        # the current byte normally after flushing the previously matched bytes.
+        if cursor.matched > 0 and byte != wire[cursor.matched]:
+            flush_prefix(inout cursor)?
         cursor.offset += 1
         cursor.size += 1
         if cursor.phase == Phase.CR:
             if byte != 10:
                 return Err(Error.ExpectedLF(pos))
             return Ok(Some(end_row(inout cursor)))
-        if byte == 34:
+        if cursor.phase != Phase.Quoted and byte == wire[cursor.matched]:
+            cursor.matched += 1
+            if cursor.matched == wire.byte_length():
+                cursor.matched = 0
+                end_field(inout cursor)?
+        elif byte == 34:
             if cursor.phase == Phase.Bare:
                 return Err(Error.UnexpectedQuote(pos))
             if cursor.phase == Phase.Quoted:
@@ -76,7 +123,7 @@ function scan(inout cursor: Rows) -> Result[Option[List[Text]], Error]:
                 if cursor.phase == Phase.Closed:
                     cursor.pending.append(b"\"")
                 cursor.phase = Phase.Quoted
-        elif cursor.phase != Phase.Quoted and (byte == 44 or byte == 13 or byte == 10):
+        elif cursor.phase != Phase.Quoted and (byte == 13 or byte == 10):
             end_field(inout cursor)?
             if byte == 10:
                 return Ok(Some(end_row(inout cursor)))
@@ -93,7 +140,7 @@ function scan(inout cursor: Rows) -> Result[Option[List[Text]], Error]:
             val markers = if cursor.phase == Phase.Quoted:
                 b"\""
             else:
-                b"\",\r\n"
+                cursor.separator.markers
             val next = data.find_any(markers, i + 1, stop).value_or(stop)
             cursor.pending.append(data[i:next])
             cursor.offset = next
@@ -102,6 +149,8 @@ function scan(inout cursor: Rows) -> Result[Option[List[Text]], Error]:
                 cursor.phase = Phase.Bare
     if not cursor.eof or cursor.size == 0:
         return Ok(None)
+    if cursor.matched > 0:
+        flush_prefix(inout cursor)?
     if cursor.phase == Phase.Quoted:
         return Err(Error.UnclosedQuote(cursor.size))
     if cursor.phase == Phase.CR:
@@ -136,10 +185,10 @@ extend Rows:
                         return Ok(None)
 
 ## Decode a complete table with the same grammar as the streaming cursor.
-public function decode(value: Text, max_bytes: UInt[64] = ~0) -> Result[List[List[Text]], ReadError[Unit]]:
+public function decode(value: Text, max_bytes: UInt[64] = ~0, separator: Separator = COMMA) -> Result[List[List[Text]], ReadError[Unit]]:
     effects []
     var source = reader.ChunkInput([value.encode_utf8()])
-    var cursor = rows(max_bytes)
+    var cursor = rows(max_bytes, separator)
     var table: List[List[Text]] = []
     for fields from cursor.read(inout source)?:
         table.append(fields)
@@ -149,24 +198,24 @@ public enum WriteError:
     EmptyRow
 
 ## Emit one record including CRLF. Quote empty fields to distinguish them from blank lines.
-public function encode_row(fields: List[Text]) -> Result[Text, WriteError]:
+public function encode_row(fields: List[Text], separator: Separator = COMMA) -> Result[Text, WriteError]:
     effects []
     if fields.is_empty():
         return Err(WriteError.EmptyRow)
     var parts: List[Text] = []
     for value in fields:
-        if value.is_empty() or value.encode_utf8().find_any(b"\",\r\n").is_some():
+        if value.is_empty() or value.encode_utf8().find_any(b"\"\r\n").is_some() or value.find_byte_offset(separator.value, 0).is_some():
             var pieces: List[Text] = []
             for part in text.split(value, "\""):
                 pieces.append(part)
             parts.append("\"" + "\"\"".join(pieces) + "\"")
         else:
             parts.append(value)
-    return Ok(",".join(parts) + "\r\n")
+    return Ok(separator.value.join(parts) + "\r\n")
 
-public function encode(table: List[List[Text]]) -> Result[Text, WriteError]:
+public function encode(table: List[List[Text]], separator: Separator = COMMA) -> Result[Text, WriteError]:
     effects []
     var parts: List[Text] = []
     for fields in table:
-        parts.append(encode_row(fields)?)
+        parts.append(encode_row(fields, separator)?)
     return Ok("".join(parts))

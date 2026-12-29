@@ -1,9 +1,13 @@
 from std import csv
 
 @entry
-function main() -> Result[Unit]:
-    var rows = csv.rows()
+function main(args: List[Text]) -> Result[Unit]:
+    val sep = if args.is_empty():
+        csv.COMMA
+    else:
+        csv.separator(args[0])?
+    var rows = csv.rows(separator = sep)
     with val source = stdin.chunks(7):
         for fields from rows.read(inout source)?:
-            stdout.write_bytes(csv.encode_row(fields)?.encode_utf8())?
+            stdout.write_bytes(csv.encode_row(fields, sep)?.encode_utf8())?
     return Ok(())

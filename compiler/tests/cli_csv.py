@@ -28,17 +28,32 @@ with tempfile.TemporaryDirectory() as work:
     for _ in range(250):
         table.append(["".join(rng.choices('ab \t",\r\n雪я🌳', k=rng.randrange(24)))
                       for _ in range(rng.randrange(1, 7))])
-    data = io.StringIO(newline="")
-    csv.writer(data).writerows(table)
-    raw = data.getvalue().encode()
+    samples = []
+    for sep in (",", ";", "\t", "|", "я", "⊞", "🌳"):
+        data = io.StringIO(newline="")
+        records = [*table, [sep, "🌲", f"L{sep}R", "⊢", "🌴"]]
+        csv.writer(data, delimiter=sep).writerows(records)
+        samples.append((sep, records, data.getvalue().encode()))
     for cmd in modes(example, app):
-        result = subprocess.run(cmd, input=raw, capture_output=True, check=True, timeout=30)
-        assert [json.loads(row) for row in result.stdout.split(b"\n")[:-1]] == table, cmd
+        for sep, expected, raw in samples:
+            args = cmd if sep == "," else [*cmd, sep]
+            result = subprocess.run(args, input=raw, capture_output=True, check=True, timeout=30)
+            assert [json.loads(row) for row in result.stdout.split(b"\n")[:-1]] == expected, args
         bad = subprocess.run(cmd, input=b'1,ok\n2,"oops\n3,x', capture_output=True, timeout=10)
         assert bad.returncode == 1 and bad.stdout == b'["1","ok"]\n' and b"CSV row 2" in bad.stderr and b"UnclosedQuote" in bad.stderr, bad
+        invalid = subprocess.run([*cmd, "ab"], input=b"x,y", capture_output=True, timeout=10)
+        assert invalid.returncode == 1 and not invalid.stdout and b"ExpectedSingleCharacter" in invalid.stderr, invalid
     for cmd in modes(fixtures / "csv_roundtrip.lsyn", app):
-        result = subprocess.run(cmd, input=raw, capture_output=True, check=True, timeout=30)
-        assert list(csv.reader(io.StringIO(result.stdout.decode(), newline=""), strict=True)) == table, cmd
+        for sep, expected, raw in samples:
+            args = cmd if sep == "," else [*cmd, sep]
+            result = subprocess.run(args, input=raw, capture_output=True, check=True, timeout=30)
+            parsed = csv.reader(io.StringIO(result.stdout.decode(), newline=""), delimiter=sep, strict=True)
+            assert list(parsed) == expected, args
+
+    reject = Path(work) / "reject.lsyn"
+    reject.write_text('from std import csv\nval bad = csv.Separator("", b"", b"")\n')
+    out = subprocess.run([cli, "check", reject], capture_output=True, timeout=10)
+    assert out.returncode == 1 and b"E_VISIBILITY" in out.stderr, out
 
     # More than a MiB of data, with each record below the active blob limits.
     flags = ["--blob-bytes", "1024", "--blob-live-bytes", "16384"]

@@ -2,6 +2,8 @@ from std import csv, reader
 from std.csv import Error, ReadError
 
 struct Feed:
+    first: Bytes = b"1,\"a\""
+    second: Bytes = b"\"b\"\r\nx,\xff\n"
     var calls: Int = 0
 
 extend Feed:
@@ -9,11 +11,11 @@ extend Feed:
         self.calls += 1
         match self.calls:
             case 1:
-                return Some(Ok(b"1,\"a\""))
+                return Some(Ok(self.first))
             case 2:
                 return Some(Err("pause"))
             case 3:
-                return Some(Ok(b"\"b\"\r\nx,\xff\n"))
+                return Some(Ok(self.second))
             case _:
                 return None
 
@@ -27,8 +29,42 @@ function rejects(raw: Text, reason: Error) -> Result[Unit]:
             assert rows.read(inout source) == Err(ReadError::[Unit].Invalid(2, reason))
     return Ok(())
 
+function separators() -> Result[Unit]:
+    for value in ["", "ab", "é"]:
+        assert csv.separator(value) == Err(csv.SeparatorError.ExpectedSingleCharacter)
+    for value in ["\"", "\r", "\n"]:
+        assert csv.separator(value) == Err(csv.SeparatorError.Reserved)
+    assert csv.separator(",")? == csv.COMMA
+    assert csv.separator(";")? == csv.SEMICOLON
+    assert csv.separator("\t")? == csv.TAB
+    assert csv.encode_row(["x,y", "a;b"], csv.SEMICOLON)? == "x,y;\"a;b\"\r\n"
+    assert csv.decode("a\t\"b\tc\"\td\n", separator = csv.TAB)? == [["a", "b\tc", "d"]]
+    val sep = csv.separator("🌳")?
+    val fields = ["🌲", "🌳", "🌴", "", "x,y"]
+    val wire = "🌲🌳\"🌳\"🌳🌴🌳🌳x,y\r\n".encode_utf8()
+    for i in range(0 as UInt[64], wire.byte_length() + 1):
+        for j in range(i, wire.byte_length() + 1):
+            var source = reader.ChunkInput([wire[:i], wire[i:j], b"", wire[j:]])
+            var rows = csv.rows(separator = sep)
+            assert rows.read(inout source)? == Some(fields)
+            assert rows.read(inout source)? == None
+    assert csv.decode(csv.encode([fields], sep)?, separator = sep)? == [fields]
+    assert csv.decode("🌳", 4, sep)? == [["", ""]]
+    assert csv.decode("🌳", 3, sep) == Err(ReadError::[Unit].Invalid(1, Error.TooLong(3)))
+    assert csv.decode("\"a\"🌲", separator = sep) == Err(ReadError::[Unit].Invalid(1, Error.AfterQuote(3)))
+    val prefix = "🌳".encode_utf8()[:3]
+    var broken = reader.ChunkInput([prefix])
+    var truncated = csv.rows(separator = sep)
+    assert truncated.read(inout broken) == Err(ReadError::[Unit].Invalid(1, Error.Encoding(1, EncodingError.InvalidUtf8(0))))
+    var paused = Feed(prefix, wire[3:])
+    var cursor = csv.rows(separator = sep)
+    assert cursor.read(inout paused) == Err(ReadError::[Text].Source("pause"))
+    assert cursor.read(inout paused)? == Some(fields)
+    return Ok(())
+
 @entry
 function main() -> Result[Unit]:
+    separators()?
     val table = [["a", "雪🌳", "x\"y", "x\r\ny", ""], ["", ""], ["last"]]
     val wire = "a,雪🌳,\"x\"\"y\",\"x\r\ny\",\r\n,\nlast".encode_utf8()
     for i in range(0 as UInt[64], wire.byte_length() + 1):
