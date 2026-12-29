@@ -27,7 +27,7 @@ def verify(package):
         for arch in archs:
             symbols = run("nm", "-arch", arch, "-gUj", binary).splitlines()
             expected = {"_" + name + "_call", "_" + name + "_limited"}
-            if name in ("BatchCore", "WordsCore", "UpdateCore",
+            if name in ("AppendCore", "RepeatCore", "RowsCore", "MatrixCore", "BatchCore", "WordsCore", "UpdateCore",
                         "PickCore", "InspectCore", "TransferCore", "RequiredCore", "DecodeCore", "MaybeCore", "CheckCore", "LookupCore",
                         "BlobCore", "EchoCore", "TextCore", "FrameCore"):
                 expected.update("_OBJC_" + kind + "_$_SYN" + name + "Outcome" for kind in ("CLASS", "METACLASS"))
@@ -51,6 +51,10 @@ with tempfile.TemporaryDirectory(prefix="iOS Syntrel ") as directory:
     work = Path(directory)
     paths = []
     for name, src, entry in [
+        ("AppendCore", numbers, "append_row"),
+        ("RepeatCore", numbers, "repeat_rows"),
+        ("RowsCore", numbers, "rows"),
+        ("MatrixCore", examples / "working/indexed_updates.lsyn", "replace_cell"),
         ("BatchCore", numbers, "batch"), ("WordsCore", numbers, "words"),
         ("UpdateCore", examples / "working/access.lsyn", "update"),
         ("InspectCore", examples / "working/text_bytes.lsyn", "inspect"),

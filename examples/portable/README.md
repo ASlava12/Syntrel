@@ -100,7 +100,7 @@ if (sum.status == MathCore.OK) println(sum.value)
 python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emulator-5554
 ```
 
-Без `--emulator` тест собирает 21 AAR, проверяет четыре архитектуры
+Без `--emulator` тест собирает 25 AAR, проверяет четыре архитектуры
 в каждом архиве и компилирует Java-клиент без обращения к устройствам.
 Как и в iOS, доступны вычислительные функции без консоли, файлов,
 задач, запуска процессов и TCP. Долгие вызовы выполняйте вне потока UI.
@@ -230,8 +230,59 @@ precondition(result.field_1 == 0)
 данных также распространяются на элементы коллекций.
 
 Коллекция может быть полем структуры, записи или кортежа. Можно
-использовать её в ветке Result или Option. Вложенные коллекции
-и коллекции структур пока требуют вызова через буферы.
+использовать её в ветке Result или Option. Коллекции структур пока
+требуют вызова через буферы.
+
+### Вложенные коллекции
+
+Можно сочетать List и Array. Например, `List[List[Text]]` принимает строки
+разной длины, включая пустые. В `Array[List[Bytes], 2]` нужны ровно два
+списка байтовых массивов. В `List[Array[UInt[16], 2]]` каждая строка
+должна содержать два числа.
+
+[Функция replace_cell](../working/indexed_updates.lsyn) меняет одну ячейку
+матрицы `Array[Array[UInt[8], 2], 2]`. Выберите команду для своей платформы.
+
+```sh
+# Android
+syntrel build-aar examples/working/indexed_updates.lsyn replace_cell MatrixCore.aar
+# iOS
+syntrel build-xcframework examples/working/indexed_updates.lsyn replace_cell MatrixCore.xcframework
+```
+
+```kotlin
+import org.syntrel.MatrixCore
+
+val grid = arrayOf(intArrayOf(0, 1), intArrayOf(255, 254))
+val result = MatrixCore.evaluate(grid, 1, 0, 7)
+check(result.status == MatrixCore.OK && grid[1][0] == 255)
+println(result.value.contentDeepToString())
+```
+
+```swift
+import Foundation
+import MatrixCore
+
+let grid: [[NSNumber]] = [[0, 1], [255, 254]]
+let result = MatrixCoreOutcome.evaluate(grid, 1, 0, 7)
+precondition(result.status == MatrixCore_OK && grid[1][0] == 255)
+precondition(result.value == [[0, 1], [7, 254]])
+```
+
+Проверяется длина каждого ряда и диапазон каждого элемента. На входе
+и выходе независимо учитывается общее число элементов вложенных коллекций,
+включая сами ряды. В примере расходуется 6 единиц, две строки и четыре
+числа. Лимит по умолчанию составляет 524 288 единиц. Он ограничивает
+память клиента, даже если исходные строки используют одно хранилище
+в Syntrel. При превышении лимита на выходе возвращается `OUTPUT_SIZE`.
+Для обработки более крупных данных можно воспользоваться вызовом
+через буферы.
+
+У среды выполнения есть отдельный лимит памяти списков. Например,
+32 768 рядов по 15 чисел UInt[8] укладываются в бюджет клиента, но
+в Syntrel для них требуется больше стандартных 16 МиБ с учётом
+служебных данных. В таком случае статус вызова равен `LIST_MEMORY`.
+Разбейте входные данные на меньшие части.
 
 ### Структуры, записи и кортежи
 

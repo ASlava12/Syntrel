@@ -1,3 +1,7 @@
+import AppendCore
+import RepeatCore
+import RowsCore
+import MatrixCore
 import BatchCore
 import WordsCore
 import UpdateCore
@@ -22,6 +26,28 @@ import FloatCore
 import MixedCore
 import ReadyCore
 
+let fits = RepeatCoreOutcome.evaluate([NSNumber](repeating: 0, count: 50000))
+precondition(fits.status == RepeatCore_OK && fits.value?.count == 8 && fits.value?[7].count == 50000)
+let excess = RepeatCoreOutcome.evaluate([NSNumber](repeating: 0, count: 65536))
+precondition(excess.status == RepeatCore_LIST_MEMORY && excess.value == nil)
+let packedRow = [NSNumber](repeating: 0, count: 15)
+let rowsAtLimit = [[NSNumber]](repeating: packedRow, count: 32768)
+precondition(AppendCoreOutcome.evaluate(rowsAtLimit, true).status == AppendCore_LIST_MEMORY)
+precondition(AppendCoreOutcome.evaluate(rowsAtLimit + [packedRow], false).status == AppendCore_BAD_ARGUMENT)
+precondition(AppendCoreOutcome.evaluate([packedRow, packedRow], true).value?.count == 3)
+let grid: [[NSNumber]] = [[0, 1], [255, 254]]
+let cell = MatrixCoreOutcome.evaluate(grid, 1, 0, 7)
+precondition(cell.status == MatrixCore_OK && cell.value == [[0, 1], [7, 254]] && grid[1][0] == 255)
+for invalid: [[NSNumber]] in [[[0, 1]], [[0], [2, 3]], [[0, 1], [2, 256]]] {
+    precondition(MatrixCoreOutcome.evaluate(invalid, 1, 0, 7).status == MatrixCore_BAD_ARGUMENT)
+}
+let labels = [[], ["Я\0🌍", ""], [String(repeating: "Я", count: 8193)]]
+let blocks = [[], [Data(), Data([255, 0, 4])]]
+let sizes: [[NSNumber]] = [[0, 65535], [1, 2], [3, 4]]
+let rows = RowsCoreOutcome.evaluate(labels, blocks, sizes, UInt32.max)
+precondition(rows.status == RowsCore_OK && rows.field_tail == UInt32.max)
+precondition(rows.field_names == labels && rows.field_data == blocks && rows.field_sizes == sizes)
+precondition(RowsCoreOutcome.evaluate([], blocks, [], 0).field_names == [])
 let words: [NSNumber] = [0, 32768, 65535]
 precondition(WordsCoreOutcome.evaluate(words).value == words)
 for invalid: [NSNumber] in [[0, 1], [0, 1, 2, 3], [0, 1, -1], [0, 1, 65536], [0, 1, 1.5]] {

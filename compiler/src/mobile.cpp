@@ -134,7 +134,7 @@ void package_android(const VerifiedModule& module,std::string_view entry,const f
         <<"  public static final int OK="<<SYNTREL_OK<<", OVERFLOW="<<SYNTREL_OVERFLOW
         <<", STEP_LIMIT="<<SYNTREL_STEP_LIMIT<<", DEPTH_LIMIT="<<SYNTREL_DEPTH_LIMIT
         <<", BAD_ARGUMENT="<<SYNTREL_BAD_ARGUMENT<<", OUTPUT_SIZE="<<SYNTREL_OUTPUT_SIZE
-        <<", STACK_LIMIT="<<SYNTREL_STACK_LIMIT<<";\n"
+        <<", LIST_MEMORY="<<SYNTREL_LIST_MEMORY<<", STACK_LIMIT="<<SYNTREL_STACK_LIMIT<<";\n"
         <<"  public static native int call(byte[] input, byte[] output);\n"
         <<"  public static native int limited(byte[] input, byte[] output, long steps, long depth, int[] site);\n"
         <<java_binding(abi,name)<<"}\n";
@@ -162,7 +162,7 @@ void metadata(const fs::path& dir,const std::string& name,bool simulator,const N
           <<"enum { "<<name<<"_OK = "<<SYNTREL_OK<<", "<<name<<"_OVERFLOW = "<<SYNTREL_OVERFLOW
           <<", "<<name<<"_STEP_LIMIT = "<<SYNTREL_STEP_LIMIT<<", "<<name<<"_DEPTH_LIMIT = "<<SYNTREL_DEPTH_LIMIT
           <<", "<<name<<"_BAD_ARGUMENT = "<<SYNTREL_BAD_ARGUMENT<<", "<<name<<"_OUTPUT_SIZE = "<<SYNTREL_OUTPUT_SIZE
-          <<", "<<name<<"_STACK_LIMIT = "<<SYNTREL_STACK_LIMIT<<" };\n"
+          <<", "<<name<<"_LIST_MEMORY = "<<SYNTREL_LIST_MEMORY<<", "<<name<<"_STACK_LIMIT = "<<SYNTREL_STACK_LIMIT<<" };\n"
           <<"/* Disjoint buffers, packed little-endian values. Output unchanged on error. */\n";
     for (bool limited:{false,true}) {
         header<<"int32_t "<<name<<(limited?"_limited":"_call")

@@ -1,3 +1,7 @@
+import org.syntrel.AppendCore;
+import org.syntrel.RepeatCore;
+import org.syntrel.RowsCore;
+import org.syntrel.MatrixCore;
 import org.syntrel.BatchCore;
 import org.syntrel.WordsCore;
 import org.syntrel.UpdateCore;
@@ -28,6 +32,37 @@ public class Check {
     }
 
     public static void main(String[] args) {
+        RepeatCore.Outcome fits = RepeatCore.evaluate(new int[50000]);
+        check(fits.status == RepeatCore.OK && fits.value.length == 8 && fits.value[7].length == 50000);
+        RepeatCore.Outcome excess = RepeatCore.evaluate(new int[65536]);
+        check(excess.status == RepeatCore.LIST_MEMORY && excess.value == null);
+        int[][] rowsAtLimit = new int[32768][15];
+        check(AppendCore.evaluate(rowsAtLimit, true).status == AppendCore.LIST_MEMORY);
+        int[][] tooMany = Arrays.copyOf(rowsAtLimit, 32769);
+        tooMany[32768] = new int[15];
+        try {
+            AppendCore.evaluate(tooMany, false);
+            throw new AssertionError("nested input budget ignored");
+        } catch (IllegalArgumentException expected) {}
+        check(AppendCore.evaluate(new int[2][15], true).value.length == 3);
+        int[][] grid = {{0, 1}, {255, 254}};
+        MatrixCore.Outcome cell = MatrixCore.evaluate(grid, 1, 0, 7);
+        check(cell.status == MatrixCore.OK && grid[1][0] == 255);
+        check(Arrays.deepEquals(cell.value, new int[][]{{0, 1}, {7, 254}}));
+        for (int[][] invalid : new int[][][]{{{0, 1}}, {{0, 1}, null}, {{0}, {2, 3}}, {{0, 1}, {2, 256}}}) {
+            try {
+                MatrixCore.evaluate(invalid, 1, 0, 7);
+                throw new AssertionError("invalid matrix");
+            } catch (IllegalArgumentException expected) {}
+        }
+        String[][] labels = {{}, {"Я\0🌍", ""}, {new String(new char[8193])}};
+        byte[][][] blocks = {{}, {{}, {-1, 0, 4}}};
+        int[][] sizes = {{0, 65535}, {1, 2}, {3, 4}};
+        RowsCore.Outcome rows = RowsCore.evaluate(labels, blocks, sizes, 4294967295L);
+        check(rows.status == RowsCore.OK && rows.field_tail == 4294967295L);
+        check(Arrays.deepEquals(rows.field_names, labels) && Arrays.deepEquals(rows.field_data, blocks));
+        check(Arrays.deepEquals(rows.field_sizes, sizes));
+        check(RowsCore.evaluate(new String[0][], blocks, new int[0][], 0).field_names.length == 0);
         int[] words = {0, 32768, 65535};
         check(Arrays.equals(WordsCore.evaluate(words).value, words));
         for (int[] invalid : new int[][]{{0,1},{0,1,2,3},{0,1,-1},{0,1,65536}}) {

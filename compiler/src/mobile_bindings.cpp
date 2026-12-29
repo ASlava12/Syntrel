@@ -5,6 +5,16 @@
 
 namespace lang::detail {
 namespace {
+// Even empty rows need a host array. Bound the total number of nested
+// slots separately from the packed bytes, using the list runtime policy.
+constexpr auto nested_slots=ExecutionLimits{}.list_live_bytes/list_logical_slot_base_charge;
+
+const Type& innermost(const Type& type) {
+    auto* current=&type;
+    while (current->is_collection()) current=&current->elements[0];
+    return *current;
+}
+
 struct BindingType {
     std::string c,java;
     const char* buffer; // ByteBuffer accessor suffix
@@ -16,11 +26,12 @@ BindingType binding_type(const Type& type) {
     case TypeKind::List:
     case TypeKind::Array: {
         const auto& item=type.elements[0];
-        if (item.is_collection() || type.extent>default_list_elements) return {};
+        if (type.extent>default_list_elements) return {};
         const auto element=binding_type(item);
         if (!element.bytes) return {};
+        if (type.is_array() && type.extent>ExecutionLimits{}.list_live_bytes/element.bytes) return {};
         const auto size=type.is_list()?8u:std::max(1u,type.extent*element.bytes);
-        return {"NSArray<"+(item.is_blob()?element.c:"NSNumber *")+"> *",element.java+"[]",nullptr,size};
+        return {"NSArray<"+(item.is_blob() || item.is_collection()?element.c:"NSNumber *")+"> *",element.java+"[]",nullptr,size};
     }
     case TypeKind::Text: return {"NSString *","java.lang.String",nullptr,8};
     case TypeKind::Bytes: return {"NSData *","byte[]",nullptr,8};
@@ -99,23 +110,34 @@ struct ReturnLayout {
     bool option{},result{},tag{};
     std::vector<Member> fields;
     unsigned minimum{},capacity{},blobs{},lists{};
+    bool nested_lists{};
     void account(const Type& type) {
         if (type.is_collection()) {
+            if (type.is_array() && !type.extent) return;
             lists+=type.is_list();
-            if (type.elements[0].is_blob())
+            if (type.elements[0].is_collection()) {
+                // A list of rows can carry many inner counts and any
+                // fixed stride. Use the same aggregate cap as the writer.
+                const Type* row=&type;
+                while (row->is_collection()) {
+                    if (row->is_list()) nested_lists=true;
+                    row=&row->elements[0];
+                }
+                if (row->is_blob()) blobs+=2;
+            } else if (type.elements[0].is_blob())
                 blobs+=type.is_list()?2:std::min(2u,type.extent);
         } else blobs+=type.is_blob();
     }
     bool sum() const { return option || result; }
     unsigned offset() const { return sum()?4:unsigned(tag); }
     unsigned error_offset() const { return cases?8:4; }
-    bool dynamic() const { return blobs || lists; }
+    bool dynamic() const { return blobs || lists || nested_lists; }
     unsigned initial() const { return dynamic()?4096:capacity; }
     unsigned maximum() const {
         // Several fields can share storage in Syntrel but require separate
         // wire copies. Bound the automatic retry by the live payload budget.
         constexpr ExecutionLimits limits{};
-        const auto list_bytes=std::min(limits.list_live_bytes,lists*limits.list_elements*8);
+        const auto list_bytes=nested_lists?limits.list_live_bytes:std::min(limits.list_live_bytes,lists*limits.list_elements*8);
         return capacity+list_bytes+(blobs>1?limits.blob_live_bytes:blobs*default_blob_bytes);
     }
 };
@@ -233,6 +255,37 @@ void java_read(std::ostringstream& decode,const Type* type,const std::string& fi
     if (advance) decode<<"        "<<offset<<" += "<<leaf.bytes<<(type->is_blob()?" + (int)length":"")<<";\n";
 }
 
+std::string java_array(const std::string& type,const std::string& count) {
+    auto dim=type.find('[');
+    return "new "+type.substr(0,dim)+"[(int)"+count+"]"+type.substr(dim+2);
+}
+
+void java_rows(std::ostringstream& decode,const Type& type,const std::string& field,
+               unsigned depth,bool nested) {
+    const auto& item=type.elements[0];
+    const auto element=binding_type(item);
+    const auto count="count"+std::to_string(depth),index="j"+std::to_string(depth);
+    if (type.is_list()) {
+        decode<<"        if (pos > output.length - 8) throw new java.lang.IllegalStateException(\"truncated list count\");\n"
+              <<"        long "<<count<<" = bytes.getLong(pos); pos += 8;\n"
+              <<"        if ("<<count<<" < 0 || "<<count<<" > "<<default_list_elements
+              <<") throw new java.lang.IllegalStateException(\"invalid list count\");\n";
+    } else {
+        decode<<"        int "<<count<<" = "<<type.extent<<";\n";
+        if (!type.extent) decode<<"        if (bytes.get(pos++) != 0) throw new java.lang.IllegalStateException(\"invalid array marker\");\n";
+    }
+    decode<<"        if ("<<count<<" > (output.length - pos) / "<<element.bytes
+          <<") throw new java.lang.IllegalStateException(\"truncated collection\");\n";
+    if (nested)
+        decode<<"        if ((slots -= "<<count<<") < 0) throw new java.nio.BufferOverflowException();\n";
+    decode<<"        "<<field<<" = "<<java_array(binding_type(type).java,count)<<";\n"
+          <<"        for (int "<<index<<"=0; "<<index<<"<"<<count<<"; ++"<<index<<") {\n";
+    const auto child=field+"["+index+"]";
+    if (item.is_collection()) java_rows(decode,item,child,depth+1,true);
+    else java_read(decode,&item,child,"pos",true);
+    decode<<"        }\n";
+}
+
 void java_field(std::ostringstream& fields,std::ostringstream& decode,const Type* type,
                 const char* field,unsigned start,const char* active,bool advance=false) {
     if (!type || type->kind==TypeKind::Unit) return;
@@ -241,25 +294,8 @@ void java_field(std::ostringstream& fields,std::ostringstream& decode,const Type
     fields<<"    public final "<<leaf.java<<" "<<field<<";\n";
     decode<<"      if ("<<active<<") {\n";
     if (type->is_collection()) {
-        const auto& item=type->elements[0];
-        const auto element=binding_type(item);
         decode<<"        int pos = "<<offset<<";\n";
-        if (type->is_list()) {
-            decode<<"        if (pos > output.length - 8) throw new java.lang.IllegalStateException(\"truncated list count\");\n"
-                  <<"        long count = bytes.getLong(pos); pos += 8;\n"
-                  <<"        if (count < 0 || count > "<<default_list_elements
-                  <<") throw new java.lang.IllegalStateException(\"invalid list count\");\n";
-        } else {
-            decode<<"        int count = "<<type->extent<<";\n";
-            if (!type->extent) decode<<"        if (bytes.get(pos++) != 0) throw new java.lang.IllegalStateException(\"invalid array marker\");\n";
-        }
-        decode<<"        if (count > (output.length - pos) / "<<element.bytes
-              <<") throw new java.lang.IllegalStateException(\"truncated collection\");\n"
-              <<"        "<<field<<" = new "<<(item.kind==TypeKind::Bytes?"byte":element.java)
-              <<"[(int)count]"<<(item.kind==TypeKind::Bytes?"[]":"")<<";\n"
-              <<"        for (int j=0; j<count; ++j) {\n";
-        java_read(decode,&item,std::string(field)+"[j]","pos",true);
-        decode<<"        }\n";
+        java_rows(decode,*type,field,0,type->elements[0].is_collection());
         if (advance) decode<<"        cursor = pos;\n";
     } else java_read(decode,type,field,offset,advance);
     const bool reference=type->is_collection() || type->is_blob() || (type->kind==TypeKind::Unsigned && type->bits==64);
@@ -283,11 +319,60 @@ void java_write(std::ostringstream& pack,const Type& type,const std::string& id)
     pack<<"    input.put"<<arg.buffer<<"("<<value<<");\n";
 }
 
+// The first pass snapshots the shape and encodes text once. Reuse those
+// row references in the second pass so a changed parent cannot alter size.
+void java_pack_rows(std::ostringstream& prepare,std::ostringstream& pack,const Type& type,
+                    const std::string& source,const std::string& saved,unsigned depth,
+                    bool nested,unsigned fixed) {
+    constexpr ExecutionLimits limits{};
+    const auto& item=type.elements[0];
+    const auto element=binding_type(item);
+    const auto count=source+".length",index="j"+std::to_string(depth);
+    prepare<<"    if ("<<source<<" == null || "<<count<<(type.is_list()?" > ":" != ")
+           <<(type.is_list()?limits.list_elements:type.extent)
+           <<") throw new java.lang.IllegalArgumentException(\"invalid collection size\");\n";
+    if (nested)
+        prepare<<"    if ((slots -= "<<count<<") < 0) throw new java.lang.IllegalArgumentException(\"nested input exceeds budget\");\n";
+    if (type.is_list()) {
+        prepare<<"    if ("<<count<<" > ("<<limits.list_live_bytes<<" - extra) / "<<element.bytes
+               <<") throw new java.lang.IllegalArgumentException(\"input exceeds list budget\");\n"
+               <<"    extra += "<<count<<" * "<<element.bytes<<"; size += "<<count<<" * "<<element.bytes<<";\n";
+        pack<<"    input.putLong("<<saved<<".length);\n";
+    } else if (type.extent==0) pack<<"    input.put((byte)0);\n";
+    auto encoded=binding_type(type).java;
+    if (innermost(type).kind==TypeKind::Text)
+        encoded="byte[]"+encoded.substr(encoded.find('['));
+    prepare<<"    "<<(depth?"":encoded+" ")<<saved<<" = "
+           <<(item.is_collection() || item.is_blob()?java_array(encoded,count):source)<<";\n";
+    if (item.is_collection() || item.is_blob()) {
+        const auto value="row"+std::to_string(depth);
+        const auto child=saved+"["+index+"]";
+        prepare<<"    for (int "<<index<<"=0; "<<index<<"<"<<count<<"; ++"<<index<<") {\n"
+               <<"      "<<element.java<<" "<<value<<" = "<<source<<"["<<index<<"];\n";
+        pack<<"    for (int "<<index<<"=0; "<<index<<"<"<<saved<<".length; ++"<<index<<") {\n";
+        if (item.is_collection()) java_pack_rows(prepare,pack,item,value,child,depth+1,true,fixed);
+        else {
+            prepare<<"      if ("<<value<<" == null) throw new java.lang.IllegalArgumentException(\"null element\");\n"
+                   <<"      byte[] payload = "<<(item.kind==TypeKind::Text?"utf8("+value+")":value)<<";\n"
+                   <<"      if (payload.length > "<<limits.blob_bytes<<" || size > "
+                   <<(limits.blob_live_bytes+fixed)<<" + extra - payload.length) throw new java.lang.IllegalArgumentException(\"input exceeds blob budget\");\n"
+                   <<"      "<<child<<" = payload; size += payload.length;\n";
+            pack<<"        input.putLong("<<child<<".length).put("<<child<<");\n";
+        }
+        prepare<<"    }\n";
+        pack<<"    }\n";
+    } else {
+        pack<<"    for ("<<element.java<<" item : "<<saved<<") {\n";
+        java_write(pack,item,"item");
+        pack<<"    }\n";
+    }
+}
+
 std::string java_outcome(const ReturnLayout& out,const char* name) {
     std::ostringstream fields,decode;
     fields<<"  public static final class "<<name<<" {\n    public final int status, site;\n";
     decode<<"    private "<<name<<"(int status, int site, byte[] output) {\n"
-          <<"      this.status = status; this.site = site;\n"
+          <<"      this.status = status; this.site = site; int slots = "<<nested_slots<<";\n"
           <<"      java.nio.ByteBuffer bytes = java.nio.ByteBuffer.wrap(output).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n";
     if (out.tag) {
         fields<<"    public final int tag;\n";
@@ -329,7 +414,7 @@ std::string java_binding(const NativeEntry& abi,const std::string& name) {
     std::ostringstream code,prepare,pack;
     code<<java_outcome(out,outcome)<<"  public static "<<outcome<<" evaluate(";
     bool text=false;
-    prepare<<"    int size = "<<abi.args_bytes<<", extra = 0;\n";
+    prepare<<"    int size = "<<abi.args_bytes<<", extra = 0, slots = "<<nested_slots<<";\n";
     unsigned i=0;
     for (const auto& member:parameters(abi)) {
         const auto& type=*member.type;
@@ -337,35 +422,9 @@ std::string java_binding(const NativeEntry& abi,const std::string& name) {
         const auto& id=member.name;
         code<<(i++?", ":"")<<arg.java<<" "<<id;
         if (type.is_collection()) {
-            const auto& item=type.elements[0];
-            const auto element=binding_type(item);
-            const auto count=id+".length";
-            prepare<<"    if ("<<id<<" == null || "<<count<<(type.is_list()?" > ":" != ")
-                   <<(type.is_list()?limits.list_elements:type.extent)
-                   <<") throw new java.lang.IllegalArgumentException(\"invalid collection size\");\n";
-            if (type.is_list()) {
-                prepare<<"    extra += "<<count<<" * "<<element.bytes<<";\n"
-                       <<"    if (extra > "<<limits.list_live_bytes<<") throw new java.lang.IllegalArgumentException(\"input exceeds list budget\");\n"
-                       <<"    size += "<<count<<" * "<<element.bytes<<";\n";
-                pack<<"    input.putLong("<<count<<");\n";
-            } else if (type.extent==0) pack<<"    input.put((byte)0);\n";
-            if (item.is_blob()) {
-                const auto data="encoded"+std::to_string(i);
-                text|=item.kind==TypeKind::Text;
-                prepare<<"    byte[][] "<<data<<" = new byte["<<count<<"][];\n"
-                       <<"    for (int j=0; j<"<<count<<"; ++j) {\n"
-                       <<"      "<<element.java<<" value = "<<id<<"[j];\n"
-                       <<"      if (value == null) throw new java.lang.IllegalArgumentException(\"null element\");\n"
-                       <<"      byte[] payload = "<<(item.kind==TypeKind::Text?"utf8(value)":"value")<<";\n"
-                       <<"      if (payload.length > "<<limits.blob_bytes<<" || size > "
-                       <<(limits.blob_live_bytes+abi.args_bytes)<<" + extra - payload.length) throw new java.lang.IllegalArgumentException(\"input exceeds blob budget\");\n"
-                       <<"      "<<data<<"[j] = payload; size += payload.length;\n    }\n";
-                pack<<"    for (byte[] part : "<<data<<") input.putLong(part.length).put(part);\n";
-            } else {
-                pack<<"    for ("<<element.java<<" item : "<<id<<") {\n";
-                java_write(pack,item,"item");
-                pack<<"    }\n";
-            }
+            text|=innermost(type).kind==TypeKind::Text;
+            java_pack_rows(prepare,pack,type,id,"encoded"+std::to_string(i),0,
+                           type.elements[0].is_collection(),abi.args_bytes);
             continue;
         }
         if (type.is_blob()) {
@@ -397,7 +456,8 @@ std::string java_binding(const NativeEntry& abi,const std::string& name) {
         code<<"    if (status == OUTPUT_SIZE) {\n"
             <<"      output = new byte["<<out.maximum()<<"];\n"
             <<"      status = "<<call<<";\n    }\n";
-    code<<"    return new "<<outcome<<"(status, site[0], output);\n  }\n";
+    code<<"    try { return new "<<outcome<<"(status, site[0], output); }\n"
+        <<"    catch (java.nio.BufferOverflowException tooLarge) { return new "<<outcome<<"(OUTPUT_SIZE, 0, output); }\n  }\n";
     if (text) code<<R"(  private static byte[] utf8(java.lang.String text) {
     if (text.length() > )"<<limits.blob_bytes<<R"() throw new java.lang.IllegalArgumentException("text exceeds blob budget");
     try {
@@ -462,6 +522,35 @@ void objc_read(std::ostringstream& body,const Type* type,const std::string& fiel
     if (advance) body<<"        "<<offset<<" += "<<leaf.bytes<<(type->is_blob()?" + length":"")<<";\n";
 }
 
+void objc_rows(std::ostringstream& body,const Type& type,const std::string& field,
+               unsigned depth,bool nested) {
+    const auto& item=type.elements[0];
+    const auto element=binding_type(item);
+    const auto suffix=std::to_string(depth);
+    const auto count="count"+suffix,values="values"+suffix,index="j"+suffix;
+    body<<"        if (pos > output.length || output.length - pos < "<<binding_type(type).bytes
+        <<") { result->_status = "<<SYNTREL_INTERNAL<<"; return result; }\n";
+    if (type.is_list())
+        body<<"        uint64_t "<<count<<"; memcpy(&"<<count<<", bytes+pos, 8); pos += 8;\n";
+    else {
+        body<<"        uint64_t "<<count<<" = "<<type.extent<<";\n";
+        if (!type.extent)
+            body<<"        if (bytes[pos++] != 0) { result->_status = "<<SYNTREL_INTERNAL<<"; return result; }\n";
+    }
+    body<<"        if ("<<count<<" > "<<default_list_elements<<" || "<<count<<" > (output.length-pos)/"<<element.bytes
+        <<") { result->_status = "<<SYNTREL_INTERNAL<<"; return result; }\n";
+    if (nested)
+        body<<"        if ("<<count<<" > slots) { result = [[self class] new]; result->_status = "<<SYNTREL_OUTPUT_SIZE<<"; return result; }\n"
+            <<"        slots -= "<<count<<";\n";
+    body<<"        NSMutableArray *"<<values<<" = [NSMutableArray arrayWithCapacity:"<<count<<"];\n"
+        <<"        for (NSUInteger "<<index<<"=0; "<<index<<"<"<<count<<"; ++"<<index<<") {\n"
+        <<"            "<<element.c<<" item"<<suffix<<";\n";
+    if (item.is_collection()) objc_rows(body,item,"item"+suffix,depth+1,true);
+    else objc_read(body,&item,"item"+suffix,"pos",true);
+    body<<"            ["<<values<<" addObject:"<<(item.is_blob() || item.is_collection()?"item"+suffix:"@(item"+suffix+")")
+        <<"];\n        }\n        "<<field<<" = ["<<values<<" copy];\n";
+}
+
 void objc_field(std::ostringstream& header,std::ostringstream& body,const Type* type,
                 const char* field,unsigned start,const char* active,bool advance=false) {
     if (!type || type->kind==TypeKind::Unit) return;
@@ -471,33 +560,64 @@ void objc_field(std::ostringstream& header,std::ostringstream& body,const Type* 
           <<leaf.c<<" "<<field<<";\n";
     body<<"    if ("<<active<<") {\n";
     if (type->is_collection()) {
-        const auto& item=type->elements[0];
-        const auto element=binding_type(item);
-        body<<"        NSUInteger pos = "<<offset<<";\n"
-            <<"        if (pos > output.length || output.length - pos < "<<leaf.bytes
-            <<") { result->_status = "<<SYNTREL_INTERNAL<<"; return result; }\n";
-        if (type->is_list())
-            body<<"        uint64_t count; memcpy(&count, bytes+pos, 8); pos += 8;\n";
-        else {
-            body<<"        uint64_t count = "<<type->extent<<";\n";
-            if (!type->extent)
-                body<<"        if (bytes[pos++] != 0) { result->_status = "<<SYNTREL_INTERNAL<<"; return result; }\n";
-        }
-        body<<"        if (count > "<<default_list_elements<<" || count > (output.length-pos)/"<<element.bytes
-            <<") { result->_status = "<<SYNTREL_INTERNAL<<"; return result; }\n"
-            <<"        NSMutableArray *values = [NSMutableArray arrayWithCapacity:count];\n"
-            <<"        for (NSUInteger j=0; j<count; ++j) {\n"
-            <<"            "<<element.c<<" item;\n";
-        objc_read(body,&item,"item","pos",true);
-        body<<"            [values addObject:"<<(item.is_blob()?"item":"@(item)")<<"];\n        }\n"
-            <<"        result->_"<<field<<" = [values copy];\n";
+        body<<"        NSUInteger pos = "<<offset<<";\n";
+        objc_rows(body,*type,"result->_"+std::string(field),0,type->elements[0].is_collection());
         if (advance) body<<"        cursor = pos;\n";
     } else objc_read(body,type,"result->_"+std::string(field),offset,advance);
     body<<"    }\n";
 }
 
+void objc_pack_rows(std::ostringstream& body,const Type& type,const std::string& id,
+                    unsigned depth,bool nested,unsigned fixed) {
+    constexpr ExecutionLimits limits{};
+    const auto& item=type.elements[0];
+    const auto element=binding_type(item);
+    body<<"    if (!["<<id<<" isKindOfClass:[NSArray class]] || "<<id<<".count"<<(type.is_list()?" > ":" != ")
+        <<(type.is_list()?limits.list_elements:type.extent)<<") return result;\n";
+    if (nested)
+        body<<"    if ("<<id<<".count > slots) return result;\n    slots -= "<<id<<".count;\n";
+    if (type.is_list())
+        body<<"    uint64_t n"<<id<<" = "<<id<<".count;\n"
+            <<"    if (n"<<id<<" > ("<<limits.list_live_bytes<<" - extra) / "<<element.bytes<<") return result;\n"
+            <<"    extra += n"<<id<<" * "<<element.bytes<<";\n"
+            <<"    [input appendBytes:&n"<<id<<" length:8];\n";
+    else if (!type.extent) body<<"    [input increaseLengthBy:1];\n";
+    if (item.is_collection()) {
+        const auto row="row"+std::to_string(depth);
+        body<<"    for (NSArray *"<<row<<" in "<<id<<") { @autoreleasepool {\n";
+        objc_pack_rows(body,item,row,depth+1,true,fixed);
+        body<<"    }}\n";
+        return;
+    }
+    body<<"    for (id object in "<<id<<") {\n";
+    if (item.is_blob()) {
+        const bool text=item.kind==TypeKind::Text;
+        body<<"        if (![object isKindOfClass:["<<(text?"NSString":"NSData")
+            <<" class]] || [object length] > "<<limits.blob_bytes<<") return result;\n"
+            <<"        NSData *data = "<<(text?"encodeText(object)":"[object copy]")<<";\n"
+            <<"        uint64_t size = data.length;\n"
+            <<"        if (!data || size > "<<limits.blob_bytes<<" || input.length + size > "
+            <<(limits.blob_live_bytes+fixed)<<" + extra - 8) return result;\n"
+            <<"        [input appendBytes:&size length:8]; [input appendData:data];\n";
+    } else {
+        body<<"        if (![object isKindOfClass:[NSNumber class]]) return result;\n"
+            <<"        NSNumber *n = object;\n";
+        if (item.kind==TypeKind::Float)
+            body<<"        "<<element.c<<" x = n."<<(item.bits==32?"floatValue":"doubleValue")<<";\n"
+                <<"        if (![n isEqualToNumber:@(x)]) return result;\n";
+        else {
+            body<<"        if (!strchr(\"cCsSiIlLqQB\", n.objCType[0])) return result;\n";
+            const auto method=item.kind==TypeKind::Unsigned?"unsignedLongLongValue":"longLongValue";
+            body<<"        "<<element.c<<" x = ("<<element.c<<")n."<<method<<";\n"
+                <<"        if (![n isEqualToNumber:@(x)]) return result;\n";
+        }
+        body<<"        [input appendBytes:&x length:"<<element.bytes<<"];\n";
+    }
+    body<<"    }\n";
+}
+
 void objc_outcome(std::ostringstream& header,std::ostringstream& body,const ReturnLayout& out) {
-    body<<"    if (result->_status) return result;\n    uint8_t *bytes = output.mutableBytes;\n";
+    body<<"    if (result->_status) return result;\n    slots = "<<nested_slots<<";\n    uint8_t *bytes = output.mutableBytes;\n";
     if (out.tag) {
         header<<"@property(nonatomic, readonly) uint8_t tag;\n";
         body<<"    result->_tag = bytes[0];\n";
@@ -556,8 +676,7 @@ ObjcBinding objc_binding(const NativeEntry& abi,const std::string& name) {
     body<<"#import \"binding.h\"\n";
     // Foundation's convenience encoders may interpret an initial U+FEFF as
     // file metadata. Convert a range of characters instead, without loss.
-    for (const auto& member:args) if (member.type->kind==TypeKind::Text ||
-        (member.type->is_collection() && member.type->elements[0].kind==TypeKind::Text)) {
+    for (const auto& member:args) if (innermost(*member.type).kind==TypeKind::Text) {
         body<<R"(static NSData *encodeText(NSString *text) {
     if (!text.length) return [NSData data];
     NSMutableData *data = [NSMutableData dataWithLength:MIN(text.length * 3, )"<<limits.blob_bytes<<R"()];
@@ -575,47 +694,13 @@ ObjcBinding objc_binding(const NativeEntry& abi,const std::string& name) {
     body<<"@implementation "<<cls<<"\n"<<signature.str()<<" {\n"
         <<"    "<<cls<<" *result = ["<<cls<<" new];\n"
         <<"    result->_status = "<<SYNTREL_BAD_ARGUMENT<<";\n"
-        <<"    NSMutableData *input = [NSMutableData data];\n    NSUInteger extra = 0; (void)extra;\n";
+        <<"    NSMutableData *input = [NSMutableData data];\n    NSUInteger extra = 0, slots = "<<nested_slots<<"; (void)extra; (void)slots;\n";
     i=0;
     for (const auto& member:args) {
         const auto& t=*member.type;
         const auto id="a"+std::to_string(i++);
         if (t.is_collection()) {
-            const auto& item=t.elements[0];
-            const auto element=binding_type(item);
-            body<<"    if (!"<<id<<" || "<<id<<".count"<<(t.is_list()?" > ":" != ")
-                <<(t.is_list()?limits.list_elements:t.extent)<<") return result;\n";
-            if (t.is_list())
-                body<<"    uint64_t n"<<id<<" = "<<id<<".count;\n"
-                    <<"    extra += n"<<id<<" * "<<element.bytes<<";\n"
-                    <<"    if (extra > "<<limits.list_live_bytes<<") return result;\n"
-                    <<"    [input appendBytes:&n"<<id<<" length:8];\n";
-            else if (!t.extent) body<<"    [input increaseLengthBy:1];\n";
-            body<<"    for (id object in "<<id<<") {\n";
-            if (item.is_blob()) {
-                const bool text=item.kind==TypeKind::Text;
-                body<<"        if (![object isKindOfClass:["<<(text?"NSString":"NSData")
-                    <<" class]] || [object length] > "<<limits.blob_bytes<<") return result;\n"
-                    <<"        NSData *data = "<<(text?"encodeText(object)":"[object copy]")<<";\n"
-                    <<"        uint64_t size = data.length;\n"
-                    <<"        if (!data || size > "<<limits.blob_bytes<<" || input.length + size > "
-                    <<(limits.blob_live_bytes+abi.args_bytes)<<" + extra - 8) return result;\n"
-                    <<"        [input appendBytes:&size length:8]; [input appendData:data];\n";
-            } else {
-                body<<"        if (![object isKindOfClass:[NSNumber class]]) return result;\n"
-                    <<"        NSNumber *n = object;\n";
-                if (item.kind==TypeKind::Float)
-                    body<<"        "<<element.c<<" x = n."<<(item.bits==32?"floatValue":"doubleValue")<<";\n"
-                        <<"        if (![n isEqualToNumber:@(x)]) return result;\n";
-                else {
-                    body<<"        if (!strchr(\"cCsSiIlLqQB\", n.objCType[0])) return result;\n";
-                    const auto method=item.kind==TypeKind::Unsigned?"unsignedLongLongValue":"longLongValue";
-                    body<<"        "<<element.c<<" x = ("<<element.c<<")n."<<method<<";\n"
-                        <<"        if (![n isEqualToNumber:@(x)]) return result;\n";
-                }
-                body<<"        [input appendBytes:&x length:"<<element.bytes<<"];\n";
-            }
-            body<<"    }\n";
+            objc_pack_rows(body,t,id,0,t.elements[0].is_collection(),abi.args_bytes);
             continue;
         }
         if (!t.is_blob()) {

@@ -93,3 +93,22 @@ function batch(data: Batch) -> Batch:
 
 function words(values: Array[UInt[16], 3]) -> Array[UInt[16], 3]:
     return values
+
+struct Rows:
+    names: List[List[Text]]
+    data: Array[List[Bytes], 2]
+    sizes: List[Array[UInt[16], 2]]
+    tail: UInt[32]
+
+function rows(value: Rows) -> Rows:
+    return value
+
+function repeat_rows(row: List[UInt[8]]) -> Array[List[UInt[8]], 8]:
+    return array.fill(row, 8)
+
+function append_row(rows: List[Array[UInt[8], 15]], more: Bool) -> List[Array[UInt[8], 15]]:
+    var output = rows
+    if more:
+        val zero: UInt[8] = 0
+        output.append(array.fill(zero, 15))
+    return output
