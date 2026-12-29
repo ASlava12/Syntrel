@@ -27,6 +27,44 @@ with tempfile.TemporaryDirectory() as work:
     source, app = root / "reader.lsyn", root / "app"
     modes((Path(__file__).parent / "fixtures" / "reader_frames.lsyn").read_text(), [(b"",)])
     modes((Path(__file__).parent / "fixtures" / "reader_records.lsyn").read_text(), [(b"",)])
+    # Independent byte-order oracle, including nonstandard widths and leading zeros.
+    expected = bytearray()
+    for width in range(1, 9):
+        for order in ("big", "little"):
+            for value in (0, 1, (1 << (8 * width)) - 1, 0x0102030405060708 >> (8 * (8 - width))):
+                expected.extend(value.to_bytes(width, order))
+            expected.extend((3).to_bytes(width, order) + b"\x00\xffz")
+    modes(r'''from std import reader
+@entry
+function main() -> Result[Unit]:
+    val pattern: UInt[64] = 0x0102030405060708
+    for width in range(1 as UInt[64], 9 as UInt[64]):
+        val shift = (8 - width) * 8
+        for little in [false, true]:
+            val frames = reader.LengthPrefixed(width, little_endian = little)
+            stdout.write_bytes(frames.encode_length(0)?)?
+            stdout.write_bytes(frames.encode_length(1)?)?
+            stdout.write_bytes(frames.encode_length((~(0 as UInt[64])) >> shift)?)?
+            stdout.write_bytes(frames.encode_length(pattern >> shift)?)?
+            stdout.write_bytes(frames.encode(b"\x00\xffz")?)?
+    return Ok(())
+''', [(b"", 0, bytes(expected))])
+    # The prefix fits without constructing an eight-byte temporary. A separate
+    # header can also be emitted when the combined record exceeds the blob cap.
+    source.write_text(r'''from std import reader
+@entry
+function main() -> Result[Unit]:
+    val frames = reader.LengthPrefixed(1)
+    stdout.write_bytes(frames.encode(b"ab")?)?
+    val data = b"abc"
+    stdout.write_bytes(frames.encode_length(data.byte_length())?)?
+    stdout.write_bytes(data)?
+    return Ok(())
+''')
+    flags = ["--blob-bytes", "3"]
+    run([cli, "build", "-O2", *flags, source, app])
+    for command in ([cli, "start", *flags, source], [cli, "start-jit", *flags, source], [app]):
+        run(command, out=b"\x02ab\x03abc")
     # Match the whole-file oracle for many records per chunk, a cross-chunk
     # separator, empty records, and binary data that would fail UTF-8 decoding.
     binary = root / "binary"

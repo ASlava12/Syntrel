@@ -546,7 +546,46 @@ public struct LengthPrefixed:
     module var eof: Bool = false
     invariant width >= 1 and width <= 8
 
+# Encode exactly the requested width, even under a small per-blob budget.
+function length_bytes[T](converted: Result[T, ConversionError], little: Bool) -> Result[Bytes, FrameError]:
+    effects []
+    val value = converted.map_error(_ => FrameError.TooLong)?
+    if little:
+        return Ok(value.to_le_bytes())
+    return Ok(value.to_be_bytes())
+
 extend LengthPrefixed:
+    ## Encode the payload size alone, checking both max_bytes and the field width.
+    function encode_length(borrow self: Self, size: UInt[64]) -> Result[Bytes, FrameError]:
+        effects []
+        if size > self.max_bytes:
+            return Err(FrameError.TooLong)
+        match self.width:
+            case 1:
+                return length_bytes(size.try_as::[UInt[8]](), self.little_endian)
+            case 2:
+                return length_bytes(size.try_as::[UInt[16]](), self.little_endian)
+            case 3:
+                return length_bytes(size.try_as::[UInt[24]](), self.little_endian)
+            case 4:
+                return length_bytes(size.try_as::[UInt[32]](), self.little_endian)
+            case 5:
+                return length_bytes(size.try_as::[UInt[40]](), self.little_endian)
+            case 6:
+                return length_bytes(size.try_as::[UInt[48]](), self.little_endian)
+            case 7:
+                return length_bytes(size.try_as::[UInt[56]](), self.little_endian)
+            case _:
+                if self.little_endian:
+                    return Ok(size.to_le_bytes())
+                return Ok(size.to_be_bytes())
+
+    ## Prefix a payload with its byte length without changing the read cursor.
+    function encode(borrow self: Self, borrow payload: Bytes) -> Result[Bytes, FrameError]:
+        effects []
+        val header = self.encode_length(payload.byte_length())?
+        return Ok(header + payload)
+
     ## Return unconsumed input, including a partial or rejected length field.
     function take_buffered(inout self: Self) -> Bytes:
         val data = b"".join([self.prefix] + self.body.parts + [self.chunk[self.offset:]])

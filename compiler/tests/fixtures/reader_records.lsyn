@@ -34,6 +34,33 @@ function check_boundaries() -> Result[Unit]:
             assert src.calls == 4
     return Ok(())
 
+function check_encoding() -> Result[Unit]:
+    val format = reader.LengthPrefixed()
+    assert format.encode(b"abc")? == b"\x00\x00\x00\x03abc"
+    val limited = reader.LengthPrefixed(width = 2, max_bytes = 3)
+    assert limited.encode(b"abc")? == b"\x00\x03abc"
+    assert limited.encode(b"abcd") == Err(FrameError.TooLong)
+    assert limited.encode_length(4) == Err(FrameError.TooLong)
+    val zero = reader.LengthPrefixed(width = 1, max_bytes = 0)
+    assert zero.encode(b"")? == b"\x00"
+    assert zero.encode(b"x") == Err(FrameError.TooLong)
+    val block = array.fill(255 as UInt[8], 256).to_bytes()
+    assert reader.LengthPrefixed(1).encode(block) == Err(FrameError.TooLong)
+    for width in range(1 as UInt[64], 9 as UInt[64]):
+        for little in [false, true]:
+            var frames = reader.LengthPrefixed(width, little_endian = little)
+            val largest: UInt[64] = (~(0 as UInt[64])) >> ((8 - width) * 8)
+            assert frames.encode_length(largest)? == block[:width]
+            if width < 8:
+                assert frames.encode_length(largest + 1) == Err(FrameError.TooLong)
+            val body = block[:255]
+            val wire = frames.encode(body)? + frames.encode(b"")?
+            var source = Feed([wire[:width], wire[width:width + 1], wire[width + 1:]])
+            assert frames.read(inout source)? == Some(body)
+            assert frames.read(inout source)? == Some(b"")
+            assert frames.read(inout source)? == None
+    return Ok(())
+
 function check_lengths() -> Result[Unit]:
     var src = Feed([b"\x00\x00\x00\x01a"])
     var rows = reader.LengthPrefixed()
@@ -64,6 +91,7 @@ function check_lengths() -> Result[Unit]:
         var source = Feed([b"\x00", b"\x03a", b"bc\x00\x00"], fail_at = failure)
         var frames = reader.LengthPrefixed(2)
         assert frames.read(inout source) == Err(RecordError::[Text].Read("again"))
+        assert frames.encode(b"reply")? == b"\x00\x05reply"
         assert frames.read(inout source)? == Some(b"abc")
         assert frames.take_buffered() == b"\x00\x00"
         assert frames.read(inout source)? == None
@@ -93,6 +121,7 @@ function check_lengths() -> Result[Unit]:
 function main() -> Result[Unit]:
     check_boundaries()?
     check_lengths()?
+    check_encoding()?
     assert reader.records(b"") == Err(FrameError.EmptySeparator)
     assert reader.records(b"::", max_bytes = 1) == Err(FrameError.TooLong)
     var src = Feed([b"one\r", b"\ntwo\r\n\r\n", b"tail"], fail_at = 2)
