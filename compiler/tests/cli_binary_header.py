@@ -40,6 +40,13 @@ with tempfile.TemporaryDirectory() as work:
     payload = Path(__file__).resolve().parent / "fixtures/header_payload.lsyn"
     assert b"length mismatch" in subprocess.check_output([cli, "prove", payload, "Wire"])
     modes(payload)
+    prefix = Path(__file__).resolve().parent / "fixtures/header_prefix.lsyn"
+    for file, name in [(prefix, "Tiny"), (prefix, "Large"),
+                       (examples / "protocol/header_bench.lsyn", "Record"),
+                       (examples / "protocol/header_nested.lsyn", "Item")]:
+        assert b"length overflow" in subprocess.check_output([cli, "prove", file, name])
+    modes(prefix, b"\xff" + b"x" * 255 + b"".join(
+        struct.pack("<H", n) + b"x" * n + b"*" for n in (0, 1, 255, 256, 258, 65535)))
     modes(Path(__file__).resolve().parent / "fixtures/body_length.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/frame_length.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/header_bounds.lsyn")

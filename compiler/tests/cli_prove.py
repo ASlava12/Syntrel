@@ -1511,7 +1511,37 @@ struct Wire:
     direct = nested.replace("    header: field0\n", "").replace("header.size", "kind")
     check(direct, "Wire", "PROVED", "length mismatch")
     check(direct.replace("@length(kind)", "@length(kind + 1)"), "Wire", "E_PROOF_UNKNOWN")
-    check(direct + "    tail: UInt[8]\n", "Wire", "E_PROOF_UNKNOWN")
+    check(direct + "    tail: UInt[8]\n", "Wire", "PROVED")
+    for width in (8, 16, 32, 64):
+        prefix = f"""@derive(BinaryHeader)
+struct Record:
+    @little_endian
+    @length(UInt[{width}])
+    data: Bytes
+"""
+        if width == 64:
+            check(prefix, "Record", "E_PROOF_UNKNOWN", "automatic length prefix")
+            continue
+        check(prefix, "Record", "PROVED", "length overflow")
+        check(prefix + "    tag: UInt[3]\n    flags: UInt[5]\n", "Record", "PROVED")
+        check(prefix + "    @length(UInt[8])\n    other: Bytes\n", "Record", "E_PROOF_UNKNOWN")
+    prefixed = """@derive(BinaryHeader)
+struct Record:
+    @little_endian
+    @length(UInt[16])
+    data: Bytes
+    marker: UInt[8]
+
+function packet(data: Bytes, marker: UInt[8]) -> Bytes:
+    requires data.byte_length() <= 65535
+    ensures result.byte_length() == data.byte_length() + 3
+    ensures (result.read_le_at::[UInt[16]](0).value_or(0) as UInt[64]) == data.byte_length()
+    ensures result[data.byte_length()+2] == marker
+    return encode_Record(Record(data, marker)).value_or(b"")
+"""
+    check(prefixed, "packet", "PROVED")
+    check(prefixed.replace("read_le", "read_be"), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(prefixed.replace("+2]", "+1]"), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(nested.replace("    kind: UInt[8]", "".join(
         f"    x{i}: UInt[8]\n" for i in range(15)).rstrip()), "Wire", "E_PROOF_UNKNOWN", "at most 16")
     literal = r"""function packet(x: UInt[8]) -> Bytes:

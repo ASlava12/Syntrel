@@ -591,6 +591,10 @@ def smoke(root, work):
         source = work / (name + ".lsyn")
         source.write_text(code, encoding="utf-8")
         if name == "codec":
+            record = re.findall(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
+            code = code.replace("function packet(", record + "\nfunction packet(", 1)
+            source.write_text(code, encoding="utf-8")
+            assert b"length overflow" in run(cli, "prove", source, "Record").stdout
             assert b"Wire (1 byte + payload)" in run(cli, "prove", source, "Wire").stdout
             assert b"BinaryHeader Header (1 byte)" in run(cli, "prove", source, "Header").stdout
         assert b"PROVED" in run(cli, "prove", source, function).stdout

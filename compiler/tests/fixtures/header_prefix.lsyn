@@ -1,0 +1,31 @@
+@derive(BinaryHeader)
+struct Tiny:
+    @length(UInt[8])
+    data: Bytes
+
+@derive(BinaryHeader)
+struct Large:
+    @little_endian
+    @length(UInt[16])
+    data: Bytes
+    marker: UInt[8]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var sample = b"x"
+    for i in range(0, 16):
+        sample = sample + sample
+    assert encode_Tiny(Tiny(sample[:256])) == None
+    assert encode_Large(Large(sample, 42)) == None
+    assert scan_Large(b"\xff\xff", 0, 65536) == Err(LargeReadError.TooLarge)
+    assert scan_Large(b"\xff\xff", 0, 65537) == Ok(None)
+    stdout.write_bytes(encode_Tiny(Tiny(sample[:255])).value_or(b""))?
+    for size in [0, 1, 255, 256, 258, 65535]:
+        val value = Large(sample[:size], 42)
+        val raw = encode_Large(value).value_or(b"")
+        val n = raw.byte_length()
+        assert scan_Large(raw, 0, n) == Ok(Some((value, n)))
+        assert scan_Large(raw, 0, n - 1) == Err(LargeReadError.TooLarge)
+        assert scan_Large(raw[:n - 1]) == Ok(None)
+        stdout.write_bytes(raw)?
+    return Ok(ExitStatus(0))

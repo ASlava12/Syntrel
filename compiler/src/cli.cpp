@@ -2802,7 +2802,8 @@ int main(int argc,char** argv) {
                 std::cout<<"PROVED: BinaryHeader "<<argv[3]<<" ("<<header->bytes
                          <<(header->bytes==1?" byte":" bytes")<<(header->payload?" + payload":"")
                          <<"), wire layout, round trip, one-byte truncation and trailing byte"
-                         <<(header->payload?", payload truncation, read budget and length mismatch":"")<<'\n';
+                         <<(header->payload?", payload truncation, read budget and ":"")
+                         <<(header->prefixed?"length overflow":header->payload?"length mismatch":"")<<'\n';
                 return 0;
             }
             const auto& f=module.function(project.name_for_command(argv[3]));
