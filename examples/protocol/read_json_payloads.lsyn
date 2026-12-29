@@ -1,0 +1,14 @@
+from std import json
+
+@derive(Deserialize)
+struct Event:
+    id: Int
+    payload: json.Document
+
+@entry
+function main() -> Result[Unit]:
+    var events = json.lines::[Event]()
+    with val source = stdin.chunks():
+        for event from events.read(inout source)?:
+            json.write_line(event.payload)?
+    return Ok(())

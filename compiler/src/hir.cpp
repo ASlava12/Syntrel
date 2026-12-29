@@ -10850,6 +10850,10 @@ static ResolvedFunction resolve_scoped(const Definition& def,const Signatures& s
 ResolvedFunction resolve(const Definition& def,const Signatures& signatures,Limits limits) {
     return resolve_scoped(def,signatures,limits,nullptr);
 }
+static bool json_document(const Type& type) {
+    return type.kind==TypeKind::Struct && type.nominal=="std::json::Document";
+}
+
 static bool json_map(const Type& type) {
     return type.kind==TypeKind::Struct && type.nominal=="std::collections::Map" &&
            type.type_arguments.size()==2;
@@ -10865,6 +10869,7 @@ static const Type& json_map_value(const Type& type,const Span& at) {
 // helper specializes would point the user at the library's encode(item) call.
 static void check_json_type(const Type& type,const SerializationSchemas& schemas,const Span& at) {
     if (type.is_integer() || type.is_float() || type.is_text() || type.is_char() || type==Type::boolean()) return;
+    if (json_document(type)) return;
     if (json_map(type)) return check_json_type(json_map_value(type,at),schemas,at);
     if (type.is_collection()) return check_json_type(type.elements.front(),schemas,at);
     if (type.is_sum() && type.nominal=="Option") return check_json_type(type.type_arguments.at(0),schemas,at);
@@ -10910,6 +10915,12 @@ static Definition json_encoder(const Definition& source,const Type& type,
             if (t.is_char()) return call("quote",join({std::move(item)}));
             return {ExprKind::Propagate,{call("encode",std::move(item))},{},{},site};
         };
+        if (json_document(type)) {
+            auto rendered=call("render_document",value);
+            if (parts.empty()) return call("Ok",std::move(rendered));
+            parts.push_back(std::move(rendered));
+            return call("Ok",join(std::move(parts)));
+        }
         if (json_map(type)) {
             auto encoded=call("encode_map",value);
             if (parts.empty()) return encoded;
@@ -10951,6 +10962,7 @@ static bool json_option(const Type& type) {
 
 static void check_json_target(const Type& type,const SerializationSchemas& schemas,const Span& at) {
     if (type.is_integer() || type.is_float() || type.is_char() || type.is_text() || type==Type::boolean()) return;
+    if (json_document(type)) return;
     if (json_map(type)) return check_json_target(json_map_value(type,at),schemas,at);
     if (type.is_collection()) return check_json_target(type.elements.front(),schemas,at);
     if (json_option(type)) return check_json_target(type.type_arguments.front(),schemas,at);
@@ -10987,6 +10999,7 @@ static Definition json_decoder(const Definition& source,const Type& type,
         if (type.is_big_integer()) return call("read_int_value",{doc});
         if (type.is_fixed_integer()) return call("read_fixed_value",{doc},{type});
         if (type.is_float()) return call("read_float_value",{doc},{type});
+        if (json_document(type)) return call("Ok",{doc});
         if (json_map(type)) return call("read_map",{doc},{type.type_arguments[1]});
         if (type.is_list()) return call("read_values",{doc},{type.elements.front()});
         if (type.is_array()) {

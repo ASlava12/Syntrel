@@ -1,0 +1,51 @@
+from std import json, reader, writer
+from std.collections import Map
+
+@derive(Serialize, StrictDeserialize)
+struct Event:
+    id: Int
+    payload: json.Document
+
+@entry
+function main() -> Result[Unit]:
+    val raw = " { \"id\":7, \"payload\": {\"z\": [ -0,1.20,1e400,{},[] ], \"a\":null } } "
+    val body = "{\"z\":[-0,1.20,1e400,{},[]],\"a\":null}"
+    val event: Event = json.deserialize(raw)?
+    assert json.encode(event.payload)? == body
+    assert json.encode(event)? == "{\"id\":7,\"payload\":" + body + "}"
+    assert json.encode_bytes(event.payload)? == body.encode_utf8()
+    assert json.from_document::[Int](event.payload) == Err(json.BindError.Expected("number", 22))
+    val detached = event.payload.detached()
+    assert detached.detached() == detached
+    assert json.encode(detached)? == body
+    assert json.from_document::[Int](detached) == json.from_document::[Int](event.payload)
+    match detached.field("z").and_then(values => values.at(2)):
+        case Some(number):
+            assert json.encode(number.detached())? == "1e400"
+        case None:
+            assert false
+    val fields: Map[Text, json.Document] = json.from_document(event.payload)?
+    assert json.encode(fields)? == "{\"a\":null,\"z\":[-0,1.20,1e400,{},[]]}"
+    match fields.get("z"):
+        case Some(values):
+            val elements: List[json.Document] = json.from_document(values)?
+            assert json.encode(elements[0])? == "-0"
+            assert json.encode(elements[2])? == "1e400"
+            assert json.encode(elements[3])? == "{}"
+            assert json.encode(elements[4])? == "[]"
+            assert json.encode(elements)? == "[-0,1.20,1e400,{},[]]"
+        case None:
+            assert false
+    val nothing: Event = json.deserialize("{\"id\":9,\"payload\":null}")?
+    assert nothing.payload.value() == json.Value.Null
+    assert json.deserialize::[Event]("{\"id\":9}") == Err(json.BindError.MissingField("payload", 0))
+    assert json.deserialize::[json.Document]("01") == Err(json.BindError.Syntax(json.ParseError.Invalid(1)))
+
+    var source = reader.ChunkInput([b"[true,null,[1", b",2],\"x\",{\"a\":{}}]"])
+    var rows = json.array_stream::[json.Document]()
+    var out = json.array_writer_to(writer.Buffer())
+    for item from rows.read(inout source)?:
+        out.write(item)?
+    var data = out.finish()?
+    assert data.drain() == b"[true,null,[1,2],\"x\",{\"a\":{}}]"
+    return Ok(())

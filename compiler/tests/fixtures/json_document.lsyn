@@ -56,7 +56,9 @@ function frames(data: Bytes) -> Result[ExitStatus, ConsoleError]:
             return Ok(ExitStatus(2))
         match json.decode_bytes(data[i:i + size], max_depth = 8, max_nodes = 128):
             case Ok(doc):
-                stdout.write_line(render(doc))?
+                val expected = render(doc)
+                assert json.encode(doc) == Ok(expected)
+                stdout.write_line(expected)?
             case Err(json.ByteDecodeError.Encoding(EncodingError.InvalidUtf8(offset))):
                 stdout.write_line(f"utf8 {offset}")?
             case Err(json.ByteDecodeError.Syntax(error)):
@@ -80,7 +82,9 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 return Ok(ExitStatus(1))
         match json.decode(text, max_depth = 8, max_nodes = 128):
             case Ok(doc):
-                stdout.write_line(render(doc))?
+                val expected = render(doc)
+                assert json.encode(doc) == Ok(expected)
+                stdout.write_line(expected)?
             case Err(error):
                 stdout.write_line(diagnostic(error))?
     return Ok(ExitStatus(0))

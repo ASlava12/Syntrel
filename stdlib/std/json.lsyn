@@ -212,6 +212,20 @@ extend Document:
     function value(borrow self: Self) -> Value:
         return self.nodes[self.index].value
 
+    ## Copy just this subtree, preserving original diagnostic byte offsets.
+    function detached(borrow self: Self) -> Self:
+        effects []
+        val start = self.index
+        val stop = self.nodes[start].after
+        if start == 0 and stop == self.nodes.length():
+            return self
+        val root = self.nodes[start]
+        var nodes = [Entry("", 0, root.offset, root.value, 0, stop - start)]
+        for i in range(start + 1, stop):
+            val node = self.nodes[i]
+            nodes.append(Entry(node.key, node.key_offset, node.offset, node.value, node.parent - start, node.after - start))
+        return Document(nodes, 0)
+
     ## Read a JSON string without coercing numbers, booleans or null.
     function text(borrow self: Self) -> Option[Text]:
         effects []
@@ -249,6 +263,49 @@ extend Document:
             n += 1
             i = self.nodes[i].after
         return None
+
+# Walk the selected preorder interval. Only validated Document nodes can
+# supply verbatim number tokens. All names and string values are escaped.
+function render_document(doc: Document) -> Text:
+    effects []
+    var parts: List[Text] = []
+    val root = doc.index
+    val stop = doc.nodes[root].after
+    var i = root
+    while i < stop:
+        val node = doc.nodes[i]
+        if i != root:
+            if i != node.parent + 1:
+                parts.append(",")
+            if doc.nodes[node.parent].value == Value.Object:
+                parts.append(quote(node.key))
+                parts.append(":")
+        match node.value:
+            case Value.Null:
+                parts.append("null")
+            case Value.Boolean(flag):
+                parts.append(f"{flag}")
+            case Value.Number(raw):
+                parts.append(raw)
+            case Value.String(text):
+                parts.append(quote(text))
+            case Value.Array:
+                parts.append("[")
+            case Value.Object:
+                parts.append("{")
+        # A leaf or empty container can also end several ancestors.
+        var closing = i
+        i += 1
+        while doc.nodes[closing].after == i:
+            val item = doc.nodes[closing]
+            if item.value == Value.Array:
+                parts.append("]")
+            elif item.value == Value.Object:
+                parts.append("}")
+            if closing == root:
+                break
+            closing = item.parent
+    return "".join(parts)
 
 public struct Children:
     module nodes: List[Entry]

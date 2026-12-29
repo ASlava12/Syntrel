@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory() as work:
         baseline = rows
     print(f"{len(lines)} documents x 3 modes, seed={seed}")
 
-# Depth exceeds the default language call stack. Only the iterative parser runs here.
+# Depth exceeds the default language call stack. Parsing and rendering must both be iterative.
 deep = fixture.with_name("json_deep.lsyn")
 payload = b"".join(b"[" * n + b"0" + b"]" * n + b"\n" for n in (1500, 1501))
 with tempfile.TemporaryDirectory() as work:
@@ -129,6 +129,21 @@ with tempfile.TemporaryDirectory() as work:
         assert not p.returncode and not p.stderr and not p.stdout, p
 
     source = Path(work) / "reject.lsyn"
+    subtree = fixture.with_name("json_subtree.lsyn")
+    app = Path(work) / "subtree"
+    subprocess.run([cli, "build", "-O2", subtree, app], check=True, timeout=60)
+    for cmd in ([cli, "start", subtree], [cli, "start-jit", subtree], [app]):
+        subprocess.run(cmd, check=True, timeout=40)
+
+    example = Path(__file__).resolve().parents[2] / "examples/protocol/read_json_payloads.lsyn"
+    subprocess.run([cli, "build", "-O2", example, app], check=True, timeout=60)
+    rng = random.Random(906)
+    values = [generate(rng, 6) for _ in range(120)]
+    wire = "\n".join(json.dumps({"prefix": "omit", "id": i, "payload": v, "suffix": [i]})
+                     for i, v in enumerate(values))
+    answer = subprocess.run([app], input=wire.encode(), capture_output=True, check=True, timeout=30)
+    assert [parse(line) for line in answer.stdout.decode().split("\n")[:-1]] == [parse(json.dumps(v)) for v in values]
+
     mapping = fixture.with_name("json_map.lsyn")
     app = Path(work) / "mapping"
     subprocess.run([cli, "build", "-O2", mapping, app], check=True, timeout=60)
