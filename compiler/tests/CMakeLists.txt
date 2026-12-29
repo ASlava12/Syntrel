@@ -1036,3 +1036,23 @@ if(LANG_FUZZ_MIXED)
     lang_runtime_fuzzer(mixed 321 ../runtime/list.cpp ../runtime/list_wire.cpp
         ../runtime/bigint.cpp ../runtime/blob.cpp)
 endif()
+
+option(LANG_ASAN_AOT "Check host Syntrel objects and their runtime under AddressSanitizer" OFF)
+if(LANG_ASAN_AOT)
+    if(NOT UNIX OR CMAKE_CROSSCOMPILING OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "LANG_ASAN_AOT requires a native Unix Clang build")
+    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(lang-asan-emit asan_emit.cpp)
+    target_link_libraries(lang-asan-emit PRIVATE lang_native)
+    add_library(lang-asan-runtime STATIC
+        ../runtime/process_main.cpp ../runtime/process_runner.cpp ../runtime/call_trace.cpp
+        ../runtime/console.cpp ../runtime/blob.cpp ../runtime/bigint.cpp
+        ../runtime/list.cpp ../runtime/tasks.cpp)
+    target_include_directories(lang-asan-runtime PRIVATE ../include)
+    target_compile_options(lang-asan-runtime PRIVATE -O1 -g -fsanitize=address,undefined
+        -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    add_test(NAME aot_asan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/asan_aot.py"
+        "$<TARGET_FILE:lang-asan-emit>" "${CMAKE_CXX_COMPILER}" "${CMAKE_NM}" "$<TARGET_FILE:lang-asan-runtime>")
+    set_tests_properties(aot_asan PROPERTIES TIMEOUT 180 LABELS "asan;ubsan")
+endif()

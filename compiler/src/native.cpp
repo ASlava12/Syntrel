@@ -4741,10 +4741,13 @@ ProcessObject emit_test_object(const VerifiedModule& module,std::span<const std:
     return process_artifact(generated);
 }
 
-ProcessObject emit_process_object(const VerifiedModule& module,NativeOptions options,ProcessSource source) {
+detail::PreparedNative detail::prepare_standalone(const VerifiedModule& module,const NativeOptions& options,ProcessSource source) {
     const auto& root=module.entrypoint();
-    auto generated=prepare(native_graph(module,root),root,options,true,source,
+    return prepare(native_graph(module,root),root,options,true,source,
                            SYNTREL_BUNDLE_GENERIC,detail::ResultBuffer::Caller,true);
+}
+ProcessObject emit_process_object(const VerifiedModule& module,NativeOptions options,ProcessSource source) {
+    auto generated=detail::prepare_standalone(module,options,source);
     return process_artifact(generated);
 }
 
