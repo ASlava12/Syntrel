@@ -222,12 +222,37 @@ function page_for[K, V](borrow pages: List[List[(K, V)]], key: K) -> UInt[64]:
             high = middle
     return low
 
+# Commit a new key at a known insertion point without repeating the search.
+function insert_index_at[K, V](inout index: Index[K, V], pos: UInt[64], i: UInt[64], key: K, value: V):
+    # Ascending input can begin a fresh page without splitting the last.
+    if index.size == 0 or i == PAGE_SIZE:
+        index.pages.append([(key, value)])
+        index.size += 1
+        return
+    var page = index.pages[pos]
+    ignore index.pages
+    if page.length() < PAGE_SIZE:
+        ignore store_at(inout page, i, key, value)
+        index.pages[pos] = page
+    else:
+        # Split first so even a temporary page fits the page-size budget.
+        ignore page
+        val half = PAGE_SIZE // 2
+        var left = page[:half]
+        var right = page[half:]
+        if i < half:
+            ignore store_at(inout left, i, key, value)
+        else:
+            ignore store_at(inout right, i - half, key, value)
+        index.pages[pos] = left
+        index.pages.insert(pos + 1, right)
+    index.size += 1
+
 # Both insertion modes use one directory search and one page search.
 function write_index[K, V](inout index: Index[K, V], key: K, value: V, overwrite: Bool) -> Option[V]:
     assert key == key, "Index keys must compare equal to themselves"
     if index.size == 0:
-        index.pages.append([(key, value)])
-        index.size = 1
+        insert_index_at(inout index, 0, 0, key, value)
         return None
     val pos = page_for(index.pages, key)
     var page = index.pages[pos]
@@ -245,20 +270,7 @@ function write_index[K, V](inout index: Index[K, V], key: K, value: V, overwrite
         page[i] = (key, value)
         index.pages[pos] = page
         return Some(old)
-    # Ascending input can begin a fresh page without splitting the last.
-    if i == PAGE_SIZE:
-        index.pages.append([(key, value)])
-        index.size += 1
-        return None
-    ignore store_at(inout page, i, key, value)
-    if page.length() <= PAGE_SIZE:
-        index.pages[pos] = page
-    else:
-        ignore page
-        val half = page.length() // 2
-        index.pages[pos] = page[:half]
-        index.pages.insert(pos + 1, page[half:])
-    index.size += 1
+    insert_index_at(inout index, pos, i, key, value)
     return None
 
 extend[K, V] Index[K, V]:
@@ -586,3 +598,66 @@ public function try_group_join_with[L, R, K, V, E](borrow left: List[L], borrow 
             case Err(cause):
                 return Err(TryGroupJoinError.Group(i, cause))
     return Ok(output)
+
+public enum FoldError[K]:
+    InvalidKey(index: UInt[64])
+    Limit(index: UInt[64], key: K, max_groups: UInt[64])
+
+public enum TryFoldError[K, E]:
+    Keys(error: FoldError[K])
+    Item(index: UInt[64], key: K, cause: E)
+
+# The position stays valid while the pure reducer runs. None means insert.
+function fold_slot[K, A](borrow groups: Index[K, A], k: K, n: UInt[64], maximum: UInt[64]) -> Result[(UInt[64], UInt[64], Option[A]), FoldError[K]]:
+    if k != k:
+        return Err(FoldError.InvalidKey(n))
+    var pos: UInt[64] = 0
+    var i: UInt[64] = 0
+    if groups.size != 0:
+        pos = page_for(groups.pages, k)
+        val page = groups.pages[pos]
+        i = locate(page, k)
+        if i < page.length() and page[i][0] == k:
+            return Ok((pos, i, Some(page[i][1])))
+    if groups.size >= maximum:
+        return Err(FoldError.Limit(n, k, maximum))
+    return Ok((pos, i, None))
+
+function store_fold[K, A](inout groups: Index[K, A], pos: UInt[64], i: UInt[64], existing: Bool, k: K, value: A):
+    if existing:
+        var page = groups.pages[pos]
+        page[i] = (k, value)
+        groups.pages[pos] = page
+    else:
+        insert_index_at(inout groups, pos, i, k, value)
+
+## Fold each ordered key in traversal order without collecting the rows.
+public function fold_by[T, K, A, S: Iterable[C], C: Iterator[T]](source: S, key: (T) -> K effects [], initial: A, combine: (A, T) -> A effects [], max_groups: UInt[64] = ~0) -> Result[Index[K, A], FoldError[K]]:
+    var groups: Index[K, A] = Index()
+    var n: UInt[64] = 0
+    for item in source:
+        val k = key(item)
+        val (pos, i, old) = fold_slot(groups, k, n, max_groups)?
+        val value = combine(old.value_or(initial), item)
+        store_fold(inout groups, pos, i, old.is_some(), k, value)
+        n += 1
+    return Ok(groups)
+
+## Stop at the first key or reducer error. Report the original item position.
+public function try_fold_by[T, K, A, E, S: Iterable[C], C: Iterator[T]](source: S, key: (T) -> K effects [], initial: A, combine: (A, T) -> Result[A, E] effects [], max_groups: UInt[64] = ~0) -> Result[Index[K, A], TryFoldError[K, E]]:
+    var groups: Index[K, A] = Index()
+    var n: UInt[64] = 0
+    for item in source:
+        val k = key(item)
+        val (pos, i, old) = match fold_slot(groups, k, n, max_groups):
+            case Ok(slot):
+                slot
+            case Err(problem):
+                return Err(TryFoldError.Keys(problem))
+        match combine(old.value_or(initial), item):
+            case Ok(value):
+                store_fold(inout groups, pos, i, old.is_some(), k, value)
+            case Err(cause):
+                return Err(TryFoldError.Item(n, k, cause))
+        n += 1
+    return Ok(groups)

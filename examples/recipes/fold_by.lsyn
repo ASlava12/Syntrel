@@ -1,0 +1,8 @@
+# std.collections.fold_by
+# свёртка по ключу агрегировать статистику по доменам сумма по группам aggregate by key sum per group
+
+from std.collections import fold_by
+
+val requests = [("a.test", 20), ("b.test", 8), ("a.test", 30)]
+val stats = fold_by(requests, r => r[0], (0, 0), (s, r) => (s[0] + 1, s[1] + r[1]))
+assert stats.map(index => index.entries()) == Ok([("a.test", (2, 50)), ("b.test", (1, 8))])

@@ -1,0 +1,13 @@
+# std.collections.try_fold_by
+# проверить значения при свёртке по ключу ошибка накопления validate grouped totals checked fold by key
+
+from std.collections import try_fold_by, TryFoldError
+
+function add(total: Int, row: (Text, Int)) -> Result[Int, Text]:
+    if row[1] < 0:
+        return Err("negative")
+    return Ok(total + row[1])
+
+val rows = [("a", 3), ("b", 2), ("a", -1)]
+val totals = try_fold_by(rows, row => row[0], 0, add, max_groups = 2)
+assert totals == Err(TryFoldError.Item(2, "a", "negative"))

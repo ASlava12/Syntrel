@@ -61,6 +61,9 @@ with tempfile.TemporaryDirectory() as work:
                        ("один ко многим", "std.collections.group_join"),
                        ("group join with constructor", "std.collections.group_join_with"),
                        ("validate groups after join", "std.collections.try_group_join_with"),
+                       ("свёртка по ключу", "std.collections.fold_by"),
+                       ("aggregate by key", "std.collections.fold_by"),
+                       ("validate grouped totals", "std.collections.try_fold_by"),
                        ("бинарный поиск", "std.list.binary_search"),
                        ("resolve relative link", "std.uri.resolve")]:
         result = run("find", "--tsv", term).stdout
@@ -88,6 +91,38 @@ with tempfile.TemporaryDirectory() as work:
         assert "E_TYPE" in error and detail in error, error
 
     check((Path(__file__).parent / "fixtures/join_lists.lsyn").read_text())
+    check((Path(__file__).parent / "fixtures/fold_by.lsyn").read_text())
+    # No transient 65th entry when inserting into a full page.
+    check("""from std.collections import Index
+for pos in [0, 1, 31, 32, 33, 63, 64]:
+    var index: Index[Int, Int] = Index()
+    for i in range(0, 65):
+        if i != pos:
+            assert index.insert(i, i)
+    val original = index
+    assert index.insert(pos, pos)
+    assert original.length() == 64 and original.get(pos) == None
+    assert index.length() == 65
+    for i in range(0, 65):
+        assert index.get(i) == Some(i)
+""", "--list-elements", "64")
+    # Both the source and key count exceed the single-list limit.
+    check("""from std.collections import fold_by, FoldError
+val groups = fold_by(range(0, 4096), x => 128 - (x % 129), 0, (n, x) => n + 1, max_groups = 129)
+assert groups.map(g => g.length()) == Ok(129)
+assert groups.map(g => g.get(128)) == Ok(Some(32))
+assert groups.map(g => g.get(0)) == Ok(Some(31))
+assert fold_by(range(0, 1000000), x => x, 0, (n, x) => n + 1, 2) == Err(FoldError.Limit(2, 2, 2))
+""", "--list-elements", "64", "--list-work-bytes", "33554432")
+    totals = {}
+    for i in range(1024):
+        k = (i * 73 + 19) % 257
+        count, total = totals.get(k, (0, 0))
+        totals[k] = (count + 1, total + i)
+    check(f"""from std.collections import fold_by
+val stats = fold_by(range(0, 1024), i => (i * 73 + 19) % 257, (0, 0), (s, i) => (s[0] + 1, s[1] + i))
+assert stats.map(g => g.entries()) == Ok({sorted(totals.items())})
+""")
     check((Path(__file__).parent / "fixtures/group_join.lsyn").read_text())
     # Cross multiple index page splits with two independent permutations.
     left_ids = [(i * 73 + 19) % 257 for i in range(257)]
