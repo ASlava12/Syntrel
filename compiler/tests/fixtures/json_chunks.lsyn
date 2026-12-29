@@ -6,6 +6,7 @@ struct Reading:
     value: Int
 
 struct Interrupted:
+    first: Bytes = b"1\n2"
     var calls: Int = 0
 
 extend Interrupted:
@@ -13,13 +14,60 @@ extend Interrupted:
         self.calls += 1
         match self.calls:
             case 1:
-                return Some(Ok(b"1\n2"))
+                return Some(Ok(self.first))
             case 2:
                 return Some(Err("pause"))
             case 3:
                 return Some(Ok(b"3\n4\n"))
             case _:
                 return None
+
+function recovering() -> Result[Unit]:
+    val wire = b"null\n12345\n!\n\xff\n7\r\n123456"
+    for cut in range(0 as UInt[64], wire.byte_length() + 1):
+        var source = reader.ChunkInput([wire[:cut], b"", wire[cut:]])
+        var rows = json.lines::[Option[Int]](max_bytes = 5)
+        var count: UInt[64] = 0
+        for item from rows.read_recovering(inout source)?:
+            count += 1
+            match item:
+                case Ok(value):
+                    if count == 1:
+                        assert value == None
+                    else:
+                        assert count == 5 and value == Some(7)
+                case Err(json.RejectedLine.TooLong(line, limit)):
+                    assert line == count and (line == 2 or line == 6)
+                    assert limit == 5
+                case Err(json.RejectedLine.Invalid(issue)):
+                    assert issue.line == count
+                    match issue.reason:
+                        case json.ByteDiagnostic.Binding(d):
+                            assert count == 3 and d.reason == json.BindError.Syntax(json.ParseError.Invalid(0))
+                        case json.ByteDiagnostic.Encoding(e):
+                            assert count == 4 and e == EncodingError.InvalidUtf8(0)
+        assert count == 6
+        assert rows.read(inout source)? == None
+
+    var feed = Interrupted(b"1\n2222")
+    var rows = json.lines::[Int](max_bytes = 3)
+    assert rows.read(inout feed)? == Some(1)
+    match rows.read_recovering(inout feed):
+        case Err(e):
+            assert e == json.LineSourceError::[Text](2, reader.RecordError::[Text].Read("pause"))
+        case _:
+            assert false
+    assert feed.calls == 2
+    assert rows.read(inout feed) == Err(json.LineError::[Text].Source(2, reader.RecordError::[Text].TooLong))
+    assert feed.calls == 2
+    match rows.read_recovering(inout feed)?:
+        case Some(Err(json.RejectedLine.TooLong(2, 3))):
+            pass
+        case _:
+            assert false
+    assert rows.read_checked(inout feed)?.transpose()? == Some(4)
+    assert rows.read(inout feed)? == None
+    return Ok(())
 
 function checked() -> Result[Unit]:
     val first = "{\"name\":\"雪\",\"value\":null}\r\n".encode_utf8()
@@ -95,6 +143,7 @@ function checked() -> Result[Unit]:
 @entry
 function main() -> Result[Unit]:
     checked()?
+    recovering()?
     val wire = "{\"name\":\"雪\",\"value\":12}\r\n{\"name\":\"x\",\"value\":3}".encode_utf8()
     for cut in range(0 as UInt[64], wire.byte_length() + 1):
         var source = reader.ChunkInput([wire[:cut], b"", wire[cut:]])

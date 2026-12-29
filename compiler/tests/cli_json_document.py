@@ -180,11 +180,12 @@ with tempfile.TemporaryDirectory() as work:
         ], out
 
     reject = Path(work) / "unchecked.lsyn"
-    for pattern in ("item", "case Ok(item)"):
+    for method, pattern in (("read_checked", "item"), ("read_checked", "case Ok(item)"),
+                            ("read_recovering", "item"), ("read_recovering", "case Ok(item)")):
         reject.write_text(f"""from std import json, reader
 var source = reader.ChunkInput([b"!"])
 var rows = json.lines::[Int]()
-for {pattern} from rows.read_checked(inout source)?:
+for {pattern} from rows.{method}(inout source)?:
     pass
 """)
         out = subprocess.run([cli, "check", reject], capture_output=True, timeout=10)

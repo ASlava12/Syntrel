@@ -1735,6 +1735,10 @@ public struct LineIssue:
     line: UInt[64]
     reason: ByteDiagnostic
 
+public enum RejectedLine:
+    Invalid(issue: LineIssue)
+    TooLong(line: UInt[64], max_bytes: UInt[64])
+
 public struct LineSourceError[E]:
     line: UInt[64]
     reason: reader.RecordError[E]
@@ -1771,6 +1775,22 @@ extend[T] Lines[T]:
             case Some(data):
                 val line = self.number
                 val item = deserialize_bytes_detailed::[T](data, self.depth, self.nodes).map_error(reason => LineIssue(line, reason))
+                return Ok(Some(item))
+
+    ## Yield one result per line, draining oversized lines without decoding their contents.
+    function read_recovering[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[Result[T, RejectedLine]], LineSourceError[E]]:
+        match self.rows.read_recovering(inout source):
+            case Err(reason):
+                return Err(LineSourceError::[E](self.number + 1, reason))
+            case Ok(None):
+                return Ok(None)
+            case Ok(Some(Err(oversized))):
+                self.number += 1
+                return Ok(Some(Err(RejectedLine.TooLong(self.number, oversized.max_bytes))))
+            case Ok(Some(Ok(data))):
+                self.number += 1
+                val line = self.number
+                val item = deserialize_bytes_detailed::[T](data, self.depth, self.nodes).map_error(reason => RejectedLine.Invalid(LineIssue(line, reason)))
                 return Ok(Some(item))
 
     ## Only skip a pending TooLong line. Advance numbering once the discard completes.

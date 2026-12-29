@@ -787,6 +787,10 @@ public enum RecordError[E]:
     TooLong
     Incomplete
 
+## A complete oversized record was discarded, including its separator if present.
+public struct OversizedRecord:
+    max_bytes: UInt[64]
+
 enum RecordState:
     Ready
     Oversized
@@ -884,6 +888,20 @@ extend Records:
                 case Ok(None):
                     self.chunk = b""
                     self.offset = 0
+
+    ## Drain an oversized record before reporting it. Source failures and missing
+    ## required separators still interrupt iteration. Retry this call after a read error.
+    function read_recovering[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[Result[Bytes, OversizedRecord]], RecordError[E]]:
+        match self.read(inout source):
+            case Ok(None):
+                return Ok(None)
+            case Ok(Some(data)):
+                return Ok(Some(Ok(data)))
+            case Err(RecordError.TooLong):
+                self.skip_oversized(inout source)?
+                return Ok(Some(Err(OversizedRecord(self.buffer.limit))))
+            case Err(reason):
+                return Err(reason)
 
 ## Incremental decoder for caller-supplied chunks. Create one per stream with LengthPrefixed.buffer().
 public struct LengthBuffer:

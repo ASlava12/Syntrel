@@ -18,6 +18,38 @@ extend Feed:
         self.index += 1
         return Some(Ok(item))
 
+function check_recovering() -> Result[Unit]:
+    effects []
+    var src = Feed([b"abc\r", b"\n\r\nok\r\ntruncated"], fail_at = 2)
+    var rows = reader.records(b"\r\n", max_bytes = 4, require_separator = true)?
+    match rows.read_recovering(inout src):
+        case Err(RecordError.Read("again")):
+            pass
+        case _:
+            assert false
+    match rows.read_recovering(inout src)?:
+        case Some(Err(issue)):
+            assert issue.max_bytes == 4
+        case _:
+            assert false
+    assert rows.read_recovering(inout src)?.transpose()? == Some(b"")
+    assert rows.read(inout src)? == Some(b"ok")
+    match rows.read_recovering(inout src):
+        case Err(RecordError.Incomplete):
+            pass
+        case _:
+            assert false
+    assert rows.read(inout src)? == None
+    var small = Feed([b"ab"])
+    var strict = reader.records(b":", max_bytes = 4, require_separator = true)?
+    match strict.read_recovering(inout small):
+        case Err(RecordError.Incomplete):
+            pass
+        case _:
+            assert false
+    assert strict.take_buffered() == b"ab"
+    return Ok(())
+
 function check_skip() -> Result[Unit]:
     effects []
     val wire = b"xabab12abaababzabab"
@@ -232,6 +264,7 @@ function check_lengths() -> Result[Unit]:
 function main() -> Result[Unit]:
     check_boundaries()?
     check_skip()?
+    check_recovering()?
     check_lengths()?
     check_encoding()?
     check_push()?

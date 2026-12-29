@@ -534,6 +534,7 @@
 - `json.deserialize_detailed[T]` возвращает исходную ошибку, путь JSON Pointer и координаты в тексте. Обычный `json.deserialize` сохраняет прежний интерфейс (ADR 912).
 - `json.lines[T]().read_checked` позволяет обработать каждую ошибку JSON Lines в цикле и продолжить со следующей записью. Для одного документа в байтах доступен `json.deserialize_bytes_detailed[T]` (ADR 913).
 - После `TooLong` курсоры `reader.Records` и `json.Lines[T]` могут пропустить ровно одну запись через `skip_oversized`, сохраняя продолжение потока (ADR 914).
+- У курсоров `reader.Records` и `json.Lines[T]` появился `read_recovering`. Цикл получает отдельный результат для каждой записи, включая превышения лимита байтов (ADR 915).
 
 ## 0.3.2 · 25 декабря 2026
 
