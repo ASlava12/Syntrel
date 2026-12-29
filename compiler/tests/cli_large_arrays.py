@@ -480,6 +480,61 @@ assert refs[255].is_none()
     run("build", "-O2", src, binary, expected=None)
     subprocess.run([binary], check=True, timeout=30)
 
+    # Ragged lists, inline fixed arrays and an indirect array of arrays.
+    rows = ["[]", "[1, 2]"] * 128
+    mixed = ["[0]"] * 256
+    for i in (65, 195):
+        mixed[i] = f"[mark(inout seen, {i})]"
+    labels = ["None", 'Some(["привет", "世界"])'] * 128
+    packets = ["Array(0, 1, 2, 3)"] * 256
+    matrix = [f"Array({i}, 1, 2, 3, 4, 5, 6, 7)" for i in range(600)]
+    src.write_text(f"""function table() -> List[List[Int]]:
+    return [{", ".join(rows)}]
+
+function mark(inout seen: List[Int], i: Int) -> Int:
+    seen.append(i)
+    return i
+
+var rows = table()
+val saved = rows
+rows[1][0] = 777
+assert rows[1][0] == 777 and saved[1][0] == 1
+assert table() == saved and saved[0].length() == 0
+var packets: List[Array[UInt[8], 4]] = [{", ".join(packets)}]
+val original = packets
+packets[0][0] = 255
+assert original[0][0] == 0 and packets[0][0] == 255
+val matrix: Array[Array[Int, 8], 600] = Array({", ".join(matrix)})
+assert matrix[599][0] == 599 and matrix[0][7] == 7
+var seen: List[Int] = []
+val mixed = [{", ".join(mixed)}]
+assert seen == [65, 195]
+assert mixed[65] == [65] and mixed[195] == [195] and mixed[196] == [0]
+val labels: List[Option[List[Text]]] = [{", ".join(labels)}]
+var i = 0
+for label in labels:
+    match label:
+        case Some(words):
+            assert i % 2 == 1 and words == ["привет", "世界"]
+        case None:
+            assert i % 2 == 0
+    i += 1
+assert i == 256
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+
+    rows = ["[]"] * 255 + ["[" + ", ".join(map(str, range(300))) + "]"]
+    src.write_text(f"""val rows: List[List[Int]] = [{", ".join(rows)}]
+assert rows[255][299] == 299
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, "--list-elements", "300", src)
+        run(mode, "--list-elements", "299", src, error="error[E_LIMIT]")
+        run(mode, "--list-live-bytes", "4096", src, error="error[E_LIMIT]")
+
     # Check exact CLI round trips, including elements with variable wire size.
     for elem, item in [("UInt[8]", "37"), ("Int", "-22"), ("Text", '"cat"'),
                        ("List[Int]", "[11]"), ("Array[Int, 2]", "Array(1, 2)")]:

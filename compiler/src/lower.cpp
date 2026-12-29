@@ -860,6 +860,18 @@ private:
             operand_bits=std::max(operand_bits,bits.getBitWidth());
             return Value::big_integer(-bits);
         }
+        if (e.kind==ExprKind::List || e.kind==ExprKind::Array) {
+            if (!e.order.empty()) return {};
+            std::vector<Value> items;
+            items.reserve(e.args.size());
+            for (const auto& child:e.args) {
+                auto value=packed_item(child,operand_bits);
+                if (!value) return {};
+                items.push_back(std::move(*value));
+            }
+            return e.kind==ExprKind::List?Value::list(e.type,std::move(items)):
+                                          Value::array(e.type,std::move(items));
+        }
         const bool variant=e.kind==ExprKind::VariantConstruct;
         if (variant) {
             if (!e.type.is_sum() || !e.index || *e.index>=e.type.elements.size()) return {};

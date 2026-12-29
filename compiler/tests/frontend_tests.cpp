@@ -54,6 +54,16 @@ void source() {
         check(init.size()==1 && init.front().op==Op::Constant &&
               init.front().literal->items().front().elements[0]==integer("1"),
               "pack valid named products in declaration order");
+        std::string nested="function matrix() -> List[List[Int]]:\n    return [";
+        for (int i=0;i<256;++i) {
+            if (i) nested+=", ";
+            nested+=i%2?"[1, 2]":"[]";
+        }
+        auto table=compile(nested+"]\n");
+        const auto& packed_rows=table.function("matrix").blocks.front().instructions;
+        check(packed_rows.size()==1 && packed_rows.front().op==Op::Constant &&
+              packed_rows.front().literal->items()[1].items()[1]==integer("2"),
+              "pack ragged lists into one constant");
         std::string choices="function choices() -> List[Option[Int]]:\n    return [";
         for (int i=0;i<256;++i) {
             if (i) choices+=", ";
