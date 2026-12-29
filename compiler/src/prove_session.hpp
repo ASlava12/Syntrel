@@ -10,7 +10,10 @@ namespace lang {
 struct ProofSnapshot {
     using Roots=std::vector<std::string>;
     std::map<std::string,detail::QueryKey> functions;
-    std::map<Roots,std::string> results;
+    // One character per byte operation, in closure traversal order.
+    // Only a completed symbolic proof may leave a direction unconstrained.
+    struct Result {std::string message,orders;};
+    std::map<Roots,Result> results;
     std::size_t bytes{};
 };
 
@@ -50,18 +53,25 @@ class ProofRequest {
     ProofChanges* changes;
     std::string_view initial;
     enum class Match { Same, Changed, Missing, Oversized, Shared };
-    std::map<const Function*,Match> matches;
+    struct Comparison {
+        Match match=Match::Oversized;
+        std::vector<const Instruction*> sites;
+    };
+    std::map<const Function*,Comparison> matches;
+    static char direction(const Instruction* inst) {
+        return inst->op==Op::ReadBE || inst->op==Op::WriteBE?'B':'L';
+    }
     static constexpr auto links=4*sizeof(void*);
 
     // Avoid packing an oversized dependency again for each obligation.
-    Match compare(const Function& fn) {
-        auto [it,first]=matches.try_emplace(&fn,Match::Oversized);
+    const Comparison& compare(const Function& fn) {
+        auto [it,first]=matches.try_emplace(&fn);
         if (!first) return it->second;
-        auto key=detail::QueryKeyWriter::pack(budget-next.bytes,fn);
+        auto key=detail::QueryKeyWriter::pack(budget-next.bytes,fn,&it->second.sites);
         // Never retain shared values, unbounded payloads or a partial key.
         if (key.bytes.empty()) return it->second;
         if (!key.backed.empty()) {
-            it->second=Match::Shared;
+            it->second.match=Match::Shared;
             return it->second;
         }
         std::string name=fn.name;
@@ -69,7 +79,7 @@ class ProofRequest {
                         name.capacity()+1+key.bytes.capacity()+1;
         if (size>budget-next.bytes) return it->second;
         auto old=previous.functions.find(name);
-        it->second=old==previous.functions.end()?Match::Missing:
+        it->second.match=old==previous.functions.end()?Match::Missing:
                    old->second==key?Match::Same:Match::Changed;
         next.functions.emplace(std::move(name),std::move(key));
         next.bytes+=size;
@@ -88,10 +98,10 @@ public:
             if (changes) changes->add(checked+reused,path,label.empty()?root.name:label,
                                       reason,dependency,not_saved);
         };
-        auto check=[&]() -> std::string {
+        auto check=[&](ProofAccess* trace=nullptr) -> std::string {
             ++checked;
-            if (!plan) return prove_contracts(module,root);
-            prove_header_calls(module,root,*plan);
+            if (!plan) return prove_contracts(module,root,trace);
+            prove_header_calls(module,root,*plan,trace);
             return {};
         };
         if (!budget) {
@@ -118,6 +128,7 @@ public:
         }
         std::set<const Function*> seen;
         std::vector<const Function*> queue;
+        std::vector<const Instruction*> sites;
         auto include=[&](const std::string& name) {
             auto f=&module.function(name);
             if (seen.insert(f).second) queue.push_back(f);
@@ -125,7 +136,7 @@ public:
         for (const auto& name:roots) include(name);
         for (std::size_t i=0;i<queue.size();++i) {
             const auto& fn=*queue[i];
-            auto match=compare(fn);
+            const auto& [match,local]=compare(fn);
             if (match==Match::Oversized || match==Match::Shared) {
                 auto result=check();
                 explain(match==Match::Oversized?"insufficient cache budget":"uncacheable shared literal",
@@ -140,18 +151,53 @@ public:
                     dependency=&fn;
                 }
             }
+            // Equal shape keys fix the traversal order, call edges and
+            // operation positions. A hit also requires every observed
+            // direction to agree, including those in child descriptions.
+            for (auto site:local) {
+                if (same && sites.size()<old->second.orders.size()) {
+                    auto prior=old->second.orders[sites.size()];
+                    if (prior!='-' && prior!=direction(site)) {
+                        same=false;
+                        reason="byte order changed";
+                        if (&fn!=&root) dependency=&fn;
+                    }
+                }
+                sites.push_back(site);
+            }
             for (const auto& block:fn.blocks) for (const auto& inst:block.instructions) {
                 // All static call, closure and function-reference targets.
                 if (!inst.callee.empty()) include(inst.callee);
                 for (const auto& task:inst.task_callees) include(task);
             }
         }
-        if (same) ++reused;
-        auto result=same?old->second:check();
-        auto [it,added]=next.results.emplace(std::move(roots),result);
+        if (same && sites.size()!=old->second.orders.size()) {
+            same=false;
+            reason="byte operation count changed";
+        }
+        ProofSnapshot::Result saved;
+        if (same) {
+            ++reused;
+            saved=old->second;
+        } else {
+            ProofAccess trace;
+            saved.message=check(sites.empty()?nullptr:&trace);
+            for (auto site:sites) {
+                const bool used=trace.byte_order.erase(site)!=0;
+                saved.orders+=(!trace.symbolic || used)?direction(site):'-';
+            }
+            // No proof with an observation outside the key can be cached.
+            if (!trace.byte_order.empty()) {
+                explain("unmapped byte operation");
+                return saved.message;
+            }
+        }
+        auto result=saved.message;
+        auto [it,added]=next.results.emplace(std::move(roots),std::move(saved));
         bool not_saved=false;
         if (added) {
-            auto size=sizeof(*it)+links+it->second.capacity()+1+it->first.capacity()*sizeof(std::string);
+            auto size=sizeof(*it)+links+it->second.message.capacity()+1+
+                      it->second.orders.capacity()+1+it->first.capacity()*sizeof(std::string);
             for (const auto& name:it->first) size+=name.capacity()+1;
             if (size<=budget-next.bytes) next.bytes+=size;
             else {next.results.erase(it);not_saved=true;}

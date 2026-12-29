@@ -114,7 +114,7 @@ def compare(cli, reference, helper, root, repeat, case, writer):
             raise RuntimeError((name, outputs))
 
 
-def compare_session(cli, reference, root, repeat, case, writer, proof=False):
+def compare_session(cli, reference, root, repeat, case, writer, proof=False, disable_reference=False):
     name = case[0]
     env, source, versions = setup(root, *case)
     budgets = [(8, [])] if proof else [(8, []), (32, ["--cache-bytes", "33554432"])]
@@ -125,7 +125,7 @@ def compare_session(cli, reference, root, repeat, case, writer, proof=False):
             for tag, tool in (("before", reference), ("after", cli)):
                 args = [tool, "check", "--session", *options, source]
                 if proof:
-                    limit = ["--cache-bytes", "0"] if tag == "before" else []
+                    limit = ["--cache-bytes", "0"] if disable_reference and tag == "before" else []
                     args = [tool, "prove", "--session", *limit, source, name]
                 proc = stack.enter_context(subprocess.Popen(
                     args, cwd=root, env=env,
@@ -141,7 +141,7 @@ def compare_session(cli, reference, root, repeat, case, writer, proof=False):
                     writes = sample["os_write_bytes"]
                     if writes is None or previous[tag]["os_write_bytes"] is None:
                         raise RuntimeError("session write counter unavailable")
-                    limit = 0 if proof and tag == "before" else mib
+                    limit = 0 if disable_reference and tag == "before" else mib
                     if sample["cache_bytes"] > limit * 2**20:
                         raise RuntimeError("cache budget exceeded")
                     if cycle:
@@ -157,7 +157,7 @@ def compare_session(cli, reference, root, repeat, case, writer, proof=False):
                 proc.stdin.write(b":quit\n")
                 proc.stdin.flush()
                 if proc.wait(timeout=10):
-                    raise RuntimeError("check session failed")
+                    raise RuntimeError("session failed")
 
 
 def run(cli, helper, root, repeat, name, path, old, new):
@@ -190,7 +190,7 @@ def run(cli, helper, root, repeat, name, path, old, new):
             proc.stdin.write(b":quit\n")
             proc.stdin.flush()
             if proc.wait(timeout=10):
-                raise RuntimeError("check session failed")
+                raise RuntimeError("session failed")
     if snapshot(root).keys() != baseline.keys():
         raise RuntimeError("files left in the isolated tree")
     return rows
@@ -206,6 +206,8 @@ def main():
                         help="alternate prove with a reference compiler and emit paired CSV")
     output.add_argument("--proof-session", action="store_true",
                         help="compare two live prove sessions with cache disabled and default budget")
+    output.add_argument("--compare-proof-session", type=Path, metavar="REFERENCE",
+                        help="compare two live prove sessions with equal default cache budgets")
     output.add_argument("--compare-session", type=Path, metavar="REFERENCE",
                         help="compare two live check sessions on identical edits and emit paired CSV")
     args = parser.parse_args()
@@ -223,13 +225,15 @@ def main():
         if not sample["os_write_bytes"]:
             raise RuntimeError("control write invisible to OS counter; choose a disk-backed TMPDIR")
         metadata = json.dumps(dict(system=platform.platform(), repeat=args.repeat, control=sample))
-        if args.compare_session or args.proof_session:
+        if args.compare_session or args.proof_session or args.compare_proof_session:
+            reference = args.compare_session or args.compare_proof_session or args.cli
             print(metadata, file=sys.stderr)
             writer = csv.writer(sys.stdout, lineterminator="\n")
             writer.writerow("schema mib cycle version edited compiler ms peak_bytes os_write_bytes cache_bytes reused checked".split())
             for case in CASES:
-                compare_session(args.cli.resolve(), (args.compare_session or args.cli).resolve(), root / case[0],
-                                args.repeat, case, writer, proof=args.proof_session)
+                compare_session(args.cli.resolve(), reference.resolve(), root / case[0],
+                                args.repeat, case, writer, proof=not args.compare_session,
+                                disable_reference=args.proof_session)
             return
         if args.compare_prove:
             print(metadata, file=sys.stderr)

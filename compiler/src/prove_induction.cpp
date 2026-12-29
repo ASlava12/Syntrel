@@ -698,6 +698,7 @@ class Induction:Ring {
     unsigned iteration=0;
     const bool check_paths;
     const bool expand_calls;
+    ProofAccess* observed;
     const HeaderCalls* calls=nullptr;
     std::size_t consumed=0;
     bool describing=false;
@@ -1966,6 +1967,12 @@ class Induction:Ring {
             return word_item(value.version,Type::natural(8),true,value.position);
         return value;
     }
+    // Direction can influence the symbolic result only through this
+    // accessor. Reads rejected by the length guard never inspect it.
+    bool big_endian(const Instruction& inst) {
+        if (observed) observed->byte_order.insert(&inst);
+        return inst.op==Op::ReadBE || inst.op==Op::WriteBE;
+    }
     // Found and Absent are decided options. An order/equality instead
     // requests an entry-path split before the read can be evaluated.
     Symbol read_integer(const Instruction& inst,const State& state,const Symbol& data,
@@ -1986,6 +1993,7 @@ class Induction:Ring {
         need(holds(offset));
         if (!fits || (!at && !holds(sub({},spare))))
             return at?Symbol{Kind::Order,add(spare,number(1))}:Symbol{Kind::Equality,spare};
+        const bool big=big_endian(inst);
         if (list_buffers.contains(data.version) && type.bits%8==0) {
             // Trace the entire read through slices and concatenations.
             // A prefix can itself end in the middle of a word.
@@ -2002,7 +2010,7 @@ class Induction:Ring {
                     });
                     if (same_position(aligned,view.first,phase,guard)) view.first=std::move(aligned);
                 }
-                auto word=word_item(view.source,type,inst.op==Op::ReadBE,view.first);
+                auto word=word_item(view.source,type,big,view.first);
                 word.kind=Kind::OpaqueSome;
                 return word;
             }
@@ -2011,7 +2019,7 @@ class Induction:Ring {
         // position we can prove presence without assigning it a stable value.
         if (type.bits%8==0 && ((track_words && phase==Phase::Body) || !stable_position(offset)) &&
             byte_inputs.contains(data.version)) {
-            auto word=word_item(data.version,type,inst.op==Op::ReadBE,offset);
+            auto word=word_item(data.version,type,big,offset);
             word.kind=Kind::OpaqueSome;
             return word;
         }
@@ -2020,7 +2028,7 @@ class Induction:Ring {
         Poly bits,leading;
         unsigned encoded=0;
         for (unsigned i=0;i<count;++i) {
-            unsigned pos=inst.op==Op::ReadBE?i:count-1-i;
+            unsigned pos=big?i:count-1-i;
             Symbol index{Kind::Integer,add(offset,number(pos))};
             auto cell=read(data.version,index,Type::natural(8),phase,guard);
             // Follow every byte through joins and views. The inverse
@@ -2064,7 +2072,7 @@ class Induction:Ring {
             std::any_of(inputs.begin(),inputs.end(),[&](const auto& entry) {
                 return entry.second.kind==Kind::Array && entry.second.version==data.version;
             })) {
-            decoded_fields.emplace(++serial,Decoded{{&type,inst.op==Op::ReadBE,bits},
+            decoded_fields.emplace(++serial,Decoded{{&type,big,bits},
                                                     {data.version,data.value,offset,number(1)}});
             bounds.decoded.push_back(serial);
         }
@@ -3002,7 +3010,7 @@ class Induction:Ring {
                 }
             } else if (op==Op::WriteBE || op==Op::WriteLE) {
                 const auto& type=operand_type(*owner,inst.operands[0]);
-                put(write_integer(type,a,op==Op::WriteBE));
+                put(write_integer(type,a,big_endian(inst)));
             } else if (op==Op::ReadBE || op==Op::ReadLE) {
                 auto value=read_integer(inst,state,a,phase,guard);
                 need(value.kind==Kind::Found || value.kind==Kind::OpaqueSome || value.kind==Kind::Absent);
@@ -4448,8 +4456,8 @@ class Induction:Ring {
 public:
     std::vector<Value>* replay_hint=nullptr;
     bool retry_exact=false;
-    Induction(const Function& f,const VerifiedModule& m,bool paths,bool expand=false)
-        :fn(f),module(m),check_paths(paths),expand_calls(expand) {}
+    Induction(const Function& f,const VerifiedModule& m,bool paths,bool expand,ProofAccess* trace)
+        :fn(f),module(m),check_paths(paths),expand_calls(expand),observed(trace) {}
     void verify(const HeaderCalls* plan=nullptr) {
         calls=plan;
         need(check_paths || (fn.result.is_integer() && frame.function->blocks.size()>=5));
@@ -4500,14 +4508,15 @@ public:
 };
 }
 
-bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths,const HeaderCalls* calls,std::vector<Value>* hint) {
+bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths,
+                     const HeaderCalls* calls,std::vector<Value>* hint,ProofAccess* observed) {
     if (calls) {
         try {
-            Induction(fn,module,true,true).verify(calls);
+            Induction(fn,module,true,true,observed).verify(calls);
             return true;
         } catch (const Unsupported&) {return false;}
     }
-    Induction proof(fn,module,check_paths);
+    Induction proof(fn,module,check_paths,false,observed);
     proof.replay_hint=hint;
     try {
         proof.verify();
@@ -4518,7 +4527,7 @@ bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_
     // Retry from the original assumptions. An unsuccessful induction
     // must not contribute any partial facts to exact execution.
     try {
-        Induction(fn,module,check_paths,true).verify();
+        Induction(fn,module,check_paths,true,observed).verify();
         return true;
     } catch (const Unsupported&) {
         return false;

@@ -227,9 +227,18 @@ class QueryKeyWriter {
         const auto& [id,type]=binding;
         fields(id,type);
     }
+    std::vector<const Instruction*>* order_sites_{};
     void write(const Instruction& instruction) {
         const auto& [result,op,args,literal,callee,site,index,variant,message,transfers,tasks,joins]=instruction;
-        fields(result,op,args,literal,callee,site,index,variant,message,transfers,tasks,joins);
+        // The proof session compares direction separately for each root.
+        // Read/write identity and the position in the MIR remain exact.
+        auto operation=op;
+        if (order_sites_ && (op==Op::ReadBE || op==Op::ReadLE || op==Op::WriteBE || op==Op::WriteLE)) {
+            order_sites_->push_back(&instruction);
+            if (op==Op::ReadLE) operation=Op::ReadBE;
+            if (op==Op::WriteLE) operation=Op::WriteBE;
+        }
+        fields(result,operation,args,literal,callee,site,index,variant,message,transfers,tasks,joins);
     }
     void write(const Edge& edge) {
         const auto& [target,args]=edge;
@@ -249,7 +258,8 @@ class QueryKeyWriter {
         const auto& [name,upper,site]=requirement;
         fields(name,upper,site);
     }
-    void encode(const Function& fn) {
+    void encode(const Function& fn,std::vector<const Instruction*>* orders) {
+        order_sites_=orders;
         const auto& [name,params,result,blocks,span,borrow,take,inout,share,upper,site,effects,
                      contracts,refs,captures,entry,script,imported]=fn;
         proof_=true;

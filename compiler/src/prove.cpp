@@ -1452,7 +1452,8 @@ RangePredicate range_predicate(const VerifiedModule& module,const Function& f) {
     return RangePredicate::None;
 }
 
-static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors,const HeaderCalls* calls=nullptr) {
+static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors,
+                                        const HeaderCalls* calls=nullptr,ProofAccess* observed=nullptr) {
     bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
     bool lists=false,predicates=false,quantified=false,bytes=false,conversion=false,packed=false,aggregates=false;
     auto supported=[&](const Type& type) {
@@ -1572,7 +1573,8 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     const bool symbolic=lists || arrays || bytes || quantified || conversion || aggregates;
     try {
         if (symbolic) {
-            if (prove_induction(module,f,true,calls)) {
+            if (prove_induction(module,f,true,calls,nullptr,observed)) {
+                if (observed) observed->symbolic=true;
                 if (lists) return goal?"PROVED: list bounds and MIR contracts":"PROVED: list bounds";
                 if (bytes) return goal?"PROVED: sequence bounds and MIR contracts":"PROVED: sequence bounds";
                 if (aggregates && !arrays && !quantified) return "PROVED: MIR contracts on constructed values";
@@ -1604,15 +1606,16 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     }
 }
 
-void prove_header_calls(const VerifiedModule& module,const Function& root,const HeaderCalls& calls) {
+void prove_header_calls(const VerifiedModule& module,const Function& root,const HeaderCalls& calls,
+                        ProofAccess* observed) {
     if (!root.name.starts_with("<prove:") || root.result.kind!=TypeKind::Bytes || !calls.child)
         unknown(root.span,"expected a private header obligation");
     // A concrete replay cannot establish a contract with abstract child results.
-    prove_contracts_impl(module,root,false,&calls);
+    prove_contracts_impl(module,root,false,&calls,observed);
 }
 
-std::string prove_contracts(const VerifiedModule& module,const Function& f) {
-    return prove_contracts_impl(module,f,true);
+std::string prove_contracts(const VerifiedModule& module,const Function& f,ProofAccess* observed) {
+    return prove_contracts_impl(module,f,true,nullptr,observed);
 }
 
 namespace {

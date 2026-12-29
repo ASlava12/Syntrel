@@ -1,6 +1,7 @@
 #pragma once
 #include "lang/mir.hpp"
 #include <string_view>
+#include <set>
 
 namespace lang {
 // Largest suffix of a prefix marker that can also begin the suffix
@@ -46,13 +47,22 @@ struct HeaderCalls {
     const Function* child;
     std::vector<const Function*> descriptions;
 };
+// Request-local observations only. An unsuccessful symbolic attempt or
+// a concrete proof must keep all byte-order dependencies.
+struct ProofAccess {
+    bool symbolic=false;
+    std::set<const Instruction*> byte_order;
+};
 bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths=false,
-                     const HeaderCalls* calls=nullptr,std::vector<Value>* hint=nullptr);
-void prove_header_calls(const VerifiedModule& module,const Function& root,const HeaderCalls& calls);
+                     const HeaderCalls* calls=nullptr,std::vector<Value>* hint=nullptr,
+                     ProofAccess* access=nullptr);
+void prove_header_calls(const VerifiedModule& module,const Function& root,const HeaderCalls& calls,
+                        ProofAccess* access=nullptr);
 
 // Prove executable contracts of a single verified MIR function, or throw
 // a diagnostic. No persisted proof state and no change to runtime checks.
-std::string prove_contracts(const VerifiedModule& module,const Function& function);
+std::string prove_contracts(const VerifiedModule& module,const Function& function,
+                            ProofAccess* access=nullptr);
 
 // Re-prove against this exact module and reverify the detached rewrite.
 std::size_t elide_proven_ranges(VerifiedModule& module);

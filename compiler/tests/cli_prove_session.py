@@ -156,9 +156,72 @@ function test(n: Int) -> Int:
         (closure.replace("i < result", "i > result"), "E_POSTCONDITION"),
     ])
 
+    # The helper's write is unreachable until the branch itself changes.
+    guard = """function get(x: UInt[16]) -> Bytes:
+    if x == 0:
+        return b""
+    return x.to_be_bytes()
+
+function test(x: UInt[16]) -> Bytes:
+    requires x == 0
+    ensures result == b""
+    return get(x)
+"""
+    skipped = guard.replace("to_be", "to_le")
+    exercise(src, "test", [
+        (guard, "miss"), (skipped, "hit"), (guard, "hit"), (skipped, "hit"),
+        (skipped.replace("if x == 0", "if x > 0"), "E_POSTCONDITION"),
+    ])
+    # The read executes but rejects the length before decoding a word.
+    short = """function test(borrow data: Bytes) -> UInt[16]:
+    requires data.byte_length() == 0
+    ensures result == 0
+    return data.read_be_at::[UInt[16]](0).value_or(0)
+"""
+    little = short.replace("read_be", "read_le")
+    exercise(src, "test", [
+        (short, "miss"), (little, "hit"),
+        (little.replace("length() == 0", "length() == 2"), "E_POSTCONDITION"),
+    ])
+    # Both directions are observed. A matching pair still needs a fresh
+    # proof after reversal, while a one-sided change must be rejected.
+    pair = """function test(x: UInt[16]) -> Bytes:
+    ensures result.read_be_at::[UInt[16]](0).value_or(0) == x
+    return x.to_be_bytes()
+"""
+    reverse = pair.replace("_be_", "_le_")
+    exercise(src, "test", [
+        (pair, "miss"), (reverse, "miss", "byte order changed"), (reverse, "hit"),
+        (pair.replace("read_be", "read_le"), "E_POSTCONDITION"),
+        (pair, "miss"), (pair.replace("to_be", "to_le"), "E_POSTCONDITION"),
+    ])
+
+    # Different paths consult different writes in the same helper.
+    # An edit ignored for x == 1 must invalidate the two-path proof.
+    branches = """function encode(x: UInt[16]) -> Bytes:
+    if x == 1:
+        return x.to_be_bytes()
+    return x.to_be_bytes()
+
+function test(x: UInt[16]) -> Bytes:
+    requires x == 1
+    ensures result.read_be_at::[UInt[16]](0).value_or(0) == x
+    return encode(x)
+"""
+    second = branches.replace("\n    return x.to_be", "\n    return x.to_le")
+    both = "requires x == 1 or x == 2"
+    exercise(src, "test", [
+        (branches, "miss"), (second, "hit"), (branches, "hit"),
+        (branches.replace("requires x == 1", both), "miss"),
+        (second.replace("requires x == 1", both), "E_POSTCONDITION"),
+    ])
+
     nested = (examples / "protocol/header_nested.lsyn").read_text().split("function packet(")[0]
+    edited = nested.replace("total: UInt[16]", "@little_endian\n    total: UInt[16]")
     exercise(src, "Envelope", [
         (nested, "miss"), (nested, "hit"),
+        (edited, "partial", "byte order changed sample::scan_Envelope"),
+        (edited, "hit"), (nested, "partial"),
         (nested.replace("WIDTH + 1", "WIDTH + 2"), "miss"),
         (nested.replace('b"I"', 'b"XY"'), "E_PROOF_UNKNOWN"),
         (nested, "miss"),
@@ -167,8 +230,8 @@ function test(n: Int) -> Int:
     order = wire.replace("size: UInt[24]", "@little_endian\n    size: UInt[24]")
     exercise(src, "Wire", [
         (wire, "miss"),
-        (order, "miss", "Wire.payload", "dependency changed frame::encode_Header",
-         "dependency changed frame::scan_Header", "root changed"),
+        (order, "partial", "Wire.payload", "byte order changed frame::encode_Header",
+         "byte order changed frame::scan_Header"),
         (order, "hit"),
     ])
     src.unlink()
