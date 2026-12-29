@@ -1528,6 +1528,16 @@ public function deserialize_bytes[T](data: Bytes, max_depth: UInt[64] = UNLIMITE
     val text = data.decode_utf8().map_error(error => ByteBindError.Encoding(error))?
     return deserialize(text, max_depth, max_nodes).map_error(error => ByteBindError.Binding(error))
 
+public enum ByteDiagnostic:
+    Encoding(error: EncodingError)
+    Binding(detail: Diagnostic)
+
+## Preserve the original UTF-8 failure or report a typed error in the decoded text.
+public function deserialize_bytes_detailed[T](data: Bytes, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[T, ByteDiagnostic]:
+    effects []
+    val text = data.decode_utf8().map_error(error => ByteDiagnostic.Encoding(error))?
+    return deserialize_detailed::[T](text, max_depth, max_nodes).map_error(d => ByteDiagnostic.Binding(d))
+
 function position(borrow doc: Document) -> UInt[64]:
     return doc.nodes[doc.index].offset
 
@@ -1721,18 +1731,46 @@ public struct Lines[T]:
 public function lines[T](max_bytes: UInt[64] = UNLIMITED, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Lines[T]:
     return Lines::[T](reader.byte_lines(max_bytes), max_depth, max_nodes)
 
+public struct LineIssue:
+    line: UInt[64]
+    reason: ByteDiagnostic
+
+public struct LineSourceError[E]:
+    line: UInt[64]
+    reason: reader.RecordError[E]
+
+# Commit the line number only after the entire record has been framed.
+function next_line[T, S: Input[Result[Bytes, E]], E](inout rows: Lines[T], inout source: S) -> Result[Option[Bytes], LineSourceError[E]]:
+    match rows.rows.read(inout source):
+        case Err(reason):
+            return Err(LineSourceError::[E](rows.number + 1, reason))
+        case Ok(None):
+            return Ok(None)
+        case Ok(Some(data)):
+            rows.number += 1
+            return Ok(Some(data))
+
 extend[T] Lines[T]:
     ## Invalid lines are consumed. Source errors leave the current line pending.
     function read[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[T], LineError[E]]:
-        match self.rows.read(inout source):
-            case Err(reason):
-                return Err(LineError::[E].Source(self.number + 1, reason))
+        match next_line(inout self, inout source):
+            case Err(e):
+                return Err(LineError::[E].Source(e.line, e.reason))
             case Ok(None):
                 return Ok(None)
             case Ok(Some(data)):
-                self.number += 1
                 val line = self.number
                 val item = deserialize_bytes::[T](data, self.depth, self.nodes).map_error(reason => LineError::[E].Invalid(line, reason))?
+                return Ok(Some(item))
+
+    ## Yield one result per complete record. Only source and framing errors interrupt iteration.
+    function read_checked[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[Result[T, LineIssue]], LineSourceError[E]]:
+        match next_line(inout self, inout source)?:
+            case None:
+                return Ok(None)
+            case Some(data):
+                val line = self.number
+                val item = deserialize_bytes_detailed::[T](data, self.depth, self.nodes).map_error(reason => LineIssue(line, reason))
                 return Ok(Some(item))
 
     ## Recover the pending bytes before switching to another cursor.

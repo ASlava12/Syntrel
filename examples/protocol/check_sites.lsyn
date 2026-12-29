@@ -16,13 +16,24 @@ struct Issue:
     column: UInt[64]
     path: Option[Text]
 
+@derive(Serialize)
+struct EncodingIssue:
+    line: UInt[64]
+    invalid_utf8_at: UInt[64]
+
 # One configuration per line. Emit only errors and never echo the input value.
 @entry
 function main() -> Result[Unit]:
-    for (number, row) in enumerate(stdin.lines(), start = 1):
-        match json.deserialize_detailed::[Config](row?):
-            case Ok(_):
-                continue
-            case Err(d):
-                json.write_line(Issue(number, d.column, d.path.map(p => p.to_text())))?
+    var rows = json.lines::[Config]()
+    with val source = stdin.chunks():
+        for item from rows.read_checked(inout source)?:
+            match item:
+                case Ok(_):
+                    continue
+                case Err(issue):
+                    match issue.reason:
+                        case json.ByteDiagnostic.Binding(d):
+                            json.write_line(Issue(issue.line, d.column, d.path.map(p => p.to_text())))?
+                        case json.ByteDiagnostic.Encoding(EncodingError.InvalidUtf8(offset)):
+                            json.write_line(EncodingIssue(issue.line, offset))?
     return Ok(())

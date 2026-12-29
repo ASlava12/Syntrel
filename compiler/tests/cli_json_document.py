@@ -170,6 +170,26 @@ with tempfile.TemporaryDirectory() as work:
         {"line": line, "column": col, "path": path} for line, col, path in issues
     ], out
 
+    mixed = b'{"sites":[]}\r\n"\xff"\n{}\n{"sites":[{"host":"ok"}]}\n!'
+    for cmd in ([cli, "start", example], [cli, "start-jit", example], [app]):
+        out = subprocess.run(cmd, input=mixed, capture_output=True, check=True, timeout=30)
+        assert [json.loads(row) for row in out.stdout.splitlines()] == [
+            {"line": 2, "invalid_utf8_at": 1},
+            {"line": 3, "column": 1, "path": "/sites"},
+            {"line": 5, "column": 1, "path": None},
+        ], out
+
+    reject = Path(work) / "unchecked.lsyn"
+    for pattern in ("item", "case Ok(item)"):
+        reject.write_text(f"""from std import json, reader
+var source = reader.ChunkInput([b"!"])
+var rows = json.lines::[Int]()
+for {pattern} from rows.read_checked(inout source)?:
+    pass
+""")
+        out = subprocess.run([cli, "check", reject], capture_output=True, timeout=10)
+        assert out.returncode == 1 and b"E_MUST_USE" in out.stderr, out
+
     subtree = fixture.with_name("json_subtree.lsyn")
     app = Path(work) / "subtree"
     subprocess.run([cli, "build", "-O2", subtree, app], check=True, timeout=60)
@@ -224,6 +244,7 @@ function probe(value: {target}, raw: Text):
         ("Serialize", "Text", "json.read_array_stdin::[Item]()", "requires @derive(Deserialize)"),
         ("Serialize", "Text", "json.read_array_bytes::[Item](raw.encode_utf8())", "requires @derive(Deserialize)"),
         ("Deserialize", "List[Bytes]", "json.read_array_bytes::[Item](raw.encode_utf8())", "not defined for Bytes"),
+        ("Serialize", "Text", "json.deserialize_bytes_detailed::[Item](raw.encode_utf8())", "requires @derive(Deserialize)"),
         ("Serialize", "Text", "json.deserialize_bytes::[Item](raw.encode_utf8(), 1, 2)", "requires @derive(Deserialize)"),
         ("Deserialize", "Text", "json.encode_bytes(item)", "requires @derive(Serialize)"),
         ("Deserialize", "List[Bytes]", "json.deserialize_bytes::[Item](raw.encode_utf8(), 1, 2)", "not defined for Bytes"),

@@ -5168,6 +5168,32 @@ with val source = stdin.chunks():
 
 При `Err(json.LineError.Source(line, reason))` разберите причину. После временного сбоя чтение можно повторить. При `TooLong` повтор вернёт ту же ошибку. Метод `rows.take_buffered()` отдаёт все накопленные байты, включая начало слишком длинной строки и уже прочитанный остаток блока.
 
+### Как продолжить после ошибки в JSON Lines
+
+Когда нужны все корректные записи, вызовите `read_checked`. В этом примере вторая строка повреждена, а третья разделена между двумя блоками.
+
+```syntrel
+from std import json, reader
+
+var source = reader.ChunkInput([b"10\n!\n2", b"5"])
+var rows = json.lines::[Int]()
+var total = 0
+var rejected: List[UInt[64]] = []
+for item from rows.read_checked(inout source)?:
+    match item:
+        case Ok(value):
+            total += value
+        case Err(issue):
+            rejected.append(issue.line)
+
+assert total == 35
+assert rejected == [2]
+```
+
+Знак `?` передаёт вызывающей функции сбой источника или превышение `max_bytes`. Внутри цикла `match` обрабатывает результат для каждой прочитанной строки. Номер `issue.line` начинается с единицы. Вариант `json.ByteDiagnostic.Binding(d)` содержит путь, координаты и причину ошибки, а `json.ByteDiagnostic.Encoding(error)` сообщает о повреждённой кодировке. Смещения в обоих случаях отсчитываются от начала записи.
+
+[Пример check_sites](../../examples/protocol/check_sites.lsyn) показывает, как получить эти сведения из `issue.reason`. Для одного документа в памяти вызовите `json.deserialize_bytes_detailed::[Config](data)`.
+
 ### Как проверить длину массива при чтении JSON
 
 Цвет RGB состоит ровно из трёх компонентов от 0 до 255. В типе `Array[UInt[8], 3]` зафиксированы и длина, и диапазон значений. Попробуйте в REPL.
