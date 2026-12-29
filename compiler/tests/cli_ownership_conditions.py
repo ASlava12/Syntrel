@@ -94,3 +94,44 @@ with tempfile.TemporaryDirectory() as work:
             ignore key.value
 """)
                     run(cli, "check", src, error="E_MOVE" if unsafe else None)
+
+    # Compare against a literal on either side. Enumerate the actual calls
+    # reaching the fallthrough, independent of the checker's state joins.
+    for op in ("and", "or"):
+        for suffix in ("", " and false", " or true"):
+            term = f"(flag {op} (gate(take key){suffix}))"
+            for cmp in ("==", "!="):
+                for literal in (True, False):
+                    word = str(literal).lower()
+                    unsafe = False
+                    for flag in (True, False):
+                        for reply in (True, False):
+                            called = flag if op == "and" else not flag
+                            value = reply if not suffix else suffix == " or true"
+                            result = value if called else flag
+                            returns = result == literal if cmp == "==" else result != literal
+                            unsafe |= called and not returns
+                    for a, b in ((term, word), (word, term)):
+                        for use in ("ignore inspect(borrow key)", "update(inout key, true)"):
+                            src.write_text(header + f"""function trial(flag: Bool):
+    var key = Key(7)
+    if {a} {cmp} {b}:
+        return
+    {use}
+""")
+                            run(cli, "check", src, error="E_MOVE" if unsafe else None)
+
+    for call in ("see(borrow key", "update(inout key"):
+        src.write_text(header + f"""function trial(flag: Bool):
+    var key = Key(7)
+    {call}, (flag and gate(take key)) == true)
+""")
+        run(cli, "check", src, error="E_ACCESS")
+
+    src.write_text("""function trial(flag: Bool):
+    val result: Result[Int, Bool] = Ok(7)
+    if false != (flag or result == Ok(7)):
+        return
+    ignore result
+""")
+    run(cli, "check", src, error="E_MUST_USE")

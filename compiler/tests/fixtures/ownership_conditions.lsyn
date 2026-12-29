@@ -5,6 +5,16 @@ struct Key:
 function gate(take key: Key) -> Bool:
     return key.value > 0
 
+function inspect(borrow key: Key) -> Int:
+    return key.value
+
+function update(inout key: Key, answer: Bool):
+    if answer:
+        key = Key(key.value + 1)
+
+function see(borrow key: Key, answer: Bool):
+    ignore key.value
+
 function check(flag: Bool):
     val a = Key(1)
     ignore flag and false and gate(take a)
@@ -126,3 +136,22 @@ assert verified(true, Ok(7))
 assert not verified(false, Err(true))
 alternatives(true)
 alternatives(false)
+
+function probe(flag: Bool):
+    var key = Key(7)
+    if false != (flag and (gate(take key) or true)):
+        return
+    update(inout key, inspect(borrow key) == 7)
+    assert key.value == 8
+
+probe(true)
+probe(false)
+
+function compared_result(flag: Bool):
+    val result: Result[Int, Bool] = Ok(7)
+    if (flag and result == Ok(7)) == true:
+        return
+    ignore result
+
+compared_result(true)
+compared_result(false)

@@ -288,6 +288,21 @@ class Checker {
             if (e.kind==ExprKind::Not || e.steps.size()%2) std::swap(out.yes,out.no);
             return out;
         }
+        if ((e.kind==ExprKind::Equal || e.kind==ExprKind::NotEqual) &&
+            e.args[0].type==Type::boolean() && e.args[1].type==Type::boolean()) {
+            // A literal has no effects. Preserve both exits of the other
+            // operand without evaluating it twice or reordering two calls.
+            for (std::size_t i=0;i<2;++i) {
+                const auto& literal=e.args[i];
+                if (literal.kind!=ExprKind::Literal) continue;
+                cleanup_tick(e.span);
+                cleanup_tick(literal.span);
+                auto out=condition(e.args[1-i],std::move(state));
+                if (literal.literal->bits.isZero() != (e.kind==ExprKind::NotEqual))
+                    std::swap(out.yes,out.no);
+                return out;
+            }
+        }
         if (e.kind==ExprKind::Chain || e.kind==ExprKind::And || e.kind==ExprKind::Or) {
             cleanup_tick(e.span);
             const bool is_or=(e.kind==ExprKind::Chain?e.steps.front().kind:e.kind)==ExprKind::Or;
