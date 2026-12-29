@@ -670,3 +670,41 @@ function main():
     batch.write_text(source + driver.replace("SAMPLES", literals))
     subprocess.run([cli, "build", "-O2", batch, app], check=True)
     assert subprocess.check_output([app]) == expected
+
+
+# Exhaust both the packed metadata byte and the next possible signature
+# at every record boundary, including the conditional fourth record.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work) / "signatures.lsyn"
+    app = Path(work) / "signatures"
+    schema = (examples / "protocol/header_nested.lsyn").read_text().split("function packet(")[0]
+    src.write_text(schema + r'''function signatures(prefix: Bytes):
+    assert scan_Envelope(prefix) == Ok(None)
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val byte = i.try_as::[UInt[8]]().ok().value_or(0).to_be_bytes()
+        if i == 73:
+            assert scan_Envelope(prefix + byte) == Ok(None)
+        else:
+            assert scan_Envelope(prefix + byte) == Err(EnvelopeReadError.BadMagic)
+
+@entry
+function main():
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val byte = i.try_as::[UInt[8]]().ok().value_or(0)
+        val count = byte & 3
+        val prefix = b"\x00\x00" + byte.to_be_bytes() + b"ABC"
+        if count == 0:
+            val flags = (byte >> 2).try_as::[UInt[6]]().ok().value_or(0)
+            val meta = Meta(flags, 0, Array(65, 66, 67))
+            assert scan_Envelope(prefix) == Ok(Some((Envelope(0, meta, b"", [], None), 6)))
+        else:
+            val data = prefix + b"xyz"[:count as UInt[64]]
+            signatures(data)
+            if count >= 2:
+                signatures(data + b"I\x03abc")
+            if count == 3:
+                signatures(data + b"I\x03abcI\x00")
+                signatures(data + b"I\x03abcI\x00I\x01z")
+''')
+    subprocess.run([cli, "build", "-O2", src, app], check=True)
+    subprocess.run([app], check=True)

@@ -38,6 +38,101 @@ with tempfile.TemporaryDirectory() as work:
           "packet", "E_COUNTEREXAMPLE", "E_ASSERT")
     check(nested.replace("<= 255", "<= 256"), "packet", "E_PROOF_UNKNOWN")
     base = nested.split("function packet(")[0]
+    # Before the first record, either the fixed metadata or data is short.
+    for condition in [f"data.byte_length() == {i}" for i in range(6)] + [
+            "data.byte_length() >= 6\n    requires data.byte_length() < 6 + ((data[2] & 3) as UInt[64])"]:
+        check(base + f"""function incomplete(data: Bytes) -> Bytes:
+    requires {condition}
+    ensures result == data
+    assert scan_Envelope(data) == Ok(None)
+    return data
+""", "incomplete", "PROVED")
+
+    # All six flag bits are free. The first bad signature can follow
+    # zero to three independent, variable-width records.
+    for count in range(4):
+        items = []
+        pos = str(6 + count)
+        prefix = base + f"""function scan_input(data: Bytes) -> Bytes:
+    requires data.byte_length() >= {pos}
+    requires (data[2] & 3) == {count}
+"""
+        for index in range(count + (count == 3)):
+            damaged = prefix + f"""    requires data.byte_length() > {pos}
+    requires data[{pos}] != 73
+    ensures result == data
+    assert scan_Envelope(data) == Err(EnvelopeReadError.BadMagic)
+    return data
+"""
+            check(damaged, "scan_input", "PROVED")
+            if index == 0:
+                check(damaged.replace(f"data[{pos}] != 73", f'data[{pos}:{pos} + 1] != b"I"')
+                      .replace("(data[2] & 3)", "data[2]"), "scan_input", "PROVED")
+            # Stop before the signature, before the length or inside the name.
+            complete = prefix + f"""    requires data.byte_length() >= {pos} + 2
+    requires data[{pos}] == 73
+"""
+            start = pos + " + 2"
+            end = f"{start} + (data[{pos} + 1] as UInt[64])"
+            for cut in (prefix + f"    requires data.byte_length() == {pos}",
+                        prefix + f"    requires data.byte_length() == {pos} + 1\n    requires data[{pos}] == 73",
+                        complete + f"    requires data.byte_length() < {end}"):
+                check(cut + """
+    ensures result == data
+    assert scan_Envelope(data) == Ok(None)
+    return data
+""", "scan_input", "PROVED")
+            items.append(f"Item(data[{start}:{end}])")
+            prefix, pos = complete, end
+
+        extra = f"Some({items.pop()})" if count == 3 else "None"
+        success = prefix + f"""    requires data.byte_length() >= {pos}
+    ensures result == data
+    val total = data.read_be_at::[UInt[16]](0).value_or(0)
+    val flags = (data[2] >> 2).try_as::[UInt[6]]().ok().value_or(0)
+    val meta = Meta(flags, {count}, data[3:6].to_array(3).value_or(array.fill(0)))
+    val expected = Envelope(total, meta, data[6:{6 + count}], [{", ".join(items)}], {extra})
+    assert scan_Envelope(data) == Ok(Some((expected, {pos})))
+    return data
+"""
+        check(success, "scan_input", "PROVED")
+
+    cells = r"""function first(data: Bytes) -> Bytes:
+    requires data.byte_length() >= 2
+    requires data[0:1] != b"\xff"
+    ensures result[0] != 255
+    return data
+
+function separate(data: Bytes, other: Bytes) -> Bytes:
+    requires data.byte_length() >= 2
+    requires other.byte_length() >= 1
+    requires data[0:1] != b"\xff"
+    ensures other[0] != 255
+    return data
+
+function paths(data: Bytes) -> Bytes:
+    requires data.byte_length() >= 2
+    ensures result == data
+    if (data[0] & 3) == 1:
+        assert (data[0] & 3) == 1
+    else:
+        assert (data[0] & 3) != 1
+    return data
+
+function high(data: Bytes) -> Bytes:
+    requires data.byte_length() >= 1
+    requires (data[0] & 3) == 3
+    ensures result[0] == 3
+    return data
+"""
+    for name in ("first", "paths"):
+        check(cells, name, "PROVED")
+    for name in ("separate", "high"):
+        check(cells, name, "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(cells.replace("result[0] != 255", "result[1] != 255"), "first", "E_PROOF_UNKNOWN")
+    check(cells.replace("assert (data[0] & 3) != 1", "assert (data[0] & 3) == 1"),
+          "paths", "E_COUNTEREXAMPLE", "E_ASSERT")
+
     # The other three counter values omit the conditional record.
     for n in range(3):
         names = "ab"[:n]

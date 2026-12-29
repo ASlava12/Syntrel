@@ -2278,6 +2278,26 @@ syntrel prove examples/protocol/standards/rtp.lsyn Extension
 Для пустых имён и пустого тела проверка покажет контрпример.
 Подробнее о [границах проверки](../implementation.md#локальные-списки-записей-adr-1014).
 
+Чтобы проверить ошибку чтения, добавьте в копию `header_nested.lsyn`
+следующую функцию и вызовите `syntrel prove header_nested.lsyn damaged`.
+
+```syntrel
+function damaged(data: Bytes) -> Bytes:
+    requires data.byte_length() >= 8
+    requires (data[2] & 3) == 1
+    requires data[7:8] != b"I"
+    ensures result == data
+    assert scan_Envelope(data) == Err(EnvelopeReadError.BadMagic)
+    return data
+```
+
+Два младших бита третьего байта задают число записей. При значении
+`1` после шести байтов заголовка идёт один байт данных, затем сигнатура
+первой записи. Поэтому здесь нужен байт с индексом `7`. Можно заменить
+`data[7:8] != b"I"` на `data[7] != 73` и повторить проверку.
+[Обе формы](../implementation.md#сигнатуры-вложенных-записей-adr-1015)
+оставляют старшие шесть битов свободными.
+
 ### Как отделить остаток записи от следующего кадра
 
 Поле `@rest` получает все оставшиеся байты **в пределах одной записи**.

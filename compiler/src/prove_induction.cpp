@@ -442,6 +442,7 @@ class Bounds {
 public:
     std::vector<Poly> constraints;
     std::vector<Poly> affine;
+    std::vector<Poly> equalities;
     std::vector<std::pair<unsigned,bool>> matches; // Path-local byte tests.
     // Successful edge tests and located matches both identify a region.
     // Interior matches never establish a prefix or suffix by themselves.
@@ -2509,6 +2510,13 @@ class Induction:Ring {
         // negation also remains local to the branch where it was tested.
         if (auto match=literal_edge(a,literal.data.bytes(),false,phase,guard))
             return {Kind::Order,number(*match==(op==Op::Equal))};
+        // Equality of a one-byte slice is precisely equality of its cell.
+        // Keep the sign split for != local to this immutable input version.
+        if (check_paths && phase==Phase::Entry && literal.data.size()==1) {
+            auto cell=read(a.version,{Kind::Integer,{}},Type::natural(8),phase,guard);
+            if (can_widen(cell))
+                return expression(op,widen(cell).value,number(static_cast<unsigned char>(literal.data.bytes()[0])));
+        }
         tests.emplace(++serial,PatternTest{a.version,0,false,&literal,{},n});
         return {op==Op::Equal?Kind::Match:Kind::Mismatch,{},{},{},serial};
     }
@@ -2644,6 +2652,8 @@ class Induction:Ring {
     }
     Symbol packed(Op op,const Type& type,Poly x,Poly y,Phase phase,const Symbol* guard) {
         need(type.is_fixed_integer() && !type.is_signed() && type.bits<=width-2);
+        // A path may fix the packed byte before the decoder masks it.
+        if (phase==Phase::Entry) x=bounds.resolve(std::move(x));
         auto literal_bits=[](const Poly& p) {
             if (p.empty()) return Int(width,0);
             need(p.size()==1 && p.begin()->first.empty());
@@ -3101,6 +3111,18 @@ class Induction:Ring {
                     put({Kind::Order,number(equal==(op==Op::Equal))});
                     continue;
                 }
+                if ((op==Op::Equal || op==Op::NotEqual || is_ordering(op)) && check_paths && phase==Phase::Entry &&
+                    (a.kind==Kind::Interval || (!inst.literal && get(state,inst.operands[1]).kind==Kind::Interval))) {
+                    auto b=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
+                    // For two cells preserve the existing position proof below.
+                    // Distinct polynomials can denote the same index on this path.
+                    if ((is_ordering(op) || a.kind==Kind::Integer || b.kind==Kind::Integer) &&
+                        can_widen(a) && can_widen(b)) {
+                        auto left=widen(a),right=widen(b);
+                        put(expression(op,left.value,right.value));
+                        continue;
+                    }
+                }
                 if ((op==Op::Equal || op==Op::NotEqual) &&
                     (a.kind==Kind::Array || a.kind==Kind::Element || a.kind==Kind::Interval)) {
                     if (inst.literal) {
@@ -3153,13 +3175,6 @@ class Induction:Ring {
                     auto b=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
                     need((a.kind==Kind::Interval || a.kind==Kind::Integer) &&
                          (b.kind==Kind::Interval || b.kind==Kind::Integer));
-                    // Preserve the identity of immutable input bytes in direct
-                    // comparisons just as for an explicit widening conversion.
-                    if (check_paths && phase==Phase::Entry && can_widen(a) && can_widen(b)) {
-                        auto left=widen(a),right=widen(b);
-                        put(expression(op,left.value,right.value));
-                        continue;
-                    }
                     const auto& left_hi=a.kind==Kind::Interval?a.stop:a.value;
                     const auto& right_hi=b.kind==Kind::Interval?b.stop:b.value;
                     bool first=decide(expression(op,a.value,right_hi),phase,guard);
@@ -3179,7 +3194,20 @@ class Induction:Ring {
                 }
                 if (op==Op::Shl || op==Op::Shr || op==Op::BitAnd || op==Op::BitOr || op==Op::BitXor) {
                     auto right=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:widen(get(state,inst.operands[1]));
-                    put(packed(op,inst.result.type,integer(widen(a)),integer(right),phase,guard));
+                    auto value=packed(op,inst.result.type,integer(widen(a)),integer(right),phase,guard);
+                    // Recover a packed count fixed by an earlier equality.
+                    // The high bits can still vary independently.
+                    if (phase==Phase::Entry && op==Op::BitAnd) {
+                        for (const auto& equation:bounds.equalities) {
+                            need(fuel);
+                            --fuel;
+                            auto offset=sub(value.value,equation);
+                            if (nonnegative_constant(offset)) {value.value=std::move(offset);break;}
+                            offset=add(value.value,equation);
+                            if (nonnegative_constant(offset)) {value.value=std::move(offset);break;}
+                        }
+                    }
+                    put(std::move(value));
                     continue;
                 }
                 const auto& lhs=integer(a);
@@ -4185,7 +4213,10 @@ class Induction:Ring {
             bounds=saved;
             try {
                 bounds.assume(constraint,fuel);
-                if (second) bounds.assume(*second,fuel);
+                if (second) {
+                    bounds.assume(*second,fuel);
+                    bounds.equalities.push_back(constraint);
+                }
             } catch (const Excluded&) {
                 return;
             }
