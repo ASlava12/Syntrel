@@ -33,6 +33,18 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([cli, "build", "-O2", pairs, tmp / "pairs"], check=True)
     subprocess.run([tmp / "pairs"], check=True)
     case = tmp / "case.lsyn"
+    modes(Path(__file__).resolve().parent / "fixtures/body_length.lsyn")
+    for fields in ["n: Int[32]", "n: UInt[72]", "n: Bytes", "@body_length\nn: UInt[8]",
+                   "n: UInt[8]\n@body_length\nm: UInt[8]", "n: UInt[8]\n@rest\nbody: Bytes",
+                   "@when(flag, 1)\nn: Option[UInt[8]]"]:
+        case.write_text("@derive(BinaryHeader)\nstruct Bad:\n    flag: UInt[8]\n    @body_length\n    "
+                        + fields.replace("\n", "\n    ") + "\n")
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)
+    case.write_text("@derive(LengthPrefix)\nstruct Bad:\n    @body_length\n    n: UInt[32]\n")
+    result = subprocess.run([cli, "check", case], capture_output=True)
+    assert result.returncode and b"E_DERIVE" in result.stderr, result.stderr
+
     # Independent byte vectors for every supported width and byte order.
     headers = ["module prefixes\nconst binary_length_reader = 7\n"]
     checks = ["import prefixes\nfrom std.reader import TaggedError\n@entry\nfunction main() -> Result[ExitStatus, ConsoleError]:"]

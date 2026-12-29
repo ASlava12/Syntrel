@@ -1,9 +1,10 @@
 module frame
-from std.reader import HeaderBuffer, HeaderError, header_buffer
+from std.reader import HeaderBuffer, HeaderError
 
 # RFC 9113 section 4.1. The connection layer handles frame type semantics.
 @derive(BinaryHeader)
 public struct Header:
+    @body_length
     size: UInt[24]
     kind: UInt[8]
     flags: UInt[8]
@@ -31,17 +32,15 @@ public enum Fault:
 public function scan(borrow data: Bytes, start: UInt[64] = 0, limit: UInt[24] = 16384) -> Result[Option[(Frame, UInt[64])], Fault]:
     if limit < 16384:
         return Err(Fault.InvalidLimit)
-    val budget = 9 + (limit as UInt[64])
-    return match scan_Wire(data, start, budget):
-        case Err(WireReadError.InvalidStart):
+    return match scan_frame_Header(data, start, limit as UInt[64]):
+        case Err(HeaderReadError.InvalidStart):
             Err(Fault.InvalidStart)
         case Err(_):
             Err(Fault.TooLarge)
         case Ok(None):
             Ok(None)
-        case Ok(Some((wire, next))):
-            val h = wire.header
-            Ok(Some((Frame(h.kind, h.flags, h.stream, wire.payload), next)))
+        case Ok(Some((h, body, next))):
+            Ok(Some((Frame(h.kind, h.flags, h.stream, body), next)))
 
 ## Pass the peer's SETTINGS_MAX_FRAME_SIZE for outgoing frames.
 public function encode(borrow value: Frame, limit: UInt[24] = 16384) -> Result[Bytes, Fault]:
@@ -53,20 +52,10 @@ public function encode(borrow value: Frame, limit: UInt[24] = 16384) -> Result[B
     val header = Header(size, value.kind, value.flags, 0, value.stream)
     return encode_Wire(Wire(header, value.payload)).ok_or(Fault.TooLarge)
 
-function parse_header(data: Bytes) -> Result[Option[(Header, UInt[64], UInt[64])], Fault]:
-    effects []
-    match scan_Header(data):
-        case Err(_):
-            return Err(Fault.TooLarge)
-        case Ok(None):
-            return Ok(None)
-        case Ok(Some((h, used))):
-            return Ok(Some((h, used, h.size as UInt[64])))
-
 ## One local frame limit per decoder. Start a new decoder when the limit changes.
 public struct Decoder:
     limit: UInt[24] = 16384
-    module var frames: HeaderBuffer[Header, Fault] = header_buffer(9, parse_header, limit as UInt[64])
+    module var frames: HeaderBuffer[Header, HeaderReadError] = decoder_Header(max_bytes = limit as UInt[64])
 
 extend Decoder:
     function is_empty(borrow self: Self) -> Bool:

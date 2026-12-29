@@ -1,0 +1,74 @@
+from std.reader import HeaderError
+
+@derive(BinaryHeader)
+@magic(b"\x00V")
+struct Event:
+    kind: UInt[3]
+    flags: UInt[5]
+    @uleb128
+    @body_length
+    count: UInt[28]
+
+@derive(BinaryHeader)
+struct Label:
+    @length(UInt[8])
+    name: Text
+    @body_length
+    @little_endian
+    length: UInt[16]
+
+@derive(BinaryHeader)
+struct Packed:
+    @body_length
+    width: UInt[5]
+    tag: UInt[3]
+
+@derive(BinaryHeader)
+struct Wide:
+    @body_length
+    size: UInt[64]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val header = Event(3, 5, 128)
+    val prefix = b"\x00Ve\x80\x01"
+    assert encode_Event(header) == Some(prefix)
+    assert parse_frame_Event(prefix) == Ok(Some((header, 5, 128)))
+    var body = b"x"
+    for i in range(0, 7):
+        body = body + body
+    val packet = prefix + body
+    assert scan_frame_Event(b"!" + packet + packet, 1, 128) == Ok(Some((header, body, 134)))
+    assert scan_frame_Event(prefix, max_bytes = 127) == Err(EventReadError.TooLarge)
+    assert scan_frame_Event(b"X") == Err(EventReadError.BadMagic)
+    var frames = decoder_Event(128)
+    for i in range(0 as UInt[64], packet.byte_length()):
+        assert scan_frame_Event(packet[:i]) == Ok(None)
+        assert frames.push(packet[:i]) == Ok(None)
+        assert frames.push(packet[i:] + b"x") == Ok(Some((header, body, b"x")))
+        assert frames.is_empty()
+    assert frames.push(b"\x00Ve\x80") == Ok(None)
+    assert frames.push(b"\x00") == Err(HeaderError::[EventReadError].Parse(EventReadError.InvalidSize))
+    assert frames.take_buffered() == b"\x00Ve\x80"
+    assert frames.push(b"\x00Ve\x80\x80\x80\x01") == Err(HeaderError::[EventReadError].TooLong)
+    var largest = decoder_Event()
+    val longest = b"\x00Ve\xff\xff\xff\x7f"
+    assert largest.push(longest) == Ok(None)
+    assert largest.take_buffered() == longest
+    var shorter = decoder_Event(max_header = 6)
+    assert shorter.push(longest) == Err(HeaderError::[EventReadError].TooLong)
+    var limited = decoder_Event(127)
+    assert limited.push(prefix) == Err(HeaderError::[EventReadError].TooLong)
+    var packed = decoder_Packed()
+    assert packed.push(b"\x13ab") == Ok(Some((Packed(2, 3), b"ab", b"")))
+    assert packed.push(b"\x07") == Ok(Some((Packed(0, 7), b"", b"")))
+    var labels = decoder_Label(max_bytes = 2, max_header = 5)
+    assert labels.push(b"\x02hi\x02") == Ok(None)
+    assert labels.push_at(b"\x00ok!") == Ok(Some((Label("hi", 2), b"ok", 3)))
+    assert labels.push(b"\x03abc\x00") == Err(HeaderError::[LabelReadError].TooLong)
+    assert labels.is_empty()
+    val huge = b"\xff\xff\xff\xff\xff\xff\xff\xff"
+    assert scan_frame_Wide(huge) == Err(WideReadError.TooLarge)
+    var wide = decoder_Wide()
+    assert wide.push(huge) == Err(HeaderError::[WideReadError].TooLong)
+    return Ok(ExitStatus(0))

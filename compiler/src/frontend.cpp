@@ -2000,8 +2000,9 @@ class Parser {
                     end_line();
                     continue;
                 }
-                if (header && (attribute.text=="little_endian" || attribute.text=="uleb128" || attribute.text=="rest" || attribute.text=="prefix_int")) {
-                    auto& flag=attribute.text=="prefix_int"?header->back().prefix_int:
+                if (header && (attribute.text=="little_endian" || attribute.text=="uleb128" || attribute.text=="rest" || attribute.text=="body_length" || attribute.text=="prefix_int")) {
+                    auto& flag=attribute.text=="body_length"?header->back().body_length:
+                               attribute.text=="prefix_int"?header->back().prefix_int:
                                attribute.text=="rest"?header->back().rest:
                                attribute.text=="uleb128"?header->back().uleb128:header->back().little;
                     if (flag) fail("E_DERIVE","duplicate @"+std::string(attribute.text),attribute);
@@ -2343,8 +2344,12 @@ public:
                 return key+"."+import.member->text;
             };
             std::string reader;
-            if (pending.length_prefix) {
-                if (!unit) throw Diagnostic("E_DERIVE","LengthPrefix requires module resolution",decl.span);
+            const bool framed=std::any_of(pending.options.begin(),pending.options.end(),
+                                          [](const auto& opt){return opt.body_length;});
+            if (framed && pending.length_prefix)
+                throw Diagnostic("E_DERIVE","choose @body_length or LengthPrefix",decl.span);
+            if (pending.length_prefix || framed) {
+                if (!unit) throw Diagnostic("E_DERIVE","frame decoding requires module resolution",decl.span);
                 reader="binary_length_reader";
                 while (source_names.contains(reader)) reader+="_";
                 auto [q,added]=qualifiers.emplace(reader,"<length-prefix>");

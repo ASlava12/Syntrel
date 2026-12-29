@@ -6,6 +6,14 @@ function main() -> Result[ExitStatus, ConsoleError]:
     val raw = frame.encode(data).ok().value_or(b"")
     assert frame.scan(raw) == Ok(Some((data, 12)))
     assert frame.scan(raw[:5] + b"\xff" + raw[6:]) == Ok(Some((data, 12)))
+    # The wire contract exposes the reserved bit. The protocol adapter ignores it.
+    val tagged = raw[:5] + b"\xff" + raw[6:]
+    val header = frame.Header(3, 0, 1, 1, 0x7fffffff)
+    assert frame.parse_frame_Header(tagged[:9]) == Ok(Some((header, 9, 3)))
+    assert frame.scan_frame_Header(tagged) == Ok(Some((header, b"abc", 12)))
+    var wire = frame.decoder_Header(max_bytes = 3)
+    assert wire.push(tagged[:8]) == Ok(None)
+    assert wire.push_at(tagged, 8) == Ok(Some((header, b"abc", 12)))
     for i in range(0 as UInt[64], 12 as UInt[64]):
         assert frame.scan(raw[:i]) == Ok(None)
     val settings = frame.Frame(4, 0, 0, b"")

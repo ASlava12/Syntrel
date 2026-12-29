@@ -29,7 +29,7 @@ struct HeaderExtension {
 struct HeaderField {
     std::optional<HeaderExtension> extended;
     std::optional<unsigned> until;
-    bool little{},uleb128{},rest{},prefix_int{};
+    bool little{},uleb128{},rest{},prefix_int{},body_length{};
     std::string discriminator;
     std::map<std::uint64_t,std::string> cases;
     std::string fallback;
@@ -120,27 +120,62 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
     }
     std::string framing;
     if (!reader.empty()) {
-        const auto& field=decl.fields.front();
-        const auto& type=field.type;
-        const auto& opt=options.front();
-        if (decl.fields.size()!=1 || type.kind!=TypeKind::Unsigned ||
-            type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64 || (!opt.uleb128 && type.bits%8) ||
-            opt.extended || opt.prefix_int)
-            throw Diagnostic("E_DERIVE","LengthPrefix requires one UInt field of 1 to 8 whole bytes or @uleb128 UInt[1..64]",field.span);
-        if (opt.uleb128) {
-            framing="function decoder_"+name+"(max_bytes: UInt[64] = ~0) -> "+reader+".UlebLengthBuffer:\n"
-                    "    return "+reader+".UlebLengthBuffer("+std::to_string(type.bits)+", max_bytes, "+signature+")\n";
-        } else {
-            const auto width=std::to_string(type.bits/8);
-            framing="function decoder_"+name+"(max_bytes: UInt[64] = ~0) -> "+reader+".TaggedLengthBuffer:\n"
-                    "    return "+reader+".LengthPrefixed("+width+", max_bytes, "+(opt.little?"true":"false")+").tagged("+signature+")\n";
+        // Only infer a bound when every field has a known maximum wire width.
+        std::optional<std::size_t> marker;
+        bool bounded=true;
+        std::uint64_t bits=magic?magic->size()*8:0;
+        for (std::size_t i=0;i<options.size();++i) {
+            const auto& opt=options[i];
+            const auto& field=decl.fields.at(i);
+            if (opt.body_length) {
+                if (marker) throw Diagnostic("E_DERIVE","duplicate @body_length field",field.span);
+                marker=i;
+            }
+            if (!field.type.is_fixed_integer() || opt.prefix_int || opt.extended)
+                bounded=false;
+            else bits+=opt.uleb128?8*((field.type.bits+6)/7):field.type.bits;
         }
-        framing+="function frame_"+name+"(borrow payload: Bytes, max_bytes: UInt[64] = ~0) -> Option[Bytes]:\n"
-                 "    if payload.byte_length() > max_bytes:\n        return None\n"
-                 "    val count = payload.byte_length().try_as::["+type.display()+"]().ok()?\n"
-                 "    return Some(encode_"+name+"("+name+"(count))? + payload)\n";
+        const auto index=marker.value_or(0);
+        const auto& field=decl.fields.at(index);
+        const auto& type=field.type;
+        const auto& opt=options.at(index);
+        if (marker) {
+            if (decl.binary_rest || type.kind!=TypeKind::Unsigned ||
+                type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64)
+                throw Diagnostic("E_DERIVE","@body_length requires a mandatory UInt[1..64] and no @rest",field.span);
+            const std::string limits=bounded?
+                "max_bytes: UInt[64] = ~0, max_header: UInt[64] = "+std::to_string(bits/8):
+                "max_bytes: UInt[64], max_header: UInt[64]";
+            framing="function parse_frame_"+name+"(data: Bytes) -> Result[Option[("+name+", UInt[64], UInt[64])], "+error+"]:\n"
+                    "    effects []\n"
+                    "    match scan_"+name+"(data)?:\n"
+                    "        case None:\n            return Ok(None)\n"
+                    "        case Some((header, used)):\n"
+                    "            return Ok(Some((header, used, header."+field.name+" as UInt[64])))\n"
+                    "function decoder_"+name+"("+limits+") -> "+reader+".HeaderBuffer["+name+", "+error+"]:\n"
+                    "    return "+reader+".header_buffer(max_header, parse_frame_"+name+", max_bytes)\n";
+        } else {
+            if (decl.fields.size()!=1 || type.kind!=TypeKind::Unsigned ||
+                type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64 || (!opt.uleb128 && type.bits%8) ||
+                opt.extended || opt.prefix_int)
+                throw Diagnostic("E_DERIVE","LengthPrefix requires one UInt field of 1 to 8 whole bytes or @uleb128 UInt[1..64]",field.span);
+            if (opt.uleb128) {
+                framing="function decoder_"+name+"(max_bytes: UInt[64] = ~0) -> "+reader+".UlebLengthBuffer:\n"
+                        "    return "+reader+".UlebLengthBuffer("+std::to_string(type.bits)+", max_bytes, "+signature+")\n";
+            } else {
+                const auto width=std::to_string(type.bits/8);
+                framing="function decoder_"+name+"(max_bytes: UInt[64] = ~0) -> "+reader+".TaggedLengthBuffer:\n"
+                        "    return "+reader+".LengthPrefixed("+width+", max_bytes, "+(opt.little?"true":"false")+").tagged("+signature+")\n";
+            }
+            framing+="function frame_"+name+"(borrow payload: Bytes, max_bytes: UInt[64] = ~0) -> Option[Bytes]:\n"
+                     "    if payload.byte_length() > max_bytes:\n        return None\n"
+                     "    val count = payload.byte_length().try_as::["+type.display()+"]().ok()?\n"
+                     "    return Some(encode_"+name+"("+name+"(count))? + payload)\n";
+        }
+        const std::string result_type=marker?name+", ":"";
+        const std::string result_value=marker?"header, ":"";
         // max_bytes bounds only the payload. Keep the header's own budget independent.
-        framing+="function scan_frame_"+name+"(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = ~0) -> Result[Option[(Bytes, UInt[64])], "+error+"]:\n"
+        framing+="function scan_frame_"+name+"(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = ~0) -> Result[Option[("+result_type+"Bytes, UInt[64])], "+error+"]:\n"
                  "    match scan_"+name+"(data, start)?:\n"
                  "        case None:\n            return Ok(None)\n"
                  "        case Some((header, body)):\n"
@@ -148,7 +183,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                  "            if size > max_bytes or size > ~body:\n                return Err("+error+".TooLarge)\n"
                  "            if size > data.byte_length() - body:\n                return Ok(None)\n"
                  "            val next = body + size\n"
-                 "            return Ok(Some((data[body:next], next)))\n";
+                 "            return Ok(Some(("+result_value+"data[body:next], next)))\n";
     }
     for (std::size_t i=0;i<decl.fields.size();++i) {
         const auto& f=decl.fields[i];
@@ -164,6 +199,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         const auto& type=optional?f.type.type_arguments.front():f.type;
         const std::string order=opt.little?"le":"be";
         auto layout=f.name+" "+order;
+        if (opt.body_length) layout+=" body_length";
         if (opt.extended) {
             const auto& e=*opt.extended;
             if (optional || opt.little || opt.uleb128 || opt.prefix_int || opt.length || opt.count ||

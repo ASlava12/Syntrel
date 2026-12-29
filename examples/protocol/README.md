@@ -392,33 +392,30 @@ function main() -> Result[ExitStatus, ConsoleError]:
 
 ## Составной заголовок в потоке
 
-Когда вместе с длиной передаётся тип сообщения, сохраните его в заголовке. В этом примере заголовок занимает три байта, а тело может занимать до 1024 байтов.
+Когда заголовок несёт и длину, и другие данные, отметьте поле длины тела атрибутом `@body_length`. Здесь первый байт задаёт тип сообщения, следующие два байта задают размер тела. Компилятор сам вычислит размер заголовка.
 
 ```lsyn
-from std.reader import header_buffer
-
 @derive(BinaryHeader)
 struct Header:
     kind: UInt[8]
+    @body_length
     size: UInt[16]
-
-function parse(data: Bytes) -> Result[Option[(Header, UInt[64], UInt[64])], HeaderReadError]:
-    effects []
-    match scan_Header(data)?:
-        case None:
-            return Ok(None)
-        case Some((h, used)):
-            return Ok(Some((h, used, h.size as UInt[64])))
 
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
-    var frames = header_buffer(3, parse, max_body = 1024)
-    assert frames.push(b"\x05\x00") == Ok(None)
-    assert frames.push(b"\x02ok!") == Ok(Some((Header(5, 2), b"ok", b"!")))
+    val packet = b"\x05\x00\x02ok"
+    assert scan_frame_Header(packet) == Ok(Some((Header(5, 2), b"ok", 5)))
+    var frames = decoder_Header(max_bytes = 1024)
+    assert frames.push(packet[:2]) == Ok(None)
+    assert frames.push(packet[2:] + b"!") == Ok(Some((Header(5, 2), b"ok", b"!")))
     return Ok(ExitStatus(0))
 ```
 
-Первый вызов сохраняет неполный заголовок. Второй возвращает заголовок, тело и остаток. Передайте остаток следующему вызову. Если в блоке много кадров, используйте `push_at` и переходите к следующей позиции в том же блоке. [MQTT](standards/mqtt.lsyn) использует этот же буфер с заголовком переменной ширины.
+Первый вызов `push` сохраняет неполный заголовок. Второй возвращает заголовок, тело и остаток. Передайте остаток следующему вызову. Если в блоке много кадров, используйте `push_at` и переходите к следующей позиции в том же блоке.
+
+`@body_length` указывает длину в байтах после всего заголовка. Поле можно поставить даже в начале, как в [HTTP/2](../edge/http/http2/frame.lsyn). Для поля переменной ширины добавьте `@uleb128`. Если заголовок содержит, например, строку с именем, задайте оба предела явно через `decoder_Header(max_bytes = 1024, max_header = 64)`.
+
+Для дополнительных проверок до чтения тела можно обернуть сгенерированную функцию `parse_frame_Header` собственной функцией и передать её в `reader.header_buffer`. Для этого вызова функция должна вернуть заголовок, число его байтов и длину тела. [MQTT](standards/mqtt.lsyn) показывает ручной вариант с проверкой флагов.
 
 ## Отдельная схема для сообщений с полем длины
 
