@@ -23,5 +23,23 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert frame.encode(large) == Err(frame.Fault.TooLarge)
     val encoded = frame.encode(large, 16385).ok().value_or(b"")
     assert frame.scan(encoded, limit = 16385) == Ok(Some((large, 16394)))
+    var decoder = frame.Decoder()
+    for split in range(0 as UInt[64], raw.byte_length()):
+        assert decoder.push_at(raw[:split]) == Ok(None)
+        assert decoder.is_empty() == (split == 0)
+        val chunk = b"!" + raw[split:] + empty
+        val next = 13 - split
+        assert decoder.push_at(chunk, 1) == Ok(Some((data, next)))
+        assert decoder.push_at(chunk, next) == Ok(Some((settings, next + 9)))
+        assert decoder.is_empty()
+    assert decoder.push_at(raw[:5] + b"\xff" + raw[6:]) == Ok(Some((data, 12)))
+    assert decoder.push_at(empty, 10) == Err(frame.Fault.InvalidStart)
+    assert decoder.push_at(encoded[:8]) == Ok(None)
+    assert decoder.push_at(encoded[8:9]) == Err(frame.Fault.TooLarge)
+    var larger = frame.Decoder(16385)
+    assert larger.push_at(encoded[:9]) == Ok(None)
+    assert larger.push_at(encoded[9:]) == Ok(Some((large, 16385)))
+    var invalid = frame.Decoder(100)
+    assert invalid.push_at(raw) == Err(frame.Fault.InvalidLimit)
     stdout.write_bytes(raw + empty)?
     return Ok(ExitStatus(0))

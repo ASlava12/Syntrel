@@ -119,7 +119,7 @@ build-lsyn/compiler/syntrel start examples/protocol/standards/rtsp_profile.lsyn 
 
 ## MQTT по частям
 
-[Потоковый декодер](mqtt.lsyn) читает первый байт с типом пакета и флагами, затем передаёт поле Remaining Length и тело декодеру `@derive(LengthPrefix)`. Пример можно запустить рядом с `mqtt.lsyn`.
+[Потоковый декодер](mqtt.lsyn) использует тот же `Header`, что и `mqtt.scan`. В `header_buffer` передаётся до пяти байтов заголовка с типом, флагами и полем Remaining Length. Пример можно запустить рядом с `mqtt.lsyn`.
 
 ```lsyn
 import mqtt

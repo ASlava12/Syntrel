@@ -51,5 +51,26 @@ function main() -> Result[ExitStatus, ConsoleError]:
     for bad in [b"\xc0\x01", b"\xd0\x80\x00", b"\x30\x80\x80\x80\x80", b"\x38", b"\x00"]:
         var decoder = mqtt.Decoder()
         assert decoder.push_at(bad) == Err(mqtt.Fault.InvalidHeader)
+    var retry = mqtt.Decoder(128)
+    assert retry.push_at(b"\xc0") == Ok(None)
+    assert retry.push_at(b"\x01") == Err(mqtt.Fault.InvalidHeader)
+    assert retry.push_at(b"\x00") == Ok(Some((ping, 1)))
+    assert retry.push_at(raw, 132) == Err(mqtt.Fault.InvalidStart)
+    assert retry.push_at(raw) == Ok(Some((publish, 131)))
+    # Every possible type/flag combination, with empty and nonempty bodies.
+    for lead in range(0 as UInt[16], 256 as UInt[16]):
+        val first = lead.to_be_bytes()[1:]
+        for tail in [b"\x00", b"\x01z"]:
+            val packet = first + tail
+            var complete = mqtt.Decoder()
+            assert complete.push_at(packet) == mqtt.scan(packet)
+            var split = mqtt.Decoder()
+            match split.push_at(first):
+                case Err(reason):
+                    assert mqtt.scan(packet) == Err(reason)
+                case Ok(None):
+                    assert split.push_at(packet, 1) == mqtt.scan(packet)
+                case Ok(Some(_)):
+                    return Ok(ExitStatus(1))
     stdout.write_bytes(raw + request)?
     return Ok(ExitStatus(0))

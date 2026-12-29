@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory() as work:
     modes(examples / "edge/http/websocket/session_check.lsyn",
           options=("--list-work-bytes", "262144"))
     modes(Path(__file__).resolve().parent / "fixtures/binary_header.lsyn")
+    modes(Path(__file__).resolve().parent / "fixtures/header_buffer.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/uleb_frames.lsyn")
     pairs = Path(__file__).resolve().parent / "fixtures/uleb_pairs.lsyn"
     subprocess.run([cli, "build", "-O2", pairs, tmp / "pairs"], check=True)

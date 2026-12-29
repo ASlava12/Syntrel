@@ -1,4 +1,5 @@
 module frame
+from std.reader import HeaderBuffer, HeaderError, header_buffer
 
 # RFC 9113 section 4.1. The connection layer handles frame type semantics.
 @derive(BinaryHeader)
@@ -51,3 +52,35 @@ public function encode(borrow value: Frame, limit: UInt[24] = 16384) -> Result[B
         return Err(Fault.TooLarge)
     val header = Header(size, value.kind, value.flags, 0, value.stream)
     return encode_Wire(Wire(header, value.payload)).ok_or(Fault.TooLarge)
+
+function parse_header(data: Bytes) -> Result[Option[(Header, UInt[64], UInt[64])], Fault]:
+    effects []
+    match scan_Header(data):
+        case Err(_):
+            return Err(Fault.TooLarge)
+        case Ok(None):
+            return Ok(None)
+        case Ok(Some((h, used))):
+            return Ok(Some((h, used, h.size as UInt[64])))
+
+## One local frame limit per decoder. Start a new decoder when the limit changes.
+public struct Decoder:
+    limit: UInt[24] = 16384
+    module var frames: HeaderBuffer[Header, Fault] = header_buffer(9, parse_header, limit as UInt[64])
+
+extend Decoder:
+    function is_empty(borrow self: Self) -> Bool:
+        return self.frames.is_empty()
+
+    function push_at(inout self: Self, chunk: Bytes, start: UInt[64] = 0) -> Result[Option[(Frame, UInt[64])], Fault]:
+        if self.limit < 16384:
+            return Err(Fault.InvalidLimit)
+        match self.frames.push_at(chunk, start):
+            case Err(HeaderError.InvalidStart):
+                return Err(Fault.InvalidStart)
+            case Err(_):
+                return Err(Fault.TooLarge)
+            case Ok(None):
+                return Ok(None)
+            case Ok(Some((h, body, next))):
+                return Ok(Some((Frame(h.kind, h.flags, h.stream, body), next)))

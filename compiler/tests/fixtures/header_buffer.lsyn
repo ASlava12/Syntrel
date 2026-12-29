@@ -1,0 +1,56 @@
+from std.reader import header_buffer, HeaderError
+
+enum Fault:
+    BadTag
+
+# First byte declares body length, second is the tag.
+function parse(data: Bytes) -> Result[Option[(UInt[8], UInt[64], UInt[64])], Fault]:
+    effects []
+    assert data.byte_length() <= 4
+    if data.byte_length() < 2:
+        return Ok(None)
+    if data[1] == 255:
+        return Err(Fault.BadTag)
+    return Ok(Some((data[1], 2, data[0] as UInt[64])))
+
+function bad_width(data: Bytes) -> Result[Option[(UInt[8], UInt[64], UInt[64])], Fault]:
+    effects []
+    if data.byte_length() < 2:
+        return Ok(None)
+    return Ok(Some((data[1], data[0] as UInt[64], 0)))
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var frames = header_buffer(4, parse, max_body = 3)
+    assert frames.push_at(b"", 1) == Err(HeaderError::[Fault].InvalidStart)
+    assert frames.push_at(b"ab", 2) == Ok(None)
+    assert frames.is_empty()
+    assert frames.push(b"\x03") == Ok(None)
+    assert frames.push(b"\xffx") == Err(HeaderError::[Fault].Parse(Fault.BadTag))
+    assert frames.push_at(b"\x07a") == Ok(None)
+    assert frames.take_buffered() == b"\x03\x07a"
+    assert frames.is_empty()
+    assert frames.push(b"\x04") == Ok(None)
+    assert frames.push(b"\x00") == Err(HeaderError::[Fault].TooLong)
+    assert frames.take_buffered() == b"\x04"
+    assert frames.push(b"\x04\x00") == Err(HeaderError::[Fault].TooLong)
+    assert frames.is_empty()
+    assert frames.push(b"\x03\x07abcnext") == Ok(Some((7, b"abc", b"next")))
+    assert frames.push_at(b"\x00") == Ok(None)
+    assert frames.push_at(b"!!\x08\x00\x09", 2) == Ok(Some((8, b"", 3)))
+    assert frames.push_at(b"!!\x08\x00\x09", 3) == Ok(Some((9, b"", 5)))
+    assert frames.push(b"\x03\x05a") == Ok(None)
+    assert frames.push_at(b"b", 2) == Err(HeaderError::[Fault].InvalidStart)
+    assert frames.push(b"b") == Ok(None)
+    assert frames.take_buffered() == b"\x03\x05ab"
+    var short = header_buffer(1, parse)
+    assert short.push(b"\x00\x01") == Err(HeaderError::[Fault].TooLong)
+    var zero = header_buffer(0, parse)
+    assert zero.push(b"\x01") == Err(HeaderError::[Fault].TooLong)
+    var bad = header_buffer(2, bad_width)
+    assert bad.push(b"\x00x") == Err(HeaderError::[Fault].InvalidWidth)
+    assert bad.push(b"\x03xx") == Err(HeaderError::[Fault].InvalidWidth)
+    assert bad.push(b"\x01") == Ok(None)
+    assert bad.push(b"x") == Err(HeaderError::[Fault].InvalidWidth)
+    assert bad.take_buffered() == b"\x01"
+    return Ok(ExitStatus(0))

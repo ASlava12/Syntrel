@@ -366,6 +366,89 @@ function push_block_at(inout buffer: BlockBuffer, chunk: Bytes, start: UInt[64])
     buffer.chunks = 0
     return Some((block, next))
 
+## Framing failures are separate from the protocol's own header errors.
+public enum HeaderError[E]:
+    InvalidStart
+    InvalidWidth
+    TooLong
+    Parse(reason: E)
+
+## One bounded header followed by exactly the body length it declares.
+public struct HeaderBuffer[H, E]:
+    module parse: (Bytes) -> Result[Option[(H, UInt[64], UInt[64])], E] effects []
+    module max_header: UInt[64]
+    module max_body: UInt[64]
+    module var prefix: Bytes = b""
+    module var header: Option[H] = None
+    module var body: BlockBuffer = BlockBuffer(0)
+
+## parse returns (header, bytes used, body length), or None for an incomplete header.
+public function header_buffer[H, E](max_header: UInt[64], parse: (Bytes) -> Result[Option[(H, UInt[64], UInt[64])], E] effects [], max_body: UInt[64] = ~0) -> HeaderBuffer[H, E]:
+    return HeaderBuffer(parse, max_header, max_body)
+
+extend[H, E] HeaderBuffer[H, E]:
+    function is_empty(borrow self: Self) -> Bool:
+        return self.prefix.is_empty()
+
+    function take_buffered(inout self: Self) -> Bytes:
+        val data = b"".join([self.prefix] + self.body.parts)
+        self.prefix = b""
+        self.header = None
+        self.body = BlockBuffer(0)
+        return data
+
+    ## Reject the whole call on error. next is an absolute offset in chunk.
+    function push_at(inout self: Self, chunk: Bytes, start: UInt[64] = 0) -> Result[Option[(H, Bytes, UInt[64])], HeaderError[E]]:
+        if start > chunk.byte_length():
+            return Err(HeaderError::[E].InvalidStart)
+        if start == chunk.byte_length():
+            return Ok(None)
+        var offset = start
+        val header = match self.header:
+            case Some(saved):
+                saved
+            case None:
+                val kept = self.prefix.byte_length()
+                val room = self.max_header - kept
+                if room == 0:
+                    return Err(HeaderError::[E].TooLong)
+                val end = if room < chunk.byte_length() - start:
+                    start + room
+                else:
+                    chunk.byte_length()
+                val candidate = self.prefix + chunk[start:end]
+                match self.parse(candidate):
+                    case Err(reason):
+                        return Err(HeaderError::[E].Parse(reason))
+                    case Ok(None):
+                        if candidate.byte_length() == self.max_header:
+                            return Err(HeaderError::[E].TooLong)
+                        self.prefix = candidate
+                        return Ok(None)
+                    case Ok(Some((value, used, size))):
+                        if used <= kept or used > candidate.byte_length():
+                            return Err(HeaderError::[E].InvalidWidth)
+                        if size > self.max_body or size > ~used:
+                            return Err(HeaderError::[E].TooLong)
+                        offset += used - kept
+                        self.prefix = candidate[:used]
+                        self.body = BlockBuffer(size)
+                        value
+        if case Some((payload, next)) = push_block_at(inout self.body, chunk, offset):
+            self.prefix = b""
+            self.header = None
+            self.body = BlockBuffer(0)
+            return Ok(Some((header, payload, next)))
+        self.header = Some(header)
+        return Ok(None)
+
+    function push(inout self: Self, chunk: Bytes) -> Result[Option[(H, Bytes, Bytes)], HeaderError[E]]:
+        match self.push_at(chunk)?:
+            case None:
+                return Ok(None)
+            case Some((header, payload, next)):
+                return Ok(Some((header, payload, chunk[next:])))
+
 ## Pending bytes for one delimited record. The limit includes the separator.
 public struct FrameBuffer:
     module separator: Bytes

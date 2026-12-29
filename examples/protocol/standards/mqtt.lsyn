@@ -1,5 +1,5 @@
 module mqtt
-from std.reader import UlebLengthBuffer, UlebError
+from std.reader import HeaderBuffer, HeaderError, header_buffer
 
 # MQTT 5.0 sections 1.5.5 and 2.1. The body includes the variable header.
 @derive(BinaryHeader)
@@ -54,56 +54,44 @@ public function encode(borrow packet: Packet) -> Option[Bytes]:
         return None
     return encode_Packet(packet)
 
-@derive(BinaryHeader)
-struct Lead:
-    kind: UInt[4]
-    flags: UInt[4]
-
-@derive(LengthPrefix)
-struct Remaining:
-    @uleb128
-    size: UInt[28]
+function parse_header(data: Bytes) -> Result[Option[(Header, UInt[64], UInt[64])], Fault]:
+    effects []
+    if data.byte_length() == 1:
+        # A zero length is legal for every valid flag combination. Probe the
+        # lead byte with that length but wait for the real one before accepting.
+        val (probe, _) = read_Header(data + b"\x00").ok_or(Fault.InvalidHeader)?
+        if not valid(probe):
+            return Err(Fault.InvalidHeader)
+        return Ok(None)
+    match scan_Header(data):
+        case Err(_):
+            return Err(Fault.InvalidHeader)
+        case Ok(None):
+            return Ok(None)
+        case Ok(Some((h, used))):
+            if not valid(h):
+                return Err(Fault.InvalidHeader)
+            return Ok(Some((h, used, h.remaining as UInt[64])))
 
 ## Incremental packets. max_body excludes the first byte and Remaining Length.
 public struct Decoder:
     max_body: UInt[64] = 268435455
-    module var pending: Option[Lead] = None
-    module var frames: UlebLengthBuffer = decoder_Remaining(max_body)
+    module var frames: HeaderBuffer[Header, Fault] = header_buffer(5, parse_header, max_body)
 
 extend Decoder:
     function is_empty(borrow self: Self) -> Bool:
-        return self.pending.is_none()
+        return self.frames.is_empty()
 
-    ## Discard the decoder on error. next is an absolute offset in chunk.
+    ## next is an absolute offset in chunk. Errors leave the decoder unchanged.
     function push_at(inout self: Self, chunk: Bytes, start: UInt[64] = 0) -> Result[Option[(Packet, UInt[64])], Fault]:
-        if start > chunk.byte_length():
-            return Err(Fault.InvalidStart)
-        if start == chunk.byte_length():
-            return Ok(None)
-        var offset = start
-        val lead = match self.pending:
-            case Some(saved):
-                saved
-            case None:
-                val (first, next) = scan_Lead(chunk, start).map_error(_ => Fault.InvalidHeader)?.ok_or(Fault.InvalidHeader)?
-                if not valid(Header(first.kind, first.flags, 0)):
-                    return Err(Fault.InvalidHeader)
-                offset = next
-                first
-        val ping = lead.kind == 12 or lead.kind == 13
-        if self.pending.is_none() and ping:
-            self.frames = decoder_Remaining(0)
-        match self.frames.push_at(chunk, offset):
-            case Err(UlebError.TooLong) if not ping:
+        match self.frames.push_at(chunk, start):
+            case Err(HeaderError.InvalidStart):
+                return Err(Fault.InvalidStart)
+            case Err(HeaderError.TooLong):
                 return Err(Fault.TooLarge)
             case Err(_):
                 return Err(Fault.InvalidHeader)
             case Ok(None):
-                self.pending = Some(lead)
                 return Ok(None)
-            case Ok(Some((body, next))):
-                val size = body.byte_length().try_as::[UInt[28]]().ok().ok_or(Fault.TooLarge)?
-                self.pending = None
-                if ping:
-                    self.frames = decoder_Remaining(self.max_body)
-                return Ok(Some((Packet(Header(lead.kind, lead.flags, size), body), next)))
+            case Ok(Some((h, body, next))):
+                return Ok(Some((Packet(h, body), next)))

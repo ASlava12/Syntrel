@@ -390,6 +390,36 @@ function main() -> Result[ExitStatus, ConsoleError]:
 
 `UInt[28]` допускает до четырёх групп по семь битов. Увеличение `max_bytes` не меняет ширину поля. Если вызов завершился ошибкой, декодер сохраняет состояние на момент перед вызовом. Для сброса с извлечением ранее принятых байтов используйте `take_buffered()`.
 
+## Составной заголовок в потоке
+
+Когда вместе с длиной передаётся тип сообщения, сохраните его в заголовке. В этом примере заголовок занимает три байта, а тело может занимать до 1024 байтов.
+
+```lsyn
+from std.reader import header_buffer
+
+@derive(BinaryHeader)
+struct Header:
+    kind: UInt[8]
+    size: UInt[16]
+
+function parse(data: Bytes) -> Result[Option[(Header, UInt[64], UInt[64])], HeaderReadError]:
+    effects []
+    match scan_Header(data)?:
+        case None:
+            return Ok(None)
+        case Some((h, used)):
+            return Ok(Some((h, used, h.size as UInt[64])))
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var frames = header_buffer(3, parse, max_body = 1024)
+    assert frames.push(b"\x05\x00") == Ok(None)
+    assert frames.push(b"\x02ok!") == Ok(Some((Header(5, 2), b"ok", b"!")))
+    return Ok(ExitStatus(0))
+```
+
+Первый вызов сохраняет неполный заголовок. Второй возвращает заголовок, тело и остаток. Передайте остаток следующему вызову. Если в блоке много кадров, используйте `push_at` и переходите к следующей позиции в том же блоке. [MQTT](standards/mqtt.lsyn) использует этот же буфер с заголовком переменной ширины.
+
 ## Отдельная схема для сообщений с полем длины
 
 [Генератор на Syntrel](generate.lsyn) поддерживает прежний формат JSON. [Схема KV](kv.json) сохранена для сравнения с нативным кодеком. Сервер собирается без неё.
