@@ -2452,6 +2452,50 @@ function main():
 
 [Как проверяются квадраты сумм и разностей](../implementation.md#квадраты-сумм-и-разностей-adr-975).
 
+### Как учесть две опорные точки
+
+Сохраните пример в `scores.lsyn`. Для каждой позиции от 0 до 8 сложим
+квадраты расстояний до двух заданных точек. Чем меньше сумма, тем лучше
+позиция подходит, если нужно находиться близко к обеим точкам.
+
+```text
+from std import iter
+
+function scores(left: Int[64], right: Int[64]) -> Array[Int[64], 9]:
+    requires left >= 0
+    requires left <= 8
+    requires right >= 0
+    requires right <= 8
+    ensures iter.all(range(0 as UInt[64], 9), i => result[i] >= 0)
+    ensures iter.all(range(0 as UInt[64], 9), i => result[i] <= 128)
+    var out: Array[Int[64], 9] = array.fill(0)
+    for i in range(0 as Int[64], 9):
+        val a = i - left
+        val b = i - right
+        out[i] = a * a + b * b
+    return out
+
+@entry
+function main():
+    val edge = scores(0, 0)
+    assert edge[8] == 128
+    val values = scores(0, 8)
+    assert values[0] == 64
+    assert values[4] == 32
+    assert values[8] == 64
+```
+
+Запустите `syntrel prove scores.lsyn scores`. При точках 0 и 8 в середине
+получается `4 * 4 + 4 * 4 = 32`. Если обе точки совпадают с нулём,
+на другом конце получаем `8 * 8 + 8 * 8 = 128`. Оба расстояния зависят
+от одного индекса `i`. Для проверки достаточно обычных постусловий.
+
+Замените присваивание на `out[i] = a * a + b * b + 1` и повторите команду.
+Для входа `(0, 0)` последняя ячейка содержит 129, что нарушает второе
+постусловие.
+
+[Как проверяются расстояния с общей координатой](../implementation.md#расстояния-с-общей-координатой-adr-976).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

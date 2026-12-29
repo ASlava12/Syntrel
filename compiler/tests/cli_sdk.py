@@ -571,6 +571,8 @@ def smoke(root, work):
          "<= 20", "<= 19", b"(10): E_POSTCONDITION"),
         ("Как проверить квадраты расстояний", "distances", "distances", 2,
          "delta * delta", "delta * delta + 1", b"(0): E_POSTCONDITION"),
+        ("Как учесть две опорные точки", "scores", "scores", 2,
+         "a * a + b * b", "a * a + b * b + 1", b"(0, 0): E_POSTCONDITION"),
     ]:
         lesson = guide.split("### " + title, 1)[1].split("\n### ", 1)[0]
         code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]

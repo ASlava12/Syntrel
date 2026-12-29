@@ -331,8 +331,30 @@ class Bounds {
         if (it==paths.end()) return {};
         return it->second.ashr(1);
     }
-    // Fix the multi-affine axes at one corner, then recover independent
-    // quadratics in individual coordinates or in their sums/differences.
+    // Split off a*(x +/- y)^2 + b*(x +/- y). Only the cross term
+    // determines the magnitude of a. Debit both diagonals and both
+    // linear terms exactly, even if another pair uses the same axis.
+    static Quadratic extract_pair(Quadratic& x,Quadratic& y,const Int& cross,bool plus) {
+        auto subtract=[](const Int& a,const Int& b) {
+            bool overflow=false;
+            auto out=a.ssub_ov(b,overflow);
+            need(!overflow);
+            return out;
+        };
+        Quadratic pair;
+        pair.square=cross.ashr(1);
+        if (!plus) pair.square=-pair.square;
+        x.square=subtract(x.square,pair.square);
+        y.square=subtract(y.square,pair.square);
+        // Prefer the shift of a coordinate whose square is exhausted.
+        if (x.square.isZero()) pair.linear=x.linear;
+        else if (y.square.isZero()) pair.linear=plus?y.linear:subtract(Int(width,0),y.linear);
+        x.linear=subtract(x.linear,pair.linear);
+        y.linear=plus?subtract(y.linear,pair.linear):sum(y.linear,pair.linear);
+        return pair;
+    }
+    // Fix the multi-affine axes at one corner. Summing separate minima
+    // remains a lower bound even when their minimizers cannot coincide.
     template<class Coordinate>
     bool corner(const Poly& p,Coordinate coordinate,const std::set<unsigned>& squares) const {
         Int result(width,0);
@@ -362,33 +384,28 @@ class Bounds {
                 coeff=sum(coeff,term);
             }
         }
-        // Match a*(x +/- y)^2 + b*(x +/- y) exactly. Consume both
-        // coordinates once so no other cross term can reuse their squares.
         for (const auto& [pair,cross]:mixed) {
             if (cross.isZero()) continue;
+            if (cross[0]) return false; // Halving must be exact.
             auto [x,y]=pair;
-            if (!forms.contains(x) || !forms.contains(y)) return false;
-            const auto& a=forms.at(x);
-            const auto& b=forms.at(y);
-            if (a.square!=b.square) return false;
-            auto twice=sum(a.square,a.square);
-            bool plus=cross==twice;
-            if (!plus && !sum(cross,twice).isZero()) return false;
-            if (plus?a.linear!=b.linear:!sum(a.linear,b.linear).isZero()) return false;
+            auto& left=forms[x];
+            auto& right=forms[y];
+            bool negative=left.square.isNegative() && right.square.isNegative();
+            bool plus=cross.isNegative()==negative;
+            auto part=extract_pair(left,right,cross,plus);
             if (plus) {
                 auto xl=coordinate(x,false),xh=coordinate(x,true);
                 auto yl=coordinate(y,false),yh=coordinate(y,true);
                 if (!xl || !xh || !yl || !yh) return false;
-                result=sum(result,a.minimum(sum(*xl,*yl),sum(*xh,*yh)));
+                result=sum(result,part.minimum(sum(*xl,*yl),sum(*xh,*yh)));
             } else {
                 auto lower=distance_bound(x,y),upper=distance_bound(y,x);
                 if (!lower || !upper) return false;
-                result=sum(result,a.minimum(-*lower,*upper));
+                result=sum(result,part.minimum(-*lower,*upper));
             }
-            forms.erase(x);
-            forms.erase(y);
         }
         for (const auto& [axis,form]:forms) {
+            if (form.square.isZero() && form.linear.isZero()) continue;
             auto low=coordinate(axis,false),high=coordinate(axis,true);
             if (!low || !high) return false;
             result=sum(result,form.minimum(*low,*high));
@@ -460,10 +477,14 @@ public:
         // Variables confined to linear terms retain their cheapest bound.
         std::vector<unsigned> axes;
         std::set<unsigned> squares;
+        bool separately_concave=true;
         for (const auto& [key,v]:p) {
             if (key.size()<2) continue;
             for (std::size_t i=1;i<key.size();++i)
-                if (key[i]==key[i-1]) squares.insert(key[i]+1);
+                if (key[i]==key[i-1]) {
+                    squares.insert(key[i]+1);
+                    if (key.size()!=2 || v.isStrictlyPositive()) separately_concave=false;
+                }
             for (auto id:key) {
                 if (std::find(axes.begin(),axes.end(),id+1)!=axes.end()) continue;
                 if (axes.size()==4) return false; // At most sixteen corners.
@@ -471,15 +492,21 @@ public:
             }
         }
         if (axes.empty()) return false;
+        auto check_corners=[&](const std::set<unsigned>& remaining) {
+            for (unsigned mask=0;mask<(1u<<axes.size());++mask) {
+                if (!corner(p,[&](unsigned id,bool upper) {
+                    auto it=std::find(axes.begin(),axes.end(),id);
+                    if (it!=axes.end()) upper=mask&(1u<<(it-axes.begin()));
+                    return endpoint(id,upper);
+                },remaining)) return false;
+            }
+            return true;
+        };
+        // A concave quadratic in each coordinate separately attains
+        // a minimum at a box corner. Keep shared endpoints consistent.
+        if (separately_concave && !squares.empty() && check_corners({})) return true;
         std::erase_if(axes,[&](unsigned id){return squares.contains(id);});
-        for (unsigned mask=0;mask<(1u<<axes.size());++mask) {
-            if (!corner(p,[&](unsigned id,bool upper) {
-                auto it=std::find(axes.begin(),axes.end(),id);
-                if (it!=axes.end()) upper=mask&(1u<<(it-axes.begin()));
-                return endpoint(id,upper);
-            },squares)) return false;
-        }
-        return true;
+        return check_corners(squares);
     }
     bool feasible(Ring& ring) const {
         if (affine.empty()) return true; // Difference graph checked on insertion.

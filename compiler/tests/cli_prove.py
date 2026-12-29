@@ -2280,12 +2280,41 @@ function weights(n: UInt[64]) -> Array[UInt[64], 10]:
     planar = "(x - y) * (x - y) + (z - w) * (z - w)"
     check(bounded_cost(four_axes, planar, 0, 34), "cost", "PROVED")
     check(bounded_cost(four_axes, planar, 0, 33), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
-    # Reject mismatched coefficients and overlapping pairs.
+    # Reject mismatched coefficients, including a missing copy of x*x.
     for form in ("x * x + y * y - 3 * x * y", "x * x + y * y - 2 * x * y + x",
                  "x * x + 2 * y * y - 2 * x * y"):
         check(bounded_cost(signed_product, form, 0, 25), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
     shared = "x * x + y * y + z * z - 2 * x * y - 2 * x * z"
     check(bounded_cost(four_axes, shared, 0, 50), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    # Pair sweeps cannot reach the single failing point (-1, 2, -2).
+    interior = """function cost(x: Int[64], y: Int[64], z: Int[64]) -> Array[Int[64], 3]:
+    requires x >= -2
+    requires x <= 2
+    requires y >= -2
+    requires y <= 2
+    requires z >= -2
+    requires z <= 2
+    var acc: Array[Int[64], 3] = array.fill(0)
+    for i in range(0 as UInt[64], 3):
+        assert (x + 1) * (x + 1) + (y - 2) * (y - 2) + (z + 2) * (z + 2) >= 1
+        acc[i] = x
+    return acc
+"""
+    check(interior, "cost", "E_COUNTEREXAMPLE", "(-1, 2, -2): E_ASSERT")
+    # Three distances cannot all attain their maxima simultaneously.
+    for form, high in [
+        ("(x - y) * (x - y) + 3 * (x - z) * (x - z)", 64),
+        ("(x - y) * (x - y) + (x - z) * (x - z) + (y - z) * (y - z)", 32),
+        ("(x + y) * (x + y) + (x + z) * (x + z) + (y + z) * (y + z)", 48),
+        ("(x - y + 1) * (x - y + 1) + 3 * (x - z - 1) * (x - z - 1)", 84),
+    ]:
+        check(bounded_cost(interior, form, 0, high), "cost", "PROVED")
+        check(bounded_cost(interior, form, 1, high), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+        check(bounded_cost(interior, form, 0, high-1), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    # A positive diagonal or higher degree invalidates corner-only minima.
+    for form in ("(x - y) * (x - y) + (x - z) * (x - z) + x * x",
+                 "x * x * y * y - x * x - y * y + 4"):
+        check(bounded_cost(interior, form, 1, 64), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
     narrow = """function cost(x: Int[8], y: Int[8]) -> Array[Int[8], 3]:
     requires x >= -5
     requires x <= 5

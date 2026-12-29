@@ -964,9 +964,10 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
     limits.bigint_bits=std::min(limits.bigint_bits,4096u);
     using Row=std::vector<std::size_t>;
     std::set<Row> seen;
+    constexpr unsigned replay_budget=192;
     unsigned incomplete=0,attempts=0;
     auto probe=[&](const std::vector<Value>& args) {
-        if (attempts>=192 || incomplete>=8) return false;
+        if (attempts>=replay_budget || incomplete>=8) return false;
         ++attempts;
         try {
             replay(module,f,args,limits);
@@ -1160,6 +1161,23 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
         for (row[a]=1;row[a]<samples[a].size();++row[a])
             for (row[b]=1;row[b]<samples[b].size();++row[b])
                 if (!attempt(row)) return;
+    }
+    // Finish small integer probe grids. A failure at a mixed interior
+    // point may evade every pair, corner and diagonal. These are still
+    // probes only, never a proof that all inputs were covered.
+    if (samples.size()<3) return;
+    std::size_t total=1;
+    for (std::size_t j=0;j<samples.size();++j) {
+        if (!f.parameters[j].type.is_fixed_integer() || samples[j].size()>replay_budget/total) return;
+        total*=samples[j].size();
+    }
+    Row row(samples.size());
+    for (std::size_t i=0;i<total;++i) {
+        if (!attempt(row)) return;
+        for (std::size_t j=0;j<row.size();++j) {
+            if (++row[j]<samples[j].size()) break;
+            row[j]=0;
+        }
     }
 }
 
