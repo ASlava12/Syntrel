@@ -1,0 +1,77 @@
+from std import reader
+
+struct Counter:
+    var calls: Int = 0
+
+extend Counter:
+    function step(inout self: Self) -> Option[(Int, (Int, Int))]:
+        self.calls += 1
+        if self.calls > 6:
+            return None
+        return Some((self.calls, (10, self.calls + 10)))
+
+    function checked(inout self: Self) -> Result[Option[Int], Text]:
+        self.calls += 1
+        if self.calls == 3:
+            return Err("third")
+        if self.calls > 4:
+            return Ok(None)
+        return Ok(Some(self.calls))
+
+function drain(inout counter: Counter) -> Result[Int, Text]:
+    var total = 0
+    for n from counter.checked()?:
+        total += n
+    return Ok(total)
+
+function step(inout n: Int) -> Option[Int]:
+    n += 1
+    if n > 3:
+        return None
+    return Some(n)
+
+function trial(inout n: Int, inout closed: Int) -> Result[Int, Text]:
+    val Some = 9
+    for value from step(inout n):
+        defer:
+            closed += 1
+        if value == 1:
+            continue
+        if value == 2:
+            return Ok(value + Some)
+    return Err("unreachable")
+
+@entry
+function main() -> Result[Unit]:
+    var position = 0
+    var closed = 0
+    assert trial(inout position, inout closed) == Ok(11)
+    assert closed == 2 and position == 2
+
+    var source = Counter()
+    var total = 0
+    for (n, (_, value)) from source.step():
+        if n == 2:
+            continue
+        total += value
+        if n == 3:
+            break
+    assert source.calls == 3 and total == 24
+    for case (n, (10, value)) from source.step() if n % 2 == 0:
+        total += value
+    assert total == 54 and source.calls == 7
+    var failures = Counter()
+    assert drain(inout failures) == Err("third")
+    assert failures.calls == 3
+    assert drain(inout failures) == Ok(4)
+    assert failures.calls == 5
+
+    var input = reader.ChunkInput([b"\x01a\x01b", b"\x01c"])
+    var frames = reader.LengthPrefixed(1).buffer().records()
+    for item from frames.read(inout input)?:
+        assert item == b"a"
+        break
+    assert frames.take_buffered() == b"\x01b"
+    assert frames.read(inout input)? == Some(b"c")
+    assert frames.read(inout input)? == None
+    return Ok(())

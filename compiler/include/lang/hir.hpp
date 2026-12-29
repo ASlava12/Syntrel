@@ -134,6 +134,8 @@ struct BindingPattern {
     friend bool operator==(const BindingPattern&,const BindingPattern&)=default;
 };
 enum class PatternKind { Wildcard, Capture, Literal, Constructor, Tuple, Record, Alternative, Product, Value, Sequence };
+// An unspellable constructor for the outer Option in a for-from loop.
+inline constexpr std::string_view pull_some_pattern="<for from Some>";
 struct MatchPattern {
     PatternKind kind;
     std::string name;

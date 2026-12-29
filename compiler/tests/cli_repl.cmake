@@ -19,6 +19,16 @@ function(repl source expected_status expected_out)
     endforeach()
 endfunction()
 
+repl([=[var xs = [1, 2, 3]
+var index = 0 as UInt[64]
+var total = 0
+for n from xs.get(index):
+    index += 1
+    total += n
+
+total
+]=] 0 "6\n")
+
 repl([=[var kept: List[Int] = []
 for case Some(n) in [None, Some(1), Some(3)] if n > 1:
     kept.append(n)

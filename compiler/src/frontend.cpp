@@ -1367,13 +1367,30 @@ class Parser {
         require(Kind::Dedent,"expected end of block");
         return out;
     }
-    Stmt loop_match(hir::MatchPattern test,Expr subject,StmtKind on_miss,const Span& site) {
+    Stmt loop_match(hir::MatchPattern test,Expr subject,StmtKind on_miss,const Span& site,
+                    std::optional<Expr> guard,std::vector<Stmt> body) {
         Stmt branch{StmtKind::Match,{},{},{std::move(subject)},{},{},site};
-        branch.cases.push_back({std::move(test),case_guard(),suite(),site});
+        branch.cases.push_back({std::move(test),std::move(guard),std::move(body),site});
         hir::MatchPattern any{hir::PatternKind::Wildcard,{},{},{},{},{},false,false,site};
         Stmt fallback{on_miss,{},{},{},{},{},site};
         branch.cases.push_back({std::move(any),{},{std::move(fallback)},site,true});
         return branch;
+    }
+    Stmt repeat_match(hir::MatchPattern test,Expr subject,const Span& site,
+                      std::optional<Expr> guard,std::vector<Stmt> body) {
+        Expr repeat{ExprKind::Literal,{},{},Value::boolean(true),site};
+        Stmt loop{StmtKind::While,{},{},{std::move(repeat)},{},{},site};
+        loop.body.push_back(loop_match(std::move(test),std::move(subject),StmtKind::Break,site,
+                                      std::move(guard),std::move(body)));
+        return loop;
+    }
+    Stmt pull_loop(hir::BindingPattern item,Expr source,const Span& site,std::vector<Stmt> body) {
+        // Evaluate the step in the caller's scope on every iteration. The
+        // ordinary match and loop machinery handles loans, ? and cleanup.
+        hir::MatchPattern some{hir::PatternKind::Constructor,std::string(hir::pull_some_pattern),
+                               {},{},{},{},false,true,source.span};
+        some.children.push_back({hir::PatternKind::Capture,std::move(item.name),{},{},{},{},false,false,item.span});
+        return repeat_match(std::move(some),std::move(source),site,{},std::move(body));
     }
     Stmt if_statement(Token start) {
         Depth guard(*this);
@@ -1639,11 +1656,8 @@ class Parser {
                 require("=");
                 auto subject=transfer_or_expression();
                 auto site=span(start);
-                auto branch=loop_match(std::move(test),std::move(subject),StmtKind::Break,site);
-                Expr repeat{ExprKind::Literal,{},{},Value::boolean(true),site};
-                Stmt loop{StmtKind::While,{},{},{std::move(repeat)},{},{},site};
-                loop.body.push_back(std::move(branch));
-                return loop;
+                auto guard=case_guard();
+                return repeat_match(std::move(test),std::move(subject),site,std::move(guard),suite());
             }
             auto cond=expression().expression;
             return Stmt{StmtKind::While,{},{},{std::move(cond)},suite(),{},span(start)};
@@ -1651,20 +1665,36 @@ class Parser {
         if (take("for")) {
             if (take("case")) {
                 auto test=pattern();
-                require("in");
+                const bool pull=take("from");
+                if (!pull) require("in");
                 auto source=expression().expression;
                 auto site=span(start);
-                // The item is local to this loop and cannot be named by source code.
                 hir::BindingPattern item{"<for case item>",{},site};
                 Expr subject{ExprKind::Name,{},item.name,{},site};
-                Stmt loop{StmtKind::For,{},{},{std::move(source)},{},{},site};
+                auto guard=case_guard();
+                std::vector<Stmt> body;
+                body.push_back(loop_match(std::move(test),std::move(subject),StmtKind::Continue,site,
+                                          std::move(guard),suite()));
+                if (pull) return pull_loop(std::move(item),std::move(source),site,std::move(body));
+                Stmt loop{StmtKind::For,{},{},{std::move(source)},std::move(body),{},site};
                 loop.pattern=std::move(item);
-                loop.body.push_back(loop_match(std::move(test),std::move(subject),StmtKind::Continue,site));
                 return loop;
             }
             auto pattern=binding_pattern();
-            require("in");
+            const bool pull=take("from");
+            if (!pull) require("in");
             auto source=expression().expression;
+            if (pull) {
+                // Use a normal binding, including its must-use checks for _.
+                const auto site=span(start);
+                hir::BindingPattern item{"<pulled item>",{},site};
+                Expr value{ExprKind::Name,{},item.name,{},site};
+                Stmt binding{StmtKind::Val,{},{},{std::move(value)},{},{},site};
+                binding.pattern=std::move(pattern);
+                auto body=suite();
+                body.insert(body.begin(),std::move(binding));
+                return pull_loop(std::move(item),std::move(source),site,std::move(body));
+            }
             Stmt out{StmtKind::For,{},{},{std::move(source)},suite(),{},span(start)};
             out.pattern=std::move(pattern);
             return out;

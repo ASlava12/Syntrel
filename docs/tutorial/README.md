@@ -4539,7 +4539,7 @@ printf 'чай\nчай\nкофе\nчай\n' | syntrel start runs.lsyn
 
 ### Как остановить чтение на заданной строке
 
-Вызов `reader.read` возвращает `Result[Option[Text], FileError]`. Оператор `?` передаёт ошибку из функции. После этого `while case` извлекает текст из `Some` и прекращает чтение при `None`.
+Вызов `reader.read` возвращает `Result[Option[Text], FileError]`. Оператор `?` передаёт ошибку из функции. Цикл `for line from` вызывает `reader.read` перед каждой итерацией, извлекает текст из `Some` и останавливается при `None`. Если уже есть готовый список строк, используйте `for line in lines`.
 
 ```text
 from std import reader
@@ -4547,7 +4547,7 @@ from std import reader
 function count_lines() -> Result[Int, FileError]:
     var total = 0
     with val lines = stdin.lines():
-        while case Some(line) = reader.read(inout lines)?:
+        for line from reader.read(inout lines)?:
             if line == "stop":
                 break
             if line.is_empty():
@@ -5121,7 +5121,7 @@ from std import reader
 function main() -> Result[Unit]:
     var rows = reader.records(b"\x00")?
     with val source = stdin.chunks():
-        while case Some(item) = rows.read(inout source)?:
+        for item from rows.read(inout source)?:
             stdout.write_line(f"{item.byte_length()}")?
     return Ok(())
 ```
@@ -5149,7 +5149,7 @@ from std import reader
 function main() -> Result[Unit]:
     var frames = reader.LengthPrefixed(width = 2, max_bytes = 4096)
     with val source = stdin.chunks():
-        while case Some(item) = frames.read(inout source)?:
+        for item from frames.read(inout source)?:
             stdout.write_line(f"{item.byte_length()}")?
     return Ok(())
 ```

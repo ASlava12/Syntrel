@@ -479,7 +479,7 @@ struct Envelope:
 function main() -> Result[Unit]:
     var frames = decoder_Header(max_bytes = 4096).records()
     with val source = stdin.chunks():
-        while case Some((header, body)) = frames.read(inout source)?:
+        for (header, body) from frames.read(inout source)?:
             if header.kind == 1:
                 stdout.write_bytes(body)?
     return Ok(())

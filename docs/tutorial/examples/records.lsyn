@@ -4,6 +4,6 @@ from std import reader
 function main() -> Result[Unit]:
     var rows = reader.records(b"\x00")?
     with val source = stdin.chunks():
-        while case Some(item) = rows.read(inout source)?:
+        for item from rows.read(inout source)?:
             stdout.write_line(f"{item.byte_length()}")?
     return Ok(())

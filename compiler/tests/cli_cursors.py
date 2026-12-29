@@ -54,6 +54,37 @@ for case Some(item) in items if item.is_ok():
 elif n == 3:
     pass
 """, b"E_NAME")
+    execute(Path(__file__).parent / "fixtures" / "for_from.lsyn", b"")
+    reject("""for item from [1, 2]:
+    break
+""", b"expects Option[T]")
+    reject("""enum Fake:
+    Some(n: Int)
+    None
+
+for item from Fake.Some(1):
+    break
+""", b"expects Option[T]")
+    reject("""val step: Result[Option[Int], Text] = Ok(None)
+for item from step:
+    break
+""", b"Use ? to propagate")
+    reject("""val step: Option[Result[Int, Text]] = Some(Ok(1))
+for _ from step:
+    break
+""", b"E_MUST_USE")
+    reject("""val step: Option[(Int, Result[Int, Text])] = Some((2, Ok(1)))
+for (n, _) from step:
+    break
+""", b"E_MUST_USE")
+    reject("""val step: Option[Result[Int, Text]] = Some(Ok(1))
+for case Ok(n) from step:
+    break
+""", b"loop pattern may discard a Result")
+    reject("""for item from Some(1):
+    break
+ignore item
+""", b"E_NAME")
     execute(Path(__file__).parent / "fixtures" / "for_case.lsyn", b"")
     reject("""for case Some(n) in [None, Some(1)]:
     pass

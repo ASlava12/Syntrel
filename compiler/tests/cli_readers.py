@@ -29,6 +29,18 @@ with tempfile.TemporaryDirectory() as work:
     modes((Path(__file__).parent / "fixtures" / "reader_records.lsyn").read_text(), [(b"",)])
     for name in ("header_records", "reader_finish", "decoded_records"):
         modes((Path(__file__).parent / "fixtures" / (name + ".lsyn")).read_text(), [(b"",)])
+    # A deferred step borrows the reader only for that call. Breaking the
+    # first loop leaves the second byte available and the reader open.
+    modes(r'''@entry
+function main() -> Result[Unit]:
+    with val src = stdin.chunks(size = 1):
+        for result from src.next():
+            stdout.write_bytes(result?)?
+            break
+        for result from src.next():
+            stdout.write_bytes(result?)?
+    return Ok(())
+''', [(b"",), (b"abcd", 0, b"abcd")])
     # Exercise lexical stdin ownership and EOF propagation through the entry point.
     demo = Path(__file__).resolve().parents[2] / "examples/protocol/read_frames.lsyn"
     run([cli, "build", "-O2", demo, app])

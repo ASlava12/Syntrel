@@ -9425,9 +9425,18 @@ private:
             if (expected.kind!=TypeKind::Record) fail("E_TYPE","record pattern requires a structural record",s);
             fields=&expected.elements; names=&expected.fields; out.kind=K::Product;
         } else if (input.kind==K::Constructor) {
-            auto root=input.name.substr(0,input.name.find('.'));
-            if (bindings_.contains(root)) fail("E_PATTERN","value pattern must refer to a constant constructor, not local binding '"+root+"'",s);
-            auto identity=visible_name(input.name,s);
+            std::string identity;
+            if (input.name==pull_some_pattern) {
+                if (!is_option(expected))
+                    fail("E_TYPE","for ... from expects Option[T], found "+expected.display()+
+                         (expected.is_result() && is_option(expected.type_arguments.front())?
+                          ". Use ? to propagate the error":""),s);
+                identity="Option.Some";
+            } else {
+                auto root=input.name.substr(0,input.name.find('.'));
+                if (bindings_.contains(root)) fail("E_PATTERN","value pattern must refer to a constant constructor, not local binding '"+root+"'",s);
+                identity=visible_name(input.name,s);
+            }
             auto dot=identity.rfind('.');
             if (expected.is_sum()) {
                 auto name=dot==std::string::npos?identity:identity.substr(dot+1);
