@@ -251,3 +251,29 @@ public struct Item:
         model.write_text(schema.replace('"a"', '"b"'))
         out, err = proc.communicate(":reload\n" + expr + byte_expr, timeout=15)
         assert not proc.returncode and out == '2\nb"{\\"b\\":2}"\n' and not err, (out, err)
+
+# A changed initializer must invalidate the generated default branch, even
+# when the public field types and wire names stay identical across reloads.
+with tempfile.TemporaryDirectory() as work:
+    model = Path(work) / "model.lsyn"
+    schema = """module model
+@derive(StrictDeserialize)
+public struct Item[T]:
+    first: T
+    second: T = first
+    count: IntDEFAULT
+"""
+    expr = 'json.deserialize::[Item[Text]]("{\\"first\\":\\"x\\"}").map(x => x.count).recover(_ => -1)\n'
+    model.write_text(schema.replace("DEFAULT", ""))
+    with subprocess.Popen([cli, "repl", "--jit", "--root", work], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        proc.stdin.write("from model import Item\nfrom std import json\n" + expr)
+        proc.stdin.flush()
+        assert proc.stdout.readline() == "-1\n"
+        for default, expected in [(" = 7", "7"), (" = 11", "11"), ("", "-1")]:
+            model.write_text(schema.replace("DEFAULT", default))
+            proc.stdin.write(":reload\n" + expr)
+            proc.stdin.flush()
+            assert proc.stdout.readline() == expected + "\n"
+        out, err = proc.communicate(timeout=15)
+        assert not proc.returncode and not out and not err, (out, err)

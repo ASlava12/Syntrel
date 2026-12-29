@@ -1,0 +1,59 @@
+from std import json, reader
+
+@derive(Serialize, StrictDeserialize)
+struct Site:
+    @wire_name("domain")
+    host: Text
+    port: UInt[16] = 443
+    label: Text = f"{host}:{port}"
+    note: Option[Text] = Some(label)
+    enabled: Bool = true
+    retries: Int = 3
+    tags: List[Text] = ["prod"]
+    invariant port > 0
+
+@derive(Deserialize)
+struct Pair[T]:
+    first: T
+    second: T = first
+    values: List[T] = [first, second]
+
+@derive(Deserialize)
+struct Bundle:
+    primary: Site = Site("main")
+    mirror: Site = primary
+
+@derive(Deserialize)
+struct Ratio:
+    divisor: Int
+    result: Int = 100 // divisor
+
+@entry
+function main() -> Result[Unit]:
+    val site: Site = json.deserialize("{\"domain\":\"x\"}")?
+    assert site == Site("x")
+    assert site.note == Some("x:443")
+    val custom = "{\"domain\":\"x\",\"port\":80,\"enabled\":false,\"retries\":0,\"tags\":[],\"note\":null}"
+    assert json.deserialize_bytes::[Site](custom.encode_utf8())? == Site("x", 80, "x:80", None, false, 0, [])
+    assert json.deserialize::[Site]("{}") == Err(json.BindError.MissingField("domain", 0))
+    assert json.deserialize::[Site]("{\"host\":\"x\"}") == Err(json.BindError.UnknownField("host", 1))
+    assert json.deserialize::[Site]("{\"domain\":\"x\",\"port\":null}").is_err()
+    assert json.deserialize::[Site]("{\"domain\":\"x\",\"port\":0}").is_err()
+    assert json.deserialize::[Site]("{\"domain\":\"x\",\"port\":65536}").is_err()
+    assert json.deserialize::[Bundle]("{}")? == Bundle()
+    assert json.deserialize::[Bundle]("{\"primary\":{\"domain\":\"new\"}}")? == Bundle(Site("new"))
+    assert json.deserialize::[Pair[Int]]("{\"first\":7}")? == Pair(7)
+    assert json.deserialize::[Pair[Text]]("{\"first\":\"x\",\"second\":\"y\"}")? == Pair("x", "y")
+    assert json.deserialize::[Ratio]("{\"divisor\":0,\"result\":42}")? == Ratio(0, 42)
+    assert json.deserialize::[Ratio]("{\"divisor\":5}")? == Ratio(5)
+    val existing = Site("other", 80, "old", None)
+    val reset = json.decode("{\"port\":null,\"label\":null,\"note\":null}")?
+    assert json.merged(existing, reset)? == Site("other")
+    val keep = json.decode("{\"port\":443}")?
+    assert json.merged(existing, keep)? == Site("other", 443, "old", None)
+    var input = reader.ChunkInput([b"[{\"domain\":\"a\"},", b"{\"domain\":\"b\",\"port\":80}]"])
+    var sites = json.array_stream::[Site]()
+    assert sites.read(inout input)? == Some(Site("a"))
+    assert sites.read(inout input)? == Some(Site("b", 80))
+    assert sites.read(inout input)? == None
+    return Ok(())

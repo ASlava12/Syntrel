@@ -3,7 +3,7 @@ from std import json
 @derive(Serialize, StrictDeserialize)
 struct Site:
     host: Text
-    port: UInt[16]
+    port: UInt[16] = 443
     invariant port > 0
 
 @derive(Deserialize)

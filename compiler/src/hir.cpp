@@ -11012,7 +11012,7 @@ static void check_json_target(const Type& type,const SerializationSchemas& schem
 }
 
 static Definition json_decoder(const Definition& source,const Type& type,
-        const SerializationSchemas& schemas,const Span& at) {
+        const Signatures& signatures,const SerializationSchemas& schemas,const Span& at) {
     check_json_target(type,schemas,at);
     auto def=source;
     def.source_extent.reset();
@@ -11054,14 +11054,52 @@ static Definition json_decoder(const Definition& source,const Type& type,
             validation=call("require_known_fields",{doc,std::move(keys)});
         }
         def.body.push_back({StmtKind::Evaluate,{},{},{propagate(std::move(validation))},{},{},site});
+        // Bind in declaration order when an initializer can borrow earlier
+        // fields. The generated names cannot shadow user or library symbols.
         std::vector<Expr> fields;
+        std::map<std::string,std::string> locals;
+        const bool defaults=std::any_of(type.fields.begin(),type.fields.end(),[&](const auto& field) {
+            return signatures.contains(initializer_key(type.nominal,field));
+        });
         for (std::size_t i=0;i<type.elements.size();++i) {
             const auto& field=type.elements[i];
             const auto& key=schema.fields.at(i).key;
             Expr literal{ExprKind::Literal,{},{},Value::blob(Type::text(),key),site};
-            bool optional=json_option(field);
-            fields.push_back(propagate(call(optional?"optional_field":"required_field",
-                {doc,std::move(literal)},{optional?field.type_arguments.front():field})));
+            const auto& name=type.fields[i];
+            auto init=signatures.find(initializer_key(type.nominal,name));
+            auto local="<json field "+name+">";
+            if (init==signatures.end()) {
+                bool optional=json_option(field);
+                auto read=propagate(call(optional?"optional_field":"required_field",
+                    {doc,std::move(literal)},{optional?field.type_arguments.front():field}));
+                if (!defaults) {
+                    fields.push_back(std::move(read));
+                    continue;
+                }
+                def.body.push_back({StmtKind::Val,local,{},{std::move(read)},{},{},site});
+            } else {
+                // Missing and explicit null are distinct, including Option[T].
+                // Only the missing arm invokes the normal constructor helper.
+                auto lookup=call("field_document",{doc,std::move(literal)});
+                Stmt select{StmtKind::Match,local,{},{std::move(lookup)},{},{},site};
+                select.match_mode=MatchMode::Val;
+                MatchPattern some{PatternKind::Constructor,"Some",{},{},{},{},false,true,site};
+                some.children.push_back({PatternKind::Capture,"<json child>",{},{},{},{},false,false,site});
+                Expr child{ExprKind::Name,{},"<json child>",{},site};
+                auto read=propagate(call("from_document",{std::move(child)},{field}));
+                Stmt present{StmtKind::Evaluate,{},{},{std::move(read)},{},{},site};
+                select.cases.push_back({std::move(some),{},{std::move(present)},site});
+                std::vector<Expr> args;
+                for (const auto& prior:init->second.names)
+                    args.push_back({ExprKind::Name,{},locals.at(prior),{},site});
+                auto fallback=call(init->first,std::move(args),type.type_arguments);
+                MatchPattern none{PatternKind::Constructor,"None",{},{},{},{},false,false,site};
+                Stmt absent{StmtKind::Evaluate,{},{},{std::move(fallback)},{},{},site};
+                select.cases.push_back({std::move(none),{},{std::move(absent)},site});
+                def.body.push_back(std::move(select));
+            }
+            locals.emplace(name,local);
+            fields.push_back({ExprKind::Name,{},std::move(local),{},site});
         }
         auto checked=call(type.nominal+".try_create",std::move(fields),type.type_arguments);
         // Resolve the nominal constructor in its declaration scope. A user
@@ -11304,7 +11342,7 @@ void PreparedProgram::request(Specializations pending,const Limits& limits) {
                 if (pattern.derive_json==Definition::JsonDerivation::DecodeRequest)
                     check_json_target(request.arguments.at(0),deserialized_fields,request.span);
                 if (pattern.derive_json==Definition::JsonDerivation::Decode)
-                    return expansion.expand(json_decoder(pattern,request.arguments.at(0),deserialized_fields,request.span),name);
+                    return expansion.expand(json_decoder(pattern,request.arguments.at(0),signatures,deserialized_fields,request.span),name);
                 if (!request.arguments.empty()) {
                     if (auto fast=indexed_skip_prefix(pattern,request.arguments.at(0)))
                         return expansion.expand(*fast,name);

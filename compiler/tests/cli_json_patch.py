@@ -70,6 +70,12 @@ tests = Path(__file__).resolve().parent
 fixture = tests / "fixtures/json_patch.lsyn"
 example = tests.parents[1] / "examples/protocol/patch_json.lsyn"
 with tempfile.TemporaryDirectory() as work:
+    defaults = fixture.with_name("json_defaults.lsyn")
+    default_app = Path(work) / "defaults"
+    subprocess.run([cli, "build", "-O2", defaults, default_app], check=True, timeout=60)
+    for cmd in ([cli, "start", defaults], [cli, "start-jit", defaults], [default_app]):
+        subprocess.run(cmd, check=True, timeout=45)
+
     updates = fixture.with_name("json_updates.lsyn")
     app = Path(work) / "typed"
     subprocess.run([cli, "build", "-O2", updates, app], check=True, timeout=60)
@@ -94,7 +100,10 @@ function probe(site: Site, changes: json.Document):
 
     update = tests.parents[1] / "examples/protocol/update_site.lsyn"
     subprocess.run([cli, "build", "-O2", update, app], check=True, timeout=60)
-    requests, sites = [], []
+    requests = [json.dumps(dict(current=dict(host="example.test"), changes=[])),
+                json.dumps(dict(current=dict(host="example.test", port=80),
+                                changes=[dict(op="remove", path="/port")]))]
+    sites = [dict(host="example.test", port=443)] * 2
     for port in [1, 80, 443, 65535, 0, 65536]:
         request = dict(current=dict(host="example.test", port=8080),
                        changes=[dict(op="replace", path="/port", value=port)])

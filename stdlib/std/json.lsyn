@@ -1560,6 +1560,10 @@ function require_known_fields(doc: Document, keys: List[Text]) -> Result[Unit, B
         i = node.after
     return Ok(())
 
+# Used by generated matches for fields with constructor defaults.
+function field_document(doc: Document, key: Text) -> Option[Document]:
+    return doc.field(key)
+
 function required_field[T](doc: Document, key: Text) -> Result[T, BindError]:
     val child = doc.field(key).ok_or(BindError.MissingField(key, position(doc)))?
     return from_document(child)
