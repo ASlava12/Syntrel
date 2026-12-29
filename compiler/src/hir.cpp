@@ -9,6 +9,7 @@
 #include "inferred_errors.hpp"
 #include "iteration_site.hpp"
 #include "lang/hir.hpp"
+#include "lang/json_string.hpp"
 #include "lang/interpreter.hpp"
 #include "lang/call_trace.hpp"
 #include "symbol_display.hpp"
@@ -10886,20 +10887,38 @@ static Definition json_encoder(const Definition& source,const Type& type,
     };
     Expr value{ExprKind::Name,{},source.parameters.at(0).name,{},site};
     auto generate=[&]()->Expr {
-        if (type.is_integer() || type==Type::boolean()) return call("Ok",join({value}));
-        if (type.is_text() || type.is_char()) return call("Ok",call("quote",join({value})));
-        if (type.is_float()) return call("encode_float",value);
-        if (type.is_collection()) return call("encode_items",value);
-        if (type.is_sum() && type.nominal=="Option") return call("encode_optional",value);
-        const auto& schema=schemas.at(type.nominal).fields;
+        // The array writer supplies its separator as the second parameter.
+        // Include it in the same join, without changing ordinary encode(T).
         std::vector<Expr> parts;
-        parts.push_back(literal("{"));
+        if (source.parameters.size()==2)
+            parts.push_back({ExprKind::Name,{},source.parameters[1].name,{},site});
+        auto scalar=[&](const Type& t,Expr item)->Expr {
+            if (t.is_integer() || t==Type::boolean()) return item;
+            if (t.is_text()) return call("quote",std::move(item));
+            if (t.is_char()) return call("quote",join({std::move(item)}));
+            return {ExprKind::Propagate,{call("encode",std::move(item))},{},{},site};
+        };
+        if (type.kind!=TypeKind::Struct) {
+            if (parts.empty()) {
+                if (type.is_float()) return call("encode_float",value);
+                if (type.is_collection()) return call("encode_items",value);
+                if (type.is_sum() && type.nominal=="Option") return call("encode_optional",value);
+                if (type.is_text()) return call("Ok",call("quote",value));
+            }
+            parts.push_back(scalar(type,value));
+            return call("Ok",join(std::move(parts)));
+        }
+        const auto& schema=schemas.at(type.nominal).fields;
+        if (type.fields.empty()) parts.push_back(literal("{"));
         for (std::size_t i=0;i<type.fields.size();++i) {
-            if (i) parts.push_back(literal(","));
-            parts.push_back(call("quote",literal(schema.at(i).key)));
-            parts.push_back(literal(":"));
+            // Schema keys are fixed. Use the runtime's escaping rules once
+            // during specialization, including renamed and control-byte keys.
+            std::string key=i?",":"{";
+            json_string::quote(schema.at(i).key,&key);
+            key.push_back(':');
+            parts.push_back(literal(std::move(key)));
             Expr field{ExprKind::Field,{value},type.fields[i],{},site};
-            parts.push_back({ExprKind::Propagate,{call("encode",std::move(field))},{},{},site});
+            parts.push_back(scalar(type.elements[i],std::move(field)));
         }
         parts.push_back(literal("}"));
         return call("Ok",join(std::move(parts)));

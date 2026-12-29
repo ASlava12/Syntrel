@@ -142,7 +142,7 @@ assert rows[63] == Item("k063", "v63")
         result = subprocess.run([stream_app], input=bad, capture_output=True, timeout=15)
         assert result.returncode == 1 and not result.stdout and b"Invalid" in result.stderr, result
 
-    for name in ("json_array_writer", "buffered_writer"):
+    for name in ("json_array_writer", "buffered_writer", "json_generated_writer"):
         writing = source.with_name(name + ".lsyn")
         writer_app = Path(work) / name
         subprocess.run([cli, "build", "-O2", writing, writer_app], check=True, timeout=60)

@@ -1,0 +1,46 @@
+from std import json, writer
+from std.writer import ByteOutput
+
+@derive(Serialize)
+struct Row[T]:
+    @wire_name("雪\"\\\n\0")
+    count: Int
+    active: Bool
+    symbol: Char
+    title: Text
+    data: T
+
+@derive(Serialize)
+struct Empty:
+    pass
+
+struct Sink:
+    var calls: Int = 0
+    var buffer: writer.Buffer = writer.Buffer()
+
+impl ByteOutput[Unit] for Sink:
+    function write_bytes(inout self: Self, data: Bytes) -> Result[Unit, Unit]:
+        self.calls += 1
+        return self.buffer.write_bytes(data)
+
+@entry
+function main() -> Result[Unit]:
+    val row = Row(-42, false, '🍎', "\"", [Some(1), None])
+    val text = "{\"雪\\\"\\\\\\u000a\\u0000\":-42,\"active\":false,\"symbol\":\"🍎\",\"title\":\"\\\"\",\"data\":[1,null]}"
+    assert json.encode(row)? == text
+    var output = json.array_writer_to(Sink())
+    val bad = Row(1, true, 'a', "bad", 0.0 / 0.0)
+    assert output.write(bad) == Err(json.ArrayWriteError::[Unit].Encoding(json.JsonError.NonFinite))
+    output.write(row)?
+    output.write(Empty())?
+    output.write(false)?
+    output.write(-340282366920938463463374607431768211456)?
+    assert output.write(bad) == Err(json.ArrayWriteError::[Unit].Encoding(json.JsonError.NonFinite))
+    output.write('\n')?
+    output.write(0.25)?
+    output.write(Some(row))?
+    var result = output.finish()?
+    assert result.calls == 8
+    val expected = "[" + text + ",{},false,-340282366920938463463374607431768211456,\"\\u000a\",0.25," + text + "]"
+    assert result.buffer.drain() == expected.encode_utf8()
+    return Ok(())

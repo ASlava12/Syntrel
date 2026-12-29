@@ -14,6 +14,11 @@ public function encode[T](value: T) -> Result[Text, JsonError]:
     effects []
     return derive_json(value)
 
+# Include an array separator in the generated text join.
+function encode_prefixed[T](value: T, prefix: Text) -> Result[Text, JsonError]:
+    effects []
+    return derive_json(value)
+
 ## Encode as UTF-8 bytes with the same schema and errors as encode.
 public function encode_bytes[T](value: T) -> Result[Bytes, JsonError]:
     effects []
@@ -1064,12 +1069,12 @@ extend[D, E] ArrayWriter[D, E]:
         if self.closed:
             return Err(ArrayWriteError::[E].Closed)
         self.output.status().map_error(e => ArrayWriteError::[E].Output(e))?
-        val data = encode_bytes(value).map_error(e => ArrayWriteError::[E].Encoding(e))?
         val prefix = if self.started:
-            b","
+            ","
         else:
-            b"["
-        self.output.write_bytes(prefix + data).map_error(e => ArrayWriteError::[E].Output(e))?
+            "["
+        val data = encode_prefixed(value, prefix).map_error(e => ArrayWriteError::[E].Encoding(e))?
+        self.output.write_bytes(data.encode_utf8()).map_error(e => ArrayWriteError::[E].Output(e))?
         self.started = true
         return Ok(())
 
