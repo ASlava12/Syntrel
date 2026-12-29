@@ -2333,6 +2333,46 @@ syntrel start grid.lsyn
 
 [Как проверяется заполнение по строкам](../implementation.md#заполнение-массива-по-строкам-adr-972).
 
+### Как заполнить таблицу с последней строки
+
+Пусть ширину задаёт вызывающий код. В массиве из 12 ячеек помещаются
+три строки шириной до четырёх. Сохраните пример в `reverse_grid.lsyn`.
+
+```text
+from std import iter
+
+function grid(cols: UInt[64]) -> Array[UInt[64], 12]:
+    requires cols <= 4
+    ensures iter.all(range(0 as UInt[64], 3 * cols), k => result[k] == k)
+    ensures iter.all(range(3 * cols, 12), k => result[k] == 99)
+    var out: Array[UInt[64], 12] = array.fill(99)
+    for row in range(0 as UInt[64], 3):
+        for col in range(cols):
+            val k = (2 - row) * cols + col
+            out[k] = k
+    return out
+
+@entry
+function main():
+    val empty = grid(0)
+    val part = grid(2)
+    val full = grid(4)
+    assert empty[0] == 99 and empty[11] == 99
+    assert part[5] == 5 and part[6] == 99
+    assert full[0] == 0 and full[11] == 11
+```
+
+Запустите `syntrel prove reverse_grid.lsyn grid`. Первое постусловие
+проверяет заполненную часть, второе — оставшиеся ячейки. При ширине 0
+внутренний цикл не выполняется и все значения остаются равными 99.
+При ширине 4 первая запись попадает в ячейку 8, последняя — в ячейку 3.
+
+Замените `cols <= 4` на `cols <= 5`. Проверяющий покажет вход 5 и
+ошибку `E_INDEX`. На третьей записи индекс равен 12,
+а последний допустимый индекс равен 11.
+
+[Как проверяются границы произведений](../implementation.md#совместные-границы-произведений-adr-973).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

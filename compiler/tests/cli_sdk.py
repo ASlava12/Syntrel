@@ -573,6 +573,16 @@ def smoke(root, work):
     grid.write_text(code.replace("row * 10", "row * 11"), encoding="utf-8")
     error = run(cli, "prove", grid, "grid", status=1).stderr
     assert b"E_COUNTEREXAMPLE" in error and b"E_POSTCONDITION" in error
+    lesson = guide.split("### Как заполнить таблицу с последней строки", 1)[1]
+    code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
+    grid = work / "reverse_grid.lsyn"
+    grid.write_text(code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", grid, "grid").stdout
+    assert not run(cli, "start", grid).stdout
+    assert b"removed: 2" in run(cli, "build", "-O2", "--elide-proven", grid, prefix_app).stdout
+    assert not run(prefix_app).stdout
+    grid.write_text(code.replace("cols <= 4", "cols <= 5"), encoding="utf-8")
+    assert b"(5): E_INDEX" in run(cli, "prove", grid, "grid", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

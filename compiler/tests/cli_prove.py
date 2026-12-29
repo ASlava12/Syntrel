@@ -2160,7 +2160,7 @@ function grid(n: UInt[64]) -> Array[UInt[64], 14]:
             out[k + 1] = k
     return out
 """, "grid", "PROVED")
-    check("""from std import iter
+    variable_width = """from std import iter
 
 function grid(cols: UInt[64]) -> Array[UInt[64], 12]:
     requires cols <= 4
@@ -2172,7 +2172,53 @@ function grid(cols: UInt[64]) -> Array[UInt[64], 12]:
             val k = row * cols + col
             out[k] = k
     return out
-""", "grid", "PROVED")
+"""
+    for row in ("row", "(2 - row)"):
+        for col in ("col", "(cols - 1 - col)"):
+            code = variable_width.replace("row * cols + col", f"{row} * cols + {col}")
+            check(code, "grid", "PROVED")
+    reverse = variable_width.replace("row * cols", "(2 - row) * cols")
+    check(reverse.replace("2 - row", "1 - row"), "grid", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(reverse.replace("cols <= 4", "cols <= 5"), "grid", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(reverse.replace("out[k] = k", "out[k] = row * cols + col"), "grid",
+          "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    signed_product = """function cost(x: Int[64], y: Int[64]) -> Array[Int[64], 3]:
+    requires x >= -2
+    requires x <= 2
+    requires y >= -3
+    requires y <= 3
+    var acc: Array[Int[64], 3] = array.fill(0)
+    for i in range(0 as UInt[64], 3):
+        assert x * y >= -6
+        assert x * y <= 6
+        acc[i] = x * y
+    return acc
+"""
+    check(signed_product, "cost", "PROVED")
+    check(signed_product.replace(">= -6", ">= -5"), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    # Positive at both endpoints, false at x=1. A repeated variable
+    # makes the polynomial ineligible for a corner-only proof.
+    check(signed_product.replace("x * y >= -6", "(x - 1) * (x - 1) >= 1"),
+          "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
+    four_axes = """function cost(x: Int[64], y: Int[64], z: Int[64], w: Int[64]) -> Array[Int[64], 3]:
+    requires x >= -2
+    requires x <= 2
+    requires y >= -3
+    requires y <= 3
+    requires z >= -1
+    requires z <= 1
+    requires w >= -2
+    requires w <= 2
+    var acc: Array[Int[64], 3] = array.fill(0)
+    for i in range(0 as UInt[64], 3):
+        assert x * y * z * w >= -12
+        assert x * y * z * w <= 12
+        acc[i] = x * y * z * w
+    return acc
+"""
+    check(four_axes, "cost", "PROVED")
+    check(four_axes.replace(">= -12", ">= -11"), "cost", "E_COUNTEREXAMPLE", "E_ASSERT")
     check("""from std import iter
 
 function grid() -> Array[UInt[64], 24]:

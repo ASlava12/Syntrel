@@ -1060,6 +1060,26 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
         }
         if (!attempt(diagonal)) return;
     }
+    // Some products fail only when several arguments reach different
+    // extrema together. Replay corners of the surviving integer probes
+    // within the existing budget. These need not be the true endpoints.
+    if (samples.size()>=3 && samples.size()<=4 &&
+        std::all_of(f.parameters.begin(),f.parameters.end(),[](const auto& p){return p.type.is_fixed_integer();})) {
+        Row low,high;
+        for (const auto& domain:samples) {
+            auto [lo,hi]=std::minmax_element(domain.begin(),domain.end(),[](const Value& a,const Value& b) {
+                return a.type.is_signed()?a.bits.slt(b.bits):a.bits.ult(b.bits);
+            });
+            low.push_back(lo-domain.begin());
+            high.push_back(hi-domain.begin());
+        }
+        for (unsigned mask=0;mask<(1u<<samples.size());++mask) {
+            Row row=low;
+            for (std::size_t j=0;j<row.size();++j)
+                if (mask&(1u<<j)) row[j]=high[j];
+            if (!attempt(row)) return;
+        }
+    }
     // Exercise nonuniform contents together with distinct positions.
     // The pair sweep alone can miss a swap with a third untouched index.
     auto sequence=[](const auto& p){return p.type.is_array() || p.type.kind==TypeKind::Bytes;};

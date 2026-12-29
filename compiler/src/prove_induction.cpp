@@ -289,7 +289,7 @@ class Bounds {
     // Coefficients and path lengths are doubled. Coordinates supplied
     // to the form are ordinary integers, so its value stays doubled.
     template<class Coordinate>
-    static bool evaluate(const Poly& p,Coordinate coordinate) {
+    static bool evaluate(const Poly& p,Coordinate coordinate,bool fixed_products=false) {
         Int result(width,0);
         for (const auto& [key,v]:p) {
             if (key.empty()) {result=sum(result,v);continue;}
@@ -299,7 +299,7 @@ class Bounds {
             auto term=v;
             for (auto id:key) {
                 auto low=coordinate(id+1,false);
-                if (key.size()>1 && (!low || low->isNegative())) return false;
+                if (!fixed_products && key.size()>1 && (!low || low->isNegative())) return false;
                 auto x=v.isNegative()?coordinate(id+1,true):low;
                 if (!x) return false;
                 bool overflow=false;
@@ -340,12 +340,37 @@ public:
         }
         // Independent extrema bound a sum even if those extrema cannot
         // all occur together. Missing endpoints yield no conclusion.
-        return evaluate(p,[&](unsigned id,bool negative)->std::optional<Int> {
+        auto endpoint=[&](unsigned id,bool negative)->std::optional<Int> {
             auto it=paths.find(negative?std::pair{0u,id}:std::pair{id,0u});
             if (it==paths.end()) return {};
             auto n=it->second.ashr(1);
             return negative?n:-n;
-        });
+        };
+        if (evaluate(p,endpoint)) return true;
+
+        // A multi-affine form is linear in each variable with the others
+        // fixed. Its minimum over a box occurs at a corner. Use the same
+        // endpoint in every occurrence, e.g. in 2*cols - row*cols.
+        // Variables confined to linear terms retain their cheapest bound.
+        std::vector<unsigned> axes;
+        for (const auto& [key,v]:p) {
+            if (key.size()<2) continue;
+            if (std::adjacent_find(key.begin(),key.end())!=key.end()) return false;
+            for (auto id:key) {
+                if (std::find(axes.begin(),axes.end(),id+1)!=axes.end()) continue;
+                if (axes.size()==4) return false; // At most sixteen corners.
+                axes.push_back(id+1);
+            }
+        }
+        if (axes.empty()) return false;
+        for (unsigned mask=0;mask<(1u<<axes.size());++mask) {
+            if (!evaluate(p,[&](unsigned id,bool upper) {
+                auto it=std::find(axes.begin(),axes.end(),id);
+                if (it!=axes.end()) upper=mask&(1u<<(it-axes.begin()));
+                return endpoint(id,upper);
+            },true)) return false;
+        }
+        return true;
     }
     bool feasible(Ring& ring) const {
         if (affine.empty()) return true; // Difference graph checked on insertion.

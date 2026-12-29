@@ -663,6 +663,33 @@ function main():
     build(coordinates.replace("row * 10 + col", "row * 11 + col"), 0, "-O2")
     run(app, error="E_POSTCONDITION")
 
+    reverse_grid = """from std import iter
+
+function grid(cols: UInt[64]) -> Array[UInt[64], 12]:
+    requires cols <= 4
+    ensures iter.all(range(0 as UInt[64], 3 * cols), k => result[k] == k)
+    ensures iter.all(range(3 * cols, 12), k => result[k] == 99)
+    var out: Array[UInt[64], 12] = array.fill(99)
+    for row in range(0 as UInt[64], 3):
+        for col in range(cols):
+            val k = (2 - row) * cols + col
+            out[k] = k
+    return out
+
+@entry
+function main():
+    val empty = grid(0)
+    val part = grid(2)
+    val full = grid(4)
+    assert empty[0] == 99 and empty[11] == 99
+    assert part[5] == 5 and part[6] == 99
+    assert full[0] == 0 and full[11] == 11
+"""
+    build(reverse_grid, 2, "-O2")
+    run(app)
+    build(reverse_grid.replace("2 - row", "1 - row"), 0, "-O2")
+    run(app, error="E_OVERFLOW")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)
