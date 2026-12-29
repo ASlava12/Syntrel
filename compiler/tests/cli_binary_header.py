@@ -44,7 +44,10 @@ with tempfile.TemporaryDirectory() as work:
     for file, name in [(prefix, "Tiny"), (prefix, "Large"),
                        (examples / "protocol/header_bench.lsyn", "Record"),
                        (examples / "protocol/header_nested.lsyn", "Item")]:
-        assert b"length overflow" in subprocess.check_output([cli, "prove", file, name])
+        proof = subprocess.check_output([cli, "prove", file, name])
+        assert b"length overflow" in proof
+        # Item has a magic signature. Its round trip cannot certify arbitrary inputs.
+        assert (b"arbitrary input bytes" in proof) == (name != "Item")
     modes(prefix, b"\xff" + b"x" * 255 + b"".join(
         struct.pack("<H", n) + b"x" * n + b"*" for n in (0, 1, 255, 256, 258, 65535)))
     modes(Path(__file__).resolve().parent / "fixtures/body_length.lsyn")
@@ -590,8 +593,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert b"BinaryHeader Header (9 bytes)" in subprocess.check_output([cli, "prove", frame, "Header"])
     wire = subprocess.check_output([cli, "prove", frame, "Wire"])
     assert b"Wire (9 bytes + payload)" in wire and b"read budget and length mismatch" in wire
-    assert b"Packet (40 bytes + payload)" in subprocess.check_output(
-        [cli, "prove", examples / "protocol/standards/ipv6.lsyn", "Packet"])
+    assert b"arbitrary input bytes" in wire
+    ipv6 = subprocess.check_output([cli, "prove", examples / "protocol/standards/ipv6.lsyn", "Packet"])
+    assert b"Packet (40 bytes + payload)" in ipv6 and b"arbitrary input bytes" in ipv6
     assert b"PROVED" in subprocess.check_output(
         [cli, "prove", examples / "edge/http/http2/check.lsyn", "checked_frame"])
     modes(examples / "edge/http/http2/check.lsyn", h2 + struct.pack("!3sBBI", bytes(3), 4, 0, 0))

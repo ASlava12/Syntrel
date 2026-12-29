@@ -1473,10 +1473,20 @@ class Induction:Ring {
     // A loop-local position, residue or opaque update cannot name that cell.
     struct InputCell {unsigned version; Poly position,value;};
     std::vector<InputCell> input_cells;
+    // A length read from an immutable input can itself locate another
+    // input cell. Admit parameters, interned cells and exact shifts of
+    // stable values, never iteration variables or arbitrary witnesses.
+    std::set<unsigned> stable_index_ids;
+    bool stable_position(const Poly& position) const {
+        for (const auto& [key,coefficient]:position)
+            for (unsigned id:key)
+                if (id>=fn.parameters.size() && !stable_index_ids.contains(id)) return false;
+        return true;
+    }
     Symbol widen(const Symbol& source) {
         if (source.kind==Kind::Integer) return source;
         need(source.kind==Kind::Interval && !source.residue &&
-             !depends_on_local(source.position,fn.parameters.size()));
+             stable_position(source.position));
         need(std::any_of(inputs.begin(),inputs.end(),[&](const auto& entry) {
             return entry.second.kind==Kind::Array && entry.second.version==source.version;
         }));
@@ -1484,6 +1494,7 @@ class Induction:Ring {
             return cell.version==source.version && cell.position==source.position;
         });
         if (it==input_cells.end()) {
+            stable_index_ids.insert(next_fresh());
             input_cells.push_back({source.version,source.position,fresh_integer()});
             it=std::prev(input_cells.end());
         }
@@ -2140,6 +2151,7 @@ class Induction:Ring {
         // Euclidean division has a unique integer witness. Keep any
         // new witness local to entry paths, never across a loop backedge.
         need(phase==Phase::Entry);
+        auto high_id=next_fresh();
         auto high=fresh_integer();
         low=sub(x,mul(high,scale));
         try {
@@ -2148,6 +2160,9 @@ class Induction:Ring {
             bounds.assume(low,fuel);
             bounds.assume(sub(mask,low),fuel);
         } catch (const Excluded&) {throw Unsupported{};}
+        // The quotient is uniquely determined by x and the constant shift.
+        // Keep its bounds path-local even when it can name a byte offset.
+        if (stable_position(x)) stable_index_ids.insert(high_id);
         bounds.shifts.push_back({*source,high,amount});
         bounds.counts.push_back(high);
         return {std::move(high),std::move(low)};

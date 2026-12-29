@@ -594,8 +594,10 @@ def smoke(root, work):
             record = re.findall(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
             code = code.replace("function packet(", record + "\nfunction packet(", 1)
             source.write_text(code, encoding="utf-8")
-            assert b"length overflow" in run(cli, "prove", source, "Record").stdout
-            assert b"Wire (1 byte + payload)" in run(cli, "prove", source, "Wire").stdout
+            record_proof = run(cli, "prove", source, "Record").stdout
+            assert b"length overflow" in record_proof and b"arbitrary input bytes" in record_proof
+            wire_proof = run(cli, "prove", source, "Wire").stdout
+            assert b"Wire (1 byte + payload)" in wire_proof and b"arbitrary input bytes" in wire_proof
             assert b"BinaryHeader Header (1 byte)" in run(cli, "prove", source, "Header").stdout
         assert b"PROVED" in run(cli, "prove", source, function).stdout
         assert not run(cli, "start", source).stdout

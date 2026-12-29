@@ -2804,7 +2804,8 @@ int main(int argc,char** argv) {
                          <<"), wire layout, round trip, one-byte truncation and trailing byte"
                          <<(header->payload?", payload truncation, read budget and ":"")
                          <<(header->prefixed?"length overflow":header->payload?"length mismatch":"")
-                         <<(header->raw_input?", length underflow and arbitrary input bytes":"")<<'\n';
+                         <<(header->subtracts?", length underflow":"")
+                         <<(header->raw_input?" and arbitrary input bytes":"")<<'\n';
                 return 0;
             }
             const auto& f=module.function(project.name_for_command(argv[3]));

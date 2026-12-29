@@ -29,6 +29,17 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert frame.encode_Wire(frame.Wire(header, b"abc")) == Some(tagged)
     assert frame.parse_frame_Header(tagged[:9]) == Ok(Some((header, 9, 3)))
     assert frame.scan_frame_Header(tagged) == Ok(Some((header, b"abc", 12)))
+    # Build inputs independently of encode_Wire. The high byte straddles two fields.
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val high = i.try_as::[UInt[8]]().ok().value_or(0)
+        val reserved = (i // 128).try_as::[UInt[1]]().ok().value_or(0)
+        val id = ((i % 128) * 16777216 + 66051).try_as::[UInt[31]]().ok().value_or(0)
+        val bytes = b"\x00\x00\x02\x04\xfe" + high.to_be_bytes() + b"\x01\x02\x03AB!"
+        val expected = frame.Wire(frame.Header(2, 4, 254, reserved, id), b"AB")
+        assert frame.scan_Wire(bytes) == Ok(Some((expected, 11)))
+        for cut in range(0 as UInt[64], 11 as UInt[64]):
+            assert frame.scan_Wire(bytes[:cut]) == Ok(None)
+    assert frame.scan_Wire(b"\xff\xff\xff" + raw[3:]) == Ok(None)
     var wire = frame.decoder_Header(max_bytes = 3)
     assert wire.push(tagged[:8]) == Ok(None)
     assert wire.push_at(tagged, 8) == Ok(Some((header, b"abc", 12)))

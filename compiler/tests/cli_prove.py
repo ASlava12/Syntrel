@@ -1525,6 +1525,35 @@ struct Record:
         check(prefix, "Record", "PROVED", "length overflow")
         check(prefix + "    tag: UInt[3]\n    flags: UInt[5]\n", "Record", "PROVED")
         check(prefix + "    @length(UInt[8])\n    other: Bytes\n", "Record", "E_PROOF_UNKNOWN")
+    indexed = """function marker(data: Bytes, other: Bytes) -> UInt[64]:
+    requires data.byte_length() >= 2
+    requires other.byte_length() >= data.byte_length()
+    requires (data[0] as UInt[64]) + 2 <= data.byte_length()
+    ensures result == (data[1 + (data[0] as UInt[64])] as UInt[64])
+    return data[(data[0] as UInt[64]) + 1] as UInt[64]
+"""
+    check(indexed, "marker", "PROVED")
+    for wrong in ("other[1 +", "data[0 +"):
+        check(indexed.replace("data[1 +", wrong), "marker", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    suffix = """@derive(BinaryHeader)
+struct Record:
+    @length(UInt[16])
+    body: Bytes
+    a: UInt[16]
+    b: UInt[3]
+    c: UInt[5]
+"""
+    check(suffix, "Record", "PROVED", "arbitrary input bytes")
+    # The marker position depends on a quotient from a packed length field.
+    for width in (1, 2, 3, 5, 7, 9, 13, 15, 17, 20, 23, 25, 31):
+        check(f"""@derive(BinaryHeader)
+struct Test:
+    tag: UInt[{8-width%8}]
+    size: UInt[{width}]
+    @length(size)
+    data: Bytes
+    marker: UInt[16]
+""", "Test", "PROVED", "arbitrary input bytes")
     adjusted = """@derive(BinaryHeader)
 struct raw:
     @little_endian
