@@ -7,6 +7,11 @@ namespace lang {
 // marker. Callers bound the comparison work or the marker lengths.
 std::size_t marker_overlap(std::string_view head,std::string_view tail);
 
+inline bool integer_option(const Type& type) {
+    return type.type_arguments.size()==1 && type.type_arguments[0].is_fixed_integer() &&
+           type==Type::option(type.type_arguments[0]);
+}
+
 enum class RangePredicate { None, All, Any };
 RangePredicate range_predicate(const VerifiedModule& module,const Function& fn);
 bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths=false);

@@ -1366,14 +1366,17 @@ class Induction:Ring {
             return quantify(get(caller,inst.operands[0]),get(caller,inst.operands[1]),depth,
                             kind==RangePredicate::All);
         }
-        need(depth<32 && (callee.result.is_integer() || callee.result.is_array() || callee.result.kind==TypeKind::Bytes));
+        need(depth<32 && (callee.result.is_integer() || callee.result.is_array() ||
+                          callee.result.kind==TypeKind::Bytes || callee.result.kind==TypeKind::Bool));
         need(fuel>=callee.parameters.size());
         fuel-=callee.parameters.size();
         State args;
         for (std::size_t i=0;i<callee.parameters.size();++i) {
             const auto& p=callee.parameters[i];
-            need(p.type.is_integer() || p.type.is_array() || p.type.kind==TypeKind::Bytes);
-            args.emplace(p.id,get(caller,inst.operands[i]));
+            const auto& arg=get(caller,inst.operands[i]);
+            need(p.type.is_integer() || p.type.is_array() || p.type.kind==TypeKind::Bytes ||
+                 (integer_option(p.type) && (arg.kind==Kind::Found || arg.kind==Kind::Absent)));
+            args.emplace(p.id,arg);
         }
         // MIR register IDs are local. Only the argument polynomials and
         // facts at the call site cross into this frame.
@@ -1451,6 +1454,49 @@ class Induction:Ring {
         bounds.assume(sub(it->value,source.value),fuel);
         bounds.assume(sub(source.stop,it->value),fuel);
         return {Kind::Integer,it->value};
+    }
+    // Found and Absent are decided options. An order/equality instead
+    // requests an entry-path split before the read can be evaluated.
+    Symbol read_integer(const Instruction& inst,const State& state,const Symbol& data,
+                        Phase phase,const Symbol* guard) {
+        need(data.kind==Kind::Array && integer_option(inst.result.type));
+        const auto& type=inst.result.type.type_arguments.front();
+        need(type.bits<=width-8);
+        const unsigned count=(type.bits+7)/8;
+        const bool at=inst.operands.size()==2;
+        auto offset=at?integer(get(state,inst.operands[1])):Poly{};
+        auto spare=sub(sub(data.value,offset),number(count));
+        auto holds=[&](const Poly& p){return nonnegative(p,phase,guard);};
+        // Whole-buffer reads require an exact length. Offset reads allow
+        // a suffix, and an offset beyond the end simply produces None.
+        if (holds(sub(number(-1),spare)) || (!at && holds(sub(spare,number(1)))))
+            return {Kind::Absent,{}};
+        need(holds(offset));
+        if (!holds(spare) || (!at && !holds(sub({},spare))))
+            return at?Symbol{Kind::Order,add(spare,number(1))}:Symbol{Kind::Equality,spare};
+        Poly bits;
+        for (unsigned i=0;i<count;++i) {
+            unsigned pos=inst.op==Op::ReadBE?i:count-1-i;
+            Symbol index{Kind::Integer,add(offset,number(pos))};
+            auto byte=widen(read(data.version,index,Type::natural(8),phase,guard));
+            bits=add(mul(bits,number(256)),integer(byte));
+        }
+        // Canonical padding is checked on the full wire representation.
+        // Signed negatives occupy the top interval, sign-extended to bytes.
+        if (type.is_signed() || type.bits%8) {
+            auto [low,high]=limits(type);
+            if (!holds(sub(high,bits))) {
+                auto above=sub(bits,high);
+                if (!holds(sub(above,number(1)))) return {Kind::Order,std::move(above)};
+                if (!type.is_signed()) return {Kind::Absent,{}};
+                auto modulus=constant(Int::getOneBitSet(width,count*8));
+                auto gap=sub(bits,add(modulus,low));
+                if (holds(sub(number(-1),gap))) return {Kind::Absent,{}};
+                if (!holds(gap)) return {Kind::Order,add(gap,number(1))};
+                bits=sub(bits,modulus);
+            }
+        }
+        return {Kind::Found,std::move(bits)};
     }
     // For distance >= 0 and a positive constant step, count is the
     // unique integer satisfying 0 <= step*count - distance < step.
@@ -1928,6 +1974,10 @@ class Induction:Ring {
                 bool forward=nonnegative(plan.distance,phase,guard);
                 need(forward || nonnegative(sub({},plan.distance),phase,guard));
                 put(slice(std::move(plan),forward,phase==Phase::Entry));
+            } else if (op==Op::ReadBE || op==Op::ReadLE) {
+                auto value=read_integer(inst,state,a,phase,guard);
+                need(value.kind==Kind::Found || value.kind==Kind::Absent);
+                put(std::move(value));
             } else if (op==Op::ConvertExact) {
                 need(inst.result.type.is_fixed_integer());
                 put(widen(a));
@@ -3107,13 +3157,29 @@ class Induction:Ring {
         for (;;) {
             auto begin=end;
             end=std::find_if(begin,tail.end(),[](const auto& inst){
-                return inst.op==Op::Require || inst.op==Op::Slice;
+                return inst.op==Op::Require || inst.op==Op::Slice ||
+                       inst.op==Op::ReadBE || inst.op==Op::ReadLE;
             });
             execute(tail.subspan(begin-tail.begin(),end-begin),state,
                     leaving && !check_paths?Phase::Exit:Phase::Entry);
             if (end==tail.end() || end->op==Op::Require) break;
             need(fuel);
             --fuel;
+            if (end->op==Op::ReadBE || end->op==Op::ReadLE) {
+                auto value=read_integer(*end,state,get(state,end->operands[0]),Phase::Entry,nullptr);
+                if (value.kind==Kind::Order || value.kind==Kind::Equality) {
+                    // Re-evaluate only this read under each fact. Never
+                    // manufacture a payload on a short or unpadded path.
+                    return split(value,false,[&](bool) {
+                        need(fuel>=state.size());
+                        fuel-=state.size();
+                        return entry(id,state,offset+(end-tail.begin()),leaving);
+                    });
+                }
+                need(state.emplace(end->result.id,std::move(value)).second);
+                ++end;
+                continue;
+            }
             // Both bounds can be valid even when their order is unknown.
             // Check the empty and nonempty continuations independently.
             auto plan=selection(*end,state,Phase::Entry,nullptr);

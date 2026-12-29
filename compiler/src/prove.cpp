@@ -820,12 +820,12 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
             if (std::find(samples.begin(),samples.end(),sample)==samples.end())
                 samples.push_back(std::move(sample));
         };
-        bool widens=false;
+        bool reads_length=false;
         for (auto n:{0,1,2,3,4}) add(n);
         for (const auto* target:reachable) {
             if (target->result.is_array()) add(target->result.extent);
             for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
-                widens|=inst.op==Op::ConvertExact;
+                reads_length|=inst.op==Op::ConvertExact || inst.op==Op::ReadBE || inst.op==Op::ReadLE;
                 if ((inst.op==Op::ContainsText || inst.op==Op::FindBytes || inst.op==Op::RFindBytes) &&
                     inst.literal && inst.literal->type.kind==TypeKind::Bytes &&
                     inst.literal->data.size()<=max_probe_extent && samples.size()<31) {
@@ -862,7 +862,7 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         // A byte used as a length often rules out both zero-filled
         // and descending probes. Try distinct payload bytes and a
         // one-byte truncation for short prefixes in either byte order.
-        if (widens) {
+        if (reads_length) {
             auto frame=[&](std::size_t n,unsigned pos) {
                 std::string header(n,'\0');
                 header[pos]=2;
@@ -1388,7 +1388,8 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         reachable.push_back(&target);
         unsigned height=1;
         for (const auto& p:target.parameters)
-            if (!supported(p.type)) unknown(target.span,"expected scalar, integer array or Bytes inputs");
+            if (!supported(p.type) && (&target==&f || !integer_option(p.type)))
+                unknown(target.span,"expected scalar, integer array or Bytes inputs");
         for (const auto& block:target.blocks) {
             for (const auto& inst:block.instructions) {
                 if (inst.op==Op::ClosureCreate || inst.op==Op::FunctionRef) {
@@ -1397,12 +1398,16 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                     if (height>32) unknown(inst.span,"proof call depth exceeds 32");
                     continue;
                 }
-                if (!supported(inst.result.type) && inst.op!=Op::FindBytes && inst.op!=Op::RFindBytes &&
+                if (!supported(inst.result.type) && inst.op!=Op::ReadBE && inst.op!=Op::ReadLE &&
+                    inst.op!=Op::FindBytes && inst.op!=Op::RFindBytes &&
                     inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
                     unknown(inst.span,"non-scalar operation");
                 switch (inst.op) {
                 case Op::StartsWith: case Op::EndsWith: case Op::ContainsText:
                 case Op::FindBytes: case Op::RFindBytes: break;
+                case Op::ReadBE: case Op::ReadLE:
+                    if (!integer_option(inst.result.type)) unknown(inst.span,"expected integer byte read");
+                    bytes=true;break;
                 case Op::ConvertExact:
                     if (!inst.result.type.is_fixed_integer()) unknown(inst.span,"expected fixed integer widening");
                     conversion=true;break;

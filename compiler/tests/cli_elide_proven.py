@@ -799,6 +799,14 @@ function main():
     build(frame.replace("val start = offset + 9", "val start = offset + 8"), 0, "-O2")
     run(app, error="E_POSTCONDITION")
 
+    # The standard read must preserve the same frame and guard semantics.
+    field_expr = frame.split("    return ", 1)[1].splitlines()[0]
+    wire = frame.replace(field_expr, "data.read_be_at::[UInt[24]](offset).value_or(0) as UInt[64]")
+    build(wire, 1, "-O2")
+    run(app)
+    build(wire.replace("val start = offset + 9", "val start = offset + 8"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

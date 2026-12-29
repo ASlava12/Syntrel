@@ -1276,6 +1276,61 @@ function window(data: Bytes, first: UInt[64], size: UInt[64]) -> Bytes:
     check(payload.replace("first:first + size", "first:first + size][::-1][::-1"), "window", "PROVED")
     check(payload.replace("first + size]", "first + size + 1]"), "window", "E_COUNTEREXAMPLE", "E_INDEX")
 
+    wire_field = """function field(data: Bytes, offset: UInt[64]) -> UInt[64]:
+    requires offset <= data.byte_length()
+    requires data.byte_length() - offset >= 2
+    ensures result == (data[offset] as UInt[64]) * 256 + (data[offset + 1] as UInt[64])
+    val code = data.read_be_at::[UInt[16]](offset)
+    return code.value_or(17) as UInt[64]
+"""
+    check(wire_field, "field", "PROVED")
+    check(wire_field.replace("read_be_at", "read_le_at"), "field", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(wire_field.replace("read_be_at", "read_le_at").replace(
+        "data[offset] as UInt[64]) * 256 + (data[offset + 1]",
+        "data[offset + 1] as UInt[64]) * 256 + (data[offset]"), "field", "PROVED")
+    read_option = """function field(data: Bytes, offset: UInt[64]) -> UInt[64]:
+    ensures result <= 65535
+    val code = data.read_be_at::[UInt[16]](offset)
+    if code.is_some():
+        assert offset < data.byte_length()
+    return code.value_or(17) as UInt[64]
+"""
+    check(read_option, "field", "PROVED")
+    check(read_option.replace("offset < data", "offset + 2 < data"), "field", "E_COUNTEREXAMPLE", "E_ASSERT")
+    # Exact-buffer reads reject trailing bytes, offset reads permit them.
+    exact = """function field(data: Bytes) -> UInt[16]:
+    requires data.byte_length() == 3
+    ensures result == 17
+    return data.read_be::[UInt[16]]().value_or(17)
+"""
+    check(exact, "field", "PROVED")
+    check(exact.replace("read_be::", "read_be_at::").replace("]]()", "]](0)"),
+          "field", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(exact.replace("== 3", "== 1"), "field", "PROVED")
+    check(exact.replace("read_be::", "read_be_at::").replace("]]()", "]](18446744073709551615)"),
+          "field", "PROVED")
+    for typ, low, high in [("Int[8]", -128, 127), ("Int[12]", -2048, 2047),
+                           ("UInt[12]", 0, 4095), ("Int[16]", -32768, 32767)]:
+        check(f"""function field(data: Bytes, offset: UInt[64]) -> Int[64]:
+    ensures result >= {low}
+    ensures result <= {high}
+    return data.read_le_at::[{typ}](offset).value_or(17) as Int[64]
+""", "field", "PROVED")
+    for typ, raw, expected in [("Int[12]", "f800", -2048), ("Int[12]", "07ff", 2047),
+                               ("Int[12]", "0800", 17), ("Int[12]", "f7ff", 17),
+                               ("UInt[12]", "0fff", 4095), ("UInt[12]", "1000", 17)]:
+        for order in ("be", "le"):
+            data = bytes.fromhex(raw)
+            if order == "le":
+                data = data[::-1]
+            literal = "".join(f"\\x{byte:02x}" for byte in data)
+            code = f"""function field() -> Int[64]:
+    ensures result == {expected}
+    return b"{literal}".read_{order}::[{typ}]().value_or(17) as Int[64]
+"""
+            check(code, "field", "PROVED")
+            check(code.replace(f"== {expected}", f"== {expected+1}"), "field", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     prefixed = """from std import iter
 
 function payload(data: Bytes, offset: UInt[64]) -> Bytes:
@@ -1323,6 +1378,12 @@ function payload(data: Bytes, offset: UInt[64]) -> Bytes:
             check(frame.replace(f"offset - {width}", f"offset - {width-1}"),
                   "payload", "E_COUNTEREXAMPLE", "E_INDEX")
             check(frame.replace("offset)]", "offset)][::-1]"), "payload", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+            native_read = frame.replace(" + ".join(terms),
+                                        f"data.read_{'le' if little else 'be'}_at::[UInt[{8*width}]](offset).value_or(0) as UInt[64]")
+            check(native_read, "payload", "PROVED")
+            check(native_read.replace(f"offset - {width}", f"offset - {width-1}"),
+                  "payload", "E_COUNTEREXAMPLE", "E_INDEX")
 
     check("""function widen_cell(x: UInt[8]) -> UInt[64]:
     ensures result <= 255
