@@ -46,8 +46,7 @@ with tempfile.TemporaryDirectory() as work:
                        (examples / "protocol/header_nested.lsyn", "Item")]:
         proof = subprocess.check_output([cli, "prove", file, name])
         assert b"length overflow" in proof
-        # Item has a magic signature. Its round trip cannot certify arbitrary inputs.
-        assert (b"arbitrary input bytes" in proof) == (name != "Item")
+        assert b"arbitrary input bytes" in proof
     modes(prefix, b"\xff" + b"x" * 255 + b"".join(
         struct.pack("<H", n) + b"x" * n + b"*" for n in (0, 1, 255, 256, 258, 65535)))
     modes(Path(__file__).resolve().parent / "fixtures/body_length.lsyn")

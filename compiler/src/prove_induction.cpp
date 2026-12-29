@@ -1839,6 +1839,24 @@ class Induction:Ring {
         }
         return false;
     }
+    // A caller and a generated reader can evaluate the same slice twice.
+    // Reuse a match only for identical immutable coordinates or byte literals.
+    bool same_byte_view(unsigned a,unsigned b) {
+        if (a==b) return true;
+        auto left=slices.find(a),right=slices.find(b);
+        if (left!=slices.end() && right!=slices.end()) {
+            const auto& x=left->second;
+            const auto& y=right->second;
+            return x.source==y.source && x.first==y.first && x.step==y.step && x.count==y.count &&
+                   stable_position(x.first) && stable_position(x.step) && stable_position(x.count);
+        }
+        auto x=byte_literals.find(a),y=byte_literals.find(b);
+        if (x==byte_literals.end() || y==byte_literals.end()) return false;
+        auto n=x->second->data.size();
+        if (n>fuel || n!=y->second->data.size()) return false;
+        fuel-=n;
+        return x->second->data.bytes()==y->second->data.bytes();
+    }
     std::optional<bool> literal_edge(const Symbol& a,std::string_view literal,bool suffix,
                                      Phase phase,const Symbol* guard) {
         if (missing(a.version,literal)) return false;
@@ -1846,7 +1864,7 @@ class Induction:Ring {
         if (nonnegative(sub(number(-1),gap),phase,guard)) return false;
         for (auto [id,matched]:bounds.matches) {
             const auto& test=tests.at(id);
-            if (test.source!=a.version || test.suffix!=suffix) continue;
+            if (test.suffix!=suffix || !same_byte_view(test.source,a.version)) continue;
             if (!test.literal) continue;
             // A longer match implies every shorter matching marker on
             // this side. A failed shorter test excludes its extensions.
@@ -2043,7 +2061,8 @@ class Induction:Ring {
         } else {
             for (auto [id,matched]:bounds.matches) {
                 const auto& test=tests.at(id);
-                if (test.source==a.version && test.suffix==suffix && test.pattern==source)
+                if (test.suffix==suffix && !test.literal && same_byte_view(test.source,a.version) &&
+                    same_byte_view(test.pattern,source))
                     return {Kind::Order,number(matched)};
             }
             if (nonnegative(gap,phase,guard)) {
@@ -2063,9 +2082,12 @@ class Induction:Ring {
             nonnegative(sub(sub(n,a.value),number(1)),phase,guard))
             return {Kind::Order,number(op==Op::NotEqual)};
         need(same_position(a.value,n,phase,guard));
-        auto match=literal_match(a,{},literal.data.bytes(),phase,guard);
-        need(match.has_value());
-        return {Kind::Order,number(*match==(op==Op::Equal))};
+        // With equal lengths a prefix match is exact equality. Its
+        // negation also remains local to the branch where it was tested.
+        if (auto match=literal_edge(a,literal.data.bytes(),false,phase,guard))
+            return {Kind::Order,number(*match==(op==Op::Equal))};
+        tests.emplace(++serial,PatternTest{a.version,0,false,&literal,{},n});
+        return {op==Op::Equal?Kind::Match:Kind::Mismatch,{},{},{},serial};
     }
     Poly quotient(const Poly& lhs,const Poly& rhs,Phase phase,const Symbol* guard) {
         if (auto q=floor_polynomial(lhs,rhs)) return *q;
@@ -2125,12 +2147,6 @@ class Induction:Ring {
         auto fits=[&](const Poly& low) {
             return nonnegative(low,phase,guard) && nonnegative(sub(mask,low),phase,guard);
         };
-        auto low=reduce_mod(x,scale);
-        if (fits(low)) {
-            auto high=floor_polynomial(sub(x,low),scale);
-            need(high.has_value());
-            return {std::move(*high),std::move(low)};
-        }
         // A byte extracted from (x >> i) has (x >> (i+8)) above it.
         // Look up that quotient instead of projecting every unrelated
         // witness in the frame. Recheck both bounds before reuse.
@@ -2147,6 +2163,12 @@ class Induction:Ring {
             if (hint.amount!=amount || hint.source!=*source) continue;
             auto rest=sub(x,mul(hint.high,scale));
             if (fits(rest)) return {hint.high,std::move(rest)};
+        }
+        auto low=reduce_mod(x,scale);
+        if (fits(low)) {
+            auto high=floor_polynomial(sub(x,low),scale);
+            need(high.has_value());
+            return {std::move(*high),std::move(low)};
         }
         // Euclidean division has a unique integer witness. Keep any
         // new witness local to entry paths, never across a loop backedge.
@@ -2466,6 +2488,14 @@ class Induction:Ring {
                     const auto& b=get(state,inst.operands[1]);
                     need(a.kind==b.kind && a.version && b.version);
                     if (a.kind==Kind::Array && a.version!=b.version) {
+                        if (auto literal=byte_literals.find(b.version);literal!=byte_literals.end()) {
+                            put(compare_bytes(a,*literal->second,op,phase,guard));
+                            continue;
+                        }
+                        if (auto literal=byte_literals.find(a.version);literal!=byte_literals.end()) {
+                            put(compare_bytes(b,*literal->second,op,phase,guard));
+                            continue;
+                        }
                         need(same_sequence(a,b,phase,guard));
                     } else need(a.version==b.version && a.residue==b.residue &&
                                 same_position(a.position,b.position,phase,guard));

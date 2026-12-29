@@ -1567,7 +1567,18 @@ struct raw:
     check(adjusted.replace("UInt[16]", "UInt[8]").replace("length - 1", "length - 255"),
           "raw", "E_PROOF_UNKNOWN")
     check(adjusted.replace("UInt[16]", "UInt[64]"), "raw", "E_PROOF_UNKNOWN")
-    check(adjusted.replace("struct raw", '@magic(b"Z")\nstruct raw'), "raw", "E_PROOF_UNKNOWN")
+    check(adjusted.replace("struct raw", '@magic(b"Z")\nstruct raw'), "raw", "PROVED", "arbitrary input bytes")
+    view = """function verify(data: Bytes) -> Bytes:
+    requires data.byte_length() >= 3
+    requires data[0:2] == b"AB"
+    ensures result[0:2] == b"AB"
+    return data
+"""
+    check(view, "verify", "PROVED")
+    check(view.replace(" == ", " != "), "verify", "PROVED")
+    for wrong in ('result[1:3] == b"AB"', 'result[0:3:2] == b"AB"',
+                  'result[0:2] == b"AC"', 'result[0:2] != b"AB"'):
+        check(view.replace('result[0:2] == b"AB"', wrong), "verify", "E_PROOF_UNKNOWN")
     prefixed = """@derive(BinaryHeader)
 struct Record:
     @little_endian

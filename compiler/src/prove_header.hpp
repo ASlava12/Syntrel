@@ -31,6 +31,8 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
         };
         const auto input=fresh("raw");
         std::vector<std::size_t> field_ends;
+        std::map<std::size_t,std::string> signatures;
+        std::optional<std::size_t> sign_byte;
         auto position=[&](std::size_t byte) {
             return std::to_string(byte)+(payload.empty()?"":" + "+payload+".byte_length()");
         };
@@ -42,13 +44,14 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                            unsigned depth)->std::pair<std::string,std::string> {
             const auto& layout=*record.header_layout;
             if (layout.signature) {
-                raw_layout=false;
                 constexpr std::string_view prefix="magic ";
                 const auto& magic=record.binary_layout.at(1);
                 if (!magic.starts_with(prefix))
                     throw Diagnostic("E_PROOF_UNKNOWN","not proved: missing header signature",record.span);
                 auto start=bits/8;
                 bits+=layout.signature*8;
+                field_ends.push_back(bits/8);
+                signatures.emplace(bits/8,magic.substr(prefix.size()));
                 checks+="    ensures result["+std::to_string(start)+":"+std::to_string(bits/8)+"] == "+
                         magic.substr(prefix.size())+"\n";
             }
@@ -134,7 +137,11 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                         "_at::["+type.display()+"](";
                     checks+="    ensures result"+method+position(bits/8)+").value_or(0) == "+arg+"\n";
                     read=input+method+raw_position(bits/8)+").value_or(0)";
-                    if (type.is_signed()) raw_layout=false;
+                    if (type.is_signed()) {
+                        // Bound the extra paths to one sign split in the fixed prefix.
+                        if (sign_byte || !payload.empty()) raw_layout=false;
+                        sign_byte=bits/8+(opt.little?type.bits/8-1:0);
+                    }
                     raw_arguments+=read;
                     field_ends.push_back((bits+type.bits)/8);
                 } else {
@@ -173,7 +180,7 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
         const auto body=payload+".byte_length()";
         const auto size=position(bits/8);
         const auto encode="encode_"+name+"("+value+")";
-        HeaderProof proof{{},bits/8,decl.span,!payload.empty(),prefixed,!minimum.empty(),raw_layout && !payload.empty()};
+        HeaderProof proof{{},bits/8,decl.span,!payload.empty(),prefixed,!minimum.empty(),raw_layout};
         auto root_for=[&](std::string label,const std::string& clauses,bool raw=false) {
             const auto source="function verify_header("+(raw?input+": Bytes":parameters)+") -> Bytes:\n"+clauses;
             auto probe=frontend::parse(source,decl.span.file,limits);
@@ -221,23 +228,50 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
         }
         if (proof.raw_input) {
             // Start from arbitrary input, independent of the generated encoder.
-            const auto start=std::to_string(body_at);
-            auto end=start+" + "+raw_length;
+            const auto header_size=payload.empty()?bits/8:body_at;
+            const auto start=std::to_string(header_size);
+            auto end=payload.empty()?start:start+" + "+raw_length;
             const auto available=input+".byte_length()";
-            const auto header="    requires "+available+" >= "+start+"\n";
-            const auto legal=minimum.empty()?header:header+"    requires "+raw_declared+" >= "+minimum+"\n";
+            std::size_t begin=0;
             auto scan=[&](std::string label,const std::string& pre,const std::string& expected) {
-                root_for(label,pre+"    ensures scan_"+name+"(result) == "+expected+"\n    return "+input+"\n",true);
+                auto post="    ensures scan_"+name+"(result) == "+expected+"\n    return "+input+"\n";
+                if (sign_byte && *sign_byte<begin) {
+                    auto sign=pre+"    requires ("+input+"["+std::to_string(*sign_byte)+"] as UInt[64])";
+                    root_for(label+" (nonnegative)",sign+" < 128\n"+post,true);
+                    root_for(label+" (negative)",sign+" >= 128\n"+post,true);
+                } else root_for(label,pre+post,true);
             };
             // Partition short buffers by the first incomplete integer read.
-            std::size_t begin=0;
+            std::string matched;
             for (auto limit:field_ends) {
-                if (limit>body_at) break;
-                scan("short header at byte "+std::to_string(begin),
-                     "    requires "+available+" >= "+std::to_string(begin)+"\n    requires "+
-                     available+" < "+std::to_string(limit)+"\n","Ok(None)");
+                if (limit>header_size) break;
+                auto offset=std::to_string(begin),stop=std::to_string(limit);
+                auto short_input=matched+"    requires "+available+" >= "+offset+"\n    requires "+
+                                 available+" < "+stop+"\n";
+                auto signature=signatures.find(limit);
+                if (signature!=signatures.end()) {
+                    auto bad="Err("+name+"ReadError.BadMagic)";
+                    // A partial signature may already disagree. An empty
+                    // fragment is always a prefix, including one-byte magic.
+                    if (limit-begin>1) {
+                        auto prefix=signature->second+".starts_with("+input+"["+offset+":])\n";
+                        scan("bad partial signature at "+offset,short_input+"    requires not "+prefix,bad);
+                        short_input+="    requires "+prefix;
+                    }
+                    auto full=matched+"    requires "+available+" >= "+stop+"\n    requires "+
+                              input+"["+offset+":"+stop+"]";
+                    scan("bad signature at "+offset,full+" != "+signature->second+"\n",bad);
+                    matched=full+" == "+signature->second+"\n";
+                }
+                scan("short header at byte "+offset,short_input,"Ok(None)");
                 begin=limit;
             }
+            const auto header=matched+"    requires "+available+" >= "+start+"\n";
+            if (payload.empty()) {
+                scan("complete header",header,"Ok(Some(("+name+"("+raw_args+"), "+start+")))");
+                return proof;
+            }
+            const auto legal=minimum.empty()?header:header+"    requires "+raw_declared+" >= "+minimum+"\n";
             if (!minimum.empty()) scan("invalid declared size",header+"    requires "+raw_declared+" < "+minimum+"\n",
                  "Err("+name+"ReadError.InvalidSize)");
             scan("incomplete input",legal+"    requires "+end+" > "+available+"\n","Ok(None)");
