@@ -36,10 +36,45 @@ with tempfile.TemporaryDirectory() as work:
     modes(Path(__file__).resolve().parent / "fixtures/body_length.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/frame_length.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/header_bounds.lsyn")
+    modes(examples / "protocol/header_nested.lsyn")
+    (tmp / "widths.lsyn").write_text("""module widths
+public const WIDTH = 2
+@derive(BinaryHeader)
+@magic(b"Z")
+public struct Dimension:
+    size: UInt[8]
+""")
+    case.write_text(r"""from widths import Dimension as Size, WIDTH
+@derive(BinaryHeader)
+struct Envelope:
+    meta: Size
+    @length(meta.size)
+    text: Bytes
+    code: Array[UInt[8], WIDTH]
+    @body_length
+    n: UInt[8]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var d = decoder_Envelope()
+    val header = Envelope(Size(2), b"hi", Array(65, 66), 1)
+    assert d.push(b"Z\x02hiA") == Ok(None)
+    assert d.push(b"B\x01!") == Ok(Some((header, b"!", b"")))
+    return Ok(ExitStatus(0))
+""")
+    modes(case)
+    # A caller in another module sees the inferred defaults as well.
+    contract, entry = case.read_text().split("@entry")
+    (tmp / "envelope.lsyn").write_text("module envelope\n" + contract.replace("struct Envelope", "public struct Envelope"))
+    case.write_text("from widths import Dimension as Size\nimport envelope\n@entry" +
+                    entry.replace("decoder_Envelope()", "envelope.decoder_Envelope()")
+                    .replace("= Envelope(", "= envelope.Envelope("))
+    modes(case)
     for field in ["@length(UInt[64])\ndata: Bytes", "@length(n * 2)\ndata: Bytes",
                   "@length(n + 1)\ndata: Bytes", "@count(n)\ndata: List[UInt[16]]",
-                  "@length(n)\ndata: Bytes", "data: Array[UInt[8], WIDTH]"]:
-        source = ("const WIDTH = 2\n@derive(BinaryHeader)\nstruct Test:\n    @body_length\n    n: UInt[64]\n    "
+                  "@length(n)\ndata: Bytes", "@count(n)\ndata: List[Child]"]:
+        source = ("@derive(BinaryHeader)\nstruct Child:\n    code: UInt[16]\n\n"
+                  "@derive(BinaryHeader)\nstruct Test:\n    @body_length\n    n: UInt[64]\n    "
                   + field.replace("\n", "\n    ") + "\n\n@entry\nfunction main() -> ExitStatus:\n"
                   "    var d = decoder_Test()\n    assert d.is_empty()\n    return ExitStatus(0)\n")
         case.write_text(source)

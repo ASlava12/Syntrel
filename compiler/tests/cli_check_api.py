@@ -469,6 +469,18 @@ public struct H:
     compare(framed, simple, 3, "BREAK sensor::frame_H", "BREAK sensor::decoder_H", "BREAK sensor::scan_frame_H")
     compare(framed, simple.replace("    b:", "    @body_length\n    b:"), 3, "REVIEW sensor::H", "BREAK sensor::frame_H  changed parameter names")
 
+    symbolic = '''module sensor
+const WIDTH = 2
+@derive(BinaryHeader)
+public struct Record:
+    @body_length
+    size: UInt[8]
+    code: Array[UInt[8], WIDTH]
+'''
+    compare(symbolic, symbolic.replace(", WIDTH]", ", 2]"), 0)
+    compare(symbolic, symbolic.replace("WIDTH = 2", "WIDTH = 3"), 3,
+            "BREAK sensor::Record", "REVIEW sensor::decoder_Record  changed parameter defaults")
+
     prefix = '''module sensor
 @derive(LengthPrefix)
 @magic(b"XY")

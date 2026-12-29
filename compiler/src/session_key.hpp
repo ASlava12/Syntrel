@@ -221,12 +221,12 @@ class QueryKeyWriter {
     void encode(const hir::Definition& def,ArgumentEncodings* encodings) {
         encodings_=encodings;
         const auto& [name,params,result,body,site,generics,receiver,owners,target,pre,post,effects,effect_site,
-                     entry,script,cell,domain,imported,extent,policy,derive,numbered,resource_close,defaults,explicitly_public,aliases]=def;
+                     entry,script,cell,domain,imported,extent,policy,derive,numbered,resource_close,defaults,explicitly_public,aliases,infer_header_limits]=def;
         if (extent && !extent->file.empty() && extent->begin<=extent->end) extent_=&*extent;
         number(bool(extent_));
         if (extent_) write(extent_->file);
         fields(name,params,result,body,site,generics,receiver,owners,target,pre,post,effects,effect_site,
-               entry,script,cell,domain,imported,extent,policy,derive,resource_close,explicitly_public);
+               entry,script,cell,domain,imported,extent,policy,derive,resource_close,explicitly_public,infer_header_limits);
         number(aliases.size());
         for (const auto& alias:aliases)
             fields(alias.name,alias.target,alias.spelling,alias.prefix,alias.span,alias.parameters);

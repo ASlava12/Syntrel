@@ -3,6 +3,7 @@
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/SHA256.h>
 #include "compiler_stack.hpp"
+#include "binary_bound.hpp"
 #include "return_inference.hpp"
 #include "public_api.hpp"
 #include "inferred_errors.hpp"
@@ -2843,6 +2844,7 @@ public:
                 members.emplace(name,ReplTypes::Requirement{contract.schema,contract.upper,contract.span});
         }
         auto normalized=program.functions;
+        std::map<std::string,std::map<std::string,std::uint64_t>> selector_maxima;
         for (const auto& decl:program.structures) {
             for (const auto& selector:decl.binary_selectors) {
                 const auto* field=&resolved_.at(decl.name)->elements.at(selector.root);
@@ -2859,6 +2861,8 @@ public:
                 }
                 if (field->kind!=TypeKind::Unsigned || field->bits>64 || field->overflow!=OverflowPolicy::Checked)
                     fail("E_DERIVE","expected mandatory UInt field at '"+selector.path+"'",selector.span);
+                if (field->bits && selector.path.find('.')!=std::string::npos)
+                    selector_maxima[decl.name].emplace(selector.path,UINT64_MAX>>(64-field->bits));
                 if (selector.expected && field->bits<64 && *selector.expected>=(std::uint64_t{1}<<field->bits))
                     fail("E_DERIVE","selector value does not fit '"+selector.path+"'",selector.span);
             }
@@ -2904,8 +2908,34 @@ public:
             normalized.push_back(std::move(script));
         }
         normalized.insert(normalized.end(),core_iteration_program().functions.begin(),core_iteration_program().functions.end());
+        // A module may import a nested codec or a constant used as an array
+        // extent. Derive defaults from the canonical types after resolution.
+        std::map<std::string,std::optional<HeaderBound>> header_bounds;
+        auto measure=[&](auto& self,const Type& type) -> std::optional<HeaderBound> {
+            stack_.check();
+            const auto it=declarations_.find(type.nominal);
+            if (it==declarations_.end() || !it->second->header_layout) return {};
+            auto [entry,fresh]=header_bounds.try_emplace(type.nominal);
+            if (!fresh) return entry->second; // also stops a recursive path
+            const auto& layout=*it->second->header_layout;
+            return entry->second=binary_header_bound(*it->second,layout.fields,layout.signature,
+                resolved_.at(type.nominal).get(),std::move(selector_maxima[type.nominal]),
+                [&](const Type& child){ return self(self,child); });
+        };
         for (auto& f:normalized) {
             normalize(f);
+            if (f.infer_header_limits) {
+                if (const auto bound=measure(measure,f.result.type_arguments.at(0))) {
+                    // Preserve the parsed forms of ~0 and the decimal size so
+                    // check-api treats equivalent array extents identically.
+                    auto literal=[&](std::uint64_t n) {
+                        auto value=numeric::parse_integer(std::to_string(n),limits_.mir.bigint_bits,f.span);
+                        return Expr{ExprKind::Literal,{},{},std::move(value),f.span};
+                    };
+                    f.parameter_defaults.emplace(0,Expr{ExprKind::BitNot,{literal(0)},{},{},f.span});
+                    f.parameter_defaults.emplace(1,literal(bound->bytes));
+                }
+            }
             if (exported(f.name) && pending_result(f.result)) out.exported_inference.insert(f.name);
             if (exported(f.name)) exposed_signature(f);
         }

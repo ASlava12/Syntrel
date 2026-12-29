@@ -1,0 +1,49 @@
+const WIDTH = 2
+
+@derive(BinaryHeader)
+struct Envelope:
+    @frame_length
+    total: UInt[16]
+    meta: Meta
+    @length(meta.n)
+    data: Bytes
+    @count(meta.n)
+    items: List[Item]
+    @when(meta.n, 3)
+    extra: Option[Item]
+
+@derive(BinaryHeader)
+struct Meta:
+    flags: UInt[6]
+    n: UInt[2]
+    code: Array[UInt[8], WIDTH + 1]
+
+@derive(BinaryHeader)
+@magic(b"I")
+struct Item:
+    @length(UInt[8])
+    name: Bytes
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val meta = Meta(0, 3, Array(65, 66, 67))
+    val first = Item(b"hi")
+    val last = Item(b"")
+    val wire = b"\x00\x16\x03ABCxyzI\x02hiI\x00I\x00I\x02hi!"
+    assert frame_Envelope(b"!", meta, b"xyz", [first, last, last], Some(first)) == Some(wire)
+    val header = Envelope(22, meta, b"xyz", [first, last, last], Some(first))
+    var frames = decoder_Envelope(max_bytes = 1)
+    assert frames.push(wire[:17]) == Ok(None)
+    assert frames.push(wire[17:]) == Ok(Some((header, b"!", b"")))
+    var bytes = b"x"
+    for i in range(0, 8):
+        bytes = bytes + bytes
+    val item = Item(bytes[:255])
+    val items = [item, item, item]
+    val full = frame_Envelope(b"", meta, b"xyz", items, Some(item)).value_or(b"")
+    # Two length bytes, four metadata bytes, three data bytes and four 257-byte items.
+    assert full.byte_length() == 1037
+    val expected = Envelope(1037, meta, b"xyz", items, Some(item))
+    assert frames.push(full[:1036]) == Ok(None)
+    assert frames.push(full[1036:]) == Ok(Some((expected, b"", b"")))
+    return Ok(ExitStatus(0))

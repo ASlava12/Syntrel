@@ -2364,6 +2364,8 @@ public:
                 if (added) unit->imports.push_back({{"std.reader",decl.span},{},{q->second,decl.span}});
             }
             auto source=binary_header_source(decl,pending.options,pending.magic,out.enums,resolve,reader);
+            decl.header_layout=std::make_shared<const hir::HeaderLayout>(
+                std::move(pending.options),pending.magic?pending.magic->size():0);
             hir::Program generated;
             Parser parser(source,file_,limits_);
             // Use the declaring module for name lookup and anchor generated
@@ -2386,6 +2388,7 @@ public:
             for (auto& error:generated.enums) append(out.enums,error);
             for (auto& def:generated.functions) {
                 def.source_extent.reset();
+                def.infer_header_limits=framed && def.name=="decoder_"+decl.name && def.parameter_defaults.empty();
                 append(out.functions,def);
             }
         }

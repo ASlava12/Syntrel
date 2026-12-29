@@ -250,6 +250,7 @@ struct Definition {
     std::map<std::size_t,Expr> parameter_defaults{};
     bool explicitly_public{}; // retain the author’s marker for reader suggestions
     std::vector<CellAlias> cell_aliases{};
+    bool infer_header_limits{}; // generated decoder awaiting resolved field types
     friend bool operator==(const Definition&, const Definition&) = default;
 };
 
@@ -268,6 +269,7 @@ struct BinarySelector {
     std::optional<std::uint64_t> expected; // @when only
     Span span;
 };
+struct HeaderLayout;
 struct StructureDefinition {
     std::string name;
     std::vector<FieldDefinition> fields;
@@ -285,6 +287,7 @@ struct StructureDefinition {
     std::vector<std::size_t> binary_switches{};
     bool binary_rest{};
     std::vector<std::size_t> binary_sized_children{};
+    std::shared_ptr<const HeaderLayout> header_layout{};
 };
 struct VariantDefinition {
     std::string name;

@@ -118,6 +118,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert wide.push(huge) == Err(HeaderError::[WideReadError].TooLong)
     val expected = b"\x01\x00\x02AB\x01\x02\x00\x03\x00\x04x"
     assert frame_Mixed(b"x", 1, Some(Item(2)), Array(65, 66), [3, 4]) == Some(expected)
+    var mixed = decoder_Mixed()
+    assert mixed.push(expected[:5]) == Ok(None)
+    assert mixed.push(expected[5:]) == Ok(Some((Mixed(1, Some(Item(2)), Array(65, 66), 1, [3, 4]), b"x", b"")))
     assert frame_Mixed(b"x", 0, Some(Item(2)), Array(65, 66), []) == None
     assert frame_Names(b"hi", field_field_payload = 1, field_payload = 2, field_max_bytes = 3, count = 4, field_Names = 5, field_encode_Names = 6, max_bytes = 2) == Some(b"\x01\x02\x02\x03\x04\x05\x06hi")
     assert frame_payload(body_bytes = b"x") == Some(b"\x01x")
