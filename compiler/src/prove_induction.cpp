@@ -424,6 +424,8 @@ public:
     // Containment has no known offset. Never use it as an edge fact.
     std::vector<std::pair<unsigned,bool>> searches;
     std::vector<Poly> counts; // Quotient hints scoped to these path constraints.
+    struct Shift { Poly source,high; unsigned amount; };
+    std::vector<Shift> shifts;
     std::vector<unsigned> decoded; // Canonical integer fields on this path only.
     // Opposite bounds on x-y fix its value only when they coincide.
     // The path from y to x bounds x-y above, in doubled units.
@@ -557,7 +559,7 @@ struct Residue {
     Poly period;
     bool operator==(const Residue&) const = default;
 };
-enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, Converted, Rejected, PendingSearch };
+enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, Converted, Rejected, Aggregate, Variant, Parts, PendingSearch };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -643,6 +645,20 @@ class Induction:Ring {
         std::optional<RowLayout> rows{};
     };
     unsigned serial=0;
+    // Keep nested products and variants as immutable nodes. Copying a
+    // register copies only the handle, even for heavily shared subtrees.
+    struct Node { unsigned tag; std::vector<Symbol> fields; };
+    std::map<unsigned,Node> nodes;
+    Symbol construct(const Instruction& inst,const State& state) {
+        need(fuel>=inst.operands.size());
+        fuel-=inst.operands.size();
+        Node node{inst.op==Op::MakeVariant?*inst.index:0,{}};
+        for (auto id:inst.operands) node.fields.push_back(get(state,id));
+        nodes.emplace(++serial,std::move(node));
+        auto kind=inst.op==Op::MakeVariant?Kind::Variant:
+                  inst.op==Op::List?Kind::Parts:Kind::Aggregate;
+        return {kind,{},{},{},serial};
+    }
     std::map<unsigned,Write> writes;
     struct Slice {unsigned source;Poly extent,first,step;Poly count{};};
     std::map<unsigned,Slice> slices;
@@ -785,6 +801,8 @@ class Induction:Ring {
                LinearSystem(*this).implies(bounds.constraints,facts,goal);
     }
     bool same_position(const Poly& x,const Poly& y,Phase phase,const Symbol* guard) {
+        auto fixed=[](const Poly& p) {return p.empty() || (p.size()==1 && p.begin()->first.empty());};
+        if (fixed(x) && fixed(y)) return x==y;
         return x==y || (nonnegative(sub(x,y),phase,guard) && nonnegative(sub(y,x),phase,guard));
     }
     // A later branch may establish that a summarized copy was empty
@@ -1039,6 +1057,14 @@ class Induction:Ring {
                     }
                 }
                 auto offset=sub(index.value,w.index.value);
+                // A fixed position before an appended suffix belongs to
+                // the prefix. Avoid projecting the unrelated field bounds
+                // on every hop back through a multi-byte header.
+                if (w.suffix && offset.size()==1 && offset.begin()->first.empty() &&
+                    offset.begin()->second.isNegative()) {
+                    version=w.previous;
+                    continue;
+                }
                 auto remaining=sub(*w.length,offset);
                 if (nonnegative(offset,phase,guard) &&
                     nonnegative(sub(remaining,number(1)),phase,guard)) {
@@ -1376,7 +1402,7 @@ class Induction:Ring {
         }
         need(depth<32 && (callee.result.is_integer() || callee.result.is_array() ||
                           callee.result.kind==TypeKind::Bytes || callee.result.kind==TypeKind::Bool ||
-                          integer_option(callee.result)));
+                          proof_aggregate(callee.result)));
         need(fuel>=callee.parameters.size());
         fuel-=callee.parameters.size();
         State args;
@@ -1384,11 +1410,10 @@ class Induction:Ring {
             const auto& p=callee.parameters[i];
             const auto& arg=get(caller,inst.operands[i]);
             need(p.type.is_integer() || p.type.is_array() || p.type.kind==TypeKind::Bytes ||
-                 (integer_option(p.type) && (arg.kind==Kind::Found || arg.kind==Kind::Absent)) ||
-                 (integer_conversion_result(p.type) && (arg.kind==Kind::Converted || arg.kind==Kind::Rejected)));
+                 proof_aggregate(p.type));
             args.emplace(p.id,arg);
         }
-        // MIR register IDs are local. Only the argument polynomials and
+        // MIR register IDs are local. Only the argument symbols and
         // facts at the call site cross into this frame.
         State locals=args;
         BlockId id=0;
@@ -2036,6 +2061,29 @@ class Induction:Ring {
             nonnegative(sub(sub(rhs,number(1)),lhs),phase,guard)) return {};
         throw Unsupported{};
     }
+    // Structural equality is exact or unknown. Different handles alone
+    // are never evidence of inequality. Charge every visit to a shared DAG.
+    bool equal_fields(const Symbol& a,const Symbol& b,Phase phase,const Symbol* guard,unsigned depth=0) {
+        need(depth<32 && fuel);
+        --fuel;
+        if ((a.kind==Kind::Found || a.kind==Kind::Absent) &&
+            (b.kind==Kind::Found || b.kind==Kind::Absent) && a.kind!=b.kind) return false;
+        need(a.kind==b.kind);
+        if (a.kind==Kind::Unit || a.kind==Kind::Absent) return true;
+        if (a.kind==Kind::Integer || a.kind==Kind::Found)
+            return decide({Kind::Equality,sub(a.value,b.value)},phase,guard);
+        if (a.kind==Kind::Array) {
+            need(a.version==b.version || same_sequence(a,b,phase,guard));
+            return true;
+        }
+        need(a.kind==Kind::Aggregate || a.kind==Kind::Variant || a.kind==Kind::Parts);
+        const auto& left=nodes.at(a.version);
+        const auto& right=nodes.at(b.version);
+        if (left.tag!=right.tag || left.fields.size()!=right.fields.size()) return false;
+        for (std::size_t i=0;i<left.fields.size();++i)
+            if (!equal_fields(left.fields[i],right.fields[i],phase,guard,depth+1)) return false;
+        return true;
+    }
     Symbol try_integer(const Instruction& inst,const Symbol& a,Phase phase,const Symbol* guard) {
         need(integer_conversion_result(inst.result.type));
         auto [low,high]=limits(inst.result.type.type_arguments[0]);
@@ -2064,9 +2112,22 @@ class Induction:Ring {
             need(high.has_value());
             return {std::move(*high),std::move(low)};
         }
-        for (const auto& candidate:bounds.counts) {
-            auto rest=sub(x,mul(candidate,scale));
-            if (fits(rest)) return {candidate,std::move(rest)};
+        // A byte extracted from (x >> i) has (x >> (i+8)) above it.
+        // Look up that quotient instead of projecting every unrelated
+        // witness in the frame. Recheck both bounds before reuse.
+        const Poly* source=&x;
+        unsigned amount=shift;
+        for (const auto& hint:bounds.shifts) {
+            if (hint.high==x) {
+                source=&hint.source;
+                amount+=hint.amount;
+                break;
+            }
+        }
+        for (const auto& hint:bounds.shifts) {
+            if (hint.amount!=amount || hint.source!=*source) continue;
+            auto rest=sub(x,mul(hint.high,scale));
+            if (fits(rest)) return {hint.high,std::move(rest)};
         }
         // Euclidean division has a unique integer witness. Keep any
         // new witness local to entry paths, never across a loop backedge.
@@ -2079,6 +2140,7 @@ class Induction:Ring {
             bounds.assume(low,fuel);
             bounds.assume(sub(mask,low),fuel);
         } catch (const Excluded&) {throw Unsupported{};}
+        bounds.shifts.push_back({*source,high,amount});
         bounds.counts.push_back(high);
         return {std::move(high),std::move(low)};
     }
@@ -2152,6 +2214,12 @@ class Induction:Ring {
                 put(std::move(callback));
                 continue;
             }
+            if (op==Op::Product || op==Op::Tuple || op==Op::List ||
+                (op==Op::MakeVariant && !integer_option(inst.result.type))) {
+                need(phase==Phase::Entry || phase==Phase::Exit);
+                put(construct(inst,state));
+                continue;
+            }
             if (op==Op::MakeVariant) {
                 need(integer_option(inst.result.type) && inst.index);
                 if (*inst.index) put({Kind::Found,integer(widen(get(state,inst.operands.at(0))))});
@@ -2169,6 +2237,35 @@ class Induction:Ring {
                 bool forward=nonnegative(plan.distance,phase,guard);
                 need(forward || nonnegative(sub({},plan.distance),phase,guard));
                 put(slice(std::move(plan),forward,phase==Phase::Entry));
+            } else if (op==Op::IsVariant && a.kind==Kind::Variant) {
+                put({Kind::Order,number(inst.index==nodes.at(a.version).tag)});
+            } else if ((op==Op::VariantProject && a.kind==Kind::Variant) ||
+                       (op==Op::Project && a.kind==Kind::Aggregate)) {
+                const auto& node=nodes.at(a.version);
+                need(op==Op::Project || inst.variant==node.tag);
+                need(inst.index && *inst.index<node.fields.size());
+                put(node.fields[*inst.index]);
+            } else if (op==Op::JoinList || op==Op::TextJoin) {
+                need(inst.result.type.kind==TypeKind::Bytes);
+                if (op==Op::TextJoin) {
+                    auto result=a;
+                    for (auto id:std::span(inst.operands).subspan(1))
+                        result=concatenate(result,get(state,id),phase,guard);
+                    put(std::move(result));
+                } else {
+                    const auto& list=get(state,inst.operands[1]);
+                    need(list.kind==Kind::Parts);
+                    const auto& parts=nodes.at(list.version).fields;
+                    need(fuel>=parts.size());
+                    fuel-=parts.size();
+                    if (parts.empty()) put({Kind::Array,{},{},{},++serial});
+                    else {
+                        auto result=parts.front();
+                        for (std::size_t i=1;i<parts.size();++i)
+                            result=concatenate(concatenate(result,a,phase,guard),parts[i],phase,guard);
+                        put(std::move(result));
+                    }
+                }
             } else if (op==Op::WriteBE || op==Op::WriteLE) {
                 const auto& type=operand_type(owner?*owner:fn,inst.operands[0]);
                 put(write_integer(type,a,op==Op::WriteBE));
@@ -2200,6 +2297,16 @@ class Induction:Ring {
             } else if (op==Op::ArrayLength || op==Op::ByteLength) {
                 need(a.kind==Kind::Array);
                 put({Kind::Integer,a.value});
+            } else if (op==Op::GetIndex) {
+                need(a.kind==Kind::Array && integer_option(inst.result.type));
+                auto index=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
+                auto pos=integer(index);
+                if (nonnegative(sub(pos,a.value),phase,guard)) put({Kind::Absent,{}});
+                else {
+                    need(nonnegative(pos,phase,guard) && nonnegative(sub(sub(a.value,pos),number(1)),phase,guard));
+                    auto cell=read(a.version,index,inst.result.type.type_arguments[0],phase,guard);
+                    put({Kind::Found,integer(widen(cell))});
+                }
             } else if (op==Op::Index || op==Op::CheckIndex || op==Op::ReplaceIndex) {
                 need(a.kind==Kind::Array && (inst.literal || inst.operands.size()>=2));
                 const auto index=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
@@ -2275,6 +2382,9 @@ class Induction:Ring {
                     need(phase==Phase::Exit || (check_paths && phase==Phase::Entry));
                     ensured=true;
                 }
+            } else if (op==Op::BitNot) {
+                need(inst.result.type.is_fixed_integer() && !inst.result.type.is_signed());
+                put({Kind::Integer,sub(limits(inst.result.type).second,integer(widen(a)))});
             } else if (op==Op::Not) {
                 if (a.kind==Kind::Order) put({Kind::Order,sub(number(1),a.value)});
                 else if (a.kind==Kind::Match || a.kind==Kind::Mismatch) {
@@ -2290,6 +2400,13 @@ class Induction:Ring {
                 put(arithmetic(inst.result.type,sub({},integer(a)),phase,guard));
             } else {
                 need(inst.literal || inst.operands.size()==2);
+                if ((op==Op::Equal || op==Op::NotEqual) && !inst.literal &&
+                    (a.kind==Kind::Aggregate || a.kind==Kind::Variant || a.kind==Kind::Parts ||
+                     a.kind==Kind::Found || a.kind==Kind::Absent)) {
+                    bool equal=equal_fields(a,get(state,inst.operands[1]),phase,guard);
+                    put({Kind::Order,number(equal==(op==Op::Equal))});
+                    continue;
+                }
                 if ((op==Op::Equal || op==Op::NotEqual) &&
                     (a.kind==Kind::Array || a.kind==Kind::Element || a.kind==Kind::Interval)) {
                     if (inst.literal) {

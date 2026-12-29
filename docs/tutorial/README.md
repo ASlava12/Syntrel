@@ -2031,6 +2031,49 @@ function main():
 
 [Как проверяется упаковка битовых полей](../implementation.md#упаковка-битовых-полей-adr-980).
 
+### Как проверить сгенерированный кодек
+
+Опишем тот же формат в `codec.lsyn`. Аннотация `@body_length` указывает,
+куда записывать длину тела. Компилятор создаст функцию `frame_Header`
+для записи и `scan_frame_Header` для чтения.
+
+```text
+from std import iter
+
+@derive(BinaryHeader)
+struct Header:
+    tag: UInt[3]
+    @body_length
+    size: UInt[5]
+
+function packet(tag: UInt[3], body: Bytes) -> Bytes:
+    requires body.byte_length() <= 31
+    ensures result.byte_length() == body.byte_length() + 1
+    ensures (result[0] >> 5) == (tag as UInt[8])
+    ensures ((result[0] & 31) as UInt[64]) == body.byte_length()
+    ensures scan_frame_Header(result) == Ok(Some((
+        Header(tag, body.byte_length().try_as::[UInt[5]]().ok().value_or(0)), body, result.byte_length()
+    )))
+    ensures iter.all(range(body.byte_length()), i => result[1 + i] == body[i])
+    return frame_Header(body, tag).value_or(b"")
+
+@entry
+function main():
+    assert packet(5, b"abc") == b"\xa3abc"
+    assert packet(0, b"") == b"\x00"
+```
+
+Запустите `syntrel prove codec.lsyn packet`. Первые три условия проверяют
+формат независимо от декодера. Следующее требует, чтобы декодер вернул
+ожидаемый заголовок, исходные данные и позицию за последним байтом.
+Последнее проверяет, что тело начинается сразу за заголовком.
+
+Замените `frame_Header(body, tag)` на `frame_Header(body, 0)`.
+Команда `prove` покажет ошибку на входе `(1, b"")`. Верните исходный
+вызов и запустите `syntrel start codec.lsyn`.
+
+[Как проверяются сгенерированные кодеки](../implementation.md#проверка-сгенерированных-кодеков-adr-981).
+
 ### Как проверить сборку пакета из частей
 
 Если после разрезания и сборки пакета все байты должны сохраниться,

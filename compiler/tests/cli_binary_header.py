@@ -575,6 +575,8 @@ function main() -> Result[ExitStatus, ConsoleError]:
     modes(examples / "protocol/standards/lengths_check.lsyn",
           ip[:10] + struct.pack("!H", checksum) + ip[12:] + udp)
     h2 = struct.pack("!3sBBI", b"\x00\x00\x03", 0, 1, 0x7fffffff) + b"abc"
+    assert b"PROVED" in subprocess.check_output(
+        [cli, "prove", examples / "edge/http/http2/check.lsyn", "checked_frame"])
     modes(examples / "edge/http/http2/check.lsyn", h2 + struct.pack("!3sBBI", bytes(3), 4, 0, 0))
 
     case.write_text(r'''@derive(BinaryHeader)

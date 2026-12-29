@@ -1375,7 +1375,7 @@ RangePredicate range_predicate(const VerifiedModule& module,const Function& f) {
 
 static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors) {
     bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
-    bool predicates=false,quantified=false,bytes=false,conversion=false,packed=false;
+    bool predicates=false,quantified=false,bytes=false,conversion=false,packed=false,aggregates=false;
     auto supported=[&](const Type& type) {
         if (type.kind==TypeKind::Bytes) {bytes=true;return true;}
         if (!type.is_array()) return scalar(type);
@@ -1394,12 +1394,12 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         if (depth>32) unknown(target.span,"proof call depth exceeds 32");
         if (auto found=depths.find(&target);found!=depths.end()) return found->second;
         if (!active.insert(&target).second) unknown(target.span,"recursive proof call");
-        if (!supported(target.result) && (&target==&f || !integer_option(target.result)))
+        if (!supported(target.result) && (&target==&f || !proof_aggregate(target.result)))
             unknown(target.span,"expected a scalar, integer array or Bytes result");
         reachable.push_back(&target);
         unsigned height=1;
         for (const auto& p:target.parameters)
-            if (!supported(p.type) && (&target==&f || (!integer_option(p.type) && !integer_conversion_result(p.type))))
+            if (!supported(p.type) && (&target==&f || !proof_aggregate(p.type)))
                 unknown(target.span,"expected scalar, integer array or Bytes inputs");
         for (const auto& block:target.blocks) {
             for (const auto& inst:block.instructions) {
@@ -1409,7 +1409,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                     if (height>32) unknown(inst.span,"proof call depth exceeds 32");
                     continue;
                 }
-                if (!supported(inst.result.type) && inst.op!=Op::TryConvert && inst.op!=Op::MakeVariant &&
+                if (!supported(inst.result.type) && !proof_aggregate(inst.result.type) &&
                     inst.op!=Op::ReadBE && inst.op!=Op::ReadLE &&
                     inst.op!=Op::FindBytes && inst.op!=Op::RFindBytes &&
                     inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
@@ -1425,9 +1425,17 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 case Op::TryConvert:
                     if (!integer_conversion_result(inst.result.type)) unknown(inst.span,"expected fixed integer conversion");
                     conversion=true;break;
-                case Op::MakeVariant:
-                    if (!integer_option(inst.result.type)) unknown(inst.span,"expected integer option");
-                    conversion=true;break;
+                case Op::GetIndex:
+                    if (!integer_option(inst.result.type)) unknown(inst.span,"expected integer element");
+                    arrays=true;break;
+                case Op::TextJoin: case Op::JoinList:
+                    if (inst.result.type.kind!=TypeKind::Bytes) unknown(inst.span,"expected Bytes join");
+                    bytes=true;break;
+                case Op::BitNot:
+                    arithmetic=true;packed=true;break;
+                case Op::Product: case Op::Tuple: case Op::List: case Op::MakeVariant:
+                    if (!proof_aggregate(inst.result.type)) unknown(inst.span,"unsupported aggregate");
+                    aggregates=true;break;
                 case Op::ConvertExact:
                     if (!inst.result.type.is_fixed_integer()) unknown(inst.span,"expected fixed integer widening");
                     conversion=true;break;
@@ -1457,7 +1465,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                     if (!inst.result.type.is_big_integer()) arithmetic=true;
                     break;
                 case Op::Add: case Op::Sub: case Op::Mul:
-                case Op::FloorDiv: case Op::Mod: case Op::BitNot: case Op::BitXor:
+                case Op::FloorDiv: case Op::Mod: case Op::BitXor:
                     arithmetic=true;break;
                 case Op::BitAnd: case Op::BitOr: case Op::Shl: case Op::Shr:
                     packed=true;arithmetic=true;break;
@@ -1473,14 +1481,16 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     if (predicates && !quantified) unknown(f.span,"unsupported callable outside range predicate");
     if (!goal && !access) unknown(f.span,"no ensures or assert to prove");
     try {
-        if (arrays || bytes || quantified || conversion) {
+        if (arrays || bytes || quantified || conversion || aggregates) {
             if (prove_induction(module,f,true)) {
                 if (bytes) return goal?"PROVED: sequence bounds and MIR contracts":"PROVED: sequence bounds";
+                if (aggregates && !arrays && !quantified) return "PROVED: MIR contracts on constructed values";
                 if (conversion && !arrays && !quantified) return "PROVED: integer MIR contracts";
                 if (!arrays) return "PROVED: MIR contracts over ranges";
                 return goal?"PROVED: array bounds and MIR contracts":"PROVED: array bounds";
             }
             if (bytes) unknown(f.span,"could not establish sequence bounds and contracts");
+            if (aggregates && !arrays && !quantified) unknown(f.span,"could not establish contracts on constructed values");
             if (conversion && !arrays && !quantified) unknown(f.span,"could not establish integer contracts");
             unknown(f.span,arrays?"could not establish array bounds and contracts":"could not establish range contracts");
         }

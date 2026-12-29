@@ -2,10 +2,23 @@ from std import reader
 from std.reader import Truncated
 import frame
 
+function checked_frame(kind: UInt[8], flags: UInt[8], stream: UInt[31], data: Bytes, limit: UInt[24]) -> Bytes:
+    requires limit >= 16384
+    requires data.byte_length() <= (limit as UInt[64])
+    ensures result.byte_length() == data.byte_length() + 9
+    ensures (result[5] >> 7) == 0
+    ensures frame.scan(result, limit = limit) == Ok(Some((frame.Frame(kind, flags, stream, data), result.byte_length())))
+    ensures frame.scan(result[:8], limit = limit) == Ok(None)
+    ensures data.byte_length() == 0 or frame.scan(result[:result.byte_length() - 1], limit = limit) == Ok(None)
+    ensures frame.scan(result + b"!", limit = limit) == Ok(Some((frame.Frame(kind, flags, stream, data), result.byte_length())))
+    return frame.encode(frame.Frame(kind, flags, stream, data), limit).ok().value_or(b"")
+
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
     val data = frame.Frame(0, 1, 0x7fffffff, b"abc")
     val raw = frame.encode(data).ok().value_or(b"")
+    assert checked_frame(0, 1, 0x7fffffff, b"abc", 16384) == raw
+    assert checked_frame(4, 0, 0, b"", 16384).byte_length() == 9
     assert frame.scan(raw) == Ok(Some((data, 12)))
     assert frame.scan(raw[:5] + b"\xff" + raw[6:]) == Ok(Some((data, 12)))
     # The wire contract exposes the reserved bit. The protocol adapter ignores it.

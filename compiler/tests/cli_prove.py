@@ -1414,6 +1414,46 @@ function packet(size: UInt[24], body: Bytes) -> Bytes:
     check(shift.replace("<< 1", ">> -1"), "packet", "E_COUNTEREXAMPLE", "E_SHIFT")
     check(shift.replace("<< 1", ">> 8").replace(">= 0", "== 0"), "packet", "PROVED")
 
+    # Exercise generated code, including fields crossing several byte boundaries.
+    for a, b in [(1, 7), (7, 9), (24, 8), (1, 31), (1, 63), (35, 29), (63, 1)]:
+        n = (a + b) // 8
+        derived = f"""@derive(BinaryHeader)
+struct Header:
+    a: UInt[{a}]
+    b: UInt[{b}]
+
+function packet(a: UInt[{a}], b: UInt[{b}]) -> Bytes:
+    ensures read_Header(result) == Some((Header(a, b), {n}))
+    return encode_Header(Header(a, b)).value_or(b"")
+"""
+        check(derived, "packet", "PROVED")
+        check(derived.replace(f", {n}))", f", {n - 1}))"), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(derived.replace("encode_Header(Header(a, b))", "encode_Header(Header(a, 0))"),
+          "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    joined = """function packet(a: UInt[8], b: UInt[8]) -> Bytes:
+    ensures result.byte_length() == 3
+    ensures result[0] == a
+    ensures result[1] == 33
+    ensures result[2] == b
+    return b"!".join([a.to_be_bytes(), b.to_be_bytes()])
+"""
+    check(joined, "packet", "PROVED")
+    check(joined.replace('b"!"', 'b"?"'), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check("""function packet(x: UInt[8]) -> Bytes:
+    ensures result.byte_length() == 0
+    val items: List[Bytes] = []
+    return b"!".join(items)
+""", "packet", "PROVED")
+    variants = """function packet(x: UInt[8]) -> Bytes:
+    ensures result.byte_length() == 0
+    val absent: Option[Bytes] = None
+    val empty: Option[Bytes] = Some(b"")
+    assert absent != empty
+    return empty.value_or(b"!")
+"""
+    check(variants, "packet", "PROVED")
+    check(variants.replace("absent != empty", "absent == empty"), "packet", "E_COUNTEREXAMPLE", "E_ASSERT")
+
     wire_field = """function field(data: Bytes, offset: UInt[64]) -> UInt[64]:
     requires offset <= data.byte_length()
     requires data.byte_length() - offset >= 2

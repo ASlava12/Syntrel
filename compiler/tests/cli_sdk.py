@@ -563,6 +563,8 @@ def smoke(root, work):
     error = run(cli, "prove", records, "count_records", status=1).stderr
     assert rb'(b":\r\n")' in error and b"E_ASSERT" in error
     for title, name, function, count, old, new, detail in [
+        ("Как проверить сгенерированный кодек", "codec", "packet", 1,
+         "frame_Header(body, tag)", "frame_Header(body, 0)", b'(1, b""): E_POSTCONDITION'),
         ("Как упаковать тег и длину в один байт", "packed", "packet", 1,
          "<< 5", "<< 4", b'(1, b""): E_POSTCONDITION'),
         ("Как записать поле и проверить весь пакет", "tagged", "packet", 1,
