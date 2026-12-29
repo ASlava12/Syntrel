@@ -5684,7 +5684,7 @@ private:
             captures.push_back({ExprKind::Name,type,{},id,{}, {},site});
         };
         std::size_t scan_work=0;
-        auto scan=[&](auto&& self,const Expr& e,std::size_t level)->void {
+        auto scan=[&](auto&& self,const Expr& e,std::size_t level,bool pipe_take=false)->void {
             depth(level,e.span);
             if (++scan_work>limits_.specialization_nodes) fail("E_LIMIT","lambda capture analysis budget exhausted",e.span);
             if (e.kind==ExprKind::Lambda) {
@@ -5693,9 +5693,24 @@ private:
                 for (const auto& name:e.lambda_parameters) if (name!="_" && --excluded.at(name)==0) excluded.erase(name);
                 return;
             }
+            // In both x |> take f and x |> f(take it), the transfer is
+            // recorded on the stage marker, not on the input expression.
+            // Only a direct name transfers an outer binding. For a computed
+            // input the stage consumes the intermediate value instead.
+            if (task && e.kind==ExprKind::Pipe && e.args.size()==2 && e.args[0].kind==ExprKind::Name) {
+                const auto& stage=e.args[1];
+                const auto& call=stage.kind==ExprKind::Propagate && stage.args.size()==1?stage.args[0]:stage;
+                const bool transfer=call.kind==ExprKind::Call &&
+                    std::any_of(call.args.begin(),call.args.end(),[](const auto& arg) {
+                        return arg.kind==ExprKind::PipeInput && arg.argument_mode==ParameterMode::Take;
+                    });
+                self(self,e.args[0],level+1,transfer);
+                self(self,stage,level+1);
+                return;
+            }
             if (e.kind==ExprKind::Name || e.kind==ExprKind::Call)
                 capture(e.name.substr(0,e.name.find('.')),e.span,
-                        task && e.kind==ExprKind::Name && e.argument_mode==ParameterMode::Take);
+                        task && e.kind==ExprKind::Name && (pipe_take || e.argument_mode==ParameterMode::Take));
             for (const auto& arg:e.args) self(self,arg,level+1);
         };
         // Forwarding calls contain only generated parameters and a statically

@@ -30,6 +30,10 @@ with tempfile.TemporaryDirectory() as work:
         ("left.data", "finish(take left)", "E_ACCESS"),
         ('left.data + "!"', 'finish(take left) + "!"', "E_ACCESS"),
         ("finish(take left) + left.data", "finish(take right)", "E_MOVE"),
+        ("left |> take finish", "left.data", "E_MOVE"),
+        ("left.data", "left |> finish(take it)", "E_ACCESS"),
+        ("left |> finish(take it)", "left |> take finish", "E_MOVE"),
+        ("(left |> take finish) + left.data", "finish(take right)", "E_MOVE"),
         ("finish(inout left)", "finish(take right)", "E_TASK"),
     ]:
         src.write_text(base.replace("finish(take right)", second).replace(
@@ -44,6 +48,19 @@ with tempfile.TemporaryDirectory() as work:
         source.replace(
             '    val right = Packet("b")', '    defer:\n        ignore left.data\n    val right = Packet("b")'),
     ]:
+        src.write_text(program)
+        run(cli, "check", src, error="E_MOVE")
+    # Pipeline syntax must enforce the same parent-side restrictions as
+    # a direct call, even when a worker propagates an error.
+    for program in [
+        source.replace('    return Ok(a + b)\n', '    ignore x.data\n    return Ok(a + b)\n'),
+        source.replace('    assert c == "z"', '    ignore z.data'),
+        source.replace('    assert d == 9', '    ignore result'),
+        base.replace("function check():\n    val left = Packet(\"left\")",
+                     "function check(borrow left: Packet):").replace("\ncheck()", "")
+            .replace("finish(take left)", "left |> take finish"),
+    ]:
+        assert program != source and program != base
         src.write_text(program)
         run(cli, "check", src, error="E_MOVE")
     src.write_text("""@resource

@@ -81,3 +81,69 @@ function check_results():
     assert b == 2
 
 check_results()
+
+extend Packet:
+    function unpack(take self: Self) -> Text:
+        return self.data
+
+function label(prefix: Text, take item: Packet) -> Text:
+    return prefix + item.data
+
+function pipelines():
+    val x = Packet("x")
+    val y = Packet("y")
+    val z = Packet("z")
+    val result: Result[Int, Bool] = Ok(9)
+    val (a, b, c, d) = with val group = tasks.scope():
+        val first = group.spawn(() => x |> take finish)
+        val second = group.spawn(() => y |> label("received ", take it))
+        val third = group.spawn(() => z |> take Packet.unpack)
+        val fourth = group.spawn(() => result |> take answer)
+        (group.join(first), group.join(second), group.join(third), group.join(fourth))
+    assert a == "x!"
+    assert b == "received y"
+    assert c == "z"
+    assert d == 9
+
+pipelines()
+
+function relay(take value: Text) -> Text:
+    return value
+
+function temporary():
+    val source = "input"
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => (source + "!") |> take relay)
+        val second = group.spawn(() => source + "?")
+        (group.join(first), group.join(second))
+    assert a == "input!"
+    assert b == "input?"
+    assert source == "input"
+
+temporary()
+
+function pipeline_result(fail: Bool) -> Result[Text, Bool]:
+    val x = Packet("x")
+    val y = Packet("y")
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => x |> take validate(it, fail)?)
+        val second = group.spawn(() => y |> validate(take it, false))
+        (group.join(first)?, group.join(second)?)
+    return Ok(a + b)
+
+assert pipeline_result(false) == Ok("x!y!")
+assert pipeline_result(true) == Err(true)
+
+function inspect(borrow packet: Packet) -> Text:
+    return packet.data
+
+function borrowed_pipelines():
+    val shared_input = Packet("both")
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => shared_input |> borrow inspect |> take relay)
+        val second = group.spawn(() => shared_input |> inspect(borrow it))
+        (group.join(first), group.join(second))
+    assert a == shared_input.data
+    assert b == shared_input.data
+
+borrowed_pipelines()
