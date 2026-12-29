@@ -2,6 +2,7 @@
 #include "public_api.hpp"
 #include "return_inference.hpp"
 #include <ostream>
+#include <set>
 
 namespace lang::hir {
 namespace {
@@ -17,6 +18,12 @@ std::string display(std::string name) {
         if (end!=std::string::npos) return name.substr(8,end-8)+name.substr(end+1);
     }
     return name;
+}
+std::set<std::string> module_fields(const PublicApi::Item& item) {
+    std::set<std::string> fields;
+    for (const auto& attribute:item.attributes)
+        if (attribute.starts_with("private ")) fields.insert(attribute.substr(8));
+    return fields;
 }
 bool callable(const PublicApi::Item& item) {
     return item.kind=="specialization" || item.kind=="function" || item.kind=="method" || item.kind=="associated function" ||
@@ -74,6 +81,12 @@ void ApiComparison::compare_items(const PublicApi& before,const PublicApi& after
             issue(true,"changed generic arity");
         if (a.constraints!=b.constraints || old.parents!=next.parents || a.owner_target!=b.owner_target)
             issue(false,"changed generic constraints, owner or parent interfaces");
+        // Visibility can change while the concrete type stays identical.
+        const auto hidden_before=module_fields(old);
+        const auto hidden_after=module_fields(next);
+        for (const auto& field:hidden_after)
+            if (!hidden_before.contains(field) && a.result.fields==b.result.fields)
+                issue(true,"field "+field+" became module-only");
         if (a.result!=b.result) {
             const auto& left=a.result;
             const auto& right=b.result;
@@ -83,6 +96,11 @@ void ApiComparison::compare_items(const PublicApi& before,const PublicApi& after
                     issue(true,enumeration?"changed enum variants or their order":"changed struct fields or their order");
                 } else {
                     for (std::size_t i=0;i<left.fields.size();++i) {
+                        if (!enumeration && hidden_before.contains(left.fields[i]) && hidden_after.contains(left.fields[i])) {
+                            if (left.elements[i]!=right.elements[i] || left.mutable_fields[i]!=right.mutable_fields[i])
+                                issue(false,"changed module-only field representation");
+                            continue;
+                        }
                         auto label=(enumeration?"variant ":"field ")+left.fields[i];
                         if (left.elements[i]!=right.elements[i]) {
                             auto x=left.elements[i].display(),y=right.elements[i].display();

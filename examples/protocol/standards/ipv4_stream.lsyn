@@ -7,7 +7,7 @@ public enum Fault:
     Capacity
     Clock
 
-public struct Group:
+struct Group:
     module source: UInt[32]
     module destination: UInt[32]
     module protocol: UInt[8]

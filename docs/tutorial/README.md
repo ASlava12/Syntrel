@@ -1319,6 +1319,38 @@ return match mean(stats):
 
 Когда числа равны `12` и `-4`, результат — `8/2`. Порядок значений в паре здесь важен. Если у компонентов одинаковые типы и легко перепутать порядок, удобно дать им имена в структуре.
 
+### Как скрыть внутренний тип
+
+Предположим, вы пишете модуль истории измерений. Читателю достаточно уметь записать измерение и узнать количество записей. Формат записи можно оставить внутри модуля. Сохраните этот код в `history.lsyn`.
+
+```lsyn
+module history
+
+struct Entry:
+    value: Int
+
+public struct History:
+    module var entries: List[Entry] = []
+
+public function add_measurement(inout history: History, value: Int):
+    history.entries.append(Entry(value))
+
+public function count(borrow history: History) -> UInt[64]:
+    return history.entries.length()
+```
+
+Создайте рядом файл `main.lsyn` и запустите его командой `syntrel start main.lsyn`.
+
+```lsyn
+from history import History, add_measurement, count
+
+var log = History()
+add_measurement(inout log, 42)
+assert count(log) == 1
+```
+
+Список создаётся пустым, поэтому вызывающему коду достаточно `History()`. Слово `module` разрешает доступ к полю только внутри `history.lsyn`, а `var` позволяет его изменять. Попробуйте добавить в `main.lsyn` строку `val rows = log.entries`. Компилятор отклонит её с ошибкой `E_VISIBILITY`. Тип `Entry` тоже остаётся внутри модуля.
+
 ### Как проверить инвариант строки
 
 Если имя профиля обязательно, запишите это условие в структуре. Для данных от пользователя выбирайте `try_create`, чтобы обработать ошибку.

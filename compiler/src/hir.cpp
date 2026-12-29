@@ -1213,6 +1213,16 @@ std::string initializer_key(const std::string& owner,const std::string& field) {
 std::string parameter_key(const std::string& owner,std::size_t index) {
     return "<parameter:"+std::to_string(index)+":"+owner+">";
 }
+// A declared struct's public fields are checked once at its definition.
+// Its representation may include module-only types. Type arguments still
+// appear in the caller's signature even if used only for hidden storage.
+template<class Visit>
+void exposed_children(const Type& type,bool declared,Visit visit) {
+    if (type.kind!=TypeKind::Struct || !declared)
+        for (const auto& child:type.elements) visit(child);
+    for (const auto& arg:type.type_arguments) visit(arg);
+}
+
 std::string module_field_key(const std::string& owner,const std::string& field) {
     return "<module-field:"+owner+"."+field+">";
 }
@@ -1451,11 +1461,11 @@ class TypeResolver {
         return found!=symbols_.end() && found->second->exported;
     }
     void exposed_type(const Type& type,const Span& at) const {
-        if (auto found=symbols_.find(type.nominal);found!=symbols_.end() && !found->second->exported)
+        auto found=symbols_.find(type.nominal);
+        if (found!=symbols_.end() && !found->second->exported)
             fail("E_VISIBILITY","public declaration exposes nonpublic type '"+type.nominal+"'",at,
                  {{"nonpublic declaration",found->second->span}});
-        for (const auto& child:type.elements) exposed_type(child,at);
-        for (const auto& child:type.type_arguments) exposed_type(child,at);
+        exposed_children(type,found!=symbols_.end(),[&](const Type& child){exposed_type(child,at);});
     }
     void exposed_signature(const Definition& def) const {
         exposed_type(def.result,def.span);
@@ -1807,7 +1817,12 @@ class TypeResolver {
             shape=Type::sum(name,std::move(variants),std::move(fields),std::move(payloads));
         }
         if (!alias || alias->distinct) shape.type_arguments=std::move(arguments);
-        if (exported(name)) exposed_type(shape,origin);
+        if (exported(name)) {
+            if (decl) {
+                for (std::size_t i=0;i<decl->fields.size();++i)
+                    if (!decl->fields[i].module_only) exposed_type(shape.elements[i],decl->fields[i].span);
+            } else exposed_type(shape,origin);
+        }
         // Validate even unused templates using a finite representative
         // substitution; actual specializations are individually checked.
         if (generics.empty()) check_type(shape,limits_,origin);
@@ -11194,8 +11209,7 @@ void ResultInference::prepare(std::size_t index) {
                     if (found!=symbols.end() && !found->second->exported)
                         fail("E_VISIBILITY","inferred result exposes nonpublic type '"+type.nominal+"'",def.span,
                             {{"nonpublic declaration",found->second->span}});
-                    for (const auto& child:type.elements) self(self,child);
-                    for (const auto& arg:type.type_arguments) self(self,arg);
+                    exposed_children(type,found!=symbols.end(),[&](const Type& child){self(self,child);});
                 };
                 expose(expose,*result);
             }

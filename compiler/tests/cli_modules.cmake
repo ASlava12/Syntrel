@@ -177,6 +177,56 @@ public function read(x: Hidden) -> Unit:
 ]=])
 run(1 "" "E_VISIBILITY.*public declaration exposes nonpublic type" "${CLI}" check "${root}")
 
+# A private representation stays behind the module boundary. Validate both
+# explicit signatures and the result completed by named error inference.
+set(counter [=[module math.numbers
+struct Entry:
+    value: Int
+public struct Counter:
+    module var entries: List[Entry] = []
+    step: Int = 1
+public function create(n: Int) -> Counter:
+    return Counter([Entry(n)], 2)
+public function read(borrow c: Counter) -> Int:
+    return c.entries[0].value
+public function checked(n: Int) -> Result[Counter]:
+    if n < 0:
+        return Err(false)
+    return Ok(create(n))
+]=])
+file(WRITE "${numbers}" "${counter}")
+file(WRITE "${root}" [=[import math.numbers
+val c = numbers.create(42)
+assert numbers.read(c) == 42
+assert c.step == 2
+assert numbers.Counter().step == 1
+assert numbers.checked(42) == Ok(c)
+]=])
+foreach(mode start start-jit)
+    run(0 "" "^$" "${CLI}" "${mode}" "${root}")
+endforeach()
+run(0 "" "^$" "${CLI}" build -O2 "${root}" "${out}")
+run(0 "" "^$" "${out}")
+foreach(code "val x = numbers.create(1).entries"
+             "var c = numbers.create(1)\nc.entries = []"
+             "val x = numbers.Counter([], 2)"
+             "val x = numbers.Counter(entries = [])"
+             "val x = numbers.Entry(1)")
+    file(WRITE "${root}" "import math.numbers\n${code}\n")
+    run(1 "" "E_VISIBILITY" "${CLI}" check "${root}")
+endforeach()
+file(WRITE "${root}" "import math.numbers\n")
+foreach(leak "public struct Bad:\n    data: List[Entry]"
+             "public enum Bad:\n    Data(value: Entry)"
+             "public function bad() -> Entry:\n    return Entry(1)"
+             "public struct Box[T]:\n    module item: T\npublic struct Bad:\n    value: Box[Entry]")
+    file(WRITE "${numbers}" "${counter}\n${leak}\n")
+    run(1 "" "E_VISIBILITY.*nonpublic type.*Entry" "${CLI}" check "${root}")
+endforeach()
+file(WRITE "${numbers}" "${counter}\npublic struct Box[T]:\n    module item: T\npublic function bad() -> Result[Int]:\n    return Err(Box(Entry(1)))\n")
+file(WRITE "${root}" "import math.numbers\nignore numbers.bad()\n")
+run(1 "" "E_VISIBILITY.*inferred result.*Entry" "${CLI}" check "${root}")
+
 if(UNIX)
     set(alias "${dir}/number-alias.lsyn")
     file(CREATE_LINK "${numbers}" "${alias}")

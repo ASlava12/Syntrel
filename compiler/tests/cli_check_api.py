@@ -68,6 +68,19 @@ public const SAMPLE = Sample("猫", [1, 2])
     compare(product, product.replace("1, 2", "1, 3"), 4, "REVIEW sensor::SAMPLE  changed constant value")
     compare(product, product.replace("public struct", "struct"), 1, "E_VISIBILITY")
 
+    opaque = """module sensor
+struct Entry:
+    value: Int
+public struct Counter:
+    module entries: List[Entry] = []
+    step: Int = 1
+"""
+    compare(opaque, opaque, 0)
+    report = compare(opaque, opaque.replace("Entry", "Node"), 4, "changed module-only field representation")
+    assert "Entry" not in report and "Node" not in report, report
+    compare(opaque, opaque.replace("step:", "module step:"), 3, "field step became module-only")
+    compare(opaque, opaque.replace("module entries:", "entries:"), 1, "E_VISIBILITY")
+
     base = '''module sensor
 public struct Meter:
     count: Int
