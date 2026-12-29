@@ -348,6 +348,33 @@ function main():
     build(overflow.replace("reset(7, 42)", "reset(7, 255)"), 0, "-O2")
     run(app, error="E_OVERFLOW")
 
+    pack = """from std import iter
+
+function pack(data: Bytes) -> Bytes:
+    requires data.byte_length() <= 12
+    ensures result.byte_length() == 12
+    ensures iter.all(range(data.byte_length()), i => result[i] == data[i])
+    ensures iter.all(range(data.byte_length(), result.byte_length()), i => result[i] == 0)
+    var out: Array[UInt[8], 12] = array.fill(0)
+    for i in range(data.byte_length()):
+        out[i] = data[i]
+    return out.to_bytes()
+
+@entry
+function main():
+    val payload = pack(b"abc")
+    assert payload.byte_length() == 12
+    assert payload[0] == 97 and payload[2] == 99 and payload[3] == 0
+"""
+    build(pack, 2, "-O2")
+    run(app)
+    build(pack.replace("array.fill(0)", "array.fill(255)"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+    build(pack.replace('pack(b"abc")', 'pack(b"abcdefghijklm")'), 2)
+    run(app, error="E_PRECONDITION")
+    build(pack.replace("<= 12", "<= 13").replace('pack(b"abc")', 'pack(b"abcdefghijklm")'), 0)
+    run(app, error="E_INDEX")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

@@ -795,6 +795,28 @@ bool replay(const VerifiedModule& module,const Function& f,const std::vector<Val
 std::vector<Value> probes(const Type& type,const std::vector<const Function*>& reachable) {
     if (type.kind==TypeKind::Bool) return {Value::boolean(false),Value::boolean(true)};
     if (type.kind==TypeKind::Unit) return {Value::unit()};
+    if (type.kind==TypeKind::Bytes) {
+        std::vector<Value> samples;
+        std::set<std::size_t> lengths;
+        auto add=[&](std::size_t n) {
+            if (n>max_probe_extent || samples.size()>=31 || !lengths.insert(n).second) return;
+            std::string bytes(n,'\0');
+            samples.push_back(Value::blob(type,bytes));
+            if (!n) return;
+            for (std::size_t i=0;i<n;++i) bytes[i]=static_cast<char>(255-i);
+            samples.push_back(Value::blob(type,std::move(bytes)));
+        };
+        for (auto n:{0,1,2,3,4}) add(n);
+        for (const auto* target:reachable) {
+            if (target->result.is_array()) add(target->result.extent);
+            for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
+                if (inst.result.type.is_array()) add(inst.result.type.extent);
+                if (inst.literal && inst.literal->type.is_integer())
+                    add(inst.literal->bits.getLimitedValue(max_probe_extent+1));
+            }
+        }
+        return samples;
+    }
     if (type.is_array()) {
         auto element=type.sequence_element();
         if (type.extent>max_probe_extent || !element.is_integer() || element.bits>4096) return {};
@@ -1154,8 +1176,9 @@ RangePredicate range_predicate(const VerifiedModule& module,const Function& f) {
 
 static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors) {
     bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
-    bool predicates=false,quantified=false;
+    bool predicates=false,quantified=false,bytes=false;
     auto supported=[&](const Type& type) {
+        if (type.kind==TypeKind::Bytes) {bytes=true;return true;}
         if (!type.is_array()) return scalar(type);
         arrays=true;
         can_replay&=type.extent<=max_probe_extent;
@@ -1172,11 +1195,11 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         if (depth>32) unknown(target.span,"proof call depth exceeds 32");
         if (auto found=depths.find(&target);found!=depths.end()) return found->second;
         if (!active.insert(&target).second) unknown(target.span,"recursive proof call");
-        if (!supported(target.result)) unknown(target.span,"expected a scalar or integer array result");
+        if (!supported(target.result)) unknown(target.span,"expected a scalar, integer array or Bytes result");
         reachable.push_back(&target);
         unsigned height=1;
         for (const auto& p:target.parameters)
-            if (!supported(p.type)) unknown(target.span,"expected scalar or integer array inputs");
+            if (!supported(p.type)) unknown(target.span,"expected scalar, integer array or Bytes inputs");
         for (const auto& block:target.blocks) {
             for (const auto& inst:block.instructions) {
                 if (inst.op==Op::ClosureCreate || inst.op==Op::FunctionRef) {
@@ -1188,6 +1211,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 if (!supported(inst.result.type) && inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
                     unknown(inst.span,"non-scalar operation");
                 switch (inst.op) {
+                case Op::ArrayToBytes: case Op::ByteLength:
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;
                 case Op::Index: case Op::CheckIndex: case Op::ReplaceIndex:
@@ -1225,11 +1249,13 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     if (predicates && !quantified) unknown(f.span,"unsupported callable outside range predicate");
     if (!goal && !access) unknown(f.span,"no ensures or assert to prove");
     try {
-        if (arrays || quantified) {
+        if (arrays || bytes || quantified) {
             if (prove_induction(module,f,true)) {
+                if (bytes) return goal?"PROVED: sequence bounds and MIR contracts":"PROVED: sequence bounds";
                 if (!arrays) return "PROVED: MIR contracts over ranges";
                 return goal?"PROVED: array bounds and MIR contracts":"PROVED: array bounds";
             }
+            if (bytes) unknown(f.span,"could not establish sequence bounds and contracts");
             unknown(f.span,arrays?"could not establish array bounds and contracts":"could not establish range contracts");
         }
         // Elision is restricted to the symbolic range path. In particular,
@@ -1286,8 +1312,9 @@ std::size_t trim_ranges(const VerifiedModule& module,Block& block) {
             while (i>*start) remove(code[--i]);
             ++count;
         } else if (candidates.contains(inst.result.id)) {
-            if (inst.op==Op::Constant || inst.op==Op::ArrayLength || inst.op==Op::ClosureCreate ||
-                inst.op==Op::FunctionRef || (inst.op==Op::Call && range_operation(module.function(inst.callee))))
+            if (inst.op==Op::Constant || inst.op==Op::ArrayLength || inst.op==Op::ByteLength ||
+                inst.op==Op::ClosureCreate || inst.op==Op::FunctionRef ||
+                (inst.op==Op::Call && range_operation(module.function(inst.callee))))
                 remove(inst);
         }
     }

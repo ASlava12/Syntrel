@@ -1797,6 +1797,49 @@ syntrel start pad.lsyn
 
 [Как проверяются повторные записи](../implementation.md#повторная-запись-значения-adr-960).
 
+### Как упаковать данные в Bytes
+
+Пусть поле пакета занимает 12 байтов. Запишем в него данные переменной
+длины и оставим нули в конце. Сохраните пример в `pack.lsyn`.
+
+```text
+from std import iter
+
+function pack(data: Bytes) -> Bytes:
+    requires data.byte_length() <= 12
+    ensures result.byte_length() == 12
+    ensures iter.all(range(data.byte_length()), i => result[i] == data[i])
+    ensures iter.all(range(data.byte_length(), result.byte_length()), i => result[i] == 0)
+    var out: Array[UInt[8], 12] = array.fill(0)
+    for i in range(data.byte_length()):
+        out[i] = data[i]
+    return out.to_bytes()
+
+@entry
+function main():
+    val payload = pack(b"abc")
+    assert payload.byte_length() == 12
+    assert payload[0] == 97 and payload[2] == 99 and payload[3] == 0
+```
+
+```sh
+syntrel prove pack.lsyn pack
+syntrel start pack.lsyn
+```
+
+Первое постусловие проверяет размер результата. Следующие два описывают
+порядок входных байтов и заполнение хвоста. Вызов `to_bytes()`
+фиксирует содержимое массива на момент вызова. Если позже изменить
+массив, полученные байты сохранятся.
+
+Замените `array.fill(0)` на `array.fill(255)` и повторите проверку.
+Для пустого входа `b""` цикл ничего не копирует. Весь результат
+заполнен байтом 255, и `prove` покажет нарушение третьего постусловия.
+Если вместо этого разрешить длину 13, анализатор найдёт выход
+за границу при записи в ячейку с индексом 12.
+
+[Как проверяются операции с Bytes](../implementation.md#контракты-для-bytes-adr-961).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

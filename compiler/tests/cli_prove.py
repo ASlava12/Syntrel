@@ -1158,6 +1158,92 @@ function reset(size: UInt[64], fill: UInt[8]) -> Array[UInt[8], 12]:
     for cut in (5, 7):
         check(regions.replace("i >= 6", f"i >= {cut}"), "reset", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    pack = """from std import iter
+
+function pack(data: Bytes) -> Bytes:
+    requires data.byte_length() <= 12
+    ensures result.byte_length() == 12
+    ensures iter.all(range(data.byte_length()), i => result[i] == data[i])
+    ensures iter.all(range(data.byte_length(), result.byte_length()), i => result[i] == 0)
+    var out: Array[UInt[8], 12] = array.fill(0)
+    for i in range(data.byte_length()):
+        out[i] = data[i]
+    return out.to_bytes()
+"""
+    check(pack, "pack", "PROVED", "sequence bounds")
+    check(pack.replace("12", "65536"), "pack", "PROVED")
+    check(pack.replace("<= 12", "<= 13"), "pack", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(pack.replace("data[i]\n", "data[0]\n"), "pack", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(pack.replace("array.fill(0)", "array.fill(255)"), "pack", "E_COUNTEREXAMPLE", 'b""')
+    check(pack.replace("== 12", "== 11"), "pack", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(pack.replace("out.to_bytes()", "freeze(out)") + """
+function freeze(buffer: Array[UInt[8], 12]) -> Bytes:
+    return buffer.to_bytes()
+""", "pack", "PROVED")
+
+    snapshot = """from std import iter
+
+function snapshot(data: Array[UInt[8], 12]) -> Bytes:
+    ensures result.byte_length() == data.length()
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[i])
+    var copy = data
+    val saved = copy.to_bytes()
+    copy[0] = 0
+    assert saved[0] == data[0]
+    return saved
+"""
+    check(snapshot, "snapshot", "PROVED")
+    check(snapshot.replace("return saved", "return copy.to_bytes()"), "snapshot", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    for pos in ("-1", "12"):
+        check(snapshot.replace("saved[0]", f"saved[{pos}]"), "snapshot", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(snapshot.replace("data[0]", "data[1]"), "snapshot", "E_COUNTEREXAMPLE", "E_ASSERT")
+
+    at_byte = """function at(data: Bytes, i: UInt[64]) -> UInt[8]:
+    requires i < data.byte_length()
+    ensures result == data[i]
+    return data[i]
+"""
+    check(at_byte, "at", "PROVED")
+    check(at_byte.replace("i <", "i <="), "at", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(at_byte.replace("return data[i]", "return data[0]"), "at", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    high = r"""function high() -> Bytes:
+    ensures result[0] == 255
+    ensures result[1] == 0
+    return b"\xff\x00"
+"""
+    check(high, "high", "PROVED")
+    check(high.replace("255", "0"), "high", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    joined = """from std import iter
+
+function join(a: Bytes, b: Bytes) -> Bytes:
+    requires a.byte_length() <= 256
+    requires b.byte_length() <= 256
+    ensures result.byte_length() == a.byte_length() + b.byte_length()
+    ensures iter.all(range(a.byte_length()), i => result[i] == a[i])
+    ensures iter.all(range(b.byte_length()), i => result[a.byte_length() + i] == b[i])
+    return a + b
+"""
+    check(joined, "join", "PROVED")
+    check(joined.replace("a + b", "b + a"), "join", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(joined.replace(" + i]", " + i + 1]"), "join", "E_COUNTEREXAMPLE", "E_INDEX")
+
+    # Exercise the actual std.fields constructor, then specify its complete output.
+    fields = Path(__file__).resolve().parents[2] / "stdlib/std/fields.lsyn"
+    p = subprocess.run([cli, "prove", fields, "alphabet"], capture_output=True, text=True, cwd=work, timeout=20)
+    assert p.returncode == 0 and p.stdout.startswith("PROVED:"), p
+    body = fields.read_text().split("function alphabet() -> Bytes:\n", 1)[1].split("\n\n", 1)[0]
+    alphabet = """from std import iter
+
+function alphabet() -> Bytes:
+    ensures result.byte_length() == 96
+    ensures result[95] == 9
+    ensures iter.all(range(32 as UInt[8], 127), i => result[i - 32] == i)
+""" + body + "\n"
+    check(alphabet, "alphabet", "PROVED")
+    check(alphabet.replace("[95]", "[94]"), "alphabet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(alphabet.replace("[95]", "[96]"), "alphabet", "E_COUNTEREXAMPLE", "E_INDEX")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

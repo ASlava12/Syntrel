@@ -427,6 +427,18 @@ def smoke(root, work):
     assert not run(prefix_app).stdout
     pad_src.write_text(explicit, encoding="utf-8")
     assert b"E_INDEX" in run(cli, "prove", pad_src, "pad", status=1).stderr
+    pack_lesson = guide.split("### Как упаковать данные в Bytes", 1)[1]
+    pack_code = re.search(r"^```text\n(.*?)^```$", pack_lesson, re.MULTILINE | re.DOTALL)[1]
+    pack_src = work / "pack.lsyn"
+    pack_src.write_text(pack_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", pack_src, "pack").stdout
+    assert not run(cli, "start", pack_src).stdout
+    assert b"removed: 2" in run(cli, "build", "--elide-proven", pack_src, prefix_app).stdout
+    assert not run(prefix_app).stdout
+    pack_src.write_text(pack_code.replace("array.fill(0)", "array.fill(255)"), encoding="utf-8")
+    assert b'E_COUNTEREXAMPLE' in run(cli, "prove", pack_src, "pack", status=1).stderr
+    pack_src.write_text(pack_code.replace("<= 12", "<= 13"), encoding="utf-8")
+    assert b"E_INDEX" in run(cli, "prove", pack_src, "pack", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

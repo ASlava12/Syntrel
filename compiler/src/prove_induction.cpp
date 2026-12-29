@@ -438,6 +438,9 @@ class Induction:Ring {
         // For interleaved copies each lane has its own source and step.
         std::vector<std::pair<Symbol,int>> pattern{};
         std::vector<CopyPath> paths{};
+        // Concatenation extends the previous version by a whole Bytes
+        // value. Its contents can themselves be the result of a loop.
+        unsigned suffix=0;
     };
     unsigned serial=0;
     std::map<unsigned,Write> writes;
@@ -491,8 +494,9 @@ class Induction:Ring {
     };
     std::map<unsigned,std::vector<Run>> initial;
     Symbol initialized_array(const Instruction& inst,const State& state) {
-        auto result=array(inst.result.type);
-        const auto n=inst.result.type.extent;
+        const bool bytes=inst.result.type.kind==TypeKind::Bytes;
+        const auto n=bytes?inst.literal->data.size():inst.result.type.extent;
+        auto result=bytes?Symbol{Kind::Array,constant(Int(width,n)),{},{},++serial}:array(inst.result.type);
         if (!n) return result;
         if (inst.op==Op::ArrayFill) {
             const auto& fill=get(state,inst.operands.at(0));
@@ -506,7 +510,9 @@ class Induction:Ring {
         auto& runs=initial[result.version];
         for (std::uint64_t i=0;i<n;++i) {
             Poly value;
-            if (inst.op==Op::Constant) {
+            if (bytes) {
+                value=number(static_cast<unsigned char>(inst.literal->data.bytes()[i]));
+            } else if (inst.op==Op::Constant) {
                 const auto& elem=inst.literal->items()[i];
                 if (elem.bits.getBitWidth()>=width) continue;
                 value=literal(elem);
@@ -540,7 +546,11 @@ class Induction:Ring {
             for (const auto& row:bounds.affine)
                 if (bounds.implies(sub(rest,row))) return true;
         }
-        return (!bounds.affine.empty() || !facts.empty()) && LinearSystem(*this).implies(bounds.constraints,facts,goal);
+        // Even difference-only premises can imply a sum through a
+        // shared variable, e.g. i < n and m >= 0 imply i < n + m.
+        const bool multiple=goal.size()>2u+goal.contains(Monomial{});
+        return (!bounds.affine.empty() || !facts.empty() || multiple) &&
+               LinearSystem(*this).implies(bounds.constraints,facts,goal);
     }
     bool same_position(const Poly& x,const Poly& y,Phase phase,const Symbol* guard) {
         return x==y || (nonnegative(sub(x,y),phase,guard) && nonnegative(sub(y,x),phase,guard));
@@ -720,6 +730,11 @@ class Induction:Ring {
                 if (nonnegative(offset,phase,guard) &&
                     nonnegative(sub(remaining,number(1)),phase,guard)) {
                     if (!w.period.empty()) break;
+                    if (w.suffix) {
+                        version=w.suffix;
+                        index.value=std::move(offset);
+                        continue;
+                    }
                     if (!w.paths.empty()) {
                         auto cell=select_path(w,offset,phase,guard);
                         if (!cell) break;
@@ -1044,13 +1059,13 @@ class Induction:Ring {
             return quantify(get(caller,inst.operands[0]),get(caller,inst.operands[1]),depth,
                             kind==RangePredicate::All);
         }
-        need(depth<32 && (callee.result.is_integer() || callee.result.is_array()));
+        need(depth<32 && (callee.result.is_integer() || callee.result.is_array() || callee.result.kind==TypeKind::Bytes));
         need(fuel>=callee.parameters.size());
         fuel-=callee.parameters.size();
         State args;
         for (std::size_t i=0;i<callee.parameters.size();++i) {
             const auto& p=callee.parameters[i];
-            need(p.type.is_integer() || p.type.is_array());
+            need(p.type.is_integer() || p.type.is_array() || p.type.kind==TypeKind::Bytes);
             args.emplace(p.id,get(caller,inst.operands[i]));
         }
         // MIR register IDs are local. Only the argument polynomials and
@@ -1114,7 +1129,8 @@ class Induction:Ring {
             --fuel;
             auto op=inst.op;
             auto put=[&](Symbol s){need(state.emplace(inst.result.id,std::move(s)).second);};
-            if ((op==Op::Constant || op==Op::Array || op==Op::ArrayFill) && inst.result.type.is_array()) {
+            if ((op==Op::Constant && inst.result.type.kind==TypeKind::Bytes) ||
+                ((op==Op::Constant || op==Op::Array || op==Op::ArrayFill) && inst.result.type.is_array())) {
                 put(initialized_array(inst,state));
                 continue;
             }
@@ -1141,12 +1157,28 @@ class Induction:Ring {
             if (op==Op::Call) {put(call(inst,state,phase,guard,depth));continue;}
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
-            if (op==Op::ArrayLength) {
+            if (op==Op::ArrayToBytes) {
+                // Verified MIR restricts this conversion to Array[UInt[8], N].
+                // Subsequent stores allocate new versions, so the snapshot
+                // keeps both its exact length and the original byte order.
+                need(a.kind==Kind::Array);
+                put(a);
+            } else if (op==Op::Add && inst.result.type.kind==TypeKind::Bytes) {
+                const auto& b=get(state,inst.operands[1]);
+                need(a.kind==Kind::Array && b.kind==Kind::Array);
+                auto size=add(a.value,b.value);
+                need(nonnegative(sub(constant(Int::getSignedMaxValue(64)),size),phase,guard));
+                Write append{a.version,{Kind::Integer,a.value},{Kind::Element,{}}};
+                append.length=b.value;
+                append.suffix=b.version;
+                writes.emplace(++serial,std::move(append));
+                put({Kind::Array,std::move(size),{},{},serial});
+            } else if (op==Op::ArrayLength || op==Op::ByteLength) {
                 need(a.kind==Kind::Array);
                 put({Kind::Integer,a.value});
             } else if (op==Op::Index || op==Op::CheckIndex || op==Op::ReplaceIndex) {
-                need(a.kind==Kind::Array && inst.operands.size()>=2);
-                const auto& index=get(state,inst.operands[1]);
+                need(a.kind==Kind::Array && (inst.literal || inst.operands.size()>=2));
+                const auto index=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
                 const bool interval=index.kind==Kind::Interval || index.kind==Kind::Remainder;
                 const auto& low=interval?index.value:integer(index);
                 const auto& high=interval?index.stop:low;
@@ -1884,6 +1916,15 @@ public:
         need(check_paths || (fn.result.is_integer() && fn.blocks.size()>=5));
         for (unsigned i=0;i<fn.parameters.size();++i) {
             const auto& p=fn.parameters[i];
+            if (check_paths && p.type.kind==TypeKind::Bytes) {
+                // The input variable denotes byte_length(), never contents.
+                // Blob sizes fit a signed 64-bit index on every target.
+                auto n=variable(i);
+                bounds.assume(n,fuel);
+                bounds.assume(sub(constant(Int::getSignedMaxValue(64)),n),fuel);
+                inputs.emplace(p.id,Symbol{Kind::Array,std::move(n),{},{},++serial});
+                continue;
+            }
             if (check_paths && p.type.is_array()) {
                 inputs.emplace(p.id,array(p.type));
                 continue;
