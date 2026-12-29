@@ -10,6 +10,7 @@ for source, names in {
     "edge/http/http2/control": "Window GoAway",
     "edge/http/http2/fragments": "Priority DataWire HeadersWire",
     "edge/http/http2/frame": "Header Wire",
+    "edge/http/http2/hpack": "Indexed Resize Literal",
     "edge/http/http2/settings": "Setting Wire",
     "edge/http/websocket/wire": "Header",
     "edge/http/websocket/check": "Packet",
@@ -38,6 +39,10 @@ for source, names in {
                              ("edge/http/http2/frame", "Header"), ("protocol/header_bench", "Record"),
                              ("protocol/read_frames", "Packet")}:
             assert b"frame boundary, body budget" in result, result
+        if source.endswith("/hpack"):
+            assert b"prefix integer, overflow rejection" in result and b"or 11 bytes" in result, result
+            if name == "Literal":
+                assert b"length mismatch" in result and b"payload truncation" in result, result
         if source.endswith("/mqtt"):
             assert b"2, 3, 4 or 5 bytes" in result and b"canonical ULEB128, overflow rejection" in result, result
             if name == "Packet":
@@ -182,6 +187,39 @@ struct Wire:
     for mode in ("start", "start-jit"):
         assert subprocess.check_output([cli, mode, oracle]) == expected[:len(samples)]
 
+    # Python integers have no machine overflow. Check prefix addition
+    # separately from the end of the literal (cursor + declared length).
+    def hpack_result(raw):
+        value = raw[0] % 128
+        used = 1
+        if value == 127:
+            for i, byte in enumerate(raw[1:]):
+                value += (byte % 128) * 128**i
+                used += 1
+                if value >= 2**64 or (i == 9 and byte >= 128):
+                    return b"\xff\xff"
+                if byte < 128:
+                    break
+            else:
+                return b"\0\0"
+        end = used + value
+        status = 254 if end >= 2**64 else end if end <= len(raw) else 0
+        return bytes([used, raw[0] // 128]) + value.to_bytes(8, "big") + bytes([status])
+
+    hpack = Path(work) / "hpack.lsyn"
+    hpack.write_bytes((http2 / "hpack.lsyn").read_bytes()
+                      + (Path(__file__).parent / "fixtures/header_hpack.lsyn").read_bytes())
+    subprocess.run([cli, "build", "-O2", hpack, app], check=True)
+    expected = bytearray()
+    for i in range(65536):
+        pair = i.to_bytes(2, "big")
+        expected.extend(hpack_result(pair))
+        expected.extend(hpack_result(b"\xff" + pair[:1] + b"\xff" * 8 + pair[1:]))
+    assert subprocess.check_output([app]) == expected
+    hpack.write_text(hpack.read_text().replace("65536 as UInt[32]", "0 as UInt[32]"))
+    for mode in ("start", "start-jit"):
+        subprocess.run([cli, mode, hpack], check=True)
+
     # Independently classify all possible first two and last two MQTT digits.
     def mqtt_result(digits):
         value = 0
@@ -209,6 +247,14 @@ struct Wire:
         width_case.write_text(f"@derive(BinaryHeader)\nstruct W:\n    @uleb128\n    n: UInt[{width}]\n")
         result = subprocess.check_output([cli, "prove", width_case, "W"])
         assert b"canonical ULEB128" in result and b"arbitrary input bytes" in result, (width, result)
+
+    # All prefix widths, with and without room beyond the prefix.
+    for width in range(1, 9):
+        flags = f"    flags: UInt[{8-width}]\n" if width < 8 else ""
+        for bits in (width, 64):
+            width_case.write_text(f"@derive(BinaryHeader)\nstruct W:\n{flags}    @prefix_int\n    n: UInt[{bits}]\n")
+            result = subprocess.check_output([cli, "prove", width_case, "W"])
+            assert b"prefix integer" in result and b"arbitrary input bytes" in result, (width, bits, result)
 
     # All 16 IHL values and all 65,536 total lengths over a fixed 64-byte buffer.
     assert ip.read_text().count("66 as UInt[64]") == 1

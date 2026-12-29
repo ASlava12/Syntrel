@@ -455,6 +455,19 @@ public:
     struct XorMask { Poly source,masked; Int mask; };
     std::vector<XorMask> xor_masks;
     std::vector<unsigned> decoded; // Canonical integer fields on this path only.
+    // A logical shift of an unsigned value is monotone. Transfer
+    // endpoints of x-y+c to the quotient without projecting the chain
+    // of previous shifts. Graph weights have one extra factor of two.
+    std::pair<Int,Int> shifted_range(const Poly& p,unsigned shift,unsigned bits) const {
+        Int low(width,0),high=Int::getLowBitsSet(width,bits-shift);
+        if (auto e=difference(p)) {
+            if (auto d=paths.find({e->from,e->to}); d!=paths.end() && !d->second.isMinSignedValue())
+                low=llvm::APIntOps::smax(low,sum(e->length,-d->second).ashr(shift+1));
+            if (auto d=paths.find({e->to,e->from}); d!=paths.end())
+                high=llvm::APIntOps::smin(high,sum(e->length,d->second).ashr(shift+1));
+        }
+        return {low,high};
+    }
     // Opposite bounds on x-y fix its value only when they coincide.
     // The path from y to x bounds x-y above, in doubled units.
     Poly resolve(Poly p) const {
@@ -819,6 +832,7 @@ class Induction:Ring {
     // assume a helper's contract to establish its own validity.
     bool nonnegative(const Poly& goal,Phase phase,const Symbol* guard) {
         if (bounds.implies(goal)) return true;
+        if (std::find(bounds.affine.begin(),bounds.affine.end(),goal)!=bounds.affine.end()) return true;
         std::vector<Poly> facts;
         if (phase==Phase::Body || phase==Phase::Header)
             facts.push_back(variable(iteration));
@@ -1210,6 +1224,14 @@ class Induction:Ring {
             return test.kind==Kind::NotEqual;
         }
         need(test.kind==Kind::Order);
+        // Decide a known false branch directly when walking a callee.
+        // Leave general implications to the solver, including vacuous
+        // obligations under a contradictory loop guard.
+        if (expand_calls && phase==Phase::Entry && !guard) {
+            auto no=sub({},test.value);
+            if (bounds.implies(no) || std::find(bounds.affine.begin(),bounds.affine.end(),no)!=bounds.affine.end())
+                return false;
+        }
         if (nonnegative(sub(test.value,number(1)),phase,guard)) return true;
         need(nonnegative(sub({},test.value),phase,guard));
         return false;
@@ -2547,8 +2569,9 @@ class Induction:Ring {
         auto high=fresh_integer();
         low=sub(x,mul(high,scale));
         try {
-            bounds.assume(high,fuel);
-            bounds.assume(sub(constant(Int::getLowBitsSet(width,bits-shift)),high),fuel);
+            auto [minimum,maximum]=bounds.shifted_range(x,shift,bits);
+            bounds.assume(sub(high,constant(minimum)),fuel);
+            bounds.assume(sub(constant(maximum),high),fuel);
             bounds.assume(low,fuel);
             bounds.assume(sub(mask,low),fuel);
         } catch (const Excluded&) {throw Unsupported{};}
@@ -2604,9 +2627,10 @@ class Induction:Ring {
                 auto fits=[&](const Poly& digit) {
                     return nonnegative(digit,phase,guard) && nonnegative(sub(top,digit),phase,guard);
                 };
-                if (fits(x)) return {Kind::Integer,std::move(x)};
+                if (bounds.implies(x) && bounds.implies(sub(top,x))) return {Kind::Integer,std::move(x)};
                 auto rest=sub(x,add(top,number(1)));
                 if (fits(rest)) return {Kind::Integer,std::move(rest)};
+                if (fits(x)) return {Kind::Integer,std::move(x)};
             }
             // Each run [first,last) selects low(last) - low(first).
             // Runs are disjoint, so their sum is exactly the intersection.

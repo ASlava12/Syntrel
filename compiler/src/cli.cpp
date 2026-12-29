@@ -2813,7 +2813,7 @@ int main(int argc,char** argv) {
                          <<(header->prefixed?(header->counted?"count overflow":"length overflow"):"")
                          <<(header->direct?(header->counted?"count mismatch":header->prefixed?", length mismatch":"length mismatch"):"")
                          <<(header->subtracts?", length underflow":"")
-                         <<(header->groups?", canonical ULEB128, overflow rejection":"")
+                         <<(header->prefix_integer?", prefix integer, overflow rejection":header->groups?", canonical ULEB128, overflow rejection":"")
                          <<(header->extensions?", canonical extensions":"")
                          <<(header->conditional?", conditional presence":"")
                          <<(header->utf8?", UTF-8 error offset":"")

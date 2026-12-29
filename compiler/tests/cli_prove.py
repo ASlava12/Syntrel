@@ -31,6 +31,18 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    shifted = """function digit(x: UInt[64], y: UInt[64]) -> UInt[64]:
+    requires y <= 65535
+    requires x >= y + 128
+    requires x <= y + 383
+    ensures result >= 1
+    ensures result <= 2
+    return (x - y) >> 7
+"""
+    check(shifted, "digit", "PROVED")
+    for off_by_one in (shifted.replace("+ 128", "+ 127"), shifted.replace("+ 383", "+ 384")):
+        check(off_by_one, "digit", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     digits = """function shrink(x: UInt[64]) -> UInt[64]:
     var n = x
     while n >= 128:

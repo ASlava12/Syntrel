@@ -625,6 +625,7 @@
 - `prove` проверяет расположение массивов байтов в `BinaryHeader`, включая оба MAC-адреса Ethernet и вычисляемую длину `Meta.code` (ADR 1003).
 - `prove` проверяет длину `Text` в байтах и позицию ошибки UTF-8 в `BinaryHeader` на примерах `Station` и `Telemetry` (ADR 1004).
 - `prove` проверяет минимальную запись `@uleb128`, переполнение и неполный ввод в `BinaryHeader`, включая `Header` и `Packet` из MQTT (ADR 1005).
+- `prove` проверяет `@prefix_int` в `Indexed`, `Resize` и `Literal` из HPACK, включая переполнение суммы и границы поля данных (ADR 1006).
 
 ## 0.3.2 · 25 декабря 2026
 

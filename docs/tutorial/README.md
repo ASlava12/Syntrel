@@ -2394,6 +2394,32 @@ syntrel prove examples/protocol/standards/mqtt.lsyn Packet
 | `30 80 00` | `InvalidSize`. Для нуля достаточно одного байта `00` |
 | `30 80 80 80 80` | `InvalidSize`. Пятая группа не помещается в 28 бит |
 
+### Как проверить число с префиксом в HPACK
+
+В [модуле HPACK из Edge](../../examples/edge/http/http2/hpack.lsyn) откройте
+`Indexed`. Поле `tag` занимает старший бит первого байта. Атрибут
+`@prefix_int` отдаёт оставшиеся семь бит числу `index`. Если все семь
+бит равны единице, к 127 нужно прибавить число из следующих байтов.
+
+| Байты | Что прочитает `scan_Indexed` |
+|---|---|
+| `fe` | Флаг 1 и индекс 126 |
+| `ff` | `Ok(None)`. Продолжение ещё не пришло |
+| `ff 00` | Флаг 1 и индекс 127 |
+| `ff 80 01` | Флаг 1 и индекс 255 |
+
+Из корня проекта запустите три команды.
+
+```sh
+syntrel prove examples/edge/http/http2/hpack.lsyn Indexed
+syntrel prove examples/edge/http/http2/hpack.lsyn Resize
+syntrel prove examples/edge/http/http2/hpack.lsyn Literal
+```
+
+В `Resize` для числа остаётся пять бит, поэтому продолжение начинается
+со значения 31. В `Literal` число задаёт размер поля `data`.
+Команда [проверяет границы](../implementation.md#проверка-целых-с-префиксом-adr-1006) этого поля до чтения байтов.
+
 ### Как проверить две маски
 
 В `lanes.lsyn` первая маска оставляет второй и четвёртый байты,

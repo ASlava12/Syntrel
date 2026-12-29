@@ -1,0 +1,47 @@
+
+# Appended to the real module so the test can inspect private wire records.
+function index_result(borrow raw: Bytes) -> Bytes:
+    match scan_Indexed(raw):
+        case Ok(Some((item, next))):
+            val count = next.try_as::[UInt[8]]().ok().value_or(0)
+            return count.to_be_bytes() + (item.tag as UInt[8]).to_be_bytes() + item.index.to_be_bytes()
+        case Ok(None):
+            return b"\x00"
+        case Err(IndexedReadError.InvalidSize):
+            return b"\xff"
+        case _:
+            return b"\xfe"
+
+function length_result(borrow raw: Bytes) -> Bytes:
+    match scan_Literal(raw):
+        case Ok(Some((item, next))):
+            assert item.data.byte_length() == item.size
+            return next.try_as::[UInt[8]]().ok().value_or(0).to_be_bytes()
+        case Ok(None):
+            return b"\x00"
+        case Err(LiteralReadError.InvalidSize):
+            return b"\xff"
+        case Err(LiteralReadError.TooLarge):
+            return b"\xfe"
+        case _:
+            return b"\xfd"
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    assert encode_Indexed(Indexed(1, 126)) == Some(b"\xfe")
+    assert encode_Indexed(Indexed(1, 127)) == Some(b"\xff\x00")
+    assert scan_Indexed(b"\xff\x80\x00!") == Ok(Some((Indexed(1, 127), 3)))
+    assert scan_Resize(b"\x3f\x9a\x0a") == Ok(Some((Resize(1, 1337), 3)))
+    assert scan_Literal(b"\x81ab") == Ok(Some((Literal(1, 1, b"a"), 2)))
+    assert scan_Literal(b"\xff") == Ok(None)
+    assert scan_Literal(b"\xff", 0, 1) == Err(LiteralReadError.TooLarge)
+    # Largest length that still fits together with the eleven-byte header.
+    val tail = b"\xfe\xff\xff\xff\xff\xff\xff\xff\x01"
+    assert scan_Literal(b"\xff\xf5" + tail) == Ok(None)
+    assert scan_Literal(b"\xff\xf6" + tail) == Err(LiteralReadError.TooLarge)
+    assert scan_Indexed(b"\xff\xf6" + tail) == Ok(Some((Indexed(1, 18446744073709551605), 11)))
+    for i in range(0 as UInt[32], 65536 as UInt[32]):
+        val pair = i.to_be_bytes()[2:]
+        val wide = b"\xff" + pair[:1] + b"\xff\xff\xff\xff\xff\xff\xff\xff" + pair[1:]
+        stdout.write_bytes(index_result(pair) + length_result(pair) + index_result(wide) + length_result(wide))?
+    return Ok(ExitStatus(0))

@@ -19,6 +19,7 @@ struct HeaderProof {
     unsigned extensions;
     std::set<std::size_t> widths;
     unsigned groups=0;
+    bool prefix_integer=false;
     bool counted=false,rest=false,records=false,framed=false,utf8=false;
 };
 
@@ -78,6 +79,9 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         std::size_t group_start=0;
         std::string group_guard;
         unsigned last_mask=0;
+        std::string prefix_guard,prefix_sum,prefix_limit,prefix_field;
+        bool wide_payload=false,full_prefix=false;
+        unsigned digits=0;
         std::size_t pending_bytes=0;
         auto position=[&](std::size_t byte) {
             return std::to_string(byte)+encoded_extra;
@@ -123,7 +127,9 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 auto unsupported=[&] {
                     return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integers, byte arrays, headers, sized Text or Bytes, final @rest Bytes, @count integers or @length records",field.span);
                 };
-                if (opt.prefix_int || opt.until || (groups && (opt.extended || opt.when)) ||
+                if (groups && (opt.extended || opt.when || opt.prefix_int || opt.uleb128))
+                    throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected one variable integer without conditional or extended fields",field.span);
+                if (opt.until ||
                     (opt.rest && (depth || field.type.kind!=TypeKind::Bytes)) || (opt.mask && !opt.when) || !opt.discriminator.empty()) throw unsupported();
                 if (opt.when && (depth || conditions.size()>=(rest?2u:1u) || !segments.empty() || bits%8 ||
                     field.type.type_arguments.size()!=1 || (!field.type.type_arguments.front().is_fixed_integer() &&
@@ -200,29 +206,56 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         continue;
                     }
                 } else arguments+=arg;
-                if (opt.uleb128) {
-                    if (groups || bits%8 || rest || !segments.empty() || !extensions.empty() || !conditions.empty() ||
-                        type.kind!=TypeKind::Unsigned || !type.bits || type.bits>64) throw unsupported();
-                    groups=(type.bits+6)/7;
+                if (opt.uleb128 || opt.prefix_int) {
+                    if ((opt.uleb128 && bits%8) || rest || !segments.empty() || !extensions.empty() ||
+                        !conditions.empty() || type.kind!=TypeKind::Unsigned || !type.bits || type.bits>64)
+                        throw unsupported();
+                    const auto prefix=opt.prefix_int?(1u<<(8-bits%8))-1:0u;
+                    const auto maximum=UINT64_MAX>>(64-type.bits);
+                    const unsigned count=(type.bits+6)/7;
+                    if (prefix>maximum) throw unsupported();
+                    full_prefix=prefix==maximum;
+                    // Otherwise even the largest penultimate partial sum fits.
+                    if (prefix && !full_prefix && maximum-prefix < (UINT64_C(1)<<(7*(count-1)))) throw unsupported();
+                    groups=count+unsigned(opt.prefix_int);
+                    digits=opt.prefix_int?form:form+1;
                     last_mask=(1u<<((type.bits-1)%7+1))-1;
-                    group_start=bits/8;
                     auto value="("+arg+" as UInt[64])";
-                    if (form) group_guard+="    requires "+value+" >= "+std::to_string(UINT64_C(1)<<(7*form))+"\n";
-                    if (form+1<groups)
-                        group_guard+="    requires "+value+" < "+std::to_string(UINT64_C(1)<<(7*(form+1)))+"\n";
+                    std::string read;
+                    if (prefix) {
+                        prefix_field=path+field.name;
+                        auto pos=std::to_string(bits/8),mask=std::to_string(prefix);
+                        auto head="(("+input+"["+pos+"] & "+mask+") as UInt[64])";
+                        prefix_guard="    requires "+head+(form?" == ":" < ")+mask+"\n";
+                        group_guard="    requires "+value+(form?" >= ":" < ")+mask+"\n";
+                        checks+="    ensures ((result["+pos+"] & "+mask+") as UInt[64]) == "+(form?mask:value)+"\n";
+                        if (bits%8==0) field_end(bits/8+1);
+                        bits+=8-bits%8;
+                        read=head;
+                        value="("+value+" - "+mask+")";
+                    }
+                    group_start=bits/8;
+                    if (digits>1) group_guard+="    requires "+value+" >= "+std::to_string(UINT64_C(1)<<(7*(digits-1)))+"\n";
+                    if (digits && digits<count)
+                        group_guard+="    requires "+value+" < "+std::to_string(UINT64_C(1)<<(7*digits))+"\n";
                     // Check each base-128 digit directly against the source
                     // value. Reconstruct raw input independently by addition.
                     std::string sum;
-                    for (unsigned j=0;j<=form;++j) {
+                    for (unsigned j=0;j<digits;++j) {
                         auto pos=std::to_string(bits/8),shift=std::to_string(7*j);
-                        auto extra=j<form?"128":"0";
+                        auto extra=j+1<digits?"128":"0";
                         checks+="    ensures (result["+pos+"] as UInt[64]) == (("+value+" >> "+shift+") & 127) + "+extra+"\n";
                         if (j) sum+=" + ";
                         sum+="((("+input+"["+pos+"] as UInt[64]) - "+extra+") << "+shift+")";
                         bits+=8;
                         field_end(bits/8);
                     }
-                    auto read="("+sum+").try_as::["+type.display()+"]().ok().value_or(0)";
+                    if (prefix && digits && (digits==count || full_prefix)) {
+                        prefix_sum="("+sum+")";
+                        prefix_limit=std::to_string(maximum-prefix);
+                    }
+                    if (digits) read=prefix?read+" + ("+sum+")":sum;
+                    read="("+read+").try_as::["+type.display()+"]().ok().value_or(0)";
                     raw_arguments+=read;
                     sizes[path+field.name]={arg,read,type.bits};
                     continue;
@@ -371,7 +404,13 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                             if (source==sizes.end()) throw unsupported();
                             const auto& field_size=source->second;
                             if (!field_size.width) throw unsupported();
-                            if (field_size.width>32) raw_layout=false;
+                            if (field_size.width>32) {
+                                if (path+key==prefix_field && scale==1 && !n.offset && n.other.empty() &&
+                                    !depth && i+1==record.fields.size() && segments.empty() &&
+                                    type.kind==TypeKind::Bytes)
+                                    wide_payload=true;
+                                else raw_layout=false;
+                            }
                             // A contract must never multiply before checking
                             // that the whole field domain fits in UInt[64].
                             if (scale!=1 && (field_size.width>32 ||
@@ -488,12 +527,16 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: count needs an arbitrary-input proof",decl.span);
         if (!extensions.empty() && !raw_layout)
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: extension needs an arbitrary-input proof",decl.span);
-        if (groups && !raw_layout) throw Diagnostic("E_PROOF_UNKNOWN","not proved: ULEB128 needs an arbitrary-input proof",decl.span);
+        if (groups && !raw_layout) throw Diagnostic("E_PROOF_UNKNOWN","not proved: variable integer needs an arbitrary-input proof",decl.span);
         proof.groups=groups;
+        proof.prefix_integer=!prefix_guard.empty();
         std::string encoding_case=group_guard;
         std::string guards;
         for (const auto& c:conditions) guards+=c.guard;
         auto root_for=[&](std::string label,const std::string& clauses,bool raw=false,bool indexed=false) {
+            // If all value bits fit the prefix, the encoder can only
+            // emit the inline form or a single zero continuation.
+            if (!raw && full_prefix && form>1) return;
             const auto source="function verify_header("+(raw?input+": Bytes"+
                 (rest?", "+offset+": UInt[64], "+extent+": UInt[64], "+budget+": UInt[64]":""):parameters)+
                 (indexed?", "+index+": UInt[64]":"")+") -> Bytes:\n"+
@@ -529,7 +572,13 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         std::stable_sort(encoding_order.begin(),encoding_order.end(),
                          [](const auto& a,const auto& b){return a.depth<b.depth;});
         std::string requires_size;
+        // A canonical tenth continuation requires at least 2^63
+        // payload bytes. Check rejection without assuming a mismatch.
+        const bool oversized=wide_payload && digits==10;
+        if (oversized)
+            root_for("unrepresentable payload","    ensures "+encode+" == None\n    return b\"\"\n");
         for (const auto& part:encoding_order) {
+            if (oversized) break;
             if (!part.minimum.empty()) {
                 root_for(part.name+" length underflow",requires_size+
                     "    requires "+part.declared+" < "+part.minimum+"\n    ensures "+encode+
@@ -541,8 +590,11 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                      " == None\n    return b\"\"\n");
             requires_size+="    requires "+part.valid+"\n";
         }
+        if (wide_payload)
+            requires_size+="    requires "+segments.front().body+" <= "+std::to_string(INT64_MAX-1-bits/8)+"\n";
         // Each obligation checks its own output length under the same input contract.
         auto add=[&](std::string label,const std::string& postconditions,std::string extra="") {
+            if (oversized) return;
             root_for(label,requires_size+extra+"    ensures result.byte_length() == "+size+"\n"+
                      postconditions+"    return "+encode+".value_or(b\"\")\n");
         };
@@ -670,21 +722,33 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 }
                 scan("short header at byte "+offset,short_input,"Ok(None)");
                 begin=limit;
-                if (groups && limit>group_start && limit<=group_start+form+1) {
+                if (proof.prefix_integer && limit==group_start)
+                    matched+="    requires "+available+" >= "+stop+"\n"+prefix_guard;
+                if (groups && limit>group_start && limit<=group_start+digits) {
                     const auto digit=limit-group_start-1;
                     const auto octet="("+input+"["+offset+"] as UInt[64])";
                     matched+="    requires "+available+" >= "+stop+"\n";
-                    if (digit<form) matched+="    requires "+octet+" >= 128\n";
-                    else {
+                    if (digit+1<digits) {
+                        matched+="    requires "+octet+" >= 128\n";
+                        if (full_prefix) {
+                            scan("early prefix overflow",matched+"    requires "+octet+" > 128\n",
+                                 "Err("+name+"ReadError.InvalidSize)");
+                            matched+="    requires "+octet+" == 128\n";
+                        }
+                    } else {
                         auto bad="Err("+name+"ReadError.InvalidSize)";
-                        if (digit) {
+                        if (digit && !proof.prefix_integer) {
                             scan("nonminimal ULEB128",matched+"    requires "+octet+" == 0\n",bad);
                             matched+="    requires "+octet+" > 0\n";
                         }
-                        auto max=std::to_string(digit+1==groups?last_mask:127);
-                        if (digit+1==groups)
-                            scan("ULEB128 overflow",matched+"    requires "+octet+" > "+max+"\n",bad);
+                        auto max=std::to_string(form+1==groups?last_mask:127);
+                        if (form+1==groups)
+                            scan("continuation overflow",matched+"    requires "+octet+" > "+max+"\n",bad);
                         matched+="    requires "+octet+" <= "+max+"\n";
+                        if (!prefix_sum.empty()) {
+                            scan("prefix addition overflow",matched+"    requires "+prefix_sum+" > "+prefix_limit+"\n",bad);
+                            matched+="    requires "+prefix_sum+" <= "+prefix_limit+"\n";
+                        }
                     }
                 }
                 // Read the tag only when its byte exists. Validate the numeric
@@ -717,6 +781,14 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     scan("invalid declared size at "+end,check+" < "+boundary.minimum+"\n",
                          "Err("+name+"ReadError.InvalidSize)");
                     complete=check+" >= "+boundary.minimum+"\n";
+                }
+                // Check the cursor budget before forming cursor + size.
+                // A long, nonminimal wire form can still denote a small body.
+                if (wide_payload && digits==10) {
+                    auto check=complete+"    requires "+boundary.declared;
+                    auto limit=std::to_string(UINT64_MAX-bits/8);
+                    scan("payload cursor overflow",check+" > "+limit+"\n","Err("+name+"ReadError.TooLarge)");
+                    complete=check+" <= "+limit+"\n";
                 }
                 const auto& next=boundary.end;
                 scan("incomplete input at "+end,complete+"    requires "+next+" > "+available+"\n","Ok(None)");
@@ -801,7 +873,7 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
     if (!proof || (!proof->conditional && !proof->extensions && !proof->groups)) return proof;
     auto prefix=[&](unsigned form,unsigned presence) {
         std::string label;
-        if (proof->groups) label="ULEB128 width "+std::to_string(form+1)+": ";
+        if (proof->groups) label=std::string(proof->prefix_integer?"prefix integer width ":"ULEB128 width ")+std::to_string(form+1)+": ";
         for (unsigned i=0;i<proof->extensions;++i,form/=3)
             label+=form%3==0?"inline: ":form%3==1?"short extension: ":"long extension: ";
         for (unsigned i=0;i<proof->conditional;++i) label+=(presence & (1u<<i))?"present: ":"absent: ";
