@@ -34,9 +34,65 @@ function check_boundaries() -> Result[Unit]:
             assert src.calls == 4
     return Ok(())
 
+function check_lengths() -> Result[Unit]:
+    var src = Feed([b"\x00\x00\x00\x01a"])
+    var rows = reader.LengthPrefixed()
+    assert rows.read(inout src)? == Some(b"a")
+    assert rows.read(inout src)? == None
+    assert reader.LengthPrefixed.try_create(width = 0).is_err()
+    assert reader.LengthPrefixed.try_create(width = 9).is_err()
+    val data = b"\x00\x03a\x00b\x00\x00\x00\x01\xff"
+    for i in range(0 as UInt[64], data.byte_length() + 1):
+        for j in range(i, data.byte_length() + 1):
+            var source = Feed([data[:i], data[i:j], data[j:]])
+            var frames = reader.LengthPrefixed(width = 2, max_bytes = 3)
+            assert frames.read(inout source)? == Some(b"a\x00b")
+            assert frames.read(inout source)? == Some(b"")
+            assert frames.read(inout source)? == Some(b"\xff")
+            assert frames.read(inout source)? == None
+            assert frames.read(inout source)? == None
+            assert source.calls == 4
+    for width in range(1 as UInt[64], 9 as UInt[64]):
+        val n: UInt[64] = 3
+        var big = Feed([n.to_be_bytes()[8 - width:], b"abc"])
+        var little = Feed([n.to_le_bytes()[:width], b"abc"])
+        var be = reader.LengthPrefixed(width)
+        var le = reader.LengthPrefixed(width, little_endian = true)
+        assert be.read(inout big)? == Some(b"abc")
+        assert le.read(inout little)? == Some(b"abc")
+    for failure in [2, 3]:
+        var source = Feed([b"\x00", b"\x03a", b"bc\x00\x00"], fail_at = failure)
+        var frames = reader.LengthPrefixed(2)
+        assert frames.read(inout source) == Err(RecordError::[Text].Read("again"))
+        assert frames.read(inout source)? == Some(b"abc")
+        assert frames.take_buffered() == b"\x00\x00"
+        assert frames.read(inout source)? == None
+    for tail in [b"\x00", b"\x00\x03", b"\x00\x03ab"]:
+        var source = Feed([tail])
+        var frames = reader.LengthPrefixed(2)
+        assert frames.read(inout source) == Err(RecordError::[Text].Incomplete)
+        assert frames.read(inout source) == Err(RecordError::[Text].Incomplete)
+        assert source.calls == 2
+        assert frames.take_buffered() == tail
+        assert frames.read(inout source)? == None
+    val huge = b"\xff\xff\xff\xff\xff\xff\xff\xff"
+    var bounded = reader.LengthPrefixed(width = 8, max_bytes = 2048)
+    var bad = Feed([huge + b"ab", b"unused"])
+    assert bounded.read(inout bad) == Err(RecordError::[Text].TooLong)
+    assert bounded.read(inout bad) == Err(RecordError::[Text].TooLong)
+    assert bad.calls == 1
+    assert bounded.take_buffered() == huge + b"ab"
+    var zero = reader.LengthPrefixed(width = 1, max_bytes = 0)
+    var singles = Feed([b"\x00", b"\x01a"])
+    assert zero.read(inout singles)? == Some(b"")
+    assert singles.calls == 1
+    assert zero.read(inout singles) == Err(RecordError::[Text].TooLong)
+    return Ok(())
+
 @entry
 function main() -> Result[Unit]:
     check_boundaries()?
+    check_lengths()?
     assert reader.records(b"") == Err(FrameError.EmptySeparator)
     assert reader.records(b"::", max_bytes = 1) == Err(FrameError.TooLong)
     var src = Feed([b"one\r", b"\ntwo\r\n\r\n", b"tail"], fail_at = 2)

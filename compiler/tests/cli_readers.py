@@ -64,6 +64,24 @@ function main() -> Result[Unit]:
     run([cli, "build", "-O2", *flags, limited, app])
     for command in ([cli, "start", *flags, limited], [cli, "start-jit", *flags, limited], [app]):
         run([*command, binary], out=b"1024\n")
+    # Same drift, now with the length split across two chunks at the boundary.
+    binary.write_bytes((b"\x03\xfe\xff" + b"a" * 1020 + b"\0") * 1024)
+    source.write_text("""from std import reader
+@entry
+function main(args: List[Text]) -> Result[Unit]:
+    var frames = reader.LengthPrefixed(width = 2, max_bytes = 1022)
+    var count = 0
+    with val src = files.chunks(args[0], 1023):
+        while case Some(item) = frames.read(inout src)?:
+            assert item.byte_length() == 1022
+            assert item[0] == 255 and item[1021] == 0
+            count += 1
+    assert count == 1024
+    return Ok(())
+""")
+    run([cli, "build", "-O2", *flags, source, app])
+    for command in ([cli, "start", *flags, source], [cli, "start-jit", *flags, source], [app]):
+        run([*command, binary])
     modes(Path(example).read_text(), [
         (b"name\r\n\nAda\n", 0, b"Columns: name\n1 \n2 Ada\n"),
         (b"", 2, b"", b"Missing header\n"),
