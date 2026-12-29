@@ -188,6 +188,8 @@ syntrel run examples/working/sequences.lsyn first ''
 
 [Структуры, записи и кортежи](../examples/portable/README.md#структуры-записи-и-кортежи) передаются по полям. Например, функция `inspect` возвращает исходные байты в `field_binary`, их количество в `field_bytes`, а число скалярных значений Unicode в `field_scalars`.
 
+В [списке структур](../examples/portable/README.md#списки-структур) каждому элементу соответствует объект. Например, для `List[Sample]` библиотека SamplesCore создаёт `SamplesCore.Item` в Kotlin и `SamplesCoreItem` в Swift.
+
 Для [Result и Option на мобильных платформах](../examples/portable/README.md#result-и-option-на-мобильных-платформах) проверяйте сначала статус выполнения, затем ветку результата. Например, при неверной кодировке функция `decode` успешно возвращает `Err` с позицией повреждённой последовательности.
 
 Команда `syntrel build-aar examples/working/fixed_add.lsyn add MathCore.aar` собирает библиотеку для Android API 24 и выше. [Пример Kotlin](../examples/portable/README.md#приложение-android-на-kotlin) показывает подключение AAR через Gradle и обработку переполнения.

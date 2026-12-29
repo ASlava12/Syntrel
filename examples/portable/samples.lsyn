@@ -1,0 +1,8 @@
+struct Sample:
+    seq: UInt[64]
+    label: Text
+    data: Bytes
+    value: Int[32]
+
+function samples(items: List[Sample]) -> List[Sample]:
+    return items

@@ -112,3 +112,10 @@ function append_row(rows: List[Array[UInt[8], 15]], more: Bool) -> List[Array[UI
         val zero: UInt[8] = 0
         output.append(array.fill(zero, 15))
     return output
+
+struct Groups:
+    rows: List[List[(UInt[8], Text)]]
+    ends: Array[(Bool, Int[32]), 2]
+
+function groups(value: Groups) -> Groups:
+    return value

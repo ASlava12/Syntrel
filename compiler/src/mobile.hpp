@@ -5,7 +5,7 @@
 
 namespace lang::detail {
 std::string java_binding(const NativeEntry&,const std::string&);
-struct ObjcBinding { std::string name,header,body; };
+struct ObjcBinding { std::string name,header,body; std::vector<std::string> items; };
 ObjcBinding objc_binding(const NativeEntry&,const std::string&);
 std::string ios_scalars(const NativeEntry&,const std::string&);
 std::string android_driver(const llvm::Triple&);

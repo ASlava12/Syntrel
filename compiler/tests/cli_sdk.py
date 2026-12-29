@@ -91,7 +91,7 @@ def smoke(root, work):
     for name, digest in metadata["interface_sha256"].items():
         assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
     portable = root / "share/syntrel/examples/portable"
-    for example in ("driver.c", "file_copy.lsyn", "tcp_echo.lsyn", "join_args.lsyn", "portable_tasks.lsyn"):
+    for example in ("driver.c", "samples.lsyn", "file_copy.lsyn", "tcp_echo.lsyn", "join_args.lsyn", "portable_tasks.lsyn"):
         assert (portable / example).is_file()
     for unit in ("tcp.cpp", "tcp_windows.hpp", "files.cpp", "files_windows.hpp", "tasks.cpp", "process_runner.cpp"):
         assert (root / "share/syntrel/compiler/runtime" / unit).is_file()

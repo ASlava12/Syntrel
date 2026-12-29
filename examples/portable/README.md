@@ -100,7 +100,7 @@ if (sum.status == MathCore.OK) println(sum.value)
 python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emulator-5554
 ```
 
-Без `--emulator` тест собирает 25 AAR, проверяет четыре архитектуры
+Без `--emulator` тест собирает 27 AAR, проверяет четыре архитектуры
 в каждом архиве и компилирует Java-клиент без обращения к устройствам.
 Как и в iOS, доступны вычислительные функции без консоли, файлов,
 задач, запуска процессов и TCP. Долгие вызовы выполняйте вне потока UI.
@@ -230,8 +230,47 @@ precondition(result.field_1 == 0)
 данных также распространяются на элементы коллекций.
 
 Коллекция может быть полем структуры, записи или кортежа. Можно
-использовать её в ветке Result или Option. Коллекции структур пока
-требуют вызова через буферы.
+использовать её в ветке Result или Option. Сами структуры тоже могут быть элементами коллекции.
+
+### Списки структур
+
+В [samples.lsyn](samples.lsyn) функция принимает и возвращает `List[Sample]`.
+Соберите библиотеку для нужной платформы из корня проекта.
+
+```sh
+syntrel build-aar examples/portable/samples.lsyn samples SamplesCore.aar
+syntrel build-xcframework examples/portable/samples.lsyn samples SamplesCore.xcframework
+```
+
+В установленном SDK файл находится в `share/syntrel/examples/portable/samples.lsyn`.
+В Kotlin передайте конструктору значения в порядке объявления полей.
+
+```kotlin
+import org.syntrel.SamplesCore
+
+val item = SamplesCore.Item(java.math.BigInteger.TEN, "Kotlin", byteArrayOf(1, 2), 42)
+val result = SamplesCore.evaluate(arrayOf(item))
+check(result.status == SamplesCore.OK)
+check(result.value.single().field_value == 42)
+```
+
+В Swift тип элемента включает имя библиотеки.
+
+```swift
+import Foundation
+import SamplesCore
+
+let item = SamplesCoreItem(10, "Swift", Data([1, 2]), 42)
+let result = SamplesCoreOutcome.evaluate([item])
+precondition(result.status == SamplesCore_OK)
+precondition(result.value?.first?.field_label == "Swift")
+```
+
+Один тип элемента используется повторно во входе и результате. Для разных
+типов генерируются `Item`, `Item2` и далее. Для записей поля идут по имени,
+для кортежей доступны `field_0`, `field_1` и далее. Элемент может содержать
+числа, Bool, Text, Bytes и вложенные структуры с такими полями.
+Если поле самого элемента содержит List или Array, используйте `call`.
 
 ### Вложенные коллекции
 

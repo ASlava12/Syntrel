@@ -98,6 +98,9 @@ NativeEntry slice(const VerifiedModule& module,std::string_view entry,const fs::
             args.insert(args.end(),{wrapper,"-framework","Foundation",
                 "-Wl,-exported_symbol,_OBJC_CLASS_$_"+binding.name,
                 "-Wl,-exported_symbol,_OBJC_METACLASS_$_"+binding.name});
+            for (const auto& item:binding.items)
+                args.insert(args.end(),{"-Wl,-exported_symbol,_OBJC_CLASS_$_"+item,
+                    "-Wl,-exported_symbol,_OBJC_METACLASS_$_"+item});
         }
     }
     args.insert(args.end(),{"-I"+(kit/"include").string(),object.string(),"-o",library.string()});

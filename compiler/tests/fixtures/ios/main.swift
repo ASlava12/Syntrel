@@ -1,3 +1,5 @@
+import GroupsCore
+import SamplesCore
 import AppendCore
 import RepeatCore
 import RowsCore
@@ -25,6 +27,21 @@ import FloatCore
 
 import MixedCore
 import ReadyCore
+
+let groups = GroupsCoreOutcome.evaluate([[], [GroupsCoreItem(255, "last")]],
+                                        [GroupsCoreItem2(true, -1), GroupsCoreItem2(false, 42)])
+precondition(groups.status == GroupsCore_OK && groups.field_rows![0].isEmpty)
+precondition(groups.field_rows![1][0].field_0 == 255 && groups.field_rows![1][0].field_1 == "last")
+precondition(groups.field_ends![0].field_0 && groups.field_ends![1].field_1 == 42)
+
+let sample = SamplesCoreItem(.max, "\u{FEFF}Я😀\0", Data(repeating: 255, count: 5000), .min)
+let samples = SamplesCoreOutcome.evaluate([sample, SamplesCoreItem(0, "", Data(), 42)])
+precondition(samples.status == SamplesCore_OK && samples.value?.count == 2)
+let firstSample = samples.value![0]
+precondition(firstSample.field_seq == .max && firstSample.field_label == sample.field_label)
+precondition(firstSample.field_data == sample.field_data && firstSample.field_value == .min)
+precondition(samples.value![1].field_value == 42 && samples.value![1].field_data.isEmpty)
+precondition(SamplesCoreOutcome.evaluate([]).value?.isEmpty == true)
 
 let fits = RepeatCoreOutcome.evaluate([NSNumber](repeating: 0, count: 50000))
 precondition(fits.status == RepeatCore_OK && fits.value?.count == 8 && fits.value?[7].count == 50000)

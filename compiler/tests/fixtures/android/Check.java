@@ -1,3 +1,5 @@
+import org.syntrel.GroupsCore;
+import org.syntrel.SamplesCore;
 import org.syntrel.AppendCore;
 import org.syntrel.RepeatCore;
 import org.syntrel.RowsCore;
@@ -32,6 +34,29 @@ public class Check {
     }
 
     public static void main(String[] args) {
+        GroupsCore.Item[][] groups = {{}, {new GroupsCore.Item(255, "last")}};
+        GroupsCore.Item2[] ends = {new GroupsCore.Item2(true, -1), new GroupsCore.Item2(false, 42)};
+        GroupsCore.Outcome grouped = GroupsCore.evaluate(groups, ends);
+        check(grouped.status == GroupsCore.OK && grouped.field_rows[0].length == 0);
+        check(grouped.field_rows[1][0].field_0 == 255 && grouped.field_rows[1][0].field_1.equals("last"));
+        check(grouped.field_ends[0].field_0 && grouped.field_ends[1].field_1 == 42);
+        BigInteger seq = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+        SamplesCore.Item sample = new SamplesCore.Item(seq, "\uFEFFЯ😀\0", new byte[5000], Integer.MIN_VALUE);
+        sample.field_data[4999] = -1;
+        SamplesCore.Item blank = new SamplesCore.Item(BigInteger.ZERO, "", new byte[0], 42);
+        SamplesCore.Outcome batchResult = SamplesCore.evaluate(new SamplesCore.Item[]{sample, blank});
+        check(batchResult.status == SamplesCore.OK && batchResult.value.length == 2);
+        SamplesCore.Item firstSample = batchResult.value[0];
+        check(firstSample.field_seq.equals(seq) && firstSample.field_label.equals(sample.field_label));
+        check(Arrays.equals(firstSample.field_data, sample.field_data) && firstSample.field_value == Integer.MIN_VALUE);
+        check(batchResult.value[1].field_value == 42 && batchResult.value[1].field_data.length == 0);
+        check(SamplesCore.evaluate(new SamplesCore.Item[0]).value.length == 0);
+        for (SamplesCore.Item bad : new SamplesCore.Item[]{null,
+                new SamplesCore.Item(seq, "\uD800", new byte[0], 0),
+                new SamplesCore.Item(seq.add(BigInteger.ONE), "", new byte[0], 0)}) {
+            try { SamplesCore.evaluate(new SamplesCore.Item[]{bad}); throw new AssertionError(); }
+            catch (IllegalArgumentException expected) {}
+        }
         RepeatCore.Outcome fits = RepeatCore.evaluate(new int[50000]);
         check(fits.status == RepeatCore.OK && fits.value.length == 8 && fits.value[7].length == 50000);
         RepeatCore.Outcome excess = RepeatCore.evaluate(new int[65536]);
