@@ -243,6 +243,35 @@ function main():
     build(join.replace("if i <", "if i <="), 0)
     run(app, error="E_INDEX")
 
+    shift = """from std import iter
+
+function shift(data: Array[UInt[8], 12], gap: UInt[64]) -> Array[UInt[8], 12]:
+    requires gap <= data.length()
+    ensures iter.all(range(gap), i => result[i] == data[i])
+    ensures iter.all(range(gap, data.length()), i => result[i] == data[i - gap])
+    var out = data
+    for j in range(data.length(), 0, -1):
+        var i = j - 1
+        if i < gap:
+            continue
+        out[i] = out[i - gap]
+    return out
+
+@entry
+function main():
+    var data: Array[UInt[8], 12] = Array(1,2,3,4,5,6,7,8,9,10,11,12)
+    var out = shift(data, 3)
+    assert out[11] == 9
+"""
+    build(shift, 2, "-O2")
+    run(app)
+    forward = shift.replace("for j in range(data.length(), 0, -1):\n        var i = j - 1",
+                            "for i in range(data.length()):")
+    build(forward, 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+    build(forward.replace("gap <= data.length()", "gap >= 6 and gap <= data.length()"), 2)
+    run(app, error="E_PRECONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

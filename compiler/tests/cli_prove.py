@@ -942,6 +942,62 @@ function prefix(source: Array[UInt[8], 12], target: Array[UInt[8], 12], cut: UIn
         check(broken, "prefix", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(changed.replace("12", "65536"), "prefix", "E_PROOF_UNKNOWN")
 
+    # A mutable source still supplies its original cell when no earlier
+    # iteration can have touched the read position. Check every store.
+    consumed = changed.replace("data[1] = 0", "data[i] = 0")
+    check(consumed, "prefix", "PROVED")
+    check(consumed.replace("data[i] = 0", "data[i] = 0\n        data[0] = 0"), "prefix", "PROVED")
+    cross_path = consumed.replace("data[i] = 0", "if i == 0:\n            data[0] = 0")
+    check(cross_path, "prefix", "PROVED")
+    for broken in (cross_path.replace("data[0] = 0", "data[1] = 0"),
+                   consumed.replace("data[i] = 0", "data[1] = 0\n        data[i] = 0"),
+                   consumed.replace("data[i] = 0", "data[i] = 0\n        data[1] = 0"),
+                   consumed.replace("data[i] = 0", "data = target"),
+                   consumed.replace("out[i] = data[i]\n        data[i] = 0", "data[i] = 0\n        out[i] = data[i]")):
+        check(broken, "prefix", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    shift = """from std import iter
+
+function shift(data: Array[UInt[8], 12], gap: UInt[64]) -> Array[UInt[8], 12]:
+    requires gap <= data.length()
+    ensures iter.all(range(gap), i => result[i] == data[i])
+    ensures iter.all(range(gap, data.length()), i => result[i] == data[i - gap])
+    var out = data
+    for j in range(data.length(), 0, -1):
+        var i = j - 1
+        if i < gap:
+            continue
+        out[i] = out[i - gap]
+    return out
+"""
+    check(shift, "shift", "PROVED")
+    check(shift.replace("12", "65536"), "shift", "PROVED")
+    forward = shift.replace("for j in range(data.length(), 0, -1):\n        var i = j - 1",
+                            "for i in range(data.length()):")
+    check(forward, "shift", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(forward.replace("12", "65536"), "shift", "E_PROOF_UNKNOWN")
+    check(forward.replace("gap <= data.length()", "gap >= 6 and gap <= data.length()"), "shift", "PROVED")
+    check(shift.replace("out[i] = out[i - gap]", "out[i] = 0\n        out[i] = out[i - gap]"),
+          "shift", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # Both the reader's upper limit and the writer's lower limit matter.
+    window_copy = """from std import iter
+
+function window(data: Array[UInt[8], 12], gap: UInt[64]) -> Array[UInt[8], 12]:
+    requires gap <= 6
+    ensures iter.all(range(gap), i => result[i] == data[i])
+    ensures iter.all(range(gap, 2 * gap), i => result[i] == data[i - gap])
+    ensures iter.all(range(2 * gap, data.length()), i => result[i] == data[i])
+    var out = data
+    for i in range(data.length()):
+        if i < gap or i >= 2 * gap:
+            continue
+        out[i] = out[i - gap]
+    return out
+"""
+    check(window_copy, "window", "PROVED")
+    check(window_copy.replace("12", "65536").replace("gap <= 6", "gap <= 32768"), "window", "PROVED")
+    check(window_copy.replace("i >= 2 * gap", "i > 2 * gap"), "window", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

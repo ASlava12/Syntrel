@@ -1340,11 +1340,48 @@ class Induction:Ring {
             writes.emplace(s.version,std::move(w));
         }
     }
+    struct LoopArray {
+        Reg id;
+        unsigned original;
+        bool stable;
+    };
+    // read() resolves earlier stores in the current iteration. For a
+    // read of the loop-header version at k, rule out every write to
+    // that cell on a feasible path through an earlier iteration j.
+    bool untouched_on_paths(const Symbol& value,Reg source,const Backedge& reader,
+                            const std::vector<Backedge>& edges,const Poly& count) {
+        auto k=variable(fn.parameters.size());
+        auto j=variable(fn.parameters.size()+1);
+        for (const auto& writer:edges) {
+            auto version=writer.versions.at(source);
+            if (version==value.version) continue;
+            std::vector<Poly> conditions{j,sub(sub(k,j),number(1)),sub(sub(count,k),number(1))};
+            conditions.insert(conditions.end(),reader.conditions->begin(),reader.conditions->end());
+            for (const auto& row:*writer.conditions) conditions.push_back(at_iteration(row,j));
+            while (version!=value.version) {
+                need(fuel);
+                --fuel;
+                auto it=writes.find(version);
+                if (it==writes.end()) return false;
+                const auto& store=it->second;
+                if (store.length || store.index.kind!=Kind::Integer) return false;
+                auto position=store.index.value;
+                if (!stride(position)) return false;
+                auto delta=sub(value.position,at_iteration(store.index.value,j));
+                conditions.push_back(delta);
+                conditions.push_back(sub({},delta));
+                if (!LinearSystem(*this).inconsistent(bounds.constraints,conditions)) return false;
+                conditions.resize(conditions.size()-2);
+                version=store.previous;
+            }
+        }
+        return true;
+    }
     // All writing paths must target the same injective sequence of
     // positions. A path with no store preserves the loop-entry cell.
     std::optional<Write> conditional_copy(Reg id,unsigned original,unsigned before,const Poly& count,
                                          const std::vector<Backedge>& edges,
-                                         const std::map<unsigned,unsigned>& stable) {
+                                         const std::map<unsigned,LoopArray>& arrays) {
         Write w{original,{Kind::Integer,{}},{Kind::Element,{}}};
         w.length=count;
         for (const auto& edge:edges) {
@@ -1365,11 +1402,12 @@ class Induction:Ring {
                 v=prev->second.previous;
             }
             const auto& value=store.element;
-            if ((value.kind!=Kind::Element && value.kind!=Kind::Interval) || value.residue ||
-                !stable.contains(value.version)) return {};
+            if ((value.kind!=Kind::Element && value.kind!=Kind::Interval) || value.residue) return {};
             auto position=value.position;
-            if (!stride(position)) return {};
-            w.paths.push_back({edge.conditions,stable.at(value.version),value.position});
+            if (!stride(position) || !arrays.contains(value.version)) return {};
+            const auto& source=arrays.at(value.version);
+            if (!source.stable && !untouched_on_paths(value,source.id,edge,edges,count)) return {};
+            w.paths.push_back({edge.conditions,source.original,value.position});
         }
         if (w.paths.empty()) return {};
         for (const auto& edge:edges) if (edge.versions.at(id)==before)
@@ -1383,18 +1421,19 @@ class Induction:Ring {
     void summarize_branches(const State& start,const State& before,const std::vector<Backedge>& edges,
                             const Poly& count,State& done) {
         if (edges.empty()) return;
-        std::map<unsigned,unsigned> stable;
+        std::map<unsigned,LoopArray> arrays;
         for (const auto& [id,s]:before) {
             if (s.kind!=Kind::Array) continue;
-            if (std::all_of(edges.begin(),edges.end(),[&](const auto& e){return e.versions.at(id)==s.version;})) {
-                auto original=get(start,id).version;
-                stable.emplace(s.version,original);
-                done.at(id).version=original;
-            }
+            bool stable=std::all_of(edges.begin(),edges.end(),[&](const auto& e){
+                return e.versions.at(id)==s.version;
+            });
+            auto original=get(start,id).version;
+            need(arrays.emplace(s.version,LoopArray{id,original,stable}).second);
+            if (stable) done.at(id).version=original;
         }
         for (auto& [id,s]:done) {
-            if (s.kind!=Kind::Array || stable.contains(get(before,id).version)) continue;
-            auto w=conditional_copy(id,get(start,id).version,get(before,id).version,count,edges,stable);
+            if (s.kind!=Kind::Array || arrays.at(get(before,id).version).stable) continue;
+            auto w=conditional_copy(id,get(start,id).version,get(before,id).version,count,edges,arrays);
             if (w) writes.emplace(s.version,std::move(*w));
         }
     }

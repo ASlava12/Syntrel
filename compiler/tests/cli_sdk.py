@@ -379,6 +379,25 @@ def smoke(root, work):
     assert b"E_POSTCONDITION" in run(cli, "prove", join_src, "join_bytes", status=1).stderr
     assert b"removed: 0" in run(cli, *build_join).stdout
     assert b"E_POSTCONDITION" in run(prefix_app, status=1).stderr
+    shift_lesson = guide.split("### Как сдвинуть байты без потери данных", 1)[1]
+    shift_code, forward_loop = re.findall(r"^```text\n(.*?)^```$", shift_lesson, re.MULTILINE | re.DOTALL)[:2]
+    shift_src = work / "shift.lsyn"
+    prove_shift = ("prove", shift_src, "shift")
+    build_shift = ("build", "--elide-proven", shift_src, prefix_app)
+    shift_src.write_text(shift_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, *prove_shift).stdout
+    assert b"removed: 2" in run(cli, *build_shift).stdout
+    assert not run(prefix_app).stdout
+    forward = shift_code.replace("    for j in range(data.length(), 0, -1):\n        var i = j - 1\n", forward_loop)
+    shift_src.write_text(forward, encoding="utf-8")
+    assert b"E_POSTCONDITION" in run(cli, *prove_shift, status=1).stderr
+    assert b"removed: 0" in run(cli, *build_shift).stdout
+    assert b"E_POSTCONDITION" in run(prefix_app, status=1).stderr
+    disjoint = forward.replace("requires gap <=", "requires gap >= 6 and gap <=")
+    disjoint = disjoint.replace("shift(data, 3)", "shift(data, 6)").replace("out[11] == 9", "out[11] == 6")
+    shift_src.write_text(disjoint, encoding="utf-8")
+    assert b"PROVED" in run(cli, *prove_shift).stdout
+    assert not run(cli, "start", shift_src).stdout
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
