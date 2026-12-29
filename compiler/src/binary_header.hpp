@@ -17,7 +17,8 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                                         const std::optional<std::string>& magic,
                                         const std::vector<hir::EnumDefinition>& enums,
                                         const auto& resolve,const std::string& reader,
-                                        const std::map<std::string,std::uint64_t>& row_widths) {
+                                        const std::map<std::string,std::uint64_t>& row_widths,
+                                        const auto& source_names) {
     if (decl.fields.empty() || !decl.generic_parameters.empty() || !decl.invariants.empty() || decl.noncopyable)
         throw Diagnostic("E_DERIVE","BinaryHeader requires a nonempty plain structure",decl.span);
     decl.binary_layout={"binary_header"};
@@ -92,6 +93,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
               "    cursor += "+width+"\n";
     }
     std::string framing;
+    std::optional<std::pair<std::string,std::string>> deferred_total;
     if (!reader.empty()) {
         // Only infer a bound when every field has a known maximum wire width.
         std::optional<std::size_t> marker;
@@ -764,10 +766,26 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
             extract(v,"("+decoded+").try_as::[UInt["+std::to_string(bits)+"]]().ok()","    ");
             continue;
         }
-        const auto load="data.read_"+order+"_at::["+type.display()+"](cursor)";
+        const auto read_at="data.read_"+order+"_at::["+type.display()+"]";
+        const auto load=read_at+"(cursor)";
         const auto store=".to_"+order+"_bytes()";
         if (!optional) {
-            load_field(v,load,bits/8);
+            // Keep the short straight-line decoder for fixed headers.
+            if (opt.frame_length && std::any_of(options.begin()+i+1,options.end(),[](const auto& later) {
+                return later.when || later.length || later.count || later.uleb128 || later.prefix_int ||
+                       later.extended || later.until || !later.discriminator.empty();
+            })) {
+                // A fixed whole-byte total cannot control later fields.
+                // Reserve its bytes now, preserving budget/truncation order.
+                // Only a successful header needs the value itself.
+                const auto width=std::to_string(bits/8);
+                auto at="position"+id;
+                while (source_names.contains(at)) at+="_";
+                budget(width,"    ");
+                read+="    if "+width+" > data.byte_length() - cursor:\n        return Ok(None)\n"
+                      "    val "+at+" = cursor\n    cursor += "+width+"\n";
+                deferred_total.emplace(v,read_at+"("+at+")");
+            } else load_field(v,load,bits/8);
             part(member+store);
             continue;
         }
@@ -776,6 +794,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         end_optional(member+"?"+store);
     }
     if (free!=8) throw Diagnostic("E_DERIVE","incomplete final packed byte",decl.fields.back().span);
+    if (deferred_total) extract(deferred_total->first,deferred_total->second,"    ");
     read+="    return Ok(Some(("+name+"("+args+"), cursor)))\n";
     const std::string arguments=decl.binary_rest?"data, 0, data.byte_length()":"data";
     read+="function read_"+name+"(borrow data: Bytes) -> "+output+":\n"

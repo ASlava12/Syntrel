@@ -851,7 +851,6 @@ function main():
             for budget in range(len(sample) + 2):
                 for frame in (False, True):
                     expected.extend(envelope_status(sample[:stop], budget, frame))
-    literals = ", ".join('b"' + ''.join(f'\\x{b:02x}' for b in sample) + '"' for sample in samples)
     driver = r'''function outcome(raw: Bytes, budget: UInt[64]) -> Bytes:
     val header = match scan_Envelope(raw, 1, budget):
         case Ok(Some((value, end))):
@@ -889,6 +888,15 @@ function main() -> Result[ExitStatus, ConsoleError]:
                 stdout.write_bytes(outcome(raw[:stop], budget))?
     return Ok(ExitStatus(0))
 '''
-    src.write_text(schema + driver.replace("SAMPLES", literals))
-    subprocess.run([cli, "build", "-O2", src, app], check=True)
-    assert subprocess.check_output([app]) == expected
+    # Reversing just the total field and the decoder's byte order must
+    # preserve the oracle for every cut, offset, budget and error.
+    for little in (False, True):
+        header = schema
+        if little:
+            header = schema.replace("total: UInt[16]", "@little_endian\n    total: UInt[16]")
+            assert header != schema
+        words = [raw[1::-1] + raw[2:] if little else raw for raw in samples]
+        literals = ", ".join('b"' + ''.join(f'\\x{b:02x}' for b in sample) + '"' for sample in words)
+        src.write_text(header + driver.replace("SAMPLES", literals))
+        subprocess.run([cli, "build", "-O2", src, app], check=True)
+        assert subprocess.check_output([app]) == expected

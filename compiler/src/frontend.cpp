@@ -2400,7 +2400,8 @@ public:
                 auto [q,added]=qualifiers.emplace(reader,"<length-prefix>");
                 if (added) unit->imports.push_back({{"std.reader",decl.span},{},{q->second,decl.span}});
             }
-            auto source=binary_header_source(decl,pending.options,pending.magic,out.enums,resolve,reader,row_widths);
+            auto source=binary_header_source(decl,pending.options,pending.magic,out.enums,resolve,reader,
+                                             row_widths,source_names);
             decl.header_layout=std::make_shared<const hir::HeaderLayout>(
                 std::move(pending.options),pending.magic?pending.magic->size():0);
             hir::Program generated;

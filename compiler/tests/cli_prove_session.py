@@ -100,6 +100,9 @@ def exercise(source, name, edits, budget=8 << 20):
                         assert "previous request failed" in text, text
                     if expectation == "reset":
                         assert "cache reset" in text, text
+                if name == "Envelope" and expectation == "partial":
+                    # Rejected headers never decode the total length.
+                    assert "sample::scan_Envelope" not in text and hits >= 86, (summary, text)
                 for detail in details:
                     assert detail in text, (detail, text)
             previous_failed = not stats["ok"]
@@ -220,7 +223,7 @@ function test(x: UInt[16]) -> Bytes:
     edited = nested.replace("total: UInt[16]", "@little_endian\n    total: UInt[16]")
     exercise(src, "Envelope", [
         (nested, "miss"), (nested, "hit"),
-        (edited, "partial", "byte order changed sample::scan_Envelope"),
+        (edited, "partial", "byte order changed sample::encode_Envelope"),
         (edited, "hit"), (nested, "partial"),
         (nested.replace("WIDTH + 1", "WIDTH + 2"), "miss"),
         (nested.replace('b"I"', 'b"XY"'), "E_PROOF_UNKNOWN"),
