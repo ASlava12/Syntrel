@@ -61,8 +61,8 @@ with tempfile.TemporaryDirectory() as work:
 """
     check(inc, "inc", "PROVED", "255 admitted of 256")
     check(inc.replace("x < 255", "x <= 255"), "inc", "E_COUNTEREXAMPLE", "(255): E_OVERFLOW")
-    check(inc.replace("UInt[8]", "Int"), "inc", "E_PROOF_UNKNOWN")
-    check(inc.replace("UInt[8]", "UInt[32]"), "inc", "E_PROOF_UNKNOWN")
+    check(inc.replace("UInt[8]", "Int"), "inc", "PROVED", "affine partitions")
+    check(inc.replace("UInt[8]", "UInt[32]"), "inc", "PROVED", "affine partitions")
     check("""function quotient(x: UInt[8]) -> UInt[8]:
     ensures result <= 8
     return 8 // x
@@ -116,3 +116,82 @@ function helper(x: Int) -> Int:
     check(distance, "distance", "PROVED", "65536 admitted of 65536")
     check(distance.replace("return b - a", "return a - b"), "distance", "E_COUNTEREXAMPLE", "E_OVERFLOW")
     check(distance.replace("UInt[8]", "UInt[9]"), "distance", "E_PROOF_UNKNOWN")
+
+    # Infinite domains and checked machine integers share the affine analysis.
+    wide = inc.replace("UInt[8]", "UInt[64]").replace("255", str(2**64 - 1))
+    check(wide, "inc", "PROVED", "affine partitions")
+    check(wide.replace("x <", "x <="), "inc", "E_COUNTEREXAMPLE", f"({2**64 - 1}): E_OVERFLOW")
+    check("""function negate(x: Int[64]) -> Int[64]:
+    ensures result == result
+    return -x
+""", "negate", "E_COUNTEREXAMPLE", f"({-2**63}): E_OVERFLOW")
+    check("""function cancel(x: Int[32]) -> Int[32]:
+    ensures result == x
+    return (x + 10) - 10
+""", "cancel", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check("""function sum(x: Int, y: Int) -> Int:
+    ensures result - x == y
+    ensures result - y == x
+    return x + y
+""", "sum", "PROVED", "affine partitions")
+    check(f"""function huge(x: Int) -> Int:
+    ensures result != {2*huge+1}
+    return 2 * x + 1
+""", "huge", "E_COUNTEREXAMPLE", f"({huge})")
+    check("""function choose(x: Int, flag: Bool) -> Int:
+    ensures result >= 0
+    var y = 3 * x - 10
+    if flag:
+        y = 12 - x
+    if y < 0:
+        y = 0
+    return y
+""", "choose", "PROVED")
+    check("""function merged(x: Int, flag: Bool) -> Int:
+    ensures result != 100
+    var y = 3 * x
+    if flag:
+        y = 12 - x
+    return y
+""", "merged", "E_COUNTEREXAMPLE", "(-88, true)")
+    for body, reason in [
+        ("return x * x", "nonlinear"),
+        ("return x // 2", "not affine"),
+        ("return x % 2", "not affine"),
+        ("return x + y", "multiple integer inputs"),
+        ("while x > 0:\n        pass\n    return x + 1", "acyclic"),
+        ("return (x * " + str(2**300) + ") * " + str(2**300), "coefficient"),
+    ]:
+        check(f"""function skip(x: Int, y: Int) -> Int:
+    ensures result >= 0
+    {body}
+""", "skip", "E_PROOF_UNKNOWN", reason)
+
+    # All inputs outside this interval fail requires. Python enumeration
+    # supplies an independent oracle for roots of either sign and slope.
+    for slope in (-7, -3, 0, 2, 5):
+        for offset in (-11, 0, 13):
+            for op in ("!=", ">=", "<"):
+                def passes(x):
+                    y = slope * x + offset
+                    return {"!=": y != 0, ">=": y >= 0, "<": y < 0}[op]
+                valid = all(passes(x) for x in range(-4, 8))
+                check(f"""function line(x: Int) -> Int:
+    requires x >= -4 and x <= 7
+    ensures result {op} 0
+    return ({slope}) * x + ({offset})
+""", "line", "PROVED" if valid else "E_COUNTEREXAMPLE")
+    # Check every signed 17-bit input independently, including intermediate
+    # overflow even if the final mathematical result would fit.
+    for factor, bias, limit in [(3, -27, 18000), (-4, 17, 20000), (-2, -2, 32767),
+                                (2, 4, 32767), (5, 0, 13107), (5, 0, 13108)]:
+        safe = True
+        for x in range(-65536, 65536):
+            if -limit <= x <= limit:
+                product = x * factor
+                safe &= -65536 <= product <= 65535 and -65536 <= product + bias <= 65535
+        check(f"""function checked(x: Int[17]) -> Int[17]:
+    requires x >= -{limit} and x <= {limit}
+    ensures result == result
+    return x * ({factor}) + ({bias})
+""", "checked", "PROVED" if safe else "E_COUNTEREXAMPLE")
