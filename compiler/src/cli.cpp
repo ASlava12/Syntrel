@@ -1640,6 +1640,9 @@ public:
                 throw Diagnostic("E_NAME","constant conflicts with binding '"+decl.name+"'",decl.span,
                                  {{"existing binding",binding.span}});
         append(candidate.constants,input.constants);
+        // A temporary script expression must not turn a cell into a retained declaration.
+        candidate.array_lengths.insert(candidate.array_lengths.end(),
+            std::make_move_iterator(input.array_lengths.begin()),std::make_move_iterator(input.array_lengths.end()));
         if (!new_declarations && !input.script_span && !changed) return;
 
         if (library.namespaces) {
@@ -1707,6 +1710,7 @@ public:
             include(combined.method_groups,library.method_groups);
             include(combined.aliases,library.aliases);
             include(combined.constants,library.constants);
+            include(combined.array_lengths,library.array_lengths);
             std::vector<hir::Parameter> retained;
             if (reload) for (const auto& binding:bindings_) {
                 if (binding.alias) {

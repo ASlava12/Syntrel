@@ -361,6 +361,8 @@ struct Program {
     std::vector<MethodGroup> method_groups;
     std::vector<AliasDefinition> aliases;
     std::vector<Constant> constants;
+    // Private compile-time expressions, never exported or offered in completion.
+    std::vector<Constant> array_lengths;
     std::vector<Stmt> script_body;
     std::optional<Span> script_span; // present even for an empty pass statement
     std::shared_ptr<const SourceNamespaces> namespaces;

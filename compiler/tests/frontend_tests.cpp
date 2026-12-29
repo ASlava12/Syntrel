@@ -1488,7 +1488,7 @@ function use_result(a: Array[Result[Int, ConversionError], 1]) -> Result[Int, Co
         {"E_TYPE","function main(a: Array[Int, 1]) -> Int:\n    return a[true]\n"},
         {"E_LIMIT","function main(a: Array[Int, 4294967296]):\n    pass\n"},
         {"E_LIMIT","function main():\n    ignore array.fill(0, 4294967296)\n"},
-        {"E_SYNTAX","function main(a: Array[Int, -1]):\n    pass\n"},
+        {"E_ARGUMENT","function main(a: Array[Int, -1]):\n    pass\n"},
         {"E_INTERFACE","extend Array[Int, 2]:\n    function length(self: Self) -> UInt[64]:\n        return 0 as UInt[64]\n"},
         {"E_MUST_USE","function main(a: Array[Result[Int, ConversionError], 1]):\n    pass\n"},
         {"E_MUST_USE","function main(a: Array[Result[Int, ConversionError], 1]) -> Result[Int, ConversionError]:\n    return a[0]\n"},

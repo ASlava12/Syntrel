@@ -535,6 +535,7 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
         append(program.method_groups,declarations.method_groups);
         append(program.aliases,declarations.aliases);
         append(program.constants,declarations.constants);
+        append(program.array_lengths,declarations.array_lengths);
     }
     program.namespaces=std::move(namespaces);
     return program;

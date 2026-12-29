@@ -483,6 +483,7 @@ bool continues_expression(const Token& token) {
 class Parser {
     compiler_stack::Guard stack_;
     std::optional<Span> map_literal_;
+    std::vector<hir::Constant> array_lengths_;
     std::string file_;
     Limits limits_;
     std::vector<Token> tokens_;
@@ -578,18 +579,30 @@ class Parser {
     Type array_type_tail() {
         auto element=type();
         require(",");
-        if (peek().kind==Kind::Name) {
-            auto result=Type::array(std::move(element),0);
-            result.nominal=path(name()).text; // deferred until type resolution
-            take(","); require("]");
-            return result;
+        auto result=Type::array(std::move(element),0);
+        auto ends=[&](std::size_t n){return peek(n).text=="]" || peek(n).text==",";};
+        // Preserve the literal fast path and the existing module name
+        // diagnostics. Only compound expressions need a private initializer.
+        std::size_t parts=1;
+        if (peek().kind==Kind::Name)
+            while (peek(parts).text=="." && peek(parts+1).kind==Kind::Name) parts+=2;
+        if (peek().kind==Kind::Number && ends(1)) {
+            auto count=get();
+            auto parsed=numeric::parse_integer(count.text,33,span(count));
+            auto extent=parsed.bits.getLimitedValue();
+            if (extent>UINT32_MAX) fail("E_LIMIT","Array length exceeds UInt32 representation",count);
+            result.extent=static_cast<std::uint32_t>(extent);
+        } else if (peek().kind==Kind::Name && !reserved.contains(peek().text) && ends(parts)) {
+            result.nominal=path(name()).text;
+        } else {
+            auto start=peek();
+            auto value=expression().expression;
+            auto at=Span{file_,start.begin,tokens_[pos_-1].end};
+            result.nominal="<Array length "+std::to_string(start.begin)+" in "+file_+">";
+            array_lengths_.push_back({result.nominal,{},std::move(value),std::move(at)});
         }
-        auto count=require(Kind::Number,"expected nonnegative fixed Array length");
-        auto parsed=numeric::parse_integer(count.text,33,span(count));
-        auto extent=parsed.bits.getLimitedValue();
-        if (extent>UINT32_MAX) fail("E_LIMIT","Array length exceeds UInt32 representation",count);
         take(","); require("]");
-        return Type::array(std::move(element),static_cast<std::uint32_t>(extent));
+        return result;
     }
     std::pair<EffectMask,Token> effect_bound() {
         require("[");
@@ -2292,6 +2305,7 @@ public:
                 else out.script_span->end=tokens_[pos_-1].end;
             }
         }
+        out.array_lengths=std::move(array_lengths_);
         // Resolve selected imports after the entire file has been read. The
         // generated calls need the original member name even for an alias.
         std::map<std::string,Import> selected;

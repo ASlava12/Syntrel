@@ -115,7 +115,53 @@ assert longer.row().length() == 5
     run(cli, "build", "-O2", src, binary)
     run(binary)
 
+    # Same source offsets in two files must resolve independently.
+    for module, size in (("left", 2), ("west", 3)):
+        (root / f"{module}.lsyn").write_text(f'''module {module}
+public const W = {size}
+public function zeros() -> Array[Int, W * 2]:
+    return array.fill(0, W * 2)
+''')
+    src.write_text('''import left
+import west
+from west import W as H
+const WIDTH = 3
+const HEIGHT = 2
+type Pixels = Array[UInt[8], WIDTH * HEIGHT]
+function cells(w: Int, h: Int) -> Int:
+    return w * h
+function repeat[T](value: T) -> Array[T, cells(WIDTH, HEIGHT)]:
+    return array.fill(value, WIDTH * HEIGHT)
+val pixels: Pixels = repeat(4 as UInt[8])
+assert pixels.length() == 6
+val empty: Array[Int, WIDTH - 3] = array.fill(0, 0)
+assert empty.length() == 0
+val values = Array::[Int, 1 + 2](1, 2, 3)
+assert values.length() == 3
+val other: Array[Int, (WIDTH + 1) * HEIGHT // 2,] = array.fill(0, 4)
+assert other.length() == 4
+val short: Array[Int, left.W * 2] = left.zeros()
+val longer: Array[Int, H * 2] = west.zeros()
+assert short.length() == 4 and longer.length() == 6
+const PAIR: Array[Int, 2 * 1] = Array::[Int, 1 + 1](1, 2)
+assert PAIR[1] == 2
+type Nested = Array[UInt[8], Array::[Int, 2 * 2](1, 2, 3, 4).length()]
+val nested: Nested = Array(3, 1, 4, 1)
+assert nested.length() == 4
+''')
+    for mode in ("start", "start-jit"):
+        run(cli, mode, src)
+    run(cli, "build", "-O2", src, binary)
+    run(binary)
+
     for code, source in [
+        ("E_ARGUMENT", "type Row = Array[Int, 1 - 2]"),
+        ("E_TYPE", "type Row = Array[Int, 2 < 3]"),
+        ("E_LIMIT", "type Row = Array[Int, 4294967295 + 1]"),
+        ("E_DIVIDE_ZERO", "type Row = Array[Int, 1 // 0]"),
+        ("E_CONST", 'type Row = Array[Int, console.write_line("never")]'),
+        ("E_CONST", "function f(n: Int) -> Array[Int, n + 1]:\n    return Array(1, 2)"),
+        ("E_CONST_CYCLE", "const N = Array::[Int, N + 1](1)"),
         ("E_NAME", "val N = 2\ntype Row = Array[Int, N]"),
         ("E_NAME", "type Row = Array[Int, UNKNOWN]"),
         ("E_VISIBILITY", "import values as v\ntype Row = Array[Int, v.K]"),
@@ -148,6 +194,9 @@ assert longer.row().length() == 5
     ]:
         src.write_text(source + "\n")
         diagnostic = run(cli, "check", src, error=code)
+        assert "<Array length " not in diagnostic, diagnostic
+        if "1 // 0" in source:
+            assert "while evaluating Array length" in diagnostic, diagnostic
         if "C = A" in source:
             for name in "ABC":
                 assert f"constant '{name}' declared here" in diagnostic, diagnostic
@@ -156,6 +205,9 @@ assert longer.row().length() == 5
                    "const K1500 = 5\nassert K0 == 5\n")
     run(cli, "start", src)
     for flags in ([], ["--jit"]):
+        run(cli, "repl", *flags, stdin="const N = 2\ntype Row = Array[Int, N + 1]\n"
+            "val r: Row = Array(1, 2, 3)\n:type r\n:type Array::[Int, 1 + 1](1, 2)\n",
+            output="Array[Int, 3]\nArray[Int, 2]\n")
         run(cli, "repl", *flags, stdin="const W = 3\nval a: Array[Int, W] = array.fill(4, W)\n:type a\n",
             output="Array[Int, 3]\n")
         run(cli, "repl", *flags, stdin='const S = "猫🌳"\nconst N = S.scalar_length()\nN\n', output="2\n")

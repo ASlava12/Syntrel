@@ -1217,6 +1217,10 @@ std::string module_field_key(const std::string& owner,const std::string& field) 
     return "<module-field:"+owner+"."+field+">";
 }
 
+bool array_formula(std::string_view name) {return name.starts_with("<Array length ");}
+std::string constant_label(const Constant& decl) {
+    return array_formula(decl.name)?"Array length":"constant '"+display_symbol(decl.name)+"'";
+}
 std::string constant_key(const std::string& name) {return "<const:"+name+">";}
 // Dependencies reached inside a function are only known after ordinary
 // lexical resolution (a local binding may shadow a module constant).
@@ -1322,7 +1326,8 @@ class TypeResolver {
     const Signatures* active_values_=nullptr;
     const TypeResolver* extent_owner_=nullptr;
     std::string extent_key(const Type& raw,const Span& at) const {
-        auto key=constant_key(namespaces_?namespaces_->lookup(raw.nominal,at):raw.nominal);
+        auto key=constant_key(namespaces_ && !array_formula(raw.nominal)?
+            namespaces_->lookup(raw.nominal,at):raw.nominal);
         if (!(extent_owner_?extent_owner_:this)->constants_.contains(key))
             fail("E_NAME","expected a constant for Array length, found '"+raw.nominal+"'",at);
         return key;
@@ -1334,7 +1339,9 @@ class TypeResolver {
             if (preparing_constant_) throw RequiredDeclaration{key,at};
             resolve_declaration(key,at);
         }
-        return checked_extent(*values.at(key).constant,"Array",at);
+        const auto& declarations=(extent_owner_?extent_owner_:this)->constants_;
+        return checked_extent(*values.at(key).constant,"Array",
+                              array_formula(raw.nominal)?declarations.at(key).span:at);
     }
     const Program& source_program_;
     void finish_constant(Constant& decl);
@@ -1644,7 +1651,7 @@ class TypeResolver {
                             const auto& key=path[i-1].key;
                             auto parent=constants_.find(key);
                             auto description=parent==constants_.end()?"type '"+display_symbol(key)+"'":
-                                "constant '"+display_symbol(parent->second.name)+"'";
+                                constant_label(parent->second);
                             related.push_back({"required by "+description+(skip?" (intermediate dependencies omitted)":""),
                                                *path[i].use,RelatedSpan::Kind::ConstantDependency});
                         }
@@ -1663,9 +1670,12 @@ class TypeResolver {
                     auto entry=constants_.find(key);
                     if (entry!=constants_.end()) {
                         has_constant=true;
-                        sites.push_back({"constant '"+entry->second.name+"' declared here",*at});
+                        sites.push_back({array_formula(entry->second.name)?"Array length computed here":
+                            "constant '"+entry->second.name+"' declared here",*at});
                     } else sites.push_back({"type '"+key+"' declared here",*at});
                 }
+                if (constant && array_formula(constant->name))
+                    fail("E_CONST_CYCLE","cyclic dependency in Array length",*visit.at,std::move(sites));
                 if (has_constant) fail("E_CONST_CYCLE","cyclic constant initializer involving '"+
                     (constant?constant->name:name)+"'",*visit.at,std::move(sites));
                 fail("E_TYPE","recursive by-value nominal type '"+name+"' has no finite representation",*visit.at,
@@ -2767,6 +2777,9 @@ public:
             if (!added) fail("E_NAME","duplicate constant '"+decl.name+"'",decl.span,
                              {{"previous declaration",prior->second.span}});
         }
+        for (const auto& decl:program.array_lengths)
+            if (!constants_.emplace(constant_key(decl.name),decl).second)
+                fail("E_HIR","duplicate array length expression",decl.span);
         if (!constants_.empty()) for (const auto& f:program.functions)
             constant_functions_.emplace(f.name,&f);
         for (const auto& [name,decl]:declarations_) resolve_declaration(name,decl->span);
@@ -2901,6 +2914,8 @@ public:
             constant_values_.swap(out.signatures);
             for (const auto& decl:program.constants) resolve_declaration(constant_key(decl.name),decl.span);
             constant_values_.swap(out.signatures);
+            // Only concrete numeric extents survive normalization.
+            for (const auto& decl:program.array_lengths) out.signatures.erase(constant_key(decl.name));
             prepared_constants_=nullptr;
         }
         out.request(effect_demands,limits_);
@@ -4508,7 +4523,7 @@ public:
             for (auto& note:related)
                 if (note.label==detail::CallTrace::label(false) || note.label==detail::CallTrace::label(true))
                     note.kind=RelatedSpan::Kind::ConstantCall;
-            auto context="while evaluating constant '"+display_symbol(decl.name)+"'";
+            auto context="while evaluating "+constant_label(decl);
             if (!related.empty() && related.back().kind==RelatedSpan::Kind::ConstantCall &&
                 related.back().label==detail::CallTrace::label(false)) {
                 // The outermost call is the initializer itself. Show it once.
