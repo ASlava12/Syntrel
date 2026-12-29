@@ -31,6 +31,12 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    coap = (Path(__file__).resolve().parents[2] / "examples/edge/src/coap.lsyn").read_text()
+    schema = coap[coap.index("@derive(BinaryHeader)"):coap.index("public struct Peer:")]
+    check(schema.replace("0xff", "0xf0"), "Packet", "PROVED", "boundary marker")
+    check(schema.replace("0xff", "0xef"), "Packet", "E_PROOF_UNKNOWN")
+    check(schema.replace("@length(tkl)", "@length(length)"), "Packet", "E_PROOF_UNKNOWN")
+
     nested = (Path(__file__).resolve().parents[2] / "examples/protocol/header_nested.lsyn").read_text()
     check(nested, "packet", "PROVED", "list bounds")
     check(nested.replace("== 17 +", "== 18 +"), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")

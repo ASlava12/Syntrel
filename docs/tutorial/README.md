@@ -2546,6 +2546,26 @@ syntrel prove examples/protocol/standards/dhcpv6.lsyn Message
 [Проверка цикла](../implementation.md#списки-опций-dhcpv6-adr-1017)
 гарантирует, что запись не захватит данные следующего окна.
 
+В CoAP байт `ff` может входить в значение опции. Разберите окно
+`00 01 01 ff ff 78` по схеме `Packet` из Edge. После первых двух байтов
+`01` задаёт опцию длиной один байт. Первый `ff` принадлежит этой опции,
+второй отделяет нагрузку `78`. Если убрать `78` и укоротить окно,
+читатель вернёт `InvalidSize`. Если убрать и разделитель, пакет снова
+корректен по этой схеме.
+
+Чтобы повторить проверку из корня проекта, соберите модуль и зависимости
+WebSocket в одном временном каталоге.
+
+```sh
+dir=$(mktemp -d)
+cp examples/edge/http/websocket/*.lsyn examples/edge/src/coap.lsyn "$dir/"
+syntrel prove "$dir/coap.lsyn" Packet
+```
+
+Строка `boundary marker, payload suffix` означает, что проверены
+[граница списка и остаток окна](../implementation.md#разделитель-опций-coap-adr-1018).
+Размер самого окна по-прежнему задаёт вызывающий код.
+
 Код и длина могут находиться во вложенной записи. Попробуйте
 `syntrel prove examples/edge/http/http2/control.lsyn Packet`.
 В этом примере `@switch(header.kind, ...)` выбирает вариант, а

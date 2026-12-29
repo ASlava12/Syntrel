@@ -2810,11 +2810,13 @@ int main(int argc,char** argv) {
                         return module.function(project.name_for_command(op+type));
                     };
                     header_fold::reader(codec("scan_",fold.parent),codec("scan_",fold.item),
-                                        fold.prefix.empty()?nullptr:&codec("scan_",fold.prefix));
+                                        fold.prefix.empty()?nullptr:&codec("scan_",fold.prefix),fold.marker);
                     header_fold::writer(codec("encode_",fold.parent),codec("encode_",fold.item),
-                                        fold.prefix.empty()?nullptr:&codec("encode_",fold.prefix));
+                                        fold.prefix.empty()?nullptr:&codec("encode_",fold.prefix),fold.marker);
                     std::cout<<"PROVED: BinaryHeader "<<argv[3]<<" ("<<header->bytes
-                             <<" prefix bytes + tagged record list), exact window, strict progress, ordered round trip, "
+                             <<(fold.marker?" prefix bytes + token + option list + payload), boundary marker, payload suffix, ":
+                                             " prefix bytes + tagged record list), ")
+                             <<"exact window, strict progress, ordered round trip, "
                                "within list and byte limits, arbitrary start and read budget and arbitrary input bytes\n";
                     return 0;
                 }

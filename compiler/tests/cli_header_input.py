@@ -138,7 +138,9 @@ function main():
         (modules / file.name).write_bytes(file.read_bytes())
     coap = modules / "coap.lsyn"
     proof = subprocess.check_output([cli, "prove", coap, "Field"])
-    assert b"1, 2, 3, 4 or 5 bytes + payload" in proof and b"canonical extensions and arbitrary input bytes" in proof
+    assert b"1, 2, 3, 4 or 5 bytes + payload" in proof and b"canonical extensions, arbitrary start and read budget and arbitrary input bytes" in proof
+    proof = subprocess.check_output([cli, "prove", coap, "Packet"])
+    assert b"boundary marker, payload suffix, exact window, strict progress, ordered round trip" in proof
     coap.write_bytes(coap.read_bytes() + (Path(__file__).parent / "fixtures/header_coap.lsyn").read_bytes())
     counted = Path(work) / "counted.lsyn"
     counted.write_bytes((Path(__file__).parent / "fixtures/header_counted.lsyn").read_bytes())
@@ -468,6 +470,53 @@ function main():
 """)
     subprocess.run([cli, "build", "-O2", coap, app], check=True)
     subprocess.run([app], check=True)
+
+    # A marker is significant only at an option boundary inside the window.
+    def packet(raw, size, budget):
+        if size > budget:
+            return b"L"
+        if size > len(raw):
+            return b"?"
+        if size < 2 or 2 + (raw[0] & 15) > size:
+            return b"L"
+        cursor = 2 + (raw[0] & 15)
+        count = 0
+        payload = b""
+        while cursor < size:
+            tag = raw[cursor]
+            cursor += 1
+            if tag == 255:
+                payload = raw[cursor:size]
+                if not payload:
+                    return b"I"
+                break
+            for nibble in (tag >> 4, tag & 15):
+                if nibble == 15:
+                    return b"I"
+                width = max(0, nibble - 12)
+                if cursor + width > size:
+                    return b"I"
+                amount = (nibble, 13, 269)[width] + int.from_bytes(raw[cursor:cursor + width], "big")
+                cursor += width
+            cursor += amount
+            if cursor > size:
+                return b"I"
+            count += 1
+        return b"S" + (size + 1).to_bytes(8, "big") + count.to_bytes(8, "big") + payload
+
+    samples = [bytes([0, 1, tag, 255, 0, 255, 1]) for tag in range(256)]
+    samples += [b"\x02\xff\xffx\x01\xff\x00\xff\xffx", b"\x00\x01\xdd\xff\x00" + b"x" * 13 + b"\xffz"]
+    expected = bytearray()
+    for sample in samples:
+        for stop in range(len(sample) + 1):
+            for size in range(len(sample) + 2):
+                for budget in (0, size, 2**64 - 1):
+                    expected.extend(packet(sample[:stop], size, budget))
+    literals = ", ".join('b"' + ''.join(f'\\x{b:02x}' for b in sample) + '"' for sample in samples)
+    coap.write_bytes((examples / "edge/src/coap.lsyn").read_bytes()
+                     + (Path(__file__).parent / "fixtures/header_coap_packet.lsyn").read_bytes().replace(b"SAMPLES", literals.encode()))
+    subprocess.run([cli, "build", "-O2", coap, app], check=True)
+    assert subprocess.check_output([app]) == expected
 
     # Compare every tag and a matrix of partial headers, lengths and budgets.
     def option(raw, budget):

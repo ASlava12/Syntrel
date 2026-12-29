@@ -6,7 +6,7 @@
 namespace lang {
 // Only the prove command adds these private roots. Resolve the real generated
 // calls in the declaring source's namespace, without touching its contents.
-struct RecordFold {std::string parent,item,prefix;};
+struct RecordFold {std::string parent,item,prefix; std::optional<unsigned> marker{};};
 struct HeaderProof {
     std::vector<std::pair<std::string,std::string>> obligations;
     std::size_t bytes;

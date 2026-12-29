@@ -45,7 +45,7 @@ struct Table:
     @rest
     rows: List[Entry]
 )");
-    auto verify=[](const VerifiedModule& m) {
+    std::function<void(const VerifiedModule&)> verify=[](const VerifiedModule& m) {
         header_fold::reader(m.function("scan_Table"),m.function("scan_Entry"),nullptr);
         header_fold::writer(m.function("encode_Table"),m.function("encode_Entry"),nullptr);
     };
@@ -86,6 +86,50 @@ struct Table:
     mutant("encode_Table",[](Instruction& inst){
         if (inst.op!=Op::Less) return false;
         inst.op=Op::LessEqual;
+        return true;
+    });
+    original=compile(R"(@derive(BinaryHeader)
+struct Field:
+    @extended(4, 13, UInt[8], UInt[16], offset)
+    delta: UInt[32]
+    @extended(4, 13, UInt[8], UInt[16], offset)
+    size: UInt[64]
+    @length(size)
+    value: Bytes
+
+# RFC 8323 §4.2, base tokens (no extended token negotiation).
+@derive(BinaryHeader)
+struct Packet:
+    length: UInt[4]
+    tkl: UInt[4]
+    code: UInt[8]
+    @length(tkl)
+    token: Bytes
+    @until(0xff)
+    fields: List[Field]
+    @rest
+    payload: Bytes
+
+)");
+    verify=[](const VerifiedModule& m) {
+        header_fold::reader(m.function("scan_Packet"),m.function("scan_Field"),nullptr,255);
+        header_fold::writer(m.function("encode_Packet"),m.function("encode_Field"),nullptr,255);
+    };
+    verify(original);
+    for (auto name:{"scan_Packet","encode_Packet"})
+        mutant(name,[](Instruction& inst){
+            if (inst.op!=Op::Constant || inst.literal->type!=Type::natural(8) || inst.literal->bits!=255) return false;
+            inst.literal->bits=254;
+            return true;
+        });
+    mutant("scan_Packet",[](Instruction& inst){
+        if (inst.op!=Op::Equal) return false;
+        inst.op=Op::NotEqual;
+        return true;
+    });
+    mutant("encode_Packet",[](Instruction& inst){
+        if (inst.op!=Op::List || inst.operands.size()!=5) return false;
+        std::swap(inst.operands[2],inst.operands[4]);
         return true;
     });
 }

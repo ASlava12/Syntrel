@@ -79,7 +79,19 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         const auto offset=fresh("window_start"),extent=fresh("window_size"),budget=fresh("window_limit");
         // A nested prefix record can start anywhere in the caller's
         // buffer. Model its byte budget independently of available input.
+        // A pair of packed extension tags, followed by the bytes whose
+        // length is supplied by the second tag, can occur anywhere in a list.
+        const bool paired_extensions=[&] {
+            const auto& fields=decl.header_layout->fields;
+            if (decl.header_layout->signature || fields.size()!=3 || !fields[0].extended ||
+                !fields[1].extended || fields[0].extended->bits+fields[1].extended->bits!=8 ||
+                !fields[1].extended->offset || fields[1].extended->large>32) return false;
+            const auto& n=fields[2].length;
+            return decl.fields[2].type.kind==TypeKind::Bytes && n && n.source==decl.fields[1].name &&
+                   !n.offset && n.other.empty() && n.scale==1;
+        }();
         const bool positioned=[&] {
+            if (paired_extensions) return true;
             if (child) return true;
             const auto& fields=decl.header_layout->fields;
             if (decl.header_layout->signature || fields.empty() || rest) return false;
@@ -320,10 +332,11 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     const auto boundary=std::to_string(split);
                     const auto marker=std::to_string(e.tag+(mode==2));
                     const auto mask=std::to_string((1u<<e.bits)-1);
-                    const auto offset=std::to_string(bits/8);
+                    const auto tag_byte=bits/8;
                     const auto shift=std::to_string(8-bits%8-e.bits);
                     auto tag_at=[&](const std::string& data) {
-                        return "(("+data+"["+offset+"] >> "+shift+") & "+mask+")";
+                        auto at=data==input?absolute(tag_byte):std::to_string(tag_byte);
+                        return "(("+data+"["+at+"] >> "+shift+") & "+mask+")";
                     };
                     const auto tag=tag_at(input);
                     const auto value="("+arg+" as UInt[64])";
@@ -351,12 +364,13 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         else if (e.offset)
                             ext.encode+="    requires "+value+" < "+std::to_string(split+(std::uint64_t{1}<<width))+"\n";
                         ext.tag="    requires "+tag+" == "+marker+"\n";
-                        auto read=".read_be_at::[UInt["+std::to_string(width)+"]]("+
-                                  std::to_string(cursor)+").value_or(0) as UInt[64])";
-                        ext.number="("+input+read;
+                        auto read=[&](const std::string& at) {
+                            return ".read_be_at::[UInt["+std::to_string(width)+"]]("+at+").value_or(0) as UInt[64])";
+                        };
+                        ext.number="("+input+read(absolute(cursor));
                         if (e.offset) ext.number="("+ext.number+" + "+base+")";
                         else ext.lower=base;
-                        checks+="    ensures (result"+read+" == "+value+(e.offset?" - "+base:"")+"\n";
+                        checks+="    ensures (result"+read(std::to_string(cursor))+" == "+value+(e.offset?" - "+base:"")+"\n";
                         if (type.bits<width) ext.upper=std::to_string((std::uint64_t{1}<<type.bits)-1);
                         pending_bytes+=width/8;
                         ext.end+=width/8;
@@ -693,7 +707,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 value+", result.byte_length())))\n");
             add("header budget","    ensures scan_"+name+"(result, 0, "+std::to_string(body_at-1)+") == Err("+name+"ReadError.TooLarge)\n");
             for (const auto& part:segments) {
-                if (positioned && !prefix_max) continue;
+                if (positioned && !prefix_max && !paired_extensions) continue;
                 auto positive="    requires "+part.body+" > 0\n";
                 add(part.name+" truncation","    ensures scan_"+name+"(result[:"+part.end+"-1]) == Ok(None)\n",positive);
                 auto list=std::find_if(lists.begin(),lists.end(),[&](const auto& item){return item.field==part.name;});
@@ -775,6 +789,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 }
                 scan("short header at byte "+offset,short_input,"Ok(None)");
                 begin=limit;
+                if (paired_extensions) matched+="    requires "+available+" >= "+stop+"\n";
                 if (proof.prefix_integer && limit==group_start)
                     matched+="    requires "+available+" >= "+stop+"\n"+prefix_guard;
                 if (groups && limit>group_start && limit<=group_start+digits) {
@@ -837,7 +852,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 }
                 // Check the cursor budget before forming cursor + size.
                 // A long, nonminimal wire form can still denote a small body.
-                if (positioned && prefix_max) {
+                if (positioned && (prefix_max || paired_extensions)) {
                     auto check=complete+"    requires "+boundary.declared;
                     auto remaining=budget+" - "+std::to_string(header_size);
                     scan("payload budget",check+" > "+remaining+"\n",large);
@@ -856,7 +871,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     complete=check+" <= "+limit+"\n";
                 }
                 const auto& next=boundary.end;
-                if (!positioned || prefix_max)
+                if (!positioned || prefix_max || paired_extensions)
                     scan("incomplete input at "+end,complete+"    requires "+next+" > "+available+"\n","Ok(None)");
                 complete+="    requires "+next+" <= "+available+"\n";
                 if (!boundary.text_begin.empty()) {
@@ -958,6 +973,9 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
     for (const auto& d:program.structures)
         if (d.name==identity && d.header_layout) {
             if (auto tail=prepare_list_tail(program,d,name,limits)) return tail;
+            if (auto marked=header_fold::prepare_marker(program,d,name,limits,[&](const auto& key,const auto& child) {
+                    return prepare_header_proof(program,key,child,limits);
+                })) return marked;
             if (auto fold=header_fold::prepare(program,d,name,limits)) return fold;
             if (auto records=prepare_bounded_records(program,d,name,limits)) return records;
         }
