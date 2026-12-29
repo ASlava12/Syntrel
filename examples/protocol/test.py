@@ -195,6 +195,24 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert wire.prefix(8388609) == None
     assert wire.length(b"KV2\x00\x00\x00\x00") == Err(wire.Fault.Invalid)
     assert wire.length(b"KV1\xff\xff\xff\xff") == Err(wire.Fault.TooLarge)
+    val packet = wire.prefix(3).value_or(b"") + b"a\x00b"
+    var decoder = wire.Decoder(3)
+    for split in range(0 as UInt[64], packet.byte_length()):
+        assert decoder.push(packet[:split]) == Ok(None)
+        assert decoder.push(packet[split:] + packet) == Ok(Some((b"a\x00b", packet)))
+        assert decoder.is_empty()
+    assert decoder.push(b"KV") == Ok(None)
+    assert decoder.push(b"2") == Err(wire.Fault.Invalid)
+    assert decoder.push(b"1\x00\x00\x00\x04") == Err(wire.Fault.TooLarge)
+    assert decoder.push(packet[2:]) == Ok(Some((b"a\x00b", b"")))
+    val batch = b"!" + wire.prefix(0).value_or(b"") + packet
+    assert decoder.push_at(batch, 1) == Ok(Some((b"", 8 as UInt[64])))
+    assert decoder.push_at(batch, 8) == Ok(Some((b"a\x00b", batch.byte_length())))
+    var large = wire.Decoder(4294967295)
+    assert large.push(b"KV1\x00\x80\x00\x01") == Err(wire.Fault.TooLarge)
+    assert large.is_empty()
+    assert large.push(wire.prefix(wire.LIMIT).value_or(b"")) == Ok(None)
+    assert not large.is_empty() and decoder.is_empty()
     return Ok(ExitStatus(0))
 ''')
     for change in [dict(max_payload=65536), dict(length="int"), dict(extra=True),

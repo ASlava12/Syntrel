@@ -19,6 +19,8 @@ struct Database:
     var prefix: Bytes
     var store: Store
     var dirty: Bool = false
+    # Copy this empty decoder for each new request. Only peers retain fragments.
+    initial_decoder: wire.Decoder = wire.Decoder(1048575)
 
 # Ordinary journals only grow. Checkpoint replacement also changes the header.
 function current(borrow db: Database) -> Bool:
@@ -100,7 +102,7 @@ function stage(inout draft: Store, req: Request) -> Option[Bytes]:
 enum Pending:
     Reading(buffer: reader.FrameBuffer)
     Receiving(decoder: wire.Decoder)
-    Ready(data: Bytes)
+    Ready(data: Bytes, offset: UInt[64])
 
 const TOO_LARGE = b"{\"error\":\"too-large\"}"
 
@@ -114,14 +116,14 @@ function send_reply(borrow server: net.Server, peer: net.Peer, framed: Bool, rep
     val header = wire.prefix(payload.byte_length()).ok_or(net.Error.IoFailure)?
     return server.send_pair(peer, header, payload, close)
 
-function dispatch(borrow server: net.Server, peer: net.Peer, line: Bytes, rest: Bytes, inout pending: Map[UInt[64], Pending], borrow db: Database, inout queue: List[Command]) -> Result[Unit, net.Error]:
+function dispatch(borrow server: net.Server, peer: net.Peer, line: Bytes, data: Bytes, offset: UInt[64], inout pending: Map[UInt[64], Pending], borrow db: Database, inout queue: List[Command]) -> Result[Unit, net.Error]:
     val request = match json.deserialize_bytes::[Request](line, max_depth = 8):
         case Err(_):
             return send_reply(server, peer, db.framed, INVALID, true)
         case Ok(value):
             value
-    if not rest.is_empty():
-        ignore pending.put(peer.id(), Pending.Ready(rest))
+    if offset < data.byte_length():
+        ignore pending.put(peer.id(), Pending.Ready(data, offset))
     # A read may pass an outstanding write only while the committed index
     # still matches the on-disk generation.
     if reading(request) and current(db):
@@ -132,9 +134,11 @@ function dispatch(borrow server: net.Server, peer: net.Peer, line: Bytes, rest: 
 
 function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout pending: Map[UInt[64], Pending], borrow db: Database, inout queue: List[Command]) -> Result[Unit, net.Error]:
     var data = chunk
+    var start: UInt[64] = 0
     val previous = pending.remove(peer.id())
-    if case Some(Pending.Ready(rest)) = previous:
+    if case Some(Pending.Ready(rest, offset)) = previous:
         data = rest
+        start = offset
     if data.is_empty():
         return Ok(())
     if db.framed:
@@ -142,8 +146,8 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
             case Some(Pending.Receiving(saved)):
                 saved
             case _:
-                wire.Decoder(1048575)
-        match decoder.push(data):
+                db.initial_decoder
+        match decoder.push_at(data, start):
             case Err(wire.Fault.Invalid):
                 return send_reply(server, peer, true, INVALID, true)
             case Err(wire.Fault.TooLarge):
@@ -151,21 +155,21 @@ function advance(borrow server: net.Server, peer: net.Peer, chunk: Bytes, inout 
             case Ok(None):
                 ignore pending.put(peer.id(), Pending.Receiving(decoder))
                 return Ok(())
-            case Ok(Some((payload, rest))):
-                return dispatch(server, peer, payload, rest, inout pending, db, inout queue)
+            case Ok(Some((payload, offset))):
+                return dispatch(server, peer, payload, data, offset, inout pending, db, inout queue)
     var buffer = match previous:
         case Some(Pending.Reading(partial)):
             partial
         case _:
             reader.frame_buffer(b"\n", max_bytes = 1048576).map_error(_ => net.Error.IoFailure)?
-    match buffer.push(data):
+    match buffer.push_at(data, start):
         case Err(_):
             return server.send_pair(peer, b"{\"error\":\"too-large\"}", b"\n", true)
         case Ok(None):
             ignore pending.put(peer.id(), Pending.Reading(buffer))
             return Ok(())
-        case Ok(Some((line, rest))):
-            return dispatch(server, peer, line, rest, inout pending, db, inout queue)
+        case Ok(Some((line, offset))):
+            return dispatch(server, peer, line, data, offset, inout pending, db, inout queue)
 
 function network(borrow server: net.Server, event: net.Event, inout pending: Map[UInt[64], Pending], borrow db: Database, inout queue: List[Command]) -> Result[Unit, net.Error]:
     match event:

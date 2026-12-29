@@ -1,5 +1,5 @@
 module wire
-from std.reader import BlockBuffer
+from std.reader import LengthPrefixed, TaggedLengthBuffer, TaggedError
 
 public const HEADER: UInt[64] = 7
 public const LIMIT: UInt[64] = 8388608
@@ -29,31 +29,30 @@ public enum Fault:
     Invalid
     TooLarge
 
+function framing(limit: UInt[64]) -> LengthPrefixed:
+    val cap = if limit < LIMIT:
+        limit
+    else:
+        LIMIT
+    return LengthPrefixed(4, cap)
+
+function frame_fault(reason: TaggedError) -> Fault:
+    match reason:
+        case TaggedError.InvalidMagic:
+            return Fault.Invalid
+        case TaggedError.TooLong:
+            return Fault.TooLarge
+
 public struct Decoder:
     limit: UInt[64] = LIMIT
-    module var head: BlockBuffer = BlockBuffer(HEADER)
-    module var body: Option[BlockBuffer] = None
+    module var frames: TaggedLengthBuffer = framing(limit).tagged(b"KV1")
 
 extend Decoder:
-    ## Return one payload and the unused suffix. Discard decoder on error.
     function push(inout self: Self, chunk: Bytes) -> Result[Option[(Bytes, Bytes)], Fault]:
-        var data = chunk
-        var block = match self.body:
-            case Some(saved):
-                saved
-            case None:
-                match self.head.push(chunk):
-                    case None:
-                        return Ok(None)
-                    case Some((header, rest)):
-                        val size = length(header)?
-                        if size > self.limit:
-                            return Err(Fault.TooLarge)
-                        data = rest
-                        BlockBuffer(size)
-        val result = block.push(data)
-        if result.is_none():
-            self.body = Some(block)
-        else:
-            self.body = None
-        return Ok(result)
+        return self.frames.push(chunk).map_error(frame_fault)
+
+    function push_at(inout self: Self, chunk: Bytes, start: UInt[64] = 0) -> Result[Option[(Bytes, UInt[64])], Fault]:
+        return self.frames.push_at(chunk, start).map_error(frame_fault)
+
+    function is_empty(borrow self: Self) -> Bool:
+        return self.frames.is_empty()

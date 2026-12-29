@@ -78,11 +78,23 @@ def check_framed(app, db, mode=None):
             assert reply(reader) == {"ok": True}
             for _ in range(2):
                 assert reply(reader) == {"value": "KV1\n雪"}
+            conn.sendall(get * 32 + get[:5])
+            for _ in range(32):
+                assert reply(reader) == {"value": "KV1\n雪"}
+            with connect(addr) as (other, second):
+                other.sendall(packet(op="get", key="missing"))
+                assert reply(second) == {"value": None}
+            conn.sendall(get[5:])
+            assert reply(reader) == {"value": "KV1\n雪"}
             if mode is None:
                 for size in (65535, 65536, 1048575):
                     payload = b'{"op":"get","key":"missing"}'.ljust(size)
                     conn.sendall(prefix(size) + payload)
                     assert reply(reader) == {"value": None}
+        with connect(addr) as (conn, reader):
+            conn.sendall(b"KV2")
+            assert reply(reader) == {"error": "invalid"}
+            assert reader.read(1) == b""
         for data, error in [(b"BAD" + prefix(0)[3:], "invalid"), (prefix(0), "invalid"),
                             (prefix(1048576), "too-large"), (prefix(4294967295), "too-large"), (prefix(2) + b"xx", "invalid")]:
             with connect(addr) as (conn, reader):
