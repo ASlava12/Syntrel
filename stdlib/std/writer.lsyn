@@ -1,0 +1,28 @@
+module std.writer
+from std import reader
+
+## Ok accepts all bytes. Err may have accepted a prefix.
+public interface ByteOutput[E]:
+    function write_bytes(inout self: Self, data: Bytes) -> Result[Unit, E]
+
+public struct Stdout:
+    pass
+
+impl ByteOutput[ConsoleError] for Stdout:
+    function write_bytes(inout self: Self, data: Bytes) -> Result[Unit, ConsoleError]:
+        return stdout.write_bytes(data)
+
+public struct Buffer:
+    module var pending: reader.Fragments = reader.Fragments()
+
+impl ByteOutput[Unit] for Buffer:
+    function write_bytes(inout self: Self, data: Bytes) -> Result[Unit, Unit]:
+        self.pending.append(data)
+        return Ok(())
+
+extend Buffer:
+    function byte_length(borrow self: Self) -> UInt[64]:
+        return self.pending.byte_length()
+
+    function drain(inout self: Self) -> Bytes:
+        return self.pending.drain()

@@ -1,5 +1,5 @@
 module std.json
-from std import reader
+from std import reader, writer
 from std.list import sorted_with, contains
 from std.numbers import parse_int, IntParseError
 
@@ -1039,3 +1039,60 @@ public function write_line[T](value: T) -> Result[Unit, LineWriteError]:
     effects [io]
     val line = encode(value)?
     return Ok(stdout.write_line(line)?)
+
+public enum ArrayWriteError[E]:
+    Encoding(error: JsonError)
+    Output(error: E)
+    Closed
+
+public struct ArrayWriter[D, E]:
+    module var sink: D
+    module var started: Bool = false
+    module var closed: Bool = false
+    module var failure: Option[E] = None
+
+## Start an array on stdout. No output until the first write or finish.
+public function array_writer() -> ArrayWriter[writer.Stdout, ConsoleError]:
+    return array_writer_to(writer.Stdout())
+
+## Keep the destination with the array state across writes.
+public function array_writer_to[D: writer.ByteOutput[E], E](sink: D) -> ArrayWriter[D, E]:
+    return ArrayWriter::[D, E](sink)
+
+extend[D, E] ArrayWriter[D, E]:
+    ## Encode before sending the separator. A failed output may be partial.
+    function write[T](inout self: Self, value: T) -> Result[Unit, ArrayWriteError[E]]:
+        if case Some(error) = self.failure:
+            return Err(ArrayWriteError::[E].Output(error))
+        if self.closed:
+            return Err(ArrayWriteError::[E].Closed)
+        val data = encode_bytes(value).map_error(e => ArrayWriteError::[E].Encoding(e))?
+        val prefix = if self.started:
+            b","
+        else:
+            b"["
+        match self.sink.write_bytes(prefix + data):
+            case Err(reason):
+                self.failure = Some(reason)
+                return Err(ArrayWriteError::[E].Output(reason))
+            case Ok(_):
+                self.started = true
+                return Ok(())
+
+    ## Emit the closing bracket once and return the updated destination.
+    function finish(inout self: Self) -> Result[D, ArrayWriteError[E]]:
+        if case Some(error) = self.failure:
+            return Err(ArrayWriteError::[E].Output(error))
+        if self.closed:
+            return Err(ArrayWriteError::[E].Closed)
+        val end = if self.started:
+            b"]"
+        else:
+            b"[]"
+        match self.sink.write_bytes(end):
+            case Err(reason):
+                self.failure = Some(reason)
+                return Err(ArrayWriteError::[E].Output(reason))
+            case Ok(_):
+                self.closed = true
+                return Ok(self.sink)

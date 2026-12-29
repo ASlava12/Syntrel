@@ -1,0 +1,59 @@
+from std import json, writer
+from std.writer import ByteOutput
+
+struct Partial:
+    fail_at: Int
+    var calls: Int = 0
+    var sent: Bytes = b""
+
+impl ByteOutput[Bytes] for Partial:
+    function write_bytes(inout self: Self, data: Bytes) -> Result[Unit, Bytes]:
+        self.calls += 1
+        assert self.calls <= self.fail_at
+        if self.calls == self.fail_at:
+            self.sent = self.sent + data[:1]
+            return Err(self.sent)
+        self.sent = self.sent + data
+        return Ok(())
+
+@entry
+function main() -> Result[Unit]:
+    var empty = json.array_writer_to(writer.Buffer())
+    var zero = empty.finish()?
+    assert zero.byte_length() == 2
+    assert zero.drain() == b"[]"
+    assert zero.byte_length() == 0
+    assert empty.finish() == Err(json.ArrayWriteError::[Unit].Closed)
+    assert empty.write(1) == Err(json.ArrayWriteError::[Unit].Closed)
+
+    var items = json.array_writer_to(writer.Buffer())
+    val invalid = json.ArrayWriteError::[Unit].Encoding(json.JsonError.NonFinite)
+    assert items.write(0.0 / 0.0) == Err(invalid)
+    items.write(7)?
+    assert items.write([0.0 / 0.0]) == Err(invalid)
+    items.write("雪\"\\\n")?
+    items.write([1, 2])?
+    val nothing: Option[Int] = None
+    items.write(nothing)?
+    var bytes = items.finish()?
+    assert bytes.drain() == "[7,\"雪\\\"\\\\\\u000a\",[1,2],null]".encode_utf8()
+    assert items.write(2) == Err(json.ArrayWriteError::[Unit].Closed)
+
+    var first = json.array_writer_to(Partial(1))
+    val opened = json.ArrayWriteError::[Bytes].Output(b"[")
+    assert first.write(7) == Err(opened)
+    assert first.write(8) == Err(opened)
+    assert first.finish() == Err(opened)
+    var middle = json.array_writer_to(Partial(2))
+    middle.write(7)?
+    val partial = json.ArrayWriteError::[Bytes].Output(b"[7,")
+    assert middle.write(8) == Err(partial)
+    assert middle.write(0.0 / 0.0) == Err(partial)
+    assert middle.finish() == Err(partial)
+    var end = json.array_writer_to(Partial(2))
+    end.write(1)?
+    val closing = json.ArrayWriteError::[Bytes].Output(b"[1]")
+    assert end.finish() == Err(closing)
+    assert end.finish() == Err(closing)
+    assert end.write(2) == Err(closing)
+    return Ok(())

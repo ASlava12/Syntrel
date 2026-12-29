@@ -36,6 +36,21 @@ function use_file(path: Text) -> Result[{result}]:
         p = subprocess.run([cli, "check", pure], capture_output=True, text=True, timeout=15)
         assert p.returncode == 1 and "error[E_EFFECT]" in p.stderr and "'io'" in p.stderr, p
 
+    for target in ("array_writer()", "array_writer_to(writer.Buffer())"):
+        pure.write_text(f"""from std import json, writer
+function pack() -> Result[Unit]:
+    effects []
+    var output = json.{target}
+    output.write(1)?
+    output.finish()?
+    return Ok(())
+""")
+        p = subprocess.run([cli, "check", pure], capture_output=True, text=True, timeout=15)
+        if target == "array_writer()":
+            assert p.returncode == 1 and "error[E_EFFECT]" in p.stderr and "'io'" in p.stderr, p
+        else:
+            assert p.returncode == 0, p
+
     array = source.with_name("json_array.lsyn")
     array_app = Path(work) / "array"
     subprocess.run([cli, "build", array, array_app], check=True, timeout=60)
@@ -126,6 +141,23 @@ assert rows[63] == Item("k063", "v63")
     for bad in (data[:-1], data + b"x", b'[{"value":1},]'):
         result = subprocess.run([stream_app], input=bad, capture_output=True, timeout=15)
         assert result.returncode == 1 and not result.stdout and b"Invalid" in result.stderr, result
+
+    writing = source.with_name("json_array_writer.lsyn")
+    writer_app = Path(work) / "array_writer"
+    subprocess.run([cli, "build", "-O2", writing, writer_app], check=True, timeout=60)
+    for command in ([cli, "start", writing], [cli, "start-jit", writing], [writer_app]):
+        subprocess.run(command, cwd=work, check=True, timeout=45)
+
+    pack = source.parents[3] / "examples/protocol/pack_json_lines.lsyn"
+    subprocess.run([cli, "build", "-O2", pack, writer_app], check=True, timeout=60)
+    for count in (0, 1, 10000):
+        expected = [{"value": i} for i in range(count)]
+        data = "\r\n".join(map(json.dumps, expected)).encode()
+        out = subprocess.run([writer_app], input=data, capture_output=True, check=True, timeout=15)
+        assert json.loads(out.stdout) == expected
+    for data, prefix in [(b"!", b""), (b'{"value":7}\n!', b'[{"value":7}')]:
+        out = subprocess.run([writer_app], input=data, capture_output=True, timeout=15)
+        assert out.returncode == 1 and out.stdout == prefix and b"Invalid" in out.stderr, out
 
     lines = source.with_name("json_lines.lsyn")
     row_app = Path(work) / "rows"

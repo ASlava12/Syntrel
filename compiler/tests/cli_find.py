@@ -73,6 +73,11 @@ with tempfile.TemporaryDirectory() as work:
         assert len(records) == 1, records
         return records[0].split("\t")
 
+    output = lookup("std.writer.ByteOutput.write_bytes")
+    assert output[0] == "method" and output[2] == "from std.writer import ByteOutput"
+    assert "Result[Unit, E]" in output[3]
+    assert lookup("std.json.ArrayWriter.write")[0] == "method"
+
     contract = lookup("std.reader.RecordDecoder.push_at")
     assert contract[0] == "method" and contract[2] == "from std.reader import RecordDecoder"
     assert contract[3].startswith("RecordDecoder[T, E]  function push_at(")

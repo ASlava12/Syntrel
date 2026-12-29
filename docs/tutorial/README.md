@@ -4873,6 +4873,35 @@ stdout.write_line(f"{total}")?
 
 При временной ошибке `ArrayStreamError.Read` можно повторить чтение из того же источника. `Invalid` и `TooLong` завершают разбор. Индекс начинается с нуля и равен числу уже выданных элементов. Смещения в элементе отсчитываются от его первого непробельного байта.
 
+### Как собрать JSON-массив из потока записей
+
+Пусть каждый датчик присылает отдельную строку JSON, а получатель ждёт один массив. В [примере преобразования JSON Lines](../../examples/protocol/pack_json_lines.lsyn) тип `Reading` поддерживает и чтение, и запись благодаря `@derive(Deserialize, Serialize)`.
+
+```syntrel
+var input = json.lines::[Reading](max_bytes = 65536)
+var output = json.array_writer()
+with val source = stdin.chunks():
+    for row from input.read(inout source)?:
+        output.write(row)?
+output.finish()?
+```
+
+Метод `write` сам добавляет открывающую скобку перед первым значением и запятые между остальными. Вызовите `finish()` после успешного чтения. Он закроет массив, а при пустом вводе запишет `[]`. Завершающего перевода строки нет.
+
+Если вход повреждён после первой записи, в stdout уже может быть часть массива. Получатель должен проверить, что массив завершён. Когда результат нужен целиком в памяти, используйте `writer.Buffer`.
+
+```syntrel
+from std import json, writer
+
+var output = json.array_writer_to(writer.Buffer())
+output.write(7)?
+output.write(-2)?
+var buffer = output.finish()?
+assert buffer.drain() == b"[7,-2]"
+```
+
+Вариант с буфером сохраняет весь результат и допускается в функциях с `effects []`. Для своего приёмника реализуйте `writer.ByteOutput[E]` с методом `write_bytes(inout self: Self, data: Bytes) -> Result[Unit, E]`. Передайте приёмник в `json.array_writer_to`. Вызов `finish()` вернёт обновлённый приёмник.
+
 ### Как прочитать массив внутри объекта
 
 В [примере со станциями](examples/json_groups.lsyn) каждая станция присылает имя и массив измерений `values`. Для вычисления суммы достаточно одного измерения за раз.
