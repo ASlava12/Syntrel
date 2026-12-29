@@ -541,6 +541,17 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                           " or "+n+" > (~cursor) // "+stride+":\n        return Err("+error+".TooLarge)\n";
                     if (!nested)
                         read+="    if "+n+" > (data.byte_length() - cursor) // "+stride+":\n        return Ok(None)\n";
+                    else if (codec==ty && row_widths.contains(ty)) {
+                        // Fixed rows have no content errors. Skip the loop when
+                        // either budget or input is known to run out first.
+                        // On competing shortfalls keep the original word order.
+                        auto width=std::to_string(row_widths.at(ty));
+                        auto remaining="("+limit+" - (cursor - start))";
+                        read+="    if "+n+" > "+remaining+" // "+width+":\n"
+                              "        if data.byte_length() - cursor >= "+remaining+":\n"
+                              "            return Err("+error+".TooLarge)\n"
+                              "    elif "+n+" > (data.byte_length() - cursor) // "+width+":\n        return Ok(None)\n";
+                    }
                 }
                 read+="    var "+v+": List["+ty+"] = []\n"
                       "    while "+(bounded?"cursor < "+end:v+".length() < "+n)+":\n";

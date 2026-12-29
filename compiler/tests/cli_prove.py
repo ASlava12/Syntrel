@@ -31,6 +31,20 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    counted_rows = """@derive(BinaryHeader)
+struct Row:
+    @little_endian
+    value: UInt[8]
+
+@derive(BinaryHeader)
+struct Table:
+    @count(UInt[8])
+    rows: List[Row]
+"""
+    for bits in (8, 16, 32):
+        check(counted_rows.replace("value: UInt[8]", f"value: UInt[{bits}]"),
+              "Table", "PROVED", "counted record list")
+
     nested_switch = """@derive(BinaryHeader)
 struct Meta:
     channel: UInt[4]
@@ -2095,9 +2109,9 @@ struct Record:
         check(conditional.replace("flags & 8, 8", test), "Record", "PROVED",
               "conditional presence and arbitrary input bytes")
     check(conditional + "    @when(flags, 1)\n    other: Option[UInt[8]]\n",
-          "Record", "E_PROOF_UNKNOWN", "conditional integer or byte array")
+          "Record", "E_PROOF_UNKNOWN", "conditional integer, byte array or fixed record")
     check(conditional.replace("    @when", "    @length(flags)\n    data: Bytes\n    @when"),
-          "Record", "E_PROOF_UNKNOWN", "conditional integer or byte array")
+          "Record", "E_PROOF_UNKNOWN", "conditional integer, byte array or fixed record")
     indexed = """function marker(data: Bytes, other: Bytes) -> UInt[64]:
     requires data.byte_length() >= 2
     requires other.byte_length() >= data.byte_length()

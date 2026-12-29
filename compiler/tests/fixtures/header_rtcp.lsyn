@@ -1,0 +1,48 @@
+
+function outcome(borrow raw: Bytes, budget: UInt[64]) -> Bytes:
+    match scan_Report(raw, 1, budget):
+        case Ok(Some((report, next))):
+            assert encode_Report(report) == Some(raw[1:next])
+            assert report.blocks.length() == (report.common.count as UInt[64])
+            assert report.sender.is_some() == (report.common.kind == 200)
+            return b"S" + next.to_be_bytes()
+        case Ok(None):
+            return b"?"
+        case Err(ReportReadError.TooLarge):
+            return b"L"
+        case _:
+            return b"!"
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var rows = b""
+    for count in range(0 as UInt[8], 32 as UInt[8]):
+        for kind in [200 as UInt[8], 201]:
+            val meta = if kind == 200:
+                b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13"
+            else:
+                b""
+            val words = ((meta.byte_length() + rows.byte_length()) // 4 + 1).try_as::[UInt[16]]().ok().value_or(0)
+            val raw = b"!" + (128 + count).to_be_bytes() + kind.to_be_bytes() + words.to_be_bytes() + b"abcd" + meta + rows
+            val n = raw.byte_length()
+            match scan(raw + b"next", 1):
+                case Ok(Some((report, next))):
+                    assert next == n
+                    assert encode(report) == Ok(raw[1:])
+                    for row in report.blocks:
+                        stdout.write_bytes((row.cumulative_lost as Int[32]).to_be_bytes())?
+                case _:
+                    assert false
+            stdout.write_bytes(outcome(raw + b"next", n - 1))?
+            stdout.write_bytes(outcome(raw[:n - 1], n - 1))?
+            stdout.write_bytes(outcome(raw, n - 2))?
+            if count == 2:
+                for stop in range(1 as UInt[64], n + 1):
+                    for budget in range(0 as UInt[64], n):
+                        stdout.write_bytes(outcome(raw[:stop], budget))?
+        val loss = if count % 2 == 0:
+            b"\x80\x00\x00"
+        else:
+            b"\x7f\xff\xff"
+        rows += b"abcd" + count.to_be_bytes() + loss + b"0123456789abcdef"
+    return Ok(ExitStatus(0))

@@ -865,7 +865,11 @@ class Induction:Ring {
         }
         // Even difference-only premises can imply a sum through a
         // shared variable, e.g. i < n and m >= 0 imply i < n + m.
-        const bool multiple=goal.size()>2u+goal.contains(Monomial{});
+        // Two unequal coefficients may also require projection, e.g.
+        // n == count and n >= 0 imply 24*n >= count.
+        const auto terms=goal.size()-goal.contains(Monomial{});
+        const bool multiple=terms>2 || (terms==2 &&
+            goal.rbegin()->second.abs()!=std::next(goal.rbegin())->second.abs());
         return (!bounds.affine.empty() || !facts.empty() || multiple) &&
                LinearSystem(*this).implies(bounds.constraints,facts,goal);
     }

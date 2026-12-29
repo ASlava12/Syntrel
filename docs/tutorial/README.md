@@ -2301,6 +2301,18 @@ syntrel prove examples/protocol/standards/rtcp.lsyn Sender
 означает `-1`. В метке времени тот же байт входит в беззнаковое слово.
 [Как проверяются знак и расположение полей](../implementation.md#проверка-временных-меток-adr-1001).
 
+Теперь проверьте весь двоичный формат отчёта.
+
+```sh
+syntrel prove examples/protocol/standards/rtcp.lsyn Report
+```
+
+В выводе `8 or 28 bytes + counted record list` указаны два размера
+заголовка. При `common.kind == 200` поле `sender` добавляет 20 байтов.
+Затем `@count(common.count)` задаёт число записей по 24 байта.
+Например, для двух записей [размер отчёта](../implementation.md#проверка-отчётов-rtcp-adr-1011)
+составит 76 байтов с отправителем и 56 без него.
+
 ### Как проверить длину заголовка и тела IPv4
 
 В [модуле IPv4](../../examples/protocol/standards/ipv4.lsyn) поле `ihl`

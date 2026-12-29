@@ -28,7 +28,7 @@ for source, names in {
     "protocol/standards/ipv4": "Header Packet",
     "protocol/standards/ipv6": "Header Packet",
     "protocol/standards/ntp": "Timestamp Header",
-    "protocol/standards/rtcp": "Common Sender Reception",
+    "protocol/standards/rtcp": "Common Sender Reception Report",
     "protocol/standards/socks": "Greeting Selection",
     "protocol/standards/rtp": "Extension",
     "protocol/standards/udp": "Header Datagram",
@@ -39,6 +39,9 @@ for source, names in {
                              ("edge/http/http2/frame", "Header"), ("protocol/header_bench", "Record"),
                              ("protocol/read_frames", "Packet")}:
             assert b"frame boundary, body budget" in result, result
+        if name == "Report":
+            assert b"8 or 28 bytes + counted record list" in result, result
+            assert b"count mismatch, conditional presence" in result, result
         if name == "DhcpOption" or (source.endswith("/control") and name == "Packet"):
             assert b"variant selection, length checks, unknown tag preservation" in result, result
             assert b"arbitrary start and read budget" in result, result
@@ -522,4 +525,44 @@ function main():
     control.write_bytes((http2 / "control.lsyn").read_bytes()
                         + (Path(__file__).parent / "fixtures/header_control.lsyn").read_bytes())
     subprocess.run([cli, "build", "-O2", control, app], check=True)
+    assert subprocess.check_output([app]) == expected
+
+    # Reference the original word-by-word precedence, without a row fast path.
+    def report_status(sender, count, available, budget):
+        pos = 0
+        prefix = [1, 1, 2, 4] + ([4] * 5 if sender else [])
+        for width in prefix:
+            pos += width
+            if pos > budget:
+                return b"L"
+            if pos > available:
+                return b"?"
+        if count > budget - pos:
+            return b"L"
+        for width in [4, 1, 3, 4, 4, 4, 4] * count:
+            pos += width
+            if pos > budget:
+                return b"L"
+            if pos > available:
+                return b"?"
+        return b"S" + (pos + 1).to_bytes(8, "big")
+
+    expected = bytearray()
+    for count in range(32):
+        for sender in (True, False):
+            size = (28 if sender else 8) + count * 24
+            for i in range(count):
+                loss = 2**23 - 1 if i % 2 else -(2**23)
+                expected.extend(loss.to_bytes(4, "big", signed=True))
+            for available, budget in ((size + 4, size), (size - 1, size), (size, size - 1)):
+                expected.extend(report_status(sender, count, available, budget))
+            if count == 2:
+                for available in range(size + 1):
+                    for budget in range(size + 1):
+                        expected.extend(report_status(sender, count, available, budget))
+
+    rtcp = Path(work) / "rtcp.lsyn"
+    rtcp.write_bytes((examples / "protocol/standards/rtcp.lsyn").read_bytes()
+                     + (Path(__file__).parent / "fixtures/header_rtcp.lsyn").read_bytes())
+    subprocess.run([cli, "build", "-O2", rtcp, app], check=True)
     assert subprocess.check_output([app]) == expected

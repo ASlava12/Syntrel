@@ -42,7 +42,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         struct Counted {
             std::string argument,field,prefix,stride;
             std::vector<Word> words;
-            bool records;
+            bool byte_length,rows=false;
         };
         std::optional<Counted> counted;
         std::vector<std::size_t> field_ends;
@@ -50,6 +50,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         struct Conditional {
             std::size_t offset,argument_start,argument_length;
             std::string guard,raw_guard,opposite;
+            std::vector<std::string> raw_cases{};
         };
         std::vector<Conditional> conditions;
         struct Extension {
@@ -127,7 +128,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 const auto& field=record.fields[i];
                 const auto& opt=layout.fields.at(i);
                 auto unsupported=[&] {
-                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integers, byte arrays, headers, sized Text or Bytes, final @rest Bytes, @count integers or @length records",field.span);
+                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integers, byte arrays, headers, sized Text or Bytes, final @rest Bytes, @count lists or @length records",field.span);
                 };
                 if (groups && (opt.extended || opt.when || opt.prefix_int || opt.uleb128))
                     throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected one variable integer without conditional or extended fields",field.span);
@@ -135,8 +136,8 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     (opt.rest && (depth || field.type.kind!=TypeKind::Bytes)) || (opt.mask && !opt.when) || !opt.discriminator.empty()) throw unsupported();
                 if (opt.when && (depth || conditions.size()>=(rest?2u:1u) || !segments.empty() || bits%8 ||
                     field.type.type_arguments.size()!=1 || (!field.type.type_arguments.front().is_fixed_integer() &&
-                    !field.type.type_arguments.front().is_array() && !(rest && field.type.type_arguments.front().kind==TypeKind::Named))))
-                    throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected a conditional integer or byte array before variable data",field.span);
+                    !field.type.type_arguments.front().is_array() && field.type.type_arguments.front().kind!=TypeKind::Named)))
+                    throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected a conditional integer, byte array or fixed record before variable data",field.span);
                 auto type=opt.when?field.type.type_arguments.front():field.type;
                 // Resolve named and computed lengths with the same constant evaluator as HIR.
                 if (type.is_array() && !type.nominal.empty()) {
@@ -167,6 +168,16 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     auto current=present?some:"None";
                     conditions.push_back({field_start,arguments.size(),current.size(),
                         condition(tag->second.argument),condition(tag->second.read),present?"None":some});
+                    // A missing conditional can lie on either side of the tag.
+                    // Give each list induction a separate, nonempty interval.
+                    auto& cases=conditions.back().raw_cases;
+                    if (!present && !opt.mask && tag->second.width && tag->second.width<=64) {
+                        auto pre="    requires "+tag->second.read;
+                        auto n=std::to_string(opt.when->second)+"\n";
+                        if (opt.when->second) cases.push_back(pre+" < "+n);
+                        if (opt.when->second<(UINT64_MAX>>(64-tag->second.width))) cases.push_back(pre+" > "+n);
+                    }
+                    if (cases.empty()) cases.push_back(conditions.back().raw_guard);
                     arguments+=current;
                 };
                 if (type.kind==TypeKind::Named && !opt.length) {
@@ -175,16 +186,29 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     auto nested=std::find_if(program.structures.begin(),program.structures.end(),
                         [&](const auto& item){return item.name==key;});
                     if (nested==program.structures.end() || !nested->header_layout ||
-                        (nested->span.file!=decl.span.file && depth)) throw unsupported();
+                        (nested->span.file!=decl.span.file && record.span.file!=decl.span.file)) throw unsupported();
                     if (opt.when && !present) {
-                        // The opposite encoder case still needs an value for the absent field.
-                        std::string members;
-                        for (const auto& member:nested->fields) {
-                            if (!member.type.is_fixed_integer()) throw unsupported();
-                            if (!members.empty()) members+=", ";
-                            members+=parameter(member.type,member.span);
-                        }
-                        optional(type.nominal+"("+members+")");
+                        // The mismatched encoder still needs an arbitrary value,
+                        // including the fields of nested fixed records.
+                        auto opposite=[&](auto& build,const hir::StructureDefinition& d,unsigned level)->std::string {
+                            if (level>=16) throw unsupported();
+                            std::string members;
+                            for (const auto& member:d.fields) {
+                                if (!members.empty()) members+=", ";
+                                const auto& t=member.type;
+                                if (t.is_fixed_integer()) members+=parameter(t,member.span);
+                                else {
+                                    if (t.kind!=TypeKind::Named || d.span.file!=decl.span.file) throw unsupported();
+                                    auto id=program.namespaces?program.namespaces->lookup(t.nominal,member.span):t.nominal;
+                                    auto found=std::find_if(program.structures.begin(),program.structures.end(),
+                                        [&](const auto& v){return v.name==id;});
+                                    if (found==program.structures.end() || !found->header_layout) throw unsupported();
+                                    members+=t.nominal+"("+build(build,*found,level+1)+")";
+                                }
+                            }
+                            return members;
+                        };
+                        optional(type.nominal+"("+opposite(opposite,*nested,depth+1)+")");
                         raw_arguments+="None";
                         continue;
                     }
@@ -352,7 +376,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     const auto& n=opt.count?opt.count:opt.length;
                     if (opt.count || type.is_list()) {
                         if (depth || !type.is_list() || i+1!=record.fields.size() || inputs>=max_byte_proof_inputs ||
-                            !segments.empty() || !extensions.empty() || !conditions.empty() || n.offset || !n.other.empty() || n.scale!=1)
+                            !segments.empty() || !extensions.empty() || n.offset || !n.other.empty() || n.scale!=1)
                             throw unsupported();
                         const auto& item=type.sequence_element();
                         Counted list{arg,field.name,raw_arguments,"",{},!opt.count};
@@ -364,7 +388,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                                 little?".to_le_bytes()":".to_be_bytes()",stride,t.bits/8});
                             stride+=t.bits/8;
                         };
-                        if (opt.count) word(item,opt.little,"");
+                        if (opt.count && item.kind!=TypeKind::Named) word(item,opt.little,"");
                         else {
                             if (item.kind!=TypeKind::Named || !item.type_arguments.empty()) throw unsupported();
                             const auto key=program.namespaces?program.namespaces->lookup(item.nominal,field.span):item.nominal;
@@ -375,15 +399,16 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                                 !hir::integer_row_width(*row,row->header_layout->fields)) throw unsupported();
                             for (std::size_t j=0;j<row->fields.size();++j)
                                 word(row->fields[j].type,row->header_layout->fields[j].little,"."+row->fields[j].name);
-                            // Even the mismatch case builds the body before comparing lengths.
-                            if (stride>(INT64_MAX-1)/maximum_list_elements) throw unsupported();
+                            // @length builds the body before comparing lengths. @count checks first.
+                            list.rows=true;
+                            if (!opt.count && stride>(INT64_MAX-1)/maximum_list_elements) throw unsupported();
                         }
                         list.stride=std::to_string(stride);
                         counted=std::move(list);
                     }
                     if (type.is_text() && rest) throw unsupported();
                     auto measured=arg+(counted?".length()":".byte_length()");
-                    if (counted && counted->records) measured+=" * "+counted->stride;
+                    if (counted && counted->byte_length) measured+=" * "+counted->stride;
                     std::string length,declared,minimum,raw_minimum;
                     if (bits%8 || ((n.offset || !n.other.empty()) && !n.subtract)) throw unsupported();
                     if (n.bits) {
@@ -450,7 +475,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     if (segments.empty()) body_at=bits/8;
                     auto body=measured;
                     auto begin=position(bits/8),raw_begin=raw_position(bits/8);
-                    auto scale=counted && !counted->records?" * "+counted->stride:"";
+                    auto scale=counted && !counted->byte_length?" * "+counted->stride:"";
                     encoded_extra+=" + "+body+scale;
                     raw_extra+=" + "+(minimum.empty()?raw_declared:"("+raw_declared+" - "+raw_minimum+")")+scale;
                     // Later inline lengths can embed all earlier offsets.
@@ -494,8 +519,9 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         const auto encode="encode_"+name+"("+value+")";
         HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,subtracts,raw_layout,
                           static_cast<unsigned>(conditions.size()),static_cast<unsigned>(extensions.size()),{bits/8}};
-        proof.records=counted && counted->records;
+        proof.records=counted && counted->byte_length;
         proof.counted=counted && !proof.records;
+        proof.counted_rows=proof.counted && counted->rows;
         proof.rest=rest;
         proof.framed=!frame_size.empty() && raw_layout && !counted && conditions.empty() && extensions.empty();
         if (counted && !raw_layout)
@@ -653,8 +679,20 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 if (positioned && !prefix_max) continue;
                 auto positive="    requires "+part.body+" > 0\n";
                 add(part.name+" truncation","    ensures scan_"+name+"(result[:"+part.end+"-1]) == Ok(None)\n",positive);
-                add(part.name+" declared budget","    ensures scan_"+name+"(result[:"+part.begin+
-                    "], 0, "+part.end+"-1) == Err("+name+"ReadError.TooLarge)\n",positive);
+                if (counted && counted->rows && !counted->byte_length && counted->stride!="1") {
+                    // With no body, a short budget can still cover the first
+                    // word. In this case the first missing byte wins.
+                    auto limit=part.body+" * "+counted->stride;
+                    auto first=std::to_string(counted->words.front().bytes);
+                    auto probe="    ensures scan_"+name+"(result[:"+part.begin+"], 0, "+part.end+"-1) == ";
+                    if (counted->words.size()==1)
+                        add(part.name+" first word budget",probe+"Err("+name+"ReadError.TooLarge)\n",
+                            "    requires "+part.body+" == 1\n");
+                    add(part.name+" missing first word",probe+"Ok(None)\n","    requires "+limit+" > "+first+"\n");
+                } else {
+                    add(part.name+" declared budget","    ensures scan_"+name+"(result[:"+part.begin+
+                        "], 0, "+part.end+"-1) == Err("+name+"ReadError.TooLarge)\n",positive);
+                }
                 add(part.name+" budget","    ensures scan_"+name+"(result, 0, "+part.end+
                     "-1) == Err("+name+"ReadError.TooLarge)\n",positive);
             }
@@ -822,12 +860,10 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 end=next;
             }
             if (counted) {
-                // A failed read uses position zero, which cannot equal the
-                // positive header size plus the declared number of bytes.
                 auto decoded=fresh("decoded"),next=fresh("consumed");
                 auto items=decoded+"."+counted->field;
                 auto count=raw_declared;
-                if (counted->records) {
+                if (counted->byte_length) {
                     count="("+raw_declared+" // "+counted->stride+")";
                     if (counted->stride!="1") {
                         auto represented=count+" * "+counted->stride;
@@ -837,19 +873,32 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         complete+="    requires "+represented+" == "+raw_declared+"\n";
                     }
                 }
-                std::string fields;
+                // Prove the row boundary once. Every word is then checked
+                // against an independent constant slice within that row.
+                auto row=fresh("row");
+                auto at=fresh("row_start");
+                auto fields="        val "+at+" = "+std::to_string(body_at)+" + "+index+" * "+counted->stride+"\n"+
+                    "        val "+row+" = "+input+"["+at+":"+at+" + "+counted->stride+"]\n";
                 for (const auto& word:counted->words) {
-                    auto offset=std::to_string(body_at+word.offset)+" + "+index+" * "+counted->stride;
-                    fields+="        assert "+items+"["+index+"]"+word.member+word.write+" == "+input+
-                            "["+offset+":"+offset+" + "+std::to_string(word.bytes)+"]\n";
+                    fields+="        assert "+items+"["+index+"]"+word.member+word.write+" == "+row+
+                            "["+std::to_string(word.offset)+":"+std::to_string(word.offset+word.bytes)+"]\n";
                 }
-                root_for("decoded list",complete+
-                    "    val ("+decoded+", "+next+") = read_"+name+"("+input+").value_or(("+name+"("+raw_args+"), 0))\n"+
+                auto pair=fresh("pair");
+                auto decode=
+                    "    val ("+decoded+", "+next+") = match read_"+name+"("+input+"):\n"+
+                    "        case Some("+pair+"):\n            "+pair+"\n"+
+                    "        case None:\n            assert false\n            return "+input+"\n"+
                     "    assert "+next+" == "+end+"\n"+
                     "    assert "+decoded+" == "+name+"("+counted->prefix+items+")\n"+
                     "    assert "+items+".length() == "+count+"\n"+
                     "    if "+index+" < "+count+":\n"+fields+
-                    "    return "+input+"\n",true,true);
+                    "    return "+input+"\n";
+                if (conditions.empty()) root_for("decoded list",complete+decode,true,true);
+                else {
+                    if (conditions.size()!=1) throw Diagnostic("E_PROOF_UNKNOWN","not proved: multiple list conditions",decl.span);
+                    for (const auto& guard:conditions.front().raw_cases)
+                        root_for("decoded list",complete+guard+decode,true,true);
+                }
             } else if (child) {
                 const auto& source=sizes.at(decl.fields[1].name);
                 paired_reading(*child,form,name,raw_args,source.read,complete,input,offset,budget,end,root_for);
