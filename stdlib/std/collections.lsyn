@@ -273,6 +273,48 @@ function write_index[K, V](inout index: Index[K, V], key: K, value: V, overwrite
     insert_index_at(inout index, pos, i, key, value)
     return None
 
+## Ordered snapshot of a whole index or a half-open interval of keys.
+public struct IndexCursor[K, V]:
+    module pages: List[List[(K, V)]]
+    module position: (UInt[64], UInt[64])
+    module stop: (UInt[64], UInt[64])
+
+# The directory search selects a page whose last key is >= key, except
+# past the final key. Represent that case by the unique end position.
+function index_bound[K, V](borrow index: Index[K, V], key: K) -> (UInt[64], UInt[64]):
+    assert key == key, "Index keys must compare equal to themselves"
+    if index.size == 0:
+        return (0, 0)
+    val pos = page_for(index.pages, key)
+    val page = index.pages[pos]
+    ignore page
+    val i = locate(page, key)
+    if i == page.length():
+        return (pos + 1, 0)
+    return (pos, i)
+
+impl[K, V] Iterator[(K, V)] for IndexCursor[K, V]:
+    function next(self: Self) -> Option[((K, V), Self)]:
+        if self.position >= self.stop:
+            ignore self
+            return None
+        val (pos, i) = self.position
+        val page = self.pages[pos]
+        ignore page
+        val after = if i + 1 == page.length():
+            (pos + 1, 0 as UInt[64])
+        else:
+            (pos, i + 1)
+        return Some((page[i], IndexCursor(self.pages, after, self.stop)))
+
+impl[K, V] Iterable[IndexCursor[K, V]] for IndexCursor[K, V]:
+    function iter(self: Self) -> IndexCursor[K, V]:
+        return self
+
+impl[K, V] Iterable[IndexCursor[K, V]] for Index[K, V]:
+    function iter(self: Self) -> IndexCursor[K, V]:
+        return IndexCursor(self.pages, (0, 0), (self.pages.length(), 0))
+
 extend[K, V] Index[K, V]:
     function length(borrow self: Self) -> UInt[64]:
         return self.size
@@ -284,6 +326,18 @@ extend[K, V] Index[K, V]:
     ## Insert or replace, returning the previous value if present.
     function put(inout self: Self, key: K, value: V) -> Option[V]:
         return write_index(inout self, key, value, true)
+
+    ## Iterate over low <= key < high in ascending order. Reversed bounds yield no rows.
+    function range(borrow self: Self, low: K, high: K) -> IndexCursor[K, V]:
+        return IndexCursor(self.pages, index_bound(self, low), index_bound(self, high))
+
+    ## Iterate from the first key greater than or equal to low.
+    function from_key(borrow self: Self, low: K) -> IndexCursor[K, V]:
+        return IndexCursor(self.pages, index_bound(self, low), (self.pages.length(), 0))
+
+    ## Iterate over keys strictly below high.
+    function before_key(borrow self: Self, high: K) -> IndexCursor[K, V]:
+        return IndexCursor(self.pages, (0, 0), index_bound(self, high))
 
     ## Return an ascending snapshot, independent of later changes.
     function entries(borrow self: Self) -> List[(K, V)]:

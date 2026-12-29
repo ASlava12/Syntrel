@@ -64,6 +64,8 @@ with tempfile.TemporaryDirectory() as work:
                        ("свёртка по ключу", "std.collections.fold_by"),
                        ("aggregate by key", "std.collections.fold_by"),
                        ("validate grouped totals", "std.collections.try_fold_by"),
+                       ("диапазон ключей", "std.collections.Index.range"),
+                       ("ordered index range", "std.collections.Index.range"),
                        ("бинарный поиск", "std.list.binary_search"),
                        ("resolve relative link", "std.uri.resolve")]:
         result = run("find", "--tsv", term).stdout
@@ -91,6 +93,40 @@ with tempfile.TemporaryDirectory() as work:
         assert "E_TYPE" in error and detail in error, error
 
     check((Path(__file__).parent / "fixtures/join_lists.lsyn").read_text())
+    check((Path(__file__).parent / "fixtures/index_cursor.lsyn").read_text())
+    source.write_text("""from std.collections import Index
+var rows: Index[Int, Result[Int, Bool]] = Index()
+ignore rows.put(1, Ok(9))
+for (k, v) in rows.range(0, 3):
+    assert k == 1
+ignore rows
+""")
+    assert "E_MUST_USE" in run("check", source, status=1).stderr
+    # The full directory is larger than any allowed single list of entries.
+    check("""from std.collections import Index
+from std.list import collect_up_to
+from std import iter
+var rows: Index[Int, Int] = Index()
+for i in range(0, 1024):
+    assert rows.insert(i * 2, i)
+var n = 0
+for (k, v) in rows:
+    assert v == n and k == 2 * n
+    n += 1
+assert n == 1024
+assert collect_up_to(rows.from_key(1981), 2) == [(1982, 991), (1984, 992)]
+assert iter.fold(rows.range(255, 512), 0, (a, row) => a + row[1]) == 24512
+""", "--list-elements", "64", "--list-work-bytes", "8388608")
+    # Repeated seeks near the end must not walk the prefix each time.
+    check("""from std.collections import Index
+from std.list import collect_up_to
+var table: Index[Int, Int] = Index()
+for i in range(0, 512):
+    assert table.insert(2 * i, i)
+for j in range(0, 300):
+    val i = 500 + j % 12
+    assert collect_up_to(table.from_key(2 * i - 1), 1) == [(2 * i, i)]
+""", "--list-elements", "64", "--steps", "500000")
     check((Path(__file__).parent / "fixtures/fold_by.lsyn").read_text())
     # No transient 65th entry when inserting into a full page.
     check("""from std.collections import Index

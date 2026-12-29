@@ -1,0 +1,15 @@
+# std.collections.Index.range
+# диапазон ключей обход индекса по порядку ordered index range scan between keys
+
+from std.collections import Index
+from std.list import collect, collect_up_to
+
+var events: Index[Int, Text] = Index()
+assert events.insert(30, "finish")
+assert events.insert(10, "start")
+assert events.insert(20, "work")
+val window = events.range(10, 30)
+assert events.replace(20, "retry")
+assert collect(window) == [(10, "start"), (20, "work")]
+assert collect_up_to(events.from_key(15), 1) == [(20, "retry")]
+assert collect(events.before_key(20)) == [(10, "start")]
