@@ -1493,6 +1493,27 @@ function verify_header(n: UInt[8]) -> UInt[8]:
     check("@derive(BinaryHeader)\nstruct Wide:\n" +
           "".join(f"    x{i}: UInt[8]\n" for i in range(17)),
           "Wide", "E_PROOF_UNKNOWN", "at most 16")
+    nested = """@derive(BinaryHeader)
+@magic(b"Z")
+struct field0:
+    @little_endian
+    size: UInt[16]
+
+@derive(BinaryHeader)
+struct Wire:
+    kind: UInt[8]
+    header: field0
+    @length(header.size)
+    payload: Bytes
+"""
+    check(nested, "Wire", "PROVED", "4 bytes + payload")
+    check(nested.split("    @length")[0], "Wire", "PROVED", "4 bytes)")
+    direct = nested.replace("    header: field0\n", "").replace("header.size", "kind")
+    check(direct, "Wire", "PROVED", "length mismatch")
+    check(direct.replace("@length(kind)", "@length(kind + 1)"), "Wire", "E_PROOF_UNKNOWN")
+    check(direct + "    tail: UInt[8]\n", "Wire", "E_PROOF_UNKNOWN")
+    check(nested.replace("    kind: UInt[8]", "".join(
+        f"    x{i}: UInt[8]\n" for i in range(15)).rstrip()), "Wire", "E_PROOF_UNKNOWN", "at most 16")
     literal = r"""function packet(x: UInt[8]) -> Bytes:
     ensures result[:2] == b"AB"
     return b"AB" + x.to_be_bytes()

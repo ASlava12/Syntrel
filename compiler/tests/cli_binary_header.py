@@ -36,6 +36,10 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([cli, "build", "-O2", pairs, tmp / "pairs"], check=True)
     subprocess.run([tmp / "pairs"], check=True)
     case = tmp / "case.lsyn"
+    # All 256 packed headers against lengths 0..32, including every short prefix.
+    payload = Path(__file__).resolve().parent / "fixtures/header_payload.lsyn"
+    assert b"length mismatch" in subprocess.check_output([cli, "prove", payload, "Wire"])
+    modes(payload)
     modes(Path(__file__).resolve().parent / "fixtures/body_length.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/frame_length.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/header_bounds.lsyn")
@@ -577,8 +581,10 @@ function main() -> Result[ExitStatus, ConsoleError]:
     h2 = struct.pack("!3sBBI", b"\x00\x00\x03", 0, 1, 0x7fffffff) + b"abc"
     frame = examples / "edge/http/http2/frame.lsyn"
     assert b"BinaryHeader Header (9 bytes)" in subprocess.check_output([cli, "prove", frame, "Header"])
-    unsupported = subprocess.run([cli, "prove", frame, "Wire"], capture_output=True)
-    assert unsupported.returncode == 1 and b"E_PROOF_UNKNOWN" in unsupported.stderr
+    wire = subprocess.check_output([cli, "prove", frame, "Wire"])
+    assert b"Wire (9 bytes + payload)" in wire and b"read budget and length mismatch" in wire
+    assert b"Packet (40 bytes + payload)" in subprocess.check_output(
+        [cli, "prove", examples / "protocol/standards/ipv6.lsyn", "Packet"])
     assert b"PROVED" in subprocess.check_output(
         [cli, "prove", examples / "edge/http/http2/check.lsyn", "checked_frame"])
     modes(examples / "edge/http/http2/check.lsyn", h2 + struct.pack("!3sBBI", bytes(3), 4, 0, 0))

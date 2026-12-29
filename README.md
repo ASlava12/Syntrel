@@ -160,6 +160,7 @@ syntrel find --example "удалить дубликаты из списка"
 Для фиксированного заголовка с `@derive(BinaryHeader)` укажите имя структуры.
 Например, `syntrel prove examples/edge/http/http2/frame.lsyn Header`
 проверяет девятибайтовый заголовок HTTP/2. [Что именно проверяется](docs/implementation.md#проверка-формата-по-имени-структуры-adr-982).
+Замените `Header` на `Wire`, чтобы [проверить кадр с телом](docs/implementation.md#проверка-кадра-с-телом-adr-985).
 
 ## Куда дальше
 

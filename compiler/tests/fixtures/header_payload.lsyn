@@ -1,0 +1,30 @@
+@derive(BinaryHeader)
+struct Header:
+    tag: UInt[3]
+    @body_length
+    size: UInt[5]
+
+@derive(BinaryHeader)
+struct Wire:
+    header: Header
+    @length(header.size)
+    payload: Bytes
+
+@entry
+function main():
+    val sample = b"abcdefghijklmnopqrstuvwxyz012345"
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val tag = (i >> 5).try_as::[UInt[3]]().ok().value_or(0)
+        val length = i & 31
+        val size = length.try_as::[UInt[5]]().ok().value_or(0)
+        val header = Header(tag, size)
+        val raw = i.try_as::[UInt[8]]().ok().value_or(0).to_be_bytes() + sample[:length]
+        val packet = Wire(header, sample[:length])
+        assert encode_Wire(packet) == Some(raw)
+        assert scan_Wire(raw + b"!") == Ok(Some((packet, length + 1)))
+        assert scan_Wire(raw, 0, length) == Err(WireReadError.TooLarge)
+        for j in range(0 as UInt[64], 33 as UInt[64]):
+            if j != length:
+                assert encode_Wire(Wire(header, sample[:j])) == None
+            if j <= length:
+                assert scan_Wire(raw[:j]) == Ok(None)

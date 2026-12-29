@@ -591,6 +591,7 @@ def smoke(root, work):
         source = work / (name + ".lsyn")
         source.write_text(code, encoding="utf-8")
         if name == "codec":
+            assert b"Wire (1 byte + payload)" in run(cli, "prove", source, "Wire").stdout
             assert b"BinaryHeader Header (1 byte)" in run(cli, "prove", source, "Header").stdout
         assert b"PROVED" in run(cli, "prove", source, function).stdout
         assert not run(cli, "start", source).stdout

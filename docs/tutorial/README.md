@@ -2051,6 +2051,12 @@ struct Header:
     @body_length
     size: UInt[5]
 
+@derive(BinaryHeader)
+struct Wire:
+    header: Header
+    @length(header.size)
+    payload: Bytes
+
 function packet(tag: UInt[3], body: Bytes) -> Bytes:
     requires body.byte_length() <= 31
     ensures result.byte_length() == body.byte_length() + 1
@@ -2074,6 +2080,12 @@ function main():
 проверит, что при нехватке последнего байта чтение ждёт продолжения,
 а при добавлении `b"!"` останавливается на границе заголовка.
 Длина тела в этой проверке выступает обычным пятибитным числом.
+
+Затем запустите `syntrel prove codec.lsyn Wire`. По `@length(header.size)`
+компилятор проверит [кадр с телом](../implementation.md#проверка-кадра-с-телом-adr-985).
+Например, для `Header(5, 3)` тело `b"abc"` должно восстановиться целиком,
+а при попытке записать `b"ab"` кодировщик должен вернуть `None`.
+Проверка охватывает все размеры от 0 до 31 и все значения тега.
 
 Теперь запустите `syntrel prove codec.lsyn packet`. Первые три условия проверяют
 формат независимо от декодера. Следующее требует, чтобы декодер вернул
