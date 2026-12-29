@@ -1,5 +1,6 @@
 #include "object_targets.hpp"
 #include "find.hpp"
+#include "prove.hpp"
 #include "symbol_display.hpp"
 #include "spelling_hint.hpp"
 #include "method_hints.hpp"
@@ -2397,6 +2398,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
+             <<"  syntrel prove <file> <function>    Check scalar contracts for all inputs\n"
              <<"  syntrel effects <file> [function]\n"
              <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
@@ -2757,13 +2759,14 @@ int main(int argc,char** argv) {
             || (command=="run-component" && argc<5)
             || (command=="component-session" && argc<6)
             || (command=="check" && argc>3)
+            || (command=="prove" && argc!=4)
             || (command=="effects" && argc>4)
             || ((command=="run" || command=="jit") && argc<4)
             || (command=="emit-ir" && argc!=4)
             || (command=="emit-object" && (argc<5 || argc>6))
             || ((emit_process || command=="emit-entry") && (argc<4 || argc>5))
             || (command=="build" && argc!=4)
-            || (!emit_process && !component && command!="check" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
+            || (!emit_process && !component && command!="check" && command!="prove" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
             usage(); return 2;
         }
         path=optional_entry || command=="build"
@@ -2773,6 +2776,11 @@ int main(int argc,char** argv) {
         auto module=hir::compile(functions,{limits.numeric,limits.nesting});
         if (command=="check") {
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
+            return 0;
+        }
+        if (command=="prove") {
+            const auto& f=module.function(project.name_for_command(argv[3]));
+            std::cout<<prove_contracts(module,f)<<" for "<<display_symbol(f.name)<<'\n';
             return 0;
         }
         if (command=="effects") {
