@@ -1,0 +1,12 @@
+# std.collections.group_join_with
+# собрать родительские записи с дочерними строками group join with constructor parent and children
+
+from std.collections import group_join_with
+
+struct Site:
+    domain: Text
+    routes: List[(Text, Text)]
+
+val routes = [("a.test", "/"), ("a.test", "/news")]
+val sites = group_join_with(["a.test", "b.test"], routes, name => name, route => route[0], Site)
+assert sites == Ok([Site("a.test", routes), Site("b.test", [])])

@@ -1,0 +1,37 @@
+from std.collections import group_join, group_join_with, try_group_join_with, JoinError, TryGroupJoinError
+
+function unreachable(parent: Int, rows: List[Int]) -> Int:
+    assert false
+    return parent
+
+function checked(parent: Int, rows: List[Int]) -> Result[UInt[64], Text]:
+    assert parent != 99
+    if rows.length() == 0:
+        return Err("empty")
+    return Ok(rows.length())
+
+function key(n: Int) -> Int:
+    assert n != 99
+    return n
+
+val empty: List[Int] = []
+assert group_join(empty, empty, key, key) == Ok([])
+assert group_join([3], empty, key, key) == Ok([(3, [])])
+assert group_join(empty, [7, 99], key, key) == Err(JoinError.MissingLeft(7, 0))
+assert group_join_with([1, 2, 1, 99], [99], key, key, unreachable) == Err(JoinError.DuplicateLeft(1, 0, 2))
+assert group_join_with([2, 1], [1, 1, 4, 99], key, key, unreachable) == Err(JoinError.MissingLeft(4, 2))
+assert try_group_join_with([99], [99, 2], x => x, y => y, checked) == Err(TryGroupJoinError.Keys(JoinError.MissingLeft(2, 1)))
+assert try_group_join_with([3, 5, 99], [3, 3], x => x, y => y, checked) == Err(TryGroupJoinError.Group(1, "empty"))
+assert try_group_join_with([3, 5], [3, 5, 3], key, key, checked) == Ok([2, 1])
+assert try_group_join_with(empty, empty, key, key, checked) == Ok([])
+
+val parents = [("a", 2), ("a", 0), ("b", 2)]
+val rows = [("a", 2, 9), ("b", 2, 7), ("a", 2, 1), ("b", 2, 7)]
+val groups = group_join(parents, rows, x => x, r => (r[0], r[1]))
+assert groups == Ok([(parents[0], [rows[0], rows[2]]), (parents[1], []), (parents[2], [rows[1], rows[3]])])
+assert rows[0][2] == 9 and parents[1][1] == 0
+val delta = 3
+assert group_join_with([1, 2], [2, 2], key, key, (x, group) => x + delta) == Ok([4, 5])
+val nan = b"nan".parse_float::[Float[64]]().ok().value_or(0.0)
+assert group_join([nan], [1.0], a => a, b => b) == Err(JoinError.InvalidLeft(0))
+assert group_join([1.0], [1.0, nan], a => a, b => b) == Err(JoinError.InvalidRight(1))

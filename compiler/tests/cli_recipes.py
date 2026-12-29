@@ -58,6 +58,9 @@ with tempfile.TemporaryDirectory() as work:
                        ("составной ключ", "std.collections.join_by"),
                        ("combine tables by key", "std.collections.join_with"),
                        ("validate joined rows", "std.collections.try_join_with"),
+                       ("один ко многим", "std.collections.group_join"),
+                       ("group join with constructor", "std.collections.group_join_with"),
+                       ("validate groups after join", "std.collections.try_group_join_with"),
                        ("бинарный поиск", "std.list.binary_search"),
                        ("resolve relative link", "std.uri.resolve")]:
         result = run("find", "--tsv", term).stdout
@@ -85,6 +88,7 @@ with tempfile.TemporaryDirectory() as work:
         assert "E_TYPE" in error and detail in error, error
 
     check((Path(__file__).parent / "fixtures/join_lists.lsyn").read_text())
+    check((Path(__file__).parent / "fixtures/group_join.lsyn").read_text())
     # Cross multiple index page splits with two independent permutations.
     left_ids = [(i * 73 + 19) % 257 for i in range(257)]
     keys = [(i % 7, (i % 5, -i)) for i in left_ids]
@@ -95,6 +99,21 @@ val ordered = {sorted(keys)}
 assert sorted(keys) == ordered
 assert join_with(ordered, keys, a => a, b => b, (a, b) => b) == Ok(ordered)
 """)
+    children = [((i * 31 + 7) % 211, i) for i in range(733)]
+    buckets = {k: [] for k in left_ids}
+    for child in children:
+        buckets[child[0]].append(child)
+    check(f"""from std.collections import group_join
+val parents = {left_ids}
+val children = {children}
+assert group_join(parents, children, x => x, row => row[0]) == Ok({list(buckets.items())})
+""")
+    # A growing group must not be copied on every append.
+    check("""from std.collections import group_join
+from std.list import collect
+val ids = collect(range(0, 4096))
+assert group_join([0], ids, x => x, y => 0) == Ok([(0, ids)])
+""", "--list-work-bytes", "4194304")
     right_rows = [((i * 31 + 7) % 257, 3 * i + 1) for i in range(257)]
     lookup = dict(right_rows)
     check(f"""from std.collections import join_with

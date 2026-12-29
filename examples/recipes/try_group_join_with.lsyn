@@ -1,0 +1,14 @@
+# std.collections.try_group_join_with
+# проверить группы после соединения validate groups after join require children
+
+from std.collections import try_group_join_with, TryGroupJoinError
+
+function count_routes(domain: Text, routes: List[(Text, Text)]) -> Result[UInt[64], Text]:
+    if routes.length() == 0:
+        return Err(domain)
+    return Ok(routes.length())
+
+val domains = ["a.test", "b.test"]
+val routes = [("a.test", "/")]
+val counts = try_group_join_with(domains, routes, d => d, row => row[0], count_routes)
+assert counts == Err(TryGroupJoinError.Group(1, "b.test"))

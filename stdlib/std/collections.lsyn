@@ -459,6 +459,18 @@ public enum JoinError[K]:
     InvalidLeft(index: UInt[64])
     InvalidRight(index: UInt[64])
 
+function register_left[K](inout slots: Index[K, UInt[64]], key: K, i: UInt[64]) -> Result[Unit, JoinError[K]]:
+    if key != key:
+        return Err(JoinError.InvalidLeft(i))
+    if case Some(first) = slots.put(key, i):
+        return Err(JoinError.DuplicateLeft(key, first, i))
+    return Ok(())
+
+function find_left[K](borrow slots: Index[K, UInt[64]], key: K, j: UInt[64]) -> Result[UInt[64], JoinError[K]]:
+    if key != key:
+        return Err(JoinError.InvalidRight(j))
+    return slots.get(key).ok_or(JoinError.MissingLeft(key, j))
+
 # A single ordered index maps each left key to its original position.
 # The right length cannot be a valid position, so it marks unmatched rows.
 function join_positions[L, R, K](borrow left: List[L], borrow right: List[R], left_key: (L) -> K effects [], right_key: (R) -> K effects []) -> Result[List[UInt[64]], JoinError[K]]:
@@ -468,17 +480,12 @@ function join_positions[L, R, K](borrow left: List[L], borrow right: List[R], le
     val missing = right.length()
     for i in range(0 as UInt[64], left.length()):
         val key = left_key(left[i])
-        if key != key:
-            return Err(JoinError.InvalidLeft(i))
-        if case Some(first) = slots.put(key, i):
-            return Err(JoinError.DuplicateLeft(key, first, i))
+        register_left(inout slots, key, i)?
         keys.append(key)
         positions.append(missing)
     for j in range(0 as UInt[64], right.length()):
         val key = right_key(right[j])
-        if key != key:
-            return Err(JoinError.InvalidRight(j))
-        val i = slots.get(key).ok_or(JoinError.MissingLeft(key, j))?
+        val i = find_left(slots, key, j)?
         if positions[i] != missing:
             return Err(JoinError.DuplicateRight(key, positions[i], j))
         positions[i] = j
@@ -518,4 +525,64 @@ public function try_join_with[L, R, K, V, E](borrow left: List[L], borrow right:
                 output.append(value)
             case Err(cause):
                 return Err(TryJoinError.Item(i, j, cause))
+    return Ok(output)
+
+# Validate in input order. Reuse the parent positions as forward links
+# by prepending children in reverse. The right length ends every chain.
+function group_positions[L, R, K](borrow left: List[L], borrow right: List[R], left_key: (L) -> K effects [], right_key: (R) -> K effects []) -> Result[(List[UInt[64]], List[UInt[64]]), JoinError[K]]:
+    var slots: Index[K, UInt[64]] = Index()
+    var heads: List[UInt[64]] = []
+    var links: List[UInt[64]] = []
+    for i in range(0 as UInt[64], left.length()):
+        register_left(inout slots, left_key(left[i]), i)?
+        heads.append(right.length())
+    for j in range(0 as UInt[64], right.length()):
+        val parent = find_left(slots, right_key(right[j]), j)?
+        links.append(parent)
+    var cursor = right.length()
+    while cursor > 0:
+        cursor -= 1
+        val parent = links[cursor]
+        links[cursor] = heads[parent]
+        heads[parent] = cursor
+    return Ok((heads, links))
+
+function joined_group[R](borrow right: List[R], borrow links: List[UInt[64]], head: UInt[64]) -> List[R]:
+    var group: List[R] = []
+    var cursor = head
+    while cursor != right.length():
+        group.append(right[cursor])
+        cursor = links[cursor]
+    return group
+
+## Combine each unique left row with its matching right rows in input order.
+public function group_join_with[L, R, K, V](borrow left: List[L], borrow right: List[R], left_key: (L) -> K effects [], right_key: (R) -> K effects [], combine: (L, List[R]) -> V effects []) -> Result[List[V], JoinError[K]]:
+    val (heads, links) = group_positions(left, right, left_key, right_key)?
+    var output: List[V] = []
+    for i in range(0 as UInt[64], left.length()):
+        output.append(combine(left[i], joined_group(right, links, heads[i])))
+    return Ok(output)
+
+## Keep empty groups and repeated right rows. Reject orphan rows.
+public function group_join[L, R, K](borrow left: List[L], borrow right: List[R], left_key: (L) -> K effects [], right_key: (R) -> K effects []) -> Result[List[(L, List[R])], JoinError[K]]:
+    return group_join_with(left, right, left_key, right_key, (parent, rows) => (parent, rows))
+
+public enum TryGroupJoinError[K, E]:
+    Keys(error: JoinError[K])
+    Group(left_index: UInt[64], cause: E)
+
+## Check all keys before processing groups. Stop at the first failed group.
+public function try_group_join_with[L, R, K, V, E](borrow left: List[L], borrow right: List[R], left_key: (L) -> K effects [], right_key: (R) -> K effects [], combine: (L, List[R]) -> Result[V, E] effects []) -> Result[List[V], TryGroupJoinError[K, E]]:
+    val (heads, links) = match group_positions(left, right, left_key, right_key):
+        case Ok(indices):
+            indices
+        case Err(problem):
+            return Err(TryGroupJoinError.Keys(problem))
+    var output: List[V] = []
+    for i in range(0 as UInt[64], left.length()):
+        match combine(left[i], joined_group(right, links, heads[i])):
+            case Ok(value):
+                output.append(value)
+            case Err(cause):
+                return Err(TryGroupJoinError.Group(i, cause))
     return Ok(output)

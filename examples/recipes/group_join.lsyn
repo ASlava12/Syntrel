@@ -1,0 +1,9 @@
+# std.collections.group_join
+# один ко многим сопоставить домены и маршруты one to many join keep empty groups
+
+from std.collections import group_join
+
+val domains = ["b.test", "a.test", "c.test"]
+val routes = [("a.test", "/"), ("b.test", "/docs"), ("a.test", "/news")]
+val groups = group_join(domains, routes, domain => domain, route => route[0])
+assert groups == Ok([("b.test", [routes[1]]), ("a.test", [routes[0], routes[2]]), ("c.test", [])])

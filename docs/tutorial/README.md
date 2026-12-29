@@ -3519,6 +3519,25 @@ assert ("a.test", "/docs") < ("b.test", "/")
 
 Найти пример можно командой `syntrel find --example "составной ключ"`.
 
+### Как собрать все маршруты каждого домена
+
+У одного домена может быть несколько маршрутов, у другого пока ни одного. Передайте в `group_join` список доменов, таблицу маршрутов и две функции, которые выбирают общий ключ.
+
+```lsyn
+from std.collections import group_join
+
+val domains = ["b.test", "a.test", "c.test"]
+val routes = [("a.test", "/"), ("b.test", "/docs"), ("a.test", "/news")]
+val groups = group_join(domains, routes, domain => domain, route => route[0])
+assert groups == Ok([("b.test", [routes[1]]), ("a.test", [routes[0], routes[2]]), ("c.test", [])])
+```
+
+Первым останется домен `b.test`. У `a.test` маршруты пойдут в порядке `/`, затем `/news`. Домен `c.test` получит пустой список. Даже полностью одинаковые строки справа сохраняются. Если нужен только список групп по имеющимся маршрутам, достаточно `group_by(routes, route => route[0])` из того же модуля.
+
+Домен слева должен быть уникальным. Повтор даст `JoinError.DuplicateLeft`. Если удалить `b.test` из списка доменов, получится `Err(JoinError.MissingLeft("b.test", 1))`. Индекс 1 указывает на вторую строку маршрутов.
+
+Чтобы сразу получить структуры, передайте конструктор в `group_join_with`. Если у каждого домена должен быть хотя бы один маршрут, используйте `try_group_join_with` и верните `Err` для пустой группы. Готовые примеры можно найти командами `syntrel find --example "group join with constructor"` и `syntrel find --example "validate groups after join"`.
+
 ### Как найти значение и его позицию
 
 Если вы знаете искомое значение, его можно передать прямо в функцию поиска. Попробуйте в REPL
