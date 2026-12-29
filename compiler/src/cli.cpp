@@ -1,6 +1,7 @@
 #include "object_targets.hpp"
 #include "find.hpp"
 #include "prove.hpp"
+#include "prove_session.hpp"
 #include "prove_header.hpp"
 #include "symbol_display.hpp"
 #include "spelling_hint.hpp"
@@ -2193,6 +2194,127 @@ std::string program_path(const char* input,const PackageGraph* packages) {
                      "'. Expected src/main.lsyn or main.lsyn. Specify a source file or use syntrel init in an empty project");
 }
 
+int run_proof(SourceProject& project,hir::Program functions,const char* name,ProofRequest& request) {
+    const auto limits=frontend::local_input;
+    auto header=prepare_header_proof(functions,project.name_for_command(name),name,limits);
+    auto module=hir::compile_owned(std::move(functions),{limits.numeric,limits.nesting});
+    if (header) {
+        for (const auto& obligation:header->obligations) {
+            const auto& target=obligation.target;
+            try {
+                if (auto it=header->calls.find(target);it!=header->calls.end()) {
+                    HeaderCalls plan{&module.function(project.name_for_command(it->second.callee)),{}};
+                    for (const auto& id:it->second.descriptions)
+                        plan.descriptions.push_back(&module.function(id));
+                    request.run(module,module.function(target),&plan);
+                } else request.run(module,module.function(target));
+            } catch (const Diagnostic& d) {
+                throw obligation.failure(d);
+            }
+        }
+        if (header->fold) {
+            const auto& fold=*header->fold;
+            auto codec=[&](std::string op,const std::string& type)->const Function& {
+                return module.function(project.name_for_command(op+type));
+            };
+            header_fold::reader(codec("scan_",fold.parent),codec("scan_",fold.item),
+                                fold.prefix.empty()?nullptr:&codec("scan_",fold.prefix),fold.marker);
+            header_fold::writer(codec("encode_",fold.parent),codec("encode_",fold.item),
+                                fold.prefix.empty()?nullptr:&codec("encode_",fold.prefix),fold.marker);
+            std::cout<<"PROVED: BinaryHeader "<<name<<" ("<<header->bytes
+                     <<(fold.marker?" prefix bytes + token + option list + payload), boundary marker, payload suffix, ":
+                                     " prefix bytes + tagged record list), ")
+                     <<"exact window, strict progress, ordered round trip, "
+                       "within list and byte limits, arbitrary start and read budget and arbitrary input bytes\n";
+            return 0;
+        }
+        std::cout<<"PROVED: BinaryHeader "<<name<<" (";
+        std::size_t remaining=header->widths.size();
+        for (auto bytes:header->widths) {
+            std::cout<<bytes;
+            if (--remaining) std::cout<<(remaining==1?" or ":", ");
+        }
+        std::cout<<(*header->widths.rbegin()==1?" byte":" bytes");
+        if (header->bounded_records) std::cout<<" + payload + bounded record list + optional record";
+        else if (header->list_tail) std::cout<<" + counted list + optional counted record";
+        else if (header->switched) std::cout<<" + tagged payload";
+        else if (header->child) std::cout<<" + optional field + required field";
+        else if (header->rest) std::cout<<" + rest";
+        else {
+            auto payloads=header->payloads-header->list_count;
+            if (payloads>1) std::cout<<" + "<<payloads<<" payloads";
+            else if (payloads) std::cout<<" + payload";
+            if (header->list_count>1) std::cout<<" + "<<header->list_count<<" counted lists";
+            else if (header->records) std::cout<<" + record list";
+            else if (header->counted_rows) std::cout<<" + counted record list";
+            else if (header->counted) std::cout<<" + counted list";
+        }
+        const bool mixed=header->list_count && header->payloads>header->list_count;
+        std::cout<<(header->child?"), prefix layout, child byte order, conditional presence, error propagation":"), wire layout, round trip")
+                 <<(header->switched?", variant selection, length checks, unknown tag preservation":header->child?"":header->rest?", explicit window, incomplete input, read budget":", one-byte truncation and trailing byte")
+                 <<(mixed?", payload and list truncation, read budget":
+                    header->records?", record alignment, list truncation, read budget, ":header->counted?", list truncation, read budget, ":header->payloads?", payload truncation, read budget and ":"")
+                 <<(mixed?", length and count checks":
+                    header->prefixed?(header->counted?"count overflow":"length overflow"):"")
+                 <<(mixed?"":header->direct?(header->counted?"count mismatch":header->prefixed?", length mismatch":"length mismatch"):"")
+                 <<(header->subtracts?", length underflow":"")
+                 <<(header->list_tail?", count mismatch, independent list offsets":"")
+                 <<(header->list_count>1?", independent list offsets":"")
+                 <<(header->bounded_records?", shared count, record signatures, record length overflow":"")
+                 <<(header->nested_switch?", nested record boundaries":"")
+                 <<(header->prefix_integer?", prefix integer, overflow rejection":header->groups?", canonical ULEB128, overflow rejection":"")
+                 <<(header->extensions?", canonical extensions":"")
+                 <<(header->conditional?", conditional presence":"")
+                 <<(header->positioned?", arbitrary start and read budget":"")
+                 <<(header->utf8?", UTF-8 error offset":"")
+                 <<(header->framed?", frame boundary, body budget":"")
+                 <<(header->raw_input?" and arbitrary input bytes":"")<<'\n';
+        return 0;
+    }
+    const auto& f=module.function(project.name_for_command(name));
+    std::cout<<request.run(module,f)<<" for "<<display_symbol(f.name)<<'\n';
+    return 0;
+}
+
+int proof_session(const char* path,const char* name,std::size_t budget,const std::string& manifest,
+                  PackageGraph::Lock lock_mode) {
+    ProofSnapshot snapshot;
+    bool failed=false;
+    std::size_t requests=0;
+    for (;;) {
+        bool ok=false;
+        ++requests;
+        {
+            SourceProject project;
+            try {
+                std::optional<PackageGraph> packages;
+                if (!manifest.empty()) packages.emplace(manifest,lock_mode);
+                ProofRequest request(snapshot,budget);
+                run_proof(project,project.load(path,frontend::local_input,packages?&*packages:nullptr),name,request);
+                snapshot=request.next.results.empty()?ProofSnapshot{}:std::move(request.next);
+                std::cout<<request.reused<<" reused, "<<request.checked<<" checked, "<<snapshot.bytes<<" cache bytes\n";
+                ok=true;
+            } catch (const Diagnostic& error) {
+                show_project_diagnostic(error,project,false);
+                failed=true;
+                snapshot={};
+            }
+        }
+        std::cout.flush();
+        for (;;) {
+            auto line=read_line(64);
+            if (line.eof || (!line.overflow && line.command()==":quit")) return failed?1:0;
+            if (!line.overflow && line.command().empty()) break;
+            if (!line.overflow && line.command()==":reset") {snapshot={};break;}
+            if (!line.overflow && line.command()==":resources") {
+                print_session_resources(requests,ok,snapshot.bytes,0,{});
+                continue;
+            }
+            std::cerr<<"Use Enter to prove again, :resources, :reset or :quit.\n";
+        }
+    }
+}
+
 int project_session(const char* input,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={},bool elide=false) {
     const auto limits=frontend::local_input;
     const auto object_budget=destination?budget/2:0;
@@ -2401,6 +2523,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
+             <<"  syntrel prove --session [--cache-bytes N] <file> <function|type>\n"
              <<"  syntrel prove <file> <function|type>    Check contracts, array bounds or a fixed BinaryHeader\n"
              <<"  syntrel effects <file> [function]\n"
              <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
@@ -2660,7 +2783,7 @@ int main(int argc,char** argv) {
         bool session=false;
         auto test_mode=TestMode::Interpret;
         std::optional<std::size_t> cache_budget;
-        if (emit_process || command=="test" || command=="check" || command=="start" || command=="start-jit" || command=="run" || command=="jit" || command=="build") {
+        if (emit_process || command=="prove" || command=="test" || command=="check" || command=="start" || command=="start-jit" || command=="run" || command=="jit" || command=="build") {
             // Consume only driver options before the source. Everything
             // after the path belongs to the invoked program or function.
             int first=2;
@@ -2698,8 +2821,8 @@ int main(int argc,char** argv) {
                 } else if (command=="test" && option=="--wall-ms") {
                     if (execution.wall_ms || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --wall-ms N");
                     execution.wall_ms=wall_limit(argv[++first]);
-                } else if ((command!="check" || option=="--trace") && read_budget(first)) continue;
-                else if (option=="--session" && (command=="build" || command=="check") && !session) session=true;
+                } else if (command!="prove" && (command!="check" || option=="--trace") && read_budget(first)) continue;
+                else if (option=="--session" && (command=="build" || command=="check" || command=="prove") && !session) session=true;
                 else if (option=="--") {
                     if (optional_entry && first+1==argc) {usage(); return 2;}
                     ++first;
@@ -2718,9 +2841,10 @@ int main(int argc,char** argv) {
         process_options.process_limits=execution;
         if (optimization) process_options.optimization=*optimization;
         if (cache_budget && !session)
-            throw Diagnostic("E_ARGUMENT","--cache-bytes requires check --session or build --session");
+            throw Diagnostic("E_ARGUMENT","--cache-bytes requires check --session, prove --session or build --session");
         if (session) {
             auto budget=cache_budget.value_or(SessionLimits{}.cache_bytes);
+            if (command=="prove" && argc==4) return proof_session(argv[2],argv[3],budget,manifest,lock_mode);
             if (command=="check" && argc<=3) return project_session(argc==3?argv[2]:nullptr,budget,manifest,lock_mode,{},process_options);
             if (command=="build" && argc==4) return project_session(argv[2],budget,manifest,lock_mode,argv[3],process_options,elide);
             usage();
@@ -2782,91 +2906,14 @@ int main(int argc,char** argv) {
             ?program_path(argc>=3?argv[2]:nullptr,packages?&*packages:nullptr):argv[2];
         const auto limits=frontend::local_input;
         auto functions=project.load(path,limits,packages?&*packages:nullptr);
-        std::optional<HeaderProof> header;
-        if (command=="prove")
-            header=prepare_header_proof(functions,project.name_for_command(argv[3]),argv[3],limits);
-        auto module=command=="prove"?hir::compile_owned(std::move(functions),{limits.numeric,limits.nesting})
-                                    :hir::compile(functions,{limits.numeric,limits.nesting});
+        if (command=="prove") {
+            ProofSnapshot empty;
+            ProofRequest request(empty,0);
+            return run_proof(project,std::move(functions),argv[3],request);
+        }
+        auto module=hir::compile(functions,{limits.numeric,limits.nesting});
         if (command=="check") {
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
-            return 0;
-        }
-        if (command=="prove") {
-            if (header) {
-                for (const auto& obligation:header->obligations) {
-                    const auto& target=obligation.target;
-                    try {
-                        if (auto it=header->calls.find(target);it!=header->calls.end()) {
-                            HeaderCalls plan{&module.function(project.name_for_command(it->second.callee)),{}};
-                            for (const auto& id:it->second.descriptions)
-                                plan.descriptions.push_back(&module.function(id));
-                            prove_header_calls(module,module.function(target),plan);
-                        } else prove_contracts(module,module.function(target));
-                    } catch (const Diagnostic& d) {
-                        throw obligation.failure(d);
-                    }
-                }
-                if (header->fold) {
-                    const auto& fold=*header->fold;
-                    auto codec=[&](std::string op,const std::string& type)->const Function& {
-                        return module.function(project.name_for_command(op+type));
-                    };
-                    header_fold::reader(codec("scan_",fold.parent),codec("scan_",fold.item),
-                                        fold.prefix.empty()?nullptr:&codec("scan_",fold.prefix),fold.marker);
-                    header_fold::writer(codec("encode_",fold.parent),codec("encode_",fold.item),
-                                        fold.prefix.empty()?nullptr:&codec("encode_",fold.prefix),fold.marker);
-                    std::cout<<"PROVED: BinaryHeader "<<argv[3]<<" ("<<header->bytes
-                             <<(fold.marker?" prefix bytes + token + option list + payload), boundary marker, payload suffix, ":
-                                             " prefix bytes + tagged record list), ")
-                             <<"exact window, strict progress, ordered round trip, "
-                               "within list and byte limits, arbitrary start and read budget and arbitrary input bytes\n";
-                    return 0;
-                }
-                std::cout<<"PROVED: BinaryHeader "<<argv[3]<<" (";
-                std::size_t remaining=header->widths.size();
-                for (auto bytes:header->widths) {
-                    std::cout<<bytes;
-                    if (--remaining) std::cout<<(remaining==1?" or ":", ");
-                }
-                std::cout<<(*header->widths.rbegin()==1?" byte":" bytes");
-                if (header->bounded_records) std::cout<<" + payload + bounded record list + optional record";
-                else if (header->list_tail) std::cout<<" + counted list + optional counted record";
-                else if (header->switched) std::cout<<" + tagged payload";
-                else if (header->child) std::cout<<" + optional field + required field";
-                else if (header->rest) std::cout<<" + rest";
-                else {
-                    auto payloads=header->payloads-header->list_count;
-                    if (payloads>1) std::cout<<" + "<<payloads<<" payloads";
-                    else if (payloads) std::cout<<" + payload";
-                    if (header->list_count>1) std::cout<<" + "<<header->list_count<<" counted lists";
-                    else if (header->records) std::cout<<" + record list";
-                    else if (header->counted_rows) std::cout<<" + counted record list";
-                    else if (header->counted) std::cout<<" + counted list";
-                }
-                const bool mixed=header->list_count && header->payloads>header->list_count;
-                std::cout<<(header->child?"), prefix layout, child byte order, conditional presence, error propagation":"), wire layout, round trip")
-                         <<(header->switched?", variant selection, length checks, unknown tag preservation":header->child?"":header->rest?", explicit window, incomplete input, read budget":", one-byte truncation and trailing byte")
-                         <<(mixed?", payload and list truncation, read budget":
-                            header->records?", record alignment, list truncation, read budget, ":header->counted?", list truncation, read budget, ":header->payloads?", payload truncation, read budget and ":"")
-                         <<(mixed?", length and count checks":
-                            header->prefixed?(header->counted?"count overflow":"length overflow"):"")
-                         <<(mixed?"":header->direct?(header->counted?"count mismatch":header->prefixed?", length mismatch":"length mismatch"):"")
-                         <<(header->subtracts?", length underflow":"")
-                         <<(header->list_tail?", count mismatch, independent list offsets":"")
-                         <<(header->list_count>1?", independent list offsets":"")
-                         <<(header->bounded_records?", shared count, record signatures, record length overflow":"")
-                         <<(header->nested_switch?", nested record boundaries":"")
-                         <<(header->prefix_integer?", prefix integer, overflow rejection":header->groups?", canonical ULEB128, overflow rejection":"")
-                         <<(header->extensions?", canonical extensions":"")
-                         <<(header->conditional?", conditional presence":"")
-                         <<(header->positioned?", arbitrary start and read budget":"")
-                         <<(header->utf8?", UTF-8 error offset":"")
-                         <<(header->framed?", frame boundary, body budget":"")
-                         <<(header->raw_input?" and arbitrary input bytes":"")<<'\n';
-                return 0;
-            }
-            const auto& f=module.function(project.name_for_command(argv[3]));
-            std::cout<<prove_contracts(module,f)<<" for "<<display_symbol(f.name)<<'\n';
             return 0;
         }
         if (command=="effects") {

@@ -1,4 +1,4 @@
-"""Measure standalone check/prove and a persistent check session after single-field edits."""
+"""Measure standalone check/prove and persistent check/prove sessions after single-field edits."""
 import argparse
 import csv
 from contextlib import ExitStack
@@ -35,23 +35,32 @@ def measure(helper, command, root, env):
     return proc.stdout, dict(ms=ns / 1e6, peak_bytes=peak, os_write_bytes=writes)
 
 
-def session_check(proc, first=False):
+def session_check(proc, first=False, proof=False):
     start = time.perf_counter_ns()
     proc.stdin.write(b":resources\n" if first else b"\n:resources\n")
     proc.stdin.flush()
     summary = proc.stdout.readline()
-    match = re.fullmatch(rb"OK: (\d+) functions, (\d+) reused, (\d+) checked, (\d+) cache bytes\n", summary)
+    if proof:
+        if not summary.startswith(b"PROVED:"):
+            raise RuntimeError(summary)
+        proof_output = summary
+        summary = proc.stdout.readline()
+    prefix = b"" if proof else rb"OK: \d+ functions, "
+    match = re.fullmatch(prefix + rb"(\d+) reused, (\d+) checked, (\d+) cache bytes\n", summary)
     if not match:
         raise RuntimeError(summary)
-    _, reused, checked, cache = map(int, match.groups())
+    reused, checked, cache = map(int, match.groups())
     for line in proc.stdout:
         if line.startswith(b"{"):
             elapsed = time.perf_counter_ns() - start
             stats = json.loads(line)
             if not stats["ok"] or stats["semantic_bytes"] != cache or stats["object_bytes"]:
                 raise RuntimeError(stats)
-            return dict(ms=elapsed / 1e6, rss_bytes=stats["rss_bytes"], peak_bytes=stats["peak_rss_bytes"],
+            sample = dict(ms=elapsed / 1e6, rss_bytes=stats["rss_bytes"], peak_bytes=stats["peak_rss_bytes"],
                         os_write_bytes=stats["os_write_bytes"], reused=reused, checked=checked, cache_bytes=cache)
+            if proof:
+                sample["output"] = proof_output
+            return sample
     raise RuntimeError("session ended without resource report")
 
 
@@ -105,35 +114,43 @@ def compare(cli, reference, helper, root, repeat, case, writer):
             raise RuntimeError((name, outputs))
 
 
-def compare_session(cli, reference, root, repeat, case, writer):
+def compare_session(cli, reference, root, repeat, case, writer, proof=False):
     name = case[0]
     env, source, versions = setup(root, *case)
-    for mib, options in ((8, []), (32, ["--cache-bytes", "33554432"])):
+    budgets = [(8, [])] if proof else [(8, []), (32, ["--cache-bytes", "33554432"])]
+    for mib, options in budgets:
         with ExitStack() as stack:
             sessions = {}
             previous = {}
             for tag, tool in (("before", reference), ("after", cli)):
+                args = [tool, "check", "--session", *options, source]
+                if proof:
+                    limit = ["--cache-bytes", "0"] if tag == "before" else []
+                    args = [tool, "prove", "--session", *limit, source, name]
                 proc = stack.enter_context(subprocess.Popen(
-                    [tool, "check", "--session", *options, source], cwd=root, env=env,
+                    args, cwd=root, env=env,
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE))
                 sessions[tag] = proc
-                previous[tag] = session_check(proc, first=True)
+                previous[tag] = session_check(proc, first=True, proof=proof)
             for cycle, version, edit in schedule(source, versions, repeat):
                 tags = ["before", "after"]
                 if (cycle + version + edit) % 2:
                     tags.reverse()
                 for tag in tags:
-                    sample = session_check(sessions[tag])
+                    sample = session_check(sessions[tag], proof=proof)
                     writes = sample["os_write_bytes"]
                     if writes is None or previous[tag]["os_write_bytes"] is None:
                         raise RuntimeError("session write counter unavailable")
-                    if sample["cache_bytes"] > mib * 2**20:
+                    limit = 0 if proof and tag == "before" else mib
+                    if sample["cache_bytes"] > limit * 2**20:
                         raise RuntimeError("cache budget exceeded")
                     if cycle:
-                        writer.writerow([name, mib, cycle, version, edit, tag, sample["ms"],
+                        writer.writerow([name, limit, cycle, version, edit, tag, sample["ms"],
                                          sample["peak_bytes"], writes - previous[tag]["os_write_bytes"],
                                          sample["cache_bytes"], sample["reused"], sample["checked"]])
                     previous[tag] = sample
+                if proof and previous["before"]["output"] != previous["after"]["output"]:
+                    raise RuntimeError("different proof results")
                 if len({s["checked"] + s["reused"] for s in previous.values()}) != 1:
                     raise RuntimeError("different numbers of functions")
             for proc in sessions.values():
@@ -187,6 +204,8 @@ def main():
     output.add_argument("--samples", action="store_true")
     output.add_argument("--compare-prove", type=Path, metavar="REFERENCE",
                         help="alternate prove with a reference compiler and emit paired CSV")
+    output.add_argument("--proof-session", action="store_true",
+                        help="compare two live prove sessions with cache disabled and default budget")
     output.add_argument("--compare-session", type=Path, metavar="REFERENCE",
                         help="compare two live check sessions on identical edits and emit paired CSV")
     args = parser.parse_args()
@@ -204,13 +223,13 @@ def main():
         if not sample["os_write_bytes"]:
             raise RuntimeError("control write invisible to OS counter; choose a disk-backed TMPDIR")
         metadata = json.dumps(dict(system=platform.platform(), repeat=args.repeat, control=sample))
-        if args.compare_session:
+        if args.compare_session or args.proof_session:
             print(metadata, file=sys.stderr)
             writer = csv.writer(sys.stdout, lineterminator="\n")
             writer.writerow("schema mib cycle version edited compiler ms peak_bytes os_write_bytes cache_bytes reused checked".split())
             for case in CASES:
-                compare_session(args.cli.resolve(), args.compare_session.resolve(), root / case[0],
-                                args.repeat, case, writer)
+                compare_session(args.cli.resolve(), (args.compare_session or args.cli).resolve(), root / case[0],
+                                args.repeat, case, writer, proof=args.proof_session)
             return
         if args.compare_prove:
             print(metadata, file=sys.stderr)

@@ -20,6 +20,7 @@ class QueryKeyWriter {
     const Span* extent_{};
     std::size_t remaining_;
     bool failed_{};
+    bool proof_{};
     const QueryKey* expected_{};
     std::size_t backed_index_{};
     ArgumentEncodings* encodings_{};
@@ -64,6 +65,9 @@ class QueryKeyWriter {
         raw(reinterpret_cast<const char*>(bits.getRawData()),bits.getNumWords()*sizeof(std::uint64_t));
     }
     void write(const Span& site) {
+        // Successful proofs contain no locations. The function file
+        // itself is encoded separately to preserve intrinsic identity.
+        if (proof_) return;
         const auto& [file,begin,end]=site;
         const bool local=extent_ && file==extent_->file && begin>=extent_->begin && end<=extent_->end && begin<=end;
         number(local);
@@ -216,6 +220,41 @@ class QueryKeyWriter {
     void write(const hir::LoadPolicy& policy) {
         const auto& [kind,ms]=policy;
         fields(kind,ms);
+    }
+    // A proof key describes verified MIR, including the contracts
+    // lowered into blocks. Keep the file identity of iteration intrinsics.
+    void write(const Binding& binding) {
+        const auto& [id,type]=binding;
+        fields(id,type);
+    }
+    void write(const Instruction& instruction) {
+        const auto& [result,op,args,literal,callee,site,index,variant,message,transfers,tasks,joins]=instruction;
+        fields(result,op,args,literal,callee,site,index,variant,message,transfers,tasks,joins);
+    }
+    void write(const Edge& edge) {
+        const auto& [target,args]=edge;
+        fields(target,args);
+    }
+    void write(const Block& block) {
+        const auto& [parameters,instructions,exit,releases]=block;
+        const auto& [kind,value,edges,span]=exit;
+        fields(parameters,instructions,kind,value,edges,span,releases.size());
+        for (const auto& [pc,reg]:releases) fields(pc,reg);
+    }
+    void write(const ContractEffectCall& call) {
+        const auto& [name,site]=call;
+        fields(name,site);
+    }
+    void write(const EffectRequirement& requirement) {
+        const auto& [name,upper,site]=requirement;
+        fields(name,upper,site);
+    }
+    void encode(const Function& fn) {
+        const auto& [name,params,result,blocks,span,borrow,take,inout,share,upper,site,effects,
+                     contracts,refs,captures,entry,script,imported]=fn;
+        proof_=true;
+        fields(name,params,result,blocks,span.file,span,borrow,take,inout,share,upper,site,effects,
+               contracts,refs,captures,entry,script,imported);
     }
     explicit QueryKeyWriter(std::size_t limit):remaining_(limit) {}
     void encode(const hir::Definition& def,ArgumentEncodings* encodings) {
