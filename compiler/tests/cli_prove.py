@@ -1054,6 +1054,54 @@ function mixed(data: Array[Int, 12], base: Int) -> Array[Int, 12]:
     check(fixed, "ramp", "PROVED")
     check(fixed.replace("121", "100"), "ramp", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    pad = """from std import iter
+
+function pad(data: Array[UInt[8], 12], size: UInt[64], fill: UInt[8]) -> Array[UInt[8], 12]:
+    requires size <= data.length()
+    ensures iter.all(range(size), i => result[i] == data[i])
+    ensures iter.all(range(size, data.length()), i => result[i] == fill)
+    var out: Array[UInt[8], 12] = array.fill(fill)
+    for i in range(size):
+        out[i] = data[i]
+    return out
+"""
+    check(pad, "pad", "PROVED")
+    check(pad.replace("12", "65536"), "pad", "PROVED")
+    zero = pad.replace("== fill", "== 0").replace("array.fill(fill)", "array.fill(0)")
+    check(zero, "pad", "PROVED")
+    reverse_pad = pad.replace("range(size):", "range(size, 0, -1):").replace("out[i] = data[i]", "out[i - 1] = data[i - 1]")
+    check(reverse_pad, "pad", "PROVED")
+    skipped = pad.replace("range(size):", "range(data.length()):\n        if i >= size:\n            continue")
+    check(skipped, "pad", "PROVED")
+    check(skipped.replace("i >= size", "i > size"), "pad", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(pad.replace("array.fill(fill)", "array.fill(fill + 1 - 1)"), "pad", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    for store, error in (("out[11] = 0", "E_POSTCONDITION"), ("out[data[0] % 12] = 0", "E_POSTCONDITION"),
+                         ("out[size] = fill", "E_INDEX")):
+        check(pad.replace("    return out", f"    {store}\n    return out"), "pad", "E_COUNTEREXAMPLE", error)
+
+    literal_pad = zero.replace("array.fill(0)", "Array(0,0,0,0,0,0,0,0,0,0,0,0)")
+    check(literal_pad, "pad", "PROVED")
+    check(literal_pad.replace("0,0,0)", "1,0,0)"), "pad", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    marker = """from std import iter
+
+function pad(data: Array[UInt[8], 12], size: UInt[64], fill: UInt[8]) -> Array[UInt[8], 12]:
+    ensures iter.all(range(3), i => result[i] == data[i])
+    ensures iter.any(range(12), i => result[i] == 77)
+    var out: Array[UInt[8], 12] = Array(1,2,3,fill,fill,fill,fill,fill,9,77,9,9)
+    for i in range(3):
+        out[i] = data[i]
+    return out
+
+"""
+    check(marker, "pad", "PROVED")
+    check(marker.replace("range(3)", "range(10)"), "pad", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(marker.replace("    return out", "    out[9] = 0\n    return out"), "pad", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    segment = marker.replace("iter.any(range(12), i => result[i] == 77)", "iter.all(range(3, 8), i => result[i] == fill)")
+    check(segment, "pad", "PROVED")
+    # An opaque element must split the two equal runs on either side.
+    check(segment.replace("fill,fill,fill,fill,fill", "fill,fill,data[1],fill,fill"), "pad",
+          "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

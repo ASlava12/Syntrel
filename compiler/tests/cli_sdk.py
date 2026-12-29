@@ -407,6 +407,17 @@ def smoke(root, work):
     assert not run(prefix_app).stdout
     shift_src.write_text(padded_code.replace("out[i] = fill", "out[i] = 1"), encoding="utf-8")
     assert b"E_POSTCONDITION" in run(cli, *prove_shift, status=1).stderr
+    pad_lesson = guide.split("### Как проверить хвост буфера", 1)[1]
+    pad_code = re.search(r"^```text\n(.*?)^```$", pad_lesson, re.MULTILINE | re.DOTALL)[1]
+    pad_src = work / "pad.lsyn"
+    pad_src.write_text(pad_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", pad_src, "pad").stdout
+    assert not run(cli, "start", pad_src).stdout
+    assert b"removed: 2" in run(cli, "build", "--elide-proven", pad_src, prefix_app).stdout
+    assert not run(prefix_app).stdout
+    pad_src.write_text(pad_code.replace("array.fill(fill)", "array.fill(0)"), encoding="utf-8")
+    assert not run(cli, "start", pad_src).stdout
+    assert b"E_POSTCONDITION" in run(cli, "prove", pad_src, "pad", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

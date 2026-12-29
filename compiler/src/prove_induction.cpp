@@ -483,6 +483,44 @@ class Induction:Ring {
         need(v.type.is_integer() && v.bits.getBitWidth()<width);
         return constant(v.type.is_signed()?v.bits.sext(width):v.bits.zext(width));
     }
+    // Initial contents belong only to the fresh constructor version.
+    // Coalesce equal neighbours so a symbolic read can cover an entire run.
+    struct Run {
+        std::uint64_t begin,end;
+        Poly value;
+    };
+    std::map<unsigned,std::vector<Run>> initial;
+    Symbol initialized_array(const Instruction& inst,const State& state) {
+        auto result=array(inst.result.type);
+        const auto n=inst.result.type.extent;
+        if (!n) return result;
+        if (inst.op==Op::ArrayFill) {
+            const auto& fill=get(state,inst.operands.at(0));
+            if (fill.kind==Kind::Integer) initial[result.version].push_back({0,n,fill.value});
+            return result;
+        }
+        // Literal scans are optional. Keep the opaque array for large
+        // constants rather than spending the entire proof budget on them.
+        if (n>fuel/2) return result;
+        fuel-=n;
+        auto& runs=initial[result.version];
+        for (std::uint64_t i=0;i<n;++i) {
+            Poly value;
+            if (inst.op==Op::Constant) {
+                const auto& elem=inst.literal->items()[i];
+                if (elem.bits.getBitWidth()>=width) continue;
+                value=literal(elem);
+            } else {
+                const auto& elem=get(state,inst.operands[i]);
+                if (elem.kind!=Kind::Integer) continue;
+                value=elem.value;
+            }
+            if (!runs.empty() && runs.back().end==i && runs.back().value==value)
+                runs.back().end=i+1;
+            else runs.push_back({i,i+1,std::move(value)});
+        }
+        return result;
+    }
     // All facts are nonnegative on this path. An obligation follows
     // when subtracting a subset leaves a nonnegative constant. Never
     // assume a helper's contract to establish its own validity.
@@ -692,6 +730,18 @@ class Induction:Ring {
             if (!nonnegative(sub(sub(x,y),number(1)),phase,guard) &&
                 !nonnegative(sub(sub(y,x),number(1)),phase,guard)) break;
             version=w.previous;
+        }
+        // A possibly overlapping write leaves version at that write,
+        // never at its initializer. Check the full range of possible indices.
+        if (auto it=initial.find(version);it!=initial.end()) {
+            const auto& high=index.kind==Kind::Integer?index.value:index.stop;
+            for (const auto& run:it->second) {
+                need(fuel);
+                --fuel;
+                if (nonnegative(sub(index.value,constant(Int(width,run.begin))),phase,guard) &&
+                    nonnegative(sub(constant(Int(width,run.end-1)),high),phase,guard))
+                    return {Kind::Integer,run.value};
+            }
         }
         Symbol value{Kind::Element,{}};
         if (type.is_fixed_integer() && type.bits<=width-2) {
@@ -921,6 +971,7 @@ class Induction:Ring {
         if (!unit) for (auto& k:candidates.positions) k=position_of(k);
         candidates.suggest(cursor.value);
         candidates.suggest(sub(cursor.stop,cursor.stride));
+        Witnesses boundaries{saved,candidates.index};
         for (const auto& [id,capture]:closure.captures) {
             if (capture.kind==Kind::Integer) candidates.suggest(capture.value);
             if (capture.kind!=Kind::Array) continue;
@@ -934,6 +985,13 @@ class Induction:Ring {
                 if (write.index.kind==Kind::Integer && !write.length) candidates.suggest(write.index.value);
                 version=write.previous;
             }
+            if (auto it=initial.find(version);it!=initial.end()) {
+                for (const auto& run:it->second) {
+                    if (boundaries.full()) break;
+                    boundaries.suggest(constant(Int(width,run.begin)));
+                    boundaries.suggest(constant(Int(width,run.end-1)));
+                }
+            }
         }
         for (const auto& block:target.blocks) {
             if (candidates.full()) break;
@@ -945,6 +1003,9 @@ class Induction:Ring {
                     candidates.suggest(literal(*inst.literal));
             }
         }
+        // Preserve the priority of predicate and store hints. A run
+        // boundary is only a candidate, even if its old value is known.
+        for (const auto& position:boundaries.positions) candidates.suggest(position);
         for (const auto& position:candidates.positions) {
             auto offset=gap(cursor.value,position);
             if ((!unit && !reduce_mod(bounds.resolve(offset),magnitude).empty()) ||
@@ -1043,7 +1104,7 @@ class Induction:Ring {
             auto op=inst.op;
             auto put=[&](Symbol s){need(state.emplace(inst.result.id,std::move(s)).second);};
             if ((op==Op::Constant || op==Op::Array || op==Op::ArrayFill) && inst.result.type.is_array()) {
-                put(array(inst.result.type));
+                put(initialized_array(inst,state));
                 continue;
             }
             if (op==Op::Constant) {

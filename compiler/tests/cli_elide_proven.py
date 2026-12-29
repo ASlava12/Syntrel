@@ -301,6 +301,30 @@ function main():
     build(unsafe.replace("shift(data, 3, 0)", "shift(data, 3, 255)"), 0)
     run(app, error="E_OVERFLOW")
 
+    pad = """from std import iter
+
+function pad(data: Array[UInt[8], 12], size: UInt[64], fill: UInt[8]) -> Array[UInt[8], 12]:
+    requires size <= data.length()
+    ensures iter.all(range(size), i => result[i] == data[i])
+    ensures iter.all(range(size, data.length()), i => result[i] == fill)
+    var out: Array[UInt[8], 12] = array.fill(fill)
+    for i in range(size):
+        out[i] = data[i]
+    return out
+
+@entry
+function main():
+    var data: Array[UInt[8], 12] = Array(1,2,3,4,5,6,7,8,9,10,11,12)
+    var out = pad(data, 3, 0)
+    assert out[2] == 3 and out[3] == 0
+"""
+    build(pad, 2, "-O2")
+    run(app)
+    build(pad.replace("    return out", "    out[11] = 1\n    return out"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+    build(pad.replace("array.fill(fill)", "array.fill(fill + 1 - 1)").replace("pad(data, 3, 0)", "pad(data, 0, 255)"), 0)
+    run(app, error="E_OVERFLOW")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

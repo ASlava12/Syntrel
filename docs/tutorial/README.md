@@ -1738,6 +1738,47 @@ syntrel start shift.lsyn
 
 [Как вычисляется значение ячейки](../implementation.md#вычисляемые-элементы-массива-adr-958).
 
+### Как проверить хвост буфера
+
+Допустим, для передачи нужны первые `size` байтов данных, а размер
+буфера фиксирован. Заполните его заданным байтом, затем скопируйте
+только полезную часть. Два постусловия проверят каждую часть отдельно.
+
+Сохраните пример в `pad.lsyn`.
+
+```text
+from std import iter
+
+function pad(data: Array[UInt[8], 12], size: UInt[64], fill: UInt[8]) -> Array[UInt[8], 12]:
+    requires size <= data.length()
+    ensures iter.all(range(size), i => result[i] == data[i])
+    ensures iter.all(range(size, data.length()), i => result[i] == fill)
+    var out: Array[UInt[8], 12] = array.fill(fill)
+    for i in range(size):
+        out[i] = data[i]
+    return out
+
+@entry
+function main():
+    var data: Array[UInt[8], 12] = Array(1,2,3,4,5,6,7,8,9,10,11,12)
+    var out = pad(data, 3, 0)
+    assert out[2] == 3 and out[3] == 0
+```
+
+```sh
+syntrel prove pad.lsyn pad
+syntrel start pad.lsyn
+```
+
+При `size == 0` весь буфер сохраняет значение `fill`. При `size == 12`
+цикл перезаписывает все ячейки. Оба случая входят в доказательство.
+
+Попробуйте заменить `array.fill(fill)` на `array.fill(0)`. Пример в
+`main` по-прежнему пройдёт, ведь он передаёт ноль. Повторите команду
+`prove` — она найдёт контрпример с ненулевым заполнителем.
+
+[Как анализатор учитывает начальные значения](../implementation.md#начальное-содержимое-массива-adr-959).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.
