@@ -611,3 +611,71 @@ impl[C, T] Iterable[WindowCursor[C, T]] for WindowCursor[C, T]:
 ## Yield full lists of size consecutive items, advancing by one. Zero never starts the source.
 public function windows[S: Iterable[C], C: Iterator[T], T](source: S, size: UInt[64]) -> Windows[S, C, T]:
     return Windows::[S, C, T](source, size)
+
+# Keep snapshots cheap when advancing a wide window.
+const ROLLING_PAGE: UInt[64] = 64
+
+public struct Rolling[S, C, T, A]:
+    module source: S
+    module size: UInt[64]
+    module initial: A
+    module add: (A, T) -> A effects []
+    module remove: (A, T) -> A effects []
+
+public struct RollingCursor[C, T, A]:
+    module cursor: Option[C]
+    module size: UInt[64]
+    module pages: List[List[T]]
+    module head: UInt[64]
+    module state: A
+    module add: (A, T) -> A effects []
+    module remove: (A, T) -> A effects []
+
+impl[S, C, T, A] Iterable[RollingCursor[C, T, A]] for Rolling[S, C, T, A]:
+    function iter(self: Self) -> RollingCursor[C, T, A]:
+        var cursor: Option[C] = None
+        if self.size > 0:
+            cursor = Some(self.source.iter())
+        return RollingCursor::[C, T, A](cursor, self.size, [], 0, self.initial, self.add, self.remove)
+
+impl[C, T, A] Iterator[A] for RollingCursor[C, T, A]:
+    function next(self: Self) -> Option[(A, Self)]:
+        var cursor = self.cursor?
+        var pages = self.pages
+        var head = self.head
+        var state = self.state
+        if pages.is_empty():
+            var remaining = self.size
+            while remaining > 0:
+                var page: List[T] = []
+                while remaining > 0 and page.length() < ROLLING_PAGE:
+                    val (item, rest) = cursor.next()?
+                    state = self.add(state, item)
+                    page.append(item)
+                    remaining -= 1
+                    cursor = rest
+                pages.append(page)
+        else:
+            val (item, rest) = cursor.next()?
+            val block = head // ROLLING_PAGE
+            val offset = head % ROLLING_PAGE
+            state = self.remove(state, pages[block][offset])
+            pages[block][offset] = item
+            state = self.add(state, item)
+            head += 1
+            if head == self.size:
+                head = 0
+            cursor = rest
+        return Some((state, RollingCursor(Some(cursor), self.size, pages, head, state, self.add, self.remove)))
+
+impl[C, T, A] Iterable[RollingCursor[C, T, A]] for RollingCursor[C, T, A]:
+    function iter(self: Self) -> Self:
+        return self
+
+## Yield one aggregate per full window on demand. Remove the oldest item before adding the next.
+public function rolling_fold[S: Iterable[C], C: Iterator[T], T, A](source: S, size: UInt[64], initial: A, add: (A, T) -> A effects [], remove: (A, T) -> A effects []) -> Rolling[S, C, T, A]:
+    return Rolling::[S, C, T, A](source, size, initial, add, remove)
+
+## Yield integer sums of full windows on demand. Zero size never starts the source.
+public function rolling_sum[S: Iterable[C], C: Iterator[Int]](source: S, size: UInt[64]) -> Rolling[S, C, Int, Int]:
+    return rolling_fold(source, size, 0, (a, n) => a + n, (a, n) => a - n)

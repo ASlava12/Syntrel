@@ -27,3 +27,4 @@ for n in range(17):
     for size in range(0 as UInt[64], 9 as UInt[64]):
         val expected = iter.windows(values, size) |> iter.map(it, w => list.fold(w, 0, (a, b) => a + b)) |> list.collect
         assert list.rolling_sum(values, size) == expected
+        assert list.collect(iter.rolling_sum(values, size)) == expected

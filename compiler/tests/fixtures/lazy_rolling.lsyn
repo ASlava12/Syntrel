@@ -1,0 +1,44 @@
+from std import iter, list
+
+struct Probe:
+    count: Int
+
+struct Cursor:
+    left: Int
+
+impl Iterable[Cursor] for Probe:
+    function iter(self: Self) -> Cursor:
+        assert self.count > 0, "started under zero size or zero limit"
+        return Cursor(self.count)
+
+impl Iterator[Int] for Cursor:
+    function next(self: Self) -> Option[(Int, Self)]:
+        assert self.left > 0, "read beyond the requested batch"
+        return Some((self.left, Cursor(self.left - 1)))
+
+assert list.collect(iter.rolling_sum(Probe(0), 0)).is_empty()
+assert list.collect(iter.limit(iter.rolling_sum(Probe(0), 2), 0)).is_empty()
+assert list.collect(iter.limit(iter.rolling_sum(Probe(5), 3), 3)) == [12, 9, 6]
+assert list.collect(iter.rolling_sum(range(2), 18446744073709551615)).is_empty()
+val readings = ["a", "cat", "Я", "abcd"]
+val sizes = iter.rolling_fold(readings, 2, 10, (a, s) => a + (s.byte_length() as Int), (a, s) => a - (s.byte_length() as Int))
+assert list.collect(sizes) == [14, 15, 16]
+assert list.collect(sizes) == [14, 15, 16]
+
+val widths: List[UInt[64]] = [1, 2, 63, 64, 65, 127, 128, 129]
+for size in widths:
+    val width = size as Int
+    var i = 0
+    for total in iter.rolling_sum(range(400), size):
+        assert total == i * width + width * (width - 1) // 2
+        i += 1
+    assert i == 401 - width
+
+val stream = iter.rolling_sum(range(1000000000), 65)
+var cursor = stream.iter()
+assert iter.next(inout cursor) == Some(2080)
+val saved = cursor
+for n in range(1, 140):
+    assert iter.next(inout cursor) == Some(2080 + n * 65)
+assert list.collect(iter.limit(saved, 3)) == [2145, 2210, 2275]
+assert list.collect(iter.limit(stream, 2)) == [2080, 2145]

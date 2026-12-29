@@ -430,6 +430,14 @@ ignore list.collect(iter.skip(iter.map([1, 2, 3], guarded), 2))
 """)
     execute(source, b"", b"skipped callback")
 
+    execute(Path(__file__).parent / "fixtures" / "lazy_rolling.lsyn", b"", flags=("--list-elements", "64"))
+    source.write_text("""from std import iter
+for total in iter.rolling_sum(range(500), 256):
+    assert total >= 0
+""")
+    execute(source, b"", b"E_LIMIT", flags=("--list-live-bytes", "4096"))
+    execute(source, b"", b"E_LIMIT", flags=("--list-elements", "63"))
+
     execute(Path(__file__).parent / "fixtures" / "rolling.lsyn", b"", flags=("--list-elements", "16"))
     for size in (1, 6):
         source.write_text(f"""from std import list
