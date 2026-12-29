@@ -1,4 +1,5 @@
 #include "lang/frontend.hpp"
+#include "../src/prove_header_fold.hpp"
 #include "lang/interpreter.hpp"
 #include "lang/native.hpp"
 #include "lang/numeric.hpp"
@@ -29,6 +30,66 @@ Value integer(std::string_view text) { return numeric::parse_integer(text); }
 Value run(std::string_view text,std::vector<Value> args={}) {
     return interpret(compile(text),"main",args);
 }
+void record_fold() {
+    auto original=compile(R"(enum Value:
+    Flag
+    Other(data: Bytes)
+@derive(BinaryHeader)
+struct Entry:
+    tag: UInt[8]
+    @switch(tag, 1: Flag, _: Other)
+    @length(UInt[8])
+    value: Value
+@derive(BinaryHeader)
+struct Table:
+    @rest
+    rows: List[Entry]
+)");
+    auto verify=[](const VerifiedModule& m) {
+        header_fold::reader(m.function("scan_Table"),m.function("scan_Entry"),nullptr);
+        header_fold::writer(m.function("encode_Table"),m.function("encode_Entry"),nullptr);
+    };
+    verify(original);
+    // Each mutant is well typed. Verification must reject the semantics
+    // of the changed induction step, not just malformed MIR.
+    auto mutant=[&](std::string name,auto edit) {
+        auto module=original.get();
+        for (auto& f:module.functions) if (f.name==name)
+            for (auto& b:f.blocks) for (auto& inst:b.instructions)
+                if (edit(inst)) {
+                    auto changed=VerifiedModule::verify(std::move(module));
+                    rejects("E_PROOF_UNKNOWN",[&]{verify(changed);});
+                    return;
+                }
+        check(false,"missing record fold mutation site");
+    };
+    mutant("scan_Table",[](Instruction& inst){
+        if (inst.op!=Op::Call || inst.callee!="scan_Entry") return false;
+        std::swap(inst.operands[1],inst.operands[2]);
+        return true;
+    });
+    mutant("scan_Table",[](Instruction& inst){
+        if (inst.op!=Op::LessEqual) return false;
+        inst.op=Op::Less;
+        return true;
+    });
+    mutant("scan_Table",[](Instruction& inst){
+        if (inst.op!=Op::MakeVariant || inst.index!=4) return false;
+        inst.index=2;
+        return true;
+    });
+    mutant("encode_Table",[](Instruction& inst){
+        if (inst.op!=Op::Constant || !inst.literal->type.is_integer() || inst.literal->bits!=1) return false;
+        inst.literal->bits=0;
+        return true;
+    });
+    mutant("encode_Table",[](Instruction& inst){
+        if (inst.op!=Op::Less) return false;
+        inst.op=Op::LessEqual;
+        return true;
+    });
+}
+
 void source() {
     {
         auto rows=[](std::string_view item) {
@@ -3667,6 +3728,7 @@ function ordinary() -> ExitStatus:
 }
 int main() {
     try {
+        record_fold();
         source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callable_values(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {

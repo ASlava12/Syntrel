@@ -2804,6 +2804,20 @@ int main(int argc,char** argv) {
                         throw Diagnostic(d.code,label+": "+d.what(),header->site);
                     }
                 }
+                if (header->fold) {
+                    const auto& fold=*header->fold;
+                    auto codec=[&](std::string op,const std::string& type)->const Function& {
+                        return module.function(project.name_for_command(op+type));
+                    };
+                    header_fold::reader(codec("scan_",fold.parent),codec("scan_",fold.item),
+                                        fold.prefix.empty()?nullptr:&codec("scan_",fold.prefix));
+                    header_fold::writer(codec("encode_",fold.parent),codec("encode_",fold.item),
+                                        fold.prefix.empty()?nullptr:&codec("encode_",fold.prefix));
+                    std::cout<<"PROVED: BinaryHeader "<<argv[3]<<" ("<<header->bytes
+                             <<" prefix bytes + tagged record list), exact window, strict progress, ordered round trip, "
+                               "within list and byte limits, arbitrary start and read budget and arbitrary input bytes\n";
+                    return 0;
+                }
                 std::cout<<"PROVED: BinaryHeader "<<argv[3]<<" (";
                 std::size_t remaining=header->widths.size();
                 for (auto bytes:header->widths) {

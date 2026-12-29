@@ -22,7 +22,7 @@ for source, names in {
     "protocol/header_nested": "Item Meta Envelope",
     "protocol/read_frames": "Packet",
     "protocol/standards/arp": "Packet",
-    "protocol/standards/dhcpv6": "Header RelayHeader DhcpOption",
+    "protocol/standards/dhcpv6": "Header RelayHeader DhcpOption Options Message",
     "protocol/standards/dns": "Header LabelHead QuestionFields RecordHeader SoaTimes",
     "protocol/standards/ethernet": "Tag Header",
     "protocol/standards/ipv4": "Header Packet",
@@ -52,6 +52,10 @@ for source, names in {
         if name == "Report":
             assert b"8 or 28 bytes + counted record list" in result, result
             assert b"count mismatch, conditional presence" in result, result
+        if name in ("Options", "Message"):
+            prefix = b"0" if name == "Options" else b"4"
+            assert prefix + b" prefix bytes + tagged record list" in result, result
+            assert b"exact window, strict progress, ordered round trip" in result, result
         if name == "DhcpOption" or (source.endswith("/control") and name == "Packet"):
             assert b"variant selection, length checks, unknown tag preservation" in result, result
             assert b"arbitrary start and read budget" in result, result
@@ -492,9 +496,45 @@ function main():
                 for budget in range(8):
                     expected.extend(option(raw[:stop], budget))
 
+    # The outer window must exist in full before any option is read.
+    # A short child inside a complete window is malformed, not pending.
+    def window(raw, size, budget, message):
+        if size > budget or size > 2**64 - 2:
+            return b"L"
+        if size > len(raw):
+            return b"?"
+        pos = 4 if message else 0
+        if size < pos:
+            return b"L"
+        count = 0
+        while pos < size:
+            if size - pos < 4:
+                return b"I"
+            tag = int.from_bytes(raw[pos:pos + 2], "big")
+            length = int.from_bytes(raw[pos + 2:pos + 4], "big")
+            if length != {7: 1, 8: 2, 14: 0}.get(tag, length):
+                return b"I"
+            pos += 4 + length
+            if pos > size:
+                return b"I"
+            count += 1
+        return b"S" + (1 + size).to_bytes(8, "big") + count.to_bytes(8, "big")
+
+    fields = [b"\0\x07\0\x01\xff", b"\0\x08\0\x02ab", b"\0\x09\0\x03abc",
+              b"\0\x0e\0\0", b"\xff\xff\0\x02xy"]
+    samples = [b"", b"".join(fields), fields[3] * 4, fields[0] + b"\0\x08\0\x01x",
+               fields[4] + b"\0\x09\xff\xff", b"\0\x0e\0\x01!", b"\0\x07\0\0"]
+    samples += [b"\x01ABC" + x for x in samples]
+    for sample in samples:
+        for stop in range(len(sample) + 1):
+            for size in range(len(sample) + 2):
+                for budget in (0, size, 2**64 - 1):
+                    for message in (False, True):
+                        expected.extend(window(sample[:stop], size, budget, message))
+    literals = ", ".join('b"' + ''.join(f'\\x{b:02x}' for b in sample) + '"' for sample in samples)
     dhcp = Path(work) / "dhcpv6.lsyn"
     dhcp.write_bytes((examples / "protocol/standards/dhcpv6.lsyn").read_bytes()
-                     + (Path(__file__).parent / "fixtures/header_dhcp.lsyn").read_bytes())
+                     + (Path(__file__).parent / "fixtures/header_dhcp.lsyn").read_bytes().replace(b"SAMPLES", literals.encode()))
     subprocess.run([cli, "build", "-O2", dhcp, app], check=True)
     assert subprocess.check_output([app]) == expected
 

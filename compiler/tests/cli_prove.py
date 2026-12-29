@@ -215,6 +215,39 @@ function parts(a: Bytes, b: Bytes) -> Bytes:
     check(snapshots.replace("old.length() == 1", "old.length() == 2"),
           "records", "E_COUNTEREXAMPLE", "E_ASSERT")
 
+    folded = """enum Body:
+    Empty
+    Number(value: UInt[16])
+    Other(data: Bytes)
+
+@derive(BinaryHeader)
+struct Row:
+    tag: UInt[8]
+    @switch(tag, 1: Empty, 3: Number, _: Other)
+    @length(UInt[8])
+    body: Body
+
+@derive(BinaryHeader)
+struct Meta:
+    @little_endian
+    key: UInt[16]
+
+@derive(BinaryHeader)
+struct Table:
+    @rest
+    rows: List[Row]
+
+@derive(BinaryHeader)
+struct Packet:
+    meta: Meta
+    @rest
+    rows: List[Row]
+"""
+    check(folded, "Table", "PROVED", "strict progress")
+    check(folded, "Packet", "PROVED", "2 prefix bytes + tagged record list")
+    check(folded.replace("UInt[8])", "UInt[64])"), "Table", "E_PROOF_UNKNOWN")
+    check(folded.replace("struct Row:", '@magic(b"X")\nstruct Row:'), "Table", "E_PROOF_UNKNOWN")
+
     consecutive = """@derive(BinaryHeader)
 struct Row:
     timestamp: UInt[32]

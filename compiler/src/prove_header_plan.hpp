@@ -6,6 +6,7 @@
 namespace lang {
 // Only the prove command adds these private roots. Resolve the real generated
 // calls in the declaring source's namespace, without touching its contents.
+struct RecordFold {std::string parent,item,prefix;};
 struct HeaderProof {
     std::vector<std::pair<std::string,std::string>> obligations;
     std::size_t bytes;
@@ -22,6 +23,7 @@ struct HeaderProof {
     std::size_t list_count=0;
     unsigned groups=0;
     bool switched=false,nested_switch=false,prefix_integer=false,positioned=false;
+    std::optional<RecordFold> fold{};
     bool bounded_records=false,list_tail=false,counted=false,counted_rows=false,rest=false,records=false,framed=false,utf8=false;
 };
 

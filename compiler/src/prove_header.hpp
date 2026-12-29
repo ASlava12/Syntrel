@@ -3,6 +3,7 @@
 #include "prove_header_switch.hpp"
 #include "prove_header_lists.hpp"
 #include "prove_header_bounded.hpp"
+#include "prove_header_fold.hpp"
 
 namespace lang {
 inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,const std::string& identity,
@@ -957,6 +958,7 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
     for (const auto& d:program.structures)
         if (d.name==identity && d.header_layout) {
             if (auto tail=prepare_list_tail(program,d,name,limits)) return tail;
+            if (auto fold=header_fold::prepare(program,d,name,limits)) return fold;
             if (auto records=prepare_bounded_records(program,d,name,limits)) return records;
         }
     auto proof=prepare_header_case(program,identity,name,limits,0,0,resolved);

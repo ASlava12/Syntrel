@@ -2529,6 +2529,23 @@ syntrel prove examples/edge/http/http2/hpack.lsyn Plain
 охватывает и обратное преобразование. Например, кодировщик отклонит
 `DhcpOption(7, Value.Other(b"x"))`, хотя длина совпадает.
 
+Теперь проверьте список целиком, затем сообщение с четырьмя байтами
+заголовка перед списком.
+
+```sh
+syntrel prove examples/protocol/standards/dhcpv6.lsyn Options
+syntrel prove examples/protocol/standards/dhcpv6.lsyn Message
+```
+
+В `Options` поле `entries: List[DhcpOption]` помечено `@rest`.
+Размер окна задаёт вызывающий код. Пусть в буфере пять байтов
+`00 07 00 01 ff`. При размере окна пять это одна опция с приоритетом
+255. Если получены лишь первые четыре байта из пяти, читатель вернёт
+`Ok(None)` и дождётся продолжения. Если задать окно из четырёх байтов,
+он вернёт `InvalidSize`, даже когда пятый байт уже лежит в буфере.
+[Проверка цикла](../implementation.md#списки-опций-dhcpv6-adr-1017)
+гарантирует, что запись не захватит данные следующего окна.
+
 Код и длина могут находиться во вложенной записи. Попробуйте
 `syntrel prove examples/edge/http/http2/control.lsyn Packet`.
 В этом примере `@switch(header.kind, ...)` выбирает вариант, а
