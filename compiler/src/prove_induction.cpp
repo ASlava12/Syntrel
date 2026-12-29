@@ -720,12 +720,14 @@ class Induction:Ring {
     Symbol construct(const Instruction& inst,const State& state) {
         need(fuel>=inst.operands.size());
         fuel-=inst.operands.size();
+        // Packed list runs are not individual records.
+        if (inst.op==Op::List) need(!inst.index);
         Node node{inst.op==Op::MakeVariant?*inst.index:0,{}};
         for (auto id:inst.operands) node.fields.push_back(get(state,id));
         nodes.emplace(++serial,std::move(node));
         auto kind=inst.op==Op::MakeVariant?Kind::Variant:
                   inst.op==Op::List?Kind::Parts:Kind::Aggregate;
-        return {kind,{},{},{},serial};
+        return {kind,kind==Kind::Parts?constant(Int(width,inst.operands.size())):Poly{},{},{},serial};
     }
     std::map<unsigned,Write> writes;
     struct Slice {unsigned source;Poly extent,first,step;Poly count{};};
@@ -1543,12 +1545,12 @@ class Induction:Ring {
         // Exhausting the visit budget never counts as termination.
         std::map<BlockId,unsigned> visits;
         for (;;) {
-            if (++visits[id]>1 && check_paths && phase==Phase::Entry) has_call_loop=true;
+            if (++visits[id]>1 && check_paths && phase==Phase::Entry) retry_exact=true;
             need(fuel && visits[id]<=(expand_calls && phase==Phase::Entry?12u:1u));
             --fuel;
             const auto& block=callee.blocks[id];
             if (check_paths && phase==Phase::Entry && block.exit.kind==ExitKind::Branch && !expand_calls && closes_loop(id)) {
-                has_call_loop=true;
+                retry_exact=true;
                 std::vector<LoopExit> exits;
                 llvm::SaveAndRestore<std::vector<LoopExit>*> collect(pending,&exits);
                 llvm::SaveAndRestore<unsigned> index(iteration,next_fresh());
@@ -2768,7 +2770,11 @@ class Induction:Ring {
                 put(std::move(callback));
                 continue;
             }
-            if (op==Op::List && inst.operands.empty() && inst.result.type.sequence_element().kind==TypeKind::Bytes) {
+            // Summarize contiguous views first. Exact execution can instead
+            // keep independent, variable-width pieces for a bounded join.
+            if (!expand_calls && op==Op::List && inst.operands.empty() &&
+                inst.result.type.sequence_element().kind==TypeKind::Bytes) {
+                if (check_paths && phase==Phase::Entry) retry_exact=true;
                 put({Kind::Chunks,{}});
                 continue;
             }
@@ -2812,8 +2818,20 @@ class Induction:Ring {
                 need(decoded.has_value());
                 put(*decoded);
             } else if (op==Op::ListLength) {
-                need(a.kind==Kind::List || a.kind==Kind::Chunks);
+                need(a.kind==Kind::List || a.kind==Kind::Chunks || a.kind==Kind::Parts);
                 put({Kind::Integer,a.value});
+            } else if ((op==Op::ListAppend || op==Op::ListAppendCow) && a.kind==Kind::Parts) {
+                // Both append forms preserve any earlier snapshot. Charge the
+                // copy before materializing the new immutable list.
+                const auto& previous=nodes.at(a.version);
+                need(phase==Phase::Entry && previous.fields.size()<maximum_list_elements &&
+                     fuel>previous.fields.size());
+                fuel-=previous.fields.size()+1;
+                Node next=previous;
+                next.fields.push_back(get(state,inst.operands.at(1)));
+                auto size=constant(Int(width,next.fields.size()));
+                nodes.emplace(++serial,std::move(next));
+                put({Kind::Parts,std::move(size),{},{},serial});
             } else if ((op==Op::ListAppend || op==Op::ListAppendCow) && a.kind==Kind::Chunks) {
                 // A homogeneous list of adjacent forward views reconstructs
                 // one input range on join. Check every chunk before extending.
@@ -2957,7 +2975,8 @@ class Induction:Ring {
                     put({Kind::Found,integer(widen(cell))});
                 }
             } else if (op==Op::Index || op==Op::CheckIndex || op==Op::ReplaceIndex) {
-                need((a.kind==Kind::Array || a.kind==Kind::List) && (inst.literal || inst.operands.size()>=2));
+                need((a.kind==Kind::Array || a.kind==Kind::List || a.kind==Kind::Parts) &&
+                     (inst.literal || inst.operands.size()>=2));
                 const auto index=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
                 const bool interval=index.kind==Kind::Interval || index.kind==Kind::Remainder;
                 const auto& low=interval?index.value:integer(index);
@@ -2965,7 +2984,15 @@ class Induction:Ring {
                 need(nonnegative(low,phase,guard));
                 need(nonnegative(sub(sub(a.value,high),number(1)),phase,guard));
                 if (op==Op::CheckIndex) put(index);
-                else if (a.kind==Kind::List) {
+                else if (a.kind==Kind::Parts) {
+                    need(op==Op::Index && !interval);
+                    auto offset=bounds.resolve(low);
+                    need(nonnegative_constant(offset) && (offset.empty() || !offset.begin()->second[0]));
+                    auto i=offset.empty()?0:offset.begin()->second.lshr(1).getLimitedValue();
+                    const auto& fields=nodes.at(a.version).fields;
+                    need(i<fields.size());
+                    put(fields[i]);
+                } else if (a.kind==Kind::List) {
                     need(op==Op::Index);
                     if (a.version && !interval)
                         put(indexed_item(a,low));
@@ -4314,7 +4341,7 @@ class Induction:Ring {
     }
 
 public:
-    bool has_call_loop=false;
+    bool retry_exact=false;
     Induction(const Function& f,const VerifiedModule& m,bool paths,bool expand=false)
         :fn(f),module(m),check_paths(paths),expand_calls(expand) {}
     void verify(const HeaderCalls* plan=nullptr) {
@@ -4379,7 +4406,7 @@ bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_
         proof.verify();
         return true;
     } catch (const Unsupported&) {
-        if (!proof.has_call_loop) return false;
+        if (!proof.retry_exact) return false;
     }
     // Retry from the original assumptions. An unsuccessful induction
     // must not contribute any partial facts to exact execution.

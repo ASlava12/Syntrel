@@ -24,12 +24,35 @@ struct Item:
     @length(UInt[8])
     name: Bytes
 
+# The three-item case also carries a fourth, conditional record.
+function packet(flags: UInt[6], code: Array[UInt[8], 3], data: Bytes, body: Bytes, a: Bytes, b: Bytes, c: Bytes, d: Bytes) -> Bytes:
+    requires a.byte_length() <= 255
+    requires b.byte_length() <= 255
+    requires c.byte_length() <= 255
+    requires d.byte_length() <= 255
+    requires data.byte_length() == 3
+    requires body.byte_length() <= 65518 - a.byte_length() - b.byte_length() - c.byte_length() - d.byte_length()
+    ensures result.byte_length() == 17 + a.byte_length() + b.byte_length() + c.byte_length() + d.byte_length() + body.byte_length()
+    val meta = Meta(flags, 3, code)
+    val items: List[Item] = [Item(a), Item(b), Item(c)]
+    val extra: Option[Item] = Some(Item(d))
+    val raw = frame_Envelope(body, meta, data, items, extra).value_or(b"")
+    val end = raw.byte_length()
+    val total = end.try_as::[UInt[16]]().ok().value_or(0)
+    val msg = Envelope(total, meta, data, items, extra)
+    assert scan_frame_Envelope(raw + b"!", 0, body.byte_length()) == Ok(Some((msg, body, end)))
+    if body.byte_length() > 0:
+        assert scan_frame_Envelope(raw[:end - 1]) == Ok(None)
+        assert scan_frame_Envelope(raw, 0, body.byte_length() - 1) == Err(EnvelopeReadError.TooLarge)
+    return raw
+
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
     val meta = Meta(0, 3, Array(65, 66, 67))
     val first = Item(b"hi")
     val last = Item(b"")
     val wire = b"\x00\x16\x03ABCxyzI\x02hiI\x00I\x00I\x02hi!"
+    assert packet(0, meta.code, b"xyz", b"!", b"hi", b"", b"", b"hi") == wire
     assert frame_Envelope(b"!", meta, b"xyz", [first, last, last], Some(first)) == Some(wire)
     val header = Envelope(22, meta, b"xyz", [first, last, last], Some(first))
     var frames = decoder_Envelope(max_bytes = 1)
@@ -46,4 +69,11 @@ function main() -> Result[ExitStatus, ConsoleError]:
     val expected = Envelope(1037, meta, b"xyz", items, Some(item))
     assert frames.push(full[:1036]) == Ok(None)
     assert frames.push(full[1036:]) == Ok(Some((expected, b"", b"")))
+    for i in range(0, 8):
+        bytes = bytes + bytes
+    # A 1037-byte header leaves 64498 bytes for the body.
+    val max = packet(63, meta.code, b"xyz", bytes[:64498], item.name, item.name, item.name, item.name)
+    assert max.byte_length() == 65535
+    assert max[:2] == b"\xff\xff"
+    assert frame_Envelope(bytes[:64499], meta, b"xyz", items, Some(item)) == None
     return Ok(ExitStatus(0))

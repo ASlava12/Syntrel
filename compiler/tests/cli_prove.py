@@ -31,6 +31,82 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    nested = (Path(__file__).resolve().parents[2] / "examples/protocol/header_nested.lsyn").read_text()
+    check(nested, "packet", "PROVED", "list bounds")
+    check(nested.replace("== 17 +", "== 18 +"), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(nested.replace("== Ok(None)", "== Err(EnvelopeReadError.TooLarge)", 1),
+          "packet", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(nested.replace("<= 255", "<= 256"), "packet", "E_PROOF_UNKNOWN")
+    base = nested.split("function packet(")[0]
+    # The other three counter values omit the conditional record.
+    for n in range(3):
+        names = "ab"[:n]
+        width = 6 + n + 2 * len(names)
+        sizes = "".join(f" + {x}.byte_length()" for x in names)
+        params = "".join(f", {x}: Bytes" for x in names)
+        items = ", ".join(f"Item({x})" for x in names)
+        req = "".join(f"    requires {x}.byte_length() <= 255\n" for x in names)
+        s = f'''function packet(flags: UInt[6], code: Array[UInt[8], 3], data: Bytes, body: Bytes{params}) -> Bytes:
+{req}    requires data.byte_length() == {n}
+    requires body.byte_length() <= {65535-width}{sizes.replace('+','-')}
+    ensures result.byte_length() == {width}{sizes} + body.byte_length()
+    val meta = Meta(flags, {n}, code)
+    val items: List[Item] = [{items}]
+    val extra: Option[Item] = None
+    val raw = frame_Envelope(body, meta, data, items, extra).value_or(b"")
+    val end = raw.byte_length()
+    val total = end.try_as::[UInt[16]]().ok().value_or(0)
+    val msg = Envelope(total, meta, data, items, extra)
+    assert scan_frame_Envelope(raw + b"!", 0, body.byte_length()) == Ok(Some((msg, body, end)))
+    if body.byte_length() > 0:
+        assert scan_frame_Envelope(raw[:end - 1]) == Ok(None)
+        assert scan_frame_Envelope(raw, 0, body.byte_length() - 1) == Err(EnvelopeReadError.TooLarge)
+    return raw
+'''
+        check(base + s, "packet", "PROVED")
+    snapshots = base + """function records(a: Bytes, b: Bytes) -> Bytes:
+    ensures result == b
+    var items = [Item(a)]
+    val old = items
+    items.append(Item(b))
+    assert old.length() == 1
+    assert old[0].name == a
+    assert items.length() == 2
+    return items[1].name
+
+function reject(a: Bytes) -> Bytes:
+    ensures result == a
+    val meta = Meta(0, 2, Array(0, 0, 0))
+    val item = Item(a)
+    assert encode_Envelope(Envelope(0, meta, b"aa", [item], None)) == None
+    assert encode_Envelope(Envelope(0, meta, b"aa", [item, item, item], None)) == None
+    assert encode_Envelope(Envelope(0, meta, b"a", [item, item], None)) == None
+    return a
+
+function too_long(a: Bytes) -> Bytes:
+    requires a.byte_length() > 255
+    ensures result == a
+    val meta = Meta(0, 2, Array(0, 0, 0))
+    assert encode_Envelope(Envelope(0, meta, b"aa", [Item(b""), Item(a)], None)) == None
+    return a
+
+function parts(a: Bytes, b: Bytes) -> Bytes:
+    requires a.byte_length() <= 255
+    requires b.byte_length() <= 255
+    ensures result.byte_length() == a.byte_length() + b.byte_length()
+    ensures result[:a.byte_length()] == a
+    ensures result[a.byte_length():] == b
+    var items: List[Bytes] = []
+    items.append(a)
+    items.append(b)
+    return b"".join(items)
+"""
+    for name in ("records", "reject", "too_long", "parts"):
+        check(snapshots, name, "PROVED")
+    check(snapshots.replace("items[1]", "items[2]"), "records", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(snapshots.replace("old.length() == 1", "old.length() == 2"),
+          "records", "E_COUNTEREXAMPLE", "E_ASSERT")
+
     consecutive = """@derive(BinaryHeader)
 struct Row:
     timestamp: UInt[32]

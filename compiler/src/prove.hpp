@@ -24,7 +24,8 @@ inline bool proof_list(const Type& type) {
 // Constructed values only. Root parameters still require a symbolic domain.
 inline bool proof_aggregate(const Type& type) {
     return type.is_product() || type.is_sum() ||
-           (type.is_list() && type.sequence_element().kind==TypeKind::Bytes);
+           (type.is_list() && (type.sequence_element().kind==TypeKind::Bytes ||
+                               type.sequence_element().is_product()));
 }
 
 inline bool integer_option(const Type& type) {
