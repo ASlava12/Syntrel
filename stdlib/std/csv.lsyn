@@ -1,6 +1,5 @@
 module std.csv
 from std import reader, text, collections, writer
-from std.list import contains
 from std.numbers import parse_int, IntParseError
 
 public enum SeparatorError:
@@ -323,12 +322,18 @@ struct Cell:
     name: Text
     value: Text
 
+# Only created from a validated named row and its own header's column positions.
+struct BoundRow:
+    number: UInt[64]
+    fields: List[Text]
+    columns: List[Option[UInt[64]]]
+
 # The compiler specializes these templates from the same schema as std.json.
-function check_columns[T](header: Header) -> Result[Unit, BindError]:
+function check_columns[T](header: Header) -> Result[List[Option[UInt[64]]], BindError]:
     effects []
     return derive_csv_columns(header)
 
-function bind_row[T](row: NamedRow) -> Result[T, BindError]:
+function bind_row[T](row: BoundRow) -> Result[T, BindError]:
     effects []
     return derive_csv_row(row)
 
@@ -336,25 +341,42 @@ function from_cell[T](cell: Cell) -> Result[T, BindError]:
     effects []
     return derive_csv_cell(cell)
 
-function validate_columns(header: Header, needed: List[Text], known: List[Text], strict: Bool) -> Result[Unit, BindError]:
-    if strict:
-        for name in header.labels:
-            if not contains(known, name):
-                return Err(BindError.UnknownColumn(name))
-    for name in needed:
-        if not header.positions.contains(name):
-            return Err(BindError.MissingColumn(name))
-    return Ok(())
+function validate_columns(header: Header, needed: List[Bool], known: List[Text], strict: Bool) -> Result[List[Option[UInt[64]]], BindError]:
+    var columns: List[Option[UInt[64]]] = []
+    var matched: UInt[64] = 0
+    var missing: Option[Text] = None
+    for i in range(0 as UInt[64], known.length()):
+        val position = header.positions.get(known[i])
+        columns.append(position)
+        if position.is_some():
+            matched += 1
+        elif needed[i] and missing.is_none():
+            missing = Some(known[i])
+    # Both names and labels are unique. On valid input the count suffices.
+    # Preserve the first unknown column in input order ahead of missing fields.
+    if strict and matched != header.labels.length():
+        var seen: List[Bool] = []
+        for i in range(0 as UInt[64], header.labels.length()):
+            seen.append(false)
+        for case Some(index) in columns:
+            seen[index] = true
+        for i in range(0 as UInt[64], seen.length()):
+            if not seen[i]:
+                return Err(BindError.UnknownColumn(header.labels[i]))
+    if case Some(name) = missing:
+        return Err(BindError.MissingColumn(name))
+    return Ok(columns)
 
-function field_cell(row: NamedRow, name: Text) -> Option[Cell]:
-    return Some(Cell(row.number, name, row.get(name)?))
+function field_cell(borrow row: BoundRow, name: Text, slot: UInt[64]) -> Option[Cell]:
+    val index = row.columns[slot]?
+    return Some(Cell(row.number, name, row.fields[index]))
 
-function required_field[T](row: NamedRow, name: Text) -> Result[T, BindError]:
-    val cell = field_cell(row, name).ok_or(BindError.MissingColumn(name))?
+function required_field[T](borrow row: BoundRow, name: Text, slot: UInt[64]) -> Result[T, BindError]:
+    val cell = field_cell(row, name, slot).ok_or(BindError.MissingColumn(name))?
     return from_cell(cell)
 
-function optional_field[T](row: NamedRow, name: Text) -> Result[Option[T], BindError]:
-    if case Some(cell) = field_cell(row, name):
+function optional_field[T](borrow row: BoundRow, name: Text, slot: UInt[64]) -> Result[Option[T], BindError]:
+    if case Some(cell) = field_cell(row, name, slot):
         return read_optional(cell)
     return Ok(None)
 
@@ -405,18 +427,18 @@ function read_float_value[T](cell: Cell) -> Result[T, BindError]:
         case Err(_):
             return Err(BindError.OutOfRange(cell.row, cell.name))
 
-function constructed[T](row: NamedRow, result: Result[T, ConstructionError]) -> Result[T, BindError]:
+function constructed[T](borrow row: BoundRow, result: Result[T, ConstructionError]) -> Result[T, BindError]:
     return result.map_error(e => BindError.Constraint(row.number, e))
 
 ## Bind one named row using a derived schema and the checked constructor.
 public function from_row[T](row: NamedRow) -> Result[T, BindError]:
     effects []
-    check_columns::[T](row.header)?
-    return bind_row(row)
+    val columns = check_columns::[T](row.header)?
+    return bind_row(BoundRow(row.number, row.fields, columns))
 
 public struct TypedRows[T]:
     module var input: NamedRows
-    module var checked: Bool = false
+    module var columns: Option[List[Option[UInt[64]]]] = None
 
 ## Validate the header once, even for an empty table with no data rows.
 public function typed_rows[T](max_bytes: UInt[64] = ~0, separator: Separator = COMMA) -> TypedRows[T]:
@@ -425,13 +447,16 @@ public function typed_rows[T](max_bytes: UInt[64] = ~0, separator: Separator = C
 extend[T] TypedRows[T]:
     ## A cell or constructor error consumes only the affected logical row.
     function read[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[T], TypedError[E]]:
-        if not self.checked:
+        val columns = if case Some(cached) = self.columns:
+            cached
+        else:
             val header = self.input.header(inout source).map_error(e => TypedError::[E].Table(e))?
-            check_columns::[T](header).map_error(e => TypedError::[E].Binding(e))?
-            self.checked = true
+            val resolved = check_columns::[T](header).map_error(e => TypedError::[E].Binding(e))?
+            self.columns = Some(resolved)
+            resolved
         val item = self.input.read(inout source).map_error(e => TypedError::[E].Table(e))?
         if case Some(row) = item:
-            val value = bind_row::[T](row).map_error(e => TypedError::[E].Binding(e))?
+            val value = bind_row::[T](BoundRow(row.number, row.fields, columns)).map_error(e => TypedError::[E].Binding(e))?
             return Ok(Some(value))
         return Ok(None)
 

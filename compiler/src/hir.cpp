@@ -11106,10 +11106,10 @@ static Definition data_decoder(const Definition& source,const Type& type,
         if (source.derive_data==Derive::CsvHeader) {
             Expr required{ExprKind::List,{},{},{},site},known{ExprKind::List,{},{},{},site};
             for (std::size_t i=0;i<type.elements.size();++i) {
-                Expr key{ExprKind::Literal,{},{},Value::blob(Type::text(),schema.fields.at(i).key),site};
-                if (!json_option(type.elements[i]) && !signatures.contains(initializer_key(type.nominal,type.fields[i])))
-                    required.args.push_back(key);
-                if (schema.strict) known.args.push_back(std::move(key));
+                const bool needed=!json_option(type.elements[i]) &&
+                    !signatures.contains(initializer_key(type.nominal,type.fields[i]));
+                required.args.push_back({ExprKind::Literal,{},{},Value::boolean(needed),site});
+                known.args.push_back({ExprKind::Literal,{},{},Value::blob(Type::text(),schema.fields.at(i).key),site});
             }
             Expr strict{ExprKind::Literal,{},{},Value::boolean(schema.strict),site};
             return call("validate_columns",{doc,std::move(required),std::move(known),std::move(strict)});
@@ -11134,14 +11134,17 @@ static Definition data_decoder(const Definition& source,const Type& type,
         for (std::size_t i=0;i<type.elements.size();++i) {
             const auto& field=type.elements[i];
             const auto& key=schema.fields.at(i).key;
-            Expr literal{ExprKind::Literal,{},{},Value::blob(Type::text(),key),site};
+            // The CSV header plan is in declaration order. Retain the wire name
+            // for diagnostics, but use the constant slot for every data row.
+            std::vector<Expr> lookup_args{doc,{ExprKind::Literal,{},{},Value::blob(Type::text(),key),site}};
+            if (csv) lookup_args.push_back({ExprKind::Literal,{},{},Value::integer(Type::natural(64),llvm::APInt(64,i)),site});
             const auto& name=type.fields[i];
             auto init=signatures.find(initializer_key(type.nominal,name));
             auto local="<decoded field "+name+">";
             if (init==signatures.end()) {
                 bool optional=json_option(field);
                 auto read=propagate(call(optional?"optional_field":"required_field",
-                    {doc,std::move(literal)},{optional?field.type_arguments.front():field}));
+                    std::move(lookup_args),{optional?field.type_arguments.front():field}));
                 if (!defaults) {
                     fields.push_back(std::move(read));
                     continue;
@@ -11150,7 +11153,7 @@ static Definition data_decoder(const Definition& source,const Type& type,
             } else {
                 // Missing and explicit null are distinct, including Option[T].
                 // Only the missing arm invokes the normal constructor helper.
-                auto lookup=call(csv?"field_cell":"field_document",{doc,std::move(literal)});
+                auto lookup=call(csv?"field_cell":"field_document",std::move(lookup_args));
                 Stmt select{StmtKind::Match,local,{},{std::move(lookup)},{},{},site};
                 select.match_mode=MatchMode::Val;
                 MatchPattern some{PatternKind::Constructor,"Some",{},{},{},{},false,true,site};

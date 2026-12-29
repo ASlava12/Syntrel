@@ -30,8 +30,53 @@ struct Sample:
 function rejected(raw: Text, reason: BindError):
     assert csv.deserialize::[Site](raw) == Err(TypedError::[Unit].Binding(reason))
 
+struct Interrupted:
+    var calls: Int = 0
+
+extend Interrupted:
+    function next(inout self: Self) -> Option[Result[Bytes, Text]]:
+        self.calls += 1
+        match self.calls:
+            case 1:
+                return Some(Ok(b"port,dom"))
+            case 2:
+                return Some(Err("header"))
+            case 3:
+                return Some(Ok(b"ain\n80,a\n81,"))
+            case 4:
+                return Some(Err("body"))
+            case 5:
+                return Some(Ok(b"b\n82,c"))
+            case _:
+                return None
+
+function independent_headers() -> Result[Unit]:
+    var left = csv.typed_rows::[Site]()
+    var right = csv.typed_rows::[Site]()
+    var a = Interrupted()
+    var b = reader.ChunkInput([b"domain,note,port\nx,,1\ny,test,2"])
+    assert left.read(inout a) == Err(TypedError::[Text].Table(csv.TableError::[Text].Input(csv.ReadError::[Text].Source("header"))))
+    assert right.read(inout b)? == Some(Site("x", 1, "x:1", None))
+    assert left.read(inout a)? == Some(Site("a", 80))
+    assert left.read(inout a) == Err(TypedError::[Text].Table(csv.TableError::[Text].Input(csv.ReadError::[Text].Source("body"))))
+    assert right.read(inout b)? == Some(Site("y", 2, "y:2", Some("test")))
+    assert left.read(inout a)? == Some(Site("b", 81))
+    assert right.read(inout b)? == None
+    assert left.read(inout a)? == Some(Site("c", 82))
+    assert left.read(inout a)? == None
+    assert a.calls == 6
+
+    val separate = csv.decode_named("port,domain\n99,q")?
+    assert csv.from_row::[Site](separate[0])? == Site("q", 99)
+    val missing = csv.decode_named("port,extra\n3,bad")?
+    assert csv.from_row::[Site](missing[0]) == Err(BindError.UnknownColumn("extra"))
+    val mixed = csv.deserialize::[Pair[Int]]("other,first\n,8\n9,7")?
+    assert mixed == [Pair(8, 8, None), Pair(7, 7, Some(9))]
+    return Ok(())
+
 @entry
 function main() -> Result[Unit]:
+    independent_headers()?
     val sites: List[Site] = csv.deserialize("domain\nexample.test")?
     assert sites == [Site("example.test")]
     assert sites[0].note == Some("example.test:443")

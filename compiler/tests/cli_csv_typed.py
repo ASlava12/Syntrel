@@ -62,3 +62,27 @@ function check(row: csv.NamedRow):
             out = subprocess.run([cli, "check", source], capture_output=True, text=True, timeout=10)
             detail = "not defined for" if derive else "requires @derive(Deserialize)"
             assert out.returncode == 1 and "E_DERIVE" in out.stderr and detail in out.stderr, out
+
+    # Keep declaration and source positions distinct across multiple index pages.
+    # An unexpected column takes priority over a simultaneously missing one.
+    names = [f"field_{i}" for i in range(96)]
+    wide = Path(work) / "wide.lsyn"
+    declarations = "\n".join(f"    {name}: UInt[16]" for name in names)
+    checks = "\n".join(f"assert row.{name} == {i}" for i, name in enumerate(names))
+    order = list(range(len(names)))
+    rng.shuffle(order)
+    header = ",".join(names[i] for i in order)
+    data = ",".join(str(i) for i in order)
+    wrong = ",".join(names[i] for i in order[:-1]) + ",unexpected,another"
+    wide.write_text(f'''from std import csv
+@derive(StrictDeserialize)
+struct Wide:
+{declarations}
+
+val row = csv.deserialize::[Wide]("{header}\\n{data}")?[0]
+{checks}
+val error = csv.TypedError::[Unit].Binding(csv.BindError.UnknownColumn("unexpected"))
+assert csv.deserialize::[Wide]("{wrong}") == Err(error)
+''')
+    for cmd in modes(wide, app):
+        subprocess.run(cmd, check=True, timeout=40)
