@@ -771,6 +771,70 @@ function twice(data: Array[Int, 8], i: Int, j: Int, x: Int) -> Array[Int, 8]:
     check(triple, "interleave", "PROVED")
     check(triple.replace("left[3 - i]", "left[i]"), "interleave", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    shift = """function shift(data: Array[UInt[8], 9], pos: Int) -> Array[UInt[8], 9]:
+    requires 0 <= pos and pos < 8
+    ensures result[pos + 1] == data[pos]
+    var out = data
+    for i in range(4):
+        out[8 - 2 * i] = out[7 - 2 * i]
+        out[7 - 2 * i] = out[6 - 2 * i]
+    return out
+"""
+    check(shift, "shift", "PROVED", "and MIR contracts")
+    move = """function move(data: Array[UInt[8], 32], src: Int, dst: Int, size: Int, pos: Int) -> Array[UInt[8], 32]:
+    requires 0 <= src and src + size <= 32
+    requires 0 <= dst and dst + size <= 32
+    requires 0 <= pos and pos < size
+    ensures result[dst + pos] == data[src + pos]
+    var out = data
+    if dst <= src:
+        for i in range(size):
+            out[dst + i] = out[src + i]
+    else:
+        for i in range(size):
+            out[dst + size - 1 - i] = out[src + size - 1 - i]
+    return out
+"""
+    check(move, "move", "PROVED", "and MIR contracts")
+    all_positions = """function move(data: Array[UInt[8], 32], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 32]:
+    requires src <= 32
+    requires size <= 32 - src
+    requires dst <= 32
+    requires size <= 32 - dst
+    requires pos < 32
+    ensures pos < dst or pos >= dst + size or result[pos] == data[src + pos - dst]
+    ensures (dst <= pos and pos < dst + size) or result[pos] == data[pos]
+    var out = data
+    if dst <= src:
+        for i in range(size):
+            out[dst + i] = out[src + i]
+    else:
+        for i in range(size):
+            out[dst + size - 1 - i] = out[src + size - 1 - i]
+    return out
+"""
+    check(all_positions, "move", "PROVED", "and MIR contracts")
+    # When moving right by one, both the order of the blocks and the
+    # order within each block matter. All indices remain in bounds.
+    high, low = shift.splitlines(keepends=True)[5:7]
+    check(shift.replace(high + low, low + high), "shift", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(shift.replace("8 - 2 * i", "2 * i + 2").replace("7 - 2 * i", "2 * i + 1")
+          .replace("6 - 2 * i", "2 * i"), "shift", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    for condition in ("dst >= src", "dst <= 32", "src > 32"):
+        check(move.replace("dst <= src", condition), "move", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(move.replace("dst <= src", "dst >= src").replace("32", "1024"), "move", "E_PROOF_UNKNOWN")
+    check(move.replace("range(size)", "range(size + 1)"), "move", "E_COUNTEREXAMPLE", "E_INDEX")
+    # Disjoint ranges allow the opposite traversal order.
+    disjoint = move.replace("    ensures", "    requires dst + size <= src or src + size <= dst\n    ensures")
+    check(disjoint.replace("dst <= src", "dst >= src"), "move", "PROVED")
+    check(all_positions.replace("dst <= src", "dst >= src"), "move", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(all_positions.replace("    return out", "    out[0] = 0\n    return out"),
+          "move", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(all_positions.replace("    if dst", "    out[0] = 0\n    if dst"),
+          "move", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(all_positions.replace("    return out", "    assert size <= 1\n    return out"),
+          "move", "E_COUNTEREXAMPLE", "E_ASSERT")
+
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
     requires low >= 0

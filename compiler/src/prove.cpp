@@ -930,6 +930,22 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
                 row[j]=f.parameters[j].type.is_array()?samples[j].size()-1:next++%samples[j].size();
             if (!attempt(row)) return;
         }
+        // A two-element overlap needs distinct offsets, a length of
+        // two, and an observation at the first or last copied position.
+        for (unsigned base:{0,1}) for (unsigned order:{0,1}) {
+            Row row(samples.size());
+            unsigned axis=0;
+            for (std::size_t j=0;j<samples.size();++j) {
+                const auto& domain=samples[j];
+                if (f.parameters[j].type.is_array()) row[j]=domain.size()-1;
+                if (!f.parameters[j].type.is_integer()) continue;
+                unsigned wanted=axis<2?(axis^order):axis==2?2:base;
+                ++axis;
+                auto it=std::find_if(domain.begin(),domain.end(),[&](const Value& v){return v.bits==wanted;});
+                if (it!=domain.end()) row[j]=it-domain.begin();
+            }
+            if (axis>=3 && !attempt(row)) return;
+        }
     }
     // A one-element interval at a machine boundary needs two adjacent
     // endpoints and a nonzero length. Probe it before the pair sweep.

@@ -1262,6 +1262,48 @@ syntrel run interleave.lsyn interleave 'Array(1,3,5,7)' 'Array(2,4,6,8)'
 `assert`. Верните исходную запись.
 [Как проверяются блоки](../implementation.md#несколько-записей-за-шаг-цикла-adr-943).
 
+### Как скопировать блок внутри массива
+
+Сохраните функцию в `copy_within.lsyn`. Позиции `src` и `dst` отсчитываются
+от нуля. Когда начало назначения правее источника, цикл идёт с конца.
+Так он успевает прочитать каждый байт до того, как запись его затрёт.
+
+```text
+function copy_within(data: Array[UInt[8], 6], src: UInt[64], dst: UInt[64], size: UInt[64]) -> Array[UInt[8], 6]:
+    requires src <= data.length()
+    requires dst <= data.length()
+    requires size <= data.length() - src
+    requires size <= data.length() - dst
+    ensures size == 0 or result[dst] == data[src]
+    ensures size == 0 or result[dst + size - 1] == data[src + size - 1]
+    ensures size != 0 or result == data
+    ensures src != dst or result == data
+    var out = data
+    if dst <= src:
+        for i in range(size):
+            out[dst + i] = out[src + i]
+    else:
+        for i in range(size):
+            out[dst + size - 1 - i] = out[src + size - 1 - i]
+    return out
+```
+
+```sh
+syntrel prove copy_within.lsyn copy_within
+syntrel run copy_within.lsyn copy_within 'Array(1,2,3,4,5,6)' 0 1 5
+```
+
+Получится `1, 1, 2, 3, 4, 5`. Первые два `ensures` проверяют края непустого
+блока. Последние два требуют сохранения всего массива при нулевой длине
+или одинаковых смещениях. Проверка краёв сама по себе не задаёт требований
+к середине блока.
+
+Замените `if dst <= src:` на `if dst >= src:` и повторите `prove`.
+Уже при `src = 0`, `dst = 1`, `size = 2` второй шаг читает байт, который
+только что записал первый шаг. Индексы допустимы, но последнее значение
+блока может оказаться неверным. Верните исходное условие.
+[Как учитывается перекрытие](../implementation.md#копирование-внутри-массива-adr-944).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

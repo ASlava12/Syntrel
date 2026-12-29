@@ -237,17 +237,20 @@ public:
         for (const auto& row:rows) need(!value(row,point).isNegative());
         return true;
     }
-    bool implies(Rows rows,const Rows& extra,const Poly& goal) {
+    bool inconsistent(Rows rows,const Rows& extra) {
         rows.insert(rows.end(),extra.begin(),extra.end());
+        for (const auto& row:rows) for (const auto& [key,v]:row)
+            if (key.size()>1) return false;
+        for (auto& row:rows) normalize(row);
+        return !project(rows,nullptr);
+    }
+    bool implies(Rows rows,const Rows& extra,const Poly& goal) {
         // The stored coefficients are integers. A strictly negative
         // encoded value is at most -1, even for half-integral forms.
         auto violation=ring.sub({},goal);
         ring.accumulate(violation,{},Int(width,1),true);
         rows.push_back(std::move(violation));
-        for (const auto& row:rows) for (const auto& [key,v]:row)
-            if (key.size()>1) return false;
-        for (auto& row:rows) normalize(row);
-        return !project(rows,nullptr);
+        return inconsistent(std::move(rows),extra);
     }
 };
 
@@ -462,6 +465,21 @@ class Induction:Ring {
     bool same_position(const Poly& x,const Poly& y,Phase phase,const Symbol* guard) {
         return x==y || (nonnegative(sub(x,y),phase,guard) && nonnegative(sub(y,x),phase,guard));
     }
+    // A later branch may establish that a summarized copy was empty
+    // or mapped every position to itself.
+    unsigned effective_version(unsigned version,Phase phase,const Symbol* guard) {
+        while (writes.contains(version)) {
+            need(fuel);
+            --fuel;
+            const auto& w=writes.at(version);
+            if (!w.length) break;
+            bool identity=w.pattern.empty() && w.direction==1 && w.element.version==w.previous &&
+                          same_position(w.index.value,w.element.position,phase,guard);
+            if (!identity && !same_position(*w.length,{},phase,guard)) break;
+            version=w.previous;
+        }
+        return version;
+    }
     // A constant residue identifies which store produced this element.
     // Poly coefficients are doubled. For nonconstant terms require exact
     // divisibility by 2*n, so the quotient is integral on every input.
@@ -668,8 +686,11 @@ class Induction:Ring {
                     (a.kind==Kind::Array || a.kind==Kind::Element || a.kind==Kind::Interval)) {
                     need(!inst.literal);
                     const auto& b=get(state,inst.operands[1]);
-                    need(a.kind==b.kind && a.version && a.version==b.version &&
-                         same_position(a.position,b.position,phase,guard));
+                    need(a.kind==b.kind && a.version && b.version);
+                    if (a.kind==Kind::Array && a.version!=b.version) {
+                        auto left=effective_version(a.version,phase,guard);
+                        need(left==effective_version(b.version,phase,guard));
+                    } else need(a.version==b.version && same_position(a.position,b.position,phase,guard));
                     put({Kind::Order,number(op==Op::Equal)});
                     continue;
                 }
@@ -696,10 +717,22 @@ class Induction:Ring {
         return test.stride==1?sub(test.stop,test.value):sub(test.value,test.stop);
     }
 
+    // Can a read in iteration k hit any lane written by iteration j < k?
+    // The verified step writes [base + stride*j, base + stride*j + n).
+    // Only an infeasible collision lets us use the loop-entry value.
+    bool untouched(const Poly& position,const Poly& base,int stride,int n,const Poly& count) {
+        auto k=variable(fn.parameters.size());
+        auto j=variable(fn.parameters.size()+1);
+        auto offset=sub(position,add(base,mul(number(stride),j)));
+        return LinearSystem(*this).inconsistent(bounds.constraints,{
+            j,sub(sub(k,j),number(1)),sub(sub(count,k),number(1)),
+            offset,sub(number(n-1),offset)
+        });
+    }
     // Collapse one symbolic step only after checking every instruction,
     // including overwritten stores. Walking backwards keeps the final
     // value at each exact position. No other aliases may be discarded.
-    std::optional<Write> copy_run(unsigned before,unsigned after,const Poly& count,
+    std::optional<Write> copy_run(unsigned original,unsigned before,unsigned after,const Poly& count,
                                   const std::map<unsigned,unsigned>& stable) {
         std::map<int,const Write*> lanes;
         Poly reference;
@@ -745,6 +778,7 @@ class Induction:Ring {
         };
         auto dst=stride(w.index.value);
         if (!dst || (*dst!=n && *dst!=-n && !(*dst==0 && n==1))) return {};
+        const auto first_base=w.index.value;
         w.length=mul(count,number(n));
         auto last=sub(count,number(1));
         if (*dst<0) w.index.value=sub(w.index.value,mul(last,number(n)));
@@ -752,14 +786,20 @@ class Induction:Ring {
             if (!nonnegative(last,Phase::Exit,nullptr)) return {};
             w.length=number(1);
         }
-        // Normalize to increasing destination order. Each source must
-        // remain unchanged across the backedge, even for reordered stores.
+        // read() has already resolved stores earlier in this step. A read
+        // of the header version still needs a check across iterations.
         for (const auto& [lane,store]:lanes) {
             auto value=store->element;
             if (value.kind!=Kind::Element && value.kind!=Kind::Interval) return {};
-            auto source=stable.find(value.version);
-            if (source==stable.end()) return {};
-            value.version=source->second;
+            if (value.version==before) {
+                if (!stable.contains(original) ||
+                    !untouched(value.position,first_base,*dst,n,count)) return {};
+                value.version=original;
+            } else {
+                auto source=stable.find(value.version);
+                if (source==stable.end()) return {};
+                value.version=source->second;
+            }
             auto src=stride(value.position);
             if (!src) return {};
             if (*dst<=0) value.position=add(value.position,mul(last,number(*src)));
@@ -796,7 +836,7 @@ class Induction:Ring {
         }
         for (auto& [id,s]:done) {
             if (s.kind!=Kind::Array || inputs.contains(id)) continue;
-            auto run=copy_run(get(before,id).version,get(next,id).version,count,stable);
+            auto run=copy_run(get(start,id).version,get(before,id).version,get(next,id).version,count,stable);
             if (!run) continue;
             auto& w=*run;
             w.previous=get(start,id).version;
@@ -831,7 +871,7 @@ class Induction:Ring {
         // Without ensures the loop's false edge may return directly.
         need(&jump(body)==&header);
         need(std::set<const Block*>{&header,&body,&done}.size()==3);
-        if (done.exit.kind!=ExitKind::Return)
+        if (!array_bounds && done.exit.kind!=ExitKind::Return)
             need(jump(done).exit.kind==ExitKind::Return);
         // Extend the straight-line step algebraically even when the real
         // guard would be false. Samples propose a formula, never certify it.
@@ -888,13 +928,21 @@ class Induction:Ring {
         auto finish=[&](State state) {
             execute(header.instructions,state,Phase::Header);
             auto after=bind(header.exit.edges[1],state);
+            // Direction-dependent loops can merge before their shared
+            // postconditions. Continue each path with its own facts.
+            if (array_bounds) {
+                auto saved=bounds;
+                need(entry(header.exit.edges[1].target,std::move(after)));
+                bounds=std::move(saved);
+                return;
+            }
             ensured=false;
             execute(done.instructions,after,Phase::Exit);
             if (done.exit.kind==ExitKind::Jump) {
                 auto result=bind(done.exit.edges[0],after);
                 execute(jump(done).instructions,result,Phase::Exit);
             }
-            need(ensured || array_bounds);
+            need(ensured);
         };
         auto done_state=candidate(count);
         bool forward=nonnegative(count,Phase::Exit,nullptr);

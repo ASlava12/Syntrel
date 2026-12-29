@@ -252,6 +252,18 @@ def smoke(root, work):
     assert b"and MIR contracts" in run(cli, "prove", weave_source, "interleave").stdout
     weave_source.write_text(weave.replace("] = right[i]", "] = left[i]"), encoding="utf-8")
     assert b"E_ASSERT" in run(cli, "prove", weave_source, "interleave", status=1).stderr
+    within = re.search(r"^```text\n(function copy_within\(data: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    within_source = work / "copy_within.lsyn"
+    within_source.write_text(within, encoding="utf-8")
+    assert b"and MIR contracts" in run(cli, "prove", within_source, "copy_within").stdout
+    move_cases = [(("0", "1", "5"), b"(1, 1, 2, 3, 4, 5)"),
+                  (("1", "0", "5"), b"(2, 3, 4, 5, 6, 6)"),
+                  (("6", "6", "0"), b"(1, 2, 3, 4, 5, 6)")]
+    for move_args, expected_array in move_cases:
+        moved = run(cli, "run", within_source, "copy_within", "Array(1,2,3,4,5,6)", *move_args)
+        assert moved.stdout.strip().endswith(expected_array)
+    within_source.write_text(within.replace("dst <= src", "dst >= src"), encoding="utf-8")
+    assert b"E_POSTCONDITION" in run(cli, "prove", within_source, "copy_within", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
