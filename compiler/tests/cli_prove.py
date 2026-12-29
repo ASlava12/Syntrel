@@ -326,6 +326,43 @@ function helper(k: Int, value: Int) -> Int:
         y += x
     return y
 """, "gap", "PROVED", induction)
+    # Strided induction must derive the first failing guard, including
+    # a partial final batch. Two matching samples alone are insufficient.
+    batches = """function batches(n: Int) -> Int:
+    requires n >= 0
+    ensures result == (n + 2) // 3
+    var count = 0
+    for i in range(0, n, 3):
+        assert i == count * 3
+        assert i < n
+        count += 1
+    return count
+"""
+    check(batches, "batches", "PROVED", induction)
+    check(batches.replace("n >= 0", "n >= -2"), "batches", "PROVED", induction)
+    check(batches.replace("n >= 0", "n < 0").replace("(n + 2) // 3", "0"), "batches", "PROVED", induction)
+    check(batches.replace("i == count * 3", "i // 3 == count"), "batches", "PROVED", induction)
+    backwards = batches.replace("0, n, 3", "n, 0, -3").replace("i == count * 3", "i == n - count * 3")
+    backwards = backwards.replace("i < n", "i > 0")
+    check(backwards, "batches", "PROVED", induction)
+    check(backwards.replace("n + 2", "n + 1"), "batches", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(batches.replace("n + 2", "n + 3"), "batches", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(batches.replace("n >= 0", "n >= -3"), "batches", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(batches.replace("i < n", "i + 1 < n"), "batches", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(batches.replace("0, n, 3", "0, n, 0"), "batches", "E_COUNTEREXAMPLE", "range step must not be zero")
+    check(batches.replace("n >= 0", "n >= 8").replace("count * 3", "i").replace("count += 1", "count += 1 + i * (i - 3)"),
+          "batches", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    series_step = batches.replace("count * 3", "i").replace("count += 1", "count += i")
+    check(series_step.replace("result == (n + 2) // 3", "2 * result == 3 * ((n + 2) // 3) * (((n + 2) // 3) - 1)"),
+          "batches", "PROVED", induction)
+    for code in (batches, backwards):
+        narrow = code.replace("Int", "UInt[32]").replace("var count =", "var count: UInt[32] =")
+        check(narrow.replace("n >= 0", "n <= 4294967293"), "batches", "PROVED", induction)
+    # A huge stride reaches the last UInt[32] batch within the replay budget.
+    wide_step = batches.replace("3", "1000000000").replace("n + 2", "n + 999999999")
+    wide_step = wide_step.replace("Int", "UInt[32]").replace("var count =", "var count: UInt[32] =")
+    check(wide_step, "batches", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(wide_step.replace("n >= 0", "n <= 3294967296"), "batches", "PROVED", induction)
     counter = """function repeat(n: Int, x: Int) -> Int:
     requires 0 <= n
     ensures result == n * x
@@ -717,6 +754,12 @@ function twice(data: Array[Int, 8], i: Int, j: Int, x: Int) -> Array[Int, 8]:
     return out
 """
     check(pairs, "copy_pairs", "PROVED", "and MIR contracts")
+    strided = pairs.replace("range(4)", "range(0, 8, 2)").replace("2 * i", "i")
+    check(strided, "copy_pairs", "PROVED")
+    check(strided.replace("0, 8, 2", "0, 7, 2"), "copy_pairs", "PROVED")
+    check(strided.replace("0, 8, 2", "6, -1, -2"), "copy_pairs", "PROVED")
+    check(strided.replace("0, 8, 2", "0, 6, 2"), "copy_pairs", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(strided.replace("0, 8, 2", "0, 9, 2"), "copy_pairs", "E_COUNTEREXAMPLE", "E_INDEX")
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

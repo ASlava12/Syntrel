@@ -330,6 +330,18 @@ def smoke(root, work):
     assert b"E_POSTCONDITION" in run(cli, "prove", samples_src, "sample_count", status=1).stderr
     assert b"removed: 0" in run(cli, "build", "--elide-proven", samples_src, prefix_app).stdout
     assert b"E_POSTCONDITION" in run(prefix_app, status=1).stderr
+    batches_lesson = guide.split("### Как учесть неполную группу", 1)[1]
+    batches_code = re.search(r"^```text\n(.*?)^```$", batches_lesson, re.MULTILINE | re.DOTALL)[1]
+    batches_src = work / "batches.lsyn"
+    batches_src.write_text(batches_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", batches_src, "batches").stdout
+    build_batches = ("build", "--elide-proven", batches_src, prefix_app)
+    assert b"removed: 1" in run(cli, *build_batches).stdout
+    assert not run(prefix_app).stdout
+    batches_src.write_text(batches_code.replace("n + 2", "n + 1"), encoding="utf-8")
+    assert b"E_POSTCONDITION" in run(cli, "prove", batches_src, "batches", status=1).stderr
+    assert b"removed: 0" in run(cli, *build_batches).stdout
+    assert b"E_POSTCONDITION" in run(prefix_app, status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

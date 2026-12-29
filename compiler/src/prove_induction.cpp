@@ -455,9 +455,9 @@ class Induction:Ring {
         }
         need(phase==Phase::Header && args.size()==1 && callee.result.nominal=="Option");
         auto cursor=get(state,args[0]);
-        // Ordinary loop induction models the successor by addition.
-        // For larger strides RangeAdvance may clamp it to the stop.
-        need(cursor.kind==Kind::Cursor && (cursor.stride==number(1) || cursor.stride==number(-1)));
+        // The cursor is opaque. Its virtual position may pass the stop,
+        // but then next returns None just as for the clamped cursor.
+        need(cursor.kind==Kind::Cursor);
         cursor.kind=Kind::Next;
         return cursor;
     }
@@ -801,8 +801,9 @@ class Induction:Ring {
         if (exit.kind==ExitKind::Jump) follow(true);
         else split(get(state,*exit.value),false,follow);
     }
+    static constexpr unsigned max_predicate_depth=30;
     Symbol quantify(const Symbol& cursor,const Symbol& predicate,unsigned depth,bool identity) {
-        need(cursor.kind==Kind::Cursor && predicate.kind==Kind::Predicate && depth<=30);
+        need(cursor.kind==Kind::Cursor && predicate.kind==Kind::Predicate && depth<=max_predicate_depth);
         const bool descending=cursor.stride.begin()->second.isNegative();
         auto magnitude=descending?sub({},cursor.stride):cursor.stride;
         const bool unit=magnitude==number(1);
@@ -935,6 +936,38 @@ class Induction:Ring {
             id=edge.target;
         }
     }
+    // A positive constant divisor preserves the machine type. Variable
+    // coefficients must divide exactly, only the constant is rounded.
+    std::optional<Poly> floor_polynomial(const Poly& lhs,const Poly& rhs) {
+        need(rhs.size()==1 && rhs.begin()->first.empty());
+        const auto& divisor=rhs.begin()->second;
+        need(divisor.isStrictlyPositive() && !divisor[0]);
+        Poly result;
+        for (const auto& [key,v]:lhs) {
+            need(fuel);
+            --fuel;
+            if (!key.empty() && !v.srem(divisor).isZero()) return {};
+            auto q=floor_div(v,divisor);
+            need(q.isSignedIntN(width-1));
+            if (!q.isZero()) result.emplace(key,q.shl(1));
+        }
+        return result;
+    }
+    unsigned trip_serial=0;
+    std::vector<Poly> trip_counts;
+    Poly quotient(const Poly& lhs,const Poly& rhs,Phase phase,const Symbol* guard) {
+        if (auto q=floor_polynomial(lhs,rhs)) return *q;
+        // A loop count is a candidate only. Prove the two defining
+        // inequalities again for this particular division.
+        for (const auto& count:trip_counts) {
+            auto remainder=sub(lhs,mul(count,rhs));
+            if (nonnegative(remainder,phase,guard) &&
+                nonnegative(sub(sub(rhs,number(1)),remainder),phase,guard)) return count;
+        }
+        if (nonnegative(lhs,phase,guard) &&
+            nonnegative(sub(sub(rhs,number(1)),lhs),phase,guard)) return {};
+        throw Unsupported{};
+    }
     void execute(std::span<const Instruction> instructions,State& state,Phase phase,
                  const Symbol* guard=nullptr,unsigned depth=1) {
         for (const auto& inst:instructions) {
@@ -1050,7 +1083,9 @@ class Induction:Ring {
                 }
                 const auto& lhs=integer(a);
                 auto rhs=inst.literal?literal(*inst.literal):integer(get(state,inst.operands[1]));
-                if (check_paths && op==Op::Mod) {
+                if (op==Op::FloorDiv) {
+                    put({Kind::Integer,quotient(lhs,rhs,phase,guard)});
+                } else if (check_paths && op==Op::Mod) {
                     need(nonnegative(sub(rhs,number(1)),phase,guard));
                     put(remainder(lhs,rhs));
                 } else {
@@ -1065,7 +1100,7 @@ class Induction:Ring {
     Poly distance(const Symbol& test) {
         if (test.kind==Kind::Order) return test.value;
         need(test.kind==Kind::Present);
-        return test.stride==number(1)?sub(test.stop,test.value):sub(test.value,test.stop);
+        return test.stride.begin()->second.isNegative()?sub(test.value,test.stop):sub(test.stop,test.value);
     }
 
     // Can a read in iteration k hit any lane written by iteration j < k?
@@ -1264,16 +1299,21 @@ class Induction:Ring {
             need(jump(done).exit.kind==ExitKind::Return);
         // Extend the straight-line step algebraically even when the real
         // guard would be false. Samples propose a formula, never certify it.
+        Poly advance;
         auto step=[&](State state,Poly& gap) {
             execute(header.instructions,state,Phase::Header);
             const auto& guard=get(state,*header.exit.value);
             gap=distance(guard);
+            auto magnitude=guard.kind==Kind::Order?number(1):guard.stride;
+            if (magnitude.begin()->second.isNegative()) magnitude=sub({},magnitude);
+            if (advance.empty()) advance=magnitude;
+            else need(advance==magnitude);
             auto next=bind(header.exit.edges[0],state);
             execute(body.instructions,next,Phase::Body,&guard);
             return bind(body.exit.edges[0],next);
         };
-        Poly count,unused;
-        auto first=step(start,count);
+        Poly initial_gap,unused;
+        auto first=step(start,initial_gap);
         auto second=step(first,unused);
         auto candidate=[&](const Poly& k) {
             State out=start;
@@ -1311,9 +1351,9 @@ class Induction:Ring {
         auto before=candidate(k);
         auto next=step(before,gap);
         matches(next,candidate(add(k,number(1))));
-        // The guard is exactly count-k > 0. Thus the first failing
-        // iteration is max(0,count), even for an initially empty loop.
-        need(gap==sub(count,k));
+        // Verify the guard on the symbolic step before deriving any
+        // facts about the exit. A while loop still needs unit progress.
+        need(gap==sub(initial_gap,mul(advance,k)));
         auto finish=[&](State state) {
             execute(header.instructions,state,Phase::Header);
             auto after=bind(header.exit.edges[1],state);
@@ -1333,11 +1373,45 @@ class Induction:Ring {
             }
             need(ensured);
         };
-        auto done_state=candidate(count);
-        bool forward=nonnegative(count,Phase::Exit,nullptr);
-        if (check_paths && forward) summarize_copy(start,before,next,count,done_state);
-        finish(std::move(done_state));
-        if (!forward) finish(start);
+        auto complete=[&](const Poly& iterations,bool summarize) {
+            auto done_state=candidate(iterations);
+            if (check_paths && summarize) summarize_copy(start,before,next,iterations,done_state);
+            finish(std::move(done_state));
+        };
+        bool forward=nonnegative(initial_gap,Phase::Exit,nullptr);
+        if (advance==number(1)) {
+            complete(initial_gap,forward);
+            if (!forward) finish(start);
+            return;
+        }
+        // On the nonnegative path the least t with advance*t >= initial_gap
+        // satisfies 0 <= advance*t - initial_gap < advance, including initial_gap=0.
+        const auto saved=bounds;
+        auto exit_path=[&](bool nonnegative_gap) {
+            if (!bounds.feasible(*this)) return false;
+            if (!nonnegative_gap) {finish(start);return true;}
+            auto rounded=add(initial_gap,sub(advance,number(1)));
+            auto exact=floor_polynomial(rounded,advance);
+            if (exact) complete(*exact,true);
+            else {
+                // Keep exit variables distinct from inputs, iteration
+                // witnesses and nested predicate positions.
+                auto t=variable(fn.parameters.size()+3+max_predicate_depth+trip_serial++);
+                auto excess=sub(mul(advance,t),initial_gap);
+                try {
+                    bounds.assume(t,fuel);
+                    bounds.assume(excess,fuel);
+                    bounds.assume(sub(sub(advance,number(1)),excess),fuel);
+                } catch (const Excluded&) {throw Unsupported{};}
+                trip_counts.push_back(t);
+                complete(t,true);
+                trip_counts.pop_back();
+            }
+            return true;
+        };
+        if (forward) need(exit_path(true));
+        else need(split(Symbol{Kind::Order,add(initial_gap,number(1))},false,exit_path));
+        bounds=saved;
     }
     // Root requires keep only the true paths. A branch must cover both
     // outcomes, including the two possible signs of a nonzero difference.
