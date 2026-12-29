@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as work:
     modules = {f"std.{p.stem}": p for p in (repo / "stdlib/std").glob("*.lsyn")}
     assert imports.keys() == modules.keys()
     for module, lines in imports.items():
-        symbols = re.findall(r"^public (?:function|struct|enum|const) (\w+)", modules[module].read_text(), re.M)
+        symbols = re.findall(r"^public (?:function|struct|enum|const|interface) (\w+)", modules[module].read_text(), re.M)
         assert lines == [f"from {module} import {s}" for s in symbols]
         members = re.findall(r"^    (?:public )?function (\w+)", modules[module].read_text(), re.M)
         assert members == methods.get(module, []), module
@@ -72,6 +72,11 @@ with tempfile.TemporaryDirectory() as work:
         records = run("find", "--tsv", *terms).stdout.splitlines()
         assert len(records) == 1, records
         return records[0].split("\t")
+
+    contract = lookup("std.reader.RecordDecoder.push_at")
+    assert contract[0] == "method" and contract[2] == "from std.reader import RecordDecoder"
+    assert contract[3].startswith("RecordDecoder[T, E]  function push_at(")
+    assert "Result[Option[(T, UInt[64])], E]" in contract[3]
 
     # Use the result verbatim, without a manifest or resource settings.
     row = lookup("STD.BYTES", "BASE64_DECODE")

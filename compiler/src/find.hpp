@@ -51,10 +51,9 @@ inline std::string single_line(std::string text) {
 inline void methods(std::string_view module,std::string_view source,const hir::Program& program,
                     const std::set<std::string>* exports,const auto& show) {
     const auto signatures=frontend::method_signatures(source,program);
-    for (const auto& group:program.method_groups) {
-        const auto owner=group.target.display();
+    auto emit=[&](const std::string& owner,const auto& group) {
         const auto type=owner.substr(0,owner.find('['));
-        if (exports && !exports->contains(type)) continue;
+        if (exports && !exports->contains(type)) return;
         const auto use=exports?"from "+std::string(module)+" import "+type:"";
         for (const auto& method:group.methods) {
             const bool receiver=!method.parameters.empty() && method.parameters.front().name=="self";
@@ -66,7 +65,21 @@ inline void methods(std::string_view module,std::string_view source,const hir::P
                  std::string(module)+"."+type+"."+method.name,use,
                  owner+"  "+single_line(signature),single_line(docs));
         }
+    };
+    auto contract=program.interfaces.begin();
+    auto emit_contract=[&](const auto& decl) {
+        auto owner=decl.name;
+        for (const auto& param:decl.generic_parameters)
+            owner+=(owner==decl.name?"[":", ")+param.name;
+        if (!decl.generic_parameters.empty()) owner+="]";
+        emit(owner,decl);
+    };
+    for (const auto& group:program.method_groups) {
+        while (contract!=program.interfaces.end() && contract->span.begin<group.span.begin)
+            emit_contract(*contract++);
+        emit(group.target.display(),group);
     }
+    while (contract!=program.interfaces.end()) emit_contract(*contract++);
 }
 
 // Only the CLI's embedded sources and validated SDK examples are consulted.

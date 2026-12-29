@@ -1,3 +1,4 @@
+from std import reader
 import dns
 
 function response() -> dns.Header:
@@ -38,6 +39,15 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert dns.scan_tcp_limited(tcp[:2], 48) == Err(dns.Fault.TooLarge)
     assert dns.scan_tcp_limited(tcp + tcp, 49, 51) == Ok(Some((message, 102)))
     assert dns.scan_tcp(tcp, 51) == Ok(None)
+    var input = reader.ChunkInput([tcp[:1], b"", tcp[1:] + tcp + b"\x00", b"\x00" + tcp])
+    var messages = dns.TcpDecoder(49).records()
+    assert messages.read(inout input) == Ok(Some(message))
+    assert messages.read(inout input) == Ok(Some(message))
+    val rejected = reader.DecodeError::[Unit, dns.Fault].Decode(dns.Fault.Truncated)
+    assert messages.read(inout input) == Err(rejected)
+    assert messages.read(inout input) == Err(rejected)
+    assert messages.take_buffered() == b"\x00\x00" + tcp
+    assert messages.read(inout input) == Ok(None)
     var frames = dns.TcpDecoder(49)
     for split in range(0 as UInt[64], tcp.byte_length()):
         assert frames.push_at(tcp[:split]) == Ok(None)

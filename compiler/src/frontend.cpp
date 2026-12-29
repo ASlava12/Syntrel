@@ -2481,18 +2481,23 @@ static std::string signature_at(std::string_view source,const Span& site,
 
 std::map<std::size_t,std::string> method_signatures(std::string_view source,const hir::Program& program) {
     std::map<std::size_t,std::string> result;
-    if (program.method_groups.empty()) return result;
-    const auto tokens=lex(source,program.method_groups.front().span.file,local_input);
-    // Groups and their methods are in source order in the unlinked parser output.
-    auto line=tokens.begin();
-    for (const auto& group:program.method_groups) {
-        for (const auto& method:group.methods) {
-            line=std::find_if(line,tokens.end(),[&](const Token& token) {
-                return token.begin>=method.span.begin && token.kind==Kind::Newline;
-            });
-            result.emplace(method.span.begin,signature_at(source,method.span,tokens,line));
+    if (program.method_groups.empty() && program.interfaces.empty()) return result;
+    const auto& file=program.method_groups.empty()?program.interfaces.front().span.file:program.method_groups.front().span.file;
+    const auto tokens=lex(source,file,local_input);
+    // Each group collection is in source order in the unlinked parser output.
+    auto collect=[&](const auto& groups) {
+        auto line=tokens.begin();
+        for (const auto& group:groups) {
+            for (const auto& method:group.methods) {
+                line=std::find_if(line,tokens.end(),[&](const Token& token) {
+                    return token.begin>=method.span.begin && token.kind==Kind::Newline;
+                });
+                result.emplace(method.span.begin,signature_at(source,method.span,tokens,line));
+            }
         }
-    }
+    };
+    collect(program.method_groups);
+    collect(program.interfaces);
     return result;
 }
 

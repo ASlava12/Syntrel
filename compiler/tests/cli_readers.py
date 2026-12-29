@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as work:
     source, app = root / "reader.lsyn", root / "app"
     modes((Path(__file__).parent / "fixtures" / "reader_frames.lsyn").read_text(), [(b"",)])
     modes((Path(__file__).parent / "fixtures" / "reader_records.lsyn").read_text(), [(b"",)])
-    for name in ("header_records", "reader_finish"):
+    for name in ("header_records", "reader_finish", "decoded_records"):
         modes((Path(__file__).parent / "fixtures" / (name + ".lsyn")).read_text(), [(b"",)])
     # Exercise lexical stdin ownership and EOF propagation through the entry point.
     demo = Path(__file__).resolve().parents[2] / "examples/protocol/read_frames.lsyn"
@@ -41,6 +41,18 @@ with tempfile.TemporaryDirectory() as work:
             result = subprocess.run(command, input=sample + tail, capture_output=True, timeout=25)
             assert result.returncode == 1 and result.stdout == b"a\x00b", result
             assert b"FrameReadError" in result.stderr and reason in result.stderr, result
+    payloads = demo.with_name("read_payloads.lsyn")
+    run([cli, "build", "-O2", payloads, app])
+    sample = b"XY\x00XY\x7f" + b"x" * 127 + b"XY\x80\x01" + bytes(range(128))
+    expected = b"x" * 127 + bytes(range(128))
+    for command in ([cli, "start", payloads], [cli, "start-jit", payloads], [app]):
+        run(command, sample, out=expected)
+        for tail, reason in [(b"X", b".Incomplete"), (b"XY\x80", b".Incomplete"),
+                             (b"XY\x02x", b".Incomplete"), (b"XZ", b".Decode"),
+                             (b"XY\x80\x00", b".Decode"), (b"XY\x81\x80\x04", b".Decode")]:
+            result = subprocess.run(command, input=sample + tail, capture_output=True, timeout=25)
+            assert result.returncode == 1 and result.stdout == expected, result
+            assert b"DecodeError[" in result.stderr and reason in result.stderr, result
     # Independent byte-order oracle, including nonstandard widths and leading zeros.
     expected = bytearray()
     for width in range(1, 9):
@@ -174,6 +186,13 @@ function main(args: List[Text]) -> Result[Unit]:
     assert count == 1024
     return Ok(())
 """)
+    run([cli, "build", "-O2", *flags, source, app])
+    for command in ([cli, "start", *flags, source], [cli, "start-jit", *flags, source], [app]):
+        run([*command, binary])
+    # Repeat the same drift and live-byte budget with the generic ULEB128 cursor.
+    binary.write_bytes((b"\xfe\x07\xff" + b"a" * 1020 + b"\0") * 1024)
+    source.write_text(source.read_text().replace("reader.LengthPrefixed(width = 2, max_bytes = 1022)",
+                                                 "reader.UlebLengthBuffer(max_bytes = 1022).records()"))
     run([cli, "build", "-O2", *flags, source, app])
     for command in ([cli, "start", *flags, source], [cli, "start-jit", *flags, source], [app]):
         run([*command, binary])

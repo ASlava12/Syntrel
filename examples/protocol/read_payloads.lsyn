@@ -1,0 +1,14 @@
+# Each record begins with XY and a canonical ULEB128 length.
+@derive(LengthPrefix)
+@magic(b"XY")
+struct Prefix:
+    @uleb128
+    size: UInt[28]
+
+@entry
+function main() -> Result[Unit]:
+    var items = decoder_Prefix(max_bytes = 65536).records()
+    with val source = stdin.chunks():
+        while case Some(body) = items.read(inout source)?:
+            stdout.write_bytes(body)?
+    return Ok(())

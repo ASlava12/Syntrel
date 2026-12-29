@@ -1,3 +1,4 @@
+from std import reader
 from std.reader import Truncated
 import mqtt
 
@@ -32,6 +33,12 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert mqtt.scan(raw, 132) == Err(mqtt.Fault.InvalidStart)
     assert mqtt.encode(mqtt.Packet(mqtt.Header(3, 0, 127), body)) == None
     assert mqtt.encode(mqtt.Packet(mqtt.Header(12, 1, 0), b"")) == None
+    var input = reader.ChunkInput([raw[:2], b"", raw[2:] + request + b"\x30\x80"])
+    var packets = mqtt.Decoder(max_body = 128).records()
+    assert packets.read(inout input) == Ok(Some(publish))
+    assert packets.read(inout input) == Ok(Some(ping))
+    assert packets.read(inout input) == Err(reader.DecodeError::[Unit, mqtt.Fault].Incomplete(Truncated.Header(2)))
+    assert packets.take_buffered() == b"\x30\x80"
     var frames = mqtt.Decoder(max_body = 128)
     for split in range(0 as UInt[64], raw.byte_length()):
         assert frames.push_at(raw[:split]) == Ok(None)

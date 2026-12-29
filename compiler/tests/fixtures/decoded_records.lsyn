@@ -1,0 +1,111 @@
+from std import reader
+from std.reader import DecodeError, RecordDecoder, Truncated, UlebError, TaggedError, FrameError
+
+@derive(LengthPrefix)
+@magic(b"XY")
+struct Variable:
+    @uleb128
+    size: UInt[28]
+
+@derive(LengthPrefix)
+@magic(b"Z")
+struct Fixed:
+    @little_endian
+    size: UInt[24]
+
+struct Retry:
+    var calls: UInt[8] = 0
+
+extend Retry:
+    function next(inout self: Self) -> Option[Result[Bytes, Text]]:
+        self.calls += 1
+        match self.calls:
+            case 1:
+                return Some(Ok(b"XY\x02a"))
+            case 2:
+                return Some(Err("again"))
+            case 3:
+                return Some(Ok(b"bXY\x00"))
+            case _:
+                return None
+
+# A faulty codec changes its state before reporting an invalid next offset.
+struct Broken:
+    next_offset: UInt[64]
+    var pending: Bytes = b""
+
+impl RecordDecoder[UInt[8], Unit] for Broken:
+    function push_at(inout self: Self, chunk: Bytes, start: UInt[64]) -> Result[Option[(UInt[8], UInt[64])], Unit]:
+        self.pending = b"changed"
+        return Ok(Some((chunk[start], self.next_offset)))
+
+    function finish(borrow self: Self) -> Result[Unit, Truncated]:
+        return Ok(())
+
+    function take_buffered(inout self: Self) -> Bytes:
+        val data = self.pending
+        self.pending = b""
+        return data
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var bytes = b"x"
+    for i in range(0, 7):
+        bytes = bytes + bytes
+    val batch = b"XY\x7f" + bytes[:127] + b"XY\x80\x01" + bytes + b"XY\x00"
+    for i in range(0 as UInt[64], batch.byte_length() + 1):
+        var source = reader.ChunkInput([batch[:i], b"", batch[i:]])
+        var items = decoder_Variable(128).records()
+        assert items.read(inout source) == Ok(Some(bytes[:127]))
+        assert items.read(inout source) == Ok(Some(bytes))
+        assert items.read(inout source) == Ok(Some(b""))
+        assert items.read(inout source) == Ok(None)
+
+    var retry = Retry()
+    var resumed = decoder_Variable().records()
+    assert resumed.read(inout retry) == Err(DecodeError::[Text, UlebError].Read("again"))
+    assert resumed.read(inout retry) == Ok(Some(b"ab"))
+    assert resumed.read(inout retry) == Ok(Some(b""))
+    assert retry.calls == 3
+    assert resumed.read(inout retry) == Ok(None)
+    assert resumed.read(inout retry) == Ok(None)
+    assert retry.calls == 4
+
+    var raw = reader.ChunkInput([b"XY\x80", b"\x00bad", b"XY\x80"])
+    var malformed = decoder_Variable().records()
+    assert malformed.read(inout raw) == Err(DecodeError::[Unit, UlebError].Decode(UlebError.InvalidSize))
+    assert malformed.take_buffered() == b"XY\x80\x00bad"
+    assert malformed.read(inout raw) == Err(DecodeError::[Unit, UlebError].Incomplete(Truncated.Length(1, None)))
+    assert malformed.take_buffered() == b"XY\x80"
+    assert malformed.read(inout raw) == Ok(None)
+
+    var partial = decoder_Fixed(2)
+    assert partial.push(b"Z\x02") == Ok(None)
+    var fixed = partial.records()
+    var chunks = reader.ChunkInput([b"\x00", b"\x00okZ\x03", b"\x00\x00xyz"])
+    assert fixed.read(inout chunks) == Ok(Some(b"ok"))
+    assert fixed.read(inout chunks) == Err(DecodeError::[Unit, TaggedError].Decode(TaggedError.TooLong))
+    assert fixed.take_buffered() == b"Z\x03\x00\x00xyz"
+    assert partial.take_buffered() == b"Z\x02"
+
+    var plain = reader.LengthPrefixed(2).buffer().records()
+    var stream = reader.ChunkInput([b"\x00\x00\x00"])
+    assert plain.read(inout stream) == Ok(Some(b""))
+    assert plain.read(inout stream) == Err(DecodeError::[Unit, FrameError].Incomplete(Truncated.Length(1, Some(2))))
+
+    var delimited = match reader.frame_buffer(b"abab"):
+        case Ok(value):
+            value.records()
+        case Err(_):
+            return Ok(ExitStatus(1))
+    var parts = reader.ChunkInput([b"xyaba", b"bzab"])
+    assert delimited.read(inout parts) == Ok(Some(b"xy"))
+    assert delimited.read(inout parts) == Err(DecodeError::[Unit, FrameError].Incomplete(Truncated.Delimiter(3, 2)))
+    assert delimited.take_buffered() == b"zab"
+
+    for pos in [0 as UInt[64], 4]:
+        var invalid = reader.decoded(Broken(pos))
+        var single = reader.ChunkInput([b"abc"])
+        assert invalid.read(inout single) == Err(DecodeError::[Unit, Unit].InvalidOffset)
+        assert invalid.take_buffered() == b"abc"
+    return Ok(ExitStatus(0))
