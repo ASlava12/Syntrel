@@ -1,6 +1,7 @@
 #include "object_targets.hpp"
 #include "find.hpp"
 #include "prove.hpp"
+#include "prove_header.hpp"
 #include "symbol_display.hpp"
 #include "spelling_hint.hpp"
 #include "method_hints.hpp"
@@ -2400,7 +2401,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
-             <<"  syntrel prove <file> <function>    Check contracts and fixed array bounds\n"
+             <<"  syntrel prove <file> <function|type>    Check contracts, array bounds or a fixed BinaryHeader\n"
              <<"  syntrel effects <file> [function]\n"
              <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
@@ -2781,12 +2782,27 @@ int main(int argc,char** argv) {
             ?program_path(argc>=3?argv[2]:nullptr,packages?&*packages:nullptr):argv[2];
         const auto limits=frontend::local_input;
         auto functions=project.load(path,limits,packages?&*packages:nullptr);
+        std::optional<HeaderProof> header;
+        if (command=="prove")
+            header=prepare_header_proof(functions,project.name_for_command(argv[3]),argv[3],limits);
         auto module=hir::compile(functions,{limits.numeric,limits.nesting});
         if (command=="check") {
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
             return 0;
         }
         if (command=="prove") {
+            if (header) {
+                for (const auto& [target,label]:header->obligations) {
+                    try {
+                        prove_contracts(module,module.function(target));
+                    } catch (const Diagnostic& d) {
+                        throw Diagnostic(d.code,label+": "+d.what(),header->site);
+                    }
+                }
+                std::cout<<"PROVED: BinaryHeader "<<argv[3]<<" ("<<header->bytes
+                         <<(header->bytes==1?" byte":" bytes")<<"), wire layout, round trip, one-byte truncation and trailing byte\n";
+                return 0;
+            }
             const auto& f=module.function(project.name_for_command(argv[3]));
             std::cout<<prove_contracts(module,f)<<" for "<<display_symbol(f.name)<<'\n';
             return 0;

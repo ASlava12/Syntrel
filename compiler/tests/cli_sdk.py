@@ -588,6 +588,8 @@ def smoke(root, work):
         code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
         source = work / (name + ".lsyn")
         source.write_text(code, encoding="utf-8")
+        if name == "codec":
+            assert b"BinaryHeader Header (1 byte)" in run(cli, "prove", source, "Header").stdout
         assert b"PROVED" in run(cli, "prove", source, function).stdout
         assert not run(cli, "start", source).stdout
         output = run(cli, "build", "-O2", "--elide-proven", source, prefix_app).stdout

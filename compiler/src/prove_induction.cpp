@@ -1757,6 +1757,12 @@ class Induction:Ring {
             };
             if (region(a,b) || region(b,a)) return true;
         }
+        // A generated decoder binds its magic bytes to a local before
+        // comparing them to a slice. Length equality was established above.
+        if (auto it=byte_literals.find(b.version);it!=byte_literals.end())
+            return literal_match(a,{},it->second->data.bytes(),phase,guard)==true;
+        if (auto it=byte_literals.find(a.version);it!=byte_literals.end())
+            return literal_match(b,{},it->second->data.bytes(),phase,guard)==true;
         auto x=origin(a,phase,guard),y=origin(b,phase,guard);
         if (x.source!=y.source && encodings.contains(x.source) && encodings.contains(y.source)) {
             const auto& left=encodings.at(x.source);

@@ -1426,6 +1426,7 @@ function packet(a: UInt[{a}], b: UInt[{b}]) -> Bytes:
     ensures read_Header(result) == Some((Header(a, b), {n}))
     return encode_Header(Header(a, b)).value_or(b"")
 """
+        check(derived.split("function packet")[0], "Header", "PROVED", "BinaryHeader Header")
         check(derived, "packet", "PROVED")
         check(derived.replace(f", {n}))", f", {n - 1}))"), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(derived.replace("encode_Header(Header(a, b))", "encode_Header(Header(a, 0))"),
@@ -1453,6 +1454,33 @@ function packet(a: UInt[{a}], b: UInt[{b}]) -> Bytes:
 """
     check(variants, "packet", "PROVED")
     check(variants.replace("absent != empty", "absent == empty"), "packet", "E_COUNTEREXAMPLE", "E_ASSERT")
+
+    # No user-written proof root. Include a signature containing source
+    # delimiters and exercise the local names of the synthetic function.
+    fixed = r"""@derive(BinaryHeader)
+@magic(b"\x00\"\n\\\xff")
+struct field0:
+    @little_endian
+    x: UInt[16]
+    y: Int[8]
+
+function verify_header(n: UInt[8]) -> UInt[8]:
+    ensures result == n
+    return n
+"""
+    check(fixed, "field0", "PROVED", "field0 (8 bytes)")
+    check(fixed, "verify_header", "PROVED")
+    check(fixed.replace("@little_endian", "@uleb128"), "field0", "E_PROOF_UNKNOWN", "fixed integer")
+    check("struct Plain:\n    x: UInt[8]\n", "Plain", "E_FUNCTION")
+    check("@derive(BinaryHeader)\nstruct Wide:\n" +
+          "".join(f"    x{i}: UInt[8]\n" for i in range(17)),
+          "Wide", "E_PROOF_UNKNOWN", "at most 16")
+    literal = r"""function packet(x: UInt[8]) -> Bytes:
+    ensures result[:2] == b"AB"
+    return b"AB" + x.to_be_bytes()
+"""
+    check(literal, "packet", "PROVED")
+    check(literal.replace('return b"AB"', 'return b"AC"'), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
     wire_field = """function field(data: Bytes, offset: UInt[64]) -> UInt[64]:
     requires offset <= data.byte_length()
