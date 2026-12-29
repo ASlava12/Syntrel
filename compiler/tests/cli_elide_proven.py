@@ -495,6 +495,28 @@ function main():
     build(unsafe, 0, "-O2")
     run(app, error="E_ASSERT")
 
+    symbolic_prefix = """from std import iter
+
+function prefix(data: Bytes) -> Bytes:
+    ensures result.byte_length() <= data.byte_length()
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[i])
+    match data.find(b":"):
+        case Some(i):
+            return data[:i]
+        case None:
+            return data
+
+@entry
+function main():
+    assert prefix(b"abc:def:ghi") == b"abc"
+    assert prefix(b"abc") == b"abc"
+    assert prefix(b":") == b""
+"""
+    build(symbolic_prefix, 2, "-O2")
+    run(app)
+    build(symbolic_prefix.replace("return data[:i]", "return data[i:]"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

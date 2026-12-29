@@ -500,6 +500,20 @@ def smoke(root, work):
     last = "".join(line for line in weaker.splitlines(True) if "contains" not in line)
     boundary.write_text(last.replace("line.find", "line.rfind"), encoding="utf-8")
     assert b"PROVED" in run(cli, "prove", boundary, "boundary").stdout
+    lesson = guide.split("### Как проверить разбор первой строки", 1)[1]
+    code = re.search(r"^```text\n(.*?)^```$", lesson, re.MULTILINE | re.DOTALL)[1]
+    line_src = work / "first_line.lsyn"
+    line_src.write_text(code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", line_src, "first_line").stdout
+    assert not run(cli, "start", line_src).stdout
+    run(cli, "build", "-O2", line_src, prefix_app)
+    assert not run(prefix_app).stdout
+    short = "".join(line for line in code.splitlines(True) if not line.startswith("            assert "))
+    line_src.write_text(short, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", line_src, "first_line").stdout
+    line_src.write_text(short.replace("data[:i]", "data[:i + 2]"), encoding="utf-8")
+    error = run(cli, "prove", line_src, "first_line", status=1).stderr
+    assert rb'(b"\r\n")' in error and b"E_POSTCONDITION" in error
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

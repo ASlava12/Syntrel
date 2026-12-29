@@ -2055,6 +2055,46 @@ syntrel start boundary.lsyn
 
 [Как проверяется позиция совпадения](../implementation.md#позиция-совпадения-в-bytes-adr-966).
 
+### Как проверить разбор первой строки
+
+Если позиция разделителя неизвестна, можно сразу работать с индексом
+из `Some(i)`. Сохраните пример в `first_line.lsyn`.
+
+```text
+function first_line(data: Bytes) -> Bytes:
+    ensures not result.contains(b"\r\n")
+    match data.find(b"\r\n"):
+        case None:
+            return data
+        case Some(i):
+            assert i + 2 <= data.byte_length()
+            assert data[i:i + 2] == b"\r\n"
+            return data[:i]
+
+@entry
+function main():
+    assert first_line(b"GET / HTTP/1.1\r\nHost: local\r\n") == b"GET / HTTP/1.1"
+    assert first_line(b"abc") == b"abc"
+    assert first_line(b"\r\n") == b""
+```
+
+```sh
+syntrel prove first_line.lsyn first_line
+syntrel start first_line.lsyn
+```
+
+У функции нет предусловий. Если нашлась пара CRLF, оба её байта
+доступны, а в срезе перед первым совпадением такой пары нет.
+При `None` можно вернуть весь буфер. Обе ветки выполняют `ensures`.
+Строки `assert` показывают, что известно об индексе. Попробуйте убрать
+обе и повторить `prove` — проверка постусловия по-прежнему пройдёт.
+
+Теперь замените `return data[:i]` на `return data[:i + 2]`. Срез остаётся
+в допустимых границах, но включает разделитель. Команда `prove` покажет
+нарушение постусловия на входе `b"\r\n"`.
+
+[Как работает доказательство при неизвестном индексе](../implementation.md#поиск-с-неизвестной-позицией-adr-967).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

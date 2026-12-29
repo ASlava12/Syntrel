@@ -1000,6 +1000,30 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
             }
         }
     }
+    // A hit ending exactly at the exclusive stop needs both a marker
+    // and its length. Independent probes rarely choose them together.
+    if (!buffers.empty()) {
+        auto limit=attempts+8;
+        std::vector<Value> args;
+        for (const auto& domain:samples) args.push_back(domain.front());
+        for (const auto& block:f.blocks) for (const auto& inst:block.instructions) {
+            if (attempts>=limit || (inst.op!=Op::FindBytes && inst.op!=Op::RFindBytes) ||
+                !inst.literal || inst.literal->type.kind!=TypeKind::Bytes ||
+                inst.literal->data.size()>max_probe_extent ||
+                inst.operands.size()<(inst.op==Op::FindBytes?3u:2u)) continue;
+            for (auto buffer:buffers) {
+                args[buffer]=*inst.literal;
+                for (std::size_t j=0;j<args.size() && attempts<limit;++j) {
+                    const auto& type=f.parameters[j].type;
+                    if (type!=Type::natural(64)) continue;
+                    args[j]=Value::integer(type,llvm::APInt(64,inst.literal->data.size()));
+                    if (!probe(args)) return;
+                    args[j]=samples[j].front();
+                }
+                args[buffer]=samples[buffer].front();
+            }
+        }
+    }
     // Vary one argument against the first two surviving defaults. Also
     // vary all axes together, then cover pairs while budget remains.
     for (std::size_t k=0;k<longest;++k) {

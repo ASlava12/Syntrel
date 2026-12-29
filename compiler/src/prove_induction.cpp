@@ -305,6 +305,10 @@ public:
     std::vector<Poly> constraints;
     std::vector<Poly> affine;
     std::vector<std::pair<unsigned,bool>> matches; // Path-local byte tests.
+    // Successful edge tests and located matches both identify a region.
+    // Interior matches never establish a prefix or suffix by themselves.
+    std::vector<unsigned> regions;
+    std::map<unsigned,bool> outcomes;
     // Containment has no known offset. Never use it as an edge fact.
     std::vector<std::pair<unsigned,bool>> searches;
     std::vector<Poly> counts; // Quotient hints scoped to these path constraints.
@@ -374,7 +378,7 @@ struct Residue {
     Poly period;
     bool operator==(const Residue&) const = default;
 };
-enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent };
+enum class Kind { Unit, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, PendingSearch };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -449,7 +453,7 @@ class Induction:Ring {
     };
     unsigned serial=0;
     std::map<unsigned,Write> writes;
-    struct Slice {unsigned source;Poly extent,first,step;};
+    struct Slice {unsigned source;Poly extent,first,step;Poly count{};};
     std::map<unsigned,Slice> slices;
     struct PatternTest {
         unsigned source,pattern;
@@ -459,6 +463,13 @@ class Induction:Ring {
         bool anywhere=false;
     };
     std::map<unsigned,PatternTest> tests;
+    struct Location {
+        unsigned region;
+        Poly lower,upper;
+        bool guaranteed;
+        unsigned excluded=0;
+    };
+    std::map<unsigned,Location> locations;
     std::map<unsigned,const Value*> byte_literals;
     struct Predicate {const Function* fn;State captures;};
     std::map<unsigned,Predicate> predicates;
@@ -719,11 +730,11 @@ class Induction:Ring {
     // and only at offsets proved to be within the matched pattern.
     std::optional<unsigned> matched_byte(unsigned version,const Symbol& index) {
         if (index.kind!=Kind::Integer) return {};
-        for (auto [id,matched]:bounds.matches) {
+        for (auto id:bounds.regions) {
             need(fuel);
             --fuel;
             const auto& test=tests.at(id);
-            if (!matched || test.source!=version || !test.literal) continue;
+            if (test.source!=version || !test.literal) continue;
             auto offset=bounds.resolve(sub(index.value,test.start));
             if (!nonnegative_constant(offset)) continue;
             auto pos=offset.empty()?0:offset.begin()->second.lshr(1).getLimitedValue();
@@ -742,11 +753,11 @@ class Induction:Ring {
             // Follow at most one dynamic match. A pattern can itself be
             // a view of the receiver and must not create a read cycle.
             if (!redirected && index.kind==Kind::Integer) {
-                for (auto [id,matched]:bounds.matches) {
+                for (auto id:bounds.regions) {
                     need(fuel);
                     --fuel;
                     const auto& test=tests.at(id);
-                    if (!matched || !test.pattern || version!=test.source) continue;
+                    if (!test.pattern || version!=test.source) continue;
                     auto offset=sub(index.value,test.start);
                     if (!nonnegative(offset,phase,guard) ||
                         !nonnegative(sub(sub(test.length,offset),number(1)),phase,guard)) continue;
@@ -1170,14 +1181,17 @@ class Induction:Ring {
         }
         return result;
     }
-    unsigned trip_serial=0;
+    unsigned fresh_serial=0;
+    Poly fresh_integer() {
+        return variable(fn.parameters.size()+3+max_predicate_depth+fresh_serial++);
+    }
     // For distance >= 0 and a positive constant step, count is the
     // unique integer satisfying 0 <= step*count - distance < step.
     Poly trip_count(const Poly& distance,const Poly& step,bool symbolic) {
         auto rounded=add(distance,sub(step,number(1)));
         if (auto exact=floor_polynomial(rounded,step)) return *exact;
         need(symbolic);
-        auto count=variable(fn.parameters.size()+3+max_predicate_depth+trip_serial++);
+        auto count=fresh_integer();
         auto excess=sub(mul(step,count),distance);
         try {
             bounds.assume(count,fuel);
@@ -1222,6 +1236,7 @@ class Induction:Ring {
     Symbol view_result(Slice view,Poly count) {
         if (count==view.extent && (count.empty() || (view.first.empty() && view.step==number(1))))
             return {Kind::Array,std::move(count),{},{},view.source};
+        view.count=count;
         slices.emplace(++serial,std::move(view));
         return {Kind::Array,std::move(count),{},{},serial};
     }
@@ -1295,11 +1310,11 @@ class Induction:Ring {
         if (effective_version(a.version,phase,guard)==effective_version(b.version,phase,guard)) return true;
         // A successful dynamic test equates exactly the matched region
         // with that particular immutable pattern, in the same byte order.
-        for (auto [id,matched]:bounds.matches) {
+        for (auto id:bounds.regions) {
             need(fuel);
             --fuel;
             const auto& test=tests.at(id);
-            if (!matched || !test.pattern) continue;
+            if (!test.pattern) continue;
             auto region=[&](const Symbol& part,const Symbol& pattern) {
                 if (pattern.version!=test.pattern) return false;
                 if (part.version==test.source) return true; // Equal lengths above.
@@ -1334,10 +1349,18 @@ class Induction:Ring {
         if (!known) return {};
         return true;
     }
-    bool contiguous_part(unsigned whole,unsigned part) const {
+    bool contiguous_part(unsigned whole,unsigned part) {
         if (whole==part) return true;
         auto it=slices.find(part);
-        return it!=slices.end() && it->second.source==whole && it->second.step==number(1);
+        if (it==slices.end() || it->second.step!=number(1)) return false;
+        const auto& inner=it->second;
+        if (inner.source==whole) return true;
+        auto parent=slices.find(whole);
+        if (parent==slices.end()) return false;
+        const auto& outer=parent->second;
+        return outer.source==inner.source && outer.step==number(1) &&
+               bounds.implies(sub(inner.first,outer.first)) &&
+               bounds.implies(sub(add(outer.first,outer.count),add(inner.first,inner.count)));
     }
     bool includes_literal(std::string_view data,std::string_view pattern) {
         if (pattern.size()>data.size() || data.size()>fuel || pattern.size()>fuel-data.size()) return false;
@@ -1508,9 +1531,33 @@ class Induction:Ring {
             if (same_position(n,{},phase,guard)) return {Kind::Found,reverse?hi:lo};
             auto window=slice({{a.version,a.value,lo,number(1)},span,number(1)},true,false);
             auto result=search(window,pattern,literal,inst.op,n,phase,guard);
-            need(result.has_value());
-            if (result->kind==Kind::Found) result->value=add(lo,result->value);
-            return *result;
+            if (result) {
+                if (result->kind==Kind::Found) result->value=add(lo,result->value);
+                return *result;
+            }
+            // The window determines presence. Only the Some path gets
+            // an absolute position and a matched region in the receiver.
+            need(phase==Phase::Entry);
+            auto presence=search(window,pattern,literal,Op::ContainsText,n,phase,guard);
+            if (presence && presence->kind==Kind::Absent) return {Kind::Absent,{}};
+            unsigned tag=pattern?pattern->version:0;
+            auto pos=fresh_integer();
+            auto region=++serial;
+            tests.emplace(region,PatternTest{a.version,tag,false,literal,pos,n});
+            auto id=++serial;
+            tests.emplace(id,PatternTest{window.version,tag,false,literal,{},n,true});
+            Location loc{region,lo,sub(hi,n),presence.has_value()};
+            if (nonnegative(sub(n,number(1)),phase,guard)) {
+                // A competing hit could overlap this one. Exclude all
+                // earlier starts (later for rfind), not just disjoint hits.
+                auto begin=reverse?add(pos,number(1)):lo;
+                auto end=reverse?hi:sub(add(pos,n),number(1));
+                auto clear=slice({{a.version,a.value,begin,number(1)},sub(end,begin),number(1)},true,false);
+                loc.excluded=++serial;
+                tests.emplace(loc.excluded,PatternTest{clear.version,tag,false,literal,{},n,true});
+            }
+            locations.emplace(id,std::move(loc));
+            return {Kind::PendingSearch,pos,{},{},id};
         }
         auto gap=sub(a.value,n);
         if (same_position(n,{},phase,guard)) return {Kind::Order,number(1)};
@@ -1664,6 +1711,14 @@ class Induction:Ring {
                     writes.emplace(updated.version,Write{a.version,index,element});
                     put(std::move(updated));
                 } else put(read(a.version,index,inst.result.type,phase,guard));
+            } else if (op==Op::IsVariant && a.kind==Kind::PendingSearch) {
+                need(inst.index && *inst.index<=1);
+                const auto& location=locations.at(a.version);
+                put({*inst.index?Kind::Match:Kind::Mismatch,sub(location.upper,location.lower),{},{},a.version});
+            } else if (op==Op::VariantProject && a.kind==Kind::PendingSearch) {
+                auto outcome=bounds.outcomes.find(a.version);
+                need(inst.variant==1 && inst.index==0 && outcome!=bounds.outcomes.end() && outcome->second);
+                put({Kind::Integer,a.value});
             } else if (op==Op::IsVariant && (a.kind==Kind::Found || a.kind==Kind::Absent)) {
                 need(inst.index && *inst.index<=1);
                 put({Kind::Order,number(*inst.index==(a.kind==Kind::Found))});
@@ -2332,8 +2387,29 @@ class Induction:Ring {
                 return;
             }
             if (test.kind==Kind::Match || test.kind==Kind::Mismatch) {
-                auto& facts=tests.at(test.version).anywhere?bounds.searches:bounds.matches;
-                facts.emplace_back(test.version,truth==(test.kind==Kind::Match));
+                bool hit=truth==(test.kind==Kind::Match);
+                bool anywhere=tests.at(test.version).anywhere;
+                if (auto it=locations.find(test.version);it!=locations.end()) {
+                    const auto& loc=it->second;
+                    if (!hit && loc.guaranteed) return;
+                    auto [prior,inserted]=bounds.outcomes.emplace(test.version,hit);
+                    if (!inserted && prior->second!=hit) return;
+                    if (hit) {
+                        const auto& pos=tests.at(loc.region).start;
+                        try {
+                            bounds.assume(sub(pos,loc.lower),fuel);
+                            bounds.assume(sub(loc.upper,pos),fuel);
+                        } catch (const Excluded&) {return;}
+                        bounds.regions.push_back(loc.region);
+                        if (loc.excluded) bounds.searches.emplace_back(loc.excluded,false);
+                    } else {
+                        // An empty needle always matches a valid window.
+                        try {bounds.assume(sub(tests.at(test.version).length,number(1)),fuel);}
+                        catch (const Excluded&) {return;}
+                    }
+                } else if (hit && !anywhere) bounds.regions.push_back(test.version);
+                auto& facts=anywhere?bounds.searches:bounds.matches;
+                facts.emplace_back(test.version,hit);
             }
             if (next(truth)) feasible=true;
         };

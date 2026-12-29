@@ -1631,10 +1631,101 @@ function window(data: Bytes) -> Bytes:
             return 0
 """
     check(dynamic, "locate", "PROVED")
-    # Existence alone does not determine the position.
-    check(dynamic.replace("ends_with", "contains").replace(
-        "i == data.byte_length() - tag.byte_length()", "i <= data.byte_length()"),
-        "locate", "E_PROOF_UNKNOWN")
+    # Presence proves that None is impossible, without fixing the offset.
+    present = dynamic.replace("ends_with", "contains").replace(
+        "i == data.byte_length() - tag.byte_length()", "i <= data.byte_length()")
+    check(present, "locate", "PROVED")
+    check(present.replace("i <= data.byte_length()", "i == 0"),
+          "locate", "E_COUNTEREXAMPLE", "E_ASSERT")
+
+    symbolic = r"""function boundary(data: Bytes) -> UInt[64]:
+    match data.find(b"\r\n"):
+        case Some(i):
+            assert i + 2 <= data.byte_length()
+            assert not data[:i + 1].contains(b"\r\n")
+            assert data[i] == 13
+            assert data[i + 1] == 10
+            assert data[i:i + 2] == b"\r\n"
+            return i
+        case None:
+            assert not data.contains(b"\r\n")
+            return data.byte_length()
+"""
+    check(symbolic, "boundary", "PROVED")
+    for bad in ("i + 2 < data.byte_length()", "i == 0", "data[i] == 10",
+                r'data.starts_with(b"\r\n")', r'data.ends_with(b"\r\n")',
+                r'not data[:i + 2].contains(b"\r\n")'):
+        check(symbolic.replace("i + 2 <= data.byte_length()", bad),
+              "boundary", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(symbolic.replace("assert not data.contains", "assert data.contains"),
+          "boundary", "E_COUNTEREXAMPLE", "E_ASSERT")
+
+    window = """function locate(data: Bytes, lo: UInt[64], hi: UInt[64]) -> UInt[64]:
+    requires lo <= hi and hi <= data.byte_length()
+    match data.rfind(b"aba", lo, hi):
+        case Some(i):
+            assert lo <= i
+            assert i + 3 <= hi
+            assert data[i:i + 3] == b"aba"
+            assert not data[i + 1:hi].contains(b"aba")
+            return i
+        case None:
+            assert not data[lo:hi].contains(b"aba")
+            return hi
+"""
+    check(window, "locate", "PROVED")
+    check(window.replace("rfind", "find").replace("[i + 1:hi]", "[lo:i + 2]"),
+          "locate", "PROVED")
+    # The marker and exclusive stop must be chosen together to replay
+    # a counterexample to this strict inequality.
+    check("""function strict(data: Bytes, lo: UInt[64], hi: UInt[64]) -> UInt[64]:
+    requires lo <= hi and hi <= data.byte_length()
+    match data.find(b"ab", lo, hi):
+        case Some(i):
+            assert i + 2 < hi
+            return i
+        case None:
+            return hi
+""", "strict", "E_COUNTEREXAMPLE", '(b"ab", 0, 2)')
+    check("""function outside(data: Bytes) -> UInt[64]:
+    requires data.byte_length() >= 1
+    match data.find(b"aba", 1):
+        case Some(i):
+            return i
+        case None:
+            assert not data.contains(b"aba")
+            return 0
+""", "outside", "E_COUNTEREXAMPLE", "E_ASSERT")
+    needle = """function locate(data: Bytes, tag: Bytes) -> UInt[64]:
+    match data.rfind(tag):
+        case Some(i):
+            assert i + tag.byte_length() <= data.byte_length()
+            assert data[i:i + tag.byte_length()] == tag
+            return i
+        case None:
+            assert not data.contains(tag)
+            return data.byte_length()
+"""
+    for method in ("find", "rfind"):
+        check(needle.replace("rfind", method).replace("assert not data.contains(tag)",
+              "assert tag.byte_length() > 0\n            assert not data.contains(tag)"),
+              "locate", "PROVED")
+
+    check("""function two(data: Bytes) -> UInt[64]:
+    match data.find(b":"):
+        case None:
+            return 0
+        case Some(i):
+            match data.find(b":", i + 1):
+                case None:
+                    assert not data[i + 1:].contains(b":")
+                    return 1
+                case Some(j):
+                    assert i < j
+                    assert data[i] == 58
+                    assert data[j] == 58
+                    return 2
+""", "two", "PROVED")
 
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
