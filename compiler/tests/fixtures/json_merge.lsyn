@@ -1,0 +1,47 @@
+from std import json
+
+@derive(StrictDeserialize)
+struct Site:
+    host: Text
+    port: UInt[16]
+    invariant port > 0
+
+function check(before: Text, change: Text, expected: Text) -> Result[Unit]:
+    effects []
+    val target = json.decode(before)?
+    val patch = json.decode(change)?
+    val result = json.merge_patch(target, patch)
+    assert json.encode(result)? == expected
+    assert json.encode(json.merge_patch(result, patch))? == expected
+    assert json.encode(target)? == before
+    assert json.encode(patch)? == change
+    return Ok(())
+
+@entry
+function main() -> Result[Unit]:
+    check("null", "{}", "{}")?
+    check("[]", "{\"missing\":null}", "{}")?
+    check("{\"k\":null}", "{}", "{\"k\":null}")?
+    check("{\"k\":true}", "null", "null")?
+    check("false", "1.20e+400", "1.20e+400")?
+    check("{\"a\":2}", "[1,null,{\"b\":null}]", "[1,null,{\"b\":null}]")?
+    check("{\"a\":[1,2],\"b\":2}", "{\"a\":[null],\"b\":{}}", "{\"a\":[null],\"b\":{}}")?
+    check("{}", "{\"k\":{\"remove\":null,\"inner\":{\"a\":null}}}", "{\"k\":{\"inner\":{}}}")?
+    check("{\"x\":0,\"b\":1,\"z\":2}", "{\"d\":4,\"b\":9,\"x\":null,\"a\":3}", "{\"b\":9,\"z\":2,\"d\":4,\"a\":3}")?
+
+    val config = json.decode("{\"host\":\"example.test\",\"port\":80}")?
+    val next = json.merge_patch(config, json.decode("{\"port\":443}")?)
+    assert json.from_document::[Site](next)? == Site("example.test", 443)
+    for bad in ["{\"port\":0}", "{\"port\":null}", "{\"unknown\":1}", "{\"port\":65536}"]:
+        assert json.from_document::[Site](json.merge_patch(config, json.decode(bad)?)).is_err()
+    assert json.from_document::[Site](config)? == Site("example.test", 80)
+
+    val root = json.decode("{\"a\":{\"old\":[{\"k\":1}],\"z\":2},\"b\":{\"new\":{\"q\":[-0,1e400]},\"z\":null}}")?
+    val base = root.field("a").ok_or("missing")?
+    val delta = root.field("b").ok_or("missing")?
+    val merged = json.merge_patch(base, delta)
+    assert json.encode(merged)? == "{\"old\":[{\"k\":1}],\"new\":{\"q\":[-0,1e400]}}"
+    assert json.encode(merged.pointer("/new/q/1")?.ok_or("missing")?.detached())? == "1e400"
+    assert json.from_document::[Int](merged.pointer("/old/0/k")?.ok_or("missing")?)? == 1
+    assert merged.field("z").is_none()
+    return Ok(())

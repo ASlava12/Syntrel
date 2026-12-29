@@ -1,0 +1,14 @@
+from std import json
+
+@derive(Deserialize)
+struct Update:
+    target: json.Document
+    patch: json.Document
+
+@entry
+function main() -> Result[Unit]:
+    var updates = json.lines::[Update]()
+    with val source = stdin.chunks():
+        for update from updates.read(inout source)?:
+            json.write_line(json.merge_patch(update.target, update.patch))?
+    return Ok(())

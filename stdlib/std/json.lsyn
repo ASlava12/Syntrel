@@ -1,6 +1,6 @@
 module std.json
 from std import reader, writer, collections, uri
-from std.list import sorted_with, contains
+from std.list import sorted_with, contains, binary_search_by
 from std.numbers import parse_int, IntParseError
 
 ## No extra JSON depth, node, field or item limit beyond the input itself.
@@ -263,6 +263,95 @@ extend Document:
             n += 1
             i = self.nodes[i].after
         return None
+
+enum MergeJob:
+    Copy(updated: Bool, index: UInt[64], parent: UInt[64])
+    Object(original: Option[UInt[64]], change: UInt[64], parent: UInt[64])
+    Close(index: UInt[64])
+
+# A null member removes the key. A patch object always needs processing,
+# even when the target key is absent or used to contain a scalar.
+function merge_member(borrow patch: Document, change: UInt[64], original: Option[UInt[64]], parent: UInt[64]) -> Option[MergeJob]:
+    val value = patch.nodes[change].value
+    if value == Value.Null:
+        return None
+    if value == Value.Object:
+        return Some(MergeJob.Object(original, change, parent))
+    return Some(MergeJob.Copy(true, change, parent))
+
+# Index just the patch's direct children. Retain the original order of
+# existing keys, then append newly introduced keys in patch order.
+function merge_members(borrow target: Document, original: Option[UInt[64]], borrow patch: Document, change: UInt[64], parent: UInt[64]) -> List[MergeJob]:
+    var changes: List[(Text, UInt[64], UInt[64])] = []
+    var matched: List[Bool] = []
+    var j = change + 1
+    while j < patch.nodes[change].after:
+        val rank = changes.length()
+        changes.append((patch.nodes[j].key, j, rank))
+        matched.append(false)
+        j = patch.nodes[j].after
+    var jobs: List[MergeJob] = []
+    if case Some(base) = original:
+        if target.nodes[base].value == Value.Object:
+            val index = sorted_with(changes, (a, b) => a[0] < b[0])
+            var i = base + 1
+            while i < target.nodes[base].after:
+                match binary_search_by(index, target.nodes[i].key, item => item[0]):
+                    case None:
+                        jobs.append(MergeJob.Copy(false, i, parent))
+                    case Some(pos):
+                        val (_, update, rank) = index[pos]
+                        matched[rank] = true
+                        if case Some(job) = merge_member(patch, update, Some(i), parent):
+                            jobs.append(job)
+                i = target.nodes[i].after
+    for (_, update, rank) in changes:
+        if not matched[rank]:
+            if case Some(job) = merge_member(patch, update, None, parent):
+                jobs.append(job)
+    return jobs
+
+# Rebase the contiguous subtree in one pass. Its root now belongs to parent.
+function copy_member(inout nodes: List[Entry], borrow source: Document, start: UInt[64], parent: UInt[64]):
+    val base = nodes.length()
+    val root = source.nodes[start]
+    nodes.append(Entry(root.key, root.key_offset, root.offset, root.value, parent, base + (root.after - start)))
+    for i in range(start + 1, root.after):
+        val node = source.nodes[i]
+        nodes.append(Entry(node.key, node.key_offset, node.offset, node.value, base + (node.parent - start), base + (node.after - start)))
+
+## Apply RFC 7396 without changing either document. Non-object patches replace
+## the entire target. Only nulls used as patch object members mean deletion.
+public function merge_patch(target: Document, patch: Document) -> Document:
+    effects []
+    if patch.value() != Value.Object:
+        return patch.detached()
+    var nodes: List[Entry] = []
+    var jobs = [MergeJob.Object(Some(target.index), patch.index, 0)]
+    while not jobs.is_empty():
+        match jobs.remove_at(jobs.length() - 1):
+            case MergeJob.Copy(updated, index, parent):
+                if updated:
+                    copy_member(inout nodes, patch, index, parent)
+                else:
+                    copy_member(inout nodes, target, index, parent)
+            case MergeJob.Object(original, change, parent):
+                val index = nodes.length()
+                val node = patch.nodes[change]
+                if index == 0:
+                    nodes.append(Entry("", 0, node.offset, Value.Object, 0, 0))
+                else:
+                    nodes.append(Entry(node.key, node.key_offset, node.offset, Value.Object, parent, 0))
+                jobs.append(MergeJob.Close(index))
+                val children = merge_members(target, original, patch, change, index)
+                var n = children.length()
+                while n > 0:
+                    n -= 1
+                    jobs.append(children[n])
+            case MergeJob.Close(index):
+                val stop = nodes.length()
+                nodes[index].after = stop
+    return Document(nodes, 0)
 
 public enum PointerError:
     MissingSlash

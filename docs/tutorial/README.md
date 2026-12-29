@@ -4762,6 +4762,30 @@ assert name.text() == Some("Лена")
 
 Для фрагмента URI используйте `json.pointer_fragment("#/a%20b")?`. Полученный путь выбирает поле `a b`. Методы `to_text()` и `fragment_bytes()` возвращают обычную запись пути и байты фрагмента с начальным `#`.
 
+### Как обновить часть конфигурации JSON
+
+Если нужно поменять порт и сохранить имя сайта, передайте в `json.merge_patch` исходный документ и объект с новым портом. Сначала проверьте результат через `json.from_document`. Приложение может продолжать использовать исходную конфигурацию, если проверка завершится ошибкой.
+
+```syntrel
+from std import json
+
+@derive(StrictDeserialize)
+struct Site:
+    host: Text
+    port: UInt[16]
+    invariant port > 0
+
+val current = json.decode("{\"host\":\"example.test\",\"port\":80}")?
+val patch = json.decode("{\"port\":443}")?
+val updated = json.merge_patch(current, patch)
+val site: Site = json.from_document(updated)?
+assert site == Site("example.test", 443)
+```
+
+По правилам [JSON Merge Patch](https://www.rfc-editor.org/rfc/rfc7396.html) вложенные объекты объединяются по ключам. Значение `null` в поле патча удаляет это поле. Например, `{"port":null}` удалит обязательный порт и проверка `Site` завершится ошибкой. Установить поле в явный `null` таким патчем нельзя. Массив заменяется целиком, включая возможные элементы `null`. Если весь патч равен `null`, весь результат тоже равен `null`.
+
+[Пример для JSON Lines](../../examples/protocol/merge_json.lsyn) читает по одной паре `target` и `patch` на строку и выводит обновлённые документы.
+
 ### Как сохранить поле произвольного типа
 
 У события может быть обязательный номер и поле `payload`, формат которого зависит от отправителя. Укажите для этого поля тип `json.Document`. Он принимает объект, массив, число, строку, логическое значение или `null`.
