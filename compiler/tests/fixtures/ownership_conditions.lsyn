@@ -72,3 +72,57 @@ function repeat():
     assert left == 0
 
 repeat()
+
+function classify(flag: Bool) -> Int:
+    val key = Key(7)
+    return match flag and (gate(take key) or true):
+        case true:
+            0
+        case _:
+            key.value
+
+function fallback(flag: Bool) -> Int:
+    val key = Key(-1)
+    return match flag:
+        case true if gate(take key):
+            1
+        case false:
+            key.value
+        case _:
+            0
+
+function first(flag: Bool) -> Int:
+    val key = Key(8)
+    match flag or (gate(take key) and false):
+        case false:
+            return 0
+    return key.value
+
+function verified(enabled: Bool, result: Result[Int, Bool]) -> Bool:
+    return match enabled and result == Ok(7):
+        case true:
+            true
+        case false:
+            ignore result
+            false
+
+function alternatives(flag: Bool):
+    val key = Key(9)
+    match flag and (gate(take key) or true):
+        case true | false if false:
+            pass
+        case false:
+            assert key.value == 9
+        case _:
+            pass
+
+assert classify(true) == 0
+assert classify(false) == 7
+assert fallback(true) == 0
+assert fallback(false) == -1
+assert first(true) == 8
+assert first(false) == 0
+assert verified(true, Ok(7))
+assert not verified(false, Err(true))
+alternatives(true)
+alternatives(false)

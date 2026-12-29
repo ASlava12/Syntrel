@@ -11,7 +11,11 @@ header = fixture.read_text().split("function check(")[0]
 
 def run(*args, error=None):
     p = subprocess.run(args, text=True, capture_output=True, timeout=30)
-    assert p.returncode == int(error is not None) and not p.stdout, (args, p)
+    assert p.returncode == int(error is not None), (args, p)
+    if not error and args[1:2] == ("check",):
+        assert p.stdout.startswith("OK:"), (args, p)
+    else:
+        assert not p.stdout, (args, p)
     assert (f"error[{error}]" in p.stderr if error else not p.stderr), (args, p)
 
 
@@ -31,6 +35,11 @@ with tempfile.TemporaryDirectory() as work:
         "while flag or gate(take key):\n        break\n    ignore key.value",
         "val x = if flag and gate(take key):\n        0\n    else:\n        key.value",
         "match flag:\n        case _ if gate(take key):\n            return\n        case _:\n            ignore key.value",
+        "match flag and gate(take key):\n        case false:\n            ignore key.value",
+        "match flag:\n        case true if gate(take key):\n            return\n        case true:\n            ignore key.value",
+        "match flag and (gate(take key) or true):\n        case =flag:\n            ignore key.value",
+        "match flag or gate(take key):\n        case true | false:\n            ignore key.value",
+        "match flag:\n        case false if gate(take key):\n            return\n    ignore key.value",
     ]:
         src.write_text(header + "function bad(flag: Bool):\n    val key = Key(1)\n    " + body + "\n")
         run(cli, "check", src, error="E_MOVE")
@@ -51,3 +60,37 @@ with tempfile.TemporaryDirectory() as work:
             return
 """)
     run(cli, "check", src, error="E_MUST_USE")
+    src.write_text("""function bad(flag: Bool):
+    val result: Result[Int, Bool] = Ok(7)
+    match flag or result == Ok(7):
+        case true:
+            return
+        case false:
+            ignore result
+""")
+    run(cli, "check", src, error="E_MUST_USE")
+
+    # Enumerate concrete executions independently of the compiler. A failed
+    # guard can leave a moved key only on the matching subject's path.
+    for pattern in ("true", "false", "_", "=expected"):
+        for operator in ("and", "or"):
+            for suffix in ("", " and false", " or true"):
+                for target in (False, True):
+                    unsafe = False
+                    for expected in (False, True):
+                        literal = expected if pattern == "=expected" else pattern == "true"
+                        matches = pattern == "_" or literal == target
+                        for flag in (False, True):
+                            for reply in (False, True):
+                                called = matches and (flag if operator == "and" else not flag)
+                                success = reply if not suffix else suffix == " or true"
+                                unsafe |= called and not success
+                    src.write_text(header + f"""function trial(subject: Bool, flag: Bool, expected: Bool):
+    val key = Key(1)
+    match subject:
+        case {pattern} if flag {operator} (gate(take key){suffix}):
+            return
+        case {str(target).lower()}:
+            ignore key.value
+""")
+                    run(cli, "check", src, error="E_MOVE" if unsafe else None)

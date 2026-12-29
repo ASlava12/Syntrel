@@ -35,6 +35,10 @@ void join(Maybe& into,const Maybe& from) {
     if (!into) into=from;
     else into->merge(*from);
 }
+void join(Maybe& into,Maybe&& from) {
+    if (!into) into=std::move(from);
+    else if (from) into->merge(*from);
+}
 void join(Flow& into,const Flow& from) {
     join(into.normal,from.normal); join(into.breaks,from.breaks); join(into.continues,from.continues);
 }
@@ -560,6 +564,24 @@ class Checker {
             available(state,*pattern.local,pattern.span);
         for (const auto& child:pattern.children) pattern_reads(child,state);
     }
+    enum class Hit { Never, Maybe, Always };
+    static Hit pattern_hit(const TypedPattern& p,bool value) {
+        if (p.kind==PatternKind::Wildcard || p.kind==PatternKind::Capture) return Hit::Always;
+        if (p.type!=Type::boolean()) return Hit::Maybe;
+        if (p.kind==PatternKind::Literal)
+            return (p.literal->bits.isZero()!=value)?Hit::Always:Hit::Never;
+        if (p.kind==PatternKind::Alternative) {
+            auto hit=Hit::Never;
+            for (const auto& child:p.children) {
+                auto choice=pattern_hit(child,value);
+                if (choice==Hit::Always) return choice;
+                if (choice==Hit::Maybe) hit=choice;
+            }
+            return hit;
+        }
+        // A value pattern (=local) depends on a runtime comparison.
+        return Hit::Maybe;
+    }
     Flow match(const Statement& s,State state) {
         const auto& subject=s.expressions[0];
         const bool result=subject.type.contains_result();
@@ -568,36 +590,52 @@ class Checker {
         if (s.match_mode==MatchMode::Ignore && s.match_result) no_discard(*s.match_result,s.span);
         if (result && !s.exhaustive)
             throw Diagnostic("E_MUST_USE","handling a result-bearing match subject requires an exhaustive match",s.span);
-        expression(subject,state,true);
+        // A Bool subject has two independent exits. Other types keep
+        // one conservative state for all as-yet unmatched values.
+        Maybe remaining[2];
+        if (subject.type==Type::boolean()) {
+            auto test=condition(subject,std::move(state));
+            remaining[0]=std::move(test.no);
+            remaining[1]=std::move(test.yes);
+        } else {
+            expression(subject,state,true);
+            remaining[0]=std::move(state);
+        }
         Flow out;
-        bool remaining=true;
         for (const auto& arm:s.cases) {
-            if (!remaining) break;
+            if (!remaining[0] && !remaining[1]) break;
             check_pattern(arm.pattern);
-            pattern_reads(arm.pattern,state);
-            auto current=state;
-            for (auto id:arm.captures) add(current,id);
+            Maybe selected;
             enter_scope(arm.body,arm.captures);
-            if (arm.guard) {
+            for (unsigned value=0;value<2;++value) {
+                auto& pending=remaining[value];
+                if (!pending) continue;
+                auto hit=pattern_hit(arm.pattern,value!=0);
+                if (hit==Hit::Never) continue;
+                pattern_reads(arm.pattern,*pending);
+                auto current=hit==Hit::Always?std::move(*pending):*pending;
+                if (hit==Hit::Always) pending.reset();
+                for (auto id:arm.captures) add(current,id);
+                if (!arm.guard) {
+                    join(selected,Maybe{std::move(current)});
+                    continue;
+                }
                 if (result && propagates(*arm.guard))
                     throw Diagnostic("E_MUST_USE","propagation in a guarded result match may discard the unmatched subject; handle it in the case body",arm.guard->span);
                 auto test=condition(*arm.guard,std::move(current));
-                // Wildcards and captures always run their guard, including
-                // if/elif value blocks. Other patterns can bypass it.
-                const bool always=arm.pattern.kind==PatternKind::Wildcard || arm.pattern.kind==PatternKind::Capture;
+                // A failed guard retains outer moves only for subjects
+                // which reached it. Tentative captures leave scope.
                 if (test.no) {
-                    auto& failed=*test.no;
-                    for (auto id:arm.captures) {clear(failed,{id,{}});failed.moved.erase(id);}
-                    if (always) state=std::move(failed);
-                    else state.merge(failed);
-                } else if (always) remaining=false;
-                if (!test.yes) {
-                    cleanup_.pop_back();
-                    continue;
+                    for (auto id:arm.captures) {clear(*test.no,{id,{}});test.no->moved.erase(id);}
+                    join(pending,std::move(test.no));
                 }
-                current=std::move(*test.yes);
+                join(selected,std::move(test.yes));
             }
-            auto branch=sequence(arm.body,std::move(current));
+            if (!selected) {
+                cleanup_.pop_back();
+                continue;
+            }
+            auto branch=sequence(arm.body,std::move(*selected));
             if (branch.normal && arm.value) {
                 expression(*arm.value,*branch.normal,true);
                 if (s.match_mode==MatchMode::Return) {
@@ -609,7 +647,7 @@ class Checker {
             cleanup_.pop_back();
             join(out,branch);
         }
-        if (!s.exhaustive && remaining) join(out.normal,Maybe{state});
+        if (!s.exhaustive) for (auto& pending:remaining) join(out.normal,std::move(pending));
         if (out.normal) {
             if (s.match_mode==MatchMode::Val || s.match_mode==MatchMode::Var) bind(*out.normal,s);
             else if (s.match_mode==MatchMode::Assign) assign(*out.normal,s);
