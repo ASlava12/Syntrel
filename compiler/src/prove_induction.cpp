@@ -351,7 +351,12 @@ public:
     }
 };
 
-enum class Kind { Array, Element, Interval, Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
+struct Residue {
+    Poly dividend;
+    int period;
+    bool operator==(const Residue&) const = default;
+};
+enum class Kind { Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
@@ -361,6 +366,8 @@ struct Symbol {
     // Different names never imply different contents.
     unsigned version=0;
     Poly position{};
+    // Added to the base of a remainder index or an opaque read position.
+    std::optional<Residue> residue{};
     bool operator==(const Symbol&) const = default;
 };
 using State=std::map<Reg,Symbol>;
@@ -395,6 +402,10 @@ class Induction:Ring {
         Symbol index,element;
         std::optional<Poly> length{};
         int direction=0;
+        // Periodic source index = element.position + (index + phase) % period.
+        // Direction zero denotes a separate source without an adjacent seed.
+        int period=0;
+        Poly phase{};
         // For interleaved copies each lane has its own source and step.
         std::vector<std::pair<Symbol,int>> pattern{};
     };
@@ -480,20 +491,47 @@ class Induction:Ring {
         }
         return version;
     }
+    static int positive_period(const Poly& p) {
+        if (p.size()!=1 || !p.begin()->first.empty()) return 0;
+        const auto& v=p.begin()->second;
+        if (v[0] || !v.isStrictlyPositive() || !v.isSignedIntN(32)) return 0;
+        return static_cast<int>(v.getSExtValue()/2);
+    }
+    // With a positive divisor Syntrel's floor remainder is nonnegative.
+    // Coefficients in Poly are doubled, so reduce modulo twice the period.
+    Poly reduce_mod(Poly p,int period) {
+        need(period>0);
+        Int divisor(width,2*period);
+        for (auto& [term,v]:p) {
+            v=v.srem(divisor);
+            if (v.isNegative()) v+=divisor;
+        }
+        std::erase_if(p,[](const auto& entry){return entry.second.isZero();});
+        return p;
+    }
+    Symbol remainder(Poly dividend,int period) {
+        auto p=reduce_mod(std::move(dividend),period);
+        if (p.empty()) return {Kind::Integer,{}};
+        if (p.size()==1 && p.begin()->first.empty()) {
+            need(!p.begin()->second[0]);
+            return {Kind::Integer,std::move(p)};
+        }
+        Symbol value{Kind::Remainder,{},number(period-1)};
+        value.residue=Residue{std::move(p),period};
+        return value;
+    }
     // A constant residue identifies which store produced this element.
     // Poly coefficients are doubled. For nonconstant terms require exact
     // divisibility by 2*n, so the quotient is integral on every input.
     std::optional<Symbol> select_lane(const Write& w,Poly offset) {
         const int n=static_cast<int>(w.pattern.size());
-        Int divisor(width,2*n);
+        auto reduced=reduce_mod(offset,n);
         unsigned lane=0;
-        for (const auto& [term,v]:offset) {
-            if (term.empty()) {
-                if (v[0]) return {};
-                auto rem=v.srem(divisor);
-                if (rem.isNegative()) rem+=divisor;
-                lane=static_cast<unsigned>(rem.getZExtValue()/2);
-            } else if (!v.srem(divisor).isZero()) return {};
+        if (!reduced.empty()) {
+            if (reduced.size()!=1 || !reduced.begin()->first.empty()) return {};
+            const auto& rem=reduced.begin()->second;
+            if (rem[0]) return {};
+            lane=static_cast<unsigned>(rem.getZExtValue()/2);
         }
         offset=sub(std::move(offset),number(lane));
         for (auto& [term,v]:offset) v=v.sdiv(Int(width,n));
@@ -501,7 +539,7 @@ class Induction:Ring {
         value.position=add(value.position,mul(offset,number(step)));
         return value;
     }
-    Symbol read(unsigned version,const Symbol& index,const Type& type,Phase phase,const Symbol* guard) {
+    Symbol read(unsigned version,Symbol index,const Type& type,Phase phase,const Symbol* guard) {
         // Walk newest first. An unresolved alias hides all earlier writes.
         // Keep the unresolved version so a repeated read is still congruent.
         while (writes.contains(version)) {
@@ -510,10 +548,29 @@ class Induction:Ring {
             const auto& w=writes.at(version);
             if (w.length) {
                 if (index.kind!=Kind::Integer) break;
+                if (w.period) {
+                    // Include the seed itself. Each dependency moves by
+                    // one period toward that seed and preserves the residue.
+                    auto start=w.direction>0?w.element.position:w.index.value;
+                    auto offset=sub(index.value,start);
+                    auto span=w.direction?add(*w.length,number(w.period)):*w.length;
+                    if (nonnegative(offset,phase,guard) &&
+                        nonnegative(sub(sub(span,offset),number(1)),phase,guard)) {
+                        // Resolve the source version, including any seed
+                        // initialization before the loop.
+                        const auto& base=w.element.position;
+                        index=remainder(add(index.value,w.phase),w.period);
+                        index.value=add(index.value,base);
+                        if (index.residue) index.stop=add(index.stop,base);
+                        version=w.element.version;
+                        continue;
+                    }
+                }
                 auto offset=sub(index.value,w.index.value);
                 auto remaining=sub(*w.length,offset);
                 if (nonnegative(offset,phase,guard) &&
                     nonnegative(sub(remaining,number(1)),phase,guard)) {
+                    if (w.period) break;
                     if (!w.pattern.empty()) {
                         if (auto value=select_lane(w,std::move(offset))) return *value;
                         break;
@@ -541,7 +598,8 @@ class Induction:Ring {
             auto [min,max]=limits(type);
             value={Kind::Interval,std::move(min),std::move(max)};
         }
-        if (index.kind==Kind::Integer) {
+        if (index.kind==Kind::Integer || index.kind==Kind::Remainder) {
+            value.residue=index.residue;
             value.version=version;
             value.position=index.value;
         } else {
@@ -632,7 +690,7 @@ class Induction:Ring {
             } else if (op==Op::Index || op==Op::CheckIndex || op==Op::ReplaceIndex) {
                 need(a.kind==Kind::Array && inst.operands.size()>=2);
                 const auto& index=get(state,inst.operands[1]);
-                const bool interval=index.kind==Kind::Interval;
+                const bool interval=index.kind==Kind::Interval || index.kind==Kind::Remainder;
                 const auto& low=interval?index.value:integer(index);
                 const auto& high=interval?index.stop:low;
                 need(nonnegative(low,phase,guard));
@@ -640,7 +698,7 @@ class Induction:Ring {
                 if (op==Op::CheckIndex) put(index);
                 else if (op==Op::ReplaceIndex) {
                     const auto& element=get(state,inst.operands[2]);
-                    if (index.kind==Kind::Integer && element.version==a.version &&
+                    if (index.kind==Kind::Integer && !element.residue && element.version==a.version &&
                         element.position==index.value) {
                         put(a);
                         continue;
@@ -690,13 +748,26 @@ class Induction:Ring {
                     if (a.kind==Kind::Array && a.version!=b.version) {
                         auto left=effective_version(a.version,phase,guard);
                         need(left==effective_version(b.version,phase,guard));
-                    } else need(a.version==b.version && same_position(a.position,b.position,phase,guard));
+                    } else need(a.version==b.version && a.residue==b.residue &&
+                                same_position(a.position,b.position,phase,guard));
                     put({Kind::Order,number(op==Op::Equal)});
+                    continue;
+                }
+                if (op==Op::Add && (a.kind==Kind::Remainder ||
+                    (!inst.literal && get(state,inst.operands[1]).kind==Kind::Remainder))) {
+                    bool left=a.kind==Kind::Remainder;
+                    auto value=left?a:get(state,inst.operands[1]);
+                    auto base=!left?integer(a):inst.literal?literal(*inst.literal):integer(get(state,inst.operands[1]));
+                    value.value=arithmetic(inst.result.type,add(base,value.value),phase,guard).value;
+                    value.stop=arithmetic(inst.result.type,add(base,value.stop),phase,guard).value;
+                    put(std::move(value));
                     continue;
                 }
                 const auto& lhs=integer(a);
                 auto rhs=inst.literal?literal(*inst.literal):integer(get(state,inst.operands[1]));
-                if (is_ordering(op)) {
+                if (array_bounds && op==Op::Mod) {
+                    put(remainder(lhs,positive_period(rhs)));
+                } else if (is_ordering(op)) {
                     // Store every order test as a strict positive difference.
                     auto gap=(op==Op::Less || op==Op::LessEqual)?sub(rhs,lhs):sub(lhs,rhs);
                     if (op==Op::LessEqual || op==Op::GreaterEqual) gap=add(gap,number(1));
@@ -791,9 +862,35 @@ class Induction:Ring {
         for (const auto& [lane,store]:lanes) {
             auto value=store->element;
             if (value.kind!=Kind::Element && value.kind!=Kind::Interval) return {};
+            if (value.residue) {
+                // A direct read pattern[(k + phase) % d] has the same
+                // closed form if the shift relative to the destination
+                // is independent of k modulo d.
+                auto source=stable.find(value.version);
+                if (n!=1 || !*dst || source==stable.end() || stride(value.position)!=0) return {};
+                w.period=value.residue->period;
+                w.phase=reduce_mod(sub(value.residue->dividend,store->index.value),w.period);
+                if (stride(w.phase)!=0) return {};
+                w.element.version=source->second;
+                w.element.residue.reset();
+                return w;
+            }
             if (value.version==before) {
-                if (!stable.contains(original) ||
-                    !untouched(value.position,first_base,*dst,n,count)) return {};
+                if (!untouched(value.position,first_base,*dst,n,count)) {
+                    // One store per iteration, reading exactly d positions
+                    // behind it in traversal order. The first d positions
+                    // supply the seed for the entire recurrence.
+                    if (n!=1 || !*dst) return {};
+                    const auto& target=store->index.value;
+                    int d=positive_period(*dst>0?sub(target,value.position):sub(value.position,target));
+                    if (!d) return {};
+                    w.period=d;
+                    w.element.version=original;
+                    w.element.position=*dst>0?sub(first_base,number(d)):add(first_base,number(1));
+                    w.phase=sub({},w.element.position);
+                    return w;
+                }
+                if (!stable.contains(original)) return {};
                 value.version=original;
             } else {
                 auto source=stable.find(value.version);
@@ -840,7 +937,19 @@ class Induction:Ring {
             if (!run) continue;
             auto& w=*run;
             w.previous=get(start,id).version;
-            if (!w.pattern.empty()) {
+            // A direct pattern read and propagation through the previous
+            // iteration agree on the adjacent seed only when the mapping
+            // there is the identity on the same initial array.
+            if (!w.direction && w.pattern.empty() && w.previous==w.element.version) {
+                int period=w.period?w.period:1;
+                const auto& seed=w.element.position;
+                if (reduce_mod(add(seed,w.phase),period).empty()) {
+                    if (add(seed,number(period))==w.index.value) w.direction=1;
+                    else if (add(w.index.value,*w.length)==seed) w.direction=-1;
+                    if (w.direction) w.period=period;
+                }
+            }
+            if (w.period || !w.pattern.empty()) {
                 writes.emplace(s.version,std::move(w));
                 continue;
             }

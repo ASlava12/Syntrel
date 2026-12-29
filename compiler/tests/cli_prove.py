@@ -835,6 +835,73 @@ function twice(data: Array[Int, 8], i: Int, j: Int, x: Int) -> Array[Int, 8]:
     check(all_positions.replace("    return out", "    assert size <= 1\n    return out"),
           "move", "E_COUNTEREXAMPLE", "E_ASSERT")
 
+    periodic = """function repeat_block(data: Array[UInt[8], 12], pos: Int) -> Array[UInt[8], 12]:
+    requires 0 <= pos and pos < 12
+    ensures result[pos] == data[pos % 3]
+    var out = data
+    for i in range(9):
+        out[3 + i] = out[i]
+    return out
+"""
+    check(periodic, "repeat_block", "PROVED", "and MIR contracts")
+    offset_repeat = """function repeat_block(data: Array[UInt[8], 12], start: Int, size: Int, pos: Int) -> Array[UInt[8], 12]:
+    requires 0 <= start and 0 <= size
+    requires start + size + 3 <= 12
+    requires start <= pos and pos < start + size + 3
+    ensures result[pos] == data[start + (pos - start) % 3]
+    var out = data
+    for i in range(size):
+        out[start + 3 + i] = out[start + i]
+    return out
+"""
+    check(offset_repeat, "repeat_block", "PROVED", "and MIR contracts")
+    seeded = """function fill(value: UInt[8], pos: Int) -> Array[UInt[8], 8]:
+    requires 0 <= pos and pos < 8
+    ensures result[pos] == value
+    var out: Array[UInt[8], 8] = Array(0, 0, 0, 0, 0, 0, 0, 0)
+    out[0] = value
+    for i in range(7):
+        out[i + 1] = out[i]
+    return out
+"""
+    check(seeded, "fill", "PROVED", "and MIR contracts")
+    tile = """function tile(pattern: Array[UInt[8], 3], pos: Int) -> Array[UInt[8], 12]:
+    requires 0 <= pos and pos < 12
+    ensures result[pos] == pattern[pos % 3]
+    var out: Array[UInt[8], 12] = Array(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    for i in range(12):
+        out[i] = pattern[i % 3]
+    return out
+"""
+    check(tile, "tile", "PROVED", "and MIR contracts")
+    backwards = periodic.replace("pos % 3", "9 + (pos - 9) % 3").replace(
+        "out[3 + i] = out[i]", "out[8 - i] = out[11 - i]")
+    check(backwards, "repeat_block", "PROVED")
+    check(backwards.replace("out[11 - i]", "data[9 + (8 - i - 9) % 3]"), "repeat_block", "PROVED")
+    check(periodic.replace("out[i]", "data[(i + 3) % 3]"), "repeat_block", "PROVED")
+    check(periodic.replace("12", "65536").replace("range(9)", "range(65533)"),
+          "repeat_block", "PROVED")
+    check(periodic.replace("pos: Int", "pos: UInt[64]"), "repeat_block", "PROVED")
+    check(periodic.replace("pos % 3", "pos % 0"), "repeat_block", "E_COUNTEREXAMPLE", "E_DIVIDE_ZERO")
+    for wrong in (periodic.replace("pos % 3", "pos % 4"),
+                  periodic.replace("out[i]", "out[i + 1]"),
+                  periodic.replace("out[i]", "data[(i + 1) % 3]"),
+                  periodic.replace("out[i]", "data[i]"),
+                  periodic.replace("    for i", "    out[0] = 0\n    for i"),
+                  backwards.replace("out[11 - i]", "out[10 - i]")):
+        check(wrong, "repeat_block", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(seeded.replace("out[0] = value", "out[0] = 0"), "fill", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(tile.replace("pos % 3", "(pos - 6) % 3"), "tile", "PROVED")
+    check(tile.replace("i % 3", "(i + 1) % 3"), "tile", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(tile.replace("i % 3", "i % 4"), "tile", "E_COUNTEREXAMPLE", "E_INDEX")
+    # Adjacent positions of another array cannot be treated as part of the seed.
+    partial = tile.replace("range(12)", "range(9)").replace("out[i]", "out[3 + i]")
+    check(partial, "tile", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(partial.replace("0 <= pos", "3 <= pos"), "tile", "PROVED")
+    # Equal ranges alone do not make two different modular indices equal.
+    check(tile.replace("pattern[pos % 3]", "pattern[(pos + 1) % 3]"), "tile",
+          "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
     requires low >= 0
