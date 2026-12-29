@@ -18,6 +18,32 @@ public function collect_up_to[S: Iterable[C], C: Iterator[T], T](source: S, coun
             break
     return items
 
+## Collect one aggregate per full window. Remove the oldest item before adding the next.
+public function rolling_fold[S: Iterable[C], C: Iterator[T], T, A](source: S, size: UInt[64], initial: A, add: (A, T) -> A effects [], remove: (A, T) -> A effects []) -> List[A]:
+    var output: List[A] = []
+    if size == 0:
+        return output
+    var ring: List[T] = []
+    var head: UInt[64] = 0
+    var state = initial
+    for item in source:
+        if ring.length() < size:
+            ring.append(item)
+        else:
+            state = remove(state, ring[head])
+            ring[head] = item
+            head += 1
+            if head == size:
+                head = 0
+        state = add(state, item)
+        if ring.length() == size:
+            output.append(state)
+    return output
+
+## Sum each full window of integers. Zero size never starts the source.
+public function rolling_sum[S: Iterable[C], C: Iterator[Int]](source: S, size: UInt[64]) -> List[Int]:
+    return rolling_fold(source, size, 0, (a, n) => a + n, (a, n) => a - n)
+
 public function map[T, U](values: List[T], transform: (T) -> U effects []) -> List[U]:
     var output: List[U] = []
     for value in values:

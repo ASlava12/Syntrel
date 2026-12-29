@@ -760,6 +760,8 @@ nth_sorted_pair_with
 nth_sorted_with
 partition_point
 replace_at
+rolling_fold
+rolling_sum
 sorted
 sorted_by
 sorted_with
