@@ -16,6 +16,7 @@ for source, names in {
     "protocol/header_bench": "Record",
     "protocol/header_nested": "Item",
     "protocol/read_frames": "Packet",
+    "protocol/standards/arp": "Packet",
     "protocol/standards/dhcpv6": "Header RelayHeader",
     "protocol/standards/dns": "Header QuestionFields RecordHeader SoaTimes",
     "protocol/standards/ethernet": "Tag",
@@ -63,6 +64,20 @@ function main():
             assert scan_Outer(raw[:4] + byte + raw[5:]) == Err(OuterReadError.BadMagic)
 ''')
     assert b"arbitrary input bytes" in subprocess.check_output([cli, "prove", src, "Outer"])
-    subprocess.run([cli, "build", "-O2", src, app], check=True)
-    for command in ([cli, "start", src], [cli, "start-jit", src], [app]):
-        subprocess.run(command, check=True)
+    (Path(work) / "arp.lsyn").write_bytes((examples / "protocol/standards/arp.lsyn").read_bytes())
+    addresses = Path(work) / "addresses.lsyn"
+    addresses.write_bytes((Path(__file__).parent / "fixtures/header_arp.lsyn").read_bytes())
+    for case in (src, addresses):
+        subprocess.run([cli, "build", "-O2", case, app], check=True)
+        for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
+            subprocess.run(command, check=True)
+
+    # Native builds can also cover the Cartesian product of both byte lengths.
+    # Check the final cut for each pair, in addition to all cuts sampled above.
+    source = addresses.read_text()
+    lengths, cuts = "[0, 1, 4, 6, 255]", "range(0 as UInt[64], n)"
+    assert source.count(lengths) == 2 and source.count(cuts) == 1
+    addresses.write_text(source.replace(lengths, "range(0 as UInt[64], 256 as UInt[64])")
+                         .replace(cuts, "range(n - 1, n)"))
+    subprocess.run([cli, "build", "-O2", addresses, app], check=True)
+    subprocess.run([app], check=True)

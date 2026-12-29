@@ -2800,10 +2800,11 @@ int main(int argc,char** argv) {
                     }
                 }
                 std::cout<<"PROVED: BinaryHeader "<<argv[3]<<" ("<<header->bytes
-                         <<(header->bytes==1?" byte":" bytes")<<(header->payload?" + payload":"")
+                         <<(header->bytes==1?" byte":" bytes")<<(header->payloads>1?" + "+std::to_string(header->payloads)+" payloads":header->payloads?" + payload":"")
                          <<"), wire layout, round trip, one-byte truncation and trailing byte"
-                         <<(header->payload?", payload truncation, read budget and ":"")
-                         <<(header->prefixed?"length overflow":header->payload?"length mismatch":"")
+                         <<(header->payloads?", payload truncation, read budget and ":"")
+                         <<(header->prefixed?"length overflow":"")
+                         <<(header->direct?(header->prefixed?", length mismatch":"length mismatch"):"")
                          <<(header->subtracts?", length underflow":"")
                          <<(header->raw_input?" and arbitrary input bytes":"")<<'\n';
                 return 0;

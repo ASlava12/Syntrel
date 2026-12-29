@@ -1,0 +1,28 @@
+import arp
+
+@entry
+function main():
+    var pattern = b"0123456789abcdef"
+    for i in range(0, 4):
+        pattern = pattern + pattern
+    for h in [0, 1, 4, 6, 255]:
+        for p in [0, 1, 4, 6, 255]:
+            val hw = h.try_as::[UInt[8]]().ok().value_or(0)
+            val proto = p.try_as::[UInt[8]]().ok().value_or(0)
+            val a = pattern[:h]
+            val b = pattern[1:p+1]
+            val c = pattern[1:h+1]
+            val d = pattern[:p]
+            val header = b"\x00\x01\x08\x00" + hw.to_be_bytes() + proto.to_be_bytes() + b"\x00\x01"
+            val raw = header + a + b + c + d
+            val n = raw.byte_length()
+            val packet = arp.Packet(1, 2048, hw, proto, 1, a, b, c, d)
+            assert arp.encode_Packet(packet) == Some(raw)
+            assert arp.scan_Packet(raw + b"!", 0, n) == Ok(Some((packet, n)))
+            for cut in range(0 as UInt[64], n):
+                assert arp.scan_Packet(raw[:cut]) == Ok(None)
+                assert arp.scan_Packet(raw, 0, cut) == Err(arp.PacketReadError.TooLarge)
+            assert arp.encode_Packet(arp.Packet(1, 2048, hw, proto, 1, a + b"!", b, c, d)) == None
+            assert arp.encode_Packet(arp.Packet(1, 2048, hw, proto, 1, a, b + b"!", c, d)) == None
+            assert arp.encode_Packet(arp.Packet(1, 2048, hw, proto, 1, a, b, c + b"!", d)) == None
+            assert arp.encode_Packet(arp.Packet(1, 2048, hw, proto, 1, a, b, c, d + b"!")) == None

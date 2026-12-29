@@ -9,8 +9,8 @@ struct HeaderProof {
     std::vector<std::pair<std::string,std::string>> obligations;
     std::size_t bytes;
     Span site;
-    bool payload;
-    bool prefixed;
+    std::size_t payloads;
+    bool prefixed,direct;
     bool subtracts;
     bool raw_input;
 };
@@ -19,10 +19,16 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                                                        const std::string& name,frontend::Limits limits) {
     for (const auto& decl:program.structures) {
         if (decl.name!=identity || !decl.header_layout) continue;
-        std::string parameters,checks,payload,length;
+        std::string parameters,checks,encoded_extra,raw_extra;
+        struct Segment {
+            std::string name,begin,end,body,valid,invalid;
+            bool prefixed;
+        };
+        std::vector<Segment> segments;
+        std::vector<std::string> raw_ends;
         std::size_t bits=0,inputs=0,body_at=0;
-        bool prefixed=false,raw_layout=true;
-        std::string minimum,declared,raw_declared,raw_length;
+        bool prefixed=false,direct=false,raw_layout=true;
+        std::string minimum,declared,raw_declared;
         struct SizeField { std::string argument,read; unsigned width; };
         auto fresh=[&](std::string arg) {
             while (arg==name || std::any_of(program.structures.begin(),program.structures.end(),
@@ -34,10 +40,14 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
         std::map<std::size_t,std::string> signatures;
         std::optional<std::size_t> sign_byte;
         auto position=[&](std::size_t byte) {
-            return std::to_string(byte)+(payload.empty()?"":" + "+payload+".byte_length()");
+            return std::to_string(byte)+encoded_extra;
         };
         auto raw_position=[&](std::size_t byte) {
-            return std::to_string(byte)+(payload.empty()?"":" + "+raw_length);
+            return std::to_string(byte)+raw_extra;
+        };
+        auto field_end=[&](std::size_t end) {
+            if (segments.empty()) field_ends.push_back(end);
+            else raw_ends.push_back(raw_position(end));
         };
         std::map<std::string,SizeField> sizes;
         auto construct=[&](auto& self,const hir::StructureDefinition& record,const std::string& path,
@@ -50,7 +60,7 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                     throw Diagnostic("E_PROOF_UNKNOWN","not proved: missing header signature",record.span);
                 auto start=bits/8;
                 bits+=layout.signature*8;
-                field_ends.push_back(bits/8);
+                field_end(bits/8);
                 signatures.emplace(bits/8,magic.substr(prefix.size()));
                 checks+="    ensures result["+std::to_string(start)+":"+std::to_string(bits/8)+"] == "+
                         magic.substr(prefix.size())+"\n";
@@ -61,13 +71,13 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                 const auto& type=field.type;
                 const auto& opt=layout.fields.at(i);
                 auto unsupported=[&] {
-                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integer fields, local headers or one sized Bytes field",field.span);
+                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integer fields, local headers or sized Bytes fields",field.span);
                 };
                 if (opt.extended || opt.uleb128 || opt.prefix_int || opt.until || opt.count ||
                     opt.rest || opt.when || opt.mask || !opt.discriminator.empty()) throw unsupported();
                 if (i) { arguments+=", "; raw_arguments+=", "; }
                 if (type.kind==TypeKind::Named && !opt.length) {
-                    if (!payload.empty() || depth>=16 || bits%8 || !type.type_arguments.empty()) throw unsupported();
+                    if (!segments.empty() || depth>=16 || bits%8 || !type.type_arguments.empty()) throw unsupported();
                     auto key=program.namespaces?program.namespaces->lookup(type.nominal,field.span):type.nominal;
                     auto nested=std::find_if(program.structures.begin(),program.structures.end(),
                         [&](const auto& item){return item.name==key;});
@@ -86,7 +96,8 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                 parameters+=arg+": "+type.display();
                 if (type.kind==TypeKind::Bytes) {
                     const auto& n=opt.length;
-                    if (depth || !payload.empty() || bits%8 || n.scale!=1 || (n.offset && !n.subtract) ||
+                    std::string length;
+                    if (depth || bits%8 || n.scale!=1 || (n.offset && !n.subtract) ||
                         !n.other.empty()) throw unsupported();
                     if (n.bits) {
                         // Only widths with a representable maximum and a reachable
@@ -99,11 +110,12 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                             "_at::[UInt["+std::to_string(n.bits)+"]]("+position(bits/8)+
                             ").value_or(0) as UInt[64]) == "+arg+".byte_length()\n";
                         raw_declared="("+input+".read_"+std::string(opt.little?"le":"be")+
-                            "_at::[UInt["+std::to_string(n.bits)+"]]("+position(bits/8)+
+                            "_at::[UInt["+std::to_string(n.bits)+"]]("+raw_position(bits/8)+
                             ").value_or(0) as UInt[64])";
                         bits+=n.bits;
-                        field_ends.push_back(bits/8);
+                        field_end(bits/8);
                     } else {
+                        direct=true;
                         auto source=sizes.find(n.source);
                         if (source==sizes.end()) throw unsupported();
                         const auto& field_size=source->second;
@@ -114,18 +126,28 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                             // A valid empty and a valid nonempty payload must both exist.
                             // The raw decoder proof needs a directly readable length
                             // and enough headroom to add the header in UInt[64].
-                            if (!raw_layout || field_size.width>32 || i+1!=record.fields.size() ||
+                            if (!segments.empty() || !raw_layout || field_size.width>32 || i+1!=record.fields.size() ||
                                 n.offset>=((std::uint64_t{1}<<field_size.width)-1)) throw unsupported();
                             declared=length;
                             minimum=std::to_string(n.offset);
                             length+=" - "+minimum;
                         }
                     }
-                    body_at=bits/8;
-                    raw_length=minimum.empty()?raw_declared:"("+raw_declared+" - "+minimum+")";
-                    raw_arguments+=input+"["+std::to_string(body_at)+":"+std::to_string(body_at)+" + "+raw_length+"]";
-                    payload=arg;
-                    checks+="    ensures result["+std::to_string(body_at)+":"+position(body_at)+"] == "+payload+"\n";
+                    if (segments.empty()) body_at=bits/8;
+                    auto body=arg+".byte_length()";
+                    auto begin=position(bits/8),raw_begin=raw_position(bits/8);
+                    encoded_extra+=" + "+body;
+                    raw_extra+=" + "+(minimum.empty()?raw_declared:"("+raw_declared+" - "+minimum+")");
+                    // Later inline lengths can embed all earlier offsets.
+                    if (raw_extra.size()>8192)
+                        throw Diagnostic("E_PROOF_UNKNOWN","not proved: length expression budget exceeded",field.span);
+                    auto end=position(bits/8);
+                    raw_ends.push_back(raw_position(bits/8));
+                    raw_arguments+=input+"["+raw_begin+":"+raw_ends.back()+"]";
+                    checks+="    ensures result["+begin+":"+end+"] == "+arg+"\n";
+                    segments.push_back({field.name,begin,end,body,
+                                        n.bits?body+" <= "+length:length+" == "+body,
+                                        n.bits?body+" > "+length:length+" != "+body,n.bits!=0});
                     continue;
                 }
                 if (!type.is_fixed_integer() || opt.length) throw unsupported();
@@ -139,11 +161,11 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                     read=input+method+raw_position(bits/8)+").value_or(0)";
                     if (type.is_signed()) {
                         // Bound the extra paths to one sign split in the fixed prefix.
-                        if (sign_byte || !payload.empty()) raw_layout=false;
+                        if (sign_byte || !segments.empty()) raw_layout=false;
                         sign_byte=bits/8+(opt.little?type.bits/8-1:0);
                     }
                     raw_arguments+=read;
-                    field_ends.push_back((bits+type.bits)/8);
+                    field_end((bits+type.bits)/8);
                 } else {
                     std::string packed;
                     if (type.is_signed() || type.bits>64)
@@ -157,7 +179,7 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                             " as UInt[64]) >> "+std::to_string(type.bits-j-take)+") & "+mask+")\n";
                         // Reconstruct from the input at absolute bit offsets, without
                         // invoking the encoder or assuming the decoded field value.
-                        if (pos%8==0) field_ends.push_back(pos/8+1);
+                        if (pos%8==0) field_end(pos/8+1);
                         if (!packed.empty()) packed+=" | ";
                         packed+="(((("+input+"["+raw_position(pos/8)+"] >> "+
                             std::to_string(8-pos%8-take)+") & "+mask+") as UInt[64]) << "+
@@ -177,10 +199,9 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
         const auto value=name+"("+args+")";
         if (!bits || bits%8)
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected whole header bytes",decl.span);
-        const auto body=payload+".byte_length()";
         const auto size=position(bits/8);
         const auto encode="encode_"+name+"("+value+")";
-        HeaderProof proof{{},bits/8,decl.span,!payload.empty(),prefixed,!minimum.empty(),raw_layout};
+        HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,!minimum.empty(),raw_layout};
         auto root_for=[&](std::string label,const std::string& clauses,bool raw=false) {
             const auto source="function verify_header("+(raw?input+": Bytes":parameters)+") -> Bytes:\n"+clauses;
             auto probe=frontend::parse(source,decl.span.file,limits);
@@ -192,35 +213,39 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
             program.functions.push_back(std::move(root));
         };
         const auto guard=minimum.empty()?"":"    requires "+declared+" >= "+minimum+"\n";
-        const auto valid=prefixed?body+" <= "+length:length+" == "+body;
-        const auto invalid=prefixed?body+" > "+length:length+" != "+body;
+        // A bad input has a first failing length. Leave later fields free.
+        std::string requires_size=guard;
+        for (const auto& part:segments) {
+            root_for(part.name+(part.prefixed?" length overflow":" length mismatch"),
+                     requires_size+"    requires "+part.invalid+"\n    ensures "+encode+
+                     " == None\n    return b\"\"\n");
+            requires_size+="    requires "+part.valid+"\n";
+        }
         // Each obligation checks its own output length under the same input contract.
         auto add=[&](std::string label,const std::string& postconditions,std::string extra="") {
-            std::string requires_size=payload.empty()?"":guard+"    requires "+valid+"\n";
             root_for(label,requires_size+extra+"    ensures result.byte_length() == "+size+"\n"+
                      postconditions+"    return "+encode+".value_or(b\"\")\n");
         };
         add("wire layout",checks);
         add("round trip","    ensures read_"+name+"(result) == Some(("+value+", "+size+"))\n");
-        add("header truncation","    ensures scan_"+name+"(result[:"+std::to_string((payload.empty()?bits/8:body_at)-1)+"]) == Ok(None)\n");
+        add("header truncation","    ensures scan_"+name+"(result[:"+std::to_string((segments.empty()?bits/8:body_at)-1)+"]) == Ok(None)\n");
         add("trailing byte","    ensures scan_"+name+"(result + b\"!\") == Ok(Some(("+value+", "+size+")))\n");
-        if (!payload.empty()) {
-            if (body_at<bits/8)
+        if (!segments.empty()) {
+            if (segments.back().end!=size) {
                 add("suffix truncation","    ensures scan_"+name+"(result[:result.byte_length()-1]) == Ok(None)\n");
-            add("payload truncation","    ensures scan_"+name+"(result[:"+position(body_at)+"-1]) == Ok(None)\n",
-                "    requires "+body+" > 0\n");
+                add("suffix budget","    ensures scan_"+name+"(result, 0, result.byte_length()-1) == Err("+name+"ReadError.TooLarge)\n");
+            }
             add("exact read budget","    ensures scan_"+name+"(result, 0, result.byte_length()) == Ok(Some(("+
                 value+", result.byte_length())))\n");
-            // Reject a declared size over budget before waiting for the payload.
-            add("declared length budget","    ensures scan_"+name+"(result[:"+std::to_string(body_at)+
-                "], 0, "+position(body_at)+"-1) == Err("+name+"ReadError.TooLarge)\n",
-                "    requires "+body+" > 0\n");
-            // Without a suffix the failing read depends on whether the body is empty.
-            auto budget="    ensures scan_"+name+"(result, 0, result.byte_length()-1) == Err("+name+"ReadError.TooLarge)\n";
-            add("header budget",budget,"    requires "+body+" == 0\n");
-            add("payload budget",budget,"    requires "+body+" > 0\n");
-            root_for(prefixed?"length overflow":"length mismatch",guard+"    requires "+invalid+"\n    ensures "+encode+
-                     " == None\n    return b\"\"\n");
+            add("header budget","    ensures scan_"+name+"(result, 0, "+std::to_string(body_at-1)+") == Err("+name+"ReadError.TooLarge)\n");
+            for (const auto& part:segments) {
+                auto positive="    requires "+part.body+" > 0\n";
+                add(part.name+" truncation","    ensures scan_"+name+"(result[:"+part.end+"-1]) == Ok(None)\n",positive);
+                add(part.name+" declared budget","    ensures scan_"+name+"(result[:"+part.begin+
+                    "], 0, "+part.end+"-1) == Err("+name+"ReadError.TooLarge)\n",positive);
+                add(part.name+" budget","    ensures scan_"+name+"(result, 0, "+part.end+
+                    "-1) == Err("+name+"ReadError.TooLarge)\n",positive);
+            }
         }
         if (!minimum.empty()) {
             root_for("length underflow","    requires "+declared+" < "+minimum+"\n    ensures "+encode+
@@ -228,9 +253,9 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
         }
         if (proof.raw_input) {
             // Start from arbitrary input, independent of the generated encoder.
-            const auto header_size=payload.empty()?bits/8:body_at;
+            const auto header_size=segments.empty()?bits/8:body_at;
             const auto start=std::to_string(header_size);
-            auto end=payload.empty()?start:start+" + "+raw_length;
+            auto end=start;
             const auto available=input+".byte_length()";
             std::size_t begin=0;
             auto scan=[&](std::string label,const std::string& pre,const std::string& expected) {
@@ -267,23 +292,22 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                 begin=limit;
             }
             const auto header=matched+"    requires "+available+" >= "+start+"\n";
-            if (payload.empty()) {
+            if (segments.empty()) {
                 scan("complete header",header,"Ok(Some(("+name+"("+raw_args+"), "+start+")))");
                 return proof;
             }
             const auto legal=minimum.empty()?header:header+"    requires "+raw_declared+" >= "+minimum+"\n";
             if (!minimum.empty()) scan("invalid declared size",header+"    requires "+raw_declared+" < "+minimum+"\n",
                  "Err("+name+"ReadError.InvalidSize)");
-            scan("incomplete input",legal+"    requires "+end+" > "+available+"\n","Ok(None)");
-            // The first missing suffix field is relative to the decoded length.
-            for (auto limit:field_ends) {
-                if (limit<=body_at) continue;
-                auto next=raw_position(limit);
-                scan("short suffix at byte "+std::to_string(limit),legal+
-                     "    requires "+end+" <= "+available+"\n    requires "+next+" > "+available+"\n","Ok(None)");
+            // Split by first incomplete field. Equal consecutive ends
+            // represent an empty field and consume no input.
+            std::string complete=legal;
+            for (const auto& next:raw_ends) {
+                scan("incomplete input at "+end,complete+"    requires "+next+" > "+available+"\n","Ok(None)");
+                complete+="    requires "+next+" <= "+available+"\n";
                 end=next;
             }
-            scan("complete input",legal+"    requires "+end+" <= "+available+"\n",
+            scan("complete input",complete,
                  "Ok(Some(("+name+"("+raw_args+"), "+end+")))");
         }
         return proof;

@@ -1524,7 +1524,16 @@ struct Record:
             continue
         check(prefix, "Record", "PROVED", "length overflow")
         check(prefix + "    tag: UInt[3]\n    flags: UInt[5]\n", "Record", "PROVED")
-        check(prefix + "    @length(UInt[8])\n    other: Bytes\n", "Record", "E_PROOF_UNKNOWN")
+        check(prefix + "    @length(UInt[8])\n    other: Bytes\n", "Record", "PROVED", "arbitrary input bytes")
+    shared = direct + """    @length(kind)
+    target: Bytes
+"""
+    check(shared, "Wire", "PROVED", "2 payloads")
+    check(shared.replace("    target: Bytes", "    target: Bytes\n    marker: UInt[16]"),
+          "Wire", "PROVED", "arbitrary input bytes")
+    check(direct + "    marker: UInt[8]\n    @length(UInt[16])\n    other: Bytes\n",
+          "Wire", "PROVED", "length overflow, length mismatch")
+    check(direct + "    @length(kind + 1)\n    other: Bytes\n", "Wire", "E_PROOF_UNKNOWN")
     indexed = """function marker(data: Bytes, other: Bytes) -> UInt[64]:
     requires data.byte_length() >= 2
     requires other.byte_length() >= data.byte_length()
