@@ -4762,6 +4762,33 @@ assert name.text() == Some("Лена")
 
 Для фрагмента URI используйте `json.pointer_fragment("#/a%20b")?`. Полученный путь выбирает поле `a b`. Методы `to_text()` и `fragment_bytes()` возвращают обычную запись пути и байты фрагмента с начальным `#`.
 
+### Как обновить готовую структуру
+
+Если конфигурация уже хранится в переменной типа `Site`, примените `json.merged` для частичного обновления. Компилятор выведет тип результата по первому аргументу.
+
+```syntrel
+from std import json
+
+@derive(Serialize, StrictDeserialize)
+struct Site:
+    host: Text
+    port: UInt[16]
+    invariant port > 0
+
+var site = Site("example.test", 80)
+val change = json.decode("{\"port\":443}")?
+site = json.merged(site, change)?
+assert site.port == 443
+assert json.merged(site, json.decode("{\"port\":0}")?).is_err()
+assert site.port == 443
+```
+
+Для списка операций JSON Patch используйте `json.patched(site, changes)?`. Обе функции создают новое значение и проверяют его по завершении всех изменений. `StrictDeserialize` помогает поймать опечатки в именах полей. Обычный `Deserialize` игнорирует неизвестные поля. В патче указывайте имена из `@wire_name`, если они заданы.
+
+Ошибки `UpdateError.Encoding`, `Patch` и `Binding` относятся соответственно к исходным данным, операциям и итоговой проверке. Удаление корня возвращает `UpdateError.Removed`. Пример [обновления сайта](../../examples/protocol/update_site.lsyn) читает текущую конфигурацию и список изменений из каждой строки JSON Lines.
+
+Если нужен только документ для поиска или дальнейших преобразований, вызовите `json.to_document(site)?`. Для этого достаточно `@derive(Serialize)`.
+
 ### Как обновить часть конфигурации JSON
 
 Если нужно поменять порт и сохранить имя сайта, передайте в `json.merge_patch` исходный документ и объект с новым портом. Сначала проверьте результат через `json.from_document`. Приложение может продолжать использовать исходную конфигурацию, если проверка завершится ошибкой.

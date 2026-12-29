@@ -986,6 +986,75 @@ public function from_document[T](doc: Document) -> Result[T, BindError]:
     effects []
     return derive_from_json(doc)
 
+## Construct a validated JSON tree directly from a serializable value.
+public function to_document[T](value: T) -> Result[Document, JsonError]:
+    effects []
+    return derive_document(value)
+
+function scalar_document(value: Value) -> Document:
+    return Document([Entry("", 0, 0, value, 0, 1)], 0)
+
+function number_document[T](value: T) -> Result[Document, JsonError]:
+    return Ok(scalar_document(Value.Number(encode(value)?)))
+
+function string_document(value: Text) -> Result[Document, JsonError]:
+    return Ok(scalar_document(Value.String(value)))
+
+function bool_document(value: Bool) -> Result[Document, JsonError]:
+    return Ok(scalar_document(Value.Boolean(value)))
+
+function optional_document[T](value: Option[T]) -> Result[Document, JsonError]:
+    match value:
+        case None:
+            return Ok(scalar_document(Value.Null))
+        case Some(item):
+            return to_document(item)
+
+function finish_document(inout nodes: List[Entry]) -> Document:
+    val count = nodes.length()
+    nodes[0].after = count
+    return Document(nodes, 0)
+
+function object_document(fields: List[(Text, Document)]) -> Result[Document, JsonError]:
+    var nodes = [Entry("", 0, 0, Value.Object, 0, 1)]
+    for (key, child) in fields:
+        copy_member(inout nodes, child, child.index, 0, key)
+    return Ok(finish_document(inout nodes))
+
+function map_document[T](value: collections.Map[Text, T]) -> Result[Document, JsonError]:
+    var nodes = [Entry("", 0, 0, Value.Object, 0, 1)]
+    for (key, item) in value.entries():
+        val child = to_document(item)?
+        copy_member(inout nodes, child, child.index, 0, key)
+    return Ok(finish_document(inout nodes))
+
+function array_document[T](value: T) -> Result[Document, JsonError]:
+    var nodes = [Entry("", 0, 0, Value.Array, 0, 1)]
+    for item in value:
+        val child = to_document(item)?
+        copy_member(inout nodes, child, child.index, 0, "")
+    return Ok(finish_document(inout nodes))
+
+public enum UpdateError:
+    Encoding(reason: JsonError)
+    Patch(reason: PatchError)
+    Removed
+    Binding(reason: BindError)
+
+## Apply Merge Patch and validate the resulting T before returning it.
+public function merged[T](target: T, patch: Document) -> Result[T, UpdateError]:
+    effects []
+    val doc = to_document(target).map_error(e => UpdateError.Encoding(e))?
+    return from_document::[T](merge_patch(doc, patch)).map_error(e => UpdateError.Binding(e))
+
+## Apply JSON Patch and validate T once, after all operations succeed.
+public function patched[T](target: T, patch: Document, max_nodes: UInt[64] = UNLIMITED) -> Result[T, UpdateError]:
+    effects []
+    val doc = to_document(target).map_error(e => UpdateError.Encoding(e))?
+    val result = apply_patch(doc, patch, max_nodes).map_error(e => UpdateError.Patch(e))?
+    val updated = result.ok_or(UpdateError.Removed)?
+    return from_document::[T](updated).map_error(e => UpdateError.Binding(e))
+
 ## Bind one JSON value to T. StrictDeserialize rejects undeclared object fields.
 public function deserialize[T](text: Text, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Result[T, BindError]:
     effects []

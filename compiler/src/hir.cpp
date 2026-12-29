@@ -10960,6 +10960,42 @@ static bool json_option(const Type& type) {
     return type.is_sum() && type.nominal=="Option";
 }
 
+// Build calls to std.json's private node constructors. Only types validated
+// against the serialization schema may supply a raw number or object key.
+static Definition json_document_encoder(const Definition& source,const Type& type,
+        const SerializationSchemas& schemas,const Span& at) {
+    check_json_type(type,schemas,at);
+    auto def=source;
+    def.source_extent.reset();
+    def.derive_json=Definition::JsonDerivation::None;
+    const auto site=source.span;
+    auto call=[&](std::string name,Expr argument)->Expr {
+        return {ExprKind::Call,{std::move(argument)},std::move(name),{},site};
+    };
+    Expr value{ExprKind::Name,{},source.parameters.at(0).name,{},site};
+    auto generate=[&]()->Expr {
+        if (json_document(type)) return call("Ok",value);
+        if (type.is_integer() || type.is_float()) return call("number_document",value);
+        if (type==Type::boolean()) return call("bool_document",value);
+        if (type.is_text()) return call("string_document",value);
+        if (type.is_char()) return call("string_document",{ExprKind::TextJoin,{value},{},{},site});
+        if (type.is_collection()) return call("array_document",value);
+        if (json_option(type)) return call("optional_document",value);
+        if (json_map(type)) return call("map_document",value);
+        const auto& schema=schemas.at(type.nominal).fields;
+        Expr fields{ExprKind::List,{},{},{},site};
+        for (std::size_t i=0;i<type.fields.size();++i) {
+            Expr key{ExprKind::Literal,{},{},Value::blob(Type::text(),schema.at(i).key),site};
+            Expr field{ExprKind::Field,{value},type.fields[i],{},site};
+            Expr child{ExprKind::Propagate,{call("to_document",std::move(field))},{},{},site};
+            fields.args.push_back({ExprKind::Tuple,{std::move(key),std::move(child)},{},{},site});
+        }
+        return call("object_document",std::move(fields));
+    };
+    def.body={{StmtKind::Return,{},{},{generate()},{},{},site}};
+    return def;
+}
+
 static void check_json_target(const Type& type,const SerializationSchemas& schemas,const Span& at) {
     if (type.is_integer() || type.is_float() || type.is_char() || type.is_text() || type==Type::boolean()) return;
     if (json_document(type)) return;
@@ -11253,6 +11289,12 @@ void PreparedProgram::request(Specializations pending,const Limits& limits) {
             auto expansion=InstanceExpansion(request.arguments.values(),limits,specialization_nodes,request.span);
             const auto& pattern=source->second;
             auto def=[&] {
+                if (pattern.derive_json==Definition::JsonDerivation::Document)
+                    return expansion.expand(json_document_encoder(pattern,request.arguments.at(0),serialized_fields,request.span),name);
+                if (pattern.derive_json==Definition::JsonDerivation::UpdateRequest) {
+                    check_json_type(request.arguments.at(0),serialized_fields,request.span);
+                    check_json_target(request.arguments.at(0),deserialized_fields,request.span);
+                }
                 if (pattern.derive_json==Definition::JsonDerivation::Encode)
                     return expansion.expand(json_encoder(pattern,request.arguments.at(0),serialized_fields,request.span),name);
                 // Validate wrappers at the user's call site, before forwarding

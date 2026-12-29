@@ -1,0 +1,72 @@
+from std import json
+from std.collections import Map, try_from_entries
+from std.json import UpdateError
+
+@derive(Serialize, StrictDeserialize)
+struct Site:
+    @wire_name("domain")
+    host: Text
+    port: UInt[16]
+    note: Option[Text]
+    invariant port > 0
+
+@derive(Serialize, Deserialize)
+struct Box[T]:
+    @wire_name("x/雪\"")
+    value: T
+    flag: Bool
+    symbol: Char
+    weights: Array[Int, 2]
+
+@derive(Serialize)
+struct Empty:
+    pass
+
+function compare[T](value: T) -> Result[Unit]:
+    effects []
+    val tree = json.to_document(value)?
+    val text = json.encode(value)?
+    assert json.encode(tree)? == text
+    assert json.equivalent(tree, json.decode(text)?)
+    return Ok(())
+
+@entry
+function main() -> Result[Unit]:
+    val site = Site("example.test", 80, Some("dev"))
+    compare(site)?
+    compare(Empty())?
+    compare([0.25, -0.5])?
+    val fields: Map[Text, List[Option[Int]]] = try_from_entries([("z", [None, Some(1)]), ("a", [Some(2)])])?
+    val bundle = Box(fields, true, '雪', Array::[Int, 2](1, -9999999999999999999999999999))
+    compare(bundle)?
+    val tree = json.to_document(bundle)?
+    assert json.from_document::[Box[Map[Text, List[Option[Int]]]]](tree)? == bundle
+    val fragment = json.decode("{\"a\":[1e400,{},-0]}")?.field("a").ok_or("missing")?
+    compare(Box(fragment, false, '"', Array::[Int, 2](0, 7)))?
+    assert json.to_document(fragment)? == fragment
+    val empty: List[Text] = []
+    compare(empty)?
+    val changed = json.merged(site, json.decode("{\"port\":443,\"note\":null}")?)?
+    assert changed == Site("example.test", 443, None)
+    val ops = json.decode("[{\"op\":\"remove\",\"path\":\"/domain\"},{\"op\":\"add\",\"path\":\"/domain\",\"value\":\"new.test\"},{\"op\":\"replace\",\"path\":\"/note\",\"value\":null}]")?
+    assert json.patched(site, ops)? == Site("new.test", 80, None)
+    val keep = json.decode("[]")?
+    assert json.patched(site, keep)? == site
+    assert json.patched(site, keep, max_nodes = 3) == Err(UpdateError.Patch(json.PatchError.TargetTooLarge))
+    assert json.patched(site, json.decode("[{\"op\":\"remove\",\"path\":\"\"}]")?) == Err(UpdateError.Removed)
+    val replace = json.decode("[{\"op\":\"replace\",\"path\":\"\",\"value\":null}]")?
+    val maybe: Option[Site] = Some(site)
+    assert json.patched(maybe, replace)? == None
+    val nan = [0.0 / 0.0]
+    assert json.merged(nan, keep) == Err(UpdateError.Encoding(json.JsonError.NonFinite))
+    assert json.patched(nan, keep) == Err(UpdateError.Encoding(json.JsonError.NonFinite))
+    for raw in ["{\"port\":0}", "{\"port\":65536}", "{\"domain\":null}", "{\"host\":\"bad\"}"]:
+        match json.merged(site, json.decode(raw)?):
+            case Err(UpdateError.Binding(_)):
+                pass
+            case _:
+                assert false
+    val fail = json.decode("[{\"op\":\"replace\",\"path\":\"/port\",\"value\":0},{\"op\":\"remove\",\"path\":\"/no\"}]")?
+    assert json.patched(site, fail) == Err(UpdateError.Patch(json.PatchError.Operation(1, json.PatchFailure.MissingTarget)))
+    assert site == Site("example.test", 80, Some("dev"))
+    return Ok(())

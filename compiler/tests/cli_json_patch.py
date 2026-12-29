@@ -70,6 +70,43 @@ tests = Path(__file__).resolve().parent
 fixture = tests / "fixtures/json_patch.lsyn"
 example = tests.parents[1] / "examples/protocol/patch_json.lsyn"
 with tempfile.TemporaryDirectory() as work:
+    updates = fixture.with_name("json_updates.lsyn")
+    app = Path(work) / "typed"
+    subprocess.run([cli, "build", "-O2", updates, app], check=True, timeout=60)
+    for cmd in ([cli, "start", updates], [cli, "start-jit", updates], [app]):
+        subprocess.run(cmd, check=True, timeout=45)
+    reject = Path(work) / "reject.lsyn"
+    for traits, call, required in [
+        ("Deserialize", "json.to_document(site)", "Serialize"),
+        ("Serialize", "json.patched(site, changes)", "Deserialize"),
+        ("Deserialize", "json.merged(site, changes)", "Serialize"),
+    ]:
+        reject.write_text(f"""from std import json
+@derive({traits})
+struct Site:
+    port: Int
+function probe(site: Site, changes: json.Document):
+    ignore {call}
+""")
+        out = subprocess.run([cli, "check", reject], capture_output=True, text=True, timeout=15)
+        assert out.returncode == 1 and "E_DERIVE" in out.stderr and "reject.lsyn:6:" in out.stderr, out
+        assert f"@derive({required})" in out.stderr, out
+
+    update = tests.parents[1] / "examples/protocol/update_site.lsyn"
+    subprocess.run([cli, "build", "-O2", update, app], check=True, timeout=60)
+    requests, sites = [], []
+    for port in [1, 80, 443, 65535, 0, 65536]:
+        request = dict(current=dict(host="example.test", port=8080),
+                       changes=[dict(op="replace", path="/port", value=port)])
+        if port in (0, 65536):
+            out = subprocess.run([app], input=json.dumps(request).encode(), capture_output=True, timeout=15)
+            assert out.returncode == 1 and not out.stdout and b"Binding" in out.stderr, out
+        else:
+            requests.append(json.dumps(request))
+            sites.append(dict(host="example.test", port=port))
+    out = subprocess.run([app], input="\n".join(requests).encode(), capture_output=True, check=True, timeout=20)
+    assert [json.loads(row) for row in out.stdout.splitlines()] == sites
+
     app = Path(work) / "patch"
     subprocess.run([cli, "build", "-O2", fixture, app], check=True, timeout=60)
     for cmd in ([cli, "start", fixture], [cli, "start-jit", fixture], [app]):

@@ -1,0 +1,21 @@
+from std import json
+
+@derive(Serialize, StrictDeserialize)
+struct Site:
+    host: Text
+    port: UInt[16]
+    invariant port > 0
+
+@derive(Deserialize)
+struct Request:
+    current: Site
+    changes: json.Document
+
+@entry
+function main() -> Result[Unit]:
+    var requests = json.lines::[Request]()
+    with val source = stdin.chunks():
+        for request from requests.read(inout source)?:
+            val site = json.patched(request.current, request.changes)?
+            json.write_line(site)?
+    return Ok(())
