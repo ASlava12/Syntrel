@@ -228,6 +228,70 @@ function sign(x: Int) -> Int:
 """
     check(small_range, "count", "PROVED", "exhaustive, 16 admitted of 16")
     check(small_range.replace("range(n)", "range(0, n, 2)"), "count", "E_COUNTEREXAMPLE", "(2)")
+    bounded = """function repeat(n: Int, x: Int) -> Int:
+    requires 0 <= n and n <= 8
+    ensures result == n * x
+    var y = 0
+    for i in range(n):
+        y += x
+    return y
+"""
+    check(bounded, "repeat", "PROVED", "bounded inputs, affine partitions, 9 admitted of 9")
+    check(bounded.replace("range(n)", "range(n + 1)"), "repeat", "E_COUNTEREXAMPLE", "(0, -1)")
+    check(bounded.replace("y += x", "y += x\n        if i == 7:\n            assert x != 991"),
+          "repeat", "E_COUNTEREXAMPLE", "(8, 991)")
+    check(bounded.replace("for i in range(n):", "var i = 0\n    while i < n:\n        i += 1"),
+          "repeat", "PROVED", "9 admitted of 9")
+    for guard, size in [
+        ("n >= 0\n    requires n <= 8", 9),
+        ("n == 3 or n == 9", 2),
+        ("not (n < 0 or n > 8)", 9),
+        ("n >= -n and -n >= -8", 9),
+        ("n > -1 and n < 7", 7),
+    ]:
+        check(bounded.replace("0 <= n and n <= 8", guard), "repeat", "PROVED",
+              f"{size} admitted of {size}")
+    check(bounded.replace("0 <= n and n <= 8", "n == -1 or n == 4"),
+          "repeat", "E_COUNTEREXAMPLE", "(-1, -1)")
+    for guard in ("n >= 0 or n <= 8", "n >= 0", "n <= 8", "n >= 0 and n <= 65536",
+                  "(n >= 0 and n <= 8) or n == x"):
+        check(bounded.replace("0 <= n and n <= 8", guard), "repeat", "E_PROOF_UNKNOWN")
+    guarded_range = """function guard(n: UInt[32]) -> UInt[32]:
+    requires n + 1 > n
+    requires n < 8
+    ensures result == n
+    var y: UInt[32] = 0
+    for i in range(n):
+        y += 1
+    return y
+"""
+    # Narrowing with the second requires would hide overflow on UInt[32].max.
+    check(guarded_range, "guard", "E_PROOF_UNKNOWN")
+    check(guarded_range.replace("    requires n + 1 > n\n", ""), "guard", "PROVED",
+          "bounded inputs, exhaustive, 8 admitted of 8")
+    check(guarded_range.replace("UInt[32]", "UInt[8]"), "guard", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(bounded.replace("    ensures", "    requires x >= -2 and x <= 2\n    ensures"),
+          "repeat", "PROVED", "exhaustive, 45 admitted of 45")
+    check(bounded.replace("n: Int", "n: UInt[4]").replace("n * x", "x * 0"),
+          "repeat", "E_COUNTEREXAMPLE")
+    check(f"""function square(x: Int) -> Int:
+    requires x >= {huge} and x <= {huge + 2}
+    ensures result != {(huge+1)**2}
+    return x * x
+""", "square", "E_COUNTEREXAMPLE", f"({huge+1})")
+    check("""function product(n: Int, x: Int) -> Int:
+    requires n >= 0 and n <= 4
+    ensures result == n * x
+    return helper(n, x)
+
+function helper(k: Int, value: Int) -> Int:
+    requires k < 4
+    var y = 0
+    for i in range(k):
+        y += value
+    return y
+""", "product", "E_COUNTEREXAMPLE", "(4, 0): E_PRECONDITION")
+
     # Python supplies the expected weighted sum, independent of MIR cursors.
     weighted = """function scale(x: Int) -> Int:
     ensures result == 6 * x

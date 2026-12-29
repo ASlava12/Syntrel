@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 namespace lang {
 namespace {
@@ -89,6 +90,139 @@ std::vector<Value> representatives(const Function& f,const Type& type,const std:
     for (unsigned i=0;i<n && start.sle(end);++i,++start) add(start);
     return values;
 }
+
+bool comparison(Op op,const llvm::APInt& a,const llvm::APInt& b) {
+    switch (op) {
+    case Op::Equal: return a==b;
+    case Op::NotEqual: return a!=b;
+    case Op::Less: return a.slt(b);
+    case Op::LessEqual: return a.sle(b);
+    case Op::Greater: return a.sgt(b);
+    case Op::GreaterEqual: return a.sge(b);
+    default: throw std::logic_error("expected a comparison");
+    }
+}
+
+// Specialize an integer only if every omitted interval must fail a root
+// require before any operation that could trap. Other inputs are unknown.
+// A known integer is the selected input, a literal, or (for Int) their
+// negation. Cuts at both signs of each literal and at zero therefore
+// preserve every comparison, including x versus -x.
+using Specializations=std::vector<std::vector<Value>>;
+class InputIntervals {
+    using Int=llvm::APInt;
+    static constexpr unsigned width=514;
+    const Function& fn;
+    unsigned fuel=100000;
+    using Registers=std::map<Reg,Int>;
+
+    static bool supported(const Value& v) {
+        return (v.type.is_integer() || v.type.kind==TypeKind::Bool) && v.bits.getBitWidth()<512;
+    }
+    static Int extend(const Value& v) {
+        return v.type.is_signed()?v.bits.sext(width):v.bits.zext(width);
+    }
+    bool possible(Reg input,const Int& sample) {
+        std::vector<std::pair<BlockId,Registers>> pending{{0,{}}};
+        while (!pending.empty()) {
+            if (!fuel) return true;
+            --fuel;
+            auto [id,known]=std::move(pending.back());
+            pending.pop_back();
+            known.emplace(input,sample);
+            const auto& block=fn.blocks[id];
+            bool excluded=false;
+            for (const auto& inst:block.instructions) {
+                if (!fuel) return true;
+                --fuel;
+                auto op=inst.op;
+                auto out=inst.result.id;
+                if (op==Op::Constant) {
+                    if (supported(*inst.literal)) known.emplace(out,extend(*inst.literal));
+                } else if (op==Op::Require) {
+                    if (auto it=known.find(inst.operands[0]);it!=known.end() && it->second.isZero()) {
+                        excluded=true;
+                        break;
+                    }
+                } else if (op==Op::Neg && inst.result.type.is_big_integer()) {
+                    if (auto it=known.find(inst.operands[0]);it!=known.end())
+                        known.emplace(out,-it->second);
+                } else if (op==Op::Not) {
+                    if (auto it=known.find(inst.operands[0]);it!=known.end())
+                        known.emplace(out,Int(width,it->second.isZero()));
+                } else if (is_ordering(op) || op==Op::Equal || op==Op::NotEqual) {
+                    auto left=known.find(inst.operands[0]);
+                    if (left==known.end()) continue;
+                    Int right;
+                    if (inst.literal) {
+                        if (!supported(*inst.literal)) continue;
+                        right=extend(*inst.literal);
+                    } else {
+                        auto it=known.find(inst.operands[1]);
+                        if (it==known.end()) continue;
+                        right=it->second;
+                    }
+                    known.emplace(out,Int(width,comparison(op,left->second,right)));
+                } else return true;
+            }
+            if (excluded) continue;
+            if (block.exit.edges.empty()) return true;
+            for (std::size_t k=0;k<block.exit.edges.size();++k) {
+                if (block.exit.kind==ExitKind::Branch) {
+                    auto it=known.find(*block.exit.value);
+                    if (it!=known.end() && it->second.isZero()!=(k==1)) continue;
+                }
+                const auto& edge=block.exit.edges[k];
+                Registers next;
+                if (edge.arguments.size()>fuel || pending.size()>=256) return true;
+                fuel-=edge.arguments.size();
+                const auto& params=fn.blocks[edge.target].parameters;
+                for (std::size_t j=0;j<params.size();++j)
+                    if (auto it=known.find(edge.arguments[j]);it!=known.end())
+                        next.emplace(params[j].id,it->second);
+                pending.emplace_back(edge.target,std::move(next));
+            }
+        }
+        return false;
+    }
+
+public:
+    explicit InputIntervals(const Function& f):fn(f) {}
+    std::vector<Value> domain(const Binding& p,std::size_t limit) {
+        const auto& t=p.type;
+        if (!t.is_integer() || t.bits>=512 || !fuel) return {};
+        // Artificial endpoints lie farther than limit from all supported
+        // literals. A surviving unbounded tail always exceeds the budget.
+        auto end=Int::getOneBitSet(width,512),start=-end;
+        if (t.is_fixed_integer()) {
+            end=Int::getOneBitSet(width,t.bits-t.is_signed());
+            start=t.is_signed()?-end:Int(width,0);
+        }
+        std::vector<Int> cuts{start,end};
+        auto split=[&](const Int& x) {
+            cuts.push_back(x);
+            cuts.push_back(x+1);
+        };
+        if (t.is_big_integer()) split(Int(width,0));
+        for (const auto& block:fn.blocks) for (const auto& inst:block.instructions) {
+            if (!inst.literal || inst.literal->type!=t || !supported(*inst.literal)) continue;
+            if (cuts.size()>1024) return {};
+            auto n=extend(*inst.literal);
+            split(n);
+            if (t.is_big_integer()) split(-n);
+        }
+        std::sort(cuts.begin(),cuts.end(),[](const auto& a,const auto& b){return a.slt(b);});
+        cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+        std::vector<Value> out;
+        for (std::size_t i=1;i<cuts.size();++i) {
+            if (!possible(p.id,cuts[i-1])) continue;
+            if ((cuts[i]-cuts[i-1]).ugt(limit-out.size())) return {};
+            for (auto x=cuts[i-1];x.slt(cuts[i]);++x)
+                out.push_back(t.is_big_integer()?Value::big_integer(x):Value::integer(t,x.trunc(t.bits)));
+        }
+        return out;
+    }
+};
 
 // Abstract values are finite sets of affine forms. Joining by union and
 // combining every pair may introduce spurious cuts, never omit a real one.
@@ -269,13 +403,7 @@ class AffineDomains {
             if (compare) {
                 cut(form);
                 if (varies(form)) outcomes=3;
-                else {
-                    const bool zero=form[0].isZero(),negative=form[0].isNegative();
-                    const bool truth=inst.op==Op::Equal?zero:inst.op==Op::NotEqual?!zero:
-                        inst.op==Op::Less?negative:inst.op==Op::LessEqual?negative || zero:
-                        inst.op==Op::Greater?!negative && !zero:!negative;
-                    outcomes|=truth?2:1;
-                }
+                else outcomes|=comparison(inst.op,form[0],Int(width,0))?2:1;
                 continue;
             }
             if (type.is_fixed_integer()) {
@@ -378,16 +506,28 @@ class AffineDomains {
     }
 
 public:
-    AffineDomains(const Function& f,const VerifiedModule& m):fn(f),module(m),points(f.parameters.size()) {
-        for (std::size_t i=0;i<f.parameters.size();++i) {
-            const auto& p=f.parameters[i];
-            if (!p.type.is_integer()) continue;
-            if (p.type.bits>=width) unknown(f.span,"affine input width exceeds 511 bits");
-            auto form=constant(Int(width,0));
-            form[i+1]=Int(width,1);
-            insert(values[p.id],form);
+    AffineDomains(const Function& f,const VerifiedModule& m,const Specializations& fixed):fn(f),module(m),points(f.parameters.size()) {
+        std::size_t combinations=1;
+        for (const auto& domain:fixed) if (!domain.empty()) combinations*=domain.size();
+        // Keep the union of all cuts, but start each substitution with
+        // fresh registers. Work and instruction limits span the whole proof.
+        for (std::size_t index=0;index<combinations;++index) {
+            auto row=index;
+            values.clear();
+            for (std::size_t i=0;i<f.parameters.size();++i) {
+                const auto& p=f.parameters[i];
+                if (!p.type.is_integer()) continue;
+                if (p.type.bits>=width) unknown(f.span,"affine input width exceeds 511 bits");
+                auto form=constant(Int(width,0));
+                if (fixed[i].empty()) form[i+1]=Int(width,1);
+                else {
+                    form=literal(fixed[i][row%fixed[i].size()]);
+                    row/=fixed[i].size();
+                }
+                insert(values[p.id],form);
+            }
+            analyze(f);
         }
-        analyze(f);
     }
 
     struct JointDomain {
@@ -683,7 +823,29 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
     for (const auto& p:f.parameters)
         bits+=p.type.is_big_integer()?17:std::min<unsigned>(17,p.type.bits);
     std::optional<AffineDomains> affine;
-    if (arithmetic && bits>16) affine.emplace(f,module);
+    Specializations fixed(f.parameters.size());
+    bool specialized=false;
+    if (arithmetic && bits>16) {
+        try {
+            affine.emplace(f,module,fixed);
+        } catch (const Diagnostic& d) {
+            if (d.code!="E_PROOF_UNKNOWN") throw;
+            InputIntervals prefix(f);
+            std::size_t remaining=max_cases;
+            bool symbolic=false;
+            for (std::size_t i=0;i<f.parameters.size();++i) {
+                if (!f.parameters[i].type.is_integer()) continue;
+                fixed[i]=prefix.domain(f.parameters[i],remaining);
+                if (fixed[i].empty()) symbolic=true;
+                else {
+                    remaining/=fixed[i].size();
+                    specialized=true;
+                }
+            }
+            if (!specialized) throw;
+            if (symbolic) affine.emplace(f,module,fixed);
+        }
+    }
     std::vector<std::vector<Value>> domains;
     auto joint=affine?affine->joint():std::nullopt;
     std::vector<std::size_t> column(f.parameters.size(),SIZE_MAX);
@@ -693,7 +855,8 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
         const auto& type=p.type;
         auto& domain=domains.emplace_back();
         if (column[domains.size()-1]!=SIZE_MAX) continue;
-        if (type.kind==TypeKind::Bool) domain={Value::boolean(false),Value::boolean(true)};
+        if (!fixed[domains.size()-1].empty()) domain=std::move(fixed[domains.size()-1]);
+        else if (type.kind==TypeKind::Bool) domain={Value::boolean(false),Value::boolean(true)};
         else if (type.kind==TypeKind::Unit) domain={Value::unit()};
         else if (!arithmetic) domain=representatives(f,type,reachable);
         else if (affine) domain=affine->domain(domains.size()-1);
@@ -741,7 +904,7 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
     if (affine) method="affine partitions";
     if (joint) method=joint->axes.size()==2?"paired affine partitions":"joint affine partitions";
     std::ostringstream report;
-    report<<"PROVED: scalar MIR contracts ("<<method
+    report<<"PROVED: scalar MIR contracts ("<<(specialized?"bounded inputs, ":"")<<method
           <<", "<<valid<<" admitted of "<<count<<")";
     return report.str();
 }

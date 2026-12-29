@@ -176,6 +176,14 @@ def smoke(root, work):
         assert b"PROVED:" in run(cli, "prove", scale_source, "scale").stdout
     scale_source.write_text(scale.replace("range(4)", "range(5)"), encoding="utf-8")
     assert b"(-1): E_POSTCONDITION" in run(cli, "prove", scale_source, "scale", status=1).stderr
+    bounded = re.search(r"^```text\n(function repeat\(n: Int, x: Int\).*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    bounded_source = work / "repeat_n.lsyn"
+    bounded_source.write_text(bounded, encoding="utf-8")
+    assert b"9 admitted of 9" in run(cli, "prove", bounded_source, "repeat").stdout
+    bounded_source.write_text(bounded.replace("range(n)", "range(n + 1)"), encoding="utf-8")
+    assert b"(0, -1): E_POSTCONDITION" in run(cli, "prove", bounded_source, "repeat", status=1).stderr
+    bounded_source.write_text(bounded.replace(" and n <= 8", ""), encoding="utf-8")
+    assert b"E_PROOF_UNKNOWN" in run(cli, "prove", bounded_source, "repeat", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):
