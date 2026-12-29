@@ -1,0 +1,73 @@
+from std import csv, json, reader
+from std.csv import BindError, TypedError
+
+@derive(StrictDeserialize, Serialize)
+struct Site:
+    @wire_name("domain")
+    host: Text
+    port: UInt[16] = 443
+    label: Text = f"{host}:{port}"
+    note: Option[Text] = Some(label)
+    enabled: Bool = true
+    invariant port > 0
+
+@derive(Deserialize)
+struct Pair[T]:
+    first: T
+    second: T = first
+    other: Option[T]
+
+@derive(Deserialize)
+struct Sample:
+    name: Text
+    count: Int
+    delta: Int[8]
+    code: Char
+    weight: Float[32]
+    price: Option[Float[64]]
+    live: Bool
+
+function rejected(raw: Text, reason: BindError):
+    assert csv.deserialize::[Site](raw) == Err(TypedError::[Unit].Binding(reason))
+
+@entry
+function main() -> Result[Unit]:
+    val sites: List[Site] = csv.deserialize("domain\nexample.test")?
+    assert sites == [Site("example.test")]
+    assert sites[0].note == Some("example.test:443")
+    assert json.deserialize::[Site](json.encode(sites[0])?)? == sites[0]
+    val wire = "enabled;note;port;domain\r\nfalse;;80;\"a;b\"\r\ntrue;x;443;雪".encode_utf8()
+    for cut in range(0 as UInt[64], wire.byte_length() + 1):
+        var source = reader.ChunkInput([wire[:cut], b"", wire[cut:]])
+        var rows = csv.typed_rows::[Site](separator = csv.SEMICOLON)
+        assert rows.read(inout source)? == Some(Site("a;b", 80, "a;b:80", None, false))
+        assert rows.read(inout source)? == Some(Site("雪", 443, "雪:443", Some("x")))
+        assert rows.read(inout source)? == None
+    val named = csv.decode_named("domain,port\n,22")?
+    assert csv.from_row::[Site](named[0])? == Site("", 22)
+    rejected("domain,extra", BindError.UnknownColumn("extra"))
+    rejected("port", BindError.MissingColumn("domain"))
+    rejected("domain,port\nx,", BindError.Expected(2, "port", "integer"))
+    rejected("domain,port\nx,65536", BindError.OutOfRange(2, "port"))
+    rejected("domain,enabled\nx,1", BindError.Expected(2, "enabled", "boolean"))
+    assert csv.deserialize::[Site]("domain")? == []
+    val pairs = csv.deserialize::[Pair[Int]]("other,extra,first\n,ok,-2\n3,ok,12")?
+    assert pairs == [Pair(-2, -2, None), Pair(12, 12, Some(3))]
+    assert csv.deserialize::[Pair[Text]]("first\nabc")? == [Pair("abc", "abc", None)]
+    val header = "name,count,delta,code,weight,price,live\n"
+    val sample = csv.deserialize::[Sample](header + "x,123456789012345678901,-128,雪,1.25,2.5,true")?
+    assert sample[0] == Sample("x", 123456789012345678901, -128, '雪', 1.25, Some(2.5), true)
+    assert csv.deserialize::[Sample](header + "x,0,1,xx,1.0,,true") == Err(TypedError::[Unit].Binding(BindError.Expected(2, "code", "single character")))
+    assert csv.deserialize::[Sample](header + "x,0,1,x,bad,,false") == Err(TypedError::[Unit].Binding(BindError.Expected(2, "weight", "float")))
+    var input = reader.ChunkInput([b"domain,port\n\"a\nb\",0\nc,x\nd\ne,80"])
+    var rows = csv.typed_rows::[Site]()
+    match rows.read(inout input):
+        case Err(TypedError.Binding(BindError.Constraint(2, _))):
+            pass
+        case _:
+            assert false
+    assert rows.read(inout input) == Err(TypedError::[Unit].Binding(BindError.Expected(3, "port", "integer")))
+    assert rows.read(inout input) == Err(TypedError::[Unit].Table(csv.TableError::[Unit].Width(4, 2, 1)))
+    assert rows.read(inout input)? == Some(Site("e", 80))
+    assert rows.read(inout input)? == None
+    return Ok(())

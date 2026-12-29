@@ -50,6 +50,8 @@ with tempfile.TemporaryDirectory() as work:
                        ("bounded grouping", "std.collections.group_by_bounded"),
                        ("таблица tsv", "std.csv.separator"),
                        ("custom delimiter", "std.csv.separator"),
+                       ("csv в структуру", "std.csv.typed_rows"),
+                       ("typed csv", "std.csv.typed_rows"),
                        ("столбцы по имени", "std.csv.named_rows"),
                        ("named columns", "std.csv.named_rows"),
                        ("прочитать csv", "std.csv.rows"),

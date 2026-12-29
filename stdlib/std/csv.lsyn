@@ -1,5 +1,7 @@
 module std.csv
 from std import reader, text, collections
+from std.list import contains
+from std.numbers import parse_int, IntParseError
 
 public enum SeparatorError:
     ExpectedSingleCharacter
@@ -303,6 +305,144 @@ public function decode_named(value: Text, max_bytes: UInt[64] = ~0, separator: S
     var table: List[NamedRow] = []
     for row from cursor.read(inout source)?:
         table.append(row)
+    return Ok(table)
+
+public enum BindError:
+    MissingColumn(name: Text)
+    UnknownColumn(name: Text)
+    Expected(row: UInt[64], name: Text, kind: Text)
+    OutOfRange(row: UInt[64], name: Text)
+    Constraint(row: UInt[64], reason: ConstructionError)
+
+public enum TypedError[E]:
+    Table(reason: TableError[E])
+    Binding(reason: BindError)
+
+struct Cell:
+    row: UInt[64]
+    name: Text
+    value: Text
+
+# The compiler specializes these templates from the same schema as std.json.
+function check_columns[T](header: Header) -> Result[Unit, BindError]:
+    effects []
+    return derive_csv_columns(header)
+
+function bind_row[T](row: NamedRow) -> Result[T, BindError]:
+    effects []
+    return derive_csv_row(row)
+
+function from_cell[T](cell: Cell) -> Result[T, BindError]:
+    effects []
+    return derive_csv_cell(cell)
+
+function validate_columns(header: Header, needed: List[Text], known: List[Text], strict: Bool) -> Result[Unit, BindError]:
+    if strict:
+        for name in header.labels:
+            if not contains(known, name):
+                return Err(BindError.UnknownColumn(name))
+    for name in needed:
+        if not header.positions.contains(name):
+            return Err(BindError.MissingColumn(name))
+    return Ok(())
+
+function field_cell(row: NamedRow, name: Text) -> Option[Cell]:
+    return Some(Cell(row.number, name, row.get(name)?))
+
+function required_field[T](row: NamedRow, name: Text) -> Result[T, BindError]:
+    val cell = field_cell(row, name).ok_or(BindError.MissingColumn(name))?
+    return from_cell(cell)
+
+function optional_field[T](row: NamedRow, name: Text) -> Result[Option[T], BindError]:
+    if case Some(cell) = field_cell(row, name):
+        return read_optional(cell)
+    return Ok(None)
+
+function read_optional[T](cell: Cell) -> Result[Option[T], BindError]:
+    if cell.value.is_empty():
+        return Ok(None)
+    return Ok(Some(from_cell(cell)?))
+
+function read_text_value(cell: Cell) -> Result[Text, BindError]:
+    return Ok(cell.value)
+
+function read_char_value(cell: Cell) -> Result[Char, BindError]:
+    if cell.value.scalar_length() != 1:
+        return Err(BindError.Expected(cell.row, cell.name, "single character"))
+    return Ok(cell.value[0])
+
+function read_bool_value(cell: Cell) -> Result[Bool, BindError]:
+    if cell.value == "true":
+        return Ok(true)
+    if cell.value == "false":
+        return Ok(false)
+    return Err(BindError.Expected(cell.row, cell.name, "boolean"))
+
+function read_int_value(cell: Cell) -> Result[Int, BindError]:
+    match parse_int(cell.value):
+        case Ok(n):
+            return Ok(n)
+        case Err(IntParseError.InvalidSyntax):
+            return Err(BindError.Expected(cell.row, cell.name, "integer"))
+        case Err(IntParseError.TooLong):
+            return Err(BindError.OutOfRange(cell.row, cell.name))
+
+function read_fixed_value[T](cell: Cell) -> Result[T, BindError]:
+    match cell.value.parse_int::[T]():
+        case Ok(n):
+            return Ok(n)
+        case Err(IntegerParseError.InvalidSyntax):
+            return Err(BindError.Expected(cell.row, cell.name, "integer"))
+        case Err(_):
+            return Err(BindError.OutOfRange(cell.row, cell.name))
+
+function read_float_value[T](cell: Cell) -> Result[T, BindError]:
+    match cell.value.parse_float::[T]():
+        case Ok(n):
+            return Ok(n)
+        case Err(FloatParseError.InvalidSyntax):
+            return Err(BindError.Expected(cell.row, cell.name, "float"))
+        case Err(_):
+            return Err(BindError.OutOfRange(cell.row, cell.name))
+
+function constructed[T](row: NamedRow, result: Result[T, ConstructionError]) -> Result[T, BindError]:
+    return result.map_error(e => BindError.Constraint(row.number, e))
+
+## Bind one named row using a derived schema and the checked constructor.
+public function from_row[T](row: NamedRow) -> Result[T, BindError]:
+    effects []
+    check_columns::[T](row.header)?
+    return bind_row(row)
+
+public struct TypedRows[T]:
+    module var input: NamedRows
+    module var checked: Bool = false
+
+## Validate the header once, even for an empty table with no data rows.
+public function typed_rows[T](max_bytes: UInt[64] = ~0, separator: Separator = COMMA) -> TypedRows[T]:
+    return TypedRows::[T](named_rows(max_bytes, separator))
+
+extend[T] TypedRows[T]:
+    ## A cell or constructor error consumes only the affected logical row.
+    function read[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[T], TypedError[E]]:
+        if not self.checked:
+            val header = self.input.header(inout source).map_error(e => TypedError::[E].Table(e))?
+            check_columns::[T](header).map_error(e => TypedError::[E].Binding(e))?
+            self.checked = true
+        val item = self.input.read(inout source).map_error(e => TypedError::[E].Table(e))?
+        if case Some(row) = item:
+            val value = bind_row::[T](row).map_error(e => TypedError::[E].Binding(e))?
+            return Ok(Some(value))
+        return Ok(None)
+
+## Decode a table of structs with @derive(Deserialize) or @derive(StrictDeserialize).
+public function deserialize[T](value: Text, max_bytes: UInt[64] = ~0, separator: Separator = COMMA) -> Result[List[T], TypedError[Unit]]:
+    effects []
+    var source = reader.ChunkInput([value.encode_utf8()])
+    var cursor = typed_rows::[T](max_bytes, separator)
+    var table: List[T] = []
+    for item from cursor.read(inout source)?:
+        table.append(item)
     return Ok(table)
 
 public enum WriteError:

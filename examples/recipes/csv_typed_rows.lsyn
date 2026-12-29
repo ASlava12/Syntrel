@@ -1,0 +1,16 @@
+# std.csv.typed_rows
+# импортировать csv в структуру типизированные строки typed csv deserialize structs checked numeric fields
+
+from std import csv, reader
+
+@derive(Deserialize)
+struct Reading:
+    @wire_name("device")
+    name: Text
+    value: Int
+    active: Bool = true
+
+var input = reader.ChunkInput([b"value,device\n-5,alpha\n"])
+var rows = csv.typed_rows::[Reading]()
+assert rows.read(inout input)? == Some(Reading("alpha", -5))
+assert rows.read(inout input)? == None

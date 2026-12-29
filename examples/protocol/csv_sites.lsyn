@@ -1,0 +1,25 @@
+from std import csv, json
+
+@derive(StrictDeserialize, Serialize)
+struct Site:
+    @wire_name("domain")
+    host: Text
+    port: UInt[16] = 443
+    enabled: Bool = true
+    note: Option[Text]
+    invariant port > 0
+
+@entry
+function main() -> Result[Unit]:
+    var rows = csv.typed_rows::[Site]()
+    with val source = stdin.chunks():
+        while true:
+            match rows.read(inout source):
+                case Ok(Some(site)):
+                    json.write_line(site)?
+                case Ok(None):
+                    return Ok(())
+                case Err(csv.TypedError.Binding(reason)):
+                    return Err(reason)
+                case Err(csv.TypedError.Table(reason)):
+                    return Err(reason)

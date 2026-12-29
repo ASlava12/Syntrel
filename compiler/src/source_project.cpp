@@ -266,6 +266,16 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
                 call.name.clear();
             }
         }
+        if (contents && file=="<std.csv>") {
+            using Derive=hir::Definition::DataDerivation;
+            for (auto& def:unit.program.functions) {
+                if (def.name=="typed_rows" || def.name=="deserialize" || def.name=="from_row")
+                    def.derive_data=Derive::CsvRequest;
+                if (def.name=="check_columns") def.derive_data=Derive::CsvHeader;
+                if (def.name=="bind_row") def.derive_data=Derive::CsvRow;
+                if (def.name=="from_cell") def.derive_data=Derive::CsvCell;
+            }
+        }
         if (contents && file=="<std.json>") {
             for (auto& def:unit.program.functions) {
                 if (def.name=="quote" || def.name=="string_token") {
@@ -276,15 +286,15 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
                     call.kind=quote?hir::ExprKind::JsonQuote:hir::ExprKind::JsonReadString;
                     call.name.clear();
                 }
-                if (def.name=="encode" || def.name=="encode_prefixed") def.derive_json=hir::Definition::JsonDerivation::Encode;
-                if (def.name=="to_document") def.derive_json=hir::Definition::JsonDerivation::Document;
-                if (def.name=="merged" || def.name=="patched") def.derive_json=hir::Definition::JsonDerivation::UpdateRequest;
-                if (def.name=="encode_bytes") def.derive_json=hir::Definition::JsonDerivation::EncodeRequest;
+                if (def.name=="encode" || def.name=="encode_prefixed") def.derive_data=hir::Definition::DataDerivation::Encode;
+                if (def.name=="to_document") def.derive_data=hir::Definition::DataDerivation::Document;
+                if (def.name=="merged" || def.name=="patched") def.derive_data=hir::Definition::DataDerivation::UpdateRequest;
+                if (def.name=="encode_bytes") def.derive_data=hir::Definition::DataDerivation::EncodeRequest;
                 if (def.name=="deserialize" || def.name=="deserialize_detailed" ||
                     def.name=="deserialize_bytes" || def.name=="deserialize_bytes_detailed" ||
                     def.name=="read_array" || def.name=="read_array_bytes" || def.name=="read_array_stdin")
-                    def.derive_json=hir::Definition::JsonDerivation::DecodeRequest;
-                if (def.name=="from_document") def.derive_json=hir::Definition::JsonDerivation::Decode;
+                    def.derive_data=hir::Definition::DataDerivation::DecodeRequest;
+                if (def.name=="from_document") def.derive_data=hir::Definition::DataDerivation::Decode;
             }
         }
         normalize_imports(unit,file);

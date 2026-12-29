@@ -10889,7 +10889,7 @@ static Definition json_encoder(const Definition& source,const Type& type,
     check_json_type(type,schemas,at);
     auto def=source;
     def.source_extent.reset();
-    def.derive_json=Definition::JsonDerivation::None;
+    def.derive_data=Definition::DataDerivation::None;
     const auto site=source.span;
     auto literal=[&](std::string value)->Expr {
         return {ExprKind::Literal,{},{},Value::blob(Type::text(),std::move(value)),site};
@@ -10967,7 +10967,7 @@ static Definition json_document_encoder(const Definition& source,const Type& typ
     check_json_type(type,schemas,at);
     auto def=source;
     def.source_extent.reset();
-    def.derive_json=Definition::JsonDerivation::None;
+    def.derive_data=Definition::DataDerivation::None;
     const auto site=source.span;
     auto call=[&](std::string name,Expr argument)->Expr {
         return {ExprKind::Call,{std::move(argument)},std::move(name),{},site};
@@ -11011,12 +11011,29 @@ static void check_json_target(const Type& type,const SerializationSchemas& schem
         check_json_target(type.elements[i],schemas,schema->second.fields.at(i).span);
 }
 
-static Definition json_decoder(const Definition& source,const Type& type,
+static void check_csv_target(const Type& type,const SerializationSchemas& schemas,const Span& at) {
+    auto schema=schemas.find(type.nominal);
+    if (type.kind!=TypeKind::Struct || schema==schemas.end())
+        fail("E_DERIVE","CSV decoding of "+type.display()+" requires @derive(Deserialize) on a struct",at);
+    for (std::size_t i=0;i<type.elements.size();++i) {
+        const auto& field=type.elements[i];
+        const auto& scalar=json_option(field)?field.type_arguments.front():field;
+        if (!scalar.is_integer() && !scalar.is_float() && !scalar.is_text() &&
+            !scalar.is_char() && scalar!=Type::boolean())
+            fail("E_DERIVE","CSV decoding is not defined for "+field.display(),schema->second.fields.at(i).span);
+    }
+}
+
+// CSV and JSON share field order, wire names, lazy defaults and checked construction.
+static Definition data_decoder(const Definition& source,const Type& type,
         const Signatures& signatures,const SerializationSchemas& schemas,const Span& at) {
-    check_json_target(type,schemas,at);
+    using Derive=Definition::DataDerivation;
+    const bool csv=source.derive_data!=Derive::Decode;
+    if (!csv) check_json_target(type,schemas,at);
+    else if (source.derive_data!=Derive::CsvCell) check_csv_target(type,schemas,at);
     auto def=source;
     def.source_extent.reset();
-    def.derive_json=Definition::JsonDerivation::None;
+    def.derive_data=Definition::DataDerivation::None;
     const auto site=source.span;
     Expr doc{ExprKind::Name,{},source.parameters.at(0).name,{},site};
     auto call=[&](std::string name,std::vector<Expr> args,std::vector<Type> types={}) {
@@ -11046,14 +11063,27 @@ static Definition json_decoder(const Definition& source,const Type& type,
         }
         if (json_option(type)) return call("read_optional",{doc},{type.type_arguments.front()});
         const auto& schema=schemas.at(type.nominal);
-        auto validation=call("require_object",{doc});
-        if (schema.strict) {
-            Expr keys{ExprKind::List,{},{},{},site};
-            for (const auto& field:schema.fields)
-                keys.args.push_back({ExprKind::Literal,{},{},Value::blob(Type::text(),field.key),site});
-            validation=call("require_known_fields",{doc,std::move(keys)});
+        if (source.derive_data==Derive::CsvHeader) {
+            Expr required{ExprKind::List,{},{},{},site},known{ExprKind::List,{},{},{},site};
+            for (std::size_t i=0;i<type.elements.size();++i) {
+                Expr key{ExprKind::Literal,{},{},Value::blob(Type::text(),schema.fields.at(i).key),site};
+                if (!json_option(type.elements[i]) && !signatures.contains(initializer_key(type.nominal,type.fields[i])))
+                    required.args.push_back(key);
+                if (schema.strict) known.args.push_back(std::move(key));
+            }
+            Expr strict{ExprKind::Literal,{},{},Value::boolean(schema.strict),site};
+            return call("validate_columns",{doc,std::move(required),std::move(known),std::move(strict)});
         }
-        def.body.push_back({StmtKind::Evaluate,{},{},{propagate(std::move(validation))},{},{},site});
+        if (!csv) {
+            auto validation=call("require_object",{doc});
+            if (schema.strict) {
+                Expr keys{ExprKind::List,{},{},{},site};
+                for (const auto& field:schema.fields)
+                    keys.args.push_back({ExprKind::Literal,{},{},Value::blob(Type::text(),field.key),site});
+                validation=call("require_known_fields",{doc,std::move(keys)});
+            }
+            def.body.push_back({StmtKind::Evaluate,{},{},{propagate(std::move(validation))},{},{},site});
+        }
         // Bind in declaration order when an initializer can borrow earlier
         // fields. The generated names cannot shadow user or library symbols.
         std::vector<Expr> fields;
@@ -11067,7 +11097,7 @@ static Definition json_decoder(const Definition& source,const Type& type,
             Expr literal{ExprKind::Literal,{},{},Value::blob(Type::text(),key),site};
             const auto& name=type.fields[i];
             auto init=signatures.find(initializer_key(type.nominal,name));
-            auto local="<json field "+name+">";
+            auto local="<decoded field "+name+">";
             if (init==signatures.end()) {
                 bool optional=json_option(field);
                 auto read=propagate(call(optional?"optional_field":"required_field",
@@ -11080,13 +11110,13 @@ static Definition json_decoder(const Definition& source,const Type& type,
             } else {
                 // Missing and explicit null are distinct, including Option[T].
                 // Only the missing arm invokes the normal constructor helper.
-                auto lookup=call("field_document",{doc,std::move(literal)});
+                auto lookup=call(csv?"field_cell":"field_document",{doc,std::move(literal)});
                 Stmt select{StmtKind::Match,local,{},{std::move(lookup)},{},{},site};
                 select.match_mode=MatchMode::Val;
                 MatchPattern some{PatternKind::Constructor,"Some",{},{},{},{},false,true,site};
-                some.children.push_back({PatternKind::Capture,"<json child>",{},{},{},{},false,false,site});
-                Expr child{ExprKind::Name,{},"<json child>",{},site};
-                auto read=propagate(call("from_document",{std::move(child)},{field}));
+                some.children.push_back({PatternKind::Capture,"<decoded child>",{},{},{},{},false,false,site});
+                Expr child{ExprKind::Name,{},"<decoded child>",{},site};
+                auto read=propagate(call(csv?"from_cell":"from_document",{std::move(child)},{field}));
                 Stmt present{StmtKind::Evaluate,{},{},{std::move(read)},{},{},site};
                 select.cases.push_back({std::move(some),{},{std::move(present)},site});
                 std::vector<Expr> args;
@@ -11327,22 +11357,27 @@ void PreparedProgram::request(Specializations pending,const Limits& limits) {
             auto expansion=InstanceExpansion(request.arguments.values(),limits,specialization_nodes,request.span);
             const auto& pattern=source->second;
             auto def=[&] {
-                if (pattern.derive_json==Definition::JsonDerivation::Document)
+                if (pattern.derive_data==Definition::DataDerivation::Document)
                     return expansion.expand(json_document_encoder(pattern,request.arguments.at(0),serialized_fields,request.span),name);
-                if (pattern.derive_json==Definition::JsonDerivation::UpdateRequest) {
+                if (pattern.derive_data==Definition::DataDerivation::UpdateRequest) {
                     check_json_type(request.arguments.at(0),serialized_fields,request.span);
                     check_json_target(request.arguments.at(0),deserialized_fields,request.span);
                 }
-                if (pattern.derive_json==Definition::JsonDerivation::Encode)
+                if (pattern.derive_data==Definition::DataDerivation::Encode)
                     return expansion.expand(json_encoder(pattern,request.arguments.at(0),serialized_fields,request.span),name);
                 // Validate wrappers at the user's call site, before forwarding
                 // to encode, deserialize or from_document inside the library.
-                if (pattern.derive_json==Definition::JsonDerivation::EncodeRequest)
+                if (pattern.derive_data==Definition::DataDerivation::EncodeRequest)
                     check_json_type(request.arguments.at(0),serialized_fields,request.span);
-                if (pattern.derive_json==Definition::JsonDerivation::DecodeRequest)
+                if (pattern.derive_data==Definition::DataDerivation::DecodeRequest)
                     check_json_target(request.arguments.at(0),deserialized_fields,request.span);
-                if (pattern.derive_json==Definition::JsonDerivation::Decode)
-                    return expansion.expand(json_decoder(pattern,request.arguments.at(0),signatures,deserialized_fields,request.span),name);
+                if (pattern.derive_data==Definition::DataDerivation::CsvRequest)
+                    check_csv_target(request.arguments.at(0),deserialized_fields,request.span);
+                if (pattern.derive_data==Definition::DataDerivation::Decode ||
+                    pattern.derive_data==Definition::DataDerivation::CsvHeader ||
+                    pattern.derive_data==Definition::DataDerivation::CsvRow ||
+                    pattern.derive_data==Definition::DataDerivation::CsvCell)
+                    return expansion.expand(data_decoder(pattern,request.arguments.at(0),signatures,deserialized_fields,request.span),name);
                 if (!request.arguments.empty()) {
                     if (auto fast=indexed_skip_prefix(pattern,request.arguments.at(0)))
                         return expansion.expand(*fast,name);

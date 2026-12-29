@@ -4715,6 +4715,45 @@ with val source = files.chunks("products.csv"):
 
 [Преобразователь в JSON Lines](../../examples/protocol/csv_objects.lsyn) вызывает `row.to_map()?`, чтобы получить объект с именованными полями. Все значения остаются строками. Команда `syntrel find --example std.csv.named_rows` покажет пример без файлов.
 
+### Как читать CSV сразу в структуру
+
+Допустим, каждый сайт в таблице должен иметь домен и положительный номер порта. Если в таблице нет столбца с портом, возьмём 443. Опишите правила в самой структуре.
+
+```syntrel
+from std import csv
+
+@derive(StrictDeserialize)
+struct Site:
+    @wire_name("domain")
+    host: Text
+    port: UInt[16] = 443
+    note: Option[Text]
+    invariant port > 0
+
+val sites: List[Site] = csv.deserialize("note,domain\n,example.test")?
+assert sites[0] == Site("example.test", 443, None)
+
+val custom = csv.deserialize::[Site]("port,domain\n80,dev.test")?
+assert custom[0].port == 80
+```
+
+Имя `domain` из заголовка соответствует полю `host`. Порядок столбцов свободный. Вариант `StrictDeserialize` отклоняет лишние столбцы. Если вы читаете только несколько полей из большой таблицы, выберите `Deserialize`. Эти же объявления работают при чтении JSON.
+
+Если столбца нет, используется начальное значение поля. Для `Option[T]` без начального значения получится `None`. Пустая ячейка в существующем столбце даёт пустой `Text` или `None` для `Option[T]`. В числовом поле пустая ячейка вызывает ошибку. Для `Bool` пишите `true` или `false`. Коды с ведущими нулями лучше хранить в `Text`.
+
+Для большого файла добавьте к объявлению `Site` следующий код.
+
+```lsyn
+var rows = csv.typed_rows::[Site](separator = csv.SEMICOLON)
+with val source = files.chunks("sites.csv"):
+    for site from rows.read(inout source)?:
+        stdout.write_line(f"{site.host}:{site.port}")?
+```
+
+Заголовок проверяется до первой записи данных. Для преобразования одной именованной строки есть `csv.from_row::[Site](row)?`. Поддерживаются `Text`, `Char`, `Bool`, целые числа, `Float` и один уровень `Option` над ними. Вложенные структуры и коллекции требуют отдельного описания формата ячейки.
+
+[Пример импорта сайтов](../../examples/protocol/csv_sites.lsyn) читает CSV и выдаёт JSON Lines, сохраняя числовые и логические типы. Для автономного примера выполните `syntrel find --example std.csv.typed_rows`.
+
 ### Как прочитать массив строк из JSON
 
 Допустим, один тег может содержать запятую. Если просто разделить строку по запятым, тег «чай, кофе» распадётся на два. В JSON границы строк заданы кавычками. Попробуйте [json_tags.lsyn](examples/json_tags.lsyn) в каталоге учебных примеров.

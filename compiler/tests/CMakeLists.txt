@@ -871,6 +871,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_patch.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_json_merge COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_merge.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_csv_typed COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_csv_typed.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_csv_typed PROPERTIES TIMEOUT 120)
     add_test(NAME cli_csv_named COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_csv_named.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_csv_named PROPERTIES TIMEOUT 120)

@@ -243,8 +243,8 @@ struct Definition {
     bool imported_entry{};
     std::optional<Span> source_extent{}; // parser-owned range for location-only cache reuse
     std::optional<LoadPolicy> load_policy{};
-    enum class JsonDerivation { None, Encode, Decode, DecodeRequest, EncodeRequest, Document, UpdateRequest };
-    JsonDerivation derive_json{}; // compiler-owned std.json templates only
+    enum class DataDerivation { None, Encode, Decode, DecodeRequest, EncodeRequest, Document, UpdateRequest, CsvRequest, CsvHeader, CsvRow, CsvCell };
+    DataDerivation derive_data{}; // compiler-owned std.json and std.csv templates only
     // Expanded Input loans: index parameter -> (source parameter, logical type).
     // The step immediately follows the source in the physical signature.
     std::map<std::size_t,std::pair<std::size_t,Type>> numbered_parameters{};
