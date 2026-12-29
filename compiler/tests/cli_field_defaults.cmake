@@ -17,6 +17,14 @@ function tag() -> Int:
 public function scaled(value: Int, by: Int = tag()) -> Int:
     return value * by
 
+public struct RecordBox[T]:
+    value: T
+    module secret: Int = tag()
+
+public enum Event[T]:
+    Row(value: T)
+    End
+
 public struct Batch[T]:
     items: List[T] = []
     first: Option[T] = None
@@ -241,10 +249,59 @@ foreach(mode start start-jit)
 endforeach()
 run(0 "^$" "${CLI}" build -O2 default_callbacks.lsyn "${dir}/callbacks")
 run(0 "^$" "${dir}/callbacks")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/fixtures/constructor_callbacks.lsyn" DESTINATION "${dir}")
+file(WRITE "${dir}/imported_callbacks.lsyn" [=[import model
+from std.list import map
+val rows = map([1, 2, 3], model.RecordBox)
+assert rows[0].value == 1
+val make: (Text) -> model.RecordBox[Text] effects [] = model.RecordBox::[Text]
+assert make("a").value == "a"
+val row: (Int) -> model.Event[Int] effects [] = model.Event.Row
+assert row(1) == model.Event.Row(1)
+val events = map(["a", "b"], model.Event.Row)
+assert events[1] == model.Event.Row("b")
+val check: (Int, Int) -> Result[model.Interval, ConstructionError] effects [] = model.Interval.try_create
+assert check(1, 2) == Ok(model.Interval(1, 2))
+assert check(2, 1).is_err()
+]=])
+foreach(example constructor_callbacks imported_callbacks)
+    foreach(mode start start-jit)
+        run(0 "^$" "${CLI}" "${mode}" "${example}.lsyn")
+    endforeach()
+    run(0 "^$" "${CLI}" build -O2 "${example}.lsyn" "${dir}/make")
+    run(0 "^$" "${dir}/make")
+endforeach()
+file(WRITE "${dir}/invalid_callback.lsyn" [=[from model import Interval
+val make: (Int, Int) -> Interval effects [] = Interval
+ignore make(3, 1)
+]=])
+foreach(mode start start-jit)
+    run(1 "E_INVARIANT" "${CLI}" "${mode}" invalid_callback.lsyn)
+endforeach()
+run(0 "^$" "${CLI}" build -O2 invalid_callback.lsyn "${dir}/make")
+run(1 "E_INVARIANT" "${dir}/make")
 function(reject message body)
     file(WRITE "${dir}/reject.lsyn" "${body}\n")
     run(1 "${message}" "${CLI}" check reject.lsyn)
 endfunction()
+reject("E_COPY.*callback argument 1.*take" [=[@noncopyable
+struct Key:
+    id: Int
+struct Holder:
+    key: Key
+val put: (borrow Key) -> Holder effects [] = Holder]=])
+reject("E_VISIBILITY.*positional argument 2" [=[import model
+val make: (Int, Int) -> model.RecordBox[Int] effects [] = model.RecordBox]=])
+reject("E_VISIBILITY.*positional argument 2" [=[from model import RecordBox
+val make: (Int, Int) -> Result[RecordBox[Int], ConstructionError] effects [] = RecordBox.try_create]=])
+reject("E_ARGUMENT.*missing required field 'stop'" [=[from model import Interval
+val make: (Int) -> Interval effects [] = Interval]=])
+reject("E_INFER" [=[from model import RecordBox
+from std.list import map
+val values = map([], RecordBox)]=])
+reject("E_MUST_USE" [=[from model import Interval
+val make: (Int, Int) -> Result[Interval, ConstructionError] effects [] = Interval.try_create
+val result = make(1, 2)]=])
 reject("E_TYPE" [=[function needs(x: Int, y: Int, z: Int = 0) -> Int:
     return x + y + z
 val f: (Int) -> Int effects [] = needs]=])

@@ -349,6 +349,11 @@ function main():
             for factor, status in [(2, 0), (3, 1), (2, 0)]:
                 limits.write_text(f"module limits\npublic function scale(x: Int, by: Int = {factor}) -> Int:\n    return x * by\n")
                 build("executable linked", result=status, diagnostic="E_ASSERT" if status else None)
+            # A lifted constructor must also consult imported field defaults.
+            source.write_text("from limits import Pair\nfrom std.list import map\nassert map([3], Pair)[0].y == 4\n")
+            for delta, status in [(1, 0), (2, 1), (1, 0)]:
+                limits.write_text(f"module limits\npublic struct Pair:\n    x: Int\n    y: Int = x + {delta}\n")
+                build("executable linked", result=status, diagnostic="E_ASSERT" if status else None)
             # The source of a generic function and its inferred result
             # type stay unchanged. Only a nested element changes.
             source.write_text("from limits import CONFIG\nassert CONFIG.items[1] == 2\n")

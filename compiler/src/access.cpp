@@ -192,6 +192,9 @@ class Checker {
         if (!projection_base && restricted && (e.kind==ExprKind::Name || e.kind==ExprKind::Project)) {
             if (auto p=expression_place(e); p && !fn_.locals.at(p->root).temporary) {
                 const auto& local=fn_.locals.at(p->root);
+                if (local.name.starts_with("<forward:"))
+                    throw Diagnostic("E_COPY","cannot copy "+e.type.str()+" from callback argument "+
+                        std::to_string(p->root+1)+". Use take in the callback type to transfer ownership",e.span);
                 throw Diagnostic("E_COPY","cannot copy "+e.type.str()+" from '"+local.name+
                     "'; borrow it or transfer the whole binding with take",e.span,
                     {{"binding declared here",local.span}});

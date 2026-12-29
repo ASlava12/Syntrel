@@ -1,0 +1,57 @@
+from std.list import map, try_map
+
+struct Point:
+    x: Int
+    y: Int = x + 1
+    invariant x >= 0
+
+struct Pair[T]:
+    a: T
+    b: T = a
+
+struct Counter:
+    n: Int = 0
+
+enum Event[T]:
+    Data(value: T)
+    Empty
+
+@noncopyable
+struct Key:
+    id: Int
+struct Holder:
+    key: Key
+
+val put: (take Key) -> Holder effects [] = Holder
+val k = Key(42)
+val result = put(take k)
+assert result.key.id == 42
+
+val points = map([2, 4], Point)
+assert points == [Point(2, 3), Point(4, 5)]
+val both: (Int, Int) -> Point effects [] = Point
+assert both(1, 7) == Point(1, 7)
+val checked: (Int) -> Result[Point, ConstructionError] effects [] = Point.try_create
+assert checked(4) == Ok(Point(4))
+assert checked(-1).is_err()
+assert try_map([1, 2], Point.try_create) == Ok([Point(1), Point(2)])
+assert try_map([1, -2], Point.try_create).is_err()
+val make: () -> Counter effects [] = Counter
+assert make() == Counter(0)
+assert map([], Counter).is_empty()
+
+val pairs = map(["one", "two"], Pair)
+assert pairs[0] == Pair("one", "one")
+val empty: List[Pair[Int]] = map([], Pair)
+assert empty.is_empty()
+assert map([], Pair::[Text]).is_empty()
+val move: (take Text) -> Pair[Text] effects [] = Pair
+val text = "sample"
+assert move(take text) == Pair("sample")
+
+val entries = map([5, 6], Event.Data)
+assert entries == [Event.Data(5), Event.Data(6)]
+val events: List[Event[Int]] = map([3], Data)
+assert events[0] == Event.Data(3)
+val opts = map([1, 2], Some)
+assert opts[0] == Some(1)

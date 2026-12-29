@@ -5643,7 +5643,9 @@ private:
                 capture(e.name.substr(0,e.name.find('.')),e.span);
             for (const auto& arg:e.args) self(self,arg,level+1);
         };
-        scan(scan,input.args[0],nesting+1);
+        // Forwarding calls contain only generated parameters and a statically
+        // resolved target. Its source spelling must not capture a local alias.
+        if (!forwarded) scan(scan,input.args[0],nesting+1);
         if (!direct && !captures.empty()) {
             std::vector<Type> fields;
             for (const auto& value:captures) fields.push_back(value.type);
@@ -5753,8 +5755,8 @@ private:
     // Lift a capture-free call rather than evaluating defaults at binding time.
     // Bind the already resolved declaration so aliases and shadowing cannot
     // change the callee. The normal call path checks modes, effects and loans.
-    Expression default_callback(const Span& span,std::size_t nesting,const Type& type,GenericAlias callee) {
-        Expr call{ExprKind::Call,{},"<default-callback>",{},span};
+    Expression forwarding_callback(const Span& span,std::size_t nesting,const Type& type,GenericAlias callee) {
+        Expr call{ExprKind::Call,{},callee.spelling,{},span};
         Expr lambda{ExprKind::Lambda,{},{},{},span};
         for (std::size_t i=0;i<type.parameter_count();++i) {
             auto name="<forward:"+std::to_string(i)+">";
@@ -5851,7 +5853,7 @@ private:
             output_.reference_effects.push_back({target,bound,span});
         }
         if (shortened)
-            return default_callback(span,nesting,type,{resolved_name,std::move(forwarded),span,input.name});
+            return forwarding_callback(span,nesting,type,{resolved_name,std::move(forwarded),span,input.name});
         return {ExprKind::FunctionRef,std::move(type),{}, {},std::move(target),{},span};
     }
     static std::string_view mode_keyword(ParameterMode mode) {
@@ -7738,13 +7740,46 @@ private:
         }
         return out;
     }
-    std::optional<Expression> nullary_variant(const std::string& name,const Span& span,const Type* expected,
-                                              const std::vector<Type>& specialization,std::size_t nesting) {
-        auto found=callable(visible_name(name,span),expected,span);
-        if (found==signatures_.end() || !found->second.variant) return {};
+    std::optional<Expression> constructor_reference(const std::string& name,const Span& span,const Type* expected,
+                                                    const TypeArguments& specialization,std::size_t nesting) {
+        const bool callback=expected && expected->is_callable();
+        auto found=callable(visible_name(name,span),callback?&expected->callable_result():expected,span);
+        if (found==signatures_.end() || !found->second.constructor) return {};
         Expr input{ExprKind::Call,{},name,{},span};
         input.specialization=specialization;
-        return resolve_call(input,nesting,expected,true);
+        if (!callback) {
+            if (!found->second.variant) return {};
+            return resolve_call(input,nesting,expected,true);
+        }
+        const auto sig=expand(found->second,span);
+        // Nullary variants are values, not zero-argument functions.
+        if (sig.variant && sig.parameters.empty())
+            return resolve_call(input,nesting,expected,true);
+        auto type=*expected;
+        const auto count=std::min(type.parameter_count(),sig.parameters.size());
+        const auto& owner=sig.fallible_constructor?sig.result.type_arguments.at(0):sig.result;
+        // Never use a hidden field as evidence for another call's unknown input.
+        if (owner.kind==TypeKind::Struct)
+            for (std::size_t i=0;i<count;++i)
+                if (field_restriction(owner,sig.names.at(i),span))
+                    fail("E_VISIBILITY","positional argument "+std::to_string(i+1)+" of '"+
+                         name+"' targets a module-only field",span);
+        // map([], Box) can infer the element type from a result List[Box[Int]].
+        if (symbolic(type)) {
+            std::vector<InferenceSlot> slots(sig.type_parameters.size());
+            if (bind_type_prefix(input,sig,slots)) {
+                if (!infer_type<true>(sig.result,type.callable_result(),slots))
+                    fail("E_TYPE","incompatible callback result for '"+name+"'",span);
+                for (std::size_t i=0;i<count;++i)
+                    if (!infer_type<true>(sig.parameters[i],type.elements[i],slots))
+                        fail("E_TYPE","incompatible callback input "+std::to_string(i+1)+" for '"+name+"'",span);
+            }
+            std::size_t nodes=0;
+            for (std::size_t i=0;i<count;++i)
+                if (symbolic(type.elements[i]))
+                    type.elements[i]=substitute(sig.parameters[i],slots,1,nodes,span);
+        }
+        return forwarding_callback(span,nesting,type,{found->first,specialization,span,name});
     }
     void pop_scope() {
         for (auto id : scopes_.back()) {
@@ -8774,7 +8809,7 @@ private:
             if (constant_calls_ && !signatures_.contains(name)) constant_calls_->request(name,s);
             if (auto found=observe_signature(name);found!=signatures_.end() && !found->second.constructor && !found->second.missing)
                 return function_reference(input,expected,found->second,found->first,nesting);
-            if (auto variant=nullary_variant(input.name,s,expected,input.specialization.values(),nesting)) return std::move(*variant);
+            if (auto variant=constructor_reference(input.name,s,expected,input.specialization,nesting)) return std::move(*variant);
         }
         if (input.kind==ExprKind::Field) if (auto path=namespace_path(input,true)) {
             auto name=visible_name(path->name,*path->first_member);
@@ -8784,13 +8819,13 @@ private:
                 if (auto found=observe_signature(name);found!=signatures_.end() && !found->second.constructor && !found->second.missing)
                     return function_reference(input,expected,found->second,found->first,nesting);
                 const auto& specialization=input.specialization.empty()?input.args[0].specialization:input.specialization;
-                if (auto variant=nullary_variant(name,s,expected,specialization.values(),nesting)) return std::move(*variant);
+                if (auto variant=constructor_reference(path->name,s,expected,specialization,nesting)) return std::move(*variant);
             }
         }
         if (input.kind==ExprKind::Field && input.args.size()==1 && input.args[0].kind==ExprKind::Name
             && !bindings_.contains(input.args[0].name)) {
             const auto& specialization=input.specialization.empty()?input.args[0].specialization:input.specialization;
-            if (auto variant=nullary_variant(input.args[0].name+"."+input.name,s,expected,specialization.values(),nesting)) return std::move(*variant);
+            if (auto variant=constructor_reference(input.args[0].name+"."+input.name,s,expected,specialization,nesting)) return std::move(*variant);
         }
         if (!input.specialization.empty()) fail("E_INFER","explicit specialization requires a generic call or constructor",s);
         if (input.kind==ExprKind::TextJoin) {
