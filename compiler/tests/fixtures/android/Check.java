@@ -1,3 +1,6 @@
+import org.syntrel.BatchCore;
+import org.syntrel.WordsCore;
+import org.syntrel.UpdateCore;
 import org.syntrel.PickCore;
 import org.syntrel.InspectCore;
 import org.syntrel.TransferCore;
@@ -25,6 +28,47 @@ public class Check {
     }
 
     public static void main(String[] args) {
+        int[] words = {0, 32768, 65535};
+        check(Arrays.equals(WordsCore.evaluate(words).value, words));
+        for (int[] invalid : new int[][]{{0,1},{0,1,2,3},{0,1,-1},{0,1,65536}}) {
+            try {
+                WordsCore.evaluate(invalid);
+                throw new AssertionError("invalid UInt16 array");
+            } catch (IllegalArgumentException expected) {}
+        }
+        int[] original = {1, 2, 3};
+        UpdateCore.Outcome update = UpdateCore.evaluate(original);
+        check(update.status == UpdateCore.OK && update.field_1 == 0);
+        check(Arrays.equals(update.field_0, new int[]{14, 3, 3}) && original[0] == 1 && original[1] == 2);
+        check(UpdateCore.evaluate(new int[0]).status != UpdateCore.OK);
+        int[] boundary = new int[65536];
+        boundary[65535] = Integer.MIN_VALUE;
+        UpdateCore.Outcome large = UpdateCore.evaluate(boundary);
+        check(large.status == UpdateCore.OK && large.field_0.length == boundary.length);
+        check(large.field_0[0] == 11 && large.field_0[65535] == Integer.MIN_VALUE);
+        try {
+            UpdateCore.evaluate(new int[65537]);
+            throw new AssertionError("oversized list");
+        } catch (IllegalArgumentException expected) {}
+        BigInteger[] ids = {BigInteger.ZERO, BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)};
+        String[] names = {"", "Я\0🌍", new String(new char[8193])};
+        byte[][] chunks = {{}, {-1, 0, 3}};
+        boolean[] flags = {true, false};
+        double[] weights = {-1.25, 2.5};
+        BatchCore.Outcome batch = BatchCore.evaluate(ids, names, chunks, flags, weights, new byte[0], 253);
+        check(batch.status == BatchCore.OK && batch.field_end == 253 && batch.field_empty.length == 0);
+        check(Arrays.equals(ids, batch.field_ids) && Arrays.equals(names, batch.field_names));
+        check(Arrays.deepEquals(chunks, batch.field_chunks) && Arrays.equals(flags, batch.field_flags));
+        check(Arrays.equals(weights, batch.field_weights));
+        BatchCore.Outcome empty = BatchCore.evaluate(new BigInteger[0], new String[0], chunks,
+                                                    new boolean[0], weights, new byte[0], 1);
+        check(empty.status == BatchCore.OK && empty.field_ids.length == 0 && empty.field_names.length == 0);
+        for (BigInteger invalid : new BigInteger[]{BigInteger.valueOf(-1), BigInteger.ONE.shiftLeft(64), null}) {
+            try {
+                BatchCore.evaluate(new BigInteger[]{invalid}, names, chunks, flags, weights, new byte[0], 1);
+                throw new AssertionError("invalid UInt64 element");
+            } catch (IllegalArgumentException expected) {}
+        }
         PickCore.Outcome picked = PickCore.evaluate(true, BigInteger.TEN);
         check(picked.isSome && BigInteger.TEN.equals(picked.field_0) && "yes".equals(picked.field_1));
         check(PickCore.evaluate(false, BigInteger.ZERO).isNone);

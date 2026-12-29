@@ -78,3 +78,18 @@ function pick(x: record(z: UInt[64], a: Bool)) -> Option[(UInt[64], Text)]:
     if x.a:
         return Some((x.z, "yes"))
     return None
+
+struct Batch:
+    ids: List[UInt[64]]
+    names: List[Text]
+    chunks: Array[Bytes, 2]
+    flags: List[Bool]
+    weights: Array[Float[64], 2]
+    empty: Array[Int[8], 0]
+    end: UInt[8]
+
+function batch(data: Batch) -> Batch:
+    return data
+
+function words(values: Array[UInt[16], 3]) -> Array[UInt[16], 3]:
+    return values

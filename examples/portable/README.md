@@ -100,7 +100,7 @@ if (sum.status == MathCore.OK) println(sum.value)
 python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emulator-5554
 ```
 
-Без `--emulator` тест собирает 18 AAR, проверяет четыре архитектуры
+Без `--emulator` тест собирает 21 AAR, проверяет четыре архитектуры
 в каждом архиве и компилирует Java-клиент без обращения к устройствам.
 Как и в iOS, доступны вычислительные функции без консоли, файлов,
 задач, запуска процессов и TCP. Долгие вызовы выполняйте вне потока UI.
@@ -172,6 +172,67 @@ python3 -B compiler/tests/cli_aar.py build-lsyn/compiler/syntrel --emulator emul
 255 слотов JVM и неподдерживаемых типов используйте вызовы через буферы.
 Один Long или Double занимает два слота JVM, BigInteger занимает один.
 
+### Списки и массивы
+
+Функция [update](../working/access.lsyn) принимает `List[Int[32]]`
+и возвращает пару из обновлённого списка и индекса. Она обращается к
+первым двум элементам. Передайте ей как минимум два числа.
+
+```sh
+# Android
+syntrel build-aar examples/working/access.lsyn update UpdateCore.aar
+# iOS
+syntrel build-xcframework examples/working/access.lsyn update UpdateCore.xcframework
+```
+
+```kotlin
+import org.syntrel.UpdateCore
+
+val input = intArrayOf(1, 2, 3)
+val result = UpdateCore.evaluate(input)
+check(result.status == UpdateCore.OK)
+println(result.field_0.joinToString())
+check(input.contentEquals(intArrayOf(1, 2, 3)))
+```
+
+```swift
+import Foundation
+import UpdateCore
+
+let result = UpdateCoreOutcome.evaluate([1, 2, 3])
+precondition(result.status == UpdateCore_OK)
+precondition(result.field_0 == [14, 3, 3])
+precondition(result.field_1 == 0)
+```
+
+Оба клиента получают числа 14, 3 и 3. Изменения внутри Syntrel не меняют
+входной массив приложения. Для передачи пустого списка используйте
+`intArrayOf()` в Kotlin или `[]` в Swift. Конкретная функция может
+вернуть ошибку индексации, как в случае с update.
+
+| Тип элемента List или Array | Массив Kotlin | Массив Swift |
+|---|---|---|
+| Int[8], Int[16], Int[32], Int[64] | ByteArray, ShortArray, IntArray, LongArray | [NSNumber] |
+| UInt[8], UInt[16], UInt[32], UInt[64] | IntArray, IntArray, LongArray, `Array<BigInteger>` | [NSNumber] |
+| Float[32], Float[64], Bool | FloatArray, DoubleArray, BooleanArray | [NSNumber] |
+| Text | `Array<String>` | [String] |
+| Bytes | `Array<ByteArray>` | [Data] |
+
+Для UInt[64] в Kotlin импортируйте `java.math.BigInteger`. В Swift
+числовые массивы проходят через Foundation. Для максимального UInt64
+используйте `NSNumber(value: UInt64.max)`. Передавайте целые числа
+без преобразования в Double.
+
+Для `Array[T, N]` требуется ровно N элементов. Для каждого `List[T]`
+стандартный предел составляет 65 536 элементов. Значения вне диапазона
+и неверная длина входа вызывают `IllegalArgumentException` в Android
+или возвращают `BAD_ARGUMENT` в iOS. Пределы на байты строк и двоичных
+данных также распространяются на элементы коллекций.
+
+Коллекция может быть полем структуры, записи или кортежа. Можно
+использовать её в ветке Result или Option. Вложенные коллекции
+и коллекции структур пока требуют вызова через буферы.
+
 ### Структуры, записи и кортежи
 
 [Функция inspect](../working/text_bytes.lsyn) возвращает запись с тремя
@@ -219,7 +280,7 @@ UTF-8, символ 🌍 ещё четыре.
 до первого свободного имени. У пар с однобайтовым признаком из примера
 WebSocket сохраняется интерфейс `tag` и `value`.
 
-Поддерживаются непустые составные типы из значений таблицы, включая
+Поддерживаются непустые составные типы из значений таблицы и коллекций, включая
 вложенные структуры, записи и кортежи. Имена полей должны состоять из
 латинских букв, цифр и подчёркиваний. Для результата допускается до 255
 конечных полей. Для входа действует общий предел в 255 слотов JVM.

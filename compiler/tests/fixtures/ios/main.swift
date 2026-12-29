@@ -1,3 +1,6 @@
+import BatchCore
+import WordsCore
+import UpdateCore
 import PickCore
 import InspectCore
 import TransferCore
@@ -19,6 +22,34 @@ import FloatCore
 import MixedCore
 import ReadyCore
 
+let words: [NSNumber] = [0, 32768, 65535]
+precondition(WordsCoreOutcome.evaluate(words).value == words)
+for invalid: [NSNumber] in [[0, 1], [0, 1, 2, 3], [0, 1, -1], [0, 1, 65536], [0, 1, 1.5]] {
+    precondition(WordsCoreOutcome.evaluate(invalid).status == WordsCore_BAD_ARGUMENT)
+}
+let update = UpdateCoreOutcome.evaluate([1, 2, 3])
+precondition(update.status == UpdateCore_OK && update.field_1 == 0)
+precondition(update.field_0 == [14, 3, 3])
+precondition(UpdateCoreOutcome.evaluate([]).status != UpdateCore_OK)
+var boundary = [NSNumber](repeating: 0, count: 65536)
+boundary[65535] = NSNumber(value: Int32.min)
+let large = UpdateCoreOutcome.evaluate(boundary)
+precondition(large.status == UpdateCore_OK && large.field_0?.count == boundary.count)
+precondition(large.field_0?.first == 11 && large.field_0?.last == boundary.last)
+boundary.append(0)
+precondition(UpdateCoreOutcome.evaluate(boundary).status == UpdateCore_BAD_ARGUMENT)
+let ids: [NSNumber] = [0, NSNumber(value: UInt64.max)]
+let names = ["", "Я\0🌍", String(repeating: "Я", count: 8193)]
+let chunks = [Data(), Data([255,0,3])]
+let flags: [NSNumber] = [true, false]
+let weights: [NSNumber] = [-1.25, 2.5]
+let batch = BatchCoreOutcome.evaluate(ids, names, chunks, flags, weights, [], 253)
+precondition(batch.status == BatchCore_OK && batch.field_end == 253 && batch.field_empty == [])
+precondition(batch.field_ids == ids && batch.field_names == names && batch.field_chunks == chunks)
+precondition(batch.field_flags == flags && batch.field_weights == weights)
+precondition(BatchCoreOutcome.evaluate([-1], [], chunks, [], weights, [], 1).status == BatchCore_BAD_ARGUMENT)
+let emptyBatch = BatchCoreOutcome.evaluate([], [], chunks, [], weights, [], 1)
+precondition(emptyBatch.status == BatchCore_OK && emptyBatch.field_ids == [] && emptyBatch.field_names == [])
 let picked = PickCoreOutcome.evaluate(true, 10)
 precondition(picked.isSome && picked.field_0 == 10 && picked.field_1 == "yes")
 precondition(PickCoreOutcome.evaluate(false, 0).isNone)
