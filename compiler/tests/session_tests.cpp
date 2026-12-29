@@ -2005,6 +2005,29 @@ void visibility_queries() {
     rejects("E_PATTERN",[&]{session.compile(model);});
     constructor="Box";
     check(session.compile(model).module.get()==unpacked.module.get(),"restoring struct binding");
+
+    auto pair=frontend::parse(R"LANG(struct Pair:
+    left: Int
+    right: Int
+function select() -> Int:
+    val Pair(right = r, left = l) = Pair(left = 3, right = 7)
+    return l * 10 + r
+)LANG","pair.lsyn");
+    auto verify=[&](const std::string& value) {
+        auto result=session.compile(pair);
+        check(result.module.get()==hir::compile(pair).get(),"named binding matches cold compile");
+        check(interpret(result.module,"select").str()==value,"named binding respects field layout");
+        check(session.compile(pair).report.misses==0,"warm named binding");
+    };
+    verify("37");
+    auto& fields=pair.structures.front().fields;
+    std::swap(fields[0],fields[1]);
+    verify("37");
+    auto& labels=pair.functions.front().body.front().pattern->labels;
+    std::swap(labels[0],labels[1]);
+    verify("73");
+    labels[0]=labels[1];
+    rejects("E_PATTERN",[&]{session.compile(pair);});
 }
 
 void chain_queries() {

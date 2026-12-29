@@ -129,4 +129,11 @@ def resource_cases():
             trace_lines.extend(["sent primary", "release primary"])
         trace_lines.append("release backup")
         expected.extend((line, ("bundle", flag)) for line in trace_lines)
+        calls.append(f"check_named({str(flag).lower()})")
+        chosen, other = ("first", "second") if flag else ("second", "first")
+        trace_lines = ["sent " + chosen, "release " + chosen, "release " + other]
+        if flag:
+            trace_lines.extend(["sent child", "release child"])
+        trace_lines.append("release other")
+        expected.extend((line, ("named", flag)) for line in trace_lines)
     return definitions + "\n".join(calls) + "\n", expected

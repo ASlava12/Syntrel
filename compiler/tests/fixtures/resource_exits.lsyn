@@ -335,3 +335,35 @@ function check_bundle(found: Bool):
     else:
         assert send_bundle(found) == None
         assert send_pair(found) == Err(["missing"])
+
+struct Tickets:
+    primary: Ticket
+    reserve: Ticket
+
+function choose_ticket(use_primary: Bool) -> Option[Bool]:
+    val box = Tickets(Ticket("first"), Ticket("second"))
+    val Tickets(reserve = backup, primary = main) = take box
+    if use_primary:
+        defer:
+            Ticket.close(take backup)
+        handoff(take main)
+        return Some(true)
+    defer:
+        Ticket.close(take main)
+    handoff(take backup)
+    return None
+
+function check_named(found: Bool):
+    if found:
+        assert choose_ticket(found) == Some(true)
+    else:
+        assert choose_ticket(found) == None
+    val box = Envelope(Bundle(optional_ticket(found), Ticket("other")))
+    val Envelope(bundle = Bundle(spare = other, pending = item)) = take box
+    defer:
+        Ticket.close(take other)
+    match take item:
+        case Some(owner):
+            handoff(take owner)
+        case None:
+            pass

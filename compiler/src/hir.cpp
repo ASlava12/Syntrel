@@ -7918,6 +7918,28 @@ private:
         }
         scopes_.pop_back();
     }
+    std::size_t pattern_field(const Type& expected,const std::vector<std::string>& names,
+                              const std::vector<std::string>& labels,const std::vector<std::optional<Span>>& used,
+                              const std::string& label,const std::string& owner,const Span& site) {
+        auto found=std::find(names.begin(),names.end(),label);
+        if (found==names.end()) {
+            auto message="unknown pattern field '"+label+"' in "+owner;
+            // A correction must not conflict with a later label
+            // or expose a module-only field through a suggestion.
+            std::unordered_set<std::string_view> supplied(labels.begin(),labels.end());
+            const std::string* hint=nullptr;
+            for (std::size_t j=0;j<names.size();++j) {
+                const auto& candidate=names[j];
+                if (used[j] || supplied.contains(candidate) || !similar_label(label,candidate) ||
+                    field_restriction(expected,candidate,site)) continue;
+                if (hint) {hint=nullptr;break;}
+                hint=&candidate;
+            }
+            if (hint) message+=". Did you mean '"+*hint+"'?";
+            fail("E_FIELD",std::move(message),site);
+        }
+        return static_cast<std::size_t>(found-names.begin());
+    }
     ResolvedPattern bind_pattern(const BindingPattern& pattern,const Type& type,bool mut,std::size_t nesting) {
         depth(nesting,pattern.span);
         ResolvedPattern out{type,{}, {},pattern.span};
@@ -7937,12 +7959,34 @@ private:
                     fail("E_RESOURCE","cannot split a resource with its own close obligation",pattern.span);
                 if (pattern.elements.size()!=type.elements.size())
                     fail("E_PATTERN","bind all "+std::to_string(type.elements.size())+" fields of "+name,pattern.span);
+                if (!pattern.labels.empty() && (pattern.labels.size()!=pattern.elements.size() ||
+                    pattern.label_spans.size()!=pattern.elements.size()))
+                    fail("E_HIR","invalid struct binding labels",pattern.span);
+                std::vector<std::optional<Span>> used(type.elements.size());
+                out.elements.resize(type.elements.size());
+                bool named=false;
                 for (std::size_t i=0;i<pattern.elements.size();++i) {
-                    const auto& site=pattern.elements[i].span;
-                    if (field_restriction(type,type.fields.at(i),site))
-                        fail("E_VISIBILITY","positional binding "+std::to_string(i+1)+" of '"+
-                             name+"' targets a module-only field",site);
+                    const auto& child=pattern.elements[i];
+                    const auto& site=pattern.labels.empty()?child.span:pattern.label_spans[i];
+                    auto index=i;
+                    if (!pattern.labels.empty() && !pattern.labels[i].empty()) {
+                        named=true;
+                        const auto& label=pattern.labels[i];
+                        index=pattern_field(type,type.fields,pattern.labels,used,label,name,site);
+                        if (used[index]) fail("E_PATTERN","field '"+label+"' bound twice in "+name,
+                                             site,{{"previous binding",*used[index]}});
+                        field_access(type,label,site);
+                    } else {
+                        if (named) fail("E_PATTERN","positional binding follows a named field",site);
+                        if (field_restriction(type,type.fields.at(i),site))
+                            fail("E_VISIBILITY","positional binding "+std::to_string(i+1)+" of '"+
+                                 name+"' targets a module-only field",site);
+                    }
+                    used[index]=site;
+                    // Resolve names in source order, but project in storage order.
+                    out.elements[index]=bind_pattern(child,type.elements[index],mut,nesting+1);
                 }
+                return out;
             } else if (!type.is_tuple() || type.elements.size()!=pattern.elements.size())
                 fail("E_TYPE","tuple binding shape does not match "+type.display(),pattern.span);
             for (std::size_t i=0;i<pattern.elements.size();++i)
@@ -9553,24 +9597,7 @@ private:
             } else {
                 named=true;
                 if (!names) fail("E_PATTERN","tuple pattern does not have named fields",site);
-                auto found=std::find(names->begin(),names->end(),label);
-                if (found==names->end()) {
-                    auto message="unknown pattern field '"+label+"' in "+owner();
-                    // A correction must not conflict with a later label
-                    // or expose a module-only field through a suggestion.
-                    std::unordered_set<std::string_view> supplied(input.labels.begin(),input.labels.end());
-                    const std::string* hint=nullptr;
-                    for (std::size_t j=0;j<names->size();++j) {
-                        const auto& candidate=(*names)[j];
-                        if (used[j] || supplied.contains(candidate) || !similar_label(label,candidate) ||
-                            field_restriction(expected,candidate,site)) continue;
-                        if (hint) {hint=nullptr;break;}
-                        hint=&candidate;
-                    }
-                    if (hint) message+=". Did you mean '"+*hint+"'?";
-                    fail("E_FIELD",std::move(message),site);
-                }
-                index=static_cast<std::size_t>(found-names->begin());
+                index=pattern_field(expected,*names,input.labels,used,label,owner(),site);
             }
             if (index>=fields->size()) fail("E_PATTERN","too many payload patterns",site);
             if (used[index]) fail("E_PATTERN","payload field '"+label+"' matched twice in "+owner(),

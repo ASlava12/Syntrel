@@ -1,5 +1,5 @@
 """Cross-check ownership and cleanup on every exit of a two-iteration loop."""
-from itertools import product, zip_longest
+from itertools import permutations, product, zip_longest
 from pathlib import Path
 import subprocess
 import sys
@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         for i, (line, event) in enumerate(zip_longest(actual, expected)):
             assert event and line == event[0], (command, i, event, line)
     paths = {case for _, case in expected}
-    assert len(paths) == 120 + 48 + 32 + 6 * 2
+    assert len(paths) == 120 + 48 + 32 + 7 * 2
     print(f"{len(paths)} scenarios, {len(expected)} events per backend")
 
     # An error from the body or close leaves before a late defer can run.
@@ -446,3 +446,44 @@ val lib.Pair(a, _) = lib.Pair(1)
 """)
     p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
     assert p.returncode == 1 and "error[E_VISIBILITY]" in p.stderr, p
+
+    for fields, error in [
+        ("spare = spare, pending = pending", None),
+        ("pending, spare = spare", None),
+        ("spare = spare, pending", "E_PATTERN"),
+        ("pending, pending = spare", "E_PATTERN"),
+        ("pending = pending, pending = spare", "E_PATTERN"),
+        ("pending = pending", "E_PATTERN"),
+        ("pending = pending, sprae = spare", "E_FIELD"),
+        ("pending = pending, spare = _", "E_RESOURCE"),
+    ]:
+        binding = f"    val Bundle({fields}) = take box\n"
+        verify_delivery(box + binding + ("" if error else cleanup + send), error, option=True)
+    verify_delivery("""    val result: Result[Bool, Bool] = Ok(true)
+    val Bundle(spare = spare, pending = _) = Bundle(result, Ticket("spare"))
+    Ticket.close(take spare)""", "E_MUST_USE", option=True)
+    for label, code in [("second", "E_VISIBILITY"), ("secnd", "E_FIELD")]:
+        src.write_text(f"""import library as lib
+val lib.Pair({label} = _, first = a) = lib.Pair(1)
+""")
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        assert p.returncode == 1 and f"error[{code}]" in p.stderr, p
+        if code == "E_FIELD":
+            assert "second" not in p.stderr, p
+
+    # Cross every declaration order with every binding order for equal types.
+    lines = []
+    names = ("red", "green", "blue")
+    for i, layout in enumerate(permutations(names)):
+        lines.append(f"struct Color{i}:")
+        lines.extend(f"    {field}: Int" for field in layout)
+        for j, order in enumerate(permutations(names)):
+            labels = ", ".join(f"{n} = {n}{i}_{j}" for n in order)
+            values = ", ".join(str(names.index(n)) for n in layout)
+            lines.append(f"val Color{i}({labels}) = Color{i}({values})")
+            for value, name in enumerate(names):
+                lines.append(f"assert {name}{i}_{j} == {value}")
+    src.write_text("\n".join(lines) + "\n")
+    execute(cli, "build", "-O2", src, app)
+    for command in [(cli, "start", src), (cli, "start-jit", src), (app,)]:
+        assert execute(*command) == []

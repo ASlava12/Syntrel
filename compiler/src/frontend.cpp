@@ -570,17 +570,26 @@ class Parser {
             while (take(".")) constructor+="."+std::string(name().text);
         }
         require("(");
-        std::vector<hir::BindingPattern> children;
-        children.push_back(binding_pattern());
-        if (constructor.empty() || !at(")")) {
-            require(","); // (name) is not a tuple binding
-            while (!at(")")) {
-                children.push_back(binding_pattern());
-                if (!take(",")) break;
+        hir::BindingPattern out{{},{},span(start),std::move(constructor)};
+        do {
+            if (!out.constructor.empty() && peek().kind==Kind::Name && peek(1).text=="=") {
+                auto label=name();
+                require("=");
+                if (out.labels.empty()) {
+                    out.labels.resize(out.elements.size());
+                    for (const auto& child:out.elements) out.label_spans.push_back(child.span);
+                }
+                out.labels.emplace_back(label.text);
+                out.label_spans.push_back(span(label));
+            } else if (!out.labels.empty()) {
+                fail("E_PATTERN","positional binding follows a named field",peek());
             }
-        }
-        auto end=require(")");
-        return {{},std::move(children),{file_,start.begin,end.end},std::move(constructor)};
+            out.elements.push_back(binding_pattern());
+            if (out.constructor.empty() && out.elements.size()==1) require(",");
+            else if (!take(",")) break;
+        } while (!at(")"));
+        out.span.end=require(")").end;
+        return out;
     }
     Type array_type_tail() {
         auto element=type();
