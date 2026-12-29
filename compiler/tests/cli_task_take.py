@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as work:
     # Pipeline syntax must enforce the same parent-side restrictions as
     # a direct call, even when a worker propagates an error.
     for program in [
-        source.replace('    return Ok(a + b)\n', '    ignore x.data\n    return Ok(a + b)\n'),
+        source.replace('    return Ok(a + b)\n', '    ignore x.data\n    return Ok(a + b)\n', 1),
         source.replace('    assert c == "z"', '    ignore z.data'),
         source.replace('    assert d == 9', '    ignore result'),
         base.replace("function check():\n    val left = Packet(\"left\")",
@@ -100,3 +100,50 @@ function bad():
     assert a + b == 3
 """)
     run(cli, "check", src, error="E_TASK")
+
+    # Only the prefix through the first checked join is guaranteed to run.
+    # A worker may use an already handled input anywhere in the group.
+    helpers = source[source.index("function answer("):source.index("function check_results(")]
+    helpers += source[source.index("function inspect_result("):source.index("function parent_cleanup(")]
+    helpers += """function check_int(value: Int) -> Result[Int, Bool]:
+    if value == 0:
+        return Err(true)
+    return Ok(value)
+
+function checked_copy(value: Result[Int, Bool]) -> Result[Int, Bool]:
+    return check_int(inspect_result(value))
+"""
+    for mode in ("take", "pipe", "value", "handled"):
+        for mask in range(8):
+            checked = [i for i in range(3) if mask & (1 << i)]
+            for consumer in range(3):
+                calls = ["1", "2", "3"]
+                calls[consumer] = {
+                    "take": "answer(take pending)",
+                    "pipe": "(pending |> take answer)",
+                    "value": "inspect_result(pending)",
+                    "handled": "answer(take pending)",
+                }[mode]
+                for i in checked:
+                    calls[i] = f"check_int({calls[i]})"
+                if mode == "value" and consumer in checked:
+                    calls[consumer] = "checked_copy(pending)"
+                joins = [f"g.join(t{i})" + ("?" if i in checked else "") for i in range(3)]
+                body = helpers + """function trial() -> Result[Int, Bool]:
+    val pending: Result[Int, Bool] = Err(false)
+"""
+                if mode == "handled":
+                    body += "    assert pending == Err(false)\n"
+                body += "    val (a, b, c) = with val g = tasks.scope():\n"
+                for i, call in enumerate(calls):
+                    body += f"        val t{i} = g.spawn(() => {call})\n"
+                body += "        (" + ", ".join(joins) + ")\n    return Ok(a + b + c)\n"
+                src.write_text(body)
+                if checked and consumer > checked[0] and mode != "handled":
+                    err = run(cli, "check", src, error="E_MUST_USE")
+                    assert "pending" in err, err
+                    if mode != "value":
+                        assert "plain joins" in err, err
+                else:
+                    p = subprocess.run([cli, "check", src], text=True, capture_output=True, timeout=20)
+                    assert p.returncode == 0 and not p.stderr, (body, p)

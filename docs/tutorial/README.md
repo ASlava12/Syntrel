@@ -4657,6 +4657,43 @@ check()
 например `(text + "!") |> take process`, в `process` переходит результат
 сложения. Исходный `text` остаётся доступным.
 
+### Как дождаться обработки результата при ошибке соседней задачи
+
+Допустим, у вас уже есть `Result`, который должна разобрать вторая задача.
+Если написать `group.join(first)?`, ошибка первой задачи может отменить
+вторую до вызова обработчика. Дождитесь обеих задач и поставьте `?`
+после группы. Сохраните пример в `barrier.lsyn` и выполните
+`syntrel start barrier.lsyn`.
+
+```text
+function answer(take outcome: Result[Int, Bool]) -> Int:
+    return match take outcome:
+        case Ok(n):
+            n
+        case Err(_):
+            0
+
+function checked(fail: Bool) -> Result[Int, Bool]:
+    if fail:
+        return Err(true)
+    return Ok(4)
+
+function after_barrier(fail: Bool) -> Result[Int, Bool]:
+    val pending: Result[Int, Bool] = Ok(7)
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => checked(fail))
+        val second = group.spawn(() => answer(take pending))
+        (group.join(first), group.join(second))
+    return Ok(a? + b)
+
+assert after_barrier(false) == Ok(11)
+assert after_barrier(true) == Err(true)
+```
+
+Попробуйте перенести `?` с `a` на `group.join(first)` и запустите
+`syntrel check barrier.lsyn`. Компилятор укажет на передачу `pending`
+и объяснит, почему вторая задача может не успеть обработать значение.
+
 ### Как проверить запись перед заменой файла
 
 [save_report.lsyn](examples/save_report.lsyn) принимает путь и текст отчёта. Выберите имя для пробного файла. Если такой файл уже есть, программа заменит его содержимое.

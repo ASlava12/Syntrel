@@ -147,3 +147,48 @@ function borrowed_pipelines():
     assert b == shared_input.data
 
 borrowed_pipelines()
+
+function checked(fail: Bool) -> Result[Int, Bool]:
+    if fail:
+        return Err(true)
+    return Ok(4)
+
+function after_barrier(fail: Bool) -> Result[Int, Bool]:
+    val pending: Result[Int, Bool] = Ok(7)
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => checked(fail))
+        val second = group.spawn(() => answer(take pending))
+        (group.join(first), group.join(second))
+    return Ok(a? + b)
+
+function ordered(fail: Bool) -> Result[Int, Bool]:
+    val pending: Result[Int, Bool] = Ok(7)
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => pending |> take answer)
+        val second = group.spawn(() => checked(fail))
+        (group.join(first), group.join(second)?)
+    return Ok(a + b)
+
+function inspect_result(result: Result[Int, Bool]) -> Int:
+    return match result:
+        case Ok(n):
+            n
+        case Err(_):
+            0
+
+function parent_cleanup(fail: Bool) -> Result[Int, Bool]:
+    val pending: Result[Int, Bool] = Ok(7)
+    defer:
+        assert pending == Ok(7)
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => checked(fail))
+        val second = group.spawn(() => inspect_result(pending))
+        (group.join(first)?, group.join(second))
+    return Ok(a + b)
+
+assert after_barrier(false) == Ok(11)
+assert after_barrier(true) == Err(true)
+assert ordered(false) == Ok(11)
+assert ordered(true) == Err(true)
+assert parent_cleanup(false) == Ok(11)
+assert parent_cleanup(true) == Err(true)

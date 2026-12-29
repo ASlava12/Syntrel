@@ -317,6 +317,47 @@ class Checker {
         expression(e,state,false);
         return {state,std::move(state)};
     }
+    void task_inputs(const Expression& group,State& state,State* failure=nullptr) {
+        const Expression* pending_argument=nullptr;
+        const Expression* first_checked=nullptr;
+        for (std::size_t i=0;i<group.args.size();++i) {
+            const auto& job=group.args[i];
+            for (std::size_t j=0;j<job.args.size();++j) {
+                const auto& input=job.args[j];
+                if (job.mode(j)==ParameterMode::Take && (owns(input.type) || input.type.contains_reader()))
+                    throw Diagnostic("E_RESOURCE","a task may be cancelled before it can close a transferred resource",input.span);
+            }
+            if (owns(job.type))
+                throw Diagnostic("E_RESOURCE","cannot transfer a resource through a task group",job.span);
+            check_pending_argument(pending_argument,job);
+            expression(job,state,true);
+            if (obligated(job.type)) pending_argument=&job;
+            // Joins are ordered. Only workers through the first checked
+            // join are guaranteed to finish before a propagated Err.
+            // Worker inputs can discharge obligations but cannot write
+            // new ones back to parent bindings (no inout).
+            if (failure && !first_checked && group.joins.propagates(i)) {
+                first_checked=&job;
+                failure->pending=state.pending;
+            }
+        }
+        if (!failure) return;
+        if (!first_checked) {
+            *failure=state;
+            return;
+        }
+        // Every transfer occurs before the workers start. Copies can
+        // still be handled in parent cleanup, moved inputs cannot.
+        failure->moved=state.moved;
+        for (const auto& [id,path]:failure->pending) {
+            auto moved=state.moved.find(id);
+            if (moved!=state.moved.end())
+                throw Diagnostic("E_MUST_USE","an earlier join with ? may cancel this task before it handles '"+
+                    fn_.locals.at(id).name+"'; use plain joins and propagate after the group",moved->second,
+                    {{"earlier task with a checked join",first_checked->span},
+                     {"result-bearing binding declared here",fn_.locals.at(id).span}});
+        }
+    }
     void expression(const Expression& e,State& state,bool consume) {
         stack_.check();
         if ((e.kind==ExprKind::Chain && e.type==Type::boolean()) ||
@@ -405,10 +446,16 @@ class Checker {
                 if (owns(error))
                     throw Diagnostic("E_RESOURCE","propagating "+error.str()+" would discard an owned resource; handle the error and close the resource",e.span);
             }
-            expression(e.args[0],state,true);
             // The Err or None edge executes currently registered cleanup. The
             // successful edge must not inherit those cleanup effects.
-            auto failure=state;
+            State failure;
+            if (e.args[0].kind==ExprKind::TaskScope) {
+                cleanup_tick(e.args[0].span);
+                task_inputs(e.args[0],state,&failure);
+            } else {
+                expression(e.args[0],state,true);
+                failure=state;
+            }
             return_path(failure,e.span);
             fresh(e,consume);
             return;
@@ -451,18 +498,16 @@ class Checker {
             }
             fresh(e,consume);return;
         }
+        case ExprKind::TaskScope:
+            task_inputs(e,state);
+            break;
         case ExprKind::Construct: case ExprKind::VariantConstruct:
-        case ExprKind::TaskScope: case ExprKind::Tuple: case ExprKind::Record: case ExprKind::Array: case ExprKind::ArrayFill: case ExprKind::List: case ExprKind::ListAppend:
+        case ExprKind::Tuple: case ExprKind::Record: case ExprKind::Array: case ExprKind::ArrayFill: case ExprKind::List: case ExprKind::ListAppend:
         case ExprKind::WrapDistinct: case ExprKind::UnwrapDistinct: case ExprKind::TryConstruct: {
             const Expression* pending_argument=nullptr;
             for (const auto& arg:e.args) {
-                if (e.kind==ExprKind::TaskScope) {
-                    for (std::size_t i=0;i<arg.args.size();++i)
-                        if (arg.mode(i)==ParameterMode::Take && (owns(arg.args[i].type) || arg.args[i].type.contains_reader()))
-                            throw Diagnostic("E_RESOURCE","a task may be cancelled before it can close a transferred resource",arg.args[i].span);
-                }
-                if ((e.kind==ExprKind::TryConstruct || e.kind==ExprKind::TaskScope) && owns(arg.type))
-                    throw Diagnostic("E_RESOURCE","cannot transfer a resource through a fallible constructor or task group",arg.span);
+                if (e.kind==ExprKind::TryConstruct && owns(arg.type))
+                    throw Diagnostic("E_RESOURCE","cannot transfer a resource through a fallible constructor",arg.span);
                 // A later ? could drop an already evaluated result temporary
                 // before the enclosing call/product receives it.
                 check_pending_argument(pending_argument,arg);
