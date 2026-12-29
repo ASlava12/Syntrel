@@ -121,7 +121,7 @@ val groups = group_by(range(0, 4096), x => x % 2)
 val even = groups.get(0).value_or([])
 assert even.length() == 2048
 assert even[2047] == 4094
-""", "--steps", "5000000", "--list-work-bytes", "4194304")
+""", "--steps", "5000000", "--list-work-bytes", "2097152")
 
     # Neither the source nor the key directory must fit in one list.
     check("""from std.collections import group_by, group_by_bounded, GroupLimit
@@ -143,6 +143,39 @@ assert groups.length() == 129
 for k in range(0, 129):
     assert groups.get(k) == Some([k, k + 129])
 """, "--list-elements", "64")
+
+    # Repeated keys must not copy the sorted index for every item.
+    check("""from std.collections import group_by
+val groups = group_by(range(0, 65536), x => x % 256)
+assert groups.length() == 256
+for k in range(0, 256):
+    val bucket = groups.get(k).value_or([])
+    assert bucket.length() == 256
+    for i in range(0, 256):
+        assert bucket[i] == 256 * i + k
+""", "--list-elements", "256", "--list-work-bytes", "167772160")
+
+    # Slot order differs from key order. Splits must not change existing
+    # chains, and the directly assembled result must remain a writable Index.
+    check("""from std.collections import group_by, group_by_bounded, GroupLimit
+val input = range(0, 579)
+var groups = group_by(input, i => 192 - i % 193)
+val limited = group_by_bounded(input, i => 192 - i % 193, 193)
+assert limited.map(g => g.entries()) == Ok(groups.entries())
+assert group_by_bounded(input, i => 192 - i % 193, 192) == Err(GroupLimit(192))
+val snapshot = groups
+for k in range(0, 193):
+    assert groups.get(k) == Some([192 - k, 385 - k, 578 - k])
+assert groups.remove(128) == Some([64, 257, 450])
+assert groups.put(63, [7]) == Some([129, 322, 515])
+assert groups.insert(193, [8])
+assert groups.length() == 193
+assert groups.get(128) == None
+assert groups.get(63) == Some([7])
+assert snapshot.get(128) == Some([64, 257, 450])
+assert snapshot.get(63) == Some([129, 322, 515])
+assert snapshot.get(193) == None
+""")
 
     # The per-list limit still applies to every individual result bucket.
     source.write_text("""from std.collections import group_by

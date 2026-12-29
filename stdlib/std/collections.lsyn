@@ -370,19 +370,30 @@ public function unique[S: Iterable[C], C: Iterator[T], T](source: S) -> List[T]:
 const LINK_STRIDE: UInt[64] = 4294967296
 
 function collect_groups[T, K, S: Iterable[C], C: Iterator[T]](inout groups: Index[K, List[T]], source: S, key: (T) -> K effects [], maximum: Option[UInt[64]]) -> Bool:
-    var heads: Index[K, UInt[64]] = Index()
+    # Stable slots survive key page splits. Updating an existing chain
+    # only touches a block of links, never the sorted key directory.
+    var slots: Index[K, UInt[64]] = Index()
+    var first: List[UInt[64]] = []
+    var rest: List[Array[UInt[64], 64]] = []
     var even: List[List[(T, UInt[64])]] = []
     var odd: List[List[(T, UInt[64])]] = []
     var page: List[(T, UInt[64])] = []
     var number: UInt[64] = 0
     for item in source:
         val k = key(item)
-        match maximum:
-            case Some(limit):
-                if heads.length() == limit and not heads.contains(k):
-                    return false
-            case None:
-                pass
+        val slot = slots.get(k).value_or(slots.length())
+        if slot == slots.length():
+            match maximum:
+                case Some(limit):
+                    if slot == limit:
+                        return false
+                case None:
+                    pass
+            ignore slots.insert(k, slot)
+            if slot < PAGE_SIZE:
+                first.append(0)
+            elif slot % PAGE_SIZE == 0:
+                rest.append(array.fill(0 as UInt[64], 64))
         if page.length() == number // 2 + 1:
             if number % 2 == 0:
                 even.append(page)
@@ -391,12 +402,25 @@ function collect_groups[T, K, S: Iterable[C], C: Iterator[T]](inout groups: Inde
             page = []
             number += 1
         # A zero offset ends the chain. Page numbers start at zero.
-        val previous = heads.put(k, number * LINK_STRIDE + page.length() + 1).value_or(0)
-        page.append((item, previous))
-    for directory_page in heads.pages:
-        for (k, head) in directory_page:
+        val link = number * LINK_STRIDE + page.length() + 1
+        if slot < PAGE_SIZE:
+            page.append((item, first[slot]))
+            first[slot] = link
+        else:
+            val block = slot // PAGE_SIZE - 1
+            val offset = slot % PAGE_SIZE
+            page.append((item, rest[block][offset]))
+            rest[block][offset] = link
+    # The slot directory already has sorted, disjoint pages. Reuse its
+    # layout to avoid copying earlier buckets on every insertion.
+    for directory_page in slots.pages:
+        var output: List[(K, List[T])] = []
+        for (k, slot) in directory_page:
             var bucket: List[T] = []
-            var cursor = head
+            var cursor = if slot < PAGE_SIZE:
+                first[slot]
+            else:
+                rest[slot // PAGE_SIZE - 1][slot % PAGE_SIZE]
             while cursor != 0:
                 val p = cursor // LINK_STRIDE
                 val i = cursor % LINK_STRIDE - 1
@@ -408,7 +432,9 @@ function collect_groups[T, K, S: Iterable[C], C: Iterator[T]](inout groups: Inde
                     odd[p // 2][i]
                 bucket.append(node[0])
                 cursor = node[1]
-            ignore groups.insert(k, bucket[::-1])
+            output.append((k, bucket[::-1]))
+        groups.pages.append(output)
+    groups.size = slots.size
     return true
 
 ## Group a finite iterable by ordered key, preserving traversal order within each group.
