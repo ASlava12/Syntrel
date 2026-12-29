@@ -2436,6 +2436,18 @@ syntrel prove examples/edge/http/http2/hpack.lsyn Literal
 Следующая позиция отсчитывается от начала буфера. В выводе `prove`
 [проверку обоих параметров](../implementation.md#проверка-смещений-hpack-adr-1007) обозначает `arbitrary start and read budget`.
 
+Для [вложенных записей HPACK](../implementation.md#проверка-вложенных-записей-hpack-adr-1008)
+достаточно указать тип родительской записи.
+
+```sh
+syntrel prove examples/edge/http/http2/hpack.lsyn Incremental
+syntrel prove examples/edge/http/http2/hpack.lsyn Plain
+```
+
+При нулевом индексе перед значением должно идти имя. При положительном
+индексе записывается только значение. В выводе `conditional presence`
+обозначает проверку этого правила, `child byte order` — порядка байтов полей.
+
 ### Как проверить две маски
 
 В `lanes.lsyn` первая маска оставляет второй и четвёртый байты,

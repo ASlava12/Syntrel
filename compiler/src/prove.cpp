@@ -1448,7 +1448,7 @@ RangePredicate range_predicate(const VerifiedModule& module,const Function& f) {
     return RangePredicate::None;
 }
 
-static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors) {
+static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors,const HeaderCalls* calls=nullptr) {
     bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
     bool lists=false,predicates=false,quantified=false,bytes=false,conversion=false,packed=false,aggregates=false;
     auto supported=[&](const Type& type) {
@@ -1567,7 +1567,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     const bool symbolic=lists || arrays || bytes || quantified || conversion || aggregates;
     try {
         if (symbolic) {
-            if (prove_induction(module,f,true)) {
+            if (prove_induction(module,f,true,calls)) {
                 if (lists) return goal?"PROVED: list bounds and MIR contracts":"PROVED: list bounds";
                 if (bytes) return goal?"PROVED: sequence bounds and MIR contracts":"PROVED: sequence bounds";
                 if (aggregates && !arrays && !quantified) return "PROVED: MIR contracts on constructed values";
@@ -1597,6 +1597,13 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         }
         throw;
     }
+}
+
+void prove_header_calls(const VerifiedModule& module,const Function& root,const HeaderCalls& calls) {
+    if (!root.name.starts_with("<prove:") || root.result.kind!=TypeKind::Bytes || !calls.child)
+        unknown(root.span,"expected a private header obligation");
+    // A concrete replay cannot establish a contract with abstract child results.
+    prove_contracts_impl(module,root,false,&calls);
 }
 
 std::string prove_contracts(const VerifiedModule& module,const Function& f) {

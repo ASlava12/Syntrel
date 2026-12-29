@@ -2794,7 +2794,12 @@ int main(int argc,char** argv) {
             if (header) {
                 for (const auto& [target,label]:header->obligations) {
                     try {
-                        prove_contracts(module,module.function(target));
+                        if (auto it=header->calls.find(target);it!=header->calls.end()) {
+                            HeaderCalls plan{&module.function(project.name_for_command(it->second.callee)),{}};
+                            for (const auto& id:it->second.descriptions)
+                                plan.descriptions.push_back(&module.function(id));
+                            prove_header_calls(module,module.function(target),plan);
+                        } else prove_contracts(module,module.function(target));
                     } catch (const Diagnostic& d) {
                         throw Diagnostic(d.code,label+": "+d.what(),header->site);
                     }
@@ -2806,9 +2811,9 @@ int main(int argc,char** argv) {
                     if (--remaining) std::cout<<(remaining==1?" or ":", ");
                 }
                 std::cout<<(*header->widths.rbegin()==1?" byte":" bytes")
-                         <<(header->rest?" + rest":header->records?" + record list":header->counted?" + counted list":header->payloads>1?" + "+std::to_string(header->payloads)+" payloads":header->payloads?" + payload":"")
-                         <<"), wire layout, round trip"
-                         <<(header->rest?", explicit window, incomplete input, read budget":", one-byte truncation and trailing byte")
+                         <<(header->child?" + optional field + required field":header->rest?" + rest":header->records?" + record list":header->counted?" + counted list":header->payloads>1?" + "+std::to_string(header->payloads)+" payloads":header->payloads?" + payload":"")
+                         <<(header->child?"), prefix layout, child byte order, conditional presence, error propagation":"), wire layout, round trip")
+                         <<(header->child?"":header->rest?", explicit window, incomplete input, read budget":", one-byte truncation and trailing byte")
                          <<(header->records?", record alignment, list truncation, read budget, ":header->counted?", list truncation, read budget, ":header->payloads?", payload truncation, read budget and ":"")
                          <<(header->prefixed?(header->counted?"count overflow":"length overflow"):"")
                          <<(header->direct?(header->counted?"count mismatch":header->prefixed?", length mismatch":"length mismatch"):"")

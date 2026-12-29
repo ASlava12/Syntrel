@@ -31,6 +31,26 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    paired = """@derive(BinaryHeader)
+struct Chunk:
+    coding: UInt[2]
+    @prefix_int
+    length: UInt[64]
+    @length(length)
+    data: Bytes
+
+@derive(BinaryHeader)
+struct Fields:
+    flags: UInt[3]
+    @prefix_int
+    code: UInt[64]
+    @when(code, 0)
+    label: Option[Chunk]
+    payload: Chunk
+"""
+    check(paired, "Fields", "PROVED", "child byte order")
+    check(paired.replace("@when(code, 0)", "@when(code, 1)"), "Fields", "E_PROOF_UNKNOWN")
+
     positioned = """function field(borrow data: Bytes, start: UInt[64]) -> UInt[8]:
     requires start < data.byte_length()
     ensures result == ((data[start] & 127) as UInt[8])

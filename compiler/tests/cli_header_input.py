@@ -10,7 +10,7 @@ for source, names in {
     "edge/http/http2/control": "Window GoAway",
     "edge/http/http2/fragments": "Priority DataWire HeadersWire",
     "edge/http/http2/frame": "Header Wire",
-    "edge/http/http2/hpack": "Indexed Resize Literal",
+    "edge/http/http2/hpack": "Indexed Resize Literal Incremental Plain",
     "edge/http/http2/settings": "Setting Wire",
     "edge/http/websocket/wire": "Header",
     "edge/http/websocket/check": "Packet",
@@ -42,6 +42,8 @@ for source, names in {
         if source.endswith("/hpack"):
             assert b"prefix integer, overflow rejection" in result and b"or 11 bytes" in result, result
             assert b"arbitrary start and read budget" in result, result
+            if name in ("Incremental", "Plain"):
+                assert b"child byte order, conditional presence, error propagation" in result, result
             if name == "Literal":
                 assert b"length mismatch" in result and b"payload truncation" in result, result
         if source.endswith("/mqtt"):

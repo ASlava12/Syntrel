@@ -39,7 +39,15 @@ inline bool integer_conversion_result(const Type& type) {
 
 enum class RangePredicate { None, All, Any };
 RangePredicate range_predicate(const VerifiedModule& module,const Function& fn);
-bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths=false);
+// Used exclusively by private header obligations. Each description
+// maps the root parameters to (expected call arguments..., outcome).
+struct HeaderCalls {
+    const Function* child;
+    std::vector<const Function*> descriptions;
+};
+bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths=false,
+                     const HeaderCalls* calls=nullptr);
+void prove_header_calls(const VerifiedModule& module,const Function& root,const HeaderCalls& calls);
 
 // Prove executable contracts of a single verified MIR function, or throw
 // a diagnostic. No persisted proof state and no change to runtime checks.

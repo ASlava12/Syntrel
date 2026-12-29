@@ -1,5 +1,5 @@
 #pragma once
-#include "binary_bound.hpp"
+#include "prove_header_pair.hpp"
 #include "prove.hpp"
 #include "lang/frontend.hpp"
 #include <set>
@@ -18,6 +18,8 @@ struct HeaderProof {
     unsigned conditional;
     unsigned extensions;
     std::set<std::size_t> widths;
+    std::optional<ChildRecord> child{};
+    std::map<std::string,ChildCalls> calls{};
     unsigned groups=0;
     bool prefix_integer=false,positioned=false;
     bool counted=false,rest=false,records=false,framed=false,utf8=false;
@@ -28,6 +30,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                                                      std::optional<hir::Signatures>& resolved) {
     for (const auto& decl:program.structures) {
         if (decl.name!=identity || !decl.header_layout) continue;
+        const auto child=paired_fields(program,decl);
         std::string parameters,checks,encoded_extra,raw_extra;
         struct Segment {
             std::string name,begin,end,body,valid,invalid;
@@ -92,6 +95,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         // A nested prefix record can start anywhere in the caller's
         // buffer. Model its byte budget independently of available input.
         const bool positioned=[&] {
+            if (child) return true;
             const auto& fields=decl.header_layout->fields;
             if (decl.header_layout->signature || fields.empty() || rest) return false;
             const auto i=fields.front().prefix_int?0u:1u;
@@ -140,6 +144,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             }
             std::string arguments,raw_arguments;
             for (std::size_t i=0;i<record.fields.size();++i) {
+                if (child && !depth && i==2) break;
                 const auto& field=record.fields[i];
                 const auto& opt=layout.fields.at(i);
                 auto unsupported=[&] {
@@ -553,26 +558,45 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         proof.groups=groups;
         proof.prefix_integer=!prefix_guard.empty();
         proof.positioned=positioned;
+        proof.child=child;
         std::string encoding_case=group_guard;
         std::string guards;
         for (const auto& c:conditions) guards+=c.guard;
-        auto root_for=[&](std::string label,const std::string& clauses,bool raw=false,bool indexed=false) {
-            // If all value bits fit the prefix, the encoder can only
-            // emit the inline form or a single zero continuation.
-            if (!raw && full_prefix && form>1) return;
-            const auto source="function verify_header("+(raw?input+": Bytes"+
-                (rest?", "+offset+": UInt[64], "+extent+": UInt[64], "+budget+": UInt[64]":
-                 positioned?", "+offset+": UInt[64], "+budget+": UInt[64]":""):parameters)+
-                (indexed?", "+index+": UInt[64]":"")+") -> Bytes:\n"+
-                (raw?"":encoding_case+guards)+clauses;
+        auto emit=[&](const std::string& key,const std::string& params,const std::string& result,const std::string& body) {
+            auto source="function verify_header("+params+") -> "+result+":\n"+body;
             auto probe=frontend::parse(source,decl.span.file,limits);
             auto& root=probe.functions.at(0);
-            root.name="<prove:"+identity+":"+std::to_string(form)+":"+std::to_string(presence)+":"+std::to_string(proof.obligations.size())+">";
+            root.name=key;
             root.span=decl.span;
             root.source_extent.reset();
-            proof.obligations.emplace_back(root.name,std::move(label));
             program.functions.push_back(std::move(root));
         };
+        auto root_for=[&](std::string label,const std::string& clauses,bool raw=false,bool indexed=false,
+                          const std::string& extra="",const std::vector<std::string>& descriptions={}) {
+            if (!raw && full_prefix && form>1) return;
+            auto params=(raw?input+": Bytes"+
+                (rest?", "+offset+": UInt[64], "+extent+": UInt[64], "+budget+": UInt[64]":
+                 positioned?", "+offset+": UInt[64], "+budget+": UInt[64]":""):parameters)+
+                (indexed?", "+index+": UInt[64]":"")+extra;
+            auto key="<prove:"+identity+":"+std::to_string(form)+":"+std::to_string(presence)+":"+
+                std::to_string(proof.obligations.size())+">";
+            emit(key,params,"Bytes",(raw?"":encoding_case+guards)+clauses);
+            proof.obligations.emplace_back(key,std::move(label));
+            if (!child) return;
+            auto& plan=proof.calls[key];
+            plan.callee=(raw?"scan_":"encode_")+child->name;
+            auto result=raw?"(Bytes, UInt[64], UInt[64], Result[Option[("+child->name+", UInt[64])], "+
+                             child->name+"ReadError])":"("+child->name+", Option[Bytes])";
+            for (const auto& description:descriptions) {
+                auto id=key+"<call:"+std::to_string(plan.descriptions.size())+">";
+                emit(id,params,result,"    return ("+description+")\n");
+                plan.descriptions.push_back(id);
+            }
+        };
+        if (child) {
+            const auto& source=sizes.at(decl.fields[1].name);
+            paired_encoding(*child,form,name,args,checks,size,source.argument,root_for);
+        }
         // A value too large for the last offset form must be rejected
         // regardless of the following fields. Earlier extensions still fit.
         for (const auto& ext:extensions) {
@@ -618,7 +642,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             requires_size+="    requires "+segments.front().body+" <= "+std::to_string(INT64_MAX-1-bits/8)+"\n";
         // Each obligation checks its own output length under the same input contract.
         auto add=[&](std::string label,const std::string& postconditions,std::string extra="") {
-            if (oversized) return;
+            if (child || oversized) return;
             root_for(label,requires_size+extra+"    ensures result.byte_length() == "+size+"\n"+
                      postconditions+"    return "+encode+".value_or(b\"\")\n");
         };
@@ -887,6 +911,9 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     "    assert "+items+".length() == "+count+"\n"+
                     "    if "+index+" < "+count+":\n"+fields+
                     "    return "+input+"\n",true,true);
+            } else if (child) {
+                const auto& source=sizes.at(decl.fields[1].name);
+                paired_reading(*child,form,name,raw_args,source.read,complete,input,offset,budget,end,root_for);
             } else scan(segments.empty()?"complete header":"complete input",complete,
                  "Ok(Some(("+name+"("+raw_args+"), "+end+")))",true);
             if (proof.framed) {
@@ -932,11 +959,19 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
         for (unsigned presence=0;presence<(1u<<proof->conditional);++presence) {
             if (!form && !presence) continue;
             auto next=prepare_header_case(program,identity,name,limits,presence,form,resolved);
+            proof->calls.merge(next->calls);
             proof->widths.insert(next->bytes);
             proof->raw_input=proof->raw_input && next->raw_input;
             for (auto& [target,label]:next->obligations)
                 proof->obligations.emplace_back(std::move(target),prefix(form,presence)+label);
         }
+    }
+    if (proof->child) {
+        auto nested=prepare_header_proof(program,proof->child->identity,proof->child->name,limits);
+        if (!nested || !nested->positioned || !nested->raw_input || !nested->prefix_integer ||
+            nested->payloads!=1 || !nested->calls.empty())
+            throw Diagnostic("E_PROOF_UNKNOWN","not proved: missing child record contract",proof->site);
+        proof->obligations.insert(proof->obligations.begin(),nested->obligations.begin(),nested->obligations.end());
     }
     return proof;
 }

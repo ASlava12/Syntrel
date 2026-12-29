@@ -666,6 +666,9 @@ class Induction:Ring {
     unsigned iteration=0;
     const bool check_paths;
     const bool expand_calls;
+    const HeaderCalls* calls=nullptr;
+    std::size_t consumed=0;
+    bool describing=false;
     // Multiple arrays can share the same verified branch conditions.
     using Conditions=std::shared_ptr<const std::vector<Poly>>;
     struct Backedge {
@@ -1487,6 +1490,34 @@ class Induction:Ring {
                  proof_aggregate(p.type));
             args.emplace(p.id,arg);
         }
+        if (calls && calls->child==&callee) {
+            need(!describing && phase==Phase::Entry && !guard && consumed<calls->descriptions.size());
+            const auto& spec=*calls->descriptions[consumed++];
+            need(spec.name.starts_with(fn.name+"<call:") &&
+                 spec.parameters.size()==fn.parameters.size() && spec.result.is_tuple() &&
+                 spec.result.elements.size()==callee.parameters.size()+1 &&
+                 spec.result.elements.back()==callee.result);
+            State params;
+            for (std::size_t i=0;i<spec.parameters.size();++i) {
+                need(spec.parameters[i].type==fn.parameters[i].type);
+                params.emplace(spec.parameters[i].id,get(inputs,fn.parameters[i].id));
+            }
+            // The description has independent inputs for the child's result.
+            // Substitute it only after proving the actual invocation matches.
+            llvm::SaveAndRestore<bool> scope(describing,true);
+            auto tuple=invoke(spec,params,phase,guard,depth);
+            need(tuple.kind==Kind::Aggregate);
+            const auto& fields=nodes.at(tuple.version).fields;
+            need(fields.size()==spec.result.elements.size());
+            for (std::size_t i=0;i<callee.parameters.size();++i) {
+                auto& p=callee.parameters[i];
+                need(spec.result.elements[i]==p.type && equal_fields(get(args,p.id),fields[i],phase,guard));
+            }
+            return fields.back();
+        }
+        return invoke(callee,args,phase,guard,depth);
+    }
+    Symbol invoke(const Function& callee,const State& args,Phase phase,const Symbol* guard,unsigned depth) {
         // MIR register IDs are local. Only the argument symbols and
         // facts at the call site cross into this frame.
         llvm::SaveAndRestore<Frame> scope(frame,Frame{&callee,&args,depth+1});
@@ -4153,6 +4184,7 @@ class Induction:Ring {
     }
     unsigned visits=0;
     bool entry(BlockId id,State state,std::size_t offset=0,bool leaving=false) {
+        llvm::SaveAndRestore<std::size_t> path(consumed);
         need(++visits<=128);
         const auto& block=frame.function->blocks[id];
         const auto& exit=block.exit;
@@ -4241,7 +4273,10 @@ class Induction:Ring {
                 return entry(id,state,offset+(end-tail.begin())+1,leaving);
             });
         }
-        if ((check_paths || leaving) && exit.kind==ExitKind::Return) return bounds.feasible(*this);
+        if ((check_paths || leaving) && exit.kind==ExitKind::Return) {
+            if (calls) need(consumed==calls->descriptions.size());
+            return bounds.feasible(*this);
+        }
         need(exit.kind==ExitKind::Jump || exit.kind==ExitKind::Branch);
         auto follow=[&](bool truth) {
             const auto& edge=exit.edges[truth?0:1];
@@ -4255,7 +4290,8 @@ public:
     bool has_call_loop=false;
     Induction(const Function& f,const VerifiedModule& m,bool paths,bool expand=false)
         :fn(f),module(m),check_paths(paths),expand_calls(expand) {}
-    void verify() {
+    void verify(const HeaderCalls* plan=nullptr) {
+        calls=plan;
         need(check_paths || (fn.result.is_integer() && frame.function->blocks.size()>=5));
         for (unsigned i=0;i<fn.parameters.size();++i) {
             const auto& p=fn.parameters[i];
@@ -4304,7 +4340,13 @@ public:
 };
 }
 
-bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths) {
+bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths,const HeaderCalls* calls) {
+    if (calls) {
+        try {
+            Induction(fn,module,true,true).verify(calls);
+            return true;
+        } catch (const Unsupported&) {return false;}
+    }
     Induction proof(fn,module,check_paths);
     try {
         proof.verify();
