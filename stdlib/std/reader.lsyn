@@ -771,6 +771,12 @@ public function records(separator: Bytes, max_bytes: UInt[64] = ~0, require_sepa
     buffer.allow_tail = not require_separator
     return Ok(Records(buffer))
 
+## Split chunks at LF, retaining any CR. The byte limit includes LF when present.
+public function byte_lines(max_bytes: UInt[64] = ~0) -> Records:
+    var buffer = FrameBuffer(b"\n", max_bytes, [0])
+    buffer.allow_tail = true
+    return Records(buffer)
+
 extend Records:
     ## Return unconsumed bytes, including any partial record, and clear the buffer.
     function take_buffered(inout self: Self) -> Bytes:

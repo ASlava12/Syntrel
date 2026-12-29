@@ -1,0 +1,13 @@
+from std import json
+
+@derive(Deserialize)
+struct Reading:
+    value: Int
+
+@entry
+function main() -> Result[Unit]:
+    var rows = json.lines::[Reading](max_bytes = 65536)
+    with val source = stdin.chunks():
+        for row from rows.read(inout source)?:
+            stdout.write_line(f"{row.value}")?
+    return Ok(())

@@ -1,4 +1,5 @@
 module std.json
+from std import reader
 from std.list import sorted_with, contains
 from std.numbers import parse_int, IntParseError
 
@@ -843,6 +844,39 @@ public function write_file[T](path: Text, value: T, sync_data: Bool = false) -> 
     effects [io]
     val text = encode(value)?
     return Ok(files.write_text(path, text, sync_data)?)
+
+public enum LineError[E]:
+    Source(line: UInt[64], reason: reader.RecordError[E])
+    Invalid(line: UInt[64], reason: ByteBindError)
+
+public struct Lines[T]:
+    module var rows: reader.Records
+    module depth: UInt[64]
+    module nodes: UInt[64]
+    module var number: UInt[64] = 0
+
+## Decode one typed JSON value per LF-delimited line. Limits apply per line,
+## counting the delimiter in max_bytes. A final LF is optional.
+public function lines[T](max_bytes: UInt[64] = UNLIMITED, max_depth: UInt[64] = UNLIMITED, max_nodes: UInt[64] = UNLIMITED) -> Lines[T]:
+    return Lines::[T](reader.byte_lines(max_bytes), max_depth, max_nodes)
+
+extend[T] Lines[T]:
+    ## Invalid lines are consumed. Source errors leave the current line pending.
+    function read[S: Input[Result[Bytes, E]], E](inout self: Self, inout source: S) -> Result[Option[T], LineError[E]]:
+        match self.rows.read(inout source):
+            case Err(reason):
+                return Err(LineError::[E].Source(self.number + 1, reason))
+            case Ok(None):
+                return Ok(None)
+            case Ok(Some(data)):
+                self.number += 1
+                val line = self.number
+                val item = deserialize_bytes::[T](data, self.depth, self.nodes).map_error(reason => LineError::[E].Invalid(line, reason))?
+                return Ok(Some(item))
+
+    ## Recover the pending bytes before switching to another cursor.
+    function take_buffered(inout self: Self) -> Bytes:
+        return self.rows.take_buffered()
 
 ## Consume one complete JSON line. Only EOF returns Ok(None), even for nullable T.
 ## The source controls line size and timeouts. Binding offsets are line-relative.

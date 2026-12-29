@@ -1,0 +1,100 @@
+from std import json, reader
+
+@derive(Deserialize)
+struct Reading:
+    name: Text
+    value: Int
+
+struct Interrupted:
+    var calls: Int = 0
+
+extend Interrupted:
+    function next(inout self: Self) -> Option[Result[Bytes, Text]]:
+        self.calls += 1
+        match self.calls:
+            case 1:
+                return Some(Ok(b"1\n2"))
+            case 2:
+                return Some(Err("pause"))
+            case 3:
+                return Some(Ok(b"3\n4\n"))
+            case _:
+                return None
+
+@entry
+function main() -> Result[Unit]:
+    val wire = "{\"name\":\"雪\",\"value\":12}\r\n{\"name\":\"x\",\"value\":3}".encode_utf8()
+    for cut in range(0 as UInt[64], wire.byte_length() + 1):
+        var source = reader.ChunkInput([wire[:cut], b"", wire[cut:]])
+        var rows = json.lines::[Reading]()
+        var total = 0
+        for row from rows.read(inout source)?:
+            if row.name == "雪":
+                total += row.value
+            else:
+                assert row.name == "x"
+                total -= row.value
+        assert total == 9
+        assert rows.read(inout source)? == None
+    var input = reader.ChunkInput([b"null\n\n\"\xff\"\n", b"false\n7\n"])
+    var nullable = json.lines::[Option[Int]]()
+    assert nullable.read(inout input)? == Some(None)
+    match nullable.read(inout input):
+        case Err(json.LineError.Invalid(2, json.ByteBindError.Binding(_))):
+            pass
+        case _:
+            assert false
+    match nullable.read(inout input):
+        case Err(json.LineError.Invalid(3, json.ByteBindError.Encoding(EncodingError.InvalidUtf8(1)))):
+            pass
+        case _:
+            assert false
+    match nullable.read(inout input):
+        case Err(json.LineError.Invalid(4, json.ByteBindError.Binding(_))):
+            pass
+        case _:
+            assert false
+    assert nullable.read(inout input)? == Some(Some(7))
+    assert nullable.read(inout input)? == None
+
+    var feed = Interrupted()
+    var numbers = json.lines::[Int]()
+    assert numbers.read(inout feed)? == Some(1)
+    assert numbers.read(inout feed) == Err(json.LineError::[Text].Source(2, reader.RecordError::[Text].Read("pause")))
+    assert numbers.read(inout feed)? == Some(23)
+    assert numbers.take_buffered() == b"4\n"
+    assert feed.calls == 3
+
+    var long = reader.ChunkInput([b"1\n12", b"3\n4"])
+    var capped = json.lines::[Int](max_bytes = 3)
+    assert capped.read(inout long)? == Some(1)
+    for i in range(0, 2):
+        assert capped.read(inout long) == Err(json.LineError::[Unit].Source(2, reader.RecordError::[Unit].TooLong))
+    assert capped.take_buffered() == b"123\n4"
+    var exact = reader.ChunkInput([b"123"])
+    assert capped.read(inout exact)? == Some(123)
+    var arrays = reader.ChunkInput([b"[1]\n[]\n[]"])
+    var limited = json.lines::[List[Int]](max_nodes = 1)
+    match limited.read(inout arrays):
+        case Err(json.LineError.Invalid(1, json.ByteBindError.Binding(json.BindError.Syntax(json.ParseError.NodeLimit(1))))):
+            pass
+        case _:
+            assert false
+    assert limited.read(inout arrays)? == Some([])
+    assert limited.read(inout arrays)? == Some([])
+    var nested = reader.ChunkInput([b"[]"])
+    var shallow = json.lines::[List[Int]](max_depth = 0)
+    match shallow.read(inout nested):
+        case Err(json.LineError.Invalid(1, json.ByteBindError.Binding(json.BindError.Syntax(json.ParseError.DepthLimit(0))))):
+            pass
+        case _:
+            assert false
+
+    var empty = reader.ChunkInput([b""])
+    var zero = reader.byte_lines(0)
+    assert zero.read(inout empty)? == None
+    var single = reader.ChunkInput([b"\n"])
+    var blocked = reader.byte_lines(0)
+    assert blocked.read(inout single) == Err(reader.RecordError::[Unit].TooLong)
+    assert blocked.take_buffered() == b"\n"
+    return Ok(())

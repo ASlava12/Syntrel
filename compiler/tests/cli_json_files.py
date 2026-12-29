@@ -107,6 +107,21 @@ assert rows[63] == Item("k063", "v63")
     for command in ([cli, "start", lines], [cli, "start-jit", lines], [row_app]):
         subprocess.run(command, cwd=work, input=b"1234\nx\xff\n12345\n", check=True, timeout=30)
 
+    typed = source.with_name("json_chunks.lsyn")
+    typed_app = Path(work) / "typed"
+    subprocess.run([cli, "build", "-O2", typed, typed_app], check=True, timeout=60)
+    for command in ([cli, "start", typed], [cli, "start-jit", typed], [typed_app]):
+        subprocess.run(command, cwd=work, check=True, timeout=30)
+
+    example = source.parents[3] / "examples/protocol/read_json_lines.lsyn"
+    stream = Path(work) / "stream"
+    subprocess.run([cli, "build", example, stream], check=True, timeout=60)
+    first = b'{"value":7}\r\n'
+    result = subprocess.run([stream], input=first + b'{"value":-2}', capture_output=True, check=True, timeout=15)
+    assert result.stdout == b"7\n-2\n"
+    result = subprocess.run([stream], input=first + b'!\n', capture_output=True, timeout=15)
+    assert result.returncode == 1 and result.stdout == b"7\n" and b"Invalid" in result.stderr, result
+
     chunks = Path(work) / "chunks.lsyn"
     chunks.write_text("""from std import json
 with val chunks = stdin.chunks(4):
