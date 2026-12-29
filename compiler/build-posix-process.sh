@@ -12,6 +12,7 @@ build() {
     shift
     "$cli" build --target "$profile" "$@" "$out/$name"
 }
+build float "$here/tests/fixtures/portable_float.lsyn"
 build tasks --wall-ms 10000 --trace "$here/tests/fixtures/portable_tasks.lsyn"
 build tcp --wall-ms 30000 "$here/tests/fixtures/tcp_tasks.lsyn"
 build kv "$examples/kv/src/main.lsyn"

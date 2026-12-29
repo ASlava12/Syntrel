@@ -1,6 +1,7 @@
 @entry
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
-    if args.length() != 2:
+    val roundtrip = args.length() == 3 and args[2] == "--roundtrip"
+    if args.length() != 2 and not roundtrip:
         return Ok(ExitStatus(2))
     val small = match args[0].parse_float::[Float[32]]():
         case Ok(x):
@@ -12,10 +13,15 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
             x
         case Err(_):
             return Ok(ExitStatus(4))
-    stdout.write_bytes(small.to_be_bytes())?
-    stdout.write_bytes(large.to_be_bytes())?
     val root: Float[32] = small ** 0.5
     val scaled = (large + 1.0) / 2.0
+    if roundtrip:
+        assert small.to_text().parse_float::[Float[32]]().map(x => x.to_be_bytes()) == Ok(small.to_be_bytes())
+        assert large.to_text().parse_float::[Float[64]]().map(x => x.to_be_bytes()) == Ok(large.to_be_bytes())
+        console.write_line(f"{small} {large} {root} {scaled}")?
+        return Ok(ExitStatus(0))
+    stdout.write_bytes(small.to_be_bytes())?
+    stdout.write_bytes(large.to_be_bytes())?
     stdout.write_bytes(root.to_be_bytes())?
     stdout.write_bytes(scaled.to_be_bytes())?
     console.write_line(f"{small} {large}")?

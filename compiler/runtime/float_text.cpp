@@ -50,10 +50,24 @@ struct TextEnvironment {
     }
 };
 
+#if !defined(_WIN32) && !defined(__APPLE__)
+struct ThreadLocale {
+    locale_t previous;
+    explicit ThreadLocale(const NumericLocale& locale):previous(uselocale(locale.value)) {}
+    ~ThreadLocale() { if (previous) (void)uselocale(previous); }
+};
+#endif
+
 template<class Float> Float direct_parse(const char* input,char** end,const NumericLocale& locale) {
 #ifdef _WIN32
     if constexpr (sizeof(Float)==4) return _strtof_l(input,end,locale.value);
     else return _strtod_l(input,end,locale.value);
+#elif defined(__OpenBSD__)
+    // OpenBSD provides thread locales but no strtof_l or strtod_l.
+    const ThreadLocale active(locale);
+    if (!active.previous) { *end=nullptr; return 0; }
+    if constexpr (sizeof(Float)==4) return std::strtof(input,end);
+    else return std::strtod(input,end);
 #else
     if constexpr (sizeof(Float)==4) return strtof_l(input,end,locale.value);
     else return strtod_l(input,end,locale.value);
@@ -70,11 +84,9 @@ template<class Float> int write_decimal(char* output,std::size_t capacity,Float 
     *result.ptr='\0'; // direct_parse reads a C string on the next pass.
     return static_cast<int>(result.ptr-output);
 #else
-    auto previous=uselocale(locale.value);
-    if (!previous) return -1;
-    auto count=std::snprintf(output,capacity,"%.*g",digits,static_cast<double>(value));
-    (void)uselocale(previous);
-    return count;
+    const ThreadLocale active(locale);
+    if (!active.previous) return -1;
+    return std::snprintf(output,capacity,"%.*g",digits,static_cast<double>(value));
 #endif
 }
 std::uint64_t magnitude_mask(std::uint32_t width) {

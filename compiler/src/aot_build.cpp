@@ -256,8 +256,6 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     }
     if (!macos && artifact.capture_runtime)
         throw Diagnostic("E_TARGET","cross-build does not yet include process capture");
-    if (artifact.float_runtime && openbsd)
-        throw Diagnostic("E_TARGET","OpenBSD cross-build does not yet include Float");
     std::vector<std::string> args;
     if (macos) {
 #ifdef __APPLE__

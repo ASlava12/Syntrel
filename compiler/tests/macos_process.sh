@@ -15,7 +15,7 @@ for arch do
     case "$arch" in arm64|x86_64) ;; *) echo "Unsupported macOS architecture: $arch" >&2; exit 2 ;; esac
     mkdir "$work/$arch"
     cp *.json body test.sh "$work/$arch"
-    for app in tasks tcp kv edge client; do
+    for app in float tasks tcp kv edge client; do
         codesign --verify --all-architectures "$app"
         lipo "$app" -verify_arch arm64
         lipo "$app" -verify_arch x86_64

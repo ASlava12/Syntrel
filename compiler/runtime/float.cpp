@@ -2,7 +2,7 @@
 
 namespace {
 void save(uint64_t& control,uint64_t& status) {
-#if (defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
+#if (defined(__linux__) || defined(__APPLE__) || defined(__OpenBSD__)) && defined(__x86_64__)
     uint32_t mxcsr=0;
     __asm__ volatile("stmxcsr %0":"=m"(mxcsr)::"memory");
     control=mxcsr;
@@ -15,7 +15,7 @@ void save(uint64_t& control,uint64_t& status) {
 #endif
 }
 void restore([[maybe_unused]] uint64_t control,[[maybe_unused]] uint64_t status) {
-#if (defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
+#if (defined(__linux__) || defined(__APPLE__) || defined(__OpenBSD__)) && defined(__x86_64__)
     uint32_t mxcsr=static_cast<uint32_t>(control);
     __asm__ volatile("ldmxcsr %0"::"m"(mxcsr):"memory");
 #elif (defined(__linux__) || defined(__APPLE__)) && defined(__aarch64__)
@@ -44,7 +44,7 @@ int32_t relay_write(void* data,uint32_t stream,const uint8_t* bytes,uint64_t siz
 
 const syntrel_console_sink* syntrel_float_enter(syntrel_float_scope* scope,const syntrel_console_sink* sink) {
     save(scope->control,scope->status);
-#if (defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
+#if (defined(__linux__) || defined(__APPLE__) || defined(__OpenBSD__)) && defined(__x86_64__)
     // Mask exceptions, select nearest-even, and enable gradual underflow.
     restore(0x1f80,0);
 #else
