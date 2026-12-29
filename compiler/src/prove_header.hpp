@@ -1,5 +1,6 @@
 #pragma once
 #include "binary_bound.hpp"
+#include "prove.hpp"
 #include "lang/frontend.hpp"
 #include <set>
 
@@ -54,7 +55,6 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         std::optional<Counted> counted;
         std::vector<std::size_t> field_ends;
         std::map<std::size_t,std::string> signatures;
-        std::optional<std::size_t> sign_byte;
         struct Conditional {
             std::size_t offset,argument_start,argument_length;
             std::string guard,raw_guard,opposite;
@@ -69,7 +69,6 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         auto position=[&](std::size_t byte) {
             return std::to_string(byte)+encoded_extra;
         };
-        const bool record_list=decl.fields.back().type.is_list() && decl.header_layout->fields.back().length;
         const bool rest=decl.header_layout->fields.back().rest;
         const auto offset=fresh("window_start"),extent=fresh("window_size"),budget=fresh("window_limit");
         std::string tail;
@@ -82,8 +81,8 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         };
         std::map<std::string,SizeField> sizes;
         auto parameter=[&](const auto& type,const Span& at) {
-            if (inputs>=16)
-                throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected at most 16 header fields",at);
+            if (inputs>=max_byte_proof_inputs)
+                throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected at most "+std::to_string(max_byte_proof_inputs)+" header fields",at);
             auto arg=fresh("field"+std::to_string(inputs++));
             if (!parameters.empty()) parameters+=", ";
             parameters+=arg+": "+type.display();
@@ -145,7 +144,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     auto nested=std::find_if(program.structures.begin(),program.structures.end(),
                         [&](const auto& item){return item.name==key;});
                     if (nested==program.structures.end() || !nested->header_layout ||
-                        (nested->span.file!=decl.span.file && ((!rest && !record_list) || depth))) throw unsupported();
+                        (nested->span.file!=decl.span.file && depth)) throw unsupported();
                     if (opt.when && !present) {
                         // The opposite encoder case still needs an value for the absent field.
                         std::string members;
@@ -240,7 +239,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     continue;
                 }
                 if (opt.rest) {
-                    if (bits%8 || !segments.empty() || !extensions.empty() || sign_byte || !signatures.empty())
+                    if (bits%8 || !segments.empty() || !extensions.empty() || !signatures.empty())
                         throw unsupported();
                     tail=arg;
                     encoded_extra=" + "+arg+".byte_length()";
@@ -251,8 +250,8 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 if (type.kind==TypeKind::Bytes || opt.count || (type.is_list() && opt.length)) {
                     const auto& n=opt.count?opt.count:opt.length;
                     if (opt.count || type.is_list()) {
-                        if (depth || !type.is_list() || i+1!=record.fields.size() || inputs>=16 ||
-                            !segments.empty() || !extensions.empty() || !conditions.empty() || sign_byte || n.offset)
+                        if (depth || !type.is_list() || i+1!=record.fields.size() || inputs>=max_byte_proof_inputs ||
+                            !segments.empty() || !extensions.empty() || !conditions.empty() || n.offset)
                             throw unsupported();
                         const auto& item=type.sequence_element();
                         Counted list{arg,field.name,raw_arguments,"",{},!opt.count};
@@ -350,11 +349,6 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         "_at::["+type.display()+"](";
                     checks+="    ensures result"+method+position(bits/8)+").value_or(0) == "+arg+"\n";
                     read=input+method+raw_position(bits/8)+").value_or(0)";
-                    if (type.is_signed()) {
-                        // Bound the extra paths to one sign split in the fixed prefix.
-                        if (sign_byte || !segments.empty()) raw_layout=false;
-                        sign_byte=bits/8+(opt.little?type.bits/8-1:0);
-                    }
                     raw_arguments+=opt.when?"Some("+read+")":read;
                     field_end((bits+type.bits)/8);
                 } else {
@@ -539,11 +533,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 std::string post;
                 for (const auto& c:conditions) if (begin>=c.offset) post+=c.raw_guard;
                 post+="    ensures scan_"+name+"(result) == "+expected+"\n    return "+input+"\n";
-                if (sign_byte && *sign_byte<begin) {
-                    auto sign=pre+"    requires ("+input+"["+std::to_string(*sign_byte)+"] as UInt[64])";
-                    root_for(label+" (nonnegative)",sign+" < 128\n"+post,true);
-                    root_for(label+" (negative)",sign+" >= 128\n"+post,true);
-                } else root_for(label,pre+post,true);
+                root_for(label,pre+post,true);
             };
             // Partition short buffers by the first incomplete integer read.
             std::string matched;

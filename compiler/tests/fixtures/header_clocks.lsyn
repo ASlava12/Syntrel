@@ -1,0 +1,29 @@
+import ntp
+import rtcp
+
+function signed(n: UInt[16]) -> Int[8]:
+    var x = n as Int[32]
+    if n >= 128:
+        x -= 256
+    return x.try_as::[Int[8]]().ok().value_or(0)
+
+@entry
+function main():
+    val first = ntp.Timestamp(0x80000000, 0xffffffff)
+    val sender = rtcp.Sender(first, 1, 2, 3)
+    val start = b"\x80\x00\x00\x00\xff\xff\xff\xff"
+    val raw = start + b"\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x03"
+    assert rtcp.encode_Sender(sender) == Some(raw)
+    assert rtcp.scan_Sender(b"!" + raw + b"?", 1, 20) == Ok(Some((sender, 21)))
+    for cut in range(0 as UInt[64], 20 as UInt[64]):
+        assert rtcp.scan_Sender(raw[:cut]) == Ok(None)
+        assert rtcp.scan_Sender(raw, 0, cut) == Err(rtcp.SenderReadError.TooLarge)
+    val fixed = b"\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x03"
+    val stamps = start + b"\x00\x00\x00\x04\x00\x00\x00\x05\x00\x00\x00\x06\x00\x00\x00\x07\x00\x00\x00\x08\x00\x00\x00\x09"
+    for a in [0 as UInt[16], 127, 128, 255]:
+        for b in [0 as UInt[16], 127, 128, 255]:
+            val message = ntp.Header(2, 4, 4, 2, signed(a), signed(b), 1, 2, 3,
+                first, ntp.Timestamp(4, 5), ntp.Timestamp(6, 7), ntp.Timestamp(8, 9))
+            val packet = b"\xa4\x02" + a.to_be_bytes()[1:] + b.to_be_bytes()[1:] + fixed + stamps
+            assert ntp.encode_Header(message) == Some(packet)
+            assert ntp.read_Header(packet + b"?") == Some((message, 48))

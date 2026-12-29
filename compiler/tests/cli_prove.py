@@ -1757,9 +1757,42 @@ function verify_header(n: UInt[8]) -> UInt[8]:
     check(fixed, "verify_header", "PROVED")
     check(fixed.replace("@little_endian", "@uleb128"), "field0", "E_PROOF_UNKNOWN", "fixed integer")
     check("struct Plain:\n    x: UInt[8]\n", "Plain", "E_FUNCTION")
-    check("@derive(BinaryHeader)\nstruct Wide:\n" +
-          "".join(f"    x{i}: UInt[8]\n" for i in range(17)),
-          "Wide", "E_PROOF_UNKNOWN", "at most 16")
+    wide = "@derive(BinaryHeader)\nstruct Wide:\n" + "".join(
+        f"    x{i}: Int[8]\n" for i in range(32))
+    check(wide, "Wide", "PROVED", "arbitrary input bytes")
+    check(wide + "    x32: Int[8]\n", "Wide", "E_PROOF_UNKNOWN", "at most 32")
+    signed_bytes = """function sign(borrow data: Bytes) -> Bytes:
+    requires data.byte_length() == 2
+    val a = data.read_be_at::[Int[8]](0).value_or(0)
+    val b = data.read_le_at::[Int[8]](1).value_or(0)
+    assert (a as Int[16]) == (data[0] as Int[16]) - 256 * ((data[0] >> 7) as Int[16])
+    assert (b as Int[16]) == (data[1] as Int[16]) - 256 * ((data[1] >> 7) as Int[16])
+    return data
+"""
+    check(signed_bytes, "sign", "PROVED")
+    check(signed_bytes.replace("256", "255"), "sign", "E_COUNTEREXAMPLE", "E_ASSERT")
+    for width in (8, 16, 24, 64, 504):
+        for order, high in (("be", 0), ("le", width // 8 - 1)):
+            sign = f"""function check_sign(borrow raw: Bytes) -> Bytes:
+    requires raw.byte_length() == {width // 8}
+    val value = raw.read_{order}::[Int[{width}]]().value_or(0)
+    assert (value < 0) == (raw[{high}] >= 128)
+    return value.to_{order}_bytes()
+"""
+            check(sign, "check_sign", "PROVED")
+            check(sign.replace(">= 128", ">= 127"), "check_sign", "E_COUNTEREXAMPLE", "E_ASSERT")
+            check(sign.replace("== (raw", "!= (raw").replace(">= 128", "< 128"), "check_sign", "PROVED")
+            if width > 8:
+                wrong = sign.replace(f"raw[{high}]", f"raw[{width // 8 - 1 - high}]")
+                check(wrong, "check_sign", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check("""@derive(BinaryHeader)
+struct Test:
+    first: Int[8]
+    @length(UInt[8])
+    body: Bytes
+    @little_endian
+    last: Int[24]
+""", "Test", "PROVED", "arbitrary input bytes")
     nested = """@derive(BinaryHeader)
 @magic(b"Z")
 struct field0:
@@ -1901,7 +1934,7 @@ function packet(data: Bytes, marker: UInt[8]) -> Bytes:
     check(prefixed.replace("read_le", "read_be"), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(prefixed.replace("+2]", "+1]"), "packet", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(nested.replace("    kind: UInt[8]", "".join(
-        f"    x{i}: UInt[8]\n" for i in range(15)).rstrip()), "Wire", "E_PROOF_UNKNOWN", "at most 16")
+        f"    x{i}: UInt[8]\n" for i in range(31)).rstrip()), "Wire", "E_PROOF_UNKNOWN", "at most 32")
     literal = r"""function packet(x: UInt[8]) -> Bytes:
     ensures result[:2] == b"AB"
     return b"AB" + x.to_be_bytes()

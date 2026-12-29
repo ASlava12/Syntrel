@@ -2282,6 +2282,23 @@ syntrel prove examples/edge/http/http2/settings.lsyn Wire
 Если объявлено 11 байтов и пришли все 11, последнюю запись завершить
 невозможно. Результат будет `Err(WireReadError.InvalidSize)`.
 [Как проверяется список записей](../implementation.md#проверка-списка-записей-adr-1000).
+
+### Как проверить вложенные временные метки
+
+В [заголовке NTP](../../examples/protocol/standards/ntp.lsyn) четыре
+метки `Timestamp`. Каждая хранит два 32-битных слова, секунды и дробную
+часть. [Модуль RTCP](../../examples/protocol/standards/rtcp.lsyn) использует
+этот же тип в `Sender`. Из корня проекта запустите обе команды.
+
+```sh
+syntrel prove examples/protocol/standards/ntp.lsyn Header
+syntrel prove examples/protocol/standards/rtcp.lsyn Sender
+```
+
+Получатся 48 и 20 байтов соответственно. Обратите внимание на `poll`
+и `precision` в NTP. Оба поля имеют тип `Int[8]`, поэтому байт `0xff`
+означает `-1`. В метке времени тот же байт входит в беззнаковое слово.
+[Как проверяются знак и расположение полей](../implementation.md#проверка-временных-меток-adr-1001).
 ```
 
 ### Как проверить две маски

@@ -1548,13 +1548,16 @@ class Induction:Ring {
                 if (id>=fn.parameters.size() && !stable_index_ids.contains(id)) return false;
         return true;
     }
+    bool can_widen(const Symbol& source) const {
+        return source.kind==Kind::Integer ||
+            (source.kind==Kind::Interval && !source.residue && stable_position(source.position) &&
+             std::any_of(inputs.begin(),inputs.end(),[&](const auto& entry) {
+                 return entry.second.kind==Kind::Array && entry.second.version==source.version;
+             }));
+    }
     Symbol widen(const Symbol& source) {
         if (source.kind==Kind::Integer) return source;
-        need(source.kind==Kind::Interval && !source.residue &&
-             stable_position(source.position));
-        need(std::any_of(inputs.begin(),inputs.end(),[&](const auto& entry) {
-            return entry.second.kind==Kind::Array && entry.second.version==source.version;
-        }));
+        need(can_widen(source));
         auto it=std::find_if(input_cells.begin(),input_cells.end(),[&](const InputCell& cell) {
             return cell.version==source.version && cell.position==source.position;
         });
@@ -1886,9 +1889,13 @@ class Induction:Ring {
             }
         }
         if (encoded) return {Kind::Found,encodings.at(encoded).value};
-        // Only the most significant byte determines sign and padding.
-        // Splitting on this byte keeps the other digits unconstrained.
-        if (type.is_signed() || type.bits%8) {
+        // For a whole signed word the leading bit is the exact quotient
+        // of the high byte by 128. No padding can fail and independent
+        // signs need not multiply the number of entry paths.
+        if (type.is_signed() && type.bits%8==0 && phase==Phase::Entry) {
+            auto sign=split_bits(leading,7,8,phase,guard).first;
+            bits=sub(bits,mul(sign,constant(Int::getOneBitSet(width,type.bits))));
+        } else if (type.is_signed() || type.bits%8) {
             unsigned used=type.bits-8*(count-1);
             int limit=1<<(used-type.is_signed());
             auto high=number(limit-1);
@@ -2946,11 +2953,35 @@ class Induction:Ring {
                     put({Kind::Order,number(op==Op::Equal)});
                     continue;
                 }
+                if ((op==Op::Equal || op==Op::NotEqual) && a.kind==Kind::Order && !inst.literal &&
+                    operand_type(*owner,inst.operands[0]).kind==TypeKind::Bool) {
+                    const auto& b=get(state,inst.operands[1]);
+                    need(b.kind==Kind::Order);
+                    // An order predicate holds exactly when its gap is positive.
+                    // Exclude both disagreeing quadrants before identifying it
+                    // with another predicate. Unknown is never a false result.
+                    auto yes_a=sub(a.value,number(1)),no_a=sub({},a.value);
+                    auto yes_b=sub(b.value,number(1)),no_b=sub({},b.value);
+                    auto impossible=[&](const Poly& x,const Poly& y) {
+                        return LinearSystem(*this).inconsistent(bounds.constraints,{x,y});
+                    };
+                    bool equivalent=impossible(yes_a,no_b) && impossible(no_a,yes_b);
+                    need(equivalent || (impossible(yes_a,yes_b) && impossible(no_a,no_b)));
+                    put({Kind::Order,number(equivalent==(op==Op::Equal))});
+                    continue;
+                }
                 if (is_ordering(op) && (a.kind==Kind::Interval ||
                     (!inst.literal && get(state,inst.operands[1]).kind==Kind::Interval))) {
                     auto b=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
                     need((a.kind==Kind::Interval || a.kind==Kind::Integer) &&
                          (b.kind==Kind::Interval || b.kind==Kind::Integer));
+                    // Preserve the identity of immutable input bytes in direct
+                    // comparisons just as for an explicit widening conversion.
+                    if (check_paths && phase==Phase::Entry && can_widen(a) && can_widen(b)) {
+                        auto left=widen(a),right=widen(b);
+                        put(expression(op,left.value,right.value));
+                        continue;
+                    }
                     const auto& left_hi=a.kind==Kind::Interval?a.stop:a.value;
                     const auto& right_hi=b.kind==Kind::Interval?b.stop:b.value;
                     bool first=decide(expression(op,a.value,right_hi),phase,guard);

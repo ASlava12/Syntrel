@@ -7,6 +7,10 @@ namespace lang {
 // marker. Callers bound the comparison work or the marker lengths.
 std::size_t marker_overlap(std::string_view head,std::string_view tail);
 
+// Byte-producing proofs use symbolic sequence bounds, including generated
+// headers whose nested fields are flattened into independent parameters.
+inline constexpr unsigned max_byte_proof_inputs=32;
+
 inline bool proof_list(const Type& type) {
     if (!type.is_list()) return false;
     const auto& item=type.sequence_element();

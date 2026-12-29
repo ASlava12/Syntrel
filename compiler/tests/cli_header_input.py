@@ -23,8 +23,8 @@ for source, names in {
     "protocol/standards/dns": "Header LabelHead QuestionFields RecordHeader SoaTimes",
     "protocol/standards/ethernet": "Tag",
     "protocol/standards/ipv6": "Header Packet",
-    "protocol/standards/ntp": "Timestamp",
-    "protocol/standards/rtcp": "Common Reception",
+    "protocol/standards/ntp": "Timestamp Header",
+    "protocol/standards/rtcp": "Common Sender Reception",
     "protocol/standards/socks": "Greeting Selection",
     "protocol/standards/rtp": "Extension",
     "protocol/standards/udp": "Header Datagram",
@@ -107,10 +107,37 @@ function main():
     settings = Path(work) / "settings.lsyn"
     settings.write_bytes((http2 / "settings.lsyn").read_bytes()
                          + (Path(__file__).parent / "fixtures/header_settings.lsyn").read_bytes())
-    for case in (src, addresses, conditional, extended, coap, counted, fragments, settings):
+    for module in ("ntp.lsyn", "rtcp.lsyn"):
+        (Path(work) / module).write_bytes((examples / "protocol/standards" / module).read_bytes())
+    # The imported alias and an unrelated local Timestamp have different layouts.
+    alias = Path(work) / "alias.lsyn"
+    alias.write_text("""from ntp import Timestamp as Time
+
+@derive(BinaryHeader)
+struct Timestamp:
+    local: UInt[8]
+
+@derive(BinaryHeader)
+struct Wire:
+    first: Time
+    other: Timestamp
+    last: Time
+""")
+    proof = subprocess.check_output([cli, "prove", alias, "Wire"])
+    assert b"17 bytes" in proof and b"arbitrary input bytes" in proof, proof
+    clocks = Path(work) / "clocks.lsyn"
+    clocks.write_bytes((Path(__file__).parent / "fixtures/header_clocks.lsyn").read_bytes())
+    for case in (src, addresses, conditional, extended, coap, counted, fragments, settings, clocks):
         subprocess.run([cli, "build", "-O2", case, app], check=True)
         for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
             subprocess.run(command, check=True)
+
+    # Independently derive signed values for all 65,536 poll/precision pairs.
+    subset = "[0 as UInt[16], 127, 128, 255]"
+    assert clocks.read_text().count(subset) == 2
+    clocks.write_text(clocks.read_text().replace(subset, "range(0 as UInt[16], 256 as UInt[16])"))
+    subprocess.run([cli, "build", "-O2", clocks, app], check=True)
+    subprocess.run([app], check=True)
 
     # All method counts, including the empty offer and the first overflow.
     socks = Path(work) / "socks.lsyn"

@@ -1,4 +1,7 @@
 """Cross-check proof verdicts against every input and an independent Python oracle."""
+import ast
+from itertools import product
+import operator
 from pathlib import Path
 import re
 import subprocess
@@ -213,3 +216,27 @@ function main():
             report = run(cli, "build", level, "--elide-proven", src, app)
             assert report.strip() == b"Proven range postconditions removed: 0", report
             run(app, error=b"E_POSTCONDITION")
+
+    # Compare signed words against the high or low byte. Equal outcomes
+    # require both implications, even for adjacent strict/weak thresholds.
+    orders = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
+    for left, right, threshold, pos, relation in product(orders, orders, range(126, 130), (0, 1), ("==", "!=")):
+        src.write_text(f"""function compare(raw: Bytes) -> Bytes:
+    requires raw.byte_length() == 2
+    val x = raw.read_be::[Int[16]]().value_or(0)
+    assert (x {left} 0) {relation} (raw[{pos}] {right} {threshold})
+    return raw
+""")
+
+        def accepted(data):
+            x = int.from_bytes(data, "big", signed=True)
+            return (orders[left](x, 0) == orders[right](data[pos], threshold)) == (relation == "==")
+
+        if all(accepted(n.to_bytes(2, "big")) for n in range(65536)):
+            assert b"PROVED:" in run(cli, "prove", src, "compare")
+        else:
+            failure = run(cli, "prove", src, "compare", error=b"E_COUNTEREXAMPLE")
+            match = re.search(rb"counterexample \((b\".*?\")\): E_ASSERT", failure)
+            assert match, failure
+            data = ast.literal_eval(match[1].decode("ascii"))
+            assert len(data) == 2 and not accepted(data), failure

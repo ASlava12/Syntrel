@@ -827,6 +827,18 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
             if (target->result.is_array()) add(target->result.extent);
             for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
                 appends|=inst.op==Op::ListAppend || inst.op==Op::ListAppendCow;
+                // Probe both sides of the sign transition in whole words.
+                if ((inst.op==Op::ReadBE || inst.op==Op::ReadLE) && integer_option(inst.result.type)) {
+                    const auto& word=inst.result.type.type_arguments.front();
+                    auto n=word.bits/8;
+                    if (word.is_signed() && word.bits%8==0 && n && n<=max_probe_extent) {
+                        std::string bytes(n,'\0');
+                        for (auto sign:{127,128}) {
+                            bytes[inst.op==Op::ReadBE?0:n-1]=static_cast<char>(sign);
+                            offer(bytes);
+                        }
+                    }
+                }
                 reads_length|=inst.op==Op::ConvertExact || inst.op==Op::ReadBE || inst.op==Op::ReadLE;
                 if ((inst.op==Op::ContainsText || inst.op==Op::FindBytes || inst.op==Op::RFindBytes) &&
                     inst.literal && inst.literal->type.kind==TypeKind::Bytes &&
@@ -1437,7 +1449,8 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
         can_replay&=type.extent<=max_probe_extent;
         return type.sequence_element().is_integer();
     };
-    if (f.parameters.size()>16) unknown(f.span,"expected at most 16 inputs");
+    const auto limit=f.result.kind==TypeKind::Bytes?max_byte_proof_inputs:16u;
+    if (f.parameters.size()>limit) unknown(f.span,"expected at most "+std::to_string(limit)+" inputs");
     // Check the whole direct call graph before executing any case. A
     // helper can contribute constants, arithmetic and index obligations.
     // Only the root supplies explicit proof goals.
