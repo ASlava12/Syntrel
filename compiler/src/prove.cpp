@@ -1511,7 +1511,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 case Op::ConvertExact:
                     if (!inst.result.type.is_fixed_integer()) unknown(inst.span,"expected fixed integer widening");
                     conversion=true;break;
-                case Op::ArrayToBytes: case Op::ByteLength:
+                case Op::BytesToArray: case Op::ArrayToBytes: case Op::ByteLength:
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;
                 case Op::Slice:

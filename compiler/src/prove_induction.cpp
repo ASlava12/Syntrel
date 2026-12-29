@@ -2790,11 +2790,13 @@ class Induction:Ring {
             } else if (op==Op::ConvertExact) {
                 need(inst.result.type.is_fixed_integer());
                 put(widen(a));
-            } else if (op==Op::ArrayToBytes) {
+            } else if (op==Op::ArrayToBytes || op==Op::BytesToArray) {
                 // Verified MIR restricts this conversion to Array[UInt[8], N].
                 // Subsequent stores allocate new versions, so the snapshot
                 // keeps both its exact length and the original byte order.
                 need(a.kind==Kind::Array);
+                if (op==Op::BytesToArray)
+                    need(same_position(a.value,constant(Int(width,inst.result.type.extent)),phase,guard));
                 put(a);
             } else if (op==Op::Add && inst.result.type.kind==TypeKind::Bytes) {
                 put(concatenate(a,get(state,inst.operands[1]),phase,guard));
@@ -2953,10 +2955,16 @@ class Induction:Ring {
                     put({Kind::Order,number(op==Op::Equal)});
                     continue;
                 }
-                if ((op==Op::Equal || op==Op::NotEqual) && a.kind==Kind::Order && !inst.literal &&
+                if ((op==Op::Equal || op==Op::NotEqual) && !inst.literal &&
                     operand_type(*owner,inst.operands[0]).kind==TypeKind::Bool) {
                     const auto& b=get(state,inst.operands[1]);
-                    need(b.kind==Kind::Order);
+                    if (a.kind!=Kind::Order || b.kind!=Kind::Order) {
+                        // A checked conversion splits the path on an exact length.
+                        // Both predicates must be determined on this path.
+                        bool equal=decide(a,phase,guard)==decide(b,phase,guard);
+                        put({Kind::Order,number(equal==(op==Op::Equal))});
+                        continue;
+                    }
                     // An order predicate holds exactly when its gap is positive.
                     // Exclude both disagreeing quadrants before identifying it
                     // with another predicate. Unknown is never a false result.

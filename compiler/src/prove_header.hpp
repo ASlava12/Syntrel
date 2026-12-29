@@ -22,7 +22,8 @@ struct HeaderProof {
 };
 
 inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,const std::string& identity,
-                                                     const std::string& name,frontend::Limits limits,unsigned presence,unsigned form) {
+                                                     const std::string& name,frontend::Limits limits,unsigned presence,unsigned form,
+                                                     std::optional<hir::Signatures>& resolved) {
     for (const auto& decl:program.structures) {
         if (decl.name!=identity || !decl.header_layout) continue;
         std::string parameters,checks,encoded_extra,raw_extra;
@@ -115,15 +116,25 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 const auto& field=record.fields[i];
                 const auto& opt=layout.fields.at(i);
                 auto unsupported=[&] {
-                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integers, headers, sized Bytes, final @rest Bytes, @count integers or @length records",field.span);
+                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integers, byte arrays, headers, sized Bytes, final @rest Bytes, @count integers or @length records",field.span);
                 };
                 if (opt.uleb128 || opt.prefix_int || opt.until ||
                     (opt.rest && (depth || field.type.kind!=TypeKind::Bytes)) || (opt.mask && !opt.when) || !opt.discriminator.empty()) throw unsupported();
                 if (opt.when && (depth || conditions.size()>=(rest?2u:1u) || !segments.empty() || bits%8 ||
                     field.type.type_arguments.size()!=1 || (!field.type.type_arguments.front().is_fixed_integer() &&
-                    !(rest && field.type.type_arguments.front().kind==TypeKind::Named))))
-                    throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected one conditional integer before variable data",field.span);
-                const auto& type=opt.when?field.type.type_arguments.front():field.type;
+                    !field.type.type_arguments.front().is_array() && !(rest && field.type.type_arguments.front().kind==TypeKind::Named))))
+                    throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected a conditional integer or byte array before variable data",field.span);
+                auto type=opt.when?field.type.type_arguments.front():field.type;
+                // Resolve named and computed lengths with the same constant evaluator as HIR.
+                if (type.is_array() && !type.nominal.empty()) {
+                    if (!resolved) resolved=hir::prepare(program,{limits.numeric,limits.nesting}).signatures;
+                    auto ctor=resolved->find(record.name);
+                    if (ctor==resolved->end() || i>=ctor->second.parameters.size()) throw unsupported();
+                    const auto& param=ctor->second.parameters[i];
+                    if (opt.when && param.type_arguments.size()!=1) throw unsupported();
+                    type=opt.when?param.type_arguments.front():param;
+                    if (!type.is_array() || !type.nominal.empty()) throw unsupported();
+                }
                 if (i) { arguments+=", "; raw_arguments+=", "; }
                 const bool present=presence & (1u<<conditions.size());
                 const auto field_start=bits/8;
@@ -184,6 +195,18 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         continue;
                     }
                 } else arguments+=arg;
+                if (type.is_array()) {
+                    if (bits%8 || type.sequence_element()!=Type::natural(8) || type.extent>(SIZE_MAX-bits)/8)
+                        throw unsupported();
+                    auto begin=position(bits/8),raw_begin=raw_position(bits/8);
+                    bits+=std::size_t(type.extent)*8;
+                    checks+="    ensures result["+begin+":"+position(bits/8)+"] == "+arg+".to_bytes()\n";
+                    auto read=input+"["+raw_begin+":"+raw_position(bits/8)+"].to_array("+
+                        std::to_string(type.extent)+").value_or(array.fill(0))";
+                    raw_arguments+=opt.when?"Some("+read+")":read;
+                    if (type.extent) field_end(bits/8);
+                    continue;
+                }
                 if (opt.extended) {
                     const auto& e=*opt.extended;
                     if (depth || extensions.size()>=2 || !conditions.empty() || !segments.empty() ||
@@ -701,7 +724,8 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
 }
 inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,const std::string& identity,
                                                        const std::string& name,frontend::Limits limits) {
-    auto proof=prepare_header_case(program,identity,name,limits,0,0);
+    std::optional<hir::Signatures> resolved;
+    auto proof=prepare_header_case(program,identity,name,limits,0,0,resolved);
     if (!proof || (!proof->conditional && !proof->extensions)) return proof;
     auto prefix=[&](unsigned form,unsigned presence) {
         std::string label;
@@ -715,7 +739,7 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
     for (unsigned form=0;form<cases;++form) {
         for (unsigned presence=0;presence<(1u<<proof->conditional);++presence) {
             if (!form && !presence) continue;
-            auto next=prepare_header_case(program,identity,name,limits,presence,form);
+            auto next=prepare_header_case(program,identity,name,limits,presence,form,resolved);
             proof->widths.insert(next->bytes);
             proof->raw_input=proof->raw_input && next->raw_input;
             for (auto& [target,label]:next->obligations)

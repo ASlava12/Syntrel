@@ -31,6 +31,48 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    arrays = """function exact(borrow data: Bytes) -> Array[UInt[8], 6]:
+    requires data.byte_length() == 6
+    ensures result.to_bytes() == data
+    return data.to_array(6).value_or(array.fill(0))
+
+function test(borrow data: Bytes) -> Bool:
+    ensures result == (data.byte_length() == 6)
+    return data.to_array(6).is_some()
+
+function swapped(a: Array[UInt[8], 6], b: Array[UInt[8], 6]) -> Bytes:
+    ensures result[:6] == a.to_bytes()
+    return b.to_bytes() + a.to_bytes()
+
+function snapshot(borrow data: Bytes) -> Bytes:
+    requires data.byte_length() == 6
+    ensures result == data
+    var a = data.to_array(6).value_or(array.fill(0))
+    val before = a.to_bytes()
+    a[0] = 7
+    return before
+"""
+    for name in ("exact", "test", "snapshot"):
+        check(arrays, name, "PROVED")
+    check(arrays, "swapped", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(arrays.replace("== 6)", "== 5)"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(arrays.replace("return before", "return a.to_bytes()"), "snapshot",
+          "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check("""const WIDTH = 2
+@derive(BinaryHeader)
+struct Test:
+    flags: UInt[8]
+    @when(flags, 1)
+    tag: Option[Array[UInt[8], WIDTH + 1]]
+    empty: Array[UInt[8], 0]
+    @rest
+    rest: Bytes
+""", "Test", "PROVED", "1 or 4 bytes + rest")
+    check("""@derive(BinaryHeader)
+struct Wide:
+    data: Array[UInt[8], 4097]
+""", "Wide", "PROVED", "4097 bytes")
+
     records = (Path(__file__).parent / "fixtures/prove_records.lsyn").read_text()
     for name in ("Batch", "rebuild", "column", "pack"):
         check(records, name, "PROVED")
@@ -1859,9 +1901,9 @@ struct Record:
         check(conditional.replace("flags & 8, 8", test), "Record", "PROVED",
               "conditional presence and arbitrary input bytes")
     check(conditional + "    @when(flags, 1)\n    other: Option[UInt[8]]\n",
-          "Record", "E_PROOF_UNKNOWN", "one conditional integer")
+          "Record", "E_PROOF_UNKNOWN", "conditional integer or byte array")
     check(conditional.replace("    @when", "    @length(flags)\n    data: Bytes\n    @when"),
-          "Record", "E_PROOF_UNKNOWN", "one conditional integer")
+          "Record", "E_PROOF_UNKNOWN", "conditional integer or byte array")
     indexed = """function marker(data: Bytes, other: Bytes) -> UInt[64]:
     requires data.byte_length() >= 2
     requires other.byte_length() >= data.byte_length()

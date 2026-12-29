@@ -1,0 +1,24 @@
+import ethernet
+
+@entry
+function main():
+    val dest: Array[UInt[8], 6] = Array(0, 1, 2, 3, 4, 5)
+    val src: Array[UInt[8], 6] = Array(255, 254, 253, 252, 251, 250)
+    val head = ethernet.Header(dest, src, 0x86dd)
+    val raw = b"\x00\x01\x02\x03\x04\x05\xff\xfe\xfd\xfc\xfb\xfa\x86\xdd"
+    assert ethernet.encode_Header(head) == Some(raw)
+    assert ethernet.scan_Header(b"!" + raw + b"?", 1, 14) == Ok(Some((head, 15)))
+    for cut in range(0 as UInt[64], 14 as UInt[64]):
+        assert ethernet.scan_Header(raw[:cut]) == Ok(None)
+        assert ethernet.scan_Header(raw, 0, cut) == Err(ethernet.HeaderReadError.TooLarge)
+    for i in range(0 as UInt[64], 12 as UInt[64]):
+        val changed = raw[:i] + b"\x80" + raw[i + 1:]
+        var d = dest
+        var s = src
+        if i < 6:
+            d[i] = 128
+        else:
+            s[i - 6] = 128
+        val expected = ethernet.Header(d, s, 0x86dd)
+        assert ethernet.scan_Header(changed) == Ok(Some((expected, 14)))
+        assert ethernet.encode_Header(expected) == Some(changed)

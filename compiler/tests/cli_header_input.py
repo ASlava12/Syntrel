@@ -16,12 +16,12 @@ for source, names in {
     "edge/http/websocket/registry_check": "Tag",
     "protocol/batch": "Reading",
     "protocol/header_bench": "Record",
-    "protocol/header_nested": "Item",
+    "protocol/header_nested": "Item Meta",
     "protocol/read_frames": "Packet",
     "protocol/standards/arp": "Packet",
     "protocol/standards/dhcpv6": "Header RelayHeader",
     "protocol/standards/dns": "Header LabelHead QuestionFields RecordHeader SoaTimes",
-    "protocol/standards/ethernet": "Tag",
+    "protocol/standards/ethernet": "Tag Header",
     "protocol/standards/ipv4": "Header Packet",
     "protocol/standards/ipv6": "Header Packet",
     "protocol/standards/ntp": "Timestamp Header",
@@ -116,7 +116,7 @@ function main():
     settings = Path(work) / "settings.lsyn"
     settings.write_bytes((http2 / "settings.lsyn").read_bytes()
                          + (Path(__file__).parent / "fixtures/header_settings.lsyn").read_bytes())
-    for module in ("ntp.lsyn", "rtcp.lsyn", "ipv4.lsyn"):
+    for module in ("ntp.lsyn", "rtcp.lsyn", "ipv4.lsyn", "ethernet.lsyn"):
         (Path(work) / module).write_bytes((examples / "protocol/standards" / module).read_bytes())
     # The imported alias and an unrelated local Timestamp have different layouts.
     alias = Path(work) / "alias.lsyn"
@@ -138,7 +138,9 @@ struct Wire:
     clocks.write_bytes((Path(__file__).parent / "fixtures/header_clocks.lsyn").read_bytes())
     ip = Path(work) / "ip.lsyn"
     ip.write_bytes((Path(__file__).parent / "fixtures/header_ipv4.lsyn").read_bytes())
-    for case in (src, addresses, conditional, extended, coap, counted, fragments, settings, clocks, ip):
+    mac = Path(work) / "mac.lsyn"
+    mac.write_bytes((Path(__file__).parent / "fixtures/header_ethernet.lsyn").read_bytes())
+    for case in (src, addresses, conditional, extended, coap, counted, fragments, settings, clocks, ip, mac):
         subprocess.run([cli, "build", "-O2", case, app], check=True)
         for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
             subprocess.run(command, check=True)

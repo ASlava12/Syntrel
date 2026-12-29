@@ -2265,6 +2265,7 @@ syntrel prove examples/protocol/standards/rtp.lsyn Extension
 ```sh
 syntrel prove examples/edge/http/http2/control.lsyn GoAway
 syntrel prove examples/edge/http/http2/fragments.lsyn HeadersWire
+```
 
 ### Как проверить список записей
 
@@ -2330,7 +2331,23 @@ syntrel prove examples/protocol/standards/ipv4.lsyn Packet
 Первая команда также проверяет, как `scan_frame_Header` отделяет тело
 от следующего пакета. Вторая проверяет [обе зависимости](../implementation.md#проверка-связанных-длин-adr-1002)
 в одной структуре. Для проверки контрольной суммы используйте `read_checked`.
+
+### Как проверить порядок адресов Ethernet
+
+Откройте [заголовок Ethernet](../../examples/protocol/standards/ethernet.lsyn).
+У полей `destination` и `source` одинаковый тип. Если поменять их местами
+и при записи, и при чтении, проверка обратного преобразования пропустит ошибку.
+Поэтому `prove` также [сверяет диапазоны](../implementation.md#проверка-массивов-байтов-adr-1003) с объявлением структуры.
+
+```sh
+syntrel prove examples/protocol/standards/ethernet.lsyn Header
+syntrel prove examples/protocol/header_nested.lsyn Meta
 ```
+
+Для `Header` ожидайте `14 bytes`. Первые шесть байтов содержат адрес
+получателя, следующие шесть — отправителя, последние два — EtherType.
+В `Meta` размер поля `code` задан выражением `WIDTH + 1`. При `WIDTH = 2`
+это три байта, вместе с первым байтом флагов и счётчика — четыре.
 
 ### Как проверить две маски
 
