@@ -338,33 +338,28 @@ assert scan_Packet(data, 2, 4) == Err(PacketReadError.TooLarge)
 | `Err(PacketReadError.BadMagic)` | Полученные байты расходятся с сигнатурой |
 | `Err(PacketReadError.InvalidUtf8(offset))` | В полном текстовом поле найден некорректный UTF-8. Смещение отсчитывается от начала всего буфера |
 
-Для [заголовка KV](../kv/src/wire.lsyn) сигнатура задаётся в самой структуре
+## Потоковый разбор на Syntrel
+
+В [заголовке KV](../kv/src/wire.lsyn) длина задаёт число байтов тела. Объявите её через `@derive(LengthPrefix)`. Для каждого соединения создайте свой декодер. Здесь сигнатура разделена между двумя блоками.
 
 ```lsyn
-@derive(BinaryHeader)
+@derive(LengthPrefix)
 @magic(b"KV1")
 struct Prefix:
     size: UInt[32]
-```
-
-`encode_Prefix(Prefix(2))` даёт `Some(b"KV1\x00\x00\x00\x02")`. Сигнатура входит в лимит и в число прочитанных байтов. Поле `size` здесь обычное число. Лимит следующего за заголовком тела проверяет KV. Для `@length` декодер сам проверяет объявленную длину до ожидания тела.
-
-## Потоковый разбор на Syntrel
-
-Для каждого соединения создайте свой буфер. В этом примере заголовок KV1 разделён между двумя блоками.
-
-```lsyn
-from std import reader
 
 @entry
-function main() -> Result[Unit]:
-    val format = reader.LengthPrefixed(width = 4, max_bytes = 8388608)
-    var decoder = format.tagged(b"KV1")
-    assert decoder.push(b"KV")? == None
-    assert decoder.push(b"1" + format.encode(b"ok")?)? == Some((b"ok", b""))
+function main() -> Result[ExitStatus, ConsoleError]:
+    val packet = frame_Prefix(b"ok", max_bytes = 2).value_or(b"")
+    assert packet == b"KV1\x00\x00\x00\x02ok"
+    var decoder = decoder_Prefix(max_bytes = 2)
+    assert decoder.push(packet[:2]) == Ok(None)
+    assert decoder.push(packet[2:] + b"K") == Ok(Some((b"ok", b"K")))
     assert decoder.is_empty()
-    return Ok(())
+    return Ok(ExitStatus(0))
 ```
+
+`frame_Prefix` вычисляет длину тела. Если она не помещается в поле или превышает `max_bytes`, результат равен `None`. Декодер проверяет тот же лимит сразу после получения длины. Для сравнения, у `scan_Prefix` лимит относится к самому заголовку с сигнатурой. Если нужно отправить заголовок отдельно от тела, `encode_Prefix(Prefix(2))` даёт `Some(b"KV1\x00\x00\x00\x02")`.
 
 Метод `push` возвращает тело без сигнатуры и длины вместе с остатком блока. Метод `push_at` возвращает тело и смещение.
 

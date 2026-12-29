@@ -1,5 +1,5 @@
 # The same T1 packet as telemetry.lsyn, declared entirely in Syntrel.
-@derive(BinaryHeader)
+@derive(LengthPrefix)
 @magic(b"T1")
 struct Envelope:
     size: UInt[32]
@@ -17,11 +17,7 @@ struct Telemetry:
     sample: Bytes
 
 function encode(borrow value: Telemetry) -> Option[Bytes]:
-    val body = encode_Telemetry(value)?
-    if body.byte_length() > 1048576:
-        return None
-    val length = body.byte_length().try_as::[UInt[32]]().ok()?
-    return Some(encode_Envelope(Envelope(length))? + body)
+    return frame_Envelope(encode_Telemetry(value)?, max_bytes = 1048576)
 
 function decode(borrow packet: Bytes) -> Option[Telemetry]:
     val (envelope, start) = read_Envelope(packet)?
@@ -41,6 +37,10 @@ function main() -> Result[ExitStatus, ConsoleError]:
             bytes
         case None:
             return Ok(ExitStatus(1))
+    var frames = decoder_Envelope(max_bytes = 1048576)
+    assert frames.push(packet[:1]) == Ok(None)
+    val (_, start) = read_Envelope(packet).value_or((Envelope(0), 0 as UInt[64]))
+    assert frames.push(packet[1:] + packet) == Ok(Some((packet[start:], packet)))
     assert decode(packet) == Some(reading)
     assert decode(packet + b"x") == None
     stdout.write_bytes(packet)?

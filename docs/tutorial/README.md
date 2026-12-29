@@ -2082,6 +2082,27 @@ assert scan_Label(b"ABCD", max_bytes = 3) == Err(LabelReadError.TooLarge)
 
 Значение `6` указывает, с какой позиции читать следующие данные. Если пакет ещё не пришёл целиком, `scan_Label` вернёт `Ok(None)`. Если поле выходит за заданный бюджет, результатом будет ошибка `TooLarge`. Найти пример с двумя MAC-адресами можно командой `syntrel find "Ethernet II"`.
 
+### Как собрать сообщение из двух частей
+
+Пусть перед данными идут два байта длины, младший байт первым. Объявите одно поле и передайте тело в `frame_Message`. Для чтения создайте декодер один раз на соединение.
+
+```syntrel
+@derive(LengthPrefix)
+struct Message:
+    @little_endian
+    size: UInt[16]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    assert frame_Message(b"abc") == Some(b"\x03\x00abc")
+    var inbox = decoder_Message(max_bytes = 64)
+    assert inbox.push(b"\x03") == Ok(None)
+    assert inbox.push(b"\x00abc") == Ok(Some((b"abc", b"")))
+    return Ok(ExitStatus(0))
+```
+
+Первый вызов сохраняет полученный байт. Второй возвращает тело и пустой остаток. Попробуйте поменять лимит на 2 и последнее ожидание на `assert inbox.push(b"\x00").is_err()`. Для обнаружения ошибки хватает двух байтов длины.
+
 ### Как принять бинарное сообщение по контракту
 
 В [примере CoAP](../../examples/edge/src/coap.lsyn) первые четыре бита задают поле длины, следующие четыре задают размер токена. Возьмите структуру `Field` из примера и опишите расположение полей прямо в Syntrel.

@@ -28,6 +28,57 @@ with tempfile.TemporaryDirectory() as work:
           options=("--list-work-bytes", "262144"))
     modes(Path(__file__).resolve().parent / "fixtures/binary_header.lsyn")
     case = tmp / "case.lsyn"
+    # Independent byte vectors for every supported width and byte order.
+    headers = ["module prefixes\nconst binary_length_reader = 7\n"]
+    checks = ["import prefixes\nfrom std.reader import TaggedError\n@entry\nfunction main() -> Result[ExitStatus, ConsoleError]:"]
+    for width in range(1, 9):
+        for little in (False, True):
+            name = f"Len{width}{'LE' if little else 'BE'}"
+            magic = b'\x00"\n\\\xff' if little else b""
+            signature = r'@magic(b"\x00\"\n\\\xff")' + "\n" if magic else ""
+            order = "    @little_endian\n" if little else ""
+            headers.append(f"@derive(LengthPrefix)\n{signature}public struct {name}:\n"
+                           f"{order}    count: UInt[{width * 8}]\n")
+            raw = magic + (3).to_bytes(width, "little" if little else "big")
+            vector = "".join(f"\\x{b:02x}" for b in raw)
+            checks.append(f'''
+    val header{name} = b"{vector}"
+    assert prefixes.encode_{name}(prefixes.{name}(3)) == Some(header{name})
+    var d{name} = prefixes.decoder_{name}(max_bytes = 3)
+    val packet{name} = header{name} + b"abc"
+    assert prefixes.frame_{name}(b"abc", 3) == Some(packet{name})
+    assert prefixes.frame_{name}(b"abc", 2) == None
+    for split in range(0 as UInt[64], packet{name}.byte_length()):
+        assert d{name}.push(packet{name}[:split]) == Ok(None)
+        assert d{name}.push(packet{name}[split:] + b"x") == Ok(Some((b"abc", b"x")))
+        assert d{name}.is_empty()
+    var small{name} = prefixes.decoder_{name}(2)
+    assert small{name}.push(header{name}) == Err(TaggedError.TooLong)
+    assert small{name}.is_empty()''')
+    checks.append(r"""
+    var bounded = prefixes.decoder_Len8BE(12)
+    assert bounded.push(b"\xff\xff\xff\xff\xff\xff\xff\xff") == Err(TaggedError.TooLong)
+    var tagged = prefixes.decoder_Len8LE()
+    assert tagged.push(b"X") == Err(TaggedError.InvalidMagic)
+    var empty = prefixes.decoder_Len1BE()
+    assert prefixes.frame_Len1BE(b"", 0) == Some(b"\x00")
+    assert empty.push(b"\x00") == Ok(Some((b"", b"")))
+    var body = b"x"
+    for i in range(0, 8):
+        body = body + body
+    assert prefixes.frame_Len1BE(body[:255]) == Some(b"\xff" + body[:255])
+    assert prefixes.frame_Len1BE(body) == None""")
+    checks.append("    return Ok(ExitStatus(0))\n")
+    (tmp / "prefixes.lsyn").write_text("\n".join(headers))
+    case.write_text("\n".join(checks))
+    modes(case)
+
+    for fields in ["n: Int[32]", "n: UInt[7]", "n: UInt[72]", "n: UInt[32]\n    m: UInt[8]",
+                   "@uleb128\n    n: UInt[32]", "@prefix_int\n    n: UInt[32]", "n: Bytes"]:
+        case.write_text(f"@derive(LengthPrefix)\nstruct Bad:\n    {fields}\n")
+        result = subprocess.run([cli, "check", case], capture_output=True)
+        assert result.returncode and b"E_DERIVE" in result.stderr, (fields, result.stderr)
+
     case.write_text(r'''@derive(BinaryHeader)
 @magic(b"\x00\xff\"\n\\")
 struct Tagged:

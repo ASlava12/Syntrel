@@ -2165,7 +2165,7 @@ public:
             std::size_t index;
             std::vector<HeaderField> options;
             std::optional<std::string> magic;
-            bool exported;
+            bool exported,length_prefix;
         };
         std::vector<PendingHeader> headers;
         bool beginning=true;
@@ -2187,7 +2187,7 @@ public:
             std::optional<Span> entry;
             bool test=false;
             std::optional<std::string> binary_magic;
-            bool binary=false,serialize=false,deserialize=false,strict_deserialize=false,noncopyable=false,resource=false;
+            bool binary=false,length_prefix=false,serialize=false,deserialize=false,strict_deserialize=false,noncopyable=false,resource=false;
             std::optional<hir::LoadPolicy> load;
             auto begin=peek().begin;
             while (take("@")) {
@@ -2213,6 +2213,11 @@ public:
                     require("(");
                     do {
                         auto trait=name();
+                        if (trait.text=="LengthPrefix") {
+                            if (length_prefix) fail("E_DERIVE","duplicate @derive trait",trait);
+                            length_prefix=true;
+                            continue;
+                        }
                         if (trait.text=="BinaryHeader") {
                             if (binary) fail("E_DERIVE","duplicate @derive trait",trait);
                             binary=true;
@@ -2253,6 +2258,7 @@ public:
                 if (exported) unit->exported.insert(def.name);
                 declarations.push_back(std::move(def));
             };
+            binary |= length_prefix;
             if (binary_magic && !binary) fail("E_DERIVE","@magic requires @derive(BinaryHeader)",peek());
             if ((binary || serialize || deserialize) && !at("struct")) fail("E_DERIVE","@derive requires a structure",peek());
             if (resource && !at("struct")) fail("E_ATTRIBUTE","@resource requires a structure",peek());
@@ -2282,7 +2288,7 @@ public:
                 decl.strict_deserialize=strict_deserialize;
                 decl.noncopyable=noncopyable || resource;
                 decl.resource=resource;
-                if (binary) headers.push_back({out.structures.size(),std::move(options),std::move(binary_magic),exported});
+                if (binary) headers.push_back({out.structures.size(),std::move(options),std::move(binary_magic),exported,length_prefix});
                 append(out.structures,std::move(decl));
             }
             else if (at("enum")) append(out.enums,enumeration());
@@ -2320,7 +2326,7 @@ public:
         if (unit && !headers.empty()) for (const auto& import:unit->imports)
             if (import.member) selected.emplace(import.local.text,import);
         std::unordered_set<std::string_view> source_names;
-        if (!selected.empty()) for (const auto& token:tokens_)
+        if (!headers.empty()) for (const auto& token:tokens_)
             if (token.kind==Kind::Name) source_names.insert(token.text);
         std::map<std::string,std::string,std::less<>> qualifiers;
         for (auto& pending:headers) {
@@ -2336,7 +2342,15 @@ public:
                 if (added) unit->imports.push_back({import.module,{}, {q->second,import.local.span}});
                 return key+"."+import.member->text;
             };
-            auto source=binary_header_source(decl,pending.options,pending.magic,out.enums,resolve);
+            std::string reader;
+            if (pending.length_prefix) {
+                if (!unit) throw Diagnostic("E_DERIVE","LengthPrefix requires module resolution",decl.span);
+                reader="binary_length_reader";
+                while (source_names.contains(reader)) reader+="_";
+                auto [q,added]=qualifiers.emplace(reader,"<length-prefix>");
+                if (added) unit->imports.push_back({{"std.reader",decl.span},{},{q->second,decl.span}});
+            }
+            auto source=binary_header_source(decl,pending.options,pending.magic,out.enums,resolve,reader);
             hir::Program generated;
             Parser parser(source,file_,limits_);
             // Use the declaring module for name lookup and anchor generated

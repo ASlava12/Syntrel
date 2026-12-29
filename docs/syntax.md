@@ -1718,6 +1718,11 @@ function test_process():
 
 [`@derive(BinaryHeader)`](../examples/protocol/README.md) добавляет для структуры `T` функции `read_T(borrow data: Bytes) -> Option[(T, UInt[64])]` и `encode_T(borrow value: T) -> Option[Bytes]` с той же видимостью. Порядок полей определяет двоичную раскладку. Атрибуты `@little_endian`, `@when(field, value)` и `@length(UInt[N])` задают порядок байтов, условное присутствие целого и ширину длины текста или байтов соответственно (ADR 747).
 
+[`@derive(LengthPrefix)`](../examples/protocol/README.md#потоковый-разбор-на-syntrel) включает `BinaryHeader` и требует ровно одно обязательное поле `UInt[N]` фиксированной ширины от одного до восьми целых байтов. Допустимы `@magic` у структуры и `@little_endian` у поля. Компилятор добавляет с видимостью структуры `T` две функции.
+
+* `frame_T(borrow payload: Bytes, max_bytes: UInt[64] = ~0) -> Option[Bytes]` возвращает заголовок вместе с телом или `None`, если тело длиннее лимита либо длина не помещается в поле.
+* `decoder_T(max_bytes: UInt[64] = ~0) -> std.reader.TaggedLengthBuffer` создаёт независимый потоковый декодер. Его ошибки — `TaggedError.InvalidMagic` и `TaggedError.TooLong`. Обе функции измеряют только тело в байтах. Для сетевого ввода передавайте лимит приложения явно.
+
 [Массив байтов](implementation.md#массивы-байтов-в-binaryheader-adr-847) объявляется непосредственно как `Array[UInt[8], N]` на границе байта. При `@when` используйте `Option[Array[UInt[8], N]]`. В кодировке нет префикса длины, порядок байтов сохраняется. Атрибуты `@length`, `@count`, `@rest` и `@little_endian` к такому полю неприменимы.
 
 Для той же структуры доступны `scan_T(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64] = ~0) -> Result[Option[(T, UInt[64])], TReadError]` и тип ошибок `TReadError`. Позиция продолжения и смещение ошибки UTF-8 абсолютные. Необязательный атрибут структуры `@magic(b"KV1")` задаёт непустую последовательность байтов перед первым полем. Подробнее в [примерах чтения](../examples/protocol/README.md#чтение-из-общего-буфера) (ADR 748).

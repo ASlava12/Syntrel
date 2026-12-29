@@ -45,7 +45,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                                         const std::vector<HeaderField>& options,
                                         const std::optional<std::string>& magic,
                                         const std::vector<hir::EnumDefinition>& enums,
-                                        const auto& resolve) {
+                                        const auto& resolve,const std::string& reader) {
     if (decl.fields.empty() || !decl.generic_parameters.empty() || !decl.invariants.empty() || decl.noncopyable)
         throw Diagnostic("E_DERIVE","BinaryHeader requires a nonempty plain structure",decl.span);
     decl.binary_layout={"binary_header"};
@@ -95,6 +95,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         extensions.clear();
         free=8;
     };
+    std::string signature="b\"\"";
     if (magic) {
         // Re-encode the decoded bytes. Quotes, newlines and NUL are data.
         constexpr char hex[]="0123456789abcdef";
@@ -106,6 +107,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         }
         literal+='"';
         decl.binary_layout.push_back("magic "+literal);
+        signature=literal;
         part(literal);
         auto width=std::to_string(magic->size());
         budget(width,"    ");
@@ -115,6 +117,23 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
               "        return Err("+error+".BadMagic)\n"
               "    if data[cursor:cursor + "+width+"] != signature:\n        return Err("+error+".BadMagic)\n"
               "    cursor += "+width+"\n";
+    }
+    std::string framing;
+    if (!reader.empty()) {
+        const auto& field=decl.fields.front();
+        const auto& type=field.type;
+        const auto& opt=options.front();
+        if (decl.fields.size()!=1 || type.kind!=TypeKind::Unsigned ||
+            type.overflow!=OverflowPolicy::Checked || !type.bits || type.bits>64 || type.bits%8 ||
+            opt.extended || opt.uleb128 || opt.prefix_int)
+            throw Diagnostic("E_DERIVE","LengthPrefix requires one fixed-width UInt field of 1 to 8 whole bytes",field.span);
+        const auto width=std::to_string(type.bits/8);
+        framing="function decoder_"+name+"(max_bytes: UInt[64] = ~0) -> "+reader+".TaggedLengthBuffer:\n"
+              "    return "+reader+".LengthPrefixed("+width+", max_bytes, "+(opt.little?"true":"false")+").tagged("+signature+")\n";
+        framing+="function frame_"+name+"(borrow payload: Bytes, max_bytes: UInt[64] = ~0) -> Option[Bytes]:\n"
+                 "    if payload.byte_length() > max_bytes:\n        return None\n"
+                 "    val count = payload.byte_length().try_as::["+type.display()+"]().ok()?\n"
+                 "    return Some(encode_"+name+"("+name+"(count))? + payload)\n";
     }
     for (std::size_t i=0;i<decl.fields.size();++i) {
         const auto& f=decl.fields[i];
@@ -647,6 +666,6 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
     const std::string arguments=decl.binary_rest?"data, 0, data.byte_length()":"data";
     read+="function read_"+name+"(borrow data: Bytes) -> "+output+":\n"
           "    return scan_"+name+"("+arguments+").ok()?\n";
-    return read+write+"    return Some(b\"\".join(["+parts+"]))\n";
+    return read+framing+write+"    return Some(b\"\".join(["+parts+"]))\n";
 }
 } // namespace lang::frontend

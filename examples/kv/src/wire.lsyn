@@ -1,10 +1,10 @@
 module wire
-from std.reader import LengthPrefixed, TaggedLengthBuffer, TaggedError
+from std.reader import TaggedLengthBuffer, TaggedError
 
 public const HEADER: UInt[64] = 7
 public const LIMIT: UInt[64] = 8388608
 
-@derive(BinaryHeader)
+@derive(LengthPrefix)
 @magic(b"KV1")
 struct Prefix:
     size: UInt[32]
@@ -29,12 +29,12 @@ public enum Fault:
     Invalid
     TooLarge
 
-function framing(limit: UInt[64]) -> LengthPrefixed:
+function framing(limit: UInt[64]) -> TaggedLengthBuffer:
     val cap = if limit < LIMIT:
         limit
     else:
         LIMIT
-    return LengthPrefixed(4, cap)
+    return decoder_Prefix(cap)
 
 function frame_fault(reason: TaggedError) -> Fault:
     match reason:
@@ -45,7 +45,7 @@ function frame_fault(reason: TaggedError) -> Fault:
 
 public struct Decoder:
     limit: UInt[64] = LIMIT
-    module var frames: TaggedLengthBuffer = framing(limit).tagged(b"KV1")
+    module var frames: TaggedLengthBuffer = framing(limit)
 
 extend Decoder:
     function push(inout self: Self, chunk: Bytes) -> Result[Option[(Bytes, Bytes)], Fault]:

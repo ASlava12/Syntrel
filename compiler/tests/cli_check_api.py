@@ -440,6 +440,17 @@ public struct Tag:
     compare(bounded, bounded.replace("LIMIT = 2", "LIMIT = 1 + 1"), 0)
     compare(bounded, bounded.replace("LIMIT = 2", "LIMIT = 3"), 4, "changed struct invariants")
 
+    prefix = '''module sensor
+@derive(LengthPrefix)
+@magic(b"XY")
+public struct Prefix:
+    size: UInt[32]
+'''
+    plain = prefix.replace("LengthPrefix", "BinaryHeader")
+    compare(plain, prefix, 0, "ADD sensor::decoder_Prefix", "ADD sensor::frame_Prefix")
+    compare(prefix, plain, 3, "BREAK sensor::decoder_Prefix", "BREAK sensor::frame_Prefix")
+    compare(prefix, prefix.replace("XY", "YZ"), 4, "REVIEW sensor::Prefix", "serialization")
+
     binary = '''module sensor
 @derive(BinaryHeader)
 @magic(b"T2")
