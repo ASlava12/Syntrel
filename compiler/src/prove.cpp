@@ -899,6 +899,17 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
             }
         }
     }
+    // A nonempty span may require several capacities to move together.
+    // Probe small equal lengths against zero offsets, keeping the same
+    // global replay budget. Five arguments give at most 64 such rows.
+    if (samples.size()>=3 && samples.size()<=5) {
+        for (std::size_t k:{1,2}) for (unsigned mask=1;mask<(1u<<samples.size());++mask) {
+            Row row(samples.size());
+            for (std::size_t j=0;j<samples.size();++j)
+                if ((mask&(1u<<j)) && k<samples[j].size()) row[j]=k;
+            if (!attempt(row)) return;
+        }
+    }
     for (std::size_t a=0;a<samples.size();++a) for (std::size_t b=a+1;b<samples.size();++b) {
         Row row(samples.size());
         for (row[a]=1;row[a]<samples[a].size();++row[a])

@@ -1130,6 +1130,41 @@ end -= 1
 `18446744073709551615`.
 [Как проверяются границы машинных целых](../implementation.md#границы-машинных-целых-при-индукции-adr-939).
 
+### Как проверить две позиции в одном цикле
+
+Сохраните функцию в `transfer.lsyn`. Она моделирует продвижение позиций
+чтения и записи на `size` байтов. Числа `available` и `capacity` задают
+пределы двух буферов. Функция проверяет арифметику позиций без доступа
+к памяти.
+
+```text
+function transfer(src: UInt[64], dst: UInt[64], size: UInt[64], available: UInt[64], capacity: UInt[64]) -> UInt[64]:
+    requires src <= available
+    requires dst <= capacity
+    requires size <= available - src
+    requires size <= capacity - dst
+    ensures result == dst + size
+    var read_pos = src
+    var write_pos = dst
+    for i in range(size):
+        assert read_pos < available
+        assert write_pos < capacity
+        read_pos += 1
+        write_pos += 1
+    return write_pos
+```
+
+Запустите `syntrel prove transfer.lsyn transfer`. Первые два предусловия
+гарантируют безопасное вычитание. Следующие два ограничивают длину.
+Перед каждым шагом обе позиции должны быть строго меньше своих пределов.
+После последнего шага позиция может совпасть с пределом.
+
+Замените `read_pos += 1` на `read_pos += 2` и повторите проверку.
+Команда найдёт вход `(0, 0, 2, 2, 2)`. При втором чтении позиция уже
+равна двум. Воспроизведите ошибку командой
+`syntrel run transfer.lsyn transfer 0 0 2 2 2` и верните прежний шаг.
+[Как учитываются несколько ограничений](../implementation.md#совместная-проверка-линейных-условий-adr-940).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

@@ -459,6 +459,94 @@ function count(n: UInt[32]) -> UInt[32]:
     check(advance.replace("end += 1", "end += 2\n        end -= 1"),
           "advance", "E_COUNTEREXAMPLE", "E_OVERFLOW")
 
+    # Both cursors advance by size, but are bounded by different inputs.
+    transfer = """function transfer(src: UInt[64], dst: UInt[64], size: UInt[64], available: UInt[64], capacity: UInt[64]) -> UInt[64]:
+    requires src <= available
+    requires dst <= capacity
+    requires size <= available - src
+    requires size <= capacity - dst
+    ensures result == dst + size
+    var read_pos = src
+    var write_pos = dst
+    for i in range(size):
+        assert read_pos < available
+        assert write_pos < capacity
+        read_pos += 1
+        write_pos += 1
+    return write_pos
+"""
+    for t in ("UInt[17]", "UInt[32]", "UInt[64]", "UInt[128]"):
+        check(transfer.replace("UInt[64]", t), "transfer", "PROVED", induction)
+    check(transfer.replace("    requires size <= available - src\n", ""),
+          "transfer", "E_COUNTEREXAMPLE", "(1, 0, 1, 1, 1): E_ASSERT")
+    check(transfer.replace("    requires size <= capacity - dst\n", ""),
+          "transfer", "E_COUNTEREXAMPLE", "(0, 1, 1, 1, 1): E_ASSERT")
+    for guard in ("src <= available", "dst <= capacity"):
+        check(transfer.replace("    requires " + guard + "\n", ""),
+              "transfer", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    check(transfer.replace("    ensures", "    requires size >= 2\n    ensures"),
+          "transfer", "PROVED", induction)
+    check(transfer.replace("    ensures", "    requires size >= 2\n    requires dst == capacity\n    ensures"),
+          "transfer", "E_PROOF_UNKNOWN")
+    check(transfer.replace("read_pos += 1", "read_pos += 2"),
+          "transfer", "E_COUNTEREXAMPLE", "E_ASSERT")
+    cascade = """function end_pos(offset: UInt[64], size: UInt[64], mid: UInt[64], trailer: UInt[64], cap: UInt[64]) -> UInt[64]:
+    requires offset <= mid
+    requires size <= mid - offset
+    requires trailer <= cap
+    requires mid <= cap - trailer
+    ensures result == offset + size
+    ensures result + trailer <= cap
+    var pos = offset
+    for i in range(size):
+        assert pos + trailer < cap
+        pos += 1
+    return pos
+"""
+    check(cascade, "end_pos", "PROVED", induction)
+    check(cascade.replace("    requires mid <= cap - trailer\n", ""),
+          "end_pos", "E_COUNTEREXAMPLE")
+    check(cascade.replace("pos + trailer < cap", "pos + trailer + 1 < cap"),
+          "end_pos", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(cascade.replace("    requires trailer <= cap\n", ""),
+          "end_pos", "E_COUNTEREXAMPLE", "E_OVERFLOW")
+    rounded = """function repeat(n: Int, x: Int, y: Int) -> Int:
+    requires n >= 0
+    requires 2 * x - y >= 1
+    requires y >= 0
+    ensures result == n * x
+    var acc = 0
+    for i in range(n):
+        assert x >= 1
+        acc += x
+    return acc
+"""
+    check(rounded, "repeat", "PROVED", induction)
+    check(rounded.replace("2 * x - y >= 1", "2 * x - y >= 0"),
+          "repeat", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(rounded.replace("2 * x - y >= 1", "2 * x - y >= 1 and 2 * x - y <= 1")
+          .replace("assert x >= 1", "assert 2 * x - y == 1"), "repeat", "PROVED", induction)
+    # A rational point (x = 1/2) is not a legal integer input. A
+    # contradictory disjunct may be skipped only with a proof of emptiness.
+    impossible = "2 * x >= 1 and 2 * x <= 1"
+    check(rounded.replace("2 * x - y >= 1", impossible).replace("        assert x >= 1\n", ""),
+          "repeat", "E_PROOF_UNKNOWN")
+    check(rounded.replace("2 * x - y >= 1", f"({impossible}) or x >= 1"),
+          "repeat", "PROVED", induction)
+    check(rounded.replace("2 * x - y >= 1", f"({impossible}) or x >= 0"),
+          "repeat", "E_COUNTEREXAMPLE", "E_ASSERT")
+    # Reconstruction may fail for nonunit pivots. Never exclude the
+    # entire path just because the first chosen coordinates do not fit.
+    check(rounded.replace("2 * x - y >= 1", "2 * x - 3 * y == 1")
+          .replace("assert x >= 1", "assert x < 2"), "repeat", "E_COUNTEREXAMPLE", "E_ASSERT")
+
+    # At y = 0 there is no integral x. Restoring y = 1 gives x = 2.
+    check(rounded.replace("2 * x - y >= 1", "2 * x - 3 * y == 1"),
+          "repeat", "PROVED", induction)
+    check(rounded.replace("2 * x - y >= 1", "x + 2 * y >= 0")
+          .replace("requires y >= 0", "requires 2 * x - y >= 5\n    requires 2 * x + y <= 5")
+          .replace("assert x >= 1", "assert y <= 0"), "repeat", "PROVED", induction)
+
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
     requires low >= 0

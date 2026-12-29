@@ -70,6 +70,187 @@ struct Ring {
     }
 };
 
+// A row means p >= 0. Positive combinations and integral rounding
+// preserve every integer solution. A negative constant proves
+// inconsistency. Surviving projection alone never proves feasibility.
+class LinearSystem {
+    using Rows=std::vector<Poly>;
+    using Point=std::map<unsigned,Int>;
+    Ring& ring;
+    static Int coefficient(const Poly& p,unsigned id) {
+        auto it=p.find({id});
+        return it==p.end()?Int(width,0):it->second;
+    }
+    void charge() {
+        need(ring.fuel);
+        --ring.fuel;
+    }
+    static Int product(const Int& a,const Int& b) {
+        bool overflow=false;
+        auto out=a.smul_ov(b,overflow);
+        need(!overflow);
+        return out;
+    }
+    // Evaluate the part of a row whose variables have already been
+    // assigned. When reconstructing a coordinate only that one is absent.
+    static Int value(const Poly& p,const Point& point) {
+        Int result(width,0);
+        for (const auto& [key,v]:p) {
+            if (!key.empty() && !point.contains(key.front())) continue;
+            bool overflow=false;
+            result=result.sadd_ov(key.empty()?v:product(v,point.at(key.front())),overflow);
+            need(!overflow);
+        }
+        return result;
+    }
+    static Int floor_div(const Int& x,const Int& positive) {
+        need(positive.isStrictlyPositive());
+        auto q=x.sdiv(positive);
+        if (x.isNegative() && !x.srem(positive).isZero()) --q;
+        return q;
+    }
+    static void normalize(Poly& row) {
+        // If every variable coefficient is divisible by d, the variable
+        // part divided by d is integral. Round the constant down, also
+        // for negative values: 2*x - 1 >= 0 becomes x - 1 >= 0.
+        Int d(width,0);
+        for (const auto& [key,v]:row) if (!key.empty()) {
+            d=llvm::APIntOps::GreatestCommonDivisor(d,v.abs());
+            if (d.isOne()) return;
+        }
+        if (d.isZero()) return;
+        need(d.isStrictlyPositive());
+        for (auto& [key,v]:row) v=key.empty()?floor_div(v,d):v.sdiv(d);
+        if (auto c=row.find({});c!=row.end() && c->second.isZero()) row.erase(c);
+    }
+    struct Elimination {unsigned id;Rows rows;};
+    using History=std::vector<Elimination>;
+    unsigned attempts=256;
+    bool restore(const History& history,std::size_t remaining,Point& point) {
+        if (!remaining) return true;
+        const auto& [id,rows]=history[remaining-1];
+        std::optional<Int> low,high;
+        for (const auto& row:rows) {
+            charge();
+            auto a=coefficient(row,id);
+            auto rest=value(row,point);
+            if (a.isNegative()) {
+                auto bound=floor_div(rest,-a);
+                if (!high || bound.slt(*high)) high=bound;
+            } else {
+                auto q=floor_div(rest,a);
+                need(!q.isMinSignedValue());
+                if (!low || (-q).sgt(*low)) low=-q;
+            }
+        }
+        // Projection can lose divisibility. An empty interval here
+        // rejects only the current choices, never the entire path.
+        if (low && high && !low->sle(*high)) return false;
+        std::vector<Int> candidates;
+        auto offer=[&](const Int& x) {
+            if ((low && x.slt(*low)) || (high && x.sgt(*high))) return;
+            if (std::find(candidates.begin(),candidates.end(),x)==candidates.end())
+                candidates.push_back(x);
+        };
+        offer(Int(width,0));
+        if (low) offer(*low);
+        if (high) offer(*high);
+        offer(Int(width,1));
+        offer(Int(width,-1,true));
+        for (const auto& x:candidates) {
+            need(attempts);
+            --attempts;
+            point.emplace(id,x);
+            if (restore(history,remaining-1,point)) return true;
+            point.erase(id);
+        }
+        return false;
+    }
+    bool project(const Rows& rows,History* history) {
+        // Unit coefficients keep integral endpoints. Prefer them before
+        // minimizing the number of lower/upper pairs.
+        struct Costs {unsigned lower=0,upper=0;bool nonunit=false;};
+        std::map<unsigned,Costs> counts;
+        for (const auto& p:rows) {
+            charge();
+            if (p.size()==1 && p.begin()->first.empty() && p.begin()->second.isNegative()) return false;
+            for (const auto& [key,v]:p) if (!key.empty()) {
+                need(key.size()==1);
+                auto& cost=counts[key.front()];
+                if (v.isNegative()) ++cost.upper;
+                else ++cost.lower;
+                cost.nonunit|=!v.abs().isOne();
+            }
+        }
+        if (counts.empty()) return true;
+        auto cost=[](const auto& item){
+            const auto& c=item.second;
+            return std::pair{c.nonunit,c.lower*c.upper};
+        };
+        auto id=std::min_element(counts.begin(),counts.end(),[&](const auto& a,const auto& b){
+            return cost(a)<cost(b);
+        })->first;
+        Rows next;
+        std::vector<const Poly*> lower,upper;
+        for (const auto& p:rows) {
+            auto a=coefficient(p,id);
+            if (a.isZero()) next.push_back(p);
+            else (a.isNegative()?upper:lower).push_back(&p);
+        }
+        for (auto lo:lower) for (auto hi:upper) {
+            charge();
+            auto a=coefficient(*lo,id),b=-coefficient(*hi,id);
+            need(b.isStrictlyPositive());
+            auto d=llvm::APIntOps::GreatestCommonDivisor(a,b);
+            a=a.udiv(d);
+            b=b.udiv(d);
+            Poly joined;
+            for (const auto& [key,v]:*lo) ring.accumulate(joined,key,product(b,v));
+            for (const auto& [key,v]:*hi) ring.accumulate(joined,key,product(a,v));
+            need(!joined.contains({id}));
+            normalize(joined);
+            if (nonnegative_constant(joined)) continue;
+            if (joined.size()==1 && joined.begin()->first.empty()) return false;
+            if (std::find(next.begin(),next.end(),joined)==next.end()) {
+                need(next.size()<256);
+                next.push_back(std::move(joined));
+            }
+        }
+        if (history) {
+            auto& step=history->emplace_back(Elimination{id,{}});
+            for (auto p:lower) step.rows.push_back(*p);
+            for (auto p:upper) step.rows.push_back(*p);
+        }
+        return project(next,history);
+    }
+public:
+    explicit LinearSystem(Ring& r):ring(r) {}
+    bool witness(const Rows& rows) {
+        Point point;
+        auto reduced=rows;
+        for (auto& row:reduced) normalize(row);
+        History history;
+        if (!project(reduced,&history)) return false;
+        need(restore(history,history.size(),point));
+        // Coordinates that disappeared from one-sided bounds were free
+        // and treated as zero in restore. Check all original rows again.
+        for (const auto& row:rows) need(!value(row,point).isNegative());
+        return true;
+    }
+    bool implies(Rows rows,const Rows& extra,const Poly& goal) {
+        rows.insert(rows.end(),extra.begin(),extra.end());
+        // The stored coefficients are integers. A strictly negative
+        // encoded value is at most -1, even for half-integral forms.
+        auto violation=ring.sub({},goal);
+        ring.accumulate(violation,{},Int(width,1),true);
+        rows.push_back(std::move(violation));
+        for (const auto& row:rows) for (const auto& [key,v]:row)
+            if (key.size()>1) return false;
+        for (auto& row:rows) normalize(row);
+        return !project(rows,nullptr);
+    }
+};
+
 // For x - y + c >= 0 record the edge x -> y of length c, using node
 // zero for the integer constant zero. All weights are doubled, as in Poly.
 // With no negative cycle the shortest distances from a fresh source,
@@ -115,7 +296,8 @@ class Bounds {
         return !result.isNegative();
     }
 public:
-    std::optional<Poly> single;
+    std::vector<Poly> constraints;
+    std::vector<Poly> affine;
     bool implies(const Poly& p) const {
         if (nonnegative_constant(p)) return true;
         if (auto edge=difference(p)) {
@@ -131,55 +313,20 @@ public:
             return negative?n:-n;
         });
     }
-    void require_witness() const {
-        // With just one nonconstant affine constraint over free Int
-        // inputs, a coefficient of either sign suffices. With additional
-        // bounds, test an actual integer solution of the difference graph.
-        if (!single || paths.empty()) return;
-        std::map<unsigned,Int> potential;
-        for (const auto& [nodes,length]:paths) {
-            auto& x=potential.try_emplace(nodes.second,width,0).first->second;
-            if (length.slt(x)) x=length;
-        }
-        auto at=[&](unsigned id) {
-            auto it=potential.find(id);
-            return it==potential.end()?Int(width,0):it->second.ashr(1);
-        };
-        auto origin=at(0);
-        auto witness=[&](unsigned id) {return sum(at(id),-origin);};
-        if (evaluate(*single,[&](unsigned id,bool)->std::optional<Int> {return witness(id);})) return;
-
-        // A feasible size may require a larger capacity than the first
-        // witness uses. Try favorable endpoints, then recheck every edge:
-        // independently attainable extrema may be incompatible.
-        std::map<unsigned,Int> chosen;
-        for (const auto& [key,v]:*single) if (!key.empty()) {
-            auto id=key.front()+1;
-            auto it=paths.find(v.isNegative()?std::pair{id,0u}:std::pair{0u,id});
-            if (it==paths.end()) continue;
-            auto endpoint=it->second.ashr(1);
-            chosen.emplace(id,v.isNegative()?-endpoint:endpoint);
-        }
-        auto candidate=[&](unsigned id) {
-            auto it=chosen.find(id);
-            return it==chosen.end()?witness(id):it->second;
-        };
-        for (const auto& [nodes,length]:paths) {
-            bool overflow=false;
-            auto delta=candidate(nodes.second).ssub_ov(candidate(nodes.first),overflow);
-            need(!overflow && delta.sle(length.ashr(1)));
-        }
-        need(evaluate(*single,[&](unsigned id,bool)->std::optional<Int> {return candidate(id);}));
+    bool feasible(Ring& ring) const {
+        if (affine.empty()) return true; // Difference graph checked on insertion.
+        if (affine.size()==1 && paths.empty()) return true; // A nonconstant inequality on free inputs.
+        return LinearSystem(ring).witness(constraints);
     }
     void assume(const Poly& p,unsigned& fuel) {
         if (implies(p)) return;
         if (p.size()==1 && p.begin()->first.empty()) throw Excluded{};
-        if (single && *single==p) return;
+        if (std::find(affine.begin(),affine.end(),p)!=affine.end()) return;
+        constraints.push_back(p);
         auto edge=difference(p);
         if (!edge) {
-            need(!single);
             for (const auto& [key,v]:p) need(key.size()<=1);
-            single=p;
+            affine.push_back(p);
             return;
         }
         const auto& [x,y,c]=*edge;
@@ -278,17 +425,20 @@ class Induction:Ring {
     bool nonnegative(const Poly& goal,Phase phase,const Symbol* guard) {
         if (bounds.implies(goal)) return true;
         std::vector<Poly> facts;
-        if (bounds.single) facts.push_back(*bounds.single);
         if (phase==Phase::Body || phase==Phase::Header)
             facts.push_back(variable(fn.parameters.size()));
         if (guard) facts.push_back(sub(distance(*guard),number(1)));
-        for (unsigned mask=1;mask<(1u<<facts.size());++mask) {
+        // Try each input inequality against the two local facts before
+        // invoking projection. Never enumerate subsets of input clauses.
+        for (unsigned mask=0;mask<(1u<<facts.size());++mask) {
             auto rest=goal;
             for (std::size_t i=0;i<facts.size();++i)
                 if (mask&(1u<<i)) rest=sub(std::move(rest),facts[i]);
-            if (bounds.implies(rest)) return true;
+            if (mask && bounds.implies(rest)) return true;
+            for (const auto& row:bounds.affine)
+                if (bounds.implies(sub(rest,row))) return true;
         }
-        return false;
+        return !bounds.affine.empty() && LinearSystem(*this).implies(bounds.constraints,facts,goal);
     }
     Symbol arithmetic(const Type& type,Poly result,Phase phase,const Symbol* guard) {
         if (!type.is_big_integer()) {
@@ -300,7 +450,8 @@ class Induction:Ring {
     }
     bool decide(const Symbol& test,Phase phase,const Symbol* guard) {
         if (test.kind==Kind::Equality || test.kind==Kind::NotEqual) {
-            if (test.value.empty() || (bounds.implies(test.value) && bounds.implies(sub({},test.value))))
+            if (test.value.empty() || (nonnegative(test.value,phase,guard) &&
+                                      nonnegative(sub({},test.value),phase,guard)))
                 return test.kind==Kind::Equality;
             need(nonnegative(sub(test.value,number(1)),phase,guard) ||
                  nonnegative(sub(number(-1),test.value),phase,guard));
@@ -417,7 +568,6 @@ class Induction:Ring {
     }
 
     void loop(const Block& header,const State& start) {
-        bounds.require_witness();
         const auto& body=fn.blocks[header.exit.edges[0].target];
         const auto& done=fn.blocks[header.exit.edges[1].target];
         const auto& exit=jump(done);
@@ -510,6 +660,7 @@ class Induction:Ring {
         if (!offset && exit.kind==ExitKind::Branch) {
             const auto& body=fn.blocks[exit.edges[0].target];
             if (body.exit.kind==ExitKind::Jump && body.exit.edges[0].target==id) {
+                if (!bounds.feasible(*this)) return false;
                 loop(block,state);
                 return true;
             }
