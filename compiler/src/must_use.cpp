@@ -133,12 +133,25 @@ std::optional<Obligation> place(const Expression& e) {
         if (auto p=place(e.args[0])) { p->second.push_back(*e.index); return p; }
     return {};
 }
+// Consume a fresh high bit for each independent choice. A run that
+// reads only a prefix covers all suffixes, so skip them together.
+struct Replay {
+    static constexpr unsigned limit=8;
+    unsigned bits;
+    unsigned stride=limit;
+    void split(State& state,LocalId id) {
+        if (stride==1) return; // leave all further values unconstrained
+        stride>>=1;
+        state.assume(id,(bits&stride)!=0);
+    }
+};
 class Checker {
     compiler_stack::Guard stack_;
     const ResolvedFunction& fn_;
     const Signatures& dependencies_;
     bool closing_;
-    bool replay_;
+    Replay* replay_;
+    bool split_writes_=false;
     bool resource(const Type& type) const {
         if (type.kind!=TypeKind::Struct) return false;
         auto found=dependencies_.find(noncopyable_key(type.nominal));
@@ -655,14 +668,16 @@ class Checker {
             // value conservatively carries a fresh pending obligation.
             for (std::size_t i=0;i<e.args.size();++i) if (e.mode(i)==ParameterMode::Inout) {
                 const auto& arg=e.args[i];
-                if (arg.kind==ExprKind::Name && arg.local && arg.type==Type::boolean())
+                if (arg.kind==ExprKind::Name && arg.local && arg.type==Type::boolean()) {
                     state.forget(*arg.local);
+                    if (snapshot && copy->destination==i) state.assume(*arg.local,*snapshot);
+                    else if (split_writes_ && !cleanup_nesting_) replay_->split(state,*arg.local);
+                }
                 if (!arg.type.contains_result()) continue;
                 auto p=place(e.args[i]);
                 if (!p) throw Diagnostic("E_MUST_USE","inout Result place is not statically trackable",e.args[i].span);
                 add(state,p->first,e.args[i].type,p->second);
             }
-            if (snapshot) state.assume(*e.args[copy->destination].local,*snapshot);
             fresh(e,consume);return;
         }
         case ExprKind::TaskScope:
@@ -952,6 +967,9 @@ class Checker {
             return out;
         }
         case StmtKind::For: {
+            // Fixed-point evaluation can represent many dynamic writes,
+            // including the next pull. Never assign one bit to all of them.
+            llvm::SaveAndRestore repeat(split_writes_,false);
             const auto& source=s.expressions[0];
             if (owns(source.type))
                 throw Diagnostic("E_RESOURCE","a resource cannot be consumed implicitly as an iterator",s.span);
@@ -1001,6 +1019,7 @@ class Checker {
             }
         }
         case StmtKind::While: {
+            llvm::SaveAndRestore repeat(split_writes_,false); // includes the guard
             // Least fixed point of possible pending obligations at the loop
             // header, including zero iterations and all continue edges.
             auto header=loop_header(s,state);
@@ -1040,9 +1059,9 @@ class Checker {
         }
     }
 public:
-    Checker(const ResolvedFunction& fn,const Signatures& dependencies,bool closing,bool replay=false)
+    Checker(const ResolvedFunction& fn,const Signatures& dependencies,bool closing,Replay* replay=nullptr)
         :fn_(fn),dependencies_(dependencies),closing_(closing),replay_(replay) {}
-    void run(const std::vector<LocalId>& inputs={},unsigned bits=0) {
+    void run() {
         // A named entry may return Err directly, without using ?.
         const auto& result=fn_.signature.result;
         if (fn_.entry_attribute && !fn_.imported_entry && result.is_result() && owns(result.type_arguments[1]))
@@ -1059,10 +1078,10 @@ public:
         State initial;
         for (LocalId i=0;i<fn_.signature.parameters.size();++i)
             if (fn_.signature.mode(i)!=ParameterMode::Borrow) add(initial,i);
-        // Seed only at entry. Ordinary writes, including inout, still kill facts.
-        for (auto id:inputs) {
-            initial.assume(id,bits&1u);
-            bits>>=1;
+        if (replay_) {
+            for (LocalId i=0;i<fn_.signature.parameters.size();++i)
+                if (fn_.locals.at(i).type==Type::boolean()) replay_->split(initial,i);
+            split_writes_=true;
         }
         if (closing_) {
             // The implementation discharges the receiver itself. Independent
@@ -1092,15 +1111,14 @@ void check_must_use(const ResolvedFunction& fn,const Signatures& dependencies,bo
         // valuations, leaving all other inputs unconstrained. Each run has
         // independent loop and cleanup state. Keep the original diagnostic
         // if even one valuation fails.
-        std::vector<LocalId> inputs;
-        for (LocalId i=0;i<fn.signature.parameters.size() && inputs.size()<3;++i)
-            if (fn.locals.at(i).type==Type::boolean()) inputs.push_back(i);
-        // A literal passed to a known setter also works without Bool parameters.
-        if (inputs.empty() && std::none_of(dependencies.begin(),dependencies.end(),
-            [](const auto& dep){return dep.second.bool_copy.has_value();})) throw;
+        if (std::none_of(fn.locals.begin(),fn.locals.end(),
+            [](const auto& local){return local.type==Type::boolean();})) throw;
         try {
-            for (unsigned bits=0;bits<(1u<<inputs.size());++bits)
-                Checker(fn,dependencies,resource_close,true).run(inputs,bits);
+            for (unsigned bits=0;bits<Replay::limit;) {
+                Replay replay{bits};
+                Checker(fn,dependencies,resource_close,&replay).run();
+                bits+=replay.stride;
+            }
             return;
         } catch (const Diagnostic&) {
             // An inconclusive replay cannot override the original failure.

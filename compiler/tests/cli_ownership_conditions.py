@@ -253,6 +253,81 @@ with tempfile.TemporaryDirectory() as work:
 """)
         run(cli, "check", src, error="E_MOVE")
 
+    # Every unknown write is a fresh choice, even to the same binding.
+    # A fourth choice must remain unknown after all three bits are spent.
+    for width in (3, 4):
+        inputs = ", ".join(f"x{i}: Int" for i in range(width))
+        for bits in product((False, True), repeat=width):
+            statements = []
+            terms = []
+            for i, bit in enumerate(bits):
+                statements += [f"write_bit(inout flag, x{i})", f"val seen{i} = flag"]
+                terms.append(("" if bit else "not ") + f"seen{i}")
+            statements += ["if " + " and ".join(terms) + ":",
+                           "    ignore gate(take key)", "ignore key.value"]
+            src.write_text(header + f"""function write_bit(inout flag: Bool, x: Int):
+    flag = x == 1
+
+function bad({inputs}):
+    var flag = false
+    val key = Key(7)
+    """ + "\n    ".join(statements) + "\n")
+            run(cli, "check", src, error="E_MOVE")
+
+    # Short paths spend fewer bits. Only the longest path can fail,
+    # including when the last write executes inside a deferred cleanup.
+    for final in ["""ignore gate(take key)
+            write_bit(inout flag, z)
+            if flag:
+                ignore key.value""", """defer:
+                flip(inout flag)
+                if flag:
+                    ignore key.value
+            ignore gate(take key)"""]:
+        src.write_text(header + flip + f"""function write_bit(inout flag: Bool, x: Int):
+    flag = x == 1
+
+function bad(x: Int, y: Int, z: Int):
+    var flag = false
+    val key = Key(7)
+    write_bit(inout flag, x)
+    if flag:
+        write_bit(inout flag, y)
+        if not flag:
+            {final}
+""")
+        run(cli, "check", src, error="E_MOVE")
+
+    # A guard and loop body can each execute again with a different value.
+    for loop in ["""while again(inout flag):
+        key = Key(7)
+        if flag:
+            ignore gate(take key)
+    if not flag:
+        ignore key.value""", """for step in [true, false]:
+        flip(inout flag)
+        if flag:
+            key = Key(7)
+            ignore gate(take key)
+        if not flag:
+            ignore key.value""", """while true:
+        flip(inout flag)
+        if not flag:
+            break
+        key = Key(7)
+        ignore gate(take key)
+        continue
+    ignore key.value"""]:
+        src.write_text(header + flip + """function again(inout flag: Bool) -> Bool:
+    flip(inout flag)
+    return flag
+
+function bad():
+    var flag = false
+    var key = Key(7)
+    """ + loop + "\n")
+        run(cli, "check", src, error="E_MOVE")
+
     # Compare longer branch sequences with concrete execution on all four
     # inputs. Imprecision is measurable, accepting an unsafe path is a bug.
     guards = {
@@ -298,32 +373,33 @@ with tempfile.TemporaryDirectory() as work:
         assert p.returncode == 0 or (p.returncode == 1 and "error[E_MOVE]" in p.stderr), (program, p)
         return p.returncode == 0
 
-    rng = random.Random(1039)
-    safe = accepted = opaque_safe = opaque_accepted = 0
-    for _ in range(400):
-        steps = [(rng.choice(tuple(guards)), rng.choice(actions)) for _ in range(4)]
-        steps.insert(1, (rng.choice(("a", "b", "a and b")), "ignore gate(take key)"))
-        steps.append((rng.choice(("not a", "not b", "a or b")), "ignore key.value"))
-        unsafe = any(unsafe_path(steps, a, b) for a, b in product((False, True), repeat=2))
-        # Without a callee summary every executed inout can return either bit.
-        count = sum(action == "set_flag(inout a, b)" for _, action in steps)
-        opaque_unsafe = any(unsafe_path(steps, a, b, iter(bits))
-                            for a, b, *bits in product((False, True), repeat=2 + count))
-        assert not unsafe or opaque_unsafe
-        opaque_safe += not opaque_unsafe
-        trial = """function trial(x: Bool, y: Bool):
+    for seed, length, expected, minimum in [(1039, 6, (110, 92), 92), (1042, 12, (74, 66), 64)]:
+        rng = random.Random(seed)
+        safe = accepted = opaque_safe = opaque_accepted = 0
+        for _ in range(400):
+            steps = [(rng.choice(tuple(guards)), rng.choice(actions)) for _ in range(length - 2)]
+            steps.insert(1, (rng.choice(("a", "b", "a and b")), "ignore gate(take key)"))
+            steps.append((rng.choice(("not a", "not b", "a or b")), "ignore key.value"))
+            unsafe = any(unsafe_path(steps, a, b) for a, b in product((False, True), repeat=2))
+            # Without a callee summary every executed inout can return either bit.
+            count = sum(action == "set_flag(inout a, b)" for _, action in steps)
+            opaque_unsafe = any(unsafe_path(steps, a, b, iter(bits))
+                                for a, b, *bits in product((False, True), repeat=2 + count))
+            assert not unsafe or opaque_unsafe
+            opaque_safe += not opaque_unsafe
+            trial = """function trial(x: Bool, y: Bool):
     var a = x
     var b = y
     var key = Key(7)
 """ + "".join(f"    if {guard}:\n        {action}\n" for guard, action in steps)
-        ok = accepts(header + flip + trial)
-        unknown_ok = accepts(header + opaque + trial) if count else ok
-        assert ok == (not unsafe), steps
-        assert not opaque_unsafe or not unknown_ok, steps
-        safe += not unsafe
-        accepted += ok
-        opaque_accepted += unknown_ok
-    assert (safe, opaque_safe) == (110, 92)
-    assert opaque_accepted >= 91, opaque_accepted
-    print(f"Branch sequences: {accepted}/{safe} safe accepted, {400-safe} unsafe rejected, "
-          f"{opaque_accepted}/{opaque_safe} accepted for arbitrary writes")
+            ok = accepts(header + flip + trial)
+            unknown_ok = accepts(header + opaque + trial) if count else ok
+            assert ok == (not unsafe), steps
+            assert not opaque_unsafe or not unknown_ok, steps
+            safe += not unsafe
+            accepted += ok
+            opaque_accepted += unknown_ok
+        assert (safe, opaque_safe) == expected
+        assert opaque_accepted >= minimum, opaque_accepted
+        print(f"Branch sequences ({length} guards): {accepted}/{safe} safe accepted, {400-safe} unsafe rejected, "
+              f"{opaque_accepted}/{opaque_safe} accepted for arbitrary writes")

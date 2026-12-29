@@ -232,3 +232,19 @@ function constant_copy():
 copied(false)
 copied(true)
 constant_copy()
+
+function independent_writes():
+    var a = false
+    var b = true
+    flip(inout a)
+    flip(inout b)
+    val key = Key(7)
+    val r: Result[Int, Bool] = Ok(7)
+    if a and b:
+        ignore gate(take key)
+        ignore r
+    if not a or not b:
+        assert key.value == 7
+        ignore r
+
+independent_writes()
