@@ -145,7 +145,7 @@ Expr contract_identity(const Expr& source) {
     auto strip=[&](auto&& self,Expr& e)->void {
         e.span={};
         e.label_spans.clear();e.lambda_parameter_spans.clear();
-        e.argument_mode_begin=UINT64_MAX;
+        e.callee_begin=e.module_member_begin=e.argument_mode_begin=UINT64_MAX;
         for (auto& step:e.steps) step.span={};
         for (auto& child:e.args) self(self,child);
     };

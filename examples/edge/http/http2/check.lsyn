@@ -9,6 +9,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
     # The wire contract exposes the reserved bit. The protocol adapter ignores it.
     val tagged = raw[:5] + b"\xff" + raw[6:]
     val header = frame.Header(3, 0, 1, 1, 0x7fffffff)
+    assert frame.frame_Header(b"abc", 0, 1, 1, 0x7fffffff) == Some(tagged)
+    assert frame.frame_Header(b"abc", 0, 1, 0, 0x7fffffff, max_bytes = 2) == None
+    assert frame.encode_Wire(frame.Wire(header, b"abc")) == Some(tagged)
     assert frame.parse_frame_Header(tagged[:9]) == Ok(Some((header, 9, 3)))
     assert frame.scan_frame_Header(tagged) == Ok(Some((header, b"abc", 12)))
     var wire = frame.decoder_Header(max_bytes = 3)

@@ -21,6 +21,22 @@ with tempfile.TemporaryDirectory() as work:
         assert "<pending-error>" not in output and "<errors>" not in output, result
         return output
 
+    # Locations of calls inside defaults are diagnostic metadata.
+    calls = """module sensor
+function initial(n: Int) -> Int:
+    return n
+
+public struct Limit:
+    value: Int = initial(3)
+
+public function read(n: Int = initial(4)) -> Int:
+    return n
+"""
+    shifted = calls.replace("module sensor", "module sensor\n# moved")
+    compare(calls, shifted, 0)
+    compare(calls, shifted.replace("initial(3)", "initial(5)"), 4, "changed field defaults")
+    compare(calls, shifted.replace("initial(4)", "initial(6)"), 4, "changed parameter defaults")
+
     constant = "module sensor\npublic const SAMPLE = 42\n"
     compare(constant, constant.replace("42", "6 * 7"), 0)
     computed = constant.replace("42", "answer()") + "function answer() -> Int:\n    return 42\n"
@@ -448,9 +464,9 @@ public struct H:
     b: UInt[8]
 """
     simple = framed.replace("    @body_length\n", "")
-    compare(simple, framed, 4, "ADD sensor::decoder_H", "ADD sensor::parse_frame_H", "ADD sensor::scan_frame_H")
-    compare(framed, simple, 3, "BREAK sensor::decoder_H", "BREAK sensor::scan_frame_H")
-    compare(framed, simple.replace("    b:", "    @body_length\n    b:"), 4, "REVIEW sensor::H")
+    compare(simple, framed, 4, "ADD sensor::frame_H", "ADD sensor::decoder_H", "ADD sensor::parse_frame_H", "ADD sensor::scan_frame_H")
+    compare(framed, simple, 3, "BREAK sensor::frame_H", "BREAK sensor::decoder_H", "BREAK sensor::scan_frame_H")
+    compare(framed, simple.replace("    b:", "    @body_length\n    b:"), 3, "REVIEW sensor::H", "BREAK sensor::frame_H  changed parameter names")
 
     prefix = '''module sensor
 @derive(LengthPrefix)

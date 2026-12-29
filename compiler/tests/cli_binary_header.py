@@ -184,6 +184,7 @@ struct Envelope:
     @count(UInt[64])
     @little_endian
     numbers: List[Int[16]]
+    @body_length
     last: UInt[8]
 
 @entry
@@ -191,6 +192,8 @@ function main() -> Result[ExitStatus, ConsoleError]:
     val first = inner.Value("a")
     val value = Envelope(first, [inner.Value(""), inner.Value("Я")], [-1, 4660], 9)
     val raw = b"V\x01a\x02V\x00V\x02\xd0\xaf\x02\x00\x00\x00\x00\x00\x00\x00\xff\xff\x34\x12\x09"
+    val payload = b"123456789"
+    assert frame_Envelope(payload, first, [inner.Value(""), inner.Value("Я")], [-1, 4660]) == Some(raw + payload)
     assert encode_Envelope(value) == Some(raw)
     val size = raw.byte_length()
     assert scan_Envelope(raw + raw, size, size) == Ok(Some((value, size + size)))

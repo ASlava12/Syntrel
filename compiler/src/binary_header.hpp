@@ -1,6 +1,7 @@
 #pragma once
 #include "lang/frontend.hpp"
 #include <algorithm>
+#include <set>
 
 namespace lang::frontend {
 struct HeaderSize {
@@ -50,16 +51,17 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         throw Diagnostic("E_DERIVE","BinaryHeader requires a nonempty plain structure",decl.span);
     decl.binary_layout={"binary_header"};
     decl.binary_rest=options.back().rest;
-    const std::string limit=decl.binary_rest?"size":"max_bytes";
+    const std::string budget_name=decl.name=="max_bytes"?"byte_limit":"max_bytes";
+    const std::string limit=decl.binary_rest?"size":budget_name;
     const std::string start_args=decl.binary_rest?"start: UInt[64], size: UInt[64]":"start: UInt[64] = 0";
     const auto& name=decl.name;
     const auto error=name+"ReadError";
     const auto output="Option[("+name+", UInt[64])]";
     std::string read="enum "+error+":\n    InvalidStart\n    BadMagic\n    TooLarge\n    InvalidUtf8(offset: UInt[64])\n    InvalidSize\n"
-        "function scan_"+name+"(borrow data: Bytes, "+start_args+", max_bytes: UInt[64] = ~0) -> Result["+output+", "+error+"]:\n"
+        "function scan_"+name+"(borrow data: Bytes, "+start_args+", "+budget_name+": UInt[64] = ~0) -> Result["+output+", "+error+"]:\n"
         "    if start > data.byte_length():\n        return Err("+error+".InvalidStart)\n";
     if (decl.binary_rest)
-        read+="    if size > max_bytes or size > ~start:\n        return Err("+error+".TooLarge)\n"
+        read+="    if size > "+budget_name+" or size > ~start:\n        return Err("+error+".TooLarge)\n"
               "    if size > data.byte_length() - start:\n        return Ok(None)\n";
     read+="    var cursor = start\n";
     // A field may fit in the input but not in the caller's budget, or vice
@@ -167,11 +169,31 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 framing="function decoder_"+name+"(max_bytes: UInt[64] = ~0) -> "+reader+".TaggedLengthBuffer:\n"
                         "    return "+reader+".LengthPrefixed("+width+", max_bytes, "+(opt.little?"true":"false")+").tagged("+signature+")\n";
             }
-            framing+="function frame_"+name+"(borrow payload: Bytes, max_bytes: UInt[64] = ~0) -> Option[Bytes]:\n"
-                     "    if payload.byte_length() > max_bytes:\n        return None\n"
-                     "    val count = payload.byte_length().try_as::["+type.display()+"]().ok()?\n"
-                     "    return Some(encode_"+name+"("+name+"(count))? + payload)\n";
         }
+        // The size is derived from the payload, never supplied by the caller.
+        // @index is a compiler-only reference to the original field type.
+        const std::string payload=name=="payload"?"body_bytes":"payload";
+        std::string parameters="borrow "+payload+": Bytes",members;
+        const std::set<std::string> reserved{payload,budget_name,"Some","None",name,"encode_"+name};
+        std::set<std::string> occupied;
+        for (const auto& f:decl.fields) occupied.insert(f.name);
+        for (std::size_t i=0;i<decl.fields.size();++i) {
+            if (i) members+=", ";
+            if (i==index) {
+                members+=payload+".byte_length().try_as::["+type.display()+"]().ok()?";
+                continue;
+            }
+            auto param=decl.fields[i].name;
+            if (reserved.contains(param)) {
+                do { param="field_"+param; } while (occupied.contains(param) || reserved.contains(param));
+                occupied.insert(param);
+            }
+            parameters+=", borrow "+param+": @"+std::to_string(i);
+            members+=param;
+        }
+        framing+="function frame_"+name+"("+parameters+", "+budget_name+": UInt[64] = ~0) -> Option[Bytes]:\n"
+                 "    if "+payload+".byte_length() > "+budget_name+":\n        return None\n"
+                 "    return Some(encode_"+name+"("+name+"("+members+"))? + "+payload+")\n";
         const std::string result_type=marker?name+", ":"";
         const std::string result_value=marker?"header, ":"";
         // max_bytes bounds only the payload. Keep the header's own budget independent.

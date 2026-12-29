@@ -631,8 +631,16 @@ class Parser {
     void close_wrappers(std::size_t count) {
         for (std::size_t i=0;i<count;++i) require(")");
     }
+    // Only the compiler's binary-header template can refer to an existing
+    // field by index. Preserve module identities and symbolic array extents.
+    const auto& generated_field() {
+        auto index=require(Kind::Number,"expected generated field index");
+        auto i=numeric::parse_integer(index.text,64,span(index)).bits.getLimitedValue();
+        return generated_header_->fields.at(i);
+    }
     Type type() {
         Depth guard(*this,Tree::Type);
+        if (generated_header_ && take("@")) return generated_field().type;
         if (take("(")) {
             auto start=tokens_[pos_-1];
             const auto wrappers=skip_wrappers(start);
@@ -848,9 +856,7 @@ class Parser {
         if (min<=1 && ((token.kind==Kind::Name && (token.text=="_" || !reserved.contains(token.text)) && peek(1).text=="=>") || parenthesized_lambda()))
             return lambda(at("("));
         if (generated_header_ && take("@")) {
-            auto index=require(Kind::Number,"expected generated field index");
-            auto i=numeric::parse_integer(index.text,64,span(index)).bits.getLimitedValue();
-            const auto& field=generated_header_->fields.at(i);
+            const auto& field=generated_field();
             const auto& type=field.type.is_array()?field.type:field.type.type_arguments.at(0);
             return {{ExprKind::ArrayLength,{},{},{},field.span,type},Root::Atom};
         }

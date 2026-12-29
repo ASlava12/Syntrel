@@ -28,6 +28,43 @@ struct Wide:
     @body_length
     size: UInt[64]
 
+const WIDTH = 2
+@derive(BinaryHeader)
+struct Item:
+    id: UInt[16]
+
+@derive(BinaryHeader)
+struct Mixed:
+    flag: UInt[8]
+    @when(flag, 1)
+    item: Option[Item]
+    code: Array[UInt[8], WIDTH]
+    @body_length
+    size: UInt[8]
+    @count(UInt[8])
+    values: List[UInt[16]]
+
+@derive(BinaryHeader)
+struct Names:
+    payload: UInt[8]
+    @body_length
+    n: UInt[8]
+    field_payload: UInt[8]
+    max_bytes: UInt[8]
+    count: UInt[8]
+    Names: UInt[8]
+    encode_Names: UInt[8]
+
+@derive(BinaryHeader)
+struct payload:
+    @body_length
+    length: UInt[8]
+
+@derive(BinaryHeader)
+struct max_bytes:
+    @body_length
+    length: UInt[8]
+
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
     val header = Event(3, 5, 128)
@@ -38,6 +75,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
     for i in range(0, 7):
         body = body + body
     val packet = prefix + body
+    assert frame_Event(body, kind = 3, flags = 5, max_bytes = 128) == Some(packet)
+    assert frame_Event(body, 3, 5, 127) == None
+    assert frame_Event(b"", 3, 5) == Some(b"\x00Ve\x00")
     assert scan_frame_Event(b"!" + packet + packet, 1, 128) == Ok(Some((header, body, 134)))
     assert scan_frame_Event(prefix, max_bytes = 127) == Err(EventReadError.TooLarge)
     assert scan_frame_Event(b"X") == Err(EventReadError.BadMagic)
@@ -59,6 +99,11 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert shorter.push(longest) == Err(HeaderError::[EventReadError].TooLong)
     var limited = decoder_Event(127)
     assert limited.push(prefix) == Err(HeaderError::[EventReadError].TooLong)
+    assert frame_Packed(b"ab", 3) == Some(b"\x13ab")
+    assert frame_Packed(body[:31], 7) == Some(b"\xff" + body[:31])
+    assert frame_Packed(body[:32], 7) == None
+    assert frame_Label(b"ok", "hi") == Some(b"\x02hi\x02\x00ok")
+    assert frame_Wide(b"") == Some(b"\x00\x00\x00\x00\x00\x00\x00\x00")
     var packed = decoder_Packed()
     assert packed.push(b"\x13ab") == Ok(Some((Packed(2, 3), b"ab", b"")))
     assert packed.push(b"\x07") == Ok(Some((Packed(0, 7), b"", b"")))
@@ -71,4 +116,11 @@ function main() -> Result[ExitStatus, ConsoleError]:
     assert scan_frame_Wide(huge) == Err(WideReadError.TooLarge)
     var wide = decoder_Wide()
     assert wide.push(huge) == Err(HeaderError::[WideReadError].TooLong)
+    val expected = b"\x01\x00\x02AB\x01\x02\x00\x03\x00\x04x"
+    assert frame_Mixed(b"x", 1, Some(Item(2)), Array(65, 66), [3, 4]) == Some(expected)
+    assert frame_Mixed(b"x", 0, Some(Item(2)), Array(65, 66), []) == None
+    assert frame_Names(b"hi", field_field_payload = 1, field_payload = 2, field_max_bytes = 3, count = 4, field_Names = 5, field_encode_Names = 6, max_bytes = 2) == Some(b"\x01\x02\x02\x03\x04\x05\x06hi")
+    assert frame_payload(body_bytes = b"x") == Some(b"\x01x")
+    assert frame_max_bytes(b"x", byte_limit = 0) == None
+    assert frame_max_bytes(b"x", byte_limit = 1) == Some(b"\x01x")
     return Ok(ExitStatus(0))

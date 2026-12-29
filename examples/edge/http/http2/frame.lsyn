@@ -46,11 +46,7 @@ public function scan(borrow data: Bytes, start: UInt[64] = 0, limit: UInt[24] = 
 public function encode(borrow value: Frame, limit: UInt[24] = 16384) -> Result[Bytes, Fault]:
     if limit < 16384:
         return Err(Fault.InvalidLimit)
-    val size = value.payload.byte_length().try_as::[UInt[24]]().ok().ok_or(Fault.TooLarge)?
-    if size > limit:
-        return Err(Fault.TooLarge)
-    val header = Header(size, value.kind, value.flags, 0, value.stream)
-    return encode_Wire(Wire(header, value.payload)).ok_or(Fault.TooLarge)
+    return frame_Header(value.payload, value.kind, value.flags, 0, value.stream, max_bytes = limit as UInt[64]).ok_or(Fault.TooLarge)
 
 ## One local frame limit per decoder. Start a new decoder when the limit changes.
 public struct Decoder:

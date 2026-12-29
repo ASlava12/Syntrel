@@ -403,13 +403,17 @@ struct Header:
 
 @entry
 function main() -> Result[ExitStatus, ConsoleError]:
-    val packet = b"\x05\x00\x02ok"
+    val packet = frame_Header(b"ok", kind = 5).value_or(b"")
+    assert packet == b"\x05\x00\x02ok"
+    assert frame_Header(b"ok", kind = 5, max_bytes = 1) == None
     assert scan_frame_Header(packet) == Ok(Some((Header(5, 2), b"ok", 5)))
     var frames = decoder_Header(max_bytes = 1024)
     assert frames.push(packet[:2]) == Ok(None)
     assert frames.push(packet[2:] + b"!") == Ok(Some((Header(5, 2), b"ok", b"!")))
     return Ok(ExitStatus(0))
 ```
+
+В `frame_Header` передайте тело, затем остальные поля заголовка. Компилятор подставляет размер тела в `size`. Если нужны только байты заголовка, используйте `encode_Header(Header(5, 2))`.
 
 Первый вызов `push` сохраняет неполный заголовок. Второй возвращает заголовок, тело и остаток. Передайте остаток следующему вызову. Если в блоке много кадров, используйте `push_at` и переходите к следующей позиции в том же блоке.
 
