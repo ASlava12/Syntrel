@@ -293,6 +293,13 @@ def smoke(root, work):
     prefix_source.write_text(prefix_code.replace("out[i]", "data[i]") + "\n" + entry_code, encoding="utf-8")
     assert b"removed: 0" in run(cli, *build_args).stdout
     assert b"E_POSTCONDITION" in run(prefix_app, status=1).stderr
+    absence = next(line for line in build_lesson.splitlines() if line.startswith("    ensures not iter.any("))
+    alternate = re.sub(r"^    ensures iter\.all.*$", absence, prefix_code, flags=re.MULTILINE)
+    assert alternate != prefix_code
+    prefix_source.write_text(alternate + "\n" + entry_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", prefix_source, "repeat_prefix").stdout
+    assert b"removed: 1" in run(cli, *build_args).stdout
+    assert not run(prefix_app).stdout
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

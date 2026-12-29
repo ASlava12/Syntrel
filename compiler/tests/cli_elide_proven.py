@@ -92,18 +92,35 @@ with tempfile.TemporaryDirectory() as work:
     build(source.replace("i % period", "i % (period - 5)"), 0)
     run(app, error="E_DIVIDE_ZERO")
 
+    absent = expensive.replace("iter.all", "not iter.any").replace("0 <= i and i < result", "i < 0 or i >= result")
+    build(absent, 1, "-O2", "--steps", "1000")
+    run(app)
+    build(absent.replace("not iter.any", "iter.any"), 0)
+    run(app, error="E_POSTCONDITION")
+    build(expensive.replace("iter.all", "not iter.all"), 0)
+    run(app, error="E_POSTCONDITION")
+    negative = clause.replace("iter.all", "not iter.any").replace("result[i] ==", "result[i] !=")
+    build(source.replace(clause, clause + "\n" + negative), 2)
+    run(app)
+    none_match = source.replace(clause, negative)
+    build(none_match.replace("    return out", "    out[11] = 0\n    return out"), 0)
+    run(app, error="E_POSTCONDITION")
+    build(none_match.replace("i % period", "i % (period - 5)"), 0)
+    run(app, error="E_DIVIDE_ZERO")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)
     with subprocess.Popen([cli, "build", "--session", flag, src, app], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as session:
         try:
-            for index, code in enumerate((source, source.replace("i % period", "(i + 1) % period"), source)):
+            for index, code in enumerate((source, source.replace("i % period", "(i + 1) % period"), source,
+                                          none_match, none_match.replace("!=", "=="), none_match)):
                 if index:
                     src.write_text(code)
                     session.stdin.write("\n")
                     session.stdin.flush()
-                count = int(code == source)
+                count = int(code in (source, none_match))
                 for line in session.stdout:
                     assert not line.startswith("error["), line
                     if line.startswith("Proven range postconditions removed:"):

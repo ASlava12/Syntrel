@@ -1080,11 +1080,11 @@ std::string prove_scalar(const VerifiedModule& module,const Function& f,
 
 }
 
-// Recognize the verified loop behind std.iter.all.
+// Recognize the verified loop behind std.iter.all and std.iter.any.
 // Follow the cursor through block arguments to check both its initial
 // value and the backedge. Reject any additional work in the helper.
-bool is_range_all(const VerifiedModule& module,const Function& f) {
-    if (!f.name.starts_with("std::iter::all::[") || f.parameters.size()!=2 ||
+static bool matches_range_loop(const VerifiedModule& module,const Function& f,bool any) {
+    if (f.parameters.size()!=2 ||
         f.parameters[0].type.nominal!="Range" || f.result.kind!=TypeKind::Bool) return false;
     auto target=[&](const Edge& e)->const Block& {return f.blocks[e.target];};
     auto source=[&](const Edge& e,Reg id) {
@@ -1105,7 +1105,7 @@ bool is_range_all(const VerifiedModule& module,const Function& f) {
     const auto& start=entry.exit.edges.front();
     const auto& head=target(start);
     if (head.instructions.size()!=2 || head.exit.kind!=ExitKind::Branch ||
-        !returns(head.exit.edges[1],true)) return false;
+        !returns(head.exit.edges[1],!any)) return false;
     const auto& next=head.instructions[0];
     const auto& present=head.instructions[1];
     if (next.op!=Op::Call || next.operands.size()!=1 || !range_operation(module.function(next.callee)) ||
@@ -1114,20 +1114,24 @@ bool is_range_all(const VerifiedModule& module,const Function& f) {
         head.exit.value!=present.result.id) return false;
     const auto& some=head.exit.edges[0];
     const auto& body=target(some);
-    if (body.instructions.size()!=5 || body.exit.kind!=ExitKind::Branch ||
-        !returns(body.exit.edges[0],false)) return false;
+    if (body.instructions.size()!=(any?4:5) || body.exit.kind!=ExitKind::Branch ||
+        !returns(body.exit.edges[0],any)) return false;
     const auto& pair=body.instructions[0];
     const auto& item=body.instructions[1];
     const auto& successor=body.instructions[2];
     const auto& test=body.instructions[3];
-    const auto& neg=body.instructions[4];
     if (pair.op!=Op::VariantProject || pair.variant!=1 || pair.index!=0 ||
         source(some,pair.operands[0])!=next.result.id ||
         item.op!=Op::Project || item.index!=0 || item.operands[0]!=pair.result.id ||
         successor.op!=Op::Project || successor.index!=1 || successor.operands[0]!=pair.result.id ||
         test.op!=Op::CallIndirect || test.operands.size()!=2 || test.operands[0]!=f.parameters[1].id ||
-        test.operands[1]!=item.result.id || neg.op!=Op::Not || neg.operands[0]!=test.result.id ||
-        body.exit.value!=neg.result.id) return false;
+        test.operands[1]!=item.result.id) return false;
+    if (any) {
+        if (body.exit.value!=test.result.id) return false;
+    } else {
+        const auto& neg=body.instructions[4];
+        if (neg.op!=Op::Not || neg.operands[0]!=test.result.id || body.exit.value!=neg.result.id) return false;
+    }
     std::vector<const Edge*> path{&body.exit.edges[1]};
     while (path.back()->target!=start.target) {
         const auto& block=target(*path.back());
@@ -1138,6 +1142,12 @@ bool is_range_all(const VerifiedModule& module,const Function& f) {
     Reg cursor=next.operands[0];
     for (auto it=path.rbegin();it!=path.rend();++it) cursor=source(**it,cursor);
     return cursor==successor.result.id;
+}
+
+RangePredicate range_predicate(const VerifiedModule& module,const Function& f) {
+    if (f.name.starts_with("std::iter::all::[") && matches_range_loop(module,f,false)) return RangePredicate::All;
+    if (f.name.starts_with("std::iter::any::[") && matches_range_loop(module,f,true)) return RangePredicate::Any;
+    return RangePredicate::None;
 }
 
 static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors) {
@@ -1184,7 +1194,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                     arithmetic=true;break;
                 case Op::Call:
                     if (range_operation(module.function(inst.callee))) {arithmetic=true;break;}
-                    if (is_range_all(module,module.function(inst.callee))) {quantified=true;break;}
+                    if (range_predicate(module,module.function(inst.callee))!=RangePredicate::None) {quantified=true;break;}
                     height=std::max(height,1+self(self,module.function(inst.callee),depth+1));
                     if (height>32) unknown(inst.span,"proof call depth exceeds 32");
                     break;
@@ -1235,9 +1245,26 @@ std::string prove_contracts(const VerifiedModule& module,const Function& f) {
 }
 
 namespace {
+// Match only direct all -> ensure and any -> not -> ensure chains.
+std::optional<std::size_t> range_check(const VerifiedModule& module,const Block& block,std::size_t i) {
+    const auto& code=block.instructions;
+    if (!i || code[i].op!=Op::Ensure) return {};
+    Reg value=code[i].operands.front();
+    auto expected=RangePredicate::All;
+    if (code[i-1].op==Op::Not) {
+        const auto& neg=code[--i];
+        if (!i || neg.result.id!=value) return {};
+        value=neg.operands.front();
+        expected=RangePredicate::Any;
+    }
+    const auto& call=code[i-1];
+    if (call.op!=Op::Call || call.result.id!=value ||
+        range_predicate(module,module.function(call.callee))!=expected) return {};
+    return i-1;
+}
+
 // MIR operands are local to the block except for function parameters.
-// Only remove a direct all -> ensure pair in a return block, plus
-// producers whose last use disappeared with it.
+// Remove producers only when their last use disappears.
 std::size_t trim_ranges(const VerifiedModule& module,Block& block) {
     if (block.exit.kind!=ExitKind::Return) return 0;
     auto& code=block.instructions;
@@ -1253,14 +1280,11 @@ std::size_t trim_ranges(const VerifiedModule& module,Block& block) {
     for (std::size_t i=code.size();i>0;) {
         const auto& inst=code[--i];
         if (inst.op==Op::Ensure && i && !uses[inst.result.id]) {
-            const auto& call=code[i-1];
-            if (call.op==Op::Call && call.result.id==inst.operands.front() &&
-                uses[call.result.id]==1 && is_range_all(module,module.function(call.callee))) {
-                remove(inst);
-                remove(call);
-                --i;
-                ++count;
-            }
+            auto start=range_check(module,block,i);
+            if (!start || uses[code[*start].result.id]!=1 || uses[code[i-1].result.id]!=1) continue;
+            remove(inst);
+            while (i>*start) remove(code[--i]);
+            ++count;
         } else if (candidates.contains(inst.result.id)) {
             if (inst.op==Op::Constant || inst.op==Op::ArrayLength || inst.op==Op::ClosureCreate ||
                 inst.op==Op::FunctionRef || (inst.op==Op::Call && range_operation(module.function(inst.callee))))
@@ -1282,8 +1306,8 @@ std::size_t elide_proven_ranges(VerifiedModule& module) {
         for (const auto& block:f.blocks) if (block.exit.kind==ExitKind::Return) {
             const auto& code=block.instructions;
             for (std::size_t j=1;j<code.size();++j)
-                if (code[j].op==Op::Ensure && code[j-1].op==Op::Call &&
-                    code[j-1].callee.starts_with("std::iter::all::[")) candidate=true;
+                if (range_check(module,block,j)) {candidate=true;break;}
+            if (candidate) break;
         }
         if (!candidate) continue;
         try {

@@ -653,26 +653,28 @@ class Induction:Ring {
         return false;
     }
     // Check the predicate on every feasible branch, including short
-    // circuit expressions. A false return fails the entire obligation.
-    void check_predicate(const Function& target,const State& args,BlockId id,State state,unsigned depth) {
+    // circuit expressions. All paths must agree on the required value.
+    void check_predicate(const Function& target,const State& args,BlockId id,State state,unsigned depth,bool expected) {
         need(++visits<=128);
         const auto& block=target.blocks[id];
         execute(block.instructions,state,Phase::Entry,nullptr,depth);
         const auto& exit=block.exit;
         if (exit.kind==ExitKind::Return) {
-            need(decide(get(state,*exit.value),Phase::Entry,nullptr));
+            need(decide(get(state,*exit.value),Phase::Entry,nullptr)==expected);
             return;
         }
         need(exit.kind==ExitKind::Jump || exit.kind==ExitKind::Branch);
         auto follow=[&](bool truth) {
             const auto& edge=exit.edges[truth?0:1];
-            check_predicate(target,args,edge.target,bind(target,args,edge,state),depth);
+            check_predicate(target,args,edge.target,bind(target,args,edge,state),depth,expected);
             return true;
         };
         if (exit.kind==ExitKind::Jump) follow(true);
         else split(get(state,*exit.value),false,follow);
     }
-    Symbol all(const Symbol& cursor,const Symbol& predicate,unsigned depth) {
+    // Prove the exhaustive case only. The result is the identity for
+    // the empty range as well (all = true, any = false).
+    Symbol quantify(const Symbol& cursor,const Symbol& predicate,unsigned depth,bool expected) {
         need(cursor.kind==Kind::Cursor && predicate.kind==Kind::Predicate && depth<=30);
         const auto& closure=predicates.at(predicate.version);
         const auto& target=*closure.fn;
@@ -695,17 +697,18 @@ class Induction:Ring {
         if (!empty && bounds.feasible(*this)) {
             State args=closure.captures;
             args.emplace(target.parameters.front().id,Symbol{Kind::Integer,index});
-            check_predicate(target,args,0,args,depth+2);
+            check_predicate(target,args,0,args,depth+2,expected);
         }
         bounds=std::move(saved);
-        return {Kind::Order,number(1)};
+        return {Kind::Order,number(expected)};
     }
     Symbol call(const Instruction& inst,const State& caller,Phase phase,const Symbol* guard,unsigned depth) {
         const auto& callee=module.function(inst.callee);
         if (detail::iteration_core(callee)) return range(callee,inst,caller,phase);
-        if (is_range_all(module,callee)) {
+        if (auto kind=range_predicate(module,callee);kind!=RangePredicate::None) {
             need(phase==Phase::Entry && inst.operands.size()==2);
-            return all(get(caller,inst.operands[0]),get(caller,inst.operands[1]),depth);
+            return quantify(get(caller,inst.operands[0]),get(caller,inst.operands[1]),depth,
+                            kind==RangePredicate::All);
         }
         need(depth<32 && (callee.result.is_integer() || callee.result.is_array()));
         need(fuel>=callee.parameters.size());

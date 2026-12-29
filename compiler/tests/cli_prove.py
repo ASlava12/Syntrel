@@ -1028,6 +1028,31 @@ function test(n: Int) -> Int:
     check(nested.replace("j < n and i < result", "j == i"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(reference.replace("requires i >= 0", "requires i > 0"), "test", "E_COUNTEREXAMPLE", "E_PRECONDITION")
 
+    none_match = every.replace("ensures iter.all", "ensures not iter.any").replace("result[i] ==", "result[i] !=")
+    check(none_match, "repeat_prefix", "PROVED")
+    check(none_match.replace("12", "65536"), "repeat_prefix", "PROVED")
+    check(none_match.replace("12", "65536").replace("out[i]", "data[i]"), "repeat_prefix", "E_PROOF_UNKNOWN")
+    check(none_match.replace("    return out", "    out[11] = 0\n    return out"),
+          "repeat_prefix", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(none_match.replace("range(data.length())", "range(data.length() + 1)"),
+          "repeat_prefix", "E_COUNTEREXAMPLE", "E_INDEX")
+    absent = all_numbers.replace("iter.all", "not iter.any").replace("0 <= i and i < result", "i < 0 or i >= result")
+    check(absent, "test", "PROVED")
+    check(absent.replace("range(n)", "range(n, 0, -1)").replace("i < 0 or i >= result", "i <= 0 or i > result"),
+          "test", "PROVED")
+    check(absent.replace("    return n", "    ensures n > 0\n    return n"),
+          "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(absent.replace("range(n)", "range(n, 0)").replace("i < 0 or i >= result", "true"), "test", "PROVED")
+    check(absent.replace("i >= result", "i == 0"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(absent.replace("not iter.any", "iter.any"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(absent.replace("not iter.any", "iter.any").replace("n >= 0", "n > 0").replace("i >= result", "i == 0"),
+          "test", "E_PROOF_UNKNOWN")
+    check(nested.replace("iter.all(range(n), j => j < n and i < result)",
+                         "not iter.any(range(n), j => j >= n or i >= result)"), "test", "PROVED")
+    negative = reference.replace("iter.all", "not iter.any").replace("return i >= 0", "return i < 0")
+    check(negative, "test", "PROVED")
+    check(negative.replace("requires i >= 0", "requires i > 0"), "test", "E_COUNTEREXAMPLE", "E_PRECONDITION")
+
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
     requires low >= 0
