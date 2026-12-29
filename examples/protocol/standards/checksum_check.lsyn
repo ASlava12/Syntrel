@@ -1,0 +1,46 @@
+import ipv4
+import udp
+from std.checksum import Internet, internet
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    assert internet(b"") == 0xffff
+    val data = b"\xff\xff\xff\xff\xff\x01\xff"
+    for i in range(0 as UInt[64], 8 as UInt[64]):
+        var state = Internet()
+        state.update(data[:i])
+        assert state.value() == internet(data[:i])
+        state.update(b"")
+        state.update(data[i:])
+        assert state.value() == internet(data)
+    val d = udp.Datagram(udp.Header(12345, 9000, 11, 42), b"abc")
+    val s: UInt[32] = 0xc0000201
+    val t: UInt[32] = 0xc6336402
+    val u = udp.encode_ipv4(d, s, t).value_or(b"")
+    assert udp.decode_ipv4(u, s, t) != None
+    assert udp.decode_ipv4(u, t, t) == None
+    assert udp.decode_ipv4(u + b"x", s, t) == None
+    assert udp.decode_ipv4(u[:10] + b"d", s, t) == None
+    val disabled = u[:6] + b"\x00\x00abc"
+    assert udp.decode_ipv4(disabled, s, t) != None
+    val a: UInt[128] = 0x20010db8000000000000000000000001
+    val b: UInt[128] = 0x20010db8000000000000000000000002
+    val v = udp.encode_ipv6(d, a, b).value_or(b"")
+    assert udp.decode_ipv6(v, a, b) != None
+    assert udp.decode_ipv6(v, a, a) == None
+    assert udp.decode_ipv6(disabled, a, b) == None
+    val empty = udp.Datagram(udp.Header(0xffd7, 4, 8, 0), b"")
+    val zero = udp.encode_ipv4(empty, 1, 2).value_or(b"")
+    assert zero[6:] == b"\xff\xff"
+    assert udp.decode_ipv4(zero, 1, 2) != None
+    val h = ipv4.Header(4, 6, 0, 35, 42, 2, 0, 64, 17, 7, s, t, b"\x01\x01\x00\x00")
+    val raw = ipv4.encode(ipv4.Packet(h, u)).value_or(b"")
+    assert ipv4.decode(raw) != None
+    assert ipv4.decode(raw[:23] + b"\x01" + u) == None
+    assert ipv4.decode(raw[:24] + disabled) != None
+    val f = ipv4.Header(4, 5, 0, 28, 42, 1, 0, 64, 17, 0, s, t, b"")
+    val first = ipv4.encode(ipv4.Packet(f, u[:8])).value_or(b"")
+    assert ipv4.decode(first) != None
+    assert udp.decode_ipv4(u[:8], s, t) == None
+    stdout.write_bytes(raw + v + zero + first)?
+    return Ok(ExitStatus(0))

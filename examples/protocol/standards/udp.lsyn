@@ -1,4 +1,5 @@
 module udp
+from std.checksum import Internet
 
 # RFC 768. Verification of the checksum requires the IP pseudo-header.
 @derive(BinaryHeader)
@@ -13,3 +14,49 @@ public struct Datagram:
     header: Header
     @length(header.length - 8)
     payload: Bytes
+
+function pseudo4(source: UInt[32], destination: UInt[32], length: UInt[16]) -> Bytes:
+    return source.to_be_bytes() + destination.to_be_bytes() + b"\x00\x11" + length.to_be_bytes()
+
+function pseudo6(source: UInt[128], destination: UInt[128], length: UInt[16]) -> Bytes:
+    val size = length as UInt[32]
+    return source.to_be_bytes() + destination.to_be_bytes() + size.to_be_bytes() + b"\x00\x00\x00\x11"
+
+function checksum(borrow pseudo: Bytes, borrow raw: Bytes) -> UInt[16]:
+    var state = Internet()
+    state.update(pseudo)
+    state.update(raw)
+    return state.value()
+
+function checked(borrow raw: Bytes) -> Option[Datagram]:
+    val (packet, end) = read_Datagram(raw)?
+    if end != raw.byte_length():
+        return None
+    return Some(packet)
+
+## Pass a reassembled datagram and the final destination.
+public function decode_ipv4(borrow raw: Bytes, source: UInt[32], destination: UInt[32]) -> Option[Datagram]:
+    val packet = checked(raw)?
+    if packet.header.checksum != 0 and checksum(pseudo4(source, destination, packet.header.length), raw) != 0:
+        return None
+    return Some(packet)
+
+public function decode_ipv6(borrow raw: Bytes, source: UInt[128], destination: UInt[128]) -> Option[Datagram]:
+    val packet = checked(raw)?
+    if packet.header.checksum == 0 or checksum(pseudo6(source, destination, packet.header.length), raw) != 0:
+        return None
+    return Some(packet)
+
+function encode_checked(borrow packet: Datagram, borrow pseudo: Bytes) -> Option[Bytes]:
+    val h = packet.header
+    val raw = encode_Datagram(Datagram(Header(h.source, h.destination, h.length, 0), packet.payload))?
+    var check = checksum(pseudo, raw)
+    if check == 0:
+        check = 0xffff
+    return Some(raw[:6] + check.to_be_bytes() + packet.payload)
+
+public function encode_ipv4(borrow packet: Datagram, source: UInt[32], destination: UInt[32]) -> Option[Bytes]:
+    return encode_checked(packet, pseudo4(source, destination, packet.header.length))
+
+public function encode_ipv6(borrow packet: Datagram, source: UInt[128], destination: UInt[128]) -> Option[Bytes]:
+    return encode_checked(packet, pseudo6(source, destination, packet.header.length))

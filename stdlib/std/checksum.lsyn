@@ -26,3 +26,34 @@ public function crc32_update(previous: UInt[32], borrow data: Bytes) -> UInt[32]
 ## CRC-32/ISO-HDLC for Ethernet and common file formats.
 public function crc32(borrow data: Bytes) -> UInt[32]:
     return crc32_update(0, data)
+
+## RFC 1071. Preserve byte parity across arbitrary chunk boundaries.
+public struct Internet:
+    module var sum: UInt[16] = 0
+    module var high: Bool = true
+
+extend Internet:
+    function update(inout self: Self, borrow data: Bytes):
+        var total = self.sum
+        var high = self.high
+        for byte in data:
+            var part = byte as UInt[16]
+            if high:
+                part = part << 8
+            # Fold the end-around carry without overflowing UInt[16].
+            if part > ~total:
+                total = part - (~total)
+            else:
+                total += part
+            high = not high
+        self.sum = total
+        self.high = high
+
+    ## An unpaired high byte already has a zero low byte.
+    function value(borrow self: Self) -> UInt[16]:
+        return ~self.sum
+
+public function internet(borrow data: Bytes) -> UInt[16]:
+    var state = Internet()
+    state.update(data)
+    return state.value()

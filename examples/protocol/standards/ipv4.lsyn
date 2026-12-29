@@ -1,4 +1,5 @@
 module ipv4
+from std.checksum import internet
 
 # RFC 791 section 3.1. Includes option padding in the header.
 @derive(BinaryHeader)
@@ -24,14 +25,25 @@ public struct Packet:
     @length(header.total_length - header.ihl * 4)
     payload: Bytes
 
-## Exactly one datagram. Options and payload remain opaque.
-public function decode(borrow data: Bytes) -> Option[Packet]:
+## Check the entire header including options. Leave link padding unread.
+public function read_checked(borrow data: Bytes) -> Option[(Packet, UInt[64])]:
     val (packet, end) = read_Packet(data)?
-    if packet.header.version != 4 or end != data.byte_length():
+    val size = (packet.header.ihl as UInt[64]) * 4
+    if packet.header.version != 4 or internet(data[:size]) != 0:
+        return None
+    return Some((packet, end))
+
+public function decode(borrow data: Bytes) -> Option[Packet]:
+    val (packet, end) = read_checked(data)?
+    if end != data.byte_length():
         return None
     return Some(packet)
 
+## Regenerate the checksum even after a header edit.
 public function encode(borrow packet: Packet) -> Option[Bytes]:
     if packet.header.version != 4:
         return None
-    return encode_Packet(packet)
+    val raw = encode_Packet(packet)?
+    val size = (packet.header.ihl as UInt[64]) * 4
+    val check = internet(raw[:10] + b"\x00\x00" + raw[12:size])
+    return Some(raw[:10] + check.to_be_bytes() + raw[12:])

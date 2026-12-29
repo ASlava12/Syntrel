@@ -27,9 +27,7 @@ public function unpack(borrow frame: ethernet.Frame) -> Option[Datagram]:
         val (packet, end) = arp.read_Packet(body)?
         return Some(Datagram(frame.link, Payload.Arp(packet), body[end:]))
     if kind == IP4:
-        val (packet, end) = ipv4.read_Packet(body)?
-        if packet.header.version != 4:
-            return None
+        val (packet, end) = ipv4.read_checked(body)?
         return Some(Datagram(frame.link, Payload.IPv4(packet), body[end:]))
     if kind == IP6:
         val (packet, end) = ipv6.read_Packet(body)?

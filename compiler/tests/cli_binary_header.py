@@ -172,6 +172,31 @@ function main() -> Result[ExitStatus, ConsoleError]:
     ip6 += bytes.fromhex("20010db8000000000000000000000001 20010db8000000000000000000000002")
     frames.append(addresses + customer + bytes.fromhex("86dd") + ip6 + b"z\x00")
     modes(examples / "protocol/standards/lan_check.lsyn", b"".join(frames))
+
+    def internet_checksum(data):
+        if len(data) % 2:
+            data += b"\0"
+        total = sum(word for word, in struct.iter_unpack("!H", data))
+        while total >> 16:
+            total = (total & 65535) + (total >> 16)
+        return struct.pack("!H", 65535 - total)
+
+    addresses = bytes.fromhex("c0000201 c6336402")
+    prefix = struct.pack("!HHH", 12345, 9000, 11)
+    message = prefix + b"\0\0abc"
+    pseudo4 = addresses + struct.pack("!HH", 17, 11)
+    pseudo6 = bytes.fromhex("20010db8" + "00"*11 + "01" + "20010db8" + "00"*11 + "02") + struct.pack("!II", 11, 17)
+    wire4 = prefix + internet_checksum(pseudo4 + message) + b"abc"
+    wire6 = prefix + internet_checksum(pseudo6 + message) + b"abc"
+
+    def ip_packet(lead, payload, options=b""):
+        header = bytes.fromhex(lead) + b"\0\0" + addresses + options
+        return header[:10] + internet_checksum(header) + header[12:] + payload
+
+    complete = ip_packet("4600 0023 002a 4000 4011", wire4, b"\1\1\0\0")
+    fragment = ip_packet("4500 001c 002a 2000 4011", wire4[:8])
+    expected_packets = complete + wire6 + bytes.fromhex("ffd7 0004 0008 ffff") + fragment
+    modes(examples / "protocol/standards/checksum_check.lsyn", expected_packets)
     # The size name overlaps a generated local. Resolve it in module scope.
     case.write_text(r'''const cursor: UInt[64] = 4097
 

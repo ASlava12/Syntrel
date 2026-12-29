@@ -54,6 +54,10 @@ function main() -> Result[ExitStatus, ConsoleError]:
     val payload = lan.Payload.IPv4(packet)
     val original = lan.Datagram(v4, payload, b"0123456789")
     val encoded = lan.encode(original, true).value_or(b"")
+    # Replacing TTL invalidates the IP header even with a fresh link FCS.
+    val bad_ip = ethernet.append_fcs(encoded[:22] + b"\x3f" + encoded[23:60])
+    assert ethernet.verify_fcs(bad_ip)
+    assert lan.decode(bad_ip, true) == None
     assert lan.decode(encoded, true) == Some(original)
     assert ethernet.decode_frame(encoded[:63], true) == Err(ethernet.FrameError.TooShort)
     assert ethernet.decode_frame(encoded[:59]) == Err(ethernet.FrameError.TooShort)

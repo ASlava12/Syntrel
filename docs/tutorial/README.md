@@ -2359,6 +2359,20 @@ assert total == 0xcbf43926
 
 Можно также начать с `crc32_update(0, first_block)`. Порядок блоков важен. Программу для проверки найдёте командой `syntrel find --example "контрольная сумма"`.
 
+Для заголовка IPv4 используйте `internet`. Если данные приходят частями, создайте `Internet()` и передавайте ему блоки по порядку. Разрезать буфер можно даже внутри двухбайтового слова.
+
+```lsyn
+from std.checksum import Internet, internet
+
+var state = Internet()
+state.update(b"\x01")
+assert state.value() == 0xfeff
+state.update(b"\x02")
+assert state.value() == internet(b"\x01\x02")
+```
+
+Метод `value()` возвращает текущую сумму и позволяет продолжать расчёт. Для UDP нужны ещё и IP-адреса. [Пример с IPv4 и IPv6](../../examples/protocol/standards/checksum_check.lsyn) показывает, как передать их при записи и чтении.
+
 Если формат требует Adler-32, для готового значения Bytes вызовите `adler32(data)`. Если данные приходят блоками, передавайте их по порядку в `update`. Вызов `value()` позволяет получить промежуточный результат и продолжить обработку.
 
 ```lsyn

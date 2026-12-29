@@ -1,0 +1,12 @@
+# std.checksum.internet
+# сумма заголовка ipv4 udp internet checksum rfc 1071
+
+from std.checksum import Internet, internet
+
+val data = b"\x00\x01\xf2\x03\xf4\xf5\xf6\xf7"
+assert internet(data) == 0x220d
+var state = Internet()
+state.update(data[:3])
+assert state.value() == internet(data[:3])
+state.update(data[3:])
+assert state.value() == internet(data)
