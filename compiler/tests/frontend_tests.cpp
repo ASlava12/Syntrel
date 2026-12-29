@@ -43,6 +43,17 @@ void source() {
         const auto& code=packed.function("main").blocks.front().instructions;
         check(code.size()==1 && code.front().op==Op::Constant &&
               code.front().literal->items().size()==256,"pack nested tuple rows into one constant");
+        std::string mixed="function table(value: Int) -> List[Int]:\n    return [";
+        for (int i=0;i<256;++i) {
+            if (i) mixed+=", ";
+            mixed+=i==128?"value":"0";
+        }
+        auto partial=compile(mixed+"]\n");
+        const auto& constructor=partial.function("table").blocks.front().instructions.back();
+        check(constructor.op==Op::List && constructor.index==256 && constructor.operands.size()==3,
+              "mixed list packs a prefix and suffix around a dynamic value");
+        check(interpret(partial,"table",{integer("9")}).items()[128]==integer("9"),
+              "mixed list preserves the dynamic element position");
         ExecutionLimits narrow;
         narrow.bigint_bits=8;
         rejects("E_LIMIT",[&]{interpret(packed,"main",{},narrow);});

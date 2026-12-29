@@ -1037,6 +1037,29 @@ void stream_verification() {
 
 void transfer_verification() {
     auto list=Type::list(u8);
+    {
+        auto join=op(2,list,Op::List,{0,1});
+        join.index=3;
+        Function mixed{"mixed",{{0,list},{1,u8}},list,{{{},{join},ret(2)}},site};
+        auto module=VerifiedModule::verify({{mixed}});
+        const auto one=number(u8,1),two=number(u8,2);
+        check(interpret(module,"mixed",{Value::list(list,{one,two}),one})==Value::list(list,{one,two,one}),
+              "mixed list expands in operand order");
+        for (auto n:{1u,3u})
+            rejects("E_INTERNAL",[&]{interpret(module,"mixed",{Value::list(list,std::vector<Value>(n,one)),two});},site);
+        VerifyLimits limits;
+        limits.list_elements=2;
+        rejects("E_LIMIT",[&]{VerifiedModule::verify({{mixed}},limits);},site);
+        auto invalid=mixed;
+        invalid.blocks[0].instructions[0].index.reset();
+        rejects("E_MIR",[&]{VerifiedModule::verify({{invalid}});},site);
+        invalid=mixed;
+        invalid.parameters[0].type=u8;
+        rejects("E_MIR",[&]{VerifiedModule::verify({{invalid}});},site);
+        invalid=mixed;
+        invalid.blocks[0].instructions[0].index=2;
+        rejects("E_MIR",[&]{VerifiedModule::verify({{invalid}});},site);
+    }
     auto append=op(3,list,Op::ListAppend,{1,2});
     append.transferred={0};
     Function grow{"grow",{},list,{{{},{op(0,list,Op::List,{})},jump(1,{0})},

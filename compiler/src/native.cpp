@@ -1677,24 +1677,48 @@ class Generator {
                                    {list_context_,descriptor,slots,count,b_.getInt32(1)});
         return checked_list(value,error_site,location,result);
     }
-    llvm::Value* list_construct(const Type& type,const std::vector<llvm::Value*>& args,
+    llvm::Value* list_construct(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                               const std::unordered_map<Reg,Type>& types,
                                llvm::Value* error_site,uint32_t location,const Type& result) {
-        const auto& element=type.elements[0];
+        const auto& element=inst.result.type.elements[0];
         auto* descriptor=list_descriptor(element);
+        auto* count=b_.getInt64(inst.index?*inst.index:args.size());
+        std::vector<llvm::Value*> lengths(inst.index?args.size():0);
+        if (inst.index) {
+            llvm::Value* remaining=count;
+            for (std::size_t i=0;i<args.size();++i) {
+                if (types.at(inst.operands[i])!=element) lengths[i]=list_length(args[i]);
+                auto* n=lengths[i]?lengths[i]:b_.getInt64(1);
+                guard(b_.CreateICmpULE(n,remaining),error_site,location,SYNTREL_INTERNAL,result);
+                remaining=b_.CreateSub(remaining,n);
+            }
+            guard(b_.CreateICmpEQ(remaining,b_.getInt64(0)),error_site,location,SYNTREL_INTERNAL,result);
+        }
+        // Both passes borrow slots directly. A run uses one loop regardless
+        // of its length and the final builder allocates exactly once.
+        auto visit=[&](auto emit) {
+            for (std::size_t i=0;i<args.size();++i) {
+                if (!inst.index || !lengths[i]) emit(element_slot(element,args[i]));
+                else fold(lengths[i],b_.getFalse(),[&](llvm::Value* j,llvm::Value* state) {
+                    emit(list_address(args[i],j));
+                    return state;
+                });
+            }
+        };
         auto* charge=entry_alloca(charge_type(),"list.constructor.charge");
         b_.CreateStore(llvm::Constant::getNullValue(charge_type()),charge);
-        for (auto* value:args) {
+        visit([&](llvm::Value* slot) {
             auto* code=runtime("syntrel_list_measure_slot",i32(),{ptr(),ptr(),ptr(),ptr()},
-                {list_context_,descriptor,element_slot(element,value),charge});
+                {list_context_,descriptor,slot,charge});
             checked_list_code(code,error_site,location,result);
-        }
+        });
         auto* builder=checked_list(runtime("syntrel_list_begin",ptr(),{ptr(),ptr(),i64(),ptr()},
-            {list_context_,descriptor,b_.getInt64(args.size()),charge}),error_site,location,result);
-        for (auto* value:args) {
+            {list_context_,descriptor,count,charge}),error_site,location,result);
+        visit([&](llvm::Value* slot) {
             auto* code=runtime("syntrel_list_put",i32(),{ptr(),ptr(),ptr()},
-                {list_context_,builder,element_slot(element,value)});
+                {list_context_,builder,slot});
             checked_list_code(code,error_site,location,result);
-        }
+        });
         return checked_list(runtime("syntrel_list_finish",ptr(),{ptr(),ptr()},{list_context_,builder}),error_site,location,result);
     }
     llvm::Value* byte_order(llvm::Value* packed,bool little) {
@@ -3301,7 +3325,7 @@ class Generator {
                 else if (inst.op==Op::ArrayFill && inst.result.type.indirect_array())
                     value=heap_array(inst.result.type,element_slot(inst.result.type.elements[0],args[0]),true,error_site,location,f.result);
                 else if (inst.op==Op::List || (inst.op==Op::Array && inst.result.type.indirect_array()))
-                    value=list_construct(inst.result.type,args,error_site,location,f.result);
+                    value=list_construct(inst,args,types,error_site,location,f.result);
                 else if ((inst.op==Op::Equal || inst.op==Op::NotEqual) && types.at(inst.operands[0]).has_list_equality()) {
                     const auto& t=types.at(inst.operands[0]);
                     compare_list_work(t,args[0],args[1],error_site,location,f.result);

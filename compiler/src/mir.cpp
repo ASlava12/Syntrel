@@ -932,7 +932,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
             fail("list transfer requires a distinct local list register at operand zero",s);
     }
     if (inst.op != Op::Project && inst.op!=Op::ReplaceField && inst.op!=Op::MakeVariant && inst.op!=Op::IsVariant && inst.op!=Op::VariantProject && inst.op!=Op::Slice && inst.op!=Op::TrySlice &&
-        inst.op!=Op::StreamNext && inst.op!=Op::StreamLineNext && inst.op!=Op::StreamBind && inst.index)
+        inst.op!=Op::StreamNext && inst.op!=Op::StreamLineNext && inst.op!=Op::StreamBind && inst.op!=Op::List && inst.op!=Op::Array && inst.index)
         fail("index attached to unrelated instruction",s);
     if (inst.op!=Op::VariantProject && inst.variant) fail("variant tag attached to unrelated instruction",s);
     if (inst.op!=Op::Assert && !inst.diagnostic.empty()) fail("unexpected diagnostic message",s);
@@ -983,22 +983,30 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         if (inst.result.type.contains_shared() || inst.result.type.contains_callable()) fail("identity or callable cannot be a MIR constant",s);
         check_literal_bits(*inst.literal,limits,s);
         break;
-    case Op::Array:
-        if (!inst.result.type.is_array()) fail("array constructor requires Array result",s);
-        arity(inst.result.type.extent);
-        for (const auto& arg:args) expect(arg,inst.result.type.elements[0],s);
+    case Op::List: case Op::Array: {
+        const auto& type=inst.result.type;
+        if (inst.op==Op::List && !type.is_list()) fail("List constructor requires List result",s);
+        if (inst.op==Op::Array && !type.is_array()) fail("array constructor requires Array result",s);
+        const auto count=inst.index?*inst.index:args.size();
+        if (type.is_array() && count!=type.extent) fail("array constructor length mismatch",s);
+        if (type.is_list() && count>limits.list_elements)
+            throw Diagnostic("E_LIMIT","List constructor exceeds element budget",s);
+        if (inst.index && (!type.heap_sequence() || count<=args.size()))
+            fail("invalid expanded sequence length",s);
+        bool has_run=false;
+        for (const auto& arg:args) {
+            if (inst.index && arg.is_list() && arg.elements[0]==type.elements[0]) has_run=true;
+            else expect(arg,type.elements[0],s);
+        }
+        if (inst.index && !has_run) fail("missing packed sequence operand",s);
         break;
+    }
     case Op::SharedCreate:
         arity(1);if (!inst.result.type.is_shared()) fail("Shared constructor requires Shared result",s);
         expect(args[0],inst.result.type.elements[0],s);break;
     case Op::SharedGet:
         arity(1);if (!args[0].is_shared()) fail("Shared.get requires Shared",s);
         expect(inst.result.type,args[0].elements[0],s);break;
-    case Op::List:
-        if (!inst.result.type.is_list()) fail("List constructor requires List result",s);
-        if (args.size()>limits.list_elements) throw Diagnostic("E_LIMIT","List constructor exceeds element budget",s);
-        for (const auto& arg:args) expect(arg,inst.result.type.elements[0],s);
-        break;
     case Op::ListRemove:
         arity(2);
         if (!args[0].is_list() || !args[1].is_integer()) fail("remove_at requires List and integer position",s);

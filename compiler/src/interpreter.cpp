@@ -381,6 +381,25 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
             // Borrow the operands for scalar computation; do not clone wide
             // values just to read them. Value-mode calls own copies; loan parameters retain their caller backing.
             auto args=read(frame,inst.operands);
+            if (inst.index && (inst.op==Op::List || inst.op==Op::Array)) {
+                if (*inst.index>budget.list_elements)
+                    throw Diagnostic("E_LIMIT","List exceeds element budget",inst.span);
+                const auto& element=inst.result.type.elements[0];
+                std::size_t remaining=*inst.index;
+                for (auto arg:args) {
+                    const auto n=arg->type==element?1:arg->items().size();
+                    if (n>remaining) throw Diagnostic("E_INTERNAL","invalid packed sequence length",inst.span);
+                    remaining-=n;
+                }
+                if (remaining) throw Diagnostic("E_INTERNAL","invalid packed sequence length",inst.span);
+                Arguments expanded;
+                expanded.reserve(*inst.index);
+                for (auto arg:args) {
+                    if (arg->type==element) expanded.push_back(arg);
+                    else for (const auto& item:arg->items()) expanded.push_back(&item);
+                }
+                args=std::move(expanded);
+            }
             const bool local_source=forwards_local_list(inst.op,inst.result.type) &&
                 frame.locals.at(inst.operands[0]).local_list;
             auto array_budget=[&](Charge total) {

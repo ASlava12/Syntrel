@@ -217,6 +217,64 @@ assert rows[255] == (2, 2)
     run("build", "-O2", src, binary, expected=None)
     subprocess.run([binary], check=True, timeout=30)
 
+    # Several calls split a large literal into several packed runs.
+    values = [f'({i}, "row{i}", {i})' for i in range(1536)]
+    for i in (0, 64, 65, 777, 1535):
+        values[i] = f'(mark(inout seen, {i}), "row{i}", {i})'
+    values[512] = '(choose(flag), "row512", 512)'
+    rows = ", ".join(values)
+    src.write_text(f"""function mark(inout log: List[Int], value: Int) -> Int:
+    log.append(value)
+    return value
+
+function choose(flag: Bool) -> Int:
+    if flag:
+        return 512
+    return 0
+
+function check(flag: Bool):
+    var seen: List[Int] = []
+    val data = [{rows}]
+    assert seen == [0, 64, 65, 777, 1535]
+    val fixed = Array({rows})
+    assert seen == [0, 64, 65, 777, 1535, 0, 64, 65, 777, 1535]
+    for i in range(0, 1536):
+        assert data[i] == fixed[i]
+        assert data[i] == (i, f"row{{i}}", i)
+
+check(true)
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+        run(mode, "--list-elements", "1535", src, error="error[E_LIMIT]")
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+
+    # Propagation changes blocks. Keep earlier runs alive only on success.
+    values = [f"({i}, {i})" for i in range(512)]
+    values[256] = "(checked(n)?, 256)"
+    values[400] = "(late(n), 400)"
+    src.write_text(f"""function checked(n: Int) -> Result[Int, Text]:
+    if n < 0:
+        return Err("invalid")
+    return Ok(n + 256)
+
+function late(n: Int) -> Int:
+    assert n >= 0
+    return n + 400
+
+function test(n: Int) -> Result[Int, Text]:
+    val rows = [{", ".join(values)}]
+    return Ok(rows[256][0] + rows[400][0])
+
+assert test(-1) == Err("invalid")
+assert test(5) == Ok(666)
+""")
+    for mode in ("start", "start-jit"):
+        run(mode, src)
+    run("build", "-O2", src, binary, expected=None)
+    subprocess.run([binary], check=True, timeout=30)
+
     # Check exact CLI round trips, including elements with variable wire size.
     for elem, item in [("UInt[8]", "37"), ("Int", "-22"), ("Text", '"cat"'),
                        ("List[Int]", "[11]"), ("Array[Int, 2]", "Array(1, 2)")]:

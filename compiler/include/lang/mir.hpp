@@ -428,6 +428,8 @@ struct Instruction {
     std::optional<Value> literal;
     std::string callee;
     Span span;
+    // For mixed List and indirect Array constructors this is the expanded
+    // count. Operands are individual T values or runs of type List[T].
     std::optional<std::uint32_t> index{}; // field index, variant tag, slice mask or relative reader depth
     std::optional<std::uint32_t> variant{}; // VariantProject's required tag
     std::string diagnostic{}; // only Assert

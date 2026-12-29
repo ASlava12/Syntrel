@@ -870,19 +870,43 @@ private:
         }
         return Value::product(e.type,std::move(fields));
     }
-    std::optional<Value> packed_sequence(const Expression& e) {
-        unsigned operand_bits=0;
-        std::vector<Value> values;
-        values.reserve(e.args.size());
-        for (const auto& item:e.args) {
-            auto value=packed_item(item,operand_bits);
-            if (!value) return {};
-            values.push_back(std::move(*value));
+    // A long literal run occupies one register. Dynamic operands still
+    // evaluate in source order and may branch before the final constructor.
+    Slot large_sequence(const Expression& e) {
+        const auto count=e.args.size();
+        const auto chunk_type=Type::list(e.type.elements.front());
+        std::vector<Slot> args;
+        bool mixed=false;
+        for (std::size_t begin=0;begin<count;) {
+            unsigned operand_bits=0;
+            std::vector<Value> values;
+            auto end=begin;
+            while (end<count) {
+                unsigned bits=operand_bits;
+                auto value=packed_item(e.args[end],bits);
+                if (!value) break;
+                operand_bits=bits;
+                values.push_back(std::move(*value));
+                ++end;
+            }
+            const bool whole=begin==0 && end==count;
+            bool packed=false;
+            if (whole || (end-begin>=32 && count<=std::numeric_limits<std::uint32_t>::max())) {
+                auto value=whole && e.type.is_array()?Value::array(e.type,std::move(values)):
+                                                       Value::list(chunk_type,std::move(values));
+                if (value.resources().max_bits>=operand_bits) {
+                    if (whole) return literal(std::move(value),e.span);
+                    args.push_back(literal(std::move(value),e.args[begin].span));
+                    mixed=true;
+                    packed=true;
+                }
+            }
+            if (!packed)
+                for (auto i=begin;i<end;++i) args.push_back(argument_value(e.args[i],args));
+            if (end<count) args.push_back(argument_value(e.args[end++],args));
+            begin=end;
         }
-        auto packed=e.type.is_array()?Value::array(e.type,std::move(values)):
-                                      Value::list(e.type,std::move(values));
-        if (packed.resources().max_bits<operand_bits) return {};
-        return packed;
+        return operation(opcode(e.kind),e.type,args,e.span,{},mixed?std::optional<std::uint32_t>(count):std::nullopt);
     }
     Slot expr(const Expression& e) {
         stack_.check();
@@ -1042,9 +1066,7 @@ private:
             // computations that can fail or references to mutable locals.
             const bool large_array=e.kind==ExprKind::Array && e.type.indirect_array();
             const bool large_list=e.kind==ExprKind::List && e.args.size()>=256;
-            if (large_array || large_list) {
-                if (auto packed=packed_sequence(e)) return literal(std::move(*packed),e.span);
-            }
+            if ((large_array || large_list) && e.order.empty()) return large_sequence(e);
             std::vector<Slot> args;
             for (const auto& arg:e.args) args.push_back(argument_value(arg,args));
             if (is_ordering(op) && e.args[0].type.is_tuple())
