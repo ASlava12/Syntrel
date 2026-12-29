@@ -562,20 +562,25 @@ class Parser {
     hir::BindingPattern binding_pattern() {
         Depth guard(*this);
         auto start=peek();
-        if (take("(")) {
-            std::vector<hir::BindingPattern> children;
-            children.push_back(binding_pattern());
+        if (take("_")) return {"_",{},span(start)};
+        std::string constructor;
+        if (!at("(")) {
+            constructor=name().text;
+            if (!at(".") && !at("(")) return {std::move(constructor),{},span(start)};
+            while (take(".")) constructor+="."+std::string(name().text);
+        }
+        require("(");
+        std::vector<hir::BindingPattern> children;
+        children.push_back(binding_pattern());
+        if (constructor.empty() || !at(")")) {
             require(","); // (name) is not a tuple binding
             while (!at(")")) {
                 children.push_back(binding_pattern());
                 if (!take(",")) break;
             }
-            auto end=require(")");
-            return {{},std::move(children),{file_,start.begin,end.end}};
         }
-        if (take("_")) return {"_",{},span(start)};
-        auto id=name();
-        return {std::string(id.text),{},span(id)};
+        auto end=require(")");
+        return {{},std::move(children),{file_,start.begin,end.end},std::move(constructor)};
     }
     Type array_type_tail() {
         auto element=type();

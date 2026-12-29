@@ -300,3 +300,38 @@ function check_send(found: Bool):
     else:
         assert send_optional(found) == None
         assert send_result(found) == Err(["missing"])
+
+struct Bundle[T]:
+    pending: T
+    spare: Ticket
+
+struct Envelope:
+    bundle: Bundle[Option[Ticket]]
+
+function send_bundle(found: Bool) -> Option[Bool]:
+    val box = Envelope(Bundle(optional_ticket(found), Ticket("spare")))
+    val Envelope(Bundle(pending, spare)) = take box
+    defer:
+        Ticket.close(take spare)
+    handoff(take pending?)
+    return Some(true)
+
+function send_pair(found: Bool) -> Result[Unit, List[Text]]:
+    val pending: Result[Ticket, List[Text]] = if found:
+        Ok(Ticket("primary"))
+    else:
+        Err(["missing"])
+    val box = Bundle(take pending, Ticket("backup"))
+    val Bundle(first, other) = take box
+    defer:
+        Ticket.close(take other)
+    handoff(take first?)
+    return Ok(())
+
+function check_bundle(found: Bool):
+    if found:
+        assert send_bundle(found) == Some(true)
+        assert send_pair(found) == Ok(())
+    else:
+        assert send_bundle(found) == None
+        assert send_pair(found) == Err(["missing"])

@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         for i, (line, event) in enumerate(zip_longest(actual, expected)):
             assert event and line == event[0], (command, i, event, line)
     paths = {case for _, case in expected}
-    assert len(paths) == 120 + 48 + 32 + 5 * 2
+    assert len(paths) == 120 + 48 + 32 + 6 * 2
     print(f"{len(paths)} scenarios, {len(expected)} events per backend")
 
     # An error from the body or close leaves before a late defer can run.
@@ -402,3 +402,47 @@ function trial({mode} wrapped: Option[Ticket]) -> Option[Bool]:
     val next = Some(take wrapped?)
     ignore wrapped""", "E_MOVE", option=True)
     verify_delivery("""    val next = Some(take Some(true)?)""", "E_MOVE", option=True)
+
+    # Struct bindings must preserve every outstanding obligation.
+    delivery += definitions[definitions.index("struct Bundle["):definitions.index("function send_bundle(")]
+    box = '    val box = Bundle(Some(Ticket("child")), Ticket("spare"))\n'
+    unpack = "    val Bundle(pending, spare) = take box\n"
+    cleanup = "    defer:\n        Ticket.close(take spare)\n"
+    send = "    handoff(take pending?)"
+    for body, error in [
+        (unpack + cleanup + send, None),
+        (unpack.replace("take box", "box") + cleanup + send, "E_COPY"),
+        (unpack + send + "\n    Ticket.close(take spare)", "E_RESOURCE"),
+        (unpack + cleanup + send + "\n    val again = take box", "E_MOVE"),
+        (unpack.replace("spare", "_") + send, "E_RESOURCE"),
+        (unpack.replace(", spare", ""), "E_PATTERN"),
+        (unpack.replace("Bundle", "Envelope"), "E_PATTERN"),
+        ("    handoff(take box.pending?)", "E_MOVE"),
+        ("    handoff(take box.spare)", "E_MOVE"),
+    ]:
+        verify_delivery(box + body, error, option=True)
+    verify_delivery('    val Ticket(name) = Ticket("bypass")', "E_RESOURCE", option=True)
+    verify_delivery('    val Some(owner) = Some(Ticket("partial"))', "E_PATTERN", option=True)
+    verify_delivery("""    val result: Result[Bool, Bool] = Ok(true)
+    val Bundle(_, spare) = Bundle(result, Ticket("spare"))
+    Ticket.close(take spare)""", "E_MUST_USE", option=True)
+
+    (src.parent / "library.lsyn").write_text("""module library
+public struct Pair:
+    first: Int
+    module second: Int = 0
+
+public struct Visible:
+    first: Int
+    second: Int
+""")
+    src.write_text("""import library as lib
+val lib.Visible(a, b) = lib.Visible(1, 2)
+assert a + b == 3
+""")
+    execute(cli, "check", src)
+    src.write_text("""import library as lib
+val lib.Pair(a, _) = lib.Pair(1)
+""")
+    p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 1 and "error[E_VISIBILITY]" in p.stderr, p

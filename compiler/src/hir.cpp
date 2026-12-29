@@ -7927,7 +7927,23 @@ private:
             else if (type.contains_result()) fail("E_MUST_USE","discard binding cannot silently discard Result-bearing value; use explicit ignore",pattern.span);
         } else {
             if (pattern.elements.empty()) fail("E_HIR","empty tuple binding",pattern.span);
-            if (!type.is_tuple() || type.elements.size()!=pattern.elements.size())
+            if (!pattern.constructor.empty()) {
+                const auto& name=pattern.constructor;
+                if (type.kind!=TypeKind::Struct || bindings_.contains(name.substr(0,name.find('.'))) ||
+                    visible_name(name,pattern.span)!=type.nominal)
+                    fail("E_PATTERN","binding requires the struct constructor of "+type.display(),pattern.span);
+                auto marker=observe_signature(noncopyable_key(type.nominal));
+                if (marker!=signatures_.end() && marker->second.resource_marker)
+                    fail("E_RESOURCE","cannot split a resource with its own close obligation",pattern.span);
+                if (pattern.elements.size()!=type.elements.size())
+                    fail("E_PATTERN","bind all "+std::to_string(type.elements.size())+" fields of "+name,pattern.span);
+                for (std::size_t i=0;i<pattern.elements.size();++i) {
+                    const auto& site=pattern.elements[i].span;
+                    if (field_restriction(type,type.fields.at(i),site))
+                        fail("E_VISIBILITY","positional binding "+std::to_string(i+1)+" of '"+
+                             name+"' targets a module-only field",site);
+                }
+            } else if (!type.is_tuple() || type.elements.size()!=pattern.elements.size())
                 fail("E_TYPE","tuple binding shape does not match "+type.display(),pattern.span);
             for (std::size_t i=0;i<pattern.elements.size();++i)
                 out.elements.push_back(bind_pattern(pattern.elements[i],type.elements[i],mut,nesting+1));

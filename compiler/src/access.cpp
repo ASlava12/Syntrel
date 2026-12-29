@@ -234,9 +234,17 @@ class Checker {
                 auto p=expression_place(arg);
                 if (mode==Mode::Take) {
                     if (contract_) throw Diagnostic("E_CONTRACT","contracts cannot consume an argument through take",arg.span);
-                    if (!p) {expression(arg);continue;}
+                    if (!p) {
+                        auto* source=&arg;
+                        while (source->kind==ExprKind::Propagate) source=&source->args.front();
+                        if (source->kind==ExprKind::Project && expression_place(*source) &&
+                            noncopyable(source->type,source->span))
+                            throw Diagnostic("E_MOVE","cannot move a field through '?'. Transfer the whole binding and unpack its fields before propagation",source->span);
+                        expression(arg);
+                        continue;
+                    }
                     if (!p->path.empty())
-                        throw Diagnostic("E_MOVE","take of a partial place is not supported; move its whole binding or explicitly copy the field first",arg.span);
+                        throw Diagnostic("E_MOVE","cannot move a partial place. Transfer the whole binding and unpack its fields first",arg.span);
                     auto parameter=p->root<fn_.signature.parameters.size()?fn_.signature.mode(p->root):Mode::Value;
                     if (parameter==Mode::Borrow || parameter==Mode::Inout)
                         throw Diagnostic("E_MOVE","cannot take a caller-owned borrow/inout parameter",arg.span,

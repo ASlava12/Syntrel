@@ -127,10 +127,11 @@ inline std::optional<ExprKind> compound_operation(StmtKind kind) {
 }
 struct BindingPattern {
     // Nonempty name for a leaf ("_" discards); empty name with children
-    // for a nonempty tuple pattern.
+    // for a nonempty tuple or positional struct pattern.
     std::string name;
     std::vector<BindingPattern> elements;
     Span span;
+    std::string constructor{};
     friend bool operator==(const BindingPattern&,const BindingPattern&)=default;
 };
 enum class PatternKind { Wildcard, Capture, Literal, Constructor, Tuple, Record, Alternative, Product, Value, Sequence };

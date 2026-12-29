@@ -1990,6 +1990,21 @@ void visibility_queries() {
     rejects("E_VISIBILITY",[&]{session.compile(model);});
     model.structures[0].fields[0].module_only=false;
     check(session.compile(model).module.get()==before.module.get(),"restoring field visibility");
+
+    model.functions=frontend::parse(R"LANG(function unpack(box: Box) -> Int:
+    val Box(value) = box
+    return value
+)LANG","consumer.lsyn").functions;
+    auto unpacked=session.compile(model);
+    check(session.compile(model).report.misses==0,"warm struct binding");
+    model.structures[0].fields[0].module_only=true;
+    rejects("E_VISIBILITY",[&]{session.compile(model);});
+    model.structures[0].fields[0].module_only=false;
+    auto& constructor=model.functions.front().body.front().pattern->constructor;
+    constructor="Bag";
+    rejects("E_PATTERN",[&]{session.compile(model);});
+    constructor="Box";
+    check(session.compile(model).module.get()==unpacked.module.get(),"restoring struct binding");
 }
 
 void chain_queries() {

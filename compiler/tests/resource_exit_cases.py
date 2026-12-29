@@ -122,4 +122,11 @@ def resource_cases():
                        "true", "release result"] if flag else []
         trace_lines.append("send done")
         expected.extend((line, ("send", flag)) for line in trace_lines)
+        calls.append(f"check_bundle({str(flag).lower()})")
+        trace_lines = ["sent child", "release child"] if flag else []
+        trace_lines.append("release spare")
+        if flag:
+            trace_lines.extend(["sent primary", "release primary"])
+        trace_lines.append("release backup")
+        expected.extend((line, ("bundle", flag)) for line in trace_lines)
     return definitions + "\n".join(calls) + "\n", expected
