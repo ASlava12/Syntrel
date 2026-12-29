@@ -1,5 +1,8 @@
+from std import iter
+
 function copy_words(borrow words: List[UInt[32]]) -> List[UInt[32]]:
     ensures result.length() == words.length()
+    ensures result == words
     var out: List[UInt[32]] = []
     while out.length() < words.length():
         out.append(words[out.length()])
@@ -40,3 +43,52 @@ function combine(a: List[Int], b: List[Int]) -> List[Int]:
     requires a.length() <= 255 and b.length() <= 255
     ensures result.length() == a.length() + b.length() + 1
     return a + [0] + b
+
+function sublist(borrow words: List[Int], start: UInt[64], stop: UInt[64]) -> List[Int]:
+    requires start <= stop and stop <= words.length()
+    ensures result.length() == stop - start
+    ensures result == words[start:stop]
+    ensures iter.all(range(result.length()), i => result[i] == words[start + i])
+    var out: List[Int] = []
+    for i in range(start, stop):
+        out.append(words[i])
+    return out
+
+function split_copy(borrow words: List[Int], cut: UInt[64]) -> List[Int]:
+    requires cut <= words.length()
+    ensures result == words
+    var a: List[Int] = []
+    var b: List[Int] = []
+    for i in range(0 as UInt[64], cut):
+        a.append(words[i])
+    for i in range(cut, words.length()):
+        b.append(words[i])
+    return a + b
+
+function branch(borrow words: List[Int]) -> List[Int]:
+    ensures result == words
+    var out: List[Int] = []
+    for i in range(words.length()):
+        if i == 6:
+            out.append(words[6])
+        else:
+            out.append(words[i])
+    return out
+
+function reverse(borrow words: List[Int]) -> List[Int]:
+    ensures result[::-1] == words
+    ensures iter.all(range(words.length()), i => result[i] == words[words.length() - 1 - i])
+    val rev = words[::-1]
+    var out: List[Int] = []
+    for i in range(rev.length()):
+        out.append(rev[i])
+    return out
+
+function rejoin(borrow words: List[Int], cut: UInt[64]) -> List[Int]:
+    requires cut <= words.length()
+    ensures result == words
+    return words[:cut] + words[cut:]
+
+function evens(borrow data: List[Int]) -> List[Int]:
+    ensures iter.all(range(result.length()), i => result[i] == data[i * 2])
+    return data[::2]

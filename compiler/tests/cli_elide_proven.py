@@ -65,6 +65,27 @@ with tempfile.TemporaryDirectory() as work:
         build(expensive, 1, level, "--steps", "1000")
         run(app)
 
+    # A list copied from a nonzero offset must retain its source position.
+    # An unproved postcondition must still run in the optimized binary.
+    window = """from std import iter
+
+function window(borrow data: List[Int], start: UInt[64]) -> List[Int]:
+    requires start <= data.length()
+    ensures iter.all(range(result.length()), i => result[i] == data[start + i])
+    var out: List[Int] = []
+    for i in range(start, data.length()):
+        out.append(data[i])
+    return out
+
+@entry
+function main():
+    assert window([1, 2, 3], 1) == [2, 3]
+"""
+    build(window, 1, "-O2")
+    run(app)
+    build(window.replace("data[start + i]", "data[i]"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+
     even = expensive.replace("range(n)", "range(0, n, 2)")
     build(even, 1, "--steps", "1000")
     run(app)

@@ -911,12 +911,16 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         std::vector<Value> samples;
         for (unsigned n:{0,1,2,3,4,7,8,15,16,255,256}) {
             if (n>max_probe_extent) continue;
-            std::vector<Value> items;
-            for (unsigned i=0;i<n;++i) {
-                llvm::APInt bits(width,i);
-                items.push_back(element.is_big_integer()?Value::big_integer(bits):Value::integer(element,bits));
+            // Distinguish equal-length inputs, including singletons.
+            for (unsigned base=0;base<=(n!=0);++base) {
+                std::vector<Value> items;
+                items.reserve(n);
+                for (unsigned i=0;i<n;++i) {
+                    llvm::APInt bits(width,i+base);
+                    items.push_back(element.is_big_integer()?Value::big_integer(bits):Value::integer(element,bits));
+                }
+                samples.push_back(Value::list(type,std::move(items)));
             }
-            samples.push_back(Value::list(type,std::move(items)));
         }
         return samples;
     }
@@ -1481,7 +1485,8 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;
                 case Op::Slice:
-                    if (inst.result.type.kind!=TypeKind::Bytes) unknown(inst.span,"expected a Bytes slice");
+                    if (inst.result.type.kind!=TypeKind::Bytes && !integer_list(inst.result.type))
+                        unknown(inst.span,"expected a Bytes or integer list slice");
                     access=true;break;
                 case Op::Index: case Op::CheckIndex: case Op::ReplaceIndex:
                     arrays=true;access=true;break;

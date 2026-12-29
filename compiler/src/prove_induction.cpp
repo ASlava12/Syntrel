@@ -562,13 +562,16 @@ struct Residue {
     Poly period;
     bool operator==(const Residue&) const = default;
 };
-enum class Kind { Unit, ListSize, OpaqueItem, OpaqueSome, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, Converted, Rejected, Aggregate, Variant, Parts, PendingSearch };
+enum class Kind { Unit, List, OpaqueItem, OpaqueSome, Predicate, Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Match, Mismatch, Cursor, Next, Present, Pair, Found, Absent, Converted, Rejected, Aggregate, Variant, Parts, PendingSearch };
 struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
     Poly stop{};
     Poly stride{};
-    // A version names an immutable array, or the source of a read.
+    // A version names an immutable input or the source of a read.
+    // For List, a nonzero version proves the whole list is a slice
+    // of that input starting at position (empty stride means +1).
+    // Version zero retains length only.
     // Different names never imply different contents.
     unsigned version=0;
     Poly position{};
@@ -1654,11 +1657,15 @@ class Induction:Ring {
     }
     // Mirror sequence::plan. Both explicit bounds are checked before
     // testing emptiness. Only an omitted reverse stop may denote -1.
-    struct Selection {Slice view;Poly distance,magnitude;};
+    Poly list_position(const Symbol& list,const Poly& index) {
+        return add(list.position,list.stride.empty()?index:mul(index,list.stride));
+    }
+    struct Selection {Slice view;Poly distance,magnitude;bool list=false;};
     Selection selection(const Instruction& inst,const State& state,Phase phase,const Symbol* guard) {
-        need(inst.result.type.kind==TypeKind::Bytes);
+        const bool list=integer_list(inst.result.type);
+        need(list || inst.result.type.kind==TypeKind::Bytes);
         const auto& source=get(state,inst.operands[0]);
-        need(source.kind==Kind::Array);
+        need(source.kind==(list?Kind::List:Kind::Array));
         auto mask=*inst.index;
         unsigned next=1;
         auto bound=[&]() {return integer(get(state,inst.operands[next++]));};
@@ -1682,7 +1689,13 @@ class Induction:Ring {
         if (mask&2) need(valid(stop) && valid(sub(source.value,stop)));
         else stop=reverse?number(-1):source.value;
         auto distance=reverse?sub(first,stop):sub(stop,first);
-        return {{source.version,source.value,std::move(first),constant(stride)},std::move(distance),constant(stride.abs())};
+        auto step_size=constant(stride);
+        if (list && source.version) {
+            first=list_position(source,first);
+            if (!source.stride.empty()) step_size=mul(step_size,source.stride);
+        }
+        return {{source.version,source.value,std::move(first),std::move(step_size)},
+                std::move(distance),constant(stride.abs()),list};
     }
     Symbol view_result(Slice view,Poly count) {
         if (count==view.extent && (count.empty() || (view.first.empty() && view.step==number(1))))
@@ -1701,6 +1714,11 @@ class Induction:Ring {
         auto count=forward?trip_count(plan.distance,plan.magnitude,symbolic):Poly{};
         // Check bounds against the immediate input before flattening.
         auto& view=plan.view;
+        if (plan.list) {
+            if (!view.source) return {Kind::List,std::move(count)};
+            if (view.step==number(1)) view.step.clear();
+            return {Kind::List,std::move(count),{},std::move(view.step),view.source,std::move(view.first)};
+        }
         if (auto it=slices.find(view.source);it!=slices.end()) compose(view,it->second);
         return view_result(std::move(view),std::move(count));
     }
@@ -2116,6 +2134,16 @@ class Induction:Ring {
             (b.kind==Kind::Found || b.kind==Kind::Absent) && a.kind!=b.kind) return false;
         need(a.kind==b.kind);
         if (a.kind==Kind::Unit || a.kind==Kind::Absent) return true;
+        if (a.kind==Kind::List || a.kind==Kind::OpaqueItem) {
+            if (a.kind==Kind::List) {
+                if (!decide({Kind::Equality,sub(a.value,b.value)},phase,guard)) return false;
+                if (same_position(a.value,{},phase,guard)) return true;
+            }
+            need(a.version && a.version==b.version && same_position(a.position,b.position,phase,guard));
+            if (a.kind==Kind::List && a.stride!=b.stride)
+                need(same_position(a.value,number(1),phase,guard));
+            return true;
+        }
         if (a.kind==Kind::Integer || a.kind==Kind::Found)
             return decide({Kind::Equality,sub(a.value,b.value)},phase,guard);
         if (a.kind==Kind::Array) {
@@ -2264,10 +2292,11 @@ class Induction:Ring {
             need(fuel);
             --fuel;
             auto op=inst.op;
-            // A length-only proof must never use an unknown element as
-            // an integer or infer equality between two unknown reads.
+            // Only compare unknown elements by exact input position.
             if (op!=Op::ListAppend && op!=Op::ListAppendCow)
-                for (auto id:inst.operands) need(get(state,id).kind!=Kind::OpaqueItem);
+                for (auto id:inst.operands) if (get(state,id).kind==Kind::OpaqueItem)
+                    need((op==Op::Equal || op==Op::NotEqual) && !inst.literal &&
+                         get(state,inst.operands.front()).kind==Kind::OpaqueItem);
             auto put=[&](Symbol s){need(state.emplace(inst.result.id,std::move(s)).second);};
             if ((op==Op::Constant && inst.result.type.kind==TypeKind::Bytes) ||
                 ((op==Op::Constant || op==Op::Array || op==Op::ArrayFill) && inst.result.type.is_array())) {
@@ -2275,7 +2304,7 @@ class Induction:Ring {
                 continue;
             }
             if (op==Op::Constant && integer_list(inst.result.type)) {
-                put({Kind::ListSize,constant(Int(width,inst.literal->items().size()))});
+                put({Kind::List,constant(Int(width,inst.literal->items().size()))});
                 continue;
             }
             if (op==Op::Constant) {
@@ -2304,11 +2333,11 @@ class Induction:Ring {
                     // Packed runs contribute their expanded length.
                     for (auto id:inst.operands) {
                         const auto& item=get(state,id);
-                        if (item.kind==Kind::ListSize) size=add(size,sub(item.value,number(1)));
+                        if (item.kind==Kind::List) size=add(size,sub(item.value,number(1)));
                     }
                     need(size==constant(Int(width,*inst.index)));
                 }
-                put({Kind::ListSize,std::move(size)});
+                put({Kind::List,std::move(size)});
                 continue;
             }
             if (op==Op::Product || op==Op::Tuple || op==Op::List ||
@@ -2327,16 +2356,32 @@ class Induction:Ring {
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
             if (op==Op::ListLength) {
-                need(a.kind==Kind::ListSize);
+                need(a.kind==Kind::List);
                 put({Kind::Integer,a.value});
             } else if (op==Op::ListAppend || op==Op::ListAppendCow ||
                        (op==Op::Add && integer_list(inst.result.type))) {
-                need(a.kind==Kind::ListSize);
+                need(a.kind==Kind::List);
                 const auto& b=get(state,inst.operands.at(1));
-                need(op!=Op::Add || b.kind==Kind::ListSize);
+                need(op!=Op::Add || b.kind==Kind::List);
                 auto size=add(a.value,op==Op::Add?b.value:number(1));
                 need(nonnegative(sub(constant(Int(width,maximum_list_elements)),size),phase,guard));
-                put({Kind::ListSize,std::move(size)});
+                Symbol out{Kind::List,std::move(size)};
+                // Extend a slice only with its exact next cell. The first
+                // element determines the source and offset of an empty list.
+                if (b.version && (op==Op::Add || b.kind==Kind::OpaqueItem)) {
+                    if (a.value.empty()) {
+                        out.version=b.version;
+                        out.position=b.position;
+                        out.stride=b.stride;
+                    } else if (a.version==b.version && (op!=Op::Add || a.stride==b.stride) &&
+                               same_position(list_position(a,a.value),b.position,phase,guard)) {
+                        out.version=a.version;
+                        out.position=a.position;
+                        out.stride=a.stride;
+                    }
+                }
+                if (op==Op::Add && b.value.empty()) out=a;
+                put(std::move(out));
             } else if (op==Op::StartsWith || op==Op::EndsWith || op==Op::ContainsText ||
                 op==Op::FindBytes || op==Op::RFindBytes) {
                 put(match_pattern(inst,state,a,phase,guard));
@@ -2416,7 +2461,7 @@ class Induction:Ring {
                     put({Kind::Found,integer(widen(cell))});
                 }
             } else if (op==Op::Index || op==Op::CheckIndex || op==Op::ReplaceIndex) {
-                need((a.kind==Kind::Array || a.kind==Kind::ListSize) && (inst.literal || inst.operands.size()>=2));
+                need((a.kind==Kind::Array || a.kind==Kind::List) && (inst.literal || inst.operands.size()>=2));
                 const auto index=inst.literal?Symbol{Kind::Integer,literal(*inst.literal)}:get(state,inst.operands[1]);
                 const bool interval=index.kind==Kind::Interval || index.kind==Kind::Remainder;
                 const auto& low=interval?index.value:integer(index);
@@ -2424,11 +2469,11 @@ class Induction:Ring {
                 need(nonnegative(low,phase,guard));
                 need(nonnegative(sub(sub(a.value,high),number(1)),phase,guard));
                 if (op==Op::CheckIndex) put(index);
-                else if (a.kind==Kind::ListSize) {
-                    // Carry only the length invariant. Even reads at equal
-                    // offsets cannot be equated across versions of a list.
+                else if (a.kind==Kind::List) {
                     need(op==Op::Index);
-                    put({Kind::OpaqueItem,{}});
+                    if (a.version && !interval)
+                        put({Kind::OpaqueItem,{},{},a.stride,a.version,list_position(a,low)});
+                    else put({Kind::OpaqueItem,{}});
                 } else if (op==Op::ReplaceIndex) {
                     const auto& element=get(state,inst.operands[2]);
                     if (index.kind==Kind::Integer && !element.residue && element.version==a.version &&
@@ -2517,7 +2562,8 @@ class Induction:Ring {
             } else {
                 need(inst.literal || inst.operands.size()==2);
                 if ((op==Op::Equal || op==Op::NotEqual) && !inst.literal &&
-                    (a.kind==Kind::Aggregate || a.kind==Kind::Variant || a.kind==Kind::Parts ||
+                    (a.kind==Kind::List || a.kind==Kind::OpaqueItem ||
+                     a.kind==Kind::Aggregate || a.kind==Kind::Variant || a.kind==Kind::Parts ||
                      a.kind==Kind::Found || a.kind==Kind::Absent)) {
                     bool equal=equal_fields(a,get(state,inst.operands[1]),phase,guard);
                     put({Kind::Order,number(equal==(op==Op::Equal))});
@@ -3091,7 +3137,12 @@ class Induction:Ring {
         for (auto& [id,s]:actual) {
             const auto& want=get(expected,id);
             // A retained summary must survive every continuing path.
-            // Only an opaque array invariant forgets the contents.
+            // An empty list is a valid base for any proposed slice.
+            if (s.kind==Kind::List && want.kind==Kind::List && (!want.version || s.value.empty())) {
+                s.version=want.version;
+                s.position=want.position;
+                s.stride=want.stride;
+            }
             if (s.kind==Kind::Array && !inputs.contains(id) && !writes.contains(want.version))
                 s.version=want.version;
             if (guard && s.kind==Kind::Integer && want.kind==Kind::Integer &&
@@ -3299,7 +3350,16 @@ class Induction:Ring {
             if (pending) pending->clear();
         };
         try {
-            fixed_loop(header,start);
+            bool proposed=false;
+            try {
+                fixed_loop(header,start,&proposed);
+            } catch (const Unsupported&) {
+                // A branch may keep the length recurrence while changing
+                // one element. Recheck every path with the weaker invariant.
+                if (!proposed) throw;
+                reset();
+                fixed_loop(header,start,nullptr);
+            }
             return;
         } catch (const NoSample&) {
             reset();
@@ -3373,7 +3433,7 @@ class Induction:Ring {
         }
         throw Unsupported{};
     }
-    void fixed_loop(const Block& header,const State& start) {
+    void fixed_loop(const Block& header,const State& start,bool* proposed) {
         const auto& body=fn.blocks[header.exit.edges[0].target];
         const auto& done=fn.blocks[header.exit.edges[1].target];
         // Without ensures the loop's false edge may return directly.
@@ -3438,10 +3498,23 @@ class Induction:Ring {
                 }
                 // A surrounding match may keep its Option live through
                 // the inner loop. Verify its identity on every backedge.
-                if (s==b && s==c) continue;
-                need(s.kind==Kind::Integer || s.kind==Kind::Cursor || s.kind==Kind::ListSize);
-                need(s.kind==b.kind && b.kind==c.kind && s.stop==b.stop && b.stop==c.stop &&
-                     s.stride==b.stride && b.stride==c.stride);
+                if (s==b && s==c && (s.kind!=Kind::List || !s.version || inputs.contains(id))) continue;
+                need(s.kind==Kind::Integer || s.kind==Kind::Cursor || s.kind==Kind::List);
+                need(s.kind==b.kind && b.kind==c.kind && s.stop==b.stop && b.stop==c.stop);
+                need(s.kind==Kind::List || (s.stride==b.stride && b.stride==c.stride));
+                if (s.kind==Kind::List) {
+                    if (proposed && b.version && b.version==c.version && b.position==c.position &&
+                        b.stride==c.stride && stable_position(b.position)) {
+                        *proposed=true;
+                        s.stride=b.stride;
+                        s.version=b.version;
+                        s.position=b.position;
+                    } else {
+                        s.version=0;
+                        s.position={};
+                        s.stride={};
+                    }
+                }
                 auto delta=sub(b.value,s.value);
                 auto change=sub(sub(c.value,b.value),delta);
                 auto value=add(s.value,mul(k,delta));
@@ -3679,7 +3752,7 @@ public:
                 auto n=variable(i);
                 bounds.assume(n,fuel);
                 bounds.assume(sub(constant(Int(width,maximum_list_elements)),n),fuel);
-                inputs.emplace(p.id,Symbol{Kind::ListSize,std::move(n)});
+                inputs.emplace(p.id,Symbol{Kind::List,std::move(n),{},{},++serial});
                 continue;
             }
             if (check_paths && p.type.kind==TypeKind::Bytes) {

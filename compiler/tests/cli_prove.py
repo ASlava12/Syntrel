@@ -32,7 +32,8 @@ with tempfile.TemporaryDirectory() as work:
         assert src.read_text() == code
 
     lists = (Path(__file__).parent / "fixtures/prove_lists.lsyn").read_text()
-    for name in ("copy_words", "grow", "methods", "words", "combine"):
+    for name in ("copy_words", "grow", "methods", "words", "combine", "sublist",
+                 "split_copy", "branch", "reverse", "rejoin", "evens"):
         check(lists, name, "PROVED", "list bounds and MIR contracts")
     check(lists.replace("< words.length()", "<= words.length()"), "copy_words",
           "E_COUNTEREXAMPLE", "([]): E_INDEX")
@@ -40,12 +41,29 @@ with tempfile.TemporaryDirectory() as work:
           "E_COUNTEREXAMPLE", "([0]): E_INDEX")
     check(lists.replace("== words.length()", "== words.length() + 1"), "copy_words",
           "E_COUNTEREXAMPLE", "E_POSTCONDITION")
-    check(lists.replace("out.append(words[out.length()])", "out.append(0)")
-               .replace("result.length() == words.length()", "result == words"),
+    check(lists.replace("out.append(words[out.length()])", "out.append(0)"),
           "copy_words", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
-    # Matching lengths and successful probes cannot certify element identity.
-    check(lists.replace("result.length() == words.length()", "result == words"),
-          "copy_words", "E_PROOF_UNKNOWN")
+    check(lists.replace("return a + b", "return b + a"), "split_copy", "E_COUNTEREXAMPLE")
+    check(lists.replace("words[start + i]", "words[i]"), "sublist", "E_COUNTEREXAMPLE")
+    check(lists.replace("data[::2]", "data[::-2]"), "evens", "E_COUNTEREXAMPLE")
+    check(lists.replace("words[::-1]", "words[:]"), "reverse", "E_COUNTEREXAMPLE")
+    wrong = lists.replace("out.append(words[6])", "out.append(words[0])")
+    check(wrong, "branch", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # A branch beyond all probes must also invalidate the induction step.
+    check(wrong.replace("i == 6", "i == 300"), "branch", "E_PROOF_UNKNOWN")
+    check(wrong.replace("result == words\n", "result.length() == words.length()\n"),
+          "branch", "PROVED", "list bounds")
+    check("""function mixed(borrow a: List[Int], borrow b: List[Int]) -> List[Int]:
+    requires a.length() == b.length()
+    ensures result == a
+    var out: List[Int] = []
+    for i in range(a.length()):
+        if i == 2:
+            out.append(b[i])
+        else:
+            out.append(a[i])
+    return out
+""", "mixed", "E_COUNTEREXAMPLE", "([0, 1, 2], [1, 2, 3])")
     check(lists.replace("cursor += 4", "cursor += 3"), "words", "E_PROOF_UNKNOWN")
     check(lists.replace("UInt[32]](cursor)", "UInt[31]](cursor)").replace("word.value_or(0)", "word.value_or(0) as UInt[32]"),
           "words", "E_PROOF_UNKNOWN")
@@ -97,6 +115,17 @@ function main():
     assert words(b"\x00\x00\x00\x00") == []
     assert grow(255).length() == 255
     assert combine([1, 2], [3]) == [1, 2, 0, 3]
+    var items: List[Int] = []
+    for n in range(0 as UInt[64], 12 as UInt[64]):
+        assert branch(items) == items
+        assert reverse(items) == items[::-1]
+        assert evens(items) == items[::2]
+        for cut in range(0 as UInt[64], n + 1):
+            assert split_copy(items, cut) == items
+            assert rejoin(items, cut) == items
+            for stop in range(cut, n + 1):
+                assert sublist(items, cut, stop) == items[cut:stop]
+        items.append(n as Int)
 """)
         binary = Path(output) / "lists"
         subprocess.run([cli, "build", "-O2", fixture, binary], check=True)
