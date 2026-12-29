@@ -821,10 +821,11 @@ public function merge[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterato
 public function merge_by[L: Iterable[C], R: Iterable[D], C: Iterator[T], D: Iterator[T], T, K](left: L, right: R, key: (T) -> K effects []) -> Merged[L, R, C, D, T, K]:
     return Merged::[L, R, C, D, T, K](left, right, key, (a, b) => a < b)
 
+const MERGE_PAGE: UInt[64] = 16
+
 struct MergeEntry[C, T, K]:
     item: T
     rank: K
-    order: UInt[64]
     rest: C
 
 public struct MergedAll[S, C, T, K]:
@@ -834,59 +835,81 @@ public struct MergedAll[S, C, T, K]:
 
 public struct MergeAllCursor[S, C, T, K]:
     module pending: Option[S]
-    module heap: List[MergeEntry[C, T, K]]
+    module heap: List[UInt[64]]
+    module pages: List[List[Option[MergeEntry[C, T, K]]]]
     module key: (T) -> K effects []
     module before: (K, K) -> Bool effects []
 
 impl[S, C, T, K] Iterable[MergeAllCursor[S, C, T, K]] for MergedAll[S, C, T, K]:
     function iter(self: Self) -> MergeAllCursor[S, C, T, K]:
-        return MergeAllCursor::[S, C, T, K](Some(self.sources), [], self.key, self.before)
+        return MergeAllCursor::[S, C, T, K](Some(self.sources), [], [], self.key, self.before)
 
-function earlier[C, T, K](a: MergeEntry[C, T, K], b: MergeEntry[C, T, K], before: (K, K) -> Bool effects []) -> Bool:
-    if before(a.rank, b.rank):
+function earlier[K](a: UInt[64], x: K, b: UInt[64], y: K, before: (K, K) -> Bool effects []) -> Bool:
+    if before(x, y):
         return true
-    if before(b.rank, a.rank):
+    if before(y, x):
         return false
-    return a.order < b.order
+    return a < b
 
 impl[S, C, T, K] Iterator[T] for MergeAllCursor[S, C, T, K]:
     function next(self: Self) -> Option[(T, Self)]:
         var heap = self.heap
+        var pages = self.pages
         var roots: UInt[64] = 1
         if case Some(sources) = self.pending:
             for source in sources:
                 if case Some((item, rest)) = source.iter().next():
                     val order = heap.length()
-                    heap.append(MergeEntry(item, self.key(item), order, rest))
+                    heap.append(order)
+                    val entry = Some(MergeEntry(item, self.key(item), rest))
+                    if order % MERGE_PAGE == 0:
+                        pages.append([entry])
+                    else:
+                        pages[order // MERGE_PAGE].append(entry)
             if heap.is_empty():
                 return None
             roots = heap.length() // 2
         else:
-            # The root was already emitted. Only now request its successor.
-            val winner = heap[0]
+            # Only the previous winner advances. Clear exhausted slots so
+            # old cursors and payloads are not pinned by the live snapshot.
+            val block = heap[0] // MERGE_PAGE
+            val offset = heap[0] % MERGE_PAGE
+            val winner = pages[block][offset]?
             if case Some((item, rest)) = winner.rest.next():
-                heap[0] = MergeEntry(item, self.key(item), winner.order, rest)
+                pages[block][offset] = Some(MergeEntry(item, self.key(item), rest))
             else:
                 val last = heap.remove_at(heap.length() - 1)
                 if heap.is_empty():
                     return None
+                pages[block][offset] = None
                 heap[0] = last
-        # Heapify bottom-up on the first request, then repair just the root.
+        # The heap only moves source ordinals, also used to break ties.
         val count = heap.length()
         while roots > 0:
             roots -= 1
             var i = roots
             val entry = heap[i]
+            val rank = pages[entry // MERGE_PAGE][entry % MERGE_PAGE]?.rank
             while i < count // 2:
                 var child = 2 * i + 1
-                if child + 1 < count and earlier(heap[child + 1], heap[child], self.before):
-                    child += 1
-                if not earlier(heap[child], entry, self.before):
+                var slot = heap[child]
+                var best = pages[slot // MERGE_PAGE][slot % MERGE_PAGE]?.rank
+                if child + 1 < count:
+                    val right = heap[child + 1]
+                    val other = pages[right // MERGE_PAGE][right % MERGE_PAGE]?.rank
+                    if earlier(right, other, slot, best, self.before):
+                        child += 1
+                        slot = right
+                        best = other
+                if not earlier(slot, best, entry, rank, self.before):
                     break
-                heap[i] = heap[child]
+                heap[i] = slot
                 i = child
-            heap[i] = entry
-        return Some((heap[0].item, MergeAllCursor::[S, C, T, K](None, heap, self.key, self.before)))
+            if i != roots:
+                heap[i] = entry
+        val first = heap[0]
+        val next_item = pages[first // MERGE_PAGE][first % MERGE_PAGE]?.item
+        return Some((next_item, MergeAllCursor::[S, C, T, K](None, heap, pages, self.key, self.before)))
 
 impl[S, C, T, K] Iterable[MergeAllCursor[S, C, T, K]] for MergeAllCursor[S, C, T, K]:
     function iter(self: Self) -> Self:

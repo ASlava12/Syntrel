@@ -1,0 +1,33 @@
+from std import iter, list
+
+# A complete tie must drain sources in order, even after the last heap
+# entry has replaced the root and a page has emptied.
+for count in [1, 15, 16, 17, 31, 32, 33, 65]:
+    val tied = iter.map(range(count), i => [i, i])
+    var seen = 0
+    for value in iter.merge_all_by(tied, _ => 0):
+        assert value == seen // 2
+        seen += 1
+    assert seen == count * 2
+
+# Each source has a unique residue, so every page is updated repeatedly.
+val inputs = iter.map(range(65), i => iter.map(range(4), n => n * 65 + i))
+var cursor = iter.merge_all(inputs).iter()
+for i in range(195):
+    assert iter.next(inout cursor) == Some(i)
+val full = cursor
+for i in range(195, 228):
+    assert iter.next(inout cursor) == Some(i)
+val partial = cursor
+assert list.collect(cursor) == list.collect(range(228, 260))
+assert list.collect(full) == list.collect(range(195, 260))
+assert list.collect(partial) == list.collect(range(228, 260))
+
+# Sparse outer indices, changing winners, and uneven exhaustion.
+function records(i: Int) -> List[(Int, Int)]:
+    if i % 3 == 0:
+        return []
+    return [(i % 5, i), (5 + i % 3, i)]
+val rows = iter.map(range(42), records)
+val expected = list.sorted_by(list.collect(iter.flatten(rows)), x => x[0])
+assert list.collect(iter.merge_all_by(rows, x => x[0])) == expected

@@ -457,6 +457,14 @@ ignore list.collect_up_to(iter.merge_all(streams), 1)
 """)
     execute(source, b"", b"E_LIMIT", flags=("--list-elements", "5"))
 
+    execute(Path(__file__).parent / "fixtures" / "merge_pages.lsyn", b"", flags=("--list-elements", "65"))
+    source.write_text("""from std import iter, list
+val streams = iter.map(range(65), i => range(i, 100))
+assert list.collect_up_to(iter.merge_all(streams), 1) == [0]
+""")
+    execute(source, b"", b"E_LIMIT", flags=("--list-elements", "64"))
+    execute(source, b"", b"E_LIMIT", flags=("--list-live-bytes", "4096"))
+
     execute(Path(__file__).parent / "fixtures" / "merge.lsyn", b"", flags=("--list-elements", "16"))
     reject("""from std import iter
 ignore iter.merge(range(5), ["a"])
