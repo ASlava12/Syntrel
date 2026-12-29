@@ -758,6 +758,15 @@ if(UNIX AND Python3_Interpreter_FOUND)
         add_test(NAME cli_macos COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/cli_macos.py" "$<TARGET_FILE:syntrel>")
         set_tests_properties(cli_macos PROPERTIES TIMEOUT 360)
+        execute_process(COMMAND /usr/bin/xcrun --sdk iphoneos --show-sdk-path
+            RESULT_VARIABLE ios_sdk_status OUTPUT_QUIET ERROR_QUIET TIMEOUT 10)
+        execute_process(COMMAND /usr/bin/xcrun --sdk iphonesimulator --show-sdk-path
+            RESULT_VARIABLE ios_sim_status OUTPUT_QUIET ERROR_QUIET TIMEOUT 10)
+        if(ios_sdk_status STREQUAL "0" AND ios_sim_status STREQUAL "0")
+            add_test(NAME cli_xcframework COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/cli_xcframework.py" "$<TARGET_FILE:syntrel>")
+            set_tests_properties(cli_xcframework PROPERTIES TIMEOUT 360)
+        endif()
     endif()
     find_program(PLAN9_CLANG clang)
     find_program(PLAN9_LLD ld.lld)

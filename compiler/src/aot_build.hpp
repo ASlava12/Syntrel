@@ -34,6 +34,7 @@ using NativeTestSuite=std::function<std::string(std::size_t)>;
 NativeTestSuite build_native_tests(const VerifiedModule&,std::span<const std::string_view>,
                                           ProcessSource,ExecutionLimits);
 void check_client_link(const VerifiedModule&,const SourceProject&,ProcessSource);
+void build_xcframework(const VerifiedModule&,std::string_view entry,const std::string& destination);
 void build_component(const VerifiedModule&,std::string_view entry,ProcessSource source,const std::string& destination,bool trace=false);
 void build_bundle(const std::string& destination,std::span<const std::string_view> specifications,SourceProject&,const PackageGraph*,bool specialize,ExecutionLimits limits={});
 }

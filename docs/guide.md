@@ -182,6 +182,8 @@ syntrel run examples/working/sequences.lsyn first ''
 
 `build-component` собирает выбранную функцию и её достижимые зависимости в загружаемую библиотеку. [`check-component`](implementation.md#проверка-готового-компонента-без-загрузки-adr-257) сверяет её контракт с ожидаемой функцией без загрузки библиотеки. `run-component` вызывает её через проверяемый ABI. [Пример и политики выгрузки](implementation.md#загружаемые-aot-компоненты-adr-150)
 
+Команда `syntrel build-xcframework examples/working/fixed_add.lsyn add MathCore.xcframework` собирает библиотеку для iOS. [Пример SwiftUI](../examples/portable/README.md#приложение-ios-на-swiftui) показывает подключение к Xcode и обработку ошибок.
+
 ## Язык и библиотека
 
 `build-bundle` собирает переносимый каталог с нативным `run` и библиотеками профилей. `run <профиль>` открывает одну выбранную библиотеку и передаёт ей аргументы. [Пример сборки и запуска](implementation.md#пакет-с-выбором-профиля-при-запуске-adr-151)

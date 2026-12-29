@@ -4,7 +4,9 @@
 #include "lang/native.hpp"
 
 namespace lang::detail {
-enum class ResultBuffer { Caller, Jit };
+enum class ResultBuffer { Caller, GuardedCaller, Jit };
+// The embedding runtime must supply syntrel_stack_floor for guarded calls.
+NativeObject emit_guarded_object(const VerifiedModule&,std::string_view,const NativeOptions&);
 inline constexpr std::uint64_t host_wire_limit=128ull*1024*1024;
 extern "C" std::uint8_t* syntrel_jit_result(void* context,std::uint64_t size) noexcept;
 NativeEntry describe_native_entry(const Function&,bool process=false);

@@ -9,6 +9,7 @@
 #include "component_internal.hpp"
 #include "native_call.hpp"
 #include "object_targets.hpp"
+#include "xcframework.hpp"
 #include <llvm/Object/ArchiveWriter.h>
 #include <llvm/Object/Archive.h>
 #include <algorithm>
@@ -812,6 +813,16 @@ void check_client_link(const VerifiedModule& module,const SourceProject& project
     if (ec) throw Diagnostic("E_IO","cannot locate temporary directory for client link: "+ec.message());
     TemporaryLink scratch(parent);
     build_executable(module,project,source,scratch.path("client").string());
+}
+void build_xcframework(const VerifiedModule& module,std::string_view entry,const std::string& destination) {
+#ifdef LANG_INSTALLED_SDK
+    const auto kit=sdk_root()/"share/syntrel/compiler";
+#else
+    const fs::path kit=LANG_PORTABLE_ROOT;
+#endif
+    const auto output=fs::absolute(destination);
+    TemporaryLink temp(output.parent_path());
+    detail::package_ios(module,entry,kit,temp.path("ios"),output);
 }
 void build_component(const VerifiedModule& module,std::string_view name,ProcessSource source,
                      const std::string& destination,bool trace) {

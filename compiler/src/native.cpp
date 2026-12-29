@@ -4133,7 +4133,7 @@ class Generator {
         auto* size=encoded_size(entry_.result,value);
         check(b_.CreateAnd(b_.CreateICmpNE(size,b_.getInt64(UINT64_MAX)),b_.CreateICmpUGE(capacity,size)),
               status(SYNTREL_OUTPUT_SIZE));
-        if (mode==detail::ResultBuffer::Caller) return output;
+        if (mode!=detail::ResultBuffer::Jit) return output;
         auto* bytes=runtime("syntrel_jit_result",ptr(),{ptr(),i64()},{output,size});
         check(b_.CreateIsNotNull(bytes),status(SYNTREL_OUTPUT_SIZE));
         return bytes;
@@ -4499,7 +4499,7 @@ public:
                     const compiler_stack::Guard* decode_stack=nullptr) {
         decode_stack_=decode_stack;
         tests_=tests;
-        guarded_stack_|=mode==detail::ResultBuffer::Jit;
+        guarded_stack_|=mode!=detail::ResultBuffer::Caller;
         bodies();
         if (module_.getDataLayout().getPointerSizeInBits()==32 && process_) {
             if (entry_.float_runtime || entry_.capture_runtime)
@@ -4537,7 +4537,7 @@ detail::PreparedNative prepare(const NativeGraph& code,const Function& root,cons
     return compiler_stack::run([&] {
         compiler_stack::Guard stack;
         auto abi=standalone?OutputABI::Process:
-            !process && !source && mode==detail::ResultBuffer::Caller?OutputABI::Packed:OutputABI::Host;
+            !process && !source && mode!=detail::ResultBuffer::Jit?OutputABI::Packed:OutputABI::Host;
         auto generated=new_module(options,cpu,abi);
         generated.entry=Generator(*generated.context,*generated.module,code,root,options,process,source).run(mode,{},&stack);
         verify_llvm(*generated.module);
@@ -4653,10 +4653,17 @@ std::vector<std::string> object_imports(const NativeObject& object) {
     std::sort(imports.begin(),imports.end());
     return imports;
 }
-NativeObject emit_object(const VerifiedModule& module,std::string_view entry,NativeOptions options) {
-    auto generated=detail::prepare_native(module,entry,options);
+static NativeObject packed_object(const VerifiedModule& module,std::string_view entry,const NativeOptions& options,
+                                  detail::ResultBuffer mode) {
+    auto generated=detail::prepare_native(module,entry,options,mode);
     auto bytes=object_bytes(generated);
     return {generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes)};
+}
+NativeObject emit_object(const VerifiedModule& module,std::string_view entry,NativeOptions options) {
+    return packed_object(module,entry,options,detail::ResultBuffer::Caller);
+}
+NativeObject detail::emit_guarded_object(const VerifiedModule& module,std::string_view entry,const NativeOptions& options) {
+    return packed_object(module,entry,options,ResultBuffer::GuardedCaller);
 }
 std::vector<std::uint8_t> emit_library_probe(const VerifiedModule& module,std::span<const std::string_view> names,
                                              NativeOptions options) {

@@ -2403,6 +2403,7 @@ void help(std::ostream& out,bool full=false) {
              <<"    In build --session, :opt -O0 or :opt -O2 changes optimization and rebuilds.\n"
              <<"    :trace on or :trace off rebuilds with or without caller locations.\n"
              <<"  syntrel build-bundle [limits] [--trace] [--cpu-specialized] <new directory> <profile=source.lsyn>...\n"
+             <<"  syntrel build-xcframework <file> <function> <Name.xcframework>\n"
              <<"  syntrel build-component [--trace] <file> <function> <library>\n"
              <<"  syntrel check-component <expected source> <function> <library>\n"
              <<"  syntrel run-component <expected source> <function> <library> [typed arguments...]\n"
@@ -2429,6 +2430,8 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
     if (command=="build") out<<"  --target accepts linux-* and windows-* (Zig), android-* (Android NDK), macos-arm64, macos-x64 or macos-universal (Apple Command Line Tools), plan9-* (Clang and LLD) or openbsd-x64 (Clang, LLD and OPENBSD_SYSROOT).\n";
+    if (command=="build-xcframework")
+        out<<"  Create a new iOS device and simulator framework on macOS with Xcode.\n";
     if (command=="emit-object" || command=="emit-entry")
         out<<"  Use a name from 'syntrel targets' or an LLVM triple. The default is the host.\n"
              "  --report lists ABI, runtime requirements and undefined symbols. No linking is performed.\n";
@@ -2741,8 +2744,9 @@ int main(int argc,char** argv) {
         const bool report=(command=="emit-object" || command=="emit-entry") && argc>2 &&
                           std::string_view(argv[argc-1])=="--report";
         if (report) --argc;
-        const bool component=command=="check-component" || command=="build-component" || command=="run-component" || command=="component-session";
-        if (((command=="build-component" || command=="check-component") && argc!=5)
+        const bool xcframework=command=="build-xcframework";
+        const bool component=xcframework || command=="check-component" || command=="build-component" || command=="run-component" || command=="component-session";
+        if (((xcframework || command=="build-component" || command=="check-component") && argc!=5)
             || (command=="run-component" && argc<5)
             || (command=="component-session" && argc<6)
             || (command=="check" && argc>3)
@@ -2810,7 +2814,10 @@ int main(int argc,char** argv) {
         if (f.implicit_script && !entry)
             throw Diagnostic("E_FUNCTION","root script has no named callable entry; use start, start-jit or build",f.span);
         check_entry_identity(f);
-        if (command=="build-component") {
+        if (xcframework) {
+            project.protect_output(argv[4]);
+            build_xcframework(module,name,argv[4]);
+        } else if (command=="build-component") {
             project.protect_output(argv[4]);
             auto dependencies=project_dependencies(project,path);
             build_component(module,name,{path,project.source(path),dependencies},argv[4],execution.trace_calls);

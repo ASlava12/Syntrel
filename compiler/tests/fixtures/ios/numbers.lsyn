@@ -1,0 +1,13 @@
+function size(data: Bytes) -> UInt[64]:
+    return data.byte_length()
+
+function twice(n: Int) -> Int:
+    return n + n
+
+function half(n: Float[64]) -> Float[64]:
+    return n / 2.0
+
+function depth(n: UInt[32]) -> UInt[32]:
+    if n == 0:
+        return 0
+    return depth(n - 1) + 1

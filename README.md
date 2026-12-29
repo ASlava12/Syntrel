@@ -154,6 +154,7 @@ syntrel find --example "удалить дубликаты из списка"
 - [Карта документации](docs/README.md) и [справочник по возможностям](docs/guide.md).
 - [Приложения для Linux и роутеров](examples/portable/README.md#статическое-приложение-для-linux) — статическая сборка для 13 архитектур Linux через `syntrel build --target`.
 - [Приложения для macOS](examples/portable/README.md#приложения-для-macos) — один исполняемый файл для Apple Silicon и Intel через `syntrel build --target macos-universal`.
+- [Приложение iOS на SwiftUI](examples/portable/README.md#приложение-ios-на-swiftui) — сборка XCFramework, вызов из Swift и обработка переполнения.
 - [Консольные программы Windows](examples/portable/README.md#консольное-приложение-для-windows) — сборка .exe для x64, ARM64 и x86, [файлы и stdin](examples/portable/README.md#копирование-файлов-в-windows), [журнал KV](examples/portable/README.md#журнал-kv-в-windows), [TCP и Edge](examples/portable/README.md#локальный-http-в-windows).
 - [Консольные программы Android](examples/portable/README.md#консольное-приложение-для-android) — сборка через Android NDK для ARM64, ARMv7, x64 и x86.
 - [Приложения для OpenBSD x64](examples/portable/README.md#приложения-для-openbsd-x64) — сборка и совместный запуск Edge и HTTP-клиента Syntrel.
