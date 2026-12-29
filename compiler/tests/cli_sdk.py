@@ -319,6 +319,17 @@ def smoke(root, work):
     window_src.write_text(window_code.replace("range(size)", "range(size, 0, -1)"), encoding="utf-8")
     assert b"(255): E_OVERFLOW" in run(cli, "prove", window_src, "check_window", status=1).stderr
     assert b"E_OVERFLOW" in run(cli, "start", window_src, status=1).stderr
+    samples_lesson = guide.split("### Как проверить каждую вторую позицию", 1)[1]
+    samples_code = re.search(r"^```text\n(.*?)^```$", samples_lesson, re.MULTILINE | re.DOTALL)[1]
+    samples_src = work / "samples.lsyn"
+    samples_src.write_text(samples_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", samples_src, "sample_count").stdout
+    assert b"removed: 2" in run(cli, "build", "--elide-proven", samples_src, prefix_app).stdout
+    assert not run(prefix_app).stdout
+    samples_src.write_text(samples_code.replace("result - 1", "result - 2"), encoding="utf-8")
+    assert b"E_POSTCONDITION" in run(cli, "prove", samples_src, "sample_count", status=1).stderr
+    assert b"removed: 0" in run(cli, "build", "--elide-proven", samples_src, prefix_app).stdout
+    assert b"E_POSTCONDITION" in run(prefix_app, status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

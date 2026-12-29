@@ -302,6 +302,17 @@ class Bounds {
 public:
     std::vector<Poly> constraints;
     std::vector<Poly> affine;
+    // Opposite bounds on x-y fix its value only when they coincide.
+    // The path from y to x bounds x-y above, in doubled units.
+    Poly resolve(Poly p) const {
+        auto edge=difference(p);
+        if (!edge || edge->from==edge->to) return p;
+        auto upper=paths.find({edge->to,edge->from});
+        auto lower=paths.find({edge->from,edge->to});
+        if (upper==paths.end() || lower==paths.end() || !sum(upper->second,lower->second).isZero()) return p;
+        auto value=sum(edge->length,upper->second);
+        return value.isZero()?Poly{}:Poly{{{},value}};
+    }
     bool implies(const Poly& p) const {
         if (nonnegative_constant(p)) return true;
         if (auto edge=difference(p)) {
@@ -362,7 +373,7 @@ struct Symbol {
     Kind kind;
     Poly value; // integer, comparison difference, or cursor position
     Poly stop{};
-    int stride=0;
+    Poly stride{};
     // A version names an immutable array, or the source of a read.
     // Different names never imply different contents.
     unsigned version=0;
@@ -416,7 +427,7 @@ class Induction:Ring {
     std::map<unsigned,Predicate> predicates;
     Symbol array(const Type& type) {
         need(type.is_array() && type.sequence_element().is_integer());
-        return {Kind::Array,constant(Int(width,type.extent)),{},0,++serial};
+        return {Kind::Array,constant(Int(width,type.extent)),{},{},++serial};
     }
     const Block& jump(const Block& b) const {
         need(b.exit.kind==ExitKind::Jump);
@@ -434,20 +445,19 @@ class Induction:Ring {
     State bind(const Edge& edge,const State& state) {
         return bind(fn,inputs,edge,state);
     }
-    // A unit stride cannot overshoot the bound on a nonempty integer
-    // range. Its successor is used only on the matching Some branch.
     Symbol range(const Function& callee,const Instruction& inst,const State& state,Phase phase) {
         const auto& args=inst.operands;
         if (phase==Phase::Entry && callee.result.nominal=="Range" && args.size()==3) {
             need(callee.parameters[0].type.is_integer());
-            const auto& step=integer(get(state,args[2]));
-            int stride=step==number(1)?1:-1;
-            need(step==number(stride));
-            return {Kind::Cursor,integer(get(state,args[0])),integer(get(state,args[1])),stride};
+            auto step=bounds.resolve(integer(get(state,args[2])));
+            need(step.size()==1 && step.begin()->first.empty() && !step.begin()->second[0]);
+            return {Kind::Cursor,integer(get(state,args[0])),integer(get(state,args[1])),step};
         }
         need(phase==Phase::Header && args.size()==1 && callee.result.nominal=="Option");
         auto cursor=get(state,args[0]);
-        need(cursor.kind==Kind::Cursor);
+        // Ordinary loop induction models the successor by addition.
+        // For larger strides RangeAdvance may clamp it to the stop.
+        need(cursor.kind==Kind::Cursor && (cursor.stride==number(1) || cursor.stride==number(-1)));
         cursor.kind=Kind::Next;
         return cursor;
     }
@@ -639,12 +649,27 @@ class Induction:Ring {
         }
         return {Kind::Integer,std::move(result)};
     }
+    // All nonconstant monomials evaluate to integers. Their coefficients
+    // share a divisor, so a different constant residue excludes equality.
+    bool excludes_zero(const Poly& value) {
+        auto offset=value.find(Monomial{});
+        if (offset==value.end()) return false;
+        Int divisor(width,0);
+        for (const auto& [key,v]:value) if (!key.empty()) {
+            need(fuel);
+            --fuel;
+            if (v.isMinSignedValue()) return false;
+            divisor=llvm::APIntOps::GreatestCommonDivisor(divisor,v.abs());
+            if (divisor.isOne()) return false;
+        }
+        return !divisor.isZero() && !offset->second.srem(divisor).isZero();
+    }
     bool decide(const Symbol& test,Phase phase,const Symbol* guard) {
         if (test.kind==Kind::Equality || test.kind==Kind::NotEqual) {
             if (test.value.empty() || (nonnegative(test.value,phase,guard) &&
                                       nonnegative(sub({},test.value),phase,guard)))
                 return test.kind==Kind::Equality;
-            need(nonnegative(sub(test.value,number(1)),phase,guard) ||
+            need(excludes_zero(test.value) || nonnegative(sub(test.value,number(1)),phase,guard) ||
                  nonnegative(sub(number(-1),test.value),phase,guard));
             return test.kind==Kind::NotEqual;
         }
@@ -654,6 +679,7 @@ class Induction:Ring {
         return false;
     }
     struct Witnesses {
+        const Bounds& outer;
         unsigned index;
         std::vector<Poly> positions{};
         bool full() const {return positions.size()>=16;}
@@ -673,15 +699,17 @@ class Induction:Ring {
             const bool reverse=slope->second.isNegative();
             Poly position;
             Int offset(width,0);
-            for (const auto& [key,v]:test.value) {
+            auto rest=test.value;
+            rest.erase({index});
+            for (const auto& [key,v]:outer.resolve(std::move(rest))) {
                 if (!fuel) return;
                 --fuel;
                 if (key.size()>1 || !v.isSignedIntN(width-3)) return;
                 if (key.empty()) {
                     if (test.kind!=Kind::Order && !v.srem(divisor).isZero()) return;
                     offset=floor_div(-v,divisor);
-                } else if (key.front()!=index) {
-                    if (key.front()>index || !v.srem(divisor).isZero()) return;
+                } else {
+                    if (key.front()>=index || !v.srem(divisor).isZero()) return;
                     auto q=v.sdiv(divisor);
                     position.emplace(key,(reverse?q:-q).shl(1));
                 }
@@ -775,26 +803,37 @@ class Induction:Ring {
     }
     Symbol quantify(const Symbol& cursor,const Symbol& predicate,unsigned depth,bool identity) {
         need(cursor.kind==Kind::Cursor && predicate.kind==Kind::Predicate && depth<=30);
-        need(cursor.stride==1 || cursor.stride==-1);
+        const bool descending=cursor.stride.begin()->second.isNegative();
+        auto magnitude=descending?sub({},cursor.stride):cursor.stride;
+        const bool unit=magnitude==number(1);
         const auto& closure=predicates.at(predicate.version);
         const auto& target=*closure.fn;
         need(target.visible_parameter_count()==1 && target.result.kind==TypeKind::Bool);
         const auto saved=bounds;
-        Witnesses candidates{static_cast<unsigned>(fn.parameters.size()+2+depth)};
+        Witnesses candidates{saved,static_cast<unsigned>(fn.parameters.size()+2+depth)};
         auto check=[&](const Poly& position,std::optional<bool> expected,Witnesses* hints=nullptr) {
             State args=closure.captures;
             args.emplace(target.parameters.front().id,Symbol{Kind::Integer,position});
             check_predicate(target,args,0,args,depth+2,expected,hints);
         };
         auto gap=[&](const Poly& from,const Poly& to) {
-            return cursor.stride==1?sub(to,from):sub(from,to);
+            return descending?sub(from,to):sub(to,from);
         };
-        // A fresh index for each nesting level, distinct from loop counters.
+        // RangeAdvance clamps an overshoot to the exclusive stop. The
+        // yielded positions are exactly start + k*stride for k >= 0
+        // before that stop. Keep the simpler position variable for ±1.
+        auto position_of=[&](const Poly& k) {
+            return add(cursor.value,mul(cursor.stride,k));
+        };
         auto prefix=[&](const Poly& stop,std::optional<bool> expected) {
             if (stop==cursor.value) return;
             auto index=variable(candidates.index);
             try {
-                bounds.assume(gap(cursor.value,index),fuel);
+                if (unit) bounds.assume(gap(cursor.value,index),fuel);
+                else {
+                    bounds.assume(index,fuel);
+                    index=position_of(index);
+                }
                 bounds.assume(sub(gap(index,stop),number(1)),fuel);
             } catch (const Excluded&) {return;}
             if (bounds.feasible(*this)) check(index,expected,expected?&candidates:nullptr);
@@ -810,8 +849,10 @@ class Induction:Ring {
         // A short-circuit result needs a reachable witness. Candidate
         // expressions are hints only. Verify membership, the result there,
         // and safety at every earlier position under the original facts.
+        // Comparison hints above solve for k on a strided range.
+        if (!unit) for (auto& k:candidates.positions) k=position_of(k);
         candidates.suggest(cursor.value);
-        candidates.suggest(sub(cursor.stop,number(cursor.stride)));
+        candidates.suggest(sub(cursor.stop,cursor.stride));
         for (const auto& [id,capture]:closure.captures) {
             if (capture.kind==Kind::Integer) candidates.suggest(capture.value);
             if (capture.kind!=Kind::Array) continue;
@@ -837,7 +878,9 @@ class Induction:Ring {
             }
         }
         for (const auto& position:candidates.positions) {
-            if (!nonnegative(gap(cursor.value,position),Phase::Entry,nullptr) ||
+            auto offset=gap(cursor.value,position);
+            if ((!unit && !reduce_mod(bounds.resolve(offset),magnitude).empty()) ||
+                !nonnegative(offset,Phase::Entry,nullptr) ||
                 !nonnegative(sub(gap(position,cursor.stop),number(1)),Phase::Entry,nullptr)) continue;
             try {
                 check(position,!identity);
@@ -963,7 +1006,7 @@ class Induction:Ring {
                 if (inst.index==0) put({Kind::Integer,a.value});
                 else {
                     need(inst.index==1);
-                    put({Kind::Cursor,add(a.value,number(a.stride)),a.stop,a.stride});
+                    put({Kind::Cursor,add(a.value,a.stride),a.stop,a.stride});
                 }
             } else if (op==Op::Require || op==Op::Ensure || op==Op::Assert) {
                 need(op!=Op::Require || depth>1); // root requires split the entry path
@@ -1022,7 +1065,7 @@ class Induction:Ring {
     Poly distance(const Symbol& test) {
         if (test.kind==Kind::Order) return test.value;
         need(test.kind==Kind::Present);
-        return test.stride==1?sub(test.stop,test.value):sub(test.value,test.stop);
+        return test.stride==number(1)?sub(test.stop,test.value):sub(test.value,test.stop);
     }
 
     // Can a read in iteration k hit any lane written by iteration j < k?

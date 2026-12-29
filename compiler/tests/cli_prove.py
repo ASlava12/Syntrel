@@ -1021,7 +1021,45 @@ function test(n: Int) -> Int:
           "0 < i and i <= result"), "test", "PROVED")
     check(all_numbers.replace("range(n)", "range(n, 0)").replace("0 <= i and i < result", "false"),
           "test", "PROVED")
-    check(all_numbers.replace("range(n)", "range(0, n, 2)"), "test", "E_PROOF_UNKNOWN")
+    # A range visits a progression. Bounds alone do not prove membership.
+    even = all_numbers.replace("range(n)", "range(0, n, 2)")
+    check(even, "test", "PROVED")
+    check(even.replace("0 <= i and i < result", "i % 2 == 0"), "test", "PROVED")
+    check(even.replace("0 <= i and i < result", "i != 3"), "test", "PROVED")
+    check(even.replace("0 <= i and i < result", "iter.any(range(0, n, 2), j => j == i)"), "test", "PROVED")
+    check(even.replace("0 <= i and i < result", "i != 4").replace("n >= 0", "n >= 9"),
+          "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(even.replace("0, n, 2", "0, n, 0"), "test", "E_COUNTEREXAMPLE", "range step must not be zero")
+    check(even.replace("0, n, 2", "0, n, n").replace("n >= 0", "n > 0"), "test", "E_PROOF_UNKNOWN")
+    check(even.replace("0, n, 2", "n, 0, 3").replace("0 <= i and i < result", "false"), "test", "PROVED")
+    check(even.replace("0, n, 2", "0, n, -3").replace("0 <= i and i < result", "false"), "test", "PROVED")
+    # Resolve exact steps and offsets only from the enclosing path.
+    edge = """from std import iter
+
+function test(a: UInt[8], b: UInt[8], step: Int) -> UInt[8]:
+    requires a == 250 and b == 255
+    requires step == 2
+    ensures iter.any(range(a, b, step), i => i == 254)
+    return a
+"""
+    check(edge, "test", "PROVED")
+    check(edge.replace("step == 2", "step >= 2"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(edge.replace("i == 254", "i == 253"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(edge.replace("step == 2", "step == 0"), "test", "E_COUNTEREXAMPLE", "range step must not be zero")
+    fixed_width = edge.replace("a == 250 and b == 255", "b >= a and b - a == 5").replace("i == 254", "i == b - 1")
+    check(fixed_width, "test", "PROVED")
+    lane = even.replace("0, n, 2", "1, n, 3").replace("0 <= i and i < result", "i % 3 == 1")
+    check(lane, "test", "PROVED")
+    fixed = even.replace("Int", "UInt[8]").replace("0, n, 2", "0, n, 1000000000000000000000")
+    check(fixed.replace("0 <= i and i < result", "i == 0"), "test", "PROVED")
+    down = even.replace("0, n, 2", "n, 0, -3").replace("n >= 0", "n >= 9").replace("Int", "UInt[8]")
+    down = down.replace("iter.all", "iter.any").replace("0 <= i and i < result", "i == n - 6")
+    check(down, "test", "PROVED")
+    check(down.replace("n - 6", "n - 5"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(down.replace("iter.any", "not iter.any").replace("n - 6", "n - 5"), "test", "PROVED")
+    check(down.replace("iter.any", "not iter.all").replace("i ==", "i !="), "test", "PROVED")
+    check(down.replace("n - 6", "0"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(down.replace("n >= 9", "n == 9").replace("n - 6", "n - 10"), "test", "E_COUNTEREXAMPLE", "E_OVERFLOW")
     check(all_numbers.replace("i < result", "i < result - 1"), "test", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     nested = all_numbers.replace("0 <= i and i < result", "iter.all(range(n), j => j < n and i < result)")
     check(nested, "test", "PROVED")
@@ -1106,6 +1144,9 @@ function test(n: Int) -> Int:
     ensures iter.any(range(n), at_four)
     return n
 """
+    stepped = limited.replace("range(n)", "range(0, n, 2)")
+    check(stepped.replace("i <= 4", "i != 3"), "test", "PROVED")
+    check(stepped.replace("i <= 4", "i != 2"), "test", "E_COUNTEREXAMPLE", "E_PRECONDITION")
     check(limited, "test", "PROVED")
     for condition in ("i > 0", "i < 4", "i != 2"):
         check(limited.replace("i <= 4", condition), "test", "E_COUNTEREXAMPLE", "E_PRECONDITION")
