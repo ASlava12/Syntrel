@@ -910,12 +910,17 @@ std::string prove_scalar(const VerifiedModule& module,const Function& f,
                     specialized=true;
                 }
             }
-            if (!specialized) {
-                if (prove_induction(module,f))
+            // A bounded argument need not be the loop bound. If
+            // specialization leaves a symbolic loop, try induction on
+            // the original inputs and all their entry constraints.
+            try {
+                if (!specialized) throw;
+                if (symbolic) affine.emplace(f,module,fixed);
+            } catch (const Diagnostic& failure) {
+                if (failure.code=="E_PROOF_UNKNOWN" && prove_induction(module,f))
                     return "PROVED: scalar MIR contracts (polynomial loop induction)";
                 throw;
             }
-            if (symbolic) affine.emplace(f,module,fixed);
         }
     }
     std::vector<std::vector<Value>> domains;

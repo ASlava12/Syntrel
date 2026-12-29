@@ -261,7 +261,7 @@ function sign(x: Int) -> Int:
     for guard in ("n >= 0 or n <= 8", "n <= 8",
                   "(n >= 0 and n <= 8) or n == x"):
         check(bounded.replace("0 <= n and n <= 8", guard), "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
-    check(bounded.replace("n <= 8", "n <= 65536"), "repeat", "E_PROOF_UNKNOWN")
+    check(bounded.replace("n <= 8", "n <= 65536"), "repeat", "PROVED", "polynomial loop induction")
     guarded_range = """function guard(n: UInt[32]) -> UInt[32]:
     requires n + 1 > n
     requires n < 8
@@ -365,6 +365,70 @@ function helper(k: Int, value: Int) -> Int:
         acc += 1
     return n
 """, "fixed", "E_PROOF_UNKNOWN")
+
+    # Preconditions in the entry CFG must cover every feasible path.
+    interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
+    requires low >= 0
+    requires high >= low
+    ensures result == (high - low) * x
+    var total = 0
+    for i in range(low, high):
+        assert i >= 0
+        total += x
+    return total
+"""
+    separate = "low >= 0\n    requires high >= low"
+    for requirement in ("low >= 0 and high >= low", separate,
+                        "high >= low and low >= 0", "high >= low\n    requires low >= 0",
+                        "low > -1 and high > low - 1",
+                        "(low >= 0 and high >= low) or (low >= 2 and high > low)",
+                        "(low < 0 and low >= 0) or (low >= 0 and high >= low)"):
+        check(interval.replace(separate, requirement), "repeat", "PROVED", induction)
+    check(interval.replace(separate, "low >= 0 or high >= low"),
+          "repeat", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(interval.replace(separate, "high >= low"), "repeat", "E_COUNTEREXAMPLE", "E_ASSERT")
+    check(interval.replace(separate, "low >= 0 and high >= low and high < low"),
+          "repeat", "E_PROOF_UNKNOWN")
+    check(interval.replace(separate, "low == high and high > low"),
+          "repeat", "E_PROOF_UNKNOWN")
+    transitive = """function repeat(low: Int, mid: Int, high: Int, x: Int) -> Int:
+    requires low >= 0 and mid >= low and high >= mid
+    ensures result == (high - low) * x
+    var total = 0
+    for i in range(low, high):
+        assert i >= 0
+        total += x
+    return total
+"""
+    check(transitive, "repeat", "PROVED", induction)
+    check(transitive.replace(" and ", "\n    requires "), "repeat", "PROVED", induction)
+    check(transitive.replace("mid >= low", "mid >= low + 1").replace("high >= mid", "high > mid")
+          .replace("assert i >= 0", "assert high >= low + 2"), "repeat", "PROVED", induction)
+    check(transitive.replace("mid >= low", "mid >= low - 1"), "repeat", "E_COUNTEREXAMPLE")
+    check(transitive.replace("high >= mid", "high >= mid and low > high"), "repeat", "E_PROOF_UNKNOWN")
+    for guard in ("x != 0 and n >= 0", "n >= 0 and x != 0", "x != 0\n    requires n >= 0",
+                  "n >= 0\n    requires x != 0", "x == 3 and n >= 0", "n >= 0 and x == 3", "x == 3\n    requires n >= 0",
+                  "n >= 0\n    requires x == 3", "n >= 0 and x >= 1 and x <= 3"):
+        check(unbounded.replace("0 <= n", guard), "repeat", "PROVED", induction)
+    # Later preconditions cannot mask an earlier failing helper call.
+    short = """function checked(x: Int) -> Int:
+    requires x >= 0
+    return x
+
+function repeat(n: Int, x: Int) -> Int:
+    requires n >= 0 and checked(n) >= 0
+    ensures result == n * x
+    var y = 0
+    for i in range(n):
+        y += x
+    return y
+"""
+    check(short, "repeat", "PROVED", induction)
+    check(short.replace(" and ", "\n    requires "), "repeat", "PROVED", induction)
+    check(short.replace("n >= 0 and checked(n) >= 0", "checked(n) >= 0 and n >= 0"),
+          "repeat", "E_COUNTEREXAMPLE", "(-1, 0): E_PRECONDITION")
+    check(short.replace("n >= 0 and checked(n) >= 0", "n >= 0 or checked(n) >= 0"),
+          "repeat", "E_COUNTEREXAMPLE", "(-1, 0): E_PRECONDITION")
 
     # Moving an induction step into another function preserves the proof.
     extracted = """function add_index(total: Int, i: Int, n: Int) -> Int:

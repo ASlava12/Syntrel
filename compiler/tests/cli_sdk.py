@@ -198,6 +198,14 @@ def smoke(root, work):
     step_source.write_text(extracted.replace("i < n", "i + 1 < n"), encoding="utf-8")
     failure = run(cli, "prove", step_source, "series", status=1).stderr
     assert b"(1): E_PRECONDITION" in failure and b"called from:" in failure, failure
+    interval = re.search(r"^```text\n(function repeat\(low: Int,.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    interval_source = work / "interval.lsyn"
+    for variant in (interval, interval.replace("\n    requires high", " and high")):
+        interval_source.write_text(variant, encoding="utf-8")
+        assert b"polynomial loop induction" in run(cli, "prove", interval_source, "repeat").stdout
+    interval_source.write_text(interval.replace("\n    requires high", " or high"), encoding="utf-8")
+    failure = run(cli, "prove", interval_source, "repeat", status=1).stderr
+    assert b"(1, 0, 1): E_POSTCONDITION" in failure, failure
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

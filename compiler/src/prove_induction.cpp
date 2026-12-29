@@ -4,6 +4,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 
 namespace lang {
 namespace {
@@ -69,6 +70,75 @@ struct Ring {
     }
 };
 
+// For x - y + c >= 0 record the edge x -> y of length c, using node
+// zero for the integer constant zero. All weights are doubled, as in Poly.
+// With no negative cycle the shortest distances from a fresh source,
+// translated to make node zero zero, give an integer witness.
+struct Excluded {};
+class Bounds {
+    struct Edge {unsigned from=0,to=0;Int length=Int(width,0);};
+    std::map<std::pair<unsigned,unsigned>,Int> paths;
+    static std::optional<Edge> difference(const Poly& p) {
+        Edge edge;
+        for (const auto& [key,v]:p) {
+            if (key.empty()) {
+                if (v[0]) return std::nullopt;
+                edge.length=v;
+            } else if (key.size()!=1) return std::nullopt;
+            else if (v==2 && !edge.from) edge.from=key[0]+1;
+            else if (v==Int(width,-2,true) && !edge.to) edge.to=key[0]+1;
+            else return std::nullopt;
+        }
+        return edge;
+    }
+    static Int sum(const Int& a,const Int& b) {
+        bool overflow=false;
+        auto out=a.sadd_ov(b,overflow);
+        need(!overflow);
+        return out;
+    }
+public:
+    // Preserve the single general affine inequality supported before
+    // difference constraints. Do not mix it with an unverified domain.
+    std::optional<Poly> single;
+    bool implies(const Poly& p) const {
+        if (nonnegative_constant(p)) return true;
+        auto edge=difference(p);
+        if (!edge) return false;
+        auto it=paths.find({edge->from,edge->to});
+        return it!=paths.end() && it->second.sle(edge->length);
+    }
+    void assume(const Poly& p,unsigned& fuel) {
+        if (implies(p)) return;
+        if (p.size()==1 && p.begin()->first.empty()) throw Excluded{};
+        if (single && *single==p) return;
+        need(!single);
+        auto edge=difference(p);
+        if (!edge) {
+            need(paths.empty());
+            for (const auto& [key,v]:p) need(key.size()<=1);
+            single=p;
+            return;
+        }
+        const auto& [x,y,c]=*edge;
+        // A newly shortest path uses the added edge just once. Snapshot
+        // both sides before updating the transitive closure in place.
+        std::map<unsigned,Int> before{{x,Int(width,0)}},after{{y,Int(width,0)}};
+        for (const auto& [pair,weight]:paths) {
+            if (pair.second==x) before.emplace(pair.first,weight);
+            if (pair.first==y) after.emplace(pair.second,weight);
+        }
+        for (const auto& [i,a]:before) for (const auto& [j,b]:after) {
+            need(fuel);
+            --fuel;
+            auto length=sum(sum(a,c),b);
+            if (i==j && length.isNegative()) throw Excluded{};
+            auto [it,inserted]=paths.try_emplace({i,j},length);
+            if (!inserted && length.slt(it->second)) it->second=length;
+        }
+    }
+};
+
 enum class Kind { Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
 struct Symbol {
     Kind kind;
@@ -93,7 +163,7 @@ class Induction:Ring {
     const Function& fn;
     const VerifiedModule& module;
     State inputs;
-    std::optional<Poly> required;
+    Bounds bounds;
     bool ensured=false;
     const Block& jump(const Block& b) const {
         need(b.exit.kind==ExitKind::Jump);
@@ -136,9 +206,9 @@ class Induction:Ring {
     // when subtracting a subset leaves a nonnegative constant. Never
     // assume a helper's contract to establish its own validity.
     bool nonnegative(const Poly& goal,Phase phase,const Symbol* guard) {
-        if (nonnegative_constant(goal)) return true;
+        if (bounds.implies(goal)) return true;
         std::vector<Poly> facts;
-        if (required) facts.push_back(*required);
+        if (bounds.single) facts.push_back(*bounds.single);
         if (phase==Phase::Body || phase==Phase::Header)
             facts.push_back(variable(fn.parameters.size()));
         if (guard) facts.push_back(sub(distance(*guard),number(1)));
@@ -146,13 +216,14 @@ class Induction:Ring {
             auto rest=goal;
             for (std::size_t i=0;i<facts.size();++i)
                 if (mask&(1u<<i)) rest=sub(std::move(rest),facts[i]);
-            if (nonnegative_constant(rest)) return true;
+            if (bounds.implies(rest)) return true;
         }
         return false;
     }
     bool decide(const Symbol& test,Phase phase,const Symbol* guard) {
         if (test.kind==Kind::Equality || test.kind==Kind::NotEqual) {
-            if (test.value.empty()) return test.kind==Kind::Equality;
+            if (test.value.empty() || (bounds.implies(test.value) && bounds.implies(sub({},test.value))))
+                return test.kind==Kind::Equality;
             need(nonnegative(sub(test.value,number(1)),phase,guard) ||
                  nonnegative(sub(number(-1),test.value),phase,guard));
             return test.kind==Kind::NotEqual;
@@ -183,7 +254,7 @@ class Induction:Ring {
             need(fuel && seen.insert(id).second);
             --fuel;
             const auto& block=callee.blocks[id];
-            execute(block,locals,phase,guard,depth+1);
+            execute(block.instructions,locals,phase,guard,depth+1);
             const auto& exit=block.exit;
             if (exit.kind==ExitKind::Return)
                 return {Kind::Integer,integer(get(locals,*exit.value))};
@@ -196,8 +267,9 @@ class Induction:Ring {
             id=edge.target;
         }
     }
-    void execute(const Block& block,State& state,Phase phase,const Symbol* guard=nullptr,unsigned depth=1) {
-        for (const auto& inst:block.instructions) {
+    void execute(std::span<const Instruction> instructions,State& state,Phase phase,
+                 const Symbol* guard=nullptr,unsigned depth=1) {
+        for (const auto& inst:instructions) {
             need(fuel);
             --fuel;
             auto op=inst.op;
@@ -226,18 +298,8 @@ class Induction:Ring {
                     need(inst.index==1);
                     put({Kind::Cursor,add(a.value,number(a.stride)),a.stop,a.stride});
                 }
-            } else if (op==Op::Require && depth==1) {
-                // One affine inequality g >= 0. If g has a nonzero linear
-                // coefficient, some integer input satisfies it.
-                need(phase==Phase::Entry && !required && a.kind==Kind::Order);
-                required=sub(a.value,number(1));
-                bool linear=false;
-                for (const auto& [key,v]:*required) {
-                    need(key.size()<=1);
-                    if (!key.empty()) linear=true;
-                }
-                need(linear || nonnegative_constant(*required));
             } else if (op==Op::Require || op==Op::Ensure || op==Op::Assert) {
+                need(op!=Op::Require || depth>1); // root requires split the entry path
                 need(decide(a,phase,guard));
                 if (op==Op::Ensure && depth==1) {
                     need(phase==Phase::Exit);
@@ -277,33 +339,20 @@ class Induction:Ring {
         return test.stride==1?sub(test.stop,test.value):sub(test.value,test.stop);
     }
 
-public:
-    Induction(const Function& f,const VerifiedModule& m):fn(f),module(m) {}
-    void verify() {
-        need(fn.result.is_big_integer() && fn.blocks.size()==5);
-        for (unsigned i=0;i<fn.parameters.size();++i) {
-            need(fn.parameters[i].type.is_big_integer());
-            inputs.emplace(fn.parameters[i].id,Symbol{Kind::Integer,variable(i)});
-        }
-        const auto& entry=fn.blocks.front();
-        const auto& header=jump(entry);
-        need(header.exit.kind==ExitKind::Branch);
+    void loop(const Block& header,const State& start) {
         const auto& body=fn.blocks[header.exit.edges[0].target];
         const auto& done=fn.blocks[header.exit.edges[1].target];
         const auto& exit=jump(done);
         need(&jump(body)==&header && exit.exit.kind==ExitKind::Return);
-        need(std::set<const Block*>{&entry,&header,&body,&done,&exit}.size()==5);
-        State initial=inputs;
-        execute(entry,initial,Phase::Entry);
-        auto start=bind(entry.exit.edges[0],initial);
+        need(std::set<const Block*>{&header,&body,&done,&exit}.size()==4);
         // Extend the straight-line step algebraically even when the real
         // guard would be false. Samples propose a formula, never certify it.
         auto step=[&](State state,Poly& gap) {
-            execute(header,state,Phase::Header);
+            execute(header.instructions,state,Phase::Header);
             const auto& guard=get(state,*header.exit.value);
             gap=distance(guard);
             auto next=bind(header.exit.edges[0],state);
-            execute(body,next,Phase::Body,&guard);
+            execute(body.instructions,next,Phase::Body,&guard);
             return bind(body.exit.edges[0],next);
         };
         Poly count,unused;
@@ -334,16 +383,90 @@ public:
         // iteration is max(0,count), even for an initially empty loop.
         need(gap==sub(count,k));
         auto finish=[&](State state) {
-            execute(header,state,Phase::Header);
+            execute(header.instructions,state,Phase::Header);
             auto after=bind(header.exit.edges[1],state);
-            execute(done,after,Phase::Exit);
+            ensured=false;
+            execute(done.instructions,after,Phase::Exit);
             auto result=bind(done.exit.edges[0],after);
-            execute(exit,result,Phase::Exit);
+            execute(exit.instructions,result,Phase::Exit);
             need(ensured);
         };
         finish(candidate(count));
-        if (!nonnegative_constant(count) && !(required && nonnegative_constant(sub(count,*required))))
-            finish(start);
+        if (!nonnegative(count,Phase::Exit,nullptr)) finish(start);
+    }
+    // Root requires keep only the true paths. A branch must cover both
+    // outcomes, including the two possible signs of a nonzero difference.
+    template<class Next>
+    bool split(const Symbol& test,bool require_true,Next next) {
+        const auto saved=bounds;
+        bool feasible=false;
+        auto follow=[&](bool truth,const Poly& constraint,const Poly* second=nullptr) {
+            if (require_true && !truth) return;
+            bounds=saved;
+            try {
+                bounds.assume(constraint,fuel);
+                if (second) bounds.assume(*second,fuel);
+            } catch (const Excluded&) {
+                return;
+            }
+            if (next(truth)) feasible=true;
+        };
+        auto negative=sub({},test.value);
+        if (test.kind==Kind::Order) {
+            follow(true,sub(test.value,number(1)));
+            follow(false,negative);
+        } else {
+            need(test.kind==Kind::Equality || test.kind==Kind::NotEqual);
+            bool equal=test.kind==Kind::Equality;
+            follow(equal,test.value,&negative);
+            follow(!equal,sub(test.value,number(1)));
+            follow(!equal,sub(negative,number(1)));
+        }
+        return feasible;
+    }
+    unsigned visits=0;
+    bool entry(BlockId id,State state,std::size_t offset=0) {
+        need(++visits<=128);
+        const auto& block=fn.blocks[id];
+        const auto& exit=block.exit;
+        if (!offset && exit.kind==ExitKind::Branch) {
+            const auto& body=fn.blocks[exit.edges[0].target];
+            if (body.exit.kind==ExitKind::Jump && body.exit.edges[0].target==id) {
+                loop(block,state);
+                return true;
+            }
+        }
+        // Evaluate each clause before assuming it. A later requirement
+        // cannot justify a call that already happened in this block.
+        auto tail=std::span(block.instructions).subspan(offset);
+        auto end=std::find_if(tail.begin(),tail.end(),[](const auto& inst){return inst.op==Op::Require;});
+        execute(tail.first(end-tail.begin()),state,Phase::Entry);
+        if (end!=tail.end()) {
+            const auto& test=get(state,end->operands[0]);
+            return split(test,true,[&](bool) {
+                need(fuel>=state.size());
+                fuel-=state.size();
+                return entry(id,state,offset+(end-tail.begin())+1);
+            });
+        }
+        need(exit.kind==ExitKind::Jump || exit.kind==ExitKind::Branch);
+        auto follow=[&](bool truth) {
+            const auto& edge=exit.edges[truth?0:1];
+            return entry(edge.target,bind(edge,state));
+        };
+        if (exit.kind==ExitKind::Jump) return follow(true);
+        return split(get(state,*exit.value),false,follow);
+    }
+
+public:
+    Induction(const Function& f,const VerifiedModule& m):fn(f),module(m) {}
+    void verify() {
+        need(fn.result.is_big_integer() && fn.blocks.size()>=5);
+        for (unsigned i=0;i<fn.parameters.size();++i) {
+            need(fn.parameters[i].type.is_big_integer());
+            inputs.emplace(fn.parameters[i].id,Symbol{Kind::Integer,variable(i)});
+        }
+        need(entry(0,inputs));
     }
 };
 }
