@@ -100,4 +100,9 @@ def resource_cases():
     for flag in flags:
         calls.append(f"check_snapshot({str(flag).lower()})")
         expected.append(("close setup", (flag,)))
+    for flag in flags:
+        calls.append(f"check_delivery({str(flag).lower()})")
+        trace_lines = [str(flag).lower(), "release known", "changed", "false",
+                       "release direct", str(not flag).lower(), "release stage"]
+        expected.extend((line, ("delivery", flag)) for line in trace_lines)
     return definitions + "\n".join(calls) + "\n", expected

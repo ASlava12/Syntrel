@@ -156,3 +156,42 @@ function check_snapshot(flag: Bool):
                 assert errors == ["start", "setup"]
             else:
                 assert errors == ["start"]
+
+function change_status(inout status: Result[Bool, List[Text]]) -> Bool:
+    ignore status
+    status = Err(["changed"])
+    ignore stdout.write_line("changed")
+    return false
+
+function finish_ticket(take ticket: Ticket, flag: Bool):
+    if flag:
+        ignore stdout.write_line("true")
+    else:
+        ignore stdout.write_line("false")
+    Ticket.close(take ticket)
+
+function deliver(flag: Bool) -> Result[Unit, List[Text]]:
+    val ticket = Ticket("known")
+    val success: Result[Unit, List[Text]] = Ok(())
+    success?
+    val choice: Result[Bool, List[Text]] = match flag:
+        case true:
+            Ok(true)
+        case false:
+            Ok(false)
+    val copied = choice
+    finish_ticket(take ticket, copied?)
+    val direct = Ticket("direct")
+    var status: Result[Bool, List[Text]] = Ok(true)
+    finish_ticket(take direct, Ok(change_status(inout status))?)
+    assert status == Err(["changed"])
+    val stage = do -> Result[Bool, List[Text]]:
+        if flag:
+            return Ok(false)
+        Ok(true)
+    val last = Ticket("stage")
+    finish_ticket(take last, stage?)
+    return Ok(())
+
+function check_delivery(flag: Bool):
+    assert deliver(flag) == Ok(())

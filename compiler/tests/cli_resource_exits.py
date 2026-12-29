@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         for i, (line, event) in enumerate(zip_longest(actual, expected)):
             assert event and line == event[0], (command, i, event, line)
     paths = {case for _, case in expected}
-    assert len(paths) == 120 + 48 + 32 + 2
+    assert len(paths) == 120 + 48 + 32 + 2 + 2
     print(f"{len(paths)} scenarios, {len(expected)} events per backend")
 
     # An error from the body or close leaves before a late defer can run.
@@ -219,3 +219,90 @@ function uncertain(flag: Bool) -> Result[Result[Int, Bool], List[Text]]:
 """)
         p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
         assert p.returncode == 1 and "error[E_RESOURCE]" in p.stderr, (write, p)
+
+    # Either branch can execute. A single reachable Err abandons the
+    # earlier argument, whether it is a resource or an unhandled Result.
+    delivery = prefix + definitions[definitions.index("function change_status("):definitions.index("function deliver(")]
+    delivery += """function handle_result(first: Result[Bool, List[Text]], flag: Bool):
+    ignore first
+
+function trial(flag: Bool) -> Result[Unit, List[Text]]:
+"""
+    def verify_delivery(body, error=None):
+        src.write_text(delivery + body + "\n    return Ok(())\n")
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        if error:
+            assert p.returncode == 1 and f"error[{error}]" in p.stderr, (body, p)
+        else:
+            assert p.returncode == 0 and not p.stderr, (body, p)
+
+    consumers = [
+        ('    val t = Ticket("held")\n    finish_ticket(take t, ready?)', "E_RESOURCE"),
+        ("    handle_result(Ok(true), ready?)", "E_MUST_USE"),
+    ]
+    for left, right, (consumer, error) in product(flags, flags, consumers):
+        a, b = ("Ok(false)" if ok else 'Err(["failed"])' for ok in (left, right))
+        for setup in [
+            f"""    val ready: Result[Bool, List[Text]] = match flag:
+        case true:
+            {a}
+        case false:
+            {b}""",
+            f"""    val ready = do -> Result[Bool, List[Text]]:
+        if flag:
+            return {a}
+        {b}""",
+            f"""    var ready: Result[Bool, List[Text]] = {a}
+    if flag:
+        ignore ready
+        ready = {b}""",
+            f"""    var ready: Result[Bool, List[Text]] = {a}
+    for bit in [flag, true]:
+        if bit:
+            break
+        ignore ready
+        ready = {b}""",
+        ]:
+            verify_delivery(setup + "\n" + consumer, None if left and right else error)
+
+    for setup in [
+        """    var ready: Result[Bool, List[Text]] = Ok(true)
+    ignore change_status(inout ready)""",
+        """    var ready: Result[Bool, List[Text]] = Ok(true)
+    if flag:
+        defer:
+            ignore change_status(inout ready)""",
+        """    val ready: Result[Bool, List[Text]] = with Output("setup", flag):
+        Ok(true)""",
+        """    val ready = do -> Result[Bool, List[Text]]:
+        with Output("setup", flag):
+            return Ok(true)
+        Ok(false)""",
+        """    val ready = do -> Result[Bool, List[Text]]:
+        with Output("setup", flag):
+            pass
+        Ok(true)""",
+        """    val ready = do -> Result[Bool, List[Text]]:
+        attempt("body", flag)?
+        Ok(true)""",
+    ]:
+        for consumer, error in consumers:
+            verify_delivery(setup + "\n" + consumer, error)
+
+    # Constructing Ok does not suppress side effects or nested failure edges.
+    verify_delivery("""    val t = Ticket("held")
+    val fallible: Result[Bool, List[Text]] = Err(["nested"])
+    finish_ticket(take t, Ok(fallible?)?)""", "E_RESOURCE")
+    verify_delivery("""    var ready: Result[Bool, List[Text]] = Ok(true)
+    val held = Ticket("held")
+    ignore Ok(change_status(inout ready))?
+    finish_ticket(take held, ready?)""", "E_RESOURCE")
+
+    # Tracking successes must not evict previously supported Err facts.
+    many = "".join(f"        val item{i}: Result[Bool, List[Text]] = Ok(true)\n        ignore item{i}\n"
+                   for i in range(16))
+    src.write_text(factory + f"""    with Output("setup", flag):
+{many}        val failed: Result[Ticket, List[Text]] = Err(["value"])
+        return take failed
+""")
+    execute(cli, "check", src)
