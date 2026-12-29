@@ -1882,6 +1882,45 @@ syntrel start window.lsyn
 
 [Как проверяются срезы Bytes](../implementation.md#срезы-bytes-adr-962).
 
+### Как прочитать длину из первого байта
+
+Сохраните пример в `payload.lsyn`. Начиная с позиции `offset`, один
+байт задаёт длину блока. За блоком могут идти другие данные.
+
+```text
+from std import iter
+
+function payload(data: Bytes, offset: UInt[64]) -> Bytes:
+    requires offset < data.byte_length()
+    requires (data[offset] as UInt[64]) <= data.byte_length() - offset - 1
+    ensures result.byte_length() == (data[offset] as UInt[64])
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[offset + 1 + i])
+    val size = data[offset] as UInt[64]
+    val start = offset + 1
+    return data[start:start + size]
+
+@entry
+function main():
+    assert payload(b"X\x03abc!", 1) == b"abc"
+    assert payload(b"\x00", 0) == b""
+```
+
+Запустите `syntrel prove payload.lsyn payload`. Первое `requires`
+гарантирует доступ к байту длины. Второе проверяет, что после него
+хватает места для всего блока. Порядок важен, поскольку второе условие
+уже читает заголовок. Выражение `as UInt[64]` расширяет значение байта
+для вычисления индекса.
+
+При `offset = 1` первый пример пропускает `X`, читает длину 3
+и возвращает `abc`. Восклицательный знак остаётся за пределами блока.
+Второй пример проверяет нулевую длину.
+
+Уберите `- 1` из второго `requires` и повторите команду. На входе
+`b"\x02a"` при смещении 0 указана длина 2, а после заголовка есть
+только один байт. Проверяющий покажет `E_INDEX`.
+
+[Как проверяется длина блока из заголовка](../implementation.md#длина-блока-из-заголовка-adr-977).
+
 ### Как проверить сборку пакета из частей
 
 Если после разрезания и сборки пакета все байты должны сохраниться,

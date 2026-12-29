@@ -4,6 +4,7 @@
 #include <llvm/Support/SaveAndRestore.h>
 #include <algorithm>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1427,6 +1428,30 @@ class Induction:Ring {
             if (std::any_of(key.begin(),key.end(),[&](unsigned id){return id>=first;})) return true;
         return false;
     }
+    // A verified ConvertExact to a fixed integer preserves the value.
+    // Give repeated reads of the same input cell one mathematical integer.
+    // A loop-local position, residue or opaque update cannot name that cell.
+    struct InputCell {unsigned version; Poly position,value;};
+    std::vector<InputCell> input_cells;
+    Symbol widen(const Symbol& source) {
+        if (source.kind==Kind::Integer) return source;
+        need(source.kind==Kind::Interval && !source.residue &&
+             !depends_on_local(source.position,fn.parameters.size()));
+        need(std::any_of(inputs.begin(),inputs.end(),[&](const auto& entry) {
+            return entry.second.kind==Kind::Array && entry.second.version==source.version;
+        }));
+        auto it=std::find_if(input_cells.begin(),input_cells.end(),[&](const InputCell& cell) {
+            return cell.version==source.version && cell.position==source.position;
+        });
+        if (it==input_cells.end()) {
+            input_cells.push_back({source.version,source.position,fresh_integer()});
+            it=std::prev(input_cells.end());
+        }
+        // Branches restore their own bounds. Only the identity is shared.
+        bounds.assume(sub(it->value,source.value),fuel);
+        bounds.assume(sub(source.stop,it->value),fuel);
+        return {Kind::Integer,it->value};
+    }
     // For distance >= 0 and a positive constant step, count is the
     // unique integer satisfying 0 <= step*count - distance < step.
     Poly trip_count(const Poly& distance,const Poly& step,bool symbolic) {
@@ -1903,6 +1928,9 @@ class Induction:Ring {
                 bool forward=nonnegative(plan.distance,phase,guard);
                 need(forward || nonnegative(sub({},plan.distance),phase,guard));
                 put(slice(std::move(plan),forward,phase==Phase::Entry));
+            } else if (op==Op::ConvertExact) {
+                need(inst.result.type.is_fixed_integer());
+                put(widen(a));
             } else if (op==Op::ArrayToBytes) {
                 // Verified MIR restricts this conversion to Array[UInt[8], N].
                 // Subsequent stores allocate new versions, so the snapshot

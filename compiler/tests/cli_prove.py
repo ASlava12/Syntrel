@@ -1276,6 +1276,72 @@ function window(data: Bytes, first: UInt[64], size: UInt[64]) -> Bytes:
     check(payload.replace("first:first + size", "first:first + size][::-1][::-1"), "window", "PROVED")
     check(payload.replace("first + size]", "first + size + 1]"), "window", "E_COUNTEREXAMPLE", "E_INDEX")
 
+    prefixed = """from std import iter
+
+function payload(data: Bytes, offset: UInt[64]) -> Bytes:
+    requires offset < data.byte_length()
+    requires (data[offset] as UInt[64]) <= data.byte_length() - offset - 1
+    ensures result.byte_length() == (data[offset] as UInt[64])
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[offset + 1 + i])
+    val size = data[offset] as UInt[64]
+    val start = offset + 1
+    return data[start:start + size]
+"""
+    check(prefixed, "payload", "PROVED")
+    check(prefixed.replace("offset <", "offset <="), "payload", "E_COUNTEREXAMPLE", "E_INDEX")
+    check(prefixed.replace("offset - 1", "offset"), "payload", "E_COUNTEREXAMPLE", r'(b"\x02a", 0): E_INDEX')
+    check(prefixed.replace("data[start:", "data[offset:"), "payload", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    other = prefixed.replace("data: Bytes,", "data: Bytes, other: Bytes,").replace(
+        "    requires offset <", "    requires offset < other.byte_length()\n    requires offset <")
+    check(other.replace("val size = data", "val size = other"), "payload", "E_COUNTEREXAMPLE", "E_INDEX")
+    adjacent = prefixed.replace("    requires (data", "    requires offset + 1 < data.byte_length()\n    requires (data")
+    check(adjacent.replace("val size = data[offset]", "val size = data[offset + 1]"),
+          "payload", "E_COUNTEREXAMPLE", "E_INDEX")
+
+    # Read a length from a fixed-width field in either byte order.
+    for width in range(1, 5):
+        for little in (False, True):
+            terms = [f"(data[offset + {i}] as UInt[64]) * {256 ** (i if little else width-1-i)}"
+                     for i in range(width)]
+            frame = f"""from std import iter
+
+function size(data: Bytes, offset: UInt[64]) -> UInt[64]:
+    requires offset <= data.byte_length()
+    requires data.byte_length() - offset >= {width}
+    return {" + ".join(terms)}
+
+function payload(data: Bytes, offset: UInt[64]) -> Bytes:
+    requires offset <= data.byte_length()
+    requires data.byte_length() - offset >= {width}
+    requires size(data, offset) <= data.byte_length() - offset - {width}
+    ensures result.byte_length() == size(data, offset)
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[offset + {width} + i])
+    val start = offset + {width}
+    return data[start:start + size(data, offset)]
+"""
+            check(frame, "payload", "PROVED")
+            check(frame.replace(f"offset - {width}", f"offset - {width-1}"),
+                  "payload", "E_COUNTEREXAMPLE", "E_INDEX")
+            check(frame.replace("offset)]", "offset)][::-1]"), "payload", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
+    check("""function widen_cell(x: UInt[8]) -> UInt[64]:
+    ensures result <= 255
+    return x as UInt[64]
+""", "widen_cell", "PROVED")
+    signed_cell = """function widen_cell(x: Array[Int[8], 4]) -> Int[64]:
+    ensures result >= -128
+    ensures result <= 127
+    return x[0] as Int[64]
+"""
+    check(signed_cell, "widen_cell", "PROVED")
+    check(signed_cell.replace(">= -128", ">= 0"), "widen_cell", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check("""function changed(x: Array[UInt[8], 4]) -> UInt[64]:
+    ensures result == (x[0] as UInt[64])
+    var copy = x
+    copy[0] = 77
+    return copy[0] as UInt[64]
+""", "changed", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     backwards = """from std import iter
 
 function window(data: Bytes) -> Bytes:

@@ -772,6 +772,33 @@ function main():
     build(scores.replace("a * a + b * b", "a * a + b * b + 1"), 0, "-O2")
     run(app, error="E_POSTCONDITION")
 
+    # HTTP/2 layout: three length bytes, then six more header bytes.
+    frame = r"""from std import iter
+
+function size(data: Bytes, offset: UInt[64]) -> UInt[64]:
+    requires offset <= data.byte_length()
+    requires data.byte_length() - offset >= 3
+    return (data[offset] as UInt[64]) * 65536 + (data[offset + 1] as UInt[64]) * 256 + (data[offset + 2] as UInt[64])
+
+function payload(data: Bytes, offset: UInt[64]) -> Bytes:
+    requires offset <= data.byte_length()
+    requires data.byte_length() - offset >= 9
+    requires size(data, offset) <= data.byte_length() - offset - 9
+    ensures result.byte_length() == size(data, offset)
+    ensures iter.all(range(result.byte_length()), i => result[i] == data[offset + 9 + i])
+    val start = offset + 9
+    return data[start:start + size(data, offset)]
+
+@entry
+function main():
+    assert payload(b"X\x00\x00\x03\x00\x00\x00\x00\x00\x01abc!", 1) == b"abc"
+    assert payload(b"\x00\x00\x00\x00\x00\x00\x00\x00\x01", 0) == b""
+"""
+    build(frame, 1, "-O2")
+    run(app)
+    build(frame.replace("val start = offset + 9", "val start = offset + 8"), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)

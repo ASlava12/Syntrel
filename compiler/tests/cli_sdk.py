@@ -563,6 +563,8 @@ def smoke(root, work):
     error = run(cli, "prove", records, "count_records", status=1).stderr
     assert rb'(b":\r\n")' in error and b"E_ASSERT" in error
     for title, name, function, count, old, new, detail in [
+        ("Как прочитать длину из первого байта", "payload", "payload", 1,
+         "offset - 1", "offset", rb'(b"\x02a", 0): E_INDEX'),
         ("Как проверить каждую ячейку таблицы", "grid", "grid", 1,
          "row * 10", "row * 11", b"E_POSTCONDITION"),
         ("Как заполнить таблицу с последней строки", "reverse_grid", "grid", 2,

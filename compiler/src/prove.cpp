@@ -820,10 +820,12 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
             if (std::find(samples.begin(),samples.end(),sample)==samples.end())
                 samples.push_back(std::move(sample));
         };
+        bool widens=false;
         for (auto n:{0,1,2,3,4}) add(n);
         for (const auto* target:reachable) {
             if (target->result.is_array()) add(target->result.extent);
             for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
+                widens|=inst.op==Op::ConvertExact;
                 if ((inst.op==Op::ContainsText || inst.op==Op::FindBytes || inst.op==Op::RFindBytes) &&
                     inst.literal && inst.literal->type.kind==TypeKind::Bytes &&
                     inst.literal->data.size()<=max_probe_extent && samples.size()<31) {
@@ -855,6 +857,26 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
                 if (inst.result.type.is_array()) add(inst.result.type.extent);
                 if (inst.literal && inst.literal->type.is_integer())
                     add(inst.literal->bits.getLimitedValue(max_probe_extent+1));
+            }
+        }
+        // A byte used as a length often rules out both zero-filled
+        // and descending probes. Try distinct payload bytes and a
+        // one-byte truncation for short prefixes in either byte order.
+        if (widens) {
+            auto frame=[&](std::size_t n,unsigned pos) {
+                std::string header(n,'\0');
+                header[pos]=2;
+                offer(header+"ab");
+                offer(header+"a");
+            };
+            // A length field can be followed by other header fields.
+            // Try header sizes observed in the code, before bare prefixes.
+            for (auto it=lengths.rbegin();it!=lengths.rend() && *it>4 && samples.size()<31;++it)
+                if (*it<=max_probe_extent-2)
+                    for (unsigned pos=0;pos<4;++pos) frame(*it,pos);
+            for (unsigned n=1;n<=4;++n) {
+                frame(n,0);
+                if (n>1) frame(n,n-1);
             }
         }
         // Exercise both searches on one input, e.g. a field separator
@@ -1343,7 +1365,7 @@ RangePredicate range_predicate(const VerifiedModule& module,const Function& f) {
 
 static std::string prove_contracts_impl(const VerifiedModule& module,const Function& f,bool replay_errors) {
     bool goal=false,arithmetic=false,arrays=false,access=false,can_replay=true;
-    bool predicates=false,quantified=false,bytes=false;
+    bool predicates=false,quantified=false,bytes=false,conversion=false;
     auto supported=[&](const Type& type) {
         if (type.kind==TypeKind::Bytes) {bytes=true;return true;}
         if (!type.is_array()) return scalar(type);
@@ -1381,6 +1403,9 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 switch (inst.op) {
                 case Op::StartsWith: case Op::EndsWith: case Op::ContainsText:
                 case Op::FindBytes: case Op::RFindBytes: break;
+                case Op::ConvertExact:
+                    if (!inst.result.type.is_fixed_integer()) unknown(inst.span,"expected fixed integer widening");
+                    conversion=true;break;
                 case Op::ArrayToBytes: case Op::ByteLength:
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;
@@ -1422,13 +1447,15 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
     if (predicates && !quantified) unknown(f.span,"unsupported callable outside range predicate");
     if (!goal && !access) unknown(f.span,"no ensures or assert to prove");
     try {
-        if (arrays || bytes || quantified) {
+        if (arrays || bytes || quantified || conversion) {
             if (prove_induction(module,f,true)) {
                 if (bytes) return goal?"PROVED: sequence bounds and MIR contracts":"PROVED: sequence bounds";
+                if (conversion && !arrays && !quantified) return "PROVED: integer MIR contracts";
                 if (!arrays) return "PROVED: MIR contracts over ranges";
                 return goal?"PROVED: array bounds and MIR contracts":"PROVED: array bounds";
             }
             if (bytes) unknown(f.span,"could not establish sequence bounds and contracts");
+            if (conversion && !arrays && !quantified) unknown(f.span,"could not establish integer contracts");
             unknown(f.span,arrays?"could not establish array bounds and contracts":"could not establish range contracts");
         }
         // Elision is restricted to the symbolic range path. In particular,
