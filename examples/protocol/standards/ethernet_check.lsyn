@@ -1,5 +1,6 @@
 import ethernet
 import arp
+import lan
 from std.checksum import crc32, crc32_update
 
 @entry
@@ -33,9 +34,10 @@ function main() -> Result[ExitStatus, ConsoleError]:
 
     val request = arp.Packet(1, 0x0800, 6, 4, 1, mac, b"\xc0\x00\x02\x01",
                              b"\x00\x00\x00\x00\x00\x00", b"\xc6\x33\x64\x02")
-    val raw = ethernet.encode(stacked).value_or(b"") + arp.encode_Packet(request).value_or(b"")
+    val datagram = lan.Datagram(stacked, lan.Payload.Arp(request))
+    val frame = lan.encode(datagram, with_fcs = true).value_or(b"")
     val pad: Array[UInt[8], 10] = array.fill(0)
-    val frame = ethernet.append_fcs(raw + pad.to_bytes())
+    assert lan.decode(frame, with_fcs = true) == Some(lan.Datagram(stacked, datagram.payload, pad.to_bytes()))
     assert frame.byte_length() == 64
     assert ethernet.verify_fcs(frame)
     assert not ethernet.verify_fcs(b"")

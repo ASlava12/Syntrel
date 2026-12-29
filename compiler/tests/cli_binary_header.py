@@ -150,6 +150,28 @@ function main() -> Result[ExitStatus, ConsoleError]:
     frame = ethernet[:12] + tags + ethernet[12:] + arp + bytes(10)
     modes(examples / "protocol/standards/ethernet_check.lsyn",
           frame + struct.pack("<I", zlib.crc32(frame)))
+    # One independent stream covers short, exact and over-minimum frames.
+    addresses = bytes.fromhex("020000000002020000000001")
+    customer = struct.pack("!HH", 0x8100, (3 << 13) | 37)
+    service = struct.pack("!HH", 0x88a8, (1 << 13) | (1 << 12) | 7)
+
+    def with_fcs(raw):
+        padded = raw.ljust(60, bytes(1))
+        return padded + struct.pack("<I", zlib.crc32(padded))
+
+    frames = []
+    for stack in (b"", customer, service + customer, service + customer * 2):
+        prefix = addresses + stack + struct.pack("!H", 0x88b5)
+        minimum = 60 - len(prefix)
+        for size in (0, minimum - 1, minimum, minimum + 1):
+            frames.append(with_fcs(prefix + bytes([0xab]) * size))
+    ip4 = struct.pack("!BBHHHBBHII", 0x46, 0, 36, 0x1234, 0x4000, 64, 17, 0x3a5d, 0xc0000201, 0xc6336402)
+    ip4 += bytes.fromhex("01010000") + struct.pack("!HHHH", 12345, 9000, 12, 0) + b"ok\x00\x00"
+    frames.append(with_fcs(addresses + bytes.fromhex("0800") + ip4 + b"0123456789"))
+    ip6 = struct.pack("!IHBB", 6 << 28, 2, 253, 64)
+    ip6 += bytes.fromhex("20010db8000000000000000000000001 20010db8000000000000000000000002")
+    frames.append(addresses + customer + bytes.fromhex("86dd") + ip6 + b"z\x00")
+    modes(examples / "protocol/standards/lan_check.lsyn", b"".join(frames))
     # The size name overlaps a generated local. Resolve it in module scope.
     case.write_text(r'''const cursor: UInt[64] = 4097
 

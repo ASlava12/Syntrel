@@ -4,7 +4,7 @@
 
 | Стандарт | Что можно прочитать и записать | Что остаётся за пределами примера |
 | --- | --- | --- |
-| [Ethernet II](https://www.rfc-editor.org/rfc/rfc2464.html#section-3) и [VLAN](https://www.iana.org/assignments/ieee-802-numbers/) | [Заголовок Ethernet](ethernet.lsyn), [VLAN и QinQ с ARP и FCS](ethernet_check.lsyn). Теги C-Tag и S-Tag, приоритет, DEI, VID, смещение данных и проверка CRC-32 | Кадры с полем длины IEEE 802.3, нестандартные TPID, преамбула, определение наличия FCS и автоматическое дополнение кадра |
+| [Ethernet II](https://www.rfc-editor.org/rfc/rfc2464.html#section-3) и [VLAN](https://www.iana.org/assignments/ieee-802-numbers/) | [Заголовок Ethernet](ethernet.lsyn), [VLAN и QinQ с ARP и FCS](ethernet_check.lsyn). [Сборка кадра](lan.lsyn) с автоматическим дополнением, разбор ARP, IPv4 и IPv6, проверка CRC-32 | Кадры с полем длины IEEE 802.3, нестандартные TPID, преамбула, определение наличия FCS, проверка MTU и контрольных сумм IP |
 | [ARP, RFC 826](https://www.rfc-editor.org/rfc/rfc826.html) | [Пакет ARP](arp.lsyn) с двумя общими длинами адресов. `read_ipv4` проверяет профиль Ethernet/IPv4 и оставляет дополнение канального уровня в буфере | Заголовок Ethernet, передача пакетов и таблица соседей |
 | [IPv6, RFC 8200 §3](https://www.rfc-editor.org/rfc/rfc8200.html#section-3) | [Пакет IPv6](ipv6.lsyn) с заголовком 40 байт и проверкой длины данных, [преобразование адресов через std.ip](paths_check.lsyn) | Разбор заголовков расширений, сборка фрагментов, джамбограммы |
 | [IPv4, RFC 791 §3.1](https://www.rfc-editor.org/rfc/rfc791.html#section-3.1) | [Пакет](ipv4.lsyn) с переменной длиной заголовка, опциями и данными | Содержимое опций, проверка контрольной суммы и сборка фрагментов |
@@ -32,6 +32,7 @@
 build-lsyn/compiler/syntrel start examples/protocol/standards/check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/protocol/standards/sizes_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/protocol/standards/ethernet_check.lsyn | hexdump -C
+build-lsyn/compiler/syntrel start examples/protocol/standards/lan_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/protocol/standards/paths_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/protocol/standards/lengths_check.lsyn | hexdump -C
 build-lsyn/compiler/syntrel start examples/protocol/standards/mqtt_check.lsyn | hexdump -C
@@ -57,6 +58,12 @@ ctest --test-dir build-lsyn -R '^cli_(binary_header|dns|fieldgen|edge_contract|e
 Вызов `ethernet.scan(data)` распознаёт [C-Tag и S-Tag](https://www.iana.org/assignments/ieee-802-numbers/). При успехе он возвращает `Ok(Some((link, offset)))`. В `link.tags` теги идут от внешнего к внутреннему. В `link.header.ether_type` находится тип полезной нагрузки. Для обычного заголовка без тегов список пуст. Вызов `ethernet.encode(link)` восстанавливает байты заголовка. Низкоуровневый `read_Header` читает только первые 14 байтов и останавливается на первом поле типа.
 
 Для недостающих байтов результатом будет `Ok(None)`. Параметр `max_bytes` ограничивает число байтов заголовка от `start`. Например, 22 байта допускают до двух тегов. Лимит не включает полезную нагрузку. Смещение результата отсчитывается от начала буфера.
+
+Для целого кадра используйте `ethernet.encode_frame(link, payload)`. Функция добавляет нули до 60 байтов с учётом всех тегов. Аргумент `with_fcs = true` добавляет ещё четыре байта контрольной суммы. Преамбула в буфер не входит. [Минимальный размер кадра](https://www.ieee802.org/3/as/public/0501/parsons_1_0501.pdf#page=5) вместе с FCS составляет 64 байта.
+
+Функция `ethernet.decode_frame(data)` принимает ровно один кадр. Границу задаёт вызывающий код. Передайте `with_fcs = true`, если в буфере есть контрольная сумма. При ошибке проверки возвращается `FrameError.BadFcs`. Здесь `max_bytes` ограничивает весь буфер, включая FCS. Поле `body` содержит данные вместе с дополнением.
+
+[Модуль lan](lan.lsyn) разделяет данные и дополнение, используя длину из ARP, IPv4 или IPv6. `lan.decode(data)` возвращает `Option[Datagram]`. Для неизвестного EtherType вариант `Payload.Raw` сохраняет всё тело. Нули в конце полезных данных сохраняются. `lan.encode(datagram)` проверяет соответствие типа данных полю EtherType, сохраняет явное дополнение и при необходимости добавляет нули. Для обоих вызовов доступен параметр `with_fcs`. [Проверка](lan_check.lsyn) охватывает кадры с тегами, нулевые байты на конце IP-пакетов и повторную запись полученных данных.
 
 Если в записи есть [FCS](https://docs.amd.com/r/en-US/pg135-axi-ethernetlite/FCS), передайте в `ethernet.verify_fcs` весь кадр от первого адреса до конца FCS. Для записи `ethernet.append_fcs` принимает кадр с уже добавленным дополнением без FCS. Наличие FCS определяется форматом входных данных. Проверка суммы сама по себе не проверяет структуру кадра.
 

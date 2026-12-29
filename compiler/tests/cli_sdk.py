@@ -157,6 +157,7 @@ def smoke(root, work):
     standards = sample.parent / "protocol/standards"
     assert b"ethernet.lsyn" in run(cli, "find", "--tsv", "Ethernet", "II").stdout
     assert b"ethernet.lsyn" in run(cli, "find", "--tsv", "QinQ").stdout
+    assert len(run(cli, "start", standards / "lan_check.lsyn").stdout) == 1152
     assert run(cli, "start", standards / "ethernet_check.lsyn").stdout[-4:] == bytes.fromhex("4c2d158d")
     assert run(cli, "start", standards / "sizes_check.lsyn").stdout[:14] == bytes.fromhex("ffffffffffff0200000000010806")
     assert run(cli, "start", standards / "sdp_profile.lsyn").stdout == (standards / "sdp_line.lsyn").read_bytes()

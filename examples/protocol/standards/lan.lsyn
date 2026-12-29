@@ -1,0 +1,66 @@
+module lan
+import ethernet
+import arp
+import ipv4
+import ipv6
+
+public enum Payload:
+    Arp(packet: arp.Packet)
+    IPv4(packet: ipv4.Packet)
+    IPv6(packet: ipv6.Packet)
+    Raw(data: Bytes)
+
+public struct Datagram:
+    link: ethernet.Link
+    payload: Payload
+    padding: Bytes = b""
+
+const ARP: UInt[16] = 0x0806
+const IP4: UInt[16] = 0x0800
+const IP6: UInt[16] = 0x86dd
+
+## Split off trailing bytes only when the payload protocol supplies its size.
+public function unpack(borrow frame: ethernet.Frame) -> Option[Datagram]:
+    val kind = frame.link.header.ether_type
+    val body = frame.body
+    if kind == ARP:
+        val (packet, end) = arp.read_Packet(body)?
+        return Some(Datagram(frame.link, Payload.Arp(packet), body[end:]))
+    if kind == IP4:
+        val (packet, end) = ipv4.read_Packet(body)?
+        if packet.header.version != 4:
+            return None
+        return Some(Datagram(frame.link, Payload.IPv4(packet), body[end:]))
+    if kind == IP6:
+        val (packet, end) = ipv6.read_Packet(body)?
+        if packet.header.version != 6:
+            return None
+        return Some(Datagram(frame.link, Payload.IPv6(packet), body[end:]))
+    return Some(Datagram(frame.link, Payload.Raw(body)))
+
+## Decode a complete frame. Use ethernet.decode_frame first for detailed link errors.
+public function decode(borrow data: Bytes, with_fcs: Bool = false, max_bytes: UInt[64] = ~0) -> Option[Datagram]:
+    val frame = ethernet.decode_frame(data, with_fcs, max_bytes).ok()?
+    return unpack(frame)
+
+## Preserve explicit padding and add missing zero bytes before computing FCS.
+public function encode(borrow datagram: Datagram, with_fcs: Bool = false) -> Option[Bytes]:
+    val kind = datagram.link.header.ether_type
+    val body = match datagram.payload:
+        case Payload.Arp(packet):
+            if kind != ARP:
+                return None
+            arp.encode_Packet(packet)?
+        case Payload.IPv4(packet):
+            if kind != IP4:
+                return None
+            ipv4.encode(packet)?
+        case Payload.IPv6(packet):
+            if kind != IP6:
+                return None
+            ipv6.encode(packet)?
+        case Payload.Raw(data):
+            if kind == ARP or kind == IP4 or kind == IP6 or not datagram.padding.is_empty():
+                return None
+            data
+    return ethernet.encode_frame(datagram.link, body + datagram.padding, with_fcs)

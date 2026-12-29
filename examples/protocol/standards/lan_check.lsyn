@@ -1,0 +1,76 @@
+import ethernet
+import lan
+import ipv4
+import ipv6
+
+function link(kind: UInt[16], tags: List[ethernet.Tag] = []) -> ethernet.Link:
+    return ethernet.Link(ethernet.Header(Array(2, 0, 0, 0, 0, 2), Array(2, 0, 0, 0, 0, 1), kind), tags)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val customer = ethernet.Tag(ethernet.CUSTOMER, 3, 0, 37)
+    val service = ethernet.Tag(ethernet.SERVICE, 1, 1, 7)
+    val other = link(0x88b5)
+    val one = link(0x88b5, [customer])
+    val two = link(0x88b5, [service, customer])
+    val three = link(0x88b5, [service, customer, customer])
+    val sample: Array[UInt[8], 47] = array.fill(0xab)
+    for channel in [other, one, two, three]:
+        val prefix = ethernet.encode(channel).value_or(b"")
+        val n = 60 - prefix.byte_length()
+        for length in [0 as UInt[64], n - 1, n, n + 1]:
+            val data = sample.to_bytes()[:length]
+            val raw = ethernet.encode_frame(channel, data).value_or(b"")
+            val full = ethernet.encode_frame(channel, data, with_fcs = true).value_or(b"")
+            if length > n:
+                assert raw.byte_length() == 61
+            else:
+                assert raw.byte_length() == 60
+            assert full == ethernet.append_fcs(raw)
+            assert ethernet.decode_frame(full, true, full.byte_length()) == ethernet.decode_frame(raw)
+            assert ethernet.decode_frame(full, true, full.byte_length() - 1) == Err(ethernet.FrameError.TooLarge)
+            val body = raw[prefix.byte_length():]
+            assert body[:length] == data
+            assert lan.decode(full, true) == Some(lan.Datagram(channel, lan.Payload.Raw(body)))
+            stdout.write_bytes(full)?
+
+    # Even an empty payload can already exceed the minimum with many tags.
+    var tags: List[ethernet.Tag] = []
+    for i in range(0, 12):
+        tags.append(customer)
+    val deep = link(0x88b5, tags)
+    val long_header = ethernet.encode_frame(deep, b"").value_or(b"")
+    assert long_header.byte_length() == 62
+    assert ethernet.decode_frame(long_header) == Ok(ethernet.Frame(deep, b""))
+    # A valid FCS must not supply two missing bytes of EtherType.
+    val incomplete = ethernet.append_fcs(long_header[:60])
+    assert ethernet.verify_fcs(incomplete)
+    assert ethernet.decode_frame(incomplete, true) == Err(ethernet.FrameError.InvalidHeader(ethernet.Fault.TooLarge))
+
+    val v4 = link(0x0800)
+    val header = ipv4.Header(4, 6, 0, 36, 0x1234, 2, 0, 64, 17, 0x3a5d,
+                             0xc0000201, 0xc6336402, b"\x01\x01\x00\x00")
+    val packet = ipv4.Packet(header, b"\x30\x39\x23\x28\x00\x0c\x00\x00ok\x00\x00")
+    val payload = lan.Payload.IPv4(packet)
+    val original = lan.Datagram(v4, payload, b"0123456789")
+    val encoded = lan.encode(original, true).value_or(b"")
+    assert lan.decode(encoded, true) == Some(original)
+    assert ethernet.decode_frame(encoded[:63], true) == Err(ethernet.FrameError.TooShort)
+    assert ethernet.decode_frame(encoded[:59]) == Err(ethernet.FrameError.TooShort)
+    assert ethernet.decode_frame(b"x" + encoded[1:], true) == Err(ethernet.FrameError.BadFcs)
+    assert lan.decode(encoded[:16] + b"\xff\xff" + encoded[18:60]) == None
+    assert lan.encode(lan.Datagram(other, payload)) == None
+    assert lan.encode(lan.Datagram(v4, lan.Payload.Raw(b"x"))) == None
+    assert lan.encode(lan.Datagram(other, lan.Payload.Raw(b"x"), b"y")) == None
+    stdout.write_bytes(encoded)?
+
+    val v6 = link(0x86dd, [customer])
+    val head = ipv6.Header(6, 0, 0, 2, 253, 64,
+        0x20010db8000000000000000000000001, 0x20010db8000000000000000000000002)
+    val ipv6_data = lan.Datagram(v6, lan.Payload.IPv6(ipv6.Packet(head, b"z\x00")))
+    val data6 = lan.encode(ipv6_data).value_or(b"")
+    assert data6.byte_length() == 60
+    assert lan.decode(data6) == Some(ipv6_data)
+    assert lan.decode(data6[:18] + b"\x40" + data6[19:]) == None
+    stdout.write_bytes(data6)?
+    return Ok(ExitStatus(0))

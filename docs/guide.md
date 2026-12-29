@@ -100,7 +100,7 @@ syntrel run examples/working/sequences.lsyn first ''
 
 ## Байты и JSON
 
-Для [CRC-32 по частям](tutorial/README.md#как-вычислить-контрольную-сумму-по-частям) выполните `syntrel find --example crc32`. [Профиль Ethernet II](../examples/protocol/standards/README.md#пример-ethernet-с-vlan-и-qinq) показывает, как разобрать стек тегов и проверить FCS.
+Для [CRC-32 по частям](tutorial/README.md#как-вычислить-контрольную-сумму-по-частям) выполните `syntrel find --example crc32`. [Профиль Ethernet II](../examples/protocol/standards/README.md#пример-ethernet-с-vlan-и-qinq) показывает, как собрать кадр с дополнением, разобрать стек тегов и проверить FCS. Для [разбора ARP, IPv4 и IPv6](../examples/protocol/standards/lan.lsyn) используйте `lan.decode(data)` в каталоге примеров протоколов.
 
 [Пропуск последовательности байтов](tutorial/README.md#как-пропустить-пробелы-в-байтах) через `Bytes.skip_any` используется в парсере JSON для пропуска пробелов и чтения последовательностей цифр.
 

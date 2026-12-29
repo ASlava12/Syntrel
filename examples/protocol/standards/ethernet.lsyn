@@ -94,3 +94,48 @@ public function verify_fcs(borrow frame: Bytes) -> Bool:
         return false
     val end = frame.byte_length() - 4
     return frame.read_le_at::[UInt[32]](end) == Some(crc32(frame[:end]))
+
+## The body includes padding. Only the next protocol knows its logical length.
+public struct Frame:
+    link: Link
+    body: Bytes
+
+public enum FrameError:
+    TooShort
+    TooLarge
+    BadFcs
+    InvalidHeader(cause: Fault)
+
+const MIN_FRAME: UInt[64] = 60
+const ZERO_PAD: Array[UInt[8], MIN_FRAME - 14] = array.fill(0)
+
+## Build a padded frame starting at the destination address. Include FCS on request.
+public function encode_frame(borrow link: Link, borrow payload: Bytes, with_fcs: Bool = false) -> Option[Bytes]:
+    val prefix = encode(link)?
+    var pad = b""
+    if prefix.byte_length() < MIN_FRAME:
+        val minimum = MIN_FRAME - prefix.byte_length()
+        if payload.byte_length() < minimum:
+            pad = ZERO_PAD.to_bytes()[:minimum - payload.byte_length()]
+    val data = b"".join([prefix, payload, pad])
+    if with_fcs:
+        return Some(append_fcs(data))
+    return Some(data)
+
+## Accept one complete frame. The input budget includes FCS when present.
+public function decode_frame(borrow data: Bytes, with_fcs: Bool = false, max_bytes: UInt[64] = ~0) -> Result[Frame, FrameError]:
+    val size = data.byte_length()
+    if size > max_bytes:
+        return Err(FrameError.TooLarge)
+    var end = size
+    if with_fcs:
+        if size < MIN_FRAME + 4:
+            return Err(FrameError.TooShort)
+        if not verify_fcs(data):
+            return Err(FrameError.BadFcs)
+        end -= 4
+    if end < MIN_FRAME:
+        return Err(FrameError.TooShort)
+    # Do not let a partial VLAN tag consume the checksum as its next type.
+    val (link, offset) = scan(data, 0, end).map_error(e => FrameError.InvalidHeader(e))?.ok_or(FrameError.TooShort)?
+    return Ok(Frame(link, data[offset:end]))
