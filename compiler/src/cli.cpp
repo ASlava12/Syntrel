@@ -2792,7 +2792,8 @@ int main(int argc,char** argv) {
         }
         if (command=="prove") {
             if (header) {
-                for (const auto& [target,label]:header->obligations) {
+                for (const auto& obligation:header->obligations) {
+                    const auto& target=obligation.target;
                     try {
                         if (auto it=header->calls.find(target);it!=header->calls.end()) {
                             HeaderCalls plan{&module.function(project.name_for_command(it->second.callee)),{}};
@@ -2801,7 +2802,7 @@ int main(int argc,char** argv) {
                             prove_header_calls(module,module.function(target),plan);
                         } else prove_contracts(module,module.function(target));
                     } catch (const Diagnostic& d) {
-                        throw Diagnostic(d.code,label+": "+d.what(),header->site);
+                        throw obligation.failure(d);
                     }
                 }
                 if (header->fold) {

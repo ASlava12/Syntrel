@@ -127,7 +127,7 @@ inline std::optional<HeaderProof> prepare_switch(hir::Program& program,const hir
     auto root=[&](std::string label,std::string params,std::string clauses) {
         auto id="<prove:"+decl.name+":switch:"+std::to_string(proof.obligations.size())+">";
         emit_header_root(program,decl.span,limits,id,params,"Bytes",clauses);
-        proof.obligations.emplace_back(id,label);
+        proof.obligations.push_back({id,label,{"",decl.span}});
     };
     auto require=[](std::string test){return "    requires "+test+"\n";};
     auto scan=[&](std::string label,std::string pre,std::string expected) {

@@ -63,7 +63,7 @@ inline std::optional<HeaderProof> prepare_bounded_records(hir::Program& program,
     auto root=[&](std::string label,const std::string& params,const std::string& body) {
         auto id="<prove:"+d.name+":bounded:"+std::to_string(proof.obligations.size())+">";
         emit_header_root(program,d.span,limits,id,params,"Bytes",body);
-        proof.obligations.emplace_back(id,std::move(label));
+        proof.obligations.push_back({id,std::move(label),{"",d.span}});
     };
     auto req=[](const std::string& test){return "    requires "+test+"\n";};
     auto check=[](const std::string& test){return "    assert "+test+"\n";};

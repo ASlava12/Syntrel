@@ -60,7 +60,7 @@ inline std::optional<HeaderProof> prepare_list_tail(hir::Program& program,const 
     auto root=[&](std::string label,std::string inputs,std::string body) {
         auto id="<prove:"+d.name+":lists:"+std::to_string(proof.obligations.size())+">";
         emit_header_root(program,d.span,limits,id,inputs,"Bytes",body);
-        proof.obligations.emplace_back(id,label);
+        proof.obligations.push_back({id,label,{"",d.span}});
     };
     auto req=[](std::string s){return "    requires "+s+"\n";};
     auto post=[](std::string s){return "    ensures "+s+"\n";};

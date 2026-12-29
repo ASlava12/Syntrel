@@ -30,12 +30,38 @@ with tempfile.TemporaryDirectory() as work:
         assert detail in p.stdout + p.stderr, (code, p)
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
+        return p.stderr
+
+    def field_error(code, name, field, reason, related=None):
+        message = check(code, name, "E_PROOF_UNKNOWN", reason)
+        assert f"not proved: {name}.{field}:" in message, message
+        def location(member):
+            line = next(i for i, text in enumerate(code.splitlines(), 1)
+                        if text.startswith(f"    {member}:"))
+            return f"{src}:{line}:5"
+        assert f"here: {location(field.split('.')[-1])}" in message, message
+        if related:
+            label, member = related
+            assert f"{label}: {location(member)}" in message, message
+        assert "<prove:" not in message and "verify_header" not in message, message
 
     coap = (Path(__file__).resolve().parents[2] / "examples/edge/src/coap.lsyn").read_text()
     schema = coap[coap.index("@derive(BinaryHeader)"):coap.index("public struct Peer:")]
     check(schema.replace("0xff", "0xf0"), "Packet", "PROVED", "boundary marker")
-    check(schema.replace("0xff", "0xef"), "Packet", "E_PROOF_UNKNOWN")
-    check(schema.replace("@length(tkl)", "@length(length)"), "Packet", "E_PROOF_UNKNOWN")
+    field_error(schema.replace("0xff", "0xef"), "Packet", "fields", "reserved high nibble",
+                ("first extension tag of Field", "delta"))
+    field_error(schema.replace("@length(tkl)", "@length(length)"), "Packet", "token",
+                "requires @length(tkl)", ("expected length field", "tkl"))
+    field_error("""@derive(BinaryHeader)
+struct Nested:
+    code: UInt[8]
+    @length(UInt[64])
+    title: Text
+
+@derive(BinaryHeader)
+struct Container:
+    details: Nested
+""", "Container", "details.title", "automatic length prefix")
 
     nested = (Path(__file__).resolve().parents[2] / "examples/protocol/header_nested.lsyn").read_text()
     check(nested, "packet", "PROVED", "list bounds")

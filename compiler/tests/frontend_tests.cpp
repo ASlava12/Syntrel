@@ -1,5 +1,5 @@
 #include "lang/frontend.hpp"
-#include "../src/prove_header_fold.hpp"
+#include "../src/prove_header.hpp"
 #include "lang/interpreter.hpp"
 #include "lang/native.hpp"
 #include "lang/numeric.hpp"
@@ -30,6 +30,39 @@ Value integer(std::string_view text) { return numeric::parse_integer(text); }
 Value run(std::string_view text,std::vector<Value> args={}) {
     return interpret(compile(text),"main",args);
 }
+void header_origins() {
+    auto program=frontend::parse(R"(@derive(BinaryHeader)
+struct Info:
+    @length(UInt[8])
+    title: Text
+
+@derive(BinaryHeader)
+struct Frame:
+    kind: UInt[8]
+    info: Info
+)","fields.lsyn",{});
+    const auto title=program.structures.at(0).fields.at(0).span;
+    const auto frame=program.structures.at(1).span;
+    auto plan=prepare_header_proof(program,"Frame","Frame",{});
+    check(plan.has_value(),"nested proof plan");
+    bool text=false,layout=false,length=false;
+    Diagnostic failed("E_PROOF_UNKNOWN","unresolved",{"generated",11,12});
+    for (const auto& item:plan->obligations) {
+        auto error=item.failure(failed);
+        if (item.label.starts_with("invalid UTF-8") || item.label.ends_with("length overflow")) {
+            check(error.code==failed.code && error.span==title &&
+                  std::string_view(error.what()).starts_with("Frame.info.title: "),"nested field origin");
+            if (item.label.starts_with("invalid UTF-8")) text=true;
+            else length=true;
+        }
+        if (item.label=="wire layout") {
+            check(error.span==frame && item.origin.path.empty(),"layout must not blame the last field");
+            layout=true;
+        }
+    }
+    check(text && length && layout,"missing diagnostic cases");
+}
+
 void record_fold() {
     auto original=compile(R"(enum Value:
     Flag
@@ -3772,6 +3805,7 @@ function ordinary() -> ExitStatus:
 }
 int main() {
     try {
+        header_origins();
         record_fold();
         source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callable_values(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";

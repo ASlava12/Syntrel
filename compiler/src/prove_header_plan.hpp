@@ -7,8 +7,25 @@ namespace lang {
 // Only the prove command adds these private roots. Resolve the real generated
 // calls in the declaring source's namespace, without touching its contents.
 struct RecordFold {std::string parent,item,prefix; std::optional<unsigned> marker{};};
+// Only obligations about a single field carry its path. Whole-record
+// checks retain the declaring type's location even after composition.
+struct HeaderOrigin {
+    std::string path;
+    Span site;
+    Diagnostic unknown(const std::string& reason,std::vector<RelatedSpan> notes={}) const {
+        return Diagnostic("E_PROOF_UNKNOWN","not proved: "+path+": "+reason,site,std::move(notes));
+    }
+};
+struct HeaderObligation {
+    std::string target,label;
+    HeaderOrigin origin;
+    Diagnostic failure(const Diagnostic& error) const {
+        auto prefix=origin.path.empty()?std::string{}:origin.path+": ";
+        return Diagnostic(error.code,prefix+label+": "+error.what(),origin.site);
+    }
+};
 struct HeaderProof {
-    std::vector<std::pair<std::string,std::string>> obligations;
+    std::vector<HeaderObligation> obligations;
     std::size_t bytes;
     Span site;
     std::size_t payloads;

@@ -420,7 +420,8 @@ inline std::optional<HeaderProof> prepare(hir::Program& program,const hir::Struc
     }
     auto proof=prepare_switch(program,*child,type.nominal,limits);
     if (!proof || !proof->positioned || !proof->raw_input || proof->nested_switch || !proof->bytes) return {};
-    for (auto& pair:proof->obligations) pair.second=type.nominal+" "+pair.second;
+    for (auto& item:proof->obligations)
+        if (item.origin.path.empty()) item.label=type.nominal+" "+item.label;
     auto width=prefix?prefix->width:0;
     proof->fold=RecordFold{name,type.nominal,head};
     proof->site=d.span;
@@ -430,7 +431,7 @@ inline std::optional<HeaderProof> prepare(hir::Program& program,const hir::Struc
     auto root=[&](std::string label,std::string params,std::string body) {
         auto id="<prove:"+d.name+":fold:"+std::to_string(proof->obligations.size())+">";
         emit_header_root(program,d.span,limits,id,params,"Bytes",body);
-        proof->obligations.emplace_back(id,std::move(label));
+        proof->obligations.push_back({id,std::move(label),{"",d.span}});
     };
     // Discharge the base case and outer window errors through the ordinary
     // symbolic executor as well as checking the loop's structural rule.
@@ -487,7 +488,10 @@ inline std::optional<HeaderProof> prepare_marker(hir::Program& program,const hir
             (i!=3 && field.length) || (i!=4 && field.until) || (i!=5 && field.rest)) return {};
     }
     const auto& length=o[3].length;
-    if (length.source!=f[1].name || length.bits || length.scale!=1 || length.offset || !length.other.empty()) return {};
+    if (length.source!=f[1].name || length.bits || length.scale!=1 || length.offset || !length.other.empty())
+        throw HeaderOrigin{name+"."+f[3].name,f[3].span}.unknown(
+            "token length proof requires @length("+f[1].name+")",
+            {{"expected length field",f[1].span}});
     auto type=f[4].type.sequence_element();
     if (type.kind!=TypeKind::Named || !type.type_arguments.empty() || type.nominal.find('.')!=std::string::npos) return {};
     auto key=program.namespaces?program.namespaces->lookup(type.nominal,f[4].span):type.nominal;
@@ -496,25 +500,31 @@ inline std::optional<HeaderProof> prepare_marker(hir::Program& program,const hir
     const auto& parts=child->header_layout->fields;
     const auto marker=*o[4].until;
     if (!parts[0].extended || !parts[1].extended || parts[0].extended->bits!=4 ||
-        parts[1].extended->bits!=4 || (marker>>4)<=parts[0].extended->tag+1) return {};
+        parts[1].extended->bits!=4) return {};
+    if ((marker>>4)<=parts[0].extended->tag+1)
+        throw HeaderOrigin{name+"."+f[4].name,f[4].span}.unknown(
+            "@until proof requires a reserved high nibble in the first extension tag",
+            {{"first extension tag of "+type.nominal,child->fields[0].span}});
     auto proof=prove_child(key,type.nominal);
     if (!proof || !proof->positioned || !proof->raw_input || proof->extensions!=2 || proof->payloads!=1)
         throw Diagnostic("E_PROOF_UNKNOWN","not proved: missing positioned extension contract",d.span);
-    for (auto& pair:proof->obligations) pair.second=type.nominal+" "+pair.second;
+    for (auto& item:proof->obligations)
+        if (item.origin.path.empty()) item.label=type.nominal+" "+item.label;
     proof->fold=RecordFold{name,type.nominal,"",marker};
     proof->site=d.span;
     proof->bytes=2;
     proof->widths={2};
-    auto root=[&](std::string label,const std::string& params,const std::string& body) {
+    auto root=[&](std::string label,const std::string& params,const std::string& body,const hir::FieldDefinition* field=nullptr) {
         auto id="<prove:"+d.name+":marker:"+std::to_string(proof->obligations.size())+">";
         emit_header_root(program,d.span,limits,id,params,"Bytes",body);
-        proof->obligations.emplace_back(id,std::move(label));
+        auto origin=field?HeaderOrigin{name+"."+field->name,field->span}:HeaderOrigin{"",d.span};
+        proof->obligations.push_back({id,std::move(label),std::move(origin)});
     };
     const std::string params="high: UInt[4], low: UInt[4], code: UInt[8], token: Bytes, body: Bytes";
     auto value=name+"(high, low, code, token, [], body)";
     auto encode="encode_"+name+"("+value+")";
     root("token mismatch",params,"    requires token.byte_length() != (low as UInt[64])\n"
-         "    ensures "+encode+" == None\n    return token\n");
+         "    ensures "+encode+" == None\n    return token\n",&f[3]);
     const auto tag=std::to_string(marker);
     for (bool body:{false,true}) {
         auto size=std::string(body?"3 + token.byte_length() + body.byte_length()":"2 + token.byte_length()");
@@ -535,9 +545,10 @@ inline std::optional<HeaderProof> prepare_marker(hir::Program& program,const hir
     // Validate the loop base with a symbolic window, including both
     // possible exits before any item has been consumed.
     auto req=[](const std::string& test){return "    requires "+test+"\n";};
-    auto scan=[&](std::string label,const std::string& pre,const std::string& expected) {
+    auto scan=[&](std::string label,const std::string& pre,const std::string& expected,
+                  const hir::FieldDefinition* field=nullptr) {
         root(label,"data: Bytes, start: UInt[64], size: UInt[64], budget: UInt[64]",pre+
-             "    ensures scan_"+name+"(result, start, size, budget) == "+expected+"\n    return data\n");
+             "    ensures scan_"+name+"(result, start, size, budget) == "+expected+"\n    return data\n",field);
     };
     const auto large="Err("+name+"ReadError.TooLarge)";
     scan("invalid start",req("start > data.byte_length()"),"Err("+name+"ReadError.InvalidStart)");
@@ -549,16 +560,16 @@ inline std::optional<HeaderProof> prepare_marker(hir::Program& program,const hir
     scan("incomplete window",pre+req("size > data.byte_length() - start"),"Ok(None)");
     pre+=req("size <= data.byte_length() - start");
     scan("empty window",pre+req("size == 0"),large);
-    scan("missing code",pre+req("size == 1"),large);
+    scan("missing code",pre+req("size == 1"),large,&f[2]);
     pre+=req("size >= 2");
     const std::string n="2 + ((data[start] & 15) as UInt[64])";
-    scan("short token",pre+req("size < "+n),large);
+    scan("short token",pre+req("size < "+n),large,&f[3]);
     auto packet=name+"((data[start] >> 4).try_as::[UInt[4]]().ok().value_or(0), "
                 "(data[start] & 15).try_as::[UInt[4]]().ok().value_or(0), "
                 "data.read_be_at::[UInt[8]](start + 1).value_or(0), data[start + 2:start + "+n+"], [], ";
     scan("no options",pre+req("size == "+n),"Ok(Some(("+packet+"b\"\"), start + size)))");
     pre+=req("size > "+n)+req("data[start + "+n+"] == "+tag);
-    scan("dangling marker",pre+req("size == "+n+" + 1"),"Err("+name+"ReadError.InvalidSize)");
+    scan("dangling marker",pre+req("size == "+n+" + 1"),"Err("+name+"ReadError.InvalidSize)",&f[4]);
     scan("payload suffix",pre+req("size > "+n+" + 1"),
          "Ok(Some(("+packet+"data[start + "+n+" + 1:start + size]), start + size)))");
     return proof;
