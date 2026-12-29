@@ -1,4 +1,5 @@
 """Path-sensitive obligations for explicitly managed resources."""
+from itertools import product
 from pathlib import Path
 import subprocess
 import sys
@@ -256,3 +257,66 @@ function attempt_other(fail: Bool) -> Result[UInt[64], Bool]:
 """)
         err = run([cli, "check", source], code="E_RESOURCE")
         assert "a task may be cancelled" in err, err
+    # The source order of named arguments determines which temporary is
+    # already live at ?. Only a reachable early exit can abandon it.
+    fixture = Path(__file__).parent / "fixtures" / "resource_arguments.lsyn"
+    output = ("attempt\nouter\nattempt\nacquire\ninner\nouter\n"
+              + "acquire\ninner\nattempt\nouter\n" * 2)
+    modes(fixture, output)
+    run([cli, "build", "-O2", fixture, root / "optimized"])
+    run([root / "optimized"], output)
+    definitions = fixture.read_text().split("function ordered(")[0]
+    calls = (
+        ("finish", "h = take acquire()", "E_RESOURCE"),
+        ("handle", "outcome = attempt(false)", "E_MUST_USE"),
+    )
+    switches = (False, True)
+    for spec, operator, lhs, nested, first in product(
+            calls, ("and", "or"), ("false", "true", "fail"), switches, switches):
+        callee, argument, error = spec
+        values = switches if lhs == "fail" else (lhs == "true",) * 2
+        reaches = [value if operator == "and" else not value for value in values]
+        expr = f"{lhs} {operator} attempt(fail)?"
+        if nested:
+            expr = f"identity({expr})"
+        args = [argument, f"flag = {expr}"]
+        if not first:
+            args.reverse()
+        call = f"    {callee}({', '.join(args)})"
+        program = definitions + f"""function trial(fail: Bool) -> Result[Unit, Bool]:
+    val outer = Handle("outer")
+    defer:
+        Handle.close(take outer)
+{call}
+    return Ok(())
+"""
+        if first and any(reaches):
+            source.write_text(program)
+            err = run([cli, "check", source], code=error)
+            assert f":{call.index('?') + 1}\n" in err, err
+            continue
+
+        trace = []
+        for fail, called in zip(switches, reaches):
+            if called:
+                trace.append("attempt")
+            failed = fail and called
+            if not failed:
+                trace.extend(("acquire", "inner") if callee == "finish" else ("attempt",))
+            trace.append("outer")
+            expected = "Err(true)" if failed else "Ok(())"
+            program += f"assert trial({str(fail).lower()}) == {expected}\n"
+        source.write_text(program)
+        run([cli, "start", source], "\n".join(trace) + "\n")
+
+    pair = definitions + """function trial(fail: Bool) -> Result[Unit, Bool]:
+    val (owner, flag) = (acquire(), false and attempt(fail)?)
+    finish(flag, take owner)
+    return Ok(())
+
+assert trial(true) == Ok(())
+"""
+    source.write_text(pair)
+    run([cli, "start", source], "acquire\ninner\n")
+    source.write_text(pair.replace("false and", "true and"))
+    run([cli, "check", source], code="E_RESOURCE")

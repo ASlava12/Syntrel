@@ -1,4 +1,5 @@
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/SaveAndRestore.h>
 #include "lang/hir.hpp"
 #include "access.hpp"
 #include "compiler_stack.hpp"
@@ -268,12 +269,21 @@ class Checker {
             throw Diagnostic("E_MUST_USE",std::move(message),e.span);
         }
     }
-    void check_pending_argument(const Expression* earlier,const Expression& arg) const {
-        if (!earlier || !propagates(arg)) return;
-        if (owns(earlier->type))
+    // Arguments are evaluated in source order. A prepared value belongs to
+    // the pending call/product until its last argument completes. Nested
+    // calls inherit that obligation but cannot clear it on return.
+    const Expression* pending_argument_=nullptr;
+    void remember_argument(const Expression& arg) {
+        if (owns(arg.type) || (!pending_argument_ && arg.type.contains_result()))
+            pending_argument_=&arg;
+    }
+    void check_pending_argument(const Span& at) const {
+        if (!pending_argument_) return;
+        if (owns(pending_argument_->type))
             throw Diagnostic("E_RESOURCE","a later '?' could abandon an already transferred resource; evaluate the fallible argument first",
-                             arg.span,{{"ownership transferred here",earlier->span}});
-        throw Diagnostic("E_MUST_USE","separate result-bearing arguments from a later '?' into explicitly handled steps",arg.span);
+                             at,{{"ownership transferred here",pending_argument_->span}});
+        throw Diagnostic("E_MUST_USE","separate result-bearing arguments from a later '?' into explicitly handled steps",at,
+                         {{"result prepared here",pending_argument_->span}});
     }
     Condition condition(const Expression& e,State state) {
         stack_.check();
@@ -333,7 +343,7 @@ class Checker {
         return {state,std::move(state)};
     }
     void task_inputs(const Expression& group,State& state,State* failure=nullptr) {
-        const Expression* pending_argument=nullptr;
+        llvm::SaveAndRestore restore(pending_argument_);
         const Expression* first_checked=nullptr;
         for (std::size_t i=0;i<group.args.size();++i) {
             const auto& job=group.args[i];
@@ -344,9 +354,8 @@ class Checker {
             }
             if (owns(job.type))
                 throw Diagnostic("E_RESOURCE","cannot transfer a resource through a task group",job.span);
-            check_pending_argument(pending_argument,job);
             expression(job,state,true);
-            if (obligated(job.type)) pending_argument=&job;
+            remember_argument(job);
             // Joins are ordered. Only workers through the first checked
             // join are guaranteed to finish before a propagated Err.
             // Worker inputs can discharge obligations but cannot write
@@ -454,6 +463,8 @@ class Checker {
             return;
         }
         case ExprKind::Propagate: {
+            // Only reachable propagation edges can abandon prepared values.
+            check_pending_argument(e.span);
             // A typed do returns to language code, where ownership can
             // still be transferred. A script or cell diagnostic cannot.
             if (!local_exit_ && (fn_.implicit_script || fn_.cell_output) && e.args[0].type.is_result()) {
@@ -479,10 +490,9 @@ class Checker {
             if (e.mode(0)!=ParameterMode::Take) {expression(e.args[0],state,consume);return;}
             [[fallthrough]];
         case ExprKind::Call: case ExprKind::IndirectCall: case ExprKind::ListAppendInout: case ExprKind::ListInsertInout: case ExprKind::ListRemoveInout: {
-            const Expression* pending_argument=nullptr;
+            llvm::SaveAndRestore restore(pending_argument_);
             for (std::size_t i=0;i<e.args.size();++i) {
                 const auto& arg=e.args[i];auto mode=e.mode(i);
-                check_pending_argument(pending_argument,arg);
                 if (mode==ParameterMode::Take) {
                     // Preparation transfers ownership immediately. Even if
                     // a later argument propagates Err, cleanup sees this
@@ -500,7 +510,7 @@ class Checker {
                         for (const auto& step:p->path) if (step.index) expression(*step.index,state,false);
                     } else expression(arg,state,false);
                 } else expression(arg,state,true);
-                if ((mode==ParameterMode::Value || mode==ParameterMode::Take) && obligated(arg.type)) pending_argument=&arg;
+                if (mode==ParameterMode::Value || mode==ParameterMode::Take) remember_argument(arg);
             }
             // Inout obligations remain at their source until invocation
             // actually happens. No early argument ? can silently lose one.
@@ -519,15 +529,14 @@ class Checker {
         case ExprKind::Construct: case ExprKind::VariantConstruct:
         case ExprKind::Tuple: case ExprKind::Record: case ExprKind::Array: case ExprKind::ArrayFill: case ExprKind::List: case ExprKind::ListAppend:
         case ExprKind::WrapDistinct: case ExprKind::UnwrapDistinct: case ExprKind::TryConstruct: {
-            const Expression* pending_argument=nullptr;
+            llvm::SaveAndRestore restore(pending_argument_);
             for (const auto& arg:e.args) {
                 if (e.kind==ExprKind::TryConstruct && owns(arg.type))
                     throw Diagnostic("E_RESOURCE","cannot transfer a resource through a fallible constructor",arg.span);
                 // A later ? could drop an already evaluated result temporary
                 // before the enclosing call/product receives it.
-                check_pending_argument(pending_argument,arg);
                 expression(arg,state,true);
-                if (obligated(arg.type)) pending_argument=&arg;
+                remember_argument(arg);
             }
             break;
         }

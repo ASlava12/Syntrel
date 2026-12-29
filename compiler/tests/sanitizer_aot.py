@@ -13,6 +13,8 @@ cases = {"task_take": b"", "task_resource_cleanup": b"failed\nsuccess\n"}
 if mode == "asan":
     flags = "address,undefined"
     cases.update(closure_ownership=b"", ownership_conditions=b"")
+    cases["resource_arguments"] = (b"attempt\nouter\nattempt\nacquire\ninner\nouter\n"
+                                   + b"acquire\ninner\nattempt\nouter\n" * 2)
     options = {"ASAN_OPTIONS": "halt_on_error=1:detect_stack_use_after_return=1",
                "UBSAN_OPTIONS": "halt_on_error=1"}
 elif mode == "tsan":

@@ -1,0 +1,50 @@
+@resource
+struct Handle:
+    name: Text
+
+extend Handle:
+    function close(take self: Self):
+        ignore stdout.write_line(self.name)
+
+function attempt(fail: Bool) -> Result[Bool, Bool]:
+    ignore stdout.write_line("attempt")
+    if fail:
+        return Err(true)
+    return Ok(true)
+
+function finish(flag: Bool, take h: Handle):
+    Handle.close(take h)
+
+function consume(take h: Handle, flag: Bool):
+    Handle.close(take h)
+
+function handle(outcome: Result[Bool, Bool], flag: Bool):
+    ignore outcome
+
+function identity(flag: Bool) -> Bool:
+    return flag
+
+function acquire() -> Handle:
+    ignore stdout.write_line("acquire")
+    return Handle("inner")
+
+function ordered(fail: Bool) -> Result[Unit, Bool]:
+    val outer = Handle("outer")
+    defer:
+        Handle.close(take outer)
+    consume(flag = attempt(fail)?, h = take acquire())
+    return Ok(())
+
+function skipped(fail: Bool) -> Result[Unit, Bool]:
+    val outer = Handle("outer")
+    defer:
+        Handle.close(take outer)
+    val h = acquire()
+    finish(h = take h, flag = identity(fail and false and attempt(fail)?))
+    handle(attempt(false), true or attempt(fail)?)
+    return Ok(())
+
+assert ordered(true) == Err(true)
+assert ordered(false) == Ok(())
+assert skipped(true) == Ok(())
+assert skipped(false) == Ok(())
