@@ -31,6 +31,36 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    digits = """function shrink(x: UInt[64]) -> UInt[64]:
+    var n = x
+    while n >= 128:
+        n = n >> 7
+    return n
+
+function leading(x: UInt[64]) -> UInt[64]:
+    requires x >= 16384
+    requires x < 2097152
+    ensures result == (x >> 14)
+    return shrink(x)
+"""
+    check(digits, "leading", "PROVED")
+    check(digits.replace(">> 7", ">> 6"), "leading", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # Eleven backedges and the exit fit. A twelfth backedge must not
+    # silently make the pre-exit value the result of the call.
+    deep = """function shrink(x: UInt[64]) -> UInt[64]:
+    var n = x
+    while n >= 128:
+        n = n >> 1
+    return n
+
+function leading(borrow input: Bytes) -> Bytes:
+    assert shrink(262144) == 64
+    return input
+"""
+    check(deep.replace("262144", "131072"), "leading", "PROVED")
+    check(deep, "leading", "E_PROOF_UNKNOWN")
+    check(deep.replace("== 64", "== 128"), "leading", "E_COUNTEREXAMPLE", "E_ASSERT")
+
     utf8 = r"""function valid(borrow s: Text) -> Bytes:
     ensures result.byte_length() == s.byte_length()
     ensures result.decode_utf8() == Ok(s)
@@ -1868,7 +1898,7 @@ function verify_header(n: UInt[8]) -> UInt[8]:
 """
     check(fixed, "field0", "PROVED", "field0 (8 bytes)")
     check(fixed, "verify_header", "PROVED")
-    check(fixed.replace("@little_endian", "@uleb128"), "field0", "E_PROOF_UNKNOWN", "fixed integer")
+    check(fixed.replace("@little_endian", "@uleb128"), "field0", "PROVED", "canonical ULEB128")
     check("struct Plain:\n    x: UInt[8]\n", "Plain", "E_FUNCTION")
     wide = "@derive(BinaryHeader)\nstruct Wide:\n" + "".join(
         f"    x{i}: Int[8]\n" for i in range(32))

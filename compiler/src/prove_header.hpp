@@ -18,6 +18,7 @@ struct HeaderProof {
     unsigned conditional;
     unsigned extensions;
     std::set<std::size_t> widths;
+    unsigned groups=0;
     bool counted=false,rest=false,records=false,framed=false,utf8=false;
 };
 
@@ -73,6 +74,10 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             std::string encode,tag,number,lower,upper,reserved,overflow;
         };
         std::vector<Extension> extensions;
+        unsigned groups=0;
+        std::size_t group_start=0;
+        std::string group_guard;
+        unsigned last_mask=0;
         std::size_t pending_bytes=0;
         auto position=[&](std::size_t byte) {
             return std::to_string(byte)+encoded_extra;
@@ -118,7 +123,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 auto unsupported=[&] {
                     return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integers, byte arrays, headers, sized Text or Bytes, final @rest Bytes, @count integers or @length records",field.span);
                 };
-                if (opt.uleb128 || opt.prefix_int || opt.until ||
+                if (opt.prefix_int || opt.until || (groups && (opt.extended || opt.when)) ||
                     (opt.rest && (depth || field.type.kind!=TypeKind::Bytes)) || (opt.mask && !opt.when) || !opt.discriminator.empty()) throw unsupported();
                 if (opt.when && (depth || conditions.size()>=(rest?2u:1u) || !segments.empty() || bits%8 ||
                     field.type.type_arguments.size()!=1 || (!field.type.type_arguments.front().is_fixed_integer() &&
@@ -195,6 +200,33 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         continue;
                     }
                 } else arguments+=arg;
+                if (opt.uleb128) {
+                    if (groups || bits%8 || rest || !segments.empty() || !extensions.empty() || !conditions.empty() ||
+                        type.kind!=TypeKind::Unsigned || !type.bits || type.bits>64) throw unsupported();
+                    groups=(type.bits+6)/7;
+                    last_mask=(1u<<((type.bits-1)%7+1))-1;
+                    group_start=bits/8;
+                    auto value="("+arg+" as UInt[64])";
+                    if (form) group_guard+="    requires "+value+" >= "+std::to_string(UINT64_C(1)<<(7*form))+"\n";
+                    if (form+1<groups)
+                        group_guard+="    requires "+value+" < "+std::to_string(UINT64_C(1)<<(7*(form+1)))+"\n";
+                    // Check each base-128 digit directly against the source
+                    // value. Reconstruct raw input independently by addition.
+                    std::string sum;
+                    for (unsigned j=0;j<=form;++j) {
+                        auto pos=std::to_string(bits/8),shift=std::to_string(7*j);
+                        auto extra=j<form?"128":"0";
+                        checks+="    ensures (result["+pos+"] as UInt[64]) == (("+value+" >> "+shift+") & 127) + "+extra+"\n";
+                        if (j) sum+=" + ";
+                        sum+="((("+input+"["+pos+"] as UInt[64]) - "+extra+") << "+shift+")";
+                        bits+=8;
+                        field_end(bits/8);
+                    }
+                    auto read="("+sum+").try_as::["+type.display()+"]().ok().value_or(0)";
+                    raw_arguments+=read;
+                    sizes[path+field.name]={arg,read,type.bits};
+                    continue;
+                }
                 if (type.is_array()) {
                     if (bits%8 || type.sequence_element()!=Type::natural(8) || type.extent>(SIZE_MAX-bits)/8)
                         throw unsupported();
@@ -456,7 +488,9 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: count needs an arbitrary-input proof",decl.span);
         if (!extensions.empty() && !raw_layout)
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: extension needs an arbitrary-input proof",decl.span);
-        std::string encoding_case;
+        if (groups && !raw_layout) throw Diagnostic("E_PROOF_UNKNOWN","not proved: ULEB128 needs an arbitrary-input proof",decl.span);
+        proof.groups=groups;
+        std::string encoding_case=group_guard;
         std::string guards;
         for (const auto& c:conditions) guards+=c.guard;
         auto root_for=[&](std::string label,const std::string& clauses,bool raw=false,bool indexed=false) {
@@ -562,7 +596,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         }
         add("header truncation","    ensures scan_"+name+"(result[:"+std::to_string((segments.empty()?bits/8:body_at)-1)+"]) == Ok(None)\n");
         add("trailing byte","    ensures scan_"+name+"(result + b\"!\") == Ok(Some(("+value+", "+size+")))\n");
-        if (!extensions.empty() && segments.empty()) {
+        if ((!extensions.empty() || groups) && segments.empty()) {
             add("exact header budget","    ensures scan_"+name+"(result, 0, "+size+") == Ok(Some(("+
                 value+", "+size+")))\n");
             add("short header budget","    ensures scan_"+name+"(result, 0, "+size+"-1) == Err("+name+
@@ -636,6 +670,23 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 }
                 scan("short header at byte "+offset,short_input,"Ok(None)");
                 begin=limit;
+                if (groups && limit>group_start && limit<=group_start+form+1) {
+                    const auto digit=limit-group_start-1;
+                    const auto octet="("+input+"["+offset+"] as UInt[64])";
+                    matched+="    requires "+available+" >= "+stop+"\n";
+                    if (digit<form) matched+="    requires "+octet+" >= 128\n";
+                    else {
+                        auto bad="Err("+name+"ReadError.InvalidSize)";
+                        if (digit) {
+                            scan("nonminimal ULEB128",matched+"    requires "+octet+" == 0\n",bad);
+                            matched+="    requires "+octet+" > 0\n";
+                        }
+                        auto max=std::to_string(digit+1==groups?last_mask:127);
+                        if (digit+1==groups)
+                            scan("ULEB128 overflow",matched+"    requires "+octet+" > "+max+"\n",bad);
+                        matched+="    requires "+octet+" <= "+max+"\n";
+                    }
+                }
                 // Read the tag only when its byte exists. Validate the numeric
                 // extension before asking for any following field (e.g. mask).
                 for (const auto& ext:extensions) {
@@ -747,16 +798,17 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                                                        const std::string& name,frontend::Limits limits) {
     std::optional<hir::Signatures> resolved;
     auto proof=prepare_header_case(program,identity,name,limits,0,0,resolved);
-    if (!proof || (!proof->conditional && !proof->extensions)) return proof;
+    if (!proof || (!proof->conditional && !proof->extensions && !proof->groups)) return proof;
     auto prefix=[&](unsigned form,unsigned presence) {
         std::string label;
+        if (proof->groups) label="ULEB128 width "+std::to_string(form+1)+": ";
         for (unsigned i=0;i<proof->extensions;++i,form/=3)
             label+=form%3==0?"inline: ":form%3==1?"short extension: ":"long extension: ";
         for (unsigned i=0;i<proof->conditional;++i) label+=(presence & (1u<<i))?"present: ":"absent: ";
         return label;
     };
     for (auto& [target,label]:proof->obligations) label=prefix(0,0)+label;
-    const auto cases=proof->extensions==2?9u:proof->extensions?3u:1u;
+    const auto cases=proof->groups?proof->groups:proof->extensions==2?9u:proof->extensions?3u:1u;
     for (unsigned form=0;form<cases;++form) {
         for (unsigned presence=0;presence<(1u<<proof->conditional);++presence) {
             if (!form && !presence) continue;

@@ -652,6 +652,7 @@ class Induction:Ring {
     bool ensured=false;
     unsigned iteration=0;
     const bool check_paths;
+    const bool expand_calls;
     // Multiple arrays can share the same verified branch conditions.
     using Conditions=std::shared_ptr<const std::vector<Poly>>;
     struct Backedge {
@@ -1469,12 +1470,17 @@ class Induction:Ring {
         llvm::SaveAndRestore<Frame> scope(frame,Frame{&callee,&args,depth+1});
         State locals=args;
         BlockId id=0;
-        std::set<BlockId> seen;
+        // A short loop may have a fully determined path at the
+        // call site. Follow every MIR step, including the final exit test.
+        // Exhausting the visit budget never counts as termination.
+        std::map<BlockId,unsigned> visits;
         for (;;) {
-            need(fuel && seen.insert(id).second);
+            if (++visits[id]>1 && check_paths && phase==Phase::Entry) has_call_loop=true;
+            need(fuel && visits[id]<=(expand_calls && phase==Phase::Entry?12u:1u));
             --fuel;
             const auto& block=callee.blocks[id];
-            if (check_paths && phase==Phase::Entry && block.exit.kind==ExitKind::Branch && closes_loop(id)) {
+            if (check_paths && phase==Phase::Entry && block.exit.kind==ExitKind::Branch && !expand_calls && closes_loop(id)) {
+                has_call_loop=true;
                 std::vector<LoopExit> exits;
                 llvm::SaveAndRestore<std::vector<LoopExit>*> collect(pending,&exits);
                 llvm::SaveAndRestore<unsigned> index(iteration,next_fresh());
@@ -2589,6 +2595,18 @@ class Induction:Ring {
                     if (mask==prior.mask && x==prior.masked)
                         return {Kind::Integer,prior.source};
                 }
+            }
+            // Masking off a continuation bit can expose a known digit.
+            // Keep its expression intact instead of reducing coefficients
+            // separately and introducing a second quotient witness.
+            if (op==Op::BitAnd && mask==Int::getLowBitsSet(width,type.bits-1)) {
+                auto top=constant(mask);
+                auto fits=[&](const Poly& digit) {
+                    return nonnegative(digit,phase,guard) && nonnegative(sub(top,digit),phase,guard);
+                };
+                if (fits(x)) return {Kind::Integer,std::move(x)};
+                auto rest=sub(x,add(top,number(1)));
+                if (fits(rest)) return {Kind::Integer,std::move(rest)};
             }
             // Each run [first,last) selects low(last) - low(first).
             // Runs are disjoint, so their sum is exactly the intersection.
@@ -4203,7 +4221,9 @@ class Induction:Ring {
     }
 
 public:
-    Induction(const Function& f,const VerifiedModule& m,bool paths):fn(f),module(m),check_paths(paths) {}
+    bool has_call_loop=false;
+    Induction(const Function& f,const VerifiedModule& m,bool paths,bool expand=false)
+        :fn(f),module(m),check_paths(paths),expand_calls(expand) {}
     void verify() {
         need(check_paths || (fn.result.is_integer() && frame.function->blocks.size()>=5));
         for (unsigned i=0;i<fn.parameters.size();++i) {
@@ -4254,8 +4274,17 @@ public:
 }
 
 bool prove_induction(const VerifiedModule& module,const Function& fn,bool check_paths) {
+    Induction proof(fn,module,check_paths);
     try {
-        Induction(fn,module,check_paths).verify();
+        proof.verify();
+        return true;
+    } catch (const Unsupported&) {
+        if (!proof.has_call_loop) return false;
+    }
+    // Retry from the original assumptions. An unsuccessful induction
+    // must not contribute any partial facts to exact execution.
+    try {
+        Induction(fn,module,check_paths,true).verify();
         return true;
     } catch (const Unsupported&) {
         return false;

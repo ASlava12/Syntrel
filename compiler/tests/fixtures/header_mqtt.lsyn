@@ -1,0 +1,25 @@
+import mqtt
+
+function classify(borrow digits: Bytes) -> Bytes:
+    val input = b"!\x35" + digits
+    match mqtt.scan_Header(input, 1):
+        case Ok(Some((head, next))):
+            assert head.kind == 3 and head.flags == 5
+            assert mqtt.encode_Header(head) == Some(input[1:next])
+            assert mqtt.scan_Header(input, 1, next - 2) == Err(mqtt.HeaderReadError.TooLarge)
+            val used = (next - 2).try_as::[UInt[8]]().ok().value_or(0)
+            return used.to_be_bytes() + (head.remaining as UInt[32]).to_be_bytes()
+        case Ok(None):
+            assert mqtt.scan_Header(input, 1, input.byte_length() - 1) == Err(mqtt.HeaderReadError.TooLarge)
+            return b"\x00"
+        case Err(mqtt.HeaderReadError.InvalidSize):
+            return b"\xff"
+        case _:
+            return b"\xfe"
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for i in range(0 as UInt[32], 65536 as UInt[32]):
+        val pair = i.to_be_bytes()[2:]
+        stdout.write_bytes(classify(pair) + classify(b"\x81\xfe" + pair))?
+    return Ok(ExitStatus(0))

@@ -15,6 +15,7 @@ for source, names in {
     "edge/http/websocket/check": "Packet",
     "edge/http/websocket/registry_check": "Tag",
     "protocol/batch": "Reading Station",
+    "protocol/standards/mqtt": "Header Packet",
     "protocol/native": "Telemetry",
     "protocol/header_bench": "Record",
     "protocol/header_nested": "Item Meta",
@@ -37,6 +38,10 @@ for source, names in {
                              ("edge/http/http2/frame", "Header"), ("protocol/header_bench", "Record"),
                              ("protocol/read_frames", "Packet")}:
             assert b"frame boundary, body budget" in result, result
+        if source.endswith("/mqtt"):
+            assert b"2, 3, 4 or 5 bytes" in result and b"canonical ULEB128, overflow rejection" in result, result
+            if name == "Packet":
+                assert b"length mismatch" in result, result
         if name in ("Station", "Telemetry"):
             assert b"UTF-8 error offset" in result, result
         if source.endswith("/ipv4"):
@@ -119,7 +124,7 @@ function main():
     settings = Path(work) / "settings.lsyn"
     settings.write_bytes((http2 / "settings.lsyn").read_bytes()
                          + (Path(__file__).parent / "fixtures/header_settings.lsyn").read_bytes())
-    for module in ("ntp.lsyn", "rtcp.lsyn", "ipv4.lsyn", "ethernet.lsyn"):
+    for module in ("ntp.lsyn", "rtcp.lsyn", "ipv4.lsyn", "ethernet.lsyn", "mqtt.lsyn"):
         (Path(work) / module).write_bytes((examples / "protocol/standards" / module).read_bytes())
     # The imported alias and an unrelated local Timestamp have different layouts.
     alias = Path(work) / "alias.lsyn"
@@ -176,6 +181,34 @@ struct Wire:
     oracle.write_text(oracle.read_text().replace("65536 as UInt", "0 as UInt"))
     for mode in ("start", "start-jit"):
         assert subprocess.check_output([cli, mode, oracle]) == expected[:len(samples)]
+
+    # Independently classify all possible first two and last two MQTT digits.
+    def mqtt_result(digits):
+        value = 0
+        for i, byte in enumerate(digits):
+            value += (byte % 128) * 128**i
+            if byte < 128:
+                if i and not byte:
+                    return b"\xff"
+                return bytes([i + 1]) + value.to_bytes(4, "big")
+        return b"\xff" if len(digits) == 4 else b"\x00"
+
+    mqtt = Path(work) / "mqtt_cases.lsyn"
+    mqtt.write_bytes((Path(__file__).parent / "fixtures/header_mqtt.lsyn").read_bytes())
+    subprocess.run([cli, "build", "-O2", mqtt, app], check=True)
+    expected = bytearray()
+    for i in range(65536):
+        pair = i.to_bytes(2, "big")
+        expected.extend(mqtt_result(pair))
+        expected.extend(mqtt_result(b"\x81\xfe" + pair))
+    assert subprocess.check_output([app]) == expected
+
+    # Exercise every possible final mask, including the tenth group of UInt[64].
+    width_case = Path(work) / "width.lsyn"
+    for width in range(1, 65):
+        width_case.write_text(f"@derive(BinaryHeader)\nstruct W:\n    @uleb128\n    n: UInt[{width}]\n")
+        result = subprocess.check_output([cli, "prove", width_case, "W"])
+        assert b"canonical ULEB128" in result and b"arbitrary input bytes" in result, (width, result)
 
     # All 16 IHL values and all 65,536 total lengths over a fixed 64-byte buffer.
     assert ip.read_text().count("66 as UInt[64]") == 1
