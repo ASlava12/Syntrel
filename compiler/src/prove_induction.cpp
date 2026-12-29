@@ -353,7 +353,7 @@ public:
 
 struct Residue {
     Poly dividend;
-    int period;
+    Poly period;
     bool operator==(const Residue&) const = default;
 };
 enum class Kind { Array, Element, Interval, Remainder, Integer, Order, Equality, NotEqual, Cursor, Next, Present, Pair };
@@ -404,7 +404,7 @@ class Induction:Ring {
         int direction=0;
         // Periodic source index = element.position + (index + phase) % period.
         // Direction zero denotes a separate source without an adjacent seed.
-        int period=0;
+        Poly period{};
         Poly phase{};
         // For interleaved copies each lane has its own source and step.
         std::vector<std::pair<Symbol,int>> pattern{};
@@ -491,32 +491,52 @@ class Induction:Ring {
         }
         return version;
     }
-    static int positive_period(const Poly& p) {
-        if (p.size()!=1 || !p.begin()->first.empty()) return 0;
-        const auto& v=p.begin()->second;
-        if (v[0] || !v.isStrictlyPositive() || !v.isSignedIntN(32)) return 0;
-        return static_cast<int>(v.getSExtValue()/2);
-    }
-    // With a positive divisor Syntrel's floor remainder is nonnegative.
-    // Coefficients in Poly are doubled, so reduce modulo twice the period.
-    Poly reduce_mod(Poly p,int period) {
-        need(period>0);
-        Int divisor(width,2*period);
-        for (auto& [term,v]:p) {
-            v=v.srem(divisor);
-            if (v.isNegative()) v+=divisor;
+    // Only remove integer multiples of the divisor. For a symbolic
+    // period a reduced polynomial is a congruence representative, not
+    // necessarily the value of the remainder.
+    Poly reduce_mod(Poly p,const Poly& period) {
+        need(!period.empty());
+        const auto& [term,divisor]=*period.rbegin();
+        if (term.empty()) {
+            // Coefficients and the constant divisor are both doubled.
+            need(divisor.isStrictlyPositive() && !divisor[0]);
+            for (auto& [key,v]:p) {
+                v=v.srem(divisor);
+                if (v.isNegative()) v+=divisor;
+            }
+            std::erase_if(p,[](const auto& entry){return entry.second.isZero();});
+        } else if (std::all_of(period.begin(),period.end(),[](const auto& t){return t.first.size()<=1;})) {
+            // For an affine period each pass lowers the power of the
+            // selected variable. Only exact integer quotients are safe:
+            // a shift by half a period can change the selected element.
+            need(!divisor.isMinSignedValue());
+            for (;;) {
+                Poly quotient;
+                for (const auto& [key,v]:p) {
+                    auto it=std::find(key.begin(),key.end(),term.front());
+                    if (it==key.end()) continue;
+                    need(!v.isMinSignedValue());
+                    if (!v.srem(divisor).isZero()) continue;
+                    auto q=v.sdiv(divisor);
+                    need(q.isSignedIntN(width-1));
+                    auto powers=key;
+                    powers.erase(powers.begin()+(it-key.begin()));
+                    accumulate(quotient,powers,q.shl(1));
+                }
+                if (quotient.empty()) break;
+                p=sub(std::move(p),mul(period,quotient));
+            }
         }
-        std::erase_if(p,[](const auto& entry){return entry.second.isZero();});
         return p;
     }
-    Symbol remainder(Poly dividend,int period) {
+    Symbol remainder(Poly dividend,const Poly& period) {
         auto p=reduce_mod(std::move(dividend),period);
         if (p.empty()) return {Kind::Integer,{}};
-        if (p.size()==1 && p.begin()->first.empty()) {
+        if (period.rbegin()->first.empty() && p.size()==1 && p.begin()->first.empty()) {
             need(!p.begin()->second[0]);
             return {Kind::Integer,std::move(p)};
         }
-        Symbol value{Kind::Remainder,{},number(period-1)};
+        Symbol value{Kind::Remainder,{},sub(period,number(1))};
         value.residue=Residue{std::move(p),period};
         return value;
     }
@@ -525,7 +545,7 @@ class Induction:Ring {
     // divisibility by 2*n, so the quotient is integral on every input.
     std::optional<Symbol> select_lane(const Write& w,Poly offset) {
         const int n=static_cast<int>(w.pattern.size());
-        auto reduced=reduce_mod(offset,n);
+        auto reduced=reduce_mod(offset,number(n));
         unsigned lane=0;
         if (!reduced.empty()) {
             if (reduced.size()!=1 || !reduced.begin()->first.empty()) return {};
@@ -548,12 +568,12 @@ class Induction:Ring {
             const auto& w=writes.at(version);
             if (w.length) {
                 if (index.kind!=Kind::Integer) break;
-                if (w.period) {
+                if (!w.period.empty()) {
                     // Include the seed itself. Each dependency moves by
                     // one period toward that seed and preserves the residue.
                     auto start=w.direction>0?w.element.position:w.index.value;
                     auto offset=sub(index.value,start);
-                    auto span=w.direction?add(*w.length,number(w.period)):*w.length;
+                    auto span=w.direction?add(*w.length,w.period):*w.length;
                     if (nonnegative(offset,phase,guard) &&
                         nonnegative(sub(sub(span,offset),number(1)),phase,guard)) {
                         // Resolve the source version, including any seed
@@ -570,7 +590,7 @@ class Induction:Ring {
                 auto remaining=sub(*w.length,offset);
                 if (nonnegative(offset,phase,guard) &&
                     nonnegative(sub(remaining,number(1)),phase,guard)) {
-                    if (w.period) break;
+                    if (!w.period.empty()) break;
                     if (!w.pattern.empty()) {
                         if (auto value=select_lane(w,std::move(offset))) return *value;
                         break;
@@ -766,7 +786,8 @@ class Induction:Ring {
                 const auto& lhs=integer(a);
                 auto rhs=inst.literal?literal(*inst.literal):integer(get(state,inst.operands[1]));
                 if (array_bounds && op==Op::Mod) {
-                    put(remainder(lhs,positive_period(rhs)));
+                    need(nonnegative(sub(rhs,number(1)),phase,guard));
+                    put(remainder(lhs,rhs));
                 } else if (is_ordering(op)) {
                     // Store every order test as a strict positive difference.
                     auto gap=(op==Op::Less || op==Op::LessEqual)?sub(rhs,lhs):sub(lhs,rhs);
@@ -869,6 +890,7 @@ class Induction:Ring {
                 auto source=stable.find(value.version);
                 if (n!=1 || !*dst || source==stable.end() || stride(value.position)!=0) return {};
                 w.period=value.residue->period;
+                if (stride(w.period)!=0 || !nonnegative(sub(w.period,number(1)),Phase::Exit,nullptr)) return {};
                 w.phase=reduce_mod(sub(value.residue->dividend,store->index.value),w.period);
                 if (stride(w.phase)!=0) return {};
                 w.element.version=source->second;
@@ -882,11 +904,10 @@ class Induction:Ring {
                     // supply the seed for the entire recurrence.
                     if (n!=1 || !*dst) return {};
                     const auto& target=store->index.value;
-                    int d=positive_period(*dst>0?sub(target,value.position):sub(value.position,target));
-                    if (!d) return {};
-                    w.period=d;
+                    w.period=*dst>0?sub(target,value.position):sub(value.position,target);
+                    if (stride(w.period)!=0 || !nonnegative(sub(w.period,number(1)),Phase::Exit,nullptr)) return {};
                     w.element.version=original;
-                    w.element.position=*dst>0?sub(first_base,number(d)):add(first_base,number(1));
+                    w.element.position=*dst>0?sub(first_base,w.period):add(first_base,number(1));
                     w.phase=sub({},w.element.position);
                     return w;
                 }
@@ -941,15 +962,15 @@ class Induction:Ring {
             // iteration agree on the adjacent seed only when the mapping
             // there is the identity on the same initial array.
             if (!w.direction && w.pattern.empty() && w.previous==w.element.version) {
-                int period=w.period?w.period:1;
+                auto period=w.period.empty()?number(1):w.period;
                 const auto& seed=w.element.position;
                 if (reduce_mod(add(seed,w.phase),period).empty()) {
-                    if (add(seed,number(period))==w.index.value) w.direction=1;
+                    if (add(seed,period)==w.index.value) w.direction=1;
                     else if (add(w.index.value,*w.length)==seed) w.direction=-1;
                     if (w.direction) w.period=period;
                 }
             }
-            if (w.period || !w.pattern.empty()) {
+            if (!w.period.empty() || !w.pattern.empty()) {
                 writes.emplace(s.version,std::move(w));
                 continue;
             }

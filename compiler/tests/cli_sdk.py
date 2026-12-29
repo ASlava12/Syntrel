@@ -275,6 +275,14 @@ def smoke(root, work):
     assert b"E_POSTCONDITION" in run(cli, "prove", repeat_source, "repeat_block", status=1).stderr
     repeat_source.write_text(repeat.replace("out[i]", "data[i % 3]"), encoding="utf-8")
     assert b"and MIR contracts" in run(cli, "prove", repeat_source, "repeat_block").stdout
+    prefix_code = re.search(r"^```text\n(function repeat_prefix\(data: Array.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    prefix_source = work / "repeat_prefix.lsyn"
+    prefix_source.write_text(prefix_code, encoding="utf-8")
+    assert b"and MIR contracts" in run(cli, "prove", prefix_source, "repeat_prefix").stdout
+    prefix_result = run(cli, "run", prefix_source, "repeat_prefix", repeat_args[0], "5")
+    assert prefix_result.stdout.strip().endswith(b"(1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2)")
+    prefix_source.write_text(prefix_code.replace("0 < period", "0 <= period"), encoding="utf-8")
+    assert b"E_DIVIDE_ZERO" in run(cli, "prove", prefix_source, "repeat_prefix", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

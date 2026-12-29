@@ -902,6 +902,55 @@ function twice(data: Array[Int, 8], i: Int, j: Int, x: Int) -> Array[Int, 8]:
     check(tile.replace("pattern[pos % 3]", "pattern[(pos + 1) % 3]"), "tile",
           "E_COUNTEREXAMPLE", "E_POSTCONDITION")
 
+    dynamic = """function repeat_block(data: Array[UInt[8], 12], period: Int, pos: Int) -> Array[UInt[8], 12]:
+    requires 0 < period and period <= 12
+    requires 0 <= pos and pos < 12
+    ensures result[pos] == data[pos % period]
+    var out = data
+    for i in range(12 - period):
+        out[period + i] = out[i]
+    return out
+"""
+    check(dynamic, "repeat_block", "PROVED", "and MIR contracts")
+    dynamic_offset = """function repeat_block(data: Array[UInt[8], 12], start: Int, period: Int, pos: Int) -> Array[UInt[8], 12]:
+    requires 0 <= start and 0 < period
+    requires start + period <= 12
+    requires start <= pos and pos < 12
+    ensures result[pos] == data[start + (pos - start) % period]
+    var out = data
+    for i in range(12 - start - period):
+        out[start + period + i] = out[start + i]
+    return out
+"""
+    check(dynamic_offset, "repeat_block", "PROVED", "and MIR contracts")
+    check(dynamic.replace("12", "65536"), "repeat_block", "PROVED")
+    check(dynamic.replace(": Int", ": UInt[64]"), "repeat_block", "PROVED")
+    check(dynamic.replace("out[i]", "data[(period + i) % period]"), "repeat_block", "PROVED")
+    reverse_dynamic = dynamic.replace("pos % period", "12 - period + (pos - (12 - period)) % period")
+    reverse_dynamic = reverse_dynamic.replace("out[period + i] = out[i]", "out[11 - period - i] = out[11 - i]")
+    check(reverse_dynamic, "repeat_block", "PROVED")
+    shifted = dynamic.replace("period: Int", "rounds: Int, period: Int")
+    shifted = shifted.replace("pos % period", "(pos + rounds * period) % period")
+    check(shifted, "repeat_block", "PROVED")
+    check(shifted.replace("rounds * period", "rounds * period + 1"),
+          "repeat_block", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    # Only integer multiples of the period can be removed.
+    half_period = shifted.replace("period: Int", "half: Int").replace("period", "(2 * half)")
+    check(half_period, "repeat_block", "PROVED")
+    check(half_period.replace("rounds * (2 * half)", "rounds * half"),
+          "repeat_block", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(dynamic.replace("0 < period", "0 <= period"), "repeat_block", "E_COUNTEREXAMPLE", "E_DIVIDE_ZERO")
+    check(dynamic.replace("12 - period", "13 - period"), "repeat_block", "E_COUNTEREXAMPLE", "E_INDEX")
+    for wrong in ("data[i]", "data[(i + 1) % period]", "data[i % (i + 1)]"):
+        check(dynamic.replace("out[i]", wrong), "repeat_block", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(dynamic.replace("pos % period", "pos % (period + 1)"),
+          "repeat_block", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check("""function residue(data: Array[UInt[8], 8], period: Int) -> UInt[8]:
+    requires 0 < period and period <= 8
+    ensures result == data[1]
+    return data[1 % period]
+""", "residue", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     # Preconditions in the entry CFG must cover every feasible path.
     interval = """function repeat(low: Int, high: Int, x: Int) -> Int:
     requires low >= 0
