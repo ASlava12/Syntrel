@@ -437,7 +437,7 @@ std::string Type::format_name(bool human) const {
     }
     if (is_shared()) return "Shared["+(elements.size()==1?elements[0].format_name(human):std::string("?"))+"]";
     if (is_list()) return "List["+(elements.size()==1?elements[0].format_name(human):std::string("?"))+"]";
-    if (is_array()) return "Array["+(elements.size()==1?elements[0].format_name(human):std::string("?"))+", "+std::to_string(extent)+"]";
+    if (is_array()) return "Array["+(elements.size()==1?elements[0].format_name(human):std::string("?"))+", "+(nominal.empty()?std::to_string(extent):nominal)+"]";
     if (kind==TypeKind::GenericParam) return "$"+std::to_string(bits);
     if (kind==TypeKind::Struct || kind==TypeKind::Named || is_sum() || is_distinct()) {
         std::string out=is_reader()?"Reader":human?display_symbol(nominal):nominal;

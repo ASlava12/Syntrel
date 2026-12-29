@@ -578,6 +578,12 @@ class Parser {
     Type array_type_tail() {
         auto element=type();
         require(",");
+        if (peek().kind==Kind::Name) {
+            auto result=Type::array(std::move(element),0);
+            result.nominal=path(name()).text; // deferred until type resolution
+            take(","); require("]");
+            return result;
+        }
         auto count=require(Kind::Number,"expected nonnegative fixed Array length");
         auto parsed=numeric::parse_integer(count.text,33,span(count));
         auto extent=parsed.bits.getLimitedValue();

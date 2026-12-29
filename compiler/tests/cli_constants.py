@@ -60,7 +60,72 @@ assert OK
     run(cli, "build", src, binary)
     run(binary)
 
+    # Fixed array extents resolve in the file that contains the type,
+    # including explicit type arguments with identical spelling.
+    for module, size in (("shorter", 2), ("longer", 5)):
+        (root / f"{module}.lsyn").write_text(f'''module {module}
+const WIDTH = {size}
+function identity[T](x: T) -> T:
+    return x
+public function row() -> Array[Int, WIDTH]:
+    return identity::[Array[Int, WIDTH]](array.fill(9, WIDTH))
+''')
+    src.write_text('''import shorter
+import longer
+from values import N as imported
+import values as v
+struct Shape:
+    x: Int
+extend Shape:
+    function count(self: Self) -> Int:
+        val row: Array[Int, SAMPLE] = array.fill(self.x, SAMPLE)
+        return row[0]
+type Table = Array[Int, COUNT]
+const COUNT = Shape(4).count()
+const SAMPLE = 2
+val table: Table = array.fill(0, COUNT)
+assert table.length() == 4
+type Row = Array[UInt[8], WIDTH]
+struct Frame:
+    rows: Array[Row, HEIGHT]
+const WIDTH: UInt[64] = 3
+const HEIGHT = height()
+function height() -> Int:
+    return 2
+function repeat[T](x: T) -> Array[T, WIDTH]:
+    return array.fill(x, WIDTH)
+const ZERO = 0
+const ROW: Row = Array::[UInt[8], WIDTH](1, 2, 3)
+val frame = Frame(Array(ROW, repeat(7 as UInt[8])))
+assert frame.rows[1][2] == 7
+val data: Array[Int, v.N] = array.fill(1, imported)
+val other: Array[Int, imported] = data
+assert other.length() == 14
+val empty: Array[Int, ZERO] = array.fill(1, ZERO)
+assert empty.length() == 0
+function identity[T](x: T) -> T:
+    return x
+assert identity::[Array[Int, v.N]](other) == data
+assert identity::[Array[UInt[8], WIDTH]](ROW) == ROW
+assert shorter.row().length() == 2
+assert longer.row().length() == 5
+''')
+    for mode in ("start", "start-jit"):
+        run(cli, mode, src)
+    run(cli, "build", "-O2", src, binary)
+    run(binary)
+
     for code, source in [
+        ("E_NAME", "val N = 2\ntype Row = Array[Int, N]"),
+        ("E_NAME", "type Row = Array[Int, UNKNOWN]"),
+        ("E_VISIBILITY", "import values as v\ntype Row = Array[Int, v.K]"),
+        ("E_TYPE", "const N = true\ntype Row = Array[Int, N]"),
+        ("E_ARGUMENT", "const N = -1\ntype Row = Array[Int, N]"),
+        ("E_LIMIT", "const N = 4294967296\ntype Row = Array[Int, N]"),
+        ("E_ARGUMENT", "const N = 3\nval a: Array[Int, N] = Array(1, 2)"),
+        ("E_CONST_CYCLE", "const N: Array[Int, N] = Array(1)"),
+        ("E_CONST_CYCLE", "type Row = Array[Int, N]\nconst N = size()\n"
+                          "function size() -> Int:\n    val a: Array[Int, N] = Array(1)\n    return 1"),
         ("E_CONST_CYCLE", "const A = A"),
         ("E_CONST_CYCLE", "const A = B.scalar_length()\nconst B = A"),
         ("E_ARGUMENT", 'const A = "x".byte_length(1)'),
@@ -91,6 +156,8 @@ assert OK
                    "const K1500 = 5\nassert K0 == 5\n")
     run(cli, "start", src)
     for flags in ([], ["--jit"]):
+        run(cli, "repl", *flags, stdin="const W = 3\nval a: Array[Int, W] = array.fill(4, W)\n:type a\n",
+            output="Array[Int, 3]\n")
         run(cli, "repl", *flags, stdin='const S = "猫🌳"\nconst N = S.scalar_length()\nN\n', output="2\n")
         run(cli, "repl", *flags, stdin="const A = 6\nconst BAD = 1 // 0\nconst BAD = A * 7\nBAD\n",
             error="E_DIVIDE_ZERO", output="42\n")

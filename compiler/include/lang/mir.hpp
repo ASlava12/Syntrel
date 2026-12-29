@@ -87,7 +87,7 @@ struct Type {
     OverflowPolicy overflow{OverflowPolicy::Checked};
     std::vector<Type> elements{};
     std::vector<std::string> fields{}; // canonical record order / declared struct order
-    std::string nominal{}; // single-module identity, or unresolved Named reference in HIR input
+    std::string nominal{}; // identity, or unresolved Named reference / Array length in HIR input
     std::vector<bool> mutable_fields{}; // struct field permissions
     // Enum: fields are variant names; elements are payload tuple types (Unit
     // for a nullary variant). The nested vectors hold declared field names.

@@ -374,7 +374,7 @@ function collect_groups[T, K, S: Iterable[C], C: Iterator[T]](inout groups: Inde
     # only touches a block of links, never the sorted key directory.
     var slots: Index[K, UInt[64]] = Index()
     var first: List[UInt[64]] = []
-    var rest: List[Array[UInt[64], 64]] = []
+    var rest: List[Array[UInt[64], PAGE_SIZE]] = []
     var even: List[List[(T, UInt[64])]] = []
     var odd: List[List[(T, UInt[64])]] = []
     var page: List[(T, UInt[64])] = []
@@ -393,7 +393,7 @@ function collect_groups[T, K, S: Iterable[C], C: Iterator[T]](inout groups: Inde
             if slot < PAGE_SIZE:
                 first.append(0)
             elif slot % PAGE_SIZE == 0:
-                rest.append(array.fill(0 as UInt[64], 64))
+                rest.append(array.fill(0 as UInt[64], PAGE_SIZE))
         if page.length() == number // 2 + 1:
             if number % 2 == 0:
                 even.append(page)

@@ -1295,6 +1295,16 @@ struct ConstantCalls {
         program.functions.clear();
     }
 };
+std::uint32_t checked_extent(const Value& value,const std::string& operation,const Span& at) {
+    if (!value.type.is_integer())
+        fail("E_TYPE",operation+" length must be a known compile-time integer",at);
+    if (value.type.is_signed() && value.bits.isNegative())
+        fail("E_ARGUMENT",operation+" length must be nonnegative",at);
+    auto extent=value.bits.getLimitedValue();
+    if (extent>UINT32_MAX)
+        fail("E_LIMIT",operation+" length exceeds UInt32 representation",at);
+    return static_cast<std::uint32_t>(extent);
+}
 class TypeResolver {
     TypeArgumentPool explicit_arguments_;
     std::map<std::string,const Definition*> constant_functions_;
@@ -1307,6 +1317,25 @@ class TypeResolver {
     PreparedProgram* prepared_constants_=nullptr;
     std::map<std::string,Constant> constants_;
     Signatures constant_values_;
+    // ConstantCalls temporarily owns the signatures during initializer
+    // evaluation, including early normalization of methods it calls.
+    const Signatures* active_values_=nullptr;
+    const TypeResolver* extent_owner_=nullptr;
+    std::string extent_key(const Type& raw,const Span& at) const {
+        auto key=constant_key(namespaces_?namespaces_->lookup(raw.nominal,at):raw.nominal);
+        if (!(extent_owner_?extent_owner_:this)->constants_.contains(key))
+            fail("E_NAME","expected a constant for Array length, found '"+raw.nominal+"'",at);
+        return key;
+    }
+    std::uint32_t named_extent(const Type& raw,const Span& at) {
+        auto key=extent_key(raw,at);
+        const auto& values=active_values_?*active_values_:constant_values_;
+        if (!values.contains(key)) {
+            if (preparing_constant_) throw RequiredDeclaration{key,at};
+            resolve_declaration(key,at);
+        }
+        return checked_extent(*values.at(key).constant,"Array",at);
+    }
     const Program& source_program_;
     void finish_constant(Constant& decl);
     // An empty entry denotes multiple direct readers. Never guess from a
@@ -1651,6 +1680,8 @@ class TypeResolver {
                 while (!todo.empty()) {
                     auto& t=*todo.back();
                     todo.pop_back();
+                    if (t.is_array() && !t.nominal.empty())
+                        pending.push_back({extent_key(t,at),&at,false});
                     if (t.kind==TypeKind::Named) {
                         if (parameters.contains(t.nominal) || t.nominal.empty()) continue;
                         auto identity=namespaces_?namespaces_->lookup(t.nominal,at):t.nominal;
@@ -1829,6 +1860,10 @@ class TypeResolver {
         type_budget(depth,nodes,span);
         for (std::size_t i=0;i<raw.invariants.size();++i) type_budget(depth,nodes,span);
         Type out{raw.kind,raw.bits,raw.overflow,{},raw.fields,raw.nominal,raw.mutable_fields,raw.variant_fields,{},raw.range,raw.invariants,raw.extent,raw.callable_modes,raw.callable_effects};
+        if (raw.is_array() && !raw.nominal.empty()) {
+            out.extent=named_extent(raw,span);
+            out.nominal.clear();
+        }
         for (const auto& child:raw.elements) out.elements.push_back(type(child,span,depth+1,expansion,params));
         for (const auto& arg:raw.type_arguments) out.type_arguments.push_back(type(arg,span,depth+1,expansion,params));
         return out;
@@ -1863,6 +1898,8 @@ class TypeResolver {
             hash=hash*31+static_cast<unsigned>(t.kind);
             hash=hash*31+t.bits;
             hash=hash*31+t.extent;
+            // A length spelling may refer to different constants in different files.
+            if (t.is_array() && !t.nominal.empty()) return {};
             if (namespaces_ && t.kind==TypeKind::Named) {
                 if (t.nominal.empty()) return {};
                 const bool local=(self_ && t.nominal=="Self") || params.contains(t.nominal);
@@ -9771,14 +9808,8 @@ private:
     }
     std::uint32_t array_extent(const Expression& count,const std::string& operation) {
         auto constant=constant_index(count,limits_.mir.bigint_bits);
-        if (!constant || !constant->type.is_integer())
-            fail("E_TYPE",operation+" length must be a known compile-time integer",count.span);
-        if (constant->type.is_signed() && constant->bits.isNegative())
-            fail("E_ARGUMENT",operation+" length must be nonnegative",count.span);
-        auto extent=constant->bits.getLimitedValue();
-        if (extent>UINT32_MAX)
-            fail("E_LIMIT",operation+" length exceeds UInt32 representation",count.span);
-        return static_cast<std::uint32_t>(extent);
+        if (!constant) fail("E_TYPE",operation+" length must be a known compile-time integer",count.span);
+        return checked_extent(*constant,operation,count.span);
     }
     LocalId hidden_local(Type type,const Span& span,const char* name,bool tail=false) {
         if (output_.locals.size()>=std::numeric_limits<LocalId>::max()) fail("E_LIMIT","too many local bindings",span);
@@ -10351,6 +10382,7 @@ void TypeResolver::finish_constant(Constant& decl) {
     Definition init{"<constant "+decl.name+">",{},Type::unit(),{},decl.span};
     ConstantCalls calls{constant_values_,constants_,prepared_constants_,constant_functions_};
     auto& environment=calls.program.signatures;
+    llvm::SaveAndRestore<const Signatures*> active(active_values_,&environment);
     // A type bound may need a method before all other types are known.
     // Normalize only matching families, in isolation so a dependency retry
     // cannot leave a partial Self binding or interface traversal behind.
@@ -10359,6 +10391,8 @@ void TypeResolver::finish_constant(Constant& decl) {
         if (!partial) {
             partial=std::make_unique<TypeResolver>(source_program_,limits_);
             partial->preparing_constant_=true;
+            partial->extent_owner_=this;
+            partial->active_values_=&environment;
             partial->resolved_=resolved_;
             partial->type_sources_=type_sources_;
         }
