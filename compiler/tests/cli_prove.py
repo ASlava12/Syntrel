@@ -207,6 +207,37 @@ function main():
         for command in ([cli, "start", fixture], [cli, "start-jit", fixture], [binary]):
             subprocess.run(command, check=True)
 
+    calls = """function collect(borrow data: Bytes, count: UInt[16]) -> List[UInt[8]]:
+    requires data.byte_length() >= (count as UInt[64])
+    ensures result.length() == (count as UInt[64])
+    var out: List[UInt[8]] = []
+    while out.length() < (count as UInt[64]):
+        out.append(data[out.length()])
+    return out
+
+function wrapper(n: UInt[16], borrow data: Bytes) -> List[UInt[8]]:
+    return collect(data, n)
+
+function twice(borrow a: Bytes, borrow b: Bytes, n: UInt[16]) -> UInt[64]:
+    requires a.byte_length() >= (n as UInt[64])
+    requires b.byte_length() >= (n as UInt[64])
+    ensures result == 2 * (n as UInt[64])
+    val x = wrapper(n, a)
+    val y = wrapper(n, b)
+    return x.length() + y.length()
+"""
+    check(calls, "twice", "PROVED", "list bounds")
+    check(calls.replace("    requires b.byte_length() >= (n as UInt[64])\n", ""),
+          "twice", "E_COUNTEREXAMPLE", "E_PRECONDITION")
+    check(calls.replace("result.length() ==", "result.length() !="),
+          "twice", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check("""@derive(BinaryHeader)
+struct Tail:
+    @count(UInt[8])
+    values: List[UInt[16]]
+    other: UInt[8]
+""", "Tail", "E_PROOF_UNKNOWN")
+
     check(clamp, "clamp", "PROVED", "18 admitted of 27")
     check(clamp.replace("return low", "return value"), "clamp", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     check(clamp.replace("if value < low:", "if low > value:"), "clamp", "PROVED")

@@ -616,6 +616,14 @@ class Induction:Ring {
     const Function& fn;
     const VerifiedModule& module;
     State inputs;
+    // Register and block IDs belong to one MIR function. Polynomial
+    // variables and immutable input versions belong to the whole proof.
+    struct Frame {
+        const Function* function;
+        const State* arguments;
+        unsigned depth;
+    };
+    Frame frame{&fn,&inputs,1};
     Bounds bounds;
     bool ensured=false;
     unsigned iteration=0;
@@ -705,7 +713,7 @@ class Induction:Ring {
     }
     const Block& jump(const Block& b) const {
         need(b.exit.kind==ExitKind::Jump);
-        return fn.blocks[b.exit.edges[0].target];
+        return frame.function->blocks[b.exit.edges[0].target];
     }
     State bind(const Function& target,const State& arguments,const Edge& edge,const State& state) {
         need(fuel>=arguments.size()+edge.arguments.size());
@@ -717,7 +725,7 @@ class Induction:Ring {
         return out;
     }
     State bind(const Edge& edge,const State& state) {
-        return bind(fn,inputs,edge,state);
+        return bind(*frame.function,*frame.arguments,edge,state);
     }
     Symbol range(const Function& callee,const Instruction& inst,const State& state,Phase phase) {
         const auto& args=inst.operands;
@@ -1434,6 +1442,7 @@ class Induction:Ring {
         }
         // MIR register IDs are local. Only the argument symbols and
         // facts at the call site cross into this frame.
+        llvm::SaveAndRestore<Frame> scope(frame,Frame{&callee,&args,depth+1});
         State locals=args;
         BlockId id=0;
         std::set<BlockId> seen;
@@ -1441,7 +1450,22 @@ class Induction:Ring {
             need(fuel && seen.insert(id).second);
             --fuel;
             const auto& block=callee.blocks[id];
-            execute(block.instructions,locals,phase,guard,depth+1,&callee);
+            if (check_paths && phase==Phase::Entry && block.exit.kind==ExitKind::Branch && closes_loop(id)) {
+                std::vector<LoopExit> exits;
+                llvm::SaveAndRestore<std::vector<LoopExit>*> collect(pending,&exits);
+                llvm::SaveAndRestore<unsigned> index(iteration,next_fresh());
+                ++fresh_serial;
+                loop(block,locals);
+                // Only a unique continuation may supply facts to the caller.
+                // Never choose a favorable return from multiple loop exits.
+                need(exits.size()==1);
+                auto& exit=exits.front();
+                bounds=std::move(exit.facts);
+                locals=std::move(exit.state);
+                id=exit.target;
+                continue;
+            }
+            execute(block.instructions,locals,phase,guard);
             const auto& exit=block.exit;
             if (exit.kind==ExitKind::Return)
                 return get(locals,*exit.value);
@@ -2219,8 +2243,13 @@ class Induction:Ring {
             if (nonnegative(remainder,phase,guard) &&
                 nonnegative(sub(sub(rhs,number(1)),remainder),phase,guard)) return count;
         }
-        if (nonnegative(lhs,phase,guard) &&
-            nonnegative(sub(sub(rhs,number(1)),lhs),phase,guard)) return {};
+        if (nonnegative(lhs,phase,guard)) {
+            if (nonnegative(sub(sub(rhs,number(1)),lhs),phase,guard)) return {};
+            // floor(n/w) = ceil((n-w+1)/w). The numerator is nonnegative
+            // and floor_polynomial has checked the positive constant divisor.
+            if (check_paths && phase==Phase::Entry)
+                return trip_count(sub(lhs,sub(rhs,number(1))),rhs,true);
+        }
         throw Unsupported{};
     }
     // Structural equality is exact or unknown. Different handles alone
@@ -2400,6 +2429,10 @@ class Induction:Ring {
     }
     void execute(std::span<const Instruction> instructions,State& state,Phase phase,
                  const Symbol* guard=nullptr,unsigned depth=1,const Function* owner=nullptr) {
+        if (!owner) {
+            depth=frame.depth;
+            owner=frame.function;
+        }
         for (const auto& inst:instructions) {
             need(fuel);
             --fuel;
@@ -2566,7 +2599,7 @@ class Induction:Ring {
                     }
                 }
             } else if (op==Op::WriteBE || op==Op::WriteLE) {
-                const auto& type=operand_type(owner?*owner:fn,inst.operands[0]);
+                const auto& type=operand_type(*owner,inst.operands[0]);
                 put(write_integer(type,a,op==Op::WriteBE));
             } else if (op==Op::ReadBE || op==Op::ReadLE) {
                 auto value=read_integer(inst,state,a,phase,guard);
@@ -2977,7 +3010,7 @@ class Induction:Ring {
             done.at(id).version=original;
         }
         for (auto& [id,s]:done) {
-            if (s.kind!=Kind::Array || inputs.contains(id)) continue;
+            if (s.kind!=Kind::Array || frame.arguments->contains(id)) continue;
             auto original=get(start,id).version;
             if (preserves_initial(original,get(before,id).version,get(next,id).version,count)) {
                 s.version=original;
@@ -3243,16 +3276,17 @@ class Induction:Ring {
     // the header. Exclude blocks reachable from entry without the header:
     // an enclosing loop must not become part of the inner induction.
     std::map<const Block*,std::set<BlockId>> loop_blocks;
-    std::vector<std::vector<BlockId>> predecessors;
+    std::map<const Function*,std::vector<std::vector<BlockId>>> incoming_edges;
     bool closes_loop(BlockId id) {
-        const auto& header=fn.blocks[id];
+        const auto& header=frame.function->blocks[id];
         if (auto it=loop_blocks.find(&header);it!=loop_blocks.end()) return !it->second.empty();
+        auto& predecessors=incoming_edges[frame.function];
         if (predecessors.empty()) {
-            need(fn.blocks.size()<=fuel);
-            fuel-=fn.blocks.size();
-            predecessors.resize(fn.blocks.size());
-            for (BlockId from=0;from<fn.blocks.size();++from)
-                for (const auto& edge:fn.blocks[from].exit.edges)
+            need(frame.function->blocks.size()<=fuel);
+            fuel-=frame.function->blocks.size();
+            predecessors.resize(frame.function->blocks.size());
+            for (BlockId from=0;from<frame.function->blocks.size();++from)
+                for (const auto& edge:frame.function->blocks[from].exit.edges)
                     predecessors[edge.target].push_back(from);
         }
         std::set<BlockId> outside,body;
@@ -3269,7 +3303,7 @@ class Induction:Ring {
                     work.insert(work.end(),incoming.begin(),incoming.end());
                 } else {
                     outside.insert(block);
-                    for (const auto& edge:fn.blocks[block].exit.edges) work.push_back(edge.target);
+                    for (const auto& edge:frame.function->blocks[block].exit.edges) work.push_back(edge.target);
                 }
             }
         };
@@ -3299,7 +3333,7 @@ class Induction:Ring {
                 s.position=want.position;
                 s.stride=want.stride;
             }
-            if (s.kind==Kind::Array && !inputs.contains(id) && !writes.contains(want.version) &&
+            if (s.kind==Kind::Array && !frame.arguments->contains(id) && !writes.contains(want.version) &&
                 !list_buffers.contains(want.version))
                 s.version=want.version;
             if (guard && s.kind==Kind::Integer && want.kind==Kind::Integer &&
@@ -3313,7 +3347,7 @@ class Induction:Ring {
         auto follow=[&](auto& self,BlockId target,State locals)->bool {
             if (sample && *sample) return true;
             need(++visits<=128);
-            const auto& block=fn.blocks[target];
+            const auto& block=frame.function->blocks[target];
             if (&block==&header) return back(std::move(locals));
             if (!loop_blocks.at(&header).contains(target)) {
                 // Samples propose a recurrence only for continuing paths.
@@ -3401,7 +3435,7 @@ class Induction:Ring {
                 // A branch such as i == cut may assign cut + 1 in
                 // place of i + 1. Specialize only the proposed sample.
                 for (auto& [id,s]:locals)
-                    if (s.kind==Kind::Integer && !inputs.contains(id) && s!=get(state,id)) {
+                    if (s.kind==Kind::Integer && !frame.arguments->contains(id) && s!=get(state,id)) {
                         // A branch can pin a search offset to a constant
                         // for this input alone. Do not fit a fixed stride
                         // to such an accidental specialization.
@@ -3553,7 +3587,7 @@ class Induction:Ring {
             auto factor=value.bits.getZExtValue();
             if (factor>1 && weights.size()<5) weights.insert(factor);
         };
-        for (const auto& block:fn.blocks) {
+        for (const auto& block:frame.function->blocks) {
             std::map<Reg,const Value*> constants;
             for (const auto& inst:block.instructions) {
                 if (weights.size()>=5) break;
@@ -3591,8 +3625,8 @@ class Induction:Ring {
         throw Unsupported{};
     }
     void fixed_loop(const Block& header,const State& start,bool* proposed) {
-        const auto& body=fn.blocks[header.exit.edges[0].target];
-        const auto& done=fn.blocks[header.exit.edges[1].target];
+        const auto& body=frame.function->blocks[header.exit.edges[0].target];
+        const auto& done=frame.function->blocks[header.exit.edges[1].target];
         // Without ensures the loop's false edge may return directly.
         bool straight=body.exit.kind==ExitKind::Jump && &jump(body)==&header;
         need(std::set<const Block*>{&header,&body,&done}.size()==3);
@@ -3657,13 +3691,13 @@ class Induction:Ring {
                     auto it=writes.find(s.version);
                     bool retained=((it!=writes.end() && it->second.iteration) || list_buffers.contains(s.version)) &&
                                   s.version==b.version && s.version==c.version;
-                    if (!inputs.contains(id) && !retained) s.version=++serial;
+                    if (!frame.arguments->contains(id) && !retained) s.version=++serial;
                     continue;
                 }
                 // A surrounding match may keep its Option live through
                 // the inner loop. Verify its identity on every backedge.
                 const bool list=s.kind==Kind::List || s.kind==Kind::Chunks;
-                if (s==b && s==c && (!list || !s.version || inputs.contains(id))) continue;
+                if (s==b && s==c && (!list || !s.version || frame.arguments->contains(id))) continue;
                 need(s.kind==Kind::Integer || s.kind==Kind::Cursor || list);
                 need(s.kind==b.kind && b.kind==c.kind && s.stop==b.stop && b.stop==c.stop);
                 need(list || (s.stride==b.stride && b.stride==c.stride));
@@ -3831,7 +3865,7 @@ class Induction:Ring {
     unsigned visits=0;
     bool entry(BlockId id,State state,std::size_t offset=0,bool leaving=false) {
         need(++visits<=128);
-        const auto& block=fn.blocks[id];
+        const auto& block=frame.function->blocks[id];
         const auto& exit=block.exit;
         if (!offset && exit.kind==ExitKind::Branch && closes_loop(id)) {
             if (!bounds.feasible(*this)) return false;
@@ -3910,7 +3944,7 @@ class Induction:Ring {
 public:
     Induction(const Function& f,const VerifiedModule& m,bool paths):fn(f),module(m),check_paths(paths) {}
     void verify() {
-        need(check_paths || (fn.result.is_integer() && fn.blocks.size()>=5));
+        need(check_paths || (fn.result.is_integer() && frame.function->blocks.size()>=5));
         for (unsigned i=0;i<fn.parameters.size();++i) {
             const auto& p=fn.parameters[i];
             if (check_paths && integer_list(p.type)) {

@@ -17,6 +17,7 @@ struct HeaderProof {
     bool conditional;
     unsigned extensions;
     std::set<std::size_t> widths;
+    bool counted=false;
 };
 
 inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,const std::string& identity,
@@ -40,6 +41,11 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
             return arg;
         };
         const auto input=fresh("raw");
+        const auto index=fresh("item_index");
+        struct Counted {
+            std::string argument,field,prefix,method,stride,write;
+        };
+        std::optional<Counted> counted;
         std::vector<std::size_t> field_ends;
         std::map<std::size_t,std::string> signatures;
         std::optional<std::size_t> sign_byte;
@@ -85,9 +91,9 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 const auto& field=record.fields[i];
                 const auto& opt=layout.fields.at(i);
                 auto unsupported=[&] {
-                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integer fields, local headers or sized Bytes fields",field.span);
+                    return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integer fields, local headers, sized Bytes or a final counted integer list",field.span);
                 };
-                if (opt.uleb128 || opt.prefix_int || opt.until || opt.count ||
+                if (opt.uleb128 || opt.prefix_int || opt.until ||
                     opt.rest || (opt.mask && !opt.when) || !opt.discriminator.empty()) throw unsupported();
                 if (opt.when && (depth || conditional || !segments.empty() || bits%8 ||
                     field.type.type_arguments.size()!=1 || !field.type.type_arguments.front().is_fixed_integer()))
@@ -194,8 +200,20 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                     extensions.push_back(std::move(ext));
                     continue;
                 }
-                if (type.kind==TypeKind::Bytes) {
-                    const auto& n=opt.length;
+                if (type.kind==TypeKind::Bytes || opt.count) {
+                    const auto& n=opt.count?opt.count:opt.length;
+                    if (opt.count) {
+                        if (depth || !type.is_list() || i+1!=record.fields.size() || inputs>=16 ||
+                            !segments.empty() || !extensions.empty() || conditional || sign_byte || n.offset)
+                            throw unsupported();
+                        const auto& item=type.sequence_element();
+                        if (!item.is_fixed_integer() || item.bits%8 || item.bits>504)
+                            throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected byte-aligned integer list",field.span);
+                        counted=Counted{arg,field.name,raw_arguments,
+                            std::string(opt.little?".read_le_at::[":".read_be_at::[")+item.display()+"]",
+                            std::to_string(item.bits/8),opt.little?".to_le_bytes()":".to_be_bytes()"};
+                    }
+                    const auto measured=arg+(counted?".length()":".byte_length()");
                     std::string length;
                     if (depth || bits%8 || n.scale!=1 || (n.offset && !n.subtract) ||
                         !n.other.empty()) throw unsupported();
@@ -208,7 +226,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         length=std::to_string((std::uint64_t{1}<<n.bits)-1);
                         checks+="    ensures (result.read_"+std::string(opt.little?"le":"be")+
                             "_at::[UInt["+std::to_string(n.bits)+"]]("+position(bits/8)+
-                            ").value_or(0) as UInt[64]) == "+arg+".byte_length()\n";
+                            ").value_or(0) as UInt[64]) == "+measured+"\n";
                         raw_declared="("+input+".read_"+std::string(opt.little?"le":"be")+
                             "_at::[UInt["+std::to_string(n.bits)+"]]("+raw_position(bits/8)+
                             ").value_or(0) as UInt[64])";
@@ -234,17 +252,21 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                         }
                     }
                     if (segments.empty()) body_at=bits/8;
-                    auto body=arg+".byte_length()";
+                    auto body=measured;
                     auto begin=position(bits/8),raw_begin=raw_position(bits/8);
-                    encoded_extra+=" + "+body;
-                    raw_extra+=" + "+(minimum.empty()?raw_declared:"("+raw_declared+" - "+minimum+")");
+                    auto scale=counted?" * "+counted->stride:"";
+                    encoded_extra+=" + "+body+scale;
+                    raw_extra+=" + "+(minimum.empty()?raw_declared:"("+raw_declared+" - "+minimum+")")+scale;
                     // Later inline lengths can embed all earlier offsets.
                     if (raw_extra.size()>8192)
                         throw Diagnostic("E_PROOF_UNKNOWN","not proved: length expression budget exceeded",field.span);
                     auto end=position(bits/8);
                     raw_ends.push_back(raw_position(bits/8));
-                    raw_arguments+=input+"["+raw_begin+":"+raw_ends.back()+"]";
-                    checks+="    ensures result["+begin+":"+end+"] == "+arg+"\n";
+                    if (counted) raw_arguments+="[]";
+                    else {
+                        raw_arguments+=input+"["+raw_begin+":"+raw_ends.back()+"]";
+                        checks+="    ensures result["+begin+":"+end+"] == "+arg+"\n";
+                    }
                     segments.push_back({field.name,begin,end,body,
                                         n.bits?body+" <= "+length:length+" == "+body,
                                         n.bits?body+" > "+length:length+" != "+body,n.bits!=0});
@@ -304,11 +326,15 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         const auto encode="encode_"+name+"("+value+")";
         HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,!minimum.empty(),raw_layout,
                           conditional.has_value(),static_cast<unsigned>(extensions.size()),{bits/8}};
+        proof.counted=counted.has_value();
+        if (counted && !raw_layout)
+            throw Diagnostic("E_PROOF_UNKNOWN","not proved: count needs an arbitrary-input proof",decl.span);
         if (!extensions.empty() && !raw_layout)
             throw Diagnostic("E_PROOF_UNKNOWN","not proved: extension needs an arbitrary-input proof",decl.span);
         std::string encoding_case;
-        auto root_for=[&](std::string label,const std::string& clauses,bool raw=false) {
-            const auto source="function verify_header("+(raw?input+": Bytes":parameters)+") -> Bytes:\n"+
+        auto root_for=[&](std::string label,const std::string& clauses,bool raw=false,bool indexed=false) {
+            const auto source="function verify_header("+(raw?input+": Bytes":parameters)+
+                (indexed?", "+index+": UInt[64]":"")+") -> Bytes:\n"+
                 (raw?"":encoding_case)+(!raw && conditional?conditional->guard:"")+clauses;
             auto probe=frontend::parse(source,decl.span.file,limits);
             auto& root=probe.functions.at(0);
@@ -347,6 +373,18 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                      postconditions+"    return "+encode+".value_or(b\"\")\n");
         };
         add("wire layout",checks);
+        // An arbitrary index checks the field order independently of the
+        // generated decoder. The ordinary layout root includes empty lists.
+        auto element=[&](const std::string& buffer) {
+            return buffer+counted->method+"("+std::to_string(body_at)+" + "+index+" * "+counted->stride+")";
+        };
+        if (counted) {
+            root_for("encoded list element",requires_size+
+                     "    requires "+index+" < "+counted->argument+".length()\n"+
+                     "    ensures "+element("result")+".is_some()\n"+
+                     "    ensures "+element("result")+".value_or(0) == "+counted->argument+"["+index+"]\n"+
+                     "    return "+encode+".value_or(b\"\")\n",false,true);
+        }
         add("round trip","    ensures read_"+name+"(result) == Some(("+value+", "+size+"))\n");
         add("header truncation","    ensures scan_"+name+"(result[:"+std::to_string((segments.empty()?bits/8:body_at)-1)+"]) == Ok(None)\n");
         add("trailing byte","    ensures scan_"+name+"(result + b\"!\") == Ok(Some(("+value+", "+size+")))\n");
@@ -455,7 +493,22 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 complete+="    requires "+next+" <= "+available+"\n";
                 end=next;
             }
-            scan("complete input",complete,
+            if (counted) {
+                // A failed read uses position zero, which cannot equal the
+                // positive header size plus the declared number of bytes.
+                auto decoded=fresh("decoded"),next=fresh("consumed");
+                auto items=decoded+"."+counted->field;
+                auto offset=start+" + "+index+" * "+counted->stride;
+                root_for("decoded list",complete+
+                    "    val ("+decoded+", "+next+") = read_"+name+"("+input+").value_or(("+name+"("+raw_args+"), 0))\n"+
+                    "    assert "+next+" == "+end+"\n"+
+                    "    assert "+decoded+" == "+name+"("+counted->prefix+items+")\n"+
+                    "    assert "+items+".length() == "+raw_declared+"\n"+
+                    "    if "+index+" < "+raw_declared+":\n"+
+                    "        assert "+items+"["+index+"]"+counted->write+" == "+input+
+                    "["+offset+":"+offset+" + "+counted->stride+"]\n"+
+                    "    return "+input+"\n",true,true);
+            } else scan("complete input",complete,
                  "Ok(Some(("+name+"("+raw_args+"), "+end+")))");
         }
         return proof;

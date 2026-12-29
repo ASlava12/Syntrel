@@ -25,11 +25,14 @@ for source, names in {
     "protocol/standards/ipv6": "Header Packet",
     "protocol/standards/ntp": "Timestamp",
     "protocol/standards/rtcp": "Common Reception",
-    "protocol/standards/socks": "Selection",
+    "protocol/standards/socks": "Greeting Selection",
+    "protocol/standards/rtp": "Extension",
     "protocol/standards/udp": "Header Datagram",
 }.items():
     for name in names.split():
         result = subprocess.check_output([cli, "prove", examples / (source + ".lsyn"), name])
+        if name in ("Greeting", "Extension"):
+            assert b"counted list" in result and b"count overflow" in result, result
         assert b"arbitrary input bytes" in result, (source, name, result)
 
 with tempfile.TemporaryDirectory() as work:
@@ -84,10 +87,22 @@ function main():
     proof = subprocess.check_output([cli, "prove", coap, "Field"])
     assert b"1, 2, 3, 4 or 5 bytes + payload" in proof and b"canonical extensions and arbitrary input bytes" in proof
     coap.write_bytes(coap.read_bytes() + (Path(__file__).parent / "fixtures/header_coap.lsyn").read_bytes())
-    for case in (src, addresses, conditional, extended, coap):
+    counted = Path(work) / "counted.lsyn"
+    counted.write_bytes((Path(__file__).parent / "fixtures/header_counted.lsyn").read_bytes())
+    for name, detail in [("Counter", b"count overflow"), ("Direct", b"count mismatch")]:
+        proof = subprocess.check_output([cli, "prove", counted, name])
+        assert detail in proof and b"arbitrary input bytes" in proof, proof
+    for case in (src, addresses, conditional, extended, coap, counted):
         subprocess.run([cli, "build", "-O2", case, app], check=True)
         for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
             subprocess.run(command, check=True)
+
+    # All method counts, including the empty offer and the first overflow.
+    socks = Path(work) / "socks.lsyn"
+    socks.write_bytes((examples / "protocol/standards/socks.lsyn").read_bytes()
+                      + (Path(__file__).parent / "fixtures/header_socks.lsyn").read_bytes())
+    subprocess.run([cli, "build", "-O2", socks, app], check=True)
+    subprocess.run([app], check=True)
 
     # Native builds can also cover the Cartesian product of both byte lengths.
     # Check the final cut for each pair, in addition to all cuts sampled above.

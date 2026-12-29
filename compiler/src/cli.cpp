@@ -2806,11 +2806,11 @@ int main(int argc,char** argv) {
                     if (--remaining) std::cout<<(remaining==1?" or ":", ");
                 }
                 std::cout<<(*header->widths.rbegin()==1?" byte":" bytes")
-                         <<(header->payloads>1?" + "+std::to_string(header->payloads)+" payloads":header->payloads?" + payload":"")
+                         <<(header->counted?" + counted list":header->payloads>1?" + "+std::to_string(header->payloads)+" payloads":header->payloads?" + payload":"")
                          <<"), wire layout, round trip, one-byte truncation and trailing byte"
-                         <<(header->payloads?", payload truncation, read budget and ":"")
-                         <<(header->prefixed?"length overflow":"")
-                         <<(header->direct?(header->prefixed?", length mismatch":"length mismatch"):"")
+                         <<(header->counted?", list truncation, read budget, ":header->payloads?", payload truncation, read budget and ":"")
+                         <<(header->prefixed?(header->counted?"count overflow":"length overflow"):"")
+                         <<(header->direct?(header->counted?"count mismatch":header->prefixed?", length mismatch":"length mismatch"):"")
                          <<(header->subtracts?", length underflow":"")
                          <<(header->extensions?", canonical extensions":"")
                          <<(header->conditional?", conditional presence":"")

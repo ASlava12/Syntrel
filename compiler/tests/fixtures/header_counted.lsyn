@@ -1,0 +1,26 @@
+@derive(BinaryHeader)
+struct Counter:
+    @little_endian
+    @count(UInt[16])
+    values: List[Int[24]]
+
+@derive(BinaryHeader)
+struct Direct:
+    n: UInt[8]
+    @count(n)
+    values: List[UInt[16]]
+
+@entry
+function main():
+    val words = Counter([-8388608, -1, 0, 8388607])
+    val raw = b"\x04\x00\x00\x00\x80\xff\xff\xff\x00\x00\x00\xff\xff\x7f"
+    assert encode_Counter(words) == Some(raw)
+    assert scan_Counter(raw + b"!", 0, 14) == Ok(Some((words, 14)))
+    assert scan_Counter(b"\x00\x00") == Ok(Some((Counter([]), 2)))
+    for cut in range(0 as UInt[64], raw.byte_length()):
+        assert scan_Counter(raw[:cut]) == Ok(None)
+        assert scan_Counter(raw, 0, cut) == Err(CounterReadError.TooLarge)
+    assert encode_Direct(Direct(2, [1])) == None
+    assert encode_Direct(Direct(1, [1, 2])) == None
+    assert read_Direct(b"\x01\x12\x34!") == Some((Direct(1, [4660]), 3))
+    assert read_Direct(b"\x01\x12") == None

@@ -1,0 +1,19 @@
+
+@entry
+function main():
+    var methods: List[UInt[8]] = []
+    var data = b""
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val n = i.try_as::[UInt[8]]().ok().value_or(0)
+        val raw = b"\x05" + n.to_be_bytes() + data
+        val greeting = Greeting(methods)
+        assert encode_Greeting(greeting) == Some(raw)
+        assert read_Greeting(raw + b"!") == Some((greeting, i + 2))
+        assert read_Greeting(raw[:i + 1]) == None
+        if i == 0:
+            assert read_offer(raw) == None
+        else:
+            assert read_offer(raw) == Some((greeting, i + 2))
+        methods.append(n)
+        data = data + n.to_be_bytes()
+    assert encode_Greeting(Greeting(methods)) == None
