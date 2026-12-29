@@ -1,0 +1,39 @@
+
+function outcome(borrow raw: Bytes, budget: UInt[64]) -> Bytes:
+    match scan_DhcpOption(raw, 1, budget):
+        case Ok(Some((item, next))):
+            assert encode_DhcpOption(item) == Some(raw[1:next])
+            match item.value:
+                case Value.Preference(n):
+                    return b"P" + n.to_be_bytes()
+                case Value.ElapsedTime(n):
+                    return b"E" + n.to_be_bytes()
+                case Value.Relay(message):
+                    return b"R" + message
+                case Value.RapidCommit:
+                    return b"C"
+                case Value.Other(data):
+                    return b"O" + data
+        case Ok(None):
+            return b"?"
+        case Err(DhcpOptionReadError.InvalidSize):
+            return b"I"
+        case Err(DhcpOptionReadError.TooLarge):
+            return b"L"
+        case _:
+            return b"!"
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for i in range(0 as UInt[32], 65536 as UInt[32]):
+        val head = b"!" + i.to_be_bytes()[2:]
+        val raw = head + b"\x00\x02\xfa\x31!"
+        stdout.write_bytes(outcome(raw, 6))?
+    for code in [7 as UInt[16], 8, 9, 14, 15]:
+        val head = b"!" + code.to_be_bytes()
+        for size in range(0 as UInt[16], 4 as UInt[16]):
+            val raw = head + size.to_be_bytes() + b"\xfa\x31!"
+            for stop in range(1 as UInt[64], 9 as UInt[64]):
+                for budget in range(0 as UInt[64], 8 as UInt[64]):
+                    stdout.write_bytes(outcome(raw[:stop], budget))?
+    return Ok(ExitStatus(0))

@@ -31,6 +31,30 @@ with tempfile.TemporaryDirectory() as work:
         assert list(Path(work).iterdir()) == [src]
         assert src.read_text() == code
 
+    tagged = """enum Body:
+    Count(n: Int[16])
+    Empty
+    Unknown(data: Bytes)
+
+@derive(BinaryHeader)
+struct Envelope:
+    @little_endian
+    kind: UInt[16]
+    @switch(kind, 0: Empty, 65535: Count, _: Unknown)
+    @length(UInt[16])
+    @little_endian
+    payload: Body
+"""
+    check(tagged, "Envelope", "PROVED", "variant selection")
+    check(tagged.replace("65535: Count", "2: Count"), "Envelope", "PROVED", "unknown tag preservation")
+
+    for tag in (8, 16, 24, 32):
+        for size in (8, 16, 32):
+            case = (tagged.replace("kind: UInt[16]", f"kind: UInt[{tag}]")
+                    .replace("65535:", f"{2**tag - 1}:")
+                    .replace("length(UInt[16])", f"length(UInt[{size}])"))
+            check(case, "Envelope", "PROVED", "variant selection")
+
     paired = """@derive(BinaryHeader)
 struct Chunk:
     coding: UInt[2]

@@ -22,7 +22,7 @@ for source, names in {
     "protocol/header_nested": "Item Meta",
     "protocol/read_frames": "Packet",
     "protocol/standards/arp": "Packet",
-    "protocol/standards/dhcpv6": "Header RelayHeader",
+    "protocol/standards/dhcpv6": "Header RelayHeader DhcpOption",
     "protocol/standards/dns": "Header LabelHead QuestionFields RecordHeader SoaTimes",
     "protocol/standards/ethernet": "Tag Header",
     "protocol/standards/ipv4": "Header Packet",
@@ -39,6 +39,9 @@ for source, names in {
                              ("edge/http/http2/frame", "Header"), ("protocol/header_bench", "Record"),
                              ("protocol/read_frames", "Packet")}:
             assert b"frame boundary, body budget" in result, result
+        if name == "DhcpOption":
+            assert b"variant selection, length checks, unknown tag preservation" in result, result
+            assert b"arbitrary start and read budget" in result, result
         if source.endswith("/hpack"):
             assert b"prefix integer, overflow rejection" in result and b"or 11 bytes" in result, result
             assert b"arbitrary start and read budget" in result, result
@@ -446,3 +449,36 @@ function main():
 """)
     subprocess.run([cli, "build", "-O2", coap, app], check=True)
     subprocess.run([app], check=True)
+
+    # Compare every tag and a matrix of partial headers, lengths and budgets.
+    def option(raw, budget):
+        for stop in (2, 4):
+            if budget < stop:
+                return b"L"
+            if len(raw) < stop:
+                return b"?"
+        code = int.from_bytes(raw[:2], "big")
+        size = int.from_bytes(raw[2:4], "big")
+        if budget < size + 4:
+            return b"L"
+        if size != {7: 1, 8: 2, 14: 0}.get(code, size):
+            return b"I"
+        if len(raw) < size + 4:
+            return b"?"
+        return {7: b"P", 8: b"E", 9: b"R", 14: b"C"}.get(code, b"O") + raw[4:4 + size]
+
+    expected = bytearray()
+    for code in range(65536):
+        expected.extend(option(code.to_bytes(2, "big") + b"\x00\x02\xfa\x31!", 6))
+    for code in (7, 8, 9, 14, 15):
+        for size in range(4):
+            raw = code.to_bytes(2, "big") + size.to_bytes(2, "big") + b"\xfa\x31!"
+            for stop in range(8):
+                for budget in range(8):
+                    expected.extend(option(raw[:stop], budget))
+
+    dhcp = Path(work) / "dhcpv6.lsyn"
+    dhcp.write_bytes((examples / "protocol/standards/dhcpv6.lsyn").read_bytes()
+                     + (Path(__file__).parent / "fixtures/header_dhcp.lsyn").read_bytes())
+    subprocess.run([cli, "build", "-O2", dhcp, app], check=True)
+    assert subprocess.check_output([app]) == expected

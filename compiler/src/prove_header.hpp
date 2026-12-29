@@ -1,35 +1,14 @@
 #pragma once
-#include "prove_header_pair.hpp"
 #include "prove.hpp"
-#include "lang/frontend.hpp"
-#include <set>
+#include "prove_header_switch.hpp"
 
 namespace lang {
-// Only the prove command adds these private roots. Resolve the real generated
-// calls in the declaring source's namespace, without touching its contents.
-struct HeaderProof {
-    std::vector<std::pair<std::string,std::string>> obligations;
-    std::size_t bytes;
-    Span site;
-    std::size_t payloads;
-    bool prefixed,direct;
-    bool subtracts;
-    bool raw_input;
-    unsigned conditional;
-    unsigned extensions;
-    std::set<std::size_t> widths;
-    std::optional<ChildRecord> child{};
-    std::map<std::string,ChildCalls> calls{};
-    unsigned groups=0;
-    bool prefix_integer=false,positioned=false;
-    bool counted=false,rest=false,records=false,framed=false,utf8=false;
-};
-
 inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,const std::string& identity,
                                                      const std::string& name,frontend::Limits limits,unsigned presence,unsigned form,
                                                      std::optional<hir::Signatures>& resolved) {
     for (const auto& decl:program.structures) {
         if (decl.name!=identity || !decl.header_layout) continue;
+        if (auto proof=prepare_switch(program,decl,name,limits)) return proof;
         const auto child=paired_fields(program,decl);
         std::string parameters,checks,encoded_extra,raw_extra;
         struct Segment {
@@ -562,15 +541,6 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
         std::string encoding_case=group_guard;
         std::string guards;
         for (const auto& c:conditions) guards+=c.guard;
-        auto emit=[&](const std::string& key,const std::string& params,const std::string& result,const std::string& body) {
-            auto source="function verify_header("+params+") -> "+result+":\n"+body;
-            auto probe=frontend::parse(source,decl.span.file,limits);
-            auto& root=probe.functions.at(0);
-            root.name=key;
-            root.span=decl.span;
-            root.source_extent.reset();
-            program.functions.push_back(std::move(root));
-        };
         auto root_for=[&](std::string label,const std::string& clauses,bool raw=false,bool indexed=false,
                           const std::string& extra="",const std::vector<std::string>& descriptions={}) {
             if (!raw && full_prefix && form>1) return;
@@ -580,7 +550,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                 (indexed?", "+index+": UInt[64]":"")+extra;
             auto key="<prove:"+identity+":"+std::to_string(form)+":"+std::to_string(presence)+":"+
                 std::to_string(proof.obligations.size())+">";
-            emit(key,params,"Bytes",(raw?"":encoding_case+guards)+clauses);
+            emit_header_root(program,decl.span,limits,key,params,"Bytes",(raw?"":encoding_case+guards)+clauses);
             proof.obligations.emplace_back(key,std::move(label));
             if (!child) return;
             auto& plan=proof.calls[key];
@@ -589,7 +559,7 @@ inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,cons
                              child->name+"ReadError])":"("+child->name+", Option[Bytes])";
             for (const auto& description:descriptions) {
                 auto id=key+"<call:"+std::to_string(plan.descriptions.size())+">";
-                emit(id,params,result,"    return ("+description+")\n");
+                emit_header_root(program,decl.span,limits,id,params,result,"    return ("+description+")\n");
                 plan.descriptions.push_back(id);
             }
         };
