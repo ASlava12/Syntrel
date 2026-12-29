@@ -1487,6 +1487,87 @@ function window(data: Bytes) -> Bytes:
                                     "assert iter.all(range(head.byte_length()), i => data[i] == head[i])")
     check("from std import iter\n\n" + compare, "frame", "PROVED")
 
+    http_separator = r"""function join(data: Bytes) -> Bytes:
+    requires data.byte_length() <= 65536
+    ensures result.contains(b"\r\n\r\n")
+    return b"HTTP/1.1 200 OK\r\n" + b"\r\n" + data
+"""
+    check(http_separator, "join", "PROVED")
+    check(http_separator.replace("ensures result.contains", "ensures not result.contains"),
+          "join", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    across = r"""function join(left: Bytes, right: Bytes) -> Bytes:
+    requires left.byte_length() <= 8192 and right.byte_length() <= 8192
+    requires left.ends_with(b"\r\n")
+    requires right.starts_with(b"\r\n")
+    ensures result.contains(b"\r\n\r\n")
+    return left + right
+"""
+    check(across, "join", "PROVED")
+    check(across.replace("left + right", "right + left"), "join", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    absent = r"""function join(left: Bytes, right: Bytes) -> Bytes:
+    requires left.byte_length() <= 8192 and right.byte_length() <= 8192
+    requires not left.contains(b"\r\n")
+    requires not right.contains(b"\r\n")
+    requires not left.ends_with(b"\r")
+    ensures not result.contains(b"\r\n")
+    return left + right
+"""
+    check(absent, "join", "PROVED")
+    check(absent.replace(r'left.ends_with(b"\r")', r'right.starts_with(b"\n")'), "join", "PROVED")
+    unguarded = absent.replace('    requires not left.ends_with(b"\\r")\n', '')
+    check(unguarded, "join", "E_COUNTEREXAMPLE", r'(b"\r", b"\n")')
+    check(unguarded.replace(r"\r\n", "abc"), "join", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(unguarded.replace("left + right", 'left + b"!" + right'), "join", "PROVED")
+    check(absent.replace("left.ends_with", "left.contains"), "join", "PROVED")
+    insert_tag = r"""function join(data: Bytes, tag: Bytes) -> Bytes:
+    requires data.byte_length() <= 8192 and tag.byte_length() <= 256
+    ensures result.contains(tag)
+    return data + tag + b"!"
+"""
+    check(insert_tag, "join", "PROVED")
+    check(insert_tag.replace("data + tag +", "data +"), "join", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    contains_guard = r"""function join(data: Bytes) -> Bytes:
+    requires data.contains(b"abc")
+    ensures result.byte_length() >= 3
+    return data
+"""
+    check(contains_guard, "join", "PROVED")
+    for predicate in ('result.contains(b"abc")', 'result.contains(b"bc")', 'result.contains(b"")'):
+        check(contains_guard.replace("result.byte_length() >= 3", predicate), "join", "PROVED")
+    # Knowing a substring exists never supplies a concrete index.
+    for predicate in ('result.starts_with(b"abc")', 'result.ends_with(b"abc")', 'result[0] == 97'):
+        check(contains_guard.replace("result.byte_length() >= 3", predicate), "join", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    no_marker = """function join(data: Bytes) -> Bytes:
+    requires data.byte_length() >= 1
+    requires not data.contains(b"AB")
+    ensures not result.contains(b"AB")
+    return data[1:]
+"""
+    check(no_marker, "join", "PROVED")
+    for marker, step in (("AxB", "::2"), ("BA", "::-1")):
+        changed = no_marker.replace("data.byte_length() >= 1", f'data.starts_with(b"{marker}")')
+        check(changed.replace("[1:]", f"[{step}]"), "join", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+    check(r"""function binary() -> Bytes:
+    ensures result.contains(b"\x00\xff")
+    ensures not result.contains(b"\xff\x00")
+    ensures not result.contains(b"\x00\xff\x01")
+    return b"\x00" + b"\xff"
+""", "binary", "PROVED")
+    check("""function fixed() -> Bytes:
+    ensures result.contains(b"ABA")
+    ensures not result.contains(b"AA")
+    var out: Array[UInt[8], 5] = Array(65,66,65,66,65)
+    return out.to_bytes()
+""", "fixed", "PROVED")
+
+    # Different markers on the two inputs need a joint replay probe.
+    check(r"""function join(a: Bytes, b: Bytes) -> Bytes:
+    requires a.byte_length() == 2 and b.byte_length() == 2
+    requires a.ends_with(b"\x00\xff") and b.starts_with(b"\xff\xff")
+    ensures result.contains(b"\xff\x00")
+    return a + b
+""", "join", "E_COUNTEREXAMPLE", "E_POSTCONDITION")
+
     paired_block = """function copy_block(source: Array[UInt[8], 8], target: Array[UInt[8], 12], src: UInt[64], dst: UInt[64], size: UInt[64], pos: UInt[64]) -> Array[UInt[8], 12]:
     requires src <= source.length()
     requires dst <= target.length()

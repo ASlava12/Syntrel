@@ -824,6 +824,16 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         for (const auto* target:reachable) {
             if (target->result.is_array()) add(target->result.extent);
             for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
+                if (inst.op==Op::ContainsText && inst.literal && inst.literal->type.kind==TypeKind::Bytes &&
+                    inst.literal->data.size()<=max_probe_extent && samples.size()<31) {
+                    const auto& marker=inst.literal->data.bytes();
+                    offer(marker);
+                    if (!marker.empty()) {
+                        // Containment need not be a prefix or a suffix.
+                        offer(std::string(1,marker.front()?'\0':'x')+marker);
+                        offer(marker+std::string(1,marker.back()?'\0':'x'));
+                    }
+                }
                 if ((inst.op==Op::StartsWith || inst.op==Op::EndsWith) && inst.literal &&
                     inst.literal->type.kind==TypeKind::Bytes && inst.literal->data.size()<=max_probe_extent) {
                     auto& patterns=inst.op==Op::StartsWith?prefixes:suffixes;
@@ -931,12 +941,10 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
     limits.bigint_bits=std::min(limits.bigint_bits,4096u);
     using Row=std::vector<std::size_t>;
     std::set<Row> seen;
-    unsigned incomplete=0;
-    auto attempt=[&](const Row& row) {
-        if (seen.size()>=192 || incomplete>=8) return false;
-        if (!seen.insert(row).second) return true;
-        std::vector<Value> args;
-        for (std::size_t j=0;j<row.size();++j) args.push_back(samples[j][row[j]]);
+    unsigned incomplete=0,attempts=0;
+    auto probe=[&](const std::vector<Value>& args) {
+        if (attempts>=192 || incomplete>=8) return false;
+        ++attempts;
         try {
             replay(module,f,args,limits);
         } catch (const Diagnostic& d) {
@@ -945,6 +953,47 @@ void seek_counterexample(const VerifiedModule& module,const Function& f,
         }
         return true;
     };
+    auto attempt=[&](const Row& row) {
+        if (!seen.insert(row).second) return true;
+        std::vector<Value> args;
+        for (std::size_t j=0;j<row.size();++j) args.push_back(samples[j][row[j]]);
+        return probe(args);
+    };
+    // Two individually clear fragments can form a delimiter together.
+    // Spend at most 16 of the existing replay attempts on marker pairs.
+    std::vector<std::size_t> buffers;
+    for (std::size_t j=0;j<samples.size();++j)
+        if (f.parameters[j].type.kind==TypeKind::Bytes) buffers.push_back(j);
+    if (buffers.size()>=2) {
+        std::set<std::string_view> markers;
+        std::vector<Value> args;
+        for (const auto& domain:samples) args.push_back(domain.front());
+        // A diagonal pass can miss two different required markers.
+        // Try both orders since operands may be local block parameters.
+        std::vector<const Value*> edges;
+        for (const auto& block:f.blocks) for (const auto& inst:block.instructions) {
+            if (edges.size()==3 || (inst.op!=Op::StartsWith && inst.op!=Op::EndsWith) ||
+                !inst.literal || inst.literal->data.size()>max_probe_extent) continue;
+            if (std::none_of(edges.begin(),edges.end(),[&](const auto* v){return v->data==inst.literal->data;}))
+                edges.push_back(&*inst.literal);
+        }
+        for (auto* a:edges) for (auto* b:edges) if (a!=b) {
+            args[buffers[0]]=*a;
+            args[buffers[1]]=*b;
+            if (!probe(args)) return;
+        }
+        for (const auto* target:reachable) for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
+            if (attempts>=16 || inst.op!=Op::ContainsText || !inst.literal ||
+                inst.literal->data.size()>max_probe_extent) continue;
+            const auto& bytes=inst.literal->data.bytes();
+            if (!markers.insert(bytes).second) continue;
+            for (std::size_t k=1;k<bytes.size() && attempts<16;++k) {
+                args[buffers[0]]=Value::blob(Type::bytes(),bytes.substr(0,k));
+                args[buffers[1]]=Value::blob(Type::bytes(),bytes.substr(k));
+                if (!probe(args)) return;
+            }
+        }
+    }
     // Vary one argument against the first two surviving defaults. Also
     // vary all axes together, then cover pairs while budget remains.
     for (std::size_t k=0;k<longest;++k) {
@@ -1243,7 +1292,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 if (!supported(inst.result.type) && inst.op!=Op::Call && inst.op!=Op::VariantProject && inst.op!=Op::Project)
                     unknown(inst.span,"non-scalar operation");
                 switch (inst.op) {
-                case Op::StartsWith: case Op::EndsWith: break;
+                case Op::StartsWith: case Op::EndsWith: case Op::ContainsText: break;
                 case Op::ArrayToBytes: case Op::ByteLength:
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;

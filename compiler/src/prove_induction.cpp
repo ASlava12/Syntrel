@@ -1,4 +1,5 @@
 #include "prove.hpp"
+#include "lang/sequence.hpp"
 #include "iteration_site.hpp"
 #include <algorithm>
 #include <map>
@@ -304,6 +305,8 @@ public:
     std::vector<Poly> constraints;
     std::vector<Poly> affine;
     std::vector<std::pair<unsigned,bool>> matches; // Path-local byte tests.
+    // Containment has no known offset. Never use it as an edge fact.
+    std::vector<std::pair<unsigned,bool>> searches;
     std::vector<Poly> counts; // Quotient hints scoped to these path constraints.
     // Opposite bounds on x-y fix its value only when they coincide.
     // The path from y to x bounds x-y above, in doubled units.
@@ -448,13 +451,14 @@ class Induction:Ring {
     std::map<unsigned,Write> writes;
     struct Slice {unsigned source;Poly extent,first,step;};
     std::map<unsigned,Slice> slices;
-    struct EdgeTest {
+    struct PatternTest {
         unsigned source,pattern;
         bool suffix;
         const Value* literal;
         Poly start,length;
+        bool anywhere=false;
     };
-    std::map<unsigned,EdgeTest> tests;
+    std::map<unsigned,PatternTest> tests;
     std::map<unsigned,const Value*> byte_literals;
     struct Predicate {const Function* fn;State captures;};
     std::map<unsigned,Predicate> predicates;
@@ -1311,11 +1315,11 @@ class Induction:Ring {
     }
     // Caller has established that the complete pattern fits. An unknown
     // byte cannot prove equality, but a later mismatch can still refute it.
-    std::optional<bool> literal_match(const Symbol& a,const Poly& start,const Value& literal,
+    std::optional<bool> literal_match(const Symbol& a,const Poly& start,std::string_view literal,
                                       Phase phase,const Symbol* guard) {
         bool known=true;
         std::size_t i=0;
-        for (unsigned char byte:literal.data.bytes()) {
+        for (unsigned char byte:literal) {
             need(fuel);
             --fuel;
             auto pos=add(start,constant(Int(width,i++)));
@@ -1330,7 +1334,128 @@ class Induction:Ring {
         if (!known) return {};
         return true;
     }
-    Symbol matches_edge(const Instruction& inst,const State& state,const Symbol& a,Phase phase,const Symbol* guard) {
+    bool contiguous_part(unsigned whole,unsigned part) const {
+        if (whole==part) return true;
+        auto it=slices.find(part);
+        return it!=slices.end() && it->second.source==whole && it->second.step==number(1);
+    }
+    bool includes_literal(std::string_view data,std::string_view pattern) {
+        if (pattern.size()>data.size() || data.size()>fuel || pattern.size()>fuel-data.size()) return false;
+        fuel-=data.size()+pattern.size();
+        return sequence::find_bytes(data,pattern,0).has_value();
+    }
+    // Absence passes to contiguous subranges and rules out any marker
+    // containing the excluded bytes. A strided view can create new matches.
+    bool missing(unsigned version,std::string_view bytes) {
+        for (auto [id,matched]:bounds.searches) {
+            const auto& test=tests.at(id);
+            if (!matched && test.literal && contiguous_part(test.source,version) &&
+                includes_literal(bytes,test.literal->data.bytes())) return true;
+        }
+        return false;
+    }
+    std::optional<bool> literal_edge(const Symbol& a,std::string_view literal,bool suffix,
+                                     Phase phase,const Symbol* guard) {
+        if (missing(a.version,literal)) return false;
+        auto gap=sub(a.value,constant(Int(width,literal.size())));
+        if (nonnegative(sub(number(-1),gap),phase,guard)) return false;
+        for (auto [id,matched]:bounds.matches) {
+            const auto& test=tests.at(id);
+            if (test.source!=a.version || test.suffix!=suffix) continue;
+            if (!test.literal) continue;
+            // A longer match implies every shorter matching marker on
+            // this side. A failed shorter test excludes its extensions.
+            std::string_view prior=test.literal->data.bytes(),current=literal;
+            auto common=std::min(prior.size(),current.size());
+            if (common>fuel) continue;
+            fuel-=common;
+            auto edge=[&](std::string_view bytes) {
+                return bytes.substr(suffix?bytes.size()-common:0,common);
+            };
+            bool agree=edge(prior)==edge(current);
+            if (matched && (!agree || current.size()<=prior.size())) return agree;
+            if (!matched && agree && current.size()>=prior.size()) return false;
+        }
+        if (!nonnegative(gap,phase,guard)) return {};
+        return literal_match(a,suffix?gap:Poly{},literal,phase,guard);
+    }
+    std::optional<bool> contains(const Symbol& a,const Symbol* pattern,const Value* literal,
+                                 const Poly& n,Phase phase,const Symbol* guard,unsigned depth=0) {
+        need(fuel && depth<64);
+        --fuel;
+        auto gap=sub(a.value,n);
+        if (nonnegative(sub(number(-1),gap),phase,guard)) return false;
+        if (literal && missing(a.version,literal->data.bytes())) return false;
+        auto witnessed=[&](const PatternTest& test) {
+            return contiguous_part(a.version,test.source) &&
+                   ((pattern && test.pattern && contiguous_part(test.pattern,pattern->version)) ||
+                    (literal && test.literal && includes_literal(test.literal->data.bytes(),literal->data.bytes())));
+        };
+        for (auto [id,matched]:bounds.searches) {
+            const auto& test=tests.at(id);
+            if (matched && witnessed(test)) return true;
+            if (!matched && pattern && test.pattern && contiguous_part(test.source,a.version) &&
+                contiguous_part(pattern->version,test.pattern)) return false;
+        }
+        for (auto [id,matched]:bounds.matches)
+            if (matched && witnessed(tests.at(id))) return true;
+        if (pattern && (contiguous_part(a.version,pattern->version) ||
+                        same_sequence(a,*pattern,phase,guard))) return true;
+        auto it=writes.find(a.version);
+        if (it!=writes.end() && it->second.suffix) {
+            const auto& join=it->second;
+            Symbol left{Kind::Array,join.index.value,{},{},join.previous};
+            Symbol right{Kind::Array,*join.length,{},{},join.suffix};
+            auto lhs=contains(left,pattern,literal,n,phase,guard,depth+1);
+            if (lhs==true) return true;
+            auto rhs=contains(right,pattern,literal,n,phase,guard,depth+1);
+            if (rhs==true) return true;
+            if (!literal) return {};
+            // Each crossing occurrence splits a nonempty needle into a
+            // suffix and a prefix. A single unresolved split prevents a
+            // negative conclusion, even if both interiors are known clear.
+            bool absent=lhs==false && rhs==false;
+            std::string_view bytes=literal->data.bytes();
+            for (std::size_t k=1;k<bytes.size();++k) {
+                need(fuel);
+                --fuel;
+                auto end=literal_edge(left,bytes.substr(0,k),true,phase,guard);
+                if (end==false) continue;
+                auto begin=literal_edge(right,bytes.substr(k),false,phase,guard);
+                if (begin==false) continue;
+                if (end==true && begin==true) return true;
+                absent=false;
+            }
+            if (absent) return false;
+            return {};
+        }
+        if (!literal) return {};
+        const auto& bytes=literal->data.bytes();
+        if (auto found=byte_literals.find(a.version);found!=byte_literals.end()) {
+            const auto& data=found->second->data.bytes();
+            need(data.size()<=fuel && bytes.size()<=fuel-data.size());
+            fuel-=data.size()+bytes.size();
+            return sequence::find_bytes(data,bytes,0).has_value();
+        }
+        auto last=bounds.resolve(gap);
+        if (!nonnegative_constant(last)) {
+            if (literal_edge(a,bytes,false,phase,guard)==true ||
+                literal_edge(a,bytes,true,phase,guard)==true) return true;
+            return {};
+        }
+        // A fixed search window can be exhausted, including overlaps.
+        std::uint64_t limit=last.empty()?0:last.begin()->second.lshr(1).getLimitedValue();
+        need(limit<fuel && (last.empty() || !last.begin()->second[0]));
+        bool absent=true;
+        for (std::uint64_t i=0;i<=limit;++i) {
+            auto hit=literal_match(a,constant(Int(width,i)),bytes,phase,guard);
+            if (hit==true) return true;
+            if (!hit.has_value()) absent=false;
+        }
+        if (absent) return false;
+        return {};
+    }
+    Symbol match_pattern(const Instruction& inst,const State& state,const Symbol& a,Phase phase,const Symbol* guard) {
         need(a.kind==Kind::Array);
         const auto* literal=inst.literal?&*inst.literal:nullptr;
         const auto* pattern=literal?nullptr:&get(state,inst.operands[1]);
@@ -1346,34 +1471,32 @@ class Induction:Ring {
         if (nonnegative(sub(number(-1),gap),phase,guard)) return {Kind::Order,{}};
         auto start=suffix?gap:Poly{};
         unsigned source=pattern?pattern->version:0;
-        for (auto [id,matched]:bounds.matches) {
-            const auto& test=tests.at(id);
-            if (test.source!=a.version || test.suffix!=suffix) continue;
-            if (source && test.pattern==source) return {Kind::Order,number(matched)};
-            if (!literal || !test.literal) continue;
-            // A longer match implies every shorter matching marker on
-            // this side. A failed shorter test excludes its extensions.
-            std::string_view prior=test.literal->data.bytes(),current=literal->data.bytes();
-            auto common=std::min(prior.size(),current.size());
-            if (common>fuel) continue;
-            fuel-=common;
-            auto edge=[&](std::string_view bytes) {
-                return bytes.substr(suffix?bytes.size()-common:0,common);
-            };
-            bool agree=edge(prior)==edge(current);
-            if (matched && (!agree || current.size()<=prior.size())) return {Kind::Order,number(agree)};
-            if (!matched && agree && current.size()>=prior.size()) return {Kind::Order,{}};
+        if (inst.op==Op::ContainsText) {
+            if (auto result=contains(a,pattern,literal,n,phase,guard))
+                return {Kind::Order,number(*result)};
+            tests.emplace(++serial,PatternTest{a.version,source,false,literal,{},n,true});
+            return {Kind::Match,std::move(gap),{},{},serial};
         }
-        if (nonnegative(gap,phase,guard)) {
-            if (literal) {
-                if (auto result=literal_match(a,start,*literal,phase,guard))
-                    return {Kind::Order,number(*result)};
-            } else {
+        for (auto [id,matched]:bounds.searches) {
+            const auto& test=tests.at(id);
+            if (!matched && pattern && test.pattern && contiguous_part(test.source,a.version) &&
+                contiguous_part(pattern->version,test.pattern)) return {Kind::Order,{}};
+        }
+        if (literal) {
+            if (auto result=literal_edge(a,literal->data.bytes(),suffix,phase,guard))
+                return {Kind::Order,number(*result)};
+        } else {
+            for (auto [id,matched]:bounds.matches) {
+                const auto& test=tests.at(id);
+                if (test.source==a.version && test.suffix==suffix && test.pattern==source)
+                    return {Kind::Order,number(matched)};
+            }
+            if (nonnegative(gap,phase,guard)) {
                 auto part=view_result({a.version,a.value,start,number(1)},n);
                 if (same_sequence(part,*pattern,phase,guard)) return {Kind::Order,number(1)};
             }
         }
-        tests.emplace(++serial,EdgeTest{a.version,source,suffix,literal,std::move(start),n});
+        tests.emplace(++serial,PatternTest{a.version,source,suffix,literal,std::move(start),n});
         return {Kind::Match,std::move(gap),{},{},serial};
     }
     Symbol compare_bytes(const Symbol& a,const Value& literal,Op op,Phase phase,const Symbol* guard) {
@@ -1385,7 +1508,7 @@ class Induction:Ring {
             nonnegative(sub(sub(n,a.value),number(1)),phase,guard))
             return {Kind::Order,number(op==Op::NotEqual)};
         need(same_position(a.value,n,phase,guard));
-        auto match=literal_match(a,{},literal,phase,guard);
+        auto match=literal_match(a,{},literal.data.bytes(),phase,guard);
         need(match.has_value());
         return {Kind::Order,number(*match==(op==Op::Equal))};
     }
@@ -1437,8 +1560,8 @@ class Induction:Ring {
             if (op==Op::Call) {put(call(inst,state,phase,guard,depth));continue;}
             need(!inst.operands.empty());
             const auto& a=get(state,inst.operands[0]);
-            if (op==Op::StartsWith || op==Op::EndsWith) {
-                put(matches_edge(inst,state,a,phase,guard));
+            if (op==Op::StartsWith || op==Op::EndsWith || op==Op::ContainsText) {
+                put(match_pattern(inst,state,a,phase,guard));
             } else if (op==Op::Slice) {
                 auto plan=selection(inst,state,phase,guard);
                 bool forward=nonnegative(plan.distance,phase,guard);
@@ -2123,7 +2246,7 @@ class Induction:Ring {
     // possible overlap. Keep the individual bound if the scan is costly.
     Poly match_room(const Symbol& test) {
         const auto& edge=tests.at(test.version);
-        if (!edge.literal) return test.value;
+        if (edge.anywhere || !edge.literal) return test.value;
         std::size_t extra=0;
         for (auto [id,matched]:bounds.matches) {
             const auto& other=tests.at(id);
@@ -2155,8 +2278,10 @@ class Induction:Ring {
             } catch (const Excluded&) {
                 return;
             }
-            if (test.kind==Kind::Match || test.kind==Kind::Mismatch)
-                bounds.matches.emplace_back(test.version,truth==(test.kind==Kind::Match));
+            if (test.kind==Kind::Match || test.kind==Kind::Mismatch) {
+                auto& facts=tests.at(test.version).anywhere?bounds.searches:bounds.matches;
+                facts.emplace_back(test.version,truth==(test.kind==Kind::Match));
+            }
             if (next(truth)) feasible=true;
         };
         if (test.kind==Kind::Match || test.kind==Kind::Mismatch) {

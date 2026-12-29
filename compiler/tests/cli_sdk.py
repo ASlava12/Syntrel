@@ -475,6 +475,17 @@ def smoke(root, work):
     line_src.write_text(line_code.replace(r'ends_with(b"\r\n")', 'ends_with(b"T ")'), encoding="utf-8")
     overlap = run(cli, "prove", line_src, "payload", status=1).stderr
     assert b'E_OVERFLOW' in overlap and b'b"GET "' in overlap
+    join_lesson = guide.split("### Как проверить разделитель на стыке буферов", 1)[1]
+    join_code = re.search(r"^```text\n(.*?)^```$", join_lesson, re.MULTILINE | re.DOTALL)[1]
+    join_src = work / "join.lsyn"
+    join_src.write_text(join_code, encoding="utf-8")
+    assert b"PROVED" in run(cli, "prove", join_src, "join").stdout
+    assert not run(cli, "start", join_src).stdout
+    assert b"removed: 2" in run(cli, "build", "--elide-proven", join_src, prefix_app).stdout
+    assert not run(prefix_app).stdout
+    join_src.write_text("".join(line for line in join_code.splitlines(True) if "requires not (" not in line), encoding="utf-8")
+    assert not run(cli, "start", join_src).stdout
+    assert rb'(b"\r", b"\n")' in run(cli, "prove", join_src, "join", status=1).stderr
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

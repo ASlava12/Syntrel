@@ -1970,6 +1970,50 @@ syntrel start line.lsyn
 
 [Как анализируются маркеры](../implementation.md#проверка-начала-и-конца-bytes-adr-964).
 
+### Как проверить разделитель на стыке буферов
+
+Пусть два фрагмента длиной до 8192 байтов каждый нужно соединить
+в одну строку без разделителя `\r\n`. Даже если разделителя нет
+в каждом фрагменте по отдельности, он может появиться при соединении.
+
+Сохраните пример в `join.lsyn`.
+
+```text
+from std import iter
+
+function join(left: Bytes, right: Bytes) -> Bytes:
+    requires left.byte_length() <= 8192 and right.byte_length() <= 8192
+    requires not left.contains(b"\r\n")
+    requires not right.contains(b"\r\n")
+    requires not (left.ends_with(b"\r") and right.starts_with(b"\n"))
+    ensures not result.contains(b"\r\n")
+    ensures iter.all(range(left.byte_length()), i => result[i] == left[i])
+    ensures iter.all(range(right.byte_length()), i => result[left.byte_length() + i] == right[i])
+    return left + right
+
+@entry
+function main():
+    assert join(b"ab", b"cd") == b"abcd"
+    assert join(b"", b"\n") == b"\n"
+    assert join(b"ab\r", b"cd") == b"ab\rcd"
+```
+
+```sh
+syntrel prove join.lsyn join
+syntrel start join.lsyn
+```
+
+Последнее предусловие исключает только опасную пару байтов.
+Сам по себе `\r` в конце левого фрагмента допустим, что показывает
+последний вызов в `main`.
+
+Удалите строку `requires not (left.ends_with(b"\r") and right.starts_with(b"\n"))`.
+Все три вызова по-прежнему пройдут, но повторный запуск `prove`
+найдёт контрпример `left = b"\r"`, `right = b"\n"`. Первое
+постусловие нарушается при соединении всего двух байтов.
+
+[Как проверяется поиск подстроки](../implementation.md#поиск-подстроки-в-bytes-adr-965).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.

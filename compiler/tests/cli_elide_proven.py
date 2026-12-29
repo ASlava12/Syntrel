@@ -444,6 +444,31 @@ function main():
     build(payload_line.replace(r'ends_with(b"\r\n")', 'ends_with(b"T ")').replace(r"GET /index\r\n", "GET "), 0)
     run(app, error="E_OVERFLOW")
 
+    safe_join = r"""from std import iter
+
+function join(left: Bytes, right: Bytes) -> Bytes:
+    requires left.byte_length() <= 8192 and right.byte_length() <= 8192
+    requires not left.contains(b"\r\n")
+    requires not right.contains(b"\r\n")
+    requires not left.ends_with(b"\r")
+    ensures not result.contains(b"\r\n")
+    ensures iter.all(range(left.byte_length()), i => result[i] == left[i])
+    ensures iter.all(range(right.byte_length()), i => result[left.byte_length() + i] == right[i])
+    return left + right
+
+@entry
+function main():
+    assert join(b"ab", b"cd") == b"abcd"
+    assert join(b"", b"\n") == b"\n"
+"""
+    build(safe_join, 2, "-O2")
+    run(app)
+    crossing = safe_join.replace(r'join(b"", b"\n")', r'join(b"\r", b"\n")')
+    build(crossing, 2)
+    run(app, error="E_PRECONDITION")
+    build(crossing.replace('    requires not left.ends_with(b"\\r")\n', ''), 0, "-O2")
+    run(app, error="E_POSTCONDITION")
+
     # Changing only the body of a captured predicate must invalidate the
     # caller's optimized object. Restoring it should enable elision again.
     src.write_text(source)
