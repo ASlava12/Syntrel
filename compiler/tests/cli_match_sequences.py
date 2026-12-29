@@ -26,6 +26,27 @@ with tempfile.TemporaryDirectory() as work:
             assert f"error[{error}]" in result.stderr, (subject[:80], result.stderr[:500])
         return result.stderr
 
+    # Cross every possible gap position with empty and nonempty rests.
+    result_type = "Result[Int, Bool]"
+    for explicit in range(5):
+        for split in range(explicit + 1):
+            cells = ["Ok(_)"] * explicit
+            cells.insert(split, "*_")
+            arm = "[" + ", ".join(cells) + "]"
+            check(f"List[{result_type}]", [arm], "E_MUST_USE")
+            check(f"Array[{result_type}, {explicit + 1}]", [arm], "E_MUST_USE")
+            check(f"Array[{result_type}, {explicit}]", [arm, "_"] if explicit else [arm])
+    for subject, arm in [
+        ("List[Result[Int, Bool]]", "[Ok(value), *_] if value == 9"),
+        ("List[Option[Result[Int, Bool]]]", "[None, *_]"),
+        ("Array[Result[Int, Bool], 2]", "[Ok(_), *tail]"),
+        ("Array[Result[Int, Bool], 2]", "[Ok(_), *_, Err(_)] | [Err(_), *_]"),
+        ("Option[List[Result[Int, Bool]]]", "Some([*_, Ok(_)])"),
+        ("List[Array[Result[Int, Bool], 2]]", "[[Ok(_), *_]]"),
+    ]:
+        check(subject, [arm], "E_MUST_USE")
+    check("Array[Result[Int, Bool], 1]", ["[Ok(_), *_, Err(_)]"], "E_PATTERN")
+
     width = 24
 
     def repeated(cell, flag):
@@ -142,8 +163,33 @@ function borrowed(xs: Array[Int, 3]) -> Int:
                 case [v] | [v, _]:
                     v
 
+function exact_pair(items: Array[Result[Int, Bool], 2]) -> Int:
+    match items:
+        case [Ok(a), *gap, Ok(b)]:
+            return match gap:
+                case []:
+                    a + b
+        case [Err(_), *_, Ok(value)] | [Ok(value), *_, Err(_)]:
+            return value
+        case [*_, Err(_), Err(_)]:
+            return 0
+
+function exact_one(items: List[Result[Int, Bool]]) -> Int:
+    match items:
+        case [Ok(value)]:
+            return value
+        case pending:
+            ignore pending
+            return 0
+
 @test
 function alternatives():
+    assert exact_pair(Array(Ok(3), Ok(7))) == 10
+    assert exact_pair(Array(Err(false), Ok(7))) == 7
+    assert exact_pair(Array(Ok(3), Err(true))) == 3
+    assert exact_pair(Array(Err(false), Err(true))) == 0
+    assert exact_one([Ok(5)]) == 5
+    assert exact_one([Ok(5), Err(true)]) == 0
     assert capture([]) == -1
     assert capture([0]) == 0
     assert capture([1, 2, 0]) == 1

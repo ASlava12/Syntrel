@@ -428,6 +428,10 @@ class Checker {
         state.reset(id);
         const auto& local=fn_.locals.at(id);
         if (local.iteration_tail) {state.pending.emplace(id,Path{});return;}
+        // A named rest uses its backing array type even when every matching
+        // alternative leaves an empty view. Only explicit elements own results.
+        if (local.view && local.type.is_array() && !local.view->extents.empty() &&
+            std::all_of(local.view->extents.begin(),local.view->extents.end(),[](auto n){return n==0;})) return;
         Path path; add(state,id,local.type,path);
     }
     void add(State& state,const ResolvedPattern& p) {

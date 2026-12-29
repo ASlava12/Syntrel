@@ -1028,6 +1028,17 @@ function unrelated() -> Int:
     check(interpret(changed.module,"character")==Value::character(0x1f600) &&
         interpret(first.module,"character")==Value::character('a'),"Char snapshots independent");
     check(changed.module.get()==hir::compile(ast).get(),"incremental sequence matches cold");
+
+    auto array_match=[](int extent) {
+        return frontend::parse("function inspect(items: Array[Result[Int, Bool], "+std::to_string(extent)+
+            "]) -> Int:\n    match items:\n        case [Ok(x), *_]:\n            return x\n"
+            "        case _:\n            return 0\n","result-gap.lsyn");
+    };
+    auto exact=session.compile(array_match(1));
+    check(session.compile(array_match(1)).report.misses==0,"warm empty gap");
+    rejects("E_MUST_USE",[&]{session.compile(array_match(2));});
+    rejects("E_MUST_USE",[&]{hir::compile(array_match(2));});
+    check(session.compile(array_match(1)).module.get()==exact.module.get(),"restore empty gap");
 }
 
 void array_queries() {

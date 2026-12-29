@@ -9474,9 +9474,16 @@ private:
                 if (extents.empty()) fail("E_PATTERN",view?"pattern cannot match any possible length of the borrowed range":
                     "pattern cannot match an Array of length "+std::to_string(expected.extent),s);
             }
+            // extents holds the possible lengths of the gap, not the backing
+            // array. A List has no static bound on the number of skipped items.
+            if (out.gap && expected.contains_result() && (expected.is_list() ||
+                std::any_of(extents.begin(),extents.end(),[](auto n){return n!=0;}))) {
+                if (input.name.empty())
+                    fail("E_MUST_USE","'*_' may skip Result elements. Match the exact length or handle each element in a loop",s);
+                fail("E_MUST_USE","a borrowed range cannot discharge pending Result elements",s);
+            }
             if (!input.name.empty()) {
                 if (!out.gap || input.name=="_") fail("E_HIR","invalid named sequence rest",s);
-                if (expected.contains_result()) fail("E_MUST_USE","a borrowed range cannot discharge pending Result elements",s);
                 for (const auto& prior:captures) if (prior.name==input.name)
                     fail("E_NAME","duplicate pattern capture '"+input.name+"'",s,{{"previous capture",prior.span}});
                 captures.push_back({input.name,expected,s,true,std::move(extents)});
