@@ -66,3 +66,39 @@ function check_case(route: Bool, target: Text, action: Int, leaf: Text, outer: B
         case Err(errors):
             for error in errors:
                 ignore stdout.write_line("error " + error)
+
+function prepare(body: Int, inner: Bool, setup: Bool, outer: Bool, recover: Bool) -> Result[Unit, List[Text]]:
+    val parent = Ticket("parent")
+    defer:
+        Ticket.close(take parent)
+    with Output("outer", outer):
+        val stage = do -> Result[Ticket, List[Text]]:
+            with Output("setup", setup):
+                val local = do -> Result[Unit, List[Text]]:
+                    with Output("inner", inner):
+                        attempt("work", body == 1)?
+                        return Ok(())
+                    Ok(())
+                local?
+                if body == 2:
+                    return Err(["setup rejected"])
+            Ok(Ticket("new"))
+        ignore stdout.write_line("live " + parent.name)
+        match take stage:
+            case Ok(owner):
+                handoff(take owner)
+            case Err(errors):
+                if not recover:
+                    return Err(errors)
+                for error in errors:
+                    ignore stdout.write_line("handled " + error)
+        ignore stdout.write_line("resumed")
+    return Ok(())
+
+function check_boundary(body: Int, inner: Bool, setup: Bool, outer: Bool, recover: Bool):
+    match prepare(body, inner, setup, outer, recover):
+        case Ok(_):
+            ignore stdout.write_line("ok")
+        case Err(errors):
+            for error in errors:
+                ignore stdout.write_line("error " + error)

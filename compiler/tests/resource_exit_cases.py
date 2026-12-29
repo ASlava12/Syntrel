@@ -35,10 +35,39 @@ def trace(route, target, action, leaf, outer):
     return events
 
 
+def boundary_trace(body, inner, setup, outer, recover):
+    # The child may fail independently of its enclosing setup. Only
+    # a successful child reaches the explicit Err in the setup block.
+    events = ["body work", "close inner", "close setup", "live parent"]
+    errors = ["body work"] if body == 1 else []
+    if inner:
+        errors.append("inner")
+    if body == 2 and not errors:
+        errors.append("setup rejected")
+    if setup:
+        errors.append("setup")
+    if not errors:
+        events.extend(["sent new", "release new"])
+    elif recover:
+        events.extend("handled " + error for error in errors)
+        errors.clear()
+    if not errors:
+        events.append("resumed")
+    events.extend(["close outer", "release parent"])
+    if outer:
+        errors.append("outer")
+    events.extend(["error " + error for error in errors] or ["ok"])
+    return events
+
+
 def resource_cases():
     calls, expected = [], []
     for case in product(flags, names, (NORMAL, CONTINUE, BREAK, RETURN, PROPAGATE), ("none", *names), flags):
         route, target, action, leaf, outer = case
         calls.append(f'check_case({str(route).lower()}, "{target}", {action}, "{leaf}", {str(outer).lower()})')
         expected.extend((event, case) for event in trace(*case))
+    for case in product(range(3), flags, flags, flags, flags):
+        args = ", ".join(str(arg).lower() for arg in case)
+        calls.append(f"check_boundary({args})")
+        expected.extend((event, case) for event in boundary_trace(*case))
     return definitions + "\n".join(calls) + "\n", expected

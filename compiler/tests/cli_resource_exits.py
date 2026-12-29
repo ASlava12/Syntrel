@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         for i, (line, event) in enumerate(zip_longest(actual, expected)):
             assert event and line == event[0], (command, i, event, line)
     paths = {case for _, case in expected}
-    assert len(paths) == 120
+    assert len(paths) == 120 + 48
     print(f"{len(paths)} scenarios, {len(expected)} events per backend")
 
     # An error from the body or close leaves before a late defer can run.
@@ -88,3 +88,81 @@ with tempfile.TemporaryDirectory() as work:
             accepted += 1
     assert (accepted, rejected) == (94, 770)
     print(f"{accepted} safe transfer policies accepted, {rejected} unsafe rejected")
+
+    # Only a success value already in flight is at risk during unwind.
+    # An unknown Result must be considered a possible success.
+    factory = prefix + """function make() -> Result[Ticket, List[Text]]:
+    return Ok(Ticket("new"))
+
+function create(flag: Bool) -> Result[Ticket, List[Text]]:
+"""
+    for body in [
+        """    with Output("setup", flag):
+        return Ok(Ticket("new"))""",
+        """    with Output("setup", flag):
+        return make()""",
+        """    with Output("setup", flag):
+        return match flag:
+            case true:
+                Err(["early"])
+            case false:
+                Ok(Ticket("new"))""",
+        """    val stage = do -> Result[Ticket, List[Text]]:
+        with Output("setup", flag):
+            return Ok(Ticket("new"))
+        Err(["unused"])
+    return take stage""",
+        """    with Output("setup", flag):
+        val local = do -> Result[Ticket, List[Text]]:
+            Ok(Ticket("new"))
+        return take local""",
+    ]:
+        src.write_text(factory + body + "\n")
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        assert p.returncode == 1 and "error[E_RESOURCE]" in p.stderr, (body, p)
+        assert "finish this context before preparing the success value" in p.stderr, p
+
+    for body, message in [
+        ("""    val stage: Result[Ticket, List[Text]] = with Output("setup", flag):
+        Ok(Ticket("new"))
+    return take stage""", "close failure could discard"),
+        ("""    val ticket = with Output("setup", flag):
+        Ticket("new")
+    return Ok(take ticket)""", "resource produced by this block"),
+    ]:
+        src.write_text(factory + body + "\n")
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        assert p.returncode == 1 and "error[E_RESOURCE]" in p.stderr, (body, p)
+        assert message in p.stderr and "<block result" not in p.stderr, p
+
+    src.write_text(factory + """    with Output("setup", flag):
+        if flag:
+            return Err(["early"])
+    return make()
+
+match create(false):
+    case Ok(owner):
+        Ticket.close(take owner)
+    case Err(_):
+        assert false
+match create(true):
+    case Ok(owner):
+        Ticket.close(take owner)
+        assert false
+    case Err(errors):
+        assert errors == ["early", "setup"]
+""")
+    assert execute(cli, "start", src) == ["close setup", "release new", "close setup"]
+
+    # A nested Result carries a handling obligation even without a resource.
+    for early in (True, False):
+        src.write_text(prefix + f"""function nested(flag: Bool) -> Result[Result[Int, Bool], List[Text]]:
+    with Output("setup", flag):
+        {"return Ok(Ok(7))" if early else "pass"}
+{"" if early else "    return Ok(Ok(7))"}
+""")
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        if early:
+            assert p.returncode == 1 and "error[E_RESOURCE]" in p.stderr and "unhandled Result" in p.stderr, p
+        else:
+            assert p.returncode == 0 and not p.stderr, p

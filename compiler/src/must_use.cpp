@@ -278,6 +278,18 @@ class Checker {
     LocalExit* local_exit_{};
     struct ExitSite { const Span* span; const char* reason; };
     ExitSite exit_site_{};
+    void check_handoff(const Expression& value) const {
+        // Only a pending success can be replaced by a failed close.
+        // An explicit Err keeps its payload and appends the close error.
+        if (!value.type.is_result() || (value.kind==ExprKind::VariantConstruct && value.index==1) ||
+            !obligated(value.type.type_arguments[0])) return;
+        const auto depth=local_exit_?local_exit_->depth:0;
+        for (auto i=cleanup_.size();i>depth;--i)
+            for (const auto* action:cleanup_[i-1].defers)
+                if (action->fallible_cleanup)
+                    throw Diagnostic("E_RESOURCE","close failure could discard an owned resource or unhandled Result in the success value",
+                        value.span,{{"finish this context before preparing the success value",action->span}});
+    }
     void return_path(State& state,const Span& at,std::optional<std::size_t> end={},const char* reason=nullptr) {
         // Only a loss at the exit itself gets this explanation. Diagnostics
         // inside a cleanup body still refer to that body's own operations.
@@ -318,6 +330,9 @@ class Checker {
             type=&type->elements.at(i);
         }
         if (owns(*type)) {
+            if (local.name.starts_with("<block result ") && exit_site_.reason && exit_site_.span==&at)
+                throw Diagnostic("E_RESOURCE",std::string("the resource produced by this block may be lost if ")+
+                    exit_site_.reason+". Create the resource after the context closes",at);
             auto reason="resource '"+name+"' may be lost";
             if (exit_site_.reason && exit_site_.span==&at)
                 reason+=std::string(" if ")+exit_site_.reason+
@@ -929,6 +944,7 @@ class Checker {
             if (branch.normal && arm.value) {
                 expression(*arm.value,*branch.normal,true);
                 if (s.match_mode==MatchMode::Return) {
+                    check_handoff(*arm.value);
                     return_path(*branch.normal,arm.value->span);
                     branch.normal.reset();
                 }
@@ -985,12 +1001,16 @@ class Checker {
             break;
         }
         case StmtKind::Return:
-            if (!s.expressions.empty()) expression(s.expressions[0],state,true);
+            if (!s.expressions.empty()) {
+                expression(s.expressions[0],state,true);
+                check_handoff(s.expressions[0]);
+            }
             return_path(state,s.span); return {};
         case StmtKind::Defer:
             if (const auto& action=s.fallible_cleanup) {
-                if (obligated(action->boundary.type_arguments[0]) ||
-                    (action->result && obligated(fn_.locals.at(*action->result).type.type_arguments[0])))
+                // A value-producing with can replace its own pending
+                // Result even when no function or do return is involved.
+                if (action->result && obligated(fn_.locals.at(*action->result).type.type_arguments[0]))
                     throw Diagnostic("E_RESOURCE","close failure could discard an owned resource or unhandled Result in the success value",s.span);
             }
             cleanup_.back().defers.push_back(&s); break;
