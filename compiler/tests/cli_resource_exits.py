@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         for i, (line, event) in enumerate(zip_longest(actual, expected)):
             assert event and line == event[0], (command, i, event, line)
     paths = {case for _, case in expected}
-    assert len(paths) == 120 + 48 + 32 + 2 + 2 + 2 + 2
+    assert len(paths) == 120 + 48 + 32 + 5 * 2
     print(f"{len(paths)} scenarios, {len(expected)} events per backend")
 
     # An error from the body or close leaves before a late defer can run.
@@ -365,3 +365,40 @@ function uncertain(flag: Bool) -> Result[Result[Int, Bool], List[Text]]:
 """)
         p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
         assert p.returncode == 1 and "error[E_MOVE]" in p.stderr, p
+
+    # Consuming an unwrapped argument moves its noncopyable source before ?.
+    for option in flags:
+        kind = "Option[Ticket]" if option else "Result[Ticket, List[Text]]"
+        tag = "Some" if option else "Ok"
+        setup = f'    val wrapped: {kind} = {tag}(Ticket("child"))\n'
+        send = "    handoff(take wrapped?)"
+        verify_delivery(setup + send, option=option)
+        verify_delivery(setup + send + "\n" + send, "E_MOVE", option=option)
+        verify_delivery(setup + "    defer:\n        val late = take wrapped\n" + send, "E_MOVE", option=option)
+        verify_delivery(setup + f"    val next: {kind} = {tag}(take wrapped?)\n" + send, "E_MOVE", option=option)
+    verify_delivery("""    val wrapped = Some(Ticket("child"))
+    val later: Option[Bool] = None
+    finish_ticket(take wrapped?, later?)""", "E_RESOURCE", option=True)
+    verify_delivery("""    val wrapped: Result[Ticket, List[Text]] = Ok(Ticket("child"))
+    finish_ticket(take wrapped?, Err(["later"])?)""", "E_RESOURCE")
+    verify_delivery("""    val wrapped: Option[Ticket] = None
+    defer:
+        val late = take wrapped
+    handoff(take wrapped?)""", "E_MOVE", option=True)
+    for mode, error in [("borrow", "E_MOVE"), ("inout", "E_MOVE"), ("take", "E_ACCESS")]:
+        call = "handoff(take wrapped?)" if mode != "take" else "conflict(wrapped, take wrapped?)"
+        src.write_text(prefix + f"""function conflict(borrow other: Option[Ticket], take owner: Ticket):
+    handoff(take owner)
+
+function trial({mode} wrapped: Option[Ticket]) -> Option[Bool]:
+    {call}
+    return Some(true)
+""")
+        p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
+        assert p.returncode == 1 and f"error[{error}]" in p.stderr, p
+
+    # Constructors take the binding itself, including copyable bindings.
+    verify_delivery("""    val wrapped = Some(true)
+    val next = Some(take wrapped?)
+    ignore wrapped""", "E_MOVE", option=True)
+    verify_delivery("""    val next = Some(take Some(true)?)""", "E_MOVE", option=True)

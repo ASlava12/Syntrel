@@ -26,6 +26,41 @@ void require_writable(const Local& local,const Place& p) {
         throw Diagnostic("E_MUST_USE","inout of a Result-bearing indexed subplace requires per-element obligation tracking",p.span);
 }
 
+bool noncopyable_type(const Type& type,const Span& at,const Signatures& signatures,Signatures& dependencies) {
+    auto marked=[&](const std::string& name) {
+        // Absence is a dependency too. A later annotation can invalidate a
+        // cached body even when layout and all function signatures are equal.
+        auto key=noncopyable_key(name);
+        if (auto old=dependencies.find(key);old!=dependencies.end()) return !old->second.missing;
+        auto found=signatures.find(key);
+        if (found!=signatures.end()) {
+            dependencies.emplace(std::move(key),found->second);
+            return true;
+        }
+        Signature missing;
+        missing.missing=true;
+        dependencies.emplace(std::move(key),std::move(missing));
+        return false;
+    };
+    struct Field {const Type* type;bool inside_collection;};
+    llvm::SmallVector<Field,16> fields{{&type,false}};
+    bool restricted=false;
+    while (!fields.empty()) {
+        auto [current,inside]=fields.pop_back_val();
+        // Callable signatures and phantom parameters are not stored
+        // values. Check captures at closure construction.
+        if (current->is_callable()) continue;
+        if (current->kind==TypeKind::Struct && marked(current->nominal)) {
+            if (inside) throw Diagnostic("E_COPY","collections and Shared require copyable elements",at);
+            restricted=true;
+        }
+        inside|=current->is_collection() || current->is_shared();
+        for (auto it=current->elements.rbegin();it!=current->elements.rend();++it)
+            fields.push_back({&*it,inside});
+    }
+    return restricted;
+}
+
 namespace {
 using Mode=ParameterMode;
 class Checker {
@@ -125,39 +160,8 @@ class Checker {
         if (node) first=std::min(first,node->subtree.first(writes_only,start));
         if (first!=SIZE_MAX) conflict(p,reserved_[first]);
     }
-    bool marked(const std::string& name) {
-        // Absence is a dependency too. A later annotation can invalidate a
-        // cached body even when layout and all function signatures are equal.
-        auto key=noncopyable_key(name);
-        if (auto old=dependencies_.find(key);old!=dependencies_.end()) return !old->second.missing;
-        auto found=signatures_.find(key);
-        if (found!=signatures_.end()) {
-            dependencies_.emplace(std::move(key),found->second);
-            return true;
-        }
-        Signature missing;
-        missing.missing=true;
-        dependencies_.emplace(std::move(key),std::move(missing));
-        return false;
-    }
     bool noncopyable(const Type& type,const Span& at) {
-        struct Field {const Type* type;bool inside_collection;};
-        llvm::SmallVector<Field,16> fields{{&type,false}};
-        bool restricted=false;
-        while (!fields.empty()) {
-            auto [current,inside]=fields.pop_back_val();
-            // Callable signatures and phantom parameters are not stored
-            // values. Check captures at closure construction.
-            if (current->is_callable()) continue;
-            if (current->kind==TypeKind::Struct && marked(current->nominal)) {
-                if (inside) throw Diagnostic("E_COPY","collections and Shared require copyable elements",at);
-                restricted=true;
-            }
-            inside|=current->is_collection() || current->is_shared();
-            for (auto it=current->elements.rbegin();it!=current->elements.rend();++it)
-                fields.push_back({&*it,inside});
-        }
-        return restricted;
+        return noncopyable_type(type,at,signatures_,dependencies_);
     }
     [[noreturn]] void conflict(const Place& p,const Loan& old) {
         throw Diagnostic("E_ACCESS","exclusive access or ownership transfer overlaps a reserved place; use disjoint locations or separate the operations",

@@ -117,4 +117,9 @@ def resource_cases():
             trace_lines.extend(["entered", "close child"])
         trace_lines.append("close parent")
         expected.extend((line, ("transfer", flag)) for line in trace_lines)
+        calls.append(f"check_send({str(flag).lower()})")
+        trace_lines = ["sent child", "release child", "sent nested", "release nested",
+                       "true", "release result"] if flag else []
+        trace_lines.append("send done")
+        expected.extend((line, ("send", flag)) for line in trace_lines)
     return definitions + "\n".join(calls) + "\n", expected

@@ -45,6 +45,7 @@ inline std::optional<std::uint64_t> literal_index(const Expression& e) {
 inline std::string noncopyable_key(const std::string& owner) {
     return "<noncopyable:"+owner+">";
 }
+bool noncopyable_type(const Type&,const Span&,const Signatures&,Signatures& dependencies);
 void require_writable(const Local&,const Place&);
 void check_access(ResolvedFunction&,const Signatures&,Signatures& dependencies);
 } // namespace lang::hir

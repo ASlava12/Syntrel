@@ -1256,6 +1256,26 @@ function unrelated() -> Int:
 }
 
 void take_queries() {
+    {
+        CompilerSession policy;
+        auto program=frontend::parse(R"LANG(struct Token:
+    id: Int
+function consume[T](take item: T):
+    pass
+function trial() -> Option[Bool]:
+    val wrapped = Some(Token(5))
+    consume(take wrapped?)
+    consume(take wrapped?)
+    return Some(true)
+)LANG","take-propagation.lsyn");
+        auto original=policy.compile(program);
+        check(policy.compile(program).report.misses==0,"warm take propagation");
+        program.structures.front().noncopyable=true;
+        rejects("E_MOVE",[&]{policy.compile(program);});
+        rejects("E_MOVE",[&]{hir::compile(program);});
+        program.structures.front().noncopyable=false;
+        check(policy.compile(program).module.get()==original.module.get(),"restore copyable propagation");
+    }
     CompilerSession session;
     auto ast=frontend::parse(R"LANG(function consume(value: Text) -> UInt[64]:
     return value.byte_length()

@@ -6759,6 +6759,14 @@ private:
         }
         return nullptr;
     }
+    // A take parameter normally receives a temporary produced by ?. Preserve
+    // that behavior for copyable containers. A noncopyable local must move
+    // before the first tag test, including on the early-return edge.
+    static Expression& propagation_source(Expression& value) {
+        auto* source=&value;
+        while (source->kind==ExprKind::Propagate) source=&source->args.at(0);
+        return *source;
+    }
     Expression call_argument(const Expr& arg,std::size_t nesting,const Type* expected=nullptr,const Span* origin=nullptr) {
         if (arg.argument_mode==ParameterMode::Value) return expr(arg,nesting,expected,false,origin);
         auto ordinary=arg;ordinary.argument_mode=ParameterMode::Value;
@@ -6768,6 +6776,12 @@ private:
             return local_value(*id,arg.span);
         }
         auto value=expr(ordinary,nesting,expected);
+        if (arg.argument_mode==ParameterMode::Take && value.kind==ExprKind::Propagate) {
+            auto& source=propagation_source(value);
+            if (source.kind==ExprKind::Name && source.local &&
+                noncopyable_type(source.type,source.span,signatures_,dependencies_))
+                source=transfer_value(std::move(source));
+        }
         if ((arg.argument_mode==ParameterMode::Take || arg.argument_mode==ParameterMode::Inout) &&
             ordinary.kind!=ExprKind::Cast && value.kind==ExprKind::FunctionWiden && expression_place(value.args[0]))
             fail("E_TYPE","take/inout of a callable place requires its exact function type; implicit effect widening would change the place contract",arg.span);
@@ -7465,7 +7479,7 @@ private:
             if (required==ParameterMode::Share && supplied!=ParameterMode::Share)
                 required_mode(input.args[i],required,sig.parameters.at(positions[i]),"shared argument '"+sig.names.at(positions[i])+"'");
             if (sig.constructor && supplied==ParameterMode::Take && required==ParameterMode::Value) {
-                if (input.args[i].kind!=ExprKind::Name)
+                if (input.args[i].kind!=ExprKind::Name && input.args[i].kind!=ExprKind::Propagate)
                     fail("E_MOVE","a constructor takes a whole binding",input.args[i].span);
                 supplied=ParameterMode::Value; // mark the operand after inference
             }
@@ -7751,9 +7765,11 @@ private:
         if (opposite) expect(out.type,*expected,s);
         if (sig.constructor) for (std::size_t i=0;i<input.args.size();++i)
             if (input.args[i].argument_mode==ParameterMode::Take) {
-                if (out.args.at(i).kind!=ExprKind::Name || !out.args[i].local)
+                auto& source=propagation_source(out.args.at(i));
+                if (source.kind==ExprKind::IdentityValue && source.mode(0)==ParameterMode::Take) continue;
+                if (source.kind!=ExprKind::Name || !source.local)
                     fail("E_MOVE","a constructor takes a whole binding",input.args[i].span);
-                out.args[i]=transfer_value(std::move(out.args[i]));
+                source=transfer_value(std::move(source));
             }
         if (out.type.returns_reader() && !acquire)
             fail("E_ACCESS","a returned reader needs an owning with val block or match arm",s);

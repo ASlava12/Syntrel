@@ -266,3 +266,37 @@ function check_transfer(found: Bool):
     else:
         assert unwrap_ticket(found) == None
         assert unwrap_output(found) == Err(["open", "parent"])
+
+function relay_owner[T](take owner: T) -> T:
+    return take owner
+
+function send_optional(found: Bool) -> Option[Bool]:
+    val copy = Some(found)
+    assert relay_owner(take copy?) == found
+    assert copy == Some(found)
+    val pending = optional_ticket(found)
+    handoff(take pending?)
+    val nested = Some(Some(Ticket("nested")))
+    val next = relay_owner(take nested??)
+    val again = Some(take next)
+    val repacked = Some(take again?)
+    handoff(take repacked?)
+    return Some(true)
+
+function send_result(found: Bool) -> Result[Unit, List[Text]]:
+    val pending: Result[Ticket, List[Text]] = if found:
+        Ok(Ticket("result"))
+    else:
+        Err(["missing"])
+    finish_ticket(take pending?, Ok(true)?)
+    return Ok(())
+
+function check_send(found: Bool):
+    defer:
+        ignore stdout.write_line("send done")
+    if found:
+        assert send_optional(found) == Some(true)
+        assert send_result(found) == Ok(())
+    else:
+        assert send_optional(found) == None
+        assert send_result(found) == Err(["missing"])
