@@ -1,5 +1,6 @@
 module ipv4
 from std.checksum import internet
+from std.list import sorted_by
 
 # RFC 791 section 3.1. Includes option padding in the header.
 @derive(BinaryHeader)
@@ -47,3 +48,61 @@ public function encode(borrow packet: Packet) -> Option[Bytes]:
     val size = (packet.header.ihl as UInt[64]) * 4
     val check = internet(raw[:10] + b"\x00\x00" + raw[12:size])
     return Some(raw[:10] + check.to_be_bytes() + raw[12:])
+
+## Reassemble one complete batch of IP packets, without link padding.
+## A single unfragmented packet may pass through the same path.
+public function reassemble(borrow fragments: List[Bytes]) -> Option[Packet]:
+    # At most ceil((65535 - 20) / 8) non-overlapping pieces.
+    if fragments.length() == 0 or fragments.length() > 8190:
+        return None
+    var packets: List[Packet] = []
+    var size: UInt[64] = 0
+    var ce = false
+    var not_ect = false
+    for raw in fragments:
+        val packet = decode(raw)?
+        val h = packet.header
+        if (h.flags & 4) != 0:
+            return None
+        if fragments.length() == 1 and h.fragment_offset == 0 and (h.flags & 1) == 0:
+            return Some(packet)
+        val n = packet.payload.byte_length()
+        if (h.flags & 2) != 0 or n == 0 or ((h.flags & 1) != 0 and n % 8 != 0):
+            return None
+        size += n
+        if size > 65515:
+            return None
+        ce = ce or (h.service & 3) == 3
+        not_ect = not_ect or (h.service & 3) == 0
+        packets.append(packet)
+    if ce and not_ect:
+        return None
+
+    val ordered = sorted_by(packets, p => p.header.fragment_offset)
+    val first = ordered[0].header
+    val length = (size + (first.ihl as UInt[64]) * 4).try_as::[UInt[16]]().ok()?
+    var parts: List[Bytes] = []
+    var offset: UInt[64] = 0
+    for packet in ordered:
+        val h = packet.header
+        if h.identification != first.identification or h.protocol != first.protocol:
+            return None
+        if h.source != first.source or h.destination != first.destination:
+            return None
+        if (h.fragment_offset as UInt[64]) * 8 != offset:
+            return None
+        offset += packet.payload.byte_length()
+        if ((h.flags & 1) == 0) != (offset == size):
+            return None
+        parts.append(packet.payload)
+
+    var service = first.service
+    if ce:
+        service = service | 3
+    val header = Header(4, first.ihl, service, length, first.identification, 0, 0,
+        first.ttl, first.protocol, 0, first.source, first.destination, first.options)
+    # Only the small header needs to be serialized to compute its checksum.
+    val check = internet(encode_Header(header)?)
+    val complete = Header(4, first.ihl, service, length, first.identification, 0, 0,
+        first.ttl, first.protocol, check, first.source, first.destination, first.options)
+    return Some(Packet(complete, b"".join(parts)))

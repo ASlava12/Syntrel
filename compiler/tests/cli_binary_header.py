@@ -197,6 +197,14 @@ function main() -> Result[ExitStatus, ConsoleError]:
     fragment = ip_packet("4500 001c 002a 2000 4011", wire4[:8])
     expected_packets = complete + wire6 + bytes.fromhex("ffd7 0004 0008 ffff") + fragment
     modes(examples / "protocol/standards/checksum_check.lsyn", expected_packets)
+
+    payload = b"abcdefghijk"
+    prefix = struct.pack("!HHH", 12345, 9000, 8 + len(payload))
+    pseudo = addresses + struct.pack("!HH", 17, 8 + len(payload))
+    check = internet_checksum(pseudo + prefix + b"\0\0" + payload)
+    reconstructed = ip_packet("46ab 002b 002a 0000 4011", prefix + check + payload, b"\1\1\0\0")
+    modes(examples / "protocol/standards/reassembly_check.lsyn", reconstructed)
+    modes(examples / "protocol/standards/reassembly_limit.lsyn")
     # The size name overlaps a generated local. Resolve it in module scope.
     case.write_text(r'''const cursor: UInt[64] = 4097
 

@@ -1,0 +1,19 @@
+import ipv4
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var fragments: List[Bytes] = []
+    val last = ipv4.Header(4, 5, 0, 23, 3, 0, 8189, 64, 17, 0, 1, 2, b"")
+    fragments.append(ipv4.encode(ipv4.Packet(last, b"end")).value_or(b""))
+    for i in range(0 as UInt[64], 8189 as UInt[64]):
+        val off = (8188 - i).try_as::[UInt[13]]().ok().value_or(0)
+        val h = ipv4.Header(4, 5, 0, 28, 3, 1, off, 64, 17, 0, 1, 2, b"")
+        fragments.append(ipv4.encode(ipv4.Packet(h, b"12345678")).value_or(b""))
+    val out = ipv4.reassemble(fragments)
+    assert out != None
+    if case Some(packet) = out:
+        assert packet.header.total_length == 65535
+        assert packet.payload[65512:] == b"end"
+    fragments.append(b"")
+    assert ipv4.reassemble(fragments) == None
+    return Ok(ExitStatus(0))

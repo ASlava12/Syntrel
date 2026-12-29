@@ -1,0 +1,69 @@
+import ipv4
+import udp
+
+const SRC: UInt[32] = 0xc0000201
+const DST: UInt[32] = 0xc6336402
+
+function piece(offset: UInt[13], flags: UInt[3], data: Bytes, service: UInt[8] = 2,
+               id: UInt[16] = 42, source: UInt[32] = SRC, destination: UInt[32] = DST,
+               protocol: UInt[8] = 17) -> Bytes:
+    val length = (20 + data.byte_length()).try_as::[UInt[16]]().ok().value_or(0)
+    val header = ipv4.Header(4, 5, service, length, id, flags, offset, 63, protocol, 0,
+        source, destination, b"")
+    return ipv4.encode(ipv4.Packet(header, data)).value_or(b"")
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    val d = udp.Datagram(udp.Header(12345, 9000, 19, 0), b"abcdefghijk")
+    val data = udp.encode_ipv4(d, SRC, DST).value_or(b"")
+    val options = b"\x01\x01\x00\x00"
+    val h = ipv4.Header(4, 6, 0xaa, 32, 42, 1, 0, 64, 17, 0, SRC, DST, options)
+    val first = ipv4.encode(ipv4.Packet(h, data[:8])).value_or(b"")
+    val middle = piece(1, 1, data[8:16], service = 3)
+    val last = piece(2, 0, data[16:])
+    val expected = ipv4.Header(4, 6, 0xab, 43, 42, 0, 0, 64, 17, 0, SRC, DST, options)
+    val raw = ipv4.encode(ipv4.Packet(expected, data)).value_or(b"")
+    val whole = ipv4.decode(raw)
+    assert whole != None
+    assert ipv4.reassemble([raw]) == whole
+    assert ipv4.reassemble([first, middle, last]) == whole
+    val result = ipv4.reassemble([last, first, middle])
+    assert result == whole
+    if case Some(packet) = result:
+        val header = packet.header
+        assert udp.decode_ipv4(packet.payload, header.source, header.destination) != None
+        stdout.write_bytes(ipv4.encode_Packet(packet).value_or(b""))?
+
+    assert ipv4.reassemble([]) == None
+    assert ipv4.reassemble([first]) == None
+    assert ipv4.reassemble([middle, last]) == None
+    assert ipv4.reassemble([first, last]) == None
+    assert ipv4.reassemble([first, middle]) == None
+    assert ipv4.reassemble([first, middle, middle, last]) == None
+    assert ipv4.reassemble([piece(0, 1, data[:16]), middle, last]) == None
+    assert ipv4.reassemble([first, piece(1, 0, data[8:16]), last]) == None
+    assert ipv4.reassemble([first, piece(1, 1, b"x"), last]) == None
+    assert ipv4.reassemble([first, middle, piece(2, 0, b"")]) == None
+    assert ipv4.reassemble([first, middle, piece(2, 0, b"x", service = 0)]) == None
+    assert ipv4.reassemble([first, middle, piece(2, 0, b"x", id = 43)]) == None
+    assert ipv4.reassemble([first, middle, piece(2, 0, b"x", source = 1)]) == None
+    assert ipv4.reassemble([first, middle, piece(2, 0, b"x", destination = 1)]) == None
+    assert ipv4.reassemble([first, middle, piece(2, 0, b"x", protocol = 6)]) == None
+    assert ipv4.reassemble([first, middle, piece(2, 2, b"x")]) == None
+    assert ipv4.reassemble([piece(0, 4, b"x")]) == None
+    assert ipv4.reassemble([first[:8] + b"\x3f" + first[9:], middle, last]) == None
+    assert ipv4.reassemble([first, middle, last + b"x"]) == None
+
+    # The first header (24 bytes) determines the limit for the whole packet.
+    var block = b"x"
+    for i in range(0, 16):
+        block = block + block
+    val large = piece(1, 1, block[:65496])
+    val limit = ipv4.reassemble([first, large, piece(8188, 0, block[:7])])
+    assert limit != None
+    if case Some(full) = limit:
+        assert full.header.total_length == 65535
+        assert full.payload.byte_length() == 65511
+    assert ipv4.reassemble([first, large, piece(8188, 0, block[:8])]) == None
+    assert ipv4.reassemble([first, large, piece(8188, 0, block[:12])]) == None
+    return Ok(ExitStatus(0))
